@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  forwardRef,
+  memo,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -65,6 +74,7 @@ import {
   mergeSlashCommands,
   type SlashCommandItem,
 } from "@/lib/composer-commands";
+import { createKeyedDeltaBatcher, type KeyedDeltaBatcher } from "@/lib/rafBatcher";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -138,7 +148,7 @@ export interface GlobalPersonalAssistantProps {
   onActionUpdated?: (action: AgentPendingActionItem) => void;
 }
 
-interface ChatTurn {
+export interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
@@ -313,6 +323,388 @@ export const ROLE_QUICK_PROMPTS: Record<WorkspaceRole, string[]> = {
   ],
 };
 
+export interface AssistantComposerHandle {
+  setDraft: (nextDraft: string) => void;
+  focus: (moveCaretToEnd?: boolean) => void;
+}
+
+export interface AssistantComposerProps {
+  role: WorkspaceRole;
+  locale: Locale;
+  sectionLabel: string;
+  status: "ready" | "submitted" | "streaming" | "error";
+  isExamLocked: boolean;
+  isSandbox: boolean;
+  customTemplates: AIPromptTemplateItem[];
+  onSubmitPrompt: (rawText: string) => void;
+  onStop: () => void;
+  onOpenInstructionsManager: () => void;
+}
+
+export const AssistantComposer = memo(
+  forwardRef<AssistantComposerHandle, AssistantComposerProps>(function AssistantComposer(
+    {
+      role,
+      locale,
+      sectionLabel,
+      status,
+      isExamLocked,
+      isSandbox,
+      customTemplates,
+      onSubmitPrompt,
+      onStop,
+      onOpenInstructionsManager,
+    },
+    ref,
+  ) {
+    const [draft, setDraft] = useState("");
+    const [slashTrigger, setSlashTrigger] = useState<PromptInputActiveTrigger | null>(null);
+    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const draftRef = useRef(draft);
+    draftRef.current = draft;
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        setDraft: (nextDraft: string) => {
+          setDraft(nextDraft);
+          if (!nextDraft) {
+            setSlashTrigger(null);
+          }
+        },
+        focus: (moveCaretToEnd = false) => {
+          const applyFocus = () => {
+            const el = textareaRef.current;
+            if (!el) return;
+            el.focus();
+            if (moveCaretToEnd) {
+              const len = draftRef.current.length;
+              try {
+                el.setSelectionRange(len, len);
+              } catch {
+                // 容忍不支持 setSelectionRange 的环境
+              }
+            }
+          };
+          if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+            window.requestAnimationFrame(applyFocus);
+          } else {
+            applyFocus();
+          }
+        },
+      }),
+      [],
+    );
+
+    const mergedSlashCommands = useMemo(
+      () => mergeSlashCommands(role, locale, slashTrigger?.query ?? "", customTemplates),
+      [role, locale, slashTrigger?.query, customTemplates],
+    );
+    const customSlashCommands = useMemo(
+      () => mergedSlashCommands.filter((cmd) => cmd.source === "custom"),
+      [mergedSlashCommands],
+    );
+    const builtinSlashCommands = useMemo(
+      () => mergedSlashCommands.filter((cmd) => cmd.source !== "custom"),
+      [mergedSlashCommands],
+    );
+
+    const handleSelectSlashCommand = useCallback(
+      (cmd: SlashCommandItem) => {
+        const tplText = locale === "en" ? cmd.templateEn : cmd.templateZh;
+        if (slashTrigger) {
+          const currentDraft = draftRef.current;
+          const before = currentDraft.slice(0, slashTrigger.from);
+          const after = currentDraft.slice(slashTrigger.to);
+          setDraft(`${before}${tplText}${after}`);
+        } else {
+          setDraft(tplText);
+        }
+        setSlashTrigger(null);
+        if (cmd.source === "custom" && cmd.templateId && !isSandbox) {
+          void recordAIPromptTemplateUse(cmd.templateId).catch(() => {});
+        }
+        if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+          window.requestAnimationFrame(() => {
+            textareaRef.current?.focus();
+          });
+        }
+      },
+      [isSandbox, locale, slashTrigger],
+    );
+
+    const handleTriggerChange = useCallback((t: PromptInputActiveTrigger | null) => {
+      setSlashTrigger(t?.char === "/" ? t : null);
+    }, []);
+
+    return (
+      <div className="border-t border-line-soft bg-paper px-3.5 py-3">
+        <PromptInput
+          value={draft}
+          onValueChange={setDraft}
+          status={status}
+          onStop={onStop}
+          onSubmit={onSubmitPrompt}
+          triggers={["/"]}
+          onTriggerChange={handleTriggerChange}
+          stock="paper"
+          seed={`global-prompt-input-${role}`}
+          className="w-full"
+        >
+          <PromptInputSuggestions trigger="/" data-testid="assistant-slash-popover">
+            {customSlashCommands.length > 0 ? (
+              <div className="space-y-0.5 pb-1" data-testid="assistant-slash-my-templates">
+                <div className="px-2.5 py-1 text-xs font-medium text-ink-muted">
+                  {locale === "en" ? "My Templates" : "我的模板"}
+                </div>
+                {customSlashCommands.map((cmd) => (
+                  <PromptInputSuggestion
+                    key={cmd.id}
+                    onSelect={() => handleSelectSlashCommand(cmd)}
+                    data-testid={`slash-cmd-${cmd.id}`}
+                    className="flex-col items-start gap-0.5 rounded-sm py-1.5"
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-ink">
+                        {formatSlashCommandDisplay(cmd, locale)}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {cmd.isPinned ? (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-paper-shade px-1.5 py-0.5 text-xs font-medium text-ink">
+                            <Pin className="size-2.5" />
+                            {locale === "en" ? "Pinned" : "置顶"}
+                          </span>
+                        ) : null}
+                        <span className="text-xs font-medium text-ink">
+                          {locale === "en" ? cmd.labelEn : cmd.labelZh}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="line-clamp-1 text-xs text-ink-muted">
+                      {locale === "en" ? cmd.descriptionEn : cmd.descriptionZh}
+                    </span>
+                  </PromptInputSuggestion>
+                ))}
+              </div>
+            ) : null}
+
+            {builtinSlashCommands.length > 0 ? (
+              <div className="space-y-0.5" data-testid="assistant-slash-builtin-commands">
+                <div className="px-2.5 py-1 text-xs font-medium text-ink-muted">
+                  {locale === "en" ? "Built-in Commands" : "内置指令"}
+                </div>
+                {builtinSlashCommands.map((cmd) => (
+                  <PromptInputSuggestion
+                    key={cmd.id}
+                    onSelect={() => handleSelectSlashCommand(cmd)}
+                    data-testid={`slash-cmd-${cmd.id}`}
+                    className="flex-col items-start gap-0.5 rounded-sm py-1.5"
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-ink">
+                        {formatSlashCommandDisplay(cmd, locale)}
+                      </span>
+                      <span className="text-xs font-medium text-ink">
+                        {locale === "en" ? cmd.labelEn : cmd.labelZh}
+                      </span>
+                    </div>
+                    <span className="line-clamp-1 text-xs text-ink-muted">
+                      {locale === "en" ? cmd.descriptionEn : cmd.descriptionZh}
+                    </span>
+                  </PromptInputSuggestion>
+                ))}
+              </div>
+            ) : null}
+
+            {mergedSlashCommands.length === 0 ? (
+              <div className="px-3 py-2 text-xs text-ink-muted">
+                {locale === "en"
+                  ? "No matching slash commands. Create a custom template below."
+                  : "未找到匹配的斜杠指令，可点击下方按钮新建自定义模板。"}
+              </div>
+            ) : null}
+
+            <div className="mt-1 border-t border-line-soft pt-1">
+              <Button
+                type="button"
+                variant="ghost"
+                className="h-auto w-full justify-start gap-1.5 rounded-sm px-2.5 py-1.5 text-left font-sans text-xs font-medium text-ink-you hover:bg-paper-shade/60"
+                data-testid="assistant-slash-manage-btn"
+                onClick={() => {
+                  setSlashTrigger(null);
+                  onOpenInstructionsManager();
+                }}
+              >
+                <SlidersHorizontal className="size-3.5" />
+                <span>
+                  {locale === "en" ? "Manage Instructions & Prompts" : "管理指令与模板"}
+                </span>
+              </Button>
+            </div>
+          </PromptInputSuggestions>
+
+          <PromptInputBody>
+            <PromptInputTextarea
+              ref={textareaRef}
+              disabled={isExamLocked}
+              placeholder={
+                isExamLocked
+                  ? "限时测验进行中，交卷后恢复提问..."
+                  : `结合「${sectionLabel}」向全局个人助手提问（输入 / 调用模板，Enter 发送）...`
+              }
+              aria-label="向全局个人助手提问"
+            />
+          </PromptInputBody>
+          <PromptInputFooter>
+            <PromptInputTools>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                data-testid="assistant-manage-instructions-btn"
+                onClick={onOpenInstructionsManager}
+              >
+                <SlidersHorizontal className="size-3" />
+                <span>{locale === "en" ? "Instructions" : "指令与模板"}</span>
+              </Button>
+              <span className="text-xs text-ink-muted">
+                {role === "student"
+                  ? "跨页助手 · 输入 / 唤起模板"
+                  : "跨页连续会话 · 输入 / 唤起模板 · ⌘J 呼出"}
+              </span>
+            </PromptInputTools>
+            <PromptInputSubmit disabled={isExamLocked} />
+          </PromptInputFooter>
+        </PromptInput>
+      </div>
+    );
+  }),
+);
+
+export interface AssistantTurnItemProps {
+  turn: ChatTurn;
+  isLatestAssistant: boolean;
+  isStreaming: boolean;
+  precedingUserPrompt: string;
+  isHighlightedRun: boolean;
+  isExamLocked: boolean;
+  role: WorkspaceRole;
+  latestRunCitations?: readonly AgentCitationItem[];
+  latestTraceSteps?: readonly AgentRunStepItem[];
+  latestResultCards?: readonly AgentResultCard[];
+  latestAgentContext?: AgentContextPayload | null;
+  onSelectSource: (source: AgentSourcePillItem) => void;
+  onCopyReply: (content: string) => void;
+  onEditAndResend: (promptText: string) => void;
+}
+
+export const AssistantTurnItem = memo(function AssistantTurnItem({
+  turn,
+  isLatestAssistant,
+  isStreaming,
+  precedingUserPrompt,
+  isHighlightedRun,
+  isExamLocked,
+  role,
+  latestRunCitations,
+  latestTraceSteps,
+  latestResultCards,
+  latestAgentContext,
+  onSelectSource,
+  onCopyReply,
+  onEditAndResend,
+}: AssistantTurnItemProps) {
+  const showReplyActions =
+    turn.role === "assistant" && Boolean(turn.content.trim()) && !isStreaming;
+
+  const turnSources = useMemo(
+    () =>
+      turn.role === "assistant"
+        ? extractRunSources({
+            citations:
+              turn.citations && turn.citations.length > 0
+                ? turn.citations
+                : isLatestAssistant
+                  ? latestRunCitations
+                  : undefined,
+            steps: isLatestAssistant ? latestTraceSteps : undefined,
+            resultCards: isLatestAssistant ? latestResultCards : undefined,
+            agentContext: isLatestAssistant ? (latestAgentContext ?? null) : null,
+            role,
+          })
+        : [],
+    [
+      isLatestAssistant,
+      latestAgentContext,
+      latestResultCards,
+      latestRunCitations,
+      latestTraceSteps,
+      role,
+      turn.citations,
+      turn.role,
+    ],
+  );
+
+  return (
+    <MessageScrollerItem
+      data-turn-run-id={turn.runId ?? undefined}
+      className={
+        isHighlightedRun
+          ? "rounded-sm ring-2 ring-marker/70 ring-offset-2 ring-offset-paper"
+          : undefined
+      }
+    >
+      <BubbleGroup>
+        <Bubble
+          align={turn.role === "user" ? "end" : "start"}
+          variant={turn.role === "user" ? "secondary" : "tinted"}
+          shape={turn.role === "user" ? "cloud" : "note"}
+        >
+          <BubbleContent>
+            <div>{turn.content || "正在结合当前活页上下文思考..."}</div>
+            {turn.role === "assistant" && turnSources.length > 0 ? (
+              <AgentSourcesBar sources={turnSources} onSelectSource={onSelectSource} />
+            ) : null}
+            {showReplyActions ? (
+              <div
+                className="mt-2 flex flex-wrap items-center gap-1 border-t border-line-soft/70 pt-1.5"
+                data-testid="assistant-reply-actions"
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                  data-testid="assistant-copy-reply-btn"
+                  onClick={() => void onCopyReply(turn.content)}
+                >
+                  <Copy className="size-3" />
+                  <span>复制回复</span>
+                </Button>
+                {precedingUserPrompt ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                    data-testid="assistant-edit-resend-btn"
+                    disabled={isExamLocked}
+                    onClick={() => onEditAndResend(precedingUserPrompt)}
+                  >
+                    <Pencil className="size-3" />
+                    <span>编辑并重发</span>
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+          </BubbleContent>
+        </Bubble>
+      </BubbleGroup>
+    </MessageScrollerItem>
+  );
+});
+
 export function GlobalPersonalAssistant({
   open,
   onClose,
@@ -351,7 +743,6 @@ export function GlobalPersonalAssistant({
     clearUnreadCompletions,
     reportLocalRunState,
   } = useGlobalAssistant();
-  const [draft, setDraft] = useState("");
   const [lastPrompt, setLastPrompt] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">(
@@ -375,10 +766,29 @@ export function GlobalPersonalAssistant({
   const [highlightedRunId, setHighlightedRunId] = useState<string | null>(null);
   const [highlightedActionId, setHighlightedActionId] = useState<string | null>(null);
   const [customTemplates, setCustomTemplates] = useState<AIPromptTemplateItem[]>([]);
-  const [slashTrigger, setSlashTrigger] = useState<PromptInputActiveTrigger | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<AssistantComposerHandle | null>(null);
+  const turnsRef = useRef<ChatTurn[]>(turns);
+  turnsRef.current = turns;
+  const deltaBatcherRef = useRef<KeyedDeltaBatcher | null>(null);
+  const getDeltaBatcher = useCallback((): KeyedDeltaBatcher => {
+    if (!deltaBatcherRef.current) {
+      deltaBatcherRef.current = createKeyedDeltaBatcher((deltasByKey) => {
+        setTurns((prev) => {
+          let changed = false;
+          const next = prev.map((item) => {
+            const chunk = deltasByKey[item.id];
+            if (!chunk) return item;
+            changed = true;
+            return { ...item, content: item.content + chunk };
+          });
+          return changed ? next : prev;
+        });
+      });
+    }
+    return deltaBatcherRef.current;
+  }, []);
   const activeRunIdRef = useRef<string | null>(null);
   const pausedRunIdOnCloseRef = useRef<string | null>(null);
   const activeLastSeqRef = useRef<number>(0);
@@ -402,6 +812,7 @@ export function GlobalPersonalAssistant({
   }, []);
 
   const handleStop = useCallback(() => {
+    deltaBatcherRef.current?.cancel();
     abortRef.current?.abort();
     abortRef.current = null;
     cancelActiveBackendRun();
@@ -426,7 +837,7 @@ export function GlobalPersonalAssistant({
       setRunCitations([]);
       setPendingActions([]);
       setErrorState(null);
-      setDraft("");
+      composerRef.current?.setDraft("");
       setLastPrompt("");
       setInvokingActionId(null);
       setHistoryOpen(false);
@@ -449,9 +860,10 @@ export function GlobalPersonalAssistant({
     });
   }, [pendingActions, reportLocalRunState, sessionId, status]);
 
-  // 组件卸载时中止可能仍在进行的 SSE 流并在持久化模式下触发后端取消
+  // 组件卸载时中止可能仍在进行的 SSE 流、取消未提交帧缓冲并在持久化模式下触发后端取消
   useEffect(() => {
     return () => {
+      deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
       abortRef.current = null;
       const runId = activeRunIdRef.current;
@@ -497,40 +909,6 @@ export function GlobalPersonalAssistant({
     window.addEventListener(AI_CUSTOM_PROMPTS_UPDATED_EVENT, handler);
     return () => window.removeEventListener(AI_CUSTOM_PROMPTS_UPDATED_EVENT, handler);
   }, [loadCustomTemplates]);
-
-  const mergedSlashCommands = useMemo(
-    () => mergeSlashCommands(role, locale, slashTrigger?.query ?? "", customTemplates),
-    [role, locale, slashTrigger?.query, customTemplates],
-  );
-  const customSlashCommands = useMemo(
-    () => mergedSlashCommands.filter((cmd) => cmd.source === "custom"),
-    [mergedSlashCommands],
-  );
-  const builtinSlashCommands = useMemo(
-    () => mergedSlashCommands.filter((cmd) => cmd.source !== "custom"),
-    [mergedSlashCommands],
-  );
-
-  const handleSelectSlashCommand = useCallback(
-    (cmd: SlashCommandItem) => {
-      const tplText = locale === "en" ? cmd.templateEn : cmd.templateZh;
-      if (slashTrigger) {
-        const before = draft.slice(0, slashTrigger.from);
-        const after = draft.slice(slashTrigger.to);
-        setDraft(`${before}${tplText}${after}`);
-      } else {
-        setDraft(tplText);
-      }
-      setSlashTrigger(null);
-      if (cmd.source === "custom" && cmd.templateId && !isSandbox) {
-        void recordAIPromptTemplateUse(cmd.templateId).catch(() => {});
-      }
-      requestAnimationFrame(() => {
-        textareaRef.current?.focus();
-      });
-    },
-    [draft, isSandbox, locale, slashTrigger],
-  );
 
   const handleRequestQuotaExpansion = useCallback(async () => {
     if (isSandbox) {
@@ -595,6 +973,7 @@ export function GlobalPersonalAssistant({
         return;
       }
 
+      deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
       cancelActiveBackendRun();
       const controller = new AbortController();
@@ -614,7 +993,7 @@ export function GlobalPersonalAssistant({
       activeLastSeqRef.current = 0;
 
       const historyForApi = [
-        ...turns.slice(-6).map((t) => ({ role: t.role, content: t.content })),
+        ...turnsRef.current.slice(-6).map((t) => ({ role: t.role, content: t.content })),
         { role: "user" as const, content: prompt },
       ];
 
@@ -628,7 +1007,7 @@ export function GlobalPersonalAssistant({
         userTurn,
         { id: assistantId, role: "assistant", content: "", inputMessage: prompt, createdAt: nowIso },
       ]);
-      setDraft("");
+      composerRef.current?.setDraft("");
       setErrorState(null);
       setStatus("streaming");
 
@@ -740,9 +1119,11 @@ export function GlobalPersonalAssistant({
               activeSessionId: created.session.id,
             });
 
+            const batcher = getDeltaBatcher();
             await streamAgentRunEventsApi(created.run.id, activeLastSeqRef.current, {
               signal: controller.signal,
               onSnapshot: ({ run, pendingActions: snapPending, lastSeq }) => {
+                batcher.flush(assistantId);
                 if (applyRunSnapshotOrSync(run, snapPending, lastSeq)) {
                   hasPartialOutput = true;
                 }
@@ -753,12 +1134,8 @@ export function GlobalPersonalAssistant({
               onDelta: ({ delta }) => {
                 if (delta) {
                   hasPartialOutput = true;
+                  batcher.push(assistantId, delta);
                 }
-                setTurns((prev) =>
-                  prev.map((item) =>
-                    item.id === assistantId ? { ...item, content: item.content + delta } : item,
-                  ),
-                );
               },
               onStep: (step) => {
                 hasPartialOutput = true;
@@ -781,6 +1158,7 @@ export function GlobalPersonalAssistant({
                 }
               },
               onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
+                batcher.flush(assistantId);
                 if (applyRunSnapshotOrSync(run, nextPending, lastSeq)) {
                   hasPartialOutput = true;
                 }
@@ -789,6 +1167,7 @@ export function GlobalPersonalAssistant({
                 }
               },
               onDone: ({ status: doneStatus, lastSeq }) => {
+                batcher.flush(assistantId);
                 if (typeof lastSeq === "number") {
                   activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
                 }
@@ -801,12 +1180,14 @@ export function GlobalPersonalAssistant({
                 }
               },
             });
+            batcher.flush(assistantId);
             activeRunIdRef.current = null;
             if (!terminalErrorStatus) {
               setStatus("ready");
             }
             return;
           } catch (agentErr) {
+            deltaBatcherRef.current?.cancel(assistantId);
             activeRunIdRef.current = null;
             if (agentErr instanceof Error && agentErr.name === "AbortError") {
               setStatus("ready");
@@ -843,6 +1224,7 @@ export function GlobalPersonalAssistant({
           }
         }
 
+        const fallbackBatcher = getDeltaBatcher();
         await streamContextualAIChat({
           messages: historyForApi,
           role,
@@ -852,13 +1234,12 @@ export function GlobalPersonalAssistant({
           ...byokPayload,
           signal: controller.signal,
           onToken: (delta) => {
-            setTurns((prev) =>
-              prev.map((item) =>
-                item.id === assistantId ? { ...item, content: item.content + delta } : item,
-              ),
-            );
+            if (delta) {
+              fallbackBatcher.push(assistantId, delta);
+            }
           },
           onDone: (fullText) => {
+            fallbackBatcher.flush(assistantId);
             if (!fullText.trim()) {
               setTurns((prev) =>
                 prev.map((item) =>
@@ -871,7 +1252,9 @@ export function GlobalPersonalAssistant({
             setStatus("ready");
           },
         });
+        fallbackBatcher.flush(assistantId);
       } catch (err) {
+        deltaBatcherRef.current?.cancel(assistantId);
         if (err instanceof Error && err.name === "AbortError") {
           setStatus("ready");
           return;
@@ -888,6 +1271,7 @@ export function GlobalPersonalAssistant({
     [
       buildAgentContextPayload,
       cancelActiveBackendRun,
+      getDeltaBatcher,
       isExamLocked,
       isSandbox,
       locale,
@@ -895,7 +1279,6 @@ export function GlobalPersonalAssistant({
       role,
       sessionId,
       studentId,
-      turns,
       usePersistentAgent,
       userId,
     ],
@@ -905,7 +1288,7 @@ export function GlobalPersonalAssistant({
   useEffect(() => {
     if (!pendingPrompt || !open) return;
     onConsumePendingPrompt?.(pendingPrompt.id);
-    setDraft(pendingPrompt.prompt);
+    composerRef.current?.setDraft(pendingPrompt.prompt);
     if (pendingPrompt.autoSend) {
       void handleSend(pendingPrompt.prompt);
     }
@@ -913,6 +1296,7 @@ export function GlobalPersonalAssistant({
 
   const resumeRunEventStream = useCallback(
     async (runId: string, afterSeq: number) => {
+      deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -987,18 +1371,18 @@ export function GlobalPersonalAssistant({
         }
       };
 
+      const resumeBatcher = getDeltaBatcher();
       try {
         await streamAgentRunEventsApi(runId, activeLastSeqRef.current, {
           signal: controller.signal,
           onSnapshot: ({ run, pendingActions: snapPending, lastSeq }) => {
+            resumeBatcher.flush(resumeAssistantId);
             syncResumedRun(run, snapPending, lastSeq);
           },
           onDelta: ({ delta }) => {
-            setTurns((prev) =>
-              prev.map((item) =>
-                item.id === resumeAssistantId ? { ...item, content: item.content + delta } : item,
-              ),
-            );
+            if (delta) {
+              resumeBatcher.push(resumeAssistantId, delta);
+            }
           },
           onStep: (step) => {
             if (typeof step.seq === "number") {
@@ -1009,9 +1393,11 @@ export function GlobalPersonalAssistant({
             );
           },
           onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
+            resumeBatcher.flush(resumeAssistantId);
             syncResumedRun(run, nextPending, lastSeq);
           },
           onDone: ({ status: doneStatus, lastSeq }) => {
+            resumeBatcher.flush(resumeAssistantId);
             if (typeof lastSeq === "number") {
               activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
             }
@@ -1024,11 +1410,13 @@ export function GlobalPersonalAssistant({
             }
           },
         });
+        resumeBatcher.flush(resumeAssistantId);
         activeRunIdRef.current = null;
         if (!terminalErrorStatus) {
           setStatus("ready");
         }
       } catch (err) {
+        resumeBatcher.cancel(resumeAssistantId);
         activeRunIdRef.current = null;
         if (err instanceof Error && err.name === "AbortError") {
           setStatus("ready");
@@ -1042,7 +1430,7 @@ export function GlobalPersonalAssistant({
         }
       }
     },
-    [],
+    [getDeltaBatcher],
   );
 
   const loadSessionById = useCallback(
@@ -1051,6 +1439,7 @@ export function GlobalPersonalAssistant({
       focus?: { runId?: string; actionId?: string },
     ) => {
       if (isSandbox) return;
+      deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
       abortRef.current = null;
       pausedRunIdOnCloseRef.current = null;
@@ -1154,6 +1543,7 @@ export function GlobalPersonalAssistant({
       const runningId = activeRunIdRef.current;
       if (runningId && abortRef.current) {
         pausedRunIdOnCloseRef.current = runningId;
+        deltaBatcherRef.current?.cancel();
         abortRef.current.abort();
         abortRef.current = null;
         reportLocalRunState({
@@ -1415,21 +1805,8 @@ export function GlobalPersonalAssistant({
   const handleEditAndResend = useCallback((promptText: string) => {
     const trimmed = promptText.trim();
     if (!trimmed) return;
-    setDraft(trimmed);
-    if (typeof window !== "undefined") {
-      window.requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (el) {
-          el.focus();
-          const len = trimmed.length;
-          try {
-            el.setSelectionRange(len, len);
-          } catch {
-            // 容忍不支持 setSelectionRange 的环境
-          }
-        }
-      });
-    }
+    composerRef.current?.setDraft(trimmed);
+    composerRef.current?.focus(true);
   }, []);
 
   const handleActionStateUpdate = useCallback(
@@ -1467,7 +1844,7 @@ export function GlobalPersonalAssistant({
           typeof payload.prompt === "string" && payload.prompt.trim()
             ? payload.prompt.trim()
             : action.label;
-        setDraft(promptText);
+        composerRef.current?.setDraft(promptText);
         await handleSend(promptText);
         return;
       }
@@ -1644,6 +2021,28 @@ export function GlobalPersonalAssistant({
     [onSelectSource, role, studentId],
   );
 
+  const handleFollowUp = useCallback(
+    (prompt: string) => {
+      composerRef.current?.setDraft(prompt);
+      void handleSend(prompt);
+    },
+    [handleSend],
+  );
+
+  const handleGenUICardAction = useCallback(
+    (card: AgentResultCard, action: AgentResultCardAction) => {
+      void handleCardActionDispatch(card, action);
+    },
+    [handleCardActionDispatch],
+  );
+
+  const handleComposerSubmit = useCallback(
+    (val: string) => {
+      void handleSend(val);
+    },
+    [handleSend],
+  );
+
   const hasInteractiveContent =
     turns.length > 0 ||
     traceSteps.length > 0 ||
@@ -1651,17 +2050,20 @@ export function GlobalPersonalAssistant({
     runCitations.length > 0 ||
     pendingActions.length > 0;
 
-  const currentAgentContext = buildAgentContextPayload();
-  const standaloneSources =
-    turns.length === 0
-      ? extractRunSources({
-          citations: runCitations,
-          steps: traceSteps,
-          resultCards,
-          agentContext: runCitations.length > 0 || resultCards.length > 0 ? currentAgentContext : null,
-          role,
-        })
-      : [];
+  const currentAgentContext = useMemo(() => buildAgentContextPayload(), [buildAgentContextPayload]);
+  const standaloneSources = useMemo(
+    () =>
+      turns.length === 0
+        ? extractRunSources({
+            citations: runCitations,
+            steps: traceSteps,
+            resultCards,
+            agentContext: runCitations.length > 0 || resultCards.length > 0 ? currentAgentContext : null,
+            role,
+          })
+        : [],
+    [currentAgentContext, resultCards, role, runCitations, traceSteps, turns.length],
+  );
 
   const errorKind = errorState ? classifyInlineAIError(errorState) : null;
   const quotaGuidance =
@@ -1954,7 +2356,7 @@ export function GlobalPersonalAssistant({
                   disabled={isExamLocked}
                   className="h-auto whitespace-normal py-1.5 text-left text-xs"
                   onClick={() => {
-                    setDraft(q);
+                    composerRef.current?.setDraft(q);
                     void handleSend(q);
                   }}
                 >
@@ -1993,86 +2395,25 @@ export function GlobalPersonalAssistant({
                         : "";
                     const isHighlightedRun =
                       Boolean(highlightedRunId) && turn.runId === highlightedRunId;
-                    const showReplyActions =
-                      turn.role === "assistant" &&
-                      Boolean(turn.content.trim()) &&
-                      !(isLatestAssistant && status === "streaming");
-                    const turnSources =
-                      turn.role === "assistant"
-                        ? extractRunSources({
-                            citations:
-                              turn.citations && turn.citations.length > 0
-                                ? turn.citations
-                                : isLatestAssistant
-                                  ? runCitations
-                                  : undefined,
-                            steps: isLatestAssistant ? traceSteps : undefined,
-                            resultCards: isLatestAssistant ? resultCards : undefined,
-                            agentContext: isLatestAssistant ? currentAgentContext : null,
-                            role,
-                          })
-                        : [];
 
                     return (
-                      <MessageScrollerItem
+                      <AssistantTurnItem
                         key={turn.id}
-                        data-turn-run-id={turn.runId ?? undefined}
-                        className={
-                          isHighlightedRun
-                            ? "rounded-sm ring-2 ring-marker/70 ring-offset-2 ring-offset-paper"
-                            : undefined
-                        }
-                      >
-                        <BubbleGroup>
-                          <Bubble
-                            align={turn.role === "user" ? "end" : "start"}
-                            variant={turn.role === "user" ? "secondary" : "tinted"}
-                            shape={turn.role === "user" ? "cloud" : "note"}
-                          >
-                            <BubbleContent>
-                              <div>{turn.content || "正在结合当前活页上下文思考..."}</div>
-                              {turn.role === "assistant" && turnSources.length > 0 ? (
-                                <AgentSourcesBar
-                                  sources={turnSources}
-                                  onSelectSource={handleSelectSource}
-                                />
-                              ) : null}
-                              {showReplyActions ? (
-                                <div
-                                  className="mt-2 flex flex-wrap items-center gap-1 border-t border-line-soft/70 pt-1.5"
-                                  data-testid="assistant-reply-actions"
-                                >
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
-                                    data-testid="assistant-copy-reply-btn"
-                                    onClick={() => void handleCopyReply(turn.content)}
-                                  >
-                                    <Copy className="size-3" />
-                                    <span>复制回复</span>
-                                  </Button>
-                                  {precedingUserPrompt ? (
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="sm"
-                                      className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
-                                      data-testid="assistant-edit-resend-btn"
-                                      disabled={isExamLocked}
-                                      onClick={() => handleEditAndResend(precedingUserPrompt)}
-                                    >
-                                      <Pencil className="size-3" />
-                                      <span>编辑并重发</span>
-                                    </Button>
-                                  ) : null}
-                                </div>
-                              ) : null}
-                            </BubbleContent>
-                          </Bubble>
-                        </BubbleGroup>
-                      </MessageScrollerItem>
+                        turn={turn}
+                        isLatestAssistant={isLatestAssistant}
+                        isStreaming={isLatestAssistant && status === "streaming"}
+                        precedingUserPrompt={precedingUserPrompt}
+                        isHighlightedRun={isHighlightedRun}
+                        isExamLocked={isExamLocked}
+                        role={role}
+                        latestRunCitations={isLatestAssistant ? runCitations : undefined}
+                        latestTraceSteps={isLatestAssistant ? traceSteps : undefined}
+                        latestResultCards={isLatestAssistant ? resultCards : undefined}
+                        latestAgentContext={isLatestAssistant ? currentAgentContext : null}
+                        onSelectSource={handleSelectSource}
+                        onCopyReply={handleCopyReply}
+                        onEditAndResend={handleEditAndResend}
+                      />
                     );
                   })}
                 </MessageScrollerContent>
@@ -2090,13 +2431,8 @@ export function GlobalPersonalAssistant({
           <AgentGenUICards
             cards={resultCards}
             invokingActionId={invokingActionId}
-            onFollowUp={(prompt) => {
-              setDraft(prompt);
-              void handleSend(prompt);
-            }}
-            onCardAction={(card, action) => {
-              void handleCardActionDispatch(card, action);
-            }}
+            onFollowUp={handleFollowUp}
+            onCardAction={handleGenUICardAction}
           />
         ) : null}
 
@@ -2290,147 +2626,20 @@ export function GlobalPersonalAssistant({
         ) : null}
       </ScrollCueContainer>
 
-      {/* 底部输入区 */}
-      <div className="border-t border-line-soft bg-paper px-3.5 py-3">
-        <PromptInput
-          value={draft}
-          onValueChange={setDraft}
-          status={status}
-          onStop={handleStop}
-          onSubmit={(val) => void handleSend(val)}
-          triggers={["/"]}
-          onTriggerChange={(t) => setSlashTrigger(t?.char === "/" ? t : null)}
-          stock="paper"
-          seed={`global-prompt-input-${role}`}
-          className="w-full"
-        >
-          <PromptInputSuggestions trigger="/" data-testid="assistant-slash-popover">
-            {customSlashCommands.length > 0 ? (
-              <div className="space-y-0.5 pb-1" data-testid="assistant-slash-my-templates">
-                <div className="px-2.5 py-1 text-xs font-medium text-ink-muted">
-                  {locale === "en" ? "My Templates" : "我的模板"}
-                </div>
-                {customSlashCommands.map((cmd) => (
-                  <PromptInputSuggestion
-                    key={cmd.id}
-                    onSelect={() => handleSelectSlashCommand(cmd)}
-                    data-testid={`slash-cmd-${cmd.id}`}
-                    className="flex-col items-start gap-0.5 rounded-sm py-1.5"
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-semibold text-ink">
-                        {formatSlashCommandDisplay(cmd, locale)}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        {cmd.isPinned ? (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-paper-shade px-1.5 py-0.5 text-xs font-medium text-ink">
-                            <Pin className="size-2.5" />
-                            {locale === "en" ? "Pinned" : "置顶"}
-                          </span>
-                        ) : null}
-                        <span className="text-xs font-medium text-ink">
-                          {locale === "en" ? cmd.labelEn : cmd.labelZh}
-                        </span>
-                      </div>
-                    </div>
-                    <span className="line-clamp-1 text-xs text-ink-muted">
-                      {locale === "en" ? cmd.descriptionEn : cmd.descriptionZh}
-                    </span>
-                  </PromptInputSuggestion>
-                ))}
-              </div>
-            ) : null}
-
-            {builtinSlashCommands.length > 0 ? (
-              <div className="space-y-0.5" data-testid="assistant-slash-builtin-commands">
-                <div className="px-2.5 py-1 text-xs font-medium text-ink-muted">
-                  {locale === "en" ? "Built-in Commands" : "内置指令"}
-                </div>
-                {builtinSlashCommands.map((cmd) => (
-                  <PromptInputSuggestion
-                    key={cmd.id}
-                    onSelect={() => handleSelectSlashCommand(cmd)}
-                    data-testid={`slash-cmd-${cmd.id}`}
-                    className="flex-col items-start gap-0.5 rounded-sm py-1.5"
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-semibold text-ink">
-                        {formatSlashCommandDisplay(cmd, locale)}
-                      </span>
-                      <span className="text-xs font-medium text-ink">
-                        {locale === "en" ? cmd.labelEn : cmd.labelZh}
-                      </span>
-                    </div>
-                    <span className="line-clamp-1 text-xs text-ink-muted">
-                      {locale === "en" ? cmd.descriptionEn : cmd.descriptionZh}
-                    </span>
-                  </PromptInputSuggestion>
-                ))}
-              </div>
-            ) : null}
-
-            {mergedSlashCommands.length === 0 ? (
-              <div className="px-3 py-2 text-xs text-ink-muted">
-                {locale === "en"
-                  ? "No matching slash commands. Create a custom template below."
-                  : "未找到匹配的斜杠指令，可点击下方按钮新建自定义模板。"}
-              </div>
-            ) : null}
-
-            <div className="mt-1 border-t border-line-soft pt-1">
-              <Button
-                type="button"
-                variant="ghost"
-                className="h-auto w-full justify-start gap-1.5 rounded-sm px-2.5 py-1.5 text-left font-sans text-xs font-medium text-ink-you hover:bg-paper-shade/60"
-                data-testid="assistant-slash-manage-btn"
-                onClick={() => {
-                  setSlashTrigger(null);
-                  openInstructionsManager();
-                }}
-              >
-                <SlidersHorizontal className="size-3.5" />
-                <span>
-                  {locale === "en" ? "Manage Instructions & Prompts" : "管理指令与模板"}
-                </span>
-              </Button>
-            </div>
-          </PromptInputSuggestions>
-
-          <PromptInputBody>
-            <PromptInputTextarea
-              ref={textareaRef}
-              disabled={isExamLocked}
-              placeholder={
-                isExamLocked
-                  ? "限时测验进行中，交卷后恢复提问..."
-                  : `结合「${sectionLabel}」向全局个人助手提问（输入 / 调用模板，Enter 发送）...`
-              }
-              aria-label="向全局个人助手提问"
-            />
-          </PromptInputBody>
-          <PromptInputFooter>
-            <PromptInputTools>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
-                data-testid="assistant-manage-instructions-btn"
-                onClick={openInstructionsManager}
-              >
-                <SlidersHorizontal className="size-3" />
-                <span>{locale === "en" ? "Instructions" : "指令与模板"}</span>
-              </Button>
-              <span className="text-xs text-ink-muted">
-                {role === "student"
-                  ? "跨页助手 · 输入 / 唤起模板"
-                  : "跨页连续会话 · 输入 / 唤起模板 · ⌘J 呼出"}
-              </span>
-            </PromptInputTools>
-            <PromptInputSubmit disabled={isExamLocked} />
-          </PromptInputFooter>
-        </PromptInput>
-      </div>
+      {/* 底部输入区：独立 AssistantComposer 隔离击键与斜杠指令态 */}
+      <AssistantComposer
+        ref={composerRef}
+        role={role}
+        locale={locale}
+        sectionLabel={sectionLabel}
+        status={status}
+        isExamLocked={isExamLocked}
+        isSandbox={isSandbox}
+        customTemplates={customTemplates}
+        onSubmitPrompt={handleComposerSubmit}
+        onStop={handleStop}
+        onOpenInstructionsManager={openInstructionsManager}
+      />
     </aside>
   );
 }

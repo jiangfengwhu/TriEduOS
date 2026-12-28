@@ -97,26 +97,33 @@ export interface AssistantPageContext {
 
 export type AssistantContextPatch = Partial<Omit<AssistantPageContext, "role">>;
 
-export interface GlobalAssistantContextValue {
-  open: boolean;
-  hasOpened: boolean;
+export interface GlobalAssistantActionsContextValue {
   setOpen: (next: boolean) => void;
   toggleOpen: () => void;
   openWithPrompt: (prompt: string, options?: { autoSend?: boolean }) => void;
-  pendingPrompt: AssistantPendingPrompt | null;
   consumePendingPrompt: (id: number) => void;
-  pendingFocusTarget: AssistantFocusTarget | null;
   openWithFocusTarget: (target: Omit<AssistantFocusTarget, "id">) => void;
   consumePendingFocusTarget: (id: number) => void;
-  runningCount: number;
-  pendingActionCount: number;
-  unreadCompletionCount: number;
   clearUnreadCompletions: () => void;
   reportLocalRunState: (patch: LocalAssistantRunStatePatch) => void;
-  context: AssistantPageContext;
   setWorkbenchContext: (patch: AssistantContextPatch | null) => void;
   setViewContext: (patch: AssistantContextPatch | null) => void;
 }
+
+export interface GlobalAssistantStateContextValue {
+  open: boolean;
+  hasOpened: boolean;
+  pendingPrompt: AssistantPendingPrompt | null;
+  pendingFocusTarget: AssistantFocusTarget | null;
+  runningCount: number;
+  pendingActionCount: number;
+  unreadCompletionCount: number;
+  context: AssistantPageContext;
+}
+
+export interface GlobalAssistantContextValue
+  extends GlobalAssistantStateContextValue,
+    GlobalAssistantActionsContextValue {}
 
 export function isAssistantNotifiableTerminalStatus(
   status: string,
@@ -200,28 +207,92 @@ const DEFAULT_CONTEXT: AssistantPageContext = {
   locale: "zh-CN",
 };
 
-const NOOP_CONTEXT_VALUE: GlobalAssistantContextValue = {
-  open: false,
-  hasOpened: false,
+const NOOP_ACTIONS_VALUE: GlobalAssistantActionsContextValue = {
   setOpen: () => {},
   toggleOpen: () => {},
   openWithPrompt: () => {},
-  pendingPrompt: null,
   consumePendingPrompt: () => {},
-  pendingFocusTarget: null,
   openWithFocusTarget: () => {},
   consumePendingFocusTarget: () => {},
-  runningCount: 0,
-  pendingActionCount: 0,
-  unreadCompletionCount: 0,
   clearUnreadCompletions: () => {},
   reportLocalRunState: () => {},
-  context: DEFAULT_CONTEXT,
   setWorkbenchContext: () => {},
   setViewContext: () => {},
 };
 
-const GlobalAssistantContext = createContext<GlobalAssistantContextValue>(NOOP_CONTEXT_VALUE);
+const NOOP_STATE_VALUE: GlobalAssistantStateContextValue = {
+  open: false,
+  hasOpened: false,
+  pendingPrompt: null,
+  pendingFocusTarget: null,
+  runningCount: 0,
+  pendingActionCount: 0,
+  unreadCompletionCount: 0,
+  context: DEFAULT_CONTEXT,
+};
+
+export const GlobalAssistantActionsContext =
+  createContext<GlobalAssistantActionsContextValue>(NOOP_ACTIONS_VALUE);
+
+export const GlobalAssistantStateContext =
+  createContext<GlobalAssistantStateContextValue>(NOOP_STATE_VALUE);
+
+export const GlobalAssistantExamLockContext = createContext<boolean>(false);
+
+function areFocusedEntitiesShallowEqual(
+  a?: readonly AgentFocusedEntity[],
+  b?: readonly AgentFocusedEntity[],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left.type !== right.type || left.id !== right.id || left.label !== right.label) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areStringListsShallowEqual(
+  a?: readonly string[],
+  b?: readonly string[],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * 浅比较两个页面上下文补丁是否语义等价，避免重复写入等价对象触发状态扇出。
+ */
+export function areAssistantContextPatchesShallowEqual(
+  prev: AssistantContextPatch | null,
+  next: AssistantContextPatch | null,
+): boolean {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  const prevKeys = Object.keys(prev) as Array<keyof AssistantContextPatch>;
+  const nextKeys = Object.keys(next) as Array<keyof AssistantContextPatch>;
+  if (prevKeys.length !== nextKeys.length) return false;
+  for (const key of prevKeys) {
+    if (!Object.prototype.hasOwnProperty.call(next, key)) return false;
+    if (key === "entities") {
+      if (!areFocusedEntitiesShallowEqual(prev.entities, next.entities)) return false;
+      continue;
+    }
+    if (key === "quickPrompts") {
+      if (!areStringListsShallowEqual(prev.quickPrompts, next.quickPrompts)) return false;
+      continue;
+    }
+    if (!Object.is(prev[key], next[key])) return false;
+  }
+  return true;
+}
 
 export function openGlobalAssistant(options?: OpenGlobalAssistantOptions): void {
   if (typeof window === "undefined") return;
@@ -602,68 +673,113 @@ export function GlobalAssistantProvider({
     };
   }, [hasBackgroundWork, isSandbox, open, stopBackgroundPolling, syncBackgroundStatus, userId]);
 
-  const value = useMemo<GlobalAssistantContextValue>(
+  const setWorkbenchContext = useCallback((patch: AssistantContextPatch | null) => {
+    setWorkbenchPatch((prev) => (areAssistantContextPatchesShallowEqual(prev, patch) ? prev : patch));
+  }, []);
+
+  const setViewContext = useCallback((patch: AssistantContextPatch | null) => {
+    setViewPatch((prev) => (areAssistantContextPatchesShallowEqual(prev, patch) ? prev : patch));
+  }, []);
+
+  const actionsValue = useMemo<GlobalAssistantActionsContextValue>(
     () => ({
-      open,
-      hasOpened,
       setOpen,
       toggleOpen,
       openWithPrompt,
-      pendingPrompt,
       consumePendingPrompt,
-      pendingFocusTarget,
       openWithFocusTarget,
       consumePendingFocusTarget,
-      runningCount,
-      pendingActionCount,
-      unreadCompletionCount,
       clearUnreadCompletions,
       reportLocalRunState,
-      context,
-      setWorkbenchContext: setWorkbenchPatch,
-      setViewContext: setViewPatch,
+      setWorkbenchContext,
+      setViewContext,
     }),
     [
       clearUnreadCompletions,
       consumePendingFocusTarget,
       consumePendingPrompt,
+      openWithFocusTarget,
+      openWithPrompt,
+      reportLocalRunState,
+      setOpen,
+      setViewContext,
+      setWorkbenchContext,
+      toggleOpen,
+    ],
+  );
+
+  const stateValue = useMemo<GlobalAssistantStateContextValue>(
+    () => ({
+      open,
+      hasOpened,
+      pendingPrompt,
+      pendingFocusTarget,
+      runningCount,
+      pendingActionCount,
+      unreadCompletionCount,
+      context,
+    }),
+    [
       context,
       hasOpened,
       open,
-      openWithFocusTarget,
-      openWithPrompt,
       pendingActionCount,
       pendingFocusTarget,
       pendingPrompt,
-      reportLocalRunState,
       runningCount,
-      setOpen,
-      toggleOpen,
       unreadCompletionCount,
     ],
   );
 
+  const isExamLocked = Boolean(context.isExamLocked);
+
   return (
-    <GlobalAssistantContext.Provider value={value}>
-      {children}
-    </GlobalAssistantContext.Provider>
+    <GlobalAssistantActionsContext.Provider value={actionsValue}>
+      <GlobalAssistantStateContext.Provider value={stateValue}>
+        <GlobalAssistantExamLockContext.Provider value={isExamLocked}>
+          {children}
+        </GlobalAssistantExamLockContext.Provider>
+      </GlobalAssistantStateContext.Provider>
+    </GlobalAssistantActionsContext.Provider>
   );
 }
 
+export function useGlobalAssistantActions(): GlobalAssistantActionsContextValue {
+  return useContext(GlobalAssistantActionsContext);
+}
+
+export function useGlobalAssistantState(): GlobalAssistantStateContextValue {
+  return useContext(GlobalAssistantStateContext);
+}
+
+export function useGlobalAssistantExamLocked(): boolean {
+  return useContext(GlobalAssistantExamLockContext);
+}
+
 export function useGlobalAssistant(): GlobalAssistantContextValue {
-  return useContext(GlobalAssistantContext);
+  const state = useGlobalAssistantState();
+  const actions = useGlobalAssistantActions();
+  return useMemo(
+    () => ({
+      ...state,
+      ...actions,
+    }),
+    [actions, state],
+  );
 }
 
 /**
  * 在工作台或业务子视图中同步当前页面业务上下文到全局个人助手。
  * - scope="workbench"：工作台级持久上下文（如当前选中班级、子女、通用卡片调度回调）
  * - scope="view"：子视图级细粒度上下文（如当前打开的作业、考试锁状态、特定提示词），卸载时自动清理
+ *
+ * 仅订阅引用稳定的动作注册 Context，不因助手开关或后台轮询计数变化触发业务组件重渲染。
  */
 export function useRegisterAssistantContext(
   patch: AssistantContextPatch | null,
   scope: "workbench" | "view" = "view",
 ): void {
-  const { setWorkbenchContext, setViewContext } = useGlobalAssistant();
+  const { setWorkbenchContext, setViewContext } = useGlobalAssistantActions();
   const setter = scope === "workbench" ? setWorkbenchContext : setViewContext;
 
   useEffect(() => {

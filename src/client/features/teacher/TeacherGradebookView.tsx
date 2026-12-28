@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, FilePenLine, Loader2, Send, Upload } from "lucide-react";
 import type {
   GradebookResponse,
@@ -58,6 +58,7 @@ import {
 } from "@/components/ui/table";
 import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
+import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
 import {
   LooseleafSectionSkeleton,
   useSandboxWriteGuard,
@@ -337,6 +338,243 @@ const CHART_CONFIG: ChartConfig = {
   count: { label: "人数", color: "var(--ll-ink-you)" },
 };
 
+interface GradebookCellProps {
+  studentId: string;
+  studentName: string;
+  assignmentId: string;
+  assignmentTitleZh: string;
+  cell: GradebookCellSnapshot | undefined;
+  isSaving: boolean;
+  isEditing: boolean;
+  activeClassId?: string;
+  onStartEdit: (cellKey: string) => void;
+  onCancelEdit: () => void;
+  onCommitEdit: (studentId: string, assignmentId: string, raw: string) => Promise<void>;
+  onOpenGradingCell?: (assignmentId: string, studentId: string, classId?: string) => void;
+}
+
+const GradebookCell = memo(function GradebookCell({
+  studentId,
+  studentName,
+  assignmentId,
+  assignmentTitleZh,
+  cell,
+  isSaving,
+  isEditing,
+  activeClassId,
+  onStartEdit,
+  onCancelEdit,
+  onCommitEdit,
+  onOpenGradingCell,
+}: GradebookCellProps) {
+  const cellKey = makeGradebookCellKey(studentId, assignmentId);
+  const [draftValue, setDraftValue] = useState("");
+  const skipBlurCommitRef = useRef(false);
+
+  const getInitialDraftValue = useCallback(() => {
+    if (cell?.status === "excused") return "EX";
+    if (cell?.score !== null && cell?.score !== undefined) return String(cell.score);
+    return "";
+  }, [cell?.score, cell?.status]);
+
+  useEffect(() => {
+    if (isEditing) {
+      skipBlurCommitRef.current = false;
+      setDraftValue(getInitialDraftValue());
+    }
+  }, [isEditing, getInitialDraftValue]);
+
+  return (
+    <TableCell
+      data-cell-key={cellKey}
+      data-saving={isSaving ? "true" : undefined}
+      className="text-center tabular-nums"
+    >
+      {isEditing ? (
+        <Input
+          autoFocus
+          value={draftValue}
+          onChange={(e) => setDraftValue(e.target.value)}
+          onBlur={() => {
+            if (skipBlurCommitRef.current) {
+              skipBlurCommitRef.current = false;
+              return;
+            }
+            void onCommitEdit(studentId, assignmentId, draftValue);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              skipBlurCommitRef.current = true;
+              void onCommitEdit(studentId, assignmentId, draftValue);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              skipBlurCommitRef.current = true;
+              onCancelEdit();
+            }
+          }}
+          className="mx-auto h-7 w-16 text-center font-mono text-xs tabular-nums"
+        />
+      ) : (
+        <div className="inline-flex items-center justify-center gap-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            aria-busy={isSaving}
+            onClick={() => {
+              skipBlurCommitRef.current = false;
+              setDraftValue(getInitialDraftValue());
+              onStartEdit(cellKey);
+            }}
+            className={`h-auto min-w-12 justify-center gap-1 rounded-sm px-2 py-1 font-sans text-sm font-normal hover:bg-paper-shade ${
+              isSaving ? "opacity-80" : ""
+            }`}
+          >
+            {cell?.status === "excused" ? (
+              <Stamp
+                text="EX"
+                shape="rect"
+                ink="ink-you"
+                w={36}
+                h={20}
+                seed={`ex-${studentId}-${assignmentId}`}
+              />
+            ) : cell?.score !== null && cell?.score !== undefined ? (
+              <>
+                <span className="font-mono font-bold text-ink">{cell.score}</span>
+                {cell.isDraftGrade ? (
+                  <Stamp
+                    text="草稿"
+                    shape="rect"
+                    ink="red"
+                    w={38}
+                    h={18}
+                    seed={`dr-${studentId}-${assignmentId}`}
+                  />
+                ) : null}
+              </>
+            ) : (
+              <span className="text-ink-muted">--</span>
+            )}
+            {isSaving ? (
+              <Loader2 className="size-3 animate-spin text-ink-muted" aria-label="单元格保存中" />
+            ) : null}
+          </Button>
+          {onOpenGradingCell ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              title="查看并红笔批改该生答卷"
+              aria-label={`查看 ${studentName} 的《${assignmentTitleZh}》批改卷面`}
+              data-testid={`gradebook-open-paper-${studentId}-${assignmentId}`}
+              onClick={() => onOpenGradingCell(assignmentId, studentId, activeClassId)}
+              className="size-7 rounded-sm p-1 text-ink-muted hover:bg-paper-shade hover:text-red"
+            >
+              <FilePenLine className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
+      )}
+    </TableCell>
+  );
+});
+
+interface GradebookRowProps {
+  student: GradebookStudentRow;
+  assignments: GradebookResponse["assignments"];
+  activeClassId?: string;
+  activeEditingAssignmentId: string | null;
+  savingAssignmentMap?: Record<string, boolean>;
+  onStartEdit: (cellKey: string) => void;
+  onCancelEdit: () => void;
+  onCommitEdit: (studentId: string, assignmentId: string, raw: string) => Promise<void>;
+  onOpenGradingCell?: (assignmentId: string, studentId: string, classId?: string) => void;
+}
+
+const GradebookRow = memo(function GradebookRow({
+  student,
+  assignments,
+  activeClassId,
+  activeEditingAssignmentId,
+  savingAssignmentMap,
+  onStartEdit,
+  onCancelEdit,
+  onCommitEdit,
+  onOpenGradingCell,
+}: GradebookRowProps) {
+  const avg = useMemo(() => {
+    let sum = 0;
+    let count = 0;
+    for (const asg of assignments) {
+      const score = student.scores[asg.id]?.score;
+      if (typeof score === "number") {
+        sum += score;
+        count += 1;
+      }
+    }
+    return count > 0 ? sum / count : null;
+  }, [assignments, student.scores]);
+
+  return (
+    <TableRow>
+      <TableCell className="sticky left-0 z-10 bg-paper font-hand font-bold text-ink">
+        {student.displayName}
+      </TableCell>
+      {assignments.map((asg) => (
+        <GradebookCell
+          key={asg.id}
+          studentId={student.studentId}
+          studentName={student.displayName}
+          assignmentId={asg.id}
+          assignmentTitleZh={asg.titleZh}
+          cell={student.scores[asg.id]}
+          isSaving={Boolean(savingAssignmentMap?.[asg.id])}
+          isEditing={activeEditingAssignmentId === asg.id}
+          activeClassId={activeClassId}
+          onStartEdit={onStartEdit}
+          onCancelEdit={onCancelEdit}
+          onCommitEdit={onCommitEdit}
+          onOpenGradingCell={onOpenGradingCell}
+        />
+      ))}
+      <TableCell className="text-right font-mono font-bold tabular-nums text-ink">
+        {avg !== null ? avg.toFixed(1) : "--"}
+      </TableCell>
+    </TableRow>
+  );
+});
+
+interface GradebookDistributionCardProps {
+  distributionData: Array<{ band: string; count: number }>;
+}
+
+const GradebookDistributionCard = memo(function GradebookDistributionCard({
+  distributionData,
+}: GradebookDistributionCardProps) {
+  return (
+    <IndexCard seed="gradebook-dist-card" hole className="h-full">
+      <IndexCardHeader>
+        <IndexCardTitle className="font-hand text-lg font-bold text-ink">
+          班级成绩分布纸墨图
+        </IndexCardTitle>
+      </IndexCardHeader>
+      <IndexCardContent>
+        <ChartContainer config={CHART_CONFIG} className="h-56 w-full">
+          <BarChart
+            data={distributionData}
+            xKey="band"
+            series={["count"]}
+            showValues
+            showGrid
+            label="班级成绩分数段分布"
+          />
+        </ChartContainer>
+      </IndexCardContent>
+    </IndexCard>
+  );
+});
+
 export function TeacherGradebookView({
   classes,
   selectedClassId,
@@ -352,11 +590,7 @@ export function TeacherGradebookView({
   const [loading, setLoading] = useState(false);
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
   const [savingCellKeys, setSavingCellKeys] = useState<Record<string, boolean>>({});
-  const [editingCell, setEditingCell] = useState<{
-    studentId: string;
-    assignmentId: string;
-    value: string;
-  } | null>(null);
+  const [activeCellKey, setActiveCellKey] = useState<string | null>(null);
 
   const gradebookRef = useRef<GradebookResponse | null>(null);
   const loadSeqRef = useRef(0);
@@ -364,7 +598,14 @@ export function TeacherGradebookView({
   const pendingOptimisticCellsRef = useRef<
     Map<string, { classId: string; studentId: string; assignmentId: string; cell: GradebookCellSnapshot }>
   >(new Map());
-  const skipBlurCommitRef = useRef(false);
+  const releaseAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      releaseAbortRef.current?.abort();
+      releaseAbortRef.current = null;
+    };
+  }, []);
 
   const updateGradebookState = useCallback(
     (updater: (prev: GradebookResponse | null) => GradebookResponse | null) => {
@@ -423,7 +664,7 @@ export function TeacherGradebookView({
 
   useEffect(() => {
     if (activeClass?.id) {
-      setEditingCell(null);
+      setActiveCellKey(null);
       void loadGradebook(activeClass.id);
     }
   }, [activeClass?.id, loadGradebook]);
@@ -459,9 +700,47 @@ export function TeacherGradebookView({
     return buckets;
   }, [gradebook]);
 
+  const savingByStudentMap = useMemo(() => {
+    const map = new Map<string, Record<string, boolean>>();
+    const allKeys = new Set<string>(Object.keys(savingCellKeys));
+    if (savingCellKey) allKeys.add(savingCellKey);
+    for (const key of allKeys) {
+      if (key !== savingCellKey && !savingCellKeys[key]) continue;
+      const sepIdx = key.indexOf(":");
+      if (sepIdx <= 0) continue;
+      const stuId = key.slice(0, sepIdx);
+      const asgId = key.slice(sepIdx + 1);
+      const existing = map.get(stuId);
+      if (existing) {
+        existing[asgId] = true;
+      } else {
+        map.set(stuId, { [asgId]: true });
+      }
+    }
+    return map;
+  }, [savingCellKey, savingCellKeys]);
+
+  const activeCellCoords = useMemo(() => {
+    if (!activeCellKey) return null;
+    const sepIdx = activeCellKey.indexOf(":");
+    if (sepIdx <= 0) return null;
+    return {
+      studentId: activeCellKey.slice(0, sepIdx),
+      assignmentId: activeCellKey.slice(sepIdx + 1),
+    };
+  }, [activeCellKey]);
+
+  const handleStartCellEdit = useCallback((cellKey: string) => {
+    setActiveCellKey(cellKey);
+  }, []);
+
+  const handleCancelCellEdit = useCallback(() => {
+    setActiveCellKey(null);
+  }, []);
+
   const commitCellEdit = useCallback(
     async (studentId: string, assignmentId: string, raw: string) => {
-      setEditingCell(null);
+      setActiveCellKey(null);
       if (!activeClass || !gradebookRef.current) return;
       const trimmed = raw.trim().toUpperCase();
       if (!trimmed) return;
@@ -508,19 +787,58 @@ export function TeacherGradebookView({
 
   const handleReleaseAllDrafts = async () => {
     if (!guardWrite("一键发布全部草稿成绩")) return;
-    try {
-      const targets =
-        draftAssignmentIds.length > 0
-          ? draftAssignmentIds
-          : (gradebook?.assignments ?? []).slice(0, 1).map((a) => a.id);
-      for (const id of targets) {
-        await releaseAssignmentGrades(id);
-      }
-      toast.success(`已正式发布 ${targets.length} 份作业的草稿成绩`);
+    const targets =
+      draftAssignmentIds.length > 0
+        ? draftAssignmentIds
+        : (gradebook?.assignments ?? []).slice(0, 1).map((a) => a.id);
+    if (targets.length === 0) {
+      toast.info("当前没有可发布的草稿成绩");
       setReleaseDialogOpen(false);
-      if (activeClass?.id) await loadGradebook(activeClass.id, { silent: true });
+      return;
+    }
+
+    releaseAbortRef.current?.abort();
+    const controller = new AbortController();
+    releaseAbortRef.current = controller;
+
+    try {
+      const results = await runWithConcurrency(
+        targets,
+        (id, _idx, signal) => releaseAssignmentGrades(id, signal),
+        { concurrency: 4, signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+
+      let succeeded = 0;
+      let failed = 0;
+      for (const entry of results) {
+        if (entry.status === "fulfilled") {
+          succeeded += 1;
+        } else if (!isAbortError(entry.reason)) {
+          failed += 1;
+        }
+      }
+
+      if (succeeded > 0 && failed === 0) {
+        toast.success(`已正式发布 ${succeeded} 份作业的草稿成绩`);
+        setReleaseDialogOpen(false);
+      } else if (succeeded > 0 && failed > 0) {
+        toast.warning(`已发布 ${succeeded} 份作业成绩，另有 ${failed} 份发布失败，请稍后重试`);
+        setReleaseDialogOpen(false);
+      } else {
+        toast.error(`发布成绩失败（共 ${failed || targets.length} 份未成功）`);
+      }
+
+      if (succeeded > 0 && activeClass?.id) {
+        await loadGradebook(activeClass.id, { silent: true });
+      }
     } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) return;
       toast.error(err instanceof Error ? err.message : "发布成绩失败");
+    } finally {
+      if (releaseAbortRef.current === controller) {
+        releaseAbortRef.current = null;
+      }
     }
   };
 
@@ -652,127 +970,24 @@ export function TeacherGradebookView({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {gradebook.students.map((stu) => {
-                  const vals = gradebook.assignments
-                    .map((a) => stu.scores[a.id]?.score)
-                    .filter((v): v is number => typeof v === "number");
-                  const avg = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-                  return (
-                    <TableRow key={stu.studentId}>
-                      <TableCell className="sticky left-0 z-10 bg-paper font-hand font-bold text-ink">
-                        {stu.displayName}
-                      </TableCell>
-                      {gradebook.assignments.map((asg) => {
-                        const cell = stu.scores[asg.id];
-                        const cellKey = makeGradebookCellKey(stu.studentId, asg.id);
-                        const isSaving =
-                          savingCellKey === cellKey || Boolean(savingCellKeys[cellKey]);
-                        const isEditing =
-                          editingCell?.studentId === stu.studentId &&
-                          editingCell?.assignmentId === asg.id;
-                        return (
-                          <TableCell
-                            key={asg.id}
-                            data-cell-key={cellKey}
-                            data-saving={isSaving ? "true" : undefined}
-                            className="text-center tabular-nums"
-                          >
-                            {isEditing ? (
-                              <Input
-                                autoFocus
-                                value={editingCell.value}
-                                onChange={(e) =>
-                                  setEditingCell({ ...editingCell, value: e.target.value })
-                                }
-                                onBlur={() => {
-                                  if (skipBlurCommitRef.current) {
-                                    skipBlurCommitRef.current = false;
-                                    return;
-                                  }
-                                  void commitCellEdit(stu.studentId, asg.id, editingCell.value);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    skipBlurCommitRef.current = true;
-                                    void commitCellEdit(stu.studentId, asg.id, editingCell.value);
-                                  } else if (e.key === "Escape") {
-                                    e.preventDefault();
-                                    skipBlurCommitRef.current = true;
-                                    setEditingCell(null);
-                                  }
-                                }}
-                                className="mx-auto h-7 w-16 text-center font-mono text-xs tabular-nums"
-                              />
-                            ) : (
-                              <div className="inline-flex items-center justify-center gap-0.5">
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  aria-busy={isSaving}
-                                  onClick={() => {
-                                    skipBlurCommitRef.current = false;
-                                    setEditingCell({
-                                      studentId: stu.studentId,
-                                      assignmentId: asg.id,
-                                      value:
-                                        cell?.status === "excused"
-                                          ? "EX"
-                                          : cell?.score !== null && cell?.score !== undefined
-                                            ? String(cell.score)
-                                            : "",
-                                    });
-                                  }}
-                                  className={`h-auto min-w-12 justify-center gap-1 rounded-sm px-2 py-1 font-sans text-sm font-normal hover:bg-paper-shade ${
-                                    isSaving ? "opacity-80" : ""
-                                  }`}
-                                >
-                                  {cell?.status === "excused" ? (
-                                    <Stamp text="EX" shape="rect" ink="ink-you" w={36} h={20} seed={`ex-${stu.studentId}-${asg.id}`} />
-                                  ) : cell?.score !== null && cell?.score !== undefined ? (
-                                    <>
-                                      <span className="font-mono font-bold text-ink">{cell.score}</span>
-                                      {cell.isDraftGrade ? (
-                                        <Stamp text="草稿" shape="rect" ink="red" w={38} h={18} seed={`dr-${stu.studentId}-${asg.id}`} />
-                                      ) : null}
-                                    </>
-                                  ) : (
-                                    <span className="text-ink-muted">--</span>
-                                  )}
-                                  {isSaving ? (
-                                    <Loader2
-                                      className="size-3 animate-spin text-ink-muted"
-                                      aria-label="单元格保存中"
-                                    />
-                                  ) : null}
-                                </Button>
-                                {onOpenGradingCell ? (
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon-sm"
-                                    title="查看并红笔批改该生答卷"
-                                    aria-label={`查看 ${stu.displayName} 的《${asg.titleZh}》批改卷面`}
-                                    data-testid={`gradebook-open-paper-${stu.studentId}-${asg.id}`}
-                                    onClick={() =>
-                                      onOpenGradingCell(asg.id, stu.studentId, activeClass?.id)
-                                    }
-                                    className="size-7 rounded-sm p-1 text-ink-muted hover:bg-paper-shade hover:text-red"
-                                  >
-                                    <FilePenLine className="size-3.5" />
-                                  </Button>
-                                ) : null}
-                              </div>
-                            )}
-                          </TableCell>
-                        );
-                      })}
-                      <TableCell className="text-right font-mono font-bold tabular-nums text-ink">
-                        {avg !== null ? avg.toFixed(1) : "--"}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
+                {gradebook.students.map((stu) => (
+                  <GradebookRow
+                    key={stu.studentId}
+                    student={stu}
+                    assignments={gradebook.assignments}
+                    activeClassId={activeClass?.id}
+                    activeEditingAssignmentId={
+                      activeCellCoords?.studentId === stu.studentId
+                        ? activeCellCoords.assignmentId
+                        : null
+                    }
+                    savingAssignmentMap={savingByStudentMap.get(stu.studentId)}
+                    onStartEdit={handleStartCellEdit}
+                    onCancelEdit={handleCancelCellEdit}
+                    onCommitEdit={commitCellEdit}
+                    onOpenGradingCell={onOpenGradingCell}
+                  />
+                ))}
               </TableBody>
             </Table>
           </ScrollCueContainer>
@@ -782,25 +997,7 @@ export function TeacherGradebookView({
       {/* 成绩分布纸墨图表 + 薄弱知识点分析卡 */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
-          <IndexCard seed="gradebook-dist-card" hole className="h-full">
-            <IndexCardHeader>
-              <IndexCardTitle className="font-hand text-lg font-bold text-ink">
-                班级成绩分布纸墨图
-              </IndexCardTitle>
-            </IndexCardHeader>
-            <IndexCardContent>
-              <ChartContainer config={CHART_CONFIG} className="h-56 w-full">
-                <BarChart
-                  data={distributionData}
-                  xKey="band"
-                  series={["count"]}
-                  showValues
-                  showGrid
-                  label="班级成绩分数段分布"
-                />
-              </ChartContainer>
-            </IndexCardContent>
-          </IndexCard>
+          <GradebookDistributionCard distributionData={distributionData} />
         </div>
 
         <div className="lg:col-span-5">

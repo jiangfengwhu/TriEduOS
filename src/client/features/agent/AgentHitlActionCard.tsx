@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -231,7 +231,101 @@ export function dispatchHitlWorkspaceRefresh(action: AgentPendingActionItem): vo
   );
 }
 
-export function AgentHitlActionCard({
+const hitlExpiryClockListeners = new Set<() => void>();
+let hitlExpiryClockNowMs = Date.now();
+let hitlExpiryClockTimer: ReturnType<typeof setInterval> | null = null;
+
+function ensureHitlExpiryClockRunning(): void {
+  if (hitlExpiryClockTimer !== null) return;
+  hitlExpiryClockNowMs = Date.now();
+  hitlExpiryClockTimer = setInterval(() => {
+    hitlExpiryClockNowMs = Date.now();
+    for (const listener of hitlExpiryClockListeners) {
+      listener();
+    }
+  }, 1000);
+}
+
+function stopHitlExpiryClockIfIdle(): void {
+  if (hitlExpiryClockListeners.size === 0 && hitlExpiryClockTimer !== null) {
+    clearInterval(hitlExpiryClockTimer);
+    hitlExpiryClockTimer = null;
+  }
+}
+
+/**
+ * 订阅全局共享 1Hz 审批倒计时时钟：仅在存在活跃订阅者时运行唯一 setInterval，归零后自动停止。
+ */
+export function subscribeHitlExpiryClock(listener: () => void): () => void {
+  hitlExpiryClockListeners.add(listener);
+  ensureHitlExpiryClockRunning();
+  return () => {
+    hitlExpiryClockListeners.delete(listener);
+    stopHitlExpiryClockIfIdle();
+  };
+}
+
+export function getHitlExpiryClockNowMs(): number {
+  return hitlExpiryClockListeners.size > 0 ? hitlExpiryClockNowMs : Date.now();
+}
+
+export function getHitlExpiryClockSubscriberCount(): number {
+  return hitlExpiryClockListeners.size;
+}
+
+export interface HitlExpiryBadgeProps {
+  expiresAt: string;
+  onExpire: () => void;
+}
+
+export const HitlExpiryBadge = memo(function HitlExpiryBadge({
+  expiresAt,
+  onExpire,
+}: HitlExpiryBadgeProps) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const expiredNotifiedRef = useRef(false);
+
+  useEffect(() => {
+    expiredNotifiedRef.current = false;
+    setNowMs(Date.now());
+  }, [expiresAt]);
+
+  const expiryState = useMemo(
+    () => formatHitlExpiryCountdown(expiresAt, nowMs),
+    [expiresAt, nowMs],
+  );
+
+  const hasActiveCountdown = Boolean(expiryState.label) && !expiryState.isExpired;
+
+  useEffect(() => {
+    if (!hasActiveCountdown) return;
+    return subscribeHitlExpiryClock(() => {
+      setNowMs(getHitlExpiryClockNowMs());
+    });
+  }, [hasActiveCountdown]);
+
+  useEffect(() => {
+    if (expiryState.isExpired && !expiredNotifiedRef.current) {
+      expiredNotifiedRef.current = true;
+      onExpire();
+    }
+  }, [expiryState.isExpired, onExpire]);
+
+  if (!expiryState.label) return null;
+
+  return (
+    <Badge
+      variant="outline"
+      data-testid="hitl-expiry-badge"
+      className={`gap-1 text-xs ${expiryState.isExpired ? "border-red text-red" : "text-ink-muted"}`}
+    >
+      <Clock className="size-3" />
+      <span>{expiryState.label}</span>
+    </Badge>
+  );
+});
+
+export const AgentHitlActionCard = memo(function AgentHitlActionCard({
   action,
   role,
   locale = "zh-CN",
@@ -242,7 +336,6 @@ export function AgentHitlActionCard({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [readonlyOpen, setReadonlyOpen] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [tagDrafts, setTagDrafts] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
@@ -273,20 +366,19 @@ export function AgentHitlActionCard({
   const isPending = action.status === "pending";
   const isHighRisk = action.riskLevel === "high_risk";
 
-  useEffect(() => {
-    if (!isPending || !action.expiresAt) return;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isPending, action.expiresAt]);
-
-  const expiryState = useMemo(
-    () => formatHitlExpiryCountdown(action.expiresAt, nowMs),
-    [action.expiresAt, nowMs],
+  const [clockExpired, setClockExpired] = useState(
+    () => isPending && formatHitlExpiryCountdown(action.expiresAt).isExpired,
   );
-  const isExpired = action.status === "expired" || (isPending && expiryState.isExpired);
+
+  useEffect(() => {
+    setClockExpired(isPending && formatHitlExpiryCountdown(action.expiresAt).isExpired);
+  }, [action.id, action.expiresAt, isPending]);
+
+  const handleExpiryReached = useCallback(() => {
+    setClockExpired(true);
+  }, []);
+
+  const isExpired = action.status === "expired" || (isPending && clockExpired);
 
   const editableFieldNames = useMemo(
     () => new Set(editableFields.map((f) => f.name)),
@@ -878,15 +970,11 @@ export function AgentHitlActionCard({
             <Badge variant="outline" className="text-xs">
               {isExpired ? STATUS_LABELS.expired : (STATUS_LABELS[action.status] ?? action.status)}
             </Badge>
-            {isPending && expiryState.label ? (
-              <Badge
-                variant="outline"
-                data-testid="hitl-expiry-badge"
-                className={`gap-1 text-xs ${isExpired ? "border-red text-red" : "text-ink-muted"}`}
-              >
-                <Clock className="size-3" />
-                <span>{expiryState.label}</span>
-              </Badge>
+            {isPending && action.expiresAt ? (
+              <HitlExpiryBadge
+                expiresAt={action.expiresAt}
+                onExpire={handleExpiryReached}
+              />
             ) : null}
           </div>
           {action.summary ? <p className="text-sm text-ink-soft">{action.summary}</p> : null}
@@ -1072,4 +1160,4 @@ export function AgentHitlActionCard({
       </AlertDialog>
     </Paper>
   );
-}
+});

@@ -1719,10 +1719,11 @@ export function releaseAssignmentAnswers(
 
 export function releaseAssignmentGrades(
   assignmentId: string,
+  signal?: AbortSignal,
 ): Promise<ReleaseAssignmentGradesResponse> {
   return requestJson<ReleaseAssignmentGradesResponse>(
     `/assignments/${encodeURIComponent(assignmentId)}/release-grades`,
-    { method: "POST" },
+    { method: "POST", signal },
   );
 }
 
@@ -1843,12 +1844,14 @@ export function listAssignmentSubmissions(
 export function requestAIGradeSuggestion(
   submissionId: string,
   payload: AIRequestProviderConfig,
+  signal?: AbortSignal,
 ): Promise<{ suggestion: AIGradeSuggestion }> {
   return requestJson<{ suggestion: AIGradeSuggestion }>(
     `/submissions/${encodeURIComponent(submissionId)}/ai-grade`,
     {
       method: "POST",
       body: JSON.stringify(payload),
+      signal,
     },
   );
 }
@@ -2951,12 +2954,14 @@ export function reviewClassLeaveRequestApi(
   classId: string,
   requestId: string,
   payload: ReviewLeaveRequestInput,
+  signal?: AbortSignal,
 ): Promise<ReviewLeaveRequestResponse> {
   return requestJson<ReviewLeaveRequestResponse>(
     `/classes/${encodeURIComponent(classId)}/leave-requests/${encodeURIComponent(requestId)}/review`,
     {
       method: "PATCH",
       body: JSON.stringify(payload),
+      signal,
     },
   );
 }

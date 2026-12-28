@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { uploadStorageFile } from "@/lib/api";
+import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
 import {
   PAPER_SCAN_POLL_INTERVAL_MS,
   canConfirmPaperScanBatch,
@@ -80,7 +81,11 @@ export function PaperScanArchiveDialog({
   onArchived,
 }: PaperScanArchiveDialogProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ completed: number; total: number } | null>(
+    null,
+  );
   const [confirming, setConfirming] = useState(false);
   const [detail, setDetail] = useState<PaperScanBatchDetail | null>(null);
   const [pendingOverrides, setPendingOverrides] = useState<
@@ -130,25 +135,79 @@ export function PaperScanArchiveDialog({
     };
   }, [pollingBatchId]);
 
+  useEffect(() => {
+    if (!open && uploadAbortRef.current) {
+      uploadAbortRef.current.abort();
+      uploadAbortRef.current = null;
+    }
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+    };
+  }, []);
+
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList).slice(0, 100);
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     setUploading(true);
+    setUploadProgress({ completed: 0, total: files.length });
     try {
+      const results = await runWithConcurrency(
+        files,
+        async (file, _idx, signal): Promise<PaperScanFilePayload> => {
+          const res = await uploadStorageFile({
+            file,
+            category: "homework",
+            scopeId: assignmentId,
+            signal,
+          });
+          return {
+            fileKey: res.object.key,
+            filename: file.name,
+            contentType: file.type || "image/jpeg",
+          };
+        },
+        {
+          concurrency: 4,
+          signal: controller.signal,
+          onProgress: (completed, total) => {
+            if (!controller.signal.aborted) {
+              setUploadProgress({ completed, total });
+            }
+          },
+        },
+      );
+
+      if (controller.signal.aborted) return;
+
       const uploaded: PaperScanFilePayload[] = [];
-      for (const file of files) {
-        const res = await uploadStorageFile({
-          file,
-          category: "homework",
-          scopeId: assignmentId,
-        });
-        uploaded.push({
-          fileKey: res.object.key,
-          filename: file.name,
-          contentType: file.type || "image/jpeg",
-        });
+      const failedNames: string[] = [];
+      results.forEach((entry, idx) => {
+        if (entry.status === "fulfilled") {
+          uploaded.push(entry.value);
+        } else if (!isAbortError(entry.reason)) {
+          failedNames.push(files[idx]?.name || `第 ${idx + 1} 张`);
+        }
+      });
+
+      if (uploaded.length === 0) {
+        toast.error(
+          failedNames.length > 0
+            ? `${failedNames.length} 张答卷上传失败，请检查网络或文件格式后重试`
+            : "上传或识别纸质答卷失败，请稍后重试",
+        );
+        return;
       }
+
       const batchRes = await createPaperScanBatchApi(assignmentId, uploaded);
+      if (controller.signal.aborted) return;
+
       setDetail(batchRes);
       setPendingOverrides({});
       if (isPaperScanBatchProcessing(batchRes.batch)) {
@@ -160,10 +219,20 @@ export function PaperScanArchiveDialog({
           `已识别 ${batchRes.pages.length} 页答卷：自动匹配 ${batchRes.summary.autoMatched} 页，待核对/未识别 ${batchRes.summary.lowConfidence + batchRes.summary.unmatched} 页`,
         );
       }
+      if (failedNames.length > 0) {
+        const preview = failedNames.slice(0, 3).join("、");
+        const suffix = failedNames.length > 3 ? ` 等 ${failedNames.length} 张` : "";
+        toast.warning(`有 ${failedNames.length} 张答卷上传失败（${preview}${suffix}），其余已成功归档识别`);
+      }
     } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) return;
       toast.error(err instanceof Error ? err.message : "上传或识别纸质答卷失败，请稍后重试");
     } finally {
-      setUploading(false);
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+        setUploading(false);
+        setUploadProgress(null);
+      }
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
@@ -278,7 +347,15 @@ export function PaperScanArchiveDialog({
               onClick={() => fileInputRef.current?.click()}
             >
               <Upload className="size-4" />
-              <span>{uploading ? "正在上传并识别..." : detail ? "重新批量上传" : "选择答卷图片/PDF"}</span>
+              <span>
+                {uploading
+                  ? uploadProgress
+                    ? `上传中 (${uploadProgress.completed}/${uploadProgress.total})...`
+                    : "正在上传并识别..."
+                  : detail
+                    ? "重新批量上传"
+                    : "选择答卷图片/PDF"}
+              </span>
             </Button>
           </div>
         </Paper>
