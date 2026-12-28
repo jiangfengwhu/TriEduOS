@@ -729,9 +729,72 @@
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  /* 学期成绩评语报告单 A4 专用打印隔离样式（支持单份与全班分页打印） */
+  body.printing-report-card > #root {
+    display: none !important;
+  }
+
+  body.printing-report-card > .report-card-print-portal {
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .report-card-print-page {
+    width: 100%;
+    color: #111111 !important;
+    background: #ffffff !important;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", serif;
+    font-size: 10.5pt;
+    line-height: 1.6;
+    page-break-after: always;
+    break-after: page;
+    padding: 4pt 0;
+  }
+
+  .report-card-print-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  .report-card-print-header {
+    border-bottom: 2px solid #1a1a1a;
+    padding-bottom: 8pt;
+    margin-bottom: 12pt;
+    break-inside: avoid;
+  }
+
+  .report-card-print-section {
+    margin-bottom: 10pt;
+    padding: 8pt 10pt;
+    border: 1px solid #d4d4d4;
+    border-radius: 4pt;
+    break-inside: avoid;
+  }
+
+  .report-card-print-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9.5pt;
+  }
+
+  .report-card-print-table th,
+  .report-card-print-table td {
+    border: 1px solid #d4d4d4;
+    padding: 4pt 6pt;
+    text-align: left;
+  }
+
+  .report-card-print-table th {
+    background: #f5f5f5 !important;
+    font-weight: 700;
+  }
 }
 
-.worksheet-print-portal {
+.worksheet-print-portal,
+.report-card-print-portal {
   display: none;
 }
 

@@ -14,6 +14,7 @@ export * from "../lib/class-lifecycle-api";
 export * from "../lib/recycle-bin-api";
 export * from "../lib/search-api";
 export * from "../lib/staff-api";
+export * from "../lib/term-report-cards-api";
 export * from "../lib/tutor-review-api";
 export * from "../lib/errors";
 export * from "../lib/ai-settings";

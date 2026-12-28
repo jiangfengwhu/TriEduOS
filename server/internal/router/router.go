@@ -186,6 +186,7 @@ func New(deps Dependencies) *gin.Engine {
 
 	// Wave 1 teacher workflows repository
 	twRepo := repository.NewTeacherWorkflowRepository(deps.DB)
+	termReportCardRepo := repository.NewTermReportCardRepository(deps.DB)
 
 	// Soft-delete recycle bin repository
 	recycleBinRepo := repository.NewRecycleBinRepository(deps.DB)
@@ -247,6 +248,8 @@ func New(deps Dependencies) *gin.Engine {
 	// Wave 1 teacher workflows service
 	twSvc := service.NewTeacherWorkflowService(twRepo, asgRepo, classRepo, textbookSvc)
 	twSvc.SetBehaviorRepository(behaviorRepo)
+	termReportCardSvc := service.NewTermReportCardService(termReportCardRepo, classRepo, asgSvc, aiRegistry)
+	termReportCardSvc.SetAuditService(auditSvc)
 
 	// Soft-delete recycle bin service
 	recycleBinSvc := service.NewRecycleBinService(recycleBinRepo, classRepo)
@@ -380,6 +383,7 @@ func New(deps Dependencies) *gin.Engine {
 	// Wave 1 teacher workflows handler
 	twHandler := handler.NewTeacherWorkflowHandler(twSvc, deps.Authenticator, isProd)
 	twHandler.SetAuditService(auditSvc)
+	termReportCardHandler := handler.NewTermReportCardHandler(termReportCardSvc, deps.Authenticator, isProd)
 	recycleBinHandler := handler.NewRecycleBinHandler(recycleBinSvc, deps.Authenticator, isProd)
 
 	// Phase 3A AI handler
@@ -468,6 +472,7 @@ func New(deps Dependencies) *gin.Engine {
 		mistakeHandler.RegisterRoutes(api)
 		paperScanWorksheetHandler.RegisterRoutes(api)
 		twHandler.RegisterRoutes(api)
+		termReportCardHandler.RegisterRoutes(api)
 		recycleBinHandler.RegisterRoutes(api)
 		aiHandler.RegisterRoutes(api)
 		aiAdminHandler.RegisterRoutes(api)
