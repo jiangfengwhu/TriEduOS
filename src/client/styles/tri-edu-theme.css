@@ -734,5 +734,22 @@
   display: none;
 }
 
+@keyframes paper-scan-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(120%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.paper-scan-indeterminate-bar {
+  width: 35%;
+  animation: paper-scan-indeterminate 1.4s ease-in-out infinite;
+}
+
 
 

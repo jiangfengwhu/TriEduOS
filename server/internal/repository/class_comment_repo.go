@@ -322,37 +322,74 @@ func (r *ClassCommentRepository) IsParentLinkedToStudent(ctx context.Context, sc
 	return ok, nil
 }
 
-// ListComments 按置顶优先 + 时间正序查询目标下的有效评论列表。
-func (r *ClassCommentRepository) ListComments(
-	ctx context.Context,
-	schoolID, targetType, targetID, visibility string,
-) ([]ClassCommentItem, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
-	rows, err := r.pool.Query(
-		ctx,
-		`SELECT c.id, c.school_id, c.class_id, c.target_type, c.target_id, c.visibility,
-		        c.parent_comment_id, c.author_user_id, c.author_role,
-		        u.display_name, u.display_name_en,
-		        c.body, c.is_pinned, c.is_resolved, c.resolved_at, c.resolved_by,
-		        c.created_at, c.updated_at
-		 FROM class_comments c
-		 JOIN users u ON u.id = c.author_user_id
-		 WHERE c.school_id = $1
-		   AND c.target_type = $2
-		   AND c.target_id = $3
-		   AND c.visibility = $4
-		   AND c.deleted_at IS NULL
-		 ORDER BY c.is_pinned DESC, c.created_at ASC
-		 LIMIT 200`,
-		schoolID, targetType, targetID, visibility,
-	)
-	if err != nil {
-		return nil, apierror.Internal("加载评论列表失败")
-	}
-	defer rows.Close()
+const (
+	// DefaultClassCommentPageSize 为评论流默认每页条数。
+	DefaultClassCommentPageSize = 50
+	// MaxClassCommentPageSize 为单页允许查询的最大评论条数。
+	MaxClassCommentPageSize = 200
+)
 
+// ListCommentsOptions 定义评论列表向后兼容分页查询参数。
+type ListCommentsOptions struct {
+	Limit  int
+	Offset int
+	Before string // 可选游标：RFC3339Nano 时间戳，或 "<RFC3339Nano>|<commentId>"
+}
+
+// ListCommentsPageResult 封装分页后的评论集合与翻页元数据。
+type ListCommentsPageResult struct {
+	Comments   []ClassCommentItem
+	HasMore    bool
+	Total      int
+	NextBefore *string
+}
+
+// NormalizeListCommentsOptions 规范化分页参数，确保 limit/offset 在安全范围内。
+func NormalizeListCommentsOptions(opts ListCommentsOptions) ListCommentsOptions {
+	if opts.Limit <= 0 {
+		opts.Limit = DefaultClassCommentPageSize
+	}
+	if opts.Limit > MaxClassCommentPageSize {
+		opts.Limit = MaxClassCommentPageSize
+	}
+	if opts.Offset < 0 {
+		opts.Offset = 0
+	}
+	opts.Before = strings.TrimSpace(opts.Before)
+	return opts
+}
+
+// ParseCommentBeforeCursor 解析 before 游标（支持 "<RFC3339>|<id>" 或纯 RFC3339 时间戳）。
+func ParseCommentBeforeCursor(raw string) (time.Time, string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, "", false
+	}
+	if parts := strings.SplitN(trimmed, "|", 2); len(parts) == 2 {
+		t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(parts[0]))
+		if err == nil {
+			return t, strings.TrimSpace(parts[1]), true
+		}
+	}
+	t, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil {
+		return time.Time{}, "", false
+	}
+	return t, "", true
+}
+
+// FormatCommentBeforeCursor 构造稳定的向前翻页游标。
+func FormatCommentBeforeCursor(createdAtISO, commentID string) string {
+	if strings.TrimSpace(createdAtISO) == "" {
+		return ""
+	}
+	if strings.TrimSpace(commentID) == "" {
+		return createdAtISO
+	}
+	return createdAtISO + "|" + commentID
+}
+
+func scanClassCommentRows(rows pgx.Rows) ([]ClassCommentItem, error) {
 	items := make([]ClassCommentItem, 0)
 	for rows.Next() {
 		var (
@@ -379,6 +416,187 @@ func (r *ClassCommentRepository) ListComments(
 		return nil, apierror.Internal("遍历评论列表失败")
 	}
 	return items, nil
+}
+
+// ListCommentsPage 按置顶优先 + 最新评论优先分页查询目标下的有效评论，解除 200 条正序硬截断。
+// 首页返回全部置顶评论（按时间正序）与最新 N 条非置顶评论（按时间正序展示），并通过 HasMore/NextBefore 支持加载更早历史评论。
+func (r *ClassCommentRepository) ListCommentsPage(
+	ctx context.Context,
+	schoolID, targetType, targetID, visibility string,
+	rawOpts ListCommentsOptions,
+) (ListCommentsPageResult, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return ListCommentsPageResult{}, err
+	}
+	opts := NormalizeListCommentsOptions(rawOpts)
+
+	var total int
+	if err := r.pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*)
+		 FROM class_comments
+		 WHERE school_id = $1
+		   AND target_type = $2
+		   AND target_id = $3
+		   AND visibility = $4
+		   AND deleted_at IS NULL`,
+		schoolID, targetType, targetID, visibility,
+	).Scan(&total); err != nil {
+		return ListCommentsPageResult{}, apierror.Internal("统计评论数量失败")
+	}
+
+	pinnedItems := make([]ClassCommentItem, 0)
+	isFirstPage := opts.Offset == 0 && opts.Before == ""
+	if isFirstPage {
+		pinnedRows, err := r.pool.Query(
+			ctx,
+			`SELECT c.id, c.school_id, c.class_id, c.target_type, c.target_id, c.visibility,
+			        c.parent_comment_id, c.author_user_id, c.author_role,
+			        u.display_name, u.display_name_en,
+			        c.body, c.is_pinned, c.is_resolved, c.resolved_at, c.resolved_by,
+			        c.created_at, c.updated_at
+			 FROM class_comments c
+			 JOIN users u ON u.id = c.author_user_id
+			 WHERE c.school_id = $1
+			   AND c.target_type = $2
+			   AND c.target_id = $3
+			   AND c.visibility = $4
+			   AND c.deleted_at IS NULL
+			   AND c.is_pinned = TRUE
+			 ORDER BY c.created_at ASC, c.id ASC`,
+			schoolID, targetType, targetID, visibility,
+		)
+		if err != nil {
+			return ListCommentsPageResult{}, apierror.Internal("加载置顶评论失败")
+		}
+		pinnedItems, err = scanClassCommentRows(pinnedRows)
+		pinnedRows.Close()
+		if err != nil {
+			return ListCommentsPageResult{}, err
+		}
+	}
+
+	var (
+		regularRows pgx.Rows
+		err         error
+	)
+	fetchLimit := opts.Limit + 1
+	if beforeTime, beforeID, ok := ParseCommentBeforeCursor(opts.Before); ok {
+		if beforeID != "" {
+			regularRows, err = r.pool.Query(
+				ctx,
+				`SELECT c.id, c.school_id, c.class_id, c.target_type, c.target_id, c.visibility,
+				        c.parent_comment_id, c.author_user_id, c.author_role,
+				        u.display_name, u.display_name_en,
+				        c.body, c.is_pinned, c.is_resolved, c.resolved_at, c.resolved_by,
+				        c.created_at, c.updated_at
+				 FROM class_comments c
+				 JOIN users u ON u.id = c.author_user_id
+				 WHERE c.school_id = $1
+				   AND c.target_type = $2
+				   AND c.target_id = $3
+				   AND c.visibility = $4
+				   AND c.deleted_at IS NULL
+				   AND c.is_pinned = FALSE
+				   AND (c.created_at < $5 OR (c.created_at = $5 AND c.id < $6))
+				 ORDER BY c.created_at DESC, c.id DESC
+				 LIMIT $7`,
+				schoolID, targetType, targetID, visibility, beforeTime, beforeID, fetchLimit,
+			)
+		} else {
+			regularRows, err = r.pool.Query(
+				ctx,
+				`SELECT c.id, c.school_id, c.class_id, c.target_type, c.target_id, c.visibility,
+				        c.parent_comment_id, c.author_user_id, c.author_role,
+				        u.display_name, u.display_name_en,
+				        c.body, c.is_pinned, c.is_resolved, c.resolved_at, c.resolved_by,
+				        c.created_at, c.updated_at
+				 FROM class_comments c
+				 JOIN users u ON u.id = c.author_user_id
+				 WHERE c.school_id = $1
+				   AND c.target_type = $2
+				   AND c.target_id = $3
+				   AND c.visibility = $4
+				   AND c.deleted_at IS NULL
+				   AND c.is_pinned = FALSE
+				   AND c.created_at < $5
+				 ORDER BY c.created_at DESC, c.id DESC
+				 LIMIT $6`,
+				schoolID, targetType, targetID, visibility, beforeTime, fetchLimit,
+			)
+		}
+	} else {
+		regularRows, err = r.pool.Query(
+			ctx,
+			`SELECT c.id, c.school_id, c.class_id, c.target_type, c.target_id, c.visibility,
+			        c.parent_comment_id, c.author_user_id, c.author_role,
+			        u.display_name, u.display_name_en,
+			        c.body, c.is_pinned, c.is_resolved, c.resolved_at, c.resolved_by,
+			        c.created_at, c.updated_at
+			 FROM class_comments c
+			 JOIN users u ON u.id = c.author_user_id
+			 WHERE c.school_id = $1
+			   AND c.target_type = $2
+			   AND c.target_id = $3
+			   AND c.visibility = $4
+			   AND c.deleted_at IS NULL
+			   AND c.is_pinned = FALSE
+			 ORDER BY c.created_at DESC, c.id DESC
+			 LIMIT $5 OFFSET $6`,
+			schoolID, targetType, targetID, visibility, fetchLimit, opts.Offset,
+		)
+	}
+	if err != nil {
+		return ListCommentsPageResult{}, apierror.Internal("加载评论列表失败")
+	}
+	regularDesc, err := scanClassCommentRows(regularRows)
+	regularRows.Close()
+	if err != nil {
+		return ListCommentsPageResult{}, err
+	}
+
+	hasMore := len(regularDesc) > opts.Limit
+	if hasMore {
+		regularDesc = regularDesc[:opts.Limit]
+	}
+
+	// 反转为时间正序（旧 -> 新）以匹配讨论流阅读顺序
+	for i, j := 0, len(regularDesc)-1; i < j; i, j = i+1, j-1 {
+		regularDesc[i], regularDesc[j] = regularDesc[j], regularDesc[i]
+	}
+
+	var nextBefore *string
+	if hasMore && len(regularDesc) > 0 {
+		cursor := FormatCommentBeforeCursor(regularDesc[0].CreatedAt, regularDesc[0].ID)
+		if cursor != "" {
+			nextBefore = &cursor
+		}
+	}
+
+	combined := make([]ClassCommentItem, 0, len(pinnedItems)+len(regularDesc))
+	combined = append(combined, pinnedItems...)
+	combined = append(combined, regularDesc...)
+
+	return ListCommentsPageResult{
+		Comments:   combined,
+		HasMore:    hasMore,
+		Total:      total,
+		NextBefore: nextBefore,
+	}, nil
+}
+
+// ListComments 按置顶优先 + 最新评论优先查询目标下的有效评论列表（向后兼容接口）。
+func (r *ClassCommentRepository) ListComments(
+	ctx context.Context,
+	schoolID, targetType, targetID, visibility string,
+) ([]ClassCommentItem, error) {
+	page, err := r.ListCommentsPage(ctx, schoolID, targetType, targetID, visibility, ListCommentsOptions{
+		Limit: MaxClassCommentPageSize,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return page.Comments, nil
 }
 
 // GetCommentByID 查询单条未删除评论的原始记录。

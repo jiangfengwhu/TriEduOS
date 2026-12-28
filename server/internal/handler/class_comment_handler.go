@@ -3,12 +3,14 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -80,9 +82,23 @@ func (h *ClassCommentHandler) commentRateLimitMiddleware() gin.HandlerFunc {
 	}
 }
 
+// parseListCommentsOptions 安全解析评论列表查询参数（limit/offset/before），
+// 忽略非法或空值并交由 repository.NormalizeListCommentsOptions 统一规范化与钳位。
+func parseListCommentsOptions(c *gin.Context) repository.ListCommentsOptions {
+	if c == nil {
+		return repository.NormalizeListCommentsOptions(repository.ListCommentsOptions{})
+	}
+	return repository.NormalizeListCommentsOptions(repository.ListCommentsOptions{
+		Limit:  parsePositiveIntQuery(c, "limit", 0),
+		Offset: parseNonNegativeIntQuery(c, "offset", 0),
+		Before: strings.TrimSpace(c.Query("before")),
+	})
+}
+
 func (h *ClassCommentHandler) listAssignmentComments(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.svc.ListAssignmentComments(c.Request.Context(), user, c.Param("assignmentId"))
+	opts := parseListCommentsOptions(c)
+	res, err := h.svc.ListAssignmentComments(c.Request.Context(), user, c.Param("assignmentId"), opts)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
@@ -110,7 +126,8 @@ func (h *ClassCommentHandler) setAssignmentCommentsSetting(c *gin.Context) {
 
 func (h *ClassCommentHandler) listSubmissionComments(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.svc.ListSubmissionComments(c.Request.Context(), user, c.Param("submissionId"))
+	opts := parseListCommentsOptions(c)
+	res, err := h.svc.ListSubmissionComments(c.Request.Context(), user, c.Param("submissionId"), opts)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
@@ -126,7 +143,8 @@ func (h *ClassCommentHandler) createSubmissionComment(c *gin.Context) {
 
 func (h *ClassCommentHandler) listAnnouncementComments(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.svc.ListAnnouncementComments(c.Request.Context(), user, c.Param("id"))
+	opts := parseListCommentsOptions(c)
+	res, err := h.svc.ListAnnouncementComments(c.Request.Context(), user, c.Param("id"), opts)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
@@ -142,7 +160,8 @@ func (h *ClassCommentHandler) createAnnouncementComment(c *gin.Context) {
 
 func (h *ClassCommentHandler) listClassQAComments(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.svc.ListClassQAComments(c.Request.Context(), user, c.Param("classId"))
+	opts := parseListCommentsOptions(c)
+	res, err := h.svc.ListClassQAComments(c.Request.Context(), user, c.Param("classId"), opts)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle2, ClipboardCheck, History, RefreshCw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ClipboardCheck, History, RefreshCw } from "lucide-react";
 import { Paper } from "@/components/ui/paper";
 import { toast } from "@/components/ui/sonner";
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +24,8 @@ import { Separator } from "@/components/ui/separator";
 import {
   WORKSHEET_BACKFILL_RATING_OPTIONS,
   backfillPrintWorksheetApi,
+  filterServerWorksheetBatches,
+  isLocalWorksheetBatch,
   listPrintWorksheetsApi,
   type BackfillWorksheetOutcome,
   type PrintWorksheetBatchRecord,
@@ -49,6 +51,7 @@ export function WorksheetBackfillDialog({
   onBackfilled,
 }: WorksheetBackfillDialogProps) {
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [batches, setBatches] = useState<PrintWorksheetBatchRecord[]>([]);
   const [selectedBatchId, setSelectedBatchId] = useState<string>("");
@@ -57,26 +60,26 @@ export function WorksheetBackfillDialog({
 
   const loadBatches = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await listPrintWorksheetsApi(
         role === "parent" && studentId ? { studentId } : undefined,
       );
-      const list = (res.batches ?? []).filter((b) => Boolean(b.studentUserId));
+      const list = filterServerWorksheetBatches(res.batches);
       setBatches(list);
-      if (initialBatch && list.some((b) => b.id === initialBatch.id)) {
-        setSelectedBatchId(initialBatch.id);
+      const validInitial =
+        initialBatch && !isLocalWorksheetBatch(initialBatch) ? initialBatch : null;
+      if (validInitial && list.some((b) => b.id === validInitial.id)) {
+        setSelectedBatchId(validInitial.id);
       } else if (list.length > 0) {
         setSelectedBatchId((prev) => (prev && list.some((b) => b.id === prev) ? prev : list[0].id));
       } else {
         setSelectedBatchId("");
       }
     } catch {
-      if (initialBatch) {
-        setBatches([initialBatch]);
-        setSelectedBatchId(initialBatch.id);
-      } else {
-        setBatches([]);
-      }
+      setBatches([]);
+      setSelectedBatchId("");
+      setLoadError("加载打印批次列表失败，请检查网络连接后点击「重试加载」。");
     } finally {
       setLoading(false);
     }
@@ -199,7 +202,30 @@ export function WorksheetBackfillDialog({
         <Separator />
 
         <ScrollArea className="max-h-[46vh] min-h-[180px] pr-2">
-          {!activeBatch || backfillableItems.length === 0 ? (
+          {loadError ? (
+            <Paper
+              stock="slip"
+              edge="cut"
+              tilt={false}
+              seed="backfill-load-error"
+              className="space-y-3 p-6 text-center"
+              data-testid="backfill-load-error"
+            >
+              <AlertTriangle className="mx-auto size-8 text-red" />
+              <p className="text-sm font-medium text-ink">{loadError}</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={loading}
+                data-testid="backfill-retry-load-btn"
+                onClick={() => void loadBatches()}
+              >
+                <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+                <span>重试加载</span>
+              </Button>
+            </Paper>
+          ) : !activeBatch || backfillableItems.length === 0 ? (
             <Paper stock="slip" edge="cut" tilt={false} seed="backfill-empty" className="p-6 text-center">
               <History className="mx-auto size-8 text-ink-muted" />
               <p className="mt-2 text-sm font-medium text-ink">还没有待登记的纸质巩固卷批次</p>

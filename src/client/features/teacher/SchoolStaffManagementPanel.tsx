@@ -96,6 +96,36 @@ export interface SchoolStaffManagementPanelProps {
   guardWrite: (actionLabel: string) => boolean;
 }
 
+interface SchoolStaffSummaryCounts {
+  total: number;
+  active: number;
+  unclaimed: number;
+  deactivated: number;
+  activeAdmin: number;
+}
+
+type StaffListResponseWithSummary = Awaited<ReturnType<typeof listAdminStaff>> & {
+  summary?: SchoolStaffSummaryCounts;
+};
+
+function computeStaffSummary(members: StaffMemberSummary[]): SchoolStaffSummaryCounts {
+  let active = 0;
+  let unclaimed = 0;
+  let deactivated = 0;
+  let activeAdmin = 0;
+  for (const m of members) {
+    if (m.status === "active") {
+      active++;
+      if (m.role === "admin") activeAdmin++;
+    } else if (m.status === "unclaimed") {
+      unclaimed++;
+    } else {
+      deactivated++;
+    }
+  }
+  return { total: members.length, active, unclaimed, deactivated, activeAdmin };
+}
+
 function renderStatusBadge(status: StaffStatus, t: ReturnType<typeof useI18n>["t"]) {
   switch (status) {
     case "active":
@@ -116,6 +146,7 @@ export function SchoolStaffManagementPanel({
 }: SchoolStaffManagementPanelProps) {
   const { t, locale } = useI18n();
   const [staff, setStaff] = useState<StaffMemberSummary[]>([]);
+  const [schoolSummary, setSchoolSummary] = useState<SchoolStaffSummaryCounts | null>(null);
   const [mailConfigured, setMailConfigured] = useState(false);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -160,6 +191,9 @@ export function SchoolStaffManagementPanel({
   const [offboardTarget, setOffboardTarget] = useState<StaffMemberSummary | null>(null);
   const [handoverPreview, setHandoverPreview] = useState<TeacherHandoverPreview | null>(null);
   const [handoverLoading, setHandoverLoading] = useState(false);
+  const [handoverError, setHandoverError] = useState<string | null>(null);
+  const [successorCandidates, setSuccessorCandidates] = useState<StaffMemberSummary[]>([]);
+  const [successorCandidatesLoading, setSuccessorCandidatesLoading] = useState(false);
   const [offboardStatus, setOffboardStatus] = useState<"inactive" | "suspended">("inactive");
   const [offboardSuccessorId, setOffboardSuccessorId] = useState<string>("");
   const [offboardReason, setOffboardReason] = useState("");
@@ -168,13 +202,20 @@ export function SchoolStaffManagementPanel({
   const loadStaff = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await listAdminStaff({
-        q: searchQuery.trim() || undefined,
+      const trimmedQuery = searchQuery.trim();
+      const res = (await listAdminStaff({
+        q: trimmedQuery || undefined,
         status: statusFilter,
         limit: 200,
-      });
-      setStaff(res.staff ?? []);
+      })) as StaffListResponseWithSummary;
+      const items = res.staff ?? [];
+      setStaff(items);
       setMailConfigured(Boolean(res.mailConfigured));
+      if (res.summary) {
+        setSchoolSummary(res.summary);
+      } else if (!trimmedQuery && statusFilter === "all") {
+        setSchoolSummary(computeStaffSummary(items));
+      }
     } catch (err) {
       const info = getLocalizedErrorInfo(err, t, "加载教职工列表失败");
       toast.error(info.message);
@@ -190,22 +231,14 @@ export function SchoolStaffManagementPanel({
     return () => window.clearTimeout(timer);
   }, [loadStaff]);
 
-  const counts = useMemo(() => {
-    let active = 0;
-    let unclaimed = 0;
-    let deactivated = 0;
-    for (const m of staff) {
-      if (m.status === "active") active++;
-      else if (m.status === "unclaimed") unclaimed++;
-      else deactivated++;
-    }
-    return { total: staff.length, active, unclaimed, deactivated };
-  }, [staff]);
+  const fallbackSummary = useMemo(() => computeStaffSummary(staff), [staff]);
+  const counts = schoolSummary ?? fallbackSummary;
+  const activeAdminCount = counts.activeAdmin;
 
   const activeSuccessorCandidates = useMemo(() => {
     if (!offboardTarget) return [];
-    return staff.filter((m) => m.status === "active" && m.id !== offboardTarget.id);
-  }, [offboardTarget, staff]);
+    return successorCandidates.filter((m) => m.status === "active" && m.id !== offboardTarget.id);
+  }, [offboardTarget, successorCandidates]);
 
   async function copyToClipboard(text: string) {
     try {
@@ -390,6 +423,7 @@ export function SchoolStaffManagementPanel({
       setProvEmployeeNo("");
       setProvPhone("");
       setProvSubjects("");
+      setProvisionOpen(false);
       toast.success(
         res.invite.mailSent
           ? `已开通 ${res.staff.displayName} 并发送激活邮件。`
@@ -467,6 +501,14 @@ export function SchoolStaffManagementPanel({
 
   async function handleToggleAdminRole(member: StaffMemberSummary) {
     if (!guardWrite("变更管理员权限")) return;
+    if (member.role === "admin" && member.status === "active" && activeAdminCount <= 1) {
+      toast.error(
+        locale === "en"
+          ? "At least one active school administrator must remain."
+          : "全校至少需保留一名在职管理员，无法撤销当前唯一管理员权限。",
+      );
+      return;
+    }
     const nextRole = member.role === "admin" ? "teacher" : "admin";
     setBusyActionId(`role:${member.id}`);
     try {
@@ -484,27 +526,52 @@ export function SchoolStaffManagementPanel({
     }
   }
 
+  const loadHandoverPreview = useCallback(
+    async (member: StaffMemberSummary) => {
+      setHandoverPreview(null);
+      setHandoverError(null);
+      setHandoverLoading(true);
+      try {
+        const preview = await getTeacherHandoverPreview(member.id);
+        setHandoverPreview(preview);
+      } catch (err) {
+        const info = getLocalizedErrorInfo(err, t, "加载班级与课程交接清单失败");
+        setHandoverError(info.message);
+        toast.error(info.message);
+      } finally {
+        setHandoverLoading(false);
+      }
+    },
+    [t],
+  );
+
+  const loadSuccessorCandidates = useCallback(async () => {
+    setSuccessorCandidatesLoading(true);
+    try {
+      const res = await listAdminStaff({ status: "active", limit: 200 });
+      setSuccessorCandidates(res.staff ?? []);
+    } catch {
+      // 回退到当前已加载列表中的在职教职工
+      setSuccessorCandidates(staff.filter((m) => m.status === "active"));
+    } finally {
+      setSuccessorCandidatesLoading(false);
+    }
+  }, [staff]);
+
   async function openOffboardDialog(member: StaffMemberSummary) {
     setOffboardTarget(member);
     setOffboardStatus("inactive");
     setOffboardSuccessorId("");
     setOffboardReason("");
     setHandoverPreview(null);
-    setHandoverLoading(true);
-    try {
-      const preview = await getTeacherHandoverPreview(member.id);
-      setHandoverPreview(preview);
-    } catch (err) {
-      toast.error(getLocalizedErrorInfo(err, t, "加载班级与课程交接清单失败").message);
-    } finally {
-      setHandoverLoading(false);
-    }
+    setHandoverError(null);
+    await Promise.all([loadHandoverPreview(member), loadSuccessorCandidates()]);
   }
 
   async function handleConfirmOffboard() {
-    if (!offboardTarget) return;
+    if (!offboardTarget || !handoverPreview || handoverError) return;
     if (!guardWrite("离职停用与班级交接")) return;
-    if (handoverPreview?.requiresSuccessor && !offboardSuccessorId) {
+    if (handoverPreview.requiresSuccessor && !offboardSuccessorId) {
       toast.error(t.staffOnboarding.offboardSuccessorRequiredWarning);
       return;
     }
@@ -520,6 +587,7 @@ export function SchoolStaffManagementPanel({
       );
       setOffboardTarget(null);
       setHandoverPreview(null);
+      setHandoverError(null);
       void loadStaff();
     } catch (err) {
       toast.error(getLocalizedErrorInfo(err, t, "离职停用与交接失败").message);
@@ -780,25 +848,39 @@ export function SchoolStaffManagementPanel({
                           ) : null}
 
                           {member.status === "active" ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={busyActionId !== null}
-                              onClick={() => void handleToggleAdminRole(member)}
-                            >
-                              {member.role === "admin" ? (
-                                <>
-                                  <ShieldOff className="size-3.5" />
-                                  <span>{t.staffOnboarding.revokeAdminBtn}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Shield className="size-3.5" />
-                                  <span>{t.staffOnboarding.grantAdminBtn}</span>
-                                </>
-                              )}
-                            </Button>
+                            (() => {
+                              const isLastActiveAdmin =
+                                member.role === "admin" && activeAdminCount <= 1;
+                              return (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={busyActionId !== null || isLastActiveAdmin}
+                                  title={
+                                    isLastActiveAdmin
+                                      ? locale === "en"
+                                        ? "At least one active school administrator is required"
+                                        : "全校至少需保留一名在职管理员，无法撤销"
+                                      : undefined
+                                  }
+                                  data-testid={`staff-toggle-admin-btn-${member.id}`}
+                                  onClick={() => void handleToggleAdminRole(member)}
+                                >
+                                  {member.role === "admin" ? (
+                                    <>
+                                      <ShieldOff className="size-3.5" />
+                                      <span>{t.staffOnboarding.revokeAdminBtn}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Shield className="size-3.5" />
+                                      <span>{t.staffOnboarding.grantAdminBtn}</span>
+                                    </>
+                                  )}
+                                </Button>
+                              );
+                            })()
                           ) : null}
 
                           {member.status === "active" || member.status === "unclaimed" ? (
@@ -1223,6 +1305,7 @@ export function SchoolStaffManagementPanel({
           if (!open) {
             setOffboardTarget(null);
             setHandoverPreview(null);
+            setHandoverError(null);
           }
         }}
       >
@@ -1250,6 +1333,28 @@ export function SchoolStaffManagementPanel({
                 <div className="py-4 text-center text-xs text-ink-muted">
                   正在盘点该教师名下的班主任班级、协作班级与任教课程...
                 </div>
+              ) : handoverError ? (
+                <Alert variant="destructive" data-testid="offboard-handover-error">
+                  <AlertTriangle className="size-4" />
+                  <AlertTitle>
+                    {locale === "en"
+                      ? "Failed to load handover inventory"
+                      : "交接清单盘点失败，暂不可确认停用"}
+                  </AlertTitle>
+                  <AlertDescription className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span>{handoverError}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="offboard-handover-retry-btn"
+                      onClick={() => void loadHandoverPreview(offboardTarget)}
+                    >
+                      <RefreshCw className="size-3.5" />
+                      <span>{locale === "en" ? "Retry inventory" : "重新盘点"}</span>
+                    </Button>
+                  </AlertDescription>
+                </Alert>
               ) : handoverPreview ? (
                 <div className="space-y-3">
                   <div className="grid grid-cols-3 gap-2 text-center text-xs">
@@ -1337,8 +1442,19 @@ export function SchoolStaffManagementPanel({
                     value={offboardSuccessorId || "__none__"}
                     onValueChange={(v) => setOffboardSuccessorId(v === "__none__" ? "" : v)}
                   >
-                    <SelectTrigger data-testid="offboard-successor-select">
-                      <SelectValue placeholder="选择同校在职接任教师..." />
+                    <SelectTrigger
+                      data-testid="offboard-successor-select"
+                      disabled={successorCandidatesLoading}
+                    >
+                      <SelectValue
+                        placeholder={
+                          successorCandidatesLoading
+                            ? locale === "en"
+                              ? "Loading active teachers..."
+                              : "正在加载全校在职接任教师..."
+                            : "选择同校在职接任教师..."
+                        }
+                      />
                     </SelectTrigger>
                     <SelectContent>
                       {!handoverPreview?.requiresSuccessor ? (
@@ -1376,6 +1492,8 @@ export function SchoolStaffManagementPanel({
               disabled={
                 offboardSubmitting ||
                 handoverLoading ||
+                !handoverPreview ||
+                Boolean(handoverError) ||
                 Boolean(handoverPreview?.requiresSuccessor && !offboardSuccessorId)
               }
               data-testid="offboard-confirm-submit"

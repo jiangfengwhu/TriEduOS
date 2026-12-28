@@ -36,6 +36,7 @@ import type {
   AgentRunStepItem,
   AgentSessionItem,
   Locale,
+  UserRole,
   WorkspaceRole,
 } from "@shared/types";
 import {
@@ -86,6 +87,7 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from "@/components/ui/message-scroller";
 import {
   PromptInput,
@@ -99,6 +101,12 @@ import {
   type PromptInputActiveTrigger,
 } from "@/components/ui/prompt-input";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
@@ -124,6 +132,7 @@ export interface GlobalPersonalAssistantProps {
   open: boolean;
   onClose: () => void;
   role: WorkspaceRole;
+  userRole?: UserRole;
   sectionLabel: string;
   activeTab?: string;
   contextSummary?: string;
@@ -176,6 +185,7 @@ export interface RoleQuotaErrorGuidance {
   stampText: string;
   showExpansionCta: boolean;
   showByokCta: boolean;
+  showAdminManageCta?: boolean;
   resetLabel: string;
 }
 
@@ -209,6 +219,22 @@ export function resolveQuotaErrorGuidance(
       stampText: "QUOTA",
       showExpansionCta: true,
       showByokCta: false,
+      showAdminManageCta: false,
+      resetLabel,
+    };
+  }
+
+  if (role === "admin") {
+    return {
+      title: "今日学校平台 AI 配额已用尽",
+      description:
+        err.message && !/向学校管理员申请/i.test(err.message)
+          ? err.message
+          : "当前学校今日平台 AI 配额已用尽。您拥有管理员权限，可直接前往配额与模型管理调整学校额度，或配置个人 BYOK 密钥恢复服务。",
+      stampText: "ADMIN QUOTA",
+      showExpansionCta: false,
+      showByokCta: err.allowByok !== false,
+      showAdminManageCta: true,
       resetLabel,
     };
   }
@@ -221,6 +247,7 @@ export function resolveQuotaErrorGuidance(
     stampText: "QUOTA",
     showExpansionCta: true,
     showByokCta: err.allowByok !== false,
+    showAdminManageCta: false,
     resetLabel,
   };
 }
@@ -729,10 +756,35 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   );
 });
 
+function AssistantStreamAutoScroll({
+  pendingActionCount,
+  hasError,
+}: {
+  pendingActionCount: number;
+  hasError: boolean;
+}) {
+  const { scrollToEnd } = useMessageScroller();
+  const prevPendingRef = useRef(pendingActionCount);
+  const prevErrorRef = useRef(hasError);
+
+  useEffect(() => {
+    const newActionArrived = pendingActionCount > prevPendingRef.current;
+    const newErrorArrived = hasError && !prevErrorRef.current;
+    prevPendingRef.current = pendingActionCount;
+    prevErrorRef.current = hasError;
+    if (newActionArrived || newErrorArrived) {
+      scrollToEnd({ behavior: "smooth" });
+    }
+  }, [hasError, pendingActionCount, scrollToEnd]);
+
+  return null;
+}
+
 export function GlobalPersonalAssistant({
   open,
   onClose,
   role,
+  userRole,
   sectionLabel,
   activeTab,
   contextSummary,
@@ -790,6 +842,16 @@ export function GlobalPersonalAssistant({
   const [highlightedRunId, setHighlightedRunId] = useState<string | null>(null);
   const [highlightedActionId, setHighlightedActionId] = useState<string | null>(null);
   const [customTemplates, setCustomTemplates] = useState<AIPromptTemplateItem[]>([]);
+  const [isMobileViewport, setIsMobileViewport] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const update = () => setIsMobileViewport(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
 
   const abortRef = useRef<AbortController | null>(null);
   const composerRef = useRef<AssistantComposerHandle | null>(null);
@@ -2089,24 +2151,15 @@ export function GlobalPersonalAssistant({
     [currentAgentContext, resultCards, role, runCitations, traceSteps, turns.length],
   );
 
+  const effectiveAccountRole: WorkspaceRole | "admin" = userRole ?? role;
   const errorKind = errorState ? classifyInlineAIError(errorState) : null;
   const quotaGuidance =
-    errorState && errorKind === "quota-byok" ? resolveQuotaErrorGuidance(role, errorState) : null;
+    errorState && errorKind === "quota-byok"
+      ? resolveQuotaErrorGuidance(effectiveAccountRole, errorState)
+      : null;
 
-  return (
-    <aside
-      aria-label="全局个人 AI 助手"
-      aria-hidden={!open}
-      data-testid="global-personal-assistant"
-      data-state={open ? "open" : "closed"}
-      data-role={role}
-      data-active-tab={activeTab ?? sectionLabel}
-      className={
-        open
-          ? "fixed inset-y-0 right-0 z-30 flex h-svh w-full max-w-[380px] flex-col border-l border-line bg-paper text-ink shadow-lg transition-[width,transform,opacity] duration-200 lg:sticky lg:top-[53px] lg:z-10 lg:h-[calc(100svh-53px)] lg:w-[400px] lg:max-w-[400px] lg:shrink-0 lg:border-line-soft lg:shadow-none xl:w-[420px] xl:max-w-[420px] print:hidden"
-          : "hidden"
-      }
-    >
+  const panelBody = (
+    <>
       {/* 助手顶栏 */}
       <div className="flex items-center justify-between gap-2 border-b border-line-soft px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
@@ -2340,317 +2393,332 @@ export function GlobalPersonalAssistant({
         ) : null}
       </div>
 
-      {/* 主体对话与结果滚动区 */}
-      <ScrollCueContainer
-        direction="vertical"
-        className="flex min-h-0 flex-1 flex-col"
-        viewportClassName="flex min-h-0 flex-1 flex-col gap-3 px-4 py-3"
-      >
-        {isExamLocked ? (
-          <div
-            role="alert"
-            data-testid="global-assistant-exam-locked"
-            className="space-y-2 rounded-sm border border-line bg-paper-shade/50 p-3.5 text-ink"
-          >
-            <div className="flex items-center gap-2 font-hand text-sm font-bold text-ink">
-              <Lock className="size-4 text-red" />
-              <span>限时测验进行中 · 全局助手已锁定</span>
-            </div>
-            <p className="text-xs leading-relaxed text-ink-muted">
-              {EXAM_LOCK_ERROR_MESSAGES["zh-CN"]}
-            </p>
-          </div>
-        ) : null}
-
-        {turns.length === 0 &&
-        resultCards.length === 0 &&
-        runCitations.length === 0 &&
-        pendingActions.length === 0 ? (
-          <div className="space-y-2.5">
-            <p className="text-xs text-ink-muted">
-              跨页切换不中断会话，已自动感知当前「{sectionLabel}」上下文。试试直接提问：
-            </p>
-            <div className="flex flex-wrap gap-1.5" aria-label="快捷上下文提问">
-              {quickPrompts.map((q) => (
-                <Button
-                  key={q}
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={isExamLocked}
-                  className="h-auto whitespace-normal py-1.5 text-left text-xs"
-                  onClick={() => {
-                    composerRef.current?.setDraft(q);
-                    void handleSend(q);
-                  }}
+      {/* 主体对话与结果单层滚动区 */}
+      <MessageScrollerProvider>
+        <MessageScroller
+          data-testid="global-assistant-scroller"
+          className="relative flex min-h-0 flex-1 flex-col"
+        >
+          <MessageScrollerViewport className="px-4 py-3">
+            <MessageScrollerContent
+              role="log"
+              aria-live="polite"
+              aria-relevant="additions text"
+              aria-busy={status === "streaming"}
+              className="flex flex-col gap-3 p-0"
+            >
+              {isExamLocked ? (
+                <div
+                  role="alert"
+                  data-testid="global-assistant-exam-locked"
+                  className="space-y-2 rounded-sm border border-line bg-paper-shade/50 p-3.5 text-ink"
                 >
-                  {q}
-                </Button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        {traceSteps.length > 0 ? (
-          <AgentExecutionTrace steps={traceSteps} isRunning={status === "streaming"} />
-        ) : null}
-
-        {turns.length > 0 ? (
-          <MessageScrollerProvider>
-            <MessageScroller className="relative flex-1 rounded-sm border border-line-soft bg-paper/70 p-3">
-              <MessageScrollerViewport>
-                <MessageScrollerContent
-                  role="log"
-                  aria-live="polite"
-                  aria-relevant="additions text"
-                  aria-busy={status === "streaming"}
-                  className="flex flex-col gap-3"
-                >
-                  {turns.map((turn, idx) => {
-                    const isLatestAssistant =
-                      turn.role === "assistant" && idx === turns.length - 1;
-                    const precedingUserPrompt =
-                      turn.role === "assistant"
-                        ? turn.inputMessage ||
-                          (idx > 0 && turns[idx - 1]?.role === "user"
-                            ? turns[idx - 1].content
-                            : "") ||
-                          lastPrompt
-                        : "";
-                    const isHighlightedRun =
-                      Boolean(highlightedRunId) && turn.runId === highlightedRunId;
-
-                    return (
-                      <AssistantTurnItem
-                        key={turn.id}
-                        turn={turn}
-                        isLatestAssistant={isLatestAssistant}
-                        isStreaming={isLatestAssistant && status === "streaming"}
-                        precedingUserPrompt={precedingUserPrompt}
-                        isHighlightedRun={isHighlightedRun}
-                        isExamLocked={isExamLocked}
-                        role={role}
-                        latestRunCitations={isLatestAssistant ? runCitations : undefined}
-                        latestTraceSteps={isLatestAssistant ? traceSteps : undefined}
-                        latestResultCards={isLatestAssistant ? resultCards : undefined}
-                        latestAgentContext={isLatestAssistant ? currentAgentContext : null}
-                        onSelectSource={handleSelectSource}
-                        onCopyReply={handleCopyReply}
-                        onEditAndResend={handleEditAndResend}
-                        onFollowUp={handleFollowUp}
-                        onCardAction={handleGenUICardAction}
-                      />
-                    );
-                  })}
-                </MessageScrollerContent>
-              </MessageScrollerViewport>
-              <MessageScrollerButton />
-            </MessageScroller>
-          </MessageScrollerProvider>
-        ) : null}
-
-        {standaloneSources.length > 0 ? (
-          <AgentSourcesBar sources={standaloneSources} onSelectSource={handleSelectSource} />
-        ) : null}
-
-        {resultCards.length > 0 ? (
-          <AgentGenUICards
-            cards={resultCards}
-            invokingActionId={invokingActionId}
-            onFollowUp={handleFollowUp}
-            onCardAction={handleGenUICardAction}
-          />
-        ) : null}
-
-        {pendingActions.length > 0 ? (
-          <div className="flex flex-col gap-3" aria-live="polite" data-agent-hitl-list="true">
-            {pendingActions.map((act) => (
-              <div
-                key={act.id}
-                data-hitl-action-id={act.id}
-                className={
-                  highlightedActionId === act.id
-                    ? "rounded-sm ring-2 ring-marker/70 ring-offset-2 ring-offset-paper"
-                    : undefined
-                }
-              >
-                <AgentHitlActionCard
-                  action={act}
-                  role={role}
-                  locale={locale}
-                  onUpdated={handleActionStateUpdate}
-                />
-              </div>
-            ))}
-          </div>
-        ) : null}
-
-        {errorState ? (
-          <div
-            role="alert"
-            data-testid="inline-ai-error-card"
-            data-error-kind={errorKind ?? "generic"}
-            data-error-code={errorState.code ?? ""}
-            className="space-y-2.5 rounded-sm border border-line bg-paper p-3.5 text-ink"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="flex items-start gap-2.5">
-                {errorKind === "exam-locked" ? (
-                  <Lock className="mt-0.5 size-4 shrink-0 text-marker" />
-                ) : errorKind === "quota-byok" ? (
-                  quotaGuidance?.showByokCta ? (
-                    <KeyRound className="mt-0.5 size-4 shrink-0 text-marker" />
-                  ) : (
-                    <Clock className="mt-0.5 size-4 shrink-0 text-marker" />
-                  )
-                ) : (
-                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red" />
-                )}
-                <div className="space-y-1">
-                  <p className="font-hand text-sm font-bold text-ink">
-                    {errorKind === "exam-locked"
-                      ? "限时测验进行中 · AI 助手已锁定"
-                      : errorKind === "quota-byok" && quotaGuidance
-                        ? quotaGuidance.title
-                        : errorKind === "scope-conflict"
-                          ? "当前孩子上下文已切换 · 会话已自动重置"
-                          : "AI 助手响应异常"}
-                  </p>
+                  <div className="flex items-center gap-2 font-hand text-sm font-bold text-ink">
+                    <Lock className="size-4 text-red" />
+                    <span>限时测验进行中 · 全局助手已锁定</span>
+                  </div>
                   <p className="text-xs leading-relaxed text-ink-muted">
-                    {errorKind === "exam-locked"
-                      ? errorState.message || EXAM_LOCK_ERROR_MESSAGES["zh-CN"]
-                      : errorKind === "quota-byok" && quotaGuidance
-                        ? quotaGuidance.description
-                        : errorState.message}
+                    {EXAM_LOCK_ERROR_MESSAGES["zh-CN"]}
                   </p>
-                  {errorKind === "quota-byok" && quotaGuidance?.resetLabel ? (
-                    <p
-                      data-testid="inline-ai-quota-reset"
-                      className="text-xs font-medium text-ink"
-                    >
-                      预计重置时间：{quotaGuidance.resetLabel}
-                    </p>
-                  ) : null}
-                  {errorKind === "quota-byok" && expansionSubmittedMsg ? (
-                    <p
-                      data-testid="inline-ai-expansion-feedback"
-                      className="flex items-center gap-1.5 text-xs font-medium text-ink"
-                    >
-                      <CheckCircle2 className="size-3.5 shrink-0 text-marker" />
-                      <span>{expansionSubmittedMsg}</span>
-                    </p>
-                  ) : null}
-                  {errorState.code || errorState.requestId ? (
-                    <p className="font-mono text-xs text-ink-muted">
-                      {errorState.code ? `错误码：${errorState.code}` : ""}
-                      {errorState.code && errorState.requestId ? " · " : ""}
-                      {errorState.requestId ? `追踪号：${errorState.requestId}` : ""}
-                    </p>
-                  ) : null}
                 </div>
-              </div>
+              ) : null}
 
-              <Stamp
-                text={
-                  errorKind === "exam-locked"
-                    ? "EXAM LOCK"
-                    : errorKind === "quota-byok" && quotaGuidance
-                      ? quotaGuidance.stampText
-                      : errorKind === "scope-conflict"
-                        ? "SCOPE"
-                        : "NOTICE"
-                }
-                shape="rect"
-                ink={errorKind === "generic" || errorKind === "scope-conflict" ? "red" : "ink-you"}
-                w={84}
-                h={26}
-                tilt={-2}
-                seed={`inline-ai-err-${errorKind ?? "generic"}`}
-              />
-            </div>
+              {turns.length === 0 &&
+              resultCards.length === 0 &&
+              runCitations.length === 0 &&
+              pendingActions.length === 0 ? (
+                <div className="space-y-2.5">
+                  <p className="text-xs text-ink-muted">
+                    跨页切换不中断会话，已自动感知当前「{sectionLabel}」上下文。试试直接提问：
+                  </p>
+                  <div className="flex flex-wrap gap-1.5" aria-label="快捷上下文提问">
+                    {quickPrompts.map((q) => (
+                      <Button
+                        key={q}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isExamLocked}
+                        className="h-auto whitespace-normal py-1.5 text-left text-xs"
+                        onClick={() => {
+                          composerRef.current?.setDraft(q);
+                          void handleSend(q);
+                        }}
+                      >
+                        {q}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
 
-            <div className="flex flex-wrap items-center gap-2">
-              {errorKind === "exam-locked" ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setErrorState(null);
-                    setStatus("ready");
-                  }}
+              {traceSteps.length > 0 ? (
+                <AgentExecutionTrace steps={traceSteps} isRunning={status === "streaming"} />
+              ) : null}
+
+              {turns.map((turn, idx) => {
+                const isLatestAssistant =
+                  turn.role === "assistant" && idx === turns.length - 1;
+                const precedingUserPrompt =
+                  turn.role === "assistant"
+                    ? turn.inputMessage ||
+                      (idx > 0 && turns[idx - 1]?.role === "user"
+                        ? turns[idx - 1].content
+                        : "") ||
+                      lastPrompt
+                    : "";
+                const isHighlightedRun =
+                  Boolean(highlightedRunId) && turn.runId === highlightedRunId;
+
+                return (
+                  <AssistantTurnItem
+                    key={turn.id}
+                    turn={turn}
+                    isLatestAssistant={isLatestAssistant}
+                    isStreaming={isLatestAssistant && status === "streaming"}
+                    precedingUserPrompt={precedingUserPrompt}
+                    isHighlightedRun={isHighlightedRun}
+                    isExamLocked={isExamLocked}
+                    role={role}
+                    latestRunCitations={isLatestAssistant ? runCitations : undefined}
+                    latestTraceSteps={isLatestAssistant ? traceSteps : undefined}
+                    latestResultCards={isLatestAssistant ? resultCards : undefined}
+                    latestAgentContext={isLatestAssistant ? currentAgentContext : null}
+                    onSelectSource={handleSelectSource}
+                    onCopyReply={handleCopyReply}
+                    onEditAndResend={handleEditAndResend}
+                    onFollowUp={handleFollowUp}
+                    onCardAction={handleGenUICardAction}
+                  />
+                );
+              })}
+
+              {standaloneSources.length > 0 ? (
+                <AgentSourcesBar sources={standaloneSources} onSelectSource={handleSelectSource} />
+              ) : null}
+
+              {resultCards.length > 0 ? (
+                <AgentGenUICards
+                  cards={resultCards}
+                  invokingActionId={invokingActionId}
+                  onFollowUp={handleFollowUp}
+                  onCardAction={handleGenUICardAction}
+                />
+              ) : null}
+
+              {pendingActions.length > 0 ? (
+                <div className="flex flex-col gap-3" aria-live="polite" data-agent-hitl-list="true">
+                  {pendingActions.map((act) => (
+                    <div
+                      key={act.id}
+                      data-hitl-action-id={act.id}
+                      className={
+                        highlightedActionId === act.id
+                          ? "rounded-sm ring-2 ring-marker/70 ring-offset-2 ring-offset-paper"
+                          : undefined
+                      }
+                    >
+                      <AgentHitlActionCard
+                        action={act}
+                        role={role}
+                        locale={locale}
+                        onUpdated={handleActionStateUpdate}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              {errorState ? (
+                <div
+                  role="alert"
+                  data-testid="inline-ai-error-card"
+                  data-error-kind={errorKind ?? "generic"}
+                  data-error-code={errorState.code ?? ""}
+                  className="space-y-2.5 rounded-sm border border-line bg-paper p-3.5 text-ink"
                 >
-                  知道了，先完成并提交测验
-                </Button>
-              ) : errorKind === "quota-byok" && quotaGuidance ? (
-                <>
-                  {quotaGuidance.showExpansionCta ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="default"
-                      data-testid="inline-ai-request-expansion-btn"
-                      disabled={expansionSubmitting}
-                      onClick={() => void handleRequestQuotaExpansion()}
-                    >
-                      <Send className="size-3.5" />
-                      <span>{expansionSubmitting ? "提交中..." : "向学校申请扩容"}</span>
-                    </Button>
-                  ) : null}
-                  {quotaGuidance.showByokCta ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      data-testid="inline-ai-byok-trigger"
-                      onClick={openByokRecovery}
-                    >
-                      <KeyRound className="size-3.5" />
-                      <span>配置个人 BYOK 密钥</span>
-                    </Button>
-                  ) : null}
-                  {lastPrompt ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleSend(lastPrompt)}
-                    >
-                      <RefreshCw className="size-3.5" />
-                      <span>重试上次提问</span>
-                    </Button>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  {lastPrompt ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleSend(lastPrompt)}
-                    >
-                      <RefreshCw className="size-3.5" />
-                      <span>重试</span>
-                    </Button>
-                  ) : null}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      setErrorState(null);
-                      setStatus("ready");
-                    }}
-                  >
-                    关闭提示
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
-        ) : null}
-      </ScrollCueContainer>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      {errorKind === "exam-locked" ? (
+                        <Lock className="mt-0.5 size-4 shrink-0 text-marker" />
+                      ) : errorKind === "quota-byok" ? (
+                        quotaGuidance?.showByokCta ? (
+                          <KeyRound className="mt-0.5 size-4 shrink-0 text-marker" />
+                        ) : (
+                          <Clock className="mt-0.5 size-4 shrink-0 text-marker" />
+                        )
+                      ) : (
+                        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red" />
+                      )}
+                      <div className="space-y-1">
+                        <p className="font-hand text-sm font-bold text-ink">
+                          {errorKind === "exam-locked"
+                            ? "限时测验进行中 · AI 助手已锁定"
+                            : errorKind === "quota-byok" && quotaGuidance
+                              ? quotaGuidance.title
+                              : errorKind === "scope-conflict"
+                                ? "当前孩子上下文已切换 · 会话已自动重置"
+                                : "AI 助手响应异常"}
+                        </p>
+                        <p className="text-xs leading-relaxed text-ink-muted">
+                          {errorKind === "exam-locked"
+                            ? errorState.message || EXAM_LOCK_ERROR_MESSAGES["zh-CN"]
+                            : errorKind === "quota-byok" && quotaGuidance
+                              ? quotaGuidance.description
+                              : errorState.message}
+                        </p>
+                        {errorKind === "quota-byok" && quotaGuidance?.resetLabel ? (
+                          <p
+                            data-testid="inline-ai-quota-reset"
+                            className="text-xs font-medium text-ink"
+                          >
+                            预计重置时间：{quotaGuidance.resetLabel}
+                          </p>
+                        ) : null}
+                        {errorKind === "quota-byok" && expansionSubmittedMsg ? (
+                          <p
+                            data-testid="inline-ai-expansion-feedback"
+                            className="flex items-center gap-1.5 text-xs font-medium text-ink"
+                          >
+                            <CheckCircle2 className="size-3.5 shrink-0 text-marker" />
+                            <span>{expansionSubmittedMsg}</span>
+                          </p>
+                        ) : null}
+                        {errorState.code || errorState.requestId ? (
+                          <p className="font-mono text-xs text-ink-muted">
+                            {errorState.code ? `错误码：${errorState.code}` : ""}
+                            {errorState.code && errorState.requestId ? " · " : ""}
+                            {errorState.requestId ? `追踪号：${errorState.requestId}` : ""}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <Stamp
+                      text={
+                        errorKind === "exam-locked"
+                          ? "EXAM LOCK"
+                          : errorKind === "quota-byok" && quotaGuidance
+                            ? quotaGuidance.stampText
+                            : errorKind === "scope-conflict"
+                              ? "SCOPE"
+                              : "NOTICE"
+                      }
+                      shape="rect"
+                      ink={
+                        errorKind === "generic" || errorKind === "scope-conflict"
+                          ? "red"
+                          : "ink-you"
+                      }
+                      w={84}
+                      h={26}
+                      tilt={-2}
+                      seed={`inline-ai-err-${errorKind ?? "generic"}`}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {errorKind === "exam-locked" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setErrorState(null);
+                          setStatus("ready");
+                        }}
+                      >
+                        知道了，先完成并提交测验
+                      </Button>
+                    ) : errorKind === "quota-byok" && quotaGuidance ? (
+                      <>
+                        {quotaGuidance.showAdminManageCta ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            data-testid="inline-ai-admin-quota-btn"
+                            onClick={openByokRecovery}
+                          >
+                            <SlidersHorizontal className="size-3.5" />
+                            <span>管理配额与模型</span>
+                          </Button>
+                        ) : null}
+                        {quotaGuidance.showExpansionCta ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            data-testid="inline-ai-request-expansion-btn"
+                            disabled={expansionSubmitting}
+                            onClick={() => void handleRequestQuotaExpansion()}
+                          >
+                            <Send className="size-3.5" />
+                            <span>{expansionSubmitting ? "提交中..." : "向学校申请扩容"}</span>
+                          </Button>
+                        ) : null}
+                        {quotaGuidance.showByokCta ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="inline-ai-byok-trigger"
+                            onClick={openByokRecovery}
+                          >
+                            <KeyRound className="size-3.5" />
+                            <span>配置个人 BYOK 密钥</span>
+                          </Button>
+                        ) : null}
+                        {lastPrompt ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void handleSend(lastPrompt)}
+                          >
+                            <RefreshCw className="size-3.5" />
+                            <span>重试上次提问</span>
+                          </Button>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        {lastPrompt ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void handleSend(lastPrompt)}
+                          >
+                            <RefreshCw className="size-3.5" />
+                            <span>重试</span>
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setErrorState(null);
+                            setStatus("ready");
+                          }}
+                        >
+                          关闭提示
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+            </MessageScrollerContent>
+          </MessageScrollerViewport>
+          <MessageScrollerButton />
+          <AssistantStreamAutoScroll
+            pendingActionCount={pendingActions.length}
+            hasError={Boolean(errorState)}
+          />
+        </MessageScroller>
+      </MessageScrollerProvider>
 
       {/* 底部输入区：独立 AssistantComposer 隔离击键与斜杠指令态 */}
       <AssistantComposer
@@ -2666,6 +2734,53 @@ export function GlobalPersonalAssistant({
         onStop={handleStop}
         onOpenInstructionsManager={openInstructionsManager}
       />
+    </>
+  );
+
+  if (isMobileViewport) {
+    return (
+      <Sheet
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) onClose();
+        }}
+      >
+        <SheetContent
+          side="right"
+          showCloseButton={false}
+          binding="none"
+          aria-label="全局个人 AI 助手"
+          data-testid="global-personal-assistant"
+          data-state={open ? "open" : "closed"}
+          data-role={role}
+          data-active-tab={activeTab ?? sectionLabel}
+          className="flex h-svh w-full max-w-[380px] flex-col gap-0 border-l border-line bg-paper p-0 text-ink sm:max-w-[380px] print:hidden"
+        >
+          <SheetTitle className="sr-only">全局个人助手</SheetTitle>
+          <SheetDescription className="sr-only">
+            跨页连续对话与待审批操作面板
+          </SheetDescription>
+          {panelBody}
+        </SheetContent>
+      </Sheet>
+    );
+  }
+
+  return (
+    <aside
+      aria-label="全局个人 AI 助手"
+      aria-hidden={!open}
+      data-testid="global-personal-assistant"
+      data-state={open ? "open" : "closed"}
+      data-role={role}
+      data-active-tab={activeTab ?? sectionLabel}
+      className={
+        open
+          ? "sticky top-[var(--app-shell-header-height,53px)] z-10 flex h-[calc(100svh-var(--app-shell-header-height,53px))] w-[400px] max-w-[400px] shrink-0 flex-col border-l border-line-soft bg-paper text-ink transition-[width,opacity] duration-200 xl:w-[420px] xl:max-w-[420px] print:hidden"
+          : "hidden"
+      }
+    >
+      {panelBody}
     </aside>
   );
 }

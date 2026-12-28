@@ -11,7 +11,7 @@ import {
   mergeSlashCommands,
 } from "../src/client/lib/composer-commands";
 import type { AIPromptTemplateItem } from "../src/client/lib/ai-custom-instructions-api";
-import { consumePendingAISettingsTab, openAISettingsModal } from "../src/client/lib/errors";
+import { OPEN_AI_SETTINGS_EVENT, openAISettingsModal } from "../src/client/lib/errors";
 
 function makeTemplate(overrides: Partial<AIPromptTemplateItem>): AIPromptTemplateItem {
   return {
@@ -81,11 +81,36 @@ describe("Wave 60A：个人与班级级教学指令及自定义斜杠提示词�
     });
   });
 
-  describe("2. openAISettingsModal('instructions') 页签直达状态", () => {
-    it("记录并消费待打开的 instructions 页签", () => {
-      openAISettingsModal("instructions");
-      expect(consumePendingAISettingsTab()).toBe("instructions");
-      expect(consumePendingAISettingsTab()).toBeNull();
+  describe("2. openAISettingsModal('instructions') 页签直达事件", () => {
+    it("派发带 instructions 页签参数的 OPEN_AI_SETTINGS_EVENT 自定义事件", () => {
+      const originalWindow = globalThis.window;
+      const received: string[] = [];
+      Object.defineProperty(globalThis, "window", {
+        value: {
+          dispatchEvent(ev: CustomEvent<{ tab: string }>) {
+            if (ev.type === OPEN_AI_SETTINGS_EVENT) {
+              received.push(ev.detail.tab);
+            }
+            return true;
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
+      try {
+        openAISettingsModal("instructions");
+        expect(received).toEqual(["instructions"]);
+      } finally {
+        if (originalWindow === undefined) {
+          delete (globalThis as { window?: unknown }).window;
+        } else {
+          Object.defineProperty(globalThis, "window", {
+            value: originalWindow,
+            configurable: true,
+            writable: true,
+          });
+        }
+      }
     });
   });
 

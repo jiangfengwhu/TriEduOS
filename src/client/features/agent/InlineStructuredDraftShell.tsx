@@ -118,8 +118,19 @@ export function InlineStructuredDraftShell<T>({
   const [progressChars, setProgressChars] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   const prevNonceRef = useRef(externalTriggerNonce);
+  const prevExamLockedRef = useRef(examLocked);
 
   const effectiveExamLocked = examLocked || lockedByError;
+
+  // 外部 examLocked 解除（由 true 变为 false）时自动清除内部异常锁态，恢复生成能力
+  useEffect(() => {
+    if (prevExamLockedRef.current && !examLocked && lockedByError) {
+      setLockedByError(false);
+      setErrorMessage(null);
+      setPhase((prev) => (prev === "error" ? (draft ? "draft" : "idle") : prev));
+    }
+    prevExamLockedRef.current = examLocked;
+  }, [draft, examLocked, lockedByError]);
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort();
@@ -127,44 +138,51 @@ export function InlineStructuredDraftShell<T>({
     setPhase((prev) => (prev === "loading" ? (draft ? "draft" : "idle") : prev));
   }, [draft]);
 
-  const handleGenerate = useCallback(async () => {
-    if (disabled || effectiveExamLocked) return;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+  const handleGenerate = useCallback(
+    async (bypassErrorLock = false) => {
+      if (disabled || examLocked || (!bypassErrorLock && lockedByError)) return;
+      if (bypassErrorLock && lockedByError) {
+        setLockedByError(false);
+      }
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
 
-    setPhase("loading");
-    setErrorMessage(null);
-    setProgressChars(0);
+      setPhase("loading");
+      setErrorMessage(null);
+      setProgressChars(0);
 
-    try {
-      const nextDraft = await onGenerate({
-        signal: controller.signal,
-        setProgressText: (text) => {
-          setProgressChars(text.length);
-        },
-      });
-      if (controller.signal.aborted) return;
-      setDraft(nextDraft);
-      setPhase("draft");
-    } catch (err) {
-      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
-        setPhase(draft ? "draft" : "idle");
-        return;
+      try {
+        const nextDraft = await onGenerate({
+          signal: controller.signal,
+          setProgressText: (text) => {
+            setProgressChars(text.length);
+          },
+        });
+        if (controller.signal.aborted) return;
+        setLockedByError(false);
+        setDraft(nextDraft);
+        setPhase("draft");
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+          setPhase(draft ? "draft" : "idle");
+          return;
+        }
+        if (isExamLockedError(err)) {
+          setLockedByError(true);
+          setErrorMessage(examLockedHint);
+        } else {
+          setErrorMessage(err instanceof Error ? err.message : "生成结构化草稿失败，请稍后重试。");
+        }
+        setPhase("error");
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
       }
-      if (isExamLockedError(err)) {
-        setLockedByError(true);
-        setErrorMessage(examLockedHint);
-      } else {
-        setErrorMessage(err instanceof Error ? err.message : "生成结构化草稿失败，请稍后重试。");
-      }
-      setPhase("error");
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
-    }
-  }, [disabled, draft, effectiveExamLocked, examLockedHint, onGenerate]);
+    },
+    [disabled, draft, examLocked, examLockedHint, lockedByError, onGenerate],
+  );
 
   useEffect(() => {
     if (externalTriggerNonce > 0 && externalTriggerNonce !== prevNonceRef.current) {
@@ -208,6 +226,7 @@ export function InlineStructuredDraftShell<T>({
     abortRef.current = null;
     setDraft(null);
     setErrorMessage(null);
+    setLockedByError(false);
     setPhase("idle");
     onDiscard?.();
   };
@@ -333,7 +352,18 @@ export function InlineStructuredDraftShell<T>({
             >
               {discardLabel}
             </Button>
-            {!effectiveExamLocked ? (
+            {lockedByError && !examLocked ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid={`${testIdPrefix}-recheck-retry`}
+                onClick={() => void handleGenerate(true)}
+              >
+                <RefreshCw className="size-3.5" />
+                <span>重新检测并重试</span>
+              </Button>
+            ) : !effectiveExamLocked ? (
               <Button
                 type="button"
                 size="sm"

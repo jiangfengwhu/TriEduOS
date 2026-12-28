@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Bell,
   BellRing,
@@ -212,9 +212,11 @@ function AppShellAssistantTrigger() {
 
 function AppShellAssistantDrawer({
   role,
+  userRole,
   userId,
 }: {
   role: WorkspaceRole;
+  userRole: AuthUser["role"];
   userId: string;
 }) {
   const {
@@ -233,6 +235,7 @@ function AppShellAssistantDrawer({
         open={assistantOpen}
         onClose={() => setAssistantOpen(false)}
         role={role}
+        userRole={userRole}
         sectionLabel={assistantContext.sectionLabel}
         activeTab={assistantContext.activeTab}
         contextSummary={assistantContext.contextSummary}
@@ -344,9 +347,39 @@ function AppShellInner({
   const [notificationsHasOpened, setNotificationsHasOpened] = useState(false);
   const [notificationPrefsOpen, setNotificationPrefsOpen] = useState(false);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [aiSettingsTab, setAiSettingsTab] = useState<"quota" | "instructions">("quota");
+  const [aiSettingsRequestId, setAiSettingsRequestId] = useState(0);
   const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  const openPersonalAISettings = useCallback((tab: "quota" | "instructions" = "quota") => {
+    setAiSettingsTab(tab);
+    setAiSettingsRequestId((prev) => prev + 1);
+    setAiSettingsOpen(true);
+  }, []);
 
   const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);
+
+  // Sync top utility bar height to CSS variable for desktop GlobalPersonalAssistant sticky offset
+  useEffect(() => {
+    const headerEl = headerRef.current;
+    if (!headerEl || typeof document === "undefined") return;
+
+    const updateHeaderHeight = () => {
+      const measured = Math.round(headerEl.getBoundingClientRect().height);
+      if (measured > 0) {
+        document.documentElement.style.setProperty("--app-shell-header-height", `${measured}px`);
+      }
+    };
+
+    updateHeaderHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => updateHeaderHeight());
+    observer.observe(headerEl);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
 
   // Global ⌘K / Ctrl+K & ⌘J / Ctrl+J shortcuts
   useEffect(() => {
@@ -371,13 +404,13 @@ function AppShellInner({
     function handleOpenAISettings(event: Event) {
       const customEvent = event as CustomEvent<{ tab?: AISettingsModalTab }>;
       const tab = customEvent.detail?.tab ?? "personal";
-      if (tab === "personal") {
-        setAiSettingsOpen(true);
+      if (tab === "personal" || tab === "instructions") {
+        openPersonalAISettings(tab === "instructions" ? "instructions" : "quota");
       }
     }
     window.addEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
     return () => window.removeEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
-  }, []);
+  }, [openPersonalAISettings]);
 
   const primaryNavItems = navItems.filter((item) => item.group !== "admin");
   const adminNavItems = navItems.filter((item) => item.group === "admin");
@@ -579,7 +612,7 @@ function AppShellInner({
                 ))}
                 <DropdownMenuItem
                   data-testid="app-shell-account-ai-settings"
-                  onSelect={() => setAiSettingsOpen(true)}
+                  onSelect={() => openPersonalAISettings("quota")}
                 >
                   <Bot className="size-4" />
                   <span>
@@ -629,6 +662,7 @@ function AppShellInner({
           >
             {/* Top Utility Bar */}
             <header
+              ref={headerRef}
               data-testid="app-shell-header"
               data-role={role}
               className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-line-soft bg-paper px-4 py-2.5 sm:px-6"
@@ -724,7 +758,7 @@ function AppShellInner({
                           variant="outline"
                           size="sm"
                           data-testid="app-shell-topbar-ai-settings"
-                          onClick={() => setAiSettingsOpen(true)}
+                          onClick={() => openPersonalAISettings("quota")}
                           aria-label="打开个人 BYOK AI 配置"
                         >
                           <Bot className="size-4" />
@@ -816,7 +850,7 @@ function AppShellInner({
                 {children}
               </main>
 
-              <AppShellAssistantDrawer role={role} userId={user.id} />
+              <AppShellAssistantDrawer role={role} userRole={user.role} userId={user.id} />
             </div>
           </Desk>
         </SidebarInset>
@@ -836,7 +870,7 @@ function AppShellInner({
             onSetTheme={setTheme}
             density={density}
             onSetDensity={setDensity}
-            onOpenAISettings={() => setAiSettingsOpen(true)}
+            onOpenAISettings={() => openPersonalAISettings("quota")}
           />
         ) : null}
 
@@ -875,6 +909,8 @@ function AppShellInner({
               onOpenChange={setAiSettingsOpen}
               userId={user.id}
               userRole={user.role}
+              initialTab={aiSettingsTab}
+              tabRequestId={aiSettingsRequestId}
             />
           </Suspense>
         ) : null}

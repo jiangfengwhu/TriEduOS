@@ -575,11 +575,11 @@ export function AuthScreen({
 
             {/* PeelCorner 30s Read-Only Sandbox Experience */}
             <PeelCorner seed="auth-sandbox-peel" corner="bottom-right" className="w-full">
-              <PeelCornerPage stock="index-card" className="p-5">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <PeelCornerPage stock="index-card" className="p-5 pb-6">
+                <div className="flex flex-col gap-3">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
-                      <Eye className="size-4 text-ink-you" />
+                      <Eye className="size-4 shrink-0 text-ink-you" />
                       <h2 className="font-hand text-lg font-bold text-ink">
                         30 秒免注册 · 只读沙盒体验
                       </h2>
@@ -588,38 +588,41 @@ export function AuthScreen({
                       无需输入密码，立即以只读模式漫游教师、学生或家长工作台（不修改真实数据）。
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap items-center gap-2 pr-10 sm:flex-nowrap">
                     <Button
                       type="button"
                       size="sm"
                       variant="secondary"
+                      className="shrink-0 whitespace-nowrap"
                       data-testid="auth-sandbox-teacher"
                       disabled={isBusy}
                       onClick={() => void handleSandboxStart("teacher")}
                     >
-                      <GraduationCap className="size-4" />
+                      <GraduationCap className="size-4 shrink-0" />
                       <span>{busyKey === "sandbox:teacher" ? "进入中..." : "教师沙盒"}</span>
                     </Button>
                     <Button
                       type="button"
                       size="sm"
                       variant="secondary"
+                      className="shrink-0 whitespace-nowrap"
                       data-testid="auth-sandbox-student"
                       disabled={isBusy}
                       onClick={() => void handleSandboxStart("student")}
                     >
-                      <BookOpen className="size-4" />
+                      <BookOpen className="size-4 shrink-0" />
                       <span>{busyKey === "sandbox:student" ? "进入中..." : "学生沙盒"}</span>
                     </Button>
                     <Button
                       type="button"
                       size="sm"
                       variant="secondary"
+                      className="shrink-0 whitespace-nowrap"
                       data-testid="auth-sandbox-parent"
                       disabled={isBusy}
                       onClick={() => void handleSandboxStart("parent")}
                     >
-                      <HeartHandshake className="size-4" />
+                      <HeartHandshake className="size-4 shrink-0" />
                       <span>{busyKey === "sandbox:parent" ? "进入中..." : "家长沙盒"}</span>
                     </Button>
                   </div>
@@ -1318,16 +1321,16 @@ export function AuthScreen({
                     </div>
 
                     <div className="flex flex-col gap-1.5">
-                      <Label htmlFor="auth-reg-password">设置密码（至少 6 位）</Label>
+                      <Label htmlFor="auth-reg-password">设置密码（至少 8 位）</Label>
                       <Input
                         id="auth-reg-password"
                         type="password"
                         autoComplete="new-password"
-                        placeholder="请设置登录密码"
+                        placeholder="请设置登录密码（至少 8 位）"
                         value={registerPassword}
                         onChange={(e) => setRegisterPassword(e.target.value)}
                         disabled={isBusy}
-                        minLength={6}
+                        minLength={8}
                         required
                       />
                     </div>

@@ -1218,3 +1218,42 @@ func TestStaffService_BatchImport_ValidationAndMaxLimitRegressions(t *testing.T)
 		}
 	}
 }
+
+func TestStaffService_ListStaff_SchoolWideSummaryDecoupledFromFilters(t *testing.T) {
+	store := newFakeStaffStore()
+	store.schools["sch_sum"] = &repository.SchoolRecord{ID: "sch_sum", Name: "明德中学", Code: "MINGDE"}
+	store.users["adm_1"] = &fakeStaffUser{
+		summary: repository.StaffMemberSummary{ID: "adm_1", SchoolID: "sch_sum", DisplayName: "王校长", Email: "wang@mingde.edu", Role: "admin", Status: "active"},
+	}
+	store.users["tea_1"] = &fakeStaffUser{
+		summary: repository.StaffMemberSummary{ID: "tea_1", SchoolID: "sch_sum", DisplayName: "张老师", Email: "zhang@mingde.edu", Role: "teacher", Status: "active"},
+	}
+	store.users["tea_2"] = &fakeStaffUser{
+		summary: repository.StaffMemberSummary{ID: "tea_2", SchoolID: "sch_sum", DisplayName: "李老师", Email: "li@mingde.edu", Role: "teacher", Status: "unclaimed"},
+	}
+	store.users["tea_3"] = &fakeStaffUser{
+		summary: repository.StaffMemberSummary{ID: "tea_3", SchoolID: "sch_sum", DisplayName: "赵老师", Email: "zhao@mingde.edu", Role: "teacher", Status: "inactive"},
+	}
+
+	admin := &auth.AuthUser{ID: "adm_1", SchoolID: "sch_sum", Role: "admin"}
+	svc := NewStaffService(store, store, &fakeStaffMailer{configured: false}, "", "https://campus.example.edu")
+
+	// Searching for a single teacher returns 1 filtered row, while Summary still reflects all 4 school staff.
+	filtered, err := svc.ListStaff(context.Background(), admin, repository.StaffListFilter{
+		Query:  "张老师",
+		Status: "active",
+		Limit:  50,
+	})
+	if err != nil {
+		t.Fatalf("ListStaff filtered failed: %v", err)
+	}
+	if len(filtered.Staff) != 1 || filtered.Staff[0].ID != "tea_1" {
+		t.Fatalf("expected 1 filtered staff tea_1, got %+v", filtered.Staff)
+	}
+	if filtered.Summary == nil {
+		t.Fatalf("expected non-nil school-wide summary")
+	}
+	if filtered.Summary.Total != 4 || filtered.Summary.Active != 2 || filtered.Summary.Unclaimed != 1 || filtered.Summary.Deactivated != 1 || filtered.Summary.ActiveAdmin != 1 {
+		t.Fatalf("unexpected school-wide summary under filter: %+v", filtered.Summary)
+	}
+}

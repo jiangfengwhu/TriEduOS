@@ -129,5 +129,24 @@ describe("首次建校初始化向导与教职工开通/激活/离职交接闭�
       expect(src).toContain("offboardTeacher");
       expect(src).toContain("updateStaffRole");
     });
+
+    it("SchoolStaffManagementPanel 解耦全校统计与交接候选、阻断失败提交、开通后收起弹窗并保护唯一管理员", () => {
+      const src = readClient("features/teacher/SchoolStaffManagementPanel.tsx");
+      // 全校统计独立缓存，不随搜索词清零
+      expect(src).toContain("schoolSummary");
+      expect(src).toContain("res.summary");
+      // 离职交接弹窗独立拉取全校在职候选人
+      expect(src).toContain('listAdminStaff({ status: "active", limit: 200 })');
+      // 交接预览失败独立错误态、重试按钮与禁用确认按钮
+      expect(src).toContain("offboard-handover-error");
+      expect(src).toContain("offboard-handover-retry-btn");
+      expect(src).toContain("!handoverPreview ||");
+      expect(src).toContain("Boolean(handoverError)");
+      // 单个开通成功后自动关闭弹窗以露出激活横幅
+      expect(src).toContain("setProvisionOpen(false)");
+      // 全校唯一在职管理员禁用撤销管理员按钮
+      expect(src).toContain("isLastActiveAdmin");
+      expect(src).toContain("disabled={busyActionId !== null || isLastActiveAdmin}");
+    });
   });
 });
