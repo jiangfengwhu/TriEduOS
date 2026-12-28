@@ -319,17 +319,17 @@ export function TeacherClassroomToolkit({
         {/* 随机点名抽签活页纸 + FlipCard */}
         <div className={compact ? "" : "lg:col-span-6"}>
           <Paper stock="paper" rules="ruled" fastener="pin" seed="toolkit-random-picker" className="space-y-4 p-5">
-            <div className="flex items-center justify-between gap-2">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
                 <h3 className="flex items-center gap-1.5 font-hand text-xl font-bold text-ink">
-                  <Dices className="size-5 text-marker" />
-                  <span>随机点名抽签纸</span>
+                  <Dices className="size-5 shrink-0 text-marker" />
+                  <span className="truncate">随机点名抽签纸</span>
                 </h3>
                 <p className="text-xs text-ink-muted">
                   点击翻牌抽取一位同学（已自动防重复：{pickedHistory.length}/{rosterPool.length}）
                 </p>
               </div>
-              <Button type="button" size="sm" variant="ghost" onClick={() => { setPickedHistory([]); setFlipped(false); }}>
+              <Button type="button" size="sm" variant="ghost" className="shrink-0" onClick={() => { setPickedHistory([]); setFlipped(false); }}>
                 <RotateCcw className="size-3.5" />
                 <span>重置签筒</span>
               </Button>
@@ -580,12 +580,16 @@ export function TeacherClassroomToolkitSheet({
 }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="flex w-full flex-col sm:max-w-xl">
-        <SheetHeader>
+      <SheetContent side="right" className="flex w-full max-w-full flex-col overflow-x-hidden sm:max-w-xl">
+        <SheetHeader className="min-w-0">
           <SheetTitle>课堂工具箱与学科教具</SheetTitle>
           <SheetDescription>学科互动教具、随机翻牌点名、讨论倒计时、即席分组与小红花表扬印章。</SheetDescription>
         </SheetHeader>
-        <ScrollCueContainer direction="vertical" className="mt-4 flex-1 min-h-0" viewportClassName="h-full">
+        <ScrollCueContainer
+          direction="vertical"
+          className="mt-4 min-h-0 min-w-0 flex-1"
+          viewportClassName="h-full min-w-0 overflow-x-hidden px-1"
+        >
           <TeacherClassroomToolkit
             classes={classes}
             selectedClassId={selectedClassId}

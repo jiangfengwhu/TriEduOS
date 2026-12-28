@@ -153,6 +153,10 @@ import {
   type TeacherTabId,
 } from "./shared";
 import {
+  useTeacherViewAssistantContext,
+  type TeacherViewAssistantContextInput,
+} from "./useTeacherViewAssistantContext";
+import {
   BehaviorLogEncouragementBadge,
   StudentProfile360LoopbackCard,
 } from "./StudentProfile360LoopbackCard";
@@ -363,6 +367,54 @@ export function TeacherClassesView({
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId],
   );
+
+  const classesAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
+    const selectedSet = new Set(selectedStudentIds);
+    const selectedStudents =
+      selectedSet.size > 0
+        ? students
+            .filter((s) => selectedSet.has(s.studentId))
+            .map((s) => ({
+              id: s.studentId,
+              name: s.displayName,
+              studentNo: s.studentNo,
+            }))
+        : [];
+    return {
+      view: "classes",
+      activeClass: activeClass
+        ? {
+            id: activeClass.id,
+            className: activeClass.className,
+            subject: activeClass.subject,
+            studentCount: activeClass.studentCount,
+          }
+        : null,
+      statusFilter,
+      studentCount: students.length,
+      studyGroupCount: studyGroups.length,
+      searchQuery,
+      selectedStudents,
+      profileStudent:
+        profile360Open && profile360Student
+          ? {
+              id: profile360Student.studentId,
+              name: profile360Student.displayName,
+              studentNo: profile360Student.studentNo,
+            }
+          : null,
+    };
+  }, [
+    activeClass,
+    profile360Open,
+    profile360Student,
+    searchQuery,
+    selectedStudentIds,
+    statusFilter,
+    students,
+    studyGroups.length,
+  ]);
+  useTeacherViewAssistantContext(classesAssistantInput);
 
   const siteOrigin =
     typeof window !== "undefined" && window.location?.origin
@@ -1907,8 +1959,9 @@ export function TeacherClassesView({
 
           <ScrollCueContainer
             direction="horizontal"
+            controlsPlacement="top"
             showHorizontalHint={filteredStudents.length > 0}
-            hintLabel="左右滑动查看花名册"
+            hintLabel="左右切换花名册列"
             className="mt-4"
           >
             {loadingStudents ? (

@@ -209,6 +209,10 @@ import {
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
+import {
+  useTeacherViewAssistantContext,
+  type TeacherViewAssistantContextInput,
+} from "./useTeacherViewAssistantContext";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
 
 export interface TeacherAssignmentsViewProps {
@@ -1998,6 +2002,51 @@ export function TeacherAssignmentsView({
     [submissions, activeSubId, filteredSubmissions],
   );
 
+  const assignmentsAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
+    const pendingSubmissionCount = submissions.filter((s) => s.status !== "graded").length;
+    return {
+      view: "assignments",
+      activeClass: activeClass
+        ? {
+            id: activeClass.id,
+            className: activeClass.className,
+            subject: activeClass.subject,
+            studentCount: activeClass.studentCount,
+          }
+        : null,
+      statusFilter,
+      assignmentCount: assignments.length,
+      gradingAssignment: gradingAssignment
+        ? {
+            id: gradingAssignment.id,
+            title: gradingAssignment.titleZh,
+            maxScore: gradingAssignment.maxScore,
+          }
+        : null,
+      activeSubmission: activeSubmission
+        ? {
+            id: activeSubmission.id,
+            studentId: activeSubmission.studentUserId,
+            studentName: activeSubmission.studentName,
+            status: activeSubmission.status,
+            score: activeSubmission.score,
+          }
+        : null,
+      submissionFilter: subFilter,
+      submissionCount: submissions.length,
+      pendingSubmissionCount,
+    };
+  }, [
+    activeClass,
+    activeSubmission,
+    assignments.length,
+    gradingAssignment,
+    statusFilter,
+    subFilter,
+    submissions,
+  ]);
+  useTeacherViewAssistantContext(assignmentsAssistantInput);
+
   const selectSubmission = useCallback((sub: SubmissionItem) => {
     setActiveSubId(sub.id);
     setVersions([]);
@@ -2393,16 +2442,39 @@ export function TeacherAssignmentsView({
                   >
                     <span>{sub.studentName}</span>
                     {sub.submissionSource === "paper_scan" ? (
-                      <Badge variant="outline" className="text-xs">
+                      <Badge
+                        variant="outline"
+                        className={
+                          isSelected
+                            ? "border-paper/50 bg-paper/15 text-xs text-paper"
+                            : "text-xs"
+                        }
+                      >
                         纸质扫卷
                       </Badge>
                     ) : null}
                     {sub.status === "graded" ? (
-                      <Badge variant="secondary" className="tabular-nums text-xs">
+                      <Badge
+                        variant="secondary"
+                        className={
+                          isSelected
+                            ? "border-paper/45 bg-paper/20 tabular-nums text-xs text-paper"
+                            : "tabular-nums text-xs"
+                        }
+                      >
                         {sub.score}分
                       </Badge>
                     ) : (
-                      <Badge variant="outline" className="text-xs">待批</Badge>
+                      <Badge
+                        variant="outline"
+                        className={
+                          isSelected
+                            ? "border-paper/55 bg-paper/15 font-semibold text-xs text-paper"
+                            : "text-xs"
+                        }
+                      >
+                        待批
+                      </Badge>
                     )}
                   </Button>
                 );
@@ -2430,8 +2502,8 @@ export function TeacherAssignmentsView({
             seed={`student-paper-${activeSubmission.id}`}
             className="flex-1 space-y-4 p-5"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-3 pr-12 sm:pr-14">
+              <div className="min-w-0 flex-1">
                 <p className="text-xs text-ink-muted">学生答卷活页纸</p>
                 <h3 className="font-hand text-xl font-bold text-ink">
                   {activeSubmission.studentName} · 《{gradingAssignment.titleZh}》
@@ -2441,7 +2513,7 @@ export function TeacherAssignmentsView({
                   {activeSubmission.isLate ? " · 迟交" : ""}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {typeof activeSubmission.autoObjectiveScore === "number" ? (
                   <Badge variant="secondary" className="tabular-nums">
                     客观题自动判分：{activeSubmission.autoObjectiveScore} 分

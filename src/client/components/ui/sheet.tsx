@@ -130,7 +130,7 @@ function SheetContent({
           seed={seed}
           {...scope}
           className={cn(
-            "group/sheet fixed z-(--ll-z-overlay) flex flex-col gap-4 text-foreground outline-hidden",
+            "group/sheet fixed z-(--ll-z-overlay) flex max-w-full min-w-0 flex-col gap-4 overflow-x-hidden text-foreground outline-hidden",
             "data-[side=right]:[--ll-sheet-shadow:-7px_0_18px_-6px_rgb(var(--ll-shade)/calc(0.34*var(--ll-shadow-k))),-1px_0_1.5px_rgb(var(--ll-shade)/calc(0.24*var(--ll-shadow-k)))]",
             "data-[side=left]:[--ll-sheet-shadow:7px_0_18px_-6px_rgb(var(--ll-shade)/calc(0.34*var(--ll-shadow-k))),1px_0_1.5px_rgb(var(--ll-shade)/calc(0.24*var(--ll-shadow-k)))]",
             "data-[side=top]:[--ll-sheet-shadow:0_7px_18px_-6px_rgb(var(--ll-shade)/calc(0.34*var(--ll-shadow-k))),0_1px_1.5px_rgb(var(--ll-shade)/calc(0.24*var(--ll-shadow-k)))]",

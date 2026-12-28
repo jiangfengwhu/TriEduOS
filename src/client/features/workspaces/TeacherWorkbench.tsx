@@ -663,9 +663,41 @@ export function TeacherWorkbench({
   const showAssignmentsGradebookSwitch =
     activeTab === "assignments" || activeTab === "gradebook";
 
+  const assignmentsGradebookSwitcher = showAssignmentsGradebookSwitch ? (
+    <div
+      className="inline-flex w-full items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/70 p-0.5 print:hidden sm:w-auto"
+      data-testid="teacher-assignments-gradebook-switcher"
+      role="tablist"
+      aria-label="作业批改与教务成绩册切换"
+    >
+      <Button
+        type="button"
+        size="sm"
+        variant={activeTab === "assignments" ? "default" : "ghost"}
+        data-testid="teacher-subnav-assignments"
+        className="h-7 flex-1 gap-1.5 px-2.5 text-xs sm:flex-none"
+        onClick={() => onSelectTab("assignments")}
+      >
+        <ClipboardCheck className="size-3.5" />
+        <span>作业与红笔批改</span>
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant={activeTab === "gradebook" ? "default" : "ghost"}
+        data-testid="teacher-subnav-gradebook"
+        className="h-7 flex-1 gap-1.5 px-2.5 text-xs sm:flex-none"
+        onClick={() => onSelectTab("gradebook")}
+      >
+        <FileSpreadsheet className="size-3.5" />
+        <span>教务成绩册</span>
+      </Button>
+    </div>
+  ) : null;
+
   return (
     <div
-      className="flex w-full flex-col gap-6"
+      className="flex w-full flex-col gap-3 sm:gap-5"
       data-testid="teacher-workbench"
       data-active-tab={activeTab}
       data-teacher-workbench="looseleaf-m2"
@@ -676,6 +708,7 @@ export function TeacherWorkbench({
             classes={classes}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
+            middle={assignmentsGradebookSwitcher}
             extra={
               <>
                 <Button
@@ -683,54 +716,30 @@ export function TeacherWorkbench({
                   variant="secondary"
                   size="sm"
                   data-testid="teacher-toolkit-trigger"
+                  className="h-8 gap-1.5 px-2.5 text-xs"
+                  aria-label="课堂工具箱"
                   onClick={() => setToolkitSheetOpen(true)}
                 >
-                  <Sparkles className="size-4" />
-                  <span>课堂工具箱</span>
+                  <Sparkles className="size-3.5 shrink-0" />
+                  <span className="hidden sm:inline">课堂工具箱</span>
+                  <span className="sm:hidden">工具</span>
                 </Button>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   data-testid="teacher-workflows-trigger"
+                  className="h-8 gap-1.5 px-2 text-xs sm:px-2.5"
+                  aria-label="定时自动化工作流"
+                  title="定时自动化工作流"
                   onClick={() => setWorkflowsSheetOpen(true)}
                 >
-                  <CalendarClock className="size-4" />
-                  <span>定时自动化工作流</span>
+                  <CalendarClock className="size-3.5 shrink-0" />
+                  <span className="hidden lg:inline">定时自动化工作流</span>
                 </Button>
               </>
             }
           />
-        </div>
-      ) : null}
-
-      {showAssignmentsGradebookSwitch ? (
-        <div
-          className="flex flex-wrap items-center gap-2 print:hidden"
-          data-testid="teacher-assignments-gradebook-switcher"
-          role="tablist"
-          aria-label="作业批改与教务成绩册切换"
-        >
-          <Button
-            type="button"
-            size="sm"
-            variant={activeTab === "assignments" ? "default" : "outline"}
-            data-testid="teacher-subnav-assignments"
-            onClick={() => onSelectTab("assignments")}
-          >
-            <ClipboardCheck className="size-4" />
-            <span>作业与红笔批改</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={activeTab === "gradebook" ? "default" : "outline"}
-            data-testid="teacher-subnav-gradebook"
-            onClick={() => onSelectTab("gradebook")}
-          >
-            <FileSpreadsheet className="size-4" />
-            <span>教务成绩册</span>
-          </Button>
         </div>
       ) : null}
 

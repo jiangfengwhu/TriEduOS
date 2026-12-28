@@ -106,6 +106,10 @@ import {
   type TeacherTabId,
 } from "./shared";
 import {
+  useTeacherViewAssistantContext,
+  type TeacherViewAssistantContextInput,
+} from "./useTeacherViewAssistantContext";
+import {
   AvailableTeacherSelector,
   SubstituteHandoverPackSheet,
 } from "./SubstituteHandoverPackSheet";
@@ -1077,6 +1081,45 @@ export function TeacherAttendanceTimetableView({
   const pendingLeaveBatchesRef = useRef<Map<string, PendingLeaveBatch>>(new Map());
   const mountedRef = useRef(true);
 
+  const timetableAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
+    const absentCount = Object.values(attendanceDraft).filter((s) => s === "absent").length;
+    const pendingLeaveCount = leaveRequests.filter((l) => l.status === "pending").length;
+    const activeHandover = handoverOverrideId
+      ? overrides.find((o) => o.id === handoverOverrideId) ?? null
+      : null;
+    return {
+      view: "timetable",
+      activeClass: activeClass
+        ? {
+            id: activeClass.id,
+            className: activeClass.className,
+            subject: activeClass.subject,
+            studentCount: activeClass.studentCount,
+          }
+        : null,
+      activeSubTab,
+      attendanceDate,
+      slotCount: slots.length,
+      overrideCount: overrides.length,
+      absentCount,
+      pendingLeaveCount,
+      selectedLeaveCount: selectedLeaveIds.length,
+      handoverOverrideId,
+      handoverSubject: activeHandover?.subject ?? null,
+    };
+  }, [
+    activeClass,
+    activeSubTab,
+    attendanceDate,
+    attendanceDraft,
+    handoverOverrideId,
+    leaveRequests,
+    overrides,
+    selectedLeaveIds.length,
+    slots.length,
+  ]);
+  useTeacherViewAssistantContext(timetableAssistantInput);
+
   // Batch Timetable Import Dialog (strict target class selection + subject-teacher mapping preview)
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [importTargetClassId, setImportTargetClassId] = useState("");
@@ -1885,7 +1928,7 @@ export function TeacherAttendanceTimetableView({
         onValueChange={(v) => setActiveSubTab(v as "timetable" | "attendance" | "leaves")}
         className="w-full"
       >
-        <TabsList className="w-full flex-wrap sm:w-auto">
+        <TabsList layout="wrap" className="w-full sm:w-auto">
           <TabsTrigger value="timetable" className="gap-1.5" data-testid="timetable-tab-grid">
             <CalendarDays className="size-4" />
             <span>五日周课表方格纸</span>

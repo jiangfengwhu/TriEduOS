@@ -58,9 +58,10 @@ import {
   upsertTextbookBindingApi,
 } from "@/lib/textbook-chunks-api";
 import {
-  useRegisterAssistantContext,
-  type AssistantContextPatch,
-} from "@/features/agent/GlobalAssistantContext";
+  TEACHER_VIEW_CONTEXT_DEBOUNCE_MS,
+  useTeacherViewAssistantContext,
+  type TeacherViewAssistantContextInput,
+} from "./useTeacherViewAssistantContext";
 import { CustomTextbookWizardDialog } from "@/features/shared/CustomTextbookWizardDialog";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
 import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
@@ -207,36 +208,7 @@ export function hasTextbookPdf(textbook: TextbookSummary | null | undefined): bo
   return Boolean(textbook.pdfUrl?.trim() || textbook.pdfFilename?.trim());
 }
 
-export const LESSON_PREP_CONTEXT_DEBOUNCE_MS = 280;
-
-function areLessonPrepAssistantContextsEqual(
-  prev: AssistantContextPatch,
-  next: AssistantContextPatch,
-): boolean {
-  if (prev === next) return true;
-  if (prev.sectionLabel !== next.sectionLabel || prev.contextSummary !== next.contextSummary) {
-    return false;
-  }
-  const prevEntities = prev.entities ?? [];
-  const nextEntities = next.entities ?? [];
-  if (prevEntities.length !== nextEntities.length) return false;
-  for (let i = 0; i < prevEntities.length; i += 1) {
-    if (
-      prevEntities[i].type !== nextEntities[i].type ||
-      prevEntities[i].id !== nextEntities[i].id ||
-      prevEntities[i].label !== nextEntities[i].label
-    ) {
-      return false;
-    }
-  }
-  const prevPrompts = prev.quickPrompts ?? [];
-  const nextPrompts = next.quickPrompts ?? [];
-  if (prevPrompts.length !== nextPrompts.length) return false;
-  for (let i = 0; i < prevPrompts.length; i += 1) {
-    if (prevPrompts[i] !== nextPrompts[i]) return false;
-  }
-  return true;
-}
+export const LESSON_PREP_CONTEXT_DEBOUNCE_MS = TEACHER_VIEW_CONTEXT_DEBOUNCE_MS;
 
 export function TeacherLessonPrepView({
   classes,
@@ -401,44 +373,25 @@ export function TeacherLessonPrepView({
     topic,
   ]);
 
-  const lessonPrepAssistantContext = useMemo<AssistantContextPatch>(
+  const lessonPrepAssistantInput = useMemo<TeacherViewAssistantContextInput>(
     () => ({
-      sectionLabel: "活页备课",
-      entities: [
-        ...(activeClass
-          ? [{ type: "class" as const, id: activeClass.id, label: activeClass.className }]
-          : []),
-        ...(activePlanId
-          ? [{ type: "lesson_plan" as const, id: activePlanId, label: topic || "当前教案" }]
-          : []),
-      ],
-      contextSummary: `正在备课：《${topic}》（${subject} · ${duration} 分钟）`,
-      quickPrompts: [
-        `帮我为《${topic}》设计 3 道由浅入深的随堂检测题`,
-        "把这份教案改写成 1 份简洁的课堂板书提纲",
-      ],
+      view: "lesson-prep",
+      activeClass: activeClass
+        ? {
+            id: activeClass.id,
+            className: activeClass.className,
+            subject: activeClass.subject,
+            studentCount: activeClass.studentCount,
+          }
+        : null,
+      activePlanId,
+      topic,
+      subject,
+      duration,
     }),
     [activeClass, activePlanId, duration, subject, topic],
   );
-
-  const [debouncedAssistantContext, setDebouncedAssistantContext] =
-    useState<AssistantContextPatch>(() => lessonPrepAssistantContext);
-
-  useEffect(() => {
-    if (areLessonPrepAssistantContextsEqual(debouncedAssistantContext, lessonPrepAssistantContext)) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      setDebouncedAssistantContext((prev) =>
-        areLessonPrepAssistantContextsEqual(prev, lessonPrepAssistantContext)
-          ? prev
-          : lessonPrepAssistantContext,
-      );
-    }, LESSON_PREP_CONTEXT_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [debouncedAssistantContext, lessonPrepAssistantContext]);
-
-  useRegisterAssistantContext(debouncedAssistantContext, "view");
+  useTeacherViewAssistantContext(lessonPrepAssistantInput, LESSON_PREP_CONTEXT_DEBOUNCE_MS);
 
   const loadData = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -1195,14 +1148,14 @@ export function TeacherLessonPrepView({
             seed="lesson-prep-notebook"
             className="w-full"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="text-xs text-ink-muted">AI 活页备课工作室 · 三孔教案纸</p>
-                <NotebookTitle className="font-hand text-2xl font-bold text-ink">
+                <NotebookTitle className="font-hand text-xl font-bold leading-snug text-ink sm:text-2xl">
                   {topic || "未命名教案"}
                 </NotebookTitle>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   size="sm"

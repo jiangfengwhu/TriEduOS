@@ -15,10 +15,13 @@ export interface ScrollCueState {
   bottom: boolean;
 }
 
+export type ScrollCueControlsPlacement = "inline" | "top" | "bottom";
+
 export interface ScrollCueContainerProps extends React.ComponentProps<"div"> {
   direction?: ScrollCueDirection;
   showHorizontalHint?: boolean;
   showScrollButtons?: boolean;
+  controlsPlacement?: ScrollCueControlsPlacement;
   hintLabel?: string;
   fadeSize?: number;
   viewportClassName?: string;
@@ -85,6 +88,7 @@ function ScrollCueContainer({
   direction = "horizontal",
   showHorizontalHint = false,
   showScrollButtons = true,
+  controlsPlacement = "inline",
   hintLabel = "左右滑动查看更多",
   fadeSize = 24,
   className,
@@ -240,8 +244,16 @@ function ScrollCueContainer({
   const hasYMask = cueState.top || cueState.bottom;
   const canShowHint = showHorizontalHint && isHorizontalTrack && cueState.right;
   const hintVisible = canShowHint && !hasScrolledHorizontal;
-  const showPrevButton = showScrollButtons && isHorizontalTrack && cueState.left;
-  const showNextButton = showScrollButtons && isHorizontalTrack && cueState.right;
+  const isExternalControls =
+    isHorizontalTrack && (controlsPlacement === "top" || controlsPlacement === "bottom");
+  const showInlinePrevButton =
+    !isExternalControls && showScrollButtons && isHorizontalTrack && cueState.left;
+  const showInlineNextButton =
+    !isExternalControls && showScrollButtons && isHorizontalTrack && cueState.right;
+  const showExternalBar =
+    isExternalControls &&
+    ((showScrollButtons && (cueState.left || cueState.right)) ||
+      (showHorizontalHint && (cueState.left || cueState.right)));
 
   const fadeVars =
     fadeSize !== 24
@@ -251,77 +263,147 @@ function ScrollCueContainer({
         } as React.CSSProperties)
       : style;
 
+  const externalControlsBar = showExternalBar ? (
+    <div
+      data-slot="scroll-cue-controls"
+      data-placement={controlsPlacement}
+      className={cn(
+        "flex items-center justify-end gap-2 print:hidden",
+        controlsPlacement === "top" ? "pb-2" : "pt-2",
+      )}
+    >
+      <div className="inline-flex items-center gap-1 rounded-sm border border-line bg-paper/95 px-1.5 py-0.5 shadow-xs">
+        {showScrollButtons ? (
+          <button
+            type="button"
+            data-slot="scroll-cue-prev"
+            aria-label="向左滚动查看更多"
+            disabled={!cueState.left}
+            onClick={() => handleHorizontalStep("left")}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-ink transition hover:bg-paper-shade active:scale-95 disabled:pointer-events-none disabled:opacity-35"
+          >
+            <ChevronLeft className="size-3.5" />
+          </button>
+        ) : null}
+        {showHorizontalHint ? (
+          <span
+            aria-hidden="true"
+            data-slot="scroll-cue-hint"
+            data-visible={hintVisible ? "true" : "false"}
+            className="inline-flex select-none items-center gap-1 px-1.5 text-[11px] font-medium text-ink-soft"
+          >
+            <span>{hintLabel}</span>
+          </span>
+        ) : null}
+        {showScrollButtons ? (
+          <button
+            type="button"
+            data-slot="scroll-cue-next"
+            aria-label="向右滚动查看更多"
+            disabled={!cueState.right}
+            onClick={() => handleHorizontalStep("right")}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-ink transition hover:bg-paper-shade active:scale-95 disabled:pointer-events-none disabled:opacity-35"
+          >
+            <ChevronRight className="size-3.5" />
+          </button>
+        ) : null}
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div
       data-slot="scroll-cue-container"
       data-scroll-direction={direction}
+      data-controls-placement={controlsPlacement}
       data-can-scroll-left={cueState.left ? "true" : "false"}
       data-can-scroll-right={cueState.right ? "true" : "false"}
       data-can-scroll-top={cueState.top ? "true" : "false"}
       data-can-scroll-bottom={cueState.bottom ? "true" : "false"}
       className={cn(
         "relative min-w-0",
-        isHorizontalTrack && showScrollButtons && "flex items-center gap-1",
+        isExternalControls
+          ? "flex flex-col"
+          : isHorizontalTrack && (showScrollButtons || showHorizontalHint) && "flex flex-col",
         className,
       )}
       style={fadeVars}
       {...props}
     >
-      {showPrevButton ? (
-        <button
-          type="button"
-          data-slot="scroll-cue-prev"
-          aria-label="向左滚动查看更多"
-          onClick={() => handleHorizontalStep("left")}
-          className="z-10 inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
-        >
-          <ChevronLeft className="size-3.5" />
-        </button>
-      ) : null}
+      {controlsPlacement === "top" ? externalControlsBar : null}
 
       <div
-        ref={mergedViewportRef}
-        data-slot="scroll-cue-viewport"
-        data-can-scroll-left={cueState.left ? "true" : "false"}
-        data-can-scroll-right={cueState.right ? "true" : "false"}
-        data-can-scroll-top={cueState.top ? "true" : "false"}
-        data-can-scroll-bottom={cueState.bottom ? "true" : "false"}
-        data-has-x-mask={hasXMask ? "true" : "false"}
-        data-has-y-mask={hasYMask ? "true" : "false"}
         className={cn(
-          "ll-scroll-cue-viewport min-w-0",
-          isHorizontalTrack && showScrollButtons && "flex-1 self-stretch",
-          overflowClass,
-          viewportClassName,
+          "min-w-0",
+          !isExternalControls && isHorizontalTrack && showScrollButtons && "flex items-center gap-1",
+          isExternalControls && "flex-1 min-h-0",
         )}
       >
-        {children}
-      </div>
+        {showInlinePrevButton ? (
+          <button
+            type="button"
+            data-slot="scroll-cue-prev"
+            aria-label="向左滚动查看更多"
+            onClick={() => handleHorizontalStep("left")}
+            className="z-10 inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
+          >
+            <ChevronLeft className="size-3.5" />
+          </button>
+        ) : null}
 
-      {showNextButton ? (
-        <button
-          type="button"
-          data-slot="scroll-cue-next"
-          aria-label="向右滚动查看更多"
-          onClick={() => handleHorizontalStep("right")}
-          className="z-10 inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
-        >
-          <ChevronRight className="size-3.5" />
-        </button>
-      ) : null}
-
-      {showHorizontalHint && isHorizontalTrack ? (
         <div
-          aria-hidden="true"
-          data-slot="scroll-cue-hint"
-          data-visible={hintVisible ? "true" : "false"}
+          ref={mergedViewportRef}
+          data-slot="scroll-cue-viewport"
+          data-can-scroll-left={cueState.left ? "true" : "false"}
+          data-can-scroll-right={cueState.right ? "true" : "false"}
+          data-can-scroll-top={cueState.top ? "true" : "false"}
+          data-can-scroll-bottom={cueState.bottom ? "true" : "false"}
+          data-has-x-mask={hasXMask ? "true" : "false"}
+          data-has-y-mask={hasYMask ? "true" : "false"}
           className={cn(
-            "ll-scroll-cue-hint pointer-events-none absolute right-10 bottom-2 z-10 inline-flex select-none items-center gap-1 rounded-full border border-line-soft bg-paper/95 px-2.5 py-0.5 text-[11px] font-medium text-ink-soft shadow-xs",
-            hintVisible ? "opacity-100" : "opacity-0",
+            "ll-scroll-cue-viewport min-w-0",
+            !isExternalControls && isHorizontalTrack && showScrollButtons && "flex-1 self-stretch",
+            overflowClass,
+            viewportClassName,
           )}
         >
-          <span>{hintLabel}</span>
-          <ArrowRight className="size-3" />
+          {children}
+        </div>
+
+        {showInlineNextButton ? (
+          <button
+            type="button"
+            data-slot="scroll-cue-next"
+            aria-label="向右滚动查看更多"
+            onClick={() => handleHorizontalStep("right")}
+            className="z-10 inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
+          >
+            <ChevronRight className="size-3.5" />
+          </button>
+        ) : null}
+      </div>
+
+      {controlsPlacement === "bottom" ? externalControlsBar : null}
+
+      {!isExternalControls && showHorizontalHint && isHorizontalTrack ? (
+        <div
+          className={cn(
+            "flex items-center justify-end pt-1.5 print:hidden",
+            !hintVisible && "hidden",
+          )}
+        >
+          <div
+            aria-hidden="true"
+            data-slot="scroll-cue-hint"
+            data-visible={hintVisible ? "true" : "false"}
+            className={cn(
+              "ll-scroll-cue-hint inline-flex select-none items-center gap-1 rounded-full border border-line-soft bg-paper/95 px-2.5 py-0.5 text-[11px] font-medium text-ink-soft shadow-xs",
+              hintVisible ? "opacity-100" : "opacity-0",
+            )}
+          >
+            <span>{hintLabel}</span>
+            <ArrowRight className="size-3" />
+          </div>
         </div>
       ) : null}
     </div>
