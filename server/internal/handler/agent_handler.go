@@ -36,6 +36,12 @@ type agentConfirmRuntime interface {
 	ScheduleRunWithSlot(runID string, user *auth.AuthUser, opts agent.RunExecutionOptions, releaseSlot func())
 }
 
+type agentRunCreator interface {
+	TryReserveRunSlot(userID string) (func(), error)
+	CreateRun(ctx context.Context, user *auth.AuthUser, in agent.CreateRunRequest) (agent.CreateRunResponse, error)
+	ScheduleRunWithSlot(runID string, user *auth.AuthUser, opts agent.RunExecutionOptions, releaseSlot func())
+}
+
 type agentSSEWriter struct {
 	mu  sync.Mutex
 	sse *sseWriter
@@ -76,6 +82,7 @@ type AgentHandler struct {
 	runtime              *agent.RuntimeService
 	streamRuntime        agentStreamRuntime
 	confirmRuntime       agentConfirmRuntime
+	runCreator           agentRunCreator
 	governor             *middleware.AIGovernor
 	sseKeepAliveInterval time.Duration
 	sseReconcileInterval time.Duration
@@ -89,6 +96,7 @@ func NewAgentHandler(runtime *agent.RuntimeService, authenticator *auth.Authenti
 		runtime:              runtime,
 		streamRuntime:        runtime,
 		confirmRuntime:       runtime,
+		runCreator:           runtime,
 		sseKeepAliveInterval: defaultAgentSSEKeepAliveInterval,
 		sseReconcileInterval: defaultAgentSSEReconcileInterval,
 	}
@@ -279,13 +287,14 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		in.SessionID = sessionIDOverride
 	}
 
-	imageDataURLs, imgErr := ai.ResolveEffectiveImageDataURLs(in.ImageDataURL, in.Attachments)
+	sanitizedAttachments, imgErr := ai.ResolveEffectiveImageAttachments(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		h.writeError(c, imgErr)
 		return
 	}
-	if len(imageDataURLs) > 0 {
-		in.ImageDataURL = imageDataURLs[0]
+	in.Attachments = sanitizedAttachments
+	if len(sanitizedAttachments) > 0 {
+		in.ImageDataURL = sanitizedAttachments[0].DataURL
 	} else {
 		in.ImageDataURL = ""
 	}
@@ -301,14 +310,18 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		in.Provider = string(norm)
 	}
 
-	releaseSlot, slotErr := h.runtime.TryReserveRunSlot(user.ID)
+	runCreator := h.runCreator
+	if runCreator == nil {
+		runCreator = h.runtime
+	}
+	releaseSlot, slotErr := runCreator.TryReserveRunSlot(user.ID)
 	if slotErr != nil {
 		c.Header("Retry-After", "5")
 		h.writeError(c, slotErr)
 		return
 	}
 
-	res, err := h.runtime.CreateRun(c.Request.Context(), user, in)
+	res, err := runCreator.CreateRun(c.Request.Context(), user, in)
 	if err != nil {
 		releaseSlot()
 		h.writeError(c, err)
@@ -321,7 +334,7 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 	}
 	releaseGovSlot := middleware.TakeAIGovernorRelease(c)
 	combinedRelease := combineSlotReleases(releaseSlot, releaseGovSlot)
-	h.runtime.ScheduleRunWithSlot(res.Run.ID, user, agent.RunExecutionOptions{
+	runCreator.ScheduleRunWithSlot(res.Run.ID, user, agent.RunExecutionOptions{
 		Provider:      providerID,
 		Model:         strings.TrimSpace(in.Model),
 		APIKey:        strings.TrimSpace(in.APIKey),

@@ -2520,9 +2520,13 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 	if err := s.CheckExamAILock(ctx, student); err != nil {
 		return nil, err
 	}
-	imageDataURLs, imgErr := ai.ResolveEffectiveImageDataURLs(in.ImageDataURL, in.Attachments)
+	sanitizedAttachments, imgErr := ai.ResolveEffectiveImageAttachments(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		return nil, imgErr
+	}
+	imageDataURLs := make([]string, len(sanitizedAttachments))
+	for i, att := range sanitizedAttachments {
+		imageDataURLs[i] = att.DataURL
 	}
 	imageDataURL := ""
 	if len(imageDataURLs) > 0 {
@@ -2616,7 +2620,7 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 		pii.RegisterClassName(safeAgentCtx.ClassName)
 	}
 
-	persistedAttachments := ai.BuildPersistedImageAttachments(imageDataURL, in.Attachments)
+	persistedAttachments := ai.BuildPersistedImageAttachments(imageDataURL, sanitizedAttachments)
 
 	// Load prior message attachments so follow-up turns retain visual context (at most 1 recent thumbnail).
 	var recentHistoryAttMsgID string
@@ -2626,9 +2630,11 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 			for i := len(detail.Messages) - 1; i >= 0; i-- {
 				m := detail.Messages[i]
 				if m.Role == "user" && len(attMap[m.ID]) > 0 && strings.TrimSpace(attMap[m.ID][0].DataURL) != "" {
-					recentHistoryAttMsgID = m.ID
-					recentHistoryImageURL = strings.TrimSpace(attMap[m.ID][0].DataURL)
-					break
+					if cleanHistURL, cleanErr := ai.SanitizeImageDataURL(attMap[m.ID][0].DataURL); cleanErr == nil && cleanHistURL != "" {
+						recentHistoryAttMsgID = m.ID
+						recentHistoryImageURL = cleanHistURL
+						break
+					}
 				}
 			}
 		}
