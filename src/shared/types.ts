@@ -683,9 +683,19 @@ export interface AnnouncementReceiptItem {
   parentName: string;
   parentNameEn: string;
   studentNames: string[];
-  studentNamesEn: string[];
+  studentNamesEn?: string[];
   acknowledged: boolean;
   acknowledgedAt: string | null;
+  source?: "in_app" | "wechat_share" | string;
+}
+
+export interface PublicAnnouncementReceiptItem {
+  id: string;
+  shareLinkId?: string;
+  studentName: string;
+  signerNote?: string;
+  source: "wechat_share" | string;
+  confirmedAt: string;
 }
 
 export interface AnnouncementReceiptsResponse {
@@ -693,8 +703,12 @@ export interface AnnouncementReceiptsResponse {
   acknowledgedCount: number;
   targetParentCount: number;
   totalParents?: number;
+  unacknowledgedCount?: number;
+  publicReceiptCount?: number;
+  totalAcknowledgedCount?: number;
   acknowledged: AnnouncementReceiptItem[];
   unacknowledged: AnnouncementReceiptItem[];
+  publicReceipts?: PublicAnnouncementReceiptItem[];
 }
 
 export interface HomeSchoolMessageItem {

@@ -4,6 +4,7 @@ import {
   BellRing,
   CalendarClock,
   CheckCheck,
+  Download,
   Mail,
   Megaphone,
   MessageSquare,
@@ -12,6 +13,7 @@ import {
   Plus,
   Search,
   Send,
+  Share2,
   Trash2,
   Undo2,
   Users,
@@ -88,6 +90,8 @@ import {
 } from "./useTeacherViewAssistantContext";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
 import { TeacherConferencePanel } from "./TeacherConferencePanel";
+import { ShareLinkDialog, type ShareLinkDialogTarget } from "@/features/share/ShareLinkDialog";
+import { exportAnnouncementReceiptsCsv } from "@/lib/wechat-share";
 
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
@@ -216,6 +220,8 @@ export function TeacherMessagesView({
   const [receiptsOpen, setReceiptsOpen] = useState(false);
   const [receiptsData, setReceiptsData] = useState<AnnouncementReceiptsResponse | null>(null);
   const [receiptsTitle, setReceiptsTitle] = useState("");
+  const [exportingReceipts, setExportingReceipts] = useState(false);
+  const [shareTarget, setShareTarget] = useState<ShareLinkDialogTarget | null>(null);
 
   const messagesAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
     const unreadContactCount = contacts.filter((c) => (c.unreadCount ?? 0) > 0).length;
@@ -1098,6 +1104,25 @@ export function TeacherMessagesView({
                         <p className="text-xs text-ink-muted">发布于 {formatShortDate(ann.publishedAt)}</p>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid={`announcement-wechat-share-btn-${ann.id}`}
+                          onClick={() =>
+                            setShareTarget({
+                              resourceType: "announcement",
+                              resourceId: ann.id,
+                              title: ann.titleZh,
+                              body: ann.bodyZh,
+                              className: activeClass?.className,
+                              priority: ann.priority,
+                            })
+                          }
+                        >
+                          <Share2 className="size-3.5" />
+                          <span>微信群分享</span>
+                        </Button>
                         <Button type="button" size="sm" variant="outline" onClick={() => void openReceiptsSheet(ann)}>
                           <CheckCheck className="size-3.5" />
                           <span>已读回执</span>
@@ -1211,12 +1236,62 @@ export function TeacherMessagesView({
               <p className="text-sm text-ink-muted">正在加载已读回执明细...</p>
             ) : (
               <>
-                <div className="flex items-center gap-3">
-                  <Badge variant="secondary" className="tabular-nums">
-                    已确认 {receiptsData.acknowledgedCount} / {receiptsData.targetParentCount}
-                  </Badge>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="secondary" className="tabular-nums">
+                      站内已读 {receiptsData.acknowledgedCount} / {receiptsData.targetParentCount}
+                    </Badge>
+                    {(receiptsData.publicReceiptCount ?? 0) > 0 ? (
+                      <Badge variant="outline" className="tabular-nums">
+                        微信链接回执 {receiptsData.publicReceiptCount}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={exportingReceipts}
+                    data-testid="announcement-receipts-export-csv-btn"
+                    onClick={() => {
+                      setExportingReceipts(true);
+                      void exportAnnouncementReceiptsCsv(receiptsData.announcementId)
+                        .then(() => toast.success("已导出公告回执名单（Excel UTF-8 CSV）"))
+                        .catch((err) =>
+                          toast.error(err instanceof Error ? err.message : "导出回执失败"),
+                        )
+                        .finally(() => setExportingReceipts(false));
+                    }}
+                  >
+                    <Download className="size-3.5" />
+                    <span>{exportingReceipts ? "导出中..." : "导出 CSV"}</span>
+                  </Button>
                 </div>
                 <Separator />
+                {(receiptsData.publicReceipts ?? []).length > 0 ? (
+                  <>
+                    <div className="space-y-2">
+                      <p className="font-hand text-sm font-bold text-ink">
+                        微信链接免登录回执 ({receiptsData.publicReceipts?.length ?? 0})
+                      </p>
+                      {(receiptsData.publicReceipts ?? []).map((pr) => (
+                        <div key={pr.id} className="space-y-1 rounded-sm border border-line-soft px-3 py-2 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-ink">{pr.studentName}家长</span>
+                            <div className="flex items-center gap-1.5">
+                              <Badge variant="secondary">微信链接回执</Badge>
+                              <span className="text-ink-muted">{formatShortDate(pr.confirmedAt)}</span>
+                            </div>
+                          </div>
+                          {pr.signerNote ? (
+                            <p className="text-ink-muted">备注：{pr.signerNote}</p>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                    <Separator />
+                  </>
+                ) : null}
                 <div className="space-y-2">
                   <p className="font-hand text-sm font-bold text-ink">
                     未读家长 ({receiptsData.unacknowledged?.length ?? 0})
@@ -1235,12 +1310,15 @@ export function TeacherMessagesView({
                 <Separator />
                 <div className="space-y-2">
                   <p className="font-hand text-sm font-bold text-ink">
-                    已签收家长 ({receiptsData.acknowledged?.length ?? 0})
+                    站内已签收家长 ({receiptsData.acknowledged?.length ?? 0})
                   </p>
                   {(receiptsData.acknowledged ?? []).map((a) => (
-                    <div key={a.parentId} className="flex items-center justify-between rounded-sm border border-line-soft px-3 py-2 text-xs">
+                    <div key={a.parentId} className="flex items-center justify-between gap-2 rounded-sm border border-line-soft px-3 py-2 text-xs">
                       <span>{a.parentName}（{(a.studentNames ?? []).join("、")}家长）</span>
-                      <span className="text-ink-muted">{formatShortDate(a.acknowledgedAt)}</span>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="outline">站内已读</Badge>
+                        <span className="text-ink-muted">{formatShortDate(a.acknowledgedAt)}</span>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1260,6 +1338,15 @@ export function TeacherMessagesView({
         onRestored={() => {
           void loadData();
         }}
+      />
+
+      {/* 微信群免登录分享与接龙文案弹窗 */}
+      <ShareLinkDialog
+        open={Boolean(shareTarget)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setShareTarget(null);
+        }}
+        target={shareTarget}
       />
     </div>
   );

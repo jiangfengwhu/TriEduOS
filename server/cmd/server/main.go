@@ -104,6 +104,7 @@ func main() {
 	var paperScanService *service.PaperScanService
 	var voiceTranscriptionService *service.VoiceTranscriptionService
 	var staffService *service.StaffService
+	var weeklyReportScheduler *service.WeeklyReportSchedulerService
 	var governanceStore *middleware.PostgresGovernanceStore
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
@@ -140,6 +141,9 @@ func main() {
 		},
 		OnStaffReady: func(st *service.StaffService) {
 			staffService = st
+		},
+		OnWeeklyReportSchedulerReady: func(wrs *service.WeeklyReportSchedulerService) {
+			weeklyReportScheduler = wrs
 		},
 	})
 
@@ -192,6 +196,12 @@ func main() {
 		governanceStore.StartCleanupLoop(ctx, 0, 0)
 		logger.Info("ai governance expired state cleanup scheduler started")
 	}
+	if weeklyReportScheduler != nil {
+		weeklyReportScheduler.StartLoop(ctx, 1*time.Hour)
+		logger.Info("parent weekly report background scheduler started",
+			slog.String("interval", (1*time.Hour).String()),
+		)
+	}
 
 	go func() {
 		logger.Info("TriEduOS Go+Gin server listening",
@@ -243,6 +253,13 @@ func main() {
 			logger.Error("recycle bin service graceful shutdown failed", slog.String("error", err.Error()))
 		}
 		rbCancel()
+	}
+	if weeklyReportScheduler != nil {
+		wrsCtx, wrsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := weeklyReportScheduler.Shutdown(wrsCtx); err != nil {
+			logger.Error("weekly report scheduler graceful shutdown failed", slog.String("error", err.Error()))
+		}
+		wrsCancel()
 	}
 	runGracefulShutdown(logger, 10*time.Second, 3*time.Second, srv, agentRuntime, aiMeteringService, assignmentService, staffService, obsService)
 }

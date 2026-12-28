@@ -35,6 +35,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Share2,
   Sparkles,
   Trash2,
   Undo2,
@@ -100,6 +101,7 @@ import { listClassesByStatus, type ClassLifecycleSummary } from "@/lib/class-lif
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
+import { ShareLinkDialog, type ShareLinkDialogTarget } from "@/features/share/ShareLinkDialog";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
 import {
   VoiceRecorderBar,
@@ -810,6 +812,7 @@ interface AssignmentCardProps {
   onViewReadOnly?: (asg: AssignmentItem) => void;
   onOpenGrading: (asg: AssignmentItem) => void;
   onRemindMissing: (asg: AssignmentItem) => void;
+  onShareWeChat?: (asg: AssignmentItem) => void;
   onCollectToBank?: (asg: AssignmentItem) => void;
   onClone: (asg: AssignmentItem) => void;
   onEdit: (asg: AssignmentItem) => void;
@@ -822,6 +825,7 @@ const AssignmentCard = memo(function AssignmentCard({
   onViewReadOnly,
   onOpenGrading,
   onRemindMissing,
+  onShareWeChat,
   onCollectToBank,
   onClone,
   onEdit,
@@ -907,6 +911,15 @@ const AssignmentCard = memo(function AssignmentCard({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  {onShareWeChat ? (
+                    <DropdownMenuItem
+                      data-testid={`assignment-wechat-share-btn-${asg.id}`}
+                      onClick={() => onShareWeChat(asg)}
+                    >
+                      <Share2 className="size-3.5" />
+                      <span>复制微信群作业卡</span>
+                    </DropdownMenuItem>
+                  ) : null}
                   <DropdownMenuItem onClick={() => onEdit(asg)}>
                     <Pencil className="size-3.5" />
                     <span>编辑</span>
@@ -2023,6 +2036,7 @@ export function TeacherAssignmentsView({
   const [batchPreGrading, setBatchPreGrading] = useState(false);
   const [batchPreGradeProgress, setBatchPreGradeProgress] = useState("");
   const [classWorksheetOpen, setClassWorksheetOpen] = useState(false);
+  const [shareTarget, setShareTarget] = useState<ShareLinkDialogTarget | null>(null);
   const [classWorksheetItems, setClassWorksheetItems] = useState<PrintWorksheetItemSnapshot[]>([]);
   const [loadingClassWorksheet, setLoadingClassWorksheet] = useState(false);
   const [bankRefreshNonce, setBankRefreshNonce] = useState(0);
@@ -3425,6 +3439,17 @@ export function TeacherAssignmentsView({
                 onViewReadOnly={setReadOnlyPreviewAssignment}
                 onOpenGrading={handleOpenGradingCard}
                 onRemindMissing={handleRemindMissing}
+                onShareWeChat={(item) =>
+                  setShareTarget({
+                    resourceType: "assignment",
+                    resourceId: item.id,
+                    title: item.titleZh,
+                    body: item.descriptionZh,
+                    className: activeClass?.className,
+                    subject: activeClass?.subject,
+                    dueDate: item.dueAt ? item.dueAt.slice(0, 16).replace("T", " ") : undefined,
+                  })
+                }
                 onCollectToBank={handleCollectToSchoolBank}
                 onClone={openCloneDialogForCard}
                 onEdit={openEditEditor}
@@ -3643,6 +3668,15 @@ export function TeacherAssignmentsView({
         classId={activeClass?.id}
         className={activeClass?.className}
         items={classWorksheetItems}
+      />
+
+      {/* 微信群免登录作业卡分享弹窗 */}
+      <ShareLinkDialog
+        open={Boolean(shareTarget)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setShareTarget(null);
+        }}
+        target={shareTarget}
       />
     </div>
   );

@@ -87,6 +87,7 @@ type AttendanceService struct {
 	classRepo        *repository.ClassRepository
 	authRepo         *repository.AuthRepository
 	ttRepo           *repository.TimetableRepository
+	auditSvc         *AuditService
 	attachmentFinder attachmentBindingFinder
 	now              func() time.Time
 }

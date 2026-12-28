@@ -7,6 +7,7 @@ import {
   Check,
   CheckCheck,
   Clock,
+  Download,
   FileSpreadsheet,
   Pencil,
   Repeat2,
@@ -92,6 +93,7 @@ import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { runWithConcurrency } from "@/lib/concurrency";
+import { exportClassAttendanceCsv, exportClassTimetableCsv } from "@/lib/wechat-share";
 import {
   formatDateOnly,
   useSandboxWriteGuard,
@@ -1946,6 +1948,24 @@ export function TeacherAttendanceTimetableView({
                 {overrides.length > 0 ? (
                   <Badge variant="secondary">本周调代课记录 {overrides.length} 条</Badge>
                 ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="timetable-export-csv-btn"
+                  disabled={!activeClass?.id}
+                  onClick={() => {
+                    if (!activeClass?.id) return;
+                    void exportClassTimetableCsv(activeClass.id)
+                      .then(() => toast.success("已导出班级周课表（Excel UTF-8 CSV）"))
+                      .catch((err) =>
+                        toast.error(err instanceof Error ? err.message : "导出课表失败"),
+                      );
+                  }}
+                >
+                  <Download className="size-4" />
+                  <span>导出课表 CSV</span>
+                </Button>
                 {!isSubstituteClass ? (
                   <Button
                     type="button"
@@ -2221,6 +2241,24 @@ export function TeacherAttendanceTimetableView({
                   onChange={(e) => setAttendanceDate(e.target.value)}
                   className="w-40"
                 />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="attendance-export-csv-btn"
+                  disabled={!activeClass?.id}
+                  onClick={() => {
+                    if (!activeClass?.id) return;
+                    void exportClassAttendanceCsv(activeClass.id, { date: attendanceDate })
+                      .then(() => toast.success("已导出考勤明细（Excel UTF-8 CSV）"))
+                      .catch((err) =>
+                        toast.error(err instanceof Error ? err.message : "导出考勤失败"),
+                      );
+                  }}
+                >
+                  <Download className="size-4" />
+                  <span>导出考勤 CSV</span>
+                </Button>
                 <Button type="button" size="sm" variant="outline" onClick={handleMarkAllPresent}>
                   <CheckCheck className="size-4" />
                   <span>一键全勤</span>

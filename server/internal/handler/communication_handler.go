@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +63,7 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.DELETE("/announcements/:id", teacherOrAdmin, h.deleteAnnouncement)
 	api.POST("/announcements/:id/acknowledge", anyAuth, h.acknowledgeAnnouncement)
 	api.GET("/announcements/:id/receipts", teacherOrAdmin, h.getAnnouncementReceipts)
+	api.GET("/announcements/:id/receipts/export", teacherOrAdmin, h.exportAnnouncementReceiptsCSV)
 
 	// Home-School Messaging
 	api.POST("/messages", anyAuth, h.sendDirectMessage)
@@ -235,6 +238,19 @@ func (h *CommunicationHandler) getAnnouncementReceipts(c *gin.Context) {
 	user := h.currentUser(c)
 	res, err := h.svc.GetAnnouncementReceipts(c.Request.Context(), user, c.Param("id"))
 	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *CommunicationHandler) exportAnnouncementReceiptsCSV(c *gin.Context) {
+	user := h.currentUser(c)
+	filename, data, err := h.svc.ExportAnnouncementReceiptsCSV(c.Request.Context(), user, c.Param("id"))
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="announcement-receipts.csv"; filename*=UTF-8''%s`, url.PathEscape(filename)))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, "text/csv; charset=utf-8", data)
 }
 
 func (h *CommunicationHandler) sendDirectMessage(c *gin.Context) {
