@@ -23,7 +23,6 @@
     "test:smoke:contrast:live": "node e2e/trirole-smoke.mjs --live --contrast-audit"
   },
   "dependencies": {
-    "@cortex-js/compute-engine": "^0.173.0",
     "@fontsource/caveat": "^6.0.0",
     "@fontsource/ibm-plex-mono": "^6.0.0",
     "@fontsource/kalam": "^6.0.0",
