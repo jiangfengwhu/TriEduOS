@@ -9,9 +9,10 @@ import type {
 import {
   getActiveProviderRequestConfig,
   loadClientAISettings,
+  streamAIStructuredDraft,
+  type AIStructuredDraftScenarioId,
   type ParentWeeklyReportWithChecklist,
 } from "@/api";
-import { streamContextualAIChat } from "@/core";
 
 export type StructuredQuestionType =
   | "single_choice"
@@ -512,10 +513,12 @@ export function formatWeeklyReportDraftShareText(
 
 export interface RequestStructuredAIDraftOptions<T> {
   role: WorkspaceRole;
+  scenario: AIStructuredDraftScenarioId;
+  mode?: string;
   activeTab: string;
   tabLabel: string;
-  systemPrompt: string;
-  userPrompt: string;
+  input: string;
+  contextHint?: string;
   parse: (rawText: string) => T;
   userId?: string | null;
   classId?: string | null;
@@ -525,14 +528,17 @@ export interface RequestStructuredAIDraftOptions<T> {
 }
 
 /**
- * 复用现有 /api/ai/chat 流式接口请求原位结构化草稿，自动携带用户 BYOK 配置。
+ * 调用服务端权威结构化草稿接口 POST /api/ai/structured-draft（零客户端 system 消息），
+ * 自动携带用户 BYOK 配置与上下文边界。
  */
 export async function requestStructuredAIDraft<T>({
   role,
+  scenario,
+  mode,
   activeTab,
   tabLabel,
-  systemPrompt,
-  userPrompt,
+  input,
+  contextHint,
   parse,
   userId,
   classId,
@@ -550,25 +556,29 @@ export async function requestStructuredAIDraft<T>({
     ...(studentId ? { studentId } : {}),
   };
 
-  const fullText = await streamContextualAIChat({
-    role,
-    locale: "zh-CN",
-    studentId: studentId ?? undefined,
-    agentContext,
-    messages: [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userPrompt },
-    ],
-    provider: aiConfig.provider,
-    model: aiConfig.model,
-    apiKey: aiConfig.apiKey,
-    baseUrl: aiConfig.baseUrl,
-    signal,
-    onToken: (delta) => {
-      accumulated += delta;
-      onProgress?.(accumulated);
+  const res = await streamAIStructuredDraft(
+    {
+      scenario,
+      ...(mode ? { mode } : {}),
+      input,
+      ...(contextHint ? { contextHint } : {}),
+      locale: "zh-CN",
+      studentId: studentId ?? undefined,
+      classId: classId ?? undefined,
+      agentContext,
+      ...(aiConfig.provider ? { provider: aiConfig.provider } : {}),
+      ...(aiConfig.model ? { model: aiConfig.model } : {}),
+      ...(aiConfig.apiKey ? { apiKey: aiConfig.apiKey } : {}),
+      ...(aiConfig.baseUrl ? { baseUrl: aiConfig.baseUrl } : {}),
     },
-  });
+    {
+      signal,
+      onDelta: (delta) => {
+        accumulated += delta;
+        onProgress?.(accumulated);
+      },
+    },
+  );
 
-  return parse(fullText || accumulated);
+  return parse(accumulated || res.reply || "");
 }

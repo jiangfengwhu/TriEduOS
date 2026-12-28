@@ -357,7 +357,8 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/school/ai-settings/test", adminOnly, h.rateLimitMiddleware(&h.testLimiter), h.governMiddleware("school.ai_settings.test"), h.testSchoolAISettings)
 	api.POST("/ai/test", quotaRoles, h.rateLimitMiddleware(&h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
 	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
-	api.POST("/ai/inline-polish", teacherOrAdmin, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.inline_polish"), h.inlinePolish)
+	api.POST("/ai/inline-polish", quotaRoles, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.inline_polish"), h.inlinePolish)
+	api.POST("/ai/structured-draft", quotaRoles, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.structured_draft"), h.structuredDraft)
 
 	// Custom AI Instructions (user & class scope) & Custom Slash Prompt Templates
 	api.GET("/ai/instructions", requireAuth, h.listCustomInstructions)
@@ -900,6 +901,55 @@ func (h *AIHandler) inlinePolish(c *gin.Context) {
 				"model":    strings.TrimSpace(in.Model),
 				"action":   strings.TrimSpace(in.Action),
 				"scenario": strings.TrimSpace(in.Scenario),
+			})
+			sse.send("error", gin.H{"error": gin.H{
+				"code":      errCode,
+				"message":   safeMsg,
+				"requestId": reqID,
+			}})
+			return
+		}
+		sse.send("done", resp)
+		return
+	}
+
+	resp, err := h.svc.Chat(c.Request.Context(), prep)
+	if err == nil {
+		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
+	}
+	h.writeJSON(c, http.StatusOK, resp, mapAISecurityError(err))
+}
+
+func (h *AIHandler) structuredDraft(c *gin.Context) {
+	var in service.StructuredDraftRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		h.writeError(c, err)
+		return
+	}
+
+	user := h.currentUser(c)
+	prep, err := h.svc.PrepareStructuredDraft(c.Request.Context(), user, in)
+	if err != nil {
+		h.writeError(c, mapAISecurityError(err))
+		return
+	}
+
+	if wantsSSEStream(c, in.Stream) {
+		sse := h.beginSSE(c)
+		defer sse.Close()
+		resp, err := h.svc.ChatStream(c.Request.Context(), prep, func(delta string) {
+			sse.send("delta", gin.H{"delta": delta})
+		})
+		if err != nil {
+			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
+			reqID, safeMsg := h.reportSSEError(c, "ai_structured_draft_stream_error", errCode, errMsg, map[string]any{
+				"provider": strings.TrimSpace(string(in.Provider)),
+				"model":    strings.TrimSpace(in.Model),
+				"scenario": strings.TrimSpace(in.Scenario),
+				"mode":     strings.TrimSpace(in.Mode),
 			})
 			sse.send("error", gin.H{"error": gin.H{
 				"code":      errCode,

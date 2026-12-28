@@ -188,7 +188,7 @@ function ChartContainer({
   const controlled = hiddenSeries !== undefined
   const hiddenList = controlled ? hiddenSeries : inner
   const hiddenKey = hiddenList.join("\u0000")
-  const hidden = React.useMemo(() => new Set(hiddenList), [hiddenKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const hidden = React.useMemo(() => new Set(hiddenList), [hiddenKey])
   const toggle = React.useCallback(
     (key: string) => {
       const next = hidden.has(key) ? hiddenList.filter((k) => k !== key) : [...hiddenList, key]
@@ -201,7 +201,7 @@ function ChartContainer({
   const forced = useForcedColors()
   const look = patterns ?? (forced ? "auto" : false)
   const size = initialDimension ? ([initialDimension.width, initialDimension.height] as const) : undefined
-  const value = React.useMemo<ChartContextProps>(() => ({ id: chartId, config, keys, hidden, toggle, patterns: look, store, size }), [chartId, config, keys, hidden, toggle, look, store, size?.[0], size?.[1]]) // eslint-disable-line react-hooks/exhaustive-deps
+  const value = React.useMemo<ChartContextProps>(() => ({ id: chartId, config, keys, hidden, toggle, patterns: look, store, size }), [chartId, config, keys, hidden, toggle, look, store, size?.[0], size?.[1]])
 
   const slotVars = React.useMemo(() => {
     const v: Record<string, string> = {}
@@ -568,7 +568,7 @@ function ChartCanvas<S extends ChartSpec>({
     const cur = store.get().active
     if (L && cur) activate(Math.min(cur.index, L.targets.n - 1), cur.series, cur.source, true)
     else if (cur && !L) store.set({ active: null, model: null })
-  }, [spec]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [spec])
 
   React.useEffect(() => {
     const el = hostEl.current
@@ -932,7 +932,7 @@ function useSelfContained(props: Standalone & { className?: string }, autoConfig
   const ctx = React.useContext(ChartContext)
   const auto = props.config ? undefined : autoConfig()
   const autoKey = auto ? Object.keys(auto).join("\u0000") : ""
-  const config = React.useMemo(() => props.config ?? auto ?? {}, [props.config, autoKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const config = React.useMemo(() => props.config ?? auto ?? {}, [props.config, autoKey])
   if (ctx) return render()
   const legend = props.legend ?? hasLegend
   return (
@@ -950,7 +950,7 @@ function useLegend(store: ChartStore, entries: LegendEntry[]) {
   React.useLayoutEffect(() => {
     store.set({ legend: entries })
     return () => store.set({ legend: [] })
-  }, [store, key]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [store, key])
 }
 
 type XYChartProps = Standalone & {
@@ -1551,7 +1551,7 @@ function SparklineBody(props: SparklineProps) {
       interactive
         ? { head: [xKey ?? "Point", dataKey ?? "Value"], rows: values.slice(0, TABLE_ROW_CAP).map((v, i) => [cat(i), isNum(v) ? vf(v) : ""]), clipped: values.length > TABLE_ROW_CAP ? { shown: TABLE_ROW_CAP, total: values.length } : undefined }
         : null,
-    [interactive, values, xKey, dataKey, vf], // eslint-disable-line react-hooks/exhaustive-deps
+    [interactive, values, xKey, dataKey, vf],
   )
   const describe = React.useCallback(
     (index: number): Described | null => {
@@ -1559,7 +1559,7 @@ function SparklineBody(props: SparklineProps) {
       if (!isNum(v)) return null
       return { label: cat(index), payload: [{ dataKey: dataKey ?? "value", name: name, value: v, color: `var(--ll-${SLOT_KEYS[sl % SLOT_KEYS.length]})`, payload: typeof data[index] === "object" ? (data[index] as Row) : undefined, slot: sl, kind: "line" }], announce: `${cat(index)}: ${vf(v)}` }
     },
-    [values, sl, name, vf, data, dataKey], // eslint-disable-line react-hooks/exhaustive-deps
+    [values, sl, name, vf, data, dataKey],
   )
   return <ChartCanvas slot={props["data-slot"] ?? "sparkline"} recipe={sparkRecipe} spec={spec} kindLabel="Sparkline" label={name} summary={summary} table={table} describe={describe} interactive={interactive && spec.state === "ready"} animate={animate} seed={seed} onSelect={props.onSelect} />
 }
@@ -1685,7 +1685,7 @@ function HeatmapBody(props: HeatmapProps) {
       if (lv >= 0 && isNum(cells.values[k]) && (variant === "grid" || (cells.values[k] as number) > 0)) rowsOut.push([cellName(k), vf(cells.values[k] as number)])
     })
     return { head: [variant === "grid" ? "Cell" : "Day", unit ?? "Value"], rows: rowsOut.slice(0, 240), clipped: rowsOut.length > 240 ? { shown: 240, total: rowsOut.length } : undefined }
-  }, [cells, variant, unit, vf]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cells, variant, unit, vf])
   const describe = React.useCallback(
     (index: number): Described | null => {
       const v = cells.values[index]
@@ -1693,7 +1693,7 @@ function HeatmapBody(props: HeatmapProps) {
       const cn = cellName(index)
       return { label: cn, payload: [{ dataKey: valueKey, name: unit ?? "Value", value: v, color: `var(--ll-${SLOT_KEYS[sl % SLOT_KEYS.length]})`, slot: sl, kind: "bar" }], announce: `${cn}: ${vf(v)}${unit ? ` ${unit}` : ""}` }
     },
-    [cells, sl, unit, vf, valueKey], // eslint-disable-line react-hooks/exhaustive-deps
+    [cells, sl, unit, vf, valueKey],
   )
   return <ChartCanvas slot={props["data-slot"] ?? "heatmap"} recipe={heatRecipe} spec={spec} kindLabel="Heat map" label={name} summary={summary} table={table} describe={describe} animate={animate} seed={seed} onActiveChange={onActiveChange} onSelect={props.onSelect} interactive={spec.state === "ready"} />
 }

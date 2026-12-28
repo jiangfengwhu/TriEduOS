@@ -139,6 +139,34 @@ func inferProviderFromModelPrefix(rawLowerModel string) (string, bool) {
 	}
 }
 
+func inferProviderFromBareModelName(normModel string) (string, bool) {
+	m := strings.ToLower(strings.TrimSpace(normModel))
+	if m == "" {
+		return "", false
+	}
+	switch {
+	case strings.HasPrefix(m, "gpt-"),
+		m == "o1" || strings.HasPrefix(m, "o1-"),
+		m == "o3" || strings.HasPrefix(m, "o3-"),
+		m == "o4" || strings.HasPrefix(m, "o4-"):
+		return string(ProviderOpenAI), true
+	case strings.HasPrefix(m, "claude-"):
+		return string(ProviderAnthropic), true
+	case strings.HasPrefix(m, "gemini-"):
+		return string(ProviderGemini), true
+	case strings.HasPrefix(m, "deepseek-"),
+		strings.HasPrefix(m, "qwen-"),
+		strings.HasPrefix(m, "qwen2"),
+		strings.HasPrefix(m, "qwen3"),
+		strings.HasPrefix(m, "qwq"),
+		strings.HasPrefix(m, "glm-"),
+		strings.HasPrefix(m, "doubao-"):
+		return "*", true
+	default:
+		return "", false
+	}
+}
+
 var defaultPricingCatalog = newDefaultPricingCatalog()
 
 func buildDefaultPricingRules() []ModelPricingRule {
@@ -327,6 +355,21 @@ func (c *PricingCatalog) LookupContext(ctx context.Context, provider ProviderID,
 		}
 		if inferredProv, ok := inferProviderFromModelPrefix(rawModel); ok && inferredProv != normProvider {
 			if rule, ok := matchPricingRules(rules, inferredProv, strippedModel); ok {
+				return rule, true
+			}
+		}
+	}
+
+	// Custom/compatible aggregation gateways often supply bare model names (e.g. "gpt-4o-mini").
+	// After exact provider and AI_MODEL_PRICING_JSON overrides fail to match, infer canonical vendor
+	// from the bare model prefix and retry against the rule catalog.
+	if normProvider == string(ProviderCustom) || normProvider == "" {
+		targetModel := strippedModel
+		if targetModel == "" {
+			targetModel = rawModel
+		}
+		if inferredProv, ok := inferProviderFromBareModelName(targetModel); ok && inferredProv != normProvider {
+			if rule, ok := matchPricingRules(rules, inferredProv, targetModel); ok {
 				return rule, true
 			}
 		}

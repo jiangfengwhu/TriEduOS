@@ -721,6 +721,70 @@ func TestInjectK12SystemPrompt_StudentGuardrailNotBypassedByWorkspaceContext(t *
 	}
 }
 
+func TestRegistry_DemoForceMockDefenseInDepthAndSystemKindJSONOmitted(t *testing.T) {
+	// 1. Message.SystemKind must NEVER be serialized into upstream JSON payloads
+	raw, err := json.Marshal(Message{
+		Role:       "system",
+		Content:    "guardrail",
+		SystemKind: SystemKindAuthoritativeGuardrail,
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal(Message) failed: %v", err)
+	}
+	if strings.Contains(string(raw), "SystemKind") || strings.Contains(string(raw), "authoritative_guardrail") {
+		t.Fatalf("expected SystemKind to be omitted from JSON, got %s", string(raw))
+	}
+
+	// 2. Even without ai.WithForceMock(ctx), Registry with DemoForceMock=true + CallMeta{IsDemo:true}
+	// and empty APIKey must force-route to ProviderMock in both prepareChatRequest and TestConnection.
+	reg := NewRegistry(config.AIConfig{
+		DefaultProvider: "openai",
+		OpenAIAPIKey:    "sk-platform-should-never-be-used",
+		DemoForceMock:   true,
+	}, nil)
+
+	demoCtx := WithCallMeta(context.Background(), CallMeta{
+		SchoolID: "sch_demo",
+		UserID:   "usr_demo",
+		Role:     "parent",
+		IsDemo:   true,
+	})
+	prepared, err := reg.prepareChatRequest(demoCtx, ChatRequest{
+		Provider: ProviderOpenAI,
+		Model:    "gpt-4o",
+		Messages: []Message{{Role: "user", Content: "hello"}},
+	})
+	if err != nil {
+		t.Fatalf("prepareChatRequest(demoCtx) failed: %v", err)
+	}
+	if prepared.requestedProvider != ProviderMock || prepared.adapter.ID() != ProviderMock {
+		t.Fatalf("expected demo user without APIKey to route to ProviderMock, got provider=%s adapter=%s", prepared.requestedProvider, prepared.adapter.ID())
+	}
+
+	// TestConnection with demoCtx and empty APIKey also routes to ProviderMock
+	connRes := reg.TestConnection(demoCtx, TestConnectionRequest{
+		Provider: "openai",
+		Model:    "gpt-4o",
+	})
+	if !connRes.OK || connRes.Provider != ProviderMock {
+		t.Fatalf("expected TestConnection for demo user without APIKey to route to ProviderMock, got %+v", connRes)
+	}
+
+	// Explicit caller BYOK APIKey is preserved (does not force mock)
+	preparedBYOK, err := reg.prepareChatRequest(demoCtx, ChatRequest{
+		Provider: ProviderOpenAI,
+		Model:    "gpt-4o",
+		APIKey:   "sk-caller-byok-key",
+		Messages: []Message{{Role: "user", Content: "hello"}},
+	})
+	if err != nil {
+		t.Fatalf("prepareChatRequest(demoCtx + BYOK) failed: %v", err)
+	}
+	if preparedBYOK.requestedProvider != ProviderOpenAI {
+		t.Fatalf("expected explicit caller BYOK to remain ProviderOpenAI, got %s", preparedBYOK.requestedProvider)
+	}
+}
+
 func TestSocraticTutorMessages_FourStageScaffoldingAndFallback(t *testing.T) {
 	stages := []string{"understand", "plan", "derive", "verify"}
 	for i, st := range stages {

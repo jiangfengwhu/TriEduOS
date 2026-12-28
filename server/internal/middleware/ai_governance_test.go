@@ -547,17 +547,17 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 		Now:                       func() time.Time { return now },
 	})
 
-	rel1, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u1", "teacher")
+	rel1, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u1", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected bg run 1 admitted (6000 + 0 < 10000), got %v", err)
 	}
 	// Run 1 reserved 2500 -> projected 8500.
-	rel2, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u2", "teacher")
+	rel2, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u2", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected bg run 2 admitted (6000 + 2500 < 10000), got %v", err)
 	}
 	// Run 2 reserved remaining 1500 -> projected 10000. Run 3 must be blocked even within 10s cache window.
-	if _, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u3", "teacher"); err == nil {
+	if _, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u3", "teacher", false); err == nil {
 		t.Fatalf("expected bg run 3 rejected by in-flight token reservation")
 	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_DAILY_QUOTA_EXCEEDED" {
 		t.Fatalf("expected AI_DAILY_QUOTA_EXCEEDED, got %v", err)
@@ -566,7 +566,7 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 	// Releasing run 1 frees its 2500 reservation so another run can be admitted.
 	rel1()
 	rel1() // idempotent
-	rel4, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u4", "teacher")
+	rel4, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u4", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected bg run 4 admitted after rel1 released reservation, got %v", err)
 	}
@@ -581,15 +581,15 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 		DefaultSchoolConcur: 2,
 		Now:                 func() time.Time { return now },
 	})
-	c1, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u1", "teacher")
+	c1, _, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u1", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected c1 admitted, got %v", err)
 	}
-	c2, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u2", "teacher")
+	c2, _, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u2", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected c2 admitted, got %v", err)
 	}
-	if _, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u3", "teacher"); err == nil {
+	if _, _, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u3", "teacher", false); err == nil {
 		t.Fatalf("expected school concurrency limit rejection")
 	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_SCHOOL_CONCURRENCY_LIMITED" {
 		t.Fatalf("expected AI_SCHOOL_CONCURRENCY_LIMITED, got %v", err)
@@ -613,15 +613,15 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 		DefaultSchoolConcur: 10,
 		Now:                 func() time.Time { return now },
 	})
-	r1, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u1", "teacher")
+	r1, _, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u1", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected rpm 1 admitted, got %v", err)
 	}
-	r2, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u2", "teacher")
+	r2, _, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u2", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected rpm 2 admitted, got %v", err)
 	}
-	if _, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u3", "teacher"); err == nil {
+	if _, _, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u3", "teacher", false); err == nil {
 		t.Fatalf("expected school RPM rejection")
 	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_SCHOOL_RPM_LIMITED" {
 		t.Fatalf("expected AI_SCHOOL_RPM_LIMITED, got %v", err)
@@ -634,7 +634,7 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 		QuotaProvider: &stubQuotaProvider{policyErr: errors.New("db timeout")},
 		Now:           func() time.Time { return now },
 	})
-	if _, err := policyErrGov.AcquireBackgroundAdmission(ctx, "sch_err", "u1", "teacher"); err == nil {
+	if _, _, err := policyErrGov.AcquireBackgroundAdmission(ctx, "sch_err", "u1", "teacher", false); err == nil {
 		t.Fatalf("expected AcquireBackgroundAdmission to fail closed on policy lookup error")
 	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_QUOTA_UNAVAILABLE" {
 		t.Fatalf("expected AI_QUOTA_UNAVAILABLE, got %v", err)
@@ -655,13 +655,198 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 		},
 		Now: func() time.Time { return now },
 	})
-	if _, err := usageErrGov.AcquireBackgroundAdmission(ctx, "sch_err2", "u1", "teacher"); err == nil {
+	if _, _, err := usageErrGov.AcquireBackgroundAdmission(ctx, "sch_err2", "u1", "teacher", false); err == nil {
 		t.Fatalf("expected AcquireBackgroundAdmission to fail closed on daily usage lookup error")
 	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_QUOTA_UNAVAILABLE" {
 		t.Fatalf("expected AI_QUOTA_UNAVAILABLE, got %v", err)
 	}
 	if err := usageErrGov.CheckBackgroundQuota(ctx, "sch_err2", "teacher"); err == nil {
 		t.Fatalf("expected CheckBackgroundQuota to fail closed on daily usage lookup error")
+	}
+}
+
+func TestAcquireBackgroundAdmission_DemoIsolationAndForceMock(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 27, 11, 0, 0, 0, time.UTC)
+
+	// 1. DemoForceMock=true: returns forceMock=true and does not consume school daily quota
+	provider := &stubQuotaProvider{policy: nil, dailyUsed: 50000}
+	govForceMock := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider:       provider,
+		DemoForceMock:       true,
+		DemoDailyTokenLimit: 1000,
+		DemoRPMLimit:        5,
+		DemoTPMLimit:        2000,
+		DemoMaxConcurrent:   1,
+		Now:                 func() time.Time { return now },
+	})
+	rel, forceMock, err := govForceMock.AcquireBackgroundAdmission(ctx, "sch_demo", "u_demo", "parent", true)
+	if err != nil {
+		t.Fatalf("expected demo force-mock background admission to succeed, got %v", err)
+	}
+	if !forceMock {
+		t.Fatalf("expected forceMock=true for demo user when DemoForceMock=true")
+	}
+	// DemoMaxConcurrent=1 must still be enforced
+	if _, _, err := govForceMock.AcquireBackgroundAdmission(ctx, "sch_demo", "u_demo", "parent", true); err == nil {
+		t.Fatalf("expected demo concurrency limit rejection")
+	}
+	rel()
+
+	// Non-demo user gets forceMock=false
+	relNonDemo, nonDemoForceMock, err := govForceMock.AcquireBackgroundAdmission(ctx, "sch_demo", "u_real", "parent", false)
+	if err != nil {
+		t.Fatalf("expected non-demo background admission to succeed, got %v", err)
+	}
+	if nonDemoForceMock {
+		t.Fatalf("expected forceMock=false for non-demo user")
+	}
+	relNonDemo()
+
+	// 2. DemoForceMock=false: enforces DemoDailyTokenLimit, DemoRPMLimit, DemoTPMLimit, DemoMaxConcurrent
+	govDemoQuota := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider:             &stubQuotaProvider{policy: nil, dailyUsed: 900},
+		DemoForceMock:             false,
+		DemoDailyTokenLimit:       1000,
+		DemoRPMLimit:              2,
+		DemoTPMLimit:              1500,
+		DemoMaxConcurrent:         2,
+		BackgroundEstimatedTokens: 500,
+		Now:                       func() time.Time { return now },
+	})
+	r1, fm1, err := govDemoQuota.AcquireBackgroundAdmission(ctx, "sch_demo2", "u_demo2", "parent", true)
+	if err != nil || fm1 {
+		t.Fatalf("expected first demo run admitted with forceMock=false, got fm=%v err=%v", fm1, err)
+	}
+	// Daily quota: 900 used + 100 reserved (clamped to remaining) = 1000 -> 2nd run rejected
+	if _, _, err := govDemoQuota.AcquireBackgroundAdmission(ctx, "sch_demo2", "u_demo2", "parent", true); err == nil {
+		t.Fatalf("expected 2nd demo run rejected by DemoDailyTokenLimit")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_DAILY_QUOTA_EXCEEDED" {
+		t.Fatalf("expected AI_DAILY_QUOTA_EXCEEDED, got %v", err)
+	}
+	r1()
+
+	// DemoTPMLimit enforcement when daily quota is sufficient
+	govDemoTPM := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider:             &stubQuotaProvider{policy: nil, dailyUsed: 0},
+		DemoForceMock:             false,
+		DemoDailyTokenLimit:       100000,
+		DemoRPMLimit:              10,
+		DemoTPMLimit:              1000,
+		DemoMaxConcurrent:         5,
+		BackgroundEstimatedTokens: 600,
+		Now:                       func() time.Time { return now },
+	})
+	t1, _, err := govDemoTPM.AcquireBackgroundAdmission(ctx, "sch_demo_tpm", "u_demo_tpm", "parent", true)
+	if err != nil {
+		t.Fatalf("expected first demo TPM run admitted, got %v", err)
+	}
+	if _, _, err := govDemoTPM.AcquireBackgroundAdmission(ctx, "sch_demo_tpm", "u_demo_tpm", "parent", true); err == nil {
+		t.Fatalf("expected second demo TPM run rejected by DemoTPMLimit (600+600 > 1000)")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_TPM_LIMITED" {
+		t.Fatalf("expected AI_TPM_LIMITED, got %v", err)
+	}
+	t1()
+}
+
+func TestAcquireBackgroundAdmission_TPMReconciliationAndRefund(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 27, 11, 30, 0, 0, time.UTC)
+	store := NewMemoryGovernanceStore()
+
+	gov := NewAIGovernor(AIGovernanceConfig{
+		Store:                     store,
+		DefaultUserRPM:            100,
+		DefaultSchoolRPM:          100,
+		DefaultUserTPM:            5000,
+		DefaultSchoolTPM:          10000,
+		DefaultUserConcurr:        10,
+		DefaultSchoolConcur:       10,
+		BackgroundEstimatedTokens: 4000,
+		Now:                       func() time.Time { return now },
+	})
+
+	// Helper to read current window count from MemoryGovernanceStore
+	windowSum := func(scopeKey string) int64 {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		var sum int64
+		for _, b := range store.rateBuckets[scopeKey] {
+			sum += b.count
+		}
+		return sum
+	}
+
+	// Case 1: actualTokens (1200) < estimated (4000) -> net increment MUST be 1200 (not 5200!)
+	rel1, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_tpm_rec", "u_tpm_rec", "teacher", false)
+	if err != nil {
+		t.Fatalf("AcquireBackgroundAdmission failed: %v", err)
+	}
+	if got := windowSum("tpm:user:u_tpm_rec"); got != 4000 {
+		t.Fatalf("expected pre-reserved user TPM 4000, got %d", got)
+	}
+	gov.RecordTPMUsage("sch_tpm_rec", "u_tpm_rec", 1200, now)
+	rel1()
+	rel1() // idempotent release must not refund already-reconciled reservation
+	if got := windowSum("tpm:user:u_tpm_rec"); got != 1200 {
+		t.Fatalf("expected reconciled user TPM 1200, got %d", got)
+	}
+	if got := windowSum("tpm:school:sch_tpm_rec"); got != 1200 {
+		t.Fatalf("expected reconciled school TPM 1200, got %d", got)
+	}
+
+	// Case 2: workflow aborts before LLM call -> release() refunds full 4000 back to 0
+	relAbort, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_tpm_rec2", "u_abort", "teacher", false)
+	if err != nil {
+		t.Fatalf("AcquireBackgroundAdmission(u_abort) failed: %v", err)
+	}
+	if got := windowSum("tpm:user:u_abort"); got != 4000 {
+		t.Fatalf("expected pre-reserved user TPM 4000, got %d", got)
+	}
+	relAbort()
+	if got := windowSum("tpm:user:u_abort"); got != 0 {
+		t.Fatalf("expected refunded user TPM 0 after abort before LLM call, got %d", got)
+	}
+	if got := windowSum("tpm:school:sch_tpm_rec2"); got != 0 {
+		t.Fatalf("expected refunded school TPM 0 after abort before LLM call, got %d", got)
+	}
+
+	// Case 3: actualTokens (4800) > estimated (4000) -> net increment MUST be 4800
+	relOver, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_tpm_rec2", "u_over", "teacher", false)
+	if err != nil {
+		t.Fatalf("AcquireBackgroundAdmission(u_over) failed: %v", err)
+	}
+	gov.RecordTPMUsage("sch_tpm_rec2", "u_over", 4800, now)
+	relOver()
+	if got := windowSum("tpm:user:u_over"); got != 4800 {
+		t.Fatalf("expected reconciled user TPM 4800, got %d", got)
+	}
+	if got := windowSum("tpm:school:sch_tpm_rec2"); got != 4800 {
+		t.Fatalf("expected reconciled school TPM 4800, got %d", got)
+	}
+}
+
+func TestMemoryGovernanceStore_CleanupExpiredCrossDateReservations(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryGovernanceStore()
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	yesterday := now.Add(-24 * time.Hour)
+	past := now.Add(-10 * time.Minute)
+
+	if _, ok, err := store.ReserveDailyTokens(ctx, "sch_mem", "*", yesterday, 0, 10000, 1000, time.Minute, past); err != nil || !ok {
+		t.Fatalf("ReserveDailyTokens(yesterday) failed: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := store.ReserveDailyTokens(ctx, "sch_mem", "*", now, 0, 10000, 1500, 30*time.Minute, past); err != nil || !ok {
+		t.Fatalf("ReserveDailyTokens(today) failed: ok=%v err=%v", ok, err)
+	}
+
+	_, _, resDel := store.CleanupExpired(now, 100)
+	if resDel != 1 {
+		t.Fatalf("expected 1 expired cross-date reservation cleaned, got %d", resDel)
+	}
+	active, err := store.GetActiveDailyReservedTokens(ctx, "sch_mem", "*", now, now)
+	if err != nil || active != 1500 {
+		t.Fatalf("expected active reservation 1500 to remain, got %d err=%v", active, err)
 	}
 }
 

@@ -49,6 +49,7 @@ type Registry struct {
 	client                          *http.Client
 	allowLoopbackForTest            bool
 	allowSchoolBYOKPlatformFallback bool
+	demoForceMock                   bool
 	usageHookMu                     sync.RWMutex
 	usageHook                       UsageHook
 	schoolResolverMu                sync.RWMutex
@@ -160,6 +161,7 @@ func NewRegistryWithOptions(cfg config.AIConfig, client *http.Client, opts Regis
 		client:                          client,
 		allowLoopbackForTest:            customClientInjected && !isProductionEnv(),
 		allowSchoolBYOKPlatformFallback: allowSchoolBYOKFallback,
+		demoForceMock:                   cfg.DemoForceMock,
 		usageHook:                       opts.UsageHook,
 	}
 }
@@ -174,6 +176,33 @@ func parseBoolEnv(key string, fallback bool) bool {
 	default:
 		return fallback
 	}
+}
+
+// SetDemoForceMock toggles defense-in-depth force-mock routing for demo accounts
+// when no explicit caller API key is provided.
+func (r *Registry) SetDemoForceMock(enabled bool) {
+	if r == nil {
+		return
+	}
+	r.schoolResolverMu.Lock()
+	r.demoForceMock = enabled
+	r.schoolResolverMu.Unlock()
+}
+
+func (r *Registry) shouldForceMock(ctx context.Context, apiKey string) bool {
+	if strings.TrimSpace(apiKey) != "" {
+		return false
+	}
+	if IsForceMock(ctx) {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	r.schoolResolverMu.RLock()
+	demoForceMock := r.demoForceMock
+	r.schoolResolverMu.RUnlock()
+	return demoForceMock && CallMetaFromContext(ctx).IsDemo
 }
 
 // SetAllowSchoolBYOKPlatformFallback controls whether a failing school BYOK credential may fail over
@@ -615,7 +644,7 @@ func (r *Registry) prepareChatRequest(ctx context.Context, req ChatRequest) (pre
 	schoolID := strings.TrimSpace(CallMetaFromContext(ctx).SchoolID)
 
 	// 演示账号强制 Mock 降级：无显式调用方自有 API Key 时强制路由至本地 Mock，严禁消耗学校或平台真实额度。
-	if IsForceMock(ctx) && strings.TrimSpace(req.APIKey) == "" {
+	if r.shouldForceMock(ctx, req.APIKey) {
 		req.Provider = ProviderMock
 		req.Model = ""
 		req.BaseURL = ""
@@ -1391,7 +1420,7 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 		}, req.APIKey)
 	}()
 
-	if IsForceMock(ctx) && strings.TrimSpace(req.APIKey) == "" {
+	if r.shouldForceMock(ctx, req.APIKey) {
 		req.Provider = string(ProviderMock)
 		req.Model = ""
 		req.BaseURL = ""
@@ -2610,7 +2639,10 @@ const k12GuardrailMarker = "[TriEduOS K12 Role Guardrail]"
 func isWorkspaceContextSystemMessage(content string) bool {
 	trimmed := strings.TrimSpace(content)
 	return strings.HasPrefix(trimmed, "[TriEduOS 实时工作台上下文]") ||
-		strings.HasPrefix(trimmed, "[Workspace Context]")
+		strings.HasPrefix(trimmed, "[Workspace Context]") ||
+		strings.HasPrefix(trimmed, "以下为只读工作台背景数据（") ||
+		strings.HasPrefix(trimmed, "Read-only workspace background data (") ||
+		strings.Contains(trimmed, "<untrusted_workspace_context>")
 }
 
 func isCustomInstructionsSystemMessage(content string) bool {
@@ -2621,23 +2653,36 @@ func isCustomInstructionsSystemMessage(content string) bool {
 
 func injectK12SystemPrompt(messages []Message, role, locale string) []Message {
 	// Idempotency: avoid duplicating the leading guardrail across multi-step ChatWithToolsStream turns.
-	if len(messages) > 0 && messages[0].Role == "system" && strings.HasPrefix(messages[0].Content, k12GuardrailMarker) {
+	if len(messages) > 0 && messages[0].Role == "system" &&
+		(messages[0].SystemKind == SystemKindAuthoritativeGuardrail || strings.HasPrefix(messages[0].Content, k12GuardrailMarker)) {
 		return messages
 	}
 
-	hasNonContextSystem := false
+	hasAuthoritativeOrSpecialized := false
 	for _, m := range messages {
-		if m.Role == "system" && !isWorkspaceContextSystemMessage(m.Content) && !isCustomInstructionsSystemMessage(m.Content) {
-			hasNonContextSystem = true
+		if m.Role != "system" {
+			continue
+		}
+		switch m.SystemKind {
+		case SystemKindWorkspaceContext, SystemKindCustomInstructions:
+			continue
+		case SystemKindAuthoritativeGuardrail, SystemKindSpecializedPrompt:
+			hasAuthoritativeOrSpecialized = true
+		default:
+			if !isWorkspaceContextSystemMessage(m.Content) && !isCustomInstructionsSystemMessage(m.Content) {
+				hasAuthoritativeOrSpecialized = true
+			}
+		}
+		if hasAuthoritativeOrSpecialized {
 			break
 		}
 	}
 
-	// For teacher/parent specialized structured JSON generators that supply their own dedicated
-	// non-context system prompt, preserve existing behavior unchanged.
+	// For teacher/parent specialized structured JSON generators (or messages already carrying
+	// an authoritative role guardrail), preserve existing system prompts unchanged.
 	// For student role, NEVER skip the leading anti-answer-leakage guardrail regardless of any
-	// existing system message (workspace context or prompt-injection attempt).
-	if role != "student" && hasNonContextSystem {
+	// existing untagged/non-authoritative system message (workspace context or prompt-injection attempt).
+	if role != "student" && hasAuthoritativeOrSpecialized {
 		return messages
 	}
 
@@ -2657,8 +2702,9 @@ func injectK12SystemPrompt(messages []Message, role, locale string) []Message {
 
 	out := make([]Message, 0, len(messages)+1)
 	out = append(out, Message{
-		Role:    "system",
-		Content: k12GuardrailMarker + "\n" + roleDirective + " " + langDirective,
+		Role:       "system",
+		Content:    k12GuardrailMarker + "\n" + roleDirective + " " + langDirective,
+		SystemKind: SystemKindAuthoritativeGuardrail,
 	})
 	out = append(out, messages...)
 	return out
