@@ -310,13 +310,13 @@ function AppContent() {
         ? `${window.location.pathname}${window.location.search}`
         : "/";
     setErrorReporterContext({
-      role: user ? role : "anonymous",
+      role: user ? user.role : "anonymous",
       route,
-      activeTab,
+      activeTab: user ? activeTab : "",
       locale,
       authenticated: Boolean(user),
     });
-  }, [user, role, activeTab, locale]);
+  }, [user, activeTab, locale]);
 
   const refreshSavedAccounts = useCallback(async () => {
     try {
@@ -373,6 +373,7 @@ function AppContent() {
       activeUserIdRef.current = null;
       setUser(null);
       setWorkspace(null);
+      setActiveTab("overview");
       setUnreadMessages(0);
       setUnreadNotifications(0);
       setUnreadAnnouncements(0);
@@ -438,6 +439,7 @@ function AppContent() {
             activeUserIdRef.current = null;
             setUser(null);
             setWorkspace(null);
+            setActiveTab("overview");
             setUnreadMessages(0);
             setUnreadNotifications(0);
             setUnreadAnnouncements(0);
@@ -515,6 +517,7 @@ function AppContent() {
           activeUserIdRef.current = null;
           setUser(null);
           setWorkspace(null);
+          setActiveTab("overview");
           setUnreadMessages(0);
           setUnreadNotifications(0);
           setUnreadAnnouncements(0);
@@ -564,6 +567,7 @@ function AppContent() {
     activeUserIdRef.current = null;
     setUser(null);
     setWorkspace(null);
+    setActiveTab("overview");
     setUnreadMessages(0);
     setUnreadNotifications(0);
     setUnreadAnnouncements(0);
@@ -583,6 +587,7 @@ function AppContent() {
     setSavedAccounts([]);
     setUser(null);
     setWorkspace(null);
+    setActiveTab("overview");
     setUnreadMessages(0);
     setUnreadNotifications(0);
     setUnreadAnnouncements(0);

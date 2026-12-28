@@ -39,6 +39,7 @@ import {
   useTheme,
   type VisualDensity,
 } from "@/core";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -233,36 +234,45 @@ function AppShellAssistantDrawer({
   if (!assistantHasOpened) return null;
 
   return (
-    <Suspense fallback={null}>
-      <GlobalPersonalAssistant
-        open={assistantOpen}
-        onClose={() => setAssistantOpen(false)}
-        role={role}
-        userRole={userRole}
-        sectionLabel={assistantContext.sectionLabel}
-        activeTab={assistantContext.activeTab}
-        contextSummary={assistantContext.contextSummary}
-        classId={assistantContext.classId}
-        classNameLabel={assistantContext.classNameLabel}
-        studentId={assistantContext.studentId}
-        studentName={assistantContext.studentName}
-        entities={assistantContext.entities}
-        userId={userId}
-        locale={assistantContext.locale}
-        quickPrompts={assistantContext.quickPrompts}
-        isExamLocked={assistantContext.isExamLocked}
-        pendingPrompt={pendingPrompt}
-        onConsumePendingPrompt={consumePendingPrompt}
-        onCardAction={assistantContext.onCardAction}
-        onActionUpdated={assistantContext.onActionUpdated}
-      />
-    </Suspense>
+    <ErrorBoundary
+      scope="global-assistant"
+      variant="section"
+      resetKeys={[userId, role, assistantOpen]}
+      homeLabel="关闭助手"
+      onGoHome={() => setAssistantOpen(false)}
+    >
+      <Suspense fallback={null}>
+        <GlobalPersonalAssistant
+          open={assistantOpen}
+          onClose={() => setAssistantOpen(false)}
+          role={role}
+          userRole={userRole}
+          sectionLabel={assistantContext.sectionLabel}
+          activeTab={assistantContext.activeTab}
+          contextSummary={assistantContext.contextSummary}
+          classId={assistantContext.classId}
+          classNameLabel={assistantContext.classNameLabel}
+          studentId={assistantContext.studentId}
+          studentName={assistantContext.studentName}
+          entities={assistantContext.entities}
+          userId={userId}
+          locale={assistantContext.locale}
+          quickPrompts={assistantContext.quickPrompts}
+          isExamLocked={assistantContext.isExamLocked}
+          pendingPrompt={pendingPrompt}
+          onConsumePendingPrompt={consumePendingPrompt}
+          onCardAction={assistantContext.onCardAction}
+          onActionUpdated={assistantContext.onActionUpdated}
+        />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 
 function AppShellCommandPaletteSlot({
   open,
   onOpenChange,
+  userId,
   role,
   userRole,
   navItems,
@@ -278,6 +288,7 @@ function AppShellCommandPaletteSlot({
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
+  userId: string;
   role: WorkspaceRole;
   userRole: AuthUser["role"];
   navItems: ShellNavItem[];
@@ -295,28 +306,36 @@ function AppShellCommandPaletteSlot({
   const { toggleOpen: toggleAssistantOpen, openWithPrompt } = useGlobalAssistantActions();
 
   return (
-    <Suspense fallback={null}>
-      <ShellCommandPalette
-        open={open}
-        onOpenChange={onOpenChange}
-        role={role}
-        userRole={userRole}
-        navItems={navItems}
-        activeTab={activeTab}
-        onSelectTab={onSelectTab}
-        commandGroups={commandGroups}
-        onSelectSearchResult={onSelectSearchResult}
-        assistantOpen={assistantOpen}
-        onToggleAssistant={toggleAssistantOpen}
-        onOpenAssistantWithPrompt={openWithPrompt}
-        theme={theme}
-        onSetTheme={onSetTheme}
-        density={density}
-        onSetDensity={onSetDensity}
-        densityOptions={DENSITY_OPTIONS}
-        onOpenAISettings={onOpenAISettings}
-      />
-    </Suspense>
+    <ErrorBoundary
+      scope="command-palette"
+      variant="section"
+      resetKeys={[userId, role, open]}
+      homeLabel="关闭面板"
+      onGoHome={() => onOpenChange(false)}
+    >
+      <Suspense fallback={null}>
+        <ShellCommandPalette
+          open={open}
+          onOpenChange={onOpenChange}
+          role={role}
+          userRole={userRole}
+          navItems={navItems}
+          activeTab={activeTab}
+          onSelectTab={onSelectTab}
+          commandGroups={commandGroups}
+          onSelectSearchResult={onSelectSearchResult}
+          assistantOpen={assistantOpen}
+          onToggleAssistant={toggleAssistantOpen}
+          onOpenAssistantWithPrompt={openWithPrompt}
+          theme={theme}
+          onSetTheme={onSetTheme}
+          density={density}
+          onSetDensity={onSetDensity}
+          densityOptions={DENSITY_OPTIONS}
+          onOpenAISettings={onOpenAISettings}
+        />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 
@@ -924,6 +943,7 @@ function AppShellInner({
           <AppShellCommandPaletteSlot
             open={commandOpen}
             onOpenChange={setCommandOpen}
+            userId={user.id}
             role={role}
             userRole={user.role}
             navItems={navItems}
@@ -941,61 +961,99 @@ function AppShellInner({
 
         {/* Unified Notification Inbox Drawer (lazy-loaded on first open) */}
         {notificationsHasOpened || notificationsOpen ? (
-          <Suspense fallback={null}>
-            <NotificationInboxDrawer
-              open={notificationsOpen}
-              onOpenChange={setNotificationsOpen}
-              role={role}
-              unreadCount={unreadNotifications}
-              onUnreadCountChange={onUnreadNotificationsChange}
-              onNotificationsMutated={onNotificationsMutated}
-              onSelectNotification={onSelectNotification}
-              onOpenPreferences={() => setNotificationPrefsOpen(true)}
-            />
-          </Suspense>
+          <ErrorBoundary
+            scope="notification-inbox"
+            variant="section"
+            resetKeys={[user.id, role, notificationsOpen]}
+            homeLabel="关闭通知"
+            onGoHome={() => setNotificationsOpen(false)}
+          >
+            <Suspense fallback={null}>
+              <NotificationInboxDrawer
+                open={notificationsOpen}
+                onOpenChange={setNotificationsOpen}
+                role={role}
+                unreadCount={unreadNotifications}
+                onUnreadCountChange={onUnreadNotificationsChange}
+                onNotificationsMutated={onNotificationsMutated}
+                onSelectNotification={onSelectNotification}
+                onOpenPreferences={() => setNotificationPrefsOpen(true)}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
 
         {/* Notification Preferences & Quiet Hours Dialog (lazy-loaded on open) */}
         {notificationPrefsOpen ? (
-          <Suspense fallback={null}>
-            <NotificationPreferencesDialog
-              open={notificationPrefsOpen}
-              onOpenChange={setNotificationPrefsOpen}
-              role={role}
-            />
-          </Suspense>
+          <ErrorBoundary
+            scope="notification-preferences"
+            variant="section"
+            resetKeys={[user.id, role, notificationPrefsOpen]}
+            homeLabel="关闭设置"
+            onGoHome={() => setNotificationPrefsOpen(false)}
+          >
+            <Suspense fallback={null}>
+              <NotificationPreferencesDialog
+                open={notificationPrefsOpen}
+                onOpenChange={setNotificationPrefsOpen}
+                role={role}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
 
         {/* Global Personal BYOK AI Settings / Quota Dialog */}
         {aiSettingsOpen ? (
-          <Suspense fallback={null}>
-            <PersonalAISettingsDialog
-              open={aiSettingsOpen}
-              onOpenChange={setAiSettingsOpen}
-              userId={user.id}
-              userRole={user.role}
-              initialTab={aiSettingsTab}
-              tabRequestId={aiSettingsRequestId}
-            />
-          </Suspense>
+          <ErrorBoundary
+            scope="ai-settings"
+            variant="section"
+            resetKeys={[user.id, user.role, aiSettingsOpen, aiSettingsTab, aiSettingsRequestId]}
+            homeLabel="关闭设置"
+            onGoHome={() => setAiSettingsOpen(false)}
+          >
+            <Suspense fallback={null}>
+              <PersonalAISettingsDialog
+                open={aiSettingsOpen}
+                onOpenChange={setAiSettingsOpen}
+                userId={user.id}
+                userRole={user.role}
+                initialTab={aiSettingsTab}
+                tabRequestId={aiSettingsRequestId}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
 
         {/* Account Security, Active Sessions & Third-Party SSO Dialog */}
         {accountSecurityOpen ? (
-          <Suspense fallback={null}>
-            <AccountSecurityDialog
-              open={accountSecurityOpen}
-              onOpenChange={setAccountSecurityOpen}
-              user={user}
-              onLogout={onLogout}
-            />
-          </Suspense>
+          <ErrorBoundary
+            scope="account-security"
+            variant="section"
+            resetKeys={[user.id, user.role, accountSecurityOpen]}
+            homeLabel="关闭窗口"
+            onGoHome={() => setAccountSecurityOpen(false)}
+          >
+            <Suspense fallback={null}>
+              <AccountSecurityDialog
+                open={accountSecurityOpen}
+                onOpenChange={setAccountSecurityOpen}
+                user={user}
+                onLogout={onLogout}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
     </>
   );
 }
 
-function AppShellSubjectToolWorkbenchSlot() {
+function AppShellSubjectToolWorkbenchSlot({
+  userId,
+  role,
+}: {
+  userId: string;
+  role: WorkspaceRole;
+}) {
   const [open, setOpen] = useState(false);
   const [hasOpened, setHasOpened] = useState(false);
   const [launchSeq, setLaunchSeq] = useState(0);
@@ -1020,14 +1078,22 @@ function AppShellSubjectToolWorkbenchSlot() {
   if (!hasOpened) return null;
 
   return (
-    <Suspense fallback={null}>
-      <SubjectToolWorkbenchDialog
-        open={open}
-        onOpenChange={setOpen}
-        payload={payload}
-        launchSeq={launchSeq}
-      />
-    </Suspense>
+    <ErrorBoundary
+      scope="subject-tool-workbench"
+      variant="section"
+      resetKeys={[userId, role, open, launchSeq, payload?.toolId]}
+      homeLabel="关闭教具"
+      onGoHome={() => setOpen(false)}
+    >
+      <Suspense fallback={null}>
+        <SubjectToolWorkbenchDialog
+          open={open}
+          onOpenChange={setOpen}
+          payload={payload}
+          launchSeq={launchSeq}
+        />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 
@@ -1050,7 +1116,7 @@ export function AppShell(props: AppShellProps) {
           <AppShellInner {...props} />
         </SidebarProvider>
       </TooltipProvider>
-      <AppShellSubjectToolWorkbenchSlot />
+      <AppShellSubjectToolWorkbenchSlot userId={props.user.id} role={role} />
     </GlobalAssistantProvider>
   );
 }

@@ -207,7 +207,7 @@ describe("内联 AI 助教 SSE 契约、BYOK 透传、结构化错误与遥测�
       });
     });
 
-    it("HTTP 403 EXAM_IN_PROGRESS_AI_LOCKED 抛出 StreamAIChatError 并触发 reportApiError", async () => {
+    it("HTTP 403 EXAM_IN_PROGRESS_AI_LOCKED 抛出 StreamAIChatError 且不上报 4xx 业务错到 reportApiError", async () => {
       const reportSpy = vi.spyOn(errorReporter, "reportApiError").mockReturnValue("evt_mock_403");
       globalThis.fetch = vi.fn(async () =>
         new Response(
@@ -245,16 +245,7 @@ describe("内联 AI 助教 SSE 契约、BYOK 透传、结构化错误与遥测�
       expect(streamErr.requestId).toBe("req-lock-403");
       expect(streamErr.message).toContain("限时测验进行中");
 
-      expect(reportSpy).toHaveBeenCalledTimes(1);
-      expect(reportSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          path: "/api/ai/chat",
-          method: "POST",
-          status: 403,
-          code: "EXAM_IN_PROGRESS_AI_LOCKED",
-          requestId: "req-lock-403",
-        }),
-      );
+      expect(reportSpy).not.toHaveBeenCalled();
     });
 
     it("SSE event: error 帧（QUOTA_EXCEEDED / BYOK_REQUIRED / EXAM_LOCKED）不被吞没，释放 reader 锁并上报遥测", async () => {

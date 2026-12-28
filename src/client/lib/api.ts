@@ -167,10 +167,10 @@ import type {
 import type { StorageCategory } from "../../shared/upload-rules";
 import { readSSEStream } from "../core/sse";
 import { createAbortError, isAbortError } from "./abort";
+import { API_BASE, notifyUnauthorized, setUnauthorizedHandler } from "./api-config";
 import { reportApiError } from "./errorReporter";
 
-export const API_BASE =
-  (import.meta as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL || "/api";
+export { API_BASE, setUnauthorizedHandler };
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 export const DEFAULT_UPLOAD_TIMEOUT_MS = 120_000;
@@ -252,12 +252,6 @@ const UNAUTHORIZED_EXCLUDED_PATHS = [
   "/auth/accounts",
 ];
 
-let unauthorizedHandler: (() => void) | null = null;
-
-export function setUnauthorizedHandler(handler: (() => void) | null): void {
-  unauthorizedHandler = handler;
-}
-
 export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -334,12 +328,11 @@ async function buildAndReportHttpError(
   const excludedPaths = options.unauthorizedExcludedPaths ?? UNAUTHORIZED_EXCLUDED_PATHS;
   if (
     response.status === 401 &&
-    unauthorizedHandler &&
     !excludedPaths.some(
       (excluded) => options.path === excluded || options.path.startsWith(`${excluded}?`),
     )
   ) {
-    unauthorizedHandler();
+    notifyUnauthorized();
   }
 
   return apiErr;
@@ -1276,8 +1269,8 @@ function uploadStorageFileViaXHR(
             error: apiErr,
           });
         }
-        if (status === 401 && unauthorizedHandler) {
-          unauthorizedHandler();
+        if (status === 401) {
+          notifyUnauthorized();
         }
         fail(apiErr);
         return;
@@ -1396,8 +1389,8 @@ export async function uploadStorageFile(
         error: apiErr,
       });
     }
-    if (response.status === 401 && unauthorizedHandler) {
-      unauthorizedHandler();
+    if (response.status === 401) {
+      notifyUnauthorized();
     }
     throw apiErr;
   }
