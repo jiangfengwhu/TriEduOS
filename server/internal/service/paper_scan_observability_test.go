@@ -79,7 +79,7 @@ func (r *spyPaperScanRepo) FinalizePaperScanBatchOCR(ctx context.Context, _ stri
 func (r *spyPaperScanRepo) RecoverStaleProcessingBatches(_ context.Context, _ time.Time) (int64, error) {
 	return 0, nil
 }
-func (r *spyPaperScanRepo) ConfirmPaperScanBatchSubmissions(_ context.Context, _ string, _ string, _ map[string][]repository.PaperScanPageRecord) ([]repository.ArchivedPaperSubmission, error) {
+func (r *spyPaperScanRepo) ConfirmPaperScanBatchSubmissions(_ context.Context, _ string, _ string, _ map[string][]repository.PaperScanPageRecord, _ ...string) ([]repository.ArchivedPaperSubmission, error) {
 	return nil, nil
 }
 

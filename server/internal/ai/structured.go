@@ -942,16 +942,20 @@ var (
 
 type SubmissionGradeInput struct {
 	RequestProviderConfig
-	AssignmentTitle        string
-	AssignmentDescription  string
-	MaxScore               int
-	Rubric                 []GeneratedAssignmentRubricItem
-	StudentName            string
-	SubmissionContent      string
-	SubmissionImageDataURL string
-	HasAttachment          bool
-	ClassID                string
-	CustomInstructions     string
+	AssignmentTitle         string
+	AssignmentDescription   string
+	MaxScore                int
+	Rubric                  []GeneratedAssignmentRubricItem
+	QuestionIDs             []string
+	QuestionsSummary        string
+	StudentName             string
+	SubmissionContent       string
+	SubmissionImageDataURL  string
+	SubmissionImageDataURLs []string
+	TotalImageCount         int
+	HasAttachment           bool
+	ClassID                 string
+	CustomInstructions      string
 }
 
 type AIRubricScoreSuggestion struct {
@@ -962,20 +966,22 @@ type AIRubricScoreSuggestion struct {
 }
 
 type AIGradeSuggestion struct {
-	SuggestedScore       int                       `json:"suggestedScore"`
-	MaxScore             int                       `json:"maxScore"`
-	Strengths            []string                  `json:"strengths"`
-	Weaknesses           []string                  `json:"weaknesses"`
-	KnowledgeGaps        []string                  `json:"knowledgeGaps"`
-	Feedback             string                    `json:"feedback"`
-	RubricScores         []AIRubricScoreSuggestion `json:"rubricScores,omitempty"`
-	Provider             ProviderID                `json:"provider"`
-	Model                string                    `json:"model"`
-	UsedFallback         bool                      `json:"usedFallback"`
-	Degraded             bool                      `json:"degraded"`
-	DegradeReason        string                    `json:"degradeReason,omitempty"`
-	EmptySubmissionGuard bool                      `json:"emptySubmissionGuard,omitempty"`
-	RawModelReply        string                    `json:"-"`
+	SuggestedScore          int                       `json:"suggestedScore"`
+	MaxScore                int                       `json:"maxScore"`
+	Strengths               []string                  `json:"strengths"`
+	Weaknesses              []string                  `json:"weaknesses"`
+	KnowledgeGaps           []string                  `json:"knowledgeGaps"`
+	Feedback                string                    `json:"feedback"`
+	RubricScores            []AIRubricScoreSuggestion `json:"rubricScores,omitempty"`
+	SuggestedWrongQuestionIDs []string                `json:"suggestedWrongQuestionIds,omitempty"`
+	AnalyzedImageCount      int                       `json:"analyzedImageCount,omitempty"`
+	Provider                ProviderID                `json:"provider"`
+	Model                   string                    `json:"model"`
+	UsedFallback            bool                      `json:"usedFallback"`
+	Degraded                bool                      `json:"degraded"`
+	DegradeReason           string                    `json:"degradeReason,omitempty"`
+	EmptySubmissionGuard    bool                      `json:"emptySubmissionGuard,omitempty"`
+	RawModelReply           string                    `json:"-"`
 }
 
 func buildFallbackRubricScores(rubric []GeneratedAssignmentRubricItem, ratio float64, locale string) []AIRubricScoreSuggestion {
@@ -1245,13 +1251,58 @@ func applyParsedGradeSuggestion(out *AIGradeSuggestion, parsed map[string]any, r
 	}
 }
 
+func extractWhitelistedQuestionIDs(raw any, allowedIDs []string) []string {
+	if raw == nil || len(allowedIDs) == 0 {
+		return nil
+	}
+	allowSet := make(map[string]struct{}, len(allowedIDs))
+	for _, id := range allowedIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			allowSet[trimmed] = struct{}{}
+		}
+	}
+	items := toStringSlice(raw, nil)
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, id := range items {
+		trimmed := strings.TrimSpace(id)
+		if _, ok := allowSet[trimmed]; !ok {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in SubmissionGradeInput) (AIGradeSuggestion, error) {
 	locale := normalizeLocale(in.Locale)
 	fallback := buildFallbackGradeSuggestion(in, locale)
 
-	// Deterministic 0-score protection: trigger ONLY when text content, valid image, AND attachment are ALL empty.
+	// Collect all valid image data URLs (supporting both multi-page SubmissionImageDataURLs and legacy SubmissionImageDataURL).
+	validImages := make([]string, 0, len(in.SubmissionImageDataURLs)+1)
+	if len(in.SubmissionImageDataURLs) > 0 {
+		for _, img := range in.SubmissionImageDataURLs {
+			if _, _, ok := ParseImageDataURL(img); ok {
+				validImages = append(validImages, strings.TrimSpace(img))
+			}
+		}
+	} else if _, _, ok := ParseImageDataURL(in.SubmissionImageDataURL); ok {
+		validImages = append(validImages, strings.TrimSpace(in.SubmissionImageDataURL))
+	}
+
+	// Deterministic 0-score protection: trigger ONLY when text content, valid image(s), AND attachment are ALL empty.
 	content := strings.TrimSpace(in.SubmissionContent)
-	_, _, hasValidImage := ParseImageDataURL(in.SubmissionImageDataURL)
+	hasValidImage := len(validImages) > 0
 	if content == "" && !hasValidImage {
 		if in.HasAttachment {
 			return AIGradeSuggestion{}, fmt.Errorf("%w: 该提交包含未提取出有效内容的附件，无法按空卷判 0 分，请人工批改或重新上传。", ErrVisionRequestFailed)
@@ -1287,44 +1338,64 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 	}
 
 	schemaLine := `Schema: {"suggestedScore":number,"strengths":["string"],"weaknesses":["string"],"knowledgeGaps":["string"],"feedback":"string"}`
-	if len(in.Rubric) > 0 {
+	if len(in.Rubric) > 0 && len(in.QuestionIDs) > 0 {
+		schemaLine = `Schema: {"suggestedScore":number,"strengths":["string"],"weaknesses":["string"],"knowledgeGaps":["string"],"feedback":"string","rubricScores":[{"criterion":"string","score":number,"maxPoints":number,"comment":"string"}],"suggestedWrongQuestionIds":["questionId"]}`
+	} else if len(in.Rubric) > 0 {
 		schemaLine = `Schema: {"suggestedScore":number,"strengths":["string"],"weaknesses":["string"],"knowledgeGaps":["string"],"feedback":"string","rubricScores":[{"criterion":"string","score":number,"maxPoints":number,"comment":"string"}]}`
+	} else if len(in.QuestionIDs) > 0 {
+		schemaLine = `Schema: {"suggestedScore":number,"strengths":["string"],"weaknesses":["string"],"knowledgeGaps":["string"],"feedback":"string","suggestedWrongQuestionIds":["questionId"]}`
 	}
 
 	submissionBlock := "Submission Content:\n" + isolateUntrustedSubmission("student_submission", content)
 	if hasValidImage {
 		visionZeroRuleZh := "视觉防误判规则：若附图为空白纸、无任何有效作答字迹、极度模糊无法辨认，或图片内容与本题完全无关，必须强制判 0 分（若存在 Rubric，所有分项均判 0 分），并在 feedback 与 weaknesses 中明确说明判 0 原因。"
 		visionZeroRuleEn := "VISION ZERO-SCORE RULE: If the attached photo is a blank page, has no readable student work, is too blurry/unreadable to evaluate, or is completely unrelated to the assignment, you MUST assign 0 points (and 0 for every rubric criterion if a rubric is provided) and clearly explain the reason in feedback and weaknesses."
+		pageHintZh := ""
+		pageHintEn := ""
+		if len(validImages) > 1 {
+			pageHintZh = fmt.Sprintf("（共附 %d 页答卷原图，请按页序综合批改全部页面，切勿遗漏第 2 页及后续页面作答）", len(validImages))
+			pageHintEn = fmt.Sprintf(" (%d pages attached; inspect ALL pages in order without skipping pages 2..N)", len(validImages))
+		}
 		if content == "" {
 			if locale == "en" {
-				submissionBlock = "Submission Content: The student submitted a handwritten/photographed homework image (attached). Inspect the photo carefully, transcribe the key steps mentally, and grade strictly against the assignment instructions and rubric.\n" + visionZeroRuleEn
+				submissionBlock = "Submission Content: The student submitted handwritten/photographed homework image(s) (attached" + pageHintEn + "). Inspect all photos carefully, transcribe the key steps mentally, and grade strictly against the assignment instructions and rubric.\n" + visionZeroRuleEn
 			} else {
-				submissionBlock = "Submission Content: 学生通过拍照上传了手写作业照片（见附图，无额外纯文本）。请仔细识图并根据题目要求与评分标准给出客观的分项评分、错因分析与鼓励式中文评语。\n" + visionZeroRuleZh
+				submissionBlock = "Submission Content: 学生通过拍照或纸质扫卷上传了手写作业照片（见附图" + pageHintZh + "，无额外纯文本）。请仔细识图并根据题目要求与评分标准给出客观的分项评分、错因分析与鼓励式中文评语。\n" + visionZeroRuleZh
 			}
 		} else {
 			if locale == "en" {
-				submissionBlock += "\nAttached Homework Photo: Also inspect the attached student homework image and grade both text and photo together.\n" + visionZeroRuleEn
+				submissionBlock += "\nAttached Homework Photo(s)" + pageHintEn + ": Also inspect all attached student homework images and grade both text and photos together.\n" + visionZeroRuleEn
 			} else {
-				submissionBlock += "\n附带作业照片：请同时结合学生上传的作业照片与上述文本综合批改。\n" + visionZeroRuleZh
+				submissionBlock += "\n附带作业照片" + pageHintZh + "：请同时结合学生上传的全部作业照片与上述文本综合批改。\n" + visionZeroRuleZh
 			}
 		}
 	}
 
-	userPrompt := strings.Join([]string{
+	promptParts := []string{
 		"Evaluate the student submission and return JSON:",
 		"Assignment: " + in.AssignmentTitle,
 		"Instructions: " + in.AssignmentDescription,
 		"Rubric:\n" + rubricText,
 		fmt.Sprintf("Max Score: %d", fallback.MaxScore),
 		"Student: " + in.StudentName,
-		submissionBlock,
-		schemaLine,
-	}, "\n")
+	}
+	if strings.TrimSpace(in.QuestionsSummary) != "" {
+		promptParts = append(promptParts, "Structured Questions (use these exact questionId values in suggestedWrongQuestionIds for any wrong/incomplete questions):\n"+strings.TrimSpace(in.QuestionsSummary))
+	}
+	promptParts = append(promptParts, submissionBlock, schemaLine)
+	userPrompt := strings.Join(promptParts, "\n")
 
-	// Multimodal Vision grading branch when student submitted a valid homework photo.
+	// Multimodal Vision grading branch when student submitted valid homework photo(s).
 	if hasValidImage {
-		if len(in.SubmissionImageDataURL) > maxVisionImageDataURLBytes {
-			return AIGradeSuggestion{}, fmt.Errorf("%w: 作业照片体积超过上限（最大支持 4MB 原始图片），请压缩后重试。", ErrVisionImageTooLarge)
+		totalImgBytes := 0
+		for _, img := range validImages {
+			if len(img) > maxVisionImageDataURLBytes {
+				return AIGradeSuggestion{}, fmt.Errorf("%w: 单张作业照片体积超过上限（最大支持 4MB 原始图片），请压缩后重试。", ErrVisionImageTooLarge)
+			}
+			totalImgBytes += len(img)
+		}
+		if totalImgBytes > MaxChatTotalImageDataURLBytes {
+			return AIGradeSuggestion{}, fmt.Errorf("%w: 多页作业照片总载荷超过上限（9MB），请压缩图片后重试。", ErrVisionImageTooLarge)
 		}
 		targetProvider, configured := resolveVisionProviderConfig(ctx, registry, in.RequestProviderConfig)
 		if !configured {
@@ -1337,11 +1408,19 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 			maxAttempts = 2 // Allow 1 repair retry when rubricScores validation fails
 		}
 
+		userMsg := Message{Role: "user", Content: userPrompt}
+		if len(validImages) == 1 {
+			userMsg.ImageDataURL = validImages[0]
+		} else {
+			userMsg.ImageDataURL = validImages[0]
+			userMsg.ImageDataURLs = validImages
+		}
+
 		var (
 			lastValidationErr string
 			messages          = []Message{
 				{Role: "system", Content: systemPrompt},
-				{Role: "user", Content: userPrompt, ImageDataURL: in.SubmissionImageDataURL},
+				userMsg,
 			}
 		)
 
@@ -1405,17 +1484,28 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 			}
 
 			out := AIGradeSuggestion{
-				MaxScore:      fallback.MaxScore,
-				Strengths:     []string{},
-				Weaknesses:    []string{},
-				KnowledgeGaps: []string{},
-				Provider:      aiResp.Provider,
-				Model:         aiResp.Model,
-				UsedFallback:  false,
-				Degraded:      false,
-				RawModelReply: aiResp.Reply,
+				MaxScore:           fallback.MaxScore,
+				Strengths:          []string{},
+				Weaknesses:         []string{},
+				KnowledgeGaps:      []string{},
+				AnalyzedImageCount: len(validImages),
+				Provider:           aiResp.Provider,
+				Model:              aiResp.Model,
+				UsedFallback:       false,
+				Degraded:           false,
+				RawModelReply:      aiResp.Reply,
 			}
 			applyParsedGradeSuggestion(&out, parsed, in.Rubric)
+			if len(in.QuestionIDs) > 0 {
+				out.SuggestedWrongQuestionIDs = extractWhitelistedQuestionIDs(parsed["suggestedWrongQuestionIds"], in.QuestionIDs)
+			}
+			if in.TotalImageCount > len(validImages) && len(validImages) > 0 {
+				note := fmt.Sprintf("（注：本次视觉预批已分析前 %d/%d 页原图，其余页请教师人工核对。）", len(validImages), in.TotalImageCount)
+				if locale == "en" {
+					note = fmt.Sprintf(" (Note: Vision pre-grading analyzed the first %d of %d pages; please review remaining pages manually.)", len(validImages), in.TotalImageCount)
+				}
+				out.Feedback = strings.TrimSpace(out.Feedback) + note
+			}
 			return out, nil
 		}
 		return AIGradeSuggestion{}, fmt.Errorf("%w: 视觉模型批改结果校验失败（%s），请重试。", ErrVisionRequestFailed, lastValidationErr)

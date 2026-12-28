@@ -533,14 +533,73 @@ type ArchivedPaperSubmission struct {
 	Created      bool     `json:"created"`
 }
 
+// PaperScanExistingSubmission describes an existing non-pending submission for a student
+// on the target assignment so teachers can review overwrite conflicts before archiving.
+type PaperScanExistingSubmission struct {
+	SubmissionID     string   `json:"submissionId"`
+	StudentID        string   `json:"studentId"`
+	Status           string   `json:"status"`
+	SubmissionSource string   `json:"submissionSource"`
+	SubmittedAt      *string  `json:"submittedAt"`
+	Score            *float64 `json:"score"`
+}
+
+// ListExistingAssignmentSubmissions returns all existing non-pending submissions for the given assignment,
+// keyed by student_user_id, for pre-archive conflict detection.
+func (r *PaperScanWorksheetRepository) ListExistingAssignmentSubmissions(
+	ctx context.Context,
+	assignmentID string,
+) (map[string]PaperScanExistingSubmission, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, student_user_id, COALESCE(status, 'submitted'),
+		        COALESCE(submission_source, 'online'), submitted_at, score
+		 FROM submissions
+		 WHERE assignment_id = $1
+		   AND COALESCE(status, '') NOT IN ('', 'pending')`,
+		assignmentID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list existing assignment submissions")
+	}
+	defer rows.Close()
+
+	out := make(map[string]PaperScanExistingSubmission)
+	for rows.Next() {
+		var (
+			rec   PaperScanExistingSubmission
+			subAt *time.Time
+		)
+		if err := rows.Scan(&rec.SubmissionID, &rec.StudentID, &rec.Status, &rec.SubmissionSource, &subAt, &rec.Score); err != nil {
+			return nil, apierror.Internal("Failed to scan existing assignment submission")
+		}
+		rec.SubmittedAt = FormatISOPtr(subAt)
+		out[rec.StudentID] = rec
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to finalize existing assignment submissions query")
+	}
+	return out, nil
+}
+
 func (r *PaperScanWorksheetRepository) ConfirmPaperScanBatchSubmissions(
 	ctx context.Context,
 	batchID string,
 	assignmentID string,
 	studentPages map[string][]PaperScanPageRecord,
+	actorID ...string,
 ) ([]ArchivedPaperSubmission, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
+	}
+
+	var createdByPtr *string
+	if len(actorID) > 0 && strings.TrimSpace(actorID[0]) != "" {
+		uid := strings.TrimSpace(actorID[0])
+		createdByPtr = &uid
 	}
 
 	studentIDs := make([]string, 0, len(studentPages))
@@ -554,6 +613,8 @@ func (r *PaperScanWorksheetRepository) ConfirmPaperScanBatchSubmissions(
 	candidateSubIDs := make([]string, 0, len(studentIDs))
 	contents := make([]string, 0, len(studentIDs))
 	attachmentKeys := make([]string, 0, len(studentIDs))
+	attachmentKeysJSONs := make([]string, 0, len(studentIDs))
+	snapshotIDs := make([]string, 0, len(studentIDs))
 	studentPageIDs := make(map[string][]string, len(studentIDs))
 	studentFileKeys := make(map[string][]string, len(studentIDs))
 	totalAssignedPages := 0
@@ -578,9 +639,12 @@ func (r *PaperScanWorksheetRepository) ConfirmPaperScanBatchSubmissions(
 			}
 			contentLines = append(contentLines, line)
 		}
+		keysRaw, _ := json.Marshal(fileKeys)
 		candidateSubIDs = append(candidateSubIDs, auth.NewID("sub", 10))
+		snapshotIDs = append(snapshotIDs, auth.NewID("sver", 10))
 		contents = append(contents, strings.Join(contentLines, "\n"))
 		attachmentKeys = append(attachmentKeys, firstKey)
+		attachmentKeysJSONs = append(attachmentKeysJSONs, string(keysRaw))
 		studentPageIDs[studentID] = pageIDs
 		studentFileKeys[studentID] = fileKeys
 		totalAssignedPages += len(pages)
@@ -590,30 +654,75 @@ func (r *PaperScanWorksheetRepository) ConfirmPaperScanBatchSubmissions(
 	err := WithTxInternal(ctx, r.pool, "Failed to begin archive tx", "Failed to commit archived submissions", func(tx pgx.Tx) error {
 		now := time.Now().UTC()
 		if len(studentIDs) > 0 {
+			// Statement 1 (constant-SQL): archive immutable version snapshots for all existing non-pending
+			// submissions that are about to be overwritten by this paper scan batch.
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO submission_versions (
+				   id, submission_id, assignment_id, student_user_id, version_number,
+				   trigger_event, submission_status, content, attachment_key, attachment_keys_json,
+				   answers_json, score, feedback, rubric_scores_json, question_scores_json,
+				   grade_release_status, return_reason, revision_count,
+				   submitted_at, graded_at, returned_at, created_by
+				 )
+				 SELECT
+				   u.snapshot_id, s.id, s.assignment_id, s.student_user_id,
+				   COALESCE((SELECT MAX(sv.version_number) FROM submission_versions sv WHERE sv.submission_id = s.id), 0) + 1,
+				   'paper_scan_overwrite', COALESCE(s.status, 'submitted'), COALESCE(s.content, ''),
+				   s.attachment_key,
+				   CASE
+				     WHEN s.attachment_keys_json IS NOT NULL AND BTRIM(s.attachment_keys_json) <> '' AND BTRIM(s.attachment_keys_json) <> '[]'
+				       THEN s.attachment_keys_json
+				     WHEN s.attachment_key IS NOT NULL AND BTRIM(s.attachment_key) <> ''
+				       THEN jsonb_build_array(s.attachment_key)::text
+				     ELSE '[]'
+				   END,
+				   COALESCE(s.answers_json, '[]'),
+				   s.score, s.feedback, s.rubric_scores_json, s.question_scores_json,
+				   COALESCE(s.grade_release_status, 'released'), s.return_reason, COALESCE(s.revision_count, 0),
+				   s.submitted_at, s.graded_at, s.returned_at, $3::text
+				 FROM UNNEST($2::text[], $4::text[]) AS u(student_user_id, snapshot_id)
+				 JOIN submissions s
+				   ON s.assignment_id = $1
+				  AND s.student_user_id = u.student_user_id
+				 WHERE COALESCE(s.status, '') NOT IN ('', 'pending')`,
+				assignmentID, studentIDs, createdByPtr, snapshotIDs,
+			); err != nil {
+				return apierror.Internal("Failed to archive overwritten submission versions")
+			}
+
+			// Statement 2 (constant-SQL): bulk upsert submissions preserving all scanned pages in attachment_keys_json.
 			rows, err := tx.Query(
 				ctx,
 				`INSERT INTO submissions (
-				   id, assignment_id, student_user_id, content, attachment_key,
+				   id, assignment_id, student_user_id, content, attachment_key, attachment_keys_json,
 				   status, submitted_at, submission_source, paper_scan_batch_id
 				 )
 				 SELECT
-				   u.id, $1::text, u.student_user_id, u.content, u.attachment_key,
+				   u.id, $1::text, u.student_user_id, u.content, u.attachment_key, u.attachment_keys_json,
 				   'submitted', $2::timestamptz, 'paper_scan', $3::text
-				 FROM UNNEST($4::text[], $5::text[], $6::text[], $7::text[])
-				   AS u(id, student_user_id, content, attachment_key)
+				 FROM UNNEST($4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
+				   AS u(id, student_user_id, content, attachment_key, attachment_keys_json)
 				 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
 				   content = EXCLUDED.content,
 				   attachment_key = EXCLUDED.attachment_key,
+				   attachment_keys_json = EXCLUDED.attachment_keys_json,
+				   annotated_attachment_key = NULL,
+				   annotations_json = NULL,
 				   status = CASE
 				     WHEN submissions.status IS NULL OR submissions.status IN ('', 'pending', 'returned') THEN 'submitted'
 				     ELSE submissions.status
+				   END,
+				   revision_count = COALESCE(submissions.revision_count, 0) + CASE
+				     WHEN COALESCE(submissions.status, '') NOT IN ('', 'pending') THEN 1
+				     ELSE 0
 				   END,
 				   submitted_at = COALESCE(submissions.submitted_at, EXCLUDED.submitted_at),
 				   submission_source = 'paper_scan',
 				   paper_scan_batch_id = EXCLUDED.paper_scan_batch_id
 				 RETURNING student_user_id, id, (xmax = 0) AS created`,
 				assignmentID, now, batchID,
-				candidateSubIDs, studentIDs, contents, attachmentKeys,
+				candidateSubIDs, studentIDs, contents, attachmentKeys, attachmentKeysJSONs,
 			)
 			if err != nil {
 				return apierror.Internal("Failed to upsert paper scan submissions")

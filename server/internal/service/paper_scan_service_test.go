@@ -340,7 +340,7 @@ func (m *memPaperScanStore) RecoverStaleProcessingBatches(_ context.Context, sta
 	return recovered, nil
 }
 
-func (m *memPaperScanStore) ConfirmPaperScanBatchSubmissions(_ context.Context, _ string, _ string, _ map[string][]repository.PaperScanPageRecord) ([]repository.ArchivedPaperSubmission, error) {
+func (m *memPaperScanStore) ConfirmPaperScanBatchSubmissions(_ context.Context, _ string, _ string, _ map[string][]repository.PaperScanPageRecord, _ ...string) ([]repository.ArchivedPaperSubmission, error) {
 	return nil, nil
 }
 

@@ -1004,6 +1004,8 @@ export interface AIGradeSuggestion {
   knowledgeGaps: string[];
   feedback: string;
   rubricScores?: AIRubricScoreSuggestion[];
+  suggestedWrongQuestionIds?: string[];
+  analyzedImageCount?: number;
   provider: AIProviderId;
   model: string;
   usedFallback: boolean;
@@ -1054,6 +1056,9 @@ export interface SubmissionItem {
   autoObjectiveScore?: number | null;
   autoObjectiveSummary?: AutoObjectiveSummary | null;
   attachmentKey?: string | null;
+  attachmentKeys?: string[];
+  annotatedAttachmentKey?: string | null;
+  annotationsJson?: string | null;
   score: number | null;
   feedback: string | null;
   voiceFeedbackKey?: string | null;
@@ -1096,6 +1101,7 @@ export interface SubmissionVersionItem {
   submissionStatus?: string;
   content: string;
   attachmentKey?: string | null;
+  attachmentKeys?: string[];
   answers?: QuizAnswerItem[];
   score: number | null;
   feedback: string | null;
@@ -1855,6 +1861,10 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   quizAnswers: QuizAnswerItem[];
   rubricScores?: RubricScoreItem[];
   submissionAttachmentKey: string | null;
+  submissionAttachmentKeys?: string[];
+  submissionSource?: "online" | "paper_scan" | "teacher_proxy";
+  annotatedAttachmentKey?: string | null;
+  annotationsJson?: string | null;
   submissionStatus: SubmissionStatus;
   score: number | null;
   feedback: string | null;

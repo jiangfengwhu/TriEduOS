@@ -50,7 +50,11 @@ type paperScanBatchStore interface {
 	ApplyPaperScanOCRPageUpdates(ctx context.Context, batchID string, updates []repository.PaperScanOCRPageUpdate) error
 	FinalizePaperScanBatchOCR(ctx context.Context, batchID string, updates []repository.PaperScanOCRPageUpdate, finalStatus string, finalOCRMode string) error
 	RecoverStaleProcessingBatches(ctx context.Context, staleBefore time.Time) (int64, error)
-	ConfirmPaperScanBatchSubmissions(ctx context.Context, batchID string, assignmentID string, studentPages map[string][]repository.PaperScanPageRecord) ([]repository.ArchivedPaperSubmission, error)
+	ConfirmPaperScanBatchSubmissions(ctx context.Context, batchID string, assignmentID string, studentPages map[string][]repository.PaperScanPageRecord, actorID ...string) ([]repository.ArchivedPaperSubmission, error)
+}
+
+type paperScanExistingSubmissionReader interface {
+	ListExistingAssignmentSubmissions(ctx context.Context, assignmentID string) (map[string]repository.PaperScanExistingSubmission, error)
 }
 
 type paperScanAssignmentReader interface {
@@ -225,10 +229,20 @@ type CreatePaperScanBatchInput struct {
 }
 
 type PaperScanBatchDetail struct {
-	Batch   repository.PaperScanBatchRecord  `json:"batch"`
-	Pages   []repository.PaperScanPageRecord `json:"pages"`
-	Roster  []repository.ClassStudentSummary `json:"roster"`
-	Summary PaperScanMatchSummary            `json:"summary"`
+	Batch               repository.PaperScanBatchRecord                   `json:"batch"`
+	Pages               []repository.PaperScanPageRecord                  `json:"pages"`
+	Roster              []repository.ClassStudentSummary                  `json:"roster"`
+	Summary             PaperScanMatchSummary                             `json:"summary"`
+	ExistingSubmissions map[string]repository.PaperScanExistingSubmission `json:"existingSubmissions,omitempty"`
+}
+
+func (s *PaperScanService) listExistingSubmissions(ctx context.Context, assignmentID string) map[string]repository.PaperScanExistingSubmission {
+	if reader, ok := s.repo.(paperScanExistingSubmissionReader); ok && reader != nil {
+		if existing, err := reader.ListExistingAssignmentSubmissions(ctx, assignmentID); err == nil && len(existing) > 0 {
+			return existing
+		}
+	}
+	return nil
 }
 
 type PaperScanMatchSummary struct {
@@ -431,10 +445,11 @@ func (s *PaperScanService) CreatePaperScanBatchWithGovRelease(
 	}
 
 	return &PaperScanBatchDetail{
-		Batch:   *savedBatch,
-		Pages:   savedPages,
-		Roster:  roster,
-		Summary: computePaperScanSummary(savedPages),
+		Batch:               *savedBatch,
+		Pages:               savedPages,
+		Roster:              roster,
+		Summary:             computePaperScanSummary(savedPages),
+		ExistingSubmissions: s.listExistingSubmissions(ctx, asg.ID),
 	}, nil
 }
 
@@ -462,10 +477,11 @@ func (s *PaperScanService) GetPaperScanBatch(ctx context.Context, user *auth.Aut
 		return nil, apierror.Internal("Failed to load class roster")
 	}
 	return &PaperScanBatchDetail{
-		Batch:   *batch,
-		Pages:   pages,
-		Roster:  roster,
-		Summary: computePaperScanSummary(pages),
+		Batch:               *batch,
+		Pages:               pages,
+		Roster:              roster,
+		Summary:             computePaperScanSummary(pages),
+		ExistingSubmissions: s.listExistingSubmissions(ctx, batch.AssignmentID),
 	}, nil
 }
 
@@ -547,6 +563,11 @@ func (s *PaperScanService) UpdatePaperScanBatchPages(
 	return s.GetPaperScanBatch(ctx, user, batch.ID)
 }
 
+type ConfirmPaperScanBatchInput struct {
+	ConfirmOverwrite       bool     `json:"confirmOverwrite"`
+	SkipConflictStudentIDs []string `json:"skipConflictStudentIds,omitempty"`
+}
+
 type ConfirmPaperScanBatchResult struct {
 	Batch       repository.PaperScanBatchRecord      `json:"batch"`
 	Pages       []repository.PaperScanPageRecord     `json:"pages"`
@@ -558,7 +579,13 @@ func (s *PaperScanService) ConfirmPaperScanBatch(
 	ctx context.Context,
 	user *auth.AuthUser,
 	batchID string,
+	opts ...ConfirmPaperScanBatchInput,
 ) (*ConfirmPaperScanBatchResult, error) {
+	var in ConfirmPaperScanBatchInput
+	if len(opts) > 0 {
+		in = opts[0]
+	}
+
 	batch, err := s.repo.GetPaperScanBatch(ctx, strings.TrimSpace(batchID))
 	if err != nil {
 		return nil, err
@@ -578,9 +605,16 @@ func (s *PaperScanService) ConfirmPaperScanBatch(
 	if err != nil {
 		return nil, apierror.Internal("Failed to load class roster")
 	}
-	validStudents := make(map[string]struct{}, len(roster))
+	validStudents := make(map[string]repository.ClassStudentSummary, len(roster))
 	for _, st := range roster {
-		validStudents[st.StudentID] = struct{}{}
+		validStudents[st.StudentID] = st
+	}
+
+	skipSet := make(map[string]struct{}, len(in.SkipConflictStudentIDs))
+	for _, sid := range in.SkipConflictStudentIDs {
+		if trimmed := strings.TrimSpace(sid); trimmed != "" {
+			skipSet[trimmed] = struct{}{}
+		}
 	}
 
 	studentPages := make(map[string][]repository.PaperScanPageRecord)
@@ -592,13 +626,48 @@ func (s *PaperScanService) ConfirmPaperScanBatch(
 		if _, ok := validStudents[sid]; !ok {
 			continue
 		}
+		if _, skipped := skipSet[sid]; skipped {
+			continue
+		}
 		studentPages[sid] = append(studentPages[sid], pg)
 	}
 	if len(studentPages) == 0 {
 		return nil, apierror.BadRequest("NO_ASSIGNED_PAGES", "No matched student pages to archive; assign at least one student first")
 	}
 
-	archived, err := s.repo.ConfirmPaperScanBatchSubmissions(ctx, batch.ID, batch.AssignmentID, studentPages)
+	// Overwrite protection: if any target student already has a non-pending submission
+	// on this assignment, require explicit overwrite confirmation (old submissions will
+	// be snapshotted into submission_versions inside the archive transaction).
+	existingSubs := s.listExistingSubmissions(ctx, batch.AssignmentID)
+	if len(existingSubs) > 0 && !in.ConfirmOverwrite {
+		conflictNames := make([]string, 0)
+		for sid := range studentPages {
+			if _, exists := existingSubs[sid]; exists {
+				name := sid
+				if st, ok := validStudents[sid]; ok && strings.TrimSpace(st.DisplayName) != "" {
+					name = strings.TrimSpace(st.DisplayName)
+				}
+				conflictNames = append(conflictNames, name)
+			}
+		}
+		if len(conflictNames) > 0 {
+			slices.Sort(conflictNames)
+			preview := strings.Join(conflictNames, "、")
+			if len(conflictNames) > 5 {
+				preview = strings.Join(conflictNames[:5], "、") + fmt.Sprintf(" 等 %d 位学生", len(conflictNames))
+			}
+			return nil, apierror.Conflict(
+				"PAPER_SCAN_OVERWRITE_CONFLICT",
+				fmt.Sprintf("检测到 %s 已有历史提交，请勾选确认覆盖（归档将自动保存历史版本快照）或跳过冲突学生后再归档。", preview),
+			)
+		}
+	}
+
+	actorID := ""
+	if user != nil {
+		actorID = user.ID
+	}
+	archived, err := s.repo.ConfirmPaperScanBatchSubmissions(ctx, batch.ID, batch.AssignmentID, studentPages, actorID)
 	if err != nil {
 		return nil, err
 	}

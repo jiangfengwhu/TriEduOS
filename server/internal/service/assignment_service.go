@@ -1565,6 +1565,82 @@ func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *aut
 
 // ==================== Submissions, Start, Submit, Unsubmit, Grade, Return ====================
 
+const (
+	MaxSubmissionAnnotationsBytes = 512 * 1024
+	MaxSubmissionAnnotationItems  = 500
+)
+
+func resolveSubmissionAttachmentKeys(singleKey *string, keysJSON *string) []string {
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	add := func(k string) {
+		trimmed := strings.TrimSpace(k)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if keysJSON != nil {
+		raw := strings.TrimSpace(*keysJSON)
+		if raw != "" && raw != "[]" {
+			var parsed []string
+			if json.Unmarshal([]byte(raw), &parsed) == nil {
+				for _, k := range parsed {
+					add(k)
+				}
+			}
+		}
+	}
+	if len(out) == 0 && singleKey != nil {
+		add(*singleKey)
+	}
+	return out
+}
+
+func validateAnnotationsJSON(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) > MaxSubmissionAnnotationsBytes {
+		return "", apierror.BadRequest("VALIDATION_ERROR", "红笔批注矢量数据超过 512KB 上限，请精简后保存")
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return "", apierror.BadRequest("VALIDATION_ERROR", "红笔批注矢量数据格式不合法")
+	}
+	switch v := parsed.(type) {
+	case map[string]any:
+		if items, ok := v["items"].([]any); ok && len(items) > MaxSubmissionAnnotationItems {
+			return "", apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("红笔批注对象数量不能超过 %d 个", MaxSubmissionAnnotationItems))
+		}
+		if pages, ok := v["pages"].(map[string]any); ok {
+			total := 0
+			for _, pv := range pages {
+				if pm, ok := pv.(map[string]any); ok {
+					if items, ok := pm["items"].([]any); ok {
+						total += len(items)
+					}
+				}
+			}
+			if total > MaxSubmissionAnnotationItems {
+				return "", apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("红笔批注对象总数不能超过 %d 个", MaxSubmissionAnnotationItems))
+			}
+		}
+	case []any:
+		if len(v) > MaxSubmissionAnnotationItems {
+			return "", apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("红笔批注对象数量不能超过 %d 个", MaxSubmissionAnnotationItems))
+		}
+	default:
+		return "", apierror.BadRequest("VALIDATION_ERROR", "红笔批注矢量数据必须为 JSON 对象或数组")
+	}
+	return trimmed, nil
+}
+
 type assignmentSubmissionRowParams struct {
 	AssignmentID             string
 	StudentID                string
@@ -1574,6 +1650,9 @@ type assignmentSubmissionRowParams struct {
 	SubmissionID             *string
 	Content                  *string
 	AttachmentKey            *string
+	AttachmentKeysJSON       *string
+	AnnotatedAttachmentKey   *string
+	AnnotationsJSON          *string
 	AnswersJSON              *string
 	Score                    *float64
 	Feedback                 *string
@@ -1683,6 +1762,8 @@ func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]a
 		subSource = "online"
 	}
 
+	attachmentKeys := resolveSubmissionAttachmentKeys(p.AttachmentKey, p.AttachmentKeysJSON)
+
 	return map[string]any{
 		"id":                       effectiveID,
 		"assignmentId":             p.AssignmentID,
@@ -1693,6 +1774,9 @@ func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]a
 		"studentEmail":             p.StudentEmail,
 		"content":                  cntStr,
 		"attachmentKey":            p.AttachmentKey,
+		"attachmentKeys":           attachmentKeys,
+		"annotatedAttachmentKey":   p.AnnotatedAttachmentKey,
+		"annotationsJson":          p.AnnotationsJSON,
 		"answers":                  answers,
 		"quizAnswers":              answers,
 		"score":                    p.Score,
@@ -1766,7 +1850,8 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			        COALESCE(s.grade_release_status, 'released'), s.grade_released_at,
 			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0),
 			        COALESCE(s.submission_source, 'online'), s.paper_scan_batch_id,
-			        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec
+			        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
+			        COALESCE(s.attachment_keys_json, '[]'), s.annotated_attachment_key, s.annotations_json
 			 FROM class_enrollments ce
 			 JOIN users u ON u.id = ce.student_user_id
 			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
@@ -1789,7 +1874,8 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			        COALESCE(s.grade_release_status, 'released'), s.grade_released_at,
 			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0),
 			        COALESCE(s.submission_source, 'online'), s.paper_scan_batch_id,
-			        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec
+			        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
+			        COALESCE(s.attachment_keys_json, '[]'), s.annotated_attachment_key, s.annotations_json
 			 FROM class_enrollments ce
 			 JOIN users u ON u.id = ce.student_user_id
 			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
@@ -1821,6 +1907,7 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			&p.GradeReleaseStatus, &p.GradeReleasedAt, &p.VersionCount,
 			&p.SubmissionSource, &p.PaperScanBatchID,
 			&p.VoiceFeedbackKey, &p.VoiceFeedbackMime, &p.VoiceFeedbackDurationSec,
+			&p.AttachmentKeysJSON, &p.AnnotatedAttachmentKey, &p.AnnotationsJSON,
 		) != nil {
 			continue
 		}
@@ -2168,10 +2255,16 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 					return apierror.Internal("归档历史提交版本失败")
 				}
 			}
+			subAttachKeysJSON := "[]"
+			if validatedAttachmentKey != nil && strings.TrimSpace(*validatedAttachmentKey) != "" {
+				if rawKeys, mErr := json.Marshal([]string{strings.TrimSpace(*validatedAttachmentKey)}); mErr == nil {
+					subAttachKeysJSON = string(rawKeys)
+				}
+			}
 			return tx.QueryRow(
 				ctx,
 				`INSERT INTO submissions (
-				   id, assignment_id, student_user_id, content, attachment_key, answers_json,
+				   id, assignment_id, student_user_id, content, attachment_key, attachment_keys_json, answers_json,
 				   flagged_question_ids_json, score, feedback,
 				   auto_objective_score, auto_objective_summary_json, question_scores_json,
 				   status, is_late, late_penalty_applied,
@@ -2179,10 +2272,13 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 				   draft_answers_json, draft_updated_at,
 				   submitted_at, graded_at,
 				   grade_release_status, grade_released_at, grade_released_by
-				 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NULL, NULL, $19, $20, $21, $22, NULL)
+				 ) VALUES ($1, $2, $3, $4, $5, $23, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NULL, NULL, $19, $20, $21, $22, NULL)
 				 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
 				   content = EXCLUDED.content,
 				   attachment_key = EXCLUDED.attachment_key,
+				   attachment_keys_json = EXCLUDED.attachment_keys_json,
+				   annotated_attachment_key = NULL,
+				   annotations_json = NULL,
 				   answers_json = EXCLUDED.answers_json,
 				   flagged_question_ids_json = EXCLUDED.flagged_question_ids_json,
 				   score = EXCLUDED.score,
@@ -2209,7 +2305,7 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 				evalRes.AutoObjectiveScore, autoSummaryJSON, qScoresJSON,
 				nextStatus, isLate, latePenaltyApplied,
 				timeLimitEval.TimedOut, timeLimitEval.ExceededSeconds, timeoutReasonPtr,
-				now, gradedAt, nextGradeReleaseStatus, nextGradeReleasedAt,
+				now, gradedAt, nextGradeReleaseStatus, nextGradeReleasedAt, subAttachKeysJSON,
 			).Scan(&subID)
 		},
 	); err != nil {
@@ -2410,6 +2506,11 @@ type GradeSubmissionInput struct {
 	VoiceFeedbackMime        *string             `json:"voiceFeedbackMime"`
 	VoiceFeedbackDurationSec *int                `json:"voiceFeedbackDurationSec"`
 	ClearVoiceFeedback       bool                `json:"clearVoiceFeedback"`
+	AnnotatedAttachmentKey   *string             `json:"annotatedAttachmentKey"`
+	AnnotationsJSON          *string             `json:"annotationsJson"`
+	ClearAnnotation          bool                `json:"clearAnnotation"`
+	SaveAnnotationOnly       bool                `json:"saveAnnotationOnly"`
+	WrongQuestionIDs         []string            `json:"wrongQuestionIds"`
 	RubricScores             []map[string]any    `json:"rubricScores"`
 	QuestionScores           []QuestionScoreItem `json:"questionScores"`
 }
@@ -2417,7 +2518,7 @@ type GradeSubmissionInput struct {
 func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.AuthUser, submissionID string, in GradeSubmissionInput) (map[string]any, error) {
 	var (
 		assignmentID, studentID, classID, courseID, titleZh, questionsJSON, knowledgePtsJSON string
-		studentSchoolID, courseSubject, subContent, subAnswersJSON                           string
+		studentSchoolID, courseSubject, subContent, subAnswersJSON, submissionSource         string
 		maxScore, revisionCount                                                              int
 		textbookID, chapterID                                                                *string
 		prevScore                                                                            *float64
@@ -2425,6 +2526,8 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		prevVoiceKey                                                                         *string
 		prevVoiceMime                                                                        *string
 		prevVoiceDuration                                                                    *int
+		prevAnnotatedKey                                                                     *string
+		prevAnnotationsJSON                                                                  *string
 		prevAIFeedbackJSON                                                                   *string
 		prevRubricJSON                                                                       *string
 		prevQuestionScoresJSON                                                               *string
@@ -2438,8 +2541,10 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		        a.questions_json, COALESCE(a.knowledge_points_json, '[]'), a.textbook_id, a.chapter_id,
 		        COALESCE(NULLIF(sc.name_zh, ''), sc.name_en, ''),
 		        COALESCE(s.content, ''), COALESCE(s.answers_json, '[]'),
+		        COALESCE(s.submission_source, 'online'),
 		        COALESCE(s.revision_count, 0),
 		        s.score, s.feedback, s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
+		        s.annotated_attachment_key, s.annotations_json,
 		        s.ai_feedback_json, s.rubric_scores_json, s.question_scores_json, s.status,
 		        COALESCE(a.grade_release_policy, 'immediate'), COALESCE(s.grade_release_status, 'released')
 		 FROM submissions s
@@ -2451,8 +2556,9 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	).Scan(
 		&assignmentID, &studentID, &studentSchoolID, &classID, &courseID, &titleZh, &maxScore,
 		&questionsJSON, &knowledgePtsJSON, &textbookID, &chapterID,
-		&courseSubject, &subContent, &subAnswersJSON, &revisionCount,
+		&courseSubject, &subContent, &subAnswersJSON, &submissionSource, &revisionCount,
 		&prevScore, &prevFeedback, &prevVoiceKey, &prevVoiceMime, &prevVoiceDuration,
+		&prevAnnotatedKey, &prevAnnotationsJSON,
 		&prevAIFeedbackJSON, &prevRubricJSON, &prevQuestionScoresJSON, &prevStatus,
 		&gradeReleasePolicy, &prevGradeReleaseStatus,
 	)
@@ -2465,6 +2571,68 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	owns, err := s.classRepo.IsTeacherOfClass(ctx, teacher, classID)
 	if err != nil || !owns {
 		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+
+	nextAnnotatedKey := prevAnnotatedKey
+	nextAnnotationsJSON := prevAnnotationsJSON
+	if in.ClearAnnotation {
+		nextAnnotatedKey = nil
+		nextAnnotationsJSON = nil
+	} else {
+		if in.AnnotatedAttachmentKey != nil {
+			trimmedAnnKey := strings.TrimSpace(*in.AnnotatedAttachmentKey)
+			if trimmedAnnKey == "" {
+				nextAnnotatedKey = nil
+			} else {
+				validatedAnnKey, valAnnErr := validateAttachmentKeyForWrite(ctx, trimmedAnnKey, attachmentWritePolicy{
+					User:              teacher,
+					AllowedCategories: []storage.Category{storage.CategoryHomework},
+					EntityType:        repository.AttachmentEntitySubmission,
+					EntityID:          submissionID,
+					ExistingKeys:      nonEmptyStringSlice(prevAnnotatedKey),
+					Finder:            s.attachmentBindingFinder(),
+				})
+				if valAnnErr != nil {
+					return nil, valAnnErr
+				}
+				nextAnnotatedKey = &validatedAnnKey
+			}
+		}
+		if in.AnnotationsJSON != nil {
+			validatedAnnJSON, valJSONErr := validateAnnotationsJSON(*in.AnnotationsJSON)
+			if valJSONErr != nil {
+				return nil, valJSONErr
+			}
+			if validatedAnnJSON == "" {
+				nextAnnotationsJSON = nil
+			} else {
+				nextAnnotationsJSON = &validatedAnnJSON
+			}
+		}
+	}
+
+	// Allow teacher to save red-pen photo annotations independently before finalizing/publishing total score.
+	if in.SaveAnnotationOnly {
+		if _, err := s.repo.Pool().Exec(
+			ctx,
+			`UPDATE submissions
+			 SET annotated_attachment_key = $1,
+			     annotations_json = $2
+			 WHERE id = $3`,
+			nextAnnotatedKey, nextAnnotationsJSON, submissionID,
+		); err != nil {
+			return nil, apierror.Internal("Failed to save submission photo annotations")
+		}
+		return map[string]any{
+			"id":                     submissionID,
+			"assignmentId":           assignmentID,
+			"studentId":              studentID,
+			"studentUserId":          studentID,
+			"annotatedAttachmentKey": nextAnnotatedKey,
+			"annotationsJson":        nextAnnotationsJSON,
+			"status":                 prevStatus,
+			"gradeReleaseStatus":     NormalizeGradeReleaseStatus(prevGradeReleaseStatus),
+		}, nil
 	}
 
 	var questions []AssignmentQuestion
@@ -2573,6 +2741,8 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 				     voice_feedback_key = $5,
 				     voice_feedback_mime = $6,
 				     voice_feedback_duration_sec = $7,
+				     annotated_attachment_key = $14,
+				     annotations_json = $15,
 				     voice_feedback_transcript = CASE WHEN $13 THEN NULL ELSE voice_feedback_transcript END,
 				     voice_feedback_transcript_status = CASE WHEN $13 THEN 'none' ELSE voice_feedback_transcript_status END,
 				     voice_feedback_transcript_error = CASE WHEN $13 THEN NULL ELSE voice_feedback_transcript_error END,
@@ -2586,6 +2756,7 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 				finalScore, fbPtr, rubJSON, qScoresJSON,
 				nextVoiceKey, nextVoiceMime, nextVoiceDuration,
 				now, nextReleaseStatus, nextReleasedAt, nextReleasedBy, submissionID, resetVoiceTranscript,
+				nextAnnotatedKey, nextAnnotationsJSON,
 			); err != nil {
 				return apierror.Internal("Failed to grade submission")
 			}
@@ -2746,7 +2917,18 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 					}
 				}
 
-				cands, _ := SelectMistakeImportCandidates(questions, ansByQ, "", titleZh, subContent, effectiveQScores)
+				cands, _ := SelectMistakeImportCandidatesWithOptions(
+					questions,
+					ansByQ,
+					"",
+					titleZh,
+					subContent,
+					effectiveQScores,
+					MistakeImportSelectOptions{
+						SubmissionSource:         submissionSource,
+						ExplicitWrongQuestionIDs: in.WrongQuestionIDs,
+					},
+				)
 				if len(cands) > 0 {
 					targetSchoolID := studentSchoolID
 					if targetSchoolID == "" {
@@ -2843,6 +3025,8 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		"voiceFeedbackKey":         nextVoiceKey,
 		"voiceFeedbackMime":        nextVoiceMime,
 		"voiceFeedbackDurationSec": nextVoiceDuration,
+		"annotatedAttachmentKey":   nextAnnotatedKey,
+		"annotationsJson":          nextAnnotationsJSON,
 		"rubricScores":             in.RubricScores,
 		"questionScores":           normQScores,
 		"status":                   "graded",
@@ -3445,6 +3629,10 @@ type StudentAssignmentRowParams struct {
 	VoiceFeedbackDurationSec *int
 	SubContent               *string
 	SubAttachmentKey         *string
+	SubAttachmentKeysJSON    *string
+	AnnotatedAttachmentKey   *string
+	AnnotationsJSON          *string
+	SubmissionSource         *string
 	AnswersJSON              *string
 	SubmittedAt              *time.Time
 	GradedAt                 *time.Time
@@ -3510,6 +3698,8 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	visibleVoiceKey := p.VoiceFeedbackKey
 	visibleVoiceMime := p.VoiceFeedbackMime
 	visibleVoiceDuration := p.VoiceFeedbackDurationSec
+	visibleAnnotatedKey := p.AnnotatedAttachmentKey
+	visibleAnnotationsJSON := p.AnnotationsJSON
 	visibleGradedAt := p.GradedAt
 	visibleAISuggested := p.AISuggestedScore
 	if gradePendingRelease {
@@ -3518,6 +3708,8 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 		visibleVoiceKey = nil
 		visibleVoiceMime = nil
 		visibleVoiceDuration = nil
+		visibleAnnotatedKey = nil
+		visibleAnnotationsJSON = nil
 		visibleGradedAt = nil
 		visibleAISuggested = nil
 	}
@@ -3526,6 +3718,8 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	item["voiceFeedbackKey"] = visibleVoiceKey
 	item["voiceFeedbackMime"] = visibleVoiceMime
 	item["voiceFeedbackDurationSec"] = visibleVoiceDuration
+	item["annotatedAttachmentKey"] = visibleAnnotatedKey
+	item["annotationsJson"] = visibleAnnotationsJSON
 	item["submittedAt"] = repository.FormatISOPtr(p.SubmittedAt)
 	item["gradedAt"] = repository.FormatISOPtr(visibleGradedAt)
 	item["returnedAt"] = repository.FormatISOPtr(p.ReturnedAt)
@@ -3555,8 +3749,15 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	if p.SubContent != nil {
 		subContentStr = *p.SubContent
 	}
+	subAttachmentKeys := resolveSubmissionAttachmentKeys(p.SubAttachmentKey, p.SubAttachmentKeysJSON)
+	subSource := derefStr(p.SubmissionSource)
+	if subSource == "" {
+		subSource = "online"
+	}
 	item["submissionContent"] = subContentStr
 	item["submissionAttachmentKey"] = p.SubAttachmentKey
+	item["submissionAttachmentKeys"] = subAttachmentKeys
+	item["submissionSource"] = subSource
 
 	answers := make([]map[string]any, 0)
 	if !isTrivialJSONArrayPtr(p.AnswersJSON) {
@@ -3619,7 +3820,9 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 		item["submission"] = map[string]any{
 			"id": p.SubmissionID, "status": st, "score": visibleScore, "feedback": visibleFeedback,
 			"voiceFeedbackKey": visibleVoiceKey, "voiceFeedbackMime": visibleVoiceMime, "voiceFeedbackDurationSec": visibleVoiceDuration,
-			"content": p.SubContent, "attachmentKey": p.SubAttachmentKey, "answers": answers,
+			"annotatedAttachmentKey": visibleAnnotatedKey, "annotationsJson": visibleAnnotationsJSON,
+			"content": p.SubContent, "attachmentKey": p.SubAttachmentKey, "attachmentKeys": subAttachmentKeys,
+			"submissionSource": subSource, "answers": answers,
 			"isLate": isLate, "latePenaltyApplied": latePenalty,
 			"gradeReleaseStatus": gradeReleaseStatus, "gradePendingRelease": gradePendingRelease,
 			"submittedAt": repository.FormatISOPtr(p.SubmittedAt), "gradedAt": repository.FormatISOPtr(visibleGradedAt),
@@ -3645,7 +3848,8 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		        gc.class_name, gc.class_name_en,
 		        COALESCE(sc.name_zh, ''), COALESCE(sc.name_en, ''),
 		        s.id, s.status, s.score, s.feedback, s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
-		        s.content, s.attachment_key,
+		        s.content, s.attachment_key, COALESCE(s.attachment_keys_json, '[]'),
+		        s.annotated_attachment_key, s.annotations_json, COALESCE(s.submission_source, 'online'),
 		        s.answers_json, s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count, s.started_at,
 		        s.flagged_question_ids_json, s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json,
 		        s.question_scores_json, s.is_late, s.late_penalty_applied,
@@ -3681,7 +3885,7 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		var (
 			a                                                                                    repository.AssignmentRecord
 			cname, cnameEn, courseNameZh, courseNameEn                                           string
-			subID, subStatus, fb, voiceKey, voiceMime, subContent, subAttKey, ansJSON, retReason *string
+			subID, subStatus, fb, voiceKey, voiceMime, subContent, subAttKey, subAttKeysJSON, annAttKey, annJSON, subSource, ansJSON, retReason *string
 			flaggedJSON, aiFBJSON, rubScoresJSON, qScoresJSON                                    *string
 			draftAnswersJSON, timeoutReason, gradeReleaseStatus                                  *string
 			score, aiScore, latePenalty                                                          *float64
@@ -3703,7 +3907,7 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			&a.AllowComments,
 			&a.CreatedAt,
 			&cname, &cnameEn, &courseNameZh, &courseNameEn,
-			&subID, &subStatus, &score, &fb, &voiceKey, &voiceMime, &voiceDuration, &subContent, &subAttKey,
+			&subID, &subStatus, &score, &fb, &voiceKey, &voiceMime, &voiceDuration, &subContent, &subAttKey, &subAttKeysJSON, &annAttKey, &annJSON, &subSource,
 			&ansJSON, &subAt, &gradAt, &retAt, &retReason, &revCount, &startAt,
 			&flaggedJSON, &aiScore, &aiFBJSON, &rubScoresJSON,
 			&qScoresJSON, &isLate, &latePenalty,
@@ -3732,6 +3936,10 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			VoiceFeedbackDurationSec: voiceDuration,
 			SubContent:               subContent,
 			SubAttachmentKey:         subAttKey,
+			SubAttachmentKeysJSON:    subAttKeysJSON,
+			AnnotatedAttachmentKey:   annAttKey,
+			AnnotationsJSON:          annJSON,
+			SubmissionSource:         subSource,
 			AnswersJSON:              ansJSON,
 			SubmittedAt:              subAt,
 			GradedAt:                 gradAt,
