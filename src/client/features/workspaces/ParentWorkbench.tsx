@@ -1,5 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, RefreshCw, ShieldCheck, UserPlus, Users } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowRight,
+  BookOpenCheck,
+  CalendarHeart,
+  RefreshCw,
+  ShieldCheck,
+  UserPlus,
+  Users,
+} from "lucide-react";
 import type {
   HomeSchoolContactTeacher,
   LeaveRequest,
@@ -16,8 +25,17 @@ import {
   type ParentWeeklyReportWithChecklist,
 } from "@/api";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  IndexCard,
+  IndexCardContent,
+  IndexCardFooter,
+  IndexCardHeader,
+  IndexCardTitle,
+} from "@/components/ui/index-card";
 import { Paper } from "@/components/ui/paper";
+import { Progress } from "@/components/ui/progress";
 import { Reveal } from "@/components/ui/reveal";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -35,8 +53,14 @@ import {
   shouldRefreshOnParentActionUpdate,
   type ParentTabId,
 } from "@/features/parent/shared";
-import { scopeParentHubForChild } from "@/lib/parent-hub";
+import {
+  buildParentDynamicQuickPrompts,
+  normalizePercentage0To100,
+  scopeParentHubForChild,
+} from "@/lib/parent-hub";
 import { useFeatureFlags } from "@/lib/featureFlags";
+
+export const ALL_CHILDREN_TAB_VALUE = "__all__";
 
 const ParentMessagesView = lazy(() =>
   import("@/features/parent/ParentMessagesView").then((m) => ({ default: m.ParentMessagesView })),
@@ -181,10 +205,19 @@ export function ParentWorkbench({
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [teachers, setTeachers] = useState<HomeSchoolContactTeacher[]>([]);
 
+  const isAllChildrenView =
+    childrenList.length > 1 && selectedChildId === ALL_CHILDREN_TAB_VALUE;
+
   const activeChild = useMemo<LinkedChildSummary | null>(() => {
-    if (childrenList.length === 0) return null;
+    if (childrenList.length === 0 || isAllChildrenView) return null;
     return childrenList.find((c) => c.studentId === selectedChildId) ?? childrenList[0];
-  }, [childrenList, selectedChildId]);
+  }, [childrenList, isAllChildrenView, selectedChildId]);
+
+  const totalUnreadAllChildren = useMemo(
+    () =>
+      childrenList.reduce((acc, child) => acc + (unreadByChild[child.studentId] ?? 0), 0),
+    [childrenList, unreadByChild],
+  );
 
   const activeStudentId = activeChild?.studentId ?? "";
   const requestSeqRef = useRef<number>(0);
@@ -489,6 +522,13 @@ export function ParentWorkbench({
 
   const handleSelectChild = useCallback((nextStudentId: string) => {
     setSelectedChildId(nextStudentId);
+    if (nextStudentId === ALL_CHILDREN_TAB_VALUE) {
+      requestSeqRef.current += 1;
+      activeStudentIdRef.current = "";
+      loadedSlicesRef.current.clear();
+      inFlightSlicesRef.current.clear();
+      return;
+    }
     if (nextStudentId && nextStudentId !== activeStudentIdRef.current) {
       requestSeqRef.current += 1;
       activeStudentIdRef.current = nextStudentId;
@@ -622,8 +662,17 @@ export function ParentWorkbench({
         : [],
       contextSummary: activeChild
         ? `当前伴学子女：${activeChild.displayName}（${activeChild.className || relationshipLabel(activeChild.relationship)}）`
-        : `${workspace?.school.name ?? "三元示范学校"} · ${workspace?.currentUser.displayName ?? "家长"}（尚未关联孩子账号，可先咨询亲子绑定方式或温暖伴学指南）`,
-      quickPrompts: !activeChild ? [...PARENT_COLD_START_QUICK_PROMPTS] : undefined,
+        : isAllChildrenView
+          ? `当前视角：全部孩子聚合总览（共 ${childrenList.length} 名子女：${childrenList.map((c) => c.displayName).join("、")}）`
+          : `${workspace?.school.name ?? "三元示范学校"} · ${workspace?.currentUser.displayName ?? "家长"}（尚未关联孩子账号，可先咨询亲子绑定方式或温暖伴学指南）`,
+      quickPrompts:
+        childrenList.length === 0
+          ? [...PARENT_COLD_START_QUICK_PROMPTS]
+          : buildParentDynamicQuickPrompts({
+              activeChild,
+              tab: safeTab,
+              hub: scopedHub,
+            }),
       onCardAction: (
         card: Parameters<typeof handleParentAgentCardAction>[0],
         action: Parameters<typeof handleParentAgentCardAction>[1],
@@ -640,9 +689,13 @@ export function ParentWorkbench({
     }),
     [
       activeChild,
+      childrenList,
       handleNavigateTab,
       handleRefreshAll,
+      isAllChildrenView,
       parentFeatureFlags,
+      safeTab,
+      scopedHub,
       workspace?.currentUser?.id,
       workspace?.currentUser.displayName,
       workspace?.school.name,
@@ -669,7 +722,7 @@ export function ParentWorkbench({
       ) : null}
 
       {/* 未关联孩子时的温暖手账引导页（内置嵌入式上下文 AI 伴学向导） */}
-      {!activeChild ? (
+      {childrenList.length === 0 ? (
         <ParentUnlinkedGuide
           parentName={workspace?.currentUser.displayName ?? "家长"}
           schoolName={workspace?.school.name ?? "三元示范学校"}
@@ -681,35 +734,53 @@ export function ParentWorkbench({
         />
       ) : (
         <>
-          {/* 多子女伴学顶部切换器（>=2 名子女保留完整切换条；单子女瘦身为轻量单行信息条释放首屏空间） */}
+          {/* 多子女伴学顶部切换器（>=2 名子女保留完整切换条并置顶「全部孩子」入口；单子女瘦身为轻量单行信息条释放首屏空间） */}
           {childrenList.length > 1 ? (
             <Paper
               stock="kraft"
               seed="parent-child-switcher"
-              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 print:hidden"
+              className="flex items-center justify-between gap-2 px-3 py-2 sm:flex-wrap sm:gap-3 sm:px-4 sm:py-3 print:hidden"
               data-testid="parent-child-switcher"
               data-parent-child-switcher="true"
             >
-              <div className="flex min-w-0 flex-wrap items-center gap-3">
-                <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
+              <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+                <div className="hidden shrink-0 items-center gap-1.5 text-sm font-bold text-ink sm:flex">
                   <Users className="size-4 text-green" />
                   <span className="font-hand">伴学子女：</span>
                 </div>
 
-                <ScrollCueContainer direction="horizontal" className="max-w-full">
+                <ScrollCueContainer direction="horizontal" className="min-w-0 max-w-full flex-1">
                   <Tabs
-                    value={activeChild.studentId}
+                    value={isAllChildrenView ? ALL_CHILDREN_TAB_VALUE : activeChild?.studentId ?? ""}
                     onValueChange={handleSelectChild}
                     className="w-max"
                   >
                     <TabsList>
+                      <TabsTrigger
+                        value={ALL_CHILDREN_TAB_VALUE}
+                        data-testid="parent-child-tab-all"
+                        className="gap-1.5 whitespace-nowrap"
+                      >
+                        <span className="font-hand font-bold">全部孩子</span>
+                        {totalUnreadAllChildren > 0 ? (
+                          <Stamp
+                            text={`${totalUnreadAllChildren}`}
+                            shape="round"
+                            ink="red"
+                            w={20}
+                            h={20}
+                            tilt={0}
+                            seed="child-unread-all"
+                          />
+                        ) : null}
+                      </TabsTrigger>
                       {childrenList.map((child) => {
                         const unread = unreadByChild[child.studentId] ?? 0;
                         return (
                           <TabsTrigger
                             key={child.studentId}
                             value={child.studentId}
-                            className="gap-2"
+                            className="gap-1.5 whitespace-nowrap sm:gap-2"
                           >
                             <span className="font-hand font-bold">{child.displayName}</span>
                             <span className="hidden text-xs text-ink-muted sm:inline">
@@ -738,6 +809,7 @@ export function ParentWorkbench({
                 type="button"
                 size="sm"
                 variant="outline"
+                className="shrink-0 whitespace-nowrap"
                 data-testid="parent-link-child-button"
                 onClick={() => setLinkDialogOpen(true)}
               >
@@ -745,7 +817,7 @@ export function ParentWorkbench({
                 <span>关联孩子</span>
               </Button>
             </Paper>
-          ) : (
+          ) : activeChild ? (
             <div
               className="-mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line-soft/70 pb-2 text-xs text-ink-muted print:hidden"
               data-testid="parent-single-child-bar"
@@ -753,7 +825,7 @@ export function ParentWorkbench({
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Users className="size-3.5 shrink-0 text-green" />
-                <span className="font-hand text-sm font-bold text-ink">
+                <span className="font-hand text-sm font-bold text-ink whitespace-nowrap">
                   {activeChild.displayName}
                 </span>
                 <span className="truncate text-ink-muted">
@@ -784,143 +856,253 @@ export function ParentWorkbench({
                 <span>关联孩子</span>
               </Button>
             </div>
-          )}
+          ) : null}
 
-          {/* 4 大核心子场景分发（按 activeChild.studentId 严格隔离实例生命周期） */}
-          <Suspense fallback={<ParentViewFallback />}>
-            {isActiveTabLoading ? (
-              <ParentViewFallback />
-            ) : (
-              <Reveal key={`${activeChild.studentId}-${safeTab}`} effect="soak" threshold={0.01}>
-                {safeTab === "weekly-report" ? (
-                  <ParentWeeklyReportView
-                    key={activeChild.studentId}
-                    activeChild={activeChild}
-                    reports={scopedReports}
-                    reportsError={sliceErrors.reports}
-                    onRetryReports={handleRetryReports}
-                    onReportsChanged={handleReportsChanged}
-                  />
-                ) : safeTab === "timetable" ? (
-                  <div className="flex flex-col gap-4">
-                    {sliceErrors.hub ? (
-                      <Alert
-                        variant="destructive"
-                        seed={`parent-timetable-hub-error-${activeChild.studentId}`}
-                        data-testid="parent-timetable-hub-error-alert"
-                        className="print:hidden"
-                      >
-                        <AlertCircle className="size-4" />
-                        <AlertTitle>课表与班级通知暂时未能加载</AlertTitle>
-                        <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-3">
-                          <span>{sliceErrors.hub}</span>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            data-testid="parent-timetable-hub-retry-btn"
-                            onClick={handleRetryHub}
-                          >
-                            <RefreshCw className="size-3.5" />
-                            <span>重新加载</span>
-                          </Button>
-                        </AlertDescription>
-                      </Alert>
-                    ) : null}
-                    {sliceErrors.leaveRequests ? (
-                      <Alert
-                        variant="destructive"
-                        seed={`parent-leave-requests-error-${activeChild.studentId}`}
-                        data-testid="parent-leave-requests-error-alert"
-                        className="print:hidden"
-                      >
-                        <AlertCircle className="size-4" />
-                        <AlertTitle>请假记录暂时未能加载</AlertTitle>
-                        <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-3">
-                          <span>{sliceErrors.leaveRequests}</span>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            data-testid="parent-leave-requests-retry-btn"
-                            onClick={handleRetryLeaveRequests}
-                          >
-                            <RefreshCw className="size-3.5" />
-                            <span>重新加载</span>
-                          </Button>
-                        </AlertDescription>
-                      </Alert>
-                    ) : null}
-                    <ParentTimetableNoticesView
+          {/* 多子女「全部孩子」聚合对比总览 */}
+          {isAllChildrenView ? (
+            <Paper
+              stock="paper"
+              rules="ruled"
+              seed="parent-all-children-overview"
+              data-testid="parent-all-children-overview"
+              className="@container space-y-5 p-5 sm:p-6"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <h2 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
+                    <Users className="size-5 text-green" />
+                    <span>全部孩子伴学总览</span>
+                  </h2>
+                  <p className="text-sm text-ink-soft">
+                    横向查看 {childrenList.length} 位孩子的近期出勤、作业进度与未读消息，点击任意卡片进入详情手账
+                  </p>
+                </div>
+                {totalUnreadAllChildren > 0 ? (
+                  <Badge variant="secondary" className="ll-num tabular-nums">
+                    合计 {totalUnreadAllChildren} 条未读提醒
+                  </Badge>
+                ) : (
+                  <Badge variant="outline">全部家校消息已读</Badge>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 @[560px]:grid-cols-2 @[860px]:grid-cols-3">
+                {childrenList.map((child) => {
+                  const unread = unreadByChild[child.studentId] ?? 0;
+                  const attRate = normalizePercentage0To100(child.attendanceRate, null);
+                  const totalAsg = child.totalAssignments ?? 0;
+                  const completedAsg = child.completedAssignments ?? 0;
+                  const asgPct =
+                    totalAsg > 0 ? Math.round((completedAsg / totalAsg) * 100) : 100;
+                  return (
+                    <IndexCard
+                      key={child.studentId}
+                      seed={`parent-all-child-${child.studentId}`}
+                      hole
+                      className="flex flex-col justify-between"
+                      data-testid={`parent-all-child-card-${child.studentId}`}
+                    >
+                      <IndexCardHeader>
+                        <IndexCardTitle className="flex flex-wrap items-center justify-between gap-2 text-base font-bold text-ink">
+                          <span className="font-hand text-lg whitespace-nowrap">
+                            {child.displayName}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <Badge variant="outline" className="text-xs">
+                              {child.className || relationshipLabel(child.relationship)}
+                            </Badge>
+                            {unread > 0 ? (
+                              <Badge variant="secondary" className="ll-num text-xs tabular-nums">
+                                {unread} 未读
+                              </Badge>
+                            ) : null}
+                          </div>
+                        </IndexCardTitle>
+                      </IndexCardHeader>
+                      <IndexCardContent className="space-y-3 text-xs">
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-ink-soft">
+                            <span className="flex items-center gap-1">
+                              <BookOpenCheck className="size-3.5 text-ink-you" />
+                              <span>作业完成</span>
+                            </span>
+                            <span className="ll-num font-bold tabular-nums text-ink">
+                              {completedAsg}/{totalAsg} ({asgPct}%)
+                            </span>
+                          </div>
+                          <Progress value={asgPct} aria-label={`${child.displayName} 作业进度`} />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-ink-soft">
+                            <span className="flex items-center gap-1">
+                              <CalendarHeart className="size-3.5 text-green" />
+                              <span>近期出勤</span>
+                            </span>
+                            <span className="ll-num font-bold tabular-nums text-ink">
+                              {attRate !== null ? `${attRate}%` : "—"}
+                            </span>
+                          </div>
+                          <Progress
+                            value={attRate ?? 0}
+                            aria-label={`${child.displayName} 出勤率`}
+                          />
+                        </div>
+                      </IndexCardContent>
+                      <IndexCardFooter className="flex items-center justify-end pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid={`parent-all-child-enter-${child.studentId}`}
+                          onClick={() => handleSelectChild(child.studentId)}
+                        >
+                          <span>查看 {child.displayName} 手账</span>
+                          <ArrowRight className="size-3.5" />
+                        </Button>
+                      </IndexCardFooter>
+                    </IndexCard>
+                  );
+                })}
+              </div>
+            </Paper>
+          ) : activeChild ? (
+            /* 4 大核心子场景分发（按 activeChild.studentId 严格隔离实例生命周期） */
+            <Suspense fallback={<ParentViewFallback />}>
+              {isActiveTabLoading ? (
+                <ParentViewFallback />
+              ) : (
+                <Reveal key={`${activeChild.studentId}-${safeTab}`} effect="soak" threshold={0.01}>
+                  {safeTab === "weekly-report" ? (
+                    <ParentWeeklyReportView
                       key={activeChild.studentId}
                       activeChild={activeChild}
+                      reports={scopedReports}
+                      reportsError={sliceErrors.reports}
+                      onRetryReports={handleRetryReports}
+                      onReportsChanged={handleReportsChanged}
+                    />
+                  ) : safeTab === "timetable" ? (
+                    <div className="flex flex-col gap-4">
+                      {sliceErrors.hub ? (
+                        <Alert
+                          variant="destructive"
+                          seed={`parent-timetable-hub-error-${activeChild.studentId}`}
+                          data-testid="parent-timetable-hub-error-alert"
+                          className="print:hidden"
+                        >
+                          <AlertCircle className="size-4" />
+                          <AlertTitle>课表与班级通知暂时未能加载</AlertTitle>
+                          <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-3">
+                            <span>{sliceErrors.hub}</span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-testid="parent-timetable-hub-retry-btn"
+                              onClick={handleRetryHub}
+                            >
+                              <RefreshCw className="size-3.5" />
+                              <span>重新加载</span>
+                            </Button>
+                          </AlertDescription>
+                        </Alert>
+                      ) : null}
+                      {sliceErrors.leaveRequests ? (
+                        <Alert
+                          variant="destructive"
+                          seed={`parent-leave-requests-error-${activeChild.studentId}`}
+                          data-testid="parent-leave-requests-error-alert"
+                          className="print:hidden"
+                        >
+                          <AlertCircle className="size-4" />
+                          <AlertTitle>请假记录暂时未能加载</AlertTitle>
+                          <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-3">
+                            <span>{sliceErrors.leaveRequests}</span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-testid="parent-leave-requests-retry-btn"
+                              onClick={handleRetryLeaveRequests}
+                            >
+                              <RefreshCw className="size-3.5" />
+                              <span>重新加载</span>
+                            </Button>
+                          </AlertDescription>
+                        </Alert>
+                      ) : null}
+                      <ParentTimetableNoticesView
+                        key={activeChild.studentId}
+                        activeChild={activeChild}
+                        hub={scopedHub}
+                        leaveRequests={scopedLeaveRequests}
+                        leaveRequestsLoading={loadingSlices.leaveRequests}
+                        onLeaveRequestsChanged={handleLeaveRequestsChanged}
+                        onRefreshChildHub={handleRefreshHub}
+                        notificationFocus={notificationFocus}
+                        onClearNotificationFocus={onClearNotificationFocus}
+                      />
+                    </div>
+                  ) : safeTab === "textbooks" ? (
+                    <ParentTextbooksView
+                      key={activeChild.studentId}
+                      activeChild={activeChild}
+                      notificationFocus={notificationFocus}
+                      onClearNotificationFocus={onClearNotificationFocus}
+                    />
+                  ) : safeTab === "messages" ? (
+                    <div className="flex flex-col gap-4">
+                      {sliceErrors.threads ? (
+                        <Alert
+                          variant="destructive"
+                          seed={`parent-threads-error-${activeChild.studentId}`}
+                          data-testid="parent-threads-error-alert"
+                          className="print:hidden"
+                        >
+                          <AlertCircle className="size-4" />
+                          <AlertTitle>家校沟通联系人暂时未能加载</AlertTitle>
+                          <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-3">
+                            <span>{sliceErrors.threads}</span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-testid="parent-threads-retry-btn"
+                              onClick={handleRetryThreads}
+                            >
+                              <RefreshCw className="size-3.5" />
+                              <span>重新加载</span>
+                            </Button>
+                          </AlertDescription>
+                        </Alert>
+                      ) : null}
+                      <ParentMessagesView
+                        key={activeChild.studentId}
+                        activeChild={activeChild}
+                        currentUserId={workspace?.currentUser.id ?? ""}
+                        teachers={scopedTeachers}
+                        onRefreshThreads={handleRefreshThreads}
+                      />
+                    </div>
+                  ) : (
+                    <ParentOverviewView
+                      key={activeChild.studentId}
+                      workspace={workspace}
+                      activeChild={activeChild}
                       hub={scopedHub}
-                      leaveRequests={scopedLeaveRequests}
-                      leaveRequestsLoading={loadingSlices.leaveRequests}
-                      onLeaveRequestsChanged={handleLeaveRequestsChanged}
+                      hubError={sliceErrors.hub}
+                      onRetryHub={handleRetryHub}
+                      onNavigateTab={handleNavigateTab}
                       onRefreshChildHub={handleRefreshHub}
                       notificationFocus={notificationFocus}
                       onClearNotificationFocus={onClearNotificationFocus}
                     />
-                  </div>
-                ) : safeTab === "textbooks" ? (
-                  <ParentTextbooksView
-                    key={activeChild.studentId}
-                    activeChild={activeChild}
-                    notificationFocus={notificationFocus}
-                    onClearNotificationFocus={onClearNotificationFocus}
-                  />
-                ) : safeTab === "messages" ? (
-                  <div className="flex flex-col gap-4">
-                    {sliceErrors.threads ? (
-                      <Alert
-                        variant="destructive"
-                        seed={`parent-threads-error-${activeChild.studentId}`}
-                        data-testid="parent-threads-error-alert"
-                        className="print:hidden"
-                      >
-                        <AlertCircle className="size-4" />
-                        <AlertTitle>家校沟通联系人暂时未能加载</AlertTitle>
-                        <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-3">
-                          <span>{sliceErrors.threads}</span>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            data-testid="parent-threads-retry-btn"
-                            onClick={handleRetryThreads}
-                          >
-                            <RefreshCw className="size-3.5" />
-                            <span>重新加载</span>
-                          </Button>
-                        </AlertDescription>
-                      </Alert>
-                    ) : null}
-                    <ParentMessagesView
-                      key={activeChild.studentId}
-                      activeChild={activeChild}
-                      currentUserId={workspace?.currentUser.id ?? ""}
-                      teachers={scopedTeachers}
-                      onRefreshThreads={handleRefreshThreads}
-                    />
-                  </div>
-                ) : (
-                  <ParentOverviewView
-                    key={activeChild.studentId}
-                    workspace={workspace}
-                    activeChild={activeChild}
-                    hub={scopedHub}
-                    hubError={sliceErrors.hub}
-                    onRetryHub={handleRetryHub}
-                    onNavigateTab={handleNavigateTab}
-                    onRefreshChildHub={handleRefreshHub}
-                    notificationFocus={notificationFocus}
-                    onClearNotificationFocus={onClearNotificationFocus}
-                  />
-                )}
-              </Reveal>
-            )}
-          </Suspense>
+                  )}
+                </Reveal>
+              )}
+            </Suspense>
+          ) : null}
         </>
       )}
 

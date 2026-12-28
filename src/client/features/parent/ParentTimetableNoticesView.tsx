@@ -625,10 +625,14 @@ export function ParentTimetableNoticesView({
                             <p className="ll-num text-xs tabular-nums text-ink-muted">
                               {slot.startTime}-{slot.endTime}
                             </p>
-                            <p className="text-xs text-ink-soft">
-                              {slot.overrideTeacherName || slot.teacherName || "任课老师"} ·{" "}
-                              {slot.room || "本班"}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-ink-soft">
+                              <span className="truncate">
+                                {slot.overrideTeacherName || slot.teacherName || "任课老师"}
+                              </span>
+                              <span className="whitespace-nowrap text-ink-muted">
+                                {slot.room || "本班"}
+                              </span>
+                            </div>
                           </Paper>
                         </Button>
                       </TableCell>

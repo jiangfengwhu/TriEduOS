@@ -5,6 +5,8 @@ import {
   CalendarClock,
   CalendarHeart,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Plus,
   Printer,
@@ -228,11 +230,13 @@ export function ParentWeeklyReportView({
   const [worksheetDialogOpen, setWorksheetDialogOpen] = useState(false);
   const [backfillDialogOpen, setBackfillDialogOpen] = useState(false);
   const [activeBackfillBatch, setActiveBackfillBatch] = useState<PrintWorksheetBatchRecord | null>(null);
+  const [mobileAutoExpanded, setMobileAutoExpanded] = useState(false);
 
   useEffect(() => {
     setSelectedReportId(null);
     setChecklistOverrides({});
     setWeeklyDraftNonce(0);
+    setMobileAutoExpanded(false);
   }, [activeChild.studentId]);
 
   useEffect(() => {
@@ -331,11 +335,76 @@ export function ParentWeeklyReportView({
             ? autoCopy.descSunday
             : autoCopy.descOff;
 
+  const mobileAutoShortStatus =
+    autoWorkflowStatus === "loading"
+      ? "读取中"
+      : autoWorkflowStatus === "error"
+        ? "加载失败"
+        : autoMode === "friday"
+          ? "每周五 19:00"
+          : autoMode === "sunday"
+            ? "每周日 19:00"
+            : "已关闭";
+
+  const mobileUtilityStrip = (
+    <Paper
+      stock="slip"
+      seed={`weekly-report-mobile-strip-${activeChild.studentId}`}
+      className="flex items-center justify-between gap-2 px-3 py-2 sm:hidden print:hidden"
+      data-testid="weekly-report-mobile-utility-strip"
+    >
+      <button
+        type="button"
+        aria-expanded={mobileAutoExpanded}
+        data-testid="weekly-report-mobile-auto-toggle"
+        onClick={() => setMobileAutoExpanded((prev) => !prev)}
+        className="flex min-w-0 items-center gap-1.5 text-left text-xs font-medium text-ink"
+      >
+        <span
+          aria-hidden="true"
+          className={`size-2 shrink-0 rounded-full ${
+            autoWorkflowStatus === "error"
+              ? "bg-red"
+              : autoMode === "friday" || autoMode === "sunday"
+                ? "bg-green"
+                : "bg-ink-muted/60"
+          }`}
+        />
+        <span className="truncate">
+          自动周报：{mobileAutoShortStatus} ·{" "}
+          <span className="font-bold text-marker underline underline-offset-2">
+            {mobileAutoExpanded ? "收起" : "设置"}
+          </span>
+        </span>
+        {mobileAutoExpanded ? (
+          <ChevronUp className="size-3.5 shrink-0 text-ink-muted" />
+        ) : (
+          <ChevronDown className="size-3.5 shrink-0 text-ink-muted" />
+        )}
+      </button>
+
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        disabled={loadingChildMistakes}
+        data-testid="weekly-report-mobile-worksheet-btn"
+        onClick={() => void handleOpenChildMistakeWorksheet()}
+        className="shrink-0 whitespace-nowrap"
+      >
+        <Printer className="size-3.5 text-marker" />
+        <span>错题巩固卷</span>
+      </Button>
+    </Paper>
+  );
+
   const autoScheduleBar = (
     <Paper
       stock="slip"
       seed={`weekly-report-auto-bar-${activeChild.studentId}`}
-      className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between print:hidden"
+      className={`${
+        mobileAutoExpanded ? "flex" : "hidden sm:flex"
+      } flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between print:hidden`}
       data-testid="weekly-report-auto-schedule-bar"
       data-auto-workflow-status={autoWorkflowStatus}
     >
@@ -555,7 +624,7 @@ export function ParentWeeklyReportView({
       edge="cut"
       tilt={false}
       seed={`parent-worksheet-card-${activeChild.studentId}`}
-      className="flex flex-wrap items-center justify-between gap-3 p-4 print:hidden"
+      className="order-last flex flex-wrap items-center justify-between gap-3 p-4 sm:order-none print:hidden"
       data-testid="parent-mistake-worksheet-card"
     >
       <div className="space-y-1">
@@ -940,8 +1009,9 @@ export function ParentWeeklyReportView({
 
   if (!activeReport) {
     return (
-      <div className="flex flex-col gap-6" data-parent-view="weekly-report">
+      <div className="flex flex-col gap-4 sm:gap-6" data-parent-view="weekly-report">
         {reportsErrorBanner}
+        {mobileUtilityStrip}
         {autoScheduleBar}
         {parentWorksheetCard}
         {weeklyReportDraftShell}
@@ -991,12 +1061,13 @@ export function ParentWeeklyReportView({
       : null;
 
   return (
-    <div className="flex flex-col gap-6" data-parent-view="weekly-report">
+    <div className="flex flex-col gap-4 sm:gap-6" data-parent-view="weekly-report">
       {reportsErrorBanner}
+      {mobileUtilityStrip}
       {autoScheduleBar}
       {parentWorksheetCard}
       {/* 历史周报切换与操作栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 print:hidden">
         {reports.length > 1 ? (
           <ScrollCueContainer
             direction="horizontal"
@@ -1011,7 +1082,11 @@ export function ParentWeeklyReportView({
             >
               <TabsList>
                 {reports.slice(0, 5).map((rep) => (
-                  <TabsTrigger key={rep.id} value={rep.id} className="ll-num text-xs tabular-nums">
+                  <TabsTrigger
+                    key={rep.id}
+                    value={rep.id}
+                    className="ll-num whitespace-nowrap text-xs tabular-nums"
+                  >
                     {formatShortDay(rep.weekStart).slice(5)} ~ {formatShortDay(rep.weekEnd).slice(5)}
                   </TabsTrigger>
                 ))}
@@ -1019,8 +1094,11 @@ export function ParentWeeklyReportView({
             </Tabs>
           </ScrollCueContainer>
         ) : (
-          <Badge variant="outline" className="font-hand text-xs">
-            当前期次：{formatShortDay(activeReport.weekStart)} 至 {formatShortDay(activeReport.weekEnd)}
+          <Badge variant="outline" className="font-hand text-xs whitespace-nowrap">
+            <span className="hidden sm:inline">当前期次：</span>
+            <span className="ll-num whitespace-nowrap tabular-nums">
+              {formatShortDay(activeReport.weekStart)} ~ {formatShortDay(activeReport.weekEnd)}
+            </span>
           </Badge>
         )}
 
@@ -1029,13 +1107,20 @@ export function ParentWeeklyReportView({
             type="button"
             size="sm"
             variant="outline"
+            className="hidden sm:inline-flex"
             data-testid="parent-ai-weekly-draft-btn"
             onClick={() => setWeeklyDraftNonce((n) => n + 1)}
           >
             <Sparkles className="size-4 text-marker" />
             <span>AI 生成本周学习周报</span>
           </Button>
-          <Button type="button" size="sm" variant="outline" onClick={handlePrint}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="hidden sm:inline-flex"
+            onClick={handlePrint}
+          >
             <Printer className="size-4" />
             <span>打印留念</span>
           </Button>
@@ -1059,17 +1144,20 @@ export function ParentWeeklyReportView({
         stock="paper"
         rules="ruled"
         seed={`weekly-report-letter-${activeReport.id}`}
-        className="space-y-6 py-6 pr-5 pl-8 sm:py-8 sm:pr-8 sm:pl-12 print:shadow-none"
+        data-testid="weekly-report-paper"
+        className="space-y-5 py-5 pr-4 pl-7 sm:space-y-6 sm:py-8 sm:pr-8 sm:pl-12 print:shadow-none"
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5">
-            <p className="text-xs text-ink-muted" data-testid="weekly-report-subtitle">
+          <div className="min-w-0 space-y-1.5">
+            <p className="text-xs leading-relaxed text-ink-muted" data-testid="weekly-report-subtitle">
               家校成长周报 · {activeChild.displayName}（{activeChild.className}）·{" "}
-              {formatWeeklyReportSubtitlePeriod(
-                activeReport.weekStart,
-                activeReport.weekEnd,
-                activeReport.createdAt,
-              )}
+              <span className="ll-num whitespace-nowrap tabular-nums">
+                {formatWeeklyReportSubtitlePeriod(
+                  activeReport.weekStart,
+                  activeReport.weekEnd,
+                  activeReport.createdAt,
+                )}
+              </span>
             </p>
             <h2 className="font-hand text-2xl font-bold text-ink sm:text-3xl">
               {activeReport.title}
@@ -1097,12 +1185,12 @@ export function ParentWeeklyReportView({
           </div>
         </div>
 
-        <p className="text-base leading-relaxed text-ink-soft">{activeReport.summary}</p>
+        <p className="text-sm leading-relaxed text-ink-soft sm:text-base">{activeReport.summary}</p>
 
         <Separator />
 
         {/* 4 项核心指标 IndexCard */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
           <IndexCard seed="report-kpi-1" hole>
             <IndexCardHeader>
               <IndexCardTitle className="flex items-center gap-1.5 text-xs text-ink-muted">

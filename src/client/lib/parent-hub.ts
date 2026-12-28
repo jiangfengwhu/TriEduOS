@@ -2,6 +2,7 @@ import type {
   AgentFocusedEntity,
   AttendanceItem,
   DayOfWeek,
+  LinkedChildSummary,
   ParentChildAssignmentItem,
   ParentChildHubResponse,
   ParentTimelineEvent,
@@ -615,4 +616,139 @@ export function buildHomeworkTutoringContext(
       sublabel: subject,
     },
   };
+}
+
+export type ParentDynamicPromptTab =
+  | "overview"
+  | "weekly-report"
+  | "timetable"
+  | "messages"
+  | "textbooks";
+
+export interface BuildParentDynamicQuickPromptsInput {
+  activeChild: Pick<
+    LinkedChildSummary,
+    "studentId" | "displayName" | "className" | "relationship"
+  > | null;
+  tab: ParentDynamicPromptTab;
+  hub?: ParentChildHubResponse | null;
+  unreadNoticesCount?: number;
+  now?: Date;
+}
+
+/**
+ * Generates 3 warm, low-anxiety Simplified Chinese quick prompts tailored to the active child,
+ * current parent workspace tab, and live learning signals (overdue/returned homework,
+ * today's attendance anomalies, unread announcements, recent praise, and unmastered mistakes).
+ */
+export function buildParentDynamicQuickPrompts({
+  activeChild,
+  tab,
+  hub,
+  unreadNoticesCount,
+  now = new Date(),
+}: BuildParentDynamicQuickPromptsInput): string[] {
+  if (!activeChild) {
+    return [
+      "帮我统筹几位孩子今晚的作业顺序，怎样轮流陪伴更轻松？",
+      "如何给不同年级的孩子建立不焦虑的晚间学习节奏？",
+      "帮我整理近期需要关注的家校通知与沟通重点",
+    ];
+  }
+
+  const name = activeChild.displayName?.trim() || "孩子";
+  const scopedHub = scopeParentHubForChild(hub, activeChild.studentId);
+  const todaySummary = scopedHub ? buildTodayCompanionSummary(scopedHub, now) : null;
+  const grouped = scopedHub
+    ? groupAndFilterAssignments(scopedHub.assignments ?? [], "all", now.getTime())
+    : null;
+
+  const derivedUnreadNotices =
+    typeof unreadNoticesCount === "number"
+      ? unreadNoticesCount
+      : (scopedHub?.announcements ?? []).filter((ann) => !ann.acknowledgedByMe).length;
+  const recentPraiseCount =
+    scopedHub?.classroomHighlights?.weeklyPraiseCount ??
+    scopedHub?.classroomHighlights?.items?.length ??
+    0;
+  const unmasteredMistakes = scopedHub?.mistakesSummary?.unmastered ?? 0;
+
+  const urgentAssignment =
+    grouped?.pendingAndOverdue.find((asg) => isAssignmentOverdue(asg, now.getTime())) ??
+    grouped?.returned[0] ??
+    grouped?.pendingAndOverdue[0] ??
+    null;
+
+  if (tab === "weekly-report") {
+    return [
+      `帮我解读${name}本周成长周报里的亮点和进步，怎么在晚饭后自然肯定孩子？`,
+      unmasteredMistakes > 0
+        ? `${name}目前还有 ${unmasteredMistakes} 道待巩固错题，帮我安排周末 15 分钟轻松复盘计划`
+        : `结合${name}本周学习节奏，给我 3 条温和且不制造焦虑的下周陪伴微建议`,
+      `帮我把${name}本周的薄弱项转化成 3 句孩子愿意听的鼓励式开场白`,
+    ];
+  }
+
+  if (tab === "timetable") {
+    const hasAttendanceAnomaly = (todaySummary?.todayAttendanceAnomalies.length ?? 0) > 0;
+    return [
+      hasAttendanceAnomaly
+        ? `${name}今日有考勤异常记录，帮我起草一段温和了解情况并与老师沟通的说明`
+        : todaySummary?.schoolEndTime
+          ? `${name}今天预计 ${todaySummary.schoolEndTime} 放学，帮我安排放学后的休息与作业节奏`
+          : `帮我结合${name}本周课表节奏，规划轻松高效的晚间预习与复习时间`,
+      `帮我起草一份礼貌简洁的请假说明，方便在课表页为${name}提交请假申请`,
+      derivedUnreadNotices > 0
+        ? `${name}班级有 ${derivedUnreadNotices} 条待回执通知，帮我梳理需要准备的事项清单`
+        : `如果本周出现临时调课或代课，怎么帮${name}提前做好学习物品与心态准备？`,
+    ];
+  }
+
+  if (tab === "messages") {
+    return [
+      urgentAssignment
+        ? `我想向老师温和请教${name}的《${urgentAssignment.titleZh || urgentAssignment.titleEn}》作业辅导重点，帮我起草一段简短留言`
+        : `帮我给${name}的班主任写一段礼貌简短的家校沟通留言，了解近期课堂专注度`,
+      `如果${name}在家写作业容易分心，怎样和任课老师同步情况并一起配合引导？`,
+      recentPraiseCount > 0
+        ? `${name}本周收获了 ${recentPraiseCount} 次老师表扬，帮我写一段真诚感谢老师的回复`
+        : `帮我整理 3 个适合本周末与${name}班主任沟通的温和话题`,
+    ];
+  }
+
+  if (tab === "textbooks") {
+    return [
+      `怎么陪${name}用 10 分钟预习下一课教材内容，既轻松又有参与感？`,
+      `帮我设计 3 个结合教材重点的亲子小提问，启发${name}自己讲出思路`,
+      `孩子读教材觉得枯燥时，有哪些低焦虑的互动伴读小方法？`,
+    ];
+  }
+
+  // Default: "overview"
+  const prompts: string[] = [];
+
+  if (urgentAssignment) {
+    const asgTitle = urgentAssignment.titleZh || urgentAssignment.titleEn || "待办作业";
+    prompts.push(`帮我规划今晚 15 分钟辅导${name}完成《${asgTitle}》的温和步骤`);
+  } else {
+    prompts.push(`帮我总结${name}今天的学习重点，规划今晚 15 分钟轻松陪伴安排`);
+  }
+
+  if ((todaySummary?.todayAttendanceAnomalies.length ?? 0) > 0) {
+    prompts.push(`${name}今日有考勤异常记录，帮我起草一段温和沟通了解情况的话术`);
+  } else if (derivedUnreadNotices > 0) {
+    prompts.push(`${name}班级有 ${derivedUnreadNotices} 条未读通知，帮我梳理待办要点与回执提醒`);
+  } else {
+    prompts.push(`怎么用鼓励式提问和${name}聊聊今天的课堂收获？`);
+  }
+
+  if (recentPraiseCount > 0) {
+    prompts.push(`${name}本周收获了 ${recentPraiseCount} 次老师表扬，帮我写一句具体的肯定便签`);
+  } else if (unmasteredMistakes > 0) {
+    prompts.push(`${name}有 ${unmasteredMistakes} 道错题待巩固，帮我制定不焦虑的分步复盘建议`);
+  } else {
+    prompts.push(`结合${name}近期伴学状态，给我 3 条温和培养自主学习习惯的微建议`);
+  }
+
+  return prompts.slice(0, 3);
 }

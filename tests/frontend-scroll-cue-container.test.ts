@@ -559,4 +559,41 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
     expect(viewport.scrollLeft).toBe(0);
     expect(container.findByAttr("data-slot", "scroll-cue-prev")).toBeNull();
   });
+
+  it("微小 8px 以内横向溢出容差不误触发右翻箭头，且翻页按钮采用非绝对定位防压字", async () => {
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "horizontal" },
+          createElement("div", null, "多子女标签条"),
+        ),
+      );
+    });
+
+    const viewport = container.findByAttr("data-slot", "scroll-cue-viewport")!;
+    viewport.clientWidth = 360;
+    viewport.scrollWidth = 366; // 仅 6px 抖动，不应误触发箭头
+    viewport.scrollLeft = 0;
+
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb();
+      flushRaf();
+    });
+
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("false");
+    expect(container.findByAttr("data-slot", "scroll-cue-next")).toBeNull();
+
+    // 真实溢出（> 8px）时显示非覆盖式按钮
+    viewport.scrollWidth = 480;
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb();
+      flushRaf();
+    });
+
+    const nextBtn = container.findByAttr("data-slot", "scroll-cue-next");
+    expect(nextBtn).not.toBeNull();
+    expect(nextBtn?.getAttribute("class")).not.toContain("absolute");
+    expect(nextBtn?.getAttribute("class")).toContain("shrink-0");
+  });
 });
