@@ -1,0 +1,232 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+)
+
+func TestGenerateConferenceSlots_ValidAndEdgeCases(t *testing.T) {
+	_, loc := repository.ResolveTimezone("Asia/Shanghai")
+
+	slots, err := GenerateConferenceSlots("2026-05-15", "14:00", "15:00", 15, 1, loc)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(slots) != 4 {
+		t.Fatalf("expected 4 slots, got %d", len(slots))
+	}
+	if slots[0].StartTime != "14:00" || slots[0].EndTime != "14:15" {
+		t.Fatalf("unexpected first slot: %+v", slots[0])
+	}
+	if slots[3].StartTime != "14:45" || slots[3].EndTime != "15:00" {
+		t.Fatalf("unexpected last slot: %+v", slots[3])
+	}
+
+	// 非法步长应返回错误
+	if _, err := GenerateConferenceSlots("2026-05-15", "14:00", "15:00", 25, 1, loc); err == nil {
+		t.Fatalf("expected error for unsupported duration 25")
+	}
+
+	// 起止时间倒挂应返回错误
+	if _, err := GenerateConferenceSlots("2026-05-15", "16:00", "15:00", 15, 1, loc); err == nil {
+		t.Fatalf("expected error for reversed time range")
+	}
+
+	// 超过 60 档应被拒绝
+	if _, err := GenerateConferenceSlots("2026-05-15", "08:00", "20:00", 10, 1, loc); err == nil {
+		t.Fatalf("expected error for exceeding max 60 slots")
+	}
+}
+
+func TestDetectTeacherConferenceConflicts(t *testing.T) {
+	_, loc := repository.ResolveTimezone("Asia/Shanghai")
+	// 2026-05-15 是星期五（Fri）
+	slots, err := GenerateConferenceSlots("2026-05-15", "14:00", "15:00", 15, 1, loc)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	dayTimetable := []repository.TimetableSlot{
+		{
+			ID:            "tt_1",
+			ClassID:       "cls_a",
+			ClassName:     "九年级一班",
+			TeacherUserID: "teacher_1",
+			TeacherName:   "王老师",
+			DayOfWeek:     "Fri",
+			StartTime:     "14:10",
+			EndTime:       "14:50",
+			Subject:       "数学",
+			Room:          "301",
+		},
+		{
+			ID:            "tt_other_teacher",
+			ClassID:       "cls_b",
+			ClassName:     "九年级二班",
+			TeacherUserID: "teacher_2",
+			TeacherName:   "李老师",
+			DayOfWeek:     "Fri",
+			StartTime:     "14:00",
+			EndTime:       "15:00",
+			Subject:       "语文",
+			Room:          "302",
+		},
+	}
+
+	conflicts := DetectTeacherConferenceConflicts("2026-05-15", slots, "teacher_1", "王老师", dayTimetable)
+	if len(conflicts) != 1 {
+		t.Fatalf("expected 1 deduplicated teacher conflict, got %d: %+v", len(conflicts), conflicts)
+	}
+	if conflicts[0].Type != "teacher" || conflicts[0].ConflictingSlotID != "tt_1" {
+		t.Fatalf("unexpected conflict entry: %+v", conflicts[0])
+	}
+}
+
+func TestParentConferenceSlotView_PrivacyJSON(t *testing.T) {
+	view := repository.ParentConferenceSlotView{
+		ID:           "pcs_1",
+		EventID:      "pce_1",
+		SlotIndex:    0,
+		StartAt:      "2026-05-15T06:00:00.000Z",
+		EndAt:        "2026-05-15T06:15:00.000Z",
+		StartTime:    "14:00",
+		EndTime:      "14:15",
+		Capacity:     1,
+		BookedCount:  1,
+		Remaining:    0,
+		Status:       "open",
+		Availability: "full",
+		IsBookedByMe: false,
+	}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	payload := string(raw)
+	for _, forbidden := range []string{"parentName", "studentName", "phone", "note", "bookings", "parentId", "studentId"} {
+		if strings.Contains(payload, forbidden) {
+			t.Fatalf("parent slot JSON must not contain private field %q: %s", forbidden, payload)
+		}
+	}
+}
+
+type fakeConferenceReminderStore struct {
+	mu      sync.Mutex
+	entries []fakeReminderEntry
+}
+
+type fakeReminderEntry struct {
+	reminder   repository.UpcomingConferenceReminder
+	startAt    time.Time
+	leadMin    int
+	sentAt     *time.Time
+}
+
+func (f *fakeConferenceReminderStore) ClaimUpcomingReminders(_ context.Context, now time.Time, limit int) ([]repository.UpcomingConferenceReminder, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]repository.UpcomingConferenceReminder, 0)
+	for i := range f.entries {
+		e := &f.entries[i]
+		if e.sentAt != nil {
+			continue
+		}
+		windowEnd := now.Add(time.Duration(e.leadMin) * time.Minute)
+		if e.startAt.After(now) && !e.startAt.After(windowEnd) {
+			ts := now
+			e.sentAt = &ts
+			out = append(out, e.reminder)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func TestParentConferenceService_PreMeetingReminderClockAndIdempotency(t *testing.T) {
+	meetingStart := time.Date(2026, 5, 15, 6, 0, 0, 0, time.UTC)
+	store := &fakeConferenceReminderStore{
+		entries: []fakeReminderEntry{
+			{
+				reminder: repository.UpcomingConferenceReminder{
+					BookingID:     "pcb_1",
+					SchoolID:      "sch_1",
+					EventID:       "pce_1",
+					EventTitle:    "期中家长会",
+					EventDate:     "2026-05-15",
+					StartTime:     "14:00",
+					EndTime:       "14:15",
+					Location:      "301教室",
+					TeacherUserID: "teacher_1",
+					TeacherName:   "王老师",
+					ParentUserID:  "parent_1",
+					StudentUserID: "student_1",
+					StudentName:   "张小明",
+				},
+				startAt: meetingStart,
+				leadMin: 120,
+			},
+		},
+	}
+
+	var (
+		mu         sync.Mutex
+		dispatched []repository.NotificationInput
+	)
+	currentTime := meetingStart.Add(-3 * time.Hour) // 提前 3 小时，尚未进入 2 小时提醒窗口
+	svc := &ParentConferenceService{
+		reminderClaimer: store,
+		dispatchNotifs: func(_ context.Context, items []repository.NotificationInput) {
+			mu.Lock()
+			dispatched = append(dispatched, items...)
+			mu.Unlock()
+		},
+		nowFn: func() time.Time { return currentTime },
+	}
+
+	// 1. 窗口前扫描不应发送提醒
+	res, err := svc.RunPreMeetingRemindOnce(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.ClaimedBookings != 0 || len(dispatched) != 0 {
+		t.Fatalf("expected 0 reminders before window, got %+v", res)
+	}
+
+	// 2. 时钟推进至会前 90 分钟，应精准发送 1 次（家长 + 教师共 2 条站内通知）
+	currentTime = meetingStart.Add(-90 * time.Minute)
+	res, err = svc.RunPreMeetingRemindOnce(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.ClaimedBookings != 1 || res.SentParentCount != 1 || res.SentTeacherCount != 1 {
+		t.Fatalf("expected 1 claimed booking (1 parent + 1 teacher), got %+v", res)
+	}
+
+	// 3. 重复扫描必须幂等，不得再次发送
+	res2, err := svc.RunPreMeetingRemindOnce(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res2.ClaimedBookings != 0 || len(dispatched) != 2 {
+		t.Fatalf("expected idempotent zero-repeat on second scan, got res=%+v totalDispatched=%d", res2, len(dispatched))
+	}
+
+	// 4. 验证 StartReminderLoop + Shutdown 优雅停机
+	loopCtx, cancel := context.WithCancel(context.Background())
+	svc.StartReminderLoop(loopCtx, 10*time.Millisecond)
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+	shutdownCtx, sdCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer sdCancel()
+	if err := svc.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("expected clean shutdown, got %v", err)
+	}
+}

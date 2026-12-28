@@ -1,0 +1,978 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+)
+
+const (
+	defaultConferenceRemindInterval = 2 * time.Minute
+	defaultConferenceRemindBudget   = 30 * time.Second
+	maxConferenceSlotsPerEvent      = 60
+	conferenceRemindCooldown        = 5 * time.Minute
+)
+
+// GeneratedConferenceSlot 为预览或建档生成的连续时段项。
+type GeneratedConferenceSlot struct {
+	SlotIndex int       `json:"slotIndex"`
+	StartAt   time.Time `json:"-"`
+	EndAt     time.Time `json:"-"`
+	StartISO  string    `json:"startAt"`
+	EndISO    string    `json:"endAt"`
+	StartTime string    `json:"startTime"`
+	EndTime   string    `json:"endTime"`
+	Capacity  int       `json:"capacity"`
+}
+
+// ConferenceSlotPreviewRequest 为教师端一键拆档与授课冲突预览请求。
+type ConferenceSlotPreviewRequest struct {
+	ClassID             string `json:"classId"`
+	EventDate           string `json:"eventDate"`
+	StartTime           string `json:"startTime"`
+	EndTime             string `json:"endTime"`
+	SlotDurationMinutes int    `json:"slotDurationMinutes"`
+	SlotCapacity        int    `json:"slotCapacity"`
+}
+
+// ConferenceSlotPreviewResponse 为教师端一键拆档与授课冲突预览响应。
+type ConferenceSlotPreviewResponse struct {
+	EventDate string                    `json:"eventDate"`
+	DayOfWeek string                    `json:"dayOfWeek"`
+	Slots     []GeneratedConferenceSlot `json:"slots"`
+	Conflicts []TimetableConflict       `json:"conflicts"`
+}
+
+// CreateConferenceEventRequest 为教师创建家长会/答疑活动请求。
+type CreateConferenceEventRequest struct {
+	ClassID             string  `json:"classId"`
+	Title               string  `json:"title"`
+	Description         string  `json:"description"`
+	EventType           string  `json:"eventType"`
+	EventDate           string  `json:"eventDate"`
+	StartTime           string  `json:"startTime"`
+	EndTime             string  `json:"endTime"`
+	SlotDurationMinutes int     `json:"slotDurationMinutes"`
+	SlotCapacity        int     `json:"slotCapacity"`
+	Location            string  `json:"location"`
+	MeetingLink         string  `json:"meetingLink"`
+	ChangeDeadlineAt    *string `json:"changeDeadlineAt"`
+	RemindBeforeMinutes int     `json:"remindBeforeMinutes"`
+}
+
+// UpdateConferenceEventRequest 为教师更新活动说明/状态请求。
+type UpdateConferenceEventRequest struct {
+	Title               *string `json:"title"`
+	Description         *string `json:"description"`
+	Location            *string `json:"location"`
+	MeetingLink         *string `json:"meetingLink"`
+	Status              *string `json:"status"`
+	ChangeDeadlineAt    *string `json:"changeDeadlineAt"`
+	RemindBeforeMinutes *int    `json:"remindBeforeMinutes"`
+}
+
+// ParentBookSlotRequest 为家长预约时段请求。
+type ParentBookSlotRequest struct {
+	SlotID    string `json:"slotId"`
+	StudentID string `json:"studentId"`
+	Note      string `json:"note"`
+}
+
+// ParentRescheduleBookingRequest 为家长原子改约请求。
+type ParentRescheduleBookingRequest struct {
+	NewSlotID string  `json:"newSlotId"`
+	Note      *string `json:"note"`
+}
+
+// ConferenceReminderRunResult 汇总单次会前提醒扫描的执行统计。
+type ConferenceReminderRunResult struct {
+	ClaimedBookings int `json:"claimedBookings"`
+	SentParentCount int `json:"sentParentCount"`
+	SentTeacherCount int `json:"sentTeacherCount"`
+}
+
+type conferenceReminderClaimer interface {
+	ClaimUpcomingReminders(ctx context.Context, now time.Time, limit int) ([]repository.UpcomingConferenceReminder, error)
+}
+
+type conferenceNotificationDispatcher func(ctx context.Context, items []repository.NotificationInput)
+
+// ParentConferenceService 编排家长会与教师答疑的发布、冲突预警、原子预约/改约、催约及会前自动提醒。
+type ParentConferenceService struct {
+	repo            *repository.ParentConferenceRepository
+	classRepo       *repository.ClassRepository
+	ttRepo          *repository.TimetableRepository
+	reminderClaimer conferenceReminderClaimer
+	dispatchNotifs  conferenceNotificationDispatcher
+	nowFn           func() time.Time
+	errRecorderMu   sync.RWMutex
+	errRecorder     observability.ErrorRecorder
+	bgWg            sync.WaitGroup
+}
+
+// NewParentConferenceService 构造家长会预约服务。
+func NewParentConferenceService(
+	repo *repository.ParentConferenceRepository,
+	classRepo *repository.ClassRepository,
+	ttRepo *repository.TimetableRepository,
+) *ParentConferenceService {
+	s := &ParentConferenceService{
+		repo:      repo,
+		classRepo: classRepo,
+		ttRepo:    ttRepo,
+		nowFn:     func() time.Time { return time.Now().UTC() },
+	}
+	if repo != nil {
+		s.reminderClaimer = repo
+		s.dispatchNotifs = func(ctx context.Context, items []repository.NotificationInput) {
+			repository.DispatchNotifications(ctx, repo.Pool(), items)
+		}
+	}
+	return s
+}
+
+// SetErrorRecorder 挂载后端异常记录器，供后台提醒协程使用。
+func (s *ParentConferenceService) SetErrorRecorder(r observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.errRecorderMu.Lock()
+	s.errRecorder = r
+	s.errRecorderMu.Unlock()
+}
+
+func (s *ParentConferenceService) getErrorRecorder() observability.ErrorRecorder {
+	if s == nil {
+		return nil
+	}
+	s.errRecorderMu.RLock()
+	defer s.errRecorderMu.RUnlock()
+	return s.errRecorder
+}
+
+func (s *ParentConferenceService) now() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// WeekdayCodeFromDate 将 YYYY-MM-DD 映射为课表星期编码（Mon..Sun）。
+func WeekdayCodeFromDate(eventDate string) (string, error) {
+	t, err := time.Parse("2006-01-02", strings.TrimSpace(eventDate))
+	if err != nil {
+		return "", apierror.BadRequest("INVALID_DATE", "Invalid event date format, expected YYYY-MM-DD")
+	}
+	switch t.Weekday() {
+	case time.Monday:
+		return "Mon", nil
+	case time.Tuesday:
+		return "Tue", nil
+	case time.Wednesday:
+		return "Wed", nil
+	case time.Thursday:
+		return "Thu", nil
+	case time.Friday:
+		return "Fri", nil
+	case time.Saturday:
+		return "Sat", nil
+	default:
+		return "Sun", nil
+	}
+}
+
+// GenerateConferenceSlots 按起止时间与步长（10/15/20/30 分钟）自动拆分连续面谈时段。
+func GenerateConferenceSlots(
+	eventDate, startTime, endTime string,
+	durationMinutes, capacity int,
+	loc *time.Location,
+) ([]GeneratedConferenceSlot, error) {
+	dateStr := strings.TrimSpace(eventDate)
+	baseDate, err := time.Parse("2006-01-02", dateStr)
+	if err != nil {
+		return nil, apierror.BadRequest("INVALID_DATE", "Invalid event date format, expected YYYY-MM-DD")
+	}
+	startMin := ParseTimeToMinutes(startTime)
+	endMin := ParseTimeToMinutes(endTime)
+	if startMin < 0 || endMin <= startMin {
+		return nil, apierror.BadRequest("INVALID_TIME_RANGE", "End time must be after start time (HH:MM)")
+	}
+	switch durationMinutes {
+	case 10, 15, 20, 30:
+	default:
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "slotDurationMinutes must be one of 10, 15, 20, 30")
+	}
+	if capacity <= 0 {
+		capacity = 1
+	}
+	if capacity > 20 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "slotCapacity must be between 1 and 20")
+	}
+	if endMin-startMin < durationMinutes {
+		return nil, apierror.BadRequest("INVALID_TIME_RANGE", "Time window is shorter than a single slot duration")
+	}
+	if loc == nil {
+		_, loc = repository.ResolveTimezone(repository.DefaultTimezone)
+	}
+
+	slots := make([]GeneratedConferenceSlot, 0, (endMin-startMin)/durationMinutes)
+	idx := 0
+	for cur := startMin; cur+durationMinutes <= endMin; cur += durationMinutes {
+		if idx >= maxConferenceSlotsPerEvent {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("Cannot generate more than %d slots per event", maxConferenceSlotsPerEvent))
+		}
+		next := cur + durationMinutes
+		sStart := fmt.Sprintf("%02d:%02d", cur/60, cur%60)
+		sEnd := fmt.Sprintf("%02d:%02d", next/60, next%60)
+		startAt := time.Date(baseDate.Year(), baseDate.Month(), baseDate.Day(), cur/60, cur%60, 0, 0, loc).UTC()
+		endAt := time.Date(baseDate.Year(), baseDate.Month(), baseDate.Day(), next/60, next%60, 0, 0, loc).UTC()
+		slots = append(slots, GeneratedConferenceSlot{
+			SlotIndex: idx,
+			StartAt:   startAt,
+			EndAt:     endAt,
+			StartISO:  repository.FormatISO(startAt),
+			EndISO:    repository.FormatISO(endAt),
+			StartTime: sStart,
+			EndTime:   sEnd,
+			Capacity:  capacity,
+		})
+		idx++
+	}
+	if len(slots) == 0 {
+		return nil, apierror.BadRequest("INVALID_TIME_RANGE", "No valid slots can be generated from the provided range")
+	}
+	return slots, nil
+}
+
+// DetectTeacherConferenceConflicts 复用 timetable_conflict.go 检测拟发布时段是否与教师授课课表重叠。
+func DetectTeacherConferenceConflicts(
+	eventDate string,
+	slots []GeneratedConferenceSlot,
+	teacherUserID, teacherName string,
+	dayTimetableSlots []repository.TimetableSlot,
+) []TimetableConflict {
+	dayOfWeek, err := WeekdayCodeFromDate(eventDate)
+	if err != nil || strings.TrimSpace(teacherUserID) == "" || len(slots) == 0 || len(dayTimetableSlots) == 0 {
+		return make([]TimetableConflict, 0)
+	}
+
+	existing := make([]TimetableSlotLike, 0, len(dayTimetableSlots))
+	for _, ts := range dayTimetableSlots {
+		if ts.TeacherUserID != teacherUserID {
+			continue
+		}
+		existing = append(existing, TimetableSlotLike{
+			ID:            ts.ID,
+			ClassID:       ts.ClassID,
+			ClassName:     ts.ClassName,
+			TeacherUserID: ts.TeacherUserID,
+			TeacherName:   ts.TeacherName,
+			DayOfWeek:     ts.DayOfWeek,
+			StartTime:     ts.StartTime,
+			EndTime:       ts.EndTime,
+			Subject:       ts.Subject,
+			Room:          ts.Room,
+		})
+	}
+	if len(existing) == 0 {
+		return make([]TimetableConflict, 0)
+	}
+
+	seen := make(map[string]struct{})
+	conflicts := make([]TimetableConflict, 0)
+	for _, sl := range slots {
+		cand := TimetableSlotLike{
+			ClassID:       "__conference_preview__",
+			TeacherUserID: teacherUserID,
+			TeacherName:   teacherName,
+			DayOfWeek:     dayOfWeek,
+			StartTime:     sl.StartTime,
+			EndTime:       sl.EndTime,
+		}
+		found := DetectTimetableSlotConflicts(cand, existing, "")
+		for _, c := range found {
+			if c.Type != "teacher" {
+				continue
+			}
+			key := c.ConflictingSlotID + "|" + c.StartTime + "|" + c.EndTime
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			conflicts = append(conflicts, c)
+		}
+	}
+	return conflicts
+}
+
+func (s *ParentConferenceService) ensureTeacherClassAccess(ctx context.Context, user *auth.AuthUser, classID string) error {
+	if user == nil {
+		return apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	if strings.TrimSpace(classID) == "" {
+		return apierror.BadRequest("VALIDATION_ERROR", "classId is required")
+	}
+	if s.classRepo == nil {
+		return apierror.Internal("Class repository is not configured")
+	}
+	allowed, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return apierror.Forbidden("FORBIDDEN", "You do not have permission to manage conferences for this class")
+	}
+	return nil
+}
+
+// PreviewSlotsAndConflicts 教师端一键拆档预览并检测教师当日授课冲突。
+func (s *ParentConferenceService) PreviewSlotsAndConflicts(
+	ctx context.Context,
+	user *auth.AuthUser,
+	req ConferenceSlotPreviewRequest,
+) (*ConferenceSlotPreviewResponse, error) {
+	if err := s.ensureTeacherClassAccess(ctx, user, req.ClassID); err != nil {
+		return nil, err
+	}
+	dayOfWeek, err := WeekdayCodeFromDate(req.EventDate)
+	if err != nil {
+		return nil, err
+	}
+	tz := s.repo.GetSchoolTimezone(ctx, user.SchoolID)
+	_, loc := repository.ResolveTimezone(tz)
+
+	slots, err := GenerateConferenceSlots(req.EventDate, req.StartTime, req.EndTime, req.SlotDurationMinutes, req.SlotCapacity, loc)
+	if err != nil {
+		return nil, err
+	}
+
+	conflicts := make([]TimetableConflict, 0)
+	if s.ttRepo != nil && s.ttRepo.Pool() != nil {
+		daySlots, err := s.ttRepo.ListSchoolDaySlots(ctx, user.SchoolID, dayOfWeek)
+		if err == nil {
+			conflicts = DetectTeacherConferenceConflicts(req.EventDate, slots, user.ID, user.DisplayName, daySlots)
+		}
+	}
+
+	return &ConferenceSlotPreviewResponse{
+		EventDate: strings.TrimSpace(req.EventDate),
+		DayOfWeek: dayOfWeek,
+		Slots:     slots,
+		Conflicts: conflicts,
+	}, nil
+}
+
+// CreateEvent 教师发布家长会/答疑活动、批量生成连续分档并向班级家长派发站内通知。
+func (s *ParentConferenceService) CreateEvent(
+	ctx context.Context,
+	user *auth.AuthUser,
+	req CreateConferenceEventRequest,
+) (map[string]any, error) {
+	if err := s.ensureTeacherClassAccess(ctx, user, req.ClassID); err != nil {
+		return nil, err
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "title is required")
+	}
+	eventType := strings.TrimSpace(req.EventType)
+	if eventType == "" {
+		eventType = "conference"
+	}
+	if eventType != "conference" && eventType != "office_hours" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "eventType must be conference or office_hours")
+	}
+	remindBefore := req.RemindBeforeMinutes
+	if remindBefore == 0 {
+		remindBefore = 120
+	}
+	if remindBefore < 15 || remindBefore > 1440 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "remindBeforeMinutes must be between 15 and 1440")
+	}
+	capacity := req.SlotCapacity
+	if capacity <= 0 {
+		capacity = 1
+	}
+
+	var changeDeadline *time.Time
+	if req.ChangeDeadlineAt != nil && strings.TrimSpace(*req.ChangeDeadlineAt) != "" {
+		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*req.ChangeDeadlineAt))
+		if err != nil {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "changeDeadlineAt must be RFC3339 timestamp")
+		}
+		u := parsed.UTC()
+		changeDeadline = &u
+	}
+
+	dayOfWeek, err := WeekdayCodeFromDate(req.EventDate)
+	if err != nil {
+		return nil, err
+	}
+	tz := s.repo.GetSchoolTimezone(ctx, user.SchoolID)
+	_, loc := repository.ResolveTimezone(tz)
+
+	genSlots, err := GenerateConferenceSlots(req.EventDate, req.StartTime, req.EndTime, req.SlotDurationMinutes, capacity, loc)
+	if err != nil {
+		return nil, err
+	}
+
+	conflicts := make([]TimetableConflict, 0)
+	if s.ttRepo != nil && s.ttRepo.Pool() != nil {
+		if daySlots, err := s.ttRepo.ListSchoolDaySlots(ctx, user.SchoolID, dayOfWeek); err == nil {
+			conflicts = DetectTeacherConferenceConflicts(req.EventDate, genSlots, user.ID, user.DisplayName, daySlots)
+		}
+	}
+
+	eventID := auth.NewID("pce", 10)
+	slotInserts := make([]repository.ParentConferenceSlotInsert, 0, len(genSlots))
+	for _, sl := range genSlots {
+		slotInserts = append(slotInserts, repository.ParentConferenceSlotInsert{
+			ID:        auth.NewID("pcs", 10),
+			SlotIndex: sl.SlotIndex,
+			StartAt:   sl.StartAt,
+			EndAt:     sl.EndAt,
+			StartTime: sl.StartTime,
+			EndTime:   sl.EndTime,
+			Capacity:  sl.Capacity,
+		})
+	}
+
+	ev, err := s.repo.CreateEventWithSlots(ctx, repository.ParentConferenceEventInsert{
+		ID:                  eventID,
+		SchoolID:            user.SchoolID,
+		ClassID:             req.ClassID,
+		TeacherUserID:       user.ID,
+		Title:               title,
+		Description:         strings.TrimSpace(req.Description),
+		EventType:           eventType,
+		EventDate:           strings.TrimSpace(req.EventDate),
+		StartTime:           strings.TrimSpace(req.StartTime),
+		EndTime:             strings.TrimSpace(req.EndTime),
+		SlotDurationMinutes: req.SlotDurationMinutes,
+		SlotCapacity:        capacity,
+		Location:            strings.TrimSpace(req.Location),
+		MeetingLink:         strings.TrimSpace(req.MeetingLink),
+		ChangeDeadlineAt:    changeDeadline,
+		RemindBeforeMinutes: remindBefore,
+		CreatedByUserID:     user.ID,
+	}, slotInserts)
+	if err != nil {
+		return nil, err
+	}
+
+	// 向班级关联家长推送带跳转入口的站内通知
+	if parentIDs, err := s.repo.ListClassLinkedParentIDs(ctx, user.SchoolID, req.ClassID); err == nil && len(parentIDs) > 0 && s.dispatchNotifs != nil {
+		entityID := ev.ID
+		notifs := make([]repository.NotificationInput, 0, len(parentIDs))
+		for _, pid := range parentIDs {
+			notifs = append(notifs, repository.NotificationInput{
+				SchoolID:       user.SchoolID,
+				UserID:         pid,
+				Role:           "parent",
+				Category:       "announcement",
+				Severity:       "info",
+				Title:          "家长会预约开放：" + ev.Title,
+				TitleEn:        "Conference Booking Open: " + ev.Title,
+				Body:           fmt.Sprintf("%s %s-%s 开放 %d 个面谈时段，请前往课表与通知页自助选档。", ev.EventDate, ev.StartTime, ev.EndTime, len(slotInserts)),
+				BodyEn:         fmt.Sprintf("%d time slots are open on %s (%s-%s). Please book your preferred slot.", len(slotInserts), ev.EventDate, ev.StartTime, ev.EndTime),
+				TargetView:     "attendance",
+				TargetEntityID: &entityID,
+			})
+		}
+		s.dispatchNotifs(ctx, notifs)
+	}
+
+	return map[string]any{
+		"event":     ev,
+		"conflicts": conflicts,
+	}, nil
+}
+
+// ListTeacherEvents 查询教师可管理的家长会与答疑活动列表。
+func (s *ParentConferenceService) ListTeacherEvents(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.ParentConferenceEvent, error) {
+	if user == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	if strings.TrimSpace(classID) != "" {
+		if err := s.ensureTeacherClassAccess(ctx, user, classID); err != nil {
+			return nil, err
+		}
+	}
+	return s.repo.ListTeacherEvents(ctx, user.SchoolID, user.ID, strings.TrimSpace(classID), user.Role == "admin")
+}
+
+// GetTeacherEventDetail 查询单个活动的分档、已预约与未预约名单。
+func (s *ParentConferenceService) GetTeacherEventDetail(ctx context.Context, user *auth.AuthUser, eventID string) (*repository.TeacherConferenceDetailResponse, error) {
+	ev, err := s.ensureTeacherEventAccess(ctx, user, eventID)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.GetEventDetailForTeacher(ctx, user.SchoolID, ev.ID)
+}
+
+func (s *ParentConferenceService) ensureTeacherEventAccess(ctx context.Context, user *auth.AuthUser, eventID string) (*repository.ParentConferenceEvent, error) {
+	if user == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	ev, err := s.repo.GetEventByID(ctx, user.SchoolID, strings.TrimSpace(eventID))
+	if err != nil {
+		return nil, err
+	}
+	if ev == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Conference event not found")
+	}
+	if user.Role != "admin" && ev.TeacherUserID != user.ID {
+		if err := s.ensureTeacherClassAccess(ctx, user, ev.ClassID); err != nil {
+			return nil, err
+		}
+	}
+	return ev, nil
+}
+
+// UpdateEvent 教师编辑活动说明或关闭/重新开放预约。
+func (s *ParentConferenceService) UpdateEvent(
+	ctx context.Context,
+	user *auth.AuthUser,
+	eventID string,
+	req UpdateConferenceEventRequest,
+) (*repository.ParentConferenceEvent, error) {
+	ev, err := s.ensureTeacherEventAccess(ctx, user, eventID)
+	if err != nil {
+		return nil, err
+	}
+	var patch repository.ParentConferenceEventUpdate
+	if req.Title != nil {
+		t := strings.TrimSpace(*req.Title)
+		if t == "" {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "title cannot be empty")
+		}
+		patch.Title = &t
+	}
+	if req.Description != nil {
+		d := strings.TrimSpace(*req.Description)
+		patch.Description = &d
+	}
+	if req.Location != nil {
+		l := strings.TrimSpace(*req.Location)
+		patch.Location = &l
+	}
+	if req.MeetingLink != nil {
+		m := strings.TrimSpace(*req.MeetingLink)
+		patch.MeetingLink = &m
+	}
+	if req.Status != nil {
+		st := strings.TrimSpace(*req.Status)
+		if st != "open" && st != "closed" && st != "cancelled" {
+			return nil, apierror.BadRequest("INVALID_STATUS", "status must be open, closed, or cancelled")
+		}
+		patch.Status = &st
+	}
+	if req.RemindBeforeMinutes != nil {
+		if *req.RemindBeforeMinutes < 15 || *req.RemindBeforeMinutes > 1440 {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "remindBeforeMinutes must be between 15 and 1440")
+		}
+		patch.RemindBeforeMinutes = req.RemindBeforeMinutes
+	}
+	if req.ChangeDeadlineAt != nil {
+		raw := strings.TrimSpace(*req.ChangeDeadlineAt)
+		if raw == "" {
+			var nilTime *time.Time
+			patch.ChangeDeadlineAt = &nilTime
+		} else {
+			parsed, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				return nil, apierror.BadRequest("VALIDATION_ERROR", "changeDeadlineAt must be RFC3339 timestamp")
+			}
+			u := parsed.UTC()
+			ptr := &u
+			patch.ChangeDeadlineAt = &ptr
+		}
+	}
+	return s.repo.UpdateEvent(ctx, user.SchoolID, ev.ID, patch)
+}
+
+// CancelSlot 教师取消单个时段，并自动向受影响的已预约家长发送改约通知。
+func (s *ParentConferenceService) CancelSlot(
+	ctx context.Context,
+	user *auth.AuthUser,
+	eventID, slotID, reason string,
+) (map[string]any, error) {
+	ev, err := s.ensureTeacherEventAccess(ctx, user, eventID)
+	if err != nil {
+		return nil, err
+	}
+	cleanReason := strings.TrimSpace(reason)
+	affected, err := s.repo.CancelSlot(ctx, user.SchoolID, ev.ID, strings.TrimSpace(slotID), cleanReason)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(affected) > 0 && s.dispatchNotifs != nil {
+		entityID := ev.ID
+		notifs := make([]repository.NotificationInput, 0, len(affected))
+		for _, rec := range affected {
+			studentID := rec.StudentUserID
+			reasonSuffix := ""
+			reasonSuffixEn := ""
+			if cleanReason != "" {
+				reasonSuffix = "（原因：" + cleanReason + "）"
+				reasonSuffixEn = " (" + cleanReason + ")"
+			}
+			notifs = append(notifs, repository.NotificationInput{
+				SchoolID:       user.SchoolID,
+				UserID:         rec.ParentUserID,
+				Role:           "parent",
+				Category:       "announcement",
+				Severity:       "warning",
+				Title:          "面谈时段已取消，请重新选档：" + ev.Title,
+				TitleEn:        "Conference Slot Cancelled: " + ev.Title,
+				Body:           fmt.Sprintf("您预约的 %s %s-%s 时段已被老师取消%s，请尽快前往课表与通知页改选其他空档。", ev.EventDate, rec.StartTime, rec.EndTime, reasonSuffix),
+				BodyEn:         fmt.Sprintf("Your %s %s-%s slot was cancelled by the teacher%s. Please choose another available slot.", ev.EventDate, rec.StartTime, rec.EndTime, reasonSuffixEn),
+				TargetView:     "attendance",
+				TargetEntityID: &entityID,
+				ChildStudentID: &studentID,
+			})
+		}
+		s.dispatchNotifs(ctx, notifs)
+	}
+
+	return map[string]any{
+		"eventId":       ev.ID,
+		"slotId":        slotID,
+		"affectedCount": len(affected),
+	}, nil
+}
+
+// RemindUnbookedParents 一键催约尚未预约的关联家长（带 5 分钟冷却保护与站内通知派发）。
+func (s *ParentConferenceService) RemindUnbookedParents(ctx context.Context, user *auth.AuthUser, eventID string) (map[string]any, error) {
+	ev, err := s.ensureTeacherEventAccess(ctx, user, eventID)
+	if err != nil {
+		return nil, err
+	}
+	if ev.Status != "open" {
+		return nil, apierror.New(409, "CONFERENCE_CLOSED", "Cannot remind parents for a closed or cancelled event")
+	}
+
+	now := s.now()
+	if ev.LastRemindedAt != nil && strings.TrimSpace(*ev.LastRemindedAt) != "" {
+		if lastAt, err := time.Parse(time.RFC3339Nano, *ev.LastRemindedAt); err == nil {
+			elapsed := now.Sub(lastAt.UTC())
+			if elapsed >= 0 && elapsed < conferenceRemindCooldown {
+				retryAfter := int((conferenceRemindCooldown - elapsed).Seconds()) + 1
+				return nil, apierror.WithDetails(
+					429,
+					"REMIND_COOLDOWN",
+					fmt.Sprintf("Please wait %ds before reminding unbooked parents again", retryAfter),
+					map[string]any{"retryAfterSeconds": retryAfter},
+				)
+			}
+		}
+	}
+
+	detail, err := s.repo.GetEventDetailForTeacher(ctx, user.SchoolID, ev.ID)
+	if err != nil || detail == nil {
+		return nil, err
+	}
+
+	parentStudentMap := make(map[string]string)
+	targetParentIDs := make([]string, 0)
+	for _, stu := range detail.UnbookedStudents {
+		for _, pid := range stu.ParentIDs {
+			if _, exists := parentStudentMap[pid]; !exists {
+				parentStudentMap[pid] = stu.StudentID
+				targetParentIDs = append(targetParentIDs, pid)
+			}
+		}
+	}
+
+	if len(targetParentIDs) == 0 {
+		return map[string]any{
+			"eventId":           ev.ID,
+			"remindedCount":     0,
+			"remindedParentIds": make([]string, 0),
+			"lastRemindedAt":    repository.FormatISO(now),
+		}, nil
+	}
+
+	if err := s.repo.MarkEventLastReminded(ctx, user.SchoolID, ev.ID, now); err != nil {
+		return nil, err
+	}
+
+	if s.dispatchNotifs != nil {
+		entityID := ev.ID
+		notifs := make([]repository.NotificationInput, 0, len(targetParentIDs))
+		for _, pid := range targetParentIDs {
+			stuID := parentStudentMap[pid]
+			notifs = append(notifs, repository.NotificationInput{
+				SchoolID:       user.SchoolID,
+				UserID:         pid,
+				Role:           "parent",
+				Category:       "announcement",
+				Severity:       "info",
+				Title:          "家长会预约提醒：" + ev.Title,
+				TitleEn:        "Conference Booking Reminder: " + ev.Title,
+				Body:           fmt.Sprintf("您尚未为孩子预约 %s（%s-%s）面谈时段，请尽快前往课表与通知页选档。", ev.EventDate, ev.StartTime, ev.EndTime),
+				BodyEn:         fmt.Sprintf("Please book your conference slot for %s (%s-%s).", ev.EventDate, ev.StartTime, ev.EndTime),
+				TargetView:     "attendance",
+				TargetEntityID: &entityID,
+				ChildStudentID: &stuID,
+			})
+		}
+		s.dispatchNotifs(ctx, notifs)
+	}
+
+	return map[string]any{
+		"eventId":           ev.ID,
+		"remindedCount":     len(targetParentIDs),
+		"remindedParentIds": targetParentIDs,
+		"lastRemindedAt":    repository.FormatISO(now),
+	}, nil
+}
+
+// ==================== Parent Operations ====================
+
+// ListParentEvents 查询家长名下指定孩子所在班级的开放预约活动（严格隐私隔离）。
+func (s *ParentConferenceService) ListParentEvents(
+	ctx context.Context,
+	user *auth.AuthUser,
+	studentID string,
+) ([]repository.ParentConferenceEventView, error) {
+	if user == nil || user.Role != "parent" {
+		return nil, apierror.Forbidden("FORBIDDEN", "Parent account required")
+	}
+	sid := strings.TrimSpace(studentID)
+	if sid == "" {
+		return nil, apierror.BadRequest("MISSING_STUDENT_ID", "studentId is required")
+	}
+	linked, err := s.repo.IsParentLinkedToStudent(ctx, user.SchoolID, user.ID, sid)
+	if err != nil {
+		return nil, err
+	}
+	if !linked {
+		return nil, apierror.Forbidden("FORBIDDEN", "You are not linked to this student")
+	}
+	return s.repo.ListParentEventsForChild(ctx, user.SchoolID, user.ID, sid, s.now())
+}
+
+// BookSlot 家长为绑定的孩子原子抢约指定时段。
+func (s *ParentConferenceService) BookSlot(
+	ctx context.Context,
+	user *auth.AuthUser,
+	eventID string,
+	req ParentBookSlotRequest,
+) (*repository.ParentConferenceMyBooking, error) {
+	if user == nil || user.Role != "parent" {
+		return nil, apierror.Forbidden("FORBIDDEN", "Parent account required")
+	}
+	eid := strings.TrimSpace(eventID)
+	slotID := strings.TrimSpace(req.SlotID)
+	studentID := strings.TrimSpace(req.StudentID)
+	if eid == "" || slotID == "" || studentID == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "eventId, slotId and studentId are required")
+	}
+	note := strings.TrimSpace(req.Note)
+	if len([]rune(note)) > 300 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "note must be at most 300 characters")
+	}
+
+	ev, err := s.repo.GetEventByID(ctx, user.SchoolID, eid)
+	if err != nil {
+		return nil, err
+	}
+	if ev == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Conference event not found")
+	}
+
+	// 严格校验 parent_student_links 绑定关系 + 学生位于目标班级
+	linkedInClass, err := s.repo.IsParentLinkedToStudentInClass(ctx, user.SchoolID, user.ID, studentID, ev.ClassID)
+	if err != nil {
+		return nil, err
+	}
+	if !linkedInClass {
+		return nil, apierror.Forbidden("FORBIDDEN", "You are not linked to a student enrolled in this class")
+	}
+
+	return s.repo.BookSlotAtomic(ctx, user.SchoolID, eid, slotID, studentID, user.ID, note, s.now())
+}
+
+// RescheduleBooking 家长在截止时间前将已约时段原子改约至新时段。
+func (s *ParentConferenceService) RescheduleBooking(
+	ctx context.Context,
+	user *auth.AuthUser,
+	bookingID string,
+	req ParentRescheduleBookingRequest,
+) (*repository.ParentConferenceMyBooking, error) {
+	if user == nil || user.Role != "parent" {
+		return nil, apierror.Forbidden("FORBIDDEN", "Parent account required")
+	}
+	bid := strings.TrimSpace(bookingID)
+	if bid == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "bookingId is required")
+	}
+	var notePtr *string
+	if req.Note != nil {
+		clean := strings.TrimSpace(*req.Note)
+		if len([]rune(clean)) > 300 {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "note must be at most 300 characters")
+		}
+		notePtr = &clean
+	}
+	return s.repo.RescheduleBookingAtomic(ctx, user.SchoolID, bid, strings.TrimSpace(req.NewSlotID), user.ID, notePtr, s.now())
+}
+
+// CancelBooking 家长在截止时间前取消已预约时段。
+func (s *ParentConferenceService) CancelBooking(ctx context.Context, user *auth.AuthUser, bookingID string) error {
+	if user == nil || user.Role != "parent" {
+		return apierror.Forbidden("FORBIDDEN", "Parent account required")
+	}
+	bid := strings.TrimSpace(bookingID)
+	if bid == "" {
+		return apierror.BadRequest("VALIDATION_ERROR", "bookingId is required")
+	}
+	return s.repo.CancelBookingAtomic(ctx, user.SchoolID, bid, user.ID, s.now())
+}
+
+// ==================== 会前自动提醒后台调度 ====================
+
+// BuildPreMeetingNotifications 为认领到的临近预约构建家长端与教师端双语站内提醒。
+func BuildPreMeetingNotifications(reminders []repository.UpcomingConferenceReminder) []repository.NotificationInput {
+	notifs := make([]repository.NotificationInput, 0, len(reminders)*2)
+	for _, rec := range reminders {
+		entityID := rec.EventID
+		studentID := rec.StudentUserID
+		locInfo := ""
+		locInfoEn := ""
+		if strings.TrimSpace(rec.Location) != "" {
+			locInfo = " · 地点：" + rec.Location
+			locInfoEn = " · Location: " + rec.Location
+		}
+		// 1. 家长提醒
+		notifs = append(notifs, repository.NotificationInput{
+			SchoolID:       rec.SchoolID,
+			UserID:         rec.ParentUserID,
+			Role:           "parent",
+			Category:       "announcement",
+			Severity:       "info",
+			Title:          "面谈即将开始：" + rec.EventTitle,
+			TitleEn:        "Upcoming Conference: " + rec.EventTitle,
+			Body:           fmt.Sprintf("您与%s老师的家长会将于 %s %s-%s 开始%s，请提前做好准备。", rec.TeacherName, rec.EventDate, rec.StartTime, rec.EndTime, locInfo),
+			BodyEn:         fmt.Sprintf("Your conference with %s starts on %s at %s-%s%s.", rec.TeacherName, rec.EventDate, rec.StartTime, rec.EndTime, locInfoEn),
+			TargetView:     "attendance",
+			TargetEntityID: &entityID,
+			ChildStudentID: &studentID,
+		})
+		// 2. 教师提醒
+		if strings.TrimSpace(rec.TeacherUserID) != "" {
+			notifs = append(notifs, repository.NotificationInput{
+				SchoolID:       rec.SchoolID,
+				UserID:         rec.TeacherUserID,
+				Role:           "teacher",
+				Category:       "announcement",
+				Severity:       "info",
+				Title:          "面谈会前提醒：" + rec.EventTitle,
+				TitleEn:        "Conference Reminder: " + rec.EventTitle,
+				Body:           fmt.Sprintf("您与 %s 家长的面谈将于 %s %s-%s 开始%s。", rec.StudentName, rec.EventDate, rec.StartTime, rec.EndTime, locInfo),
+				BodyEn:         fmt.Sprintf("Your conference with %s's parent starts on %s at %s-%s%s.", rec.StudentName, rec.EventDate, rec.StartTime, rec.EndTime, locInfoEn),
+				TargetView:     "messages",
+				TargetEntityID: &entityID,
+				ChildStudentID: &studentID,
+			})
+		}
+	}
+	return notifs
+}
+
+// RunPreMeetingRemindOnce 执行一次会前自动提醒扫描与幂等派发。
+func (s *ParentConferenceService) RunPreMeetingRemindOnce(ctx context.Context) (ConferenceReminderRunResult, error) {
+	var res ConferenceReminderRunResult
+	if s == nil || s.reminderClaimer == nil {
+		return res, nil
+	}
+	now := s.now()
+	claimed, err := s.reminderClaimer.ClaimUpcomingReminders(ctx, now, 100)
+	if err != nil {
+		return res, err
+	}
+	if len(claimed) == 0 {
+		return res, nil
+	}
+	res.ClaimedBookings = len(claimed)
+	notifs := BuildPreMeetingNotifications(claimed)
+	for _, n := range notifs {
+		if n.Role == "parent" {
+			res.SentParentCount++
+		} else if n.Role == "teacher" {
+			res.SentTeacherCount++
+		}
+	}
+	if s.dispatchNotifs != nil && len(notifs) > 0 {
+		s.dispatchNotifs(ctx, notifs)
+	}
+	slog.InfoContext(ctx, "parent_conference_pre_meeting_reminders_sent",
+		slog.Int("claimed_bookings", res.ClaimedBookings),
+		slog.Int("sent_parents", res.SentParentCount),
+		slog.Int("sent_teachers", res.SentTeacherCount),
+	)
+	return res, nil
+}
+
+// StartReminderLoop 启动家长会会前自动提醒后台轮询协程，并绑定 ctx 实现优雅停机。
+func (s *ParentConferenceService) StartReminderLoop(ctx context.Context, interval time.Duration) {
+	if s == nil || s.reminderClaimer == nil {
+		return
+	}
+	if s.repo != nil && s.repo.Pool() == nil && s.reminderClaimer == s.repo {
+		return
+	}
+	if interval <= 0 {
+		interval = defaultConferenceRemindInterval
+	}
+	s.bgWg.Add(1)
+	observability.SafeGo(ctx, "parent_conference_reminder_loop", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(errCtx, rec)
+		}
+	}), func() {
+		defer s.bgWg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runCtx, cancel := context.WithTimeout(ctx, defaultConferenceRemindBudget)
+				if _, err := s.RunPreMeetingRemindOnce(runCtx); err != nil && ctx.Err() == nil {
+					slog.WarnContext(ctx, "parent_conference_reminder_tick_failed", slog.String("error", err.Error()))
+				}
+				cancel()
+			}
+		}
+	})
+}
+
+// Shutdown 等待会前自动提醒后台协程优雅退出。
+func (s *ParentConferenceService) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		s.bgWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}

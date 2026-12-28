@@ -57,7 +57,16 @@ import type {
   CloudSubmissionDraft,
   WorkbenchTextbookItem,
   CloneAssignmentRequest,
+  ConferenceSlotPreviewRequest,
+  ConferenceSlotPreviewResponse,
+  CreateConferenceEventRequest,
   CreateTimetableOverrideRequest,
+  ParentConferenceEvent,
+  ParentConferenceEventView,
+  ParentConferenceMyBooking,
+  TeacherConferenceDetailResponse,
+  TimetableConflict,
+  UpdateConferenceEventRequest,
   CreateParentEncouragementRequest,
   ParentEncouragementMutationResponse,
   StudentEncouragementsResponse,
@@ -3744,4 +3753,132 @@ export function fetchObservabilityErrorEventsApi(
   return requestJson<ObservabilityErrorEventsResponse>(`/v1/observability/errors/events${qs}`, {
     signal,
   });
+}
+
+// ==================== Parent Conference & Office Hours Booking ====================
+
+export function previewTeacherConferenceSlotsApi(
+  payload: ConferenceSlotPreviewRequest,
+): Promise<ConferenceSlotPreviewResponse> {
+  return requestJson<ConferenceSlotPreviewResponse>("/teacher/conferences/preview", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listTeacherConferenceEventsApi(
+  classId?: string,
+  signal?: AbortSignal,
+): Promise<{ events: ParentConferenceEvent[] }> {
+  const qs = classId ? `?classId=${encodeURIComponent(classId)}` : "";
+  return requestJson<{ events: ParentConferenceEvent[] }>(`/teacher/conferences${qs}`, { signal });
+}
+
+export function createTeacherConferenceEventApi(
+  payload: CreateConferenceEventRequest,
+): Promise<{ event: ParentConferenceEvent; conflicts: TimetableConflict[] }> {
+  return requestJson<{ event: ParentConferenceEvent; conflicts: TimetableConflict[] }>(
+    "/teacher/conferences",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function fetchTeacherConferenceDetailApi(
+  eventId: string,
+  signal?: AbortSignal,
+): Promise<TeacherConferenceDetailResponse> {
+  return requestJson<TeacherConferenceDetailResponse>(
+    `/teacher/conferences/${encodeURIComponent(eventId)}`,
+    { signal },
+  );
+}
+
+export function updateTeacherConferenceEventApi(
+  eventId: string,
+  payload: UpdateConferenceEventRequest,
+): Promise<{ event: ParentConferenceEvent }> {
+  return requestJson<{ event: ParentConferenceEvent }>(
+    `/teacher/conferences/${encodeURIComponent(eventId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function cancelTeacherConferenceSlotApi(
+  eventId: string,
+  slotId: string,
+  reason?: string,
+): Promise<{ eventId: string; slotId: string; affectedCount: number }> {
+  return requestJson<{ eventId: string; slotId: string; affectedCount: number }>(
+    `/teacher/conferences/${encodeURIComponent(eventId)}/slots/${encodeURIComponent(slotId)}/cancel`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason: reason ?? "" }),
+    },
+  );
+}
+
+export function remindUnbookedConferenceParentsApi(
+  eventId: string,
+): Promise<{ eventId: string; remindedCount: number; remindedParentIds: string[]; lastRemindedAt: string }> {
+  return requestJson<{
+    eventId: string;
+    remindedCount: number;
+    remindedParentIds: string[];
+    lastRemindedAt: string;
+  }>(`/teacher/conferences/${encodeURIComponent(eventId)}/remind-unbooked`, {
+    method: "POST",
+  });
+}
+
+export function listParentConferencesForChildApi(
+  studentId: string,
+  signal?: AbortSignal,
+): Promise<{ conferences: ParentConferenceEventView[] }> {
+  return requestJson<{ conferences: ParentConferenceEventView[] }>(
+    `/parent/children/${encodeURIComponent(studentId)}/conferences`,
+    { signal },
+  );
+}
+
+export function bookParentConferenceSlotApi(
+  eventId: string,
+  payload: { slotId: string; studentId: string; note?: string },
+): Promise<{ booking: ParentConferenceMyBooking }> {
+  return requestJson<{ booking: ParentConferenceMyBooking }>(
+    `/parent/conferences/${encodeURIComponent(eventId)}/bookings`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function rescheduleParentConferenceBookingApi(
+  bookingId: string,
+  payload: { newSlotId: string; note?: string },
+): Promise<{ booking: ParentConferenceMyBooking }> {
+  return requestJson<{ booking: ParentConferenceMyBooking }>(
+    `/parent/conferences/bookings/${encodeURIComponent(bookingId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function cancelParentConferenceBookingApi(
+  bookingId: string,
+): Promise<{ cancelled: boolean }> {
+  return requestJson<{ cancelled: boolean }>(
+    `/parent/conferences/bookings/${encodeURIComponent(bookingId)}`,
+    {
+      method: "DELETE",
+    },
+  );
 }
