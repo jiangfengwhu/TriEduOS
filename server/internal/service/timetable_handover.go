@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -252,21 +253,23 @@ func (s *TimetableService) ListAvailableTeachers(
 	subject := strings.TrimSpace(query.Subject)
 	baseSlotID := strings.TrimSpace(query.BaseSlotID)
 
+	ovRepo := s.getOverrideRepo()
 	if baseSlotID != "" {
-		baseSlot, err := s.ttRepo.FindSlotByID(ctx, baseSlotID)
+		baseSlot, err := ovRepo.FindSlotByID(ctx, baseSlotID)
 		if err != nil {
 			return nil, err
 		}
-		if baseSlot != nil {
-			if startTime == "" {
-				startTime = baseSlot.StartTime
-			}
-			if endTime == "" {
-				endTime = baseSlot.EndTime
-			}
-			if subject == "" {
-				subject = baseSlot.Subject
-			}
+		if baseSlot == nil || strings.TrimSpace(baseSlot.SchoolID) == "" || baseSlot.SchoolID != user.SchoolID {
+			return nil, apierror.NotFound("NOT_FOUND", "Base timetable slot not found")
+		}
+		if startTime == "" {
+			startTime = baseSlot.StartTime
+		}
+		if endTime == "" {
+			endTime = baseSlot.EndTime
+		}
+		if subject == "" {
+			subject = baseSlot.Subject
 		}
 	}
 
@@ -277,19 +280,19 @@ func (s *TimetableService) ListAvailableTeachers(
 		return nil, apierror.BadRequest("INVALID_TIME_RANGE", "endTime must be later than startTime")
 	}
 
-	teachers, err := s.ttRepo.ListSchoolTeachers(ctx, user.SchoolID)
+	teachers, err := ovRepo.ListSchoolTeachers(ctx, user.SchoolID)
 	if err != nil {
 		return nil, err
 	}
-	teacherSubjects, err := s.ttRepo.ListSchoolTeacherSubjects(ctx, user.SchoolID)
+	teacherSubjects, err := ovRepo.ListSchoolTeacherSubjects(ctx, user.SchoolID)
 	if err != nil {
 		return nil, err
 	}
-	baseSlots, err := s.ttRepo.ListSchoolDaySlots(ctx, user.SchoolID, dayOfWeek)
+	baseSlots, err := ovRepo.ListSchoolDaySlots(ctx, user.SchoolID, dayOfWeek)
 	if err != nil {
 		return nil, err
 	}
-	existingOverrides, err := s.ttRepo.ListSchoolDateOverrides(ctx, user.SchoolID, dateStr)
+	existingOverrides, err := ovRepo.ListSchoolDateOverrides(ctx, user.SchoolID, dateStr)
 	if err != nil {
 		return nil, err
 	}
@@ -372,7 +375,9 @@ func (s *TimetableService) GetTimetableOverrideHandoverPack(
 		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and admins can view handover packs")
 	}
 
-	ov, err := s.ttRepo.FindDateOverrideByID(ctx, strings.TrimSpace(overrideID))
+	ovRepo := s.getOverrideRepo()
+	clsAccess := s.getClassAccess()
+	ov, err := ovRepo.FindDateOverrideByID(ctx, strings.TrimSpace(overrideID))
 	if err != nil {
 		return nil, err
 	}
@@ -383,12 +388,12 @@ func (s *TimetableService) GetTimetableOverrideHandoverPack(
 		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this handover pack")
 	}
 
-	today, err := s.classRepo.GetSchoolTodayDate(ctx, user.SchoolID)
+	today, err := clsAccess.GetSchoolTodayDate(ctx, user.SchoolID)
 	if err != nil {
 		return nil, err
 	}
 
-	isPermanentOwner, err := s.classRepo.IsTeacherOfClass(ctx, user, ov.ClassID)
+	isPermanentOwner, err := clsAccess.IsTeacherOfClass(ctx, user, ov.ClassID)
 	if err != nil {
 		return nil, err
 	}
@@ -405,9 +410,16 @@ func (s *TimetableService) GetTimetableOverrideHandoverPack(
 
 	canAccessToday := isPermanentOwner || (isAssignedSubstitute && ov.OverrideDate == today)
 
-	// 1. 关联教案（显式关联或自动回退同班同学科最新教案）
+	// 1. 关联教案（显式关联或自动回退同班同学科最新教案，均强制校验学校、班级与创建者归属）
 	var lessonPlanSummary *HandoverLessonPlanSummary
-	if lp, isFallback, lpErr := s.ttRepo.FindLessonPlanForHandover(ctx, ov.SchoolID, ov.ClassID, ov.Subject, ov.LessonPlanID); lpErr == nil && lp != nil {
+	if lp, isFallback, lpErr := ovRepo.FindLessonPlanForHandover(ctx, repository.HandoverLessonPlanQuery{
+		SchoolID:             ov.SchoolID,
+		ClassID:              ov.ClassID,
+		Subject:              ov.Subject,
+		ExplicitLessonPlanID: ov.LessonPlanID,
+		BaseSlotID:           ov.BaseSlotID,
+		CreatedBy:            ov.CreatedBy,
+	}); lpErr == nil && lp != nil {
 		lessonPlanSummary = &HandoverLessonPlanSummary{
 			ID:              lp.ID,
 			Topic:           lp.Topic,
@@ -425,11 +437,11 @@ func (s *TimetableService) GetTimetableOverrideHandoverPack(
 	}
 
 	// 2. 脱敏学生花名册 + 当日请假摘要（严禁返回家长手机号或邮箱）
-	students, err := s.classRepo.ListClassStudents(ctx, ov.ClassID)
+	students, err := clsAccess.ListClassStudents(ctx, ov.ClassID)
 	if err != nil {
 		return nil, err
 	}
-	leavesByStudent, err := s.ttRepo.ListClassDateLeavesForHandover(ctx, ov.ClassID, ov.OverrideDate)
+	leavesByStudent, err := ovRepo.ListClassDateLeavesForHandover(ctx, ov.ClassID, ov.OverrideDate)
 	if err != nil {
 		return nil, err
 	}
@@ -454,7 +466,7 @@ func (s *TimetableService) GetTimetableOverrideHandoverPack(
 	}
 
 	// 3. 近期作业与未交统计
-	recentAssignments, err := s.ttRepo.ListClassRecentAssignmentsForHandover(ctx, ov.SchoolID, ov.ClassID, len(students), 5)
+	recentAssignments, err := ovRepo.ListClassRecentAssignmentsForHandover(ctx, ov.SchoolID, ov.ClassID, len(students), 5)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +496,11 @@ func (s *TimetableService) loadHandoverMistakesSummary(
 		KnowledgeGroups:  make([]ClassMistakeKnowledgeGroup, 0),
 		FrequentMistakes: make([]ClassFrequentMistakeItem, 0),
 	}
-	pool := s.ttRepo.Pool()
+	ovRepo := s.getOverrideRepo()
+	var pool *pgxpool.Pool
+	if ovRepo != nil {
+		pool = ovRepo.Pool()
+	}
 	if pool == nil {
 		return summary
 	}

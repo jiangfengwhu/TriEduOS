@@ -107,7 +107,7 @@ func TestPaperScanService_ExtractHeaderWithVisionOCR_BoundedValidated(t *testing
 			},
 		}
 
-		_, _, _, ok := svc.extractHeaderWithVisionOCR(context.Background(), "schools/s1/homework/huge.jpg", "image/jpeg")
+		_, _, _, ok := svc.extractHeaderWithVisionOCR(context.Background(), "schools/s1/homework/usr_t1/huge.jpg", "image/jpeg")
 		if ok {
 			t.Fatalf("expected ok=false for oversized image")
 		}
@@ -143,7 +143,7 @@ func TestPaperScanService_ExtractHeaderWithVisionOCR_BoundedValidated(t *testing
 			},
 		}
 
-		_, _, _, ok := svc.extractHeaderWithVisionOCR(context.Background(), "schools/s1/homework/spoofed.jpg", "image/jpeg")
+		_, _, _, ok := svc.extractHeaderWithVisionOCR(context.Background(), "schools/s1/homework/usr_t1/spoofed.jpg", "image/jpeg")
 		if ok {
 			t.Fatalf("expected ok=false for spoofed non-image payload")
 		}
@@ -158,7 +158,7 @@ func TestPaperScanService_ExtractHeaderWithVisionOCR_BoundedValidated(t *testing
 		if err != nil {
 			t.Fatalf("NewLocalStorage: %v", err)
 		}
-		key := "schools/s1/homework/scan01.png"
+		key := "schools/s1/homework/usr_t1/scan01.png"
 		if _, err := store.Put(context.Background(), key, pngBytes, "image/png", "scan01.png"); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
@@ -437,7 +437,7 @@ func TestPaperScanService_Async100PagesFastCreateAndBoundedConcurrency(t *testin
 	files := make([]PaperScanFileInput, 100)
 	for i := range 100 {
 		files[i] = PaperScanFileInput{
-			FileKey:     fmt.Sprintf("schools/sch_01/homework/page_%03d.jpg", i),
+			FileKey:     fmt.Sprintf("schools/sch_01/homework/usr_t1/page_%03d.jpg", i),
 			Filename:    fmt.Sprintf("page_%03d.jpg", i),
 			ContentType: "image/jpeg",
 		}
@@ -509,7 +509,7 @@ func TestPaperScanService_CircuitBreakerTripsAfterThreeConsecutiveFailures(t *te
 	files := make([]PaperScanFileInput, 20)
 	for i := range 20 {
 		files[i] = PaperScanFileInput{
-			FileKey:     fmt.Sprintf("schools/sch_01/homework/cb_%02d.jpg", i),
+			FileKey:     fmt.Sprintf("schools/sch_01/homework/usr_t1/cb_%02d.jpg", i),
 			Filename:    fmt.Sprintf("cb_%02d.jpg", i),
 			ContentType: "image/jpeg",
 		}
@@ -600,7 +600,7 @@ func TestPaperScanService_RecoverStaleProcessingBatchesAndGracefulShutdown(t *te
 
 	teacher := &auth.AuthUser{ID: "usr_t1", SchoolID: "sch_01", Role: "teacher"}
 	detail, err := svc.CreatePaperScanBatch(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
-		Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/slow.jpg", Filename: "slow.jpg", ContentType: "image/jpeg"}},
+		Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/usr_t1/slow.jpg", Filename: "slow.jpg", ContentType: "image/jpeg"}},
 	})
 	if err != nil {
 		t.Fatalf("CreatePaperScanBatch failed: %v", err)
@@ -672,7 +672,7 @@ func TestPaperScanService_AsyncGovernanceSlotLifecycleAndPanicSafety(t *testing.
 
 		var released atomic.Int64
 		detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
-			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/p1.jpg", Filename: "p1.jpg", ContentType: "image/jpeg"}},
+			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/usr_t1/p1.jpg", Filename: "p1.jpg", ContentType: "image/jpeg"}},
 		}, func() {
 			released.Add(1)
 		})
@@ -706,7 +706,7 @@ func TestPaperScanService_AsyncGovernanceSlotLifecycleAndPanicSafety(t *testing.
 
 		var released atomic.Int64
 		detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
-			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/p1.jpg", Filename: "p1.jpg", ContentType: "image/jpeg"}},
+			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/usr_t1/p1.jpg", Filename: "p1.jpg", ContentType: "image/jpeg"}},
 		}, func() {
 			released.Add(1)
 		})
@@ -760,7 +760,7 @@ func TestPaperScanService_AsyncGovernanceSlotLifecycleAndPanicSafety(t *testing.
 
 		var released atomic.Int64
 		detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
-			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/panic.jpg", Filename: "panic.jpg", ContentType: "image/jpeg"}},
+			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/usr_t1/panic.jpg", Filename: "panic.jpg", ContentType: "image/jpeg"}},
 		}, func() {
 			released.Add(1)
 		})
@@ -791,7 +791,7 @@ func TestPaperScanService_AsyncGovernanceSlotLifecycleAndPanicSafety(t *testing.
 
 		var released atomic.Int64
 		detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
-			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/closing.jpg", Filename: "closing.jpg", ContentType: "image/jpeg"}},
+			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/usr_t1/closing.jpg", Filename: "closing.jpg", ContentType: "image/jpeg"}},
 		}, func() {
 			released.Add(1)
 		})
@@ -850,7 +850,7 @@ func TestPaperScanService_CallMetaPropagationMeteringAndMaxTokens(t *testing.T) 
 		t.Fatalf("NewLocalStorage: %v", err)
 	}
 	pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
-	key := "schools/sch_01/homework/scan_meta.png"
+	key := "schools/sch_01/homework/usr_teacher_42/scan_meta.png"
 	if _, err := localStore.Put(context.Background(), key, pngBytes, "image/png", "scan_meta.png"); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -946,7 +946,7 @@ func TestPaperScanService_SchoolBYOKVisionRoutingWhenPlatformMock(t *testing.T) 
 		t.Fatalf("NewLocalStorage: %v", err)
 	}
 	pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
-	key := "schools/sch_byok/homework/byok_scan.png"
+	key := "schools/sch_byok/homework/usr_byok_t/byok_scan.png"
 	if _, err := localStore.Put(context.Background(), key, pngBytes, "image/png", "byok_scan.png"); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -1008,7 +1008,7 @@ func TestPaperScanService_DemoForceMockIsolation(t *testing.T) {
 		t.Fatalf("NewLocalStorage: %v", err)
 	}
 	pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
-	key := "schools/sch_demo/homework/demo_scan.png"
+	key := "schools/sch_demo/homework/usr_demo_t/demo_scan.png"
 	if _, err := localStore.Put(context.Background(), key, pngBytes, "image/png", "demo_scan.png"); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -1145,7 +1145,7 @@ func TestPaperScanService_LargeImageCompressionAndDecompressionBombGuard(t *test
 	if err != nil {
 		t.Fatalf("NewLocalStorage: %v", err)
 	}
-	key := "schools/sch_01/homework/large_scan.png"
+	key := "schools/sch_01/homework/usr_t1/large_scan.png"
 	if _, err := localStore.Put(context.Background(), key, largePNG, "image/png", "large_scan.png"); err != nil {
 		t.Fatalf("Put: %v", err)
 	}

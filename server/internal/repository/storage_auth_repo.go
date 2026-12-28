@@ -66,6 +66,7 @@ const (
 	AttachmentEntityAnnouncement     AttachmentEntityType = "announcement"
 	AttachmentEntityTextbookDocument AttachmentEntityType = "textbook_document"
 	AttachmentEntityLessonPlan       AttachmentEntityType = "lesson_plan"
+	AttachmentEntityPaperScanPage    AttachmentEntityType = "paper_scan_page"
 )
 
 type AttachmentBinding struct {
@@ -296,6 +297,44 @@ func (r *StorageAuthRepository) FindLessonPlanByAttachmentKey(ctx context.Contex
 	return &rec, nil
 }
 
+func buildIsSubstituteTeacherForLessonPlanTodaySQL() string {
+	return `SELECT EXISTS(
+			SELECT 1
+			FROM timetable_date_overrides tdo
+			JOIN lesson_plans lp
+			  ON lp.id = tdo.lesson_plan_id
+			 AND lp.school_id = tdo.school_id
+			 AND lp.deleted_at IS NULL
+			LEFT JOIN class_timetable_slots bs
+			  ON tdo.base_slot_id IS NOT NULL
+			 AND BTRIM(tdo.base_slot_id) <> ''
+			 AND bs.id = tdo.base_slot_id
+			 AND bs.school_id = tdo.school_id
+			 AND bs.class_id = tdo.class_id
+			LEFT JOIN users creator
+			  ON creator.id = tdo.created_by
+			 AND creator.school_id = tdo.school_id
+			WHERE tdo.school_id = $1
+			  AND tdo.teacher_user_id = $2
+			  AND tdo.override_type = 'substitute'
+			  AND tdo.lesson_plan_id = $3
+			  AND tdo.override_date = ` + SchoolTodayDateSQL("$1") + `
+			  AND BTRIM(COALESCE(tdo.created_by, '')) <> ''
+			  AND BTRIM(COALESCE(lp.teacher_user_id, '')) <> ''
+			  AND (lp.class_id IS NULL OR BTRIM(lp.class_id) = '' OR lp.class_id = tdo.class_id)
+			  AND (
+			    lp.teacher_user_id = tdo.created_by
+			    OR (
+			      creator.role = 'admin'
+			      AND (
+			        lp.class_id = tdo.class_id
+			        OR (bs.teacher_user_id IS NOT NULL AND BTRIM(bs.teacher_user_id) <> '' AND lp.teacher_user_id = bs.teacher_user_id)
+			      )
+			    )
+			  )
+		)`
+}
+
 // IsSubstituteTeacherForLessonPlanToday 判定教师在当日（或尚未过期的代课交接中）是否被指派为关联该教案的代课教师。
 func (r *StorageAuthRepository) IsSubstituteTeacherForLessonPlanToday(ctx context.Context, schoolID, teacherID, lessonPlanID string) (bool, error) {
 	if r == nil || r.pool == nil || schoolID == "" || teacherID == "" || lessonPlanID == "" {
@@ -304,15 +343,7 @@ func (r *StorageAuthRepository) IsSubstituteTeacherForLessonPlanToday(ctx contex
 	var allowed bool
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT EXISTS(
-			SELECT 1
-			FROM timetable_date_overrides tdo
-			WHERE tdo.school_id = $1
-			  AND tdo.teacher_user_id = $2
-			  AND tdo.override_type = 'substitute'
-			  AND tdo.lesson_plan_id = $3
-			  AND tdo.override_date = `+SchoolTodayDateSQL("$1")+`
-		)`,
+		buildIsSubstituteTeacherForLessonPlanTodaySQL(),
 		schoolID, teacherID, lessonPlanID,
 	).Scan(&allowed)
 	if err != nil {
@@ -420,6 +451,11 @@ func (r *StorageAuthRepository) FindAttachmentBindingsByKey(ctx context.Context,
 		       ) AS elem(val)
 		       WHERE elem.val = $1
 		     )
+		   UNION ALL
+		   SELECT 'paper_scan_page' AS entity_type, psp.id AS entity_id, psb.teacher_user_id AS owner_user_id, psb.school_id, psp.created_at AS sort_ts
+		   FROM paper_scan_pages psp
+		   JOIN paper_scan_batches psb ON psb.id = psp.batch_id
+		   WHERE psp.file_key = $1
 		 ) AS bindings
 		 ORDER BY sort_ts ASC NULLS LAST, entity_type ASC, entity_id ASC`,
 		key,

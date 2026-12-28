@@ -25,12 +25,39 @@ type timetableOverrideClassStudentLookup interface {
 	ListClassStudents(ctx context.Context, classID string) ([]repository.ClassStudentSummary, error)
 }
 
+type timetableOverrideRepo interface {
+	FindSlotByID(ctx context.Context, slotID string) (*repository.TimetableSlot, error)
+	ListSchoolDaySlots(ctx context.Context, schoolID, dayOfWeek string) ([]repository.TimetableSlot, error)
+	ListSchoolDateOverrides(ctx context.Context, schoolID, overrideDate string) ([]repository.TimetableDateOverride, error)
+	ValidateSchoolLessonPlan(ctx context.Context, in repository.LessonPlanOverrideValidationInput) (bool, error)
+	CreateDateOverride(ctx context.Context, in repository.TimetableDateOverrideInsert, now time.Time) (*repository.TimetableDateOverride, error)
+	ListSchoolTeachers(ctx context.Context, schoolID string) ([]repository.SchoolTeacherOption, error)
+	ListSchoolTeacherSubjects(ctx context.Context, schoolID string) (map[string][]string, error)
+	FindDateOverrideByID(ctx context.Context, overrideID string) (*repository.TimetableDateOverride, error)
+	FindLessonPlanForHandover(ctx context.Context, q repository.HandoverLessonPlanQuery) (*repository.LessonPlanItem, bool, error)
+	ListClassDateLeavesForHandover(ctx context.Context, classID, dateStr string) (map[string]repository.HandoverStudentLeaveInfo, error)
+	ListClassRecentAssignmentsForHandover(ctx context.Context, schoolID, classID string, totalStudents, limit int) ([]repository.HandoverAssignmentRow, error)
+	ListValidSchoolTeacherIDs(ctx context.Context, schoolID string, teacherIDs []string) ([]string, error)
+	ListSchoolClassIDs(ctx context.Context, schoolID string, classIDs []string) ([]string, error)
+	ListOwnedClassIDs(ctx context.Context, teacherID string, classIDs []string) ([]string, error)
+	Pool() *pgxpool.Pool
+}
+
+type timetableHandoverClassAccess interface {
+	ListTeacherClassRoles(ctx context.Context, user *auth.AuthUser, classIDs []string) (map[string]string, error)
+	GetSchoolTodayDate(ctx context.Context, schoolID string) (string, error)
+	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+	ListClassStudents(ctx context.Context, classID string) ([]repository.ClassStudentSummary, error)
+}
+
 type timetableOverrideNotificationDispatcher func(ctx context.Context, pool *pgxpool.Pool, items []repository.NotificationInput) error
 
 // TimetableService manages class and school weekly timetables with 3D conflict detection.
 type TimetableService struct {
 	ttRepo           *repository.TimetableRepository
+	overrideRepo     timetableOverrideRepo
 	classRepo        *repository.ClassRepository
+	classAccess      timetableHandoverClassAccess
 	attRepo          timetableOverrideParentLookup
 	studentLookup    timetableOverrideClassStudentLookup
 	notifyDispatcher timetableOverrideNotificationDispatcher
@@ -40,12 +67,20 @@ type TimetableService struct {
 
 func NewTimetableService(ttRepo *repository.TimetableRepository, classRepo *repository.ClassRepository) *TimetableService {
 	var stuLookup timetableOverrideClassStudentLookup
+	var clsAccess timetableHandoverClassAccess
 	if classRepo != nil {
 		stuLookup = classRepo
+		clsAccess = classRepo
+	}
+	var ovRepo timetableOverrideRepo
+	if ttRepo != nil {
+		ovRepo = ttRepo
 	}
 	return &TimetableService{
 		ttRepo:        ttRepo,
+		overrideRepo:  ovRepo,
 		classRepo:     classRepo,
+		classAccess:   clsAccess,
 		studentLookup: stuLookup,
 		notifyDispatcher: func(ctx context.Context, pool *pgxpool.Pool, items []repository.NotificationInput) error {
 			repository.DispatchNotifications(ctx, pool, items)
@@ -54,6 +89,26 @@ func NewTimetableService(ttRepo *repository.TimetableRepository, classRepo *repo
 		asyncNotify: true,
 		now:         func() time.Time { return time.Now().UTC() },
 	}
+}
+
+func (s *TimetableService) getOverrideRepo() timetableOverrideRepo {
+	if s != nil && s.overrideRepo != nil {
+		return s.overrideRepo
+	}
+	if s != nil && s.ttRepo != nil {
+		return s.ttRepo
+	}
+	return nil
+}
+
+func (s *TimetableService) getClassAccess() timetableHandoverClassAccess {
+	if s != nil && s.classAccess != nil {
+		return s.classAccess
+	}
+	if s != nil && s.classRepo != nil {
+		return s.classRepo
+	}
+	return nil
 }
 
 func (s *TimetableService) SetAttendanceRepository(attRepo *repository.AttendanceRepository) {
@@ -195,8 +250,8 @@ func (s *TimetableService) ensureTeacherOwnsClasses(ctx context.Context, user *a
 	}
 
 	// 优先使用统一班级角色批量查询与分级权限矩阵校验；若测试中未注入 classRepo 则回退到仓储查询。
-	if s.classRepo != nil {
-		roles, err := s.classRepo.ListTeacherClassRoles(ctx, user, uniqueIDs)
+	if clsAccess := s.getClassAccess(); clsAccess != nil {
+		roles, err := clsAccess.ListTeacherClassRoles(ctx, user, uniqueIDs)
 		if err != nil {
 			return err
 		}
@@ -212,8 +267,9 @@ func (s *TimetableService) ensureTeacherOwnsClasses(ctx context.Context, user *a
 		return nil
 	}
 
+	ovRepo := s.getOverrideRepo()
 	if user.Role == "admin" {
-		schoolClassIDs, err := s.ttRepo.ListSchoolClassIDs(ctx, user.SchoolID, uniqueIDs)
+		schoolClassIDs, err := ovRepo.ListSchoolClassIDs(ctx, user.SchoolID, uniqueIDs)
 		if err != nil {
 			return err
 		}
@@ -222,7 +278,7 @@ func (s *TimetableService) ensureTeacherOwnsClasses(ctx context.Context, user *a
 		}
 		return nil
 	}
-	ownedIDs, err := s.ttRepo.ListOwnedClassIDs(ctx, user.ID, uniqueIDs)
+	ownedIDs, err := ovRepo.ListOwnedClassIDs(ctx, user.ID, uniqueIDs)
 	if err != nil {
 		return err
 	}
@@ -240,7 +296,7 @@ func (s *TimetableService) ensureValidSchoolTeachers(ctx context.Context, user *
 	if user == nil || strings.TrimSpace(user.SchoolID) == "" {
 		return apierror.Forbidden("FORBIDDEN", "Selected teacher does not belong to your school or is not a teacher/admin")
 	}
-	validIDs, err := s.ttRepo.ListValidSchoolTeacherIDs(ctx, user.SchoolID, uniqueIDs)
+	validIDs, err := s.getOverrideRepo().ListValidSchoolTeacherIDs(ctx, user.SchoolID, uniqueIDs)
 	if err != nil {
 		return err
 	}
@@ -669,12 +725,13 @@ func (s *TimetableService) CreateTimetableDateOverride(
 
 	var baseSlot *repository.TimetableSlot
 	var baseSlotIDPtr *string
+	ovRepo := s.getOverrideRepo()
 	if trimmedBase := strings.TrimSpace(input.BaseSlotID); trimmedBase != "" {
-		found, err := s.ttRepo.FindSlotByID(ctx, trimmedBase)
+		found, err := ovRepo.FindSlotByID(ctx, trimmedBase)
 		if err != nil {
 			return nil, err
 		}
-		if found == nil || found.ClassID != classID {
+		if found == nil || found.ClassID != classID || found.SchoolID != user.SchoolID {
 			return nil, apierror.NotFound("NOT_FOUND", "Base timetable slot not found in this class")
 		}
 		baseSlot = found
@@ -732,11 +789,11 @@ func (s *TimetableService) CreateTimetableDateOverride(
 		// 1) Base weekly slots for that dayOfWeek, excluding any base slot already overridden/cancelled on overrideDate
 		//    and excluding the base slot currently being overridden.
 		// 2) All existing non-cancelled overrides on overrideDate.
-		baseSlots, err := s.ttRepo.ListSchoolDaySlots(ctx, user.SchoolID, dayOfWeek)
+		baseSlots, err := ovRepo.ListSchoolDaySlots(ctx, user.SchoolID, dayOfWeek)
 		if err != nil {
 			return nil, err
 		}
-		existingOverrides, err := s.ttRepo.ListSchoolDateOverrides(ctx, user.SchoolID, overrideDate)
+		existingOverrides, err := ovRepo.ListSchoolDateOverrides(ctx, user.SchoolID, overrideDate)
 		if err != nil {
 			return nil, err
 		}
@@ -796,14 +853,26 @@ func (s *TimetableService) CreateTimetableDateOverride(
 		}
 	}
 
+	baseTeacherID := ""
+	if baseSlot != nil {
+		baseTeacherID = strings.TrimSpace(baseSlot.TeacherUserID)
+	}
+
 	var lessonPlanPtr *string
 	if trimmedLP := strings.TrimSpace(input.LessonPlanID); trimmedLP != "" {
-		validLP, err := s.ttRepo.ValidateSchoolLessonPlan(ctx, user.SchoolID, trimmedLP)
+		validLP, err := ovRepo.ValidateSchoolLessonPlan(ctx, repository.LessonPlanOverrideValidationInput{
+			SchoolID:          user.SchoolID,
+			ClassID:           classID,
+			LessonPlanID:      trimmedLP,
+			ActorUserID:       user.ID,
+			ActorRole:         user.Role,
+			BaseSlotTeacherID: baseTeacherID,
+		})
 		if err != nil {
 			return nil, err
 		}
 		if !validLP {
-			return nil, apierror.BadRequest("INVALID_LESSON_PLAN", "Selected lesson plan does not exist in your school")
+			return nil, apierror.Forbidden("FORBIDDEN", "Selected lesson plan is not available for this timetable override")
 		}
 		lessonPlanPtr = &trimmedLP
 	}
@@ -817,7 +886,7 @@ func (s *TimetableService) CreateTimetableDateOverride(
 		teacherPtr = &teacherUserID
 	}
 
-	created, err := s.ttRepo.CreateDateOverride(ctx, repository.TimetableDateOverrideInsert{
+	created, err := ovRepo.CreateDateOverride(ctx, repository.TimetableDateOverrideInsert{
 		ID:            auth.NewID("tov", 10),
 		SchoolID:      user.SchoolID,
 		ClassID:       classID,
@@ -837,10 +906,6 @@ func (s *TimetableService) CreateTimetableDateOverride(
 	}, s.now())
 	if err != nil {
 		return nil, err
-	}
-	baseTeacherID := ""
-	if baseSlot != nil {
-		baseTeacherID = strings.TrimSpace(baseSlot.TeacherUserID)
 	}
 	s.dispatchTimetableOverrideNotifications(ctx, user.SchoolID, user.ID, baseTeacherID, created, false)
 	return created, nil
