@@ -468,6 +468,81 @@ describe("共享家校消息 Hook 与气泡/语音输入组件", () => {
       });
       expect(mockToastSuccess).toHaveBeenCalledWith("已撤回消息");
     });
+
+    it("撤回消息支持二次确认拦截，且在重置、切换会话与卸载时统一释放 previewUrl", async () => {
+      mockRecallMessageApi.mockResolvedValue({ ok: true });
+      const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+      const confirmSpy = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+      const initialVoiceMsg = makeMessage({ id: "msg-confirm-1", body: "待撤回" });
+      const actionsRef: { current: UseHomeSchoolMessageActionsResult | null } = { current: null };
+
+      function Harness({ threadKey }: { threadKey: string | null }) {
+        const [, setMessages] = useState<HomeSchoolThreadMessage[]>([initialVoiceMsg]);
+        actionsRef.current = useHomeSchoolMessageActions({
+          threadKey,
+          currentUserId: "teacher-1",
+          guardWrite: () => true,
+          setMessages,
+          sendVoiceMessage: vi.fn(),
+          confirmRecall: confirmSpy,
+        });
+        return createElement("div", null, threadKey ?? "none");
+      }
+
+      try {
+        await act(async () => {
+          root?.render(createElement(Harness, { threadKey: "stu-1:parent-1" }));
+        });
+
+        // 用户取消二次确认时不调用撤回接口
+        await act(async () => {
+          await actionsRef.current?.handleRecallMessage("msg-confirm-1");
+        });
+        expect(confirmSpy).toHaveBeenCalledTimes(1);
+        expect(mockRecallMessageApi).not.toHaveBeenCalled();
+
+        // 用户确认后再调用撤回接口
+        await act(async () => {
+          await actionsRef.current?.handleRecallMessage("msg-confirm-1");
+        });
+        expect(confirmSpy).toHaveBeenCalledTimes(2);
+        expect(mockRecallMessageApi).toHaveBeenCalledWith("msg-confirm-1");
+
+        // resetVoiceComposer 释放 previewUrl
+        const v1 = makeVoicePayload("v1.webm");
+        await act(async () => {
+          actionsRef.current?.setRecordedVoice(v1);
+        });
+        await act(async () => {
+          actionsRef.current?.resetVoiceComposer();
+        });
+        expect(revokeSpy).toHaveBeenCalledWith(v1.previewUrl);
+
+        // 切换 threadKey 释放 previewUrl
+        const v2 = makeVoicePayload("v2.webm");
+        await act(async () => {
+          actionsRef.current?.setRecordedVoice(v2);
+        });
+        await act(async () => {
+          root?.render(createElement(Harness, { threadKey: "stu-2:parent-2" }));
+        });
+        expect(revokeSpy).toHaveBeenCalledWith(v2.previewUrl);
+
+        // 卸载释放 previewUrl
+        const v3 = makeVoicePayload("v3.webm");
+        await act(async () => {
+          actionsRef.current?.setRecordedVoice(v3);
+        });
+        await act(async () => {
+          root?.unmount();
+          root = null;
+        });
+        expect(revokeSpy).toHaveBeenCalledWith(v3.previewUrl);
+      } finally {
+        revokeSpy.mockRestore();
+      }
+    });
   });
 
   describe("2. MessageTimelineBubbleList：双端气泡、语音条与撤回态统一渲染", () => {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Pause, Play, Volume2 } from "lucide-react";
+import { AlertCircle, Pause, Play, RotateCcw, Volume2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { Locale } from "../../../shared/types";
@@ -51,6 +51,7 @@ export function VoiceAudioBubble({
   );
   const [rateIndex, setRateIndex] = useState(0);
   const [hasError, setHasError] = useState(false);
+  const [retrying, setRetrying] = useState(false);
 
   const isEn = locale === "en";
   const playbackRate = PLAYBACK_RATES[rateIndex];
@@ -86,6 +87,24 @@ export function VoiceAudioBubble({
     } catch {
       setPlaying(false);
       setHasError(true);
+    }
+  };
+
+  const handleRetryPlay = async () => {
+    const audio = audioRef.current;
+    if (!audio || retrying) return;
+    setRetrying(true);
+    setHasError(false);
+    try {
+      audio.load();
+      audio.playbackRate = playbackRate;
+      await audio.play();
+      setPlaying(true);
+    } catch {
+      setPlaying(false);
+      setHasError(true);
+    } finally {
+      setRetrying(false);
     }
   };
 
@@ -145,11 +164,25 @@ export function VoiceAudioBubble({
 
       {hasError ? (
         <div
-          className="flex items-center gap-1.5 text-xs text-ink-muted"
+          className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted"
           data-testid={`${testId}-error`}
         >
-          <AlertCircle className="size-3.5 text-red" />
-          <span>{isEn ? "Voice message unavailable" : "语音暂不可播放（可能已撤回或失效）"}</span>
+          <div className="flex items-center gap-1.5">
+            <AlertCircle className="size-3.5 shrink-0 text-red" />
+            <span>{isEn ? "Voice message unavailable" : "语音暂不可播放（可能已撤回或失效）"}</span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={retrying}
+            onClick={() => void handleRetryPlay()}
+            className="h-6 gap-1 px-2 text-xs"
+            data-testid={`${testId}-retry-btn`}
+          >
+            <RotateCcw className={cn("size-3", retrying && "animate-spin")} />
+            <span>{isEn ? "Retry" : "重试播放"}</span>
+          </Button>
         </div>
       ) : (
         <div className="flex items-center gap-2">

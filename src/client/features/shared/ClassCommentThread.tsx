@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -12,9 +13,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { ClassCommentItem, ClassCommentListResponse, ClassCommentTargetType } from "@shared/types";
+import type { ClassCommentItem, ClassCommentTargetType } from "@shared/types";
 import { updateAnnouncement } from "@/api";
 import {
+  type ClassCommentListParams,
   createAnnouncementCommentApi,
   createAssignmentCommentApi,
   createClassQACommentApi,
@@ -25,6 +27,7 @@ import {
   listClassQACommentsApi,
   listSubmissionCommentsApi,
   MAX_CLASS_COMMENT_CHARS,
+  type PaginatedClassCommentListResponse,
   setAssignmentCommentsSettingApi,
   updateClassCommentApi,
   validateClassCommentDraft,
@@ -74,19 +77,40 @@ function formatCommentTime(iso: string): string {
   });
 }
 
+const DEFAULT_COMMENT_PAGE_SIZE = 50;
+
+function mergeCommentsOrdered(
+  existing: ClassCommentItem[],
+  incoming: ClassCommentItem[],
+): ClassCommentItem[] {
+  const byId = new Map<string, ClassCommentItem>();
+  for (const item of existing) {
+    byId.set(item.id, item);
+  }
+  for (const item of incoming) {
+    byId.set(item.id, item);
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+    const cmp = a.createdAt.localeCompare(b.createdAt);
+    return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+  });
+}
+
 async function fetchCommentsByTarget(
   targetType: ClassCommentTargetType,
   targetId: string,
-): Promise<ClassCommentListResponse> {
+  params?: ClassCommentListParams,
+): Promise<PaginatedClassCommentListResponse> {
   switch (targetType) {
     case "assignment":
-      return listAssignmentCommentsApi(targetId);
+      return listAssignmentCommentsApi(targetId, params);
     case "submission":
-      return listSubmissionCommentsApi(targetId);
+      return listSubmissionCommentsApi(targetId, params);
     case "announcement":
-      return listAnnouncementCommentsApi(targetId);
+      return listAnnouncementCommentsApi(targetId, params);
     case "class_qa":
-      return listClassQACommentsApi(targetId);
+      return listClassQACommentsApi(targetId, params);
   }
 }
 
@@ -134,15 +158,22 @@ export function ClassCommentThread({
 }: ClassCommentThreadProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [comments, setComments] = useState<ClassCommentItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextBefore, setNextBefore] = useState<string | null>(null);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [allowComments, setAllowComments] = useState(initialAllowComments);
   const [canPost, setCanPost] = useState(variant !== "parent" || targetType === "announcement");
   const [canManage, setCanManage] = useState(variant === "teacher");
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState<ClassCommentItem | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [togglingSetting, setTogglingSetting] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     setAllowComments(initialAllowComments);
@@ -151,26 +182,80 @@ export function ClassCommentThread({
   useEffect(() => {
     setDraft("");
     setReplyTo(null);
+    setPendingDeleteId(null);
     setComments([]);
+    setHasMore(false);
+    setNextBefore(null);
+    setTotalCount(null);
+    setLoadError(null);
     setLoadedOnce(false);
   }, [targetId, targetType]);
 
   const loadComments = useCallback(async () => {
     if (!targetId) return;
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await fetchCommentsByTarget(targetType, targetId);
-      setComments(res.comments ?? []);
+      const res = await fetchCommentsByTarget(targetType, targetId, {
+        limit: DEFAULT_COMMENT_PAGE_SIZE,
+      });
+      const fetched = res.comments ?? [];
+      setComments(fetched);
+      setHasMore(Boolean(res.hasMore));
+      setNextBefore(res.nextBefore ?? null);
+      setTotalCount(typeof res.total === "number" ? res.total : fetched.length);
       setAllowComments(res.allowComments);
       setCanPost(res.canPost);
       setCanManage(res.canManage);
       setLoadedOnce(true);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "加载评论失败");
+      const message = err instanceof Error ? err.message : "加载评论失败";
+      setLoadError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }
   }, [targetId, targetType]);
+
+  const handleLoadEarlier = useCallback(async () => {
+    if (!targetId || loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const nonPinnedCount = comments.filter((c) => !c.isPinned).length;
+      const res = await fetchCommentsByTarget(targetType, targetId, {
+        limit: DEFAULT_COMMENT_PAGE_SIZE,
+        before: nextBefore ?? undefined,
+        offset: nextBefore ? undefined : nonPinnedCount,
+      });
+      const fetched = res.comments ?? [];
+      setComments((prev) => mergeCommentsOrdered(prev, fetched));
+      setHasMore(Boolean(res.hasMore));
+      setNextBefore(res.nextBefore ?? null);
+      if (typeof res.total === "number") {
+        setTotalCount(res.total);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载更早评论失败");
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [comments, hasMore, loadingMore, nextBefore, targetId, targetType]);
+
+  const handleSelectReply = useCallback((item: ClassCommentItem) => {
+    setReplyTo(item);
+    const focusInput = () => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      if (typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    };
+    focusInput();
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(focusInput);
+    }
+  }, []);
 
   useEffect(() => {
     if (!expanded) return;
@@ -222,7 +307,9 @@ export function ClassCommentThread({
         validated.text,
         replyTo?.id ?? null,
       );
-      setComments((prev) => [...prev, res.comment]);
+      setComments((prev) => mergeCommentsOrdered(prev, [res.comment]));
+      setTotalCount((prev) => (prev === null ? null : prev + 1));
+      setLoadError(null);
       setDraft("");
       setReplyTo(null);
       toast.success(isPrivate ? "已发送私密留言" : "评论已发布");
@@ -266,6 +353,8 @@ export function ClassCommentThread({
     try {
       await deleteClassCommentApi(item.id);
       setComments((prev) => prev.filter((c) => c.id !== item.id));
+      setTotalCount((prev) => (prev === null ? null : Math.max(0, prev - 1)));
+      setPendingDeleteId((prev) => (prev === item.id ? null : prev));
       toast.success("评论已移除");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "删除评论失败");
@@ -316,7 +405,7 @@ export function ClassCommentThread({
           ) : null}
           {loadedOnce ? (
             <Badge variant="secondary" className="text-xs">
-              {comments.length} 条
+              {totalCount ?? comments.length} 条
             </Badge>
           ) : null}
           {!allowComments && targetType !== "submission" && targetType !== "class_qa" ? (
@@ -391,6 +480,28 @@ export function ClassCommentThread({
           {/* 评论列表 */}
           {loading && !loadedOnce ? (
             <p className="py-3 text-center text-xs text-ink-muted">正在加载讨论记录...</p>
+          ) : loadError && comments.length === 0 ? (
+            <div
+              data-testid={`${tid}-error`}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red/30 bg-red/5 px-3 py-2.5 text-xs text-red"
+            >
+              <div className="flex items-center gap-1.5">
+                <AlertCircle className="size-3.5 shrink-0" />
+                <span>评论加载失败：{loadError}</span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid={`${tid}-retry`}
+                disabled={loading}
+                onClick={() => void loadComments()}
+                className="h-7 gap-1 px-2 text-xs"
+              >
+                <RefreshCw className={`size-3 ${loading ? "animate-spin" : ""}`} />
+                <span>重试</span>
+              </Button>
+            </div>
           ) : comments.length === 0 ? (
             <p className="py-3 text-center text-xs text-ink-muted">
               {emptyHint ??
@@ -400,6 +511,21 @@ export function ClassCommentThread({
             </p>
           ) : (
             <div className="space-y-2.5" data-testid={`${tid}-list`}>
+              {hasMore ? (
+                <div className="flex justify-center">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={loadingMore}
+                    data-testid={`${tid}-load-more`}
+                    onClick={() => void handleLoadEarlier()}
+                    className="h-7 text-xs"
+                  >
+                    {loadingMore ? "正在加载更早评论..." : "加载更早评论"}
+                  </Button>
+                </div>
+              ) : null}
               {comments.map((item) => {
                 const parent = item.parentCommentId ? commentById.get(item.parentCommentId) : null;
                 const isTeacherSide = item.authorRole === "teacher" || item.authorRole === "admin";
@@ -448,7 +574,8 @@ export function ClassCommentThread({
                             size="sm"
                             variant="ghost"
                             className="h-7 px-2 text-xs text-ink-muted"
-                            onClick={() => setReplyTo(item)}
+                            data-testid={`comment-reply-${item.id}`}
+                            onClick={() => handleSelectReply(item)}
                           >
                             <Reply className="size-3" />
                             <span>回复</span>
@@ -481,17 +608,42 @@ export function ClassCommentThread({
                           </>
                         ) : null}
                         {item.canDelete ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2 text-xs text-red"
-                            data-testid={`comment-delete-${item.id}`}
-                            aria-label="删除评论"
-                            onClick={() => void handleDelete(item)}
-                          >
-                            <Trash2 className="size-3" />
-                          </Button>
+                          pendingDeleteId === item.id ? (
+                            <span className="inline-flex items-center gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                className="h-7 px-2 text-xs"
+                                data-testid={`comment-delete-confirm-${item.id}`}
+                                onClick={() => void handleDelete(item)}
+                              >
+                                确认删除
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-1.5 text-xs text-ink-muted"
+                                data-testid={`comment-delete-cancel-${item.id}`}
+                                onClick={() => setPendingDeleteId(null)}
+                              >
+                                取消
+                              </Button>
+                            </span>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-xs text-red"
+                              data-testid={`comment-delete-${item.id}`}
+                              aria-label="删除评论"
+                              onClick={() => setPendingDeleteId(item.id)}
+                            >
+                              <Trash2 className="size-3" />
+                            </Button>
+                          )
                         ) : null}
                       </div>
                     </div>
@@ -548,6 +700,7 @@ export function ClassCommentThread({
               ) : null}
 
               <Textarea
+                ref={inputRef}
                 rows={2}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
