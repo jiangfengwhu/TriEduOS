@@ -1,5 +1,17 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
+  Component,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import {
+  AlertTriangle,
   ArrowLeft,
   BellRing,
   BookOpenCheck,
@@ -127,6 +139,7 @@ import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
@@ -226,6 +239,220 @@ const DEFAULT_RUBRIC_ITEMS: AssignmentRubricItem[] = [
   { criterion: "解题思路与步骤完整度", maxPoints: 50, description: "逻辑清晰、步骤规范" },
   { criterion: "计算准确与规范作答", maxPoints: 50, description: "结果正确、书写工整" },
 ];
+
+export function formatGradingVersionTriggerLabel(triggerEvent: string): string {
+  switch (triggerEvent) {
+    case "return":
+      return "退回订正快照";
+    case "resubmit":
+      return "订正重交";
+    case "submit":
+      return "提交记录";
+    case "current":
+      return "当前版本";
+    case "regrade_snapshot":
+      return "重评快照";
+    default:
+      return "历史版本";
+  }
+}
+
+export interface GradingContentErrorBoundaryProps {
+  /** 随答卷或版本切换变化的重置键，避免错误态跨答卷残留 */
+  resetKey: string;
+  /** 渲染异常时安全回退展示的原始纯文本 */
+  fallbackText: string;
+  /** 紧凑模式（用于客观题行内答案等窄区域） */
+  compact?: boolean;
+  className?: string;
+  children: ReactNode;
+}
+
+interface GradingContentErrorBoundaryState {
+  hasError: boolean;
+}
+
+/**
+ * 教师批改工作台局部错误边界：
+ * 隔离 RichMarkdownMath 异步分包或互动教具外层渲染异常，安全回退至纯文本并保留完整打分流程。
+ */
+export class GradingContentErrorBoundary extends Component<
+  GradingContentErrorBoundaryProps,
+  GradingContentErrorBoundaryState
+> {
+  override state: GradingContentErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): GradingContentErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  override componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error("[GradingContentErrorBoundary]", error, info.componentStack);
+  }
+
+  override componentDidUpdate(prevProps: GradingContentErrorBoundaryProps): void {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  private handleRetry = (): void => {
+    this.setState({ hasError: false });
+  };
+
+  override render() {
+    if (this.state.hasError) {
+      if (this.props.compact) {
+        return (
+          <div
+            role="status"
+            data-testid="grading-content-error-fallback"
+            className={`space-y-1 text-right ${this.props.className ?? ""}`}
+          >
+            <div className="inline-flex items-center gap-1 text-xs text-ink-muted">
+              <AlertTriangle className="size-3 shrink-0 text-red" aria-hidden="true" />
+              <span>已降级纯文本</span>
+            </div>
+            <div
+              data-testid="grading-content-fallback-text"
+              className="whitespace-pre-wrap break-words font-mono text-xs font-medium text-ink"
+            >
+              {this.props.fallbackText}
+            </div>
+          </div>
+        );
+      }
+
+      return (
+        <div
+          role="status"
+          data-testid="grading-content-error-fallback"
+          className={`space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3.5 ${this.props.className ?? ""}`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+            <span className="flex items-center gap-1.5 font-medium text-ink">
+              <AlertTriangle className="size-3.5 shrink-0 text-red" aria-hidden="true" />
+              <span>富文本或互动教具渲染异常，已自动回退为纯文本展示，不影响继续批改。</span>
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={this.handleRetry}
+            >
+              <RotateCcw className="size-3" />
+              <span>重试渲染</span>
+            </Button>
+          </div>
+          <div
+            data-testid="grading-content-fallback-text"
+            className="whitespace-pre-wrap break-words text-sm leading-7 text-ink"
+          >
+            {this.props.fallbackText}
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
+export interface GradingSubmissionRichBodyProps {
+  content?: string | null;
+  subject?: string;
+  resetKey: string;
+  emptyText: string;
+  className?: string;
+  testId?: string;
+}
+
+export function GradingSubmissionRichBody({
+  content,
+  subject,
+  resetKey,
+  emptyText,
+  className = "text-base leading-7 text-ink",
+  testId = "grading-submission-rich-content",
+}: GradingSubmissionRichBodyProps) {
+  if (!content?.trim()) {
+    return (
+      <div className="whitespace-pre-wrap font-hand text-base leading-7 text-ink">
+        {emptyText}
+      </div>
+    );
+  }
+
+  return (
+    <GradingContentErrorBoundary resetKey={resetKey} fallbackText={content}>
+      <div data-testid={testId}>
+        <SubjectToolContentRenderer
+          content={content}
+          subject={subject}
+          mode="readonly"
+          className={className}
+        />
+      </div>
+    </GradingContentErrorBoundary>
+  );
+}
+
+export interface GradingQuizAnswersDetailProps {
+  answers?: SubmissionItem["quizAnswers"];
+  resetKeyPrefix: string;
+  title?: string;
+  compactHeader?: boolean;
+}
+
+export function GradingQuizAnswersDetail({
+  answers,
+  resetKeyPrefix,
+  title = "客观题作答明细",
+  compactHeader = false,
+}: GradingQuizAnswersDetailProps) {
+  if (!answers || answers.length === 0) return null;
+
+  return (
+    <Paper
+      stock="slip"
+      edge="cut"
+      tilt={false}
+      seed={`obj-answers-${resetKeyPrefix}`}
+      className="space-y-2 p-3.5"
+    >
+      <p className={compactHeader ? "font-hand text-xs font-bold text-ink" : "font-hand text-sm font-bold text-ink"}>
+        {title}
+      </p>
+      {answers.map((qa, i) => (
+        <div
+          key={qa.questionId}
+          data-testid={`grading-quiz-answer-${qa.questionId}`}
+          className="flex items-start justify-between gap-3 text-xs"
+        >
+          <span className="shrink-0 pt-0.5 text-ink-muted">第 {i + 1} 题</span>
+          <div className="min-w-0 text-right">
+            {qa.answer?.trim() ? (
+              <GradingContentErrorBoundary
+                resetKey={`${resetKeyPrefix}-${qa.questionId}-${qa.answer}`}
+                fallbackText={qa.answer}
+                compact
+              >
+                <RichMarkdownMath
+                  content={qa.answer}
+                  compact
+                  className="font-medium text-ink"
+                />
+              </GradingContentErrorBoundary>
+            ) : (
+              <span className="text-ink-muted">（未作答）</span>
+            )}
+          </div>
+        </div>
+      ))}
+    </Paper>
+  );
+}
 
 export function buildDefaultAssignmentDueAt(now = new Date()): string {
   const target = new Date(now.getTime() + 3 * 86400_000);
@@ -1391,6 +1618,7 @@ export function TeacherAssignmentsView({
   const [commentTemplates, setCommentTemplates] = useState<TeacherCommentTemplate[]>([]);
   const [versions, setVersions] = useState<SubmissionVersionItem[]>([]);
   const [versionsOpen, setVersionsOpen] = useState(false);
+  const [expandedVersionIds, setExpandedVersionIds] = useState<Record<string, boolean>>({});
   const [releaseDialogOpen, setReleaseDialogOpen] = useState(false);
   const [returnDialogOpen, setReturnDialogOpen] = useState(false);
   const [returnReason, setReturnReason] = useState("请补充关键推导步骤后重新提交。");
@@ -1438,6 +1666,7 @@ export function TeacherAssignmentsView({
       setLoadingSubs(true);
       setVersions([]);
       setVersionsOpen(false);
+      setExpandedVersionIds({});
       if (targetStudentId) {
         setSubFilter("all");
       }
@@ -1513,6 +1742,7 @@ export function TeacherAssignmentsView({
     setActiveSubId(sub.id);
     setVersions([]);
     setVersionsOpen(false);
+    setExpandedVersionIds({});
   }, []);
 
   const handleSubmissionGraded = useCallback(
@@ -1895,21 +2125,19 @@ export function TeacherAssignmentsView({
 
             <Separator />
 
-            <div className="whitespace-pre-wrap font-hand text-base leading-7 text-ink">
-              {activeSubmission.content || "（该生未填写文字作答，请查看客观题或附件）"}
-            </div>
+            <GradingSubmissionRichBody
+              content={activeSubmission.content}
+              subject={activeClass?.subject}
+              resetKey={`submission-${activeSubmission.id}-${activeSubmission.content ?? ""}`}
+              emptyText="（该生未填写文字作答，请查看客观题或附件）"
+              className="text-base leading-7 text-ink"
+              testId="grading-submission-rich-content"
+            />
 
-            {activeSubmission.quizAnswers && activeSubmission.quizAnswers.length > 0 ? (
-              <Paper stock="slip" edge="cut" tilt={false} seed="obj-answers" className="space-y-2 p-3.5">
-                <p className="font-hand text-sm font-bold text-ink">客观题作答明细</p>
-                {activeSubmission.quizAnswers.map((qa, i) => (
-                  <div key={qa.questionId} className="flex items-center justify-between text-xs">
-                    <span className="text-ink-muted">第 {i + 1} 题</span>
-                    <span className="font-mono font-bold text-ink">{qa.answer}</span>
-                  </div>
-                ))}
-              </Paper>
-            ) : null}
+            <GradingQuizAnswersDetail
+              answers={activeSubmission.quizAnswers}
+              resetKeyPrefix={`submission-${activeSubmission.id}`}
+            />
 
             <Collapsible open={versionsOpen} onOpenChange={setVersionsOpen}>
               <CollapsibleContent className="space-y-2 pt-2">
@@ -1917,12 +2145,78 @@ export function TeacherAssignmentsView({
                 {versions.length === 0 ? (
                   <p className="text-xs text-ink-muted">暂无更早的历史提交快照。</p>
                 ) : (
-                  versions.map((v) => (
-                    <Paper key={v.id} stock="slip" edge="cut" tilt={false} seed={`ver-${v.id}`} className="p-2.5 text-xs">
-                      <span className="font-bold">V{v.versionNumber}</span> · {formatShortDate(v.createdAt)} ·{" "}
-                      {v.score !== null ? `${v.score} 分` : "未评分"}
-                    </Paper>
-                  ))
+                  versions.map((v) => {
+                    const isExpanded = Boolean(expandedVersionIds[v.id]);
+                    return (
+                      <Paper
+                        key={v.id}
+                        stock="slip"
+                        edge="cut"
+                        tilt={false}
+                        seed={`ver-${v.id}`}
+                        className="space-y-2.5 p-2.5 text-xs"
+                      >
+                        <button
+                          type="button"
+                          data-testid={`grading-version-toggle-${v.id}`}
+                          aria-expanded={isExpanded}
+                          onClick={() =>
+                            setExpandedVersionIds((prev) => ({
+                              ...prev,
+                              [v.id]: !prev[v.id],
+                            }))
+                          }
+                          className="flex w-full items-center justify-between gap-2 text-left text-xs text-ink hover:text-ink-you"
+                        >
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold">V{v.versionNumber}</span>
+                            <Badge variant="outline" className="text-xs">
+                              {formatGradingVersionTriggerLabel(v.triggerEvent)}
+                            </Badge>
+                            <span className="text-ink-muted">
+                              {formatShortDate(v.createdAt)} ·{" "}
+                              {v.score !== null ? `${v.score} 分` : "未评分"}
+                            </span>
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-1 text-ink-muted">
+                            <span>{isExpanded ? "收起快照" : "展开快照"}</span>
+                            <ChevronDown
+                              className={`size-3.5 transition-transform ${isExpanded ? "rotate-180" : ""}`}
+                              aria-hidden="true"
+                            />
+                          </span>
+                        </button>
+
+                        {isExpanded ? (
+                          <div
+                            data-testid={`grading-version-snapshot-${v.id}`}
+                            className="space-y-2.5 border-t border-line-soft pt-2.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-ink-muted">历史作答正文</span>
+                              <Badge variant="outline" className="text-xs">
+                                只读对照
+                              </Badge>
+                            </div>
+                            <GradingSubmissionRichBody
+                              content={v.content}
+                              subject={activeClass?.subject}
+                              resetKey={`version-${activeSubmission.id}-${v.id}-${v.content ?? ""}`}
+                              emptyText="（该版本未填写文字作答）"
+                              className="text-sm leading-6 text-ink"
+                              testId={`grading-version-rich-content-${v.id}`}
+                            />
+                            <GradingQuizAnswersDetail
+                              answers={v.answers}
+                              resetKeyPrefix={`version-${activeSubmission.id}-${v.id}`}
+                              title="历史客观题作答明细"
+                              compactHeader
+                            />
+                          </div>
+                        ) : null}
+                      </Paper>
+                    );
+                  })
                 )}
               </CollapsibleContent>
             </Collapsible>
