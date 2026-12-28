@@ -200,6 +200,7 @@ func New(deps Dependencies) *gin.Engine {
 	attSvc := service.NewAttendanceService(attRepo, classRepo, authRepo)
 	attSvc.SetTimetableRepository(ttRepo)
 	ttSvc := service.NewTimetableService(ttRepo, classRepo)
+	ttSvc.SetAuditService(auditSvc)
 	ttSvc.SetAttendanceRepository(attRepo)
 	behaviorSvc := service.NewBehaviorService(behaviorRepo, classRepo, attRepo, authRepo)
 	storageSvc := service.NewStorageService(deps.Storage, storageAuthRepo, classRepo)
@@ -214,8 +215,10 @@ func New(deps Dependencies) *gin.Engine {
 	commSvc.SetTimetableRepository(ttRepo)
 	commSvc.SetVoiceTranscriptionService(voiceTranscriptionSvc)
 	classCommentSvc := service.NewClassCommentService(classCommentRepo)
+	classCommentSvc.SetAuditService(auditSvc)
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
 	paperScanSvc := service.NewPaperScanService(paperScanWorksheetRepo, asgRepo, classRepo, aiRegistry, deps.Storage)
+	paperScanSvc.SetAuditService(auditSvc)
 	paperScanSvc.SetStorageAuthRepository(storageAuthRepo)
 	paperScanSvc.SetErrorRecorder(obsSvc)
 	if deps.OnPaperScanReady != nil {
@@ -223,6 +226,7 @@ func New(deps Dependencies) *gin.Engine {
 	}
 	printWorksheetSvc := service.NewPrintWorksheetService(paperScanWorksheetRepo, classRepo, mistakeSvc)
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
+	textbookSvc.SetAuditService(auditSvc)
 	textbookSvc.SetErrorRecorder(obsSvc)
 	textbookSvc.SetMistakeIngestor(mistakeSvc)
 	asgSvc := service.NewAssignmentService(asgRepo, classRepo, commRepo, deps.Storage)

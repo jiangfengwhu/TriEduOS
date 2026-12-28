@@ -31,6 +31,7 @@ type timetableOverrideRepo interface {
 	ListSchoolDateOverrides(ctx context.Context, schoolID, overrideDate string) ([]repository.TimetableDateOverride, error)
 	ValidateSchoolLessonPlan(ctx context.Context, in repository.LessonPlanOverrideValidationInput) (bool, error)
 	CreateDateOverride(ctx context.Context, in repository.TimetableDateOverrideInsert, now time.Time) (*repository.TimetableDateOverride, error)
+	DeleteDateOverride(ctx context.Context, overrideID string) error
 	ListSchoolTeachers(ctx context.Context, schoolID string) ([]repository.SchoolTeacherOption, error)
 	ListSchoolTeacherSubjects(ctx context.Context, schoolID string) (map[string][]string, error)
 	FindDateOverrideByID(ctx context.Context, overrideID string) (*repository.TimetableDateOverride, error)
@@ -60,6 +61,7 @@ type TimetableService struct {
 	classAccess      timetableHandoverClassAccess
 	attRepo          timetableOverrideParentLookup
 	studentLookup    timetableOverrideClassStudentLookup
+	auditSvc         *AuditService
 	notifyDispatcher timetableOverrideNotificationDispatcher
 	asyncNotify      bool
 	now              func() time.Time
@@ -117,6 +119,55 @@ func (s *TimetableService) SetAttendanceRepository(attRepo *repository.Attendanc
 		return
 	}
 	s.attRepo = attRepo
+}
+
+// SetAuditService attaches the school-scoped security audit service.
+func (s *TimetableService) SetAuditService(auditSvc *AuditService) {
+	if s == nil {
+		return
+	}
+	s.auditSvc = auditSvc
+}
+
+func timetableDateOverrideAuditSnapshot(ov *repository.TimetableDateOverride, baseTeacherID string) map[string]any {
+	if ov == nil {
+		return nil
+	}
+	snap := map[string]any{
+		"overrideId":      ov.ID,
+		"classId":         ov.ClassID,
+		"overrideDate":    ov.OverrideDate,
+		"overrideType":    ov.OverrideType,
+		"teacherUserId":   ov.TeacherUserID,
+		"periodLabel":     ov.PeriodLabel,
+		"startTime":       ov.StartTime,
+		"endTime":         ov.EndTime,
+		"subject":         ov.Subject,
+		"room":            ov.Room,
+		"hasHandoverNote": strings.TrimSpace(ov.HandoverNote) != "",
+	}
+	if strings.TrimSpace(ov.ClassName) != "" {
+		snap["className"] = strings.TrimSpace(ov.ClassName)
+	}
+	if strings.TrimSpace(ov.TeacherName) != "" {
+		snap["teacherName"] = strings.TrimSpace(ov.TeacherName)
+	}
+	if ov.BaseSlotID != nil && strings.TrimSpace(*ov.BaseSlotID) != "" {
+		snap["baseSlotId"] = strings.TrimSpace(*ov.BaseSlotID)
+	}
+	if strings.TrimSpace(baseTeacherID) != "" {
+		snap["baseSlotTeacherId"] = strings.TrimSpace(baseTeacherID)
+	}
+	if strings.TrimSpace(ov.Reason) != "" {
+		snap["reason"] = textutil.TruncateRunes(strings.TrimSpace(ov.Reason), 200)
+	}
+	if ov.LessonPlanID != nil && strings.TrimSpace(*ov.LessonPlanID) != "" {
+		snap["lessonPlanId"] = strings.TrimSpace(*ov.LessonPlanID)
+	}
+	if strings.TrimSpace(ov.CreatedBy) != "" {
+		snap["createdBy"] = strings.TrimSpace(ov.CreatedBy)
+	}
+	return snap
 }
 
 type SchoolTimetableFilters struct {
@@ -907,12 +958,26 @@ func (s *TimetableService) CreateTimetableDateOverride(
 	if err != nil {
 		return nil, err
 	}
+	if s.auditSvc != nil && created != nil {
+		if auditErr := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:      user.SchoolID,
+			ActorID:       user.ID,
+			ActorRole:     user.Role,
+			Action:        "timetable.override.create",
+			ResourceType:  "timetable_date_override",
+			ResourceID:    created.ID,
+			AfterSnapshot: timetableDateOverrideAuditSnapshot(created, baseTeacherID),
+		}); auditErr != nil {
+			return nil, auditErr
+		}
+	}
 	s.dispatchTimetableOverrideNotifications(ctx, user.SchoolID, user.ID, baseTeacherID, created, false)
 	return created, nil
 }
 
 func (s *TimetableService) DeleteTimetableDateOverride(ctx context.Context, user *auth.AuthUser, overrideID string) error {
-	existing, err := s.ttRepo.FindDateOverrideByID(ctx, overrideID)
+	ovRepo := s.getOverrideRepo()
+	existing, err := ovRepo.FindDateOverrideByID(ctx, overrideID)
 	if err != nil {
 		return err
 	}
@@ -924,12 +989,36 @@ func (s *TimetableService) DeleteTimetableDateOverride(ctx context.Context, user
 	}
 	baseTeacherID := ""
 	if existing.BaseSlotID != nil && strings.TrimSpace(*existing.BaseSlotID) != "" {
-		if baseSlot, slotErr := s.ttRepo.FindSlotByID(ctx, strings.TrimSpace(*existing.BaseSlotID)); slotErr == nil && baseSlot != nil {
+		if baseSlot, slotErr := ovRepo.FindSlotByID(ctx, strings.TrimSpace(*existing.BaseSlotID)); slotErr == nil && baseSlot != nil {
 			baseTeacherID = strings.TrimSpace(baseSlot.TeacherUserID)
 		}
 	}
-	if err := s.ttRepo.DeleteDateOverride(ctx, overrideID); err != nil {
+	beforeSnap := timetableDateOverrideAuditSnapshot(existing, baseTeacherID)
+	if err := ovRepo.DeleteDateOverride(ctx, overrideID); err != nil {
 		return err
+	}
+	if s.auditSvc != nil {
+		schoolID := strings.TrimSpace(user.SchoolID)
+		if schoolID == "" {
+			schoolID = strings.TrimSpace(existing.SchoolID)
+		}
+		if auditErr := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       schoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "timetable.override.delete",
+			ResourceType:   "timetable_date_override",
+			ResourceID:     existing.ID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot: map[string]any{
+				"deleted":      true,
+				"overrideId":   existing.ID,
+				"classId":      existing.ClassID,
+				"overrideType": existing.OverrideType,
+			},
+		}); auditErr != nil {
+			return auditErr
+		}
 	}
 	s.dispatchTimetableOverrideNotifications(ctx, user.SchoolID, user.ID, baseTeacherID, existing, true)
 	return nil

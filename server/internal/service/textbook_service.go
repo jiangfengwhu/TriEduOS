@@ -28,15 +28,35 @@ type documentReadStore interface {
 	ListDocumentAnnotations(ctx context.Context, docID string, user *auth.AuthUser) ([]repository.DocumentAnnotationItem, error)
 }
 
+type textbookBindingDeleteStore interface {
+	DeleteBinding(ctx context.Context, bindingID string) (string, string, error)
+	GetBindingAuditSnapshot(ctx context.Context, bindingID string) (map[string]any, error)
+	ExecDeleteBinding(ctx context.Context, bindingID string) error
+}
+
+type customTextbookDeleteStore interface {
+	GetTextbookOwnership(ctx context.Context, textbookID string) (*string, *string, error)
+	GetCustomTextbookAuditSnapshot(ctx context.Context, textbookID string) (map[string]any, error)
+	DeleteCustomTextbook(ctx context.Context, schoolID, textbookID string) error
+}
+
+type textbookClassAccess interface {
+	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+}
+
 type TextbookService struct {
-	repo               *repository.TextbookRepository
-	docReadStore       documentReadStore
-	customChapterStore customChapterStore
-	classRepo          *repository.ClassRepository
-	store            storage.Store
-	mistakeIngestor  MistakeIngestor
-	attachmentFinder attachmentBindingFinder
-	pdfSourceFinder  textbookPDFSourceFinder
+	repo                  *repository.TextbookRepository
+	docReadStore          documentReadStore
+	customChapterStore    customChapterStore
+	bindingDeleteStore    textbookBindingDeleteStore
+	customDeleteStore     customTextbookDeleteStore
+	classRepo             *repository.ClassRepository
+	classAccess           textbookClassAccess
+	store                 storage.Store
+	mistakeIngestor       MistakeIngestor
+	attachmentFinder      attachmentBindingFinder
+	pdfSourceFinder       textbookPDFSourceFinder
+	auditSvc              *AuditService
 	pdfHTTPClient    *http.Client
 	gdriveBaseURL    string
 	pdfMirrorBaseURL string
@@ -77,6 +97,44 @@ func (s *TextbookService) SetMistakeIngestor(ingestor MistakeIngestor) {
 		return
 	}
 	s.mistakeIngestor = ingestor
+}
+
+// SetAuditService attaches the school-scoped security audit service.
+func (s *TextbookService) SetAuditService(auditSvc *AuditService) {
+	if s == nil {
+		return
+	}
+	s.auditSvc = auditSvc
+}
+
+func (s *TextbookService) effectiveBindingDeleteStore() textbookBindingDeleteStore {
+	if s != nil && s.bindingDeleteStore != nil {
+		return s.bindingDeleteStore
+	}
+	if s != nil && s.repo != nil {
+		return s.repo
+	}
+	return nil
+}
+
+func (s *TextbookService) effectiveCustomDeleteStore() customTextbookDeleteStore {
+	if s != nil && s.customDeleteStore != nil {
+		return s.customDeleteStore
+	}
+	if s != nil && s.repo != nil {
+		return s.repo
+	}
+	return nil
+}
+
+func (s *TextbookService) effectiveClassAccess() textbookClassAccess {
+	if s != nil && s.classAccess != nil {
+		return s.classAccess
+	}
+	if s != nil && s.classRepo != nil {
+		return s.classRepo
+	}
+	return nil
 }
 
 func (s *TextbookService) getErrorRecorder() observability.ErrorRecorder {
@@ -494,18 +552,62 @@ func (s *TextbookService) UpsertBinding(ctx context.Context, user *auth.AuthUser
 }
 
 func (s *TextbookService) DeleteBinding(ctx context.Context, user *auth.AuthUser, bindingID string) error {
-	schoolID, classID, err := s.repo.DeleteBinding(ctx, bindingID)
+	if user == nil {
+		return apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	store := s.effectiveBindingDeleteStore()
+	if store == nil {
+		return apierror.Internal("Textbook repository is not configured")
+	}
+	schoolID, classID, err := store.DeleteBinding(ctx, bindingID)
 	if err != nil {
 		return err
 	}
 	if schoolID != user.SchoolID {
 		return apierror.Forbidden("FORBIDDEN", "Not authorized to delete this binding")
 	}
-	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
+	clsAccess := s.effectiveClassAccess()
+	if clsAccess == nil {
+		return apierror.Internal("Class repository is not configured")
+	}
+	owns, err := clsAccess.IsTeacherOfClass(ctx, user, classID)
 	if err != nil || !owns {
 		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 	}
-	return s.repo.ExecDeleteBinding(ctx, bindingID)
+	var beforeSnap map[string]any
+	if s.auditSvc != nil {
+		if snap, snapErr := store.GetBindingAuditSnapshot(ctx, bindingID); snapErr == nil && len(snap) > 0 {
+			beforeSnap = snap
+		} else {
+			beforeSnap = map[string]any{
+				"bindingId": bindingID,
+				"schoolId":  schoolID,
+				"classId":   classID,
+			}
+		}
+	}
+	if err := store.ExecDeleteBinding(ctx, bindingID); err != nil {
+		return err
+	}
+	if s.auditSvc != nil {
+		if auditErr := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       user.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "textbook.binding.delete",
+			ResourceType:   "textbook_binding",
+			ResourceID:     bindingID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot: map[string]any{
+				"deleted":   true,
+				"bindingId": bindingID,
+				"classId":   classID,
+			},
+		}); auditErr != nil {
+			return auditErr
+		}
+	}
+	return nil
 }
 
 // ==================== Student Chapter Progress ====================

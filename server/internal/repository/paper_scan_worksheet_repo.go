@@ -592,6 +592,19 @@ func (r *PaperScanWorksheetRepository) ConfirmPaperScanBatchSubmissions(
 	studentPages map[string][]PaperScanPageRecord,
 	actorID ...string,
 ) ([]ArchivedPaperSubmission, error) {
+	return r.ConfirmPaperScanBatchSubmissionsWithTxHook(ctx, batchID, assignmentID, studentPages, nil, actorID...)
+}
+
+// ConfirmPaperScanBatchSubmissionsWithTxHook archives matched student pages in a single transaction
+// and optionally executes txHook inside the same transaction before commit (e.g., for AuditService.RecordTx).
+func (r *PaperScanWorksheetRepository) ConfirmPaperScanBatchSubmissionsWithTxHook(
+	ctx context.Context,
+	batchID string,
+	assignmentID string,
+	studentPages map[string][]PaperScanPageRecord,
+	txHook func(ctx context.Context, tx pgx.Tx) error,
+	actorID ...string,
+) ([]ArchivedPaperSubmission, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
@@ -793,6 +806,11 @@ func (r *PaperScanWorksheetRepository) ConfirmPaperScanBatchSubmissions(
 			len(archived), batchID,
 		); err != nil {
 			return apierror.Internal("Failed to mark paper scan batch archived")
+		}
+		if txHook != nil {
+			if err := txHook(ctx, tx); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

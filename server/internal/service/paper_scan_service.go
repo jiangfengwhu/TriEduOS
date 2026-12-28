@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -54,6 +55,17 @@ type paperScanBatchStore interface {
 	ConfirmPaperScanBatchSubmissions(ctx context.Context, batchID string, assignmentID string, studentPages map[string][]repository.PaperScanPageRecord, actorID ...string) ([]repository.ArchivedPaperSubmission, error)
 }
 
+type paperScanBatchTxConfirmStore interface {
+	ConfirmPaperScanBatchSubmissionsWithTxHook(
+		ctx context.Context,
+		batchID string,
+		assignmentID string,
+		studentPages map[string][]repository.PaperScanPageRecord,
+		txHook func(ctx context.Context, tx pgx.Tx) error,
+		actorID ...string,
+	) ([]repository.ArchivedPaperSubmission, error)
+}
+
 type paperScanExistingSubmissionReader interface {
 	ListExistingAssignmentSubmissions(ctx context.Context, assignmentID string) (map[string]repository.PaperScanExistingSubmission, error)
 }
@@ -81,6 +93,7 @@ type PaperScanService struct {
 	asgRepo          paperScanAssignmentReader
 	classRepo        paperScanClassReader
 	attachmentFinder attachmentBindingFinder
+	auditSvc         *AuditService
 	aiRegistry       *ai.Registry
 	store            storage.Store
 
@@ -165,6 +178,14 @@ func (s *PaperScanService) SetErrorRecorder(recorder observability.ErrorRecorder
 	s.recorderMu.Lock()
 	s.errorRecorder = recorder
 	s.recorderMu.Unlock()
+}
+
+// SetAuditService attaches the school-scoped security audit service.
+func (s *PaperScanService) SetAuditService(auditSvc *AuditService) {
+	if s == nil {
+		return
+	}
+	s.auditSvc = auditSvc
 }
 
 func (s *PaperScanService) getErrorRecorder() observability.ErrorRecorder {
@@ -693,27 +714,101 @@ func (s *PaperScanService) ConfirmPaperScanBatch(
 	// on this assignment, require explicit overwrite confirmation (old submissions will
 	// be snapshotted into submission_versions inside the archive transaction).
 	existingSubs := s.listExistingSubmissions(ctx, batch.AssignmentID)
-	if len(existingSubs) > 0 && !in.ConfirmOverwrite {
-		conflictNames := make([]string, 0)
-		for sid := range studentPages {
-			if _, exists := existingSubs[sid]; exists {
-				name := sid
-				if st, ok := validStudents[sid]; ok && strings.TrimSpace(st.DisplayName) != "" {
-					name = strings.TrimSpace(st.DisplayName)
-				}
-				conflictNames = append(conflictNames, name)
-			}
+	overwrittenStudentIDs := make([]string, 0)
+	for sid := range studentPages {
+		if _, exists := existingSubs[sid]; exists {
+			overwrittenStudentIDs = append(overwrittenStudentIDs, sid)
 		}
-		if len(conflictNames) > 0 {
-			slices.Sort(conflictNames)
-			preview := strings.Join(conflictNames, "、")
-			if len(conflictNames) > 5 {
-				preview = strings.Join(conflictNames[:5], "、") + fmt.Sprintf(" 等 %d 位学生", len(conflictNames))
+	}
+	slices.Sort(overwrittenStudentIDs)
+	if len(overwrittenStudentIDs) > 0 && !in.ConfirmOverwrite {
+		conflictNames := make([]string, 0, len(overwrittenStudentIDs))
+		for _, sid := range overwrittenStudentIDs {
+			name := sid
+			if st, ok := validStudents[sid]; ok && strings.TrimSpace(st.DisplayName) != "" {
+				name = strings.TrimSpace(st.DisplayName)
 			}
-			return nil, apierror.Conflict(
-				"PAPER_SCAN_OVERWRITE_CONFLICT",
-				fmt.Sprintf("检测到 %s 已有历史提交，请勾选确认覆盖（归档将自动保存历史版本快照）或跳过冲突学生后再归档。", preview),
-			)
+			conflictNames = append(conflictNames, name)
+		}
+		slices.Sort(conflictNames)
+		preview := strings.Join(conflictNames, "、")
+		if len(conflictNames) > 5 {
+			preview = strings.Join(conflictNames[:5], "、") + fmt.Sprintf(" 等 %d 位学生", len(conflictNames))
+		}
+		return nil, apierror.Conflict(
+			"PAPER_SCAN_OVERWRITE_CONFLICT",
+			fmt.Sprintf("检测到 %s 已有历史提交，请勾选确认覆盖（归档将自动保存历史版本快照）或跳过冲突学生后再归档。", preview),
+		)
+	}
+
+	var overwriteAuditInput *AuditRecordInput
+	if len(overwrittenStudentIDs) > 0 && s.auditSvc != nil {
+		const maxAuditOverwrittenStudents = 50
+		summaryCap := len(overwrittenStudentIDs)
+		truncated := false
+		if summaryCap > maxAuditOverwrittenStudents {
+			summaryCap = maxAuditOverwrittenStudents
+			truncated = true
+		}
+		overwrittenSummary := make([]map[string]any, 0, summaryCap)
+		for _, sid := range overwrittenStudentIDs[:summaryCap] {
+			prev := existingSubs[sid]
+			item := map[string]any{
+				"studentId":            sid,
+				"previousSubmissionId": prev.SubmissionID,
+				"previousStatus":       prev.Status,
+				"previousSource":       prev.SubmissionSource,
+				"newPageCount":         len(studentPages[sid]),
+			}
+			if st, ok := validStudents[sid]; ok && strings.TrimSpace(st.StudentNo) != "" {
+				item["studentNo"] = strings.TrimSpace(st.StudentNo)
+			}
+			if prev.Score != nil {
+				item["previousScore"] = *prev.Score
+			}
+			if prev.SubmittedAt != nil && strings.TrimSpace(*prev.SubmittedAt) != "" {
+				item["previousSubmittedAt"] = strings.TrimSpace(*prev.SubmittedAt)
+			}
+			overwrittenSummary = append(overwrittenSummary, item)
+		}
+		schoolID := strings.TrimSpace(batch.SchoolID)
+		actorRole := ""
+		actorUserID := ""
+		if user != nil {
+			if strings.TrimSpace(user.SchoolID) != "" {
+				schoolID = strings.TrimSpace(user.SchoolID)
+			}
+			actorUserID = user.ID
+			actorRole = user.Role
+		}
+		beforeSnap := map[string]any{
+			"batchId":             batch.ID,
+			"assignmentId":        batch.AssignmentID,
+			"classId":             batch.ClassID,
+			"batchStatus":         batch.Status,
+			"overwrittenCount":    len(overwrittenStudentIDs),
+			"overwrittenStudents": overwrittenSummary,
+		}
+		if truncated {
+			beforeSnap["overwrittenStudentsTruncated"] = true
+		}
+		overwriteAuditInput = &AuditRecordInput{
+			SchoolID:       schoolID,
+			ActorID:        actorUserID,
+			ActorRole:      actorRole,
+			Action:         "paper_scan.batch.overwrite_confirm",
+			ResourceType:   "paper_scan_batch",
+			ResourceID:     batch.ID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot: map[string]any{
+				"batchId":              batch.ID,
+				"assignmentId":         batch.AssignmentID,
+				"classId":              batch.ClassID,
+				"confirmOverwrite":     in.ConfirmOverwrite,
+				"archivedStudentCount": len(studentPages),
+				"overwrittenCount":     len(overwrittenStudentIDs),
+				"skippedConflictCount": len(skipSet),
+			},
 		}
 	}
 
@@ -721,7 +816,28 @@ func (s *PaperScanService) ConfirmPaperScanBatch(
 	if user != nil {
 		actorID = user.ID
 	}
-	archived, err := s.repo.ConfirmPaperScanBatchSubmissions(ctx, batch.ID, batch.AssignmentID, studentPages, actorID)
+	var archived []repository.ArchivedPaperSubmission
+	if overwriteAuditInput != nil {
+		if txStore, ok := s.repo.(paperScanBatchTxConfirmStore); ok {
+			archived, err = txStore.ConfirmPaperScanBatchSubmissionsWithTxHook(
+				ctx,
+				batch.ID,
+				batch.AssignmentID,
+				studentPages,
+				func(txCtx context.Context, tx pgx.Tx) error {
+					return s.auditSvc.RecordTx(txCtx, tx, *overwriteAuditInput)
+				},
+				actorID,
+			)
+		} else {
+			archived, err = s.repo.ConfirmPaperScanBatchSubmissions(ctx, batch.ID, batch.AssignmentID, studentPages, actorID)
+			if err == nil {
+				err = s.auditSvc.Record(ctx, *overwriteAuditInput)
+			}
+		}
+	} else {
+		archived, err = s.repo.ConfirmPaperScanBatchSubmissions(ctx, batch.ID, batch.AssignmentID, studentPages, actorID)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -156,6 +156,71 @@ func (r *TextbookRepository) ListTextbookChapterIDs(ctx context.Context, textboo
 	return ids, nil
 }
 
+// GetCustomTextbookAuditSnapshot returns non-sensitive metadata for a custom textbook prior to deletion.
+func (r *TextbookRepository) GetCustomTextbookAuditSnapshot(ctx context.Context, textbookID string) (map[string]any, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var (
+		id, titleZh, titleEn, subjectCode, subjectZh string
+		stage, semester, editionName, publisher      string
+		pdfFilename                                  string
+		gradeLevel, revisionYear                     int
+		schoolID, createdBy                          *string
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, school_id, created_by_user_id,
+		        COALESCE(title_zh, ''), COALESCE(title_en, ''),
+		        COALESCE(subject_code, ''), COALESCE(subject_zh, ''),
+		        COALESCE(stage, ''), COALESCE(grade_level, 0), COALESCE(semester, ''),
+		        COALESCE(edition_name, ''), COALESCE(publisher, ''), COALESCE(revision_year, 0),
+		        COALESCE(pdf_filename, '')
+		 FROM textbooks
+		 WHERE id = $1
+		 LIMIT 1`,
+		textbookID,
+	).Scan(
+		&id, &schoolID, &createdBy,
+		&titleZh, &titleEn,
+		&subjectCode, &subjectZh,
+		&stage, &gradeLevel, &semester,
+		&editionName, &publisher, &revisionYear,
+		&pdfFilename,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, apierror.Internal("Failed to load custom textbook audit snapshot")
+	}
+	snap := map[string]any{
+		"textbookId":   id,
+		"titleZh":      strings.TrimSpace(titleZh),
+		"subjectCode":  strings.TrimSpace(subjectCode),
+		"subjectZh":    strings.TrimSpace(subjectZh),
+		"stage":        strings.TrimSpace(stage),
+		"gradeLevel":   gradeLevel,
+		"semester":     strings.TrimSpace(semester),
+		"editionName":  strings.TrimSpace(editionName),
+		"publisher":    strings.TrimSpace(publisher),
+		"revisionYear": revisionYear,
+	}
+	if strings.TrimSpace(titleEn) != "" {
+		snap["titleEn"] = strings.TrimSpace(titleEn)
+	}
+	if schoolID != nil && strings.TrimSpace(*schoolID) != "" {
+		snap["schoolId"] = strings.TrimSpace(*schoolID)
+	}
+	if createdBy != nil && strings.TrimSpace(*createdBy) != "" {
+		snap["createdByUserId"] = strings.TrimSpace(*createdBy)
+	}
+	if strings.TrimSpace(pdfFilename) != "" {
+		snap["pdfFilename"] = strings.TrimSpace(pdfFilename)
+	}
+	return snap, nil
+}
+
 // DeleteCustomTextbook removes a school-owned custom textbook (strictly scoped to school_id).
 func (r *TextbookRepository) DeleteCustomTextbook(ctx context.Context, schoolID, textbookID string) error {
 	if err := RequirePool(r.pool); err != nil {

@@ -94,6 +94,11 @@ func (f *fakeTimetableOverrideStore) CreateDateOverride(_ context.Context, in re
 	return ov, nil
 }
 
+func (f *fakeTimetableOverrideStore) DeleteDateOverride(_ context.Context, overrideID string) error {
+	delete(f.overrides, overrideID)
+	return nil
+}
+
 func (f *fakeTimetableOverrideStore) ListSchoolTeachers(_ context.Context, _ string) ([]repository.SchoolTeacherOption, error) {
 	return f.teachers, nil
 }
