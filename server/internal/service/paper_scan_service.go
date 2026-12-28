@@ -1,9 +1,14 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/draw"
+	"image/jpeg"
+	_ "image/png"
 	"log/slog"
 	"regexp"
 	"sort"
@@ -25,9 +30,15 @@ const (
 	defaultPaperScanOCRConcurrency         = 5
 	maxPaperScanOCRConcurrency             = 16
 	defaultPaperScanOCRPageTimeout         = 20 * time.Second
+	defaultPaperScanOCRBatchTimeout        = 180 * time.Second
 	defaultPaperScanCircuitBreakerFailures = 3
 	defaultPaperScanStaleTimeout           = 10 * time.Minute
 	defaultPaperScanProgressFlushSize      = 5
+
+	paperScanBatchEndpoint     = "teacher.paper_scan.batch"
+	paperScanVisionMaxTokens   = 256
+	maxPaperScanImageDimension = 16384
+	maxPaperScanImagePixels    = 40_000_000
 )
 
 type paperScanBatchStore interface {
@@ -54,6 +65,7 @@ type paperScanClassReader interface {
 type PaperScanOCRConfig struct {
 	Concurrency            int
 	PageTimeout            time.Duration
+	BatchTimeout           time.Duration
 	CircuitBreakerFailures int
 	StaleProcessingTimeout time.Duration
 	ProgressFlushSize      int
@@ -69,6 +81,7 @@ type PaperScanService struct {
 	cfgMu                  sync.RWMutex
 	ocrConcurrency         int
 	ocrPageTimeout         time.Duration
+	ocrBatchTimeout        time.Duration
 	circuitBreakerFailures int
 	staleProcessingTimeout time.Duration
 	progressFlushSize      int
@@ -107,6 +120,7 @@ func NewPaperScanService(
 		store:                  store,
 		ocrConcurrency:         defaultPaperScanOCRConcurrency,
 		ocrPageTimeout:         defaultPaperScanOCRPageTimeout,
+		ocrBatchTimeout:        defaultPaperScanOCRBatchTimeout,
 		circuitBreakerFailures: defaultPaperScanCircuitBreakerFailures,
 		staleProcessingTimeout: defaultPaperScanStaleTimeout,
 		progressFlushSize:      defaultPaperScanProgressFlushSize,
@@ -153,6 +167,9 @@ func (s *PaperScanService) SetOCRConfig(cfg PaperScanOCRConfig) {
 	if cfg.PageTimeout > 0 {
 		s.ocrPageTimeout = cfg.PageTimeout
 	}
+	if cfg.BatchTimeout > 0 {
+		s.ocrBatchTimeout = cfg.BatchTimeout
+	}
 	if cfg.CircuitBreakerFailures > 0 {
 		s.circuitBreakerFailures = cfg.CircuitBreakerFailures
 	}
@@ -170,6 +187,7 @@ func (s *PaperScanService) getOCRConfig() PaperScanOCRConfig {
 	cfg := PaperScanOCRConfig{
 		Concurrency:            s.ocrConcurrency,
 		PageTimeout:            s.ocrPageTimeout,
+		BatchTimeout:           s.ocrBatchTimeout,
 		CircuitBreakerFailures: s.circuitBreakerFailures,
 		StaleProcessingTimeout: s.staleProcessingTimeout,
 		ProgressFlushSize:      s.progressFlushSize,
@@ -182,6 +200,9 @@ func (s *PaperScanService) getOCRConfig() PaperScanOCRConfig {
 	}
 	if cfg.PageTimeout <= 0 {
 		cfg.PageTimeout = defaultPaperScanOCRPageTimeout
+	}
+	if cfg.BatchTimeout <= 0 {
+		cfg.BatchTimeout = defaultPaperScanOCRBatchTimeout
 	}
 	if cfg.CircuitBreakerFailures <= 0 {
 		cfg.CircuitBreakerFailures = defaultPaperScanCircuitBreakerFailures
@@ -264,6 +285,29 @@ func (s *PaperScanService) CreatePaperScanBatch(
 	assignmentID string,
 	in CreatePaperScanBatchInput,
 ) (*PaperScanBatchDetail, error) {
+	return s.CreatePaperScanBatchWithGovRelease(ctx, user, assignmentID, in, nil)
+}
+
+func (s *PaperScanService) CreatePaperScanBatchWithGovRelease(
+	ctx context.Context,
+	user *auth.AuthUser,
+	assignmentID string,
+	in CreatePaperScanBatchInput,
+	releaseGovSlot func(),
+) (*PaperScanBatchDetail, error) {
+	var releaseOnce sync.Once
+	releaseSlot := func() {
+		if releaseGovSlot != nil {
+			releaseOnce.Do(releaseGovSlot)
+		}
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			releaseSlot()
+		}
+	}()
+
 	if len(in.Files) == 0 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "At least one scanned file is required")
 	}
@@ -287,7 +331,8 @@ func (s *PaperScanService) CreatePaperScanBatch(
 
 	schoolPrefix := "schools/" + user.SchoolID + "/"
 	batchID := auth.NewID("psb", 10)
-	visionAvailable := s.canRunVisionOCR(ctx)
+	visionCtx := enrichPaperScanAIContext(ctx, ctx, user)
+	visionAvailable := s.canRunVisionOCR(visionCtx)
 
 	pages := make([]repository.PaperScanPageRecord, 0, len(in.Files))
 	ocrTargets := make([]repository.PaperScanPageRecord, 0, len(in.Files))
@@ -384,7 +429,8 @@ func (s *PaperScanService) CreatePaperScanBatch(
 	}
 
 	if shouldRunAsyncOCR {
-		s.launchAsyncBatchOCR(batch, ocrTargets, roster)
+		handedOff = true
+		s.launchAsyncBatchOCR(ctx, user, batch, ocrTargets, roster, releaseSlot)
 	}
 
 	return &PaperScanBatchDetail{
@@ -448,6 +494,9 @@ func (s *PaperScanService) UpdatePaperScanBatchPages(
 	}
 	if _, err := s.authorizeTeacherForAssignment(ctx, user, batch.AssignmentID); err != nil {
 		return nil, err
+	}
+	if batch.Status == "processing" {
+		return nil, apierror.BadRequest("BATCH_PROCESSING", "该扫卷批次仍在后台识别中，请等待识别完成后再修改匹配结果")
 	}
 	if len(in.Pages) == 0 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "pages list cannot be empty")
@@ -575,14 +624,60 @@ func (s *PaperScanService) ConfirmPaperScanBatch(
 
 // ==================== Async OCR Queue, Circuit Breaker & Recovery ====================
 
+// enrichPaperScanAIContext copies tenant AI metering metadata and governance flags
+// (CallMeta, ForceMock, RequireBYOK) from reqCtx onto baseCtx, filling any missing
+// tenant/role/endpoint fields from user as a defense-in-depth fallback.
+func enrichPaperScanAIContext(baseCtx, reqCtx context.Context, user *auth.AuthUser) context.Context {
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	meta := ai.CallMetaFromContext(reqCtx)
+	if user != nil {
+		if strings.TrimSpace(meta.SchoolID) == "" {
+			meta.SchoolID = strings.TrimSpace(user.SchoolID)
+		}
+		if strings.TrimSpace(meta.UserID) == "" {
+			meta.UserID = strings.TrimSpace(user.ID)
+		}
+		if strings.TrimSpace(meta.Role) == "" {
+			meta.Role = strings.TrimSpace(user.Role)
+		}
+		if user.IsDemo {
+			meta.IsDemo = true
+		}
+	}
+	if strings.TrimSpace(meta.Endpoint) == "" {
+		meta.Endpoint = paperScanBatchEndpoint
+	}
+	out := ai.WithCallMeta(baseCtx, meta)
+	if ai.IsForceMock(reqCtx) {
+		out = ai.WithForceMock(out)
+	}
+	if ai.IsRequireBYOK(reqCtx) {
+		out = ai.WithRequireBYOK(out)
+	}
+	return out
+}
+
 func (s *PaperScanService) launchAsyncBatchOCR(
+	reqCtx context.Context,
+	user *auth.AuthUser,
 	batch repository.PaperScanBatchRecord,
 	targets []repository.PaperScanPageRecord,
 	roster []repository.ClassStudentSummary,
+	releaseGovSlot func(),
 ) {
+	var releaseOnce sync.Once
+	releaseSlot := func() {
+		if releaseGovSlot != nil {
+			releaseOnce.Do(releaseGovSlot)
+		}
+	}
+
 	s.lifecycleMu.Lock()
 	if s.closing {
 		s.lifecycleMu.Unlock()
+		defer releaseSlot()
 		finalizeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = s.repo.FinalizePaperScanBatchOCR(finalizeCtx, batch.ID, nil, "draft", "fallback_manual")
@@ -595,16 +690,24 @@ func (s *PaperScanService) launchAsyncBatchOCR(
 	s.wg.Add(1)
 	s.lifecycleMu.Unlock()
 
+	workerCtx := enrichPaperScanAIContext(parentCtx, reqCtx, user)
 	rosterCopy := append([]repository.ClassStudentSummary(nil), roster...)
 	targetsCopy := append([]repository.PaperScanPageRecord(nil), targets...)
 
-	observability.SafeGo(parentCtx, "paper_scan_async_ocr", observability.ErrorRecorderFunc(func(recCtx context.Context, rec observability.ServerErrorRecord) {
+	observability.SafeGo(workerCtx, "paper_scan_async_ocr", observability.ErrorRecorderFunc(func(recCtx context.Context, rec observability.ServerErrorRecord) {
 		if r := s.getErrorRecorder(); r != nil {
 			r.RecordBackendError(recCtx, rec)
 		}
 	}), func() {
 		defer s.wg.Done()
-		s.runAsyncBatchOCR(parentCtx, batch, targetsCopy, rosterCopy)
+		defer releaseSlot()
+		defer func() {
+			if r := recover(); r != nil {
+				releaseSlot()
+				panic(r)
+			}
+		}()
+		s.runAsyncBatchOCR(workerCtx, batch, targetsCopy, rosterCopy)
 	})
 }
 
@@ -615,7 +718,7 @@ func (s *PaperScanService) runAsyncBatchOCR(
 	roster []repository.ClassStudentSummary,
 ) {
 	cfg := s.getOCRConfig()
-	batchCtx, batchCancel := context.WithCancel(parentCtx)
+	batchCtx, batchCancel := context.WithTimeout(parentCtx, cfg.BatchTimeout)
 	defer batchCancel()
 
 	ocrFn := s.extractHeaderWithVisionOCR
@@ -639,6 +742,18 @@ func (s *PaperScanService) runAsyncBatchOCR(
 		return t
 	}
 
+	recordFailure := func() {
+		mu.Lock()
+		if !tripped {
+			consecutiveFailures++
+			if consecutiveFailures >= cfg.CircuitBreakerFailures {
+				tripped = true
+				batchCancel()
+			}
+		}
+		mu.Unlock()
+	}
+
 	var eg errgroup.Group
 	eg.SetLimit(cfg.Concurrency)
 
@@ -657,19 +772,24 @@ func (s *PaperScanService) runAsyncBatchOCR(
 			}
 
 			pageCtx, pageCancel := context.WithTimeout(batchCtx, cfg.PageTimeout)
-			rawText, detNo, detName, ok := ocrFn(pageCtx, pg.FileKey, pg.ContentType)
-			pageCancel()
+			defer pageCancel()
+
+			var (
+				rawText, detNo, detName string
+				ok                      bool
+			)
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						observability.RecordRecoveredPanic(pageCtx, "paper_scan_async_ocr_page", s.getErrorRecorder(), r)
+						ok = false
+					}
+				}()
+				rawText, detNo, detName, ok = ocrFn(pageCtx, pg.FileKey, pg.ContentType)
+			}()
 
 			if !ok {
-				mu.Lock()
-				if !tripped {
-					consecutiveFailures++
-					if consecutiveFailures >= cfg.CircuitBreakerFailures {
-						tripped = true
-						batchCancel()
-					}
-				}
-				mu.Unlock()
+				recordFailure()
 				return nil
 			}
 
@@ -852,6 +972,9 @@ func (s *PaperScanService) canRunVisionOCR(ctx context.Context) bool {
 	if s.canRunVisionFn != nil {
 		return s.canRunVisionFn(ctx)
 	}
+	if ai.IsForceMock(ctx) {
+		return false
+	}
 	if s.aiRegistry == nil || s.store == nil {
 		return false
 	}
@@ -867,15 +990,180 @@ const maxPaperScanHeaderImageBytes int64 = 10 << 20 // 10 MiB
 
 var paperScanHeaderAllowedMIMEs = []string{"image/*"}
 
+func encodedImageDataURLLen(mimeType string, rawLen int) int {
+	return len("data:") + len(mimeType) + len(";base64,") + base64.StdEncoding.EncodedLen(rawLen)
+}
+
+func validatePaperScanImageDimensions(w, h int) bool {
+	return w > 0 && h > 0 &&
+		w <= maxPaperScanImageDimension &&
+		h <= maxPaperScanImageDimension &&
+		int64(w)*int64(h) <= maxPaperScanImagePixels
+}
+
+func resizeImageProportional(src image.Image, maxEdge int) image.Image {
+	if src == nil || maxEdge <= 0 {
+		return src
+	}
+	bounds := src.Bounds()
+	srcW := bounds.Dx()
+	srcH := bounds.Dy()
+	if srcW <= 0 || srcH <= 0 || (srcW <= maxEdge && srcH <= maxEdge) {
+		return src
+	}
+
+	var dstW, dstH int
+	if srcW >= srcH {
+		dstW = maxEdge
+		dstH = int(int64(srcH) * int64(maxEdge) / int64(srcW))
+	} else {
+		dstH = maxEdge
+		dstW = int(int64(srcW) * int64(maxEdge) / int64(srcH))
+	}
+	if dstW < 1 {
+		dstW = 1
+	}
+	if dstH < 1 {
+		dstH = 1
+	}
+
+	// Normalize source into RGBA once for fast, color-model-agnostic bilinear downscaling.
+	srcRGBA := image.NewRGBA(image.Rect(0, 0, srcW, srcH))
+	draw.Draw(srcRGBA, srcRGBA.Bounds(), src, bounds.Min, draw.Src)
+
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	scaleX := float64(srcW) / float64(dstW)
+	scaleY := float64(srcH) / float64(dstH)
+
+	for y := 0; y < dstH; y++ {
+		sy := (float64(y)+0.5)*scaleY - 0.5
+		if sy < 0 {
+			sy = 0
+		}
+		y0 := int(sy)
+		y1 := y0 + 1
+		if y0 >= srcH-1 {
+			y0 = srcH - 1
+			y1 = srcH - 1
+		}
+		wy := sy - float64(y0)
+		wy0 := 1.0 - wy
+
+		row0 := y0 * srcRGBA.Stride
+		row1 := y1 * srcRGBA.Stride
+		dstRow := y * dst.Stride
+
+		for x := 0; x < dstW; x++ {
+			sx := (float64(x)+0.5)*scaleX - 0.5
+			if sx < 0 {
+				sx = 0
+			}
+			x0 := int(sx)
+			x1 := x0 + 1
+			if x0 >= srcW-1 {
+				x0 = srcW - 1
+				x1 = srcW - 1
+			}
+			wx := sx - float64(x0)
+			wx0 := 1.0 - wx
+
+			w00 := wx0 * wy0
+			w10 := wx * wy0
+			w01 := wx0 * wy
+			w11 := wx * wy
+
+			i00 := row0 + x0*4
+			i10 := row0 + x1*4
+			i01 := row1 + x0*4
+			i11 := row1 + x1*4
+			di := dstRow + x*4
+
+			for c := 0; c < 4; c++ {
+				v := float64(srcRGBA.Pix[i00+c])*w00 +
+					float64(srcRGBA.Pix[i10+c])*w10 +
+					float64(srcRGBA.Pix[i01+c])*w01 +
+					float64(srcRGBA.Pix[i11+c])*w11 + 0.5
+				if v < 0 {
+					v = 0
+				} else if v > 255 {
+					v = 255
+				}
+				dst.Pix[di+c] = uint8(v)
+			}
+		}
+	}
+	return dst
+}
+
+// compressImageForVisionOCR downscales and JPEG-reencodes oversized (>~4.5 MiB) scan images
+// so their base64 data URL fits safely within ai.MaxChatImageDataURLBytes (6 MiB).
+func compressImageForVisionOCR(raw []byte) ([]byte, bool) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || (format != "jpeg" && format != "png") {
+		return nil, false
+	}
+	if !validatePaperScanImageDimensions(cfg.Width, cfg.Height) {
+		return nil, false
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil || img == nil {
+		return nil, false
+	}
+
+	steps := []struct {
+		maxEdge int
+		quality int
+	}{
+		{maxEdge: 2400, quality: 85},
+		{maxEdge: 2400, quality: 75},
+		{maxEdge: 1600, quality: 75},
+		{maxEdge: 1600, quality: 65},
+		{maxEdge: 1280, quality: 60},
+	}
+
+	var (
+		resized      image.Image
+		lastMaxEdge  int
+		encodeBuffer bytes.Buffer
+	)
+	for _, step := range steps {
+		if resized == nil || step.maxEdge != lastMaxEdge {
+			resized = resizeImageProportional(img, step.maxEdge)
+			lastMaxEdge = step.maxEdge
+		}
+		encodeBuffer.Reset()
+		if err := jpeg.Encode(&encodeBuffer, resized, &jpeg.Options{Quality: step.quality}); err != nil {
+			return nil, false
+		}
+		candidate := encodeBuffer.Bytes()
+		if len(candidate) > 0 && encodedImageDataURLLen("image/jpeg", len(candidate)) <= ai.MaxChatImageDataURLBytes {
+			out := make([]byte, len(candidate))
+			copy(out, candidate)
+			return out, true
+		}
+	}
+	return nil, false
+}
+
 func encodeSanitizedImageDataURL(raw []byte, contentType string) (string, bool) {
 	cleaned, cleanMIME, err := ai.SanitizeImageBytes(raw, contentType)
 	if err != nil || len(cleaned) == 0 {
 		return "", false
 	}
-	prefixLen := len("data:") + len(cleanMIME) + len(";base64,")
-	totalLen := prefixLen + base64.StdEncoding.EncodedLen(len(cleaned))
+	totalLen := encodedImageDataURLLen(cleanMIME, len(cleaned))
 	if totalLen > ai.MaxChatImageDataURLBytes {
-		return "", false
+		compressed, ok := compressImageForVisionOCR(cleaned)
+		if !ok {
+			return "", false
+		}
+		cleaned, cleanMIME, err = ai.SanitizeImageBytes(compressed, "image/jpeg")
+		if err != nil || len(cleaned) == 0 {
+			return "", false
+		}
+		totalLen = encodedImageDataURLLen(cleanMIME, len(cleaned))
+		if totalLen > ai.MaxChatImageDataURLBytes {
+			return "", false
+		}
 	}
 	buf := make([]byte, totalLen)
 	n := copy(buf, "data:")
@@ -907,6 +1195,7 @@ func (s *PaperScanService) extractHeaderWithVisionOCR(ctx context.Context, fileK
 	resp, err := s.aiRegistry.Chat(ctx, ai.ChatRequest{
 		Role:          "teacher",
 		Locale:        "zh-CN",
+		MaxTokens:     paperScanVisionMaxTokens,
 		Temperature:   new(0.0),
 		AllowFallback: new(false),
 		Messages: []ai.Message{

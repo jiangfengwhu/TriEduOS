@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -11,11 +12,22 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
+type paperScanBatchCreator interface {
+	CreatePaperScanBatchWithGovRelease(
+		ctx context.Context,
+		user *auth.AuthUser,
+		assignmentID string,
+		in service.CreatePaperScanBatchInput,
+		releaseGovSlot func(),
+	) (*service.PaperScanBatchDetail, error)
+}
+
 type PaperScanWorksheetHandler struct {
 	baseHandler
-	paperScanSvc *service.PaperScanService
-	worksheetSvc *service.PrintWorksheetService
-	governor     *middleware.AIGovernor
+	paperScanSvc     *service.PaperScanService
+	paperScanCreator paperScanBatchCreator
+	worksheetSvc     *service.PrintWorksheetService
+	governor         *middleware.AIGovernor
 }
 
 func NewPaperScanWorksheetHandler(
@@ -25,9 +37,10 @@ func NewPaperScanWorksheetHandler(
 	isProd bool,
 ) *PaperScanWorksheetHandler {
 	return &PaperScanWorksheetHandler{
-		baseHandler:  newBaseHandler(authenticator, isProd),
-		paperScanSvc: paperScanSvc,
-		worksheetSvc: worksheetSvc,
+		baseHandler:      newBaseHandler(authenticator, isProd),
+		paperScanSvc:     paperScanSvc,
+		paperScanCreator: paperScanSvc,
+		worksheetSvc:     worksheetSvc,
 	}
 }
 
@@ -38,13 +51,30 @@ func (h *PaperScanWorksheetHandler) SetGovernor(gov *middleware.AIGovernor) {
 	h.governor = gov
 }
 
+func (h *PaperScanWorksheetHandler) governMiddlewareAsync(endpoint string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if h.governor != nil {
+			h.governor.MiddlewareAsync(endpoint)(c)
+			return
+		}
+		c.Next()
+	}
+}
+
+func (h *PaperScanWorksheetHandler) getPaperScanCreator() paperScanBatchCreator {
+	if h.paperScanCreator != nil {
+		return h.paperScanCreator
+	}
+	return h.paperScanSvc
+}
+
 func (h *PaperScanWorksheetHandler) RegisterRoutes(api *gin.RouterGroup) {
 	anyAuth := h.authenticator.RequireAuth()
 	teacherOrAdmin := h.authenticator.RequireAuth("teacher", "admin")
 	parentOnly := h.authenticator.RequireAuth("parent")
 
 	// Teacher Bulk Paper Scan Archive & OCR Matching
-	api.POST("/assignments/:assignmentId/paper-scans", teacherOrAdmin, h.createPaperScanBatch)
+	api.POST("/assignments/:assignmentId/paper-scans", teacherOrAdmin, h.governMiddlewareAsync("teacher.paper_scan.batch"), h.createPaperScanBatch)
 	api.GET("/assignments/:assignmentId/paper-scans", teacherOrAdmin, h.listPaperScanBatches)
 	api.GET("/paper-scans/:batchId", teacherOrAdmin, h.getPaperScanBatch)
 	api.PUT("/paper-scans/:batchId/pages", teacherOrAdmin, h.updatePaperScanBatchPages)
@@ -66,7 +96,14 @@ func (h *PaperScanWorksheetHandler) createPaperScanBatch(c *gin.Context) {
 	if !h.bindJSON(c, &in, false) {
 		return
 	}
-	res, err := h.paperScanSvc.CreatePaperScanBatch(c.Request.Context(), user, c.Param("assignmentId"), in)
+	releaseGovSlot := middleware.TakeAIGovernorRelease(c)
+	res, err := h.getPaperScanCreator().CreatePaperScanBatchWithGovRelease(
+		c.Request.Context(),
+		user,
+		c.Param("assignmentId"),
+		in,
+		releaseGovSlot,
+	)
 	h.writeJSON(c, http.StatusCreated, res, err)
 }
 
