@@ -292,7 +292,7 @@ describe("家长端工作台（ParentWorkbench）4 大核心场景与冷启动�
     expect(overviewSrc).not.toContain("班级倒数");
     expect(overviewSrc).not.toContain("排名下滑");
     expect(sharedSrc).toContain("低焦虑");
-    expect(sharedSrc).toContain("SANDBOX_READ_ONLY");
+    expect(sharedSrc).toContain("只读体验模式");
     expect(sharedSrc).toContain("guardWrite");
   });
 });

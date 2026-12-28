@@ -447,7 +447,7 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
 
   const handleApprove = async () => {
     if (isSandbox) {
-      toast.warning("当前处于只读沙盒模式（SANDBOX_READ_ONLY），已拦截 HITL 写操作审批。");
+      toast.warning("当前处于只读体验模式，已拦截写操作审批。");
       setConfirmOpen(false);
       return;
     }
@@ -492,7 +492,7 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
 
   const handleReject = async () => {
     if (isSandbox) {
-      toast.warning("当前处于只读沙盒模式（SANDBOX_READ_ONLY），无法修改审批状态。");
+      toast.warning("当前处于只读体验模式，无法修改审批状态。");
       return;
     }
     setBusy(true);
@@ -822,7 +822,7 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
               <Badge
                 variant="outline"
                 data-testid="gradebook-weights-sum"
-                className={`text-xs ${isBalanced ? "border-emerald-500/50 text-emerald-700" : "border-red text-red"}`}
+                className={`text-xs ${isBalanced ? "border-green/50 text-check-ink" : "border-red text-red"}`}
               >
                 总计 {sum}% {isBalanced ? "✓" : "（须为 100%）"}
               </Badge>
@@ -984,7 +984,7 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
         </div>
 
         <Stamp
-          text={isHighRisk ? "HIGH RISK" : "HITL CHECK"}
+          text={isHighRisk ? "高风险确认" : "人工确认"}
           shape="rect"
           ink={isHighRisk ? "red" : "ink-you"}
           w={88}
@@ -1053,9 +1053,9 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
       {resultSummary ? (
         <div
           data-testid="hitl-result-summary"
-          className="space-y-1.5 rounded-sm border border-emerald-500/40 bg-emerald-500/5 p-3 text-xs"
+          className="space-y-1.5 rounded-sm border border-green/40 bg-green/10 p-3 text-xs"
         >
-          <div className="flex items-center gap-1.5 font-hand font-bold text-emerald-700">
+          <div className="flex items-center gap-1.5 font-hand font-bold text-check-ink">
             <CheckCircle2 className="size-3.5 shrink-0" />
             <span>{resultSummary.title || "执行结果摘要"}</span>
           </div>

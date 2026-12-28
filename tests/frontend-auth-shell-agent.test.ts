@@ -48,7 +48,7 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
     expect(src).toContain("registerAccount");
     expect(src).toContain("loginDemoAccount");
     expect(src).toContain("startSandboxTour");
-    expect(src).toContain("SANDBOX_READ_ONLY");
+    expect(src).toContain("只读体验模式");
     expect(src).toContain("PeelCorner");
     expect(src).toContain("Notebook");
   });
@@ -83,7 +83,7 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
     expect(src).toContain("⌘J");
     expect(src).toContain("PersonalAISettingsDialog");
     expect(src).toContain("OPEN_AI_SETTINGS_EVENT");
-    expect(src).toContain("SANDBOX_READ_ONLY");
+    expect(src).toContain("只读体验模式");
     // Wave 56B：下线空转功能开关抽屉与侧栏重复书桌偏好组
     expect(src).not.toContain('data-testid="app-shell-flags-trigger"');
     expect(src).not.toContain("useFeatureFlags");
@@ -128,7 +128,7 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
     expect(hitlSrc).toContain('data-agent-hitl-card="true"');
     expect(hitlSrc).toContain("confirmAgentActionApi");
     expect(hitlSrc).toContain("cancelAgentActionApi");
-    expect(hitlSrc).toContain("SANDBOX_READ_ONLY");
+    expect(hitlSrc).toContain("只读体验模式");
     expect(hitlSrc).toContain("AlertDialog");
 
     expect(traceSrc).toContain('data-agent-execution-trace="true"');

@@ -1588,13 +1588,13 @@ export function TeacherSystemSettingsView({
       <Paper stock="paper" rules="ruled" seed="system-header-paper" className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-hand text-2xl font-bold text-ink">回收站、BYOK AI 引擎与治理中心</h2>
+            <h2 className="font-hand text-2xl font-bold text-ink">回收站、AI 模型配置与治理中心</h2>
             <p className="text-xs text-ink-muted">
               管理个人与学校级 AI 密钥、恢复误删教案/作业/公告，以及查看配额与运行诊断
             </p>
           </div>
           <Stamp
-            text={isAdmin ? "ADMIN" : "TEACHER"}
+            text={isAdmin ? "管理员" : "教师"}
             shape="rect"
             ink={isAdmin ? "red" : "ink-you"}
             w={74}
@@ -1615,7 +1615,7 @@ export function TeacherSystemSettingsView({
           ) : null}
           <TabsTrigger value="ai-settings" className="gap-1.5">
             <KeyRound className="size-4" />
-            <span>BYOK 与学校 AI 配置</span>
+            <span>个人模型密钥与学校 AI 配置</span>
           </TabsTrigger>
           <TabsTrigger value="recycle-bin" className="gap-1.5">
             <Trash2 className="size-4" />
@@ -1645,7 +1645,7 @@ export function TeacherSystemSettingsView({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
                   <Bot className="size-5 text-ink-you" />
-                  <span>个人浏览器 BYOK 配置</span>
+                  <span>个人模型密钥配置</span>
                 </h3>
                 <Badge variant={personalByokConfigured ? "secondary" : "outline"}>
                   {personalByokConfigured ? "已配置个人通道" : "未配置 · 使用学校通道"}

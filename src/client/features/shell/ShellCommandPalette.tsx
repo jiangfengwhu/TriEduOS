@@ -7,6 +7,7 @@ import {
   ClipboardCheck,
   Eye,
   FileText,
+  Globe,
   GraduationCap,
   Megaphone,
   Moon,
@@ -16,14 +17,14 @@ import {
   UserRound,
   Users,
 } from "lucide-react";
-import type { WorkspaceRole } from "@shared/types";
+import type { AuthUser, WorkspaceRole } from "@shared/types";
 import {
   searchGlobalEntities,
   type GlobalSearchEntityType,
   type GlobalSearchGroup,
   type GlobalSearchItem,
 } from "@/api";
-import { useIsSandbox, type VisualDensity } from "@/core";
+import { useI18n, useIsSandbox, type VisualDensity } from "@/core";
 import {
   CommandDialog,
   CommandEmpty,
@@ -155,6 +156,7 @@ export interface ShellCommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   role: WorkspaceRole;
+  userRole?: AuthUser["role"];
   navItems: ShellNavItem[];
   activeTab: string;
   onSelectTab: (tabId: string) => void;
@@ -175,6 +177,7 @@ export function ShellCommandPalette({
   open,
   onOpenChange,
   role,
+  userRole,
   navItems,
   activeTab,
   onSelectTab,
@@ -190,7 +193,9 @@ export function ShellCommandPalette({
   densityOptions,
   onOpenAISettings,
 }: ShellCommandPaletteProps) {
+  const { locale, setLocale } = useI18n();
   const isSandbox = useIsSandbox();
+  const canConfigurePersonalModelKey = role === "teacher" || userRole === "admin";
   const [searchQuery, setSearchQuery] = useState("");
   const [isComposing, setIsComposing] = useState(false);
   const [remoteGroups, setRemoteGroups] = useState<GlobalSearchGroup[]>([]);
@@ -515,14 +520,39 @@ export function ShellCommandPalette({
             </CommandItem>
           ))}
           <CommandItem
+            data-testid="command-palette-locale-zh"
             onSelect={() => {
+              setLocale("zh-CN");
               onOpenChange(false);
-              onOpenAISettings();
             }}
           >
-            <Bot className="size-4" />
-            <span>个人 BYOK AI 配置与配额</span>
+            <Globe className="size-4" />
+            <span>界面语言：简体中文（默认）</span>
+            {locale === "zh-CN" ? <CommandShortcut>当前</CommandShortcut> : null}
           </CommandItem>
+          <CommandItem
+            data-testid="command-palette-locale-en"
+            onSelect={() => {
+              setLocale("en");
+              onOpenChange(false);
+            }}
+          >
+            <Globe className="size-4" />
+            <span>界面语言：English（Beta 实验版）</span>
+            {locale === "en" ? <CommandShortcut>当前</CommandShortcut> : null}
+          </CommandItem>
+          {canConfigurePersonalModelKey ? (
+            <CommandItem
+              data-testid="command-palette-personal-ai-settings"
+              onSelect={() => {
+                onOpenChange(false);
+                onOpenAISettings();
+              }}
+            >
+              <Bot className="size-4" />
+              <span>个人模型密钥与配额</span>
+            </CommandItem>
+          ) : null}
         </CommandGroup>
 
         {isSandbox && trimmedQuery ? (

@@ -214,7 +214,7 @@ describe("AppShell 顶栏统一通知收件箱、免打扰设置与 Cmd+K 全局
       expect(drawerSrc).toContain("markAllNotificationsReadApi");
       expect(drawerSrc).toContain("免打扰静默");
       expect(drawerSrc).toContain("紧急提醒");
-      expect(drawerSrc).toContain("SANDBOX_READ_ONLY");
+      expect(drawerSrc).toContain("只读体验模式");
     });
   });
 

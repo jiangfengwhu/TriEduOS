@@ -336,7 +336,7 @@ export function ParentMessagesView({
                   sending={sending}
                   onSubmit={handleSend}
                   isSandbox={isSandbox}
-                  sandboxNotice="当前处于只读沙盒模式（SANDBOX_READ_ONLY），发送信笺将被安全拦截。"
+                  sandboxNotice="当前处于只读体验模式，发送信笺将被安全拦截。"
                   showVoiceRecorder={showVoiceRecorder}
                   onShowVoiceRecorderChange={setShowVoiceRecorder}
                   recordedVoice={recordedVoice}

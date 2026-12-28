@@ -3,7 +3,7 @@ import { area, densifyClosed, ellipsePoly, polyPath, roundRectPoly } from '@/lib
 import type { PaintKey } from '@/lib/ink/paint'
 import { clamp, type Rng } from '@/lib/ink/rng'
 import type { Pt } from '@/lib/ink/types'
-import { measureText, textPath } from '@/lib/ink/art/glyph-text'
+import { hasAllGlyphs, measureText, textPath } from '@/lib/ink/art/glyph-text'
 import type { StampGen } from '@/lib/ink/art/types'
 
 export interface StampOpts extends Partial<Omit<StampGen, 'gen' | 'text' | 'shape' | 'kind'>> {
@@ -97,12 +97,37 @@ export function stamp(text: string, shape: StampGen['shape'], o: StampOpts = {})
       const spacing = clamp(em * 0.08, 0.4, 3.4)
       const cap = 0.68 * em
       const ty = sub ? cy - innerH * 0.06 + cap / 2 - 1 : cy + cap / 2
-      const t = textPath(TXT, cx, ty, em, r.fork('t'), { font: 'type', spacing: spacing * 0.9, jitter: 0.25 })
-      d += t.d
+      if (hasAllGlyphs('type', TXT)) {
+        const t = textPath(TXT, cx, ty, em, r.fork('t'), { font: 'type', spacing: spacing * 0.9, jitter: 0.25 })
+        d += t.d
+      } else {
+        const cjkSize = clamp(Math.min(innerH * (sub ? 0.52 : 0.66), innerW2 / Math.max(1, TXT.length * 1.05)), 8, 22)
+        ink.text(cx, sub ? cy - innerH * 0.08 : cy, TXT, {
+          size: cjkSize,
+          fill: key,
+          op: alpha,
+          anchor: 'middle',
+          weight: 700,
+          baseline: 'central',
+          font: 'var(--font-hand, sans-serif)',
+        })
+      }
       if (sub) {
         const sm = clamp(innerH * 0.2, 6, 10)
-        const st = textPath(sub.toUpperCase(), cx, cy + innerH * 0.34, sm, r.fork('s'), { font: 'type', spacing: 1.2, jitter: 0.2 })
-        d += st.d
+        if (hasAllGlyphs('type', sub)) {
+          const st = textPath(sub.toUpperCase(), cx, cy + innerH * 0.34, sm, r.fork('s'), { font: 'type', spacing: 1.2, jitter: 0.2 })
+          d += st.d
+        } else {
+          ink.text(cx, cy + innerH * 0.28, sub, {
+            size: sm,
+            fill: key,
+            op: alpha,
+            anchor: 'middle',
+            weight: 600,
+            baseline: 'central',
+            font: 'var(--font-hand, sans-serif)',
+          })
+        }
       }
     } else if (shape === 'round' || shape === 'burst') {
       const R = W / 2
@@ -127,8 +152,21 @@ export function stamp(text: string, shape: StampGen['shape'], o: StampOpts = {})
       const fit = (inner * 1.78) / Math.max(0.5, measureText('type', TXT, 1, 0) + TXT.length * 0.06)
       em = Math.min(em, fit)
       const cap = 0.68 * em
-      const t = textPath(TXT, cx, cy + cap / 2 - (o.sub ? 1.5 : 0), em, r.fork('t'), { font: 'type', spacing: em * 0.06, jitter: 0.25 })
-      d += t.d
+      if (hasAllGlyphs('type', TXT)) {
+        const t = textPath(TXT, cx, cy + cap / 2 - (o.sub ? 1.5 : 0), em, r.fork('t'), { font: 'type', spacing: em * 0.06, jitter: 0.25 })
+        d += t.d
+      } else {
+        const cjkSize = clamp(Math.min(W * 0.24, (inner * 1.55) / Math.max(1, TXT.length)), 8, 20)
+        ink.text(cx, cy - (o.sub ? 2 : 0), TXT, {
+          size: cjkSize,
+          fill: key,
+          op: alpha,
+          anchor: 'middle',
+          weight: 700,
+          baseline: 'central',
+          font: 'var(--font-hand, sans-serif)',
+        })
+      }
       if (o.sub) d += textPath(o.sub.toUpperCase(), cx, cy + cap / 2 + em * 0.42, Math.max(5.5, em * 0.28), r.fork('s'), { font: 'type', spacing: 0.8, jitter: 0.2 }).d
       const ns = o.stars ?? (shape === 'round' ? 2 : 0)
       for (let i = 0; i < ns; i++) {

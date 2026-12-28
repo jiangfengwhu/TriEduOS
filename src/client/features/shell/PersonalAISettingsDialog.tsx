@@ -224,7 +224,7 @@ export function PersonalAISettingsDialog({
 
   const handleTest = async () => {
     if (isSandbox) {
-      toast.warning("当前处于只读沙盒模式（SANDBOX_READ_ONLY），已拦截连通性测试。");
+      toast.warning("当前处于只读体验模式，已拦截连通性测试。");
       return;
     }
     setTesting(true);
@@ -478,7 +478,7 @@ export function PersonalAISettingsDialog({
                 >
                   <span className="flex items-center gap-1.5">
                     <KeyRound className="size-3.5 text-ink-muted" />
-                    <span>高级设置：个人浏览器 BYOK 临时密钥（选填）</span>
+                    <span>高级设置：个人模型密钥（仅存本机，选填）</span>
                   </span>
                   {showTeacherByok ? (
                     <ChevronUp className="size-4 text-ink-muted" />
@@ -548,7 +548,7 @@ export function PersonalAISettingsDialog({
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Stamp
-                      text="BYOK LOCAL"
+                      text="本地密钥"
                       shape="rect"
                       ink="green"
                       w={88}

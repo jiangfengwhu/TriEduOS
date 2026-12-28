@@ -47,14 +47,13 @@ const DEFAULT_I18N_VALUE: I18nContextValue = {
 
 const I18nContext = createContext<I18nContextValue>(DEFAULT_I18N_VALUE);
 
-function detectInitialLocale(): Locale {
+export function detectInitialLocale(): Locale {
   if (typeof window === "undefined") return "zh-CN";
   const saved = window.localStorage.getItem(STORAGE_KEY);
   if (saved === "zh-CN" || saved === "en") {
     return saved;
   }
-  const browserLang = window.navigator.language.toLowerCase();
-  return browserLang.startsWith("zh") ? "zh-CN" : "en";
+  return "zh-CN";
 }
 
 export function I18nProvider({

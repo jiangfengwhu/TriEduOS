@@ -76,7 +76,7 @@ describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 
 
     const sharedSrc = readClient("features/student/shared.tsx");
     expect(sharedSrc).toContain("useIsSandbox");
-    expect(sharedSrc).toContain("SANDBOX_READ_ONLY");
+    expect(sharedSrc).toContain("只读体验模式");
     expect(sharedSrc).toContain("guardWrite");
   });
 });

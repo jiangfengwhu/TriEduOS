@@ -112,8 +112,8 @@ export const FEATURE_FLAG_METADATA: Record<FeatureFlagKey, FeatureFlagMetadata> 
     cleanupPlan: "维持仅教师/管理员可见 BYOK 密钥配置入口，学生与家长端永久收敛。",
     titleZh: "顶栏 AI 引擎设置入口",
     titleEn: "Topbar AI Engine Settings",
-    descriptionZh: "在顶栏/账号菜单中显示 AI 模型与密钥（BYOK）设置入口。",
-    descriptionEn: "Show topbar/menu AI model & BYOK settings entry.",
+    descriptionZh: "在顶栏/账号菜单中显示个人模型密钥与配额设置入口。",
+    descriptionEn: "Show topbar/menu personal AI key & quota settings entry.",
   },
   showDevShortcuts: {
     key: "showDevShortcuts",

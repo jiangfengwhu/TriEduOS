@@ -23,6 +23,7 @@ type SealProps = Omit<React.ComponentProps<"svg">, "children" | "viewBox" | "nam
   sub?: string
   mark?: SealMark
   tone?: SealTone
+  textColor?: SealTone
   ribbon?: SealTone
   ring?: string
   deco?: "tick" | "star" | "sparkle" | "swoosh" | "percent"
@@ -41,6 +42,7 @@ function Seal({
   sub,
   mark,
   tone,
+  textColor,
   ribbon,
   ring,
   deco,
@@ -59,7 +61,7 @@ function Seal({
   const providerTier = useInkTier()
   const tier = tierProp ?? providerTier
   const s = `${seed ?? `${variant}:${text ?? mark ?? ""}`}`
-  const params: SealParams = { variant, text, sub, mark, tone, ribbon, ring, deco }
+  const params: SealParams = { variant, text, sub, mark, tone, textColor, ribbon, ring, deco }
   const px = Math.max(16, Math.round(size))
   const res = memo(`seal|${px}|${tier}|${s}|${JSON.stringify(params)}`, () => sealArt(params, px, s, tier), 200)
   const deg = tilt === "auto" ? autoTilt(s) : tilt

@@ -30,11 +30,23 @@ export const hasGlyph = (font: string, ch: string): boolean => {
   return !!F && (ch === ' ' || !!F.d[ch])
 }
 
+export const hasAllGlyphs = (font: LetterFont, text: string): boolean => {
+  const t = upper(text)
+  for (let i = 0; i < t.length; i++) {
+    if (!hasGlyph(font, t[i])) return false
+  }
+  return true
+}
+
 export function measureText(font: LetterFont, text: string, size: number, spacing = 0): number {
   const F = GLYPH_FONTS[font]
   let w = 0
   const t = upper(text)
-  for (let i = 0; i < t.length; i++) w += ((F.adv[t[i]] ?? F.adv[' '] ?? 300) / 1000) * size * FIT + (i < t.length - 1 ? spacing : 0)
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i]
+    const fallbackAdv = ch.charCodeAt(0) > 0x7f ? 960 : (F.adv[' '] ?? 300)
+    w += ((F.adv[ch] ?? fallbackAdv) / 1000) * size * FIT + (i < t.length - 1 ? spacing : 0)
+  }
   return w
 }
 

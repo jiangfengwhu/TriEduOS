@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Icon } from "@/components/ui/icon"
 import { Paper, type PaperProps } from "@/components/ui/paper"
 import { TextareaControl } from "@/components/ui/textarea"
+import { useI18n } from "@/i18n/context"
 import { useInk, useMergedRef } from "@/lib/ink/react"
 import { promptInputBodyRecipe } from "@/lib/ink/recipes/prompt-input-ink"
 import { cn } from "@/lib/utils"
@@ -272,7 +273,7 @@ function PromptInputTextarea({
   onCompositionEnd,
   onFocus,
   onBlur,
-  placeholder = "what are we making?",
+  placeholder,
   name = "message",
   minRows = 1,
   maxRows = 8,
@@ -282,7 +283,10 @@ function PromptInputTextarea({
   minRows?: number
   maxRows?: number
 }) {
+  const { locale } = useI18n()
   const c = usePromptInput()
+  const resolvedPlaceholder = placeholder ?? (locale === "en" ? "Ask a question..." : "输入你想问的内容...")
+  const defaultAriaLabel = locale === "en" ? "Message" : "输入消息"
   const localRef = React.useRef<HTMLTextAreaElement | null>(null)
   const merged = useMergedRef<HTMLTextAreaElement>(localRef, c.textareaRef, ref)
   const optionsOpen = !!c.trigger && !!c.list?.isConnected && c.list.querySelector('[role="option"]:not([aria-disabled="true"])') !== null
@@ -311,11 +315,11 @@ function PromptInputTextarea({
       ref={merged}
       name={name}
       rows={minRows}
-      placeholder={placeholder}
+      placeholder={resolvedPlaceholder}
       value={c.value}
       disabled={c.disabled}
       readOnly={c.lockWhileStreaming && c.busy}
-      aria-label={props["aria-label"] === undefined && props["aria-labelledby"] === undefined && props.id === undefined ? "Message" : undefined}
+      aria-label={props["aria-label"] === undefined && props["aria-labelledby"] === undefined && props.id === undefined ? defaultAriaLabel : undefined}
       aria-autocomplete={c.trigger ? "list" : undefined}
       aria-haspopup={c.trigger ? "listbox" : undefined}
       aria-controls={optionsOpen ? c.listId : undefined}
@@ -407,6 +411,7 @@ function PromptInputHint({ className, ...props }: React.ComponentProps<"p">) {
 }
 
 function PromptInputSubmit({ className, children, onClick, ref, ...props }: Omit<React.ComponentProps<typeof Button>, "type">) {
+  const { locale } = useI18n()
   const c = usePromptInput()
   const stopping = c.busy
   const empty = !c.allowEmpty && !c.value.trim()
@@ -425,7 +430,15 @@ function PromptInputSubmit({ className, children, onClick, ref, ...props }: Omit
       type={stopping ? "button" : "submit"}
       size="icon"
       variant={stopping ? "outline" : "default"}
-      aria-label={stopping ? "Stop generating" : "Send message"}
+      aria-label={
+        stopping
+          ? locale === "en"
+            ? "Stop generating"
+            : "停止生成"
+          : locale === "en"
+            ? "Send message"
+            : "发送消息"
+      }
       disabled={!stopping && (c.disabled || empty)}
       className={cn(className)}
       onClick={(e) => {
@@ -454,6 +467,7 @@ function PromptInputSuggestions({
   trigger?: string
   open?: boolean
 }) {
+  const { locale } = useI18n()
   const c = usePromptInput()
   const show = open ?? (!!c.trigger && (only === undefined || c.trigger.char === only))
   const { setList, setActiveId, activeId } = c
@@ -476,7 +490,7 @@ function PromptInputSuggestions({
     <Paper
       data-slot="prompt-input-suggestions"
       role="listbox"
-      aria-label="Suggestions"
+      aria-label={locale === "en" ? "Suggestions" : "快捷建议"}
       id={c.listId}
       ref={merged as React.Ref<HTMLElement>}
       stock="slip"

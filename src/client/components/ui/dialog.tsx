@@ -5,6 +5,7 @@ import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
 import { Paper, type PaperProps } from "@/components/ui/paper"
+import { useI18n } from "@/i18n/context"
 import { useInk, useInkScope } from "@/lib/ink/react"
 import { closeMarkRecipe } from "@/lib/ink/recipes/overlay-ink"
 import { cn } from "@/lib/utils"
@@ -61,6 +62,7 @@ function DialogFrame({ children }: { children: React.ReactNode }) {
 }
 
 function DialogCloseMark({ className, seed }: { className?: string; seed?: string | number }) {
+  const { locale } = useI18n()
   const { hostRef, hostProps, node } = useInk({ recipe: closeMarkRecipe, params: {}, kind: "close", size: [32, 32], seed })
   return (
     <DialogPrimitive.Close
@@ -74,7 +76,7 @@ function DialogCloseMark({ className, seed }: { className?: string; seed?: strin
       <span aria-hidden="true" className="hidden font-hand text-xl leading-none forced-colors:block">
         ×
       </span>
-      <span className="sr-only">Close</span>
+      <span className="sr-only">{locale === "en" ? "Close" : "关闭"}</span>
     </DialogPrimitive.Close>
   )
 }
@@ -174,12 +176,13 @@ function DialogFooter({
 }: React.ComponentProps<"div"> & {
   showCloseButton?: boolean
 }) {
+  const { locale } = useI18n()
   return (
     <div data-slot="dialog-footer" className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)} {...props}>
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close asChild>
-          <Button variant="outline">Close</Button>
+          <Button variant="outline">{locale === "en" ? "Close" : "关闭"}</Button>
         </DialogPrimitive.Close>
       )}
     </div>

@@ -1,7 +1,7 @@
 import type { Ink, InkResult } from '@/lib/ink/builder'
 import type { PaintKey } from '@/lib/ink/paint'
 import type { Pt } from '@/lib/ink/types'
-import { capHeight, textPath } from '@/lib/ink/art/glyph-text'
+import { capHeight, hasAllGlyphs, measureText, textPath } from '@/lib/ink/art/glyph-text'
 import { isGen, type ArtDef, type StickerDef } from '@/lib/ink/art/types'
 import { badgeSkeleton } from '@/lib/ink/art/badge-gen'
 import { stamp } from '@/lib/ink/art/rubber-stamp'
@@ -47,11 +47,30 @@ export type {
 export const glyphTextRenderer: SkeletonTextRenderer = ({ ink, part, k, origin, accent, inkKey, rng, silhouette, openPath }) => {
   const [, text, x, y, em, colour, font] = part
   const px = em * k
+  const resolvedFont = font ?? 'hand'
   const key = (colour ? (colour === 'acc' ? accent : colour.endsWith('~') ? colour.slice(0, -1) : colour) : inkKey) as PaintKey
-  const t = textPath(text, x * k + origin[0], y * k + origin[1], px, rng, { font: font ?? 'hand', jitter: 0 })
+  const cx = x * k + origin[0]
+  const baselineY = y * k + origin[1]
+  const cap = capHeight(resolvedFont, px)
+  if (!hasAllGlyphs(resolvedFont, text)) {
+    const fontSize = Math.max(8, px * 0.78)
+    const cy = baselineY - cap * 0.5
+    ink.text(cx, cy, text, {
+      size: fontSize,
+      fill: key,
+      anchor: 'middle',
+      weight: 700,
+      baseline: 'central',
+      font: resolvedFont === 'type' ? 'var(--font-type, monospace)' : 'var(--font-hand, sans-serif)',
+    })
+    const halfW = measureText(resolvedFont, text, px) * 0.5
+    silhouette.lines.push(openPath([[cx - halfW, cy], [cx + halfW, cy]]))
+    silhouette.pts.push([cx - halfW, cy - fontSize * 0.5], [cx + halfW, cy + fontSize * 0.5])
+    return
+  }
+  const t = textPath(text, cx, baselineY, px, rng, { font: resolvedFont, jitter: 0 })
   ink.flat('text', t.d, key, 1, { bbox: t.bbox })
-  const cap = capHeight(font ?? 'hand', px)
-  silhouette.lines.push(openPath([[t.bbox[0], y * k + origin[1] - cap * 0.5], [t.bbox[2], y * k + origin[1] - cap * 0.5]]))
+  silhouette.lines.push(openPath([[t.bbox[0], baselineY - cap * 0.5], [t.bbox[2], baselineY - cap * 0.5]]))
   silhouette.pts.push([t.bbox[0], t.bbox[1]], [t.bbox[2], t.bbox[3]])
 }
 

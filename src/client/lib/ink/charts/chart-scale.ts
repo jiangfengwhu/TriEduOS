@@ -53,6 +53,28 @@ export function niceScale(min: number, max: number, count = 5): NiceScale {
   return { min: round(nmin, 10), max: round(nmax, 10), step, ticks }
 }
 
+export function niceIntegerScale(min: number, max: number, count = 5): NiceScale {
+  let lo = Math.min(min, max)
+  let hi = Math.max(min, max)
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+    lo = 0
+    hi = 1
+  }
+  lo = Math.floor(lo)
+  hi = Math.ceil(hi)
+  if (lo === hi) {
+    if (lo > 0 && min >= 0) lo = 0
+    else hi = lo + 1
+  }
+  const rawStep = niceNum(niceNum(hi - lo, false) / Math.max(1, count - 1), true)
+  const step = Math.max(1, Math.round(rawStep))
+  const nmin = Math.floor(lo / step + 1e-9) * step
+  const nmax = Math.ceil(hi / step - 1e-9) * step
+  const ticks: number[] = []
+  for (let v = nmin, i = 0; v <= nmax + step * 0.5 && i < 60; v += step, i++) ticks.push(Math.round(v))
+  return { min: Math.round(nmin), max: Math.round(nmax), step, ticks }
+}
+
 export function ticksIn(min: number, max: number, count = 5): number[] {
   if (!(max > min)) return [min]
   const step = niceNum((max - min) / Math.max(1, count - 1), true)
@@ -61,11 +83,20 @@ export function ticksIn(min: number, max: number, count = 5): number[] {
   return out
 }
 
-export function coarserTicks(min: number, max: number, dense: readonly number[]): number[][] {
+export function integerTicksIn(min: number, max: number, count = 5): number[] {
+  if (!(max > min)) return [Math.round(min)]
+  const step = Math.max(1, Math.round(niceNum((max - min) / Math.max(1, count - 1), true)))
+  const out: number[] = []
+  for (let v = Math.ceil(min / step - 1e-9) * step, i = 0; v <= max + step * 1e-6 && i < 60; v += step, i++) out.push(Math.round(v))
+  return out
+}
+
+export function coarserTicks(min: number, max: number, dense: readonly number[], integer = false): number[][] {
   const seen = new Set<string>([dense.join(',')])
   const out: number[][] = []
+  const gen = integer ? integerTicksIn : ticksIn
   for (const count of [4, 3, 2]) {
-    const t = ticksIn(min, max, count)
+    const t = gen(min, max, count)
     const key = t.join(',')
     if (t.length < 2 || seen.has(key)) continue
     seen.add(key)
