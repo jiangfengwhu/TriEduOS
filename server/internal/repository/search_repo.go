@@ -1014,8 +1014,27 @@ func (r *SearchRepository) searchLessonPlans(
 			SELECT lp.id, COALESCE(lp.class_id, ''), lp.topic, lp.subject, lp.notes
 			FROM lesson_plans lp
 			WHERE lp.school_id = $1
-			  AND lp.teacher_user_id = $2
 			  AND lp.deleted_at IS NULL
+			  AND (
+			    lp.teacher_user_id = $2
+			    OR lp.visibility = 'school'
+			    OR (
+			      lp.visibility = 'class'
+			      AND lp.class_id IS NOT NULL
+			      AND EXISTS (
+			        SELECT 1 FROM grades_classes gc
+			        WHERE gc.id = lp.class_id
+			          AND gc.school_id = $1
+			          AND (
+			            gc.homeroom_teacher_id = $2
+			            OR EXISTS (
+			              SELECT 1 FROM class_teachers ct
+			              WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2
+			            )
+			          )
+			      )
+			    )
+			  )
 			  AND (
 			    lp.topic ILIKE $3 ESCAPE '\'
 			    OR lp.subject ILIKE $3 ESCAPE '\'

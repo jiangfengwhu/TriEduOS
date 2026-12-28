@@ -104,7 +104,10 @@ import type {
   K12Stage,
   KnowledgeGraphResponse,
   LeaveRequest,
+  CloneLessonPlanRequest,
   LessonPlanItem,
+  LessonPlanPacingResponse,
+  LessonPlanScope,
   LinkedChildSummary,
   Locale,
   MistakeNotebookItem,
@@ -1460,8 +1463,12 @@ export function generateLessonPlanAI(
 export function listLessonPlans(
   classId?: string,
   signal?: AbortSignal,
+  scope?: LessonPlanScope,
 ): Promise<{ lessonPlans: LessonPlanItem[] }> {
-  const qs = classId ? `?classId=${encodeURIComponent(classId)}` : "";
+  const params = new URLSearchParams();
+  if (classId) params.set("classId", classId);
+  if (scope) params.set("scope", scope);
+  const qs = params.toString() ? `?${params.toString()}` : "";
   return requestJson<{ lessonPlans: LessonPlanItem[] }>(`/teacher/lesson-plans${qs}`, { signal });
 }
 
@@ -1490,6 +1497,31 @@ export function updateLessonPlan(
 export function deleteLessonPlan(id: string): Promise<{ deleted: boolean }> {
   return requestJson<{ deleted: boolean }>(`/teacher/lesson-plans/${encodeURIComponent(id)}`, {
     method: "DELETE",
+  });
+}
+
+export function cloneLessonPlan(
+  id: string,
+  payload?: CloneLessonPlanRequest,
+): Promise<{ lessonPlan: LessonPlanItem }> {
+  return requestJson<{ lessonPlan: LessonPlanItem }>(
+    `/teacher/lesson-plans/${encodeURIComponent(id)}/clone`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
+export function getLessonPlanPacing(
+  params: { classId?: string; textbookId: string },
+  signal?: AbortSignal,
+): Promise<LessonPlanPacingResponse> {
+  const qs = new URLSearchParams();
+  if (params.classId) qs.set("classId", params.classId);
+  qs.set("textbookId", params.textbookId);
+  return requestJson<LessonPlanPacingResponse>(`/teacher/lesson-plans/pacing?${qs.toString()}`, {
+    signal,
   });
 }
 

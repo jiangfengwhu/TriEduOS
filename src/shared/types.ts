@@ -765,10 +765,18 @@ export interface LessonPlanLayeredData {
   challenge?: LessonPlanLayerContent | null;
 }
 
+export type LessonPlanVisibility = "private" | "class" | "school";
+
+export type LessonPlanPacingStatus = "planned" | "ready" | "taught";
+
+export type LessonPlanScope = "mine" | "class" | "school" | "all";
+
 export interface LessonPlanItem {
   id: string;
   classId: string | null;
   teacherUserId: string;
+  teacherName?: string;
+  teacherNameEn?: string;
   stage: K12Stage;
   gradeLevel: number;
   subject: string;
@@ -790,6 +798,11 @@ export interface LessonPlanItem {
   textbookTitleEn?: string | null;
   chapterTitle?: string | null;
   chapterTitleEn?: string | null;
+  visibility?: LessonPlanVisibility;
+  sourcePlanId?: string | null;
+  scheduledDate?: string | null;
+  pacingWeek?: number | null;
+  pacingStatus?: LessonPlanPacingStatus;
   createdAt: string;
   updatedAt: string;
 }
@@ -845,9 +858,65 @@ export interface CreateLessonPlanRequest {
   aiModel?: string | null;
   textbookId?: string | null;
   chapterId?: string | null;
+  visibility?: LessonPlanVisibility;
+  scheduledDate?: string | null;
+  pacingWeek?: number | null;
+  pacingStatus?: LessonPlanPacingStatus;
 }
 
 export type UpdateLessonPlanRequest = Partial<CreateLessonPlanRequest>;
+
+export interface CloneLessonPlanRequest {
+  classId?: string | null;
+  topic?: string;
+  scheduledDate?: string | null;
+  pacingWeek?: number | null;
+}
+
+export interface LessonPlanPacingPlanSummary {
+  id: string;
+  topic: string;
+  teacherUserId: string;
+  teacherName: string;
+  visibility: LessonPlanVisibility;
+  scheduledDate?: string | null;
+  pacingWeek?: number | null;
+  pacingStatus: LessonPlanPacingStatus;
+  updatedAt: string;
+}
+
+export interface LessonPlanPacingChapterItem {
+  chapterId: string;
+  parentId: string | null;
+  nodeType: "unit" | "section";
+  sortOrder: number;
+  code: string;
+  titleZh: string;
+  titleEn: string;
+  lessonPlanCount: number;
+  assignmentCount: number;
+  primaryPlanId?: string | null;
+  scheduledDate?: string | null;
+  pacingWeek?: number | null;
+  pacingStatus: LessonPlanPacingStatus;
+  lessonPlans: LessonPlanPacingPlanSummary[];
+}
+
+export interface LessonPlanPacingSummary {
+  totalChapters: number;
+  plannedCount: number;
+  readyCount: number;
+  taughtCount: number;
+  totalLessonPlans: number;
+  totalAssignments: number;
+}
+
+export interface LessonPlanPacingResponse {
+  textbookId: string;
+  classId: string;
+  summary: LessonPlanPacingSummary;
+  chapters: LessonPlanPacingChapterItem[];
+}
 
 export type StudyGroupTier = "foundation" | "standard" | "challenge" | "custom";
 
