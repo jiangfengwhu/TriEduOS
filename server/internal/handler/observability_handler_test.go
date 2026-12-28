@@ -194,15 +194,17 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 
 	obsSessions := &handlerTestSessionStore{
 		users: map[string]*auth.AuthUser{
-			auth.HashSessionToken("obs-teacher-tok"):   {ID: "usr_t1", Role: "teacher", SchoolID: "sch_1"},
-			auth.HashSessionToken("obs-teacher2-tok"):  {ID: "usr_t2", Role: "teacher", SchoolID: "sch_2"},
-			auth.HashSessionToken("obs-admin-tok"):     {ID: "usr_admin_1", Role: "admin", SchoolID: "sch_1"},
-			auth.HashSessionToken("obs-admin2-tok"):    {ID: "usr_admin_2", Role: "admin", SchoolID: "sch_2"},
-			auth.HashSessionToken("obs-admin-nosch"):   {ID: "usr_admin_3", Role: "admin", SchoolID: ""},
+			auth.HashSessionToken("obs-teacher-tok"):       {ID: "usr_t1", Role: "teacher", SchoolID: "sch_1"},
+			auth.HashSessionToken("obs-teacher2-tok"):      {ID: "usr_t2", Role: "teacher", SchoolID: "sch_2"},
+			auth.HashSessionToken("obs-regular-admin-tok"): {ID: "usr_regular_admin_1", Email: "school-admin@sch1.example.com", Role: "admin", SchoolID: "sch_1"},
+			auth.HashSessionToken("obs-admin-tok"):         {ID: "usr_admin_1", Email: "ops@eduos.example.com", Role: "admin", SchoolID: "sch_1"},
+			auth.HashSessionToken("obs-admin2-tok"):        {ID: "usr_admin_2", Role: "admin", SchoolID: "sch_2"},
+			auth.HashSessionToken("obs-admin-nosch"):       {ID: "usr_admin_3", Role: "admin", SchoolID: ""},
 		},
 	}
 	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, obsSessions)
 	h := NewObservabilityHandler(svc, authenticator, true)
+	h.SetSystemScopeAccess(false, []string{"ops@eduos.example.com"}, nil)
 
 	r := gin.New()
 	if err := r.SetTrustedProxies([]string{"127.0.0.1", "::1"}); err != nil {
@@ -281,7 +283,25 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 		t.Fatalf("expected 403 for teacher role, got %d", wTeacher.Code)
 	}
 
-	// 5b. Admin without school_id -> 403
+	// 5b. Non-whitelisted school admin (with school_id) -> 403 PLATFORM_OPS_FORBIDDEN
+	reqRegularAdmin := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups", nil)
+	reqRegularAdmin.Header.Set("Authorization", "Bearer obs-regular-admin-tok")
+	wRegularAdmin := httptest.NewRecorder()
+	r.ServeHTTP(wRegularAdmin, reqRegularAdmin)
+	if wRegularAdmin.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-whitelisted school admin, got %d body=%s", wRegularAdmin.Code, wRegularAdmin.Body.String())
+	}
+
+	// 5c. Non-whitelisted school admin querying events -> 403
+	reqRegularEvents := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/events?eventId=evt_1", nil)
+	reqRegularEvents.Header.Set("Authorization", "Bearer obs-regular-admin-tok")
+	wRegularEvents := httptest.NewRecorder()
+	r.ServeHTTP(wRegularEvents, reqRegularEvents)
+	if wRegularEvents.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-whitelisted school admin querying events, got %d body=%s", wRegularEvents.Code, wRegularEvents.Body.String())
+	}
+
+	// 5d. Non-whitelisted admin without school_id -> 403
 	reqNoSch := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups", nil)
 	reqNoSch.Header.Set("Authorization", "Bearer obs-admin-nosch")
 	wNoSch := httptest.NewRecorder()
@@ -417,24 +437,39 @@ func TestObservabilityHandlerSystemScopeAuthorizationAndTriageLifecycle(t *testi
 	})
 	sch2GroupID := sch2Res.GroupID
 
-	// 1. Unauthorized admin requesting scope=system or scope=all -> 403
-	for _, scope := range []string{"system", "all"} {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups?scope="+scope, nil)
+	// 1. Unauthorized school admin requesting any scope (school / system / all) -> 403
+	for _, scope := range []string{"", "school", "system", "all"} {
+		targetURL := "/api/v1/observability/errors/groups"
+		if scope != "" {
+			targetURL += "?scope=" + scope
+		}
+		req := httptest.NewRequest(http.MethodGet, targetURL, nil)
 		req.Header.Set("Authorization", "Bearer regular-admin-tok")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 for unauthorized admin scope=%s, got %d body=%s", scope, w.Code, w.Body.String())
+			t.Fatalf("expected 403 for unauthorized school admin scope=%q, got %d body=%s", scope, w.Code, w.Body.String())
 		}
 	}
 
-	// 2. Unauthorized admin requesting system group detail or PATCH -> 403
-	reqUnauthDetail := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups/"+sysGroupID, nil)
-	reqUnauthDetail.Header.Set("Authorization", "Bearer regular-admin-tok")
-	wUnauthDetail := httptest.NewRecorder()
-	r.ServeHTTP(wUnauthDetail, reqUnauthDetail)
-	if wUnauthDetail.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for unauthorized admin accessing system group detail, got %d", wUnauthDetail.Code)
+	// 2. Unauthorized school admin requesting detail or PATCH (even for own school group) -> 403
+	for _, gid := range []string{sysGroupID, sch1GroupID} {
+		reqUnauthDetail := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups/"+gid, nil)
+		reqUnauthDetail.Header.Set("Authorization", "Bearer regular-admin-tok")
+		wUnauthDetail := httptest.NewRecorder()
+		r.ServeHTTP(wUnauthDetail, reqUnauthDetail)
+		if wUnauthDetail.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for unauthorized school admin accessing group detail %s, got %d", gid, wUnauthDetail.Code)
+		}
+
+		reqUnauthPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/observability/errors/groups/"+gid, strings.NewReader(`{"status":"resolved"}`))
+		reqUnauthPatch.Header.Set("Content-Type", "application/json")
+		reqUnauthPatch.Header.Set("Authorization", "Bearer regular-admin-tok")
+		wUnauthPatch := httptest.NewRecorder()
+		r.ServeHTTP(wUnauthPatch, reqUnauthPatch)
+		if wUnauthPatch.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for unauthorized school admin patching group %s, got %d", gid, wUnauthPatch.Code)
+		}
 	}
 
 	// 3. Authorized admin requesting scope=all -> sees sch_1 + system, NEVER sch_2, with full summary
@@ -480,10 +515,10 @@ func TestObservabilityHandlerSystemScopeAuthorizationAndTriageLifecycle(t *testi
 		t.Fatalf("expected evt_login_crash in scope=system, got %+v", sysEvResp)
 	}
 
-	// 5. PATCH status lifecycle: resolve sch_1 group -> disappears from status=open -> cross-school PATCH returns 404
+	// 5. PATCH status lifecycle: whitelisted platform ops admin resolves sch_1 group -> 200 -> cross-school PATCH returns 404
 	reqPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/observability/errors/groups/"+sch1GroupID, strings.NewReader(`{"status":"resolved"}`))
 	reqPatch.Header.Set("Content-Type", "application/json")
-	reqPatch.Header.Set("Authorization", "Bearer regular-admin-tok")
+	reqPatch.Header.Set("Authorization", "Bearer sys-admin-tok")
 	wPatch := httptest.NewRecorder()
 	r.ServeHTTP(wPatch, reqPatch)
 	if wPatch.Code != http.StatusOK {
@@ -493,7 +528,7 @@ func TestObservabilityHandlerSystemScopeAuthorizationAndTriageLifecycle(t *testi
 		Group repository.ObservabilityErrorGroup `json:"group"`
 	}
 	_ = json.Unmarshal(wPatch.Body.Bytes(), &patchResp)
-	if patchResp.Group.Status != repository.ErrorGroupStatusResolved || patchResp.Group.ResolvedBy != "usr_regular_admin" || patchResp.Group.ResolvedInRelease != "rel_100" {
+	if patchResp.Group.Status != repository.ErrorGroupStatusResolved || patchResp.Group.ResolvedBy != "usr_sys_admin" || patchResp.Group.ResolvedInRelease != "rel_100" {
 		t.Fatalf("unexpected patched group: %+v", patchResp.Group)
 	}
 

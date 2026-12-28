@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ComponentType } from "react";
+import { createContext, lazy, Suspense, useContext, useState, type ComponentType } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -65,9 +65,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { SubjectToolHost } from "@/features/subject-tools/SubjectToolHost";
-import { openSubjectToolWorkbench } from "@/features/subject-tools/workbench-bus";
-import type { SubjectToolId, SubjectToolMode } from "@/features/subject-tools/types";
+import type { SubjectToolId } from "@/features/subject-tools/types";
+
+const LazySubjectToolHost = lazy(() =>
+  import("@/features/subject-tools/SubjectToolHost").then((m) => ({
+    default: m.SubjectToolHost,
+  })),
+);
 
 export const REGISTERED_UI_COMPONENTS = [
   "timetable_conflict_preview",
@@ -2098,7 +2102,7 @@ function TimetableOverridesCard(props: AgentCardRendererProps) {
   );
 }
 
-// 13. subject_tool（学科互动教具 GenUI 卡片，复用 SubjectToolHost 按需懒加载插件并打通全局工作台）
+// 13. subject_tool（历史学科教具 GenUI 卡片只读兼容视图，按需懒加载且不再拉起全局工作台弹窗）
 function SubjectToolGenUICard(props: AgentCardRendererProps) {
   const { card, cardId, title, summary, sources, actions, followUps, invokingActionId, onCardAction, onFollowUp } =
     props;
@@ -2108,11 +2112,6 @@ function SubjectToolGenUICard(props: AgentCardRendererProps) {
   const subject = strVal(payload, "subject") || undefined;
   const caption = strVal(payload, "caption") || summary || "";
   const guidingQuestion = strVal(payload, "guidingQuestion") || strVal(payload, "guiding_question");
-  const rawMode = strVal(payload, "mode", "embedded");
-  const mode: SubjectToolMode =
-    rawMode === "interactive" || rawMode === "readonly" || rawMode === "embedded"
-      ? rawMode
-      : "embedded";
   const initialState =
     payload.initialState && typeof payload.initialState === "object" && !Array.isArray(payload.initialState)
       ? (payload.initialState as Record<string, unknown>)
@@ -2131,24 +2130,25 @@ function SubjectToolGenUICard(props: AgentCardRendererProps) {
       {caption ? <p className="text-sm leading-relaxed text-ink-soft">{caption}</p> : null}
 
       {toolId ? (
-        <SubjectToolHost
-          toolId={toolId}
-          title={resolvedTitle}
-          subject={subject}
-          mode={mode}
-          initialState={initialState}
-          onOpenInWorkbench={(workbenchPayload) => {
-            openSubjectToolWorkbench({
-              toolId: workbenchPayload.toolId,
-              state: workbenchPayload.state,
-              subject: workbenchPayload.subject ?? subject,
-              title: resolvedTitle,
-            });
-          }}
-        />
+        <Suspense
+          fallback={
+            <div className="flex min-h-24 items-center justify-center gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-4 text-xs text-ink-muted">
+              <Loader2 className="size-4 animate-spin text-ink-you motion-reduce:animate-none" />
+              <span>正在按需加载历史教具只读视图...</span>
+            </div>
+          }
+        >
+          <LazySubjectToolHost
+            toolId={toolId}
+            title={resolvedTitle}
+            subject={subject}
+            mode="readonly"
+            initialState={initialState}
+          />
+        </Suspense>
       ) : (
         <div className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-3 text-xs text-ink-muted">
-          学科互动教具卡片缺少有效的 toolId 参数，无法加载对应插件。
+          学科教具卡片缺少有效的 toolId 参数，无法加载对应只读视图。
         </div>
       )}
 

@@ -418,14 +418,15 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
         }),
       );
 
-      expect(html).toContain('data-testid="toolkit-subject-tools-section"');
-      expect(html).toContain('data-testid="toolkit-subject-tool-periodic-table"');
-      expect(html).toContain("当前学科置顶");
-      expect(html).toContain('data-testid="toolkit-other-subject-tools-toggle"');
-      expect(html).toContain("其他学科教具（2 款）");
+      expect(html).not.toContain('data-testid="toolkit-subject-tools-section"');
+      expect(html).toContain('data-testid="toolkit-external-tools-section"');
+      expect(html).toContain("GeoGebra");
+      expect(html).toContain("Desmos");
+      expect(html).toContain("PhET");
+      expect(html).toContain("Ptable");
     });
 
-    it("SubjectToolContentRenderer 正确区分教师/学生 interactive 与 readonly 模式边界", () => {
+    it("SubjectToolContentRenderer 按需懒加载只读兼容，并停止教案与作业新建自研教具入口", () => {
       const fence = serializeSubjectToolBlock({
         toolId: "geometry-function-board",
         state: createDefaultGeometryBoardState() as unknown as Record<string, unknown>,
@@ -438,8 +439,7 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
         }),
       );
       expect(readonlyHtml).toContain("题干说明");
-      expect(readonlyHtml).toContain('data-subject-tool-mode="readonly"');
-      expect(readonlyHtml).toContain("只读查看");
+      expect(readonlyHtml).toContain('data-testid="subject-tool-host-loading-geometry-function-board"');
 
       const studentViewSrc = readFileSync(
         resolve(ROOT, "src/client/features/student/StudentAssignmentsView.tsx"),
@@ -452,14 +452,14 @@ describe("可扩展学科互动教具插件系统（第一阶段）", () => {
         resolve(ROOT, "src/client/features/teacher/LessonInlineEditor.tsx"),
         "utf8",
       );
-      expect(lessonEditorSrc).toContain("filterSubjectToolSlashCommands");
+      expect(lessonEditorSrc).not.toContain("filterSubjectToolSlashCommands");
       expect(lessonEditorSrc).toContain("SubjectToolContentRenderer");
 
       const teacherAsgSrc = readFileSync(
         resolve(ROOT, "src/client/features/teacher/TeacherAssignmentsView.tsx"),
         "utf8",
       );
-      expect(teacherAsgSrc).toContain("assignment-insert-subject-tool-btn");
+      expect(teacherAsgSrc).not.toContain("assignment-insert-subject-tool-btn");
       expect(teacherAsgSrc).toContain("SubjectToolContentRenderer");
     });
   });

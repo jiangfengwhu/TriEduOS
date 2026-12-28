@@ -201,14 +201,15 @@ describe("统一偏好设置中心、功能开关清理、校级治理拆分与�
       expect(panelSrc).not.toContain("teacherExtraTokens");
     });
 
-    it("TeacherSystemSettingsView 移除重复 BYOK 卡片并拆解 governance 为 3 个按需子视图", () => {
+    it("TeacherSystemSettingsView 移除重复 BYOK 卡片与运维台，拆解 AI 配额与套餐管理为 2 个按需子视图", () => {
       const sysSrc = readClient("features/teacher/TeacherSystemSettingsView.tsx");
 
       expect(sysSrc).not.toContain('data-testid="teacher-personal-byok-summary"');
       expect(sysSrc).toContain('data-testid="teacher-manage-personal-ai-btn"');
       expect(sysSrc).toContain('data-testid="governance-subtab-plans"');
       expect(sysSrc).toContain('data-testid="governance-subtab-expansions"');
-      expect(sysSrc).toContain('data-testid="governance-subtab-observability"');
+      expect(sysSrc).not.toContain('data-testid="governance-subtab-observability"');
+      expect(sysSrc).not.toContain('data-testid="admin-kpi-open-errors"');
       expect(sysSrc).toContain('section="plans"');
       expect(sysSrc).toContain('section="expansions"');
 
