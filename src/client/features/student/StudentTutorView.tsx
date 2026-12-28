@@ -867,6 +867,7 @@ export function StudentTutorView({
               <PromptInputBody>
                 <PromptInputTextarea
                   disabled={effectiveExamLocked}
+                  className="font-sans text-sm leading-6 sm:text-[15px] compact:text-sm calm:text-sm"
                   placeholder={
                     effectiveExamLocked
                       ? "限时测验进行中，交卷后恢复启发问答..."

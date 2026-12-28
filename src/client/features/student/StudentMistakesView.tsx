@@ -85,6 +85,7 @@ import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { Progress } from "@/components/ui/progress";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Seal } from "@/components/ui/seal";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
 import { WorksheetBackfillDialog } from "@/features/shared/WorksheetBackfillDialog";
@@ -1378,18 +1379,21 @@ export function StudentMistakesView({
         <Tabs
           value={mode}
           onValueChange={(v) => setMode(v as "catalog" | "review" | "knowledge")}
+          className="min-w-0 max-w-full"
         >
-          <TabsList>
-            <TabsTrigger value="catalog" data-testid="mistakes-tab-catalog">
-              错题本 ({mistakes.length})
-            </TabsTrigger>
-            <TabsTrigger value="review" data-testid="mistakes-tab-review">
-              间隔复习 ({dueQueue.length} 道到期)
-            </TabsTrigger>
-            <TabsTrigger value="knowledge" data-testid="mistakes-tab-knowledge">
-              知识掌握
-            </TabsTrigger>
-          </TabsList>
+          <ScrollCueContainer direction="horizontal" className="max-w-full">
+            <TabsList className="max-w-none overflow-x-visible">
+              <TabsTrigger value="catalog" data-testid="mistakes-tab-catalog">
+                错题本 ({mistakes.length})
+              </TabsTrigger>
+              <TabsTrigger value="review" data-testid="mistakes-tab-review">
+                间隔复习 ({dueQueue.length} 道到期)
+              </TabsTrigger>
+              <TabsTrigger value="knowledge" data-testid="mistakes-tab-knowledge">
+                知识掌握
+              </TabsTrigger>
+            </TabsList>
+          </ScrollCueContainer>
 
           {/* =================== 错题活页目录 =================== */}
           <TabsContent value="catalog" className="mt-4 space-y-4">

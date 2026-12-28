@@ -35,17 +35,19 @@ export interface MaskDefsOptions {
   region?: { x: number; y: number; width: number; height: number } | 'bbox'
 }
 
-// 默认采用 objectBoundingBox 蒙版并外扩 15%，避免 8192×8192 userSpaceOnUse 蒙版触发超大区域光栅化并确保边缘零裁切
+// 默认采用 objectBoundingBox 蒙版并外扩 15%，避免 8192×8192 userSpaceOnUse 蒙版触发超大区域光栅化并确保边缘零裁切；
+// 内部 <rect> 使用显式用户空间数值坐标，避免在 width="0" height="0" 的定义容器中被解析为 0×0 空蒙版
 const DEFAULT_REGION: NonNullable<MaskDefsOptions['region']> = 'bbox'
 const BBOX_MASK_ATTRS = 'x="-0.15" y="-0.15" width="1.3" height="1.3"'
+const BBOX_CONTENT_RECT = { x: -512, y: -512, width: 4096, height: 4096 } as const
 
 export function svgMaskDefs(o: MaskDefsOptions = {}): string {
   const kinds = o.kinds ?? GRAIN_KINDS
   const p = idPrefix(o.prefix)
   const region = o.region ?? DEFAULT_REGION
   const maskAttrs = region === 'bbox' ? BBOX_MASK_ATTRS : `maskUnits="userSpaceOnUse" x="${region.x}" y="${region.y}" width="${region.width}" height="${region.height}"`
-  const fill: { x: number | string; y: number | string; width: number | string; height: number | string } =
-    region === 'bbox' ? { x: '-15%', y: '-15%', width: '130%', height: '130%' } : region
+  const fill: { x: number; y: number; width: number; height: number } =
+    region === 'bbox' ? BBOX_CONTENT_RECT : region
   let s = ''
   for (const kind of kinds) {
     const t = GRAIN_TILES[kind]

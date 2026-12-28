@@ -35,9 +35,11 @@ describe("Looseleaf 前端运行时交互流畅度与渲染性能回归", () => 
     expect(defaultDefs).not.toContain('width="8192"');
     expect(defaultDefs).not.toContain('height="8192"');
 
-    // 默认使用外扩 15% 的 objectBoundingBox 蒙版与受边界约束的相对填充矩形，不再输出 9000x9000 超大矩形
+    // 默认使用外扩 15% 的 objectBoundingBox 蒙版，内部填充矩形采用显式用户空间数值避免在 0x0 定义容器中退化为空蒙版，不再输出 9000x9000 超大矩形
     expect(defaultDefs).toContain('x="-0.15" y="-0.15" width="1.3" height="1.3"');
-    expect(defaultDefs).toContain('<rect x="-15%" y="-15%" width="130%" height="130%" fill="url(#ll-felt-pat-0)"/>');
+    expect(defaultDefs).toContain('<rect x="-512" y="-512" width="4096" height="4096" fill="url(#ll-felt-pat-0)"/>');
+    expect(defaultDefs).not.toContain('width="130%"');
+    expect(defaultDefs).not.toContain('height="130%"');
     expect(defaultDefs).not.toContain('width="9000"');
     expect(defaultDefs).not.toContain('height="9000"');
     expect(defaultDefs).not.toContain('x="-4000"');

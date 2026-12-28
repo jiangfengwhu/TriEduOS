@@ -29,7 +29,7 @@ function Tabs({ className, orientation = "horizontal", ...props }: React.Compone
 }
 
 const tabsListVariants = cva(
-  "group/tabs-list inline-flex w-fit items-end justify-center text-muted-foreground aria-[orientation=horizontal]:h-10 aria-[orientation=vertical]:h-fit aria-[orientation=vertical]:flex-col aria-[orientation=vertical]:items-stretch",
+  "group/tabs-list inline-flex w-fit max-w-full items-end justify-center text-muted-foreground aria-[orientation=horizontal]:h-10 aria-[orientation=horizontal]:justify-start aria-[orientation=horizontal]:overflow-x-auto aria-[orientation=horizontal]:overscroll-x-contain aria-[orientation=vertical]:h-fit aria-[orientation=vertical]:flex-col aria-[orientation=vertical]:items-stretch",
   {
     variants: {
       variant: {
@@ -81,7 +81,7 @@ function TabsTrigger({
       {...hostProps}
       disabled={disabled}
       className={cn(
-        "relative isolate inline-flex h-9 flex-1 items-center justify-center gap-1.5 px-4 font-hand text-[15px] font-bold whitespace-nowrap text-muted-foreground transition-[translate,color] duration-(--ll-dur-hover) ease-settle hover:text-foreground data-[state=active]:text-foreground disabled:pointer-events-none disabled:text-pencil-text compact:h-8 calm:h-7 calm:text-sm",
+        "relative isolate inline-flex h-9 flex-1 shrink-0 items-center justify-center gap-1.5 px-4 font-hand text-[15px] font-bold whitespace-nowrap text-muted-foreground transition-[translate,color] duration-(--ll-dur-hover) ease-settle hover:text-foreground data-[state=active]:text-foreground disabled:pointer-events-none disabled:text-pencil-text compact:h-8 calm:h-7 calm:text-sm",
         "data-[orientation=horizontal]:pt-1 data-[orientation=vertical]:pt-0.5 data-[orientation=vertical]:w-full data-[orientation=vertical]:justify-start",
         variant === "default" && "data-[orientation=horizontal]:data-[state=active]:-translate-y-0.5 data-[orientation=vertical]:data-[state=active]:translate-x-0.5 data-[orientation=vertical]:rtl:data-[state=active]:-translate-x-0.5",
         "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not(.absolute):not([class*='size-'])]:size-4",

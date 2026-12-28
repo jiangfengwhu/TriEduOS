@@ -2,8 +2,11 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudentAssignmentDetail, TutorSessionItem } from "@shared/types";
+import { sealArt } from "@/lib/ink/recipes/seal-ink";
+import { svgMaskDefs } from "@/lib/ink/textures";
 
 const {
   mockStartStudentAssignment,
@@ -182,8 +185,16 @@ vi.mock("@/components/ui/seal", () => ({
 }));
 
 vi.mock("@/components/ui/tally", () => ({
-  Tally: ({ count }: { count: number }) =>
-    createElement("span", { "data-slot": "tally", "data-count": String(count) }, `tally:${count}`),
+  Tally: ({ count, maxCount }: { count: number; maxCount?: number }) =>
+    createElement(
+      "span",
+      {
+        "data-slot": "tally",
+        "data-count": String(count),
+        ...(maxCount !== undefined ? { "data-max-count": String(maxCount) } : {}),
+      },
+      `tally:${count}`,
+    ),
 }));
 
 vi.mock("@/components/ui/chart", () => ({
@@ -1082,6 +1093,139 @@ describe("Wave 70A：学生端 4 项核心体验与数据一致性修复回归�
       // 展示错误提示与重试按钮
       expect(container.findByAttr("data-testid", "tutor-stream-error-alert")).not.toBeNull();
       expect(container.findByAttr("data-testid", "tutor-retry-send-btn")).not.toBeNull();
+    });
+  });
+
+  describe("5. 学生端正字计数溢出、移动端页签滚动、蜡封蒙版对比度与助教输入字号修复", () => {
+    it("Tally 在超出 maxCount 时截断绘制笔数并附带 +N 溢出标识，同时在 aria-label 中保留完整原始数值", async () => {
+      const { Tally: RealTally } = await vi.importActual<typeof import("@/components/ui/tally")>(
+        "@/components/ui/tally",
+      );
+
+      const overflowHtml = renderToStaticMarkup(
+        createElement(RealTally, { count: 126, maxCount: 15, size: "sm", tone: "red" }),
+      );
+      expect(overflowHtml).toContain('data-count="126"');
+      expect(overflowHtml).toContain('data-rendered-count="15"');
+      expect(overflowHtml).toContain('data-overflow="111"');
+      expect(overflowHtml).toContain('aria-label="126"');
+      expect(overflowHtml).toContain('data-slot="tally-overflow"');
+      expect(overflowHtml).toContain("+111");
+
+      const normalHtml = renderToStaticMarkup(
+        createElement(RealTally, { count: 12, maxCount: 15, size: "sm", tone: "green" }),
+      );
+      expect(normalHtml).toContain('data-count="12"');
+      expect(normalHtml).toContain('aria-label="12"');
+      expect(normalHtml).not.toContain('data-slot="tally-overflow"');
+    });
+
+    it("StudentKnowledgeGraphView KPI 卡片限制溢出并统一为 Tally 传入 maxCount=15", async () => {
+      mockFetchStudentKnowledgeGraph.mockResolvedValueOnce({
+        nodes: [],
+        edges: [],
+        availableSubjects: ["数学"],
+        summary: { totalNodes: 150, mastered: 12, developing: 12, weak: 126 },
+      });
+      mockFetchStudentProgress.mockResolvedValueOnce({
+        scoreTrend: [],
+        subjectMastery: [],
+      });
+
+      await act(async () => {
+        root?.render(createElement(StudentKnowledgeGraphView, {}));
+        await Promise.resolve();
+      });
+
+      const tallies = container.findAllByAttr("data-slot", "tally");
+      expect(tallies).toHaveLength(3);
+      for (const el of tallies) {
+        expect(el.getAttribute("data-max-count")).toBe("15");
+      }
+      expect(tallies[2]?.getAttribute("data-count")).toBe("126");
+
+      const kgSrc = readFileSync(
+        resolve(process.cwd(), "src/client/features/student/StudentKnowledgeGraphView.tsx"),
+        "utf8",
+      );
+      expect(kgSrc).toContain("min-w-0 items-center justify-between gap-2 overflow-hidden");
+    });
+
+    it("TabsList 水平方向具备 max-w-full 与横向滚动约束，学生端作业与错题页签包裹 ScrollCueContainer", async () => {
+      const { tabsListVariants } = await vi.importActual<typeof import("@/components/ui/tabs")>(
+        "@/components/ui/tabs",
+      );
+      const classes = tabsListVariants();
+      expect(classes).toContain("max-w-full");
+      expect(classes).toContain("aria-[orientation=horizontal]:justify-start");
+      expect(classes).toContain("aria-[orientation=horizontal]:overflow-x-auto");
+      expect(classes).toContain("aria-[orientation=horizontal]:overscroll-x-contain");
+
+      const tabsSrc = readFileSync(
+        resolve(process.cwd(), "src/client/components/ui/tabs.tsx"),
+        "utf8",
+      );
+      expect(tabsSrc).toContain("shrink-0");
+
+      const assignmentsSrc = readFileSync(
+        resolve(process.cwd(), "src/client/features/student/StudentAssignmentsView.tsx"),
+        "utf8",
+      );
+      expect(assignmentsSrc).toContain('<ScrollCueContainer direction="horizontal" className="max-w-full">');
+
+      const mistakesSrc = readFileSync(
+        resolve(process.cwd(), "src/client/features/student/StudentMistakesView.tsx"),
+        "utf8",
+      );
+      expect(mistakesSrc).toContain('<ScrollCueContainer direction="horizontal" className="max-w-full">');
+    });
+
+    it("svgMaskDefs 输出显式数值用户空间 <rect> 避免 0x0 蒙版塌陷，且 sealArt 对 tone=marker 默认使用 paper 文字色", () => {
+      const defs = svgMaskDefs({ kinds: ["stamp", "felt"] });
+      expect(defs).toContain('x="-0.15" y="-0.15" width="1.3" height="1.3"');
+      expect(defs).toContain('<rect x="-512" y="-512" width="4096" height="4096" fill="url(#ll-stamp-pat-0)"/>');
+      expect(defs).not.toContain('width="130%"');
+      expect(defs).not.toContain('height="130%"');
+
+      const studySeal = sealArt(
+        { variant: "scallop", text: "STUDY", tone: "marker" },
+        58,
+        "student-desk-seal",
+      );
+      expect(studySeal.svg).toContain('fill="var(--ll-paper)"');
+
+      const dueSeal = sealArt(
+        { variant: "scallop", text: "DUE 2", tone: "marker" },
+        54,
+        "mistakes-due-seal",
+      );
+      expect(dueSeal.svg).toContain('fill="var(--ll-paper)"');
+
+      const customTextSeal = sealArt(
+        { variant: "scallop", text: "STUDY", tone: "marker", textColor: "ink" },
+        58,
+        "student-desk-seal-ink",
+      );
+      expect(customTextSeal.svg).not.toContain('fill="var(--ll-paper)"');
+    });
+
+    it("StudentTutorView 输入框覆写为可读中文字号（font-sans text-sm sm:text-[15px]）", async () => {
+      mockListTutorSessions.mockResolvedValueOnce({ sessions: [] });
+
+      await act(async () => {
+        root?.render(createElement(StudentTutorView, { variant: "page" }));
+        await Promise.resolve();
+      });
+
+      const textarea = container.findByAttr("aria-label", "向苏格拉底助教输入想法");
+      expect(textarea).not.toBeNull();
+      const cls = String(textarea?.findReactProps()?.className ?? textarea?.getAttribute("class") ?? "");
+      expect(cls).toContain("font-sans");
+      expect(cls).toContain("text-sm");
+      expect(cls).toContain("leading-6");
+      expect(cls).toContain("sm:text-[15px]");
+      expect(cls).toContain("compact:text-sm");
+      expect(cls).toContain("calm:text-sm");
     });
   });
 });
