@@ -58,21 +58,24 @@ describe("教师端作业跨班克隆复用与新建多班同步发布", () => {
   describe("3. TeacherAssignmentsView 跨班克隆与多班发布界面契约", () => {
     const viewSrc = readFile("src/client/features/teacher/TeacherAssignmentsView.tsx");
 
-    it("导入并接入 cloneAssignment 与 listClassesByStatus，卡片与顶部工具栏均具备复用入口", () => {
+    it("导入并接入 cloneAssignment 与 listClassesByStatus，卡片与统一新建抽屉均具备复用入口", () => {
       expect(viewSrc).toContain("cloneAssignment");
       expect(viewSrc).toContain("listClassesByStatus");
       expect(viewSrc).toContain('data-testid={`assignment-clone-btn-${asg.id}`}');
-      expect(viewSrc).toContain('data-testid="open-assignment-reuse-dialog-btn"');
-      expect(viewSrc).toContain('data-testid="assignment-clone-reuse-dialog"');
+      expect(viewSrc).toContain('data-testid="assignment-slot-tab-reuse"');
+      expect(viewSrc).toContain('data-testid="assignment-slot-reuse-panel"');
+      expect(viewSrc).not.toContain('data-testid="assignment-clone-reuse-dialog"');
       expect(viewSrc).toContain("await cloneAssignment(sourceId, payload)");
     });
 
-    it("克隆弹窗受 guardWrite 保护，支持草稿/发布状态并在命中当前班时刷新列表", () => {
-      expect(viewSrc).toContain('guardWrite(session.mode === "clone" ? "克隆作业到其他班" : "复用其他班作业")');
+    it("克隆面板受 guardWrite 保护，支持草稿/发布状态并在命中当前班时刷新列表", () => {
+      expect(viewSrc).toContain(
+        'guardWrite(reusePinnedAssignment ? "克隆作业到其他班" : "复用其他班作业")',
+      );
       expect(viewSrc).toContain('data-testid="clone-status-select"');
       expect(viewSrc).toContain('value="draft"');
       expect(viewSrc).toContain("payload.targetClassIds.includes(activeClass.id)");
-      expect(viewSrc).toContain("await onCloned(activeClass.id)");
+      expect(viewSrc).toContain("await onSaved(activeClass.id)");
     });
 
     it("新建抽屉仅在非编辑模式且多班时展示平行班同步选择器，并在提交时传递 targetClassIds", () => {

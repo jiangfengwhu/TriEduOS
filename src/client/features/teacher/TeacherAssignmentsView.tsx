@@ -27,6 +27,8 @@ import {
   History,
   Loader2,
   MessageSquareQuote,
+  MoreHorizontal,
+  Pencil,
   Plus,
   Printer,
   RefreshCw,
@@ -145,6 +147,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -284,7 +293,7 @@ export function buildQuestionScoresPayload(
 }
 
 type StatusFilter = "all" | "published" | "draft" | "closed";
-type AssignmentDrawerSlot = "none" | "bank" | "exam";
+type AssignmentDrawerSlot = "none" | "bank" | "exam" | "reuse";
 export type AssignmentTargetMode = "all" | "groups" | "students";
 
 export interface TeacherAssignmentDraftData {
@@ -778,13 +787,15 @@ interface AssignmentEditorSession {
   editingAsg: AssignmentItem | null;
   initialSlot: AssignmentDrawerSlot;
   prefillDraft?: LessonPlanToAssignmentDraft | null;
+  reuseSourceAssignment?: AssignmentItem | null;
 }
 
-interface AssignmentCloneSession {
-  nonce: number;
-  mode: "clone" | "reuse";
-  sourceAssignment: AssignmentItem | null;
-}
+const RETURN_REVISION_QUICK_CHIPS = [
+  "解题步骤不完整",
+  "计算错误需订正",
+  "拍照模糊请重拍",
+  "漏题未作答",
+] as const;
 
 interface AssignmentCardProps {
   assignment: AssignmentItem;
@@ -869,51 +880,56 @@ const AssignmentCard = memo(function AssignmentCard({
               <Button
                 type="button"
                 size="sm"
-                variant="ghost"
+                variant="outline"
                 onClick={() => onRemindMissing(asg)}
                 aria-label="一键催交"
               >
                 <BellRing className="size-3.5" />
+                <span>一键催交</span>
               </Button>
-              {onCollectToBank ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  data-testid={`assignment-collect-bank-btn-${asg.id}`}
-                  onClick={() => onCollectToBank(asg)}
-                  aria-label="一键收录至校本题库"
-                  title="一键收录至校本题库"
-                >
-                  <BookMarked className="size-3.5" />
-                  <span>收录题库</span>
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                data-testid={`assignment-clone-btn-${asg.id}`}
-                onClick={() => onClone(asg)}
-                aria-label="克隆到其他班"
-                title="克隆到其他班"
-              >
-                <Copy className="size-3.5" />
-                <span>克隆到其他班</span>
-              </Button>
-              <Button type="button" size="sm" variant="ghost" onClick={() => onEdit(asg)}>
-                编辑
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="text-red"
-                onClick={() => onDelete(asg)}
-                aria-label="删除作业"
-              >
-                <Trash2 className="size-3.5" />
-              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid={`assignment-card-more-btn-${asg.id}`}
+                    aria-label="更多作业操作"
+                  >
+                    <MoreHorizontal className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => onEdit(asg)}>
+                    <Pencil className="size-3.5" />
+                    <span>编辑</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    data-testid={`assignment-clone-btn-${asg.id}`}
+                    onClick={() => onClone(asg)}
+                  >
+                    <Copy className="size-3.5" />
+                    <span>克隆到其他班</span>
+                  </DropdownMenuItem>
+                  {onCollectToBank ? (
+                    <DropdownMenuItem
+                      data-testid={`assignment-collect-bank-btn-${asg.id}`}
+                      onClick={() => onCollectToBank(asg)}
+                    >
+                      <BookMarked className="size-3.5" />
+                      <span>一键收录至校本题库</span>
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    className="text-red focus:text-red"
+                    onClick={() => onDelete(asg)}
+                  >
+                    <Trash2 className="size-3.5" />
+                    <span>删除作业</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           </>
         )}
@@ -931,7 +947,7 @@ interface RedPenGradingPanelProps {
   guardWrite: (actionLabel: string) => boolean;
   gradingDraftCacheRef: RefObject<Map<string, GradingDraftSnapshot>>;
   saveGradeActionRef: RefObject<(() => Promise<void>) | null>;
-  onOpenReturnDialog: () => void;
+  onReturnForRevision: (reason: string) => Promise<boolean>;
   onOpenReleaseDialog: () => void;
   onSubmissionGraded: (
     submissionId: string,
@@ -971,11 +987,14 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   guardWrite,
   gradingDraftCacheRef,
   saveGradeActionRef,
-  onOpenReturnDialog,
+  onReturnForRevision,
   onOpenReleaseDialog,
   onSubmissionGraded,
   onAllowCommentsChanged,
 }: RedPenGradingPanelProps) {
+  const [returnPopoverOpen, setReturnPopoverOpen] = useState(false);
+  const [returnReasonDraft, setReturnReasonDraft] = useState("请补充关键推导步骤后重新提交。");
+  const [returningSubmission, setReturningSubmission] = useState(false);
   const maxScore = gradingAssignment.maxScore || 100;
   const subId = activeSubmission?.id ?? null;
 
@@ -1779,16 +1798,104 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
 
         <StickyNoteFooter className="flex flex-wrap items-center justify-between gap-2 pt-2">
           <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!activeSubmission}
-              onClick={onOpenReturnDialog}
+            <Popover
+              open={returnPopoverOpen}
+              onOpenChange={(nextOpen) => {
+                setReturnPopoverOpen(nextOpen);
+                if (nextOpen) {
+                  setReturnReasonDraft(
+                    feedbackInput.trim() || "请补充关键推导步骤后重新提交。",
+                  );
+                }
+              }}
             >
-              <RotateCcw className="size-3.5" />
-              <span>退回重做</span>
-            </Button>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!activeSubmission}
+                  data-testid="grading-return-revision-trigger"
+                >
+                  <RotateCcw className="size-3.5" />
+                  <span>退回重做</span>
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="start"
+                className="w-80 space-y-2.5 p-3"
+                data-testid="grading-return-revision-popover"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-hand text-sm font-bold text-ink">
+                    退回重做 · {activeSubmission?.studentName}
+                  </p>
+                  <p className="text-xs text-ink-muted">
+                    已自动带入当前红笔评语，点选下方标签可快速追加订正要求。
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {RETURN_REVISION_QUICK_CHIPS.map((chip) => (
+                    <Button
+                      key={chip}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-6 px-2 text-xs"
+                      onClick={() =>
+                        setReturnReasonDraft((prev) => {
+                          const trimmed = prev.trim();
+                          if (!trimmed) return chip;
+                          if (trimmed.includes(chip)) return trimmed;
+                          return `${trimmed}；${chip}`;
+                        })
+                      }
+                    >
+                      {chip}
+                    </Button>
+                  ))}
+                </div>
+                <Textarea
+                  rows={3}
+                  data-testid="grading-return-revision-input"
+                  value={returnReasonDraft}
+                  onChange={(e) => setReturnReasonDraft(e.target.value)}
+                  placeholder="填写退回重做的具体订正要求..."
+                  className="text-xs"
+                />
+                <div className="flex items-center justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={returningSubmission}
+                    onClick={() => setReturnPopoverOpen(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="grading-return-revision-confirm-btn"
+                    disabled={returningSubmission || !returnReasonDraft.trim()}
+                    onClick={() => {
+                      setReturningSubmission(true);
+                      void onReturnForRevision(returnReasonDraft.trim())
+                        .then((ok) => {
+                          if (ok) {
+                            setReturnPopoverOpen(false);
+                          }
+                        })
+                        .finally(() => {
+                          setReturningSubmission(false);
+                        });
+                    }}
+                  >
+                    {returningSubmission ? "退回中..." : "确认退回"}
+                  </Button>
+                </div>
+              </PopoverContent>
+            </Popover>
             <Button
               type="button"
               size="sm"
@@ -1890,14 +1997,6 @@ export function TeacherAssignmentsView({
   const [deleteTarget, setDeleteTarget] = useState<AssignmentItem | null>(null);
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
 
-  // Cross-Class Clone & Reuse Assignment Dialog state
-  const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
-  const [cloneSession, setCloneSession] = useState<AssignmentCloneSession>({
-    nonce: 0,
-    mode: "clone",
-    sourceAssignment: null,
-  });
-
   // Split-Screen Red-Pen Grading State (high-frequency inputs isolated in RedPenGradingPanel)
   const [gradingAssignment, setGradingAssignment] = useState<AssignmentItem | null>(null);
   const [submissions, setSubmissions] = useState<SubmissionItem[]>([]);
@@ -1909,8 +2008,6 @@ export function TeacherAssignmentsView({
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [expandedVersionIds, setExpandedVersionIds] = useState<Record<string, boolean>>({});
   const [releaseDialogOpen, setReleaseDialogOpen] = useState(false);
-  const [returnDialogOpen, setReturnDialogOpen] = useState(false);
-  const [returnReason, setReturnReason] = useState("请补充关键推导步骤后重新提交。");
   const [paperScanOpen, setPaperScanOpen] = useState(false);
   const [batchPreGrading, setBatchPreGrading] = useState(false);
   const [batchPreGradeProgress, setBatchPreGradeProgress] = useState("");
@@ -1952,7 +2049,6 @@ export function TeacherAssignmentsView({
     if (!isSubstituteReadOnly) return;
     setGradingAssignment(null);
     setEditorOpen(false);
-    setCloneDialogOpen(false);
     setDeleteTarget(null);
     setRecycleBinOpen(false);
     if (statusFilter === "draft") {
@@ -2123,10 +2219,6 @@ export function TeacherAssignmentsView({
     );
   }, []);
 
-  const handleOpenReturnDialog = useCallback(() => {
-    setReturnDialogOpen(true);
-  }, []);
-
   const handleOpenReleaseDialog = useCallback(() => {
     setReleaseDialogOpen(true);
   }, []);
@@ -2180,21 +2272,26 @@ export function TeacherAssignmentsView({
     }
   };
 
-  const handleReturnForRevision = async () => {
-    if (!activeSubmission || !guardWrite("退回学生重做")) return;
-    try {
-      await returnSubmissionForRevision(activeSubmission.id, returnReason.trim());
-      setSubmissions((prev) =>
-        prev.map((s) =>
-          s.id === activeSubmission.id ? { ...s, status: "returned", returnReason } : s,
-        ),
-      );
-      toast.success(`已退回「${activeSubmission.studentName}」重做`);
-      setReturnDialogOpen(false);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "退回失败");
-    }
-  };
+  const handleReturnForRevision = useCallback(
+    async (reason: string): Promise<boolean> => {
+      if (!activeSubmission || !guardWrite("退回学生重做")) return false;
+      const trimmed = reason.trim();
+      try {
+        await returnSubmissionForRevision(activeSubmission.id, trimmed);
+        setSubmissions((prev) =>
+          prev.map((s) =>
+            s.id === activeSubmission.id ? { ...s, status: "returned", returnReason: trimmed } : s,
+          ),
+        );
+        toast.success(`已退回「${activeSubmission.studentName}」重做`);
+        return true;
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "退回失败");
+        return false;
+      }
+    },
+    [activeSubmission, guardWrite],
+  );
 
   const openUnifiedCreateDrawer = useCallback((initialSlot: AssignmentDrawerSlot = "none") => {
     setEditorSession((prev) => ({
@@ -2237,7 +2334,6 @@ export function TeacherAssignmentsView({
   const [loadingQuestionAnalytics, setLoadingQuestionAnalytics] = useState(false);
   const [questionAnalyticsData, setQuestionAnalyticsData] =
     useState<AssignmentQuestionAnalyticsResponse | null>(null);
-  const [collectingBankId, setCollectingBankId] = useState<string | null>(null);
 
   const handleOpenQuestionAnalytics = useCallback(async (asg: AssignmentItem) => {
     setQuestionAnalyticsOpen(true);
@@ -2270,7 +2366,6 @@ export function TeacherAssignmentsView({
   const handleCollectToSchoolBank = useCallback(
     async (asg: AssignmentItem) => {
       if (!guardWrite("一键收录至校本题库")) return;
-      setCollectingBankId(asg.id);
       try {
         const res = await collectQuestionsFromAssignmentApi({
           assignmentId: asg.id,
@@ -2282,8 +2377,6 @@ export function TeacherAssignmentsView({
         toast.success(`已成功收录 ${res.count ?? res.questions?.length ?? 0} 道题目至校本题库`);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "收录至校本题库失败");
-      } finally {
-        setCollectingBankId(null);
       }
     },
     [activeClass?.gradeLevel, activeClass?.subject, guardWrite],
@@ -2323,21 +2416,13 @@ export function TeacherAssignmentsView({
   }, []);
 
   const openCloneDialogForCard = useCallback((asg: AssignmentItem) => {
-    setCloneSession((prev) => ({
+    setEditorSession((prev) => ({
       nonce: prev.nonce + 1,
-      mode: "clone",
-      sourceAssignment: asg,
+      editingAsg: null,
+      initialSlot: "reuse",
+      reuseSourceAssignment: asg,
     }));
-    setCloneDialogOpen(true);
-  }, []);
-
-  const openReuseDialog = useCallback(() => {
-    setCloneSession((prev) => ({
-      nonce: prev.nonce + 1,
-      mode: "reuse",
-      sourceAssignment: null,
-    }));
-    setCloneDialogOpen(true);
+    setEditorOpen(true);
   }, []);
 
   const handleDeleteAssignment = async () => {
@@ -2757,7 +2842,7 @@ export function TeacherAssignmentsView({
         guardWrite={guardWrite}
         gradingDraftCacheRef={gradingDraftCacheRef}
         saveGradeActionRef={saveGradeActionRef}
-        onOpenReturnDialog={handleOpenReturnDialog}
+        onReturnForRevision={handleReturnForRevision}
         onOpenReleaseDialog={handleOpenReleaseDialog}
         onSubmissionGraded={handleSubmissionGraded}
         onAllowCommentsChanged={handleAllowCommentsChanged}
@@ -2801,39 +2886,6 @@ export function TeacherAssignmentsView({
               type="button"
               size="sm"
               variant="outline"
-              data-testid="assignment-question-analytics-btn"
-              onClick={() => void handleOpenQuestionAnalytics(gradingAssignment)}
-            >
-              <BarChart3 className="size-4 text-ink-you" />
-              <span>逐题得分率分析</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={collectingBankId === gradingAssignment.id}
-              data-testid="grading-collect-bank-btn"
-              onClick={() => void handleCollectToSchoolBank(gradingAssignment)}
-            >
-              <BookMarked className="size-4 text-ink-you" />
-              <span>
-                {collectingBankId === gradingAssignment.id ? "收录中..." : "一键收录至校本题库"}
-              </span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="open-paper-scan-archive-btn"
-              onClick={() => setPaperScanOpen(true)}
-            >
-              <FileScan className="size-4 text-ink-you" />
-              <span>批量扫卷归档</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
               disabled={batchPreGrading}
               data-testid="batch-ai-pregrade-btn"
               onClick={() => void handleBatchAiPreGrade()}
@@ -2841,6 +2893,35 @@ export function TeacherAssignmentsView({
               <Sparkles className="size-4 text-marker" />
               <span>{batchPreGrading ? batchPreGradeProgress || "批量预批中..." : "批量 AI 预批"}</span>
             </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="grading-more-tools-btn"
+                >
+                  <MoreHorizontal className="size-4" />
+                  <span>更多工具</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  data-testid="assignment-question-analytics-btn"
+                  onClick={() => void handleOpenQuestionAnalytics(gradingAssignment)}
+                >
+                  <BarChart3 className="size-4 text-ink-you" />
+                  <span>逐题得分率分析</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="open-paper-scan-archive-btn"
+                  onClick={() => setPaperScanOpen(true)}
+                >
+                  <FileScan className="size-4 text-ink-you" />
+                  <span>批量扫卷归档</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Stamp
               text={`已批 ${submissions.length - pendingCount}/${submissions.length}`}
               shape="rect"
@@ -2888,29 +2969,6 @@ export function TeacherAssignmentsView({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-
-        {/* 退回重做 Dialog */}
-        <Dialog open={returnDialogOpen} onOpenChange={setReturnDialogOpen}>
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>退回重做 · {activeSubmission?.studentName}</DialogTitle>
-              <DialogDescription>填写订正要求，学生修改后可再次提交新版本。</DialogDescription>
-            </DialogHeader>
-            <Textarea
-              rows={3}
-              value={returnReason}
-              onChange={(e) => setReturnReason(e.target.value)}
-            />
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setReturnDialogOpen(false)}>
-                取消
-              </Button>
-              <Button type="button" onClick={() => void handleReturnForRevision()}>
-                确认退回
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
           <PaperScanArchiveDialog
             open={paperScanOpen}
             onOpenChange={setPaperScanOpen}
@@ -3101,57 +3159,36 @@ export function TeacherAssignmentsView({
         </Paper>
       ) : (
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="assignments-recycle-bin-btn"
-            onClick={() => setRecycleBinOpen(true)}
-          >
-            <Trash2 className="size-4" />
-            <span>作业回收站</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={loadingClassWorksheet}
-            data-testid="open-class-mistakes-worksheet-btn"
-            onClick={() => void handleOpenClassMistakesWorksheet()}
-          >
-            <Printer className="size-4 text-ink-you" />
-            <span>{loadingClassWorksheet ? "加载错题中..." : "打印全班讲评卷"}</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="open-assignment-exam-slot-btn"
-            onClick={() => openUnifiedCreateDrawer("exam")}
-          >
-            <FileUp className="size-4" />
-            <span>AI 试卷解析导入</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="open-assignment-bank-slot-btn"
-            onClick={() => openUnifiedCreateDrawer("bank")}
-          >
-            <BookOpenCheck className="size-4" />
-            <span>校本题库选题</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="open-assignment-reuse-dialog-btn"
-            onClick={openReuseDialog}
-          >
-            <Copy className="size-4" />
-            <span>复用其他班作业</span>
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="assignments-more-menu-btn"
+              >
+                <MoreHorizontal className="size-4" />
+                <span>更多</span>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                disabled={loadingClassWorksheet}
+                data-testid="open-class-mistakes-worksheet-btn"
+                onClick={() => void handleOpenClassMistakesWorksheet()}
+              >
+                <Printer className="size-4 text-ink-you" />
+                <span>{loadingClassWorksheet ? "加载错题中..." : "打印全班讲评卷"}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-testid="assignments-recycle-bin-btn"
+                onClick={() => setRecycleBinOpen(true)}
+              >
+                <Trash2 className="size-4" />
+                <span>作业回收站</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button
             type="button"
             size="sm"
@@ -3159,7 +3196,7 @@ export function TeacherAssignmentsView({
             onClick={() => openUnifiedCreateDrawer("none")}
           >
             <Plus className="size-4" />
-            <span>布置新作业</span>
+            <span>新建作业</span>
           </Button>
         </div>
       )}
@@ -3201,7 +3238,7 @@ export function TeacherAssignmentsView({
               <EmptyDescription>
                 {isSubstituteReadOnly
                   ? "原任教师尚未在该班发布作业，可前往课表视图查看今日教学交接包。"
-                  : "点击右上角「布置新作业」或「AI 试卷解析导入」快速发布。"}
+                  : "点击右上角「新建作业」，在统一抽屉内自由选择手写、校本题库、AI 试卷解析或复用历史作业。"}
               </EmptyDescription>
             </EmptyHeader>
             {!isSubstituteReadOnly ? (
@@ -3313,19 +3350,6 @@ export function TeacherAssignmentsView({
         />
       ) : null}
 
-      {/* 跨班克隆与复用历史作业弹窗 */}
-      {!isSubstituteReadOnly ? (
-        <AssignmentCloneReuseDialog
-          open={cloneDialogOpen}
-          onOpenChange={setCloneDialogOpen}
-          session={cloneSession}
-          classes={classes}
-          activeClass={activeClass}
-          guardWrite={guardWrite}
-          onCloned={loadAssignments}
-        />
-      ) : null}
-
       {/* 删除作业确认 AlertDialog */}
       <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <AlertDialogContent>
@@ -3430,6 +3454,22 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   const [draftKnowledgePoints, setDraftKnowledgePoints] = useState<string[]>([]);
   const [pendingOverwriteDraft, setPendingOverwriteDraft] =
     useState<LessonPlanToAssignmentDraft | null>(null);
+
+  // Built-in Reuse / Cross-Class Clone slot state
+  const [reusePinnedAssignment, setReusePinnedAssignment] = useState<AssignmentItem | null>(null);
+  const [reuseAllSourceClasses, setReuseAllSourceClasses] = useState<
+    Array<SchoolClassSummary | ClassLifecycleSummary>
+  >(classes);
+  const [loadingReuseSourceClasses, setLoadingReuseSourceClasses] = useState(false);
+  const [reuseSourceClassId, setReuseSourceClassId] = useState("");
+  const [reuseSourceAssignments, setReuseSourceAssignments] = useState<AssignmentItem[]>([]);
+  const [loadingReuseSourceAssignments, setLoadingReuseSourceAssignments] = useState(false);
+  const [reuseSelectedAssignmentId, setReuseSelectedAssignmentId] = useState("");
+  const [reuseTargetClassIds, setReuseTargetClassIds] = useState<string[]>([]);
+  const [reuseDueAtInput, setReuseDueAtInput] = useState(() => buildDefaultAssignmentDueAt());
+  const [reusePublishAtInput, setReusePublishAtInput] = useState("");
+  const [reuseCloneStatus, setReuseCloneStatus] = useState<"published" | "draft">("published");
+  const [reuseSubmitting, setReuseSubmitting] = useState(false);
 
   const assignableClasses = useMemo(
     () => classes.filter((cls) => !cls.archivedAt),
@@ -3693,10 +3733,32 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       if (openSession.initialSlot === "bank") {
         void loadBankQuestions();
       }
+      if (openSession.initialSlot === "reuse") {
+        setReuseDueAtInput(buildDefaultAssignmentDueAt());
+        setReusePublishAtInput("");
+        setReuseCloneStatus("published");
+        setReuseSubmitting(false);
+        if (openSession.reuseSourceAssignment) {
+          setReusePinnedAssignment(openSession.reuseSourceAssignment);
+          setReuseSelectedAssignmentId(openSession.reuseSourceAssignment.id);
+          setReuseSourceClassId(openSession.reuseSourceAssignment.classId || activeClass?.id || "");
+          setReuseTargetClassIds(assignableClasses.length === 1 ? [assignableClasses[0].id] : []);
+        } else {
+          setReusePinnedAssignment(null);
+          setReuseSelectedAssignmentId("");
+          setReuseSourceAssignments([]);
+          setReuseTargetClassIds(activeClass?.id ? [activeClass.id] : []);
+          const fallbackOther =
+            classes.find((cls) => cls.id !== activeClass?.id)?.id ?? activeClass?.id ?? "";
+          setReuseSourceClassId(fallbackOther);
+        }
+      }
     }
   }, [
     openSession,
     activeClass?.id,
+    assignableClasses,
+    classes,
     applyDraftSnapshotToForm,
     applyPrefillDraftToForm,
     assignmentDraftDirty,
@@ -3764,10 +3826,135 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     };
   }, [editorOpen, textbookId]);
 
+  // Load all accessible classes (including archived historical classes) when reuse slot is active
+  useEffect(() => {
+    if (!editorOpen || drawerSlot !== "reuse" || reusePinnedAssignment) return;
+    let cancelled = false;
+    setLoadingReuseSourceClasses(true);
+    void listClassesByStatus("all")
+      .then((res) => {
+        if (cancelled) return;
+        const fetched = res.classes ?? [];
+        const merged = fetched.length > 0 ? fetched : classes;
+        setReuseAllSourceClasses(merged);
+        setReuseSourceClassId((prev) => {
+          if (prev && merged.some((cls) => cls.id === prev)) return prev;
+          const preferOther = merged.find((cls) => cls.id !== activeClass?.id);
+          return preferOther?.id ?? merged[0]?.id ?? "";
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setReuseAllSourceClasses(classes);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingReuseSourceClasses(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editorOpen, drawerSlot, reusePinnedAssignment, classes, activeClass?.id]);
+
+  // Load assignments of the selected source class in reuse slot
+  useEffect(() => {
+    if (!editorOpen || drawerSlot !== "reuse" || reusePinnedAssignment || !reuseSourceClassId) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingReuseSourceAssignments(true);
+    setReuseSelectedAssignmentId("");
+    void listClassAssignments(reuseSourceClassId)
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.assignments ?? [];
+        setReuseSourceAssignments(list);
+        if (list.length > 0) {
+          setReuseSelectedAssignmentId(list[0].id);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setReuseSourceAssignments([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingReuseSourceAssignments(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editorOpen, drawerSlot, reusePinnedAssignment, reuseSourceClassId]);
+
+  const effectiveReuseSourceAssignment = useMemo(() => {
+    if (reusePinnedAssignment) return reusePinnedAssignment;
+    return reuseSourceAssignments.find((item) => item.id === reuseSelectedAssignmentId) ?? null;
+  }, [reusePinnedAssignment, reuseSourceAssignments, reuseSelectedAssignmentId]);
+
+  const reuseOtherParallelClassIds = useMemo(
+    () => assignableClasses.filter((cls) => cls.id !== activeClass?.id).map((cls) => cls.id),
+    [assignableClasses, activeClass?.id],
+  );
+
+  const handleToggleReuseTargetClass = (classId: string, checked: boolean) => {
+    setReuseTargetClassIds((prev) =>
+      checked
+        ? prev.includes(classId)
+          ? prev
+          : [...prev, classId]
+        : prev.filter((id) => id !== classId),
+    );
+  };
+
+  const handleSubmitReuseClone = async () => {
+    if (!guardWrite(reusePinnedAssignment ? "克隆作业到其他班" : "复用其他班作业")) return;
+    const sourceId = reusePinnedAssignment ? reusePinnedAssignment.id : reuseSelectedAssignmentId;
+    if (!sourceId) {
+      toast.error("请先选择要复用的源作业");
+      return;
+    }
+    const payload = buildCloneAssignmentPayload({
+      targetClassIds: reuseTargetClassIds,
+      dueAt: reuseDueAtInput,
+      publishAt: reusePublishAtInput || null,
+      status: reuseCloneStatus,
+    });
+    if (payload.targetClassIds.length === 0) {
+      toast.error("请至少选择 1 个目标班级");
+      return;
+    }
+    setReuseSubmitting(true);
+    try {
+      const res = await cloneAssignment(sourceId, payload);
+      const count = res.assignments?.length || payload.targetClassIds.length;
+      toast.success(
+        `已成功克隆至 ${count} 个班级${reuseCloneStatus === "draft" ? "（草稿）" : ""}`,
+      );
+      setEditorOpen(false);
+      if (activeClass?.id && payload.targetClassIds.includes(activeClass.id)) {
+        await onSaved(activeClass.id);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "克隆作业失败");
+    } finally {
+      setReuseSubmitting(false);
+    }
+  };
+
   const handleSwitchDrawerSlot = (nextSlot: AssignmentDrawerSlot) => {
     setDrawerSlot(nextSlot);
     if (nextSlot === "bank" && bankQuestions.length === 0 && !loadingBank) {
       void loadBankQuestions();
+    }
+    if (nextSlot === "reuse") {
+      if (!reusePinnedAssignment && reuseTargetClassIds.length === 0 && activeClass?.id) {
+        setReuseTargetClassIds([activeClass.id]);
+      }
+      if (!reuseSourceClassId) {
+        const fallbackOther =
+          classes.find((cls) => cls.id !== activeClass?.id)?.id ?? activeClass?.id ?? "";
+        setReuseSourceClassId(fallbackOther);
+      }
     }
   };
 
@@ -4114,6 +4301,16 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
             >
               <FileUp className="size-3.5" />
               <span>AI 试卷解析</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={drawerSlot === "reuse" ? "default" : "outline"}
+              data-testid="assignment-slot-tab-reuse"
+              onClick={() => handleSwitchDrawerSlot("reuse")}
+            >
+              <Copy className="size-3.5" />
+              <span>复用/克隆历史作业</span>
             </Button>
           </div>
 
@@ -5035,18 +5232,25 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                       </div>
                     </div>
 
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="asg-attachment-key" className="text-xs">
-                        附件键（选填）
-                      </Label>
-                      <Input
-                        id="asg-attachment-key"
-                        value={attachmentKey}
-                        onChange={(e) => setAttachmentKey(e.target.value)}
-                        placeholder="已上传作业附件的对象键（选填）"
-                        className="h-8 text-xs"
-                      />
-                    </div>
+                    {attachmentKey ? (
+                      <div
+                        className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper/70 px-2.5 py-1.5 text-xs"
+                        data-testid="assignment-existing-attachment-bar"
+                      >
+                        <span className="truncate text-ink">
+                          已关联附件：{attachmentKey.split("/").pop() || attachmentKey}
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-2 text-xs text-red"
+                          onClick={() => setAttachmentKey("")}
+                        >
+                          移除附件
+                        </Button>
+                      </div>
+                    ) : null}
                   </CollapsibleContent>
                 </Collapsible>
               </div>
@@ -5226,6 +5430,244 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                 </Button>
               </Paper>
             ) : null}
+
+            {/* 右侧内置插槽：复用 / 跨班克隆历史作业 */}
+            {drawerSlot === "reuse" ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="asg-slot-reuse"
+                data-testid="assignment-slot-reuse-panel"
+                className="space-y-3 p-4 lg:col-span-5"
+              >
+                <div>
+                  <p className="font-hand text-base font-bold text-ink">
+                    {reusePinnedAssignment ? "克隆作业到其他班级" : "复用其他班 / 历史班作业"}
+                  </p>
+                  <p className="text-xs text-ink-muted">
+                    完整复制题目、评分量规、附件与迟交/放分策略；原班分层学生或小组定向将自动清空，面向目标班全班。
+                  </p>
+                </div>
+
+                {reusePinnedAssignment ? (
+                  <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/75 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-ink-muted">源作业</p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-2 text-xs"
+                        onClick={() => {
+                          setReusePinnedAssignment(null);
+                          setReuseTargetClassIds(activeClass?.id ? [activeClass.id] : []);
+                        }}
+                      >
+                        切换其他源作业
+                      </Button>
+                    </div>
+                    <p className="font-hand text-base font-bold text-ink">
+                      {reusePinnedAssignment.titleZh}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
+                      <span>所属班级：{activeClass?.className || "当前班级"}</span>
+                      <span>·</span>
+                      <span>满分 {reusePinnedAssignment.maxScore ?? 100} 分</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3 rounded-sm border border-line-soft bg-paper/75 p-3">
+                    <div className="grid gap-1.5">
+                      <Label className="text-xs">1. 选择源班级（含已归档历史班级）</Label>
+                      <Select
+                        value={reuseSourceClassId || "__none__"}
+                        disabled={loadingReuseSourceClasses}
+                        onValueChange={(v) => setReuseSourceClassId(v === "__none__" ? "" : v)}
+                      >
+                        <SelectTrigger data-testid="reuse-source-class-select">
+                          <SelectValue
+                            placeholder={loadingReuseSourceClasses ? "加载班级列表..." : "选择源班级"}
+                          />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {reuseAllSourceClasses.length === 0 ? (
+                            <SelectItem value="__none__">暂无可访问班级</SelectItem>
+                          ) : (
+                            reuseAllSourceClasses.map((cls) => (
+                              <SelectItem key={cls.id} value={cls.id}>
+                                {cls.className}
+                                {cls.archivedAt
+                                  ? "（已归档）"
+                                  : cls.id === activeClass?.id
+                                    ? "（当前班）"
+                                    : ""}
+                              </SelectItem>
+                            ))
+                          )}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="grid gap-1.5">
+                      <Label className="text-xs">2. 选择要复用的源作业</Label>
+                      {loadingReuseSourceAssignments ? (
+                        <p className="text-xs text-ink-muted">正在加载该班作业目录...</p>
+                      ) : reuseSourceAssignments.length === 0 ? (
+                        <p className="text-xs text-ink-muted">该班级暂无可复用的作业。</p>
+                      ) : (
+                        <Select
+                          value={reuseSelectedAssignmentId}
+                          onValueChange={setReuseSelectedAssignmentId}
+                        >
+                          <SelectTrigger data-testid="reuse-source-assignment-select">
+                            <SelectValue placeholder="选择一份历史作业" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {reuseSourceAssignments.map((asg) => (
+                              <SelectItem key={asg.id} value={asg.id}>
+                                {asg.titleZh}（满分 {asg.maxScore ?? 100}）
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Label className="text-xs font-medium text-ink">目标班级（可多选）</Label>
+                      <Badge variant="outline" className="tabular-nums text-xs">
+                        已选 {reuseTargetClassIds.length} 个班
+                      </Badge>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {reuseOtherParallelClassIds.length > 0 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          data-testid="clone-select-other-classes-btn"
+                          onClick={() => setReuseTargetClassIds(reuseOtherParallelClassIds)}
+                        >
+                          全选其他平行班
+                        </Button>
+                      ) : null}
+                      {reuseTargetClassIds.length > 0 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setReuseTargetClassIds([])}
+                        >
+                          清空
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {assignableClasses.length === 0 ? (
+                    <p className="text-xs text-ink-muted">暂无可用的目标班级。</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {assignableClasses.map((cls) => {
+                        const checked = reuseTargetClassIds.includes(cls.id);
+                        const isCurrent = cls.id === activeClass?.id;
+                        return (
+                          <label
+                            key={cls.id}
+                            className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-xs text-ink"
+                          >
+                            <Checkbox
+                              data-testid={`clone-target-class-${cls.id}`}
+                              checked={checked}
+                              onCheckedChange={(val) =>
+                                handleToggleReuseTargetClass(cls.id, val === true)
+                              }
+                            />
+                            <span>{cls.className}</span>
+                            {isCurrent ? (
+                              <Badge variant="secondary" className="text-xs">
+                                当前班
+                              </Badge>
+                            ) : null}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="clone-asg-due" className="text-xs">
+                      新截止时间
+                    </Label>
+                    <Input
+                      id="clone-asg-due"
+                      data-testid="clone-due-input"
+                      type="datetime-local"
+                      value={reuseDueAtInput}
+                      onChange={(e) => setReuseDueAtInput(e.target.value)}
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="clone-asg-publish-at" className="text-xs">
+                      定时发布时间（选填）
+                    </Label>
+                    <Input
+                      id="clone-asg-publish-at"
+                      data-testid="clone-publish-at-input"
+                      type="datetime-local"
+                      value={reusePublishAtInput}
+                      onChange={(e) => setReusePublishAtInput(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-1.5">
+                  <Label className="text-xs">克隆后的发布状态</Label>
+                  <Select
+                    value={reuseCloneStatus}
+                    onValueChange={(v) => setReuseCloneStatus(v as "published" | "draft")}
+                  >
+                    <SelectTrigger data-testid="clone-status-select">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="published">立即发布（学生可见）</SelectItem>
+                      <SelectItem value="draft">保存为草稿（暂不对学生公开）</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="clone-assignment-submit-btn"
+                    disabled={
+                      reuseSubmitting ||
+                      !effectiveReuseSourceAssignment ||
+                      reuseTargetClassIds.length === 0
+                    }
+                    onClick={() => void handleSubmitReuseClone()}
+                  >
+                    <Copy className="size-3.5" />
+                    <span>
+                      {reuseSubmitting
+                        ? "正在克隆..."
+                        : reuseCloneStatus === "draft"
+                          ? `克隆为草稿 (${reuseTargetClassIds.length} 班)`
+                          : `确认克隆并发布 (${reuseTargetClassIds.length} 班)`}
+                    </span>
+                  </Button>
+                </div>
+              </Paper>
+            ) : null}
           </div>
           </ScrollCueContainer>
         </SheetContent>
@@ -5269,416 +5711,5 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
         </AlertDialogContent>
       </AlertDialog>
     </>
-  );
-});
-
-interface AssignmentCloneReuseDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  session: AssignmentCloneSession;
-  classes: SchoolClassSummary[];
-  activeClass: SchoolClassSummary | null;
-  guardWrite: (actionLabel: string) => boolean;
-  onCloned: (classId: string) => Promise<void>;
-}
-
-const AssignmentCloneReuseDialog = memo(function AssignmentCloneReuseDialog({
-  open,
-  onOpenChange,
-  session,
-  classes,
-  activeClass,
-  guardWrite,
-  onCloned,
-}: AssignmentCloneReuseDialogProps) {
-  const [allSourceClasses, setAllSourceClasses] = useState<
-    Array<SchoolClassSummary | ClassLifecycleSummary>
-  >(classes);
-  const [loadingSourceClasses, setLoadingSourceClasses] = useState(false);
-  const [sourceClassId, setSourceClassId] = useState("");
-  const [sourceAssignments, setSourceAssignments] = useState<AssignmentItem[]>([]);
-  const [loadingSourceAssignments, setLoadingSourceAssignments] = useState(false);
-  const [selectedSourceAssignmentId, setSelectedSourceAssignmentId] = useState("");
-  const [targetClassIds, setTargetClassIds] = useState<string[]>([]);
-  const [dueAtInput, setDueAtInput] = useState(() => buildDefaultAssignmentDueAt());
-  const [publishAtInput, setPublishAtInput] = useState("");
-  const [cloneStatus, setCloneStatus] = useState<"published" | "draft">("published");
-  const [submitting, setSubmitting] = useState(false);
-
-  const assignableClasses = useMemo(() => {
-    const activeOnly = classes.filter((cls) => !cls.archivedAt);
-    return activeOnly.length > 0 ? activeOnly : classes;
-  }, [classes]);
-
-  const lastSessionNonceRef = useRef(0);
-
-  // Initialize dialog form whenever a new clone/reuse session is triggered
-  useEffect(() => {
-    if (!open) return;
-    if (session.nonce === 0 || session.nonce === lastSessionNonceRef.current) return;
-    lastSessionNonceRef.current = session.nonce;
-
-    setDueAtInput(buildDefaultAssignmentDueAt());
-    setPublishAtInput("");
-    setCloneStatus("published");
-    setSubmitting(false);
-
-    if (session.mode === "clone" && session.sourceAssignment) {
-      setSelectedSourceAssignmentId(session.sourceAssignment.id);
-      setSourceClassId(session.sourceAssignment.classId || activeClass?.id || "");
-      // Single-class teachers can clone directly into the current class as a new copy;
-      // multi-class teachers pick target parallel classes.
-      if (assignableClasses.length === 1) {
-        setTargetClassIds([assignableClasses[0].id]);
-      } else {
-        setTargetClassIds([]);
-      }
-    } else {
-      setSelectedSourceAssignmentId("");
-      setSourceAssignments([]);
-      setTargetClassIds(activeClass?.id ? [activeClass.id] : []);
-      const fallbackOther = classes.find((cls) => cls.id !== activeClass?.id)?.id ?? activeClass?.id ?? "";
-      setSourceClassId(fallbackOther);
-    }
-  }, [open, session, activeClass?.id, assignableClasses, classes]);
-
-  // Load all accessible classes (including archived historical classes) in reuse mode
-  useEffect(() => {
-    if (!open || session.mode !== "reuse") return;
-    let cancelled = false;
-    setLoadingSourceClasses(true);
-    void listClassesByStatus("all")
-      .then((res) => {
-        if (cancelled) return;
-        const fetched = res.classes ?? [];
-        const merged = fetched.length > 0 ? fetched : classes;
-        setAllSourceClasses(merged);
-        setSourceClassId((prev) => {
-          if (prev && merged.some((cls) => cls.id === prev)) return prev;
-          const preferOther = merged.find((cls) => cls.id !== activeClass?.id);
-          return preferOther?.id ?? merged[0]?.id ?? "";
-        });
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setAllSourceClasses(classes);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingSourceClasses(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, session.mode, classes, activeClass?.id]);
-
-  // Load assignments of the selected source class in reuse mode
-  useEffect(() => {
-    if (!open || session.mode !== "reuse" || !sourceClassId) return;
-    let cancelled = false;
-    setLoadingSourceAssignments(true);
-    setSelectedSourceAssignmentId("");
-    void listClassAssignments(sourceClassId)
-      .then((res) => {
-        if (cancelled) return;
-        const list = res.assignments ?? [];
-        setSourceAssignments(list);
-        if (list.length > 0) {
-          setSelectedSourceAssignmentId(list[0].id);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setSourceAssignments([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingSourceAssignments(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, session.mode, sourceClassId]);
-
-  const effectiveSourceAssignment = useMemo(() => {
-    if (session.mode === "clone") return session.sourceAssignment;
-    return sourceAssignments.find((item) => item.id === selectedSourceAssignmentId) ?? null;
-  }, [session.mode, session.sourceAssignment, sourceAssignments, selectedSourceAssignmentId]);
-
-  const otherParallelClassIds = useMemo(
-    () => assignableClasses.filter((cls) => cls.id !== activeClass?.id).map((cls) => cls.id),
-    [assignableClasses, activeClass?.id],
-  );
-
-  const handleToggleTargetClass = (classId: string, checked: boolean) => {
-    setTargetClassIds((prev) =>
-      checked
-        ? prev.includes(classId)
-          ? prev
-          : [...prev, classId]
-        : prev.filter((id) => id !== classId),
-    );
-  };
-
-  const handleSubmitClone = async () => {
-    if (!guardWrite(session.mode === "clone" ? "克隆作业到其他班" : "复用其他班作业")) return;
-    const sourceId =
-      session.mode === "clone" ? session.sourceAssignment?.id ?? "" : selectedSourceAssignmentId;
-    if (!sourceId) {
-      toast.error("请先选择要复用的源作业");
-      return;
-    }
-    const payload = buildCloneAssignmentPayload({
-      targetClassIds,
-      dueAt: dueAtInput,
-      publishAt: publishAtInput || null,
-      status: cloneStatus,
-    });
-    if (payload.targetClassIds.length === 0) {
-      toast.error("请至少选择 1 个目标班级");
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const res = await cloneAssignment(sourceId, payload);
-      const count = res.assignments?.length || payload.targetClassIds.length;
-      toast.success(
-        `已成功克隆至 ${count} 个班级${cloneStatus === "draft" ? "（草稿）" : ""}`,
-      );
-      onOpenChange(false);
-      if (activeClass?.id && payload.targetClassIds.includes(activeClass.id)) {
-        await onCloned(activeClass.id);
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "克隆作业失败");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        data-testid="assignment-clone-reuse-dialog"
-        className="flex max-h-[85vh] flex-col sm:max-w-xl"
-      >
-        <DialogHeader>
-          <DialogTitle>
-            {session.mode === "clone" ? "克隆作业到其他班级" : "复用其他班 / 历史班作业"}
-          </DialogTitle>
-          <DialogDescription>
-            完整复制题目、评分量规、附件与迟交/放分策略；原班分层学生或小组定向将自动清空，面向目标班全班。
-          </DialogDescription>
-        </DialogHeader>
-
-        <ScrollCueContainer direction="vertical" className="min-h-0 flex-1" viewportClassName="space-y-4 pr-1">
-          {session.mode === "clone" ? (
-            <div className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-              <p className="text-xs text-ink-muted">源作业</p>
-              <p className="font-hand text-base font-bold text-ink">
-                {session.sourceAssignment?.titleZh || "未选择作业"}
-              </p>
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
-                <span>所属班级：{activeClass?.className || "当前班级"}</span>
-                <span>·</span>
-                <span>满分 {session.sourceAssignment?.maxScore ?? 100} 分</span>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-              <div className="grid gap-1.5">
-                <Label className="text-xs">1. 选择源班级（含已归档历史班级）</Label>
-                <Select
-                  value={sourceClassId || "__none__"}
-                  disabled={loadingSourceClasses}
-                  onValueChange={(v) => setSourceClassId(v === "__none__" ? "" : v)}
-                >
-                  <SelectTrigger data-testid="reuse-source-class-select">
-                    <SelectValue placeholder={loadingSourceClasses ? "加载班级列表..." : "选择源班级"} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {allSourceClasses.length === 0 ? (
-                      <SelectItem value="__none__">暂无可访问班级</SelectItem>
-                    ) : (
-                      allSourceClasses.map((cls) => (
-                        <SelectItem key={cls.id} value={cls.id}>
-                          {cls.className}
-                          {cls.archivedAt ? "（已归档）" : cls.id === activeClass?.id ? "（当前班）" : ""}
-                        </SelectItem>
-                      ))
-                    )}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="grid gap-1.5">
-                <Label className="text-xs">2. 选择要复用的源作业</Label>
-                {loadingSourceAssignments ? (
-                  <p className="text-xs text-ink-muted">正在加载该班作业目录...</p>
-                ) : sourceAssignments.length === 0 ? (
-                  <p className="text-xs text-ink-muted">该班级暂无可复用的作业。</p>
-                ) : (
-                  <Select
-                    value={selectedSourceAssignmentId}
-                    onValueChange={setSelectedSourceAssignmentId}
-                  >
-                    <SelectTrigger data-testid="reuse-source-assignment-select">
-                      <SelectValue placeholder="选择一份历史作业" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {sourceAssignments.map((asg) => (
-                        <SelectItem key={asg.id} value={asg.id}>
-                          {asg.titleZh}（满分 {asg.maxScore ?? 100}）
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* 目标班级多选 */}
-          <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Label className="text-xs font-medium text-ink">目标班级（可多选）</Label>
-                <Badge variant="outline" className="tabular-nums text-xs">
-                  已选 {targetClassIds.length} 个班
-                </Badge>
-              </div>
-              <div className="flex items-center gap-1">
-                {otherParallelClassIds.length > 0 ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    data-testid="clone-select-other-classes-btn"
-                    onClick={() => setTargetClassIds(otherParallelClassIds)}
-                  >
-                    全选其他平行班
-                  </Button>
-                ) : null}
-                {targetClassIds.length > 0 ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setTargetClassIds([])}
-                  >
-                    清空
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-
-            {assignableClasses.length === 0 ? (
-              <p className="text-xs text-ink-muted">暂无可用的目标班级。</p>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {assignableClasses.map((cls) => {
-                  const checked = targetClassIds.includes(cls.id);
-                  const isCurrent = cls.id === activeClass?.id;
-                  return (
-                    <label
-                      key={cls.id}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-xs text-ink"
-                    >
-                      <Checkbox
-                        data-testid={`clone-target-class-${cls.id}`}
-                        checked={checked}
-                        onCheckedChange={(val) => handleToggleTargetClass(cls.id, val === true)}
-                      />
-                      <span>{cls.className}</span>
-                      {isCurrent ? (
-                        <Badge variant="secondary" className="text-xs">
-                          当前班
-                        </Badge>
-                      ) : null}
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-            {assignableClasses.length === 1 ? (
-              <p className="text-xs text-ink-muted">
-                当前仅执教 1 个班级，可直接克隆至当前班作为新副本并重设截止时间。
-              </p>
-            ) : null}
-          </div>
-
-          {/* 截止时间、定时发布与状态配置 */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="clone-asg-due" className="text-xs">
-                新截止时间
-              </Label>
-              <Input
-                id="clone-asg-due"
-                data-testid="clone-due-input"
-                type="datetime-local"
-                value={dueAtInput}
-                onChange={(e) => setDueAtInput(e.target.value)}
-              />
-            </div>
-
-            <div className="grid gap-1.5">
-              <Label htmlFor="clone-asg-publish-at" className="text-xs">
-                定时发布时间（选填）
-              </Label>
-              <Input
-                id="clone-asg-publish-at"
-                data-testid="clone-publish-at-input"
-                type="datetime-local"
-                value={publishAtInput}
-                onChange={(e) => setPublishAtInput(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="grid gap-1.5">
-            <Label className="text-xs">克隆后的发布状态</Label>
-            <Select
-              value={cloneStatus}
-              onValueChange={(v) => setCloneStatus(v as "published" | "draft")}
-            >
-              <SelectTrigger data-testid="clone-status-select">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="published">立即发布（学生可见）</SelectItem>
-                <SelectItem value="draft">保存为草稿（暂不对学生公开）</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </ScrollCueContainer>
-
-        <DialogFooter className="pt-2">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={submitting}
-            onClick={() => onOpenChange(false)}
-          >
-            取消
-          </Button>
-          <Button
-            type="button"
-            data-testid="clone-assignment-submit-btn"
-            disabled={submitting || !effectiveSourceAssignment || targetClassIds.length === 0}
-            onClick={() => void handleSubmitClone()}
-          >
-            <Copy className="size-3.5" />
-            <span>
-              {submitting
-                ? "正在克隆..."
-                : cloneStatus === "draft"
-                  ? `克隆为草稿 (${targetClassIds.length} 班)`
-                  : `确认克隆并发布 (${targetClassIds.length} 班)`}
-            </span>
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 });

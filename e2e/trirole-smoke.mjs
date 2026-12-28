@@ -71,14 +71,20 @@ export const DARK_DIALOG_PROBES_BY_ENTRY = {
   "teacher/lesson-prep": [
     {
       id: "custom-textbook-wizard",
-      openSteps: ['[data-testid="lesson-prep-upload-textbook-btn"]'],
+      openSteps: [
+        '[data-testid="lesson-prep-library-btn"]',
+        '[data-testid="lesson-textbook-upload-btn"]',
+      ],
       waitSelector: '[role="dialog"]',
     },
   ],
   "teacher/assignments": [
     {
       id: "paper-scan-archive",
-      openSteps: ['[data-testid="open-paper-scan-archive-btn"]'],
+      openSteps: [
+        '[data-testid="grading-more-tools-btn"]',
+        '[data-testid="open-paper-scan-archive-btn"]',
+      ],
       waitSelector: '[role="dialog"]',
     },
   ],

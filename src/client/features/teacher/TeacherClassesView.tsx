@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   BookOpenCheck,
+  ChevronDown,
   ClipboardCheck,
   Copy,
   Download,
@@ -106,6 +107,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogContent,
@@ -119,6 +121,7 @@ import { IndexCard, IndexCardContent, IndexCardFooter, IndexCardHeader, IndexCar
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
@@ -146,7 +149,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   LooseleafSectionSkeleton,
@@ -161,6 +164,92 @@ import {
   BehaviorLogEncouragementBadge,
   StudentProfile360LoopbackCard,
 } from "./StudentProfile360LoopbackCard";
+
+export function getCurrentAcademicYear(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  return now.getMonth() >= 8 ? `${year}-${year + 1}` : `${year - 1}-${year}`;
+}
+
+export interface InferredClassMeta {
+  stage?: K12Stage;
+  gradeLevel?: number;
+  academicYear: string;
+}
+
+const CHINESE_GRADE_MAP: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+  十: 10,
+  十一: 11,
+  十二: 12,
+};
+
+export function inferClassMetaFromName(
+  className: string,
+  now: Date = new Date(),
+): InferredClassMeta {
+  const academicYear = getCurrentAcademicYear(now);
+  const text = className.trim();
+  if (!text) {
+    return { academicYear };
+  }
+
+  // 高一/高二/高三
+  const highMatch = text.match(/高([一二三123])/);
+  if (highMatch) {
+    const token = highMatch[1];
+    const offset =
+      token === "一" || token === "1" ? 10 : token === "二" || token === "2" ? 11 : 12;
+    return { stage: "high", gradeLevel: offset, academicYear };
+  }
+
+  // 初一/初二/初三
+  const middleMatch = text.match(/初([一二三123])/);
+  if (middleMatch) {
+    const token = middleMatch[1];
+    const offset =
+      token === "一" || token === "1" ? 7 : token === "二" || token === "2" ? 8 : 9;
+    return { stage: "middle", gradeLevel: offset, academicYear };
+  }
+
+  // 小一..小六
+  const elemShortMatch = text.match(/小([一二三四五六1-6])/);
+  if (elemShortMatch) {
+    const token = elemShortMatch[1];
+    const grade = CHINESE_GRADE_MAP[token] ?? Number(token);
+    if (grade >= 1 && grade <= 6) {
+      return { stage: "elementary", gradeLevel: grade, academicYear };
+    }
+  }
+
+  // 一年级..十二年级 / 1年级..12年级
+  const cnGradeMatch = text.match(/(十二|十一|[一二三四五六七八九十])年级/);
+  if (cnGradeMatch) {
+    const grade = CHINESE_GRADE_MAP[cnGradeMatch[1]];
+    if (grade) {
+      const stage: K12Stage = grade <= 6 ? "elementary" : grade <= 9 ? "middle" : "high";
+      return { stage, gradeLevel: grade, academicYear };
+    }
+  }
+
+  const numGradeMatch = text.match(/(1[0-2]|[1-9])\s*年级/);
+  if (numGradeMatch) {
+    const grade = Number(numGradeMatch[1]);
+    if (grade >= 1 && grade <= 12) {
+      const stage: K12Stage = grade <= 6 ? "elementary" : grade <= 9 ? "middle" : "high";
+      return { stage, gradeLevel: grade, academicYear };
+    }
+  }
+
+  return { academicYear };
+}
 
 export interface TeacherClassesViewProps {
   initialClasses: SchoolClassSummary[];
@@ -212,21 +301,26 @@ export function TeacherClassesView({
   const [loadingStudents, setLoadingStudents] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Dialogs & Sheets
+  // Inline Create / Edit Class Form
   const [classFormOpen, setClassFormOpen] = useState(false);
   const [editingClass, setEditingClass] = useState<ClassLifecycleSummary | null>(null);
   const [formName, setFormName] = useState("");
   const [formSubject, setFormSubject] = useState("数学");
   const [formGrade, setFormGrade] = useState("9");
   const [formStage, setFormStage] = useState<K12Stage>("middle");
-  const [formYear, setFormYear] = useState("2025-2026");
+  const [formYear, setFormYear] = useState(() => getCurrentAcademicYear());
+  const [formStageTouched, setFormStageTouched] = useState(false);
+  const [formGradeTouched, setFormGradeTouched] = useState(false);
+  const [formYearTouched, setFormYearTouched] = useState(false);
+  const [classFormDetailsOpen, setClassFormDetailsOpen] = useState(false);
   const [submittingClass, setSubmittingClass] = useState(false);
 
   // Archive / Restore AlertDialog
   const [archiveTarget, setArchiveTarget] = useState<ClassLifecycleSummary | null>(null);
 
-  // Invite Code & QR Dialog
-  const [inviteOpen, setInviteOpen] = useState(false);
+  // Unified Credentials Center (Invite Code + Printable Cards + Parent Binding Codes)
+  const [credentialsOpen, setCredentialsOpen] = useState(false);
+  const [credentialsTab, setCredentialsTab] = useState<"invite" | "cards" | "parent-links">("invite");
   const [inviteCode, setInviteCode] = useState("");
   const [inviteEnabled, setInviteEnabled] = useState(true);
   const [loadingInvite, setLoadingInvite] = useState(false);
@@ -247,26 +341,25 @@ export function TeacherClassesView({
   // Remove Student AlertDialog
   const [removeStudentTarget, setRemoveStudentTarget] = useState<ClassStudentSummary | null>(null);
 
-  // Reset Password Dialog (direct temp password for email-less students + optional reset token)
+  // Inline Reset Password Popover (direct temp password for email-less students + optional reset token)
   const [resetTarget, setResetTarget] = useState<ClassStudentSummary | null>(null);
   const [customResetPassword, setCustomResetPassword] = useState("");
+  const [resetAdvancedOpen, setResetAdvancedOpen] = useState(false);
   const [directResetResult, setDirectResetResult] = useState<ResetClassStudentPasswordResponse | null>(null);
   const [resetTokenInfo, setResetTokenInfo] = useState<{ token: string; expiresAt: string } | null>(null);
   const [issuingReset, setIssuingReset] = useState(false);
 
-  // Printable Student Account Login Cards Dialog
-  const [accountCardsOpen, setAccountCardsOpen] = useState(false);
+  // Printable Student Account Login Cards State
   const [accountCardsMode, setAccountCardsMode] = useState<"combined" | "student" | "parent">("combined");
   const [accountCardsInviteCode, setAccountCardsInviteCode] = useState("");
   const [claimCodeMap, setClaimCodeMap] = useState<Record<string, ClassStudentClaimCodeItem>>({});
   const [loadingClaimCodes, setLoadingClaimCodes] = useState(false);
   const [rotatingClaimStudentId, setRotatingClaimStudentId] = useState<string | null>(null);
 
-  // Batch Parent Link Codes State & Management Dialog
+  // Batch Parent Link Codes State
   const [parentLinksBatch, setParentLinksBatch] = useState<BatchParentLinksResponse | null>(null);
   const [parentLinkMap, setParentLinkMap] = useState<Record<string, BatchParentLinkItem>>({});
   const [loadingParentLinks, setLoadingParentLinks] = useState(false);
-  const [parentLinksDialogOpen, setParentLinksDialogOpen] = useState(false);
 
   // Co-teachers Sheet
   const [teachersSheetOpen, setTeachersSheetOpen] = useState(false);
@@ -477,12 +570,10 @@ export function TeacherClassesView({
     setSelectedStudentIds([]);
     setGroupMemberIds([]);
     setGroupPanelOpen(false);
-    setInviteOpen(false);
-    setAccountCardsOpen(false);
+    setCredentialsOpen(false);
     setClaimCodeMap({});
     setParentLinksBatch(null);
     setParentLinkMap({});
-    setParentLinksDialogOpen(false);
     if (activeClass?.id) {
       void loadRoster(activeClass.id);
     }
@@ -567,24 +658,58 @@ export function TeacherClassesView({
     return map;
   }, [studyGroups]);
 
+  const defaultTeacherMeta = useMemo(() => {
+    const first = activeClass ?? classes[0];
+    return {
+      subject: first?.subject || "数学",
+      stage: (first?.stage || "middle") as K12Stage,
+      grade: String(first?.gradeLevel || 9),
+      year: getCurrentAcademicYear(),
+    };
+  }, [activeClass, classes]);
+
   const openCreateClassDialog = () => {
     setEditingClass(null);
     setFormName("");
-    setFormSubject("数学");
-    setFormGrade("9");
-    setFormStage("middle");
-    setFormYear("2025-2026");
+    setFormSubject(defaultTeacherMeta.subject);
+    setFormGrade(defaultTeacherMeta.grade);
+    setFormStage(defaultTeacherMeta.stage);
+    setFormYear(defaultTeacherMeta.year);
+    setFormStageTouched(false);
+    setFormGradeTouched(false);
+    setFormYearTouched(false);
+    setClassFormDetailsOpen(false);
     setClassFormOpen(true);
   };
 
   const openEditClassDialog = (cls: ClassLifecycleSummary) => {
     setEditingClass(cls);
     setFormName(cls.className);
-    setFormSubject(cls.subject || "数学");
+    setFormSubject(cls.subject || defaultTeacherMeta.subject);
     setFormGrade(String(cls.gradeLevel || 9));
     setFormStage(cls.stage || "middle");
-    setFormYear(cls.academicYear || "2025-2026");
+    setFormYear(cls.academicYear || getCurrentAcademicYear());
+    setFormStageTouched(true);
+    setFormGradeTouched(true);
+    setFormYearTouched(true);
+    setClassFormDetailsOpen(true);
     setClassFormOpen(true);
+  };
+
+  const handleClassNameChange = (nextName: string) => {
+    setFormName(nextName);
+    if (!editingClass) {
+      const inferred = inferClassMetaFromName(nextName);
+      if (!formStageTouched && inferred.stage) {
+        setFormStage(inferred.stage);
+      }
+      if (!formGradeTouched && inferred.gradeLevel) {
+        setFormGrade(String(inferred.gradeLevel));
+      }
+      if (!formYearTouched) {
+        setFormYear(inferred.academicYear);
+      }
+    }
   };
 
   const handleSaveClass = async () => {
@@ -646,8 +771,7 @@ export function TeacherClassesView({
     }
   };
 
-  const openInviteDialog = async (cls: ClassLifecycleSummary) => {
-    setInviteOpen(true);
+  const loadInviteCodeData = async (cls: ClassLifecycleSummary) => {
     setLoadingInvite(true);
     setInviteCode(cls.inviteCode || "");
     try {
@@ -687,9 +811,9 @@ export function TeacherClassesView({
     }
   };
 
-  const handleBatchParentCodes = async (options?: { openDialog?: boolean; silent?: boolean }) => {
+  const handleBatchParentCodes = async (options?: { switchToListTab?: boolean; silent?: boolean }) => {
     if (!activeClass) return;
-    const openDialog = options?.openDialog !== false;
+    const switchToListTab = options?.switchToListTab === true;
     const silent = options?.silent === true;
     if (!silent && !guardWrite("批量生成家长绑定码")) return;
     setLoadingParentLinks(true);
@@ -702,8 +826,9 @@ export function TeacherClassesView({
       }
       setParentLinksBatch({ ...res, items });
       setParentLinkMap(nextMap);
-      if (openDialog) {
-        setParentLinksDialogOpen(true);
+      if (switchToListTab) {
+        setCredentialsOpen(true);
+        setCredentialsTab("parent-links");
       }
       if (!silent) {
         toast.success(`已为全班生成 ${items.length} 份家长绑定码`);
@@ -941,6 +1066,7 @@ export function TeacherClassesView({
   const openResetPasswordDialog = (student: ClassStudentSummary) => {
     setResetTarget(student);
     setCustomResetPassword("");
+    setResetAdvancedOpen(false);
     setDirectResetResult(null);
     setResetTokenInfo(null);
   };
@@ -1046,21 +1172,32 @@ export function TeacherClassesView({
     }
   };
 
-  const openAccountCardsDialog = async () => {
+  const openCredentialsCenter = async (tab: "invite" | "cards" | "parent-links" = "invite") => {
     if (!activeClass) return;
-    setAccountCardsOpen(true);
-    setAccountCardsInviteCode(activeClass.inviteCode || "");
-    if (!activeClass.inviteCode) {
-      try {
-        const res = await fetchClassInviteCode(activeClass.id);
-        setAccountCardsInviteCode(res.inviteCode?.code || "");
-      } catch {
-        setAccountCardsInviteCode(activeClass.inviteCode || "");
+    setCredentialsOpen(true);
+    setCredentialsTab(tab);
+    if (tab === "invite") {
+      void loadInviteCodeData(activeClass);
+    } else if (tab === "cards") {
+      setAccountCardsInviteCode(activeClass.inviteCode || inviteCode || "");
+      if (!activeClass.inviteCode && !inviteCode) {
+        try {
+          const res = await fetchClassInviteCode(activeClass.id);
+          const code = res.inviteCode?.code || "";
+          setAccountCardsInviteCode(code);
+          if (code) setInviteCode(code);
+        } catch {
+          setAccountCardsInviteCode(activeClass.inviteCode || "");
+        }
       }
-    }
-    void handleBatchIssueClaimCodes(false, true);
-    if (Object.keys(parentLinkMap).length === 0) {
-      void handleBatchParentCodes({ openDialog: false, silent: true });
+      void handleBatchIssueClaimCodes(false, true);
+      if (Object.keys(parentLinkMap).length === 0) {
+        void handleBatchParentCodes({ switchToListTab: false, silent: true });
+      }
+    } else if (tab === "parent-links") {
+      if ((parentLinksBatch?.items?.length ?? 0) === 0 && students.length > 0) {
+        void handleBatchParentCodes({ switchToListTab: false, silent: true });
+      }
     }
   };
 
@@ -1170,133 +1307,182 @@ export function TeacherClassesView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" onClick={openCreateClassDialog}>
+            <Button
+              type="button"
+              size="sm"
+              data-testid="teacher-create-class-btn"
+              onClick={() => {
+                if (classFormOpen && !editingClass) {
+                  setClassFormOpen(false);
+                } else {
+                  openCreateClassDialog();
+                }
+              }}
+            >
               <Plus className="size-4" />
-              <span>新建班级</span>
+              <span>{classFormOpen && !editingClass ? "收起建班表单" : "新建班级"}</span>
             </Button>
             {activeClass ? (
-              <>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={inviteOpen ? "secondary" : "outline"}
-                  onClick={() => {
-                    if (inviteOpen) {
-                      setInviteOpen(false);
-                    } else {
-                      void openInviteDialog(activeClass);
-                    }
-                  }}
-                >
-                  <QrCode className="size-4" />
-                  <span>邀请码与二维码</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void openTeachersSheet()}
-                >
-                  <Users className="size-4" />
-                  <span>协管教师</span>
-                </Button>
-              </>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void openTeachersSheet()}
+              >
+                <Users className="size-4" />
+                <span>协管教师</span>
+              </Button>
             ) : null}
           </div>
         </div>
 
-        {/* 原位展开：班级邀请码与扫码入班面板（收拢低频只读弹窗） */}
-        {inviteOpen && activeClass ? (
+        {/* 原位展开：轻量化新建 / 编辑班级表单（支持按班级名称自动推断学段、年级与当前学年） */}
+        {classFormOpen ? (
           <Paper
             stock="slip"
             edge="cut"
             tilt={false}
-            seed={`invite-inline-${activeClass.id}`}
-            data-testid="class-invite-inline-panel"
-            className="mt-4 space-y-3 p-4"
+            seed="class-form-inline"
+            data-testid="class-form-inline-panel"
+            className="mt-4 space-y-3 border border-line-soft p-4"
           >
             <div className="flex items-start justify-between gap-2">
               <div>
                 <p className="font-hand text-base font-bold text-ink">
-                  班级邀请码与扫码入班 · {activeClass.className}
+                  {editingClass ? `编辑班级档案 · ${editingClass.className}` : "快速新建授课班级"}
                 </p>
                 <p className="text-xs text-ink-muted">
-                  投影二维码或复制邀请码发给学生，也可一键为全班生成家长绑定码。
+                  输入班级名称（如「九年级一班」「高二（2）班」「四年级三班」）自动推断学段、年级与当前学年，可随时手动微调。
                 </p>
               </div>
               <Button
                 type="button"
                 size="sm"
                 variant="ghost"
-                aria-label="收起邀请码面板"
-                onClick={() => setInviteOpen(false)}
+                aria-label="收起班级表单"
+                onClick={() => setClassFormOpen(false)}
               >
                 <X className="size-4" />
               </Button>
             </div>
-            <div className="flex flex-wrap items-center gap-5">
-              {qrData ? (
-                <Paper stock="paper" seed="invite-qr-paper" className="shrink-0 p-3">
-                  <svg
-                    viewBox={qrData.viewBox}
-                    className="size-32 text-ink"
-                    role="img"
-                    aria-label={`班级邀请码二维码 ${inviteCode}`}
-                  >
-                    <path d={qrData.pathD} fill="currentColor" />
-                  </svg>
-                </Paper>
-              ) : null}
-              <div className="min-w-0 flex-1 space-y-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-2xl font-bold tracking-widest text-ink">
-                    {loadingInvite ? "读取中..." : inviteCode || "暂无邀请码"}
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      if (inviteCode && navigator.clipboard) {
-                        void navigator.clipboard.writeText(inviteCode);
-                        toast.success("已复制邀请码");
-                      }
-                    }}
-                  >
-                    <Copy className="size-3.5" />
-                    <span>复制</span>
-                  </Button>
-                </div>
-                <div className="flex max-w-sm items-center justify-between rounded-sm border border-line-soft bg-paper/70 px-3 py-2">
-                  <span className="text-xs text-ink">允许学生通过邀请码加入</span>
-                  <Switch
-                    checked={inviteEnabled}
-                    onCheckedChange={(c) => void handleToggleInviteEnabled(c)}
-                  />
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void handleRotateInvite()}
-                  >
-                    <RefreshCw className="size-3.5" />
-                    <span>轮换新码</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    data-testid="invite-batch-parent-links-btn"
-                    disabled={loadingParentLinks}
-                    onClick={() => void handleBatchParentCodes({ openDialog: true })}
-                  >
-                    <HeartHandshake className="size-3.5" />
-                    <span>{loadingParentLinks ? "生成中..." : "批量生成家长绑定码"}</span>
-                  </Button>
-                </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid gap-1.5 sm:col-span-2">
+                <Label htmlFor="cls-name" className="text-xs">
+                  班级名称
+                </Label>
+                <Input
+                  id="cls-name"
+                  data-testid="class-form-name-input"
+                  value={formName}
+                  onChange={(e) => handleClassNameChange(e.target.value)}
+                  placeholder="例如：九年级一班 / 高二（2）班 / 四年级三班"
+                />
               </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="cls-subject" className="text-xs">
+                  主授学科
+                </Label>
+                <Input
+                  id="cls-subject"
+                  data-testid="class-form-subject-input"
+                  value={formSubject}
+                  onChange={(e) => setFormSubject(e.target.value)}
+                  placeholder="数学 / 语文 / 英语"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <Badge variant="secondary" data-testid="class-form-inferred-summary">
+                  {formStage === "elementary" ? "小学" : formStage === "high" ? "高中" : "初中"} · {formGrade} 年级 · {formYear} 学年
+                </Badge>
+              </div>
+              <Collapsible open={classFormDetailsOpen} onOpenChange={setClassFormDetailsOpen}>
+                <CollapsibleTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 gap-1 px-2 text-xs text-ink-muted"
+                    data-testid="class-form-toggle-details-btn"
+                  >
+                    <ChevronDown
+                      className={`size-3.5 transition-transform ${classFormDetailsOpen ? "rotate-180" : ""}`}
+                    />
+                    <span>{classFormDetailsOpen ? "收起学段/年级/学年" : "调整学段、年级与学年"}</span>
+                  </Button>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="mt-3 grid grid-cols-1 gap-3 border-t border-line-soft pt-3 sm:grid-cols-3">
+                  <div className="grid gap-1.5">
+                    <Label className="text-xs">学段</Label>
+                    <Select
+                      value={formStage}
+                      onValueChange={(v) => {
+                        setFormStageTouched(true);
+                        setFormStage(v as K12Stage);
+                      }}
+                    >
+                      <SelectTrigger data-testid="class-form-stage-select">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="elementary">小学</SelectItem>
+                        <SelectItem value="middle">初中</SelectItem>
+                        <SelectItem value="high">高中</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="cls-grade" className="text-xs">
+                      年级（1-12）
+                    </Label>
+                    <Input
+                      id="cls-grade"
+                      data-testid="class-form-grade-input"
+                      type="number"
+                      min={1}
+                      max={12}
+                      value={formGrade}
+                      onChange={(e) => {
+                        setFormGradeTouched(true);
+                        setFormGrade(e.target.value);
+                      }}
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="cls-year" className="text-xs">
+                      学年
+                    </Label>
+                    <Input
+                      id="cls-year"
+                      data-testid="class-form-year-input"
+                      value={formYear}
+                      onChange={(e) => {
+                        setFormYearTouched(true);
+                        setFormYear(e.target.value);
+                      }}
+                      placeholder="2025-2026"
+                    />
+                  </div>
+                </CollapsibleContent>
+              </Collapsible>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button type="button" size="sm" variant="outline" onClick={() => setClassFormOpen(false)}>
+                取消
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                data-testid="class-form-submit-btn"
+                disabled={submittingClass}
+                onClick={() => void handleSaveClass()}
+              >
+                {submittingClass ? "保存中..." : editingClass ? "保存修改" : "确认建班"}
+              </Button>
             </div>
           </Paper>
         ) : null}
@@ -1432,35 +1618,18 @@ export function TeacherClassesView({
               <Button
                 type="button"
                 size="sm"
-                variant={accountCardsOpen ? "default" : "secondary"}
-                data-testid="teacher-print-account-cards-btn"
+                variant={credentialsOpen ? "default" : "secondary"}
+                data-testid="teacher-credentials-center-btn"
                 onClick={() => {
-                  if (accountCardsOpen) {
-                    setAccountCardsOpen(false);
+                  if (credentialsOpen) {
+                    setCredentialsOpen(false);
                   } else {
-                    void openAccountCardsDialog();
+                    void openCredentialsCenter(credentialsTab);
                   }
                 }}
               >
                 <IdCard className="size-3.5" />
-                <span>家校直达打印卡</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="teacher-batch-parent-links-btn"
-                disabled={loadingParentLinks || students.length === 0}
-                onClick={() => {
-                  if ((parentLinksBatch?.items?.length ?? 0) > 0) {
-                    setParentLinksDialogOpen(true);
-                  } else {
-                    void handleBatchParentCodes({ openDialog: true });
-                  }
-                }}
-              >
-                <HeartHandshake className="size-3.5" />
-                <span>{loadingParentLinks ? "生成家长码..." : "家长绑定码清单"}</span>
+                <span>入班与家校凭证中心</span>
               </Button>
               <Button
                 type="button"
@@ -1671,114 +1840,213 @@ export function TeacherClassesView({
             </Paper>
           ) : null}
 
-          {/* 原位展开：可打印学生账号登录卡面板（收拢只读弹窗，保留打印与测试语义标识） */}
-          {accountCardsOpen ? (
+          {/* 原位展开：统一「入班与家校凭证中心」（收拢邀请码、家校打印卡与家长绑定码清单） */}
+          {credentialsOpen ? (
             <Paper
               stock="slip"
               edge="cut"
               tilt={false}
-              seed="account-cards-inline-panel"
-              data-testid="student-account-cards-dialog"
+              seed="class-credentials-center-panel"
+              data-testid="class-credentials-center-panel"
               className="mt-4 space-y-4 p-4"
             >
-              <div className="space-y-3 print:hidden">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="flex items-center gap-2 font-hand text-base font-bold text-ink">
-                      <IdCard className="size-4 text-ink-you" />
-                      <span>家校一体直达登录卡 · {activeClass.className}</span>
-                    </p>
+              <div className="flex flex-wrap items-start justify-between gap-2 print:hidden">
+                <div>
+                  <p className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+                    <IdCard className="size-4 text-ink-you" />
+                    <span>入班与家校凭证中心 · {activeClass.className}</span>
+                  </p>
+                  <p className="text-xs text-ink-muted">
+                    统一管理班级入班邀请码、A4 裁切打印家校卡与全班家长绑定码清单。
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="shrink-0"
+                  aria-label="收起入班与家校凭证中心"
+                  onClick={() => setCredentialsOpen(false)}
+                >
+                  <X className="size-4" />
+                </Button>
+              </div>
+
+              <Tabs
+                value={credentialsTab}
+                onValueChange={(v) =>
+                  void openCredentialsCenter(v as "invite" | "cards" | "parent-links")
+                }
+                data-testid="class-credentials-center-tabs"
+                className="space-y-4"
+              >
+                <TabsList className="print:hidden">
+                  <TabsTrigger value="invite" data-testid="credentials-tab-invite">
+                    班级邀请码
+                  </TabsTrigger>
+                  <TabsTrigger value="cards" data-testid="credentials-tab-cards">
+                    家校打印卡
+                  </TabsTrigger>
+                  <TabsTrigger value="parent-links" data-testid="credentials-tab-parent-links">
+                    家长绑定码清单
+                  </TabsTrigger>
+                </TabsList>
+
+                <TabsContent value="invite" data-testid="credentials-invite-panel" className="space-y-3 print:hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-4 rounded-sm border border-line-soft bg-paper/75 p-4">
+                    <div className="flex items-center gap-4">
+                      {qrData ? (
+                        <div className="shrink-0 rounded-sm border border-line-soft bg-paper p-2">
+                          <svg
+                            viewBox={`0 0 ${qrData.size} ${qrData.size}`}
+                            className="size-24 text-ink"
+                            role="img"
+                            aria-label={`班级邀请码二维码 ${inviteCode}`}
+                          >
+                            <path d={qrData.pathD} fill="currentColor" />
+                          </svg>
+                        </div>
+                      ) : (
+                        <div className="flex size-24 shrink-0 items-center justify-center rounded-sm border border-dashed border-line-soft text-ink-muted">
+                          <QrCode className="size-8" />
+                        </div>
+                      )}
+                      <div className="space-y-1.5">
+                        <p className="text-xs text-ink-muted">当前班级入班码（供学生自主加入与认领）</p>
+                        <p
+                          className="font-mono text-2xl font-bold tracking-widest text-ink-you"
+                          data-testid="class-invite-code-value"
+                        >
+                          {loadingInvite
+                            ? "加载中..."
+                            : inviteCode || activeClass.inviteCode || "点击右侧生成"}
+                        </p>
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
+                          <Switch
+                            checked={inviteEnabled}
+                            onCheckedChange={(checked) => void handleToggleInviteEnabled(checked)}
+                          />
+                          <span>{inviteEnabled ? "允许学生凭码加入" : "已暂停凭码加入"}</span>
+                        </label>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!(inviteCode || activeClass.inviteCode)}
+                        onClick={() => {
+                          const code = inviteCode || activeClass.inviteCode || "";
+                          if (!code) return;
+                          if (navigator.clipboard) {
+                            void navigator.clipboard.writeText(code);
+                            toast.success("已复制班级邀请码");
+                          }
+                        }}
+                      >
+                        <Copy className="size-3.5" />
+                        <span>复制邀请码</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={loadingInvite}
+                        onClick={() => void handleRotateInvite()}
+                      >
+                        <RefreshCw className={`size-3.5 ${loadingInvite ? "animate-spin" : ""}`} />
+                        <span>重置新码</span>
+                      </Button>
+                    </div>
+                  </div>
+                </TabsContent>
+
+                <TabsContent
+                  value="cards"
+                  data-testid="student-account-cards-dialog"
+                  className="space-y-4"
+                >
+                  <div className="space-y-3 print:hidden">
                     <p className="text-xs text-ink-muted">
                       整合学生学号、班级码、未激活专属一次性认领码、家长绑定码及双直达二维码（学生扫码直达认领页、家长扫码直达家长注册绑定页），支持 A4 纸打印裁切发放。
                     </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Tabs
+                        value={accountCardsMode}
+                        onValueChange={(v) => setAccountCardsMode(v as "combined" | "student" | "parent")}
+                        data-testid="account-cards-mode-tabs"
+                      >
+                        <TabsList>
+                          <TabsTrigger value="combined">家校一体</TabsTrigger>
+                          <TabsTrigger value="student">仅学生卡</TabsTrigger>
+                          <TabsTrigger value="parent">仅家长卡</TabsTrigger>
+                        </TabsList>
+                      </Tabs>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="batch-issue-claim-codes-btn"
+                        disabled={loadingClaimCodes || students.length === 0}
+                        onClick={() => void handleBatchIssueClaimCodes(false, false)}
+                      >
+                        <RefreshCw className={`size-3.5 ${loadingClaimCodes ? "animate-spin" : ""}`} />
+                        <span>{loadingClaimCodes ? "补发中..." : "补发学生认领码"}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="cards-batch-parent-links-btn"
+                        disabled={loadingParentLinks || students.length === 0}
+                        onClick={() => void handleBatchParentCodes({ switchToListTab: false })}
+                      >
+                        <HeartHandshake className="size-3.5" />
+                        <span>{loadingParentLinks ? "生成中..." : "生成/刷新家长码"}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const classJoinCode = accountCardsInviteCode || activeClass.inviteCode || "";
+                          const lines = students.map((s) => {
+                            const personalCode =
+                              s.status === "unclaimed"
+                                ? `\t专属认领码:${claimCodeMap[s.studentId]?.claimCode || "待补发"}`
+                                : "\t状态:已激活";
+                            const pCode = parentLinkMap[s.studentId]?.code;
+                            const parentPart = pCode
+                              ? `\t家长绑定码:${pCode}\t家长直达:${buildParentBindUrl(siteOrigin, pCode)}`
+                              : "\t家长绑定码:待生成";
+                            return `${s.displayName}\t学号:${s.studentNo || "未分配"}\t班级码:${classJoinCode}${personalCode}${parentPart}`;
+                          });
+                          if (navigator.clipboard && lines.length > 0) {
+                            void navigator.clipboard.writeText(lines.join("\n"));
+                            toast.success(`已复制 ${lines.length} 名学生家校凭证清单`);
+                          }
+                        }}
+                      >
+                        <Copy className="size-3.5" />
+                        <span>复制全班清单</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        data-testid="trigger-print-account-cards-btn"
+                        disabled={students.length === 0}
+                        onClick={() => {
+                          if (typeof window !== "undefined") {
+                            window.print();
+                          }
+                        }}
+                      >
+                        <Printer className="size-3.5" />
+                        <span>打印全班家校卡</span>
+                      </Button>
+                    </div>
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="shrink-0"
-                    aria-label="收起家校直达登录卡"
-                    onClick={() => setAccountCardsOpen(false)}
-                  >
-                    <X className="size-4" />
-                  </Button>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Tabs
-                    value={accountCardsMode}
-                    onValueChange={(v) => setAccountCardsMode(v as "combined" | "student" | "parent")}
-                    data-testid="account-cards-mode-tabs"
-                  >
-                    <TabsList>
-                      <TabsTrigger value="combined">家校一体</TabsTrigger>
-                      <TabsTrigger value="student">仅学生卡</TabsTrigger>
-                      <TabsTrigger value="parent">仅家长卡</TabsTrigger>
-                    </TabsList>
-                  </Tabs>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="batch-issue-claim-codes-btn"
-                    disabled={loadingClaimCodes || students.length === 0}
-                    onClick={() => void handleBatchIssueClaimCodes(false, false)}
-                  >
-                    <RefreshCw className={`size-3.5 ${loadingClaimCodes ? "animate-spin" : ""}`} />
-                    <span>{loadingClaimCodes ? "补发中..." : "补发学生认领码"}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="cards-batch-parent-links-btn"
-                    disabled={loadingParentLinks || students.length === 0}
-                    onClick={() => void handleBatchParentCodes({ openDialog: false })}
-                  >
-                    <HeartHandshake className="size-3.5" />
-                    <span>{loadingParentLinks ? "生成中..." : "生成/刷新家长码"}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      const classJoinCode = accountCardsInviteCode || activeClass.inviteCode || "";
-                      const lines = students.map((s) => {
-                        const personalCode =
-                          s.status === "unclaimed"
-                            ? `\t专属认领码:${claimCodeMap[s.studentId]?.claimCode || "待补发"}`
-                            : "\t状态:已激活";
-                        const pCode = parentLinkMap[s.studentId]?.code;
-                        const parentPart = pCode
-                          ? `\t家长绑定码:${pCode}\t家长直达:${buildParentBindUrl(siteOrigin, pCode)}`
-                          : "\t家长绑定码:待生成";
-                        return `${s.displayName}\t学号:${s.studentNo || "未分配"}\t班级码:${classJoinCode}${personalCode}${parentPart}`;
-                      });
-                      if (navigator.clipboard && lines.length > 0) {
-                        void navigator.clipboard.writeText(lines.join("\n"));
-                        toast.success(`已复制 ${lines.length} 名学生家校凭证清单`);
-                      }
-                    }}
-                  >
-                    <Copy className="size-3.5" />
-                    <span>复制全班清单</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    data-testid="trigger-print-account-cards-btn"
-                    disabled={students.length === 0}
-                    onClick={() => {
-                      if (typeof window !== "undefined") {
-                        window.print();
-                      }
-                    }}
-                  >
-                    <Printer className="size-3.5" />
-                    <span>打印全班家校卡</span>
-                  </Button>
-                </div>
-              </div>
 
               <ScrollCueContainer
                 direction="vertical"
@@ -1961,6 +2229,150 @@ export function TeacherClassesView({
                   </div>
                 )}
               </ScrollCueContainer>
+                </TabsContent>
+
+                {/* 视图 3：家长绑定码清单 */}
+                <TabsContent
+                  value="parent-links"
+                  className="mt-4 space-y-3 print:hidden"
+                  data-testid="batch-parent-links-panel"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-ink-muted">
+                      共 {parentLinksBatch?.items?.length ?? 0} 名学生，每枚绑定码最多支持{" "}
+                      {parentLinksBatch?.maxUses ?? 2} 位家长复用。
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="parent-links-refresh-btn"
+                        disabled={loadingParentLinks || students.length === 0}
+                        onClick={() => void handleBatchParentCodes({ switchToListTab: false })}
+                      >
+                        <RefreshCw className={`size-3.5 ${loadingParentLinks ? "animate-spin" : ""}`} />
+                        <span>{loadingParentLinks ? "生成中..." : "生成/刷新家长码"}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="copy-all-parent-links-btn"
+                        disabled={(parentLinksBatch?.items?.length ?? 0) === 0}
+                        onClick={handleCopyAllParentLinks}
+                      >
+                        <Copy className="size-3.5" />
+                        <span>复制全班文本</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="export-parent-links-csv-btn"
+                        disabled={(parentLinksBatch?.items?.length ?? 0) === 0}
+                        onClick={handleExportParentLinksCsv}
+                      >
+                        <Download className="size-3.5" />
+                        <span>导出 UTF-8 CSV</span>
+                      </Button>
+                    </div>
+                  </div>
+
+                  <ScrollCueContainer
+                    direction="vertical"
+                    viewportClassName="max-h-[420px] py-1"
+                  >
+                    {(parentLinksBatch?.items?.length ?? 0) === 0 ? (
+                      <Empty seed="parent-links-empty">
+                        <EmptyHeader>
+                          <EmptyMedia doodle="key" size={48} />
+                          <EmptyTitle>暂无可展示的家长绑定码</EmptyTitle>
+                          <EmptyDescription>
+                            点击上方「生成/刷新家长码」即可为本班学生批量生成家长绑定码与直达链接。
+                          </EmptyDescription>
+                        </EmptyHeader>
+                      </Empty>
+                    ) : (
+                      <Table data-testid="batch-parent-links-table">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>学生 / 学号</TableHead>
+                            <TableHead>家长绑定码</TableHead>
+                            <TableHead>剩余 / 有效期</TableHead>
+                            <TableHead className="text-right">快捷复制</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {(parentLinksBatch?.items ?? []).map((item) => {
+                            const directUrl = buildParentBindUrl(siteOrigin, item.code);
+                            return (
+                              <TableRow key={item.studentId} data-testid={`parent-link-row-${item.studentId}`}>
+                                <TableCell>
+                                  <div className="font-medium text-ink">{item.displayName}</div>
+                                  <div className="font-mono text-xs text-ink-muted">
+                                    {studentNoById[item.studentId] || "未分配学号"}
+                                  </div>
+                                </TableCell>
+                                <TableCell>
+                                  <span
+                                    className="font-mono text-sm font-bold text-ink-you"
+                                    data-testid={`parent-link-code-${item.studentId}`}
+                                  >
+                                    {item.code}
+                                  </span>
+                                </TableCell>
+                                <TableCell>
+                                  <div className="text-xs font-medium text-ink-soft">
+                                    剩余 {item.remainingUses}/{item.maxUses} 次
+                                  </div>
+                                  <div className="text-xs text-ink-muted">
+                                    至 {item.expiresAt ? item.expiresAt.slice(0, 10) : "—"}
+                                  </div>
+                                </TableCell>
+                                <TableCell className="text-right">
+                                  <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      data-testid={`copy-parent-link-${item.studentId}`}
+                                      onClick={() => {
+                                        if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                          void navigator.clipboard.writeText(item.code);
+                                          toast.success(`已复制 ${item.displayName} 的家长绑定码`);
+                                        }
+                                      }}
+                                    >
+                                      <Copy className="size-3.5" />
+                                      <span>绑定码</span>
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      data-testid={`copy-parent-url-${item.studentId}`}
+                                      onClick={() => {
+                                        if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                          void navigator.clipboard.writeText(directUrl);
+                                          toast.success(`已复制 ${item.displayName} 的家长直达链接`);
+                                        }
+                                      }}
+                                    >
+                                      <Link2 className="size-3.5" />
+                                      <span>直达链接</span>
+                                    </Button>
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    )}
+                  </ScrollCueContainer>
+                </TabsContent>
+              </Tabs>
             </Paper>
           ) : null}
 
@@ -2065,16 +2477,177 @@ export function TeacherClassesView({
                               <UserSearch className="size-3.5" />
                               <span className="hidden sm:inline">360° 画像</span>
                             </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              data-testid={`roster-reset-password-${stu.studentId}`}
-                              onClick={() => openResetPasswordDialog(stu)}
+                            <Popover
+                              open={resetTarget?.studentId === stu.studentId}
+                              onOpenChange={(open) => {
+                                if (open) {
+                                  openResetPasswordDialog(stu);
+                                } else if (resetTarget?.studentId === stu.studentId) {
+                                  setResetTarget(null);
+                                }
+                              }}
                             >
-                              <KeyRound className="size-3.5" />
-                              <span className="hidden sm:inline">重置密码</span>
-                            </Button>
+                              <PopoverTrigger asChild>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  data-testid={`roster-reset-password-${stu.studentId}`}
+                                  aria-label={`重置 ${stu.displayName} 登录密码`}
+                                >
+                                  <KeyRound className="size-3.5" />
+                                  <span className="hidden sm:inline">重置密码</span>
+                                </Button>
+                              </PopoverTrigger>
+                              <PopoverContent
+                                align="end"
+                                className="w-80 space-y-3 p-3.5 text-left"
+                                data-testid="student-password-reset-popover"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div>
+                                    <p className="font-hand text-sm font-bold text-ink">
+                                      重置登录密码 · {stu.displayName}
+                                    </p>
+                                    <p className="text-xs text-ink-muted">
+                                      学号：{stu.studentNo || "未分配"} · 班级码：{activeClass?.inviteCode || "见凭证中心"}
+                                    </p>
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 w-6 p-0"
+                                    aria-label="关闭重置密码浮层"
+                                    onClick={() => setResetTarget(null)}
+                                  >
+                                    <X className="size-3.5" />
+                                  </Button>
+                                </div>
+
+                                {!directResetResult && !resetTokenInfo ? (
+                                  <div className="space-y-2.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      className="w-full"
+                                      data-testid="confirm-direct-reset-password-btn"
+                                      disabled={issuingReset}
+                                      onClick={() => void handleDirectResetStudentPassword()}
+                                    >
+                                      <KeyRound className="size-3.5" />
+                                      <span>
+                                        {issuingReset
+                                          ? "签发中..."
+                                          : customResetPassword.trim()
+                                            ? "使用自定义密码重置"
+                                            : "一键生成 8 位临时密码"}
+                                      </span>
+                                    </Button>
+
+                                    <Collapsible
+                                      open={resetAdvancedOpen}
+                                      onOpenChange={setResetAdvancedOpen}
+                                    >
+                                      <CollapsibleTrigger asChild>
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="ghost"
+                                          className="h-7 w-full justify-between px-2 text-xs text-ink-muted"
+                                          data-testid="student-reset-advanced-toggle"
+                                        >
+                                          <span>高级选项（自定义密码 / 重置令牌）</span>
+                                          <ChevronDown
+                                            className={`size-3.5 transition-transform ${resetAdvancedOpen ? "rotate-180" : ""}`}
+                                          />
+                                        </Button>
+                                      </CollapsibleTrigger>
+                                      <CollapsibleContent className="mt-2 space-y-2 border-t border-line-soft pt-2">
+                                        <div className="grid gap-1">
+                                          <Label htmlFor={`teacher-reset-pw-${stu.studentId}`} className="text-xs">
+                                            自定义新密码（至少 8 位）
+                                          </Label>
+                                          <Input
+                                            id={`teacher-reset-pw-${stu.studentId}`}
+                                            data-testid="teacher-reset-custom-password-input"
+                                            type="text"
+                                            value={customResetPassword}
+                                            onChange={(e) => setCustomResetPassword(e.target.value)}
+                                            placeholder="留空则自动生成 8 位易读密码"
+                                            disabled={issuingReset}
+                                            className="h-8 text-xs"
+                                          />
+                                        </div>
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          className="w-full"
+                                          disabled={issuingReset}
+                                          onClick={() => void handleIssuePasswordReset(stu)}
+                                        >
+                                          签发一次性重置令牌
+                                        </Button>
+                                      </CollapsibleContent>
+                                    </Collapsible>
+                                  </div>
+                                ) : null}
+
+                                {directResetResult ? (
+                                  <Paper
+                                    stock="slip"
+                                    edge="cut"
+                                    tilt={false}
+                                    seed="direct-reset-slip"
+                                    className="space-y-2 p-3"
+                                    data-testid="direct-reset-result-card"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-xs font-medium text-ink-muted">一次性临时密码</span>
+                                      {directResetResult.accountActivated ? (
+                                        <Badge variant="secondary" className="text-xs">
+                                          已激活
+                                        </Badge>
+                                      ) : null}
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <p className="font-mono text-xl font-bold tracking-wider text-ink">
+                                        {directResetResult.temporaryPassword}
+                                      </p>
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => {
+                                          const summary = `学生：${directResetResult.displayName}\n学号：${directResetResult.studentNo || "见花名册"}\n班级码：${activeClass?.inviteCode || ""}\n临时密码：${directResetResult.temporaryPassword}`;
+                                          if (navigator.clipboard) {
+                                            void navigator.clipboard.writeText(summary);
+                                            toast.success("已复制学生登录凭据");
+                                          }
+                                        }}
+                                      >
+                                        <Copy className="size-3.5" />
+                                        <span>复制凭据</span>
+                                      </Button>
+                                    </div>
+                                    <p className="text-xs leading-relaxed text-ink-muted">
+                                      学生使用「学号 + 班级码 + 临时密码」即可直接登录。
+                                    </p>
+                                  </Paper>
+                                ) : null}
+
+                                {resetTokenInfo ? (
+                                  <Paper stock="slip" edge="cut" tilt={false} seed="reset-token-slip" className="space-y-1.5 p-3">
+                                    <p className="text-xs text-ink-muted">一次性重置令牌</p>
+                                    <p className="break-all font-mono text-sm font-bold text-ink">
+                                      {resetTokenInfo.token}
+                                    </p>
+                                    <p className="text-xs text-ink-muted">有效期至：{resetTokenInfo.expiresAt}</p>
+                                  </Paper>
+                                ) : null}
+                              </PopoverContent>
+                            </Popover>
                             <Button
                               type="button"
                               size="sm"
@@ -2134,81 +2707,6 @@ export function TeacherClassesView({
           ) : null}
         </Paper>
       ) : null}
-
-      {/* 创建 / 编辑班级 Dialog */}
-      <Dialog open={classFormOpen} onOpenChange={setClassFormOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{editingClass ? "编辑班级档案" : "新建授课班级"}</DialogTitle>
-            <DialogDescription>填写班级名称、学段、年级与主授学科，立即生成班级活页夹。</DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-4 py-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="cls-name">班级名称</Label>
-              <Input
-                id="cls-name"
-                value={formName}
-                onChange={(e) => setFormName(e.target.value)}
-                placeholder="例如：九年级一班"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="grid gap-1.5">
-                <Label>学段</Label>
-                <Select value={formStage} onValueChange={(v) => setFormStage(v as K12Stage)}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="elementary">小学</SelectItem>
-                    <SelectItem value="middle">初中</SelectItem>
-                    <SelectItem value="high">高中</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="cls-grade">年级</Label>
-                <Input
-                  id="cls-grade"
-                  type="number"
-                  min={1}
-                  max={12}
-                  value={formGrade}
-                  onChange={(e) => setFormGrade(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="grid gap-1.5">
-                <Label htmlFor="cls-subject">学科</Label>
-                <Input
-                  id="cls-subject"
-                  value={formSubject}
-                  onChange={(e) => setFormSubject(e.target.value)}
-                  placeholder="数学 / 语文 / 英语"
-                />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="cls-year">学年</Label>
-                <Input
-                  id="cls-year"
-                  value={formYear}
-                  onChange={(e) => setFormYear(e.target.value)}
-                  placeholder="2025-2026"
-                />
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setClassFormOpen(false)}>
-              取消
-            </Button>
-            <Button type="button" disabled={submittingClass} onClick={() => void handleSaveClass()}>
-              {submittingClass ? "保存中..." : "保存班级"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* 归档 / 恢复班级 AlertDialog */}
       <AlertDialog open={Boolean(archiveTarget)} onOpenChange={(open) => !open && setArchiveTarget(null)}>
@@ -2558,110 +3056,6 @@ export function TeacherClassesView({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* 重置学生密码 Dialog（支持免邮箱学生直接重置临时密码 + 传统重置令牌） */}
-      <Dialog open={Boolean(resetTarget)} onOpenChange={(open) => !open && setResetTarget(null)}>
-        <DialogContent className="sm:max-w-md" data-testid="student-password-reset-dialog">
-          <DialogHeader>
-            <DialogTitle>重置学生登录密码 · {resetTarget?.displayName}</DialogTitle>
-            <DialogDescription>
-              为免邮箱学生直接生成新临时密码（并自动吊销旧会话），方便班主任线下发卡或口头告知。
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="rounded-sm border border-line-soft px-3 py-2 text-xs text-ink-soft">
-              <p>学号：{resetTarget?.studentNo || "未分配学号"}</p>
-              <p className="mt-0.5">班级码：{activeClass?.inviteCode || "请先查看班级邀请码"}</p>
-            </div>
-
-            {!directResetResult && !resetTokenInfo ? (
-              <div className="space-y-3">
-                <div className="grid gap-1.5">
-                  <Label htmlFor="teacher-reset-student-pw">自定义新密码（留空则自动生成 8 位易读临时密码）</Label>
-                  <Input
-                    id="teacher-reset-student-pw"
-                    data-testid="teacher-reset-custom-password-input"
-                    type="text"
-                    value={customResetPassword}
-                    onChange={(e) => setCustomResetPassword(e.target.value)}
-                    placeholder="至少 8 位字符，留空自动生成"
-                    disabled={issuingReset}
-                  />
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    data-testid="confirm-direct-reset-password-btn"
-                    disabled={issuingReset}
-                    onClick={() => void handleDirectResetStudentPassword()}
-                  >
-                    <KeyRound className="size-3.5" />
-                    <span>{issuingReset ? "重置中..." : "立即重置登录密码"}</span>
-                  </Button>
-                  {resetTarget ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={issuingReset}
-                      onClick={() => void handleIssuePasswordReset(resetTarget)}
-                    >
-                      签发重置令牌
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
-
-            {directResetResult ? (
-              <Paper stock="slip" seed="direct-reset-slip" className="space-y-2 p-4" data-testid="direct-reset-result-card">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink-muted">一次性临时登录密码</span>
-                  {directResetResult.accountActivated ? (
-                    <Badge variant="secondary">已同步激活账号</Badge>
-                  ) : null}
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-mono text-2xl font-bold tracking-wider text-ink">
-                    {directResetResult.temporaryPassword}
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      const summary = `学生：${directResetResult.displayName}\n学号：${directResetResult.studentNo || "见花名册"}\n班级码：${activeClass?.inviteCode || ""}\n临时密码：${directResetResult.temporaryPassword}`;
-                      if (navigator.clipboard) {
-                        void navigator.clipboard.writeText(summary);
-                        toast.success("已复制学生登录凭据");
-                      }
-                    }}
-                  >
-                    <Copy className="size-3.5" />
-                    <span>复制凭据</span>
-                  </Button>
-                </div>
-                <p className="text-xs leading-relaxed text-ink-muted">
-                  请通知学生在登录页切换「学号 + 班级码登录」，输入学号、班级码与上方临时密码即可登录（建议登录后修改个人密码）。
-                </p>
-              </Paper>
-            ) : null}
-
-            {resetTokenInfo ? (
-              <Paper stock="slip" seed="reset-token-slip" className="space-y-2 p-4">
-                <p className="text-xs text-ink-muted">一次性重置令牌</p>
-                <p className="break-all font-mono text-lg font-bold text-ink">{resetTokenInfo.token}</p>
-                <p className="text-xs text-ink-muted">有效期至：{resetTokenInfo.expiresAt}</p>
-              </Paper>
-            ) : null}
-          </div>
-          <DialogFooter>
-            <Button type="button" onClick={() => setResetTarget(null)}>
-              完成
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       {/* 协管教师管理 Sheet */}
       <Sheet open={teachersSheetOpen} onOpenChange={setTeachersSheetOpen}>
         <SheetContent side="right" className="flex w-full flex-col sm:max-w-md">
@@ -2740,158 +3134,6 @@ export function TeacherClassesView({
                 ))
               )}
             </div>
-          </ScrollCueContainer>
-        </SheetContent>
-      </Sheet>
-
-      {/* 批量家长绑定码管理抽屉 */}
-      <Sheet open={parentLinksDialogOpen} onOpenChange={setParentLinksDialogOpen}>
-        <SheetContent
-          side="right"
-          className="w-full sm:max-w-3xl"
-          data-testid="batch-parent-links-dialog"
-        >
-          <SheetHeader>
-            <SheetTitle className="flex items-center gap-2 font-hand text-xl">
-              <HeartHandshake className="size-5 text-ink-you" />
-              <span>
-                全班家长绑定码清单 · {parentLinksBatch?.className || activeClass?.className || ""}
-              </span>
-            </SheetTitle>
-            <SheetDescription>
-              共 {parentLinksBatch?.items?.length ?? 0} 名学生，每枚绑定码最多支持{" "}
-              {parentLinksBatch?.maxUses ?? 2} 位家长（如父母双方）复用。可逐条复制、整班复制、导出 UTF-8 CSV，或直接打印家校一体直达卡。
-            </SheetDescription>
-          </SheetHeader>
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="copy-all-parent-links-btn"
-                disabled={(parentLinksBatch?.items?.length ?? 0) === 0}
-                onClick={handleCopyAllParentLinks}
-              >
-                <Copy className="size-3.5" />
-                <span>复制全班文本</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="export-parent-links-csv-btn"
-                disabled={(parentLinksBatch?.items?.length ?? 0) === 0}
-                onClick={handleExportParentLinksCsv}
-              >
-                <Download className="size-3.5" />
-                <span>导出 UTF-8 CSV</span>
-              </Button>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              data-testid="open-cards-from-parent-links-btn"
-              onClick={() => {
-                setParentLinksDialogOpen(false);
-                void openAccountCardsDialog();
-              }}
-            >
-              <Printer className="size-3.5" />
-              <span>打开家校打印卡</span>
-            </Button>
-          </div>
-
-          <ScrollCueContainer
-            direction="vertical"
-            viewportClassName="mt-4 max-h-[72vh] py-1"
-          >
-            {(parentLinksBatch?.items?.length ?? 0) === 0 ? (
-              <Empty seed="parent-links-empty">
-                <EmptyHeader>
-                  <EmptyMedia doodle="key" size={48} />
-                  <EmptyTitle>暂无可展示的家长绑定码</EmptyTitle>
-                  <EmptyDescription>请先导入班级学生花名册后再批量生成家长绑定码。</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <Table data-testid="batch-parent-links-table">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>学生 / 学号</TableHead>
-                    <TableHead>家长绑定码</TableHead>
-                    <TableHead>剩余 / 有效期</TableHead>
-                    <TableHead className="text-right">快捷复制</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {(parentLinksBatch?.items ?? []).map((item) => {
-                    const directUrl = buildParentBindUrl(siteOrigin, item.code);
-                    return (
-                      <TableRow key={item.studentId} data-testid={`parent-link-row-${item.studentId}`}>
-                        <TableCell>
-                          <div className="font-medium text-ink">{item.displayName}</div>
-                          <div className="font-mono text-xs text-ink-muted">
-                            {studentNoById[item.studentId] || "未分配学号"}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <span
-                            className="font-mono text-sm font-bold text-ink-you"
-                            data-testid={`parent-link-code-${item.studentId}`}
-                          >
-                            {item.code}
-                          </span>
-                        </TableCell>
-                        <TableCell>
-                          <div className="text-xs font-medium text-ink-soft">
-                            剩余 {item.remainingUses}/{item.maxUses} 次
-                          </div>
-                          <div className="text-xs text-ink-muted">
-                            至 {item.expiresAt ? item.expiresAt.slice(0, 10) : "—"}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              data-testid={`copy-parent-link-${item.studentId}`}
-                              onClick={() => {
-                                if (typeof navigator !== "undefined" && navigator.clipboard) {
-                                  void navigator.clipboard.writeText(item.code);
-                                  toast.success(`已复制 ${item.displayName} 的家长绑定码`);
-                                }
-                              }}
-                            >
-                              <Copy className="size-3.5" />
-                              <span>绑定码</span>
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              data-testid={`copy-parent-url-${item.studentId}`}
-                              onClick={() => {
-                                if (typeof navigator !== "undefined" && navigator.clipboard) {
-                                  void navigator.clipboard.writeText(directUrl);
-                                  toast.success(`已复制 ${item.displayName} 的家长直达链接`);
-                                }
-                              }}
-                            >
-                              <Link2 className="size-3.5" />
-                              <span>直达链接</span>
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            )}
           </ScrollCueContainer>
         </SheetContent>
       </Sheet>
