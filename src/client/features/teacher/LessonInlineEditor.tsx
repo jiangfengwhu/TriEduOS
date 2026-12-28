@@ -15,7 +15,8 @@ import {
   getActiveProviderRequestConfig,
   loadClientAISettings,
   openAISettingsModal,
-  streamAIChat,
+  streamAIInlinePolish,
+  type AIInlinePolishExtendedActionId,
 } from "@/api";
 import { useIsSandbox } from "@/core";
 import { Badge } from "@/components/ui/badge";
@@ -25,7 +26,6 @@ import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  buildLessonAIEditorMessages,
   classifyLessonAIError,
   filterSlashAICommands,
   LESSON_SELECTION_AI_ACTIONS,
@@ -202,27 +202,34 @@ export function LessonInlineEditor({
       setStreaming(true);
       setSlashState(null);
 
-      const messages = buildLessonAIEditorMessages({
-        locale: "zh-CN",
-        context: {
-          ...context,
-          documentExcerpt: value,
-        },
-        selectionActionId: req.selectionActionId,
-        slashCommandId: req.slashCommandId,
-        customInstruction: req.customInstruction,
-        selectedText: req.selectedText,
-      });
+      const resolvedAction: AIInlinePolishExtendedActionId = req.slashCommandId
+        ? req.slashCommandId
+        : req.selectionActionId
+          ? req.selectionActionId
+          : "board_points";
+
+      const contextHintParts = [
+        context.subject ? `学科:${context.subject}` : "",
+        context.topic ? `课题:${context.topic}` : "",
+        context.gradeLevel ? `${context.gradeLevel}年级` : "",
+        tierLabel ? `层次:${tierLabel}` : "",
+        req.label ? `指令:${req.label}` : "",
+      ].filter(Boolean);
+      const contextHint = contextHintParts.join(" · ").slice(0, 190);
+      const sourceText = (req.selectedText || value || context.topic || tierLabel || "教案内容").trim();
 
       const aiCfg = getActiveProviderRequestConfig(loadClientAISettings());
       let accumulated = "";
 
       try {
-        const res = await streamAIChat(
+        const res = await streamAIInlinePolish(
           {
-            role: "teacher",
+            action: resolvedAction,
+            scenario: "lesson_plan",
+            text: sourceText,
+            ...(contextHint ? { contextHint } : {}),
+            language: "zh",
             locale: "zh-CN",
-            messages,
             ...(aiCfg.provider ? { provider: aiCfg.provider } : {}),
             ...(aiCfg.model ? { model: aiCfg.model } : {}),
             ...(aiCfg.apiKey ? { apiKey: aiCfg.apiKey } : {}),
@@ -261,7 +268,7 @@ export function LessonInlineEditor({
         setStreaming(false);
       }
     },
-    [context, isSandbox, value],
+    [context, isSandbox, tierLabel, value],
   );
 
   const handleSelectAction = (actionId: LessonSelectionAIActionId, label: string) => {

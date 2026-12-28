@@ -30,7 +30,8 @@ describe("Phase 2A：两分法 AI 原位起草润色、备课原位生成、PDF 
       expect(prompt).toContain("时间");
 
       const triggerSrc = readClient("features/agent/InlineTextAssistTrigger.tsx");
-      expect(triggerSrc).toContain("streamAIChat");
+      expect(triggerSrc).toContain("streamAIInlinePolish");
+      expect(triggerSrc).not.toContain("streamAIChat");
       expect(triggerSrc).toContain("useIsSandbox");
       expect(triggerSrc).toContain("examLocked");
       expect(triggerSrc).toContain("采纳");

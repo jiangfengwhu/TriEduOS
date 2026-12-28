@@ -293,5 +293,41 @@ describe("二期 B：业务表单与卡片的结构化数据原位生成", () =>
         }
       }
     });
+
+    it("全站 8 个原位 AI 入口已迁移至服务端权威协议，零客户端 role:system 构造", () => {
+      const parsersSrc = readClient("features/agent/structuredDraftParsers.ts");
+      expect(parsersSrc).toContain("streamAIStructuredDraft");
+      expect(parsersSrc).not.toContain('role: "system"');
+      expect(parsersSrc).not.toContain("streamContextualAIChat");
+
+      const studentMistakesSrc = readClient("features/student/StudentMistakesView.tsx");
+      expect(studentMistakesSrc).toContain('scenario: "student_mistake_diagnosis"');
+      expect(studentMistakesSrc).not.toContain("systemPrompt:");
+
+      const textbookCardSrc = readClient("features/student/TextbookInlineAnalysisCard.tsx");
+      expect(textbookCardSrc).toContain("streamAIStructuredDraft");
+      expect(textbookCardSrc).toContain('scenario: "student_textbook_analysis"');
+      expect(textbookCardSrc).not.toContain("streamAIChat");
+
+      const teacherAssignmentsSrc = readClient("features/teacher/TeacherAssignmentsView.tsx");
+      expect(teacherAssignmentsSrc).toContain('scenario: "teacher_exam_split"');
+      expect(teacherAssignmentsSrc).toContain('scenario: "teacher_rubric_draft"');
+      expect(teacherAssignmentsSrc).toContain("streamAIInlinePolish");
+      expect(teacherAssignmentsSrc).toContain('scenario: "grading_feedback"');
+      expect(teacherAssignmentsSrc).not.toContain("systemPrompt:");
+
+      const parentReportSrc = readClient("features/parent/ParentWeeklyReportView.tsx");
+      expect(parentReportSrc).toContain('scenario: "parent_weekly_report"');
+      expect(parentReportSrc).not.toContain("systemPrompt:");
+
+      const lessonEditorSrc = readClient("features/teacher/LessonInlineEditor.tsx");
+      expect(lessonEditorSrc).toContain("streamAIInlinePolish");
+      expect(lessonEditorSrc).toContain('scenario: "lesson_plan"');
+      expect(lessonEditorSrc).not.toContain("streamAIChat");
+
+      const assistTriggerSrc = readClient("features/agent/InlineTextAssistTrigger.tsx");
+      expect(assistTriggerSrc).toContain("streamAIInlinePolish");
+      expect(assistTriggerSrc).not.toContain("streamAIChat");
+    });
   });
 });

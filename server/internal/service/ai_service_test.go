@@ -351,7 +351,7 @@ type stubPracticeTextbookRAGStore struct {
 	tbCtx *ai.TextbookContextSummary
 }
 
-func (s *stubPracticeTextbookRAGStore) GetTextbookChapterContext(_ context.Context, _, _ string) (*ai.TextbookContextSummary, error) {
+func (s *stubPracticeTextbookRAGStore) GetTextbookChapterContext(_ context.Context, _, _, _ string) (*ai.TextbookContextSummary, error) {
 	return s.tbCtx, nil
 }
 

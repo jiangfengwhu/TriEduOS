@@ -111,7 +111,7 @@ type stubRAGStore struct {
 	tbCtx *ai.TextbookContextSummary
 }
 
-func (s *stubRAGStore) GetTextbookChapterContext(context.Context, string, string) (*ai.TextbookContextSummary, error) {
+func (s *stubRAGStore) GetTextbookChapterContext(context.Context, string, string, string) (*ai.TextbookContextSummary, error) {
 	return s.tbCtx, nil
 }
 func (s *stubRAGStore) BuildCoursewareContext(context.Context, string, string, []string, string, string, int) (string, error) {

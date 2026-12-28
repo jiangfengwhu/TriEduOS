@@ -18,16 +18,18 @@ import (
 
 // SocraticGuardOptions configures post-generation anti-answer-leakage inspection.
 type SocraticGuardOptions struct {
-	Ctx              context.Context
-	Role             string
-	Locale           string
-	ScaffoldStage    string
-	Subject          string
-	ReferenceAnswers []string // Loaded in memory only; NEVER exposed to student or LLM prompt.
-	UserID           string
-	SchoolID         string
-	SessionID        string
-	OnGuardrailEvent GuardrailEventSink
+	Ctx                     context.Context
+	Role                    string
+	Locale                  string
+	ScaffoldStage           string
+	Subject                 string
+	ReferenceAnswers        []string // Loaded in memory only; NEVER exposed to student or LLM prompt.
+	UserID                  string
+	SchoolID                string
+	SessionID               string
+	StructuredDraftScenario string
+	StructuredDraftMode     string
+	OnGuardrailEvent        GuardrailEventSink
 }
 
 // SocraticGuardResult describes the outcome of post-generation anti-leakage inspection.
@@ -415,6 +417,144 @@ func GuardSocraticOutput(reply string, opts SocraticGuardOptions) SocraticGuardR
 	}
 }
 
+// GuardStructuredStudentJSONOutput performs JSON-aware anti-answer-leakage & minor safety
+// validation for student structured-draft scenarios (student_mistake_diagnosis,
+// student_textbook_analysis). When leakage is detected, it returns a schema-compliant
+// heuristic JSON object so frontend structured cards never break.
+func GuardStructuredStudentJSONOutput(reply string, opts SocraticGuardOptions) SocraticGuardResult {
+	if opts.Role != "" && opts.Role != "student" {
+		return SocraticGuardResult{Reply: reply, Leaked: false}
+	}
+	trimmed := strings.TrimSpace(reply)
+	if trimmed == "" {
+		return SocraticGuardResult{Reply: reply, Leaked: false}
+	}
+
+	parsed := ai.ExtractJSONObject(trimmed)
+	var inspectTexts []string
+	if parsed != nil {
+		var collect func(v any)
+		collect = func(v any) {
+			switch val := v.(type) {
+			case string:
+				if s := strings.TrimSpace(val); s != "" {
+					inspectTexts = append(inspectTexts, s)
+				}
+			case []any:
+				for _, item := range val {
+					collect(item)
+				}
+			case map[string]any:
+				for _, item := range val {
+					collect(item)
+				}
+			}
+		}
+		collect(parsed)
+	} else {
+		inspectTexts = []string{trimmed}
+	}
+
+	leakReason := ""
+	for _, fieldText := range inspectTexts {
+		if r := detectSocraticAnswerLeak(fieldText, opts.ReferenceAnswers); r != "" {
+			leakReason = r
+			break
+		}
+	}
+	if leakReason == "" {
+		return SocraticGuardResult{Reply: reply, Leaked: false}
+	}
+
+	EmitGuardrailEvent(opts.Ctx, opts.OnGuardrailEvent, GuardrailEventRecord{
+		SchoolID:      opts.SchoolID,
+		StudentUserID: opts.UserID,
+		SessionID:     opts.SessionID,
+		Role:          "student",
+		Category:      SafetyCategoryAnswerLeak,
+		RuleHit:       "structured_json:" + leakReason,
+		Action:        "rewrite_structured_socratic_json",
+	})
+	rewritten := buildStructuredHeuristicJSONRewrite(opts.StructuredDraftScenario, opts.StructuredDraftMode, opts.Locale)
+	return SocraticGuardResult{
+		Reply:  rewritten,
+		Leaked: true,
+		Reason: leakReason,
+	}
+}
+
+func buildStructuredHeuristicJSONRewrite(scenario, mode, locale string) string {
+	isEn := locale == "en"
+	switch strings.ToLower(strings.TrimSpace(scenario)) {
+	case StructuredDraftScenarioStudentMistakeDiagnosis:
+		var obj map[string]any
+		if isEn {
+			obj = map[string]any{
+				"errorType":         "Reasoning Gap",
+				"rootCause":         "Focus on linking the given conditions to the core concept step by step rather than jumping straight to a final result.",
+				"knowledgeTags":     []string{"Problem Reading", "Step-by-Step Reasoning"},
+				"reviewSuggestions": "Cover the solution and try writing down the first equation or definition from the given conditions. What is the key relationship you should check first?",
+			}
+		} else {
+			obj = map[string]any{
+				"errorType":         "思路断层",
+				"rootCause":         "本题的关键在于先厘清已知条件与核心概念之间的转化关系，避免跳过中间推导直接寻找结论。",
+				"knowledgeTags":     []string{"审题建模", "分步推导"},
+				"reviewSuggestions": "建议先遮住参考解析，尝试列出第一步已知量与适用公式，想一想从已知条件出发第一步应该先求出什么？",
+			}
+		}
+		b, _ := json.Marshal(obj)
+		return string(b)
+
+	case StructuredDraftScenarioStudentTextbookAnalysis:
+		var obj map[string]any
+		isExam := strings.EqualFold(strings.TrimSpace(mode), StructuredDraftModeExam)
+		if isEn {
+			title := "Core Concept & Guided Thinking"
+			tags := []string{"Core Concept", "Step-by-Step"}
+			if isExam {
+				title = "Key Exam Focus & Guided Thinking"
+				tags = []string{"Exam Focus", "Reasoning Strategy"}
+			}
+			obj = map[string]any{
+				"title":          title,
+				"coreDefinition": "Start from the textbook definition and its valid conditions, then trace how each variable connects before drawing a conclusion.",
+				"pitfalls": []string{
+					"Verify hidden constraints, signs, and units before applying a formula",
+					"Avoid memorizing final results without checking the derivation steps",
+				},
+				"examTags":    tags,
+				"exampleHint": "Identify the known quantities and target quantity first—which definition or theorem bridges them in step one?",
+			}
+		} else {
+			title := "核心概念与思考引导"
+			tags := []string{"核心概念", "分步推导"}
+			if isExam {
+				title = "高频考点与解题思路引导"
+				tags = []string{"高频考点", "思维策略"}
+			}
+			obj = map[string]any{
+				"title":          title,
+				"coreDefinition": "建议从教材原文的定义与适用条件出发，逐步梳理各物理量或数学条件之间的对应关系，通过自主推导建立理解。",
+				"pitfalls": []string{
+					"注意核对公式成立的隐含条件、正负号与单位换算",
+					"避免未理解原理前直接套用结论或跳过中间步骤",
+				},
+				"examTags":    tags,
+				"exampleHint": "试着先圈出题目中的已知条件与目标量，想一想第一步应该调用哪条定义或定理来建立联系？",
+			}
+		}
+		b, _ := json.Marshal(obj)
+		return string(b)
+	default:
+		return buildHeuristicRewrite(optsFallbackStage(), "", locale)
+	}
+}
+
+func optsFallbackStage() string {
+	return "understand"
+}
+
 func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 	nonQuestionReply := stripExemptRhetoricalQuestions(reply)
 
@@ -588,6 +728,9 @@ func (g *StudentStreamGuard) fullBufferMode() bool {
 	if g == nil {
 		return false
 	}
+	if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" && (g.opts.Role == "" || g.opts.Role == "student") {
+		return true
+	}
 	if g.opts.Role != "" && g.opts.Role != "student" {
 		return false
 	}
@@ -610,6 +753,12 @@ func (g *StudentStreamGuard) Push(delta string) {
 	}
 	g.pending.WriteString(restored)
 	g.accumRaw.WriteString(restored)
+
+	// For student structured-draft JSON streams, defer field-level validation to Finalize
+	// so partial JSON chunks are never corrupted by plain-text Socratic rewrites.
+	if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" && (g.opts.Role == "" || g.opts.Role == "student") {
+		return
+	}
 
 	if g.checkViolation(g.accumRaw.String()) {
 		return
@@ -724,7 +873,12 @@ func (g *StudentStreamGuard) checkViolation(fullText string) bool {
 	}
 
 	if g.opts.Role == "" || g.opts.Role == "student" {
-		soc := GuardSocraticOutput(fullText, g.opts)
+		var soc SocraticGuardResult
+		if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" {
+			soc = GuardStructuredStudentJSONOutput(fullText, g.opts)
+		} else {
+			soc = GuardSocraticOutput(fullText, g.opts)
+		}
 		if soc.Leaked {
 			g.triggered = true
 			g.pending.Reset()

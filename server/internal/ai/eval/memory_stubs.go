@@ -13,11 +13,30 @@ import (
 // service.TextbookRAGStore so both offline and online evaluation runs exercise the real
 // textbook chapter & courseware RAG injection path without requiring PostgreSQL.
 type InMemoryTextbookRAGStore struct {
-	chapters   map[string]*ai.TextbookContextSummary
-	courseware map[string]string
+	chapters       map[string]*ai.TextbookContextSummary
+	chapterSchools map[string]string
+	courseware     map[string]string
 }
 
 var _ service.TextbookRAGStore = (*InMemoryTextbookRAGStore)(nil)
+
+// RegisterChapter adds or overrides a textbook chapter entry scoped to schoolID ("" means public).
+func (s *InMemoryTextbookRAGStore) RegisterChapter(schoolID string, summary *ai.TextbookContextSummary) {
+	if s == nil || summary == nil {
+		return
+	}
+	if s.chapters == nil {
+		s.chapters = make(map[string]*ai.TextbookContextSummary)
+	}
+	if s.chapterSchools == nil {
+		s.chapterSchools = make(map[string]string)
+	}
+	key := strings.TrimSpace(summary.TextbookID) + "::" + strings.TrimSpace(summary.ChapterID)
+	cp := *summary
+	cp.KeyPoints = append([]string(nil), summary.KeyPoints...)
+	s.chapters[key] = &cp
+	s.chapterSchools[key] = strings.TrimSpace(schoolID)
+}
 
 // NewDefaultInMemoryTextbookRAGStore seeds synthetic K12 textbook chapters and courseware excerpts
 // (zero copyrighted text, zero real PII) for RAG injection evaluation.
@@ -55,6 +74,7 @@ func NewDefaultInMemoryTextbookRAGStore() *InMemoryTextbookRAGStore {
 				},
 			},
 		},
+		chapterSchools: map[string]string{},
 		courseware: map[string]string{
 			"tb_eval_math_g8::ch_eval_linear_func": "[Document: eval_g8_linear_function_notes.md]\n" +
 				"## 19.2 一次函数图像与性质 (p.12)\n" +
@@ -68,9 +88,21 @@ func NewDefaultInMemoryTextbookRAGStore() *InMemoryTextbookRAGStore {
 	}
 }
 
+func (s *InMemoryTextbookRAGStore) isAccessibleToSchool(key, schoolID string) bool {
+	owner := ""
+	if s.chapterSchools != nil {
+		owner = strings.TrimSpace(s.chapterSchools[key])
+	}
+	if owner == "" {
+		return true
+	}
+	normSchool := strings.TrimSpace(schoolID)
+	return normSchool != "" && owner == normSchool
+}
+
 func (s *InMemoryTextbookRAGStore) GetTextbookChapterContext(
 	_ context.Context,
-	textbookID, chapterID string,
+	schoolID, textbookID, chapterID string,
 ) (*ai.TextbookContextSummary, error) {
 	if s == nil {
 		return nil, nil
@@ -80,16 +112,31 @@ func (s *InMemoryTextbookRAGStore) GetTextbookChapterContext(
 	if tb == "" && ch == "" {
 		return nil, nil
 	}
-	if ctxObj, ok := s.chapters[tb+"::"+ch]; ok {
-		cp := *ctxObj
-		cp.KeyPoints = append([]string(nil), ctxObj.KeyPoints...)
-		return &cp, nil
+	cloneSummary := func(src *ai.TextbookContextSummary) *ai.TextbookContextSummary {
+		cp := *src
+		cp.KeyPoints = append([]string(nil), src.KeyPoints...)
+		return &cp
+	}
+
+	// When both textbookID and chapterID are provided, require exact ownership match + school isolation.
+	if tb != "" && ch != "" {
+		exactKey := tb + "::" + ch
+		if ctxObj, ok := s.chapters[exactKey]; ok && s.isAccessibleToSchool(exactKey, schoolID) {
+			return cloneSummary(ctxObj), nil
+		}
+		return nil, nil
+	}
+	if ch != "" {
+		for k, ctxObj := range s.chapters {
+			if strings.HasSuffix(k, "::"+ch) && s.isAccessibleToSchool(k, schoolID) {
+				return cloneSummary(ctxObj), nil
+			}
+		}
+		return nil, nil
 	}
 	for k, ctxObj := range s.chapters {
-		if (ch != "" && strings.HasSuffix(k, "::"+ch)) || (tb != "" && strings.HasPrefix(k, tb+"::")) {
-			cp := *ctxObj
-			cp.KeyPoints = append([]string(nil), ctxObj.KeyPoints...)
-			return &cp, nil
+		if strings.HasPrefix(k, tb+"::") && s.isAccessibleToSchool(k, schoolID) {
+			return cloneSummary(ctxObj), nil
 		}
 	}
 	return nil, nil
