@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -124,6 +125,41 @@ func (s *ClassCommentService) validateParentComment(
 	return &pid, nil
 }
 
+func validateStudentAssignmentCommentVisibility(
+	ac *repository.AssignmentCommentContext,
+	studentID string,
+	enrolled bool,
+	now time.Time,
+) error {
+	if ac.Status == "draft" {
+		return apierror.Forbidden("FORBIDDEN", "草稿作业暂未开放评论")
+	}
+	if ac.PublishAt != nil && ac.PublishAt.After(now) {
+		return apierror.Forbidden("FORBIDDEN", "定时作业尚未发布，暂未开放评论")
+	}
+	if !enrolled || !isAssignmentVisibleToStudent(ac.TargetStudentIDsJSON, studentID) {
+		return apierror.Forbidden("FORBIDDEN", "仅本班学生可访问该作业评论")
+	}
+	return nil
+}
+
+func validateParentAssignmentCommentVisibility(
+	ac *repository.AssignmentCommentContext,
+	childIDs []string,
+	now time.Time,
+) error {
+	if ac.Status == "draft" {
+		return apierror.Forbidden("FORBIDDEN", "草稿作业暂未开放查看")
+	}
+	if ac.PublishAt != nil && ac.PublishAt.After(now) {
+		return apierror.Forbidden("FORBIDDEN", "定时作业尚未发布，暂未开放查看")
+	}
+	if len(childIDs) == 0 || !isAssignmentVisibleToAnyStudent(ac.TargetStudentIDsJSON, childIDs) {
+		return apierror.Forbidden("FORBIDDEN", "仅本班关联家长可查看该作业公开答疑")
+	}
+	return nil
+}
+
 func (s *ClassCommentService) resolveAssignmentAccess(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -150,27 +186,35 @@ func (s *ClassCommentService) resolveAssignmentAccess(
 		}
 		return ac, true, true, nil
 	case "student":
+		now := time.Now()
 		if ac.Status == "draft" {
 			return nil, false, false, apierror.Forbidden("FORBIDDEN", "草稿作业暂未开放评论")
+		}
+		if ac.PublishAt != nil && ac.PublishAt.After(now) {
+			return nil, false, false, apierror.Forbidden("FORBIDDEN", "定时作业尚未发布，暂未开放评论")
 		}
 		enrolled, err := s.repo.IsStudentEnrolledInClass(ctx, ac.SchoolID, user.ID, ac.ClassID)
 		if err != nil {
 			return nil, false, false, err
 		}
-		if !enrolled || !isAssignmentVisibleToStudent(ac.TargetStudentIDsJSON, user.ID) {
-			return nil, false, false, apierror.Forbidden("FORBIDDEN", "仅本班学生可访问该作业评论")
+		if err := validateStudentAssignmentCommentVisibility(ac, user.ID, enrolled, now); err != nil {
+			return nil, false, false, err
 		}
 		return ac, ac.AllowComments, false, nil
 	case "parent":
+		now := time.Now()
 		if ac.Status == "draft" {
 			return nil, false, false, apierror.Forbidden("FORBIDDEN", "草稿作业暂未开放查看")
 		}
-		linked, err := s.repo.IsParentLinkedToClass(ctx, ac.SchoolID, user.ID, ac.ClassID)
+		if ac.PublishAt != nil && ac.PublishAt.After(now) {
+			return nil, false, false, apierror.Forbidden("FORBIDDEN", "定时作业尚未发布，暂未开放查看")
+		}
+		childIDs, err := s.repo.ListParentLinkedStudentsInClass(ctx, ac.SchoolID, user.ID, ac.ClassID)
 		if err != nil {
 			return nil, false, false, err
 		}
-		if !linked {
-			return nil, false, false, apierror.Forbidden("FORBIDDEN", "仅本班关联家长可查看该作业公开答疑")
+		if err := validateParentAssignmentCommentVisibility(ac, childIDs, now); err != nil {
+			return nil, false, false, err
 		}
 		// 家长对作业公开评论仅只读，避免代答
 		return ac, false, false, nil

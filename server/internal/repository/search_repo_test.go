@@ -1065,3 +1065,189 @@ func TestResolveAnnouncementSearchTargetTab(t *testing.T) {
 	}
 }
 
+func TestBuildSearchClassQASQL_AssignmentVisibilityAndTargeting(t *testing.T) {
+	studentSQL := buildSearchClassQASQL("student", "")
+	for _, must := range []string{
+		"LEFT JOIN assignments a ON c.target_type = 'assignment' AND a.id = c.target_id",
+		"c.target_type = 'class_qa'",
+		"a.id IS NOT NULL",
+		"a.deleted_at IS NULL",
+		"a.status != 'draft'",
+		"a.publish_at IS NULL OR a.publish_at <= NOW()",
+		"a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? $2",
+	} {
+		if !strings.Contains(studentSQL, must) {
+			t.Errorf("student class_qa search SQL missing %q:\n%s", must, studentSQL)
+		}
+	}
+
+	for _, tc := range []struct {
+		name            string
+		scopedStudentID string
+		extraMust       string
+	}{
+		{name: "unscoped_parent", scopedStudentID: "", extraMust: "LIMIT $4"},
+		{name: "scoped_parent", scopedStudentID: "usr_stu_1", extraMust: "ce.student_user_id = $3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parentSQL := buildSearchClassQASQL("parent", tc.scopedStudentID)
+			for _, must := range []string{
+				"LEFT JOIN assignments a ON c.target_type = 'assignment' AND a.id = c.target_id",
+				"c.target_type = 'class_qa'",
+				"a.id IS NOT NULL",
+				"a.deleted_at IS NULL",
+				"a.status != 'draft'",
+				"a.publish_at IS NULL OR a.publish_at <= NOW()",
+				"a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? psl.student_user_id",
+				tc.extraMust,
+			} {
+				if !strings.Contains(parentSQL, must) {
+					t.Errorf("%s class_qa search SQL missing %q:\n%s", tc.name, must, parentSQL)
+				}
+			}
+		})
+	}
+
+	// 教师与管理员视角仍可检索草稿与未发布作业讨论，不受学生/家长发布时间过滤限制
+	for _, staffRole := range []string{"teacher", "admin"} {
+		staffSQL := buildSearchClassQASQL(staffRole, "")
+		if strings.Contains(staffSQL, "publish_at <= NOW()") {
+			t.Errorf("%s class_qa search SQL should NOT filter out scheduled assignments:\n%s", staffRole, staffSQL)
+		}
+		if strings.Contains(staffSQL, "a.status != 'draft'") {
+			t.Errorf("%s class_qa search SQL should NOT filter out draft assignments:\n%s", staffRole, staffSQL)
+		}
+	}
+}
+
+func TestSearchRepository_Postgres_ClassQA_AssignmentVisibilityAndTargeting(t *testing.T) {
+	pool, _ := setupSearchPostgresTestPool(t)
+	ctx := context.Background()
+	repo := NewSearchRepository(pool)
+
+	const kw = "作业讨论隔离校验"
+	setupSQL := []string{
+		`INSERT INTO users (id, school_id, email, role, display_name, display_name_en) VALUES
+		  ('usr_cqa_admin', 'sch_triedu_01', 'cqa_adm@triedu.cn', 'admin', '答疑校管', 'CQA Admin'),
+		  ('usr_cqa_teacher', 'sch_triedu_01', 'cqa_tea@triedu.cn', 'teacher', '答疑教师', 'CQA Teacher'),
+		  ('usr_cqa_stu_a', 'sch_triedu_01', 'cqa_sa@triedu.cn', 'student', '定向甲同学', 'Student A'),
+		  ('usr_cqa_stu_b', 'sch_triedu_01', 'cqa_sb@triedu.cn', 'student', '定向乙同学', 'Student B'),
+		  ('usr_cqa_par_b', 'sch_triedu_01', 'cqa_pb@triedu.cn', 'parent', '乙同学家长', 'Parent B'),
+		  ('usr_cqa_par_ab', 'sch_triedu_01', 'cqa_pab@triedu.cn', 'parent', '双子女家长', 'Parent AB')`,
+		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id) VALUES
+		  ('cls_cqa_1', 'sch_triedu_01', 'middle', 8, '答疑隔离1班', 'CQA Class 1', '数学', '2025-2026', 'usr_cqa_teacher')`,
+		`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES
+		  ('enr_cqa_a', 'cls_cqa_1', 'usr_cqa_stu_a'),
+		  ('enr_cqa_b', 'cls_cqa_1', 'usr_cqa_stu_b')`,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary) VALUES
+		  ('psl_cqa_b', 'usr_cqa_par_b', 'usr_cqa_stu_b', 'mother', 1),
+		  ('psl_cqa_ab_a', 'usr_cqa_par_ab', 'usr_cqa_stu_a', 'father', 1),
+		  ('psl_cqa_ab_b', 'usr_cqa_par_ab', 'usr_cqa_stu_b', 'father', 0)`,
+		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage) VALUES
+		  ('crs_cqa_1', 'sch_triedu_01', 'cls_cqa_1', 'usr_cqa_teacher', 'MATH-CQA1', '答疑数学', 'CQA Math', 'middle')`,
+		`INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en, status, publish_at, deleted_at, due_at, target_student_ids_json) VALUES
+		  ('asg_cqa_pub_all', 'crs_cqa_1', 'cls_cqa_1', 'usr_cqa_teacher', '全班已发布作业', 'All Published', 'd', 'd', 'published', NOW() - INTERVAL '1 hour', NULL, NOW() + INTERVAL '2 days', '[]'),
+		  ('asg_cqa_draft', 'crs_cqa_1', 'cls_cqa_1', 'usr_cqa_teacher', '草稿作业', 'Draft HW', 'd', 'd', 'draft', NULL, NULL, NOW() + INTERVAL '2 days', '[]'),
+		  ('asg_cqa_future', 'crs_cqa_1', 'cls_cqa_1', 'usr_cqa_teacher', '定时未发布作业', 'Future HW', 'd', 'd', 'published', NOW() + INTERVAL '3 hours', NULL, NOW() + INTERVAL '2 days', '[]'),
+		  ('asg_cqa_deleted', 'crs_cqa_1', 'cls_cqa_1', 'usr_cqa_teacher', '已软删作业', 'Deleted HW', 'd', 'd', 'published', NULL, NOW() - INTERVAL '5 minutes', NOW() + INTERVAL '2 days', '[]'),
+		  ('asg_cqa_target_a', 'crs_cqa_1', 'cls_cqa_1', 'usr_cqa_teacher', '仅甲同学定向作业', 'Target A HW', 'd', 'd', 'published', NULL, NULL, NOW() + INTERVAL '2 days', '["usr_cqa_stu_a"]')`,
+		`INSERT INTO class_comments (id, school_id, class_id, target_type, target_id, visibility, author_user_id, author_role, body) VALUES
+		  ('cmt_cqa_board', 'sch_triedu_01', 'cls_cqa_1', 'class_qa', 'cls_cqa_1', 'public', 'usr_cqa_teacher', 'teacher', '作业讨论隔离校验：班级答疑置顶说明'),
+		  ('cmt_cqa_pub_all', 'sch_triedu_01', 'cls_cqa_1', 'assignment', 'asg_cqa_pub_all', 'public', 'usr_cqa_teacher', 'teacher', '作业讨论隔离校验：全班已发布作业提示'),
+		  ('cmt_cqa_draft', 'sch_triedu_01', 'cls_cqa_1', 'assignment', 'asg_cqa_draft', 'public', 'usr_cqa_teacher', 'teacher', '作业讨论隔离校验：草稿作业内部备课讨论'),
+		  ('cmt_cqa_future', 'sch_triedu_01', 'cls_cqa_1', 'assignment', 'asg_cqa_future', 'public', 'usr_cqa_teacher', 'teacher', '作业讨论隔离校验：定时未发布作业提前答疑'),
+		  ('cmt_cqa_deleted', 'sch_triedu_01', 'cls_cqa_1', 'assignment', 'asg_cqa_deleted', 'public', 'usr_cqa_teacher', 'teacher', '作业讨论隔离校验：已软删作业遗留评论'),
+		  ('cmt_cqa_target_a', 'sch_triedu_01', 'cls_cqa_1', 'assignment', 'asg_cqa_target_a', 'public', 'usr_cqa_teacher', 'teacher', '作业讨论隔离校验：仅甲同学定向拔高题解析')`,
+	}
+	for _, stmt := range setupSQL {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("seed class_qa visibility SQL failed: %v\nSQL: %s", err, stmt)
+		}
+	}
+
+	cases := []struct {
+		name      string
+		user      *auth.AuthUser
+		studentID string
+		want      []string
+		forbid    []string
+	}{
+		{
+			name:   "targeted_student_a_sees_class_qa_published_all_and_target_a_only",
+			user:   &auth.AuthUser{ID: "usr_cqa_stu_a", Role: "student", SchoolID: "sch_triedu_01"},
+			want:   []string{"cmt_cqa_board", "cmt_cqa_pub_all", "cmt_cqa_target_a"},
+			forbid: []string{"cmt_cqa_draft", "cmt_cqa_future", "cmt_cqa_deleted"},
+		},
+		{
+			name:   "non_targeted_student_b_blocked_from_draft_future_deleted_and_target_a",
+			user:   &auth.AuthUser{ID: "usr_cqa_stu_b", Role: "student", SchoolID: "sch_triedu_01"},
+			want:   []string{"cmt_cqa_board", "cmt_cqa_pub_all"},
+			forbid: []string{"cmt_cqa_draft", "cmt_cqa_future", "cmt_cqa_deleted", "cmt_cqa_target_a"},
+		},
+		{
+			name:   "parent_of_non_targeted_b_blocked_from_draft_future_deleted_and_target_a",
+			user:   &auth.AuthUser{ID: "usr_cqa_par_b", Role: "parent", SchoolID: "sch_triedu_01"},
+			want:   []string{"cmt_cqa_board", "cmt_cqa_pub_all"},
+			forbid: []string{"cmt_cqa_draft", "cmt_cqa_future", "cmt_cqa_deleted", "cmt_cqa_target_a"},
+		},
+		{
+			name:   "multi_child_parent_unscoped_sees_target_a_but_not_draft_future_deleted",
+			user:   &auth.AuthUser{ID: "usr_cqa_par_ab", Role: "parent", SchoolID: "sch_triedu_01"},
+			want:   []string{"cmt_cqa_board", "cmt_cqa_pub_all", "cmt_cqa_target_a"},
+			forbid: []string{"cmt_cqa_draft", "cmt_cqa_future", "cmt_cqa_deleted"},
+		},
+		{
+			name:      "multi_child_parent_scoped_to_a_sees_target_a",
+			user:      &auth.AuthUser{ID: "usr_cqa_par_ab", Role: "parent", SchoolID: "sch_triedu_01"},
+			studentID: "usr_cqa_stu_a",
+			want:      []string{"cmt_cqa_board", "cmt_cqa_pub_all", "cmt_cqa_target_a"},
+			forbid:    []string{"cmt_cqa_draft", "cmt_cqa_future", "cmt_cqa_deleted"},
+		},
+		{
+			name:      "multi_child_parent_scoped_to_b_hides_target_a",
+			user:      &auth.AuthUser{ID: "usr_cqa_par_ab", Role: "parent", SchoolID: "sch_triedu_01"},
+			studentID: "usr_cqa_stu_b",
+			want:      []string{"cmt_cqa_board", "cmt_cqa_pub_all"},
+			forbid:    []string{"cmt_cqa_draft", "cmt_cqa_future", "cmt_cqa_deleted", "cmt_cqa_target_a"},
+		},
+		{
+			name: "teacher_unaffected_and_sees_all_class_comments",
+			user: &auth.AuthUser{ID: "usr_cqa_teacher", Role: "teacher", SchoolID: "sch_triedu_01"},
+			want: []string{"cmt_cqa_board", "cmt_cqa_pub_all", "cmt_cqa_draft", "cmt_cqa_future", "cmt_cqa_target_a"},
+		},
+		{
+			name: "admin_unaffected_and_sees_all_school_comments",
+			user: &auth.AuthUser{ID: "usr_cqa_admin", Role: "admin", SchoolID: "sch_triedu_01"},
+			want: []string{"cmt_cqa_board", "cmt_cqa_pub_all", "cmt_cqa_draft", "cmt_cqa_future", "cmt_cqa_target_a"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := repo.Search(ctx, tc.user, SearchParams{
+				Query:     kw,
+				Limit:     20,
+				Types:     []SearchEntityType{SearchEntityClassQA},
+				StudentID: tc.studentID,
+			})
+			if err != nil {
+				t.Fatalf("Search failed: %v", err)
+			}
+			gotIDs := make([]string, 0, len(resp.Items))
+			for _, it := range resp.Items {
+				gotIDs = append(gotIDs, it.ID)
+			}
+			for _, wantID := range tc.want {
+				if !slices.Contains(gotIDs, wantID) {
+					t.Errorf("expected comment %q, got %v", wantID, gotIDs)
+				}
+			}
+			for _, forbidID := range tc.forbid {
+				if slices.Contains(gotIDs, forbidID) {
+					t.Errorf("must NOT return comment %q, got %v", forbidID, gotIDs)
+				}
+			}
+		})
+	}
+}
+

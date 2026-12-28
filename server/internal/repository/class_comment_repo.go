@@ -78,6 +78,7 @@ type AssignmentCommentContext struct {
 	TitleZh              string
 	TitleEn              string
 	Status               string
+	PublishAt            *time.Time
 	AllowComments        bool
 	TargetStudentIDsJSON string
 }
@@ -157,7 +158,7 @@ func (r *ClassCommentRepository) GetAssignmentCommentContext(ctx context.Context
 	err := r.pool.QueryRow(
 		ctx,
 		`SELECT a.id, a.class_id, gc.school_id, a.teacher_user_id,
-		        a.title_zh, a.title_en, a.status, COALESCE(a.allow_comments, TRUE),
+		        a.title_zh, a.title_en, a.status, a.publish_at, COALESCE(a.allow_comments, TRUE),
 		        COALESCE(a.target_student_ids_json, '[]')
 		 FROM assignments a
 		 JOIN grades_classes gc ON gc.id = a.class_id
@@ -166,7 +167,7 @@ func (r *ClassCommentRepository) GetAssignmentCommentContext(ctx context.Context
 		assignmentID,
 	).Scan(
 		&out.AssignmentID, &out.ClassID, &out.SchoolID, &out.TeacherUserID,
-		&out.TitleZh, &out.TitleEn, &out.Status, &out.AllowComments,
+		&out.TitleZh, &out.TitleEn, &out.Status, &out.PublishAt, &out.AllowComments,
 		&out.TargetStudentIDsJSON,
 	)
 	if err != nil {
@@ -300,6 +301,40 @@ func (r *ClassCommentRepository) IsParentLinkedToClass(ctx context.Context, scho
 		return false, apierror.Internal("校验家长班级关联失败")
 	}
 	return ok, nil
+}
+
+// ListParentLinkedStudentsInClass 查询家长在同校指定班级内关联的全部学生 ID 列表。
+func (r *ClassCommentRepository) ListParentLinkedStudentsInClass(ctx context.Context, schoolID, parentID, classID string) ([]string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT DISTINCT psl.student_user_id
+		 FROM parent_student_links psl
+		 JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
+		 JOIN grades_classes gc ON gc.id = ce.class_id
+		 WHERE psl.parent_user_id = $1 AND ce.class_id = $2 AND gc.school_id = $3
+		 ORDER BY psl.student_user_id ASC`,
+		parentID, classID, schoolID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("查询家长班级关联学生失败")
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var sid string
+		if err := rows.Scan(&sid); err != nil {
+			return nil, apierror.Internal("读取家长班级关联学生失败")
+		}
+		out = append(out, sid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("遍历家长班级关联学生失败")
+	}
+	return out, nil
 }
 
 // IsParentLinkedToStudent 校验家长是否与同校指定学生存在绑定关系。
