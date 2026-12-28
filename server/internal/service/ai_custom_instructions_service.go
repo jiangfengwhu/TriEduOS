@@ -11,6 +11,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 const (
@@ -233,7 +234,7 @@ func (s *AICustomInstructionsService) DeleteClassInstruction(ctx context.Context
 func normalizePromptTemplateInput(req SavePromptTemplateRequest, role string) (command, title, desc, content string, keywords []string, err error) {
 	cmd := strings.TrimSpace(req.Command)
 	cmd = strings.TrimPrefix(cmd, "/")
-	cmd = sanitizeControlChars(cmd)
+	cmd = textutil.SanitizeControlChars(cmd)
 	if cmd == "" {
 		return "", "", "", "", nil, apierror.BadRequest("INVALID_PROMPT_COMMAND", "斜杠命令名不能为空")
 	}
@@ -246,7 +247,7 @@ func normalizePromptTemplateInput(req SavePromptTemplateRequest, role string) (c
 		}
 	}
 
-	title = sanitizeControlChars(req.Title)
+	title = textutil.SanitizeControlChars(req.Title)
 	if title == "" {
 		title = cmd
 	}
@@ -257,7 +258,7 @@ func normalizePromptTemplateInput(req SavePromptTemplateRequest, role string) (c
 		return "", "", "", "", nil, apierror.BadRequest("PROMPT_INJECTION_DETECTED", "模板标题包含不安全或受保护的内容")
 	}
 
-	desc = sanitizeControlChars(req.Description)
+	desc = textutil.SanitizeControlChars(req.Description)
 	if utf8.RuneCountInString(desc) > MaxPromptTemplateDescRunes {
 		return "", "", "", "", nil, apierror.BadRequest("INVALID_PROMPT_DESCRIPTION", fmt.Sprintf("模板说明不能超过 %d 个字符", MaxPromptTemplateDescRunes))
 	}
@@ -273,7 +274,7 @@ func normalizePromptTemplateInput(req SavePromptTemplateRequest, role string) (c
 	seen := make(map[string]struct{}, len(req.Keywords))
 	keywords = make([]string, 0, min(len(req.Keywords), maxPromptTemplateKeywords))
 	for _, rawKw := range req.Keywords {
-		kw := truncateRunesSafe(sanitizeControlChars(rawKw), maxPromptTemplateKeywordRunes)
+		kw := textutil.TruncateRunesNoLimit(textutil.SanitizeControlChars(rawKw), maxPromptTemplateKeywordRunes)
 		if kw == "" {
 			continue
 		}

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 const (
@@ -186,16 +188,16 @@ func ValidateAndSanitize(in RenderInput) (SanitizedPayload, error) {
 		return SanitizedPayload{}, fmt.Errorf("不支持的学科教具 ID %q，允许值：%s", toolID, strings.Join(AllowedToolIDs(), ", "))
 	}
 
-	title := truncateRunes(strings.TrimSpace(in.Title), maxTitleRunes)
+	title := textutil.TruncateRunes(strings.TrimSpace(in.Title), maxTitleRunes)
 	if title == "" {
 		title = spec.DefaultTitle
 	}
-	subject := truncateRunes(strings.TrimSpace(in.Subject), maxSubjectRunes)
+	subject := textutil.TruncateRunes(strings.TrimSpace(in.Subject), maxSubjectRunes)
 	if subject == "" {
 		subject = spec.DefaultSubject
 	}
-	caption := truncateRunes(strings.TrimSpace(in.Caption), maxCaptionRunes)
-	guidingQuestion := truncateRunes(strings.TrimSpace(in.GuidingQuestion), maxGuidingQuestionRunes)
+	caption := textutil.TruncateRunes(strings.TrimSpace(in.Caption), maxCaptionRunes)
+	guidingQuestion := textutil.TruncateRunes(strings.TrimSpace(in.GuidingQuestion), maxGuidingQuestionRunes)
 
 	var state map[string]any
 	if spec.SanitizeState != nil {
@@ -400,7 +402,7 @@ func sanitizePeriodicTableState(raw map[string]any) map[string]any {
 		}
 
 		if rawSearch := firstNonEmptyStr(raw, "searchQuery", "search_query"); rawSearch != "" {
-			searchQuery = truncateRunes(rawSearch, 40)
+			searchQuery = textutil.TruncateRunes(rawSearch, 40)
 		}
 	}
 
@@ -468,12 +470,12 @@ func sanitizeGeometryBoardState(raw map[string]any) map[string]any {
 					visible = v
 				}
 				entry := map[string]any{
-					"id":         truncateRunes(id, 24),
+					"id":         textutil.TruncateRunes(id, 24),
 					"expression": expr,
 					"color":      color,
 					"visible":    visible,
 				}
-				if lbl := truncateRunes(firstNonEmptyStr(rec, "label"), 32); lbl != "" {
+				if lbl := textutil.TruncateRunes(firstNonEmptyStr(rec, "label"), 32); lbl != "" {
 					entry["label"] = lbl
 				}
 				parsed = append(parsed, entry)
@@ -543,11 +545,11 @@ func sanitizeGeometryShape(rec map[string]any, idx int) map[string]any {
 	if id == "" {
 		id = fmt.Sprintf("shape-%d", idx+1)
 	}
-	id = truncateRunes(id, 24)
+	id = textutil.TruncateRunes(id, 24)
 
 	switch shapeType {
 	case "point":
-		lbl := truncateRunes(firstNonEmptyStr(rec, "label"), 24)
+		lbl := textutil.TruncateRunes(firstNonEmptyStr(rec, "label"), 24)
 		if lbl == "" {
 			lbl = fmt.Sprintf("P%d", idx+1)
 		}
@@ -572,7 +574,7 @@ func sanitizeGeometryShape(rec map[string]any, idx int) map[string]any {
 			"y2":         clampFloat(rec["y2"], 4, -200, 200),
 			"showLength": showLength,
 		}
-		if lbl := truncateRunes(firstNonEmptyStr(rec, "label"), 24); lbl != "" {
+		if lbl := textutil.TruncateRunes(firstNonEmptyStr(rec, "label"), 24); lbl != "" {
 			s["label"] = lbl
 		}
 		return s
@@ -584,7 +586,7 @@ func sanitizeGeometryShape(rec map[string]any, idx int) map[string]any {
 			"cy":   clampFloat(rec["cy"], 0, -200, 200),
 			"r":    clampFloat(rec["r"], 3, 0.2, 100),
 		}
-		if lbl := truncateRunes(firstNonEmptyStr(rec, "label"), 24); lbl != "" {
+		if lbl := textutil.TruncateRunes(firstNonEmptyStr(rec, "label"), 24); lbl != "" {
 			s["label"] = lbl
 		}
 		return s
@@ -606,7 +608,7 @@ func sanitizeGeometryShape(rec map[string]any, idx int) map[string]any {
 				"x": clampFloat(pr["x"], 0, -200, 200),
 				"y": clampFloat(pr["y"], 0, -200, 200),
 			}
-			if lbl := truncateRunes(firstNonEmptyStr(pr, "label"), 12); lbl != "" {
+			if lbl := textutil.TruncateRunes(firstNonEmptyStr(pr, "label"), 12); lbl != "" {
 				pt["label"] = lbl
 			}
 			pts = append(pts, pt)
@@ -624,7 +626,7 @@ func sanitizeGeometryShape(rec map[string]any, idx int) map[string]any {
 			"points":      pts,
 			"showLengths": showLengths,
 		}
-		if lbl := truncateRunes(firstNonEmptyStr(rec, "label"), 24); lbl != "" {
+		if lbl := textutil.TruncateRunes(firstNonEmptyStr(rec, "label"), 24); lbl != "" {
 			s["label"] = lbl
 		}
 		return s
@@ -684,7 +686,7 @@ func sanitizeCircuitLabState(raw map[string]any) map[string]any {
 				if rec == nil {
 					continue
 				}
-				id := truncateRunes(firstNonEmptyStr(rec, "id"), 16)
+				id := textutil.TruncateRunes(firstNonEmptyStr(rec, "id"), 16)
 				if id == "" {
 					continue
 				}
@@ -697,7 +699,7 @@ func sanitizeCircuitLabState(raw map[string]any) map[string]any {
 				if kind := firstNonEmptyStr(rec, "kind"); kind == "resistor" || kind == "bulb" {
 					comp["kind"] = kind
 				}
-				if lbl := truncateRunes(firstNonEmptyStr(rec, "label"), 24); lbl != "" {
+				if lbl := textutil.TruncateRunes(firstNonEmptyStr(rec, "label"), 24); lbl != "" {
 					comp["label"] = lbl
 				}
 				parsed = append(parsed, comp)
@@ -743,7 +745,7 @@ func normalizeElementToken(raw any) (string, bool) {
 }
 
 func sanitizeMathExpression(raw string) string {
-	trimmed := truncateRunes(strings.TrimSpace(raw), maxExpressionRunes)
+	trimmed := textutil.TruncateRunes(strings.TrimSpace(raw), maxExpressionRunes)
 	if trimmed == "" {
 		return ""
 	}
@@ -846,14 +848,6 @@ func firstNonEmptyStr(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
-}
-
-func truncateRunes(s string, maxLen int) string {
-	r := []rune(s)
-	if len(r) <= maxLen {
-		return s
-	}
-	return string(r[:maxLen])
 }
 
 func containsAny(s string, subs ...string) bool {

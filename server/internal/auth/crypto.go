@@ -196,7 +196,7 @@ func GenerateStudentClaimCode() (string, error) {
 	alphabetLen := big.NewInt(int64(len(shareCodeAlphabet)))
 	var sb strings.Builder
 	sb.Grow(studentClaimCodeLength + 1)
-	for i := 0; i < studentClaimCodeLength; i++ {
+	for i := range studentClaimCodeLength {
 		if i == 4 {
 			sb.WriteByte('-')
 		}

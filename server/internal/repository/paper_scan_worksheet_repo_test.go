@@ -55,11 +55,11 @@ func (c *sqlStatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 func (c *sqlStatementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // TestPaperScanWorksheetRepository_UNNESTBatchSQLAndIdempotency verifies against real PostgreSQL 16:
-// 1. 100-page CreatePaperScanBatchWithPages runs in constant SQL count (<= 5 statements in 1 tx).
-// 2. 100-page UpdatePaperScanPages runs in constant SQL count (<= 5 statements in 1 tx).
-// 3. 50-student 100-page ConfirmPaperScanBatchSubmissions runs in constant SQL count (<= 5 statements in 1 tx)
-//    and preserves idempotency (graded submissions are not overwritten; pending -> submitted).
-// 4. RecoverStaleProcessingBatches safely transitions stuck 'processing' batches to 'draft' + 'fallback_manual'.
+//  1. 100-page CreatePaperScanBatchWithPages runs in constant SQL count (<= 5 statements in 1 tx).
+//  2. 100-page UpdatePaperScanPages runs in constant SQL count (<= 5 statements in 1 tx).
+//  3. 50-student 100-page ConfirmPaperScanBatchSubmissions runs in constant SQL count (<= 5 statements in 1 tx)
+//     and preserves idempotency (graded submissions are not overwritten; pending -> submitted).
+//  4. RecoverStaleProcessingBatches safely transitions stuck 'processing' batches to 'draft' + 'fallback_manual'.
 func TestPaperScanWorksheetRepository_UNNESTBatchSQLAndIdempotency(t *testing.T) {
 	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
 	if testDSN == "" {
@@ -116,7 +116,7 @@ func TestPaperScanWorksheetRepository_UNNESTBatchSQLAndIdempotency(t *testing.T)
 
 	// Create 50 students for the 50-student / 100-page test.
 	studentIDs := make([]string, 50)
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		sid := fmt.Sprintf("stu_unnest_%02d", i+1)
 		studentIDs[i] = sid
 		if _, err := pool.Exec(ctx, `
@@ -146,7 +146,7 @@ func TestPaperScanWorksheetRepository_UNNESTBatchSQLAndIdempotency(t *testing.T)
 	// 1. CreatePaperScanBatchWithPages with 100 pages.
 	batchID := "psb_unnest_100"
 	pages := make([]PaperScanPageRecord, 100)
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		pages[i] = PaperScanPageRecord{
 			ID:          fmt.Sprintf("psp_u_%03d", i+1),
 			BatchID:     batchID,
@@ -188,7 +188,7 @@ func TestPaperScanWorksheetRepository_UNNESTBatchSQLAndIdempotency(t *testing.T)
 
 	// 2. UpdatePaperScanPages for all 100 pages (2 pages per student across 50 students).
 	updates := make([]PaperScanPageUpdate, 100)
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		sid := studentIDs[i%50]
 		updates[i] = PaperScanPageUpdate{
 			PageID:           pages[i].ID,

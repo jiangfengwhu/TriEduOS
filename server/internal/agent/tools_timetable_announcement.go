@@ -13,6 +13,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 func TimetableAnnouncementTools() []*ToolDefinition {
@@ -357,7 +358,7 @@ func publishAnnouncementTool() *ToolDefinition {
 				Items: []ResultCardItem{{
 					ID:       created.ID,
 					Title:    created.TitleZh,
-					Subtitle: truncateRunes(created.BodyZh, 120),
+					Subtitle: textutil.TruncateRunes(created.BodyZh, 120),
 					Badge:    priority,
 					Meta:     map[string]any{"audience": audience, "classId": classMeta},
 				}},
@@ -536,7 +537,7 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 				mapped = append(mapped, ResultCardItem{
 					ID:       lv.ID,
 					Title:    fmt.Sprintf("[请假] %s (%s)", lv.StudentName, lv.LeaveType),
-					Subtitle: fmt.Sprintf("%s ~ %s · %s · requestId=%s", lv.StartDate, lv.EndDate, truncateRunes(lv.Reason, 60), lv.ID),
+					Subtitle: fmt.Sprintf("%s ~ %s · %s · requestId=%s", lv.StartDate, lv.EndDate, textutil.TruncateRunes(lv.Reason, 60), lv.ID),
 					Badge:    lv.Status,
 					Meta:     map[string]any{"type": "leave_request", "requestId": lv.ID, "studentId": lv.StudentID},
 				})
@@ -607,7 +608,7 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 					EntityID:   ann.ID,
 					Label:      fallbackText(ann.TitleZh, ann.ID),
 					Sublabel:   fmt.Sprintf("已读 %d/%d 家长", ackCount, totalParents),
-					Snippet:    truncateRunes(ann.BodyZh, 120),
+					Snippet:    textutil.TruncateRunes(ann.BodyZh, 120),
 					TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "announcement"),
 					ClassID:    classID,
 					ToolName:   "list_pending_leaves_and_announcements",
@@ -774,7 +775,7 @@ func getChildTimetableOverridesTool() *ToolDefinition {
 					subParts = append(subParts, "教室："+strings.TrimSpace(ov.Room))
 				}
 				if strings.TrimSpace(ov.Reason) != "" {
-					subParts = append(subParts, "说明："+truncateRunes(strings.TrimSpace(ov.Reason), 80))
+					subParts = append(subParts, "说明："+textutil.TruncateRunes(strings.TrimSpace(ov.Reason), 80))
 				}
 				mapped = append(mapped, ResultCardItem{
 					ID:       ov.ID,
@@ -1001,7 +1002,7 @@ func mapTimetableOverrideToCardItem(ov repository.TimetableDateOverride) ResultC
 		subParts = append(subParts, "教室："+strings.TrimSpace(ov.Room))
 	}
 	if strings.TrimSpace(ov.Reason) != "" {
-		subParts = append(subParts, "说明："+truncateRunes(strings.TrimSpace(ov.Reason), 80))
+		subParts = append(subParts, "说明："+textutil.TruncateRunes(strings.TrimSpace(ov.Reason), 80))
 	}
 	return ResultCardItem{
 		ID:       ov.ID,

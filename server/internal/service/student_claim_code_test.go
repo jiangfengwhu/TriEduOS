@@ -229,7 +229,7 @@ func (r *recordingAuditStore) List(_ context.Context, _ repository.SecurityAudit
 
 func TestStudentClaimCodeCryptoHelpers(t *testing.T) {
 	seen := make(map[string]struct{}, 100)
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		code, err := auth.GenerateStudentClaimCode()
 		if err != nil {
 			t.Fatalf("GenerateStudentClaimCode failed: %v", err)
@@ -369,8 +369,8 @@ func TestClaimStudentAccount_SixFailureScenariosUnifiedErrorAndLockout(t *testin
 		if err == nil {
 			t.Fatalf("%s: expected error, got nil", name)
 		}
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) {
+		appErr, ok := errors.AsType[*apierror.AppError](err)
+		if !ok {
 			t.Fatalf("%s: expected *apierror.AppError, got %T (%v)", name, err, err)
 		}
 		if appErr.Status != http.StatusUnauthorized || appErr.Code != claimVerificationFailedCode {
@@ -415,7 +415,7 @@ func TestClaimStudentAccount_SixFailureScenariosUnifiedErrorAndLockout(t *testin
 	assertUnifiedError("expired claimCode", err)
 
 	// 7. 5 consecutive wrong claim codes auto-lock the code and record audit log without plaintext
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		_, _, err = svc.ClaimStudentAccount(ctx, ClaimStudentAccountInput{
 			JoinCode: "CLS-VALID1", DisplayName: "林星辰", StudentNo: "20260001", ClaimCode: "WRNG-CODE", Password: "Password123!",
 		})
@@ -529,8 +529,7 @@ func TestBatchIssueAndRotateStudentClaimCodes_AuthzAndAuditSanitization(t *testi
 
 	// Rotating for an active student returns 409 STUDENT_ALREADY_CLAIMED
 	_, err = svc.RotateStudentClaimCode(ctx, teacher, "cls_1", "stu_3")
-	var appErr *apierror.AppError
-	if !errors.As(err, &appErr) || appErr.Status != http.StatusConflict || appErr.Code != "STUDENT_ALREADY_CLAIMED" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusConflict || appErr.Code != "STUDENT_ALREADY_CLAIMED" {
 		t.Fatalf("expected 409 STUDENT_ALREADY_CLAIMED for active student rotation, got %v", err)
 	}
 

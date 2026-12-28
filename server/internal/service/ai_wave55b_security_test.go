@@ -850,11 +850,11 @@ func TestAllVisionServiceEntryPoints_StripJPEGExifGPSMetadata(t *testing.T) {
 	assertNoExifInOutboundImage := func(t *testing.T, label, body string) {
 		t.Helper()
 		const prefix = "data:image/jpeg;base64,"
-		idx := strings.Index(body, prefix)
-		if idx < 0 {
+		_, after, ok := strings.Cut(body, prefix)
+		if !ok {
 			t.Fatalf("%s: expected data:image/jpeg;base64, in outbound payload", label)
 		}
-		rest := body[idx+len(prefix):]
+		rest := after
 		endIdx := strings.IndexByte(rest, '"')
 		if endIdx <= 0 {
 			t.Fatalf("%s: malformed image data URL in payload", label)

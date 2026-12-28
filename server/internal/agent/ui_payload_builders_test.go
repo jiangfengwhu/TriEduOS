@@ -938,7 +938,7 @@ func TestBuildNotificationAckActions_UnreadCapAndAllRead(t *testing.T) {
 		t.Fatalf("expected 5 per-item ack actions + 1 mark-all-read = 6, got %d (%+v)", len(acts), acts)
 	}
 
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		act := acts[i]
 		if act.Kind != "invoke_tool" {
 			t.Fatalf("action %d expected kind=invoke_tool, got %q", i, act.Kind)
@@ -969,5 +969,3 @@ func TestBuildNotificationAckActions_UnreadCapAndAllRead(t *testing.T) {
 		t.Fatalf("markAllRead args failed schema validation: %s", val.Message)
 	}
 }
-
-

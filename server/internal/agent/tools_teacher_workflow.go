@@ -8,6 +8,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 // TeacherWorkflowTools exposes the Wave 1 teacher workflow capabilities
@@ -111,7 +112,7 @@ func getStudentProfile360Tool() *ToolDefinition {
 				items = append(items, ResultCardItem{
 					ID:       mapStr(m, "id"),
 					Title:    fmt.Sprintf("[%s] %s", mapStr(m, "subject"), mapStr(m, "knowledgePoint")),
-					Subtitle: truncateRunes(mapStr(m, "questionText"), 60),
+					Subtitle: textutil.TruncateRunes(mapStr(m, "questionText"), 60),
 					Badge:    mapStr(m, "masteryStatus"),
 					Meta:     m,
 				})
@@ -207,7 +208,7 @@ func getAssignmentQuestionAnalyticsTool() *ToolDefinition {
 					if *q.ScoreRate < 60 {
 						lowScoreQuestions++
 						if len(weakPrompts) < 4 {
-							weakPrompts = append(weakPrompts, fmt.Sprintf("第%d题（%.0f%%）：%s", q.Index, *q.ScoreRate, truncateRunes(q.Prompt, 40)))
+							weakPrompts = append(weakPrompts, fmt.Sprintf("第%d题（%.0f%%）：%s", q.Index, *q.ScoreRate, textutil.TruncateRunes(q.Prompt, 40)))
 						}
 					}
 				}
@@ -219,7 +220,7 @@ func getAssignmentQuestionAnalyticsTool() *ToolDefinition {
 				}
 				items = append(items, ResultCardItem{
 					ID:       q.QuestionID,
-					Title:    fmt.Sprintf("第 %d 题：%s", q.Index, truncateRunes(q.Prompt, 48)),
+					Title:    fmt.Sprintf("第 %d 题：%s", q.Index, textutil.TruncateRunes(q.Prompt, 48)),
 					Subtitle: fmt.Sprintf("%s（作答 %d/%d）%s", rateText, q.AnsweredCount, q.TotalSubmissions, extra),
 					Badge:    q.Type,
 					Meta: map[string]any{
@@ -313,7 +314,7 @@ func searchSchoolQuestionBankTool() *ToolDefinition {
 				}
 				mapped = append(mapped, ResultCardItem{
 					ID:       q.ID,
-					Title:    truncateRunes(q.Prompt, 64),
+					Title:    textutil.TruncateRunes(q.Prompt, 64),
 					Subtitle: fmt.Sprintf("%s · 难度 %s · 复用 %d 次", kpText, q.Difficulty, q.UsageCount),
 					Badge:    q.QuestionType,
 					Meta: map[string]any{
@@ -392,7 +393,7 @@ func listTeacherCommentTemplatesTool() *ToolDefinition {
 				}
 				mapped = append(mapped, ResultCardItem{
 					ID:       item.ID,
-					Title:    truncateRunes(item.Content, 72),
+					Title:    textutil.TruncateRunes(item.Content, 72),
 					Subtitle: fmt.Sprintf("分类：%s · 已使用 %d 次", item.Category, item.UsageCount),
 					Badge:    badge,
 				})
@@ -572,7 +573,7 @@ func createTeacherCommentTemplateTool() *ToolDefinition {
 		},
 		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
 			cat := fallbackText(strArg(args, "category"), "general")
-			content := truncateRunes(strArg(args, "content"), 64)
+			content := textutil.TruncateRunes(strArg(args, "content"), 64)
 			pinText := "常规展示"
 			if boolArg(args, "isPinned", false) {
 				pinText = "置顶展示"
@@ -599,7 +600,7 @@ func createTeacherCommentTemplateTool() *ToolDefinition {
 			return ToolHandlerResult{
 				CardType: "comment_templates",
 				Title:    "已新增个人评语模板",
-				Summary:  fmt.Sprintf("已保存评语模板（分类：%s）：%s", created.Category, truncateRunes(created.Content, 48)),
+				Summary:  fmt.Sprintf("已保存评语模板（分类：%s）：%s", created.Category, textutil.TruncateRunes(created.Content, 48)),
 				Data:     created,
 			}, nil
 		},

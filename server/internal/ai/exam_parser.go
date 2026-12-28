@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 const (
@@ -19,32 +21,8 @@ const (
 var examVisionRequestTimeout = 45 * time.Second
 
 var (
-	reUntrustedTag        = regexp.MustCompile(`(?i)</?untrusted_[a-z0-9_\-]+>`)
 	reExamSectionBoundary = regexp.MustCompile(`(?m)^(?:\s*(?:[一二三四五六七八九十]+[\.、]|第\s*[一二三四五六七八九十\d]+\s*(?:大题|部分)|(?:Part|Section)\s+[IVX\d]+)\s*)`)
 )
-
-// WrapUntrustedData cleans control characters, escapes delimiter tags, truncates safely by runes,
-// and wraps untrusted text in explicit <untrusted_tag> delimiters to isolate prompt inputs.
-func WrapUntrustedData(tag, raw string, maxRunes int) string {
-	cleanTag := strings.TrimSpace(strings.ToLower(tag))
-	if cleanTag == "" {
-		cleanTag = "data"
-	}
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
-		if r == '\n' || r == '\t' || r >= 0x20 {
-			b.WriteRune(r)
-		}
-	}
-	cleaned := reUntrustedTag.ReplaceAllString(b.String(), "[escaped-tag]")
-	if maxRunes > 0 {
-		if runes := []rune(cleaned); len(runes) > maxRunes {
-			cleaned = string(runes[:maxRunes])
-		}
-	}
-	return fmt.Sprintf("<untrusted_%s>\n%s\n</untrusted_%s>", cleanTag, cleaned, cleanTag)
-}
 
 // ParseExamInput describes a parsed digital exam (text) or photographed exam (image) to be split into structured assignment questions.
 type ParseExamInput struct {
@@ -517,7 +495,7 @@ func ParseExamToAssignment(ctx context.Context, registry *Registry, in ParseExam
 	}
 
 	schemaLine := `Schema: {"titleZh":"string","titleEn":"string","descriptionZh":"string","descriptionEn":"string","maxScore":number,"questions":[{"id":"q1","prompt":"string","type":"multiple-choice|multi-select|true-false|fill-blank|short-answer|problem-solving|essay","points":number,"options":["A. ..."],"answer":"string"}],"rubric":[{"criterion":"string","maxPoints":number,"description":"string"}]}`
-	safeFileName := WrapUntrustedData("exam_filename", in.FileName, 256)
+	safeFileName := textutil.WrapUntrustedData("exam_filename", in.FileName, 256)
 
 	// Vision exam photo path (dedicated 45s timeout + 1 transient failure retry, decoupled from 20s global vision timeout)
 	if hasValidImage && text == "" {
@@ -610,7 +588,7 @@ func ParseExamToAssignment(ctx context.Context, registry *Registry, in ParseExam
 	// and merge results; never silently drop trailing questions without explicit Warnings.
 	chunks, truncated := splitExamTextIntoChunks(text, maxExamChunkRunes, maxExamChunks)
 	parseChunk := func(chunkText string, chunkFallback ParseExamResponse, partIdx, partTotal int) (ParseExamResponse, error) {
-		safeChunk := WrapUntrustedData("exam_text", chunkText, maxExamChunkRunes)
+		safeChunk := textutil.WrapUntrustedData("exam_text", chunkText, maxExamChunkRunes)
 		partHint := ""
 		if partTotal > 1 {
 			if locale == "en" {

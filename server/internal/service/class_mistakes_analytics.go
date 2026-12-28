@@ -14,6 +14,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 // 默认与上限参数：严格控制班级错题注入 AI 备课的条目数与总字符预算。
@@ -690,20 +691,6 @@ func sanitizeClassPromptTextWithPII(raw string, pii *PIISanitizer) string {
 	return s
 }
 
-func truncateClassContextRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	if utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	runes := []rune(s)
-	if maxRunes <= 1 {
-		return string(runes[:maxRunes])
-	}
-	return string(runes[:maxRunes-1]) + "…"
-}
-
 // BuildSanitizedLessonPrepClassContext 对班级错题与薄弱节点聚合结果执行严格脱敏与字符预算裁剪，
 // 最多保留 maxWeakPoints（默认 5）个薄弱知识点与 maxMistakes（默认 5）道高频错题，总字符预算 <= maxRunes（默认 1800 字）。
 // 当无任何有效错题或薄弱节点时返回 nil, nil，确保 AI 备课平滑降级。
@@ -756,11 +743,11 @@ func BuildSanitizedLessonPrepClassContext(
 		}
 		seenKP[key] = struct{}{}
 		weakPoints = append(weakPoints, ai.ClassLearningWeakPoint{
-			Name:          truncateClassContextRunes(name, 40),
+			Name:          textutil.TruncateRunesWithEllipsis(name, 40),
 			AvgMasteryPct: n.AvgPKnow,
 			StudentCount:  n.StudentCount,
 		})
-		weakNames = append(weakNames, truncateClassContextRunes(name, 40))
+		weakNames = append(weakNames, textutil.TruncateRunesWithEllipsis(name, 40))
 	}
 	for _, g := range analytics.KnowledgeGroups {
 		if len(weakPoints) >= maxWeakPoints {
@@ -776,11 +763,11 @@ func BuildSanitizedLessonPrepClassContext(
 		}
 		seenKP[key] = struct{}{}
 		weakPoints = append(weakPoints, ai.ClassLearningWeakPoint{
-			Name:          truncateClassContextRunes(name, 40),
+			Name:          textutil.TruncateRunesWithEllipsis(name, 40),
 			AvgMasteryPct: round2(max(0.0, 100.0-g.StudentRatio)),
 			StudentCount:  g.StudentCount,
 		})
-		weakNames = append(weakNames, truncateClassContextRunes(name, 40))
+		weakNames = append(weakNames, textutil.TruncateRunesWithEllipsis(name, 40))
 	}
 
 	// 2. 收集高频典型错题（完全不含学生 ID/姓名/邮箱）。
@@ -797,13 +784,13 @@ func BuildSanitizedLessonPrepClassContext(
 		var reasons []string
 		for _, r := range m.ErrorReasons {
 			if clean := sanitizeClassPromptTextWithPII(r, pii); clean != "" {
-				reasons = append(reasons, truncateClassContextRunes(clean, 60))
+				reasons = append(reasons, textutil.TruncateRunesWithEllipsis(clean, 60))
 			}
 		}
 		mistakes = append(mistakes, ai.ClassLearningMistakeItem{
-			KnowledgePoint: truncateClassContextRunes(kp, 40),
-			QuestionText:   truncateClassContextRunes(qText, 180),
-			ErrorReason:    truncateClassContextRunes(strings.Join(reasons, "；"), 100),
+			KnowledgePoint: textutil.TruncateRunesWithEllipsis(kp, 40),
+			QuestionText:   textutil.TruncateRunesWithEllipsis(qText, 180),
+			ErrorReason:    textutil.TruncateRunesWithEllipsis(strings.Join(reasons, "；"), 100),
 			MistakeCount:   m.MistakeCount,
 			StudentCount:   m.StudentCount,
 		})
@@ -837,7 +824,7 @@ func BuildSanitizedLessonPrepClassContext(
 			if curRunes > 0 {
 				sb.WriteString("\n")
 			}
-			sb.WriteString(truncateClassContextRunes(line, rem))
+			sb.WriteString(textutil.TruncateRunesWithEllipsis(line, rem))
 		}
 		return false
 	}
@@ -875,7 +862,7 @@ func BuildSanitizedLessonPrepClassContext(
 		}
 	}
 
-	promptText := truncateClassContextRunes(sb.String(), maxRunes)
+	promptText := textutil.TruncateRunesWithEllipsis(sb.String(), maxRunes)
 	if strings.TrimSpace(promptText) == "" {
 		return nil, nil
 	}

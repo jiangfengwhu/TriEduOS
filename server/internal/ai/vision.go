@@ -125,7 +125,7 @@ func readJPEGExifOrientation(raw []byte) int {
 		}
 		numEntries := int(bo.Uint16(tiff[ifdOff : ifdOff+2]))
 		entryBase := ifdOff + 2
-		for i := 0; i < numEntries; i++ {
+		for i := range numEntries {
 			off := entryBase + i*12
 			if off+12 > len(tiff) {
 				break
@@ -197,8 +197,8 @@ func applyExifOrientation(src image.Image, orientation int) image.Image {
 	} else {
 		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
 	}
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			c := src.At(b.Min.X+x, b.Min.Y+y)
 			switch orientation {
 			case 2: // Flip horizontal
@@ -224,23 +224,23 @@ func applyExifOrientation(src image.Image, orientation int) image.Image {
 func orientPlane1(src []byte, srcStride int, dst []byte, dstStride int, w, h, orientation int) {
 	switch orientation {
 	case 2: // Flip horizontal
-		for y := 0; y < h; y++ {
+		for y := range h {
 			sRow := src[y*srcStride : y*srcStride+w]
 			dRow := dst[y*dstStride : y*dstStride+w]
-			for x := 0; x < w; x++ {
+			for x := range w {
 				dRow[w-1-x] = sRow[x]
 			}
 		}
 	case 3: // Rotate 180
-		for y := 0; y < h; y++ {
+		for y := range h {
 			sRow := src[y*srcStride : y*srcStride+w]
 			dRow := dst[(h-1-y)*dstStride : (h-1-y)*dstStride+w]
-			for x := 0; x < w; x++ {
+			for x := range w {
 				dRow[w-1-x] = sRow[x]
 			}
 		}
 	case 4: // Flip vertical
-		for y := 0; y < h; y++ {
+		for y := range h {
 			copy(dst[(h-1-y)*dstStride:(h-1-y)*dstStride+w], src[y*srcStride:y*srcStride+w])
 		}
 	case 5: // Transpose: (x, y) -> (y, x), dst is h x w
@@ -307,10 +307,10 @@ func orientPlane1(src []byte, srcStride int, dst []byte, dstStride int, w, h, or
 func orientPlane4(src []byte, srcStride int, dst []byte, dstStride int, w, h, orientation int) {
 	switch orientation {
 	case 2: // Flip horizontal
-		for y := 0; y < h; y++ {
+		for y := range h {
 			sRow := src[y*srcStride : y*srcStride+w*4]
 			dRow := dst[y*dstStride : y*dstStride+w*4]
-			for x := 0; x < w; x++ {
+			for x := range w {
 				si := x * 4
 				di := (w - 1 - x) * 4
 				dRow[di] = sRow[si]
@@ -320,10 +320,10 @@ func orientPlane4(src []byte, srcStride int, dst []byte, dstStride int, w, h, or
 			}
 		}
 	case 3: // Rotate 180
-		for y := 0; y < h; y++ {
+		for y := range h {
 			sRow := src[y*srcStride : y*srcStride+w*4]
 			dRow := dst[(h-1-y)*dstStride : (h-1-y)*dstStride+w*4]
-			for x := 0; x < w; x++ {
+			for x := range w {
 				si := x * 4
 				di := (w - 1 - x) * 4
 				dRow[di] = sRow[si]
@@ -333,14 +333,14 @@ func orientPlane4(src []byte, srcStride int, dst []byte, dstStride int, w, h, or
 			}
 		}
 	case 4: // Flip vertical
-		for y := 0; y < h; y++ {
+		for y := range h {
 			copy(dst[(h-1-y)*dstStride:(h-1-y)*dstStride+w*4], src[y*srcStride:y*srcStride+w*4])
 		}
 	case 5: // Transpose
-		for y := 0; y < h; y++ {
+		for y := range h {
 			sRow := src[y*srcStride : y*srcStride+w*4]
 			y4 := y * 4
-			for x := 0; x < w; x++ {
+			for x := range w {
 				si := x * 4
 				di := x*dstStride + y4
 				dst[di] = sRow[si]
@@ -350,10 +350,10 @@ func orientPlane4(src []byte, srcStride int, dst []byte, dstStride int, w, h, or
 			}
 		}
 	case 6: // Rotate 90 CW
-		for y := 0; y < h; y++ {
+		for y := range h {
 			sRow := src[y*srcStride : y*srcStride+w*4]
 			dx4 := (h - 1 - y) * 4
-			for x := 0; x < w; x++ {
+			for x := range w {
 				si := x * 4
 				di := x*dstStride + dx4
 				dst[di] = sRow[si]
@@ -363,10 +363,10 @@ func orientPlane4(src []byte, srcStride int, dst []byte, dstStride int, w, h, or
 			}
 		}
 	case 7: // Transverse
-		for y := 0; y < h; y++ {
+		for y := range h {
 			sRow := src[y*srcStride : y*srcStride+w*4]
 			dx4 := (h - 1 - y) * 4
-			for x := 0; x < w; x++ {
+			for x := range w {
 				si := x * 4
 				di := (w-1-x)*dstStride + dx4
 				dst[di] = sRow[si]
@@ -376,10 +376,10 @@ func orientPlane4(src []byte, srcStride int, dst []byte, dstStride int, w, h, or
 			}
 		}
 	case 8: // Rotate 270 CW (90 CCW)
-		for y := 0; y < h; y++ {
+		for y := range h {
 			sRow := src[y*srcStride : y*srcStride+w*4]
 			y4 := y * 4
-			for x := 0; x < w; x++ {
+			for x := range w {
 				si := x * 4
 				di := (w-1-x)*dstStride + y4
 				dst[di] = sRow[si]
@@ -455,10 +455,10 @@ func orientYCbCr(src *image.YCbCr, orientation int) *image.YCbCr {
 
 	switch orientation {
 	case 2: // Flip horizontal: sx = w-1-dx, sy = dy
-		for dcy := 0; dcy < dstCH; dcy++ {
+		for dcy := range dstCH {
 			sy := minY + (dcy << dstYShift)
 			dRow := dcy * dstCW
-			for dcx := 0; dcx < dstCW; dcx++ {
+			for dcx := range dstCW {
 				sx := minX + (w - 1 - (dcx << dstXShift))
 				si := src.COffset(sx, sy)
 				dst.Cb[dRow+dcx] = src.Cb[si]
@@ -466,10 +466,10 @@ func orientYCbCr(src *image.YCbCr, orientation int) *image.YCbCr {
 			}
 		}
 	case 3: // Rotate 180: sx = w-1-dx, sy = h-1-dy
-		for dcy := 0; dcy < dstCH; dcy++ {
+		for dcy := range dstCH {
 			sy := minY + (h - 1 - (dcy << dstYShift))
 			dRow := dcy * dstCW
-			for dcx := 0; dcx < dstCW; dcx++ {
+			for dcx := range dstCW {
 				sx := minX + (w - 1 - (dcx << dstXShift))
 				si := src.COffset(sx, sy)
 				dst.Cb[dRow+dcx] = src.Cb[si]
@@ -477,10 +477,10 @@ func orientYCbCr(src *image.YCbCr, orientation int) *image.YCbCr {
 			}
 		}
 	case 4: // Flip vertical: sx = dx, sy = h-1-dy
-		for dcy := 0; dcy < dstCH; dcy++ {
+		for dcy := range dstCH {
 			sy := minY + (h - 1 - (dcy << dstYShift))
 			dRow := dcy * dstCW
-			for dcx := 0; dcx < dstCW; dcx++ {
+			for dcx := range dstCW {
 				sx := minX + (dcx << dstXShift)
 				si := src.COffset(sx, sy)
 				dst.Cb[dRow+dcx] = src.Cb[si]
@@ -488,10 +488,10 @@ func orientYCbCr(src *image.YCbCr, orientation int) *image.YCbCr {
 			}
 		}
 	case 5: // Transpose: sx = dy, sy = dx
-		for dcy := 0; dcy < dstCH; dcy++ {
+		for dcy := range dstCH {
 			sx := minX + (dcy << dstYShift)
 			dRow := dcy * dstCW
-			for dcx := 0; dcx < dstCW; dcx++ {
+			for dcx := range dstCW {
 				sy := minY + (dcx << dstXShift)
 				si := src.COffset(sx, sy)
 				dst.Cb[dRow+dcx] = src.Cb[si]
@@ -499,10 +499,10 @@ func orientYCbCr(src *image.YCbCr, orientation int) *image.YCbCr {
 			}
 		}
 	case 6: // Rotate 90 CW: sx = dy, sy = h-1-dx
-		for dcy := 0; dcy < dstCH; dcy++ {
+		for dcy := range dstCH {
 			sx := minX + (dcy << dstYShift)
 			dRow := dcy * dstCW
-			for dcx := 0; dcx < dstCW; dcx++ {
+			for dcx := range dstCW {
 				sy := minY + (h - 1 - (dcx << dstXShift))
 				si := src.COffset(sx, sy)
 				dst.Cb[dRow+dcx] = src.Cb[si]
@@ -510,10 +510,10 @@ func orientYCbCr(src *image.YCbCr, orientation int) *image.YCbCr {
 			}
 		}
 	case 7: // Transverse: sx = w-1-dy, sy = h-1-dx
-		for dcy := 0; dcy < dstCH; dcy++ {
+		for dcy := range dstCH {
 			sx := minX + (w - 1 - (dcy << dstYShift))
 			dRow := dcy * dstCW
-			for dcx := 0; dcx < dstCW; dcx++ {
+			for dcx := range dstCW {
 				sy := minY + (h - 1 - (dcx << dstXShift))
 				si := src.COffset(sx, sy)
 				dst.Cb[dRow+dcx] = src.Cb[si]
@@ -521,10 +521,10 @@ func orientYCbCr(src *image.YCbCr, orientation int) *image.YCbCr {
 			}
 		}
 	case 8: // Rotate 270 CW (90 CCW): sx = w-1-dy, sy = dx
-		for dcy := 0; dcy < dstCH; dcy++ {
+		for dcy := range dstCH {
 			sx := minX + (w - 1 - (dcy << dstYShift))
 			dRow := dcy * dstCW
-			for dcx := 0; dcx < dstCW; dcx++ {
+			for dcx := range dstCW {
 				sy := minY + (dcx << dstXShift)
 				si := src.COffset(sx, sy)
 				dst.Cb[dRow+dcx] = src.Cb[si]

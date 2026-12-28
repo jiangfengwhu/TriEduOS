@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/xml"
 	"fmt"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 	"io"
 	"regexp"
 	"slices"
@@ -101,14 +102,6 @@ func BuildSummaryFromChunks(chunks []PreparsedChunkInput, maxLen int) string {
 	return strings.TrimSpace(string(runes[:maxLen])) + "…"
 }
 
-func truncateRunes(s string, maxLen int) string {
-	r := []rune(s)
-	if len(r) <= maxLen {
-		return s
-	}
-	return string(r[:maxLen])
-}
-
 func extractXMLTagTexts(data []byte, targetLocalNames map[string]struct{}) []string {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	texts := make([]string, 0)
@@ -194,7 +187,7 @@ func ParsePlainTextBytes(data []byte, filename string) ParsedDocumentOutput {
 			return
 		}
 		outline = append(outline, DocumentOutlineItem{
-			Title:      truncateRunes(currentHeading, 100),
+			Title:      textutil.TruncateRunes(currentHeading, 100),
 			PageNumber: sectionIdx,
 			Level:      0,
 		})
@@ -294,7 +287,7 @@ func ParseDocxBytes(data []byte) (ParsedDocumentOutput, error) {
 		if len(buf) == 0 {
 			return
 		}
-		heading := truncateRunes(buf[0], 80)
+		heading := textutil.TruncateRunes(buf[0], 80)
 		content := strings.Join(buf, "\n")
 		outline = append(outline, DocumentOutlineItem{Title: heading, PageNumber: chunkIdx, Level: 0})
 		chunks = append(chunks, PreparsedChunkInput{PageNumber: chunkIdx, Heading: heading, Content: content})
@@ -374,7 +367,7 @@ func ParsePptxBytes(data []byte) (ParsedDocumentOutput, error) {
 		notesText := notesBySlide[s.num]
 		heading := fmt.Sprintf("幻灯片 %d", s.num)
 		if len(texts) > 0 && strings.TrimSpace(texts[0]) != "" {
-			heading = truncateRunes(strings.TrimSpace(texts[0]), 80)
+			heading = textutil.TruncateRunes(strings.TrimSpace(texts[0]), 80)
 		}
 		outline = append(outline, DocumentOutlineItem{Title: heading, PageNumber: s.num, Level: 0})
 		if slideText != "" || notesText != "" {
@@ -465,7 +458,7 @@ func ParseImageBytes(data []byte, filename, mimeType string) (ParsedDocumentOutp
 		IsScanned:    true,
 		ScannedPages: []int{1},
 		Outline: []DocumentOutlineItem{
-			{Title: truncateRunes(title, 100), PageNumber: 1, Level: 0},
+			{Title: textutil.TruncateRunes(title, 100), PageNumber: 1, Level: 0},
 		},
 		Chunks:      []PreparsedChunkInput{},
 		SummaryText: "",
@@ -506,7 +499,7 @@ func ParseDocumentBytes(data []byte, filename, mimeType string) (ParsedDocumentO
 			}
 			heading := fmt.Sprintf("%s · 第 %d 页", filename, pg.PageNumber)
 			outline = append(outline, DocumentOutlineItem{
-				Title:      truncateRunes(heading, 100),
+				Title:      textutil.TruncateRunes(heading, 100),
 				PageNumber: pg.PageNumber,
 				Level:      0,
 			})

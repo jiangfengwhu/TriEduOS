@@ -16,6 +16,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 type classStudentPasswordStore interface {
@@ -853,22 +854,6 @@ func normalizeStudyGroupTier(raw string) (string, bool) {
 	}
 }
 
-func dedupeTrimmedIDs(ids []string) []string {
-	out := make([]string, 0, len(ids))
-	seen := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		trimmed := strings.TrimSpace(id)
-		if trimmed == "" {
-			continue
-		}
-		if _, ok := seen[trimmed]; !ok {
-			seen[trimmed] = struct{}{}
-			out = append(out, trimmed)
-		}
-	}
-	return out
-}
-
 func (s *ClassService) ListClassStudyGroups(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.ClassStudyGroup, error) {
 	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
 		return nil, err
@@ -889,7 +874,7 @@ func (s *ClassService) CreateClassStudyGroup(ctx context.Context, user *auth.Aut
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "Invalid study group tier; must be foundation, standard, challenge, or custom")
 	}
 	desc := strings.TrimSpace(input.Description)
-	studentIDs := dedupeTrimmedIDs(input.StudentIDs)
+	studentIDs := textutil.DedupeTrimmedStrings(input.StudentIDs)
 	if len(studentIDs) > 0 {
 		invalid, err := s.classRepo.FindInvalidClassStudentIDs(ctx, classID, studentIDs)
 		if err != nil {
@@ -935,7 +920,7 @@ func (s *ClassService) UpdateClassStudyGroup(ctx context.Context, user *auth.Aut
 	desc := strings.TrimSpace(input.Description)
 	studentIDs := existing.StudentIDs
 	if input.StudentIDs != nil {
-		studentIDs = dedupeTrimmedIDs(input.StudentIDs)
+		studentIDs = textutil.DedupeTrimmedStrings(input.StudentIDs)
 		if len(studentIDs) > 0 {
 			invalid, err := s.classRepo.FindInvalidClassStudentIDs(ctx, classID, studentIDs)
 			if err != nil {

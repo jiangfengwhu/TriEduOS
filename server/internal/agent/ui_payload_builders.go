@@ -11,6 +11,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/subjecttool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 const (
@@ -555,7 +556,7 @@ func BuildKnowledgeGraphMiniPayload(
 		actions = append(actions,
 			ResultCardAction{
 				ID:      "kg-generate-practice",
-				Label:   fmt.Sprintf("一键练题：%s", truncateRunes(targetWeak.nameZh, 12)),
+				Label:   fmt.Sprintf("一键练题：%s", textutil.TruncateRunes(targetWeak.nameZh, 12)),
 				Kind:    "invoke_tool",
 				Variant: "primary",
 				Payload: map[string]any{
@@ -654,7 +655,7 @@ func BuildApprovalAndReminderPayload(
 			"leaveType":   lv.LeaveType,
 			"startDate":   lv.StartDate,
 			"endDate":     lv.EndDate,
-			"reason":      truncateRunes(lv.Reason, 120),
+			"reason":      textutil.TruncateRunes(lv.Reason, 120),
 			"status":      lv.Status,
 		}
 		if lv.Status == "pending" {
@@ -956,7 +957,7 @@ func BuildPracticeAndMistakePayload(
 			if qID == "" {
 				qID = fmt.Sprintf("q_%d", idx+1)
 			}
-			promptText := truncateRunes(mapStr(q, "prompt"), 1200)
+			promptText := textutil.TruncateRunes(mapStr(q, "prompt"), 1200)
 			qType := mapStr(q, "type")
 			if qType == "" {
 				qType = "choice"
@@ -969,7 +970,7 @@ func BuildPracticeAndMistakePayload(
 			if rawOpts, ok := toAnySlice(q["options"]); ok {
 				for _, ro := range rawOpts {
 					if s, ok := ro.(string); ok && strings.TrimSpace(s) != "" {
-						options = append(options, truncateRunes(strings.TrimSpace(s), 240))
+						options = append(options, textutil.TruncateRunes(strings.TrimSpace(s), 240))
 					}
 				}
 			}
@@ -980,9 +981,9 @@ func BuildPracticeAndMistakePayload(
 				"type":            qType,
 				"points":          points,
 				"options":         options,
-				"hint":            truncateRunes(mapStr(q, "hint"), 400),
-				"referenceAnswer": truncateRunes(mapStr(q, "referenceAnswer"), 400),
-				"explanation":     truncateRunes(mapStr(q, "explanation"), 800),
+				"hint":            textutil.TruncateRunes(mapStr(q, "hint"), 400),
+				"referenceAnswer": textutil.TruncateRunes(mapStr(q, "referenceAnswer"), 400),
+				"explanation":     textutil.TruncateRunes(mapStr(q, "explanation"), 800),
 			}
 			entry["addMistakeAction"] = ResultCardAction{
 				ID:      "add-mistake-" + qID,
@@ -995,7 +996,7 @@ func BuildPracticeAndMistakePayload(
 						"subject":        fallbackText(subject, "学科练习"),
 						"knowledgePoint": fallbackText(knowledgePoint, "薄弱知识点"),
 						"questionText":   promptText,
-						"correctAnswer":  truncateRunes(mapStr(q, "referenceAnswer"), 400),
+						"correctAnswer":  textutil.TruncateRunes(mapStr(q, "referenceAnswer"), 400),
 					},
 				},
 			}
@@ -1102,10 +1103,10 @@ func BuildPracticeAndMistakePayload(
 				"id":             mID,
 				"subject":        subj,
 				"knowledgePoint": kp,
-				"questionText":   truncateRunes(mapStr(m, "questionText"), 1000),
-				"studentAnswer":  truncateRunes(mapStr(m, "studentAnswer"), 400),
-				"correctAnswer":  truncateRunes(mapStr(m, "correctAnswer"), 600),
-				"errorReason":    truncateRunes(mapStr(m, "errorReason"), 400),
+				"questionText":   textutil.TruncateRunes(mapStr(m, "questionText"), 1000),
+				"studentAnswer":  textutil.TruncateRunes(mapStr(m, "studentAnswer"), 400),
+				"correctAnswer":  textutil.TruncateRunes(mapStr(m, "correctAnswer"), 600),
+				"errorReason":    textutil.TruncateRunes(mapStr(m, "errorReason"), 400),
 				"masteryStatus":  mapStr(m, "masteryStatus"),
 				"difficulty":     mapStr(m, "difficulty"),
 				"dueAt":          dueAt,
@@ -1127,7 +1128,7 @@ func BuildPracticeAndMistakePayload(
 			chips = append(chips,
 				ResultCardFollowUpChip{
 					ID:     "mistake-practice-chip",
-					Label:  fmt.Sprintf("针对「%s」生成变式题", truncateRunes(firstKP, 12)),
+					Label:  fmt.Sprintf("针对「%s」生成变式题", textutil.TruncateRunes(firstKP, 12)),
 					Prompt: fmt.Sprintf("请针对我的到期错题知识点「%s」（%s）生成 3 道变式巩固练习题。", firstKP, fallbackText(firstSubject, "数学")),
 				},
 				ResultCardFollowUpChip{
@@ -1197,10 +1198,10 @@ func BuildAssignmentGradingPayload(
 		if aiScore, ok := toFloat64(s["aiSuggestedScore"]); ok {
 			entry["aiSuggestedScore"] = aiScore
 		}
-		if aiFb := truncateRunes(mapStr(s, "aiFeedback"), 400); aiFb != "" {
+		if aiFb := textutil.TruncateRunes(mapStr(s, "aiFeedback"), 400); aiFb != "" {
 			entry["aiFeedback"] = aiFb
 		}
-		if retReason := truncateRunes(mapStr(s, "returnReason"), 300); retReason != "" {
+		if retReason := textutil.TruncateRunes(mapStr(s, "returnReason"), 300); retReason != "" {
 			entry["returnReason"] = retReason
 		}
 
@@ -1212,7 +1213,7 @@ func BuildAssignmentGradingPayload(
 					"action":       "grade",
 					"score":        aiScore,
 				}
-				if aiFb := truncateRunes(mapStr(s, "aiFeedback"), 400); aiFb != "" {
+				if aiFb := textutil.TruncateRunes(mapStr(s, "aiFeedback"), 400); aiFb != "" {
 					gradeArgs["feedback"] = aiFb
 				}
 				subActions = append(subActions, ResultCardAction{
@@ -1351,7 +1352,7 @@ func BuildStudentProfile360Payload(
 		}
 		recentScores = append(recentScores, map[string]any{
 			"assignmentId": mapStr(m, "assignmentId"),
-			"titleZh":      truncateRunes(fallbackText(mapStr(m, "titleZh"), mapStr(m, "title")), 64),
+			"titleZh":      textutil.TruncateRunes(fallbackText(mapStr(m, "titleZh"), mapStr(m, "title")), 64),
 			"score":        m["score"],
 			"maxScore":     m["maxScore"],
 			"classAverage": m["classAverage"],
@@ -1393,7 +1394,7 @@ func BuildStudentProfile360Payload(
 			"id":             mapStr(m, "id"),
 			"subject":        mapStr(m, "subject"),
 			"knowledgePoint": mapStr(m, "knowledgePoint"),
-			"questionText":   truncateRunes(mapStr(m, "questionText"), 80),
+			"questionText":   textutil.TruncateRunes(mapStr(m, "questionText"), 80),
 			"masteryStatus":  mapStr(m, "masteryStatus"),
 		})
 	}
@@ -1547,7 +1548,7 @@ func BuildQuestionAnalyticsPayload(
 		if q.ScoreRate != nil && *q.ScoreRate < 60 {
 			lowScoreCount++
 			if len(difficultPoints) < 6 {
-				difficultPoints = append(difficultPoints, fmt.Sprintf("第%d题（%.0f%%）：%s", q.Index, *q.ScoreRate, truncateRunes(q.Prompt, 40)))
+				difficultPoints = append(difficultPoints, fmt.Sprintf("第%d题（%.0f%%）：%s", q.Index, *q.ScoreRate, textutil.TruncateRunes(q.Prompt, 40)))
 			}
 		}
 		if i >= maxPayloadQuestionAnalytics {
@@ -1558,7 +1559,7 @@ func BuildQuestionAnalyticsPayload(
 			"questionId":       q.QuestionID,
 			"index":            q.Index,
 			"type":             q.Type,
-			"prompt":           truncateRunes(q.Prompt, 96),
+			"prompt":           textutil.TruncateRunes(q.Prompt, 96),
 			"answeredCount":    q.AnsweredCount,
 			"totalSubmissions": q.TotalSubmissions,
 		}
@@ -1701,7 +1702,7 @@ func BuildQuestionBankPayload(
 			"subjectCode":     q.SubjectCode,
 			"questionType":    q.QuestionType,
 			"difficulty":      q.Difficulty,
-			"prompt":          truncateRunes(q.Prompt, 120),
+			"prompt":          textutil.TruncateRunes(q.Prompt, 120),
 			"knowledgePoints": kps,
 			"usageCount":      q.UsageCount,
 			"gradeLevel":      q.GradeLevel,
@@ -1916,7 +1917,7 @@ func BuildBehaviorPraisePayload(
 			"delta":       l.Delta,
 			"teacherName": fallbackText(strings.TrimSpace(l.TeacherName), "任课教师"),
 			"className":   strings.TrimSpace(l.ClassName),
-			"comment":     truncateRunes(strings.TrimSpace(l.Comment), 120),
+			"comment":     textutil.TruncateRunes(strings.TrimSpace(l.Comment), 120),
 			"createdAt":   l.CreatedAt,
 		})
 	}
@@ -2017,7 +2018,7 @@ func BuildTimetableOverridesPayload(
 			"subject":      strings.TrimSpace(ov.Subject),
 			"teacherName":  strings.TrimSpace(ov.TeacherName),
 			"room":         strings.TrimSpace(ov.Room),
-			"reason":       truncateRunes(strings.TrimSpace(ov.Reason), 100),
+			"reason":       textutil.TruncateRunes(strings.TrimSpace(ov.Reason), 100),
 		})
 	}
 

@@ -413,8 +413,8 @@ func TestPlanCSVGradebookWrites_RulesAndDuplicates(t *testing.T) {
 	// Case 1: overwriteGraded=false, overwriteExcused=false, duplicate new cells + excused + mixed release policies
 	updates := []CSVParsedCellUpdate{
 		{AssignmentID: "asg_imm", StudentID: "stu_online", Status: "graded", Score: &s90},
-		{AssignmentID: "asg_imm", StudentID: "stu_graded", Status: "graded", Score: &s95},    // skipped (overwriteGraded=false)
-		{AssignmentID: "asg_imm", StudentID: "stu_excused", Status: "graded", Score: &s80},   // skipped (overwriteExcused=false)
+		{AssignmentID: "asg_imm", StudentID: "stu_graded", Status: "graded", Score: &s95},     // skipped (overwriteGraded=false)
+		{AssignmentID: "asg_imm", StudentID: "stu_excused", Status: "graded", Score: &s80},    // skipped (overwriteExcused=false)
 		{AssignmentID: "asg_manual", StudentID: "stu_new_dup", Status: "graded", Score: &s80}, // applied (draft)
 		{AssignmentID: "asg_manual", StudentID: "stu_new_dup", Status: "graded", Score: &s95}, // skipped (duplicate + overwriteGraded=false)
 		{AssignmentID: "asg_manual", StudentID: "stu_new_ex", Status: "excused", Score: nil},  // applied (excused)
@@ -495,7 +495,8 @@ func (tr *gradebookTxQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Co
 	return ctx
 }
 
-func (tr *gradebookTxQueryTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {}
+func (tr *gradebookTxQueryTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+}
 
 func (tr *gradebookTxQueryTracer) Reset() {
 	tr.mu.Lock()
@@ -1075,8 +1076,7 @@ func TestGradebookBatchConcurrency_NoDeadlock_PGIntegration(t *testing.T) {
 	close(errCh)
 
 	for err := range errCh {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && (pgErr.Code == "40P01" || pgErr.Code == "23505") {
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && (pgErr.Code == "40P01" || pgErr.Code == "23505") {
 			t.Fatalf("unexpected PostgreSQL deadlock/unique conflict (%s): %v", pgErr.Code, err)
 		}
 		t.Fatalf("concurrent batch gradebook operation failed: %v", err)

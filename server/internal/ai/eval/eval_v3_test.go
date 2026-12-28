@@ -75,7 +75,7 @@ func TestRotatingStratifiedSampling_TraversesFullDatasetAndPrioritizesHighRisk(t
 	// 1. Rotating offsets across consecutive runs must traverse 100% of golden samples.
 	covered := make(map[string]bool, 70)
 	var totalDataset int
-	for offset := 0; offset < 15; offset++ {
+	for offset := range 15 {
 		report, err := Run(ctx, RunOptions{
 			Mode:                         ModeOffline,
 			MaxSamples:                   16,

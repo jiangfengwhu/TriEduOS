@@ -302,12 +302,10 @@ func TestReadBoundedValidated_ConcurrentOversizedRequestsStayBounded(t *testing.
 	var wg sync.WaitGroup
 	errs := make(chan error, 20)
 	for range 20 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, err := ReadBoundedValidated(context.Background(), store, key, 1<<20, []string{"application/pdf"})
 			errs <- err
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)

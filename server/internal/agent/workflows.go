@@ -11,6 +11,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 type WorkflowTemplateType string
@@ -453,11 +454,11 @@ func (s *RuntimeService) CreateWorkflow(ctx context.Context, user *auth.AuthUser
 		}
 	}
 
-	name := truncateRunes(strings.TrimSpace(in.Name), 120)
+	name := textutil.TruncateRunes(strings.TrimSpace(in.Name), 120)
 	if name == "" {
 		name = tpl.TitleZh
 	}
-	customPrompt := truncateRunes(strings.TrimSpace(in.CustomPrompt), 1000)
+	customPrompt := textutil.TruncateRunes(strings.TrimSpace(in.CustomPrompt), 1000)
 
 	enabled := true
 	if in.Enabled != nil {
@@ -536,7 +537,7 @@ func (s *RuntimeService) UpdateWorkflow(ctx context.Context, user *auth.AuthUser
 
 	name := existing.Name
 	if in.Name != nil {
-		if trimmed := truncateRunes(strings.TrimSpace(*in.Name), 120); trimmed != "" {
+		if trimmed := textutil.TruncateRunes(strings.TrimSpace(*in.Name), 120); trimmed != "" {
 			name = trimmed
 		}
 	}
@@ -586,7 +587,7 @@ func (s *RuntimeService) UpdateWorkflow(ctx context.Context, user *auth.AuthUser
 
 	customPrompt := existing.CustomPrompt
 	if in.CustomPrompt != nil {
-		customPrompt = truncateRunes(strings.TrimSpace(*in.CustomPrompt), 1000)
+		customPrompt = textutil.TruncateRunes(strings.TrimSpace(*in.CustomPrompt), 1000)
 	}
 
 	enabled := existing.Enabled

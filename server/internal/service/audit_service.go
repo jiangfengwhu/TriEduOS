@@ -12,6 +12,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 // AuditRequestMeta carries HTTP request provenance through context.Context for audit persistence.
@@ -29,9 +30,9 @@ func WithAuditRequestMeta(ctx context.Context, meta AuditRequestMeta) context.Co
 		ctx = context.Background()
 	}
 	cleaned := AuditRequestMeta{
-		IPAddress: truncateAuditString(strings.TrimSpace(meta.IPAddress), 128),
-		UserAgent: truncateAuditString(strings.TrimSpace(meta.UserAgent), 512),
-		RequestID: truncateAuditString(strings.TrimSpace(meta.RequestID), 128),
+		IPAddress: textutil.TruncateRunes(strings.TrimSpace(meta.IPAddress), 128),
+		UserAgent: textutil.TruncateRunes(strings.TrimSpace(meta.UserAgent), 512),
+		RequestID: textutil.TruncateRunes(strings.TrimSpace(meta.RequestID), 128),
 	}
 	return context.WithValue(ctx, auditMetaContextKey{}, cleaned)
 }
@@ -149,9 +150,9 @@ func (s *AuditService) RecordTx(ctx context.Context, tx pgx.Tx, in AuditRecordIn
 		ResourceID:     strings.TrimSpace(in.ResourceID),
 		BeforeSnapshot: SanitizeAuditSnapshot(in.BeforeSnapshot),
 		AfterSnapshot:  SanitizeAuditSnapshot(in.AfterSnapshot),
-		IPAddress:      truncateAuditString(ipAddr, 128),
-		UserAgent:      truncateAuditString(userAgent, 512),
-		RequestID:      truncateAuditString(requestID, 128),
+		IPAddress:      textutil.TruncateRunes(ipAddr, 128),
+		UserAgent:      textutil.TruncateRunes(userAgent, 512),
+		RequestID:      textutil.TruncateRunes(requestID, 128),
 		CreatedAt:      s.now().UTC(),
 	}
 
@@ -331,12 +332,12 @@ func sanitizeAuditValue(v any, depth int) any {
 	case nil:
 		return nil
 	case string:
-		return truncateAuditString(val, 2048)
+		return textutil.TruncateRunes(val, 2048)
 	case *string:
 		if val == nil {
 			return nil
 		}
-		return truncateAuditString(*val, 2048)
+		return textutil.TruncateRunes(*val, 2048)
 	case map[string]any:
 		res := make(map[string]any, len(val))
 		for k, item := range val {
@@ -363,21 +364,10 @@ func sanitizeAuditValue(v any, depth int) any {
 	case []string:
 		res := make([]string, len(val))
 		for i, item := range val {
-			res[i] = truncateAuditString(item, 512)
+			res[i] = textutil.TruncateRunes(item, 512)
 		}
 		return res
 	default:
 		return val
 	}
-}
-
-func truncateAuditString(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
-	}
-	return string(runes[:maxRunes])
 }

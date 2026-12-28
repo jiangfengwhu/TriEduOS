@@ -198,8 +198,7 @@ func classifyQueryErrorType(err error) string {
 	if err == nil {
 		return ""
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr != nil {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr != nil {
 		if strings.TrimSpace(pgErr.Code) != "" {
 			return "pg_" + strings.TrimSpace(pgErr.Code)
 		}

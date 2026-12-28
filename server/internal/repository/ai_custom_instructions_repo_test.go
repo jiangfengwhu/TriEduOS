@@ -268,8 +268,7 @@ func TestAICustomInstructionsRepository_PGIntegration(t *testing.T) {
 			Title:    "重复命令",
 			Content:  "重复内容",
 		})
-		var appErr *apierror.AppError
-		if !errors.As(dupErr, &appErr) || appErr.Status != 409 {
+		if appErr, ok := errors.AsType[*apierror.AppError](dupErr); !ok || appErr.Status != 409 {
 			t.Fatalf("%s expected 409 conflict on duplicate command, got %v", tc.role, dupErr)
 		}
 

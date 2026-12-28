@@ -26,7 +26,7 @@ type fakeStaffMailer struct {
 	failNext   error
 }
 
-func (m *fakeStaffMailer) Provider() string  { return "mock" }
+func (m *fakeStaffMailer) Provider() string   { return "mock" }
 func (m *fakeStaffMailer) IsConfigured() bool { return m.configured }
 func (m *fakeStaffMailer) Send(_ context.Context, msg mail.Message) error {
 	m.mu.Lock()
@@ -71,9 +71,9 @@ type fakeStaffToken struct {
 }
 
 type fakeStaffUser struct {
-	summary   repository.StaffMemberSummary
-	cred      *auth.PasswordHashResult
-	sessions  int
+	summary  repository.StaffMemberSummary
+	cred     *auth.PasswordHashResult
+	sessions int
 }
 
 type fakeStaffCourse struct {
@@ -86,11 +86,11 @@ type fakeStaffCourse struct {
 }
 
 type fakeStaffClass struct {
-	id        string
-	schoolID  string
-	name      string
-	homeroom  string
-	collabs   map[string]string // teacherID -> role
+	id       string
+	schoolID string
+	name     string
+	homeroom string
+	collabs  map[string]string // teacherID -> role
 }
 
 type fakeStaffStore struct {
@@ -656,8 +656,8 @@ func assertStaffAPIErrorCode(t *testing.T, err error, wantCode string) {
 	if err == nil {
 		t.Fatalf("expected apierror %q, got nil", wantCode)
 	}
-	var ae *apierror.AppError
-	if !errors.As(err, &ae) {
+	ae, ok := errors.AsType[*apierror.AppError](err)
+	if !ok {
 		t.Fatalf("expected *apierror.AppError(%q), got %T: %v", wantCode, err, err)
 	}
 	if ae.Code != wantCode {
@@ -853,15 +853,15 @@ func TestStaffService_OffboardHandoverLastAdminAndTenantIsolation(t *testing.T) 
 	store.schools["sch_b"] = &repository.SchoolRecord{ID: "sch_b", Name: "B校", Code: "SCHB"}
 
 	store.users["adm_a"] = &fakeStaffUser{
-		summary: repository.StaffMemberSummary{ID: "adm_a", SchoolID: "sch_a", Email: "adm@a.edu", DisplayName: "A校管理员", Role: "admin", Status: "active"},
+		summary:  repository.StaffMemberSummary{ID: "adm_a", SchoolID: "sch_a", Email: "adm@a.edu", DisplayName: "A校管理员", Role: "admin", Status: "active"},
 		sessions: 1,
 	}
 	store.users["t_depart"] = &fakeStaffUser{
-		summary: repository.StaffMemberSummary{ID: "t_depart", SchoolID: "sch_a", Email: "depart@a.edu", DisplayName: "离职老师", Role: "teacher", Status: "active"},
+		summary:  repository.StaffMemberSummary{ID: "t_depart", SchoolID: "sch_a", Email: "depart@a.edu", DisplayName: "离职老师", Role: "teacher", Status: "active"},
 		sessions: 3,
 	}
 	store.users["t_succ"] = &fakeStaffUser{
-		summary: repository.StaffMemberSummary{ID: "t_succ", SchoolID: "sch_a", Email: "succ@a.edu", DisplayName: "接任老师", Role: "teacher", Status: "active"},
+		summary:  repository.StaffMemberSummary{ID: "t_succ", SchoolID: "sch_a", Email: "succ@a.edu", DisplayName: "接任老师", Role: "teacher", Status: "active"},
 		sessions: 1,
 	}
 	store.users["adm_b"] = &fakeStaffUser{

@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,7 +12,7 @@ import (
 	_ "image/png"
 	"log/slog"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -158,10 +159,7 @@ func (s *PaperScanService) SetOCRConfig(cfg PaperScanOCRConfig) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	if cfg.Concurrency > 0 {
-		c := cfg.Concurrency
-		if c > maxPaperScanOCRConcurrency {
-			c = maxPaperScanOCRConcurrency
-		}
+		c := min(cfg.Concurrency, maxPaperScanOCRConcurrency)
 		s.ocrConcurrency = c
 	}
 	if cfg.PageTimeout > 0 {
@@ -551,10 +549,10 @@ func (s *PaperScanService) UpdatePaperScanBatchPages(
 }
 
 type ConfirmPaperScanBatchResult struct {
-	Batch       repository.PaperScanBatchRecord       `json:"batch"`
-	Pages       []repository.PaperScanPageRecord      `json:"pages"`
-	Submissions []repository.ArchivedPaperSubmission  `json:"submissions"`
-	Summary     PaperScanMatchSummary                 `json:"summary"`
+	Batch       repository.PaperScanBatchRecord      `json:"batch"`
+	Pages       []repository.PaperScanPageRecord     `json:"pages"`
+	Submissions []repository.ArchivedPaperSubmission `json:"submissions"`
+	Summary     PaperScanMatchSummary                `json:"summary"`
 }
 
 func (s *PaperScanService) ConfirmPaperScanBatch(
@@ -1078,7 +1076,7 @@ func resizeImageProportional(src image.Image, maxEdge int) image.Image {
 			i11 := row1 + x1*4
 			di := dstRow + x*4
 
-			for c := 0; c < 4; c++ {
+			for c := range 4 {
 				v := float64(srcRGBA.Pix[i00+c])*w00 +
 					float64(srcRGBA.Pix[i10+c])*w10 +
 					float64(srcRGBA.Pix[i01+c])*w01 +
@@ -1341,11 +1339,8 @@ func MatchStudentFromOCRText(
 				detRunes := []rune(detectedName)
 				overlap := 0
 				for _, r := range nameRunes {
-					for _, dr := range detRunes {
-						if r == dr {
-							overlap++
-							break
-						}
+					if slices.Contains(detRunes, r) {
+						overlap++
 					}
 				}
 				if overlap >= 2 || (len(nameRunes) == 2 && overlap == 1 && len(detRunes) == 2) {
@@ -1355,8 +1350,8 @@ func MatchStudentFromOCRText(
 		}
 	}
 
-	sort.SliceStable(candidates, func(i, j int) bool {
-		return candidates[i].Confidence > candidates[j].Confidence
+	slices.SortStableFunc(candidates, func(a, b repository.PaperScanCandidate) int {
+		return cmp.Compare(b.Confidence, a.Confidence)
 	})
 	if len(candidates) > 5 {
 		candidates = candidates[:5]

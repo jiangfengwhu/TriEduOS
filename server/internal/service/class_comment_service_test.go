@@ -6,6 +6,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 func TestValidateCommentBody(t *testing.T) {
@@ -57,11 +58,11 @@ func TestCanDeleteClassComment(t *testing.T) {
 }
 
 func TestTruncateCommentPreview(t *testing.T) {
-	short := truncateCommentPreview("短评语", 10)
+	short := textutil.TruncateRunesAppendEllipsis(strings.TrimSpace("短评语"), 10)
 	if short != "短评语" {
 		t.Fatalf("expected short string unchanged, got %q", short)
 	}
-	long := truncateCommentPreview(strings.Repeat("字", 80), 60)
+	long := textutil.TruncateRunesAppendEllipsis(strings.TrimSpace(strings.Repeat("字", 80)), 60)
 	if len([]rune(long)) != 61 || !strings.HasSuffix(long, "…") {
 		t.Fatalf("expected 60 runes + ellipsis, got %q", long)
 	}

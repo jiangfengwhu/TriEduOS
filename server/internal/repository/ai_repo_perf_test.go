@@ -7,10 +7,12 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 func TestDedupeTrimmedStrings_PreservesOrderAndDeduplicates(t *testing.T) {
-	got := dedupeTrimmedStrings([]string{"  doc_b ", "", "doc_a", "doc_b", "   ", "doc_c", "doc_a "})
+	got := textutil.DedupeTrimmedStrings([]string{"  doc_b ", "", "doc_a", "doc_b", "   ", "doc_c", "doc_a "})
 	want := []string{"doc_b", "doc_a", "doc_c"}
 	if len(got) != len(want) {
 		t.Fatalf("expected %v, got %v", want, got)

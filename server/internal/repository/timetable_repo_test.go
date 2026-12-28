@@ -83,8 +83,7 @@ func TestTimetableRepository_ListDateOverridesByClasses_NilPoolError(t *testing.
 		if err == nil {
 			t.Fatalf("expected DB_UNAVAILABLE error for nil pool, got nil (list=%v)", list)
 		}
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Code != "DB_UNAVAILABLE" {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Code != "DB_UNAVAILABLE" {
 			t.Fatalf("expected apierror DB_UNAVAILABLE, got %T: %v", err, err)
 		}
 	}

@@ -19,7 +19,7 @@ func (f fakeRowScanner) Scan(dest ...any) error {
 	}
 	for i, d := range dest {
 		dv := reflect.ValueOf(d)
-		if dv.Kind() != reflect.Ptr || dv.IsNil() {
+		if dv.Kind() != reflect.Pointer || dv.IsNil() {
 			return fmt.Errorf("fakeRowScanner: dest[%d] is not a non-nil pointer (%T)", i, d)
 		}
 		target := dv.Elem()

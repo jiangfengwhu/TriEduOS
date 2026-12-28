@@ -69,10 +69,7 @@ func (h *ClassCommentHandler) commentRateLimitMiddleware() gin.HandlerFunc {
 		}
 		allowed, retryAfter := h.postLimiter.Allow(key)
 		if !allowed {
-			sec := int(retryAfter.Seconds())
-			if sec < 1 {
-				sec = 1
-			}
+			sec := max(int(retryAfter.Seconds()), 1)
 			c.Header("Retry-After", strconv.Itoa(sec))
 			h.writeError(c, apierror.TooManyRequests("RATE_LIMITED", "发帖过于频繁，请稍后再试"))
 			c.Abort()

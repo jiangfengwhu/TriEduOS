@@ -23,8 +23,8 @@ func buildJPEGWithExifOrientationAndGPS(t *testing.T, w, h, orientation int) []b
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	// Paint left half red and right half blue (8x8 MCU-aligned to avoid JPEG 4:2:0 chroma bleed).
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			if x < w/2 {
 				img.Set(x, y, color.RGBA{R: 230, G: 20, B: 20, A: 255})
 			} else {
@@ -388,8 +388,8 @@ func TestStripJPEGMetadata_LosslessFastPathAndAllMetadataRemoved(t *testing.T) {
 
 func TestStripPNGMetadata_KeepsSafeDisplayChunksAndStripsAllMetadata(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 16, 12))
-	for y := 0; y < 12; y++ {
-		for x := 0; x < 16; x++ {
+	for y := range 12 {
+		for x := range 16 {
 			img.SetNRGBA(x, y, color.NRGBA{R: uint8(x * 15), G: uint8(y * 20), B: 90, A: 255})
 		}
 	}
@@ -449,8 +449,8 @@ func TestStripPNGMetadata_KeepsSafeDisplayChunksAndStripsAllMetadata(t *testing.
 	if decoded.Bounds().Dx() != 16 || decoded.Bounds().Dy() != 12 {
 		t.Fatalf("expected 16x12 PNG, got %v", decoded.Bounds())
 	}
-	for y := 0; y < 12; y++ {
-		for x := 0; x < 16; x++ {
+	for y := range 12 {
+		for x := range 16 {
 			r1, g1, b1, a1 := decoded.At(x, y).RGBA()
 			r2, g2, b2, a2 := img.At(x, y).RGBA()
 			if r1 != r2 || g1 != g2 || b1 != b2 || a1 != a2 {
@@ -550,8 +550,8 @@ func TestApplyExifOrientation_AllOrientationsAndConcreteTypes(t *testing.T) {
 		gray := image.NewGray(image.Rect(0, 0, w, h))
 		nrgba := image.NewNRGBA(image.Rect(0, 0, w, h))
 		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
-		for y := 0; y < h; y++ {
-			for x := 0; x < w; x++ {
+		for y := range h {
+			for x := range w {
 				v := uint8((y*w + x) & 0xFF)
 				gray.SetGray(x, y, color.Gray{Y: v})
 				nrgba.SetNRGBA(x, y, color.NRGBA{R: v, G: uint8(x * 17), B: uint8(y * 23), A: 200})
@@ -573,8 +573,8 @@ func TestApplyExifOrientation_AllOrientationsAndConcreteTypes(t *testing.T) {
 				t.Fatalf("orient=%d: expected *image.RGBA, got %T", orient, outRGBA)
 			}
 
-			for y := 0; y < h; y++ {
-				for x := 0; x < w; x++ {
+			for y := range h {
+				for x := range w {
 					dx, dy := referenceOrientPixel(w, h, x, y, orient)
 					if outGray.At(dx, dy) != gray.At(x, y) {
 						t.Fatalf("Gray orient=%d mismatch at (%d,%d)->(%d,%d)", orient, x, y, dx, dy)
@@ -703,4 +703,3 @@ func TestSanitizeImageDataURL_HandlesEmbeddedCRLF(t *testing.T) {
 		t.Fatal("cleaned data URL should not contain CR/LF")
 	}
 }
-

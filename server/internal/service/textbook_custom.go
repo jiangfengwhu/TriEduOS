@@ -12,6 +12,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 type CreateCustomTextbookInput struct {
@@ -133,7 +134,7 @@ func (s *TextbookService) CreateCustomTextbook(
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "titleZh is required")
 	}
 	if utf8.RuneCountInString(titleZh) > 120 {
-		titleZh = truncateRunes(titleZh, 120)
+		titleZh = textutil.TruncateRunes(titleZh, 120)
 	}
 
 	grade := in.GradeLevel
@@ -393,7 +394,7 @@ func normalizeChapterDraftInputs(textbookID string, drafts []ChapterDraftInput) 
 			continue
 		}
 		if utf8.RuneCountInString(titleZh) > 120 {
-			titleZh = truncateRunes(titleZh, 120)
+			titleZh = textutil.TruncateRunes(titleZh, 120)
 		}
 		id := strings.TrimSpace(d.ID)
 		if id == "" {
@@ -523,7 +524,7 @@ func ExtractOutlineHeuristicFromChunks(chunks []PreparsedChunkInput, fallbackTit
 			break
 		}
 		text := ch.Heading + "\n" + ch.Content
-		for _, rawLine := range strings.Split(text, "\n") {
+		for rawLine := range strings.SplitSeq(text, "\n") {
 			line := strings.TrimSpace(rawLine)
 			if line == "" {
 				continue
@@ -564,7 +565,7 @@ func ExtractOutlineHeuristicFromChunks(chunks []PreparsedChunkInput, fallbackTit
 			}
 			seen[norm] = struct{}{}
 			outline = append(outline, DocumentOutlineItem{
-				Title:      truncateRunes(title, 100),
+				Title:      textutil.TruncateRunes(title, 100),
 				PageNumber: targetPage,
 				Level:      level,
 			})
@@ -583,7 +584,7 @@ func ExtractOutlineHeuristicFromChunks(chunks []PreparsedChunkInput, fallbackTit
 			title = "全书正文"
 		}
 		outline = append(outline, DocumentOutlineItem{
-			Title:      truncateRunes(title, 100),
+			Title:      textutil.TruncateRunes(title, 100),
 			PageNumber: 1,
 			Level:      0,
 		})
@@ -637,7 +638,7 @@ func NormalizeOutlineToChapters(textbookID string, outline []DocumentOutlineItem
 		}
 		code, titleZh := splitChapterCodeAndTitle(rawTitle)
 		if utf8.RuneCountInString(titleZh) > 120 {
-			titleZh = truncateRunes(titleZh, 120)
+			titleZh = textutil.TruncateRunes(titleZh, 120)
 		}
 
 		nodeType := "unit"

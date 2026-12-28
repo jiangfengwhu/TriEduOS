@@ -160,8 +160,7 @@ func TestAIService_GenerateSubmissionAIGrade_AttachmentPreprocessingAndErrorIsol
 		if err == nil {
 			t.Fatalf("expected HTTP 503 error on storage failure")
 		}
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusServiceUnavailable || appErr.Code != "STORAGE_UNAVAILABLE" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusServiceUnavailable || appErr.Code != "STORAGE_UNAVAILABLE" {
 			t.Fatalf("expected 503 STORAGE_UNAVAILABLE AppError, got %T: %v", err, err)
 		}
 		if saveCalled {
@@ -195,8 +194,7 @@ func TestAIService_GenerateSubmissionAIGrade_AttachmentPreprocessingAndErrorIsol
 				if err == nil {
 					t.Fatalf("expected HTTP 404 NOT_FOUND error when attachment is missing")
 				}
-				var appErr *apierror.AppError
-				if !errors.As(err, &appErr) || appErr.Status != http.StatusNotFound || appErr.Code != "NOT_FOUND" {
+				if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusNotFound || appErr.Code != "NOT_FOUND" {
 					t.Fatalf("expected 404 NOT_FOUND AppError, got %T: %v", err, err)
 				}
 				if saveCalled {
@@ -288,8 +286,7 @@ func TestAIService_GenerateSubmissionAIGrade_AttachmentPreprocessingAndErrorIsol
 		if err == nil {
 			t.Fatalf("expected HTTP 422 SCANNED_PDF_NEEDS_IMAGE error on scanned PDF with no text layer")
 		}
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "SCANNED_PDF_NEEDS_IMAGE" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "SCANNED_PDF_NEEDS_IMAGE" {
 			t.Fatalf("expected 422 SCANNED_PDF_NEEDS_IMAGE AppError, got %T: %v", err, err)
 		}
 		if saveCalled {
@@ -313,8 +310,7 @@ func TestAIService_GenerateSubmissionAIGrade_AttachmentPreprocessingAndErrorIsol
 		if err == nil {
 			t.Fatalf("expected HTTP 422 DOCUMENT_PARSE_FAILED error on corrupted DOCX")
 		}
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "DOCUMENT_PARSE_FAILED" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "DOCUMENT_PARSE_FAILED" {
 			t.Fatalf("expected 422 DOCUMENT_PARSE_FAILED AppError, got %T: %v", err, err)
 		}
 		if saveCalled {
@@ -371,8 +367,7 @@ func TestAIService_GenerateSubmissionAIGrade_AttachmentPreprocessingAndErrorIsol
 		if err == nil {
 			t.Fatalf("expected HTTP 502 VISION_REQUEST_FAILED error when vision model fails")
 		}
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusBadGateway || appErr.Code != "VISION_REQUEST_FAILED" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusBadGateway || appErr.Code != "VISION_REQUEST_FAILED" {
 			t.Fatalf("expected 502 VISION_REQUEST_FAILED AppError, got %T: %v", err, err)
 		}
 		if saveCalled {
@@ -415,8 +410,7 @@ func TestAIService_GenerateSubmissionAIGrade_AttachmentPreprocessingAndErrorIsol
 		}, &saveCalled)
 
 		_, err := svc.GenerateSubmissionAIGrade(context.Background(), teacher, "sub_1", ai.RequestProviderConfig{})
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest || appErr.Code != "IMAGE_TOO_LARGE" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusBadRequest || appErr.Code != "IMAGE_TOO_LARGE" {
 			t.Fatalf("expected 400 IMAGE_TOO_LARGE, got %T: %v", err, err)
 		}
 		if openCalled {
@@ -446,8 +440,7 @@ func TestAIService_GenerateSubmissionAIGrade_AttachmentPreprocessingAndErrorIsol
 		}, &saveCalled)
 
 		_, err := svc.GenerateSubmissionAIGrade(context.Background(), teacher, "sub_1", ai.RequestProviderConfig{})
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "FILE_TOO_LARGE" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "FILE_TOO_LARGE" {
 			t.Fatalf("expected 422 FILE_TOO_LARGE, got %T: %v", err, err)
 		}
 		if openCalled {
@@ -477,8 +470,7 @@ func TestAIService_GenerateSubmissionAIGrade_AttachmentPreprocessingAndErrorIsol
 		}, &saveCalled)
 
 		_, err := svc.GenerateSubmissionAIGrade(context.Background(), teacher, "sub_1", ai.RequestProviderConfig{})
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "DOCUMENT_PARSE_FAILED" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "DOCUMENT_PARSE_FAILED" {
 			t.Fatalf("expected 422 DOCUMENT_PARSE_FAILED, got %T: %v", err, err)
 		}
 		if openCalled {
@@ -512,8 +504,7 @@ func TestAIService_GenerateSubmissionAIGrade_AttachmentPreprocessingAndErrorIsol
 		}, &saveCalled)
 
 		_, err := svc.GenerateSubmissionAIGrade(context.Background(), teacher, "sub_1", ai.RequestProviderConfig{})
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "DOCUMENT_PARSE_FAILED" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "DOCUMENT_PARSE_FAILED" {
 			t.Fatalf("expected 422 DOCUMENT_PARSE_FAILED, got %T: %v", err, err)
 		}
 		if saveCalled {

@@ -186,8 +186,7 @@ func TestAICustomInstructions_ClassAuthz_CrossClassAndCrossSchoolForbidden(t *te
 	_, err = svc.SaveClassInstruction(context.Background(), teacher, "cls-other", UpsertInstructionRequest{
 		Content: "尝试修改未授课班级指令",
 	})
-	var apiErr *apierror.AppError
-	if !errors.As(err, &apiErr) || apiErr.Status != 403 {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != 403 {
 		t.Fatalf("expected 403 for unauthorized class, got %v", err)
 	}
 
@@ -195,7 +194,7 @@ func TestAICustomInstructions_ClassAuthz_CrossClassAndCrossSchoolForbidden(t *te
 	_, err = svc.SaveClassInstruction(context.Background(), otherSchoolTeacher, "cls-9a", UpsertInstructionRequest{
 		Content: "尝试跨校修改班级指令",
 	})
-	if !errors.As(err, &apiErr) || apiErr.Status != 403 {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != 403 {
 		t.Fatalf("expected 403 for cross-school teacher, got %v", err)
 	}
 
@@ -203,7 +202,7 @@ func TestAICustomInstructions_ClassAuthz_CrossClassAndCrossSchoolForbidden(t *te
 	_, err = svc.SaveClassInstruction(context.Background(), student, "cls-9a", UpsertInstructionRequest{
 		Content: "学生不能改班级教学指令",
 	})
-	if !errors.As(err, &apiErr) || apiErr.Status != 403 {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != 403 {
 		t.Fatalf("expected 403 for student editing class instruction, got %v", err)
 	}
 }

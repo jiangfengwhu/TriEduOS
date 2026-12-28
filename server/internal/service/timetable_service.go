@@ -14,6 +14,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 type timetableOverrideParentLookup interface {
@@ -28,13 +29,13 @@ type timetableOverrideNotificationDispatcher func(ctx context.Context, pool *pgx
 
 // TimetableService manages class and school weekly timetables with 3D conflict detection.
 type TimetableService struct {
-	ttRepo            *repository.TimetableRepository
-	classRepo         *repository.ClassRepository
-	attRepo           timetableOverrideParentLookup
-	studentLookup     timetableOverrideClassStudentLookup
-	notifyDispatcher  timetableOverrideNotificationDispatcher
-	asyncNotify       bool
-	now               func() time.Time
+	ttRepo           *repository.TimetableRepository
+	classRepo        *repository.ClassRepository
+	attRepo          timetableOverrideParentLookup
+	studentLookup    timetableOverrideClassStudentLookup
+	notifyDispatcher timetableOverrideNotificationDispatcher
+	asyncNotify      bool
+	now              func() time.Time
 }
 
 func NewTimetableService(ttRepo *repository.TimetableRepository, classRepo *repository.ClassRepository) *TimetableService {
@@ -185,7 +186,7 @@ func (s *TimetableService) ensureTeacherOwnsClasses(ctx context.Context, user *a
 	if user == nil || strings.TrimSpace(user.SchoolID) == "" {
 		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 	}
-	uniqueIDs := uniqueNonEmptyStrings(classIDs)
+	uniqueIDs := textutil.DedupeTrimmedStrings(classIDs)
 	if len(uniqueIDs) == 0 {
 		return nil
 	}
@@ -232,7 +233,7 @@ func (s *TimetableService) ensureTeacherOwnsClasses(ctx context.Context, user *a
 }
 
 func (s *TimetableService) ensureValidSchoolTeachers(ctx context.Context, user *auth.AuthUser, teacherUserIDs []string) error {
-	uniqueIDs := uniqueNonEmptyStrings(teacherUserIDs)
+	uniqueIDs := textutil.DedupeTrimmedStrings(teacherUserIDs)
 	if len(uniqueIDs) == 0 {
 		return nil
 	}
