@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import {
+  Bell,
+  BellRing,
   BookOpen,
   Bot,
   Check,
@@ -18,8 +20,17 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import type { AuthUser, SavedAccountItem, WorkspaceRole } from "@shared/types";
-import { OPEN_AI_SETTINGS_EVENT, type AISettingsModalTab } from "@/api";
+import type {
+  AuthUser,
+  NotificationItem,
+  SavedAccountItem,
+  WorkspaceRole,
+} from "@shared/types";
+import {
+  OPEN_AI_SETTINGS_EVENT,
+  type AISettingsModalTab,
+  type GlobalSearchItem,
+} from "@/api";
 import {
   useIsSandbox,
   useSandbox,
@@ -84,6 +95,14 @@ const GlobalPersonalAssistant = lazy(() =>
 const ShellCommandPalette = lazy(() =>
   import("./ShellCommandPalette").then((m) => ({ default: m.ShellCommandPalette })),
 );
+const NotificationInboxDrawer = lazy(() =>
+  import("./NotificationInboxDrawer").then((m) => ({ default: m.NotificationInboxDrawer })),
+);
+const NotificationPreferencesDialog = lazy(() =>
+  import("./NotificationPreferencesDialog").then((m) => ({
+    default: m.NotificationPreferencesDialog,
+  })),
+);
 
 export interface AppShellProps {
   user: AuthUser;
@@ -101,6 +120,11 @@ export interface AppShellProps {
   onRefresh?: () => void;
   isRefreshing?: boolean;
   commandGroups?: ShellCommandGroup[];
+  unreadNotifications?: number;
+  onUnreadNotificationsChange?: (nextCount: number) => void;
+  onNotificationsMutated?: () => void;
+  onSelectNotification?: (item: NotificationItem) => void;
+  onSelectSearchResult?: (item: GlobalSearchItem) => void;
   children: ReactNode;
 }
 
@@ -228,6 +252,7 @@ function AppShellCommandPaletteSlot({
   activeTab,
   onSelectTab,
   commandGroups,
+  onSelectSearchResult,
   theme,
   onSetTheme,
   density,
@@ -241,6 +266,7 @@ function AppShellCommandPaletteSlot({
   activeTab: string;
   onSelectTab: (tabId: string) => void;
   commandGroups?: ShellCommandGroup[];
+  onSelectSearchResult?: (item: GlobalSearchItem) => void;
   theme: "light" | "dark";
   onSetTheme: (next: "light" | "dark") => void;
   density: VisualDensity;
@@ -260,6 +286,7 @@ function AppShellCommandPaletteSlot({
         activeTab={activeTab}
         onSelectTab={onSelectTab}
         commandGroups={commandGroups}
+        onSelectSearchResult={onSelectSearchResult}
         assistantOpen={assistantOpen}
         onToggleAssistant={toggleAssistantOpen}
         onOpenAssistantWithPrompt={openWithPrompt}
@@ -290,6 +317,11 @@ function AppShellInner({
   onRefresh,
   isRefreshing = false,
   commandGroups,
+  unreadNotifications = 0,
+  onUnreadNotificationsChange,
+  onNotificationsMutated,
+  onSelectNotification,
+  onSelectSearchResult,
   children,
 }: AppShellProps) {
   const { theme, setTheme, density, setDensity } = useTheme();
@@ -298,6 +330,9 @@ function AppShellInner({
   const { toggleOpen: toggleAssistantOpen } = useGlobalAssistantActions();
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandHasOpened, setCommandHasOpened] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationsHasOpened, setNotificationsHasOpened] = useState(false);
+  const [notificationPrefsOpen, setNotificationPrefsOpen] = useState(false);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
 
@@ -544,6 +579,13 @@ function AppShellInner({
                   </span>
                 </DropdownMenuItem>
                 <DropdownMenuItem
+                  data-testid="app-shell-account-notification-settings"
+                  onSelect={() => setNotificationPrefsOpen(true)}
+                >
+                  <BellRing className="size-4" />
+                  <span>通知与免打扰设置</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
                   data-testid="app-shell-account-security"
                   onSelect={() => setAccountSecurityOpen(true)}
                 >
@@ -605,27 +647,65 @@ function AppShellInner({
                 {/* ⌘J Global Personal Assistant Trigger (All 3 Roles) */}
                 <AppShellAssistantTrigger />
 
-                {showTopbarStaffControls ? (
-                  <>
-                    {/* ⌘K Trigger (Teacher / Admin only) */}
+                {/* ⌘K Global Search & Command Trigger (All Roles) */}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="app-shell-command-trigger"
+                  onClick={() => {
+                    setCommandHasOpened(true);
+                    setCommandOpen(true);
+                  }}
+                  aria-label="打开全局搜索与快捷命令面板（⌘K）"
+                >
+                  <CommandIcon className="size-3.5" />
+                  <span className="hidden sm:inline">全局搜索</span>
+                  <kbd className="rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs text-ink-muted">
+                    ⌘K
+                  </kbd>
+                </Button>
+
+                {/* Unified Notification Inbox Trigger (All Roles) */}
+                <Tooltip>
+                  <TooltipTrigger asChild>
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      data-testid="app-shell-command-trigger"
+                      className="relative"
+                      data-testid="app-shell-notifications-trigger"
+                      aria-expanded={notificationsOpen}
+                      aria-label={
+                        unreadNotifications > 0
+                          ? `打开通知收件箱（${unreadNotifications > 99 ? "99+" : unreadNotifications} 条未读）`
+                          : "打开通知收件箱"
+                      }
                       onClick={() => {
-                        setCommandHasOpened(true);
-                        setCommandOpen(true);
+                        setNotificationsHasOpened(true);
+                        setNotificationsOpen(true);
                       }}
-                      aria-label="打开快捷命令面板"
                     >
-                      <CommandIcon className="size-3.5" />
-                      <span className="hidden sm:inline">快捷命令</span>
-                      <kbd className="rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs text-ink-muted">
-                        ⌘K
-                      </kbd>
+                      <Bell className="size-4" />
+                      {unreadNotifications > 0 ? (
+                        <span
+                          data-testid="app-shell-notifications-badge"
+                          className="inline-flex min-w-5 items-center justify-center rounded-full bg-red px-1.5 text-xs font-bold leading-5 text-paper"
+                        >
+                          {unreadNotifications > 99 ? "99+" : unreadNotifications}
+                        </span>
+                      ) : null}
                     </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {unreadNotifications > 0
+                      ? `通知收件箱（${unreadNotifications > 99 ? "99+" : unreadNotifications} 条未读）`
+                      : "通知收件箱与免打扰设置"}
+                  </TooltipContent>
+                </Tooltip>
 
+                {showTopbarStaffControls ? (
+                  <>
                     {/* Topbar Personal AI Settings Trigger (Teacher / Admin only) */}
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -741,12 +821,40 @@ function AppShellInner({
             activeTab={activeTab}
             onSelectTab={onSelectTab}
             commandGroups={commandGroups}
+            onSelectSearchResult={onSelectSearchResult}
             theme={theme}
             onSetTheme={setTheme}
             density={density}
             onSetDensity={setDensity}
             onOpenAISettings={() => setAiSettingsOpen(true)}
           />
+        ) : null}
+
+        {/* Unified Notification Inbox Drawer (lazy-loaded on first open) */}
+        {notificationsHasOpened || notificationsOpen ? (
+          <Suspense fallback={null}>
+            <NotificationInboxDrawer
+              open={notificationsOpen}
+              onOpenChange={setNotificationsOpen}
+              role={role}
+              unreadCount={unreadNotifications}
+              onUnreadCountChange={onUnreadNotificationsChange}
+              onNotificationsMutated={onNotificationsMutated}
+              onSelectNotification={onSelectNotification}
+              onOpenPreferences={() => setNotificationPrefsOpen(true)}
+            />
+          </Suspense>
+        ) : null}
+
+        {/* Notification Preferences & Quiet Hours Dialog (lazy-loaded on open) */}
+        {notificationPrefsOpen ? (
+          <Suspense fallback={null}>
+            <NotificationPreferencesDialog
+              open={notificationPrefsOpen}
+              onOpenChange={setNotificationPrefsOpen}
+              role={role}
+            />
+          </Suspense>
         ) : null}
 
         {/* Global Personal BYOK AI Settings / Quota Dialog */}

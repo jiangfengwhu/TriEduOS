@@ -1,6 +1,29 @@
-import { Bot, Moon, SlidersHorizontal, Sparkles, Sun } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  BookMarked,
+  BookOpen,
+  Bot,
+  ClipboardCheck,
+  Eye,
+  FileText,
+  GraduationCap,
+  Megaphone,
+  Moon,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  UserRound,
+  Users,
+} from "lucide-react";
 import type { WorkspaceRole } from "@shared/types";
-import type { VisualDensity } from "@/core";
+import {
+  searchGlobalEntities,
+  type GlobalSearchEntityType,
+  type GlobalSearchGroup,
+  type GlobalSearchItem,
+} from "@/api";
+import { useIsSandbox, type VisualDensity } from "@/core";
 import {
   CommandDialog,
   CommandEmpty,
@@ -8,10 +31,77 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
+  CommandLoading,
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
 import type { ShellCommandGroup, ShellNavItem } from "./types";
+
+export const GLOBAL_SEARCH_DEBOUNCE_MS = 250;
+export const MAX_GLOBAL_SEARCH_QUERY_LENGTH = 100;
+
+export const SEARCH_ENTITY_META: Record<
+  GlobalSearchEntityType,
+  { heading: string; badge: string }
+> = {
+  class: { heading: "班级", badge: "班级" },
+  assignment: { heading: "作业与测验", badge: "作业" },
+  announcement: { heading: "公告与通知", badge: "公告" },
+  student: { heading: "学生档案", badge: "学生" },
+  textbook: { heading: "教材与课件", badge: "教材" },
+  lesson_plan: { heading: "教案与备课", badge: "教案" },
+  mistake: { heading: "错题记录", badge: "错题" },
+  course: { heading: "课程目录", badge: "课程" },
+};
+
+export function getCommandPaletteCopy(role: WorkspaceRole): {
+  title: string;
+  description: string;
+  placeholder: string;
+} {
+  switch (role) {
+    case "student":
+      return {
+        title: "全局搜索与快捷命令",
+        description: "搜索作业、错题、公告、教材、课程，或快速切换活页栏目与排版偏好",
+        placeholder: "搜索作业、错题、公告、教材、课程或快捷命令...",
+      };
+    case "parent":
+      return {
+        title: "全局搜索与快捷命令",
+        description: "搜索孩子、作业、公告、教材，或快速切换伴学栏目与排版偏好",
+        placeholder: "搜索孩子、作业、公告、教材或快捷命令...",
+      };
+    case "teacher":
+    default:
+      return {
+        title: "全局搜索与快捷命令",
+        description: "搜索班级、学生、作业、公告、教材、教案、高频教务动作或排版偏好",
+        placeholder: "搜索班级、学生、作业、公告、教材、教案或快捷命令...",
+      };
+  }
+}
+
+function renderSearchEntityIcon(entityType: GlobalSearchEntityType) {
+  switch (entityType) {
+    case "class":
+      return <Users className="size-4 shrink-0 text-ink-you" aria-hidden="true" />;
+    case "assignment":
+      return <ClipboardCheck className="size-4 shrink-0 text-marker" aria-hidden="true" />;
+    case "announcement":
+      return <Megaphone className="size-4 shrink-0 text-marker" aria-hidden="true" />;
+    case "student":
+      return <UserRound className="size-4 shrink-0 text-green" aria-hidden="true" />;
+    case "textbook":
+      return <BookOpen className="size-4 shrink-0 text-ink-you" aria-hidden="true" />;
+    case "lesson_plan":
+      return <FileText className="size-4 shrink-0 text-ink-you" aria-hidden="true" />;
+    case "mistake":
+      return <BookMarked className="size-4 shrink-0 text-red" aria-hidden="true" />;
+    case "course":
+      return <GraduationCap className="size-4 shrink-0 text-green" aria-hidden="true" />;
+  }
+}
 
 const ROLE_COMMAND_AI_ACTIONS: Record<
   WorkspaceRole,
@@ -69,6 +159,7 @@ export interface ShellCommandPaletteProps {
   activeTab: string;
   onSelectTab: (tabId: string) => void;
   commandGroups?: ShellCommandGroup[];
+  onSelectSearchResult?: (item: GlobalSearchItem) => void;
   assistantOpen: boolean;
   onToggleAssistant: () => void;
   onOpenAssistantWithPrompt: (prompt: string, opts?: { autoSend?: boolean }) => void;
@@ -88,6 +179,7 @@ export function ShellCommandPalette({
   activeTab,
   onSelectTab,
   commandGroups,
+  onSelectSearchResult,
   assistantOpen,
   onToggleAssistant,
   onOpenAssistantWithPrompt,
@@ -98,28 +190,211 @@ export function ShellCommandPalette({
   densityOptions,
   onOpenAISettings,
 }: ShellCommandPaletteProps) {
+  const isSandbox = useIsSandbox();
+  const [searchQuery, setSearchQuery] = useState("");
+  const [isComposing, setIsComposing] = useState(false);
+  const [remoteGroups, setRemoteGroups] = useState<GlobalSearchGroup[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [queryTooLong, setQueryTooLong] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // 关闭面板时清理输入与异步搜索状态
+  useEffect(() => {
+    if (!open) {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      setSearchQuery("");
+      setIsComposing(false);
+      setRemoteGroups([]);
+      setSearching(false);
+      setSearchError(null);
+      setQueryTooLong(false);
+    }
+  }, [open]);
+
+  // 250ms 防抖 + AbortController 取消旧请求 + IME 组合态守卫 + 沙盒只读降级
+  useEffect(() => {
+    if (!open) return;
+    if (isComposing) return;
+
+    const trimmed = searchQuery.trim();
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+
+    if (!trimmed) {
+      setRemoteGroups([]);
+      setSearching(false);
+      setSearchError(null);
+      setQueryTooLong(false);
+      return;
+    }
+
+    if (trimmed.length > MAX_GLOBAL_SEARCH_QUERY_LENGTH) {
+      setRemoteGroups([]);
+      setSearching(false);
+      setSearchError(null);
+      setQueryTooLong(true);
+      return;
+    }
+
+    setQueryTooLong(false);
+
+    if (isSandbox) {
+      setRemoteGroups([]);
+      setSearching(false);
+      setSearchError(null);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      setSearching(true);
+      setSearchError(null);
+
+      void searchGlobalEntities(trimmed, { limit: 5, signal: controller.signal })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setRemoteGroups((res.groups ?? []).filter((g) => (g.items?.length ?? 0) > 0));
+          setSearchError(null);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          setRemoteGroups([]);
+          setSearchError("跨实体搜索暂时不可用，您仍可继续使用下方本地快捷命令。");
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setSearching(false);
+          }
+        });
+    }, GLOBAL_SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      window.clearTimeout(timer);
+      abortControllerRef.current?.abort();
+    };
+  }, [open, searchQuery, isComposing, isSandbox]);
+
+  const copy = getCommandPaletteCopy(role);
+  const trimmedQuery = searchQuery.trim();
+  const hasRemoteResults = remoteGroups.length > 0;
+
   return (
     <CommandDialog
       open={open}
       onOpenChange={onOpenChange}
       showCloseButton
       stock="paper"
-      title="快捷命令面板"
-      description={
-        commandGroups && commandGroups.length > 0
-          ? "搜索班级、学生、作业、高频教务动作、活页栏目或排版偏好"
-          : "快速切换活页栏目、主题纸面、排版密度或个人 AI 配置"
-      }
+      title={copy.title}
+      description={copy.description}
     >
       <CommandInput
-        placeholder={
-          commandGroups && commandGroups.length > 0
-            ? "输入班级、学生、作业、快捷动作或栏目名..."
-            : "输入栏目名、主题、密度或操作..."
-        }
+        value={searchQuery}
+        onValueChange={setSearchQuery}
+        onCompositionStart={() => setIsComposing(true)}
+        onCompositionEnd={(e) => {
+          setIsComposing(false);
+          setSearchQuery(e.currentTarget.value);
+        }}
+        placeholder={copy.placeholder}
+        data-testid="command-palette-input"
       />
       <CommandList>
-        <CommandEmpty>未找到匹配的活页命令。</CommandEmpty>
+        {searching ? (
+          <CommandLoading data-testid="command-palette-loading">
+            正在检索跨实体内容...
+          </CommandLoading>
+        ) : null}
+
+        {!searching && !hasRemoteResults ? (
+          <CommandEmpty>未找到匹配的活页命令或实体内容。</CommandEmpty>
+        ) : null}
+
+        {queryTooLong ? (
+          <div
+            role="alert"
+            data-testid="command-palette-query-too-long"
+            className="mx-2 my-1.5 flex items-center gap-2 rounded-md border border-line-soft bg-paper-shade px-3 py-2 text-xs text-red"
+          >
+            <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>搜索关键词最多支持 {MAX_GLOBAL_SEARCH_QUERY_LENGTH} 个字符，请精简后再试。</span>
+          </div>
+        ) : null}
+
+        {searchError ? (
+          <div
+            role="status"
+            data-testid="command-palette-search-error"
+            className="mx-2 my-1.5 flex items-center gap-2 rounded-md border border-line-soft bg-paper-shade px-3 py-2 text-xs text-ink-muted"
+          >
+            <AlertCircle className="size-3.5 shrink-0 text-marker" aria-hidden="true" />
+            <span>{searchError}</span>
+          </div>
+        ) : null}
+
+        {/* 服务端跨实体异步搜索分组结果 */}
+        {hasRemoteResults
+          ? remoteGroups.map((group) => {
+              const meta = SEARCH_ENTITY_META[group.entityType] ?? {
+                heading: group.entityType,
+                badge: group.entityType,
+              };
+              return (
+                <div
+                  key={`remote-${group.entityType}`}
+                  data-testid={`command-remote-group-${group.entityType}`}
+                >
+                  <CommandGroup heading={`全局搜索 · ${meta.heading}`} forceMount>
+                    {group.items.map((item) => (
+                      <CommandItem
+                        key={`${group.entityType}-${item.id}`}
+                        forceMount
+                        value={[
+                          trimmedQuery,
+                          item.title,
+                          item.subtitle,
+                          item.snippet,
+                          meta.heading,
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        data-testid={`command-remote-item-${group.entityType}-${item.id}`}
+                        onSelect={() => {
+                          onOpenChange(false);
+                          if (onSelectSearchResult) {
+                            onSelectSearchResult(item);
+                          } else {
+                            onSelectTab(item.targetTab);
+                          }
+                        }}
+                      >
+                        {renderSearchEntityIcon(item.entityType)}
+                        <div className="min-w-0 flex-1">
+                          <span className="block truncate font-bold text-ink">{item.title}</span>
+                          {item.subtitle ? (
+                            <span className="block truncate text-xs text-ink-muted">
+                              {item.subtitle}
+                            </span>
+                          ) : null}
+                          {item.snippet ? (
+                            <span className="block truncate text-xs text-ink-muted">
+                              {item.snippet}
+                            </span>
+                          ) : null}
+                        </div>
+                        <CommandShortcut>{meta.badge}</CommandShortcut>
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                  <CommandSeparator />
+                </div>
+              );
+            })
+          : null}
+
         {commandGroups && commandGroups.length > 0
           ? commandGroups
               .filter((group) => group.items.length > 0)
@@ -233,7 +508,9 @@ export function ShellCommandPalette({
               }}
             >
               <SlidersHorizontal className="size-4" />
-              <span>排版密度：{opt.label}（{opt.hint}）</span>
+              <span>
+                排版密度：{opt.label}（{opt.hint}）
+              </span>
               {density === opt.value ? <CommandShortcut>当前</CommandShortcut> : null}
             </CommandItem>
           ))}
@@ -247,6 +524,18 @@ export function ShellCommandPalette({
             <span>个人 BYOK AI 配置与配额</span>
           </CommandItem>
         </CommandGroup>
+
+        {isSandbox && trimmedQuery ? (
+          <div
+            data-testid="command-palette-sandbox-hint"
+            className="mx-2 mt-2 mb-1 flex items-center gap-2 rounded-md border border-line-soft bg-paper-shade px-3 py-2 text-xs text-ink-muted"
+          >
+            <Eye className="size-3.5 shrink-0 text-marker" aria-hidden="true" />
+            <span>
+              当前为 30 秒只读沙盒模式，已为您过滤本地命令；登录正式账号后可解锁全量跨实体搜索。
+            </span>
+          </div>
+        ) : null}
       </CommandList>
     </CommandDialog>
   );

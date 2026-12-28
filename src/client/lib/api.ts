@@ -3215,8 +3215,11 @@ export function markNotificationReadApi(
   );
 }
 
-export function markAllNotificationsReadApi(): Promise<{ markedCount: number }> {
-  return requestJson<{ markedCount: number }>("/notifications/read-all", {
+export function markAllNotificationsReadApi(): Promise<{
+  markedReadCount: number;
+  unreadCount: number;
+}> {
+  return requestJson<{ markedReadCount: number; unreadCount: number }>("/notifications/read-all", {
     method: "POST",
   });
 }

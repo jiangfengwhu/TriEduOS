@@ -150,6 +150,8 @@ export interface StudentWorkbenchProps {
   onRefreshWorkspace?: () => void;
   notificationFocus?: StudentNotificationFocus | null;
   onClearNotificationFocus?: () => void;
+  notificationSyncNonce?: number;
+  onNotificationRead?: () => void;
 }
 
 function fallbackAssignmentsFromWorkspace(
@@ -186,6 +188,8 @@ export function StudentWorkbench({
   onRefreshWorkspace,
   notificationFocus,
   onClearNotificationFocus,
+  notificationSyncNonce = 0,
+  onNotificationRead,
 }: StudentWorkbenchProps) {
   const [hub, setHub] = useState<StudentHubResponse | null>(null);
   const [encouragements, setEncouragements] = useState<StudentEncouragementsResponse | null>(null);
@@ -236,6 +240,22 @@ export function StudentWorkbench({
   useEffect(() => {
     void loadStudentData();
   }, [loadStudentData]);
+
+  // 顶栏统一通知抽屉执行单条已读或全部已读后，同步刷新局部未读提示条，避免展示过期未读项
+  useEffect(() => {
+    if (notificationSyncNonce <= 0) return;
+    let cancelled = false;
+    void fetchNotificationsApi({ unreadOnly: true, limit: 8 })
+      .then((res) => {
+        if (!cancelled) {
+          setUnreadNotifications(res.notifications ?? []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [notificationSyncNonce]);
 
   const effectiveAssignments = useMemo(() => {
     if (hub?.assignments && hub.assignments.length > 0) return hub.assignments;
@@ -330,6 +350,7 @@ export function StudentWorkbench({
   const handleOpenEncouragementNotification = useCallback(
     (notif: NotificationItem) => {
       setUnreadNotifications((prev) => prev.filter((item) => item.id !== notif.id));
+      onNotificationRead?.();
       void markNotificationReadApi(notif.id).catch(() => {});
       const route = resolveStudentNotificationAction(notif);
       if (route.targetTab === "assignments") {
@@ -354,7 +375,7 @@ export function StudentWorkbench({
       }
       onSelectTab(route.targetTab);
     },
-    [onSelectTab],
+    [onNotificationRead, onSelectTab],
   );
 
   const handleClearFocus = useCallback(() => {
