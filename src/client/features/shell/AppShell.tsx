@@ -62,7 +62,8 @@ import { Stamp } from "@/components/ui/stamp";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   GlobalAssistantProvider,
-  useGlobalAssistant,
+  useGlobalAssistantActions,
+  useGlobalAssistantState,
 } from "@/features/agent/GlobalAssistantContext";
 
 import type { ShellCommandGroup, ShellCommandItem, ShellNavItem } from "./types";
@@ -143,6 +144,136 @@ function getInitials(name: string): string {
   return trimmed.slice(0, 2).toUpperCase();
 }
 
+function AppShellAssistantTrigger() {
+  const { open: assistantOpen, context: assistantContext } = useGlobalAssistantState();
+  const { toggleOpen: toggleAssistantOpen } = useGlobalAssistantActions();
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant={assistantOpen ? "default" : "outline"}
+          size="sm"
+          data-testid="app-shell-assistant-trigger"
+          aria-expanded={assistantOpen}
+          aria-label="打开或收起全局个人助手（⌘J）"
+          onClick={toggleAssistantOpen}
+        >
+          <Sparkles className="size-3.5" />
+          <span className="hidden sm:inline">AI 助手</span>
+          <kbd className="hidden rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs text-ink-muted md:inline">
+            ⌘J
+          </kbd>
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>
+        {assistantContext.isExamLocked
+          ? "限时测验进行中，AI 助手已锁定"
+          : "全局个人助手（跨页连续会话 · ⌘J）"}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function AppShellAssistantDrawer({
+  role,
+  userId,
+}: {
+  role: WorkspaceRole;
+  userId: string;
+}) {
+  const {
+    open: assistantOpen,
+    hasOpened: assistantHasOpened,
+    pendingPrompt,
+    context: assistantContext,
+  } = useGlobalAssistantState();
+  const { setOpen: setAssistantOpen, consumePendingPrompt } = useGlobalAssistantActions();
+
+  if (!assistantHasOpened) return null;
+
+  return (
+    <Suspense fallback={null}>
+      <GlobalPersonalAssistant
+        open={assistantOpen}
+        onClose={() => setAssistantOpen(false)}
+        role={role}
+        sectionLabel={assistantContext.sectionLabel}
+        activeTab={assistantContext.activeTab}
+        contextSummary={assistantContext.contextSummary}
+        classId={assistantContext.classId}
+        classNameLabel={assistantContext.classNameLabel}
+        studentId={assistantContext.studentId}
+        studentName={assistantContext.studentName}
+        entities={assistantContext.entities}
+        userId={userId}
+        locale={assistantContext.locale}
+        quickPrompts={assistantContext.quickPrompts}
+        isExamLocked={assistantContext.isExamLocked}
+        pendingPrompt={pendingPrompt}
+        onConsumePendingPrompt={consumePendingPrompt}
+        onCardAction={assistantContext.onCardAction}
+        onActionUpdated={assistantContext.onActionUpdated}
+      />
+    </Suspense>
+  );
+}
+
+function AppShellCommandPaletteSlot({
+  open,
+  onOpenChange,
+  role,
+  navItems,
+  activeTab,
+  onSelectTab,
+  commandGroups,
+  theme,
+  onSetTheme,
+  density,
+  onSetDensity,
+  onOpenAISettings,
+}: {
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  role: WorkspaceRole;
+  navItems: ShellNavItem[];
+  activeTab: string;
+  onSelectTab: (tabId: string) => void;
+  commandGroups?: ShellCommandGroup[];
+  theme: "light" | "dark";
+  onSetTheme: (next: "light" | "dark") => void;
+  density: VisualDensity;
+  onSetDensity: (next: VisualDensity) => void;
+  onOpenAISettings: () => void;
+}) {
+  const { open: assistantOpen } = useGlobalAssistantState();
+  const { toggleOpen: toggleAssistantOpen, openWithPrompt } = useGlobalAssistantActions();
+
+  return (
+    <Suspense fallback={null}>
+      <ShellCommandPalette
+        open={open}
+        onOpenChange={onOpenChange}
+        role={role}
+        navItems={navItems}
+        activeTab={activeTab}
+        onSelectTab={onSelectTab}
+        commandGroups={commandGroups}
+        assistantOpen={assistantOpen}
+        onToggleAssistant={toggleAssistantOpen}
+        onOpenAssistantWithPrompt={openWithPrompt}
+        theme={theme}
+        onSetTheme={onSetTheme}
+        density={density}
+        onSetDensity={onSetDensity}
+        densityOptions={DENSITY_OPTIONS}
+        onOpenAISettings={onOpenAISettings}
+      />
+    </Suspense>
+  );
+}
+
 function AppShellInner({
   user,
   role,
@@ -164,16 +295,7 @@ function AppShellInner({
   const { theme, setTheme, density, setDensity } = useTheme();
   const isSandbox = useIsSandbox();
   const { onUpgradeToAuth } = useSandbox();
-  const {
-    open: assistantOpen,
-    hasOpened: assistantHasOpened,
-    setOpen: setAssistantOpen,
-    toggleOpen: toggleAssistantOpen,
-    openWithPrompt,
-    pendingPrompt,
-    consumePendingPrompt,
-    context: assistantContext,
-  } = useGlobalAssistant();
+  const { toggleOpen: toggleAssistantOpen } = useGlobalAssistantActions();
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandHasOpened, setCommandHasOpened] = useState(false);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
@@ -481,30 +603,7 @@ function AppShellInner({
 
               <div className="flex flex-wrap items-center gap-2">
                 {/* ⌘J Global Personal Assistant Trigger (All 3 Roles) */}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant={assistantOpen ? "default" : "outline"}
-                      size="sm"
-                      data-testid="app-shell-assistant-trigger"
-                      aria-expanded={assistantOpen}
-                      aria-label="打开或收起全局个人助手（⌘J）"
-                      onClick={toggleAssistantOpen}
-                    >
-                      <Sparkles className="size-3.5" />
-                      <span className="hidden sm:inline">AI 助手</span>
-                      <kbd className="hidden rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs text-ink-muted md:inline">
-                        ⌘J
-                      </kbd>
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {assistantContext.isExamLocked
-                      ? "限时测验进行中，AI 助手已锁定"
-                      : "全局个人助手（跨页连续会话 · ⌘J）"}
-                  </TooltipContent>
-                </Tooltip>
+                <AppShellAssistantTrigger />
 
                 {showTopbarStaffControls ? (
                   <>
@@ -627,57 +726,27 @@ function AppShellInner({
                 {children}
               </main>
 
-              {assistantHasOpened ? (
-                <Suspense fallback={null}>
-                  <GlobalPersonalAssistant
-                    open={assistantOpen}
-                    onClose={() => setAssistantOpen(false)}
-                    role={role}
-                    sectionLabel={assistantContext.sectionLabel}
-                    activeTab={assistantContext.activeTab}
-                    contextSummary={assistantContext.contextSummary}
-                    classId={assistantContext.classId}
-                    classNameLabel={assistantContext.classNameLabel}
-                    studentId={assistantContext.studentId}
-                    studentName={assistantContext.studentName}
-                    entities={assistantContext.entities}
-                    userId={user.id}
-                    locale={assistantContext.locale}
-                    quickPrompts={assistantContext.quickPrompts}
-                    isExamLocked={assistantContext.isExamLocked}
-                    pendingPrompt={pendingPrompt}
-                    onConsumePendingPrompt={consumePendingPrompt}
-                    onCardAction={assistantContext.onCardAction}
-                    onActionUpdated={assistantContext.onActionUpdated}
-                  />
-                </Suspense>
-              ) : null}
+              <AppShellAssistantDrawer role={role} userId={user.id} />
             </div>
           </Desk>
         </SidebarInset>
 
         {/* ⌘K Command Palette (lazy-loaded on first open) */}
         {commandHasOpened || commandOpen ? (
-          <Suspense fallback={null}>
-            <ShellCommandPalette
-              open={commandOpen}
-              onOpenChange={setCommandOpen}
-              role={role}
-              navItems={navItems}
-              activeTab={activeTab}
-              onSelectTab={onSelectTab}
-              commandGroups={commandGroups}
-              assistantOpen={assistantOpen}
-              onToggleAssistant={toggleAssistantOpen}
-              onOpenAssistantWithPrompt={openWithPrompt}
-              theme={theme}
-              onSetTheme={setTheme}
-              density={density}
-              onSetDensity={setDensity}
-              densityOptions={DENSITY_OPTIONS}
-              onOpenAISettings={() => setAiSettingsOpen(true)}
-            />
-          </Suspense>
+          <AppShellCommandPaletteSlot
+            open={commandOpen}
+            onOpenChange={setCommandOpen}
+            role={role}
+            navItems={navItems}
+            activeTab={activeTab}
+            onSelectTab={onSelectTab}
+            commandGroups={commandGroups}
+            theme={theme}
+            onSetTheme={setTheme}
+            density={density}
+            onSetDensity={setDensity}
+            onOpenAISettings={() => setAiSettingsOpen(true)}
+          />
         ) : null}
 
         {/* Global Personal BYOK AI Settings / Quota Dialog */}

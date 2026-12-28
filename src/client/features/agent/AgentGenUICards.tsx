@@ -1,3 +1,4 @@
+import { memo, useCallback, useMemo } from "react";
 import {
   Award,
   CheckCircle2,
@@ -133,7 +134,7 @@ function resolveCardKind(card: AgentResultCard): "praise" | "companion" | "teach
   return "generic";
 }
 
-export function AgentGenUICards({
+export const AgentGenUICards = memo(function AgentGenUICards({
   cards,
   invokingActionId = null,
   onFollowUp,
@@ -144,26 +145,33 @@ export function AgentGenUICards({
   studentId,
   onSelectSource,
 }: AgentGenUICardsProps) {
-  const resolvedCitationSources = providedSources
-    ? providedSources
-    : citations && citations.length > 0
-      ? extractRunSources({
-          citations,
-          resultCards: cards,
-          role,
-        })
-      : [];
+  const resolvedCitationSources = useMemo(
+    () =>
+      providedSources
+        ? providedSources
+        : citations && citations.length > 0
+          ? extractRunSources({
+              citations,
+              resultCards: cards,
+              role,
+            })
+          : [],
+    [cards, citations, providedSources, role],
+  );
+
+  const handleSelectSource = useCallback(
+    (source: AgentSourcePillItem) => {
+      dispatchCitationNavigation({
+        source,
+        role,
+        activeStudentId: studentId,
+        onSelectSource,
+      });
+    },
+    [onSelectSource, role, studentId],
+  );
 
   if ((!cards || cards.length === 0) && resolvedCitationSources.length === 0) return null;
-
-  const handleSelectSource = (source: AgentSourcePillItem) => {
-    dispatchCitationNavigation({
-      source,
-      role,
-      activeStudentId: studentId,
-      onSelectSource,
-    });
-  };
 
   return (
     <div className="flex flex-col gap-3" aria-live="polite" data-agent-genui-cards="true">
@@ -369,4 +377,4 @@ export function AgentGenUICards({
       ) : null}
     </div>
   );
-}
+});
