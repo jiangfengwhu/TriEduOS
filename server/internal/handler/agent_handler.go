@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,10 @@ type agentRunCreator interface {
 	ScheduleRunWithSlot(runID string, user *auth.AuthUser, opts agent.RunExecutionOptions, releaseSlot func())
 }
 
+type agentEventReplayRuntime interface {
+	ReplayRunStreamEvents(runID string, afterSeq uint64) []agent.RunDeltaStreamEvent
+}
+
 type agentSSEWriter struct {
 	mu  sync.Mutex
 	sse *sseWriter
@@ -52,13 +57,20 @@ func newAgentSSEWriter(c *gin.Context) *agentSSEWriter {
 }
 
 func (w *agentSSEWriter) send(event string, payload any) bool {
+	return w.sendWithID("", event, payload)
+}
+
+func (w *agentSSEWriter) sendWithID(id string, event string, payload any) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.sse == nil || w.sse.reqCtx.Err() != nil {
 		return false
 	}
-	w.sse.send(event, payload)
-	return true
+	return w.sse.sendWithID(id, event, payload)
+}
+
+func (w *agentSSEWriter) sendEphemeral(event string, payload any) bool {
+	return w.sendWithID("", event, payload)
 }
 
 func (w *agentSSEWriter) sendKeepAlive() bool {
@@ -358,10 +370,51 @@ func (h *AgentHandler) getRunDetail(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
+func resolveStreamResumeCursor(c *gin.Context) (afterSeq int, ephemeralAfterSeq uint64) {
+	afterSeq = parseNonNegativeIntQuery(c, "afterSeq", 0)
+	if c == nil || c.Request == nil {
+		return afterSeq, 0
+	}
+	rawLastID := strings.TrimSpace(c.GetHeader("Last-Event-ID"))
+	if rawLastID == "" {
+		return afterSeq, 0
+	}
+	if suffix, ok := strings.CutPrefix(rawLastID, "ephemeral:"); ok {
+		if parsed, err := strconv.ParseUint(strings.TrimSpace(suffix), 10, 64); err == nil && parsed > 0 {
+			ephemeralAfterSeq = parsed
+		}
+		return afterSeq, ephemeralAfterSeq
+	}
+	if parsed, err := strconv.Atoi(rawLastID); err == nil && parsed >= 0 {
+		if parsed > afterSeq {
+			afterSeq = parsed
+		}
+	}
+	return afterSeq, 0
+}
+
+func sendAgentStreamEvent(sse *agentSSEWriter, ev agent.RunDeltaStreamEvent) bool {
+	switch ev.NormalizedEventType() {
+	case agent.StreamEventTypeCardPreview:
+		if ev.CardPreview != nil {
+			return sse.sendEphemeral(agent.StreamEventTypeCardPreview, ev)
+		}
+	case agent.StreamEventTypeCitationDelta:
+		if len(ev.Citations) > 0 {
+			return sse.sendEphemeral(agent.StreamEventTypeCitationDelta, ev)
+		}
+	default:
+		if ev.Delta != "" {
+			return sse.sendEphemeral(agent.StreamEventTypeDelta, ev)
+		}
+	}
+	return true
+}
+
 func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 	user := h.currentUser(c)
 	runID := strings.TrimSpace(c.Param("runId"))
-	afterSeq := parseNonNegativeIntQuery(c, "afterSeq", 0)
+	afterSeq, ephemeralAfterSeq := resolveStreamResumeCursor(c)
 	sr := h.getStreamRuntime()
 
 	wantsSSE := wantsSSEStream(c, false)
@@ -390,7 +443,7 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 
 	sse := newAgentSSEWriter(c)
 	defer sse.Close()
-	if !sse.send("snapshot", gin.H{
+	if !sse.sendEphemeral("snapshot", gin.H{
 		"run":            initial.Run,
 		"pendingActions": initial.PendingActions,
 		"lastSeq":        initial.LastSeq,
@@ -400,7 +453,7 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 
 	cursor := afterSeq
 	for _, step := range initial.Steps {
-		if !sse.send("step", step) {
+		if !sse.sendWithID(strconv.Itoa(step.Seq), "step", step) {
 			return
 		}
 		if step.Seq > cursor {
@@ -409,13 +462,30 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 	}
 
 	if isAgentRunTerminalOrPaused(initial.Run.Status) {
-		sse.send("sync", initial)
-		sse.send("done", gin.H{
+		lastSeqID := strconv.Itoa(initial.LastSeq)
+		sse.sendWithID(lastSeqID, "sync", initial)
+		sse.sendWithID(lastSeqID, "done", gin.H{
 			"runId":   initial.Run.ID,
 			"status":  initial.Run.Status,
 			"lastSeq": initial.LastSeq,
 		})
 		return
+	}
+
+	var lastEphemeralSeq uint64
+	if ephemeralAfterSeq > 0 {
+		lastEphemeralSeq = ephemeralAfterSeq
+		if replayer, ok := sr.(agentEventReplayRuntime); ok {
+			for _, replayed := range replayer.ReplayRunStreamEvents(runID, ephemeralAfterSeq) {
+				if replayed.Seq <= lastEphemeralSeq {
+					continue
+				}
+				if !sendAgentStreamEvent(sse, replayed) {
+					return
+				}
+				lastEphemeralSeq = replayed.Seq
+			}
+		}
 	}
 
 	keepAliveInterval := h.sseKeepAliveInterval
@@ -440,10 +510,14 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 				if !ok {
 					return
 				}
-				if ev.Delta != "" {
-					if !sse.send("delta", ev) {
-						return
-					}
+				if ev.Seq > 0 && ev.Seq <= lastEphemeralSeq {
+					continue
+				}
+				if !sendAgentStreamEvent(sse, ev) {
+					return
+				}
+				if ev.Seq > lastEphemeralSeq {
+					lastEphemeralSeq = ev.Seq
 				}
 			default:
 				return
@@ -465,9 +539,12 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 			if !ok {
 				continue
 			}
-			if ev.Delta != "" {
-				if !sse.send("delta", ev) {
+			if ev.Seq == 0 || ev.Seq > lastEphemeralSeq {
+				if !sendAgentStreamEvent(sse, ev) {
 					return
+				}
+				if ev.Seq > lastEphemeralSeq {
+					lastEphemeralSeq = ev.Seq
 				}
 			}
 			if !ev.RequiresSync {
@@ -566,7 +643,7 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 			drainPendingDeltas()
 		}
 		for _, step := range detail.Steps {
-			if !sse.send("step", step) {
+			if !sse.sendWithID(strconv.Itoa(step.Seq), "step", step) {
 				return
 			}
 			if step.Seq > cursor {
@@ -574,13 +651,14 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 			}
 		}
 		if forceSync && !isTerminalOrPaused {
-			if !sse.send("sync", detail) {
+			if !sse.sendWithID(strconv.Itoa(detail.LastSeq), "sync", detail) {
 				return
 			}
 		}
 		if isTerminalOrPaused {
-			sse.send("sync", detail)
-			sse.send("done", gin.H{
+			lastSeqID := strconv.Itoa(detail.LastSeq)
+			sse.sendWithID(lastSeqID, "sync", detail)
+			sse.sendWithID(lastSeqID, "done", gin.H{
 				"runId":   detail.Run.ID,
 				"status":  detail.Run.Status,
 				"lastSeq": detail.LastSeq,

@@ -1,11 +1,20 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 )
 
 func TestRuntimeServiceConcurrencySlotLimits(t *testing.T) {
@@ -117,5 +126,221 @@ func TestRuntimeServiceBackgroundWorkflowSubBudgetProtectsInteractive(t *testing
 	bgReleases[1]()
 	for _, rel := range fgReleases {
 		rel()
+	}
+}
+
+type fakeSessionRowStore struct {
+	mu           sync.Mutex
+	lastRunID    *string
+	activeRunID  string
+	activeStatus string
+	runMessages  map[string]string
+	insertedRuns []string
+}
+
+type fakeSessionScanRow struct {
+	scan func(dest ...any) error
+}
+
+func (r fakeSessionScanRow) Scan(dest ...any) error { return r.scan(dest...) }
+
+type fakeCreateRunTx struct {
+	fakeAgentTx
+	store *fakeSessionRowStore
+}
+
+func (tx *fakeCreateRunTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	switch {
+	case strings.Contains(sql, "FROM agent_sessions"):
+		return fakeSessionScanRow{scan: func(dest ...any) error {
+			tx.store.mu.Lock()
+			defer tx.store.mu.Unlock()
+			ptr := dest[0].(**string)
+			if tx.store.lastRunID != nil {
+				v := *tx.store.lastRunID
+				*ptr = &v
+			} else {
+				*ptr = nil
+			}
+			return nil
+		}}
+	case strings.Contains(sql, "status IN ('queued', 'running', 'awaiting_confirmation')"):
+		return fakeSessionScanRow{scan: func(dest ...any) error {
+			tx.store.mu.Lock()
+			defer tx.store.mu.Unlock()
+			if tx.store.activeRunID == "" {
+				return pgx.ErrNoRows
+			}
+			*(dest[0].(*string)) = tx.store.activeRunID
+			*(dest[1].(*string)) = tx.store.activeStatus
+			return nil
+		}}
+	case strings.Contains(sql, "SELECT messages_json FROM agent_runs"):
+		runID, _ := args[0].(string)
+		return fakeSessionScanRow{scan: func(dest ...any) error {
+			tx.store.mu.Lock()
+			defer tx.store.mu.Unlock()
+			raw, ok := tx.store.runMessages[runID]
+			if !ok {
+				return pgx.ErrNoRows
+			}
+			*(dest[0].(*string)) = raw
+			return nil
+		}}
+	default:
+		return fakeSessionScanRow{scan: func(dest ...any) error { return pgx.ErrNoRows }}
+	}
+}
+
+func (tx *fakeCreateRunTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	tx.store.mu.Lock()
+	defer tx.store.mu.Unlock()
+	switch {
+	case strings.Contains(sql, "INSERT INTO agent_runs"):
+		runID, _ := args[0].(string)
+		msgJSON, _ := args[11].(string)
+		tx.store.insertedRuns = append(tx.store.insertedRuns, runID)
+		tx.store.activeRunID = runID
+		tx.store.activeStatus = "queued"
+		if tx.store.runMessages == nil {
+			tx.store.runMessages = make(map[string]string)
+		}
+		tx.store.runMessages[runID] = msgJSON
+	case strings.Contains(sql, "UPDATE agent_sessions SET last_run_id"):
+		runID, _ := args[0].(string)
+		v := runID
+		tx.store.lastRunID = &v
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+type fakeCreateRunBeginner struct {
+	store *fakeSessionRowStore
+}
+
+func (b *fakeCreateRunBeginner) Begin(_ context.Context) (pgx.Tx, error) {
+	return &fakeCreateRunTx{store: b.store}, nil
+}
+
+func TestCreateRun_SessionMutex409ConflictAndPostTerminalContextInheritance(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	rt.SetMaxConcurrentRuns(8)
+	rt.SetMaxUserConcurrentRuns(8)
+
+	store := &fakeSessionRowStore{
+		runMessages: make(map[string]string),
+	}
+	rt.createRunTxBeginner = &fakeCreateRunBeginner{store: store}
+	rt.examLockChecker = func(_ context.Context, _ *auth.AuthUser) error { return nil }
+	rt.sessionOwnershipLoader = func(_ context.Context, user *auth.AuthUser, sessionID string) (*sessionRow, error) {
+		now := time.Now().UTC()
+		return &sessionRow{
+			ID:        sessionID,
+			SchoolID:  user.SchoolID,
+			UserID:    user.ID,
+			Role:      user.Role,
+			Title:     "并发互斥会话",
+			Status:    "active",
+			CreatedAt: now,
+			UpdatedAt: now,
+		}, nil
+	}
+
+	user := &auth.AuthUser{ID: "usr_t_mutex", Role: "teacher", SchoolID: "sch_1"}
+	const sessionID = "agsess_mutex_1"
+
+	// Concurrently fire 4 CreateRun requests on the same session.
+	const workers = 4
+	type result struct {
+		resp CreateRunResponse
+		err  error
+	}
+	results := make([]result, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			releaseSlot, slotErr := rt.TryReserveRunSlot(user.ID)
+			if slotErr != nil {
+				results[idx] = result{err: slotErr}
+				return
+			}
+			resp, err := rt.CreateRun(context.Background(), user, CreateRunRequest{
+				SessionID: sessionID,
+				Message:   "并发消息",
+			})
+			if err != nil {
+				releaseSlot()
+			} else {
+				defer releaseSlot()
+			}
+			results[idx] = result{resp: resp, err: err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var okRunID string
+	successCount := 0
+	conflictCount := 0
+	for _, r := range results {
+		if r.err == nil {
+			successCount++
+			okRunID = r.resp.Run.ID
+			continue
+		}
+		appErr, ok := errors.AsType[*apierror.AppError](r.err)
+		if !ok || appErr.Status != http.StatusConflict || appErr.Code != "AGENT_SESSION_BUSY" {
+			t.Fatalf("expected 409 AGENT_SESSION_BUSY, got %v", r.err)
+		}
+		if appErr.Details["activeRunId"] == "" || appErr.Details["activeStatus"] != "queued" {
+			t.Fatalf("expected activeRunId and activeStatus=queued in 409 details, got %+v", appErr.Details)
+		}
+		conflictCount++
+	}
+	if successCount != 1 || conflictCount != workers-1 {
+		t.Fatalf("expected exactly 1 success and %d 409 conflicts, got success=%d conflict=%d", workers-1, successCount, conflictCount)
+	}
+
+	// Verify activeUserRuns slot count rolled back cleanly and sessionCreateLocks has no leaks.
+	rt.mu.Lock()
+	activeGlobal := rt.activeGlobalRuns
+	activeUser := rt.activeUserRuns[user.ID]
+	lockEntries := len(rt.sessionCreateLocks)
+	rt.mu.Unlock()
+	if activeGlobal != 0 || activeUser != 0 {
+		t.Fatalf("expected concurrency slots to roll back to 0, got global=%d user=%d", activeGlobal, activeUser)
+	}
+	if lockEntries != 0 {
+		t.Fatalf("expected sessionCreateLocks to be cleaned up, got %d entries", lockEntries)
+	}
+
+	// Simulate first run finishing (completed) with assistant reply in messages_json.
+	store.mu.Lock()
+	prevHistory, _ := json.Marshal([]ai.Message{
+		{Role: "user", Content: "第一轮问题"},
+		{Role: "assistant", Content: "第一轮回答"},
+	})
+	store.runMessages[okRunID] = string(prevHistory)
+	store.activeRunID = ""
+	store.activeStatus = ""
+	store.mu.Unlock()
+
+	// Next CreateRun on the same session must succeed immediately and inherit previous messages_json.
+	nextResp, err := rt.CreateRun(context.Background(), user, CreateRunRequest{
+		SessionID: sessionID,
+		Message:   "第二轮追问",
+	})
+	if err != nil {
+		t.Fatalf("expected CreateRun after terminal state to succeed, got %v", err)
+	}
+	store.mu.Lock()
+	nextMsgJSON := store.runMessages[nextResp.Run.ID]
+	store.mu.Unlock()
+	if !strings.Contains(nextMsgJSON, "第一轮问题") || !strings.Contains(nextMsgJSON, "第一轮回答") || !strings.Contains(nextMsgJSON, "第二轮追问") {
+		t.Fatalf("expected second run to inherit previous messages_json context, got %s", nextMsgJSON)
 	}
 }

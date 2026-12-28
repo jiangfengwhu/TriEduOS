@@ -559,3 +559,254 @@ func TestStreamRunEvents_TerminalDrainsPendingDeltasBeforeStepsAndSync(t *testin
 	}
 }
 
+type stubReplayAgentStreamRuntime struct {
+	*stubAgentStreamRuntime
+	replayed []agent.RunDeltaStreamEvent
+}
+
+func (s *stubReplayAgentStreamRuntime) ReplayRunStreamEvents(_ string, afterSeq uint64) []agent.RunDeltaStreamEvent {
+	out := make([]agent.RunDeltaStreamEvent, 0, len(s.replayed))
+	for _, ev := range s.replayed {
+		if ev.Seq > afterSeq {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func TestStreamRunEvents_AlignedStepIDsAndLastEventIDResume(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	makeStubWithSteps := func() *stubReplayAgentStreamRuntime {
+		base := newStubAgentStreamRuntime()
+		base.status = "completed"
+		base.lastSeq = 5
+		base.steps = []agent.RunStepItem{
+			{ID: "ags_1", RunID: "agrun_resume", Seq: 1, StepType: "status_change", Title: "queued", Payload: map[string]any{"seq": 1}},
+			{ID: "ags_2", RunID: "agrun_resume", Seq: 2, StepType: "tool_call", Title: "tool", Payload: map[string]any{"seq": 2}},
+			{ID: "ags_3", RunID: "agrun_resume", Seq: 3, StepType: "tool_result", Title: "result", Payload: map[string]any{"seq": 3}},
+			{ID: "ags_4", RunID: "agrun_resume", Seq: 4, StepType: "result_card", Title: "card", Payload: map[string]any{"seq": 4}},
+			{ID: "ags_5", RunID: "agrun_resume", Seq: 5, StepType: "status_change", Title: "done", Payload: map[string]any{"seq": 5}},
+		}
+		return &stubReplayAgentStreamRuntime{stubAgentStreamRuntime: base}
+	}
+
+	t.Run("Last-Event-ID 仅补发 seq > N 且每个 step 的 id 严格等于 step.Seq", func(t *testing.T) {
+		stub := makeStubWithSteps()
+		h := &AgentHandler{streamRuntime: stub}
+		router := gin.New()
+		router.GET("/api/agent/runs/:runId/events", h.streamRunEvents)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/agent/runs/agrun_resume/events", nil)
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Last-Event-ID", "3")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d", rec.Code)
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, `"id":"ags_1"`) || strings.Contains(body, `"id":"ags_2"`) || strings.Contains(body, `"id":"ags_3"`) {
+			t.Fatalf("expected steps <= 3 to be skipped, got:\n%s", body)
+		}
+		for _, want := range []string{
+			"id: 4\nevent: step\n",
+			"id: 5\nevent: step\n",
+			"id: 5\nevent: sync\n",
+			"id: 5\nevent: done\n",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("expected SSE body to contain %q, got:\n%s", want, body)
+			}
+		}
+	})
+
+	t.Run("Last-Event-ID 与 afterSeq 取较大值", func(t *testing.T) {
+		stub := makeStubWithSteps()
+		h := &AgentHandler{streamRuntime: stub}
+		router := gin.New()
+		router.GET("/api/agent/runs/:runId/events", h.streamRunEvents)
+
+		// afterSeq=4 > Last-Event-ID=2 => start after 4 (only step 5)
+		req := httptest.NewRequest(http.MethodGet, "/api/agent/runs/agrun_resume/events?afterSeq=4", nil)
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Last-Event-ID", "2")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		body := rec.Body.String()
+		if strings.Contains(body, `"id":"ags_4"`) || !strings.Contains(body, "id: 5\nevent: step\n") {
+			t.Fatalf("expected max(afterSeq=4, Last-Event-ID=2) to only return step 5, got:\n%s", body)
+		}
+	})
+
+	t.Run("非法或临时前缀 Last-Event-ID 安全降级回退至 afterSeq 且不返回 400", func(t *testing.T) {
+		for _, rawID := range []string{"invalid-id", "-5", "ephemeral:99"} {
+			stub := makeStubWithSteps()
+			h := &AgentHandler{streamRuntime: stub}
+			router := gin.New()
+			router.GET("/api/agent/runs/:runId/events", h.streamRunEvents)
+
+			req := httptest.NewRequest(http.MethodGet, "/api/agent/runs/agrun_resume/events?afterSeq=4", nil)
+			req.Header.Set("Accept", "text/event-stream")
+			req.Header.Set("Last-Event-ID", rawID)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("Last-Event-ID=%q should degrade gracefully to 200, got %d", rawID, rec.Code)
+			}
+			body := rec.Body.String()
+			if !strings.Contains(body, "id: 5\nevent: step\n") || strings.Contains(body, `"id":"ags_4"`) {
+				t.Fatalf("Last-Event-ID=%q should fall back to afterSeq=4, got:\n%s", rawID, body)
+			}
+		}
+	})
+}
+
+func TestStreamRunEvents_TypedCardPreviewCitationDeltaAndEphemeralRingReplay(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	base := newStubAgentStreamRuntime()
+	stub := &stubReplayAgentStreamRuntime{
+		stubAgentStreamRuntime: base,
+		replayed: []agent.RunDeltaStreamEvent{
+			{
+				Seq:        2,
+				RunID:      "agrun_typed_sse",
+				EventType:  agent.StreamEventTypeCitationDelta,
+				ToolCallID: "tc_1",
+				ToolName:   "get_timetable",
+				Citations: []agent.CitationItem{
+					{CitationID: "cit_1", EntityType: "timetable", EntityID: "tt_1", Label: "高一(2)班课表"},
+				},
+			},
+		},
+	}
+
+	h := &AgentHandler{
+		streamRuntime:        stub,
+		sseKeepAliveInterval: 5 * time.Second,
+		sseReconcileInterval: 10 * time.Second,
+	}
+
+	router := gin.New()
+	router.GET("/api/agent/runs/:runId/events", h.streamRunEvents)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/agent/runs/agrun_typed_sse/events?afterSeq=0", nil).WithContext(t.Context())
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Last-Event-ID", "ephemeral:1")
+	rec := httptest.NewRecorder()
+
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		router.ServeHTTP(rec, req)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for stub.detailCalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Live card_preview emitted before DB persistence of tool_result & result_card.
+	stub.deltaCh <- agent.RunDeltaStreamEvent{
+		Seq:        3,
+		RunID:      "agrun_typed_sse",
+		EventType:  agent.StreamEventTypeCardPreview,
+		ToolCallID: "tc_1",
+		ToolName:   "get_timetable",
+		CardPreview: &agent.CardPreviewEvent{
+			PreviewID:  "preview_tc_1",
+			ToolCallID: "tc_1",
+			ToolName:   "get_timetable",
+			Title:      "课表预览",
+			Status:     "streaming",
+		},
+	}
+	time.Sleep(25 * time.Millisecond)
+
+	// Authoritative persisted step completes the run.
+	stub.pushStep(2, "result_card", "课表卡片", "completed")
+
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for typed SSE stream")
+	}
+
+	body := rec.Body.String()
+	citIdx := strings.Index(body, "event: citation_delta\n")
+	previewIdx := strings.Index(body, "event: card_preview\n")
+	stepIdx := strings.Index(body, "id: 2\nevent: step\n")
+	if citIdx < 0 || previewIdx < 0 || stepIdx < 0 {
+		t.Fatalf("expected citation_delta, card_preview, and id:2 step events, got:\n%s", body)
+	}
+	if !(citIdx < previewIdx && previewIdx < stepIdx) {
+		t.Fatalf("expected order citation_delta < card_preview < step, got %d, %d, %d", citIdx, previewIdx, stepIdx)
+	}
+	// Ephemeral events must not carry numeric id: lines that overwrite Last-Event-ID.
+	if strings.Contains(body, "id: 3\nevent: card_preview\n") {
+		t.Fatalf("ephemeral card_preview must not emit numeric id:, got:\n%s", body)
+	}
+}
+
+type stubBusyRunCreator struct {
+	activeSlots atomic.Int32
+	createErr   error
+}
+
+func (s *stubBusyRunCreator) TryReserveRunSlot(_ string) (func(), error) {
+	s.activeSlots.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() { s.activeSlots.Add(-1) })
+	}, nil
+}
+
+func (s *stubBusyRunCreator) CreateRun(_ context.Context, _ *auth.AuthUser, _ agent.CreateRunRequest) (agent.CreateRunResponse, error) {
+	return agent.CreateRunResponse{}, s.createErr
+}
+
+func (s *stubBusyRunCreator) ScheduleRunWithSlot(_ string, _ *auth.AuthUser, _ agent.RunExecutionOptions, _ func()) {}
+
+func TestCreateSessionRun_BusySessionReturns409AndReleasesSlot(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	creator := &stubBusyRunCreator{
+		createErr: apierror.WithDetails(
+			http.StatusConflict,
+			"AGENT_SESSION_BUSY",
+			"当前会话已有正在执行或待确认的任务，请等待完成后再发送新消息。",
+			map[string]any{
+				"sessionId":    "agsess_busy_1",
+				"activeRunId":  "agrun_active_99",
+				"activeStatus": "running",
+			},
+		),
+	}
+	h := &AgentHandler{runCreator: creator}
+	router := gin.New()
+	router.POST("/api/agent/sessions/:sessionId/runs", func(c *gin.Context) {
+		c.Set(auth.ContextUserKey, &auth.AuthUser{ID: "usr_t1", Role: "teacher", SchoolID: "sch_1"})
+		h.createSessionRun(c)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/sessions/agsess_busy_1/runs", strings.NewReader(`{"message":"第二条并发消息"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`"code":"AGENT_SESSION_BUSY"`, `"activeRunId":"agrun_active_99"`, `"activeStatus":"running"`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected 409 response to contain %s, got %s", want, body)
+		}
+	}
+	if got := creator.activeSlots.Load(); got != 0 {
+		t.Fatalf("expected reserved concurrency slot to be released on 409, got activeSlots=%d", got)
+	}
+}
+

@@ -228,8 +228,125 @@ func TestRuntimeService_CleanupEphemeralOptsAndPanicPath(t *testing.T) {
 	bus := rt.getEventBus()
 	bus.mu.Lock()
 	_, hasSeq := bus.deltaSeqs[runID]
+	_, hasRing := bus.eventRings[runID]
 	bus.mu.Unlock()
 	if hasSeq {
 		t.Fatal("expected deltaSeqs to be cleaned up")
+	}
+	if hasRing {
+		t.Fatal("expected eventRings to be cleaned up")
+	}
+}
+
+func TestEventBus_TypedCardPreviewAndCitationDelta_BackpressureAndRingReplay(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	const runID = "agrun_typed_events_test"
+
+	streamCh, unsubStream := rt.SubscribeRunDeltaStream(runID)
+	defer unsubStream()
+	legacyCh, unsubLegacy := rt.SubscribeRunDeltas(runID)
+	defer unsubLegacy()
+
+	// Publish citation_delta, card_preview, and text delta in sequence.
+	citSeq := rt.publishRunCitationDelta(runID, "tc_1", "get_attendance", []CitationItem{
+		{CitationID: "cit_1", EntityType: "attendance", EntityID: "att_1", Label: "今日考勤"},
+	})
+	previewSeq := rt.publishRunCardPreview(runID, CardPreviewEvent{
+		PreviewID:   "preview_tc_1",
+		ToolCallID:  "tc_1",
+		ToolName:    "get_attendance",
+		CardType:    "attendance_summary",
+		Title:       "考勤统计预览",
+		Summary:     "正在汇总...",
+		Status:      "streaming",
+		UIPayload:   map[string]any{"count": 32},
+	})
+	rt.publishRunDelta(runID, RunDeltaEvent{
+		RunID:    runID,
+		Delta:    "正在分析考勤数据",
+		Provider: "mock",
+		Model:    "mock-v1",
+	})
+
+	if citSeq != 1 || previewSeq != 2 {
+		t.Fatalf("expected monotonic seq 1 and 2, got cit=%d preview=%d", citSeq, previewSeq)
+	}
+
+	// Stream subscriber receives all 3 typed events in strict order.
+	got := make([]RunDeltaStreamEvent, 0, 3)
+	deadline := time.After(1 * time.Second)
+	for len(got) < 3 {
+		select {
+		case ev := <-streamCh:
+			got = append(got, ev)
+		case <-deadline:
+			t.Fatalf("timed out waiting for typed stream events, got %d", len(got))
+		}
+	}
+	if got[0].NormalizedEventType() != StreamEventTypeCitationDelta || len(got[0].Citations) != 1 || got[0].Citations[0].ToolName != "get_attendance" {
+		t.Fatalf("unexpected citation_delta event: %+v", got[0])
+	}
+	if got[1].NormalizedEventType() != StreamEventTypeCardPreview || got[1].CardPreview == nil || got[1].CardPreview.PreviewID != "preview_tc_1" {
+		t.Fatalf("unexpected card_preview event: %+v", got[1])
+	}
+	if got[2].NormalizedEventType() != StreamEventTypeDelta || got[2].Delta != "正在分析考勤数据" {
+		t.Fatalf("unexpected delta event: %+v", got[2])
+	}
+
+	// Legacy subscriber must ONLY receive the text delta and ignore structured events.
+	select {
+	case leg := <-legacyCh:
+		if leg.Delta != "正在分析考勤数据" {
+			t.Fatalf("expected legacy delta text, got %+v", leg)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for legacy delta")
+	}
+
+	// Ring buffer replay returns only events after seq=1 (preview + delta).
+	replayed := rt.ReplayRunStreamEvents(runID, 1)
+	if len(replayed) != 2 || replayed[0].Seq != 2 || replayed[1].Seq != 3 {
+		t.Fatalf("expected ring replay [seq=2, seq=3], got %+v", replayed)
+	}
+
+	// Extreme backpressure on large card_preview triggers RequiresSync & notifyRun without deadlock.
+	const bpRunID = "agrun_typed_backpressure"
+	bus := rt.getEventBus()
+	bus.mu.Lock()
+	bus.deltaBufSize = 1
+	bus.deltaMaxBytes = 64
+	bus.mu.Unlock()
+
+	notifyCh, unsubNotify := rt.SubscribeRun(bpRunID)
+	defer unsubNotify()
+	bpCh, unsubBP := rt.SubscribeRunDeltaStream(bpRunID)
+	defer unsubBP()
+
+	for i := range 10 {
+		rt.publishRunCardPreview(bpRunID, CardPreviewEvent{
+			PreviewID: fmt.Sprintf("preview_bp_%d", i),
+			Title:     "大型卡片预览",
+			Summary:   strings.Repeat("x", 128),
+			Status:    "streaming",
+		})
+	}
+
+	select {
+	case <-notifyCh:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected notifyRun on card_preview backpressure overflow")
+	}
+
+	sawSync := false
+	bpDeadline := time.After(500 * time.Millisecond)
+	for !sawSync {
+		select {
+		case ev := <-bpCh:
+			if ev.RequiresSync {
+				sawSync = true
+			}
+		case <-bpDeadline:
+			t.Fatal("expected RequiresSync=true on card_preview backpressure overflow")
+		}
 	}
 }
