@@ -476,7 +476,7 @@ export function TextbookInlineAnalysisCard({
       {isExamLocked ? (
         <div
           data-testid="textbook-inline-exam-lock-notice"
-          className="flex items-center gap-2 rounded-sm border border-amber-300/80 bg-amber-50/80 px-3 py-2 text-xs text-amber-900"
+          className="flex items-center gap-2 rounded-sm border border-amber-300/80 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/45 dark:bg-amber-950/35 dark:text-amber-200"
         >
           <Lock className="size-3.5 shrink-0" />
           <span>当前处于限时测验锁定状态，AI 概念拆解、考点提炼与全局助手追问已暂时禁用。</span>

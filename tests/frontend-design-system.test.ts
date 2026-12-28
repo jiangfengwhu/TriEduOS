@@ -209,4 +209,77 @@ describe("Looseleaf 设计系统完整性与零红线静态门禁", () => {
 
     expect(violations, `学生端视图存在重复内页 <h1>: ${violations.join(", ")}`).toEqual([]);
   });
+
+  it("全站 TSX 暗黑模式不安全配色静态门禁：拦截未配对暗黑语义的 bg-ink/bg-green+text-white 与浅色 amber 类名", () => {
+    const findDarkUnsafeColorViolations = (content: string, label: string): string[] => {
+      const hits: string[] = [];
+      const lines = content.split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        const lineNo = idx + 1;
+        const hasDarkFgOrBg = /\bdark:(?:text|bg)-/.test(line);
+        const hasDarkBg = /\bdark:bg-/.test(line);
+        const hasDarkText = /\bdark:text-/.test(line);
+
+        if (
+          /(?:\bbg-ink(?:\/\d+)?\b[^\n"'`]*\btext-white\b|\btext-white\b[^\n"'`]*\bbg-ink(?:\/\d+)?\b)/.test(
+            line,
+          ) &&
+          !hasDarkFgOrBg
+        ) {
+          hits.push(`${label}:${lineNo} 未配对暗黑语义的 bg-ink + text-white`);
+        }
+
+        if (
+          /(?:\bbg-green(?:\/\d+)?\b[^\n"'`]*\btext-white\b|\btext-white\b[^\n"'`]*\bbg-green(?:\/\d+)?\b)/.test(
+            line,
+          ) &&
+          !hasDarkFgOrBg
+        ) {
+          hits.push(`${label}:${lineNo} 未配对暗黑语义的 bg-green + text-white`);
+        }
+
+        if (/\bbg-amber-50(?:\/\d+)?\b/.test(line) && !hasDarkBg) {
+          hits.push(`${label}:${lineNo} 缺少 dark:bg-* 变体的 bg-amber-50`);
+        }
+
+        if (/\btext-amber-[6789]00\b/.test(line) && !hasDarkText) {
+          hits.push(`${label}:${lineNo} 缺少 dark:text-* 变体的 text-amber-[6789]00`);
+        }
+      });
+      return hits;
+    };
+
+    // 门禁自检：确认危险写法会被准确拦截，语义令牌与显式 dark: 变体放行
+    expect(
+      findDarkUnsafeColorViolations('<span className="bg-ink text-white">P1</span>', "self-test")
+        .length,
+    ).toBe(1);
+    expect(
+      findDarkUnsafeColorViolations('<Badge className="bg-green text-xs text-white">当前</Badge>', "self-test")
+        .length,
+    ).toBe(1);
+    expect(
+      findDarkUnsafeColorViolations('<div className="bg-amber-50/70 text-amber-800" />', "self-test")
+        .length,
+    ).toBe(2);
+    expect(
+      findDarkUnsafeColorViolations(
+        '<span className="bg-ink text-paper" /><div className="bg-amber-50/70 text-amber-800 dark:bg-amber-950/35 dark:text-amber-200" />',
+        "self-test",
+      ),
+    ).toEqual([]);
+
+    const tsxFiles = collectFiles(CLIENT_DIR, [".tsx"]);
+    const violations: string[] = [];
+    for (const file of tsxFiles) {
+      const content = readFileSync(file, "utf8");
+      const rel = file.slice(ROOT.length + 1);
+      violations.push(...findDarkUnsafeColorViolations(content, rel));
+    }
+
+    expect(
+      violations,
+      `检测到暗黑模式不安全配色写法:\n${violations.join("\n")}`,
+    ).toEqual([]);
+  });
 });

@@ -1193,7 +1193,7 @@ export function PhotoAnnotationCanvas({
                   onClick={() => setStrokeWidth(preset.value)}
                   className={`rounded-sm px-1.5 py-0.5 text-xs ${
                     strokeWidth === preset.value
-                      ? "bg-ink text-white"
+                      ? "bg-ink text-paper"
                       : "text-ink-muted hover:text-ink"
                   }`}
                 >
@@ -1287,7 +1287,7 @@ export function PhotoAnnotationCanvas({
                     className="size-full object-cover"
                   />
                 )}
-                <span className="absolute right-0 bottom-0 left-0 bg-ink/70 text-center text-xs font-bold text-white">
+                <span className="absolute right-0 bottom-0 left-0 bg-ink/85 text-center text-xs font-bold text-paper">
                   P{idx + 1}
                   {pageCount > 0 ? `·${pageCount}` : ""}
                 </span>

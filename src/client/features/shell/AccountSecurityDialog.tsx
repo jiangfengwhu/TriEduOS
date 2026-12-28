@@ -396,8 +396,8 @@ export function AccountSecurityDialog({
                               </Badge>
                               {session.isCurrent ? (
                                 <Badge
-                                  variant="default"
-                                  className="bg-green text-xs text-white"
+                                  variant="outline"
+                                  className="border-green/40 bg-sticky-green text-xs text-ink"
                                   data-testid="current-device-badge"
                                 >
                                   当前设备

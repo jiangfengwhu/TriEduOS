@@ -742,7 +742,7 @@ export function PaperScanArchiveDialog({
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex items-start gap-2">
-                      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
+                      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-orange-text" />
                       <div className="space-y-1">
                         <p className="font-bold text-ink">
                           检测到 {allConflicts.length} 位学生已有历史提交，归档将保存历史版本快照并更新当前提交
@@ -839,7 +839,7 @@ export function PaperScanArchiveDialog({
                             >
                               <FileText className="size-5" />
                               <span className="text-xs font-bold">PDF</span>
-                              <span className="absolute right-0.5 bottom-0.5 flex size-4 items-center justify-center rounded-full bg-ink/75 text-white transition group-hover:bg-ink-you">
+                              <span className="absolute right-0.5 bottom-0.5 flex size-4 items-center justify-center rounded-full bg-ink/85 text-paper transition group-hover:bg-ink-you">
                                 <ExternalLink className="size-2.5" />
                               </span>
                             </a>
@@ -875,7 +875,7 @@ export function PaperScanArchiveDialog({
                                   className="size-full object-cover"
                                 />
                               )}
-                              <span className="absolute right-0.5 bottom-0.5 flex size-4 items-center justify-center rounded-full bg-ink/80 text-white transition group-hover:bg-ink-you">
+                              <span className="absolute right-0.5 bottom-0.5 flex size-4 items-center justify-center rounded-full bg-ink/85 text-paper transition group-hover:bg-ink-you">
                                 <ZoomIn className="size-2.5" />
                               </span>
                             </button>
@@ -893,7 +893,7 @@ export function PaperScanArchiveDialog({
                               detail.existingSubmissions?.[val] ? (
                                 <Badge
                                   variant="outline"
-                                  className="border-amber-500/60 bg-amber-50 text-xs text-amber-800"
+                                  className="border-amber-500/60 bg-amber-50 text-xs text-amber-800 dark:border-amber-500/50 dark:bg-amber-950/40 dark:text-amber-200"
                                 >
                                   {skipConflictSet.has(val) ? "冲突·已跳过" : "已有历史提交"}
                                 </Badge>

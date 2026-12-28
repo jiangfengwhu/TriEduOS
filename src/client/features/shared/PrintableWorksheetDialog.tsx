@@ -442,7 +442,7 @@ export function PrintableWorksheetDialog({
               edge="cut"
               tilt={false}
               seed="worksheet-offline-banner"
-              className="flex items-start gap-2 border-amber-500/40 bg-amber-50/70 px-3 py-2 text-xs text-ink"
+              className="flex items-start gap-2 border-amber-500/40 bg-amber-50/70 px-3 py-2 text-xs text-ink dark:border-amber-500/50 dark:bg-amber-950/35"
               data-testid="worksheet-offline-notice"
             >
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-orange-text" />
