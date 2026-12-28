@@ -67,18 +67,17 @@ describe("Wave 71A：简体中文默认语言、K12 术语治理与暗黑模式�
       expect(detectInitialLocale()).toBe("zh-CN");
     });
 
-    it("AuthScreen、AppShell 顶栏与 ShellCommandPalette 均提供显式简体中文/English (Beta) 切换入口", () => {
+    it("AuthScreen、UnifiedPreferencesDrawer 与 ShellCommandPalette 均提供显式简体中文/English (Beta) 切换入口", () => {
       const authSrc = readClient("features/auth/AuthScreen.tsx");
       expect(authSrc).toContain('data-testid="auth-locale-trigger"');
       expect(authSrc).toContain('data-testid="auth-locale-zh"');
       expect(authSrc).toContain('data-testid="auth-locale-en"');
       expect(authSrc).toContain("English（Beta 实验版）");
 
-      const shellSrc = readClient("features/shell/AppShell.tsx");
-      expect(shellSrc).toContain('data-testid="app-shell-locale-trigger"');
-      expect(shellSrc).toContain('data-testid="app-shell-locale-zh"');
-      expect(shellSrc).toContain('data-testid="app-shell-locale-en"');
-      expect(shellSrc).toContain("English（Beta 实验版）");
+      const prefsSrc = readClient("features/shell/UnifiedPreferencesDrawer.tsx");
+      expect(prefsSrc).toContain('data-testid="app-shell-locale-zh"');
+      expect(prefsSrc).toContain('data-testid="app-shell-locale-en"');
+      expect(prefsSrc).toContain("English（Beta 实验版）");
 
       const paletteSrc = readClient("features/shell/ShellCommandPalette.tsx");
       expect(paletteSrc).toContain('data-testid="command-palette-locale-zh"');

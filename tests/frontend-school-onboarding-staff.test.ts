@@ -116,11 +116,12 @@ describe("首次建校初始化向导与教职工开通/激活/离职交接闭�
       expect(src).toContain('data-testid="teacher-admin-provision-notice"');
     });
 
-    it("TeacherSystemSettingsView 为管理员挂载教职工管理 Tab，且保留既有 BYOK 与全校 AI 卡片", () => {
+    it("TeacherSystemSettingsView 为管理员挂载教职工管理 Tab，且保留全校 AI 卡片与个人 AI 快捷入口", () => {
       const src = readClient("features/teacher/TeacherSystemSettingsView.tsx");
       expect(src).toContain("SchoolStaffManagementPanel");
       expect(src).toContain('value="staff"');
-      expect(src).toContain('data-testid="teacher-personal-byok-summary"');
+      expect(src).not.toContain('data-testid="teacher-personal-byok-summary"');
+      expect(src).toContain('data-testid="teacher-manage-personal-ai-btn"');
       expect(src).toContain('data-testid="admin-school-ai-card"');
     });
 

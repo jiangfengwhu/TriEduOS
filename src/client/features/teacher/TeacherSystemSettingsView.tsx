@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  Bot,
   CheckCircle2,
   Copy,
+  CreditCard,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
+  ListChecks,
   RefreshCw,
   RotateCcw,
   Search,
@@ -24,9 +25,7 @@ import {
   fetchObservabilityErrorGroupDetailApi,
   fetchObservabilityErrorGroupsApi,
   fetchSchoolAISettings,
-  isBrowserConfigured,
   listRecycleBin,
-  loadClientAISettings,
   openAISettingsModal,
   permanentDeleteRecycleBinItem,
   purgeExpiredRecycleBin,
@@ -106,13 +105,10 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatShortDate, useSandboxWriteGuard } from "./shared";
-import {
-  AI_SETTINGS_UPDATED_EVENT,
-  BYOK_PROVIDERS,
-  getDefaultModelForProvider,
-} from "../shell/PersonalAISettingsDialog";
 import { SchoolPlanAndQuotaPanel } from "./SchoolPlanAndQuotaPanel";
 import { SchoolStaffManagementPanel } from "./SchoolStaffManagementPanel";
+
+export type GovernanceSubView = "plans" | "expansions" | "observability";
 
 export interface TeacherSystemSettingsViewProps {
   userId: string;
@@ -1504,9 +1500,6 @@ export function TeacherSystemSettingsView({
   const { guardWrite } = useSandboxWriteGuard();
   const isAdmin = userRole === "admin";
 
-  // Personal BYOK read-only summary (managed via global PersonalAISettingsDialog)
-  const [personalByok, setPersonalByok] = useState(() => loadClientAISettings(userId));
-
   // School AI settings (Admin)
   const [schoolAI, setSchoolAI] = useState<SchoolAISettingsView | null>(null);
   const [schoolProvider, setSchoolProvider] = useState<ExternalProvider>("openai");
@@ -1524,17 +1517,7 @@ export function TeacherSystemSettingsView({
   const [usageReport, setUsageReport] = useState<AIUsageReport | null>(null);
   const [quotas, setQuotas] = useState<AIQuotaPolicy[]>([]);
   const [openErrorsTotal, setOpenErrorsTotal] = useState<number>(0);
-
-  useEffect(() => {
-    const refreshPersonalByok = () => {
-      setPersonalByok(loadClientAISettings(userId));
-    };
-    refreshPersonalByok();
-    window.addEventListener(AI_SETTINGS_UPDATED_EVENT, refreshPersonalByok);
-    return () => {
-      window.removeEventListener(AI_SETTINGS_UPDATED_EVENT, refreshPersonalByok);
-    };
-  }, [userId]);
+  const [governanceSubTab, setGovernanceSubTab] = useState<GovernanceSubView>("plans");
 
   const loadSystemData = useCallback(async () => {
     const [binRes, quotaRes] = await Promise.allSettled([
@@ -1575,15 +1558,6 @@ export function TeacherSystemSettingsView({
   useEffect(() => {
     void loadSystemData();
   }, [loadSystemData]);
-
-  const activePersonalProvider: ExternalProvider =
-    personalByok.activeProvider === "mock" ? "openai" : personalByok.activeProvider;
-  const activePersonalConfig = personalByok.providers[activePersonalProvider];
-  const activePersonalProviderLabel =
-    BYOK_PROVIDERS.find((p) => p.id === activePersonalProvider)?.label ?? activePersonalProvider;
-  const activePersonalModel =
-    activePersonalConfig?.model?.trim() || getDefaultModelForProvider(activePersonalProvider);
-  const personalByokConfigured = isBrowserConfigured(activePersonalProvider, personalByok);
 
   const handleSaveSchoolAI = async () => {
     if (!isAdmin || !guardWrite("保存学校级 AI 配置")) return;
@@ -1668,15 +1642,27 @@ export function TeacherSystemSettingsView({
               管理个人与学校级 AI 密钥、恢复误删教案/作业/公告，以及查看配额与运行诊断
             </p>
           </div>
-          <Stamp
-            text={isAdmin ? "管理员" : "教师"}
-            shape="rect"
-            ink={isAdmin ? "red" : "ink-you"}
-            w={74}
-            h={26}
-            tilt={-2}
-            seed="sys-role-stamp"
-          />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="teacher-manage-personal-ai-btn"
+              onClick={() => openAISettingsModal("personal")}
+            >
+              <KeyRound className="size-3.5" />
+              <span>管理个人 AI 配置</span>
+            </Button>
+            <Stamp
+              text={isAdmin ? "管理员" : "教师"}
+              shape="rect"
+              ink={isAdmin ? "red" : "ink-you"}
+              w={74}
+              h={26}
+              tilt={-2}
+              seed="sys-role-stamp"
+            />
+          </div>
         </div>
       </Paper>
 
@@ -1688,15 +1674,15 @@ export function TeacherSystemSettingsView({
               <span>教职工管理与开通交接</span>
             </TabsTrigger>
           ) : null}
-          <TabsTrigger value="ai-settings" className="gap-1.5">
+          <TabsTrigger value="ai-settings" className="gap-1.5" data-testid="system-tab-ai-settings">
             <KeyRound className="size-4" />
-            <span>个人模型密钥与学校 AI 配置</span>
+            <span>学校 AI 引擎配置</span>
           </TabsTrigger>
-          <TabsTrigger value="recycle-bin" className="gap-1.5">
+          <TabsTrigger value="recycle-bin" className="gap-1.5" data-testid="system-tab-recycle-bin">
             <Trash2 className="size-4" />
             <span>回收站 ({recycleItems.length})</span>
           </TabsTrigger>
-          <TabsTrigger value="governance" className="gap-1.5">
+          <TabsTrigger value="governance" className="gap-1.5" data-testid="system-tab-governance">
             <Activity className="size-4" />
             <span>AI 配额与系统诊断</span>
           </TabsTrigger>
@@ -1708,77 +1694,9 @@ export function TeacherSystemSettingsView({
           </TabsContent>
         ) : null}
 
-        {/* BYOK 与学校 AI 配置 */}
+        {/* 学校级 AI 引擎配置 */}
         <TabsContent value="ai-settings" className="mt-4">
-          <div className={isAdmin ? "grid grid-cols-1 gap-6 lg:grid-cols-2" : "max-w-2xl"}>
-            <Paper
-              stock="paper"
-              seed="byok-personal-paper"
-              data-testid="teacher-personal-byok-summary"
-              className="space-y-4 p-5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
-                  <Bot className="size-5 text-ink-you" />
-                  <span>个人模型密钥配置</span>
-                </h3>
-                <Badge variant={personalByokConfigured ? "secondary" : "outline"}>
-                  {personalByokConfigured ? "已配置个人通道" : "未配置 · 使用学校通道"}
-                </Badge>
-              </div>
-              <p className="text-xs leading-relaxed text-ink-muted">
-                个人 AI 密钥已统一收口至全局配置弹窗，按当前账号隔离保存在本机浏览器中，不写入学校公共配置。
-              </p>
-              <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3.5 text-sm">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs text-ink-muted">当前模型提供商</span>
-                  <span className="font-hand font-bold text-ink">
-                    {activePersonalProviderLabel}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs text-ink-muted">当前默认模型</span>
-                  <span className="font-mono text-xs text-ink">{activePersonalModel}</span>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs text-ink-muted">个人 API Key</span>
-                  <span className="text-xs text-ink">
-                    {activePersonalConfig?.apiKey?.trim()
-                      ? "已配置（仅存本机浏览器）"
-                      : "未填写（自动使用学校默认 AI 通道）"}
-                  </span>
-                </div>
-                {activePersonalProvider === "custom" && activePersonalConfig?.baseUrl?.trim() ? (
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs text-ink-muted">自定义 Base URL</span>
-                    <span className="truncate font-mono text-xs text-ink">
-                      {activePersonalConfig.baseUrl.trim()}
-                    </span>
-                  </div>
-                ) : null}
-                {myQuota ? (
-                  <div className="flex items-center justify-between gap-3 border-t border-line-soft pt-2">
-                    <span className="text-xs text-ink-muted">今日学校配额</span>
-                    <span className="text-xs text-ink">
-                      已用 {myQuota.todayPlatformTokens ?? 0} Tokens
-                      {myQuota.unlimited ? " · 不限额" : ` / 上限 ${myQuota.dailyTokenLimit} Tokens`}
-                    </span>
-                  </div>
-                ) : null}
-              </div>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Button
-                  type="button"
-                  size="sm"
-                  data-testid="teacher-manage-personal-ai-btn"
-                  onClick={() => openAISettingsModal("personal")}
-                >
-                  <KeyRound className="size-3.5" />
-                  <span>管理个人 AI 配置</span>
-                </Button>
-              </div>
-            </Paper>
-
+          <div className="max-w-2xl">
             {isAdmin ? (
               <Paper
                 stock="paper"
@@ -1959,21 +1877,86 @@ export function TeacherSystemSettingsView({
             ) : null}
           </div>
 
-          <SchoolPlanAndQuotaPanel
-            userRole={userRole}
-            myQuota={myQuota}
-            usageReport={usageReport}
-            quotas={quotas}
-            guardWrite={guardWrite}
-            onRefreshParent={loadSystemData}
-          />
-
           {isAdmin ? (
-            <AdminObservabilityWorkbench
-              quotasCount={quotas.length}
-              guardWrite={guardWrite}
-              onOpenErrorsTotalChange={setOpenErrorsTotal}
-            />
+            <Tabs
+              value={governanceSubTab}
+              onValueChange={(v) => setGovernanceSubTab(v as GovernanceSubView)}
+              className="w-full"
+              data-testid="governance-subtabs"
+            >
+              <TabsList className="w-full flex-wrap sm:w-auto">
+                <TabsTrigger
+                  value="plans"
+                  className="gap-1.5"
+                  data-testid="governance-subtab-plans"
+                >
+                  <CreditCard className="size-4" />
+                  <span>套餐与发票</span>
+                </TabsTrigger>
+                <TabsTrigger
+                  value="expansions"
+                  className="gap-1.5"
+                  data-testid="governance-subtab-expansions"
+                >
+                  <ListChecks className="size-4" />
+                  <span>扩容审批</span>
+                </TabsTrigger>
+                <TabsTrigger
+                  value="observability"
+                  className="gap-1.5"
+                  data-testid="governance-subtab-observability"
+                >
+                  <Activity className="size-4" />
+                  <span>运维监控</span>
+                </TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="plans" className="mt-4" data-testid="governance-panel-plans">
+                {governanceSubTab === "plans" ? (
+                  <SchoolPlanAndQuotaPanel
+                    userRole={userRole}
+                    myQuota={myQuota}
+                    usageReport={usageReport}
+                    quotas={quotas}
+                    guardWrite={guardWrite}
+                    onRefreshParent={loadSystemData}
+                    section="plans"
+                  />
+                ) : null}
+              </TabsContent>
+
+              <TabsContent
+                value="expansions"
+                className="mt-4"
+                data-testid="governance-panel-expansions"
+              >
+                {governanceSubTab === "expansions" ? (
+                  <SchoolPlanAndQuotaPanel
+                    userRole={userRole}
+                    myQuota={myQuota}
+                    usageReport={usageReport}
+                    quotas={quotas}
+                    guardWrite={guardWrite}
+                    onRefreshParent={loadSystemData}
+                    section="expansions"
+                  />
+                ) : null}
+              </TabsContent>
+
+              <TabsContent
+                value="observability"
+                className="mt-4"
+                data-testid="governance-panel-observability"
+              >
+                {governanceSubTab === "observability" ? (
+                  <AdminObservabilityWorkbench
+                    quotasCount={quotas.length}
+                    guardWrite={guardWrite}
+                    onOpenErrorsTotalChange={setOpenErrorsTotal}
+                  />
+                ) : null}
+              </TabsContent>
+            </Tabs>
           ) : null}
         </TabsContent>
       </Tabs>

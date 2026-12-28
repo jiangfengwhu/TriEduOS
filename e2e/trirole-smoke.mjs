@@ -58,7 +58,8 @@ export const DARK_DIALOG_PROBES_BY_ENTRY = {
       id: "account-security",
       openSteps: [
         '[data-testid="app-shell-account-menu"]',
-        '[data-testid="app-shell-account-security"]',
+        '[data-testid="app-shell-open-preferences"]',
+        '[data-testid="preferences-tab-security"]',
       ],
       waitSelector: '[role="dialog"]',
     },
