@@ -1,0 +1,218 @@
+import type { ComponentType } from "react";
+
+/**
+ * 内置学科教具插件 ID（支持后续通过注册表扩展自定义 ID）。
+ */
+export type BuiltinSubjectToolId =
+  | "periodic-table"
+  | "geometry-function-board"
+  | "circuit-lab";
+
+export type SubjectToolId = BuiltinSubjectToolId | (string & {});
+
+/**
+ * 规范化后的学科标签。
+ */
+export type SubjectTag =
+  | "chemistry"
+  | "math"
+  | "physics"
+  | "biology"
+  | "geography"
+  | "general";
+
+/**
+ * 适用角色标识。
+ */
+export type SubjectToolRole = "teacher" | "student" | "parent";
+
+/**
+ * 教具渲染交互模式：
+ * - interactive：完整可交互模式（教师演示、学生作答探究）
+ * - readonly：只读查看模式（学生已提交作业、历史归档回看）
+ * - embedded：嵌入活页/卡片的紧凑交互模式（备课内联编辑预览、AI 卡片）
+ */
+export type SubjectToolMode = "interactive" | "readonly" | "embedded";
+
+export type SubjectToolTheme = "light" | "dark";
+
+/**
+ * 在工作台打开教具时的统一回调载荷（预留给第二阶段 AI 卡片一键跳转工作台）。
+ */
+export interface SubjectToolOpenInWorkbenchPayload<TState = unknown> {
+  toolId: SubjectToolId;
+  state: TState;
+  subject?: string;
+}
+
+/**
+ * 宿主组件向每个学科教具插件统一注入的上下文与回调协议。
+ */
+export interface SubjectToolContextProps<TState = unknown> {
+  /** 当前主题（日间哑光纸 / 暗黑暖炭） */
+  theme: SubjectToolTheme;
+  /** 当前业务上下文学科（如「数学」「化学」「物理」） */
+  subject?: string;
+  /** 交互模式边界 */
+  mode: SubjectToolMode;
+  /** 初始状态（支持外部传入局部或序列化 JSON 对象，由插件基座容错反序列化） */
+  initialState?: Partial<TState> | Record<string, unknown> | null;
+  /** 状态变更回调（供活页块保存或工作台同步使用） */
+  onStateChange?: (nextState: TState) => void;
+  /** 预留给第二阶段 AI 卡片一键在工作台全屏/抽屉打开的回调 */
+  onOpenInWorkbench?: (payload: SubjectToolOpenInWorkbenchPayload<TState>) => void;
+}
+
+/**
+ * 学科教具插件统一元数据与加载协议。
+ */
+export interface SubjectToolPlugin<TState = unknown> {
+  id: SubjectToolId;
+  name: string;
+  description: string;
+  subjects: readonly SubjectTag[];
+  roles: readonly SubjectToolRole[];
+  icon: ComponentType<{ className?: string }>;
+  /** 用于 `/` 斜杠指令与工具箱搜索的关键词列表 */
+  keywords: readonly string[];
+  /** 插件默认状态工厂（返回全新副本，避免引用共享） */
+  createDefaultState: () => TState;
+  /** 容错反序列化校验函数 */
+  deserializeState: (raw: unknown) => TState;
+  /** JSON 序列化函数 */
+  serializeState: (state: TState) => string;
+  /** 严格按需动态加载（React.lazy / dynamic import） */
+  lazyLoader: () => Promise<{ default: ComponentType<SubjectToolContextProps<TState>> }>;
+}
+
+/* ==========================================================================
+ * 首批三大内置插件状态协议
+ * ========================================================================== */
+
+export type ElementCategoryKey =
+  | "all"
+  | "alkali-metal"
+  | "alkaline-earth"
+  | "transition-metal"
+  | "post-transition"
+  | "metalloid"
+  | "nonmetal"
+  | "halogen"
+  | "noble-gas"
+  | "lanthanide"
+  | "actinide";
+
+export interface PeriodicTableToolState {
+  /** 高亮展示的元素符号列表（如 ["Na", "Cl"]） */
+  highlightedElements: string[];
+  /** 当前选中的元素符号（如 "Fe"），null 表示未选中 */
+  selectedElement: string | null;
+  /** 当前分类筛选 */
+  categoryFilter: ElementCategoryKey;
+  /** 搜索关键词 */
+  searchQuery: string;
+}
+
+export interface FunctionCurveItem {
+  id: string;
+  /** 数学表达式（如 "a*x^2 + b*x + c"） */
+  expression: string;
+  /** 语义墨色标识 */
+  color: "ink-you" | "marker" | "green" | "red";
+  visible: boolean;
+  label?: string;
+}
+
+export interface ParameterSliderItem {
+  name: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+}
+
+export type GeometryShapeItem =
+  | {
+      id: string;
+      type: "point";
+      x: number;
+      y: number;
+      label: string;
+    }
+  | {
+      id: string;
+      type: "segment";
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      label?: string;
+      showLength?: boolean;
+    }
+  | {
+      id: string;
+      type: "circle";
+      cx: number;
+      cy: number;
+      r: number;
+      label?: string;
+    }
+  | {
+      id: string;
+      type: "polygon";
+      points: Array<{ x: number; y: number; label?: string }>;
+      label?: string;
+      showLengths?: boolean;
+    };
+
+export interface BoardViewport {
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+}
+
+export type GeometryPresetId =
+  | "quadratic"
+  | "linear"
+  | "trigonometric"
+  | "pythagorean"
+  | "inscribed-angle";
+
+export interface GeometryFunctionBoardState {
+  presetId: GeometryPresetId | "custom";
+  viewport: BoardViewport;
+  functions: FunctionCurveItem[];
+  parameters: ParameterSliderItem[];
+  shapes: GeometryShapeItem[];
+}
+
+export type CircuitPresetId = "series" | "parallel" | "ohms-law" | "mixed";
+
+export interface CircuitComponentConfig {
+  id: string;
+  kind: "resistor" | "bulb";
+  label: string;
+  /** 电阻值（欧姆 Ω），允许调至 0 用于演示短路保护告警 */
+  resistanceOhm: number;
+  /** 小灯泡额定功率参考值（瓦 W） */
+  ratedPowerW?: number;
+}
+
+export interface CircuitLabToolState {
+  presetId: CircuitPresetId;
+  /** 电源电动势（伏特 V） */
+  voltageV: number;
+  /** 主开关闭合状态 */
+  mainSwitchClosed: boolean;
+  /** 支路开关闭合状态（并联与混联场景生效） */
+  branchSwitchClosed: boolean;
+  /** 元件参数配置列表 */
+  components: CircuitComponentConfig[];
+}
+
+export interface SubjectToolStateMap {
+  "periodic-table": PeriodicTableToolState;
+  "geometry-function-board": GeometryFunctionBoardState;
+  "circuit-lab": CircuitLabToolState;
+}

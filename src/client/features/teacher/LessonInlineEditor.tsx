@@ -9,6 +9,7 @@ import {
   Sparkles,
   Square,
   Undo2,
+  Wrench,
   X,
 } from "lucide-react";
 import {
@@ -19,6 +20,17 @@ import {
   type AIInlinePolishExtendedActionId,
 } from "@/api";
 import { useIsSandbox } from "@/core";
+import {
+  extractSubjectToolBlocks,
+  filterSubjectToolSlashCommands,
+  getSubjectTagLabel,
+  removeSubjectToolBlockAt,
+  replaceSubjectToolBlockAt,
+  serializeSubjectToolBlock,
+  SubjectToolContentRenderer,
+  type SubjectToolBlockMatch,
+  type SubjectToolPlugin,
+} from "@/features/subject-tools";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
@@ -166,6 +178,15 @@ export function LessonInlineEditor({
     [slashState],
   );
 
+  const filteredToolCommands = useMemo(
+    () => (slashState ? filterSubjectToolSlashCommands(slashState.query, context.subject, "teacher") : []),
+    [context.subject, slashState],
+  );
+
+  const totalSlashItems = filteredToolCommands.length + filteredSlashCommands.length;
+
+  const embeddedToolBlocks = useMemo(() => extractSubjectToolBlocks(value), [value]);
+
   useEffect(() => {
     setSlashHighlightIdx(0);
   }, [slashState?.query]);
@@ -309,11 +330,46 @@ export function LessonInlineEditor({
     });
   };
 
+  const handleInsertSubjectTool = (plugin: SubjectToolPlugin) => {
+    setUndoSnapshot(value);
+    const blockText = serializeSubjectToolBlock({
+      toolId: plugin.id,
+      title: plugin.name,
+      state: plugin.createDefaultState() as Record<string, unknown>,
+    });
+    const next = applyLessonInlineDraft({
+      source: value,
+      generated: blockText,
+      mode: "insert",
+      selectionRange: null,
+      slashRange: slashState,
+      caretPos,
+    });
+    onChange(next);
+    setSlashState(null);
+    toast.success(`已插入「${plugin.name}」互动教具块，可在下方实时调参并自动保存状态`);
+  };
+
+  const handleUpdateEmbeddedToolBlock = useCallback(
+    (match: SubjectToolBlockMatch, nextState: unknown) => {
+      const next = replaceSubjectToolBlockAt(value, match, nextState);
+      if (next !== value) {
+        onChange(next);
+      }
+    },
+    [onChange, value],
+  );
+
+  const handleRemoveEmbeddedToolBlock = useCallback(
+    (match: SubjectToolBlockMatch) => {
+      setUndoSnapshot(value);
+      onChange(removeSubjectToolBlockAt(value, match));
+      toast.info("已移除该互动教具块");
+    },
+    [onChange, value],
+  );
+
   const handleOpenSlashMenuManual = () => {
-    if (isSandbox) {
-      toast.info("只读沙盒模式下已禁用 AI 斜杠指令");
-      return;
-    }
     const el = textareaRef.current;
     const pos = el?.selectionEnd ?? value.length;
     setCaretPos(pos);
@@ -354,13 +410,13 @@ export function LessonInlineEditor({
             type="button"
             size="sm"
             variant="outline"
-            disabled={isSandbox || streaming}
+            disabled={streaming}
             data-testid={`${testIdPrefix}-slash-btn`}
             onClick={handleOpenSlashMenuManual}
             className="h-7 gap-1 px-2 text-xs"
           >
             {isSandbox ? <Lock className="size-3.5" /> : <Command className="size-3.5 text-marker" />}
-            <span>/ 斜杠指令</span>
+            <span>/ 斜杠指令与教具</span>
           </Button>
           <Button
             type="button"
@@ -479,27 +535,75 @@ export function LessonInlineEditor({
               关闭
             </Button>
           </div>
-          {filteredSlashCommands.length === 0 ? (
-            <p className="px-2 py-1.5 text-xs text-ink-muted">未匹配到对应指令，可继续输入关键字</p>
+          {totalSlashItems === 0 ? (
+            <p className="px-2 py-1.5 text-xs text-ink-muted">未匹配到对应指令或教具，可继续输入关键字</p>
           ) : (
-            <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-              {filteredSlashCommands.map((cmd, idx) => (
-                <Button
-                  key={cmd.id}
-                  type="button"
-                  variant="ghost"
-                  data-testid={`${testIdPrefix}-slash-${cmd.id}`}
-                  onClick={() => handleTriggerSlashCommand(cmd.id, cmd.labelZh)}
-                  className={`h-auto w-full flex-col items-start justify-start gap-0.5 rounded-sm border px-2.5 py-2 text-left font-normal whitespace-normal ${
-                    idx === slashHighlightIdx
-                      ? "border-ink-you bg-paper-shade/80 hover:bg-paper-shade/80"
-                      : "border-line-soft bg-paper/70 hover:bg-paper-shade/50"
-                  }`}
-                >
-                  <span className="text-xs font-bold text-ink">/{cmd.labelZh}</span>
-                  <span className="text-xs text-ink-muted">{cmd.descriptionZh}</span>
-                </Button>
-              ))}
+            <div className="space-y-2">
+              {filteredToolCommands.length > 0 ? (
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1 px-1 text-xs font-medium text-ink-you">
+                    <Wrench className="size-3" />
+                    <span>插入学科互动教具块（实时保存状态）</span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                    {filteredToolCommands.map((plugin, idx) => (
+                      <Button
+                        key={`tool-${plugin.id}`}
+                        type="button"
+                        variant="ghost"
+                        data-testid={`${testIdPrefix}-slash-tool-${plugin.id}`}
+                        onClick={() => handleInsertSubjectTool(plugin)}
+                        className={`h-auto w-full flex-col items-start justify-start gap-0.5 rounded-sm border px-2.5 py-2 text-left font-normal whitespace-normal ${
+                          idx === slashHighlightIdx
+                            ? "border-ink-you bg-paper-shade/80 hover:bg-paper-shade/80"
+                            : "border-line-soft bg-paper/70 hover:bg-paper-shade/50"
+                        }`}
+                      >
+                        <span className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-ink">
+                          <span>/{plugin.name}</span>
+                          {plugin.subjects.map((tag) => (
+                            <Badge key={tag} variant="outline" className="text-xs font-normal">
+                              {getSubjectTagLabel(tag)}
+                            </Badge>
+                          ))}
+                        </span>
+                        <span className="text-xs text-ink-muted">{plugin.description}</span>
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {filteredSlashCommands.length > 0 ? (
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1 px-1 text-xs font-medium text-ink-muted">
+                    <Sparkles className="size-3 text-marker" />
+                    <span>AI 教案原位生成</span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                    {filteredSlashCommands.map((cmd, idx) => {
+                      const flatIdx = filteredToolCommands.length + idx;
+                      return (
+                        <Button
+                          key={cmd.id}
+                          type="button"
+                          variant="ghost"
+                          data-testid={`${testIdPrefix}-slash-${cmd.id}`}
+                          onClick={() => handleTriggerSlashCommand(cmd.id, cmd.labelZh)}
+                          className={`h-auto w-full flex-col items-start justify-start gap-0.5 rounded-sm border px-2.5 py-2 text-left font-normal whitespace-normal ${
+                            flatIdx === slashHighlightIdx
+                              ? "border-ink-you bg-paper-shade/80 hover:bg-paper-shade/80"
+                              : "border-line-soft bg-paper/70 hover:bg-paper-shade/50"
+                          }`}
+                        >
+                          <span className="text-xs font-bold text-ink">/{cmd.labelZh}</span>
+                          <span className="text-xs text-ink-muted">{cmd.descriptionZh}</span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
         </Paper>
@@ -522,19 +626,24 @@ export function LessonInlineEditor({
         onMouseUp={syncSelectionState}
         onKeyUp={syncSelectionState}
         onKeyDown={(e) => {
-          if (!slashState || filteredSlashCommands.length === 0) return;
+          if (!slashState || totalSlashItems === 0) return;
           if (e.key === "ArrowDown") {
             e.preventDefault();
-            setSlashHighlightIdx((i) => (i + 1) % filteredSlashCommands.length);
+            setSlashHighlightIdx((i) => (i + 1) % totalSlashItems);
           } else if (e.key === "ArrowUp") {
             e.preventDefault();
             setSlashHighlightIdx(
-              (i) => (i - 1 + filteredSlashCommands.length) % filteredSlashCommands.length,
+              (i) => (i - 1 + totalSlashItems) % totalSlashItems,
             );
           } else if (e.key === "Enter") {
             e.preventDefault();
-            const chosen = filteredSlashCommands[slashHighlightIdx];
-            if (chosen) handleTriggerSlashCommand(chosen.id, chosen.labelZh);
+            if (slashHighlightIdx < filteredToolCommands.length) {
+              const chosenTool = filteredToolCommands[slashHighlightIdx];
+              if (chosenTool) handleInsertSubjectTool(chosenTool);
+            } else {
+              const chosen = filteredSlashCommands[slashHighlightIdx - filteredToolCommands.length];
+              if (chosen) handleTriggerSlashCommand(chosen.id, chosen.labelZh);
+            }
           } else if (e.key === "Escape") {
             e.preventDefault();
             setSlashState(null);
@@ -645,6 +754,29 @@ export function LessonInlineEditor({
             {previewText || "正在结合当前课题与学情原位生成教案草稿..."}
           </ScrollCueContainer>
         </Paper>
+      ) : null}
+
+      {/* 已嵌入教案的学科互动教具实时预览与状态回写区 */}
+      {embeddedToolBlocks.length > 0 ? (
+        <div
+          className="space-y-2.5 pt-1"
+          data-testid={`${testIdPrefix}-embedded-tools`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
+              <Wrench className="size-3.5 text-ink-you" />
+              <span>已嵌入本层教案的互动教具（{embeddedToolBlocks.length} 个 · 操作后自动同步至活页状态）</span>
+            </span>
+          </div>
+          <SubjectToolContentRenderer
+            content={value}
+            subject={context.subject}
+            mode="embedded"
+            toolsOnly
+            onBlockStateChange={handleUpdateEmbeddedToolBlock}
+            onRemoveBlock={handleRemoveEmbeddedToolBlock}
+          />
+        </div>
       ) : null}
     </div>
   );

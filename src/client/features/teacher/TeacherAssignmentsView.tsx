@@ -20,6 +20,7 @@ import {
   Sparkles,
   Trash2,
   Undo2,
+  Wrench,
 } from "lucide-react";
 import type {
   AssignmentItem,
@@ -155,6 +156,23 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  extractSubjectToolBlocks,
+  filterSubjectToolSlashCommands,
+  getSubjectTagLabel,
+  removeSubjectToolBlockAt,
+  replaceSubjectToolBlockAt,
+  serializeSubjectToolBlock,
+  stripSubjectToolBlocksForSpeech,
+  SubjectToolContentRenderer,
+  type SubjectToolBlockMatch,
+  type SubjectToolPlugin,
+} from "@/features/subject-tools";
+import {
+  applyLessonInlineDraft,
+  detectSlashCommandTrigger,
+  type SlashTriggerState,
+} from "./LessonInlineEditor";
 import {
   formatShortDate,
   LooseleafSectionSkeleton,
@@ -508,7 +526,9 @@ const AssignmentCard = memo(function AssignmentCard({
         </div>
       </IndexCardHeader>
       <IndexCardContent className="space-y-2 text-xs text-ink-soft">
-        <p className="line-clamp-2">{asg.descriptionZh || "暂无作业说明"}</p>
+        <p className="line-clamp-2">
+          {stripSubjectToolBlocksForSpeech(asg.descriptionZh) || "暂无作业说明"}
+        </p>
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant="outline">截止 {formatShortDate(asg.dueAt)}</Badge>
           <Badge variant="secondary" className="tabular-nums">
@@ -2290,6 +2310,9 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   const [advancedConfigExpanded, setAdvancedConfigExpanded] = useState(false);
   const [formTitle, setFormTitle] = useState("");
   const [formDesc, setFormDesc] = useState("");
+  const [descSlashState, setDescSlashState] = useState<SlashTriggerState | null>(null);
+  const [descCaretPos, setDescCaretPos] = useState(0);
+  const descTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [formDueAt, setFormDueAt] = useState(() => buildDefaultAssignmentDueAt());
   const [formMaxScore, setFormMaxScore] = useState("100");
   const [formStatus, setFormStatus] = useState<"draft" | "published" | "closed">("published");
@@ -2936,25 +2959,146 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               <div className="grid gap-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label htmlFor="asg-desc">作业要求与题目说明</Label>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="assignment-ai-split-questions-btn"
-                    onClick={() => setQuestionDraftNonce((n) => n + 1)}
-                  >
-                    <Sparkles className="size-3.5 text-marker" />
-                    <span>AI 结构化拆题</span>
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="assignment-insert-subject-tool-btn"
+                      onClick={() => {
+                        const pos = descTextareaRef.current?.selectionEnd ?? formDesc.length;
+                        setDescCaretPos(pos);
+                        setDescSlashState((prev) =>
+                          prev ? null : { start: pos, end: pos, query: "" },
+                        );
+                      }}
+                    >
+                      <Wrench className="size-3.5 text-ink-you" />
+                      <span>/ 插入互动教具</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="assignment-ai-split-questions-btn"
+                      onClick={() => setQuestionDraftNonce((n) => n + 1)}
+                    >
+                      <Sparkles className="size-3.5 text-marker" />
+                      <span>AI 结构化拆题</span>
+                    </Button>
+                  </div>
                 </div>
+
+                {descSlashState ? (
+                  <Paper
+                    stock="index-card"
+                    seed="assignment-desc-slash-tools"
+                    data-testid="assignment-subject-tool-slash-menu"
+                    className="space-y-1.5 p-2.5"
+                  >
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-xs font-medium text-ink-you">
+                        / 插入学科互动教具块（学生端作答时可按状态交互渲染）
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setDescSlashState(null)}
+                        className="h-6 px-1.5 text-xs text-ink-muted"
+                      >
+                        关闭
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1 sm:grid-cols-3">
+                      {filterSubjectToolSlashCommands(
+                        descSlashState.query,
+                        activeClass?.subject,
+                        "teacher",
+                      ).map((plugin: SubjectToolPlugin) => (
+                        <Button
+                          key={plugin.id}
+                          type="button"
+                          variant="ghost"
+                          data-testid={`assignment-slash-tool-${plugin.id}`}
+                          onClick={() => {
+                            const blockText = serializeSubjectToolBlock({
+                              toolId: plugin.id,
+                              title: plugin.name,
+                              state: plugin.createDefaultState() as Record<string, unknown>,
+                            });
+                            const next = applyLessonInlineDraft({
+                              source: formDesc,
+                              generated: blockText,
+                              mode: "insert",
+                              selectionRange: null,
+                              slashRange: descSlashState,
+                              caretPos: descCaretPos,
+                            });
+                            setFormDesc(next);
+                            setDescSlashState(null);
+                            toast.success(`已在作业中插入「${plugin.name}」互动教具块`);
+                          }}
+                          className="h-auto w-full flex-col items-start justify-start gap-0.5 rounded-sm border border-line-soft bg-paper/70 px-2.5 py-2 text-left font-normal whitespace-normal hover:border-ink-you hover:bg-paper-shade/60"
+                        >
+                          <span className="flex flex-wrap items-center gap-1 text-xs font-bold text-ink">
+                            <span>/{plugin.name}</span>
+                            {plugin.subjects.map((tag) => (
+                              <Badge key={tag} variant="outline" className="text-xs font-normal">
+                                {getSubjectTagLabel(tag)}
+                              </Badge>
+                            ))}
+                          </span>
+                          <span className="line-clamp-2 text-xs text-ink-muted">
+                            {plugin.description}
+                          </span>
+                        </Button>
+                      ))}
+                    </div>
+                  </Paper>
+                ) : null}
+
                 <Textarea
+                  ref={descTextareaRef}
                   id="asg-desc"
                   data-testid="assignment-desc-input"
                   rows={6}
                   value={formDesc}
-                  onChange={(e) => setFormDesc(e.target.value)}
-                  placeholder="填写解题步骤要求、直接粘贴多道题干点击「AI 结构化拆题」，或从右侧题库/试卷解析回填..."
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    const pos = e.target.selectionStart ?? nextVal.length;
+                    setFormDesc(nextVal);
+                    setDescCaretPos(pos);
+                    setDescSlashState(detectSlashCommandTrigger(nextVal, pos));
+                  }}
+                  placeholder="填写解题步骤要求、输入 / 插入学科互动教具块、直接粘贴题干点击「AI 结构化拆题」..."
                 />
+
+                {extractSubjectToolBlocks(formDesc).length > 0 ? (
+                  <div
+                    className="space-y-2 pt-1"
+                    data-testid="assignment-embedded-subject-tools"
+                  >
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                      <Wrench className="size-3.5 text-ink-you" />
+                      <span>作业已嵌入的互动教具（调整后自动保存初始状态）</span>
+                    </span>
+                    <SubjectToolContentRenderer
+                      content={formDesc}
+                      subject={activeClass?.subject}
+                      mode="embedded"
+                      toolsOnly
+                      onBlockStateChange={(match: SubjectToolBlockMatch, nextState: unknown) => {
+                        const updated = replaceSubjectToolBlockAt(formDesc, match, nextState);
+                        if (updated !== formDesc) setFormDesc(updated);
+                      }}
+                      onRemoveBlock={(match: SubjectToolBlockMatch) => {
+                        setFormDesc(removeSubjectToolBlockAt(formDesc, match));
+                        toast.info("已移除作业中的互动教具块");
+                      }}
+                    />
+                  </div>
+                ) : null}
 
                 {/* 原位结构化拆题草稿区 */}
                 <InlineStructuredDraftShell<StructuredQuestionDraft[]>
