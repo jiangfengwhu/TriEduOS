@@ -111,17 +111,27 @@ type ClassInviteCodeInfo struct {
 	CreatedAt string  `json:"createdAt"`
 }
 
+type ClassStudentLinkedParent struct {
+	ParentID      string `json:"parentId"`
+	DisplayName   string `json:"displayName"`
+	DisplayNameEn string `json:"displayNameEn"`
+	Relationship  string `json:"relationship"`
+	Phone         string `json:"phone,omitempty"`
+}
+
 type ClassStudentSummary struct {
-	StudentID          string `json:"studentId"`
-	DisplayName        string `json:"displayName"`
-	DisplayNameEn      string `json:"displayNameEn"`
-	Email              string `json:"email"`
-	StudentNo          string `json:"studentNo,omitempty"`
-	Status             string `json:"status,omitempty"`
-	ParentPhone        string `json:"parentPhone,omitempty"`
-	EnrolledAt         string `json:"enrolledAt"`
-	ClaimCode          string `json:"claimCode,omitempty"`
-	ClaimCodeExpiresAt string `json:"claimCodeExpiresAt,omitempty"`
+	StudentID          string                     `json:"studentId"`
+	DisplayName        string                     `json:"displayName"`
+	DisplayNameEn      string                     `json:"displayNameEn"`
+	Email              string                     `json:"email"`
+	StudentNo          string                     `json:"studentNo,omitempty"`
+	Status             string                     `json:"status,omitempty"`
+	ParentPhone        string                     `json:"parentPhone,omitempty"`
+	EnrolledAt         string                     `json:"enrolledAt"`
+	ClaimCode          string                     `json:"claimCode,omitempty"`
+	ClaimCodeExpiresAt string                     `json:"claimCodeExpiresAt,omitempty"`
+	ParentBound        bool                       `json:"parentBound"`
+	LinkedParents      []ClassStudentLinkedParent `json:"linkedParents"`
 }
 
 type ActiveInviteRecord struct {
@@ -934,9 +944,57 @@ func (r *ClassRepository) ListClassStudents(ctx context.Context, classID string)
 			return nil, err
 		}
 		s.EnrolledAt = FormatISO(enrolledAt)
+		s.LinkedParents = make([]ClassStudentLinkedParent, 0)
 		students = append(students, s)
 	}
-	return students, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(students) == 0 {
+		return students, nil
+	}
+
+	studentIDs := make([]string, len(students))
+	for i, st := range students {
+		studentIDs[i] = st.StudentID
+	}
+	pRows, err := r.pool.Query(
+		ctx,
+		`SELECT psl.student_user_id, psl.parent_user_id,
+		        COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
+		        COALESCE(psl.relationship, 'guardian'), COALESCE(u.phone, '')
+		 FROM parent_student_links psl
+		 JOIN users u ON u.id = psl.parent_user_id
+		 WHERE psl.student_user_id = ANY($1)
+		 ORDER BY psl.created_at ASC, u.display_name ASC`,
+		studentIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer pRows.Close()
+
+	parentsByStudent := make(map[string][]ClassStudentLinkedParent, len(students))
+	for pRows.Next() {
+		var (
+			sid string
+			p   ClassStudentLinkedParent
+		)
+		if err := pRows.Scan(&sid, &p.ParentID, &p.DisplayName, &p.DisplayNameEn, &p.Relationship, &p.Phone); err != nil {
+			return nil, err
+		}
+		parentsByStudent[sid] = append(parentsByStudent[sid], p)
+	}
+	if err := pRows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range students {
+		if linked := parentsByStudent[students[i].StudentID]; len(linked) > 0 {
+			students[i].LinkedParents = linked
+			students[i].ParentBound = true
+		}
+	}
+	return students, nil
 }
 
 func (r *ClassRepository) RemoveStudentFromClass(ctx context.Context, classID, studentID string) (found bool, fallbackClassID *string, err error) {

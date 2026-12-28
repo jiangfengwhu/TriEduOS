@@ -43,6 +43,7 @@ type Dependencies struct {
 	OnGovernanceStoreReady func(*middleware.PostgresGovernanceStore) // Optional hook to capture PostgresGovernanceStore for background TTL cleanup & graceful shutdown.
 	OnAssignmentReady         func(*service.AssignmentService)          // Optional hook to capture AssignmentService for background auto-reminders & graceful shutdown.
 	OnParentConferenceReady   func(*service.ParentConferenceService)    // Optional hook to capture ParentConferenceService for pre-meeting reminders & graceful shutdown.
+	OnCommunicationReady      func(*service.CommunicationService)       // Optional hook to capture CommunicationService for scheduled announcement publishing.
 	OnRecycleBinReady         func(*service.RecycleBinService)          // Optional hook to capture RecycleBinService for 30-day TTL cleanup & graceful shutdown.
 	OnPaperScanReady          func(*service.PaperScanService)          // Optional hook to capture PaperScanService for stale batch recovery & graceful shutdown.
 	OnVoiceTranscriptionReady func(*service.VoiceTranscriptionService) // Optional hook to capture VoiceTranscriptionService for graceful shutdown.
@@ -232,6 +233,9 @@ func New(deps Dependencies) *gin.Engine {
 	parentConferenceSvc.SetErrorRecorder(obsSvc)
 	if deps.OnParentConferenceReady != nil {
 		deps.OnParentConferenceReady(parentConferenceSvc)
+	}
+	if deps.OnCommunicationReady != nil {
+		deps.OnCommunicationReady(commSvc)
 	}
 	classCommentSvc := service.NewClassCommentService(classCommentRepo)
 	classCommentSvc.SetAuditService(auditSvc)

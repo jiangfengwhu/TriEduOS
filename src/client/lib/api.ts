@@ -25,8 +25,16 @@ import type {
   AIRequestProviderConfig,
   AITestConnectionRequest,
   AITestConnectionResponse,
+  AnnouncementFormInput,
+  AnnouncementFormItem,
+  AnnouncementFormSubmissionItem,
+  AnnouncementFormSummaryResponse,
   AnnouncementItem,
   AnnouncementReceiptsResponse,
+  CopyTimetableDayRequest,
+  CopyTimetableDayResponse,
+  SwapTimetableSlotsRequest,
+  SwapTimetableSlotsResponse,
   AssignmentItem,
   AssignmentQuestion,
   AssignmentQuestionAnalyticsResponse,
@@ -1166,6 +1174,8 @@ export function createAnnouncement(payload: {
   attachmentKey?: string | null;
   attachmentName?: string | null;
   attachmentMime?: string | null;
+  scheduledPublishAt?: string | null;
+  form?: AnnouncementFormInput | null;
 }): Promise<{ announcement: AnnouncementItem }> {
   return requestJson<{ announcement: AnnouncementItem }>("/announcements", {
     method: "POST",
@@ -3881,4 +3891,80 @@ export function cancelParentConferenceBookingApi(
       method: "DELETE",
     },
   );
+}
+
+// ==================== Timetable Copy-Day & Atomic Swap ====================
+
+export function copyTimetableDay(
+  classId: string,
+  payload: CopyTimetableDayRequest,
+): Promise<CopyTimetableDayResponse> {
+  return requestJson<CopyTimetableDayResponse>(
+    `/classes/${encodeURIComponent(classId)}/timetable/copy-day`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function swapTimetableSlots(
+  payload: SwapTimetableSlotsRequest,
+): Promise<SwapTimetableSlotsResponse> {
+  return requestJson<SwapTimetableSlotsResponse>("/school/timetable/swap", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+// ==================== Announcement Collection Forms & Polls ====================
+
+export function getAnnouncementForm(
+  announcementId: string,
+): Promise<{ form: AnnouncementFormItem }> {
+  return requestJson<{ form: AnnouncementFormItem }>(
+    `/announcements/${encodeURIComponent(announcementId)}/form`,
+  );
+}
+
+export function submitAnnouncementForm(
+  announcementId: string,
+  payload: {
+    studentUserId?: string;
+    answers: Record<string, string | string[]>;
+    signatureText?: string;
+  },
+): Promise<{ submission: AnnouncementFormSubmissionItem }> {
+  return requestJson<{ submission: AnnouncementFormSubmissionItem }>(
+    `/announcements/${encodeURIComponent(announcementId)}/form/submit`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function getAnnouncementFormSummary(
+  announcementId: string,
+): Promise<AnnouncementFormSummaryResponse> {
+  return requestJson<AnnouncementFormSummaryResponse>(
+    `/announcements/${encodeURIComponent(announcementId)}/form/summary`,
+  );
+}
+
+export function remindAnnouncementFormUnsubmitted(
+  announcementId: string,
+  parentIds?: string[],
+): Promise<{ announcementId: string; remindedCount: number; remindedParentIds: string[] }> {
+  return requestJson<{ announcementId: string; remindedCount: number; remindedParentIds: string[] }>(
+    `/announcements/${encodeURIComponent(announcementId)}/form/remind`,
+    {
+      method: "POST",
+      body: JSON.stringify(parentIds ? { parentIds } : {}),
+    },
+  );
+}
+
+export function buildAnnouncementFormCsvExportUrl(announcementId: string): string {
+  return `/api/announcements/${encodeURIComponent(announcementId)}/form/export`;
 }

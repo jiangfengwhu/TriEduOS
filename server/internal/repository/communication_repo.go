@@ -117,6 +117,7 @@ func (r *CommunicationRepository) GetBadgeSummary(
 				  ON ar.announcement_id = a.id AND ar.user_id = $1
 				WHERE a.school_id = $2
 				  AND a.deleted_at IS NULL
+				  AND (a.scheduled_publish_at IS NULL OR a.scheduled_publish_at <= NOW())
 				  AND a.audience IN ('all', 'parents')
 				  AND (
 				    a.class_id IS NULL
@@ -224,7 +225,8 @@ const (
 	announcementBaseColumns = `a.id, a.class_id, gc.class_name, gc.class_name_en, a.author_user_id,
 		a.title_zh, a.title_en, a.body_zh, a.body_en, a.audience, a.priority,
 		u.display_name, u.display_name_en, a.published_at, a.is_pinned, COALESCE(a.allow_comments, TRUE),
-		a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at`
+		a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
+		a.scheduled_publish_at`
 
 	announcementWithAckBaseSelect = `
 		SELECT ` + announcementBaseColumns + `,
@@ -260,20 +262,22 @@ func scanNotificationItem(s rowScanner) (NotificationItem, error) {
 
 func scanAnnouncementItem(s rowScanner, includeAck bool) (AnnouncementItem, error) {
 	var (
-		it             AnnouncementItem
-		authorID       string
-		pubAt          time.Time
-		isPinnedInt    int
-		updatedAt      *time.Time
-		lastRemindedAt *time.Time
-		ackAt          *time.Time
+		it                 AnnouncementItem
+		authorID           string
+		pubAt              time.Time
+		isPinnedInt        int
+		updatedAt          *time.Time
+		lastRemindedAt     *time.Time
+		scheduledPublishAt *time.Time
+		ackAt              *time.Time
 	)
-	dests := make([]any, 0, 22)
+	dests := make([]any, 0, 23)
 	dests = append(dests,
 		&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
 		&it.TitleZh, &it.TitleEn, &it.BodyZh, &it.BodyEn, &it.Audience, &it.Priority,
 		&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt, &it.AllowComments,
 		&it.AttachmentKey, &it.AttachmentName, &it.AttachmentMime, &updatedAt, &lastRemindedAt,
+		&scheduledPublishAt,
 	)
 	if includeAck {
 		dests = append(dests, &ackAt)
@@ -286,6 +290,10 @@ func scanAnnouncementItem(s rowScanner, includeAck bool) (AnnouncementItem, erro
 	it.IsPinned = isPinnedInt == 1
 	it.UpdatedAt = FormatISOPtr(updatedAt)
 	it.LastRemindedAt = FormatISOPtr(lastRemindedAt)
+	it.ScheduledPublishAt = FormatISOPtr(scheduledPublishAt)
+	if scheduledPublishAt != nil && scheduledPublishAt.After(time.Now().UTC()) {
+		it.IsScheduledPending = true
+	}
 	if includeAck {
 		it.AcknowledgedByMe = ackAt != nil
 		it.AcknowledgedAt = FormatISOPtr(ackAt)
@@ -514,8 +522,11 @@ type AnnouncementItem struct {
 	LastRemindedAt    *string `json:"lastRemindedAt"`
 	AcknowledgedByMe  bool    `json:"acknowledgedByMe"`
 	AcknowledgedAt    *string `json:"acknowledgedAt"`
-	AcknowledgedCount *int    `json:"acknowledgedCount,omitempty"`
-	TargetParentCount *int    `json:"targetParentCount,omitempty"`
+	AcknowledgedCount  *int                  `json:"acknowledgedCount,omitempty"`
+	TargetParentCount  *int                  `json:"targetParentCount,omitempty"`
+	ScheduledPublishAt *string               `json:"scheduledPublishAt,omitempty"`
+	IsScheduledPending bool                  `json:"isScheduledPending,omitempty"`
+	Form               *AnnouncementFormItem `json:"form,omitempty"`
 }
 
 type AnnouncementReceiptItem struct {
@@ -557,9 +568,11 @@ type AnnouncementRecord struct {
 	AttachmentKey  *string
 	AttachmentName *string
 	AttachmentMime *string
-	PublishedAt    time.Time
-	UpdatedAt      *time.Time
-	LastRemindedAt *time.Time
+	PublishedAt         time.Time
+	UpdatedAt           *time.Time
+	LastRemindedAt      *time.Time
+	ScheduledPublishAt  *time.Time
+	ScheduledNotifiedAt *time.Time
 }
 
 func (r *CommunicationRepository) GetAnnouncementByID(ctx context.Context, id string) (*AnnouncementRecord, error) {
@@ -571,7 +584,7 @@ func (r *CommunicationRepository) GetAnnouncementByID(ctx context.Context, id st
 		ctx,
 		`SELECT id, school_id, class_id, author_user_id, title_zh, title_en, body_zh, body_en,
 		        audience, priority, is_pinned, COALESCE(allow_comments, TRUE), attachment_key, attachment_name, attachment_mime,
-		        published_at, updated_at, last_reminded_at
+		        published_at, updated_at, last_reminded_at, scheduled_publish_at, scheduled_notified_at
 		 FROM announcements WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
 		id,
 	).Scan(
@@ -580,6 +593,7 @@ func (r *CommunicationRepository) GetAnnouncementByID(ctx context.Context, id st
 		&rec.Audience, &rec.Priority, &rec.IsPinned, &rec.AllowComments,
 		&rec.AttachmentKey, &rec.AttachmentName, &rec.AttachmentMime,
 		&rec.PublishedAt, &rec.UpdatedAt, &rec.LastRemindedAt,
+		&rec.ScheduledPublishAt, &rec.ScheduledNotifiedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -602,8 +616,12 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 	baseSelect := announcementWithAckBaseSelect
 
 	if classID != "" {
+		scheduledClause := ""
+		if user.Role != "teacher" && user.Role != "admin" {
+			scheduledClause = " AND (a.scheduled_publish_at IS NULL OR a.scheduled_publish_at <= NOW())"
+		}
 		query = baseSelect + `
-			WHERE a.school_id = $2 AND a.deleted_at IS NULL AND (a.class_id = $3 OR a.class_id IS NULL)
+			WHERE a.school_id = $2 AND a.deleted_at IS NULL` + scheduledClause + ` AND (a.class_id = $3 OR a.class_id IS NULL)
 			ORDER BY a.is_pinned DESC, a.published_at DESC
 			LIMIT 80`
 		args = []any{user.ID, user.SchoolID, classID}
@@ -629,6 +647,7 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 			query = baseSelect + `
 				WHERE a.school_id = $2
 				  AND a.deleted_at IS NULL
+				  AND (a.scheduled_publish_at IS NULL OR a.scheduled_publish_at <= NOW())
 				  AND a.audience IN ('all', 'students')
 				  AND (
 				    a.class_id IS NULL
@@ -641,6 +660,7 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 			query = baseSelect + `
 				WHERE a.school_id = $2
 				  AND a.deleted_at IS NULL
+				  AND (a.scheduled_publish_at IS NULL OR a.scheduled_publish_at <= NOW())
 				  AND a.audience IN ('all', 'parents')
 				  AND (
 				    a.class_id IS NULL
@@ -703,6 +723,7 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 		}
 	}
 
+	r.EnrichAnnouncementsWithForms(ctx, items, user.ID)
 	return items, nil
 }
 
@@ -723,6 +744,7 @@ func (r *CommunicationRepository) ListAnnouncementsForClasses(ctx context.Contex
 		query = baseSelect + `
 			WHERE a.school_id = $2
 			  AND a.deleted_at IS NULL
+			  AND (a.scheduled_publish_at IS NULL OR a.scheduled_publish_at <= NOW())
 			  AND a.audience IN ('all', 'parents')
 			  AND (a.class_id IS NULL OR a.class_id = ANY($3))
 			ORDER BY a.is_pinned DESC, a.published_at DESC
@@ -732,6 +754,7 @@ func (r *CommunicationRepository) ListAnnouncementsForClasses(ctx context.Contex
 		query = baseSelect + `
 			WHERE a.school_id = $2
 			  AND a.deleted_at IS NULL
+			  AND (a.scheduled_publish_at IS NULL OR a.scheduled_publish_at <= NOW())
 			  AND a.audience IN ('all', 'parents')
 			  AND a.class_id IS NULL
 			ORDER BY a.is_pinned DESC, a.published_at DESC
@@ -756,6 +779,7 @@ func (r *CommunicationRepository) ListAnnouncementsForClasses(ctx context.Contex
 	if err := rows.Err(); err != nil {
 		return nil, apierror.Internal("Failed to list class announcements")
 	}
+	r.EnrichAnnouncementsWithForms(ctx, items, user.ID)
 	return items, nil
 }
 
@@ -766,20 +790,30 @@ func (r *CommunicationRepository) CreateAnnouncement(
 	titleZh, titleEn, bodyZh, bodyEn, audience, priority string,
 	allowComments bool,
 	attachmentKey, attachmentName, attachmentMime *string,
+	scheduledPublishAt *time.Time,
 ) (AnnouncementItem, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return AnnouncementItem{}, err
 	}
 	id := auth.NewID("ann", 10)
 	now := time.Now().UTC()
+	publishedAt := now
+	isScheduledPending := false
+	if scheduledPublishAt != nil && scheduledPublishAt.After(now) {
+		publishedAt = scheduledPublishAt.UTC()
+		isScheduledPending = true
+	} else {
+		scheduledPublishAt = nil
+	}
 	_, err := r.pool.Exec(
 		ctx,
 		`INSERT INTO announcements (
 		   id, school_id, class_id, author_user_id, title_zh, title_en, body_zh, body_en,
-		   audience, priority, published_at, is_pinned, allow_comments, attachment_key, attachment_name, attachment_mime
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $13, $14, $15)`,
+		   audience, priority, published_at, is_pinned, allow_comments, attachment_key, attachment_name, attachment_mime,
+		   scheduled_publish_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $13, $14, $15, $16)`,
 		id, author.SchoolID, classID, author.ID, titleZh, titleEn, bodyZh, bodyEn,
-		audience, priority, now, allowComments, attachmentKey, attachmentName, attachmentMime,
+		audience, priority, publishedAt, allowComments, attachmentKey, attachmentName, attachmentMime, scheduledPublishAt,
 	)
 	if err != nil {
 		return AnnouncementItem{}, apierror.Internal("Failed to create announcement")
@@ -787,23 +821,25 @@ func (r *CommunicationRepository) CreateAnnouncement(
 
 	authorID := author.ID
 	return AnnouncementItem{
-		ID:             id,
-		ClassID:        classID,
-		AuthorUserID:   &authorID,
-		TitleZh:        titleZh,
-		TitleEn:        titleEn,
-		BodyZh:         bodyZh,
-		BodyEn:         bodyEn,
-		Audience:       audience,
-		Priority:       priority,
-		AuthorName:     author.DisplayName,
-		AuthorNameEn:   author.DisplayNameEn,
-		PublishedAt:    FormatISO(now),
-		IsPinned:       false,
-		AllowComments:  allowComments,
-		AttachmentKey:  attachmentKey,
-		AttachmentName: attachmentName,
-		AttachmentMime: attachmentMime,
+		ID:                 id,
+		ClassID:            classID,
+		AuthorUserID:       &authorID,
+		TitleZh:            titleZh,
+		TitleEn:            titleEn,
+		BodyZh:             bodyZh,
+		BodyEn:             bodyEn,
+		Audience:           audience,
+		Priority:           priority,
+		AuthorName:         author.DisplayName,
+		AuthorNameEn:       author.DisplayNameEn,
+		PublishedAt:        FormatISO(publishedAt),
+		IsPinned:           false,
+		AllowComments:      allowComments,
+		AttachmentKey:      attachmentKey,
+		AttachmentName:     attachmentName,
+		AttachmentMime:     attachmentMime,
+		ScheduledPublishAt: FormatISOPtr(scheduledPublishAt),
+		IsScheduledPending: isScheduledPending,
 	}, nil
 }
 
@@ -813,22 +849,41 @@ func (r *CommunicationRepository) UpdateAnnouncement(
 	titleZh, titleEn, bodyZh, bodyEn, audience, priority string,
 	allowComments bool,
 	attachmentKey, attachmentName, attachmentMime *string,
+	scheduledPublishAt *time.Time,
+	updateSchedule bool,
 ) (*AnnouncementItem, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	_, err := r.pool.Exec(
-		ctx,
-		`UPDATE announcements
-		 SET title_zh = $1, title_en = $2, body_zh = $3, body_en = $4,
-		     audience = $5, priority = $6, allow_comments = $7,
-		     attachment_key = $8, attachment_name = $9, attachment_mime = $10,
-		     updated_at = $11
-		 WHERE id = $12 AND deleted_at IS NULL`,
-		titleZh, titleEn, bodyZh, bodyEn, audience, priority, allowComments,
-		attachmentKey, attachmentName, attachmentMime, now, id,
-	)
+	var err error
+	if updateSchedule {
+		_, err = r.pool.Exec(
+			ctx,
+			`UPDATE announcements
+			 SET title_zh = $1, title_en = $2, body_zh = $3, body_en = $4,
+			     audience = $5, priority = $6, allow_comments = $7,
+			     attachment_key = $8, attachment_name = $9, attachment_mime = $10,
+			     scheduled_publish_at = $11,
+			     published_at = COALESCE($11, $12),
+			     updated_at = $12
+			 WHERE id = $13 AND deleted_at IS NULL`,
+			titleZh, titleEn, bodyZh, bodyEn, audience, priority, allowComments,
+			attachmentKey, attachmentName, attachmentMime, scheduledPublishAt, now, id,
+		)
+	} else {
+		_, err = r.pool.Exec(
+			ctx,
+			`UPDATE announcements
+			 SET title_zh = $1, title_en = $2, body_zh = $3, body_en = $4,
+			     audience = $5, priority = $6, allow_comments = $7,
+			     attachment_key = $8, attachment_name = $9, attachment_mime = $10,
+			     updated_at = $11
+			 WHERE id = $12 AND deleted_at IS NULL`,
+			titleZh, titleEn, bodyZh, bodyEn, audience, priority, allowComments,
+			attachmentKey, attachmentName, attachmentMime, now, id,
+		)
+	}
 	if err != nil {
 		return nil, apierror.Internal("Failed to update announcement")
 	}

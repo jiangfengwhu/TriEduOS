@@ -3,12 +3,14 @@ package service
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -676,6 +678,232 @@ func (s *TimetableService) BulkSaveTimetableSlots(ctx context.Context, user *aut
 	return &TimetableBulkSaveResponse{
 		SavedCount: len(insertedIDs),
 		Slots:      savedSlots,
+	}, nil
+}
+
+type CopyTimetableDayInput struct {
+	SourceDay     string   `json:"sourceDay"`
+	TargetDays    []string `json:"targetDays"`
+	ReplaceTarget bool     `json:"replaceTarget"`
+}
+
+type CopyTimetableDayResponse struct {
+	SourceDay   string                     `json:"sourceDay"`
+	TargetDays  []string                   `json:"targetDays"`
+	CopiedCount int                        `json:"copiedCount"`
+	Slots       []repository.TimetableSlot `json:"slots"`
+}
+
+type SwapTimetableSlotsInput struct {
+	SlotAID string `json:"slotAId"`
+	SlotBID string `json:"slotBId"`
+}
+
+type SwapTimetableSlotsResponse struct {
+	Swapped bool                      `json:"swapped"`
+	SlotA   *repository.TimetableSlot `json:"slotA"`
+	SlotB   *repository.TimetableSlot `json:"slotB"`
+}
+
+// CopyTimetableDay copies all timetable slots of a class from sourceDay to one or more
+// targetDays within a single database transaction, rejecting with 409 TIMETABLE_CONFLICT
+// if any class, teacher, or room conflict occurs.
+func (s *TimetableService) CopyTimetableDay(
+	ctx context.Context,
+	user *auth.AuthUser,
+	classID string,
+	input CopyTimetableDayInput,
+) (*CopyTimetableDayResponse, error) {
+	if err := s.ensureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	sourceDay := strings.TrimSpace(input.SourceDay)
+	if !IsValidDayOfWeek(sourceDay) {
+		return nil, apierror.BadRequest("INVALID_DAY", "sourceDay must be Mon..Sun")
+	}
+	targetSet := make(map[string]struct{}, len(input.TargetDays))
+	targetDays := make([]string, 0, len(input.TargetDays))
+	for _, rawDay := range input.TargetDays {
+		d := strings.TrimSpace(rawDay)
+		if !IsValidDayOfWeek(d) {
+			return nil, apierror.BadRequest("INVALID_DAY", fmt.Sprintf("Invalid targetDay: %s", rawDay))
+		}
+		if d == sourceDay {
+			continue
+		}
+		if _, dup := targetSet[d]; !dup {
+			targetSet[d] = struct{}{}
+			targetDays = append(targetDays, d)
+		}
+	}
+	if len(targetDays) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "At least one valid target day different from sourceDay is required")
+	}
+
+	copiedSlots, err := s.ttRepo.CopyClassDaySlotsTx(
+		ctx,
+		user.SchoolID,
+		classID,
+		sourceDay,
+		targetDays,
+		input.ReplaceTarget,
+		s.now(),
+		func(sourceSlots []repository.TimetableSlot, allSchoolSlots []repository.TimetableSlot) ([]repository.TimetableSlotInsert, error) {
+			if len(sourceSlots) == 0 {
+				return nil, apierror.BadRequest("EMPTY_SOURCE_DAY", "No timetable slots found on sourceDay to copy")
+			}
+
+			incomingLike := make([]TimetableSlotLike, 0, len(sourceSlots)*len(targetDays))
+			inserts := make([]repository.TimetableSlotInsert, 0, len(sourceSlots)*len(targetDays))
+			for _, targetDay := range targetDays {
+				for _, src := range sourceSlots {
+					newID := auth.NewID("tt", 10)
+					incomingLike = append(incomingLike, TimetableSlotLike{
+						ID:            newID,
+						ClassID:       src.ClassID,
+						ClassName:     src.ClassName,
+						TeacherUserID: src.TeacherUserID,
+						TeacherName:   src.TeacherName,
+						DayOfWeek:     targetDay,
+						StartTime:     src.StartTime,
+						EndTime:       src.EndTime,
+						Subject:       src.Subject,
+						Room:          src.Room,
+					})
+					inserts = append(inserts, repository.TimetableSlotInsert{
+						ID:            newID,
+						SchoolID:      user.SchoolID,
+						ClassID:       src.ClassID,
+						TeacherUserID: src.TeacherUserID,
+						DayOfWeek:     targetDay,
+						PeriodLabel:   src.PeriodLabel,
+						StartTime:     src.StartTime,
+						EndTime:       src.EndTime,
+						Subject:       src.Subject,
+						Room:          src.Room,
+						Note:          src.Note,
+					})
+				}
+			}
+
+			untouchedLike := make([]TimetableSlotLike, 0, len(allSchoolSlots))
+			for _, existing := range allSchoolSlots {
+				if input.ReplaceTarget && existing.ClassID == classID {
+					if _, replaced := targetSet[existing.DayOfWeek]; replaced {
+						continue
+					}
+				}
+				untouchedLike = append(untouchedLike, toSlotLike(existing))
+			}
+
+			conflicts := DetectBatchTimetableConflicts(incomingLike, untouchedLike)
+			if len(conflicts) > 0 {
+				return nil, apierror.WithDetails(409, "TIMETABLE_CONFLICT", conflicts[0].Message, map[string]any{
+					"conflicts": conflicts,
+				})
+			}
+			return inserts, nil
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	sortTimetableSlots(copiedSlots)
+	return &CopyTimetableDayResponse{
+		SourceDay:   sourceDay,
+		TargetDays:  targetDays,
+		CopiedCount: len(copiedSlots),
+		Slots:       copiedSlots,
+	}, nil
+}
+
+// SwapTimetableSlots atomically exchanges the day/time position of two timetable slots
+// inside a single database transaction after verifying zero 3D teacher/room/class conflicts.
+func (s *TimetableService) SwapTimetableSlots(
+	ctx context.Context,
+	user *auth.AuthUser,
+	input SwapTimetableSlotsInput,
+) (*SwapTimetableSlotsResponse, error) {
+	slotAID := strings.TrimSpace(input.SlotAID)
+	slotBID := strings.TrimSpace(input.SlotBID)
+	if slotAID == "" || slotBID == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "slotAId and slotBId are required")
+	}
+	if slotAID == slotBID {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Cannot swap a timetable slot with itself")
+	}
+
+	// Pre-check ownership of both slots before entering the DB transaction.
+	preA, err := s.ttRepo.FindSlotByID(ctx, slotAID)
+	if err != nil {
+		return nil, err
+	}
+	preB, err := s.ttRepo.FindSlotByID(ctx, slotBID)
+	if err != nil {
+		return nil, err
+	}
+	if preA == nil || preB == nil || preA.SchoolID != user.SchoolID || preB.SchoolID != user.SchoolID {
+		return nil, apierror.NotFound("NOT_FOUND", "One or both timetable slots were not found")
+	}
+	if err := s.ensureTeacherOwnsClasses(ctx, user, []string{preA.ClassID, preB.ClassID}); err != nil {
+		return nil, err
+	}
+
+	outA, outB, err := s.ttRepo.SwapTimetableSlotsTx(
+		ctx,
+		user.SchoolID,
+		slotAID,
+		slotBID,
+		s.now(),
+		func(slotA, slotB repository.TimetableSlot, otherSlots []repository.TimetableSlot) error {
+			swappedA := TimetableSlotLike{
+				ID:            slotA.ID,
+				ClassID:       slotA.ClassID,
+				ClassName:     slotA.ClassName,
+				TeacherUserID: slotA.TeacherUserID,
+				TeacherName:   slotA.TeacherName,
+				DayOfWeek:     slotB.DayOfWeek,
+				StartTime:     slotB.StartTime,
+				EndTime:       slotB.EndTime,
+				Subject:       slotA.Subject,
+				Room:          slotA.Room,
+			}
+			swappedB := TimetableSlotLike{
+				ID:            slotB.ID,
+				ClassID:       slotB.ClassID,
+				ClassName:     slotB.ClassName,
+				TeacherUserID: slotB.TeacherUserID,
+				TeacherName:   slotB.TeacherName,
+				DayOfWeek:     slotA.DayOfWeek,
+				StartTime:     slotA.StartTime,
+				EndTime:       slotA.EndTime,
+				Subject:       slotB.Subject,
+				Room:          slotB.Room,
+			}
+			untouched := make([]TimetableSlotLike, 0, len(otherSlots))
+			for _, o := range otherSlots {
+				untouched = append(untouched, toSlotLike(o))
+			}
+			conflicts := DetectBatchTimetableConflicts([]TimetableSlotLike{swappedA, swappedB}, untouched)
+			if len(conflicts) > 0 {
+				return apierror.WithDetails(409, "TIMETABLE_CONFLICT", conflicts[0].Message, map[string]any{
+					"conflicts": conflicts,
+				})
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "One or both timetable slots were not found")
+		}
+		return nil, err
+	}
+
+	return &SwapTimetableSlotsResponse{
+		Swapped: true,
+		SlotA:   outA,
+		SlotB:   outB,
 	}, nil
 }
 

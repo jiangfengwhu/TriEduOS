@@ -64,6 +64,11 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/announcements/:id/acknowledge", anyAuth, h.acknowledgeAnnouncement)
 	api.GET("/announcements/:id/receipts", teacherOrAdmin, h.getAnnouncementReceipts)
 	api.GET("/announcements/:id/receipts/export", teacherOrAdmin, h.exportAnnouncementReceiptsCSV)
+	api.GET("/announcements/:id/form", anyAuth, h.getAnnouncementForm)
+	api.POST("/announcements/:id/form/submit", anyAuth, h.submitAnnouncementForm)
+	api.GET("/announcements/:id/form/summary", teacherOrAdmin, h.getAnnouncementFormSummary)
+	api.GET("/announcements/:id/form/export", teacherOrAdmin, h.exportAnnouncementFormCSV)
+	api.POST("/announcements/:id/form/remind", teacherOrAdmin, h.remindUnsubmittedFormParents)
 
 	// Home-School Messaging
 	api.POST("/messages", anyAuth, h.sendDirectMessage)
@@ -251,6 +256,65 @@ func (h *CommunicationHandler) exportAnnouncementReceiptsCSV(c *gin.Context) {
 	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="announcement-receipts.csv"; filename*=UTF-8''%s`, url.PathEscape(filename)))
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Data(http.StatusOK, "text/csv; charset=utf-8", data)
+}
+
+func (h *CommunicationHandler) getAnnouncementForm(c *gin.Context) {
+	user := h.currentUser(c)
+	form, err := h.svc.GetAnnouncementForm(c.Request.Context(), user, c.Param("id"))
+	h.writeJSON(c, http.StatusOK, gin.H{"form": form}, err)
+}
+
+func (h *CommunicationHandler) submitAnnouncementForm(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.SubmitAnnouncementFormInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	sub, err := h.svc.SubmitAnnouncementForm(c.Request.Context(), user, c.Param("id"), in)
+	h.writeJSON(c, http.StatusOK, gin.H{"submission": sub}, err)
+}
+
+func (h *CommunicationHandler) getAnnouncementFormSummary(c *gin.Context) {
+	user := h.currentUser(c)
+	summary, err := h.svc.GetAnnouncementFormSummary(c.Request.Context(), user, c.Param("id"))
+	h.writeJSON(c, http.StatusOK, summary, err)
+}
+
+func (h *CommunicationHandler) exportAnnouncementFormCSV(c *gin.Context) {
+	user := h.currentUser(c)
+	filename, data, err := h.svc.ExportAnnouncementFormCSV(c.Request.Context(), user, c.Param("id"))
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="announcement-form.csv"; filename*=UTF-8''%s`, url.PathEscape(filename)))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, "text/csv; charset=utf-8", data)
+}
+
+func (h *CommunicationHandler) remindUnsubmittedFormParents(c *gin.Context) {
+	user := h.currentUser(c)
+	var in struct {
+		ParentIDs     *[]string `json:"parentIds"`
+		ParentUserIDs *[]string `json:"parentUserIds"`
+	}
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	var (
+		targetParentIDs []string
+		explicitTargets bool
+	)
+	if in.ParentIDs != nil {
+		explicitTargets = true
+		targetParentIDs = *in.ParentIDs
+	} else if in.ParentUserIDs != nil {
+		explicitTargets = true
+		targetParentIDs = *in.ParentUserIDs
+	}
+	res, err := h.svc.RemindUnsubmittedFormParents(c.Request.Context(), user, c.Param("id"), targetParentIDs, explicitTargets)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) sendDirectMessage(c *gin.Context) {

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  BarChart3,
   BellRing,
   CalendarClock,
   CheckCheck,
+  ClipboardList,
+  Clock,
   Download,
   Mail,
   Megaphone,
@@ -20,6 +23,9 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AnnouncementFormField,
+  AnnouncementFormFieldType,
+  AnnouncementFormType,
   AnnouncementItem,
   AnnouncementReceiptsResponse,
   HomeSchoolContactParent,
@@ -58,6 +64,13 @@ import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
   Sheet,
@@ -78,6 +91,7 @@ import {
 import { useHomeSchoolMessageActions } from "@/features/messaging/useHomeSchoolMessageActions";
 import { VoiceComposeBar } from "@/features/messaging/VoiceComposeBar";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import { AnnouncementFormSummarySheet } from "@/features/shared/AnnouncementFormCard";
 import { resolveDefaultTranslationTargetLocale } from "@/lib/messaging-utils";
 import {
   formatShortDate,
@@ -105,6 +119,7 @@ export interface TeacherMessagesViewProps {
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
   initialStudentId?: string | null;
+  initialParentId?: string | null;
   onClearInitialStudentId?: () => void;
   pendingAgentPrefill?: PendingAgentPrefill | null;
   onClearPendingPrefill?: (nonce?: number) => void;
@@ -118,6 +133,7 @@ export function TeacherMessagesView({
   currentUserId,
   selectedClassId,
   initialStudentId,
+  initialParentId,
   onClearInitialStudentId,
   pendingAgentPrefill,
   onClearPendingPrefill,
@@ -328,13 +344,16 @@ export function TeacherMessagesView({
 
   useEffect(() => {
     if (!initialStudentId || contacts.length === 0) return;
-    const matched = contacts.find((c) => c.studentId === initialStudentId);
+    const matched =
+      (initialParentId &&
+        contacts.find((c) => c.studentId === initialStudentId && c.parentId === initialParentId)) ||
+      contacts.find((c) => c.studentId === initialStudentId);
     if (matched) {
       setActiveContactSync(matched);
       setMobileShowDetail(true);
     }
     onClearInitialStudentId?.();
-  }, [contacts, initialStudentId, onClearInitialStudentId, setActiveContactSync]);
+  }, [contacts, initialParentId, initialStudentId, onClearInitialStudentId, setActiveContactSync]);
 
   // 联系人列表到达后自动匹配预填或深链目标家长会话
   useEffect(() => {
@@ -600,12 +619,105 @@ export function TeacherMessagesView({
     setActiveSubTab("announcements");
   };
 
+  // 定时发布与家校收集表 / 投票 / 电子签名构筑状态
+  const [annScheduledAt, setAnnScheduledAt] = useState("");
+  const [annAttachForm, setAnnAttachForm] = useState(false);
+  const [annFormType, setAnnFormType] = useState<AnnouncementFormType>("collection");
+  const [annFormTitle, setAnnFormTitle] = useState("");
+  const [annFormRequireSignature, setAnnFormRequireSignature] = useState(false);
+  const [annFormDeadlineAt, setAnnFormDeadlineAt] = useState("");
+  const [annFormFields, setAnnFormFields] = useState<
+    Array<{
+      id: string;
+      label: string;
+      type: AnnouncementFormFieldType;
+      required: boolean;
+      optionsText: string;
+    }>
+  >([
+    {
+      id: "field_1",
+      label: "是否参加本次活动",
+      type: "single_choice",
+      required: true,
+      optionsText: "参加\n不参加",
+    },
+  ]);
+  const [summaryTargetAnn, setSummaryTargetAnn] = useState<AnnouncementItem | null>(null);
+
   const handleSaveAnnouncement = async () => {
     if (!guardWrite(editingAnn ? "编辑班级公告" : "发布班级公告")) return;
     if (!annTitle.trim() || !annBody.trim()) {
       toast.error("请填写公告标题和正文");
       return;
     }
+
+    let scheduledPublishAtIso: string | undefined;
+    if (!editingAnn && annScheduledAt.trim()) {
+      const parsed = new Date(annScheduledAt);
+      if (Number.isNaN(parsed.getTime())) {
+        toast.error("定时发布时间格式无效");
+        return;
+      }
+      scheduledPublishAtIso = parsed.toISOString();
+    }
+
+    let formPayload:
+      | {
+          formType: AnnouncementFormType;
+          titleZh?: string;
+          fields: AnnouncementFormField[];
+          requireSignature: boolean;
+          deadlineAt?: string;
+          allowEditBeforeDeadline: boolean;
+        }
+      | undefined;
+    if (!editingAnn && annAttachForm) {
+      const parsedFields: AnnouncementFormField[] = annFormFields
+        .filter((f) => f.label.trim())
+        .map((f, idx) => {
+          const opts =
+            f.type === "single_choice" || f.type === "multi_choice"
+              ? f.optionsText
+                  .split(/\r?\n|[,，]/)
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+                  .map((optText, optIdx) => ({
+                    id: `opt_${idx + 1}_${optIdx + 1}`,
+                    labelZh: optText,
+                    labelEn: optText,
+                  }))
+              : undefined;
+          return {
+            id: f.id || `field_${idx + 1}`,
+            labelZh: f.label.trim(),
+            labelEn: f.label.trim(),
+            type: f.type,
+            required: f.required,
+            options: opts,
+          };
+        });
+      if (parsedFields.length === 0 && !annFormRequireSignature) {
+        toast.error("请至少添加一个收集表字段或开启电子签名");
+        return;
+      }
+      let deadlineIso: string | undefined;
+      if (annFormDeadlineAt.trim()) {
+        const parsedDeadline = new Date(annFormDeadlineAt);
+        if (!Number.isNaN(parsedDeadline.getTime())) {
+          deadlineIso = parsedDeadline.toISOString();
+        }
+      }
+      formPayload = {
+        formType: annFormType,
+        titleZh: annFormTitle.trim() || undefined,
+        fields: parsedFields,
+        requireSignature: annFormRequireSignature,
+        deadlineAt: deadlineIso,
+        allowEditBeforeDeadline: true,
+      };
+    }
+
     setSavingAnn(true);
     try {
       if (editingAnn) {
@@ -627,12 +739,19 @@ export function TeacherMessagesView({
           audience: "all",
           priority: "normal",
           allowComments: annAllowComments,
+          scheduledPublishAt: scheduledPublishAtIso,
+          form: formPayload,
         });
-        toast.success("已发布班级公告");
+        toast.success(scheduledPublishAtIso ? "已创建定时发布公告" : "已发布班级公告");
       }
       setEditingAnn(null);
       setAnnTitle("");
       setAnnBody("");
+      setAnnScheduledAt("");
+      setAnnAttachForm(false);
+      setAnnFormTitle("");
+      setAnnFormRequireSignature(false);
+      setAnnFormDeadlineAt("");
       setComposeOpen(false);
       await loadData();
     } catch (err) {
@@ -1020,6 +1139,191 @@ export function TeacherMessagesView({
                   />
                 </div>
 
+                {composeMode === "announcement" && !editingAnn ? (
+                  <div className="space-y-3 rounded-md border border-line-soft bg-paper-shade/30 p-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="ann-scheduled-at" className="text-xs">
+                          定时发布时间（选填，留空立即发布）
+                        </Label>
+                        <Input
+                          id="ann-scheduled-at"
+                          type="datetime-local"
+                          value={annScheduledAt}
+                          onChange={(e) => setAnnScheduledAt(e.target.value)}
+                          data-testid="ann-scheduled-publish-input"
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                      <div className="flex items-end pb-1">
+                        <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-ink">
+                          <input
+                            type="checkbox"
+                            checked={annAttachForm}
+                            onChange={(e) => setAnnAttachForm(e.target.checked)}
+                            data-testid="ann-attach-form-checkbox"
+                            className="h-4 w-4 cursor-pointer rounded border-border accent-accent"
+                          />
+                          <ClipboardList className="size-3.5 text-ink-you" />
+                          <span>附加家校收集表 / 投票 / 电子签名</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {annAttachForm ? (
+                      <div
+                        className="space-y-3 border-t border-line-soft pt-3"
+                        data-testid="ann-form-builder"
+                      >
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <div className="space-y-1">
+                            <Label className="text-xs">收集表类型</Label>
+                            <Select
+                              value={annFormType}
+                              onValueChange={(v) => setAnnFormType(v as AnnouncementFormType)}
+                            >
+                              <SelectTrigger className="h-8 text-xs" data-testid="ann-form-type-select">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="collection">信息收集表</SelectItem>
+                                <SelectItem value="poll">班级投票</SelectItem>
+                                <SelectItem value="signoff">电子签字确认</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">表单副标题（选填）</Label>
+                            <Input
+                              value={annFormTitle}
+                              onChange={(e) => setAnnFormTitle(e.target.value)}
+                              placeholder="如：秋游安全须知回执"
+                              className="h-8 text-xs"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">截止填报时间（选填）</Label>
+                            <Input
+                              type="datetime-local"
+                              value={annFormDeadlineAt}
+                              onChange={(e) => setAnnFormDeadlineAt(e.target.value)}
+                              data-testid="ann-form-deadline-input"
+                              className="h-8 text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-ink">
+                          <input
+                            type="checkbox"
+                            checked={annFormRequireSignature}
+                            onChange={(e) => setAnnFormRequireSignature(e.target.checked)}
+                            data-testid="ann-form-require-signature"
+                            className="h-4 w-4 cursor-pointer rounded border-border accent-accent"
+                          />
+                          <span>要求家长输入姓名进行电子签名确认</span>
+                        </label>
+
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-medium text-ink">题目与字段</span>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              data-testid="ann-form-add-field-btn"
+                              onClick={() =>
+                                setAnnFormFields((prev) => [
+                                  ...prev,
+                                  {
+                                    id: `field_${Date.now()}_${prev.length + 1}`,
+                                    label: "",
+                                    type: "text",
+                                    required: true,
+                                    optionsText: "",
+                                  },
+                                ])
+                              }
+                            >
+                              <Plus className="size-3" />
+                              <span>添加题目</span>
+                            </Button>
+                          </div>
+
+                          {annFormFields.map((field, idx) => (
+                            <div
+                              key={field.id}
+                              className="space-y-2 rounded-sm border border-line-soft bg-paper p-2.5"
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Input
+                                  value={field.label}
+                                  onChange={(e) =>
+                                    setAnnFormFields((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, label: e.target.value } : item,
+                                      ),
+                                    )
+                                  }
+                                  placeholder={`题目 ${idx + 1} 标题`}
+                                  className="h-8 flex-1 text-xs"
+                                />
+                                <Select
+                                  value={field.type}
+                                  onValueChange={(v) =>
+                                    setAnnFormFields((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx
+                                          ? { ...item, type: v as AnnouncementFormFieldType }
+                                          : item,
+                                      ),
+                                    )
+                                  }
+                                >
+                                  <SelectTrigger className="h-8 w-28 text-xs">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="single_choice">单选</SelectItem>
+                                    <SelectItem value="multi_choice">多选</SelectItem>
+                                    <SelectItem value="text">文本填空</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  className="text-red"
+                                  onClick={() =>
+                                    setAnnFormFields((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                >
+                                  <X className="size-3.5" />
+                                </Button>
+                              </div>
+                              {field.type === "single_choice" || field.type === "multi_choice" ? (
+                                <Textarea
+                                  rows={2}
+                                  value={field.optionsText}
+                                  onChange={(e) =>
+                                    setAnnFormFields((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, optionsText: e.target.value } : item,
+                                      ),
+                                    )
+                                  }
+                                  placeholder="每行输入一个选项，例如：参加（换行）不参加"
+                                  className="text-xs"
+                                />
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   {composeMode === "announcement" ? (
                     <div className="flex items-center gap-2">
@@ -1100,10 +1404,38 @@ export function TeacherMessagesView({
                           {ann.isPinned ? (
                             <Stamp text="置顶" shape="rect" ink="red" w={44} h={20} seed={`pin-${ann.id}`} />
                           ) : null}
+                          {ann.isScheduledPending ? (
+                            <Badge variant="secondary" className="gap-1 text-xs" data-testid={`ann-scheduled-badge-${ann.id}`}>
+                              <Clock className="size-3" />
+                              <span>定时待发 · {formatShortDate(ann.scheduledPublishAt || ann.publishedAt)}</span>
+                            </Badge>
+                          ) : null}
+                          {ann.form ? (
+                            <Badge variant="outline" className="gap-1 text-xs">
+                              <ClipboardList className="size-3 text-ink-you" />
+                              <span>含收集表</span>
+                            </Badge>
+                          ) : null}
                         </div>
-                        <p className="text-xs text-ink-muted">发布于 {formatShortDate(ann.publishedAt)}</p>
+                        <p className="text-xs text-ink-muted">
+                          {ann.isScheduledPending
+                            ? `计划于 ${formatShortDate(ann.scheduledPublishAt || ann.publishedAt)} 自动发布`
+                            : `发布于 ${formatShortDate(ann.publishedAt)}`}
+                        </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {ann.form ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid={`announcement-form-summary-btn-${ann.id}`}
+                            onClick={() => setSummaryTargetAnn(ann)}
+                          >
+                            <BarChart3 className="size-3.5 text-ink-you" />
+                            <span>收集统计 ({ann.form.submissionCount ?? 0})</span>
+                          </Button>
+                        ) : null}
                         <Button
                           type="button"
                           size="sm"
@@ -1348,6 +1680,18 @@ export function TeacherMessagesView({
         }}
         target={shareTarget}
       />
+
+      {/* 收集表统计 / CSV 导出 / 未填提醒抽屉 */}
+      {summaryTargetAnn ? (
+        <AnnouncementFormSummarySheet
+          open={Boolean(summaryTargetAnn)}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setSummaryTargetAnn(null);
+          }}
+          announcementId={summaryTargetAnn.id}
+          announcementTitle={summaryTargetAnn.titleZh}
+        />
+      ) : null}
     </div>
   );
 }

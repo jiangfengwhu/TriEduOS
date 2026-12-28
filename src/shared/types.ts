@@ -586,6 +586,103 @@ export interface AttendanceItem {
   noteEn: string;
 }
 
+export type AnnouncementFormType = "collection" | "poll" | "signoff";
+export type AnnouncementFormFieldType = "single_choice" | "multi_choice" | "text";
+
+export interface AnnouncementFormOption {
+  id: string;
+  labelZh: string;
+  labelEn: string;
+}
+
+export interface AnnouncementFormField {
+  id: string;
+  type: AnnouncementFormFieldType;
+  labelZh: string;
+  labelEn: string;
+  required: boolean;
+  options?: AnnouncementFormOption[];
+}
+
+export interface AnnouncementFormInput {
+  formType: AnnouncementFormType;
+  titleZh?: string;
+  titleEn?: string;
+  fields: AnnouncementFormField[];
+  requireSignature?: boolean;
+  allowEditBeforeDeadline?: boolean;
+  deadlineAt?: string | null;
+}
+
+export interface AnnouncementFormSubmissionItem {
+  id: string;
+  formId: string;
+  announcementId: string;
+  respondentUserId: string;
+  respondentRole: string;
+  respondentName: string;
+  respondentNameEn: string;
+  studentUserId?: string | null;
+  studentNames?: string[];
+  answers: Record<string, string | string[]>;
+  signatureText?: string;
+  signedAt?: string | null;
+  submittedAt: string;
+  updatedAt: string;
+}
+
+export interface AnnouncementFormItem {
+  id: string;
+  announcementId: string;
+  formType: AnnouncementFormType;
+  titleZh: string;
+  titleEn: string;
+  fields: AnnouncementFormField[];
+  requireSignature: boolean;
+  allowEditBeforeDeadline: boolean;
+  deadlineAt?: string | null;
+  isClosed: boolean;
+  submissionCount: number;
+  mySubmission?: AnnouncementFormSubmissionItem | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AnnouncementFormOptionTally {
+  optionId: string;
+  labelZh: string;
+  labelEn: string;
+  count: number;
+}
+
+export interface AnnouncementFormFieldSummary {
+  fieldId: string;
+  type: AnnouncementFormFieldType;
+  labelZh: string;
+  labelEn: string;
+  answerCount: number;
+  options?: AnnouncementFormOptionTally[];
+  textAnswers?: string[];
+}
+
+export interface AnnouncementFormUnsubmittedParent {
+  parentId: string;
+  parentName: string;
+  parentNameEn: string;
+  studentNames: string[];
+}
+
+export interface AnnouncementFormSummaryResponse {
+  announcementId: string;
+  form: AnnouncementFormItem;
+  totalTargetParents: number;
+  submittedCount: number;
+  unsubmittedCount: number;
+  fieldSummaries: AnnouncementFormFieldSummary[];
+  submissions: AnnouncementFormSubmissionItem[];
+  unsubmittedParents: AnnouncementFormUnsubmittedParent[];
+}
+
 export interface AnnouncementItem {
   id: string;
   classId?: string | null;
@@ -610,6 +707,9 @@ export interface AnnouncementItem {
   acknowledgedAt?: string | null;
   acknowledgedCount?: number;
   targetParentCount?: number;
+  scheduledPublishAt?: string | null;
+  isScheduledPending?: boolean;
+  form?: AnnouncementFormItem | null;
 }
 
 export interface UpdateAnnouncementRequest {
@@ -623,6 +723,8 @@ export interface UpdateAnnouncementRequest {
   attachmentKey?: string | null;
   attachmentName?: string | null;
   attachmentMime?: string | null;
+  scheduledPublishAt?: string | null;
+  form?: AnnouncementFormInput | null;
 }
 
 export type ClassCommentTargetType = "assignment" | "submission" | "announcement" | "class_qa";
@@ -1213,6 +1315,14 @@ export interface ReleaseAssignmentGradesResponse {
   idempotentNoop?: boolean;
 }
 
+export interface ClassStudentLinkedParent {
+  parentId: string;
+  displayName: string;
+  displayNameEn: string;
+  relationship: string;
+  phone?: string;
+}
+
 export interface ClassStudentSummary {
   studentId: string;
   displayName: string;
@@ -1222,6 +1332,8 @@ export interface ClassStudentSummary {
   status?: string;
   parentPhone?: string;
   enrolledAt?: string;
+  parentBound?: boolean;
+  linkedParents?: ClassStudentLinkedParent[];
 }
 
 export interface GradebookAssignmentSummary {
@@ -1607,6 +1719,30 @@ export interface CreateTimetableSlotRequest {
 }
 
 export type UpdateTimetableSlotRequest = Partial<CreateTimetableSlotRequest>;
+
+export interface CopyTimetableDayRequest {
+  sourceDay: DayOfWeek;
+  targetDays: DayOfWeek[];
+  replaceTarget?: boolean;
+}
+
+export interface CopyTimetableDayResponse {
+  sourceDay: DayOfWeek;
+  targetDays: DayOfWeek[];
+  copiedCount: number;
+  slots: TimetableSlot[];
+}
+
+export interface SwapTimetableSlotsRequest {
+  slotAId: string;
+  slotBId: string;
+}
+
+export interface SwapTimetableSlotsResponse {
+  swapped: boolean;
+  slotA: TimetableSlot;
+  slotB: TimetableSlot;
+}
 
 export type TimetableConflictType = "class" | "teacher" | "room" | "blocked" | "double_period";
 

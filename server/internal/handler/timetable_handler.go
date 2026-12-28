@@ -28,6 +28,7 @@ func (h *TimetableHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/classes/:classId/timetable", h.authenticator.RequireAuth(), h.ListClassTimetable)
 	api.GET("/classes/:classId/timetable/export", h.authenticator.RequireAuth("teacher", "admin"), h.ExportClassTimetableCSV)
 	api.POST("/classes/:classId/timetable", h.authenticator.RequireAuth("teacher", "admin"), h.CreateTimetableSlot)
+	api.POST("/classes/:classId/timetable/copy-day", h.authenticator.RequireAuth("teacher", "admin"), h.CopyTimetableDay)
 	api.GET("/classes/:classId/timetable/overrides", h.authenticator.RequireAuth(), h.ListClassTimetableOverrides)
 	api.POST("/classes/:classId/timetable/overrides", h.authenticator.RequireAuth("teacher", "admin"), h.CreateTimetableDateOverride)
 	api.DELETE("/timetable/overrides/:overrideId", h.authenticator.RequireAuth("teacher", "admin"), h.DeleteTimetableDateOverride)
@@ -36,6 +37,7 @@ func (h *TimetableHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/school/timetable/available-teachers", h.authenticator.RequireAuth("teacher", "admin"), h.ListAvailableTeachers)
 	api.GET("/school/timetable", h.authenticator.RequireAuth("teacher", "admin"), h.ListSchoolTimetable)
 	api.POST("/school/timetable/bulk", h.authenticator.RequireAuth("teacher", "admin"), h.BulkSaveTimetable)
+	api.POST("/school/timetable/swap", h.authenticator.RequireAuth("teacher", "admin"), h.SwapTimetableSlots)
 	api.POST("/school/timetable/allocate-quotas", h.authenticator.RequireAuth("teacher", "admin"), h.AllocateQuotas)
 	api.PUT("/timetable/:slotId", h.authenticator.RequireAuth("teacher", "admin"), h.UpdateTimetableSlot)
 	api.DELETE("/timetable/:slotId", h.authenticator.RequireAuth("teacher", "admin"), h.DeleteTimetableSlot)
@@ -183,6 +185,26 @@ func (h *TimetableHandler) BulkSaveTimetable(c *gin.Context) {
 	}
 	res, err := h.ttSvc.BulkSaveTimetableSlots(c.Request.Context(), user, body)
 	h.writeJSON(c, http.StatusCreated, res, err)
+}
+
+func (h *TimetableHandler) CopyTimetableDay(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.CopyTimetableDayInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	res, err := h.ttSvc.CopyTimetableDay(c.Request.Context(), user, c.Param("classId"), body)
+	h.writeJSON(c, http.StatusCreated, res, err)
+}
+
+func (h *TimetableHandler) SwapTimetableSlots(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.SwapTimetableSlotsInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	res, err := h.ttSvc.SwapTimetableSlots(c.Request.Context(), user, body)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *TimetableHandler) AllocateQuotas(c *gin.Context) {

@@ -246,17 +246,19 @@ func (s *CommunicationService) ListAnnouncements(ctx context.Context, user *auth
 }
 
 type CreateAnnouncementInput struct {
-	ClassID        *string `json:"classId"`
-	TitleZh        string  `json:"titleZh"`
-	TitleEn        string  `json:"titleEn"`
-	BodyZh         string  `json:"bodyZh"`
-	BodyEn         string  `json:"bodyEn"`
-	Audience       string  `json:"audience"`
-	Priority       string  `json:"priority"`
-	AllowComments  *bool   `json:"allowComments"`
-	AttachmentKey  *string `json:"attachmentKey"`
-	AttachmentName *string `json:"attachmentName"`
-	AttachmentMime *string `json:"attachmentMime"`
+	ClassID            *string                `json:"classId"`
+	TitleZh            string                 `json:"titleZh"`
+	TitleEn            string                 `json:"titleEn"`
+	BodyZh             string                 `json:"bodyZh"`
+	BodyEn             string                 `json:"bodyEn"`
+	Audience           string                 `json:"audience"`
+	Priority           string                 `json:"priority"`
+	AllowComments      *bool                  `json:"allowComments"`
+	AttachmentKey      *string                `json:"attachmentKey"`
+	AttachmentName     *string                `json:"attachmentName"`
+	AttachmentMime     *string                `json:"attachmentMime"`
+	ScheduledPublishAt *string                `json:"scheduledPublishAt"`
+	Form               *AnnouncementFormInput `json:"form"`
 }
 
 func (s *CommunicationService) CreateAnnouncement(ctx context.Context, user *auth.AuthUser, in CreateAnnouncementInput) (repository.AnnouncementItem, error) {
@@ -314,16 +316,49 @@ func (s *CommunicationService) CreateAnnouncement(ctx context.Context, user *aut
 	if in.AllowComments != nil {
 		allowComments = *in.AllowComments
 	}
+
+	var scheduledAt *time.Time
+	if in.ScheduledPublishAt != nil && strings.TrimSpace(*in.ScheduledPublishAt) != "" {
+		parsed, err := parseISO8601(strings.TrimSpace(*in.ScheduledPublishAt))
+		if err != nil {
+			return repository.AnnouncementItem{}, apierror.BadRequest("VALIDATION_ERROR", "scheduledPublishAt must be a valid ISO-8601 timestamp")
+		}
+		t := parsed.UTC()
+		if t.After(time.Now().UTC()) {
+			scheduledAt = &t
+		}
+	}
+
+	var normalizedForm *repository.UpsertAnnouncementFormInput
+	if in.Form != nil {
+		nf, err := normalizeAnnouncementFormInput("", user.SchoolID, titleZh, titleEn, in.Form)
+		if err != nil {
+			return repository.AnnouncementItem{}, err
+		}
+		normalizedForm = nf
+	}
+
 	created, err := s.repo.CreateAnnouncement(
 		ctx, user, classID, titleZh, titleEn, bodyZh, bodyEn, audience, priority,
-		allowComments, attachKey, in.AttachmentName, in.AttachmentMime,
+		allowComments, attachKey, in.AttachmentName, in.AttachmentMime, scheduledAt,
 	)
 	if err != nil {
 		return repository.AnnouncementItem{}, err
 	}
 
-	// Non-blocking notification dispatch
-	s.dispatchAnnouncementNotifications(ctx, user, created, classID, audience, priority)
+	if normalizedForm != nil {
+		normalizedForm.AnnouncementID = created.ID
+		savedForm, err := s.repo.UpsertAnnouncementForm(ctx, *normalizedForm)
+		if err != nil {
+			return repository.AnnouncementItem{}, err
+		}
+		created.Form = savedForm
+	}
+
+	// Only dispatch notifications immediately when not scheduled for a future time.
+	if !created.IsScheduledPending {
+		s.dispatchAnnouncementNotifications(ctx, user, created, classID, audience, priority)
+	}
 	return created, nil
 }
 
@@ -471,16 +506,18 @@ func (s *CommunicationService) ensureCanManageAnnouncement(ctx context.Context, 
 }
 
 type UpdateAnnouncementInput struct {
-	TitleZh        *string `json:"titleZh"`
-	TitleEn        *string `json:"titleEn"`
-	BodyZh         *string `json:"bodyZh"`
-	BodyEn         *string `json:"bodyEn"`
-	Audience       *string `json:"audience"`
-	Priority       *string `json:"priority"`
-	AllowComments  *bool   `json:"allowComments"`
-	AttachmentKey  *string `json:"attachmentKey"`
-	AttachmentName *string `json:"attachmentName"`
-	AttachmentMime *string `json:"attachmentMime"`
+	TitleZh            *string                `json:"titleZh"`
+	TitleEn            *string                `json:"titleEn"`
+	BodyZh             *string                `json:"bodyZh"`
+	BodyEn             *string                `json:"bodyEn"`
+	Audience           *string                `json:"audience"`
+	Priority           *string                `json:"priority"`
+	AllowComments      *bool                  `json:"allowComments"`
+	AttachmentKey      *string                `json:"attachmentKey"`
+	AttachmentName     *string                `json:"attachmentName"`
+	AttachmentMime     *string                `json:"attachmentMime"`
+	ScheduledPublishAt *string                `json:"scheduledPublishAt"`
+	Form               *AnnouncementFormInput `json:"form"`
 }
 
 func (s *CommunicationService) UpdateAnnouncement(ctx context.Context, user *auth.AuthUser, annID string, in UpdateAnnouncementInput) (*repository.AnnouncementItem, error) {
@@ -546,7 +583,49 @@ func (s *CommunicationService) UpdateAnnouncement(ctx context.Context, user *aut
 		allowComments = *in.AllowComments
 	}
 
-	return s.repo.UpdateAnnouncement(ctx, annID, titleZh, titleEn, bodyZh, bodyEn, audience, priority, allowComments, attachKey, attachName, attachMime)
+	var (
+		scheduledAt    *time.Time
+		updateSchedule bool
+	)
+	if in.ScheduledPublishAt != nil {
+		updateSchedule = true
+		trimmed := strings.TrimSpace(*in.ScheduledPublishAt)
+		if trimmed != "" {
+			parsed, err := parseISO8601(trimmed)
+			if err != nil {
+				return nil, apierror.BadRequest("VALIDATION_ERROR", "scheduledPublishAt must be a valid ISO-8601 timestamp")
+			}
+			t := parsed.UTC()
+			if t.After(time.Now().UTC()) {
+				scheduledAt = &t
+			}
+		}
+	}
+
+	var normalizedForm *repository.UpsertAnnouncementFormInput
+	if in.Form != nil {
+		nf, err := normalizeAnnouncementFormInput(annID, rec.SchoolID, titleZh, titleEn, in.Form)
+		if err != nil {
+			return nil, err
+		}
+		normalizedForm = nf
+	}
+
+	updated, err := s.repo.UpdateAnnouncement(
+		ctx, annID, titleZh, titleEn, bodyZh, bodyEn, audience, priority, allowComments,
+		attachKey, attachName, attachMime, scheduledAt, updateSchedule,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if normalizedForm != nil {
+		savedForm, err := s.repo.UpsertAnnouncementForm(ctx, *normalizedForm)
+		if err != nil {
+			return nil, err
+		}
+		updated.Form = savedForm
+	}
+	return updated, nil
 }
 
 func (s *CommunicationService) SetAnnouncementPinned(ctx context.Context, user *auth.AuthUser, annID string, isPinned *bool) (map[string]any, error) {
@@ -572,25 +651,8 @@ func (s *CommunicationService) DeleteAnnouncement(ctx context.Context, user *aut
 }
 
 func (s *CommunicationService) AcknowledgeAnnouncement(ctx context.Context, user *auth.AuthUser, annID string) (map[string]any, error) {
-	rec, err := s.repo.GetAnnouncementByID(ctx, annID)
-	if err != nil {
+	if _, err := s.ensureCanReadAnnouncement(ctx, user, annID); err != nil {
 		return nil, err
-	}
-	if rec.SchoolID != user.SchoolID {
-		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access this announcement")
-	}
-	if rec.ClassID != nil && *rec.ClassID != "" {
-		ok, err := s.classRepo.CanReadClass(ctx, user, *rec.ClassID)
-		if err != nil || !ok {
-			return nil, apierror.Forbidden("FORBIDDEN", "You do not have access to this class announcement")
-		}
-	} else {
-		if user.Role == "parent" && rec.Audience != "all" && rec.Audience != "parents" {
-			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to acknowledge this announcement")
-		}
-		if user.Role == "student" && rec.Audience != "all" && rec.Audience != "students" {
-			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to acknowledge this announcement")
-		}
 	}
 	ackAt, err := s.repo.AcknowledgeAnnouncement(ctx, annID, user.ID)
 	if err != nil {

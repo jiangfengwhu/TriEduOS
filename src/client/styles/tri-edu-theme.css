@@ -355,14 +355,54 @@
 }
 
 /* Dedicated print handout container: hidden on screen, revealed exclusively in @media print */
-.lesson-plan-print-only {
+.lesson-plan-print-only,
+.timetable-print-sheet {
   display: none;
+}
+
+@page timetable-landscape {
+  size: A4 landscape;
+  margin: 10mm 12mm;
 }
 
 @media print {
   @page {
     size: A4 portrait;
     margin: 14mm 16mm;
+  }
+
+  .timetable-print-sheet {
+    display: block !important;
+    page: timetable-landscape;
+    width: 100%;
+    color: #111111 !important;
+    background: #ffffff !important;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    font-size: 10pt;
+    line-height: 1.45;
+  }
+
+  .timetable-print-sheet table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+
+  .timetable-print-sheet th,
+  .timetable-print-sheet td {
+    border: 1px solid #333333 !important;
+    padding: 6px 8px;
+    vertical-align: top;
+    text-align: left;
+  }
+
+  .timetable-print-sheet th {
+    background: #f3f1ea !important;
+    font-weight: 700;
+  }
+
+  body.printing-timetable .timetable-screen-only {
+    display: none !important;
   }
 
   html,

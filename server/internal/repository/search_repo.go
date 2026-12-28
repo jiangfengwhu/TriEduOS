@@ -639,6 +639,7 @@ func (r *SearchRepository) searchAnnouncements(
 			FROM announcements an
 			WHERE an.school_id = $1
 			  AND an.deleted_at IS NULL
+			  AND (an.scheduled_publish_at IS NULL OR an.scheduled_publish_at <= NOW())
 			  AND an.audience IN ('all', 'students')
 			  AND (
 			    an.class_id IS NULL
@@ -669,6 +670,7 @@ func (r *SearchRepository) searchAnnouncements(
 			FROM announcements an
 			WHERE an.school_id = $1
 			  AND an.deleted_at IS NULL
+			  AND (an.scheduled_publish_at IS NULL OR an.scheduled_publish_at <= NOW())
 			  AND an.audience IN ('all', 'parents')
 			  AND (
 			    an.class_id IS NULL
