@@ -72,6 +72,7 @@ const DEFAULT_ENDPOINT = resolveDefaultEndpoint();
 const DEFAULT_FLUSH_INTERVAL_MS = 2000;
 const DEFAULT_MAX_EVENTS_PER_MINUTE = 10;
 const DEFAULT_MAX_BATCH_SIZE = 20;
+export const DEFAULT_ANON_MAX_BATCH_SIZE = 5;
 export const MAX_TELEMETRY_BATCH_BYTES = 28 * 1024; // 28 KiB (< 32 KiB backend limit)
 export const DEFAULT_MAX_QUEUE_SIZE = 50;
 const DEFAULT_RETRY_BASE_DELAY_MS = 2000;
@@ -88,17 +89,17 @@ const MAX_SANITIZE_ARRAY_ITEMS = 20;
 const MAX_DEDUP_FINGERPRINTS = 200;
 
 const SENSITIVE_KEY_PATTERN =
-  /password|passwd|pwd|jwt|token|secret|authorization|set-cookie|cookie|api[-_]?key|email|phone|mobile|tel|cellphone|id[-_]?card|credential|session[-_]?id|sid|csrf|xsrf|join[-_]?code|link[-_]?code|invite[-_]?code|student[-_]?no/i;
+  /password|passwd|pwd|jwt|token|secret|authorization|set-cookie|cookie|api[-_]?key|email|phone|mobile|tel|cellphone|id[-_]?card|credential|session[-_]?id|sid|csrf|xsrf|join[-_]?code|link[-_]?code|invite[-_]?code|claim[-_]?code|school[-_]?code|class[-_]?code|student[-_]?no/i;
 
 const RE_BEARER = /\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi;
 const RE_JWT = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g;
 const RE_API_KEY = /\b(?:sk-[A-Za-z0-9_-]{12,}|re_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z\-_]{20,})\b/g;
 const RE_JSON_KV_SECRET =
-  /("(?:api[-_]?key|access[-_]?token|refresh[-_]?token|reset[-_]?token|jwt|token|password|passwd|pwd|secret|authorization|set-cookie|cookie|session[-_]?id|sid|csrf|xsrf|join[-_]?code|link[-_]?code|invite[-_]?code|student[-_]?no|credential|email|phone|mobile|tel|cellphone|id[-_]?card)"\s*:\s*")([^"]*)(")/gi;
+  /("(?:api[-_]?key|access[-_]?token|refresh[-_]?token|reset[-_]?token|jwt|token|password|passwd|pwd|secret|authorization|set-cookie|cookie|session[-_]?id|sid|csrf|xsrf|join[-_]?code|link[-_]?code|invite[-_]?code|claim[-_]?code|school[-_]?code|class[-_]?code|student[-_]?no|credential|email|phone|mobile|tel|cellphone|id[-_]?card)"\s*:\s*")([^"]*)(")/gi;
 const RE_JSON_NUM_SECRET =
-  /("(?:student[-_]?no|phone|mobile|tel|cellphone|link[-_]?code|invite[-_]?code|join[-_]?code|id[-_]?card)"\s*:\s*)(\d+)/gi;
+  /("(?:student[-_]?no|phone|mobile|tel|cellphone|link[-_]?code|invite[-_]?code|join[-_]?code|claim[-_]?code|school[-_]?code|class[-_]?code|id[-_]?card)"\s*:\s*)(\d+)/gi;
 const RE_KV_SECRET =
-  /\b(api[-_]?key|access[-_]?token|refresh[-_]?token|reset[-_]?token|jwt|token|password|passwd|pwd|secret|authorization|set-cookie|cookie|session[-_]?id|sid|csrf|xsrf|join[-_]?code|link[-_]?code|invite[-_]?code|student[-_]?no|credential)\s*([:=])\s*([^\s&,;"'\])}]+)/gi;
+  /\b(api[-_]?key|access[-_]?token|refresh[-_]?token|reset[-_]?token|jwt|token|password|passwd|pwd|secret|authorization|set-cookie|cookie|session[-_]?id|sid|csrf|xsrf|join[-_]?code|link[-_]?code|invite[-_]?code|claim[-_]?code|school[-_]?code|class[-_]?code|student[-_]?no|credential)\s*([:=])\s*([^\s&,;"'\])}]+)/gi;
 const RE_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const RE_CN_PHONE = /(^|[^0-9])(1[3-9]\d{9})(?=$|[^0-9])/g;
 const RE_CN_IDCARD =
@@ -384,6 +385,14 @@ function shouldDropByDedupOrRateLimit(fingerprint: string, now: number): boolean
   return false;
 }
 
+function getEffectiveMaxBatchSize(): number {
+  const configured = Math.max(1, config.maxBatchSize);
+  if (!currentContext.authenticated) {
+    return Math.min(configured, DEFAULT_ANON_MAX_BATCH_SIZE);
+  }
+  return configured;
+}
+
 function enqueueEvents(events: ClientErrorEvent[], prepend = false): void {
   if (events.length === 0) return;
   const maxQueueSize = Math.max(1, config.maxQueueSize);
@@ -498,7 +507,7 @@ export function reportError(input: ReportErrorInput): string {
     };
 
     enqueueEvents([event], false);
-    if (queue.length >= config.maxBatchSize && retryTimer === null) {
+    if (queue.length >= getEffectiveMaxBatchSize() && retryTimer === null) {
       flushErrorReports(false);
     } else {
       scheduleFlush();
@@ -774,7 +783,11 @@ export function flushErrorReports(preferBeacon = false): void {
     if (queue.length === 0) return;
 
     const pending = queue.splice(0, queue.length);
-    const chunks = splitEventsIntoByteChunkEntries(pending, config.maxBatchBytes, config.maxBatchSize);
+    const chunks = splitEventsIntoByteChunkEntries(
+      pending,
+      config.maxBatchBytes,
+      getEffectiveMaxBatchSize(),
+    );
     for (const chunk of chunks) {
       sendTelemetryPayload(chunk.payload, chunk.events, preferBeacon);
     }

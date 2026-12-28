@@ -10,9 +10,15 @@ import {
   type ReactNode,
 } from "react";
 import { AlertTriangle, ExternalLink, Loader2, RotateCcw } from "lucide-react";
+import { haveResetKeysChanged } from "@/components/ErrorBoundary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import {
+  markErrorReportedByBoundary,
+  reportClientError,
+  sanitizeErrorText,
+} from "@/lib/errorReporter";
 import { useOptionalTheme } from "@/theme/context";
 import { getSubjectTagLabel, getSubjectToolPlugin } from "./registry";
 import type {
@@ -39,40 +45,69 @@ function getLazyPluginComponent(
   return LazyComp;
 }
 
-interface HostErrorBoundaryProps {
+export interface HostErrorBoundaryProps {
+  toolId: string;
   toolName: string;
+  mode: SubjectToolMode;
+  resetKeys?: ReadonlyArray<unknown>;
   onReset?: () => void;
   children: ReactNode;
 }
 
-interface HostErrorBoundaryState {
+export interface HostErrorBoundaryState {
   hasError: boolean;
   message: string;
+  eventId?: string;
 }
 
-class SubjectToolErrorBoundary extends Component<
+export class SubjectToolErrorBoundary extends Component<
   HostErrorBoundaryProps,
   HostErrorBoundaryState
 > {
-  state: HostErrorBoundaryState = { hasError: false, message: "" };
+  override state: HostErrorBoundaryState = { hasError: false, message: "", eventId: undefined };
 
   static getDerivedStateFromError(error: Error): HostErrorBoundaryState {
+    markErrorReportedByBoundary(error);
+    const safeMessage =
+      sanitizeErrorText(error?.message || "学科教具加载异常", 300).trim() || "学科教具加载异常";
     return {
       hasError: true,
-      message: error?.message || "学科教具加载异常",
+      message: safeMessage,
+      eventId: undefined,
     };
   }
 
-  componentDidCatch(_error: Error, _info: ErrorInfo): void {
-    // 错误已由状态边界捕获，不向上击穿主工作台
+  override componentDidCatch(error: Error, info: ErrorInfo): void {
+    markErrorReportedByBoundary(error);
+    const eventId = reportClientError({
+      error,
+      errorType: "ReactErrorBoundary",
+      message: error?.message || `Subject tool "${this.props.toolId}" render error`,
+      stack: error?.stack,
+      componentStack: info.componentStack ?? undefined,
+      metadata: {
+        scope: "subject-tool",
+        toolId: this.props.toolId,
+        mode: this.props.mode,
+      },
+    });
+    this.setState({ eventId });
   }
 
-  render() {
+  override componentDidUpdate(prevProps: HostErrorBoundaryProps): void {
+    if (this.state.hasError && haveResetKeysChanged(prevProps.resetKeys, this.props.resetKeys)) {
+      this.setState({ hasError: false, message: "", eventId: undefined });
+    }
+  }
+
+  override render() {
     if (this.state.hasError) {
       return (
         <Paper
           stock="paper"
-          seed={`subject-tool-err-${this.props.toolName}`}
+          seed={`subject-tool-err-${this.props.toolId}`}
+          role="alert"
+          data-testid={`subject-tool-error-${this.props.toolId}`}
           className="flex flex-col items-start gap-3 p-4"
         >
           <div className="flex items-center gap-2 text-sm font-bold text-red">
@@ -80,12 +115,20 @@ class SubjectToolErrorBoundary extends Component<
             <span>「{this.props.toolName}」暂时无法渲染</span>
           </div>
           <p className="text-xs text-ink-muted">{this.state.message}</p>
+          {this.state.eventId ? (
+            <div className="flex items-center gap-1.5 rounded-sm border border-line-soft bg-paper-shade/60 px-2.5 py-1 text-xs text-ink-muted">
+              <span>故障追踪号：</span>
+              <code className="font-mono text-ink" data-testid="subject-tool-error-event-id">
+                {this.state.eventId}
+              </code>
+            </div>
+          ) : null}
           <Button
             type="button"
             size="sm"
             variant="outline"
             onClick={() => {
-              this.setState({ hasError: false, message: "" });
+              this.setState({ hasError: false, message: "", eventId: undefined });
               this.props.onReset?.();
             }}
           >
@@ -251,7 +294,10 @@ export function SubjectToolHost<TState = unknown>({
       ) : null}
 
       <SubjectToolErrorBoundary
+        toolId={plugin.id}
         toolName={plugin.name}
+        mode={mode}
+        resetKeys={[plugin.id, mode]}
         onReset={() => setRetryKey((k) => k + 1)}
       >
         <Suspense

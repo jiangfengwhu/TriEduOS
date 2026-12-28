@@ -5,6 +5,7 @@
 
 import type { AgentContextPayload, Locale, WorkspaceRole } from "../../shared/types";
 import { isAbortError } from "../lib/abort";
+import { API_BASE, notifyUnauthorized } from "../lib/api-config";
 import { reportApiError } from "../lib/errorReporter";
 
 export interface SSEEventFrame {
@@ -318,8 +319,10 @@ export async function streamContextualAIChat(options: StreamAIChatOptions): Prom
     headers["X-AI-BYOK"] = "1";
   }
 
+  const chatEndpoint = `${API_BASE}/ai/chat`;
+
   try {
-    const response = await fetch("/api/ai/chat", {
+    const response = await fetch(chatEndpoint, {
       method: "POST",
       credentials: "include",
       headers,
@@ -357,16 +360,21 @@ export async function streamContextualAIChat(options: StreamAIChatOptions): Prom
         requestId,
         details: parsedErr?.details,
       });
-      reportApiError({
-        path: "/api/ai/chat",
-        method: "POST",
-        status: response.status,
-        code,
-        message,
-        requestId,
-        durationMs: Date.now() - startedAt,
-        error: streamErr,
-      });
+      if (response.status === 401) {
+        notifyUnauthorized();
+      }
+      if (response.status >= 500) {
+        reportApiError({
+          path: chatEndpoint,
+          method: "POST",
+          status: response.status,
+          code,
+          message,
+          requestId,
+          durationMs: Date.now() - startedAt,
+          error: streamErr,
+        });
+      }
       errorReported = true;
       throw streamErr;
     }
@@ -395,14 +403,14 @@ export async function streamContextualAIChat(options: StreamAIChatOptions): Prom
         const requestId = parsedErr?.requestId || headerRequestId;
         const streamErr = new StreamAIChatError(message, {
           code,
-          status: response.status,
+          status: 502,
           requestId,
           details: parsedErr?.details,
         });
         reportApiError({
-          path: "/api/ai/chat",
+          path: chatEndpoint,
           method: "POST",
-          status: response.status,
+          status: 502,
           code,
           message,
           requestId,
@@ -429,7 +437,7 @@ export async function streamContextualAIChat(options: StreamAIChatOptions): Prom
     if (!isAbortError(error)) {
       if (!errorReported) {
         reportApiError({
-          path: "/api/ai/chat",
+          path: chatEndpoint,
           method: "POST",
           code: error instanceof StreamAIChatError ? error.code : "STREAM_ERROR",
           status: error instanceof StreamAIChatError ? error.status : undefined,

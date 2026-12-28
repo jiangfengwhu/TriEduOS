@@ -13,6 +13,7 @@ import {
 import {
   __resetErrorReporterForTests,
   createReactRootErrorHandlers,
+  DEFAULT_ANON_MAX_BATCH_SIZE,
   flushErrorReports,
   getErrorReporterContext,
   initErrorReporter,
@@ -26,6 +27,13 @@ import {
   splitEventsIntoByteChunks,
   type ClientErrorEvent,
 } from "@/lib/errorReporter";
+import { setUnauthorizedHandler } from "@/lib/api";
+import { StreamAIChatError, streamContextualAIChat } from "@/core/sse";
+import {
+  SubjectToolErrorBoundary,
+  type HostErrorBoundaryProps,
+  type HostErrorBoundaryState,
+} from "@/features/subject-tools/SubjectToolHost";
 
 const ROOT = resolve(process.cwd());
 const CLIENT_DIR = resolve(ROOT, "src/client");
@@ -356,6 +364,314 @@ describe("前端可观测性与错误捕获底座 (Wave 50A)", () => {
       expect(appSrc).toContain('scope="teacher-workbench"');
       expect(appSrc).toContain('scope="student-workbench"');
       expect(appSrc).toContain('scope="parent-workbench"');
+    });
+  });
+
+  describe("5. 前后端遥测契约对齐与核心隔离边界补齐", () => {
+    it("未认证态连续入队 12 条错误按 5+5+2 拆批发送（单批 <= 5），认证态合并为 1 批发送", () => {
+      const batchSizes: number[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          if (typeof init?.body === "string") {
+            const parsed = JSON.parse(init.body) as { events?: ClientErrorEvent[] };
+            batchSizes.push(parsed.events?.length ?? 0);
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 202 });
+        }),
+      );
+
+      expect(DEFAULT_ANON_MAX_BATCH_SIZE).toBe(5);
+      initErrorReporter({
+        maxEventsPerMinute: 40,
+        flushIntervalMs: 60_000,
+      });
+
+      // 未认证态：12 条事件 -> 5 + 5 + 2
+      setErrorReporterContext({ role: "anonymous", authenticated: false });
+      for (let i = 0; i < 12; i++) {
+        reportClientError({ errorType: `AnonErr${i}`, message: `Anonymous failure #${i}` });
+      }
+      flushErrorReports(false);
+
+      expect(batchSizes).toEqual([5, 5, 2]);
+      expect(batchSizes.every((n) => n <= 5)).toBe(true);
+
+      // 认证态：12 条事件 -> 合并为 1 批
+      batchSizes.length = 0;
+      setErrorReporterContext({ role: "teacher", authenticated: true });
+      for (let i = 0; i < 12; i++) {
+        reportClientError({ errorType: `AuthErr${i}`, message: `Authenticated failure #${i}` });
+      }
+      flushErrorReports(false);
+
+      expect(batchSizes).toEqual([12]);
+    });
+
+    it("sanitizeErrorText 与 sanitizeMetadata 完整脱敏 claimCode、schoolCode、classCode 及其蛇形变体", () => {
+      const rawText = [
+        '{"claimCode":"CLM-1122","claim_code":"CLM-3344","schoolCode":"SCH-5566","school_code":778899,"classCode":"CLS-9900","class_code":665544}',
+        "claimCode=CLM-AAA school_code:SCH-BBB class-code=CLS-CCC",
+      ].join(" ");
+      const cleanedText = sanitizeErrorText(rawText);
+
+      for (const secret of [
+        "CLM-1122",
+        "CLM-3344",
+        "SCH-5566",
+        "778899",
+        "CLS-9900",
+        "665544",
+        "CLM-AAA",
+        "SCH-BBB",
+        "CLS-CCC",
+      ]) {
+        expect(cleanedText).not.toContain(secret);
+      }
+
+      const sanitizedMeta = sanitizeMetadata({
+        claimCode: "CLM-OBJ-1",
+        claim_code: "CLM-OBJ-2",
+        schoolCode: "SCH-OBJ-1",
+        school_code: "SCH-OBJ-2",
+        classCode: "CLS-OBJ-1",
+        class_code: "CLS-OBJ-2",
+        safeField: "grade-9",
+      });
+      expect(sanitizedMeta).toEqual({
+        claimCode: "[REDACTED]",
+        claim_code: "[REDACTED]",
+        schoolCode: "[REDACTED]",
+        school_code: "[REDACTED]",
+        classCode: "[REDACTED]",
+        class_code: "[REDACTED]",
+        safeField: "grade-9",
+      });
+    });
+
+    it("AppShell 7 个全局浮层均包裹局部 ErrorBoundary（section 变体、明确 scope、resetKeys 与关闭回调）", () => {
+      const shellSrc = readFileSync(resolve(CLIENT_DIR, "features/shell/AppShell.tsx"), "utf8");
+      const requiredScopes = [
+        "global-assistant",
+        "command-palette",
+        "notification-inbox",
+        "notification-preferences",
+        "ai-settings",
+        "account-security",
+        "subject-tool-workbench",
+      ];
+
+      expect(shellSrc).toContain('import { ErrorBoundary } from "@/components/ErrorBoundary"');
+      for (const scope of requiredScopes) {
+        expect(shellSrc).toContain(`scope="${scope}"`);
+      }
+      const sectionMatches = shellSrc.match(/<ErrorBoundary[\s\S]*?variant="section"/g) ?? [];
+      expect(sectionMatches.length).toBeGreaterThanOrEqual(7);
+      const resetKeysMatches = shellSrc.match(/<ErrorBoundary[\s\S]*?resetKeys=\{\[/g) ?? [];
+      expect(resetKeysMatches.length).toBeGreaterThanOrEqual(7);
+    });
+
+    it("SubjectToolErrorBoundary 捕获崩溃后脱敏上报并输出追踪号，切换 toolId 时自动复位", () => {
+      const sent = captureFlushedEvents();
+      initErrorReporter({ flushIntervalMs: 60_000 });
+
+      const propsA: HostErrorBoundaryProps = {
+        toolId: "periodic-table",
+        toolName: "元素周期表",
+        mode: "interactive",
+        resetKeys: ["periodic-table", "interactive"],
+        children: createElement("div", { "data-testid": "plugin-b-ok" }, "正常教具内容"),
+      };
+      const boundary = new SubjectToolErrorBoundary(propsA);
+      boundary.setState = ((partial: Partial<HostErrorBoundaryState>) => {
+        boundary.state = {
+          ...boundary.state,
+          ...(typeof partial === "function"
+            ? (partial as (s: HostErrorBoundaryState) => Partial<HostErrorBoundaryState>)(boundary.state)
+            : partial),
+        };
+      }) as typeof boundary.setState;
+
+      const crashErr = new Error('Plugin crash with claimCode=CLM-9999 and schoolCode="SCH-8888"');
+      boundary.state = SubjectToolErrorBoundary.getDerivedStateFromError(crashErr);
+      expect(boundary.state.hasError).toBe(true);
+      expect(isErrorReportedByBoundary(crashErr)).toBe(true);
+      expect(boundary.state.message).not.toContain("CLM-9999");
+
+      boundary.componentDidCatch(crashErr, { componentStack: "\n    at PeriodicTablePlugin" });
+      expect(boundary.state.eventId).toMatch(/^evt_/);
+
+      const errorHtml = renderToStaticMarkup(boundary.render() as React.ReactElement);
+      expect(errorHtml).toContain("故障追踪号");
+      expect(errorHtml).toContain(boundary.state.eventId!);
+      expect(errorHtml).not.toContain("CLM-9999");
+
+      // 切换至插件 B 时通过 resetKeys 自动复位
+      const propsB: HostErrorBoundaryProps = {
+        ...propsA,
+        toolId: "circuit-lab",
+        toolName: "电路实验台",
+        resetKeys: ["circuit-lab", "interactive"],
+      };
+      Object.assign(boundary, { props: propsB });
+      boundary.componentDidUpdate(propsA);
+      expect(boundary.state.hasError).toBe(false);
+      expect(boundary.state.eventId).toBeUndefined();
+
+      const recoveredHtml = renderToStaticMarkup(boundary.render() as React.ReactElement);
+      expect(recoveredHtml).toContain("正常教具内容");
+
+      flushErrorReports(false);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.metadata).toMatchObject({
+        scope: "subject-tool",
+        toolId: "periodic-table",
+        mode: "interactive",
+      });
+      expect(sent[0]?.message).not.toContain("CLM-9999");
+    });
+
+    it("core/sse.ts 使用 API_BASE、屏蔽 4xx 上报、401 触发登出回调，500 与 SSE error 帧上报为 ApiServerError", async () => {
+      const sseSrc = readFileSync(resolve(CLIENT_DIR, "core/sse.ts"), "utf8");
+      expect(sseSrc).toContain("`${API_BASE}/ai/chat`");
+      expect(sseSrc).not.toContain('fetch("/api/ai/chat"');
+
+      const sent: ClientErrorEvent[] = [];
+      let nextMockResponse: () => Response = () => new Response(null, { status: 200 });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (String(url).includes("/telemetry/client-errors")) {
+            if (typeof init?.body === "string") {
+              const parsed = JSON.parse(init.body) as { events?: ClientErrorEvent[] };
+              if (Array.isArray(parsed.events)) sent.push(...parsed.events);
+            }
+            return new Response(JSON.stringify({ ok: true }), { status: 202 });
+          }
+          return nextMockResponse();
+        }),
+      );
+
+      initErrorReporter({ maxEventsPerMinute: 30, flushIntervalMs: 60_000 });
+      const onUnauthorized = vi.fn();
+      setUnauthorizedHandler(onUnauthorized);
+
+      try {
+        // 429 不上报且不触发登出
+        nextMockResponse = () =>
+          new Response(JSON.stringify({ error: { code: "RATE_LIMITED", message: "请求过于频繁" } }), {
+            status: 429,
+          });
+        await expect(
+          streamContextualAIChat({ messages: [{ role: "user", content: "hi" }] }),
+        ).rejects.toBeInstanceOf(StreamAIChatError);
+        flushErrorReports(false);
+        expect(sent).toHaveLength(0);
+        expect(onUnauthorized).not.toHaveBeenCalled();
+
+        // 401 不上报但触发未授权登出回调
+        nextMockResponse = () =>
+          new Response(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "未登录" } }), {
+            status: 401,
+          });
+        await expect(
+          streamContextualAIChat({ messages: [{ role: "user", content: "hi" }] }),
+        ).rejects.toBeInstanceOf(StreamAIChatError);
+        flushErrorReports(false);
+        expect(sent).toHaveLength(0);
+        expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+        // 500 上报为 ApiServerError (httpStatus: 500)
+        nextMockResponse = () =>
+          new Response(JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "AI 网关故障" } }), {
+            status: 500,
+          });
+        await expect(
+          streamContextualAIChat({ messages: [{ role: "user", content: "hi" }] }),
+        ).rejects.toBeInstanceOf(StreamAIChatError);
+        flushErrorReports(false);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toMatchObject({
+          errorType: "ApiServerError",
+          httpStatus: 500,
+        });
+
+        // SSE event: error 帧上报为 ApiServerError (httpStatus: 502)
+        const encoder = new TextEncoder();
+        let readOnce = false;
+        nextMockResponse = () =>
+          ({
+            ok: true,
+            status: 200,
+            headers: new Headers({ "content-type": "text/event-stream; charset=utf-8" }),
+            body: {
+              getReader: () => ({
+                read: async () => {
+                  if (!readOnce) {
+                    readOnce = true;
+                    return {
+                      value: encoder.encode(
+                        'event: error\ndata: {"error":{"code":"UPSTREAM_ERROR","message":"上游模型流中断"}}\n\n',
+                      ),
+                      done: false,
+                    };
+                  }
+                  return { value: undefined, done: true };
+                },
+                releaseLock: () => {},
+              }),
+            },
+          }) as unknown as Response;
+
+        await expect(
+          streamContextualAIChat({ messages: [{ role: "user", content: "hi" }] }),
+        ).rejects.toBeInstanceOf(StreamAIChatError);
+        flushErrorReports(false);
+        expect(sent).toHaveLength(2);
+        expect(sent[1]).toMatchObject({
+          errorType: "ApiServerError",
+          httpStatus: 502,
+        });
+      } finally {
+        setUnauthorizedHandler(null);
+      }
+    });
+
+    it("App.tsx 保留 admin 角色并在未登录/登出时清空 activeTab 上下文", () => {
+      const appSrc = readFileSync(resolve(CLIENT_DIR, "App.tsx"), "utf8");
+      expect(appSrc).toContain('role: user ? user.role : "anonymous"');
+      expect(appSrc).toContain('activeTab: user ? activeTab : ""');
+
+      // 验证上下文切换行为：admin 登录 -> 登出清空 activeTab
+      setErrorReporterContext({
+        role: "admin",
+        activeTab: "school-ops",
+        authenticated: true,
+      });
+      expect(getErrorReporterContext()).toMatchObject({
+        role: "admin",
+        activeTab: "school-ops",
+        authenticated: true,
+      });
+
+      setErrorReporterContext({
+        role: "anonymous",
+        activeTab: "",
+        authenticated: false,
+      });
+      expect(getErrorReporterContext()).toMatchObject({
+        role: "anonymous",
+        activeTab: "",
+        authenticated: false,
+      });
+
+      // handleLogout / handleLogoutAll / setUnauthorizedHandler 均重置 activeTab
+      const logoutIdx = appSrc.indexOf("const handleLogout = useCallback");
+      const logoutAllIdx = appSrc.indexOf("const handleLogoutAll = useCallback");
+      const unauthIdx = appSrc.indexOf("setUnauthorizedHandler(() => {");
+      expect(appSrc.slice(logoutIdx, logoutAllIdx)).toContain('setActiveTab("overview")');
+      expect(appSrc.slice(logoutAllIdx, logoutAllIdx + 600)).toContain('setActiveTab("overview")');
+      expect(appSrc.slice(unauthIdx, unauthIdx + 500)).toContain('setActiveTab("overview")');
     });
   });
 });
