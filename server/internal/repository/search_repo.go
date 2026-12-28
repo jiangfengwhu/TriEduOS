@@ -1155,22 +1155,10 @@ func (r *SearchRepository) searchCourses(
 	return items, rows.Err()
 }
 
-func (r *SearchRepository) searchClassQA(
-	ctx context.Context,
-	user *auth.AuthUser,
-	pattern string,
-	limit int,
-	scopedStudentID string,
-) ([]SearchResultItem, error) {
-	var (
-		sqlQuery  string
-		args      []any
-		targetTab = "overview"
-	)
-	switch user.Role {
+func buildSearchClassQASQL(role string, scopedStudentID string) string {
+	switch role {
 	case "admin":
-		targetTab = "classes"
-		sqlQuery = `
+		return `
 			SELECT c.id, COALESCE(c.class_id, CASE WHEN c.target_type = 'class_qa' THEN c.target_id ELSE '' END),
 			       c.target_type, c.body, c.is_pinned, c.is_resolved, c.author_role,
 			       COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, '')
@@ -1183,10 +1171,8 @@ func (r *SearchRepository) searchClassQA(
 			  AND c.body ILIKE $2 ESCAPE '\'
 			ORDER BY c.is_pinned DESC, c.is_resolved DESC, c.created_at DESC
 			LIMIT $3`
-		args = []any{user.SchoolID, pattern, limit}
 	case "teacher":
-		targetTab = "classes"
-		sqlQuery = `
+		return `
 			SELECT DISTINCT c.id, gc.id,
 			       c.target_type, c.body, c.is_pinned, c.is_resolved, c.author_role,
 			       gc.class_name, gc.class_name_en, c.created_at
@@ -1200,29 +1186,35 @@ func (r *SearchRepository) searchClassQA(
 			  AND c.body ILIKE $3 ESCAPE '\'
 			ORDER BY c.is_pinned DESC, c.is_resolved DESC, c.created_at DESC
 			LIMIT $4`
-		args = []any{user.SchoolID, user.ID, pattern, limit}
 	case "student":
-		targetTab = "overview"
-		sqlQuery = `
+		return `
 			SELECT DISTINCT c.id, gc.id,
 			       c.target_type, c.body, c.is_pinned, c.is_resolved, c.author_role,
 			       gc.class_name, gc.class_name_en, c.created_at
 			FROM class_comments c
 			JOIN grades_classes gc ON gc.id = COALESCE(c.class_id, CASE WHEN c.target_type = 'class_qa' THEN c.target_id ELSE NULL END)
 			JOIN class_enrollments ce ON ce.class_id = gc.id AND ce.student_user_id = $2
+			LEFT JOIN assignments a ON c.target_type = 'assignment' AND a.id = c.target_id
 			WHERE c.school_id = $1
 			  AND gc.school_id = $1
 			  AND c.deleted_at IS NULL
 			  AND c.visibility = 'public'
 			  AND c.target_type IN ('class_qa', 'assignment')
+			  AND (
+			    c.target_type = 'class_qa'
+			    OR (
+			      c.target_type = 'assignment'
+			      AND a.id IS NOT NULL
+			      ` + publishedAssignmentVisibilityFilterSQL + `
+			      AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? $2)
+			    )
+			  )
 			  AND c.body ILIKE $3 ESCAPE '\'
 			ORDER BY c.is_pinned DESC, c.is_resolved DESC, c.created_at DESC
 			LIMIT $4`
-		args = []any{user.SchoolID, user.ID, pattern, limit}
 	case "parent":
-		targetTab = "overview"
-		if scopedStudentID != "" {
-			sqlQuery = `
+		if strings.TrimSpace(scopedStudentID) != "" {
+			return `
 				SELECT DISTINCT c.id, gc.id,
 				       c.target_type, c.body, c.is_pinned, c.is_resolved, c.author_role,
 				       gc.class_name, gc.class_name_en, c.created_at
@@ -1230,17 +1222,26 @@ func (r *SearchRepository) searchClassQA(
 				JOIN grades_classes gc ON gc.id = COALESCE(c.class_id, CASE WHEN c.target_type = 'class_qa' THEN c.target_id ELSE NULL END)
 				JOIN class_enrollments ce ON ce.class_id = gc.id AND ce.student_user_id = $3
 				JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id AND psl.parent_user_id = $2
+				LEFT JOIN assignments a ON c.target_type = 'assignment' AND a.id = c.target_id
 				WHERE c.school_id = $1
 				  AND gc.school_id = $1
 				  AND c.deleted_at IS NULL
 				  AND c.visibility = 'public'
 				  AND c.target_type IN ('class_qa', 'assignment')
+				  AND (
+				    c.target_type = 'class_qa'
+				    OR (
+				      c.target_type = 'assignment'
+				      AND a.id IS NOT NULL
+				      ` + publishedAssignmentVisibilityFilterSQL + `
+				      AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? psl.student_user_id)
+				    )
+				  )
 				  AND c.body ILIKE $4 ESCAPE '\'
 				ORDER BY c.is_pinned DESC, c.is_resolved DESC, c.created_at DESC
 				LIMIT $5`
-			args = []any{user.SchoolID, user.ID, scopedStudentID, pattern, limit}
-		} else {
-			sqlQuery = `
+		}
+		return `
 				SELECT DISTINCT c.id, gc.id,
 				       c.target_type, c.body, c.is_pinned, c.is_resolved, c.author_role,
 				       gc.class_name, gc.class_name_en, c.created_at
@@ -1248,14 +1249,59 @@ func (r *SearchRepository) searchClassQA(
 				JOIN grades_classes gc ON gc.id = COALESCE(c.class_id, CASE WHEN c.target_type = 'class_qa' THEN c.target_id ELSE NULL END)
 				JOIN class_enrollments ce ON ce.class_id = gc.id
 				JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id AND psl.parent_user_id = $2
+				LEFT JOIN assignments a ON c.target_type = 'assignment' AND a.id = c.target_id
 				WHERE c.school_id = $1
 				  AND gc.school_id = $1
 				  AND c.deleted_at IS NULL
 				  AND c.visibility = 'public'
 				  AND c.target_type IN ('class_qa', 'assignment')
+				  AND (
+				    c.target_type = 'class_qa'
+				    OR (
+				      c.target_type = 'assignment'
+				      AND a.id IS NOT NULL
+				      ` + publishedAssignmentVisibilityFilterSQL + `
+				      AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? psl.student_user_id)
+				    )
+				  )
 				  AND c.body ILIKE $3 ESCAPE '\'
 				ORDER BY c.is_pinned DESC, c.is_resolved DESC, c.created_at DESC
 				LIMIT $4`
+	default:
+		return ""
+	}
+}
+
+func (r *SearchRepository) searchClassQA(
+	ctx context.Context,
+	user *auth.AuthUser,
+	pattern string,
+	limit int,
+	scopedStudentID string,
+) ([]SearchResultItem, error) {
+	sqlQuery := buildSearchClassQASQL(user.Role, scopedStudentID)
+	if sqlQuery == "" {
+		return nil, nil
+	}
+	var (
+		args      []any
+		targetTab = "overview"
+	)
+	switch user.Role {
+	case "admin":
+		targetTab = "classes"
+		args = []any{user.SchoolID, pattern, limit}
+	case "teacher":
+		targetTab = "classes"
+		args = []any{user.SchoolID, user.ID, pattern, limit}
+	case "student":
+		targetTab = "overview"
+		args = []any{user.SchoolID, user.ID, pattern, limit}
+	case "parent":
+		targetTab = "overview"
+		if strings.TrimSpace(scopedStudentID) != "" {
+			args = []any{user.SchoolID, user.ID, scopedStudentID, pattern, limit}
+		} else {
 			args = []any{user.SchoolID, user.ID, pattern, limit}
 		}
 	default:
