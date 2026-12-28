@@ -163,3 +163,58 @@ func TestParentWeeklyReportWorkflow_PersistsReportAndNotifiesParent_PG(t *testin
 		t.Fatalf("unexpected weekly report notification: title=%q sev=%q target=%q", notifTitle, notifSev, notifTarget)
 	}
 }
+
+func TestLoadWorkflowOwnerUser_ResolvesDemoFromSchoolAndDemoIDs_PG(t *testing.T) {
+	pool := openAgentTestDB(t)
+	ctx := context.Background()
+
+	suffix := fmt.Sprintf("owner_demo_%d", time.Now().UnixNano())
+	normalSchoolID := "sch_norm_" + suffix
+	demoSchoolID := "sch_demo_" + suffix
+	normalUserID := "usr_norm_" + suffix
+	demoSchoolUserID := "usr_ds_" + suffix
+
+	t.Cleanup(func() {
+		cCtx, cCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cCancel()
+		_, _ = pool.Exec(cCtx, `DELETE FROM users WHERE id IN ($1, $2)`, normalUserID, demoSchoolUserID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM schools WHERE id IN ($1, $2)`, normalSchoolID, demoSchoolID)
+	})
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO schools (id, code, name, name_en, is_demo)
+		VALUES
+			($1, 'code_' || $1, '正式学校', 'Normal School', FALSE),
+			($2, 'code_' || $2, '演示学校', 'Demo School', TRUE)`,
+		normalSchoolID, demoSchoolID,
+	); err != nil {
+		t.Fatalf("insert schools: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, school_id, email, display_name, display_name_en, role, status)
+		VALUES
+			($1, $3, $1 || '@test.edu', '正式家长', 'Normal Parent', 'parent', 'active'),
+			($2, $4, $2 || '@test.edu', '演示校家长', 'Demo School Parent', 'parent', 'active')`,
+		normalUserID, demoSchoolUserID, normalSchoolID, demoSchoolID,
+	); err != nil {
+		t.Fatalf("insert users: %v", err)
+	}
+
+	repo := newRuntimeRepo(pool)
+
+	normalOwner, err := repo.loadWorkflowOwnerUser(ctx, normalUserID, normalSchoolID)
+	if err != nil {
+		t.Fatalf("loadWorkflowOwnerUser(normal): %v", err)
+	}
+	if normalOwner == nil || normalOwner.IsDemo {
+		t.Fatalf("expected non-demo owner for formal school, got %+v", normalOwner)
+	}
+
+	demoSchoolOwner, err := repo.loadWorkflowOwnerUser(ctx, demoSchoolUserID, demoSchoolID)
+	if err != nil {
+		t.Fatalf("loadWorkflowOwnerUser(demo school): %v", err)
+	}
+	if demoSchoolOwner == nil || !demoSchoolOwner.IsDemo {
+		t.Fatalf("expected IsDemo=true for user in demo school, got %+v", demoSchoolOwner)
+	}
+}
