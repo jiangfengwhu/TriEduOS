@@ -21,6 +21,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   Copy,
+  Eye,
   FileScan,
   FileUp,
   History,
@@ -90,6 +91,7 @@ import {
 } from "@/api";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useTeacherDraftGuard } from "@/hooks/useTeacherDraftGuard";
+import { isSubstituteClassRole } from "@/lib/class-role-capabilities";
 import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
 import { buildQuestionAnalyticsRemediationContext } from "@/lib/remediation-context";
 import { listClassesByStatus, type ClassLifecycleSummary } from "@/lib/class-lifecycle-api";
@@ -786,6 +788,8 @@ interface AssignmentCloneSession {
 
 interface AssignmentCardProps {
   assignment: AssignmentItem;
+  readOnly?: boolean;
+  onViewReadOnly?: (asg: AssignmentItem) => void;
   onOpenGrading: (asg: AssignmentItem) => void;
   onRemindMissing: (asg: AssignmentItem) => void;
   onCollectToBank?: (asg: AssignmentItem) => void;
@@ -796,6 +800,8 @@ interface AssignmentCardProps {
 
 const AssignmentCard = memo(function AssignmentCard({
   assignment: asg,
+  readOnly = false,
+  onViewReadOnly,
   onOpenGrading,
   onRemindMissing,
   onCollectToBank,
@@ -842,60 +848,75 @@ const AssignmentCard = memo(function AssignmentCard({
         </div>
       </IndexCardContent>
       <IndexCardFooter className="flex flex-wrap items-center justify-between gap-1.5 pt-2">
-        <Button type="button" size="sm" onClick={() => onOpenGrading(asg)}>
-          <ClipboardCheck className="size-3.5" />
-          <span>红笔批改</span>
-        </Button>
-        <div className="flex items-center gap-1">
+        {readOnly ? (
           <Button
             type="button"
             size="sm"
-            variant="ghost"
-            onClick={() => onRemindMissing(asg)}
-            aria-label="一键催交"
+            variant="secondary"
+            data-testid={`assignment-readonly-view-btn-${asg.id}`}
+            onClick={() => onViewReadOnly?.(asg)}
           >
-            <BellRing className="size-3.5" />
+            <Eye className="size-3.5" />
+            <span>查看作业详情</span>
           </Button>
-          {onCollectToBank ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              data-testid={`assignment-collect-bank-btn-${asg.id}`}
-              onClick={() => onCollectToBank(asg)}
-              aria-label="一键收录至校本题库"
-              title="一键收录至校本题库"
-            >
-              <BookMarked className="size-3.5" />
-              <span>收录题库</span>
+        ) : (
+          <>
+            <Button type="button" size="sm" onClick={() => onOpenGrading(asg)}>
+              <ClipboardCheck className="size-3.5" />
+              <span>红笔批改</span>
             </Button>
-          ) : null}
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-testid={`assignment-clone-btn-${asg.id}`}
-            onClick={() => onClone(asg)}
-            aria-label="克隆到其他班"
-            title="克隆到其他班"
-          >
-            <Copy className="size-3.5" />
-            <span>克隆到其他班</span>
-          </Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => onEdit(asg)}>
-            编辑
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="text-red"
-            onClick={() => onDelete(asg)}
-            aria-label="删除作业"
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </div>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => onRemindMissing(asg)}
+                aria-label="一键催交"
+              >
+                <BellRing className="size-3.5" />
+              </Button>
+              {onCollectToBank ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-testid={`assignment-collect-bank-btn-${asg.id}`}
+                  onClick={() => onCollectToBank(asg)}
+                  aria-label="一键收录至校本题库"
+                  title="一键收录至校本题库"
+                >
+                  <BookMarked className="size-3.5" />
+                  <span>收录题库</span>
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid={`assignment-clone-btn-${asg.id}`}
+                onClick={() => onClone(asg)}
+                aria-label="克隆到其他班"
+                title="克隆到其他班"
+              >
+                <Copy className="size-3.5" />
+                <span>克隆到其他班</span>
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => onEdit(asg)}>
+                编辑
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="text-red"
+                onClick={() => onDelete(asg)}
+                aria-label="删除作业"
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            </div>
+          </>
+        )}
       </IndexCardFooter>
     </IndexCard>
   );
@@ -1847,11 +1868,15 @@ export function TeacherAssignmentsView({
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId],
   );
+  const isSubstituteReadOnly = isSubstituteClassRole(activeClass?.myRole);
 
   // Directory state
   const [assignments, setAssignments] = useState<AssignmentItem[]>(initialAssignments);
   const [loadingList, setLoadingList] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [readOnlyPreviewAssignment, setReadOnlyPreviewAssignment] = useState<AssignmentItem | null>(
+    null,
+  );
 
   // Unified Create / Edit Assignment Sheet Drawer trigger state (form states isolated in AssignmentEditorDrawer)
   const [editorOpen, setEditorOpen] = useState(false);
@@ -1923,8 +1948,24 @@ export function TeacherAssignmentsView({
     }
   }, [activeClass?.id, loadAssignments]);
 
+  useEffect(() => {
+    if (!isSubstituteReadOnly) return;
+    setGradingAssignment(null);
+    setEditorOpen(false);
+    setCloneDialogOpen(false);
+    setDeleteTarget(null);
+    setRecycleBinOpen(false);
+    if (statusFilter === "draft") {
+      setStatusFilter("all");
+    }
+  }, [isSubstituteReadOnly, statusFilter]);
+
   const openGradingWorkbench = useCallback(
     async (asg: AssignmentItem, targetStudentId?: string | null) => {
+      if (isSubstituteReadOnly) {
+        setReadOnlyPreviewAssignment(asg);
+        return;
+      }
       gradingDraftCacheRef.current.clear();
       setGradingAssignment(asg);
       setLoadingSubs(true);
@@ -1966,11 +2007,17 @@ export function TeacherAssignmentsView({
         setLoadingSubs(false);
       }
     },
-    [],
+    [isSubstituteReadOnly],
   );
 
   // Support deep link from Overview / Gradebook -> Grading (with optional studentId)
   useEffect(() => {
+    if (isSubstituteReadOnly) {
+      if (initialGradingAssignmentId) {
+        onClearInitialGrading?.();
+      }
+      return;
+    }
     if (initialGradingAssignmentId && assignments.length > 0) {
       const found = assignments.find((a) => a.id === initialGradingAssignmentId);
       if (found) {
@@ -1981,15 +2028,19 @@ export function TeacherAssignmentsView({
   }, [
     initialGradingAssignmentId,
     initialGradingStudentId,
+    isSubstituteReadOnly,
     assignments,
     openGradingWorkbench,
     onClearInitialGrading,
   ]);
 
   const filteredAssignments = useMemo(() => {
-    if (statusFilter === "all") return assignments;
-    return assignments.filter((a) => a.status === statusFilter);
-  }, [assignments, statusFilter]);
+    const base = isSubstituteReadOnly
+      ? assignments.filter((a) => a.status !== "draft")
+      : assignments;
+    if (statusFilter === "all") return base;
+    return base.filter((a) => a.status === statusFilter);
+  }, [assignments, isSubstituteReadOnly, statusFilter]);
 
   const filteredSubmissions = useMemo(() => {
     if (subFilter === "pending") return submissions.filter((s) => s.status !== "graded");
@@ -2157,25 +2208,29 @@ export function TeacherAssignmentsView({
   // Support deep action from ⌘K command center
   useEffect(() => {
     if (initialAction === "create-assignment") {
-      setGradingAssignment(null);
-      openUnifiedCreateDrawer("none");
+      if (!isSubstituteReadOnly) {
+        setGradingAssignment(null);
+        openUnifiedCreateDrawer("none");
+      }
       onClearInitialAction?.();
     }
-  }, [initialAction, onClearInitialAction, openUnifiedCreateDrawer]);
+  }, [initialAction, isSubstituteReadOnly, onClearInitialAction, openUnifiedCreateDrawer]);
 
   // Consume cross-tab LessonPlanToAssignmentDraft from TeacherWorkbench bus
   useEffect(() => {
     if (!pendingAssignmentDraft) return;
-    setGradingAssignment(null);
-    setEditorSession((prev) => ({
-      nonce: prev.nonce + 1,
-      editingAsg: null,
-      initialSlot: "none",
-      prefillDraft: pendingAssignmentDraft,
-    }));
-    setEditorOpen(true);
+    if (!isSubstituteReadOnly) {
+      setGradingAssignment(null);
+      setEditorSession((prev) => ({
+        nonce: prev.nonce + 1,
+        editingAsg: null,
+        initialSlot: "none",
+        prefillDraft: pendingAssignmentDraft,
+      }));
+      setEditorOpen(true);
+    }
     onClearPendingAssignmentDraft?.();
-  }, [onClearPendingAssignmentDraft, pendingAssignmentDraft]);
+  }, [isSubstituteReadOnly, onClearPendingAssignmentDraft, pendingAssignmentDraft]);
 
   // Question Analytics Sheet state & One-Click Collect to School Question Bank
   const [questionAnalyticsOpen, setQuestionAnalyticsOpen] = useState(false);
@@ -3027,83 +3082,106 @@ export function TeacherAssignmentsView({
   // ==================== 作业目录态 ====================
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="assignments-recycle-bin-btn"
-          onClick={() => setRecycleBinOpen(true)}
+      {isSubstituteReadOnly ? (
+        <Paper
+          stock="slip"
+          edge="cut"
+          tilt={false}
+          seed="assignments-substitute-readonly"
+          data-testid="assignments-substitute-readonly-banner"
+          className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-ink-soft"
         >
-          <Trash2 className="size-4" />
-          <span>作业回收站</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={loadingClassWorksheet}
-          data-testid="open-class-mistakes-worksheet-btn"
-          onClick={() => void handleOpenClassMistakesWorksheet()}
-        >
-          <Printer className="size-4 text-ink-you" />
-          <span>{loadingClassWorksheet ? "加载错题中..." : "打印全班讲评卷"}</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="open-assignment-exam-slot-btn"
-          onClick={() => openUnifiedCreateDrawer("exam")}
-        >
-          <FileUp className="size-4" />
-          <span>AI 试卷解析导入</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="open-assignment-bank-slot-btn"
-          onClick={() => openUnifiedCreateDrawer("bank")}
-        >
-          <BookOpenCheck className="size-4" />
-          <span>校本题库选题</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="open-assignment-reuse-dialog-btn"
-          onClick={openReuseDialog}
-        >
-          <Copy className="size-4" />
-          <span>复用其他班作业</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          data-testid="open-assignment-create-drawer-btn"
-          onClick={() => openUnifiedCreateDrawer("none")}
-        >
-          <Plus className="size-4" />
-          <span>布置新作业</span>
-        </Button>
-      </div>
+          <div className="flex items-center gap-2">
+            <Eye className="size-4 shrink-0 text-ink-you" />
+            <span>
+              当前为<strong>今日代课只读模式</strong>：仅展示本班已发布作业的题目与截止时间，已自动隐藏未发布草稿、标准答案、学生提交明细及红笔批改入口。
+            </span>
+          </div>
+          <Badge variant="secondary">只读视图</Badge>
+        </Paper>
+      ) : (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="assignments-recycle-bin-btn"
+            onClick={() => setRecycleBinOpen(true)}
+          >
+            <Trash2 className="size-4" />
+            <span>作业回收站</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={loadingClassWorksheet}
+            data-testid="open-class-mistakes-worksheet-btn"
+            onClick={() => void handleOpenClassMistakesWorksheet()}
+          >
+            <Printer className="size-4 text-ink-you" />
+            <span>{loadingClassWorksheet ? "加载错题中..." : "打印全班讲评卷"}</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="open-assignment-exam-slot-btn"
+            onClick={() => openUnifiedCreateDrawer("exam")}
+          >
+            <FileUp className="size-4" />
+            <span>AI 试卷解析导入</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="open-assignment-bank-slot-btn"
+            onClick={() => openUnifiedCreateDrawer("bank")}
+          >
+            <BookOpenCheck className="size-4" />
+            <span>校本题库选题</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="open-assignment-reuse-dialog-btn"
+            onClick={openReuseDialog}
+          >
+            <Copy className="size-4" />
+            <span>复用其他班作业</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            data-testid="open-assignment-create-drawer-btn"
+            onClick={() => openUnifiedCreateDrawer("none")}
+          >
+            <Plus className="size-4" />
+            <span>布置新作业</span>
+          </Button>
+        </div>
+      )}
 
       <Paper stock="paper" rules="ruled" seed="assignments-dir-paper" className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-hand text-2xl font-bold text-ink">作业目录与红笔批改入口</h2>
+            <h2 className="font-hand text-2xl font-bold text-ink">
+              {isSubstituteReadOnly ? "已发布作业目录（代课只读）" : "作业目录与红笔批改入口"}
+            </h2>
             <p className="text-xs text-ink-muted">
-              按状态筛选班级作业，点击「红笔批改」进入 12 栏双纸页分屏批改工作台
+              {isSubstituteReadOnly
+                ? "核对原任教师已发布的课堂作业与截止时间，点击「查看作业详情」阅览题干内容"
+                : "按状态筛选班级作业，点击「红笔批改」进入 12 栏双纸页分屏批改工作台"}
             </p>
           </div>
 
           <Tabs value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
             <TabsList>
-              <TabsTrigger value="all">全部 ({assignments.length})</TabsTrigger>
+              <TabsTrigger value="all">全部 ({filteredAssignments.length})</TabsTrigger>
               <TabsTrigger value="published">已发布</TabsTrigger>
-              <TabsTrigger value="draft">草稿</TabsTrigger>
+              {!isSubstituteReadOnly ? <TabsTrigger value="draft">草稿</TabsTrigger> : null}
               <TabsTrigger value="closed">已截止</TabsTrigger>
             </TabsList>
           </Tabs>
@@ -3117,12 +3195,20 @@ export function TeacherAssignmentsView({
           <Empty seed="asg-dir-empty">
             <EmptyHeader>
               <EmptyMedia doodle="book" size={56} />
-              <EmptyTitle>当前筛选下暂无作业</EmptyTitle>
-              <EmptyDescription>点击右上角「布置新作业」或「AI 试卷解析导入」快速发布。</EmptyDescription>
+              <EmptyTitle>
+                {isSubstituteReadOnly ? "当前班级暂无已发布作业" : "当前筛选下暂无作业"}
+              </EmptyTitle>
+              <EmptyDescription>
+                {isSubstituteReadOnly
+                  ? "原任教师尚未在该班发布作业，可前往课表视图查看今日教学交接包。"
+                  : "点击右上角「布置新作业」或「AI 试卷解析导入」快速发布。"}
+              </EmptyDescription>
             </EmptyHeader>
-            <Button type="button" size="sm" onClick={() => openUnifiedCreateDrawer("none")}>
-              布置第一份作业
-            </Button>
+            {!isSubstituteReadOnly ? (
+              <Button type="button" size="sm" onClick={() => openUnifiedCreateDrawer("none")}>
+                布置第一份作业
+              </Button>
+            ) : null}
           </Empty>
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -3130,6 +3216,8 @@ export function TeacherAssignmentsView({
               <AssignmentCard
                 key={asg.id}
                 assignment={asg}
+                readOnly={isSubstituteReadOnly}
+                onViewReadOnly={setReadOnlyPreviewAssignment}
                 onOpenGrading={handleOpenGradingCard}
                 onRemindMissing={handleRemindMissing}
                 onCollectToBank={handleCollectToSchoolBank}
@@ -3142,30 +3230,101 @@ export function TeacherAssignmentsView({
         )}
       </Paper>
 
+      {/* 代课只读作业详情弹窗（仅展示题干与截止信息，不请求提交明细且不渲染标准答案） */}
+      <Dialog
+        open={Boolean(readOnlyPreviewAssignment)}
+        onOpenChange={(open) => !open && setReadOnlyPreviewAssignment(null)}
+      >
+        <DialogContent className="max-w-2xl" data-testid="assignment-substitute-readonly-dialog">
+          <DialogHeader>
+            <DialogTitle>{readOnlyPreviewAssignment?.titleZh}</DialogTitle>
+            <DialogDescription>
+              截止时间：{formatShortDate(readOnlyPreviewAssignment?.dueAt)} · 满分{" "}
+              {readOnlyPreviewAssignment?.maxScore ?? 100} 分 · 代课只读预览
+            </DialogDescription>
+          </DialogHeader>
+          <ScrollArea className="max-h-[60vh] pr-2">
+            <div className="space-y-4 py-2 text-sm text-ink">
+              {readOnlyPreviewAssignment?.descriptionZh ? (
+                <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+                  <RichMarkdownMath content={readOnlyPreviewAssignment.descriptionZh} />
+                </div>
+              ) : null}
+              {readOnlyPreviewAssignment?.questions &&
+              readOnlyPreviewAssignment.questions.length > 0 ? (
+                <div className="space-y-3">
+                  <p className="text-xs font-bold text-ink-muted">
+                    题目清单（共 {readOnlyPreviewAssignment.questions.length} 题 · 已隐藏标准答案）
+                  </p>
+                  {readOnlyPreviewAssignment.questions.map((q, idx) => (
+                    <div
+                      key={q.id || idx}
+                      className="space-y-1.5 rounded-sm border border-line-soft p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
+                        <span>
+                          第 {idx + 1} 题 · {QUESTION_TYPE_LABELS[q.type as StructuredQuestionType] ?? q.type}
+                        </span>
+                        <span>{q.points} 分</span>
+                      </div>
+                      <div className="text-sm text-ink">
+                        <RichMarkdownMath content={q.prompt} />
+                      </div>
+                      {Array.isArray(q.options) && q.options.length > 0 ? (
+                        <ul className="list-disc space-y-1 pl-5 text-xs text-ink-soft">
+                          {q.options.map((opt, oIdx) => (
+                            <li key={oIdx}>{opt}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-ink-muted">该作业未附带结构化题目清单，请参考上方作业说明。</p>
+              )}
+            </div>
+          </ScrollArea>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setReadOnlyPreviewAssignment(null)}
+            >
+              关闭
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* 单一同屏作业发布抽屉（独立子组件隔离表单高频输入，不触发背景作业卡片重渲染） */}
-      <AssignmentEditorDrawer
-        open={editorOpen}
-        onOpenChange={setEditorOpen}
-        openSession={editorSession}
-        classes={classes}
-        activeClass={activeClass}
-        selectedClassId={selectedClassId}
-        currentUserId={currentUserId}
-        schoolId={schoolId}
-        guardWrite={guardWrite}
-        onSaved={loadAssignments}
-      />
+      {!isSubstituteReadOnly ? (
+        <AssignmentEditorDrawer
+          open={editorOpen}
+          onOpenChange={setEditorOpen}
+          openSession={editorSession}
+          classes={classes}
+          activeClass={activeClass}
+          selectedClassId={selectedClassId}
+          currentUserId={currentUserId}
+          schoolId={schoolId}
+          guardWrite={guardWrite}
+          onSaved={loadAssignments}
+        />
+      ) : null}
 
       {/* 跨班克隆与复用历史作业弹窗 */}
-      <AssignmentCloneReuseDialog
-        open={cloneDialogOpen}
-        onOpenChange={setCloneDialogOpen}
-        session={cloneSession}
-        classes={classes}
-        activeClass={activeClass}
-        guardWrite={guardWrite}
-        onCloned={loadAssignments}
-      />
+      {!isSubstituteReadOnly ? (
+        <AssignmentCloneReuseDialog
+          open={cloneDialogOpen}
+          onOpenChange={setCloneDialogOpen}
+          session={cloneSession}
+          classes={classes}
+          activeClass={activeClass}
+          guardWrite={guardWrite}
+          onCloned={loadAssignments}
+        />
+      ) : null}
 
       {/* 删除作业确认 AlertDialog */}
       <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>

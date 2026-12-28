@@ -18,9 +18,11 @@ import type {
   AuthUser,
   NotificationItem,
   SavedAccountItem,
+  SchoolClassSummary,
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "@shared/types";
+import { getTeacherTabAccessForClassRole } from "@/lib/class-role-capabilities";
 import {
   fetchBadgeSummary,
   fetchOptionalSession,
@@ -120,6 +122,7 @@ type RoleNavItem<R extends WorkspaceRole> = ShellNavItem & {
 export interface BuildNavItemsOptions {
   unreadAnnouncements?: number;
   enableParentTextbooksNav?: boolean;
+  activeClassRole?: SchoolClassSummary["myRole"] | null;
 }
 
 export function buildNavItems(
@@ -167,23 +170,33 @@ export function buildNavItems(
     }
     return parentItems;
   }
+  const activeClassRole = options?.activeClassRole ?? null;
+  const applyTeacherAccess = (item: RoleNavItem<"teacher">): RoleNavItem<"teacher"> => {
+    const access = getTeacherTabAccessForClassRole(activeClassRole, item.id);
+    if (!access.statusTag) return item;
+    return {
+      ...item,
+      statusTag: access.statusTag,
+      statusTone: access.statusTone,
+    };
+  };
   const teacherItems: RoleNavItem<"teacher">[] = [
-    { id: "overview", label: "教学书桌", icon: <LayoutGrid className="size-4" /> },
-    { id: "classes", label: "班级花名册", icon: <Users className="size-4" /> },
-    { id: "lesson-prep", label: "活页备课", icon: <NotebookPen className="size-4" /> },
-    {
+    applyTeacherAccess({ id: "overview", label: "教学书桌", icon: <LayoutGrid className="size-4" /> }),
+    applyTeacherAccess({ id: "classes", label: "班级花名册", icon: <Users className="size-4" /> }),
+    applyTeacherAccess({ id: "lesson-prep", label: "活页备课", icon: <NotebookPen className="size-4" /> }),
+    applyTeacherAccess({
       id: "assignments",
       label: "作业与成绩",
       icon: <ClipboardCheck className="size-4" />,
       matchTabs: ["assignments", "gradebook"],
-    },
-    { id: "timetable", label: "课表与考勤", icon: <CalendarDays className="size-4" /> },
-    {
+    }),
+    applyTeacherAccess({ id: "timetable", label: "课表与考勤", icon: <CalendarDays className="size-4" /> }),
+    applyTeacherAccess({
       id: "messages",
       label: "家校书信",
       icon: <MessageSquare className="size-4" />,
       badge: unreadMessages > 0 ? unreadMessages : undefined,
-    },
+    }),
   ];
   if (userRole === "admin") {
     teacherItems.push({
@@ -255,6 +268,9 @@ function AppContent() {
   const [unreadAnnouncements, setUnreadAnnouncements] = useState(0);
   const [notificationSyncNonce, setNotificationSyncNonce] = useState(0);
   const [teacherCommandGroups, setTeacherCommandGroups] = useState<ShellCommandGroup[]>([]);
+  const [activeTeacherClassRole, setActiveTeacherClassRole] = useState<
+    SchoolClassSummary["myRole"] | null
+  >(null);
   const [notificationFocus, setNotificationFocus] = useState<{
     targetEntityId: string | null;
     category?: string | null;
@@ -672,8 +688,10 @@ function AppContent() {
       buildNavItems(role, unreadMessages, user?.role, {
         unreadAnnouncements,
         enableParentTextbooksNav: parentFeatureFlags.enableParentTextbooksNav,
+        activeClassRole: role === "teacher" ? activeTeacherClassRole : null,
       }),
     [
+      activeTeacherClassRole,
       parentFeatureFlags.enableParentTextbooksNav,
       role,
       unreadAnnouncements,
@@ -1183,6 +1201,7 @@ function AppContent() {
                       onSelectTab={handleSelectTab}
                       onRefreshWorkspace={handleRefreshCurrentWorkspace}
                       onCommandGroupsChange={setTeacherCommandGroups}
+                      onActiveClassRoleChange={setActiveTeacherClassRole}
                       openToolkitNonce={toolkitTriggerNonce}
                     />
                   </ErrorBoundary>

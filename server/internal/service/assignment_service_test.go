@@ -1214,3 +1214,136 @@ func TestCloneAssignment_StatusDedupAndAtomicAuthorization(t *testing.T) {
 		}
 	})
 }
+
+func TestListClassAssignments_SubstituteDraftFilterAndAnswerStripping(t *testing.T) {
+	t.Run("visibility filter excludes draft and scheduled unpublished assignments for substitute role", func(t *testing.T) {
+		subFilter := assignmentListVisibilityFilterForRole("teacher", repository.ClassRoleSubstitute)
+		if subFilter == "" {
+			t.Fatalf("expected non-empty visibility filter for substitute class role")
+		}
+		for _, want := range []string{"a.status != 'draft'", "a.publish_at IS NULL OR a.publish_at <= NOW()"} {
+			if !containsString(subFilter, want) {
+				t.Errorf("substitute visibility filter missing %q: %s", want, subFilter)
+			}
+		}
+
+		for _, tc := range []struct {
+			userRole  string
+			classRole string
+			wantEmpty bool
+		}{
+			{"teacher", repository.ClassRoleHomeroom, true},
+			{"teacher", repository.ClassRoleSubjectTeacher, true},
+			{"teacher", repository.ClassRoleAssistant, true},
+			{"admin", repository.ClassRoleAdmin, true},
+			{"student", "", false},
+			{"parent", "", false},
+		} {
+			got := assignmentListVisibilityFilterForRole(tc.userRole, tc.classRole)
+			if tc.wantEmpty && got != "" {
+				t.Errorf("expected empty filter for (%q, %q), got %q", tc.userRole, tc.classRole, got)
+			}
+			if !tc.wantEmpty && got == "" {
+				t.Errorf("expected non-empty filter for (%q, %q)", tc.userRole, tc.classRole)
+			}
+		}
+	})
+
+	t.Run("strips answerKey and rubric for substitute teacher while preserving question prompts and due info", func(t *testing.T) {
+		now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+		questionsJSON, _ := json.Marshal([]AssignmentQuestion{
+			{
+				ID:        "q1",
+				Prompt:    "计算 2x + 3 = 7 的解",
+				Points:    10,
+				Type:      "short-answer",
+				AnswerKey: "x = 2",
+			},
+			{
+				ID:        "q2",
+				Prompt:    "下列哪项是质数？",
+				Points:    10,
+				Type:      "multiple-choice",
+				Options:   []string{"A. 4", "B. 7", "C. 9"},
+				AnswerKey: "B",
+			},
+		})
+		rubricJSON := `[{"criterion":"步骤完整","maxPoints":10,"description":"需写出移项与化简过程"}]`
+
+		rec := repository.AssignmentRecord{
+			ID:               "asg_pub_1",
+			CourseID:         "crs_math",
+			ClassID:          "cls_sub_1",
+			TeacherUserID:    "tch_owner",
+			TitleZh:          "一元一次方程课堂作业",
+			TitleEn:          "Linear Equations Homework",
+			DescriptionZh:    "完成课本第 32 页第 1-2 题",
+			DueAt:            now.Add(24 * time.Hour),
+			MaxScore:         20,
+			Status:           "published",
+			AssignmentType:   "homework",
+			QuestionsJSON:    string(questionsJSON),
+			RubricJSON:       rubricJSON,
+			KnowledgePtsJSON: `["一元一次方程"]`,
+			CreatedAt:        now.Add(-2 * time.Hour),
+		}
+
+		svc := &AssignmentService{}
+		teacherUser := &auth.AuthUser{ID: "tch_sub", Role: "teacher", SchoolID: "sch_1"}
+
+		// 代课角色：必须剥离 answerKey、answersReleased=false、rubric 为空，保留题目与截止信息
+		subItem := svc.formatAssignmentForUserAndClassRoleAt(
+			rec, teacherUser, repository.ClassRoleSubstitute, "", nil, now,
+		)
+		if subItem["titleZh"] != rec.TitleZh {
+			t.Fatalf("expected titleZh %q, got %v", rec.TitleZh, subItem["titleZh"])
+		}
+		if subItem["answersReleased"] != false {
+			t.Fatalf("expected answersReleased=false for substitute, got %v", subItem["answersReleased"])
+		}
+		subQs, ok := subItem["questions"].([]AssignmentQuestion)
+		if !ok || len(subQs) != 2 {
+			t.Fatalf("expected 2 questions for substitute, got %#v", subItem["questions"])
+		}
+		for _, q := range subQs {
+			if q.AnswerKey != "" {
+				t.Errorf("substitute assignment leaked answerKey for question %s: %q", q.ID, q.AnswerKey)
+			}
+			if q.Prompt == "" {
+				t.Errorf("substitute assignment should preserve prompt for question %s", q.ID)
+			}
+		}
+		subRubric, ok := subItem["rubric"].([]map[string]any)
+		if !ok || len(subRubric) != 0 {
+			t.Fatalf("expected empty rubric for substitute, got %#v", subItem["rubric"])
+		}
+
+		// 常规任课教师：保留完整 answerKey 与 rubric
+		ownerItem := svc.formatAssignmentForUserAndClassRoleAt(
+			rec, teacherUser, repository.ClassRoleHomeroom, "", nil, now,
+		)
+		if ownerItem["answersReleased"] != true {
+			t.Fatalf("expected answersReleased=true for homeroom teacher, got %v", ownerItem["answersReleased"])
+		}
+		ownerQs := ownerItem["questions"].([]AssignmentQuestion)
+		if ownerQs[0].AnswerKey != "x = 2" || ownerQs[1].AnswerKey != "B" {
+			t.Fatalf("expected homeroom teacher to retain answerKeys, got %+v", ownerQs)
+		}
+		ownerRubric := ownerItem["rubric"].([]map[string]any)
+		if len(ownerRubric) != 1 {
+			t.Fatalf("expected homeroom teacher to retain rubric, got %#v", ownerRubric)
+		}
+	})
+}
+
+func containsString(s, substr string) bool {
+	return len(substr) == 0 || (len(s) >= len(substr) && func() bool {
+		for i := 0; i <= len(s)-len(substr); i++ {
+			if s[i:i+len(substr)] == substr {
+				return true
+			}
+		}
+		return false
+	}())
+}
+
