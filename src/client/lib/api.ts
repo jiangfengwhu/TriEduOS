@@ -2,7 +2,6 @@ import type {
   ActiveSessionsResponse,
   OAuthProvidersResponse,
   UserIdentitiesResponse,
-  AgentAuditLogItem,
   AgentContextPayload,
   AgentPendingActionItem,
   AgentPendingActionStatus,
@@ -23,20 +22,15 @@ import type {
   AIChatResponse,
   AIGradeSuggestion,
   AIInlinePolishRequest,
-  AIProvidersResponse,
   AIRequestProviderConfig,
   AITestConnectionRequest,
   AITestConnectionResponse,
   AnnouncementItem,
   AnnouncementReceiptsResponse,
   AssignmentItem,
-  AssignmentQuestionAnalyticsResponse,
   ClassMistakesAnalyticsResponse,
-  AttemptOerQuestionRequest,
-  AttemptOerQuestionResponse,
   AuthRecoveryStatusResponse,
   AuthSessionResponse,
-  AuthUser,
   LogoutAccountResponse,
   RemoveAccountResponse,
   SavedAccountsResponse,
@@ -47,7 +41,6 @@ import type {
   BatchImportClassStudentsResponse,
   BatchParentLinksResponse,
   BehaviorLog,
-  BehaviorRule,
   BulkAttendanceRequest,
   CancelAgentActionRequest,
   CancelAgentActionResponse,
@@ -55,17 +48,13 @@ import type {
   ClassAttendanceResponse,
   ClassBehaviorSummaryResponse,
   ClassInviteCodeInfo,
-  ClassStudentPreInvite,
   ClassStudentSummary,
   ClassStudyGroup,
-  ClassTextbookBindingItem,
   CloudSubmissionDraft,
   WorkbenchTextbookItem,
   CloneAssignmentRequest,
-  RegradeSummaryResponse,
   CreateTimetableOverrideRequest,
   CreateParentEncouragementRequest,
-  ParentChildBehaviorResponse,
   ParentEncouragementMutationResponse,
   StudentEncouragementsResponse,
   SchoolTeacherOption,
@@ -84,12 +73,8 @@ import type {
   CreateLeaveRequestInput,
   CreateLessonPlanRequest,
   CreateMistakeRequest,
-  CreateSchoolQuestionRequest,
   CreateTimetableSlotRequest,
   CreateTutorSessionRequest,
-  RetryAgentRunRequest,
-  CurriculumRegionItem,
-  DocumentSourceType,
   DueMistakesResponse,
   FsrsRating,
   GenerateAssignmentAIRequest,
@@ -98,27 +83,17 @@ import type {
   GenerateLessonPlanRequest,
   GenerateLessonPlanResponse,
   GenerateParentWeeklyReportRequest,
-  GeneratePracticeRequest,
-  BatchGradeColumnPayload,
-  BatchGradeColumnResponse,
   GradebookCsvImportCommitResponse,
   GradebookCsvImportPayload,
   GradebookCsvImportPreview,
   GradebookResponse,
-  GradebookWeightConfig,
-  GradebookWeightMissingPolicy,
-  GradeReleaseStatus,
   ReleaseAssignmentGradesResponse,
-  RubricTemplateInput,
-  RubricTemplateItem,
-  RubricTemplateScope,
   SubmissionVersionItem,
   UpsertGradebookCellPayload,
   UpsertGradebookCellResponse,
   HomeSchoolThreadMessage,
   ImportMistakeFromSubmissionRequest,
   ImportMistakeResponse,
-  ImportOerSourceRequest,
   K12Stage,
   KnowledgeGraphResponse,
   LeaveRequest,
@@ -132,17 +107,11 @@ import type {
   NotificationItem,
   NotificationListResponse,
   NotificationPreferences,
-  OerQuestionItem,
-  OerSourceItem,
   ParentChildHubResponse,
   ParentUnifiedFeedResponse,
   ReviewLeaveRequestInput,
   ReviewLeaveRequestResponse,
-  TranslateMessageRequest,
-  TranslateMessageResponse,
   UpdateNotificationPreferencesRequest,
-  UpdateProfileRequest,
-  ParentLinkCodeInfo,
   ParentThreadsResponse,
   ParentUnreadSummaryResponse,
   ParentWeeklyReportItem,
@@ -158,26 +127,19 @@ import type {
   SendHomeSchoolThreadMessageRequest,
   SendTutorMessageRequest,
   SendTutorMessageResponse,
-  SubmitTutorMasteryCheckResponse,
   StartAssignmentResponse,
   StorageObjectSummary,
   StudentChapterProgressItem,
   StudentHubResponse,
   StudentPasswordResetTokenResponse,
   ResetClassStudentPasswordResponse,
-  StudentPracticeSession,
-  StudentProfile360Response,
   StudentProgressResponse,
   StudentSubmitAssignmentRequest,
-  SubmitOcrPageRequest,
   TextbookAnnotationItem,
   TextbookDocumentDetailResponse,
-  TextbookDocumentItem,
   TextbookProgressResponse,
   SubmissionItem,
   TeacherCommentTemplate,
-  TeacherQuotaAllocationInput,
-  TeacherQuotaAllocationResult,
   TeacherThreadsResponse,
   TextbookCatalogFacets,
   TextbookDetailResponse,
@@ -186,7 +148,6 @@ import type {
   TimetableBulkSaveRequest,
   TimetableBulkSaveResponse,
   TimetableSlot,
-  TutorMasteryCheckResponse,
   TutorSessionDetail,
   TutorSessionItem,
   UpdateAnnouncementRequest,
@@ -195,11 +156,12 @@ import type {
   UpdateLessonPlanRequest,
   UpdateMistakeRequest,
   UpdateTimetableSlotRequest,
-  UpsertClassTextbookBindingRequest,
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../../shared/types";
 import type { StorageCategory } from "../../shared/upload-rules";
+import { readSSEStream } from "../core/sse";
+import { createAbortError, isAbortError } from "./abort";
 import { reportApiError } from "./errorReporter";
 
 export const API_BASE =
@@ -215,21 +177,6 @@ export interface RequestJsonInit extends RequestInit {
   timeoutMs?: number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
-}
-
-function createAbortError(message = "The operation was aborted"): Error {
-  if (typeof DOMException !== "undefined") {
-    return new DOMException(message, "AbortError");
-  }
-  const err = new Error(message);
-  err.name = "AbortError";
-  return err;
-}
-
-function isAbortLikeError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const name = (err as { name?: unknown }).name;
-  return name === "AbortError";
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
@@ -422,7 +369,7 @@ export async function requestFormData<T>(
       body: formData,
     });
   } catch (err) {
-    if (!isAbortLikeError(err)) {
+    if (!isAbortError(err)) {
       reportApiError({
         path: fullPath,
         method,
@@ -464,7 +411,7 @@ export async function requestBlob(
       method,
     });
   } catch (err) {
-    if (!isAbortLikeError(err)) {
+    if (!isAbortError(err)) {
       reportApiError({
         path: fullPath,
         method,
@@ -497,51 +444,15 @@ async function readSseResponseStream(
   body: ReadableStream<Uint8Array>,
   onEvent: (eventName: string, parsed: Record<string, unknown>) => void,
 ): Promise<void> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  const processBlock = (block: string) => {
-    const lines = block.split(/\r?\n/);
-    let eventName = "message";
-    const dataLines: string[] = [];
-    for (const line of lines) {
-      if (line.startsWith("event:")) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
-    if (dataLines.length === 0) return;
-    const rawData = dataLines.join("\n");
+  await readSSEStream(body, (frame) => {
     let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(rawData) as Record<string, unknown>;
+      parsed = JSON.parse(frame.data) as Record<string, unknown>;
     } catch {
       return;
     }
-    onEvent(eventName, parsed);
-  };
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split(/\r?\n\r?\n/);
-      buffer = parts.pop() ?? "";
-      for (const part of parts) {
-        if (part.trim()) processBlock(part);
-      }
-    }
-    buffer += decoder.decode();
-    const trailingParts = buffer.split(/\r?\n\r?\n/);
-    for (const part of trailingParts) {
-      if (part.trim()) processBlock(part);
-    }
-  } finally {
-    reader.releaseLock();
-  }
+    onEvent(frame.event, parsed);
+  });
 }
 
 export async function requestJson<T>(path: string, init?: RequestJsonInit): Promise<T> {
@@ -619,7 +530,7 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
         });
         throw timeoutErr;
       }
-      if (externalSignal?.aborted || isAbortLikeError(err)) {
+      if (externalSignal?.aborted || isAbortError(err)) {
         throw err;
       }
       if (isIdempotentGet && attempt < maxRetries) {
@@ -751,10 +662,6 @@ async function streamSSEPost<TDone>(
 
 // -------------------- Auth --------------------
 
-export function fetchCurrentUser(): Promise<AuthSessionResponse> {
-  return requestJson<AuthSessionResponse>("/auth/me");
-}
-
 export function fetchOptionalSession(): Promise<{
   authenticated: boolean;
   user: AuthSessionResponse["user"] | null;
@@ -781,21 +688,6 @@ export function registerAccount(payload: {
   preferredLocale?: Locale;
 }): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/auth/register", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function registerParentWithPhone(payload: {
-  phone: string;
-  password: string;
-  displayName: string;
-  displayNameEn?: string;
-  linkCode: string;
-  relationship?: "mother" | "father" | "guardian";
-  preferredLocale?: Locale;
-}): Promise<AuthSessionResponse & { child?: LinkedChildSummary }> {
-  return requestJson<AuthSessionResponse & { child?: LinkedChildSummary }>("/auth/register-parent-phone", {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -886,13 +778,6 @@ export function getAuthRecoveryStatus(): Promise<AuthRecoveryStatusResponse> {
   return requestJson<AuthRecoveryStatusResponse>("/auth/recovery-status");
 }
 
-export function requestPasswordResetApi(email: string): Promise<{ ok: boolean }> {
-  return requestJson<{ ok: boolean }>("/auth/forgot-password", {
-    method: "POST",
-    body: JSON.stringify({ email }),
-  });
-}
-
 export function issueStudentPasswordResetToken(
   studentId: string,
 ): Promise<StudentPasswordResetTokenResponse> {
@@ -916,16 +801,6 @@ export function resetClassStudentPassword(
   );
 }
 
-export function resetPasswordApi(payload: {
-  token: string;
-  newPassword: string;
-}): Promise<{ ok: boolean }> {
-  return requestJson<{ ok: boolean }>("/auth/reset-password", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
 export function changePasswordApi(payload: {
   currentPassword: string;
   newPassword: string;
@@ -937,17 +812,6 @@ export function changePasswordApi(payload: {
 }
 
 // -------------------- AI --------------------
-
-export function fetchAIProviders(): Promise<AIProvidersResponse> {
-  return requestJson<AIProvidersResponse>("/ai/providers");
-}
-
-export function sendAIChat(payload: AIChatRequest): Promise<AIChatResponse> {
-  return requestJson<AIChatResponse>("/ai/chat", {
-    method: "POST",
-    body: JSON.stringify({ ...payload, stream: false }),
-  });
-}
 
 export function streamAIChat(
   payload: AIChatRequest,
@@ -1135,24 +999,6 @@ export function importClassStudents(
   );
 }
 
-export function listClassPreInvites(
-  classId: string,
-): Promise<{ preInvites: ClassStudentPreInvite[] }> {
-  return requestJson<{ preInvites: ClassStudentPreInvite[] }>(
-    `/classes/${encodeURIComponent(classId)}/pre-invites`,
-  );
-}
-
-export function revokeClassPreInvite(
-  classId: string,
-  preInviteId: string,
-): Promise<{ revoked: boolean; classId: string; preInviteId: string }> {
-  return requestJson<{ revoked: boolean; classId: string; preInviteId: string }>(
-    `/classes/${encodeURIComponent(classId)}/pre-invites/${encodeURIComponent(preInviteId)}`,
-    { method: "DELETE" },
-  );
-}
-
 export function batchGenerateClassParentLinks(
   classId: string,
   maxUses = 2,
@@ -1239,26 +1085,6 @@ export function joinClassByCode(
 
 // -------------------- Parent-Student Links --------------------
 
-export function listParentLinkCodes(
-  studentId?: string,
-): Promise<{ linkCodes: ParentLinkCodeInfo[] }> {
-  const qs = studentId ? `?studentId=${encodeURIComponent(studentId)}` : "";
-  return requestJson<{ linkCodes: ParentLinkCodeInfo[] }>(`/parent-links/codes${qs}`);
-}
-
-export function createParentLinkCode(
-  studentId?: string,
-  maxUses?: number,
-): Promise<{ linkCode: ParentLinkCodeInfo }> {
-  const payload: { studentId?: string; maxUses?: number } = {};
-  if (studentId) payload.studentId = studentId;
-  if (maxUses && maxUses >= 1) payload.maxUses = maxUses;
-  return requestJson<{ linkCode: ParentLinkCodeInfo }>("/parent-links/codes", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
 export function redeemParentLinkCode(payload: {
   code: string;
   relationship: "mother" | "father" | "guardian";
@@ -1314,19 +1140,6 @@ export function remindAnnouncementUnread(
       body: JSON.stringify(parentIds ? { parentIds } : {}),
     },
   );
-}
-
-export function uploadStorageMaterial(payload: {
-  category: "homework" | "lesson-materials" | "avatars" | "announcements";
-  scopeId: string;
-  filename: string;
-  contentType: string;
-  content: string;
-}): Promise<{ object: StorageObjectSummary }> {
-  return requestJson<{ object: StorageObjectSummary }>("/storage/upload", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
 }
 
 export interface UploadStorageFilePayload {
@@ -1544,7 +1357,7 @@ export async function uploadStorageFile(
       });
       throw timeoutErr;
     }
-    if (payload.signal?.aborted || isAbortLikeError(err)) {
+    if (payload.signal?.aborted || isAbortError(err)) {
       throw err;
     }
     reportApiError({
@@ -1715,30 +1528,6 @@ export function createClassStudyGroup(
   );
 }
 
-export function updateClassStudyGroup(
-  classId: string,
-  groupId: string,
-  payload: StudyGroupUpsertRequest,
-): Promise<{ studyGroup: ClassStudyGroup }> {
-  return requestJson<{ studyGroup: ClassStudyGroup }>(
-    `/classes/${encodeURIComponent(classId)}/study-groups/${encodeURIComponent(groupId)}`,
-    {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
-export function deleteClassStudyGroup(
-  classId: string,
-  groupId: string,
-): Promise<{ deleted: boolean; classId: string; groupId: string }> {
-  return requestJson<{ deleted: boolean; classId: string; groupId: string }>(
-    `/classes/${encodeURIComponent(classId)}/study-groups/${encodeURIComponent(groupId)}`,
-    { method: "DELETE" },
-  );
-}
-
 export function createClassAssignment(
   classId: string,
   payload: CreateAssignmentRequest,
@@ -1774,15 +1563,6 @@ export function remindMissingSubmissions(
   );
 }
 
-export function releaseAssignmentAnswers(
-  assignmentId: string,
-): Promise<{ assignment: AssignmentItem }> {
-  return requestJson<{ assignment: AssignmentItem }>(
-    `/assignments/${encodeURIComponent(assignmentId)}/release-answers`,
-    { method: "POST" },
-  );
-}
-
 export function releaseAssignmentGrades(
   assignmentId: string,
   signal?: AbortSignal,
@@ -1793,19 +1573,6 @@ export function releaseAssignmentGrades(
   );
 }
 
-export function setSubmissionGradeRelease(
-  submissionId: string,
-  status: GradeReleaseStatus,
-): Promise<{ submission: SubmissionItem }> {
-  return requestJson<{ submission: SubmissionItem }>(
-    `/submissions/${encodeURIComponent(submissionId)}/release`,
-    {
-      method: "PUT",
-      body: JSON.stringify({ release: status === "released" }),
-    },
-  );
-}
-
 export function listSubmissionVersions(
   submissionId: string,
   signal?: AbortSignal,
@@ -1813,24 +1580,6 @@ export function listSubmissionVersions(
   return requestJson<{ submissionId: string; versions: SubmissionVersionItem[] }>(
     `/submissions/${encodeURIComponent(submissionId)}/versions`,
     { signal },
-  );
-}
-
-export function previewRegradeAssignment(
-  assignmentId: string,
-): Promise<RegradeSummaryResponse> {
-  return requestJson<RegradeSummaryResponse>(
-    `/assignments/${encodeURIComponent(assignmentId)}/regrade/preview`,
-    { method: "POST" },
-  );
-}
-
-export function executeRegradeAssignment(
-  assignmentId: string,
-): Promise<RegradeSummaryResponse> {
-  return requestJson<RegradeSummaryResponse>(
-    `/assignments/${encodeURIComponent(assignmentId)}/regrade`,
-    { method: "POST" },
   );
 }
 
@@ -2058,33 +1807,6 @@ export function deleteTimetableOverride(overrideId: string): Promise<{ deleted: 
   );
 }
 
-export function createBehaviorRule(
-  classId: string,
-  payload: {
-    labelZh: string;
-    labelEn?: string;
-    category: "positive" | "needs_work";
-    defaultDelta: number;
-    icon?: string;
-    scope?: "class" | "school";
-  },
-): Promise<{ rule: BehaviorRule }> {
-  return requestJson<{ rule: BehaviorRule }>(
-    `/classes/${encodeURIComponent(classId)}/behavior/rules`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
-export function deleteBehaviorRule(classId: string, ruleId: string): Promise<{ deleted: boolean }> {
-  return requestJson<{ deleted: boolean }>(
-    `/classes/${encodeURIComponent(classId)}/behavior/rules/${encodeURIComponent(ruleId)}`,
-    { method: "DELETE" },
-  );
-}
-
 export function fetchClassBehaviorSummary(
   classId: string,
   limit = 50,
@@ -2107,15 +1829,6 @@ export function awardClassroomBehavior(
   );
 }
 
-export function fetchParentChildBehavior(
-  studentId: string,
-  limit = 30,
-): Promise<ParentChildBehaviorResponse> {
-  return requestJson<ParentChildBehaviorResponse>(
-    `/parent/children/${encodeURIComponent(studentId)}/behavior?limit=${encodeURIComponent(String(limit))}`,
-  );
-}
-
 export function sendParentEncouragement(
   studentId: string,
   payload: CreateParentEncouragementRequest,
@@ -2125,18 +1838,6 @@ export function sendParentEncouragement(
     {
       method: "POST",
       body: JSON.stringify(payload),
-    },
-  );
-}
-
-export function deleteParentEncouragement(
-  studentId: string,
-  encouragementId: string,
-): Promise<ParentEncouragementMutationResponse> {
-  return requestJson<ParentEncouragementMutationResponse>(
-    `/parent/children/${encodeURIComponent(studentId)}/encouragements/${encodeURIComponent(encouragementId)}`,
-    {
-      method: "DELETE",
     },
   );
 }
@@ -2205,18 +1906,6 @@ export function bulkSaveSchoolTimetable(
     method: "POST",
     body: JSON.stringify(payload),
   });
-}
-
-export function allocateTeacherQuotas(
-  payload: TeacherQuotaAllocationInput,
-): Promise<TeacherQuotaAllocationResult> {
-  return requestJson<TeacherQuotaAllocationResult>(
-    "/school/timetable/allocate-quotas",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
 }
 
 export function listAnnouncements(classId?: string): Promise<{ announcements: AnnouncementItem[] }> {
@@ -2371,33 +2060,6 @@ export function undoStudentMistakeReview(
   );
 }
 
-export function recognizeMistakePhoto(payload: {
-  imageDataUrl: string;
-  imageKey?: string;
-  subject?: string;
-  locale?: Locale;
-  provider?: AIRequestProviderConfig["provider"];
-  model?: string;
-  apiKey?: string;
-  baseUrl?: string;
-}): Promise<{
-  recognized: boolean;
-  reason?: string;
-  draft: {
-    subject: string;
-    knowledgePoint: string;
-    questionText: string;
-    studentAnswer: string;
-    correctAnswer: string;
-    errorReason: string;
-  } | null;
-}> {
-  return requestJson("/student/mistakes/recognize-photo", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
 export function createStudentMistake(
   payload: CreateMistakeRequest,
 ): Promise<{ mistake: MistakeNotebookItem }> {
@@ -2436,47 +2098,6 @@ export function deleteStudentMistake(id: string): Promise<{ deleted: boolean }> 
   return requestJson<{ deleted: boolean }>(`/student/mistakes/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
-}
-
-export function generateMistakePractice(
-  mistakeId: string,
-  payload: GeneratePracticeRequest,
-): Promise<{
-  session: StudentPracticeSession;
-  provider: string;
-  model: string;
-  usedFallback: boolean;
-}> {
-  return requestJson<{
-    session: StudentPracticeSession;
-    provider: string;
-    model: string;
-    usedFallback: boolean;
-  }>(`/student/mistakes/${encodeURIComponent(mistakeId)}/practice`, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function listStudentPracticeSessions(
-  mistakeId?: string,
-): Promise<{ sessions: StudentPracticeSession[] }> {
-  const qs = mistakeId ? `?mistakeId=${encodeURIComponent(mistakeId)}` : "";
-  return requestJson<{ sessions: StudentPracticeSession[] }>(`/student/practice${qs}`);
-}
-
-export function submitPracticeAnswers(
-  sessionId: string,
-  answers: QuizAnswerItem[],
-  aiConfig?: AIRequestProviderConfig,
-): Promise<{ session: StudentPracticeSession; updatedMistake?: MistakeNotebookItem }> {
-  return requestJson<{ session: StudentPracticeSession; updatedMistake?: MistakeNotebookItem }>(
-    `/student/practice/${encodeURIComponent(sessionId)}/submit`,
-    {
-      method: "POST",
-      body: JSON.stringify({ answers, ...(aiConfig ?? {}) }),
-    },
-  );
 }
 
 export function listTutorSessions(): Promise<{ sessions: TutorSessionItem[] }> {
@@ -2518,33 +2139,6 @@ export function deleteTutorSession(sessionId: string): Promise<{ deleted: boolea
   return requestJson<{ deleted: boolean }>(
     `/student/tutor/sessions/${encodeURIComponent(sessionId)}`,
     { method: "DELETE" },
-  );
-}
-
-export function createTutorMasteryCheck(
-  sessionId: string,
-  payload: AIRequestProviderConfig = {},
-): Promise<TutorMasteryCheckResponse> {
-  return requestJson<TutorMasteryCheckResponse>(
-    `/student/tutor/sessions/${encodeURIComponent(sessionId)}/mastery-check`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
-export function submitTutorMasteryCheck(
-  sessionId: string,
-  practiceId: string,
-  payload: AIRequestProviderConfig & { answer: string },
-): Promise<SubmitTutorMasteryCheckResponse> {
-  return requestJson<SubmitTutorMasteryCheckResponse>(
-    `/student/tutor/sessions/${encodeURIComponent(sessionId)}/mastery-check/${encodeURIComponent(practiceId)}/submit`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
   );
 }
 
@@ -2713,12 +2307,6 @@ export function buildStorageDownloadUrl(
 
 // -------------------- Phase 5: Built-in K12 Textbook & Curriculum Catalog --------------------
 
-export function fetchCurriculumRegions(
-  signal?: AbortSignal,
-): Promise<{ regions: CurriculumRegionItem[] }> {
-  return requestJson<{ regions: CurriculumRegionItem[] }>("/textbooks/regions", { signal });
-}
-
 export function fetchTextbooks(
   params?: {
     region?: string;
@@ -2783,19 +2371,6 @@ export function deleteCustomTextbookApi(
   );
 }
 
-export function openBuiltinTextbookReaderApi(
-  textbookId: string,
-  signal?: AbortSignal,
-): Promise<TextbookDocumentDetailResponse> {
-  return requestJson<TextbookDocumentDetailResponse>(
-    `/textbooks/${encodeURIComponent(textbookId)}/open-reader`,
-    {
-      method: "POST",
-      signal,
-    },
-  );
-}
-
 export function fetchTextbookDetail(
   textbookId: string,
   signal?: AbortSignal,
@@ -2803,38 +2378,6 @@ export function fetchTextbookDetail(
   return requestJson<TextbookDetailResponse>(`/textbooks/${encodeURIComponent(textbookId)}`, {
     signal,
   });
-}
-
-export function fetchTextbookBindings(
-  params?: {
-    classId?: string;
-    studentId?: string;
-  },
-  signal?: AbortSignal,
-): Promise<{ bindings: ClassTextbookBindingItem[] }> {
-  const qs = new URLSearchParams();
-  if (params?.classId) qs.set("classId", params.classId);
-  if (params?.studentId) qs.set("studentId", params.studentId);
-  const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return requestJson<{ bindings: ClassTextbookBindingItem[] }>(`/textbooks/bindings${suffix}`, {
-    signal,
-  });
-}
-
-export function upsertTextbookBinding(
-  payload: UpsertClassTextbookBindingRequest,
-): Promise<{ binding: ClassTextbookBindingItem }> {
-  return requestJson<{ binding: ClassTextbookBindingItem }>("/textbooks/bindings", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function deleteTextbookBinding(bindingId: string): Promise<{ deleted: boolean; id: string }> {
-  return requestJson<{ deleted: boolean; id: string }>(
-    `/textbooks/bindings/${encodeURIComponent(bindingId)}`,
-    { method: "DELETE" },
-  );
 }
 
 export function fetchWorkbenchTextbooks(
@@ -2896,77 +2439,12 @@ export function updateStudentChapterProgress(
   );
 }
 
-export function generateChapterPractice(
-  textbookId: string,
-  chapterId: string,
-  payload: {
-    knowledgePoint?: string;
-    questionCount?: number;
-    provider?: AIRequestProviderConfig["provider"];
-    model?: string;
-    apiKey?: string;
-    baseUrl?: string;
-    locale?: Locale;
-  },
-): Promise<{
-  session: StudentPracticeSession;
-  provider: string;
-  model: string;
-  usedFallback: boolean;
-}> {
-  return requestJson(
-    `/student/textbooks/${encodeURIComponent(textbookId)}/chapters/${encodeURIComponent(chapterId)}/practice`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
 export function fetchStudentKnowledgeGraph(
   subject?: string,
   signal?: AbortSignal,
 ): Promise<KnowledgeGraphResponse> {
   const qs = subject ? `?subject=${encodeURIComponent(subject)}` : "";
   return requestJson<KnowledgeGraphResponse>(`/student/knowledge-graph${qs}`, { signal });
-}
-
-export function fetchOerSources(signal?: AbortSignal): Promise<{ sources: OerSourceItem[] }> {
-  return requestJson<{ sources: OerSourceItem[] }>("/oer/sources", { signal });
-}
-
-export function fetchOerQuestions(
-  filters?: { subjectCode?: string; difficulty?: string; knowledgeNodeId?: string },
-  signal?: AbortSignal,
-): Promise<{ questions: OerQuestionItem[] }> {
-  const qs = new URLSearchParams();
-  if (filters?.subjectCode) qs.set("subjectCode", filters.subjectCode);
-  if (filters?.difficulty) qs.set("difficulty", filters.difficulty);
-  if (filters?.knowledgeNodeId) qs.set("knowledgeNodeId", filters.knowledgeNodeId);
-  const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return requestJson<{ questions: OerQuestionItem[] }>(`/oer/questions${suffix}`, { signal });
-}
-
-export function attemptOerQuestionApi(
-  questionId: string,
-  payload: AttemptOerQuestionRequest,
-): Promise<AttemptOerQuestionResponse> {
-  return requestJson<AttemptOerQuestionResponse>(
-    `/oer/questions/${encodeURIComponent(questionId)}/attempt`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
-export function importOerSourceApi(
-  payload: ImportOerSourceRequest,
-): Promise<{ source: OerSourceItem; importedQuestions: number; createdNodes: number }> {
-  return requestJson("/oer/import", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
 }
 
 // -------------------- Loop 9: Leave Requests, Rich Messaging, Profile/Sessions & Notifications --------------------
@@ -3039,50 +2517,6 @@ export function recallMessageApi(
     `/messages/${encodeURIComponent(messageId)}/recall`,
     { method: "DELETE" },
   );
-}
-
-export function translateMessageApi(
-  messageId: string,
-  payload: TranslateMessageRequest,
-): Promise<TranslateMessageResponse> {
-  return requestJson<TranslateMessageResponse>(
-    `/messages/${encodeURIComponent(messageId)}/translate`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
-export function updateParentChildRelationshipApi(
-  studentId: string,
-  relationship: "mother" | "father" | "guardian",
-): Promise<{ studentId: string; relationship: "mother" | "father" | "guardian" }> {
-  return requestJson<{ studentId: string; relationship: "mother" | "father" | "guardian" }>(
-    `/parent/children/${encodeURIComponent(studentId)}`,
-    {
-      method: "PATCH",
-      body: JSON.stringify({ relationship }),
-    },
-  );
-}
-
-export function unlinkParentChildApi(
-  studentId: string,
-): Promise<{ unlinked: boolean; studentId: string }> {
-  return requestJson<{ unlinked: boolean; studentId: string }>(
-    `/parent/children/${encodeURIComponent(studentId)}`,
-    { method: "DELETE" },
-  );
-}
-
-export function updateUserProfileApi(
-  payload: UpdateProfileRequest,
-): Promise<{ user: AuthUser }> {
-  return requestJson<{ user: AuthUser }>("/auth/profile", {
-    method: "PATCH",
-    body: JSON.stringify(payload),
-  });
 }
 
 export function fetchActiveSessionsApi(
@@ -3243,24 +2677,6 @@ export function updateNotificationPreferencesApi(
 
 // -------------------- Loop 10: BYOD Textbook Documents, Courseware Parsing & Annotations --------------------
 
-export function fetchDocumentsApi(
-  params?: {
-    textbookId?: string;
-    chapterId?: string;
-    sourceType?: DocumentSourceType;
-    r2Keys?: string[];
-  },
-  signal?: AbortSignal,
-): Promise<{ documents: TextbookDocumentItem[] }> {
-  const qs = new URLSearchParams();
-  if (params?.textbookId) qs.set("textbookId", params.textbookId);
-  if (params?.chapterId) qs.set("chapterId", params.chapterId);
-  if (params?.sourceType) qs.set("sourceType", params.sourceType);
-  if (params?.r2Keys && params.r2Keys.length > 0) qs.set("r2Keys", params.r2Keys.join(","));
-  const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return requestJson<{ documents: TextbookDocumentItem[] }>(`/documents${suffix}`, { signal });
-}
-
 export function registerAndParseDocumentApi(
   payload: RegisterParseDocumentRequest,
 ): Promise<TextbookDocumentDetailResponse> {
@@ -3268,49 +2684,6 @@ export function registerAndParseDocumentApi(
     method: "POST",
     body: JSON.stringify(payload),
   });
-}
-
-export function reparseDocumentApi(payload: {
-  r2Key: string;
-  filename?: string;
-  mimeType?: string;
-  textbookId?: string;
-  chapterId?: string;
-  classId?: string;
-}): Promise<TextbookDocumentDetailResponse> {
-  return requestJson<TextbookDocumentDetailResponse>("/documents/reparse", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function fetchDocumentDetailApi(
-  documentId: string,
-  signal?: AbortSignal,
-): Promise<TextbookDocumentDetailResponse> {
-  return requestJson<TextbookDocumentDetailResponse>(
-    `/documents/${encodeURIComponent(documentId)}`,
-    { signal },
-  );
-}
-
-export function deleteDocumentApi(documentId: string): Promise<{ deleted: boolean }> {
-  return requestJson<{ deleted: boolean }>(`/documents/${encodeURIComponent(documentId)}`, {
-    method: "DELETE",
-  });
-}
-
-export function submitDocumentOcrPageApi(
-  documentId: string,
-  payload: SubmitOcrPageRequest,
-): Promise<TextbookDocumentDetailResponse> {
-  return requestJson<TextbookDocumentDetailResponse>(
-    `/documents/${encodeURIComponent(documentId)}/ocr-page`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
 }
 
 export function createDocumentAnnotationApi(
@@ -3348,19 +2721,6 @@ export function listAgentSessionsApi(
   if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
   const query = qs.toString() ? `?${qs.toString()}` : "";
   return requestJson<{ sessions: AgentSessionItem[] }>(`/agent/sessions${query}`, { signal });
-}
-
-export function renameAgentSessionApi(
-  sessionId: string,
-  title: string,
-): Promise<{ session: AgentSessionItem }> {
-  return requestJson<{ session: AgentSessionItem }>(
-    `/agent/sessions/${encodeURIComponent(sessionId)}`,
-    {
-      method: "PATCH",
-      body: JSON.stringify({ title }),
-    },
-  );
 }
 
 export function createAgentSessionApi(payload?: {
@@ -3414,15 +2774,6 @@ export function fetchAgentSessionDetailApi(
   return requestJson<AgentSessionDetailResponse>(
     `/agent/sessions/${encodeURIComponent(sessionId)}`,
     { signal },
-  );
-}
-
-export function archiveAgentSessionApi(
-  sessionId: string,
-): Promise<{ session: AgentSessionItem; archived: boolean }> {
-  return requestJson<{ session: AgentSessionItem; archived: boolean }>(
-    `/agent/sessions/${encodeURIComponent(sessionId)}`,
-    { method: "DELETE" },
   );
 }
 
@@ -3677,31 +3028,6 @@ export function listAgentRunsApi(
   return requestJson<AgentRunsListResponse>(`/agent/runs${query}`, { signal });
 }
 
-export function retryAgentRunApi(
-  runId: string,
-  payload: RetryAgentRunRequest = {},
-): Promise<CreateAgentRunResponse> {
-  return requestJson<CreateAgentRunResponse>(
-    `/agent/runs/${encodeURIComponent(runId)}/retry`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
-export function listAgentAuditLogsApi(
-  params?: { runId?: string; toolName?: string; limit?: number },
-  signal?: AbortSignal,
-): Promise<{ logs: AgentAuditLogItem[] }> {
-  const qs = new URLSearchParams();
-  if (params?.runId) qs.set("runId", params.runId);
-  if (params?.toolName) qs.set("toolName", params.toolName);
-  if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
-  const query = qs.toString() ? `?${qs.toString()}` : "";
-  return requestJson<{ logs: AgentAuditLogItem[] }>(`/agent/audit-logs${query}`, { signal });
-}
-
 export function listAgentPendingActionsApi(
   params?: { status?: AgentPendingActionStatus | "all"; runId?: string; limit?: number },
   signal?: AbortSignal,
@@ -3712,16 +3038,6 @@ export function listAgentPendingActionsApi(
   if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
   const query = qs.toString() ? `?${qs.toString()}` : "";
   return requestJson<{ actions: AgentPendingActionItem[] }>(`/agent/actions${query}`, { signal });
-}
-
-export function fetchAgentPendingActionApi(
-  actionId: string,
-  signal?: AbortSignal,
-): Promise<{ action: AgentPendingActionItem }> {
-  return requestJson<{ action: AgentPendingActionItem }>(
-    `/agent/actions/${encodeURIComponent(actionId)}`,
-    { signal },
-  );
 }
 
 export function confirmAgentActionApi(
@@ -3798,15 +3114,6 @@ export function toggleAgentWorkflowApi(
   );
 }
 
-export function deleteAgentWorkflowApi(
-  workflowId: string,
-): Promise<{ deleted: boolean }> {
-  return requestJson<{ deleted: boolean }>(
-    `/agent/workflows/${encodeURIComponent(workflowId)}`,
-    { method: "DELETE" },
-  );
-}
-
 export function listAgentWorkflowRunsApi(
   workflowId: string,
   limit = 20,
@@ -3851,175 +3158,12 @@ export function listSchoolQuestionsApi(
   });
 }
 
-export function createSchoolQuestionApi(
-  payload: CreateSchoolQuestionRequest,
-): Promise<{ question: SchoolQuestionItem }> {
-  return requestJson<{ question: SchoolQuestionItem }>("/teacher/question-bank", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function deleteSchoolQuestionApi(id: string): Promise<{ deleted: boolean }> {
-  return requestJson<{ deleted: boolean }>(
-    `/teacher/question-bank/${encodeURIComponent(id)}`,
-    {
-      method: "DELETE",
-    },
-  );
-}
-
-export function collectQuestionsFromAssignmentApi(payload: {
-  assignmentId?: string;
-  subject?: string;
-  gradeLevel?: number | null;
-  difficulty?: string;
-  knowledgePoints?: string[];
-  questions?: Array<{
-    prompt: string;
-    type?: string;
-    options?: string[];
-    answerKey?: string;
-    points?: number;
-  }>;
-}): Promise<{ questions: SchoolQuestionItem[]; count: number }> {
-  return requestJson<{ questions: SchoolQuestionItem[]; count: number }>(
-    "/teacher/question-bank/from-assignment",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
 export function listCommentTemplatesApi(
   signal?: AbortSignal,
 ): Promise<{ templates: TeacherCommentTemplate[] }> {
   return requestJson<{ templates: TeacherCommentTemplate[] }>("/teacher/comment-templates", {
     signal,
   });
-}
-
-export function createCommentTemplateApi(payload: {
-  category?: string;
-  content: string;
-  isPinned?: boolean;
-  sortOrder?: number;
-}): Promise<{ template: TeacherCommentTemplate }> {
-  return requestJson<{ template: TeacherCommentTemplate }>("/teacher/comment-templates", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function updateCommentTemplateApi(
-  id: string,
-  payload: {
-    category?: string;
-    content?: string;
-    isPinned?: boolean;
-    sortOrder?: number;
-  },
-): Promise<{ template: TeacherCommentTemplate }> {
-  return requestJson<{ template: TeacherCommentTemplate }>(
-    `/teacher/comment-templates/${encodeURIComponent(id)}`,
-    {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
-export function deleteCommentTemplateApi(id: string): Promise<{ deleted: boolean }> {
-  return requestJson<{ deleted: boolean }>(
-    `/teacher/comment-templates/${encodeURIComponent(id)}`,
-    {
-      method: "DELETE",
-    },
-  );
-}
-
-export function listRubricTemplatesApi(
-  params?: {
-    scope?: RubricTemplateScope | "all";
-    subjectCode?: string;
-    q?: string;
-  },
-  signal?: AbortSignal,
-): Promise<{ templates: RubricTemplateItem[] }> {
-  const query = new URLSearchParams();
-  if (params?.scope && params.scope !== "all") query.set("scope", params.scope);
-  if (params?.subjectCode) query.set("subjectCode", params.subjectCode);
-  if (params?.q) query.set("q", params.q);
-  const qs = query.toString();
-  return requestJson<{ templates: RubricTemplateItem[] }>(
-    `/teacher/rubric-templates${qs ? `?${qs}` : ""}`,
-    { signal },
-  );
-}
-
-export function createRubricTemplateApi(
-  payload: RubricTemplateInput,
-): Promise<{ template: RubricTemplateItem }> {
-  return requestJson<{ template: RubricTemplateItem }>("/teacher/rubric-templates", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function updateRubricTemplateApi(
-  id: string,
-  payload: Partial<RubricTemplateInput>,
-): Promise<{ template: RubricTemplateItem }> {
-  return requestJson<{ template: RubricTemplateItem }>(
-    `/teacher/rubric-templates/${encodeURIComponent(id)}`,
-    {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
-export function deleteRubricTemplateApi(id: string): Promise<{ deleted: boolean }> {
-  return requestJson<{ deleted: boolean }>(
-    `/teacher/rubric-templates/${encodeURIComponent(id)}`,
-    {
-      method: "DELETE",
-    },
-  );
-}
-
-export function collectRubricFromAssignmentApi(payload: {
-  assignmentId: string;
-  title?: string;
-  description?: string;
-  scope?: RubricTemplateScope;
-  subjectCode?: string;
-  gradeLevel?: number | null;
-}): Promise<{ template: RubricTemplateItem }> {
-  return requestJson<{ template: RubricTemplateItem }>(
-    "/teacher/rubric-templates/from-assignment",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-export function updateGradebookWeightsApi(
-  classId: string,
-  payload: {
-    weights: Record<string, number>;
-    missingCategoryPolicy: GradebookWeightMissingPolicy;
-    dropLowestRules?: Record<string, number>;
-  },
-): Promise<{ weightConfig: GradebookWeightConfig }> {
-  return requestJson<{ weightConfig: GradebookWeightConfig }>(
-    `/classes/${encodeURIComponent(classId)}/gradebook/weights`,
-    {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    },
-  );
 }
 
 export function upsertGradebookCellApi(
@@ -4032,20 +3176,6 @@ export function upsertGradebookCellApi(
     `/classes/${encodeURIComponent(classId)}/assignments/${encodeURIComponent(assignmentId)}/students/${encodeURIComponent(studentId)}/grade`,
     {
       method: "PUT",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
-export function batchGradeAssignmentColumnApi(
-  classId: string,
-  assignmentId: string,
-  payload: BatchGradeColumnPayload,
-): Promise<BatchGradeColumnResponse> {
-  return requestJson<BatchGradeColumnResponse>(
-    `/classes/${encodeURIComponent(classId)}/assignments/${encodeURIComponent(assignmentId)}/batch-grade`,
-    {
-      method: "POST",
       body: JSON.stringify(payload),
     },
   );
@@ -4074,27 +3204,6 @@ export function commitGradebookCsvImportApi(
       method: "POST",
       body: JSON.stringify(payload),
     },
-  );
-}
-
-export function fetchAssignmentQuestionAnalyticsApi(
-  assignmentId: string,
-  signal?: AbortSignal,
-): Promise<AssignmentQuestionAnalyticsResponse> {
-  return requestJson<AssignmentQuestionAnalyticsResponse>(
-    `/assignments/${encodeURIComponent(assignmentId)}/question-analytics`,
-    { signal },
-  );
-}
-
-export function fetchStudentProfile360Api(
-  classId: string,
-  studentId: string,
-  signal?: AbortSignal,
-): Promise<StudentProfile360Response> {
-  return requestJson<StudentProfile360Response>(
-    `/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}/profile360`,
-    { signal },
   );
 }
 

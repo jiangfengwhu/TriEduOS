@@ -46,7 +46,6 @@ export const zhCN: TranslationDictionary = {
     EMAIL_EXISTS: "该邮箱已注册，请直接登录或更换其他邮箱。",
     PHONE_EXISTS: "该手机号已注册，请直接登录或更换其他手机号。",
     INVALID_PHONE: "请输入有效的手机号码。",
-    UNCLAIMED_STUDENT_NOT_FOUND: "未找到匹配的待认领学生信息，请核对入班码/学校代码、姓名与学号。",
     STUDENT_ALREADY_CLAIMED: "该学生账号已被认领，请使用学号 + 班级码 + 密码直接登录。",
     CLAIM_VERIFICATION_FAILED: "无法完成账号认领，请核对班级码/学校码、姓名、学号与专属认领码，或联系班主任重置认领码。",
     AMBIGUOUS_STUDENT_NO: "多个学校存在相同学号，请补充班级码或使用「学校码:学号」格式登录。",

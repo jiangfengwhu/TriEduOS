@@ -239,12 +239,6 @@ export interface AIChatResponse {
   createdAt: string;
 }
 
-export interface AIProvidersResponse {
-  defaultProvider: AIProviderId;
-  activeProvider: AIProviderId;
-  providers: AIProviderStatus[];
-}
-
 export interface SchoolClassSummary {
   id: string;
   stage: K12Stage;
@@ -883,15 +877,6 @@ export interface RegradePreviewItem {
   changed: boolean;
 }
 
-export interface RegradeSummaryResponse {
-  assignmentId: string;
-  totalSubmissions: number;
-  affectedCount: number;
-  averageDelta: number;
-  executed: boolean;
-  items: RegradePreviewItem[];
-}
-
 export interface ClassStudyGroup {
   id: string;
   schoolId: string;
@@ -1271,25 +1256,6 @@ export interface UpsertGradebookCellResponse {
   };
 }
 
-export interface BatchGradeColumnPayload {
-  mode: GradebookBatchColumnMode;
-  score?: number;
-  gradeNote?: string;
-  overwriteGraded?: boolean;
-  overwriteExcused?: boolean;
-  notify?: boolean;
-}
-
-export interface BatchGradeColumnResponse {
-  assignmentId: string;
-  classId: string;
-  mode: GradebookBatchColumnMode;
-  updatedCount: number;
-  skippedExcusedCount: number;
-  skippedGradedCount: number;
-  skippedSubmittedCount: number;
-}
-
 export interface GradebookCsvImportPayload {
   csvContent: string;
   overwriteGraded?: boolean;
@@ -1453,28 +1419,6 @@ export interface TeacherQuotaAllocationRequirement {
   eligibleTeacherIds: string[];
 }
 
-export interface TeacherQuotaAllocationInput {
-  teachers: Array<{
-    teacherId: string;
-    teacherName: string;
-    maxWeeklyPeriods: number;
-    preferredSubjects?: string[];
-  }>;
-  requirements: TeacherQuotaAllocationRequirement[];
-}
-
-export interface TeacherQuotaAllocationResult {
-  feasible: boolean;
-  status: string;
-  assignments: Array<{
-    classId: string;
-    subject: string;
-    teacherId: string;
-    periods: number;
-  }>;
-  teacherLoads: Record<string, number>;
-}
-
 export interface BulkAttendanceEntry {
   studentUserId: string;
   status: "present" | "late" | "absent" | "excused";
@@ -1615,14 +1559,6 @@ export interface AwardBehaviorRequest {
   comment?: string;
   timetableSlotId?: string;
   notifyParents?: boolean;
-}
-
-export interface ParentChildBehaviorResponse {
-  studentId: string;
-  totalPoints: number;
-  positiveCount: number;
-  needsWorkCount: number;
-  logs: BehaviorLog[];
 }
 
 export type EncouragementTargetType = "behavior_log" | "assignment";
@@ -2070,32 +2006,6 @@ export interface PracticeAnswerResult {
   feedback: string;
 }
 
-export interface StudentPracticeSession {
-  id: string;
-  studentUserId: string;
-  mistakeId: string | null;
-  textbookId?: string | null;
-  chapterId?: string | null;
-  subject: string;
-  knowledgePoint: string;
-  title: string;
-  questions: PracticeQuestionItem[];
-  answers: PracticeAnswerResult[];
-  score: number | null;
-  maxScore: number;
-  status: "in_progress" | "completed";
-  aiProvider: string | null;
-  aiModel: string | null;
-  createdAt: string;
-  completedAt: string | null;
-}
-
-export interface GeneratePracticeRequest extends AIRequestProviderConfig {
-  questionCount?: number;
-  textbookId?: string | null;
-  chapterId?: string | null;
-}
-
 export interface TutorSessionItem {
   id: string;
   studentUserId: string;
@@ -2190,27 +2100,6 @@ export interface SendTutorMessageResponse {
   scaffoldStage?: TutorScaffoldStage;
   hintsUsed?: number;
   maxHintLevel?: number;
-}
-
-export interface TutorMasteryCheckResponse {
-  practiceSession: StudentPracticeSession;
-  question: PracticeQuestionItem;
-  knowledgePoint: string;
-  provider: AIProviderId;
-  model: string;
-  usedFallback: boolean;
-  degraded?: boolean;
-  degradeReason?: string;
-}
-
-export interface SubmitTutorMasteryCheckResponse {
-  practiceSession: StudentPracticeSession;
-  isCorrect: boolean;
-  score: number;
-  feedback: string;
-  referenceAnswer: string;
-  explanation: string;
-  bktUpdate?: BKTUpdateResult;
 }
 
 export interface StudentDailyGoalSummary {
@@ -2763,19 +2652,6 @@ export interface SendHomeSchoolThreadMessageRequest {
 
 export type SchoolSystem = "6-3" | "5-4" | "unified";
 
-export interface CurriculumRegionItem {
-  code: string;
-  nameZh: string;
-  nameEn: string;
-  defaultSchoolSystem: string;
-  stageNoteZh: string;
-  stageNoteEn: string;
-  descriptionZh: string;
-  descriptionEn: string;
-  textbookCount: number;
-  subjectCount: number;
-}
-
 export interface TextbookSummary {
   id: string;
   regionCode: string;
@@ -2902,13 +2778,6 @@ export interface ClassTextbookBindingItem {
   textbook: TextbookSummary;
 }
 
-export interface UpsertClassTextbookBindingRequest {
-  classId: string;
-  textbookId: string;
-  subjectCode?: string;
-  note?: string;
-}
-
 export type WorkbenchTextbookSource = "shelf" | "class_binding" | "uploaded" | "child_shelf";
 
 export interface WorkbenchTextbookBindingSummary {
@@ -3006,66 +2875,6 @@ export interface KnowledgeGraphResponse {
   };
 }
 
-export interface OerSourceItem {
-  id: string;
-  name: string;
-  repoUrl: string;
-  codeLicense: string;
-  contentLicense: string;
-  status: "approved" | "rejected";
-  rejectionReason: string;
-  importedCount: number;
-  createdAt: string;
-}
-
-export interface OerQuestionItem {
-  id: string;
-  sourceId: string;
-  sourceName?: string;
-  externalId: string;
-  subjectCode: string;
-  difficulty: MistakeDifficulty;
-  questionText: string;
-  options: string[];
-  answerKey: string;
-  explanation: string;
-  knowledgePointRoutes: string[];
-  knowledgeNodeId: string | null;
-  locale: Locale;
-}
-
-export interface AttemptOerQuestionRequest {
-  answer: string;
-  symbolicMatched?: boolean;
-}
-
-export interface AttemptOerQuestionResponse {
-  questionId: string;
-  isCorrect: boolean;
-  answerKey: string;
-  explanation: string;
-  knowledgeNodeId?: string;
-  pKnow?: number;
-  masteryBand?: "mastered" | "developing" | "weak";
-  attempts?: number;
-  correctCount?: number;
-  mastery?: {
-    nodeId: string;
-    pKnow: number;
-    masteryBand: "mastered" | "developing" | "weak";
-    attempts: number;
-    correctCount: number;
-  };
-}
-
-export interface ImportOerSourceRequest {
-  name: string;
-  repoUrl?: string;
-  codeLicense: string;
-  contentLicense: string;
-  records?: Array<Record<string, unknown>>;
-}
-
 // -------------------- Loop 9: Leave Requests, Rich Messaging, Profile/Sessions & Notifications --------------------
 
 export type LeaveType = "sick" | "personal";
@@ -3121,25 +2930,6 @@ export interface ReviewLeaveRequestResponse {
   leaveRequest: LeaveRequest;
   syncedAttendanceDays: number;
   overwrittenPresentDays: number;
-}
-
-export interface TranslateMessageRequest extends AIRequestProviderConfig {
-  targetLocale: Locale;
-}
-
-export interface TranslateMessageResponse {
-  messageId: string;
-  targetLocale: Locale;
-  translatedText: string;
-  cached: boolean;
-  provider?: AIProviderId;
-}
-
-export interface UpdateProfileRequest {
-  displayName?: string;
-  displayNameEn?: string;
-  phone?: string | null;
-  avatarKey?: string | null;
 }
 
 export type SessionDeviceType = "desktop" | "mobile" | "tablet" | "unknown";
@@ -3678,32 +3468,6 @@ export interface AgentRunsListResponse {
   runningCount: number;
 }
 
-export interface RetryAgentRunRequest extends AIRequestProviderConfig {
-  allowFallback?: boolean;
-  maxSteps?: number;
-  agentContext?: AgentContextPayload;
-}
-
-export interface AgentAuditLogItem {
-  id: string;
-  schoolId: string;
-  actorUserId: string;
-  actorRole: UserRole;
-  sessionId: string | null;
-  runId: string | null;
-  pendingActionId: string | null;
-  toolName: string;
-  riskLevel: "read" | "write" | "high_risk";
-  decision: string;
-  paramsBefore: Record<string, unknown> | null;
-  paramsAfter: Record<string, unknown> | null;
-  outcomeStatus: string;
-  errorCode: string | null;
-  errorMessage: string | null;
-  idempotencyKey: string | null;
-  createdAt: string;
-}
-
 export type AgentWorkflowTemplateType =
   | "teacher_daily_missing_homework"
   | "teacher_weekly_weakness_brief"
@@ -3843,19 +3607,6 @@ export interface SchoolQuestionItem {
   updatedAt: string;
 }
 
-export interface CreateSchoolQuestionRequest {
-  subject: string;
-  gradeLevel?: number | null;
-  questionType?: SchoolQuestionItem["questionType"];
-  difficulty?: SchoolQuestionItem["difficulty"];
-  stem: string;
-  options?: string[];
-  answerKey?: string;
-  explanation?: string;
-  knowledgePoints?: string[];
-  defaultPoints?: number;
-}
-
 export interface TeacherCommentTemplate {
   id: string;
   schoolId: string;
@@ -3866,36 +3617,6 @@ export interface TeacherCommentTemplate {
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
-}
-
-export type RubricTemplateScope = "personal" | "school";
-
-export interface RubricTemplateItem {
-  id: string;
-  schoolId: string;
-  creatorUserId: string;
-  creatorName?: string;
-  scope: RubricTemplateScope;
-  subjectCode: string;
-  gradeLevel?: number | null;
-  title: string;
-  description: string;
-  items: AssignmentRubricItem[];
-  totalPoints: number;
-  sourceAssignmentId?: string | null;
-  usageCount: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface RubricTemplateInput {
-  scope?: RubricTemplateScope;
-  subjectCode?: string;
-  gradeLevel?: number | null;
-  title: string;
-  description?: string;
-  items: AssignmentRubricItem[];
-  sourceAssignmentId?: string | null;
 }
 
 export interface QuestionAnalyticsOptionItem {
@@ -4120,45 +3841,4 @@ export interface StudentProfile360HomeSchoolLoopback {
   weeklyChecklist: StudentProfile360WeeklyChecklistLoopback;
   recentEncouragements: StudentProfile360EncouragementsLoopback;
 }
-
-export interface StudentProfile360Response {
-  classId: string;
-  className: string;
-  classNameEn?: string;
-  student: {
-    studentId: string;
-    displayName: string;
-    displayNameEn?: string;
-    email?: string;
-  };
-  scoreTrend: StudentProfile360ScoreItem[];
-  attendance: {
-    total: number;
-    present: number;
-    late: number;
-    absent: number;
-    excused: number;
-    attendanceRate: number;
-    recentExceptions: Array<{
-      recordDate: string;
-      status: string;
-      noteZh?: string;
-    }>;
-  };
-  behavior?: StudentProfile360Behavior;
-  homeSchoolLoopback?: StudentProfile360HomeSchoolLoopback;
-  mistakes: StudentProfile360MistakeItem[];
-  weakKnowledgeNodes: StudentProfile360WeakNode[];
-  knowledgeGraphSummary?: {
-    totalNodes: number;
-    mastered: number;
-    developing: number;
-    weak: number;
-  } | null;
-  linkedParents: StudentProfile360LinkedParent[];
-  canContactParent: boolean;
-}
-
-
-
 

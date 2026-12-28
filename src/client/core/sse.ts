@@ -4,6 +4,7 @@
  */
 
 import type { AgentContextPayload, Locale, WorkspaceRole } from "../../shared/types";
+import { isAbortError } from "../lib/abort";
 import { reportApiError } from "../lib/errorReporter";
 
 export interface SSEEventFrame {
@@ -155,6 +156,46 @@ export function parseSSEBuffer(buffer: string): { frames: SSEEventFrame[]; remai
   }
 
   return { frames, remainder };
+}
+
+/**
+ * Reads a raw SSE ReadableStream using `parseSSEBuffer`, handling UTF-8 chunk boundaries,
+ * trailing incomplete buffers, and safe `reader.releaseLock()` cleanup.
+ */
+export async function readSSEStream(
+  body: ReadableStream<Uint8Array>,
+  onFrame: (frame: SSEEventFrame) => void,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const { frames, remainder } = parseSSEBuffer(buffer);
+      buffer = remainder;
+      for (const frame of frames) {
+        onFrame(frame);
+      }
+    }
+
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const { frames } = parseSSEBuffer(`${buffer}\n\n`);
+      for (const frame of frames) {
+        onFrame(frame);
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore releaseLock errors when reader is already detached
+    }
+  }
 }
 
 /**
@@ -343,77 +384,49 @@ export async function streamContextualAIChat(options: StreamAIChatOptions): Prom
       return text;
     }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buffer = "";
     let fullText = "";
 
-    const processFrames = (frames: SSEEventFrame[]) => {
-      for (const frame of frames) {
-        onEvent?.(frame);
-        if (frame.event === "error") {
-          const parsedErr = extractSSEErrorPayload(frame.data);
-          const code = parsedErr?.code || "AI_ERROR";
-          const message = parsedErr?.message || "AI 流式响应中断";
-          const requestId = parsedErr?.requestId || headerRequestId;
-          const streamErr = new StreamAIChatError(message, {
-            code,
-            status: response.status,
-            requestId,
-            details: parsedErr?.details,
-          });
-          reportApiError({
-            path: "/api/ai/chat",
-            method: "POST",
-            status: response.status,
-            code,
-            message,
-            requestId,
-            durationMs: Date.now() - startedAt,
-            error: streamErr,
-          });
-          errorReported = true;
-          throw streamErr;
-        }
-        if (frame.data.trim() === "[DONE]" || frame.event === "done") {
-          continue;
-        }
-        const delta = extractSSETextDelta(frame.data);
-        if (delta) {
-          fullText += delta;
-          onToken?.(delta);
-        }
+    await readSSEStream(response.body, (frame) => {
+      onEvent?.(frame);
+      if (frame.event === "error") {
+        const parsedErr = extractSSEErrorPayload(frame.data);
+        const code = parsedErr?.code || "AI_ERROR";
+        const message = parsedErr?.message || "AI 流式响应中断";
+        const requestId = parsedErr?.requestId || headerRequestId;
+        const streamErr = new StreamAIChatError(message, {
+          code,
+          status: response.status,
+          requestId,
+          details: parsedErr?.details,
+        });
+        reportApiError({
+          path: "/api/ai/chat",
+          method: "POST",
+          status: response.status,
+          code,
+          message,
+          requestId,
+          durationMs: Date.now() - startedAt,
+          error: streamErr,
+        });
+        errorReported = true;
+        throw streamErr;
       }
-    };
-
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const { frames, remainder } = parseSSEBuffer(buffer);
-        buffer = remainder;
-        processFrames(frames);
+      if (frame.data.trim() === "[DONE]" || frame.event === "done") {
+        return;
       }
-
-      buffer += decoder.decode();
-      if (buffer.trim()) {
-        const { frames } = parseSSEBuffer(`${buffer}\n\n`);
-        processFrames(frames);
+      const delta = extractSSETextDelta(frame.data);
+      if (delta) {
+        fullText += delta;
+        onToken?.(delta);
       }
-    } finally {
-      try {
-        reader.releaseLock();
-      } catch {
-        // ignore releaseLock errors when reader is already detached
-      }
-    }
+    });
 
     onDone?.(fullText);
     return fullText;
   } catch (err) {
     const error = err instanceof Error ? err : new Error(String(err));
-    if (error.name !== "AbortError") {
+    if (!isAbortError(error)) {
       if (!errorReported) {
         reportApiError({
           path: "/api/ai/chat",

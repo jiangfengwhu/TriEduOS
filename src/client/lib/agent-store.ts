@@ -7,7 +7,6 @@ import type {
   AgentRunStepItem,
   HitlWorkspacePrefillTarget,
   Locale,
-  NotificationItem,
   ParentAIChatContext,
   WorkspaceRole,
 } from "../../shared/types";
@@ -327,63 +326,6 @@ export function buildAgentScopeKey(
   return `${userId}::${role}::${normalizedScope}`;
 }
 
-/**
- * Resolves the target scope key for a workspace action.
- * When a parent triggers a cross-child `prefillForm` or `navigate` action carrying a different
- * `childStudentId`, compute the target child's scopeKey so the draft/action is queued for that
- * child rather than being discarded during the child switch.
- */
-export function resolveWorkspaceActionTargetScope(params: {
-  userId: string;
-  role: WorkspaceRole;
-  activeScopeKey: string;
-  selectedChildId?: string | null;
-  actionChildStudentId?: string | null;
-}): string {
-  const targetChildId = params.actionChildStudentId?.trim();
-  const currentChildId = params.selectedChildId?.trim() || "";
-  if (params.role === "parent" && targetChildId && targetChildId !== currentChildId) {
-    return buildAgentScopeKey(params.userId, params.role, targetChildId);
-  }
-  return params.activeScopeKey;
-}
-
-/**
- * Validates whether a manually attached context entity belongs to the parent's currently
- * selected child scope. Prevents stale async search responses or cross-child entities from
- * polluting the active child's `__manual__` context layer.
- */
-export function validateParentEntityAttachmentScope(params: {
-  role: WorkspaceRole;
-  selectedChildId?: string | null;
-  entity: AgentFocusedEntity;
-  locale?: "zh-CN" | "en";
-}): { ok: boolean; reason?: string } {
-  if (params.role !== "parent") {
-    return { ok: true };
-  }
-  const currentChildId = params.selectedChildId?.trim() || "";
-  if (!currentChildId) {
-    return { ok: true };
-  }
-  const metaChildId =
-    typeof params.entity.metadata?.childStudentId === "string"
-      ? params.entity.metadata.childStudentId.trim()
-      : "";
-  const effectiveEntityChildId =
-    metaChildId || (params.entity.type === "student" ? params.entity.id.trim() : "");
-  if (effectiveEntityChildId && effectiveEntityChildId !== currentChildId) {
-    return {
-      ok: false,
-      reason:
-        params.locale === "en"
-          ? "This item belongs to another child. Switch to that child first before attaching it to this conversation."
-          : "该内容属于其他子女，请先切换上方子女后再挂载到当前对话。",
-    };
-  }
-  return { ok: true };
-}
-
 export function getEntityKey(entity: Pick<AgentFocusedEntity, "type" | "id">): string {
   return `${entity.type}:${entity.id}`;
 }
@@ -398,163 +340,6 @@ export function hasEntityKeyInLayers(
     }
   }
   return false;
-}
-
-export function resolveOpenDrawerLaunch(
-  role: WorkspaceRole,
-  options?: {
-    mode?: "agent" | "socratic";
-    prompt?: string;
-    autoSend?: boolean;
-    socraticContext?: { initialPrompt?: string };
-  },
-): {
-  targetMode: "agent" | "socratic" | undefined;
-  shouldSetSocraticContext: boolean;
-  resolvedPrompt: string | undefined;
-} {
-  const isStudent = role === "student";
-  let targetMode: "agent" | "socratic" | undefined = options?.mode;
-
-  if (options?.mode === "socratic" && !isStudent) {
-    targetMode = "agent";
-  }
-
-  let shouldSetSocraticContext = false;
-  if (options?.socraticContext) {
-    if (isStudent) {
-      shouldSetSocraticContext = true;
-      targetMode = "socratic";
-    } else {
-      targetMode = "agent";
-    }
-  }
-
-  const resolvedPrompt =
-    options?.prompt ??
-    (targetMode !== "socratic" ? options?.socraticContext?.initialPrompt : undefined);
-
-  return {
-    targetMode,
-    shouldSetSocraticContext,
-    resolvedPrompt,
-  };
-}
-
-export function removeTransientContextLayer(
-  layers: Record<string, AgentContextLayer>,
-  focusedEntityKey: string | null,
-): {
-  layers: Record<string, AgentContextLayer>;
-  focusedEntityKey: string | null;
-  removed: boolean;
-} {
-  if (!("__transient__" in layers)) {
-    return { layers, focusedEntityKey, removed: false };
-  }
-  const nextLayers = { ...layers };
-  delete nextLayers.__transient__;
-  const nextFocusedEntityKey =
-    focusedEntityKey && hasEntityKeyInLayers(nextLayers, focusedEntityKey)
-      ? focusedEntityKey
-      : null;
-  return {
-    layers: nextLayers,
-    focusedEntityKey: nextFocusedEntityKey,
-    removed: true,
-  };
-}
-
-export function shouldClearTransientOnTabChange(params: {
-  prevTab: string;
-  nextTab: string;
-  pendingFocusTab: string | null;
-}): {
-  shouldClear: boolean;
-  nextPendingFocusTab: string | null;
-} {
-  const { prevTab, nextTab, pendingFocusTab } = params;
-  if (prevTab === nextTab) {
-    return { shouldClear: false, nextPendingFocusTab: pendingFocusTab };
-  }
-  if (pendingFocusTab && pendingFocusTab === nextTab) {
-    return { shouldClear: false, nextPendingFocusTab: null };
-  }
-  return { shouldClear: true, nextPendingFocusTab: null };
-}
-
-export function applyDetachContextKey(params: {
-  key: string;
-  layers: Record<string, AgentContextLayer>;
-  detachedKeys: ReadonlySet<string>;
-  role: WorkspaceRole;
-  selectedChildId?: string;
-}): {
-  layers: Record<string, AgentContextLayer>;
-  detachedKeys: Set<string>;
-  layersChanged: boolean;
-  detachedChanged: boolean;
-} {
-  const { key, layers, detachedKeys, role, selectedChildId } = params;
-
-  let nextLayers = layers;
-  let layersChanged = false;
-
-  const manualLayer = layers.__manual__;
-  if (manualLayer?.entities?.some((ent) => ent.id && ent.label && getEntityKey(ent) === key)) {
-    const remainingManual = manualLayer.entities.filter(
-      (ent) => !(ent.id && ent.label && getEntityKey(ent) === key),
-    );
-    const updatedLayers = { ...layers };
-    if (remainingManual.length === 0) {
-      delete updatedLayers.__manual__;
-    } else {
-      updatedLayers.__manual__ = {
-        ...manualLayer,
-        entities: remainingManual,
-      };
-    }
-    nextLayers = updatedLayers;
-    layersChanged = true;
-  }
-
-  let existsInLiveOrScope =
-    role === "parent" && Boolean(selectedChildId) && key === `student:${selectedChildId}`;
-
-  if (!existsInLiveOrScope) {
-    for (const [sourceId, layer] of Object.entries(nextLayers)) {
-      if (sourceId === "__manual__") continue;
-      if (layer.classId && key === `class:${layer.classId}`) {
-        existsInLiveOrScope = true;
-        break;
-      }
-      if (layer.studentId && key === `student:${layer.studentId}`) {
-        existsInLiveOrScope = true;
-        break;
-      }
-      if (layer.entities?.some((ent) => ent.id && ent.label && getEntityKey(ent) === key)) {
-        existsInLiveOrScope = true;
-        break;
-      }
-    }
-  }
-
-  let nextDetached: Set<string>;
-  let detachedChanged = false;
-  if (existsInLiveOrScope && !detachedKeys.has(key)) {
-    nextDetached = new Set(detachedKeys);
-    nextDetached.add(key);
-    detachedChanged = true;
-  } else {
-    nextDetached = new Set(detachedKeys);
-  }
-
-  return {
-    layers: nextLayers,
-    detachedKeys: nextDetached,
-    layersChanged,
-    detachedChanged,
-  };
 }
 
 /**
@@ -722,28 +507,6 @@ export function mergeRunStepsBySeq(
 }
 
 /**
- * Rebuilds the persisted streaming draft from `assistant_delta` steps ordered by
- * ascending `seq`, deduplicating by `seq` and ignoring non-delta steps.
- */
-export function rebuildStreamingDraftFromSteps(steps: readonly AgentRunStepItem[]): string {
-  if (!steps || steps.length === 0) return "";
-  const bySeq = new Map<number, string>();
-  for (const step of steps) {
-    if (step.stepType !== "assistant_delta") continue;
-    const delta = step.payload?.delta;
-    if (typeof delta !== "string" || delta.length === 0) continue;
-    bySeq.set(step.seq, delta);
-  }
-  if (bySeq.size === 0) return "";
-  const sortedSeqs = Array.from(bySeq.keys()).sort((a, b) => a - b);
-  let out = "";
-  for (const seq of sortedSeqs) {
-    out += bySeq.get(seq) ?? "";
-  }
-  return out;
-}
-
-/**
  * Reconciles a persisted draft rebuilt from `assistant_delta` steps with a live
  * in-memory streaming draft, preserving unpersisted tails without duplication or gaps.
  */
@@ -775,27 +538,6 @@ export function reconcileStreamingDraft(persistedDraft: string, liveDraft: strin
   }
 
   return persistedDraft + liveDraft;
-}
-
-/**
- * Merges incoming pending actions with existing ones keyed by `id`, preserving recency order.
- */
-export function mergePendingActions(
-  existing: readonly AgentPendingActionItem[],
-  incoming: readonly AgentPendingActionItem[],
-): AgentPendingActionItem[] {
-  const map = new Map<string, AgentPendingActionItem>();
-  for (const action of existing) {
-    map.set(action.id, action);
-  }
-  for (const action of incoming) {
-    const prev = map.get(action.id);
-    if (prev && prev.updatedAt === action.updatedAt && prev.status === action.status) {
-      continue;
-    }
-    map.set(action.id, action);
-  }
-  return Array.from(map.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 /**
@@ -852,17 +594,6 @@ export const AGENT_WORKSPACE_REFRESH_EVENT = "trieduos:agent-workspace-refresh";
 
 export interface AgentWorkspaceRefreshDetail extends AgentActionTerminalEvent {
   domains: AgentWorkspaceRefreshDomain[];
-}
-
-export function isTerminalPendingActionStatus(
-  status: AgentPendingActionItem["status"],
-): status is AgentActionTerminalStatus {
-  return (
-    status === "executed" ||
-    status === "rejected" ||
-    status === "expired" ||
-    status === "failed"
-  );
 }
 
 /**
@@ -988,38 +719,6 @@ export function computeAgentBadges(
   const runningCount = runs.filter((r) => isRunActiveStatus(r.status)).length;
   const pendingActionCount = pendingActions.filter((a) => a.status === "pending").length;
   return { runningCount, pendingActionCount };
-}
-
-/**
- * Parses an in-app notification to determine whether it targets the Global Agent Drawer
- * and extracts run/action/session identifiers from `targetEntityId`.
- */
-export function resolveAgentNotificationTarget(
-  item: Pick<NotificationItem, "category" | "targetView" | "targetEntityId" | "childStudentId">,
-): AgentNotificationTarget {
-  const isAgentNotification =
-    item.category === "agent" || item.targetView === "ai_assistant";
-  if (!isAgentNotification) {
-    return { isAgentNotification: false };
-  }
-
-  const entityId = item.targetEntityId?.trim() || "";
-  const target: AgentNotificationTarget = {
-    isAgentNotification: true,
-    childStudentId: item.childStudentId ?? null,
-  };
-
-  if (entityId.startsWith("agrun_")) {
-    target.runId = entityId;
-  } else if (entityId.startsWith("agact_")) {
-    target.actionId = entityId;
-  } else if (entityId.startsWith("agses_")) {
-    target.sessionId = entityId;
-  } else if (entityId) {
-    target.runId = entityId;
-  }
-
-  return target;
 }
 
 const FALLBACK_ENUM_LABELS: Record<string, HitlLocalizedOptionLabel> = {

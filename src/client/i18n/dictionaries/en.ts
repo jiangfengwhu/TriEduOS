@@ -46,7 +46,6 @@ export const en: TranslationDictionary = {
     EMAIL_EXISTS: "An account with this email already exists. Try signing in instead.",
     PHONE_EXISTS: "An account with this phone number already exists. Try signing in instead.",
     INVALID_PHONE: "Please enter a valid phone number.",
-    UNCLAIMED_STUDENT_NOT_FOUND: "No matching unclaimed student record found. Check the code, name, and student ID.",
     STUDENT_ALREADY_CLAIMED: "This student account has already been claimed. Please sign in with your Student ID + Class Code and password.",
     CLAIM_VERIFICATION_FAILED: "Unable to claim account. Please verify your class/school code, name, student ID, and personal claim code, or ask your teacher to reset it.",
     AMBIGUOUS_STUDENT_NO: "Multiple schools share this student ID. Please enter your class code or use schoolCode:studentNo format.",
