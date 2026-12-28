@@ -1422,10 +1422,14 @@ func (r *AuthRepository) UpdatePasswordAndRevokeOthers(
 	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(
 			ctx,
-			`UPDATE user_credentials
-			 SET password_hash = $1, password_salt = $2, iterations = $3, updated_at = $4
-			 WHERE user_id = $5`,
-			cred.Hash, cred.Salt, cred.Iterations, now.UTC(), userID,
+			`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations, created_at, updated_at)
+			 VALUES ($1, $2, $3, $4, $5, $5)
+			 ON CONFLICT (user_id) DO UPDATE
+			 SET password_hash = EXCLUDED.password_hash,
+			     password_salt = EXCLUDED.password_salt,
+			     iterations = EXCLUDED.iterations,
+			     updated_at = EXCLUDED.updated_at`,
+			userID, cred.Hash, cred.Salt, cred.Iterations, now.UTC(),
 		); err != nil {
 			return err
 		}

@@ -26,6 +26,7 @@ import {
   fetchOptionalSession,
   fetchSavedAccounts,
   fetchWorkspace,
+  formatOAuthErrorMessage,
   getOAuthProviderDisplayName,
   logoutAccount,
   logoutAllAccounts,
@@ -251,6 +252,20 @@ function AppContent() {
     window.history.replaceState(null, "", cleaned);
     toast.success(`已成功绑定 ${getOAuthProviderDisplayName(boundProvider)} 账号`);
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !user) return;
+    const params = new URLSearchParams(window.location.search);
+    const oauthError = params.get("oauth_error");
+    if (!oauthError) return;
+    const oauthProvider = params.get("oauth_provider");
+    params.delete("oauth_error");
+    params.delete("oauth_provider");
+    const nextSearch = params.toString();
+    const cleaned = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState(null, "", cleaned);
+    toast.error(formatOAuthErrorMessage(oauthError, oauthProvider));
+  }, [user]);
 
   useEffect(() => {
     const route =

@@ -2050,21 +2050,21 @@ func (s *AuthService) ResetPassword(ctx context.Context, rawToken, newPassword s
 }
 
 func (s *AuthService) ChangePassword(ctx context.Context, user *auth.AuthUser, currentPassword, newPassword, currentToken string) error {
-	if user.IsDemo || auth.IsDemoUserID(user.ID) {
+	if user.IsDemo || user.IsSandbox || auth.IsDemoUserID(user.ID) {
 		return apierror.Forbidden("DEMO_ACCOUNT_RESTRICTED", "Demo accounts cannot change passwords")
-	}
-	if currentPassword == "" {
-		return apierror.BadRequest("MISSING_CREDENTIALS", "Current password is required")
-	}
-	if len(newPassword) < 8 {
-		return apierror.BadRequest("WEAK_PASSWORD", "Password must be at least 8 characters long")
 	}
 
 	cred, err := s.authRepo.GetUserCredentials(ctx, user.ID)
 	if err != nil {
 		return err
 	}
-	if cred == nil || !auth.VerifyPassword(currentPassword, cred.Hash, cred.Salt, cred.Iterations) {
+	if cred != nil && currentPassword == "" {
+		return apierror.BadRequest("MISSING_CREDENTIALS", "Current password is required")
+	}
+	if len(newPassword) < 8 {
+		return apierror.BadRequest("WEAK_PASSWORD", "Password must be at least 8 characters long")
+	}
+	if cred != nil && !auth.VerifyPassword(currentPassword, cred.Hash, cred.Salt, cred.Iterations) {
 		return apierror.BadRequest("INVALID_CURRENT_PASSWORD", "Current password is incorrect")
 	}
 
@@ -2089,11 +2089,13 @@ func (s *AuthService) ChangePassword(ctx context.Context, user *auth.AuthUser, c
 			ResourceType: "user_account",
 			ResourceID:   user.ID,
 			BeforeSnapshot: map[string]any{
-				"userId": user.ID,
-				"role":   user.Role,
+				"userId":           user.ID,
+				"role":             user.Role,
+				"hadLocalPassword": cred != nil,
 			},
 			AfterSnapshot: map[string]any{
 				"passwordChanged":      true,
+				"initialPasswordSet":   cred == nil,
 				"otherSessionsRevoked": true,
 				"changedAt":            repository.FormatISO(now),
 			},
