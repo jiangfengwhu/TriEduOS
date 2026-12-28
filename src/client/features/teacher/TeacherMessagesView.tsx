@@ -28,11 +28,14 @@ import {
   fetchAnnouncementReceipts,
   fetchTeacherMessageThreads,
   fetchTeacherThreadMessages,
+  getActiveProviderRequestConfig,
   listAnnouncements,
+  loadClientAISettings,
   remindAnnouncementUnread,
   sendTeacherBatchMessagesApi,
   sendTeacherThreadMessageApi,
   toggleAnnouncementPin,
+  translateMessageApi,
   updateAnnouncement,
 } from "@/api";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -65,10 +68,14 @@ import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
-import { MessageTimelineBubbleList } from "@/features/messaging/MessageTimelineBubbleList";
+import {
+  MessageTimelineBubbleList,
+  type MessageTranslationViewState,
+} from "@/features/messaging/MessageTimelineBubbleList";
 import { useHomeSchoolMessageActions } from "@/features/messaging/useHomeSchoolMessageActions";
 import { VoiceComposeBar } from "@/features/messaging/VoiceComposeBar";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import { resolveDefaultTranslationTargetLocale } from "@/lib/messaging-utils";
 import {
   formatShortDate,
   useSandboxWriteGuard,
@@ -84,6 +91,8 @@ export interface TeacherMessagesViewProps {
   onSelectClassId: (classId: string) => void;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
+  initialStudentId?: string | null;
+  onClearInitialStudentId?: () => void;
 }
 
 export function TeacherMessagesView({
@@ -91,6 +100,8 @@ export function TeacherMessagesView({
   initialAnnouncements,
   currentUserId,
   selectedClassId,
+  initialStudentId,
+  onClearInitialStudentId,
 }: TeacherMessagesViewProps) {
   const { isSandbox, guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -115,6 +126,12 @@ export function TeacherMessagesView({
   const [threadMessages, setThreadMessages] = useState<HomeSchoolThreadMessage[]>([]);
   const [messageDraft, setMessageDraft] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [translationsByMessageId, setTranslationsByMessageId] = useState<
+    Record<string, MessageTranslationViewState>
+  >({});
+  const translationCacheRef = useRef<Map<string, { translatedText: string; targetLocale: "zh-CN" | "en" }>>(
+    new Map(),
+  );
 
   const activeThreadKey = activeContact
     ? `${activeContact.studentId}:${activeContact.parentId}`
@@ -236,6 +253,84 @@ export function TeacherMessagesView({
       void loadThread(activeContact);
     }
   }, [activeContact, loadThread]);
+
+  useEffect(() => {
+    if (!initialStudentId || contacts.length === 0) return;
+    const matched = contacts.find((c) => c.studentId === initialStudentId);
+    if (matched) {
+      setActiveContactSync(matched);
+      setMobileShowDetail(true);
+    }
+    onClearInitialStudentId?.();
+  }, [contacts, initialStudentId, onClearInitialStudentId, setActiveContactSync]);
+
+  const handleTranslateMessage = useCallback(
+    async (msg: HomeSchoolThreadMessage) => {
+      if (msg.isRecalled || !msg.body.trim()) return;
+      const targetLocale = resolveDefaultTranslationTargetLocale(msg.body, "zh-CN");
+      const cacheKey = `${msg.id}:${targetLocale}`;
+      const cached = translationCacheRef.current.get(cacheKey);
+
+      if (cached) {
+        setTranslationsByMessageId((prev) => {
+          const current = prev[msg.id];
+          const nextVisible = !(current?.visible && current.targetLocale === cached.targetLocale);
+          return {
+            ...prev,
+            [msg.id]: {
+              translatedText: cached.translatedText,
+              targetLocale: cached.targetLocale,
+              visible: nextVisible,
+              loading: false,
+            },
+          };
+        });
+        return;
+      }
+
+      setTranslationsByMessageId((prev) => ({
+        ...prev,
+        [msg.id]: {
+          translatedText: prev[msg.id]?.translatedText ?? "",
+          targetLocale,
+          visible: false,
+          loading: true,
+        },
+      }));
+
+      try {
+        const aiConfig = getActiveProviderRequestConfig(loadClientAISettings(currentUserId));
+        const res = await translateMessageApi(msg.id, {
+          targetLocale,
+          provider: aiConfig.provider,
+          model: aiConfig.model,
+          apiKey: aiConfig.apiKey,
+          baseUrl: aiConfig.baseUrl,
+        });
+        translationCacheRef.current.set(cacheKey, {
+          translatedText: res.translatedText,
+          targetLocale: res.targetLocale,
+        });
+        setTranslationsByMessageId((prev) => ({
+          ...prev,
+          [msg.id]: {
+            translatedText: res.translatedText,
+            targetLocale: res.targetLocale,
+            visible: true,
+            loading: false,
+          },
+        }));
+      } catch (err) {
+        setTranslationsByMessageId((prev) => {
+          const next = { ...prev };
+          delete next[msg.id];
+          return next;
+        });
+        toast.error(err instanceof Error ? err.message : "消息翻译失败，请稍后重试");
+      }
+    },
+    [currentUserId],
+  );
 
   const filteredContacts = useMemo(() => {
     const q = searchContact.trim().toLowerCase();
@@ -531,6 +626,8 @@ export function TeacherMessagesView({
                       voiceTestIdPrefix="teacher-msg-voice"
                       formatDate={formatShortDate}
                       onRecall={handleRecallMessage}
+                      onTranslateMessage={handleTranslateMessage}
+                      translationsByMessageId={translationsByMessageId}
                       recalledText="（已撤回一条消息）"
                       recallIcon={<Undo2 className="size-3" />}
                       recallButtonClassName="h-auto gap-0.5 px-1 py-0 font-sans text-xs font-normal text-ink-muted hover:bg-transparent hover:text-red"

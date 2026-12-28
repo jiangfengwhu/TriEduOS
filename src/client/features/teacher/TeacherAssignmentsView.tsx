@@ -13,7 +13,9 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  BarChart3,
   BellRing,
+  BookMarked,
   BookOpenCheck,
   CheckCircle2,
   ChevronDown,
@@ -22,6 +24,7 @@ import {
   FileScan,
   FileUp,
   History,
+  Loader2,
   MessageSquareQuote,
   Plus,
   Printer,
@@ -36,11 +39,17 @@ import {
 } from "lucide-react";
 import type {
   AssignmentItem,
+  AssignmentQuestion,
+  AssignmentQuestionAnalyticsResponse,
   AssignmentRubricItem,
   ClassStudentSummary,
   ClassStudyGroup,
   CloneAssignmentRequest,
   GradeReleasePolicy,
+  LessonPlanToAssignmentDraft,
+  QuestionAnalyticsItem,
+  QuestionScoreItem,
+  RemediationLessonContext,
   SchoolClassSummary,
   SchoolQuestionItem,
   SubmissionItem,
@@ -52,6 +61,7 @@ import type {
 import {
   buildStorageDownloadUrl,
   cloneAssignment,
+  collectQuestionsFromAssignmentApi,
   createClassAssignment,
   deleteAssignment,
   fetchClassMistakesAnalyticsApi,
@@ -59,6 +69,7 @@ import {
   fetchTextbooks,
   generateAssignmentAI,
   getActiveProviderRequestConfig,
+  getAssignmentQuestionAnalyticsApi,
   gradeSubmission,
   listAssignmentSubmissions,
   listClassAssignments,
@@ -80,6 +91,7 @@ import {
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useTeacherDraftGuard } from "@/hooks/useTeacherDraftGuard";
 import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
+import { buildQuestionAnalyticsRemediationContext } from "@/lib/remediation-context";
 import { listClassesByStatus, type ClassLifecycleSummary } from "@/lib/class-lifecycle-api";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
@@ -215,6 +227,54 @@ export interface TeacherAssignmentsViewProps {
   onClearInitialGrading?: () => void;
   initialAction?: "create-assignment" | null;
   onClearInitialAction?: () => void;
+  pendingAssignmentDraft?: LessonPlanToAssignmentDraft | null;
+  onClearPendingAssignmentDraft?: () => void;
+  onStartRemediationLesson?: (ctx: RemediationLessonContext) => void;
+}
+
+export function buildInitialQuestionScoresMap(
+  questions: AssignmentQuestion[] | undefined,
+  submission: SubmissionItem | null,
+): Record<string, number> {
+  const map: Record<string, number> = {};
+  if (!questions || questions.length === 0) return map;
+  const existing = new Map<string, QuestionScoreItem>();
+  for (const item of submission?.questionScores ?? []) {
+    if (item.questionId) existing.set(item.questionId, item);
+  }
+  for (const q of questions) {
+    const saved = existing.get(q.id);
+    if (saved && typeof saved.score === "number") {
+      map[q.id] = saved.score;
+    } else {
+      map[q.id] = 0;
+    }
+  }
+  return map;
+}
+
+export function computeQuestionScoresTotal(
+  questions: AssignmentQuestion[] | undefined,
+  scoresMap: Record<string, number>,
+): number {
+  if (!questions || questions.length === 0) return 0;
+  return questions.reduce((sum, q) => sum + (Number(scoresMap[q.id]) || 0), 0);
+}
+
+export function buildQuestionScoresPayload(
+  questions: AssignmentQuestion[] | undefined,
+  scoresMap: Record<string, number>,
+): QuestionScoreItem[] | undefined {
+  if (!questions || questions.length === 0) return undefined;
+  return questions.map((q) => {
+    const maxPoints = Number(q.points) > 0 ? Number(q.points) : 10;
+    const score = Math.max(0, Math.min(maxPoints, Number(scoresMap[q.id]) || 0));
+    return {
+      questionId: q.id,
+      score,
+      maxPoints,
+    };
+  });
 }
 
 type StatusFilter = "all" | "published" | "draft" | "closed";
@@ -711,6 +771,7 @@ interface AssignmentEditorSession {
   nonce: number;
   editingAsg: AssignmentItem | null;
   initialSlot: AssignmentDrawerSlot;
+  prefillDraft?: LessonPlanToAssignmentDraft | null;
 }
 
 interface AssignmentCloneSession {
@@ -723,6 +784,7 @@ interface AssignmentCardProps {
   assignment: AssignmentItem;
   onOpenGrading: (asg: AssignmentItem) => void;
   onRemindMissing: (asg: AssignmentItem) => void;
+  onCollectToBank?: (asg: AssignmentItem) => void;
   onClone: (asg: AssignmentItem) => void;
   onEdit: (asg: AssignmentItem) => void;
   onDelete: (asg: AssignmentItem) => void;
@@ -732,6 +794,7 @@ const AssignmentCard = memo(function AssignmentCard({
   assignment: asg,
   onOpenGrading,
   onRemindMissing,
+  onCollectToBank,
   onClone,
   onEdit,
   onDelete,
@@ -789,6 +852,20 @@ const AssignmentCard = memo(function AssignmentCard({
           >
             <BellRing className="size-3.5" />
           </Button>
+          {onCollectToBank ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-testid={`assignment-collect-bank-btn-${asg.id}`}
+              onClick={() => onCollectToBank(asg)}
+              aria-label="一键收录至校本题库"
+              title="一键收录至校本题库"
+            >
+              <BookMarked className="size-3.5" />
+              <span>收录题库</span>
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="sm"
@@ -901,6 +978,12 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   );
   const [wrongQuestionIds, setWrongQuestionIds] = useState<string[]>([]);
   const [aiSuggestedWrongQuestionIds, setAiSuggestedWrongQuestionIds] = useState<string[]>([]);
+  const [questionScoresMap, setQuestionScoresMap] = useState<Record<string, number>>(() =>
+    buildInitialQuestionScoresMap(gradingAssignment.questions, activeSubmission),
+  );
+  const [questionScoresTouched, setQuestionScoresTouched] = useState(
+    Boolean(activeSubmission?.questionScores && activeSubmission.questionScores.length > 0),
+  );
 
   // Sync local grading form when switching between submissions
   const prevSubIdRef = useRef<string | null>(subId);
@@ -919,7 +1002,13 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     setFeedbackUndoSnapshot(next.feedbackUndoSnapshot);
     setWrongQuestionIds([]);
     setAiSuggestedWrongQuestionIds([]);
-  }, [subId, activeSubmission, maxScore, gradingDraftCacheRef]);
+    setQuestionScoresMap(
+      buildInitialQuestionScoresMap(gradingAssignment.questions, activeSubmission),
+    );
+    setQuestionScoresTouched(
+      Boolean(activeSubmission?.questionScores && activeSubmission.questionScores.length > 0),
+    );
+  }, [subId, activeSubmission, gradingAssignment.questions, maxScore, gradingDraftCacheRef]);
 
   // Keep lightweight ref cache in sync so crossing 1024px breakpoint never loses unsaved draft
   useEffect(() => {
@@ -976,6 +1065,13 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
         clearVoiceFeedback = true;
       }
 
+      const questionScoresPayload =
+        questionScoresTouched &&
+        gradingAssignment.questions &&
+        gradingAssignment.questions.length > 0
+          ? buildQuestionScoresPayload(gradingAssignment.questions, questionScoresMap)
+          : undefined;
+
       const gradedRes = await gradeSubmission(activeSubmission.id, {
         score: scoreInput,
         feedback: feedbackInput.trim(),
@@ -984,6 +1080,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
         voiceFeedbackDurationSec,
         clearVoiceFeedback,
         rubricScores: rubricPayload,
+        questionScores: questionScoresPayload,
         wrongQuestionIds: wrongQuestionIds.length > 0 ? wrongQuestionIds : undefined,
       });
       const nextVoiceKey =
@@ -1017,6 +1114,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
         voiceFeedbackKey: nextVoiceKey,
         voiceFeedbackMime: nextVoiceMime,
         voiceFeedbackDurationSec: nextVoiceDur,
+        ...(questionScoresPayload ? { questionScores: questionScoresPayload } : {}),
         status: "graded",
       });
       toast.success(`已用红笔批改「${activeSubmission.studentName}」：${scoreInput} 分`);
@@ -1034,6 +1132,8 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     gradingDraftCacheRef,
     guardWrite,
     onSubmissionGraded,
+    questionScoresMap,
+    questionScoresTouched,
     recordedVoice,
     rubricScores,
     scoreInput,
@@ -1421,6 +1521,85 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
               onChange={(e) => setFeedbackInput(e.target.value)}
               placeholder="写下鼓励与订正要点（⌘/Ctrl+Enter 快速保存，J/K 切换下一份答卷）..."
             />
+            {/* 逐题打分与总分自动汇总（支持混合卷客观题保留 + 主观题逐题赋分） */}
+            {gradingAssignment.questions && gradingAssignment.questions.length > 0 ? (
+              <div
+                className="space-y-2 rounded-sm border border-line-soft bg-paper/70 p-2.5"
+                data-testid="grading-question-scores-section"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-ink">
+                    逐题打分（已汇总{" "}
+                    {computeQuestionScoresTotal(gradingAssignment.questions, questionScoresMap)} /{" "}
+                    {maxScore} 分）
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-xs text-ink-you"
+                    data-testid="grading-question-scores-sync-btn"
+                    onClick={() => {
+                      const total = Math.min(
+                        maxScore,
+                        computeQuestionScoresTotal(gradingAssignment.questions, questionScoresMap),
+                      );
+                      setQuestionScoresTouched(true);
+                      setScoreInput(total);
+                    }}
+                  >
+                    汇总至总分
+                  </Button>
+                </div>
+                <div className="space-y-1.5">
+                  {gradingAssignment.questions.map((q, qIdx) => {
+                    const qMax = Number(q.points) > 0 ? Number(q.points) : 10;
+                    const qVal = questionScoresMap[q.id] ?? 0;
+                    return (
+                      <div
+                        key={q.id}
+                        className="flex items-center justify-between gap-2 text-xs"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-ink-soft" title={q.prompt}>
+                          第 {qIdx + 1} 题 · {q.prompt}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Input
+                            type="number"
+                            min={0}
+                            max={qMax}
+                            step={0.5}
+                            data-testid={`grading-q-score-${q.id}`}
+                            value={qVal}
+                            onChange={(e) => {
+                              const nextVal = Math.max(
+                                0,
+                                Math.min(qMax, Number(e.target.value) || 0),
+                              );
+                              setQuestionScoresTouched(true);
+                              setQuestionScoresMap((prev) => {
+                                const updated = { ...prev, [q.id]: nextVal };
+                                const summed = Math.min(
+                                  maxScore,
+                                  computeQuestionScoresTotal(gradingAssignment.questions, updated),
+                                );
+                                setScoreInput(summed);
+                                return updated;
+                              });
+                            }}
+                            className="h-7 w-16 text-right font-mono text-xs tabular-nums"
+                          />
+                          <span className="w-10 text-right text-ink-muted tabular-nums">
+                            / {qMax}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
             {/* 标记错题入库（结构化题单时可用，供扫卷与主观题精准收录错题本） */}
             {gradingAssignment.questions && gradingAssignment.questions.length > 0 ? (
               <div
@@ -1654,6 +1833,9 @@ export function TeacherAssignmentsView({
   onClearInitialGrading,
   initialAction,
   onClearInitialAction,
+  pendingAssignmentDraft,
+  onClearPendingAssignmentDraft,
+  onStartRemediationLesson,
 }: TeacherAssignmentsViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const isDesktopSplit = useMediaQuery("(min-width: 1024px)");
@@ -1931,6 +2113,77 @@ export function TeacherAssignmentsView({
       onClearInitialAction?.();
     }
   }, [initialAction, onClearInitialAction, openUnifiedCreateDrawer]);
+
+  // Consume cross-tab LessonPlanToAssignmentDraft from TeacherWorkbench bus
+  useEffect(() => {
+    if (!pendingAssignmentDraft) return;
+    setGradingAssignment(null);
+    setEditorSession((prev) => ({
+      nonce: prev.nonce + 1,
+      editingAsg: null,
+      initialSlot: "none",
+      prefillDraft: pendingAssignmentDraft,
+    }));
+    setEditorOpen(true);
+    onClearPendingAssignmentDraft?.();
+  }, [onClearPendingAssignmentDraft, pendingAssignmentDraft]);
+
+  // Question Analytics Sheet state & One-Click Collect to School Question Bank
+  const [questionAnalyticsOpen, setQuestionAnalyticsOpen] = useState(false);
+  const [loadingQuestionAnalytics, setLoadingQuestionAnalytics] = useState(false);
+  const [questionAnalyticsData, setQuestionAnalyticsData] =
+    useState<AssignmentQuestionAnalyticsResponse | null>(null);
+  const [collectingBankId, setCollectingBankId] = useState<string | null>(null);
+
+  const handleOpenQuestionAnalytics = useCallback(async (asg: AssignmentItem) => {
+    setQuestionAnalyticsOpen(true);
+    setLoadingQuestionAnalytics(true);
+    setQuestionAnalyticsData(null);
+    try {
+      const res = await getAssignmentQuestionAnalyticsApi(asg.id);
+      setQuestionAnalyticsData(res);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载逐题得分率分析失败");
+    } finally {
+      setLoadingQuestionAnalytics(false);
+    }
+  }, []);
+
+  const handleStartRemediationFromAnalytics = useCallback(
+    (targetQuestion?: QuestionAnalyticsItem) => {
+      if (!questionAnalyticsData || !onStartRemediationLesson) return;
+      const ctx = buildQuestionAnalyticsRemediationContext(
+        questionAnalyticsData,
+        targetQuestion,
+        activeClass?.id,
+      );
+      setQuestionAnalyticsOpen(false);
+      onStartRemediationLesson(ctx);
+    },
+    [activeClass?.id, onStartRemediationLesson, questionAnalyticsData],
+  );
+
+  const handleCollectToSchoolBank = useCallback(
+    async (asg: AssignmentItem) => {
+      if (!guardWrite("一键收录至校本题库")) return;
+      setCollectingBankId(asg.id);
+      try {
+        const res = await collectQuestionsFromAssignmentApi({
+          assignmentId: asg.id,
+          subjectCode: activeClass?.subject || undefined,
+          gradeLevel: activeClass?.gradeLevel ?? null,
+          knowledgePoints: asg.knowledgePoints,
+          questions: asg.questions && asg.questions.length > 0 ? asg.questions : undefined,
+        });
+        toast.success(`已成功收录 ${res.count ?? res.questions?.length ?? 0} 道题目至校本题库`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "收录至校本题库失败");
+      } finally {
+        setCollectingBankId(null);
+      }
+    },
+    [activeClass?.gradeLevel, activeClass?.subject, guardWrite],
+  );
 
   const openEditEditor = useCallback((asg: AssignmentItem) => {
     setEditorSession((prev) => ({
@@ -2421,6 +2674,29 @@ export function TeacherAssignmentsView({
               type="button"
               size="sm"
               variant="outline"
+              data-testid="assignment-question-analytics-btn"
+              onClick={() => void handleOpenQuestionAnalytics(gradingAssignment)}
+            >
+              <BarChart3 className="size-4 text-ink-you" />
+              <span>逐题得分率分析</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={collectingBankId === gradingAssignment.id}
+              data-testid="grading-collect-bank-btn"
+              onClick={() => void handleCollectToSchoolBank(gradingAssignment)}
+            >
+              <BookMarked className="size-4 text-ink-you" />
+              <span>
+                {collectingBankId === gradingAssignment.id ? "收录中..." : "一键收录至校本题库"}
+              </span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
               data-testid="open-paper-scan-archive-btn"
               onClick={() => setPaperScanOpen(true)}
             >
@@ -2523,6 +2799,155 @@ export function TeacherAssignmentsView({
               });
             }}
           />
+
+        {/* 单次作业逐题得分率分析与一键错题讲评抽屉 */}
+        <Sheet open={questionAnalyticsOpen} onOpenChange={setQuestionAnalyticsOpen}>
+          <SheetContent
+            side="right"
+            className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-xl"
+            data-testid="assignment-question-analytics-sheet"
+          >
+            <SheetHeader>
+              <SheetTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
+                <BarChart3 className="size-5 text-ink-you" />
+                <span>逐题得分率与干扰项分析</span>
+              </SheetTitle>
+              <SheetDescription>
+                {questionAnalyticsData?.titleZh ?? gradingAssignment.titleZh} · 已统计{" "}
+                {questionAnalyticsData?.totalSubmissions ?? submissions.length} 份答卷（按得分率从低到高排序）
+              </SheetDescription>
+            </SheetHeader>
+
+            {onStartRemediationLesson && questionAnalyticsData && questionAnalyticsData.questions.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-soft/70 p-3">
+                <span className="text-xs text-ink-soft">
+                  一键携带低得分率错题完整题干、最高干扰项与错因直达活页备课室
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="analytics-remediate-all-btn"
+                  onClick={() => handleStartRemediationFromAnalytics()}
+                >
+                  <Sparkles className="size-3.5" />
+                  <span>生成补救讲评教案</span>
+                </Button>
+              </div>
+            ) : null}
+
+            {loadingQuestionAnalytics ? (
+              <div className="flex items-center justify-center gap-2 py-12 text-sm text-ink-muted">
+                <Loader2 className="size-4 animate-spin" />
+                <span>正在汇总全班逐题得分率与选项分布...</span>
+              </div>
+            ) : !questionAnalyticsData || questionAnalyticsData.questions.length === 0 ? (
+              <Empty seed="question-analytics-empty">
+                <EmptyHeader>
+                  <EmptyTitle>暂无结构化逐题分析数据</EmptyTitle>
+                  <EmptyDescription>
+                    该作业尚未包含结构化题目或暂无已批改答卷，完成逐题打分后即可查看得分率与干扰项分布。
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="space-y-3 pb-6">
+                {questionAnalyticsData.questions.map((q) => (
+                  <Paper
+                    key={q.questionId}
+                    stock="paper"
+                    seed={`q-analytics-${q.questionId}`}
+                    className="space-y-2.5 p-3.5"
+                    data-testid={`question-analytics-item-${q.questionId}`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="outline" className="text-xs">
+                            第 {q.index} 题
+                          </Badge>
+                          <Badge
+                            variant={
+                              q.scoreRate !== null && q.scoreRate < 60
+                                ? "destructive"
+                                : "secondary"
+                            }
+                            className="tabular-nums text-xs"
+                          >
+                            得分率 {q.scoreRate !== null ? `${q.scoreRate.toFixed(1)}%` : "--"}
+                          </Badge>
+                          <span className="text-xs text-ink-muted tabular-nums">
+                            作答 {q.answeredCount}/{q.totalSubmissions} · 满分 {q.maxPoints}
+                          </span>
+                        </div>
+                        <p className="text-xs leading-relaxed text-ink">{q.prompt}</p>
+                      </div>
+                      {onStartRemediationLesson ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid={`analytics-remediate-q-${q.questionId}`}
+                          onClick={() => handleStartRemediationFromAnalytics(q)}
+                          className="h-7 shrink-0 px-2 text-xs"
+                        >
+                          单题讲评备课
+                        </Button>
+                      ) : null}
+                    </div>
+
+                    {q.optionDistribution && q.optionDistribution.length > 0 ? (
+                      <div className="space-y-1.5 border-t border-line-soft pt-2">
+                        <div className="flex items-center justify-between text-xs text-ink-muted">
+                          <span>选项分布</span>
+                          {q.mostConfusingDistractor ? (
+                            <Badge variant="destructive" className="text-xs">
+                              最高干扰项：{q.mostConfusingDistractor}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <div className="space-y-1">
+                          {q.optionDistribution.map((opt) => (
+                            <div
+                              key={opt.option}
+                              className="flex items-center gap-2 text-xs tabular-nums"
+                            >
+                              <span className="w-10 font-mono font-bold text-ink">
+                                {opt.option}
+                                {opt.isCorrect ? " ✓" : ""}
+                              </span>
+                              <div className="h-2 flex-1 overflow-hidden rounded-full bg-paper-shade">
+                                <div
+                                  className={`h-full ${
+                                    opt.isCorrect
+                                      ? "bg-green"
+                                      : opt.isDistractor
+                                        ? "bg-red"
+                                        : "bg-ink-you/60"
+                                  }`}
+                                  style={{ width: `${Math.max(2, Math.min(100, opt.percent))}%` }}
+                                />
+                              </div>
+                              <span className="w-20 text-right text-ink-muted">
+                                {opt.count}人 ({opt.percent.toFixed(0)}%)
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {q.subjectiveErrorSummary && q.subjectiveErrorSummary.length > 0 ? (
+                      <div className="border-t border-line-soft pt-2 text-xs text-ink-soft">
+                        <span className="font-bold text-ink">常见错因：</span>
+                        {q.subjectiveErrorSummary.join("；")}
+                      </div>
+                    ) : null}
+                  </Paper>
+                ))}
+              </div>
+            )}
+          </SheetContent>
+        </Sheet>
       </div>
     );
   }
@@ -2635,6 +3060,7 @@ export function TeacherAssignmentsView({
                 assignment={asg}
                 onOpenGrading={handleOpenGradingCard}
                 onRemindMissing={handleRemindMissing}
+                onCollectToBank={handleCollectToSchoolBank}
                 onClone={openCloneDialogForCard}
                 onEdit={openEditEditor}
                 onDelete={handleRequestDeleteCard}
@@ -2769,6 +3195,10 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   );
   const [savingAsg, setSavingAsg] = useState(false);
   const [selectedTargetClassIds, setSelectedTargetClassIds] = useState<string[]>([]);
+  const [structuredQuestions, setStructuredQuestions] = useState<AssignmentQuestion[]>([]);
+  const [draftKnowledgePoints, setDraftKnowledgePoints] = useState<string[]>([]);
+  const [pendingOverwriteDraft, setPendingOverwriteDraft] =
+    useState<LessonPlanToAssignmentDraft | null>(null);
 
   const assignableClasses = useMemo(
     () => classes.filter((cls) => !cls.archivedAt),
@@ -2916,6 +3346,69 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     onRestore: handleRestoreAssignmentDraft,
   });
 
+  const applyPrefillDraftToForm = useCallback(
+    (draft: LessonPlanToAssignmentDraft) => {
+      const defaultDue = buildDefaultAssignmentDueAt();
+      const baseline = createEmptyAssignmentDraftBaseline(defaultDue);
+      const computedMaxScore =
+        draft.questions && draft.questions.length > 0
+          ? draft.questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0) || 100
+          : 100;
+      const resolvedTargetMode: AssignmentTargetMode =
+        draft.targetStudentIds && draft.targetStudentIds.length > 0
+          ? "students"
+          : draft.targetGroupIds && draft.targetGroupIds.length > 0
+            ? "groups"
+            : "all";
+      const nextSnapshot: TeacherAssignmentDraftData = {
+        ...baseline,
+        titleZh: draft.titleZh || "",
+        descriptionZh: draft.descriptionZh || "",
+        maxScore: String(computedMaxScore),
+        targetMode: resolvedTargetMode,
+        selectedTargetGroupIds: draft.targetGroupIds ?? [],
+        selectedTargetStudentIds: draft.targetStudentIds ?? [],
+        textbookId: draft.textbookId ?? "",
+        chapterId: draft.chapterId ?? "",
+      };
+      setEditingAsg(null);
+      setFormAllowComments(true);
+      setSelectedTargetClassIds(
+        draft.targetClassId
+          ? [draft.targetClassId]
+          : activeClass?.id
+            ? [activeClass.id]
+            : [],
+      );
+      applyDraftSnapshotToForm(nextSnapshot);
+      setDraftBaseline(baseline);
+      setStructuredQuestions(draft.questions ?? []);
+      setDraftKnowledgePoints(draft.knowledgePoints ?? []);
+      setRubricExpanded(false);
+      setAdvancedConfigExpanded(
+        Boolean(
+          resolvedTargetMode !== "all" ||
+            draft.textbookId ||
+            draft.chapterId,
+        ),
+      );
+      setSelectedBankIds([]);
+      setBankSearchQuery("");
+      setExamFile(null);
+      setExamPasteText("");
+      setExamParsedTitleHint("");
+      setDrawerSlot("none");
+      toast.success(
+        draft.lockedTargetStudent
+          ? `已为「${draft.lockedTargetStudent.name}」载入定向巩固作业草稿`
+          : draft.sourceLessonPlanId
+            ? `已从教案载入结构化作业草稿《${draft.titleZh}》`
+            : "已载入跨页作业草稿，请确认后发布",
+      );
+    },
+    [activeClass?.id, applyDraftSnapshotToForm],
+  );
+
   // Initialize form whenever a new create/edit drawer session is opened
   const lastAppliedNonceRef = useRef(0);
   useEffect(() => {
@@ -2929,6 +3422,8 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       setFormAllowComments(asg.allowComments ?? true);
       applyDraftSnapshotToForm(baseline);
       setDraftBaseline(baseline);
+      setStructuredQuestions(asg.questions ?? []);
+      setDraftKnowledgePoints(asg.knowledgePoints ?? []);
       setRubricExpanded(Boolean(asg.rubric && asg.rubric.length > 0));
       setAdvancedConfigExpanded(
         baseline.gradeReleasePolicy !== "immediate" ||
@@ -2940,6 +3435,12 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
           Boolean(baseline.attachmentKey),
       );
       setDrawerSlot("none");
+    } else if (openSession.prefillDraft) {
+      if (editorOpen && assignmentDraftDirty) {
+        setPendingOverwriteDraft(openSession.prefillDraft);
+      } else {
+        applyPrefillDraftToForm(openSession.prefillDraft);
+      }
     } else {
       const defaultDue = buildDefaultAssignmentDueAt();
       const baseline = createEmptyAssignmentDraftBaseline(defaultDue);
@@ -2948,6 +3449,8 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       setSelectedTargetClassIds(activeClass?.id ? [activeClass.id] : []);
       applyDraftSnapshotToForm(baseline);
       setDraftBaseline(baseline);
+      setStructuredQuestions([]);
+      setDraftKnowledgePoints([]);
       setRubricExpanded(false);
       setAdvancedConfigExpanded(false);
       setSelectedBankIds([]);
@@ -2960,7 +3463,15 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
         void loadBankQuestions();
       }
     }
-  }, [openSession, activeClass?.id, applyDraftSnapshotToForm, loadBankQuestions]);
+  }, [
+    openSession,
+    activeClass?.id,
+    applyDraftSnapshotToForm,
+    applyPrefillDraftToForm,
+    assignmentDraftDirty,
+    editorOpen,
+    loadBankQuestions,
+  ]);
 
   // Reset clean form state when switching target class while creating a new assignment
   const prevCreateClassIdRef = useRef(selectedClassId);
@@ -3091,6 +3602,8 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
           status: formStatus,
           allowComments: formAllowComments,
           rubric: formRubric,
+          ...(structuredQuestions.length > 0 ? { questions: structuredQuestions } : {}),
+          ...(draftKnowledgePoints.length > 0 ? { knowledgePoints: draftKnowledgePoints } : {}),
           ...(extraTargetClassIds.length > 0 ? { targetClassIds: extraTargetClassIds } : {}),
           ...advancedPayload,
         });
@@ -3277,6 +3790,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   };
 
   return (
+    <>
       <Sheet open={editorOpen} onOpenChange={setEditorOpen}>
         <SheetContent
           side="right"
@@ -4485,6 +4999,45 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
           </ScrollCueContainer>
         </SheetContent>
       </Sheet>
+
+      <AlertDialog
+        open={Boolean(pendingOverwriteDraft)}
+        onOpenChange={(open) => {
+          if (!open) setPendingOverwriteDraft(null);
+        }}
+      >
+        <AlertDialogContent data-testid="assignment-prefill-overwrite-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>覆盖当前未保存的作业草稿？</AlertDialogTitle>
+            <AlertDialogDescription>
+              当前作业抽屉中仍有未发布的编辑内容。确认后将载入来自
+              {pendingOverwriteDraft?.lockedTargetStudent
+                ? `学生「${pendingOverwriteDraft.lockedTargetStudent.name}」360° 画像`
+                : pendingOverwriteDraft?.sourceLessonPlanId
+                  ? "备课教案"
+                  : "跨页工作流"}
+              的新作业草稿《{pendingOverwriteDraft?.titleZh}》。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setPendingOverwriteDraft(null)}>
+              保留当前编辑
+            </AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="assignment-prefill-overwrite-confirm"
+              onClick={() => {
+                if (pendingOverwriteDraft) {
+                  applyPrefillDraftToForm(pendingOverwriteDraft);
+                }
+                setPendingOverwriteDraft(null);
+              }}
+            >
+              确认覆盖并载入
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 });
 

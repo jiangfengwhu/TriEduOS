@@ -28,6 +28,8 @@ import type {
   AnnouncementItem,
   AnnouncementReceiptsResponse,
   AssignmentItem,
+  AssignmentQuestion,
+  AssignmentQuestionAnalyticsResponse,
   AvailableTeachersResponse,
   ClassMistakesAnalyticsResponse,
   TimetableHandoverPackResponse,
@@ -90,6 +92,8 @@ import type {
   GradebookCsvImportPayload,
   GradebookCsvImportPreview,
   GradebookResponse,
+  GradebookWeightConfig,
+  GradebookWeightMissingPolicy,
   ReleaseAssignmentGradesResponse,
   SubmissionVersionItem,
   UpsertGradebookCellPayload,
@@ -137,6 +141,7 @@ import type {
   StudentChapterProgressItem,
   StudentHubResponse,
   StudentPasswordResetTokenResponse,
+  StudentProfile360Response,
   ResetClassStudentPasswordResponse,
   StudentProgressResponse,
   StudentSubmitAssignmentRequest,
@@ -153,6 +158,7 @@ import type {
   TimetableBulkSaveRequest,
   TimetableBulkSaveResponse,
   TimetableSlot,
+  TranslateMessageResponse,
   TutorSessionDetail,
   TutorSessionItem,
   UpdateAnnouncementRequest,
@@ -3339,6 +3345,86 @@ export function listSchoolQuestionsApi(
   return requestJson<{ questions: SchoolQuestionItem[] }>(`/teacher/question-bank${suffix}`, {
     signal,
   });
+}
+
+export function collectQuestionsFromAssignmentApi(payload: {
+  assignmentId?: string;
+  subjectCode?: string;
+  difficulty?: string;
+  gradeLevel?: number | null;
+  knowledgePoints?: string[];
+  questions?: AssignmentQuestion[];
+}): Promise<{ questions: SchoolQuestionItem[]; count: number }> {
+  return requestJson<{ questions: SchoolQuestionItem[]; count: number }>(
+    "/teacher/question-bank/from-assignment",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function fetchClassGradebookWeightsApi(
+  classId: string,
+  signal?: AbortSignal,
+): Promise<GradebookWeightConfig> {
+  return requestJson<GradebookWeightConfig>(
+    `/classes/${encodeURIComponent(classId)}/gradebook/weights`,
+    { signal },
+  );
+}
+
+export function updateClassGradebookWeightsApi(
+  classId: string,
+  payload: {
+    weights: Record<string, number>;
+    missingCategoryPolicy: GradebookWeightMissingPolicy;
+    dropLowestRules?: Record<string, number>;
+  },
+): Promise<GradebookWeightConfig> {
+  return requestJson<GradebookWeightConfig>(
+    `/classes/${encodeURIComponent(classId)}/gradebook/weights`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function getAssignmentQuestionAnalyticsApi(
+  assignmentId: string,
+  signal?: AbortSignal,
+): Promise<AssignmentQuestionAnalyticsResponse> {
+  return requestJson<AssignmentQuestionAnalyticsResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/question-analytics`,
+    { signal },
+  );
+}
+
+export function fetchStudentProfile360Api(
+  classId: string,
+  studentId: string,
+  signal?: AbortSignal,
+): Promise<StudentProfile360Response> {
+  return requestJson<StudentProfile360Response>(
+    `/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}/profile360`,
+    { signal },
+  );
+}
+
+export function translateMessageApi(
+  messageId: string,
+  payload: {
+    targetLocale: Locale;
+  } & Partial<AIRequestProviderConfig>,
+): Promise<TranslateMessageResponse> {
+  return requestJson<TranslateMessageResponse>(
+    `/messages/${encodeURIComponent(messageId)}/translate`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export function listCommentTemplatesApi(

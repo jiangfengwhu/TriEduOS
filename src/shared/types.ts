@@ -4004,3 +4004,55 @@ export interface StudentProfile360HomeSchoolLoopback {
   recentEncouragements: StudentProfile360EncouragementsLoopback;
 }
 
+export interface StudentProfile360AttendanceRecord {
+  recordDate: string;
+  status: string;
+  noteZh?: string;
+  noteEn?: string;
+}
+
+export interface StudentProfile360Response {
+  classId: string;
+  className: string;
+  classNameEn?: string;
+  classSubject?: string;
+  student: {
+    studentId: string;
+    displayName: string;
+    displayNameEn?: string;
+    email?: string;
+  };
+  recentScores: StudentProfile360ScoreItem[];
+  attendance: {
+    summary: Record<string, number>;
+    recent: StudentProfile360AttendanceRecord[];
+  };
+  behavior?: StudentProfile360Behavior;
+  homeSchoolLoopback?: StudentProfile360HomeSchoolLoopback | null;
+  mistakes: StudentProfile360MistakeItem[];
+  knowledgeGraph?: {
+    summary?: Record<string, unknown> | null;
+    weakNodes: StudentProfile360WeakNode[];
+  };
+  linkedParents: Array<
+    Partial<StudentProfile360LinkedParent> & {
+      parentId?: string;
+      displayName: string;
+      displayNameEn?: string;
+      email?: string;
+      relationship?: string;
+      canMessage?: boolean;
+    }
+  >;
+  hasLinkedParent: boolean;
+}
+
+export interface TranslateMessageResponse {
+  messageId: string;
+  targetLocale: Locale;
+  translatedText: string;
+  cached: boolean;
+  provider?: string;
+}
+
+

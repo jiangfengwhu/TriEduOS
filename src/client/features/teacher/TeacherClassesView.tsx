@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "rea
 import {
   AlertTriangle,
   Archive,
+  BookOpenCheck,
+  ClipboardCheck,
   Copy,
   Download,
   FileSpreadsheet,
@@ -9,6 +11,8 @@ import {
   IdCard,
   KeyRound,
   Link2,
+  Loader2,
+  Mail,
   Pencil,
   Plus,
   Printer,
@@ -20,17 +24,21 @@ import {
   Trash2,
   Upload,
   UserPlus,
+  UserSearch,
   Users,
   X,
 } from "lucide-react";
 import type {
+  AssignmentQuestion,
   BatchParentLinkItem,
   BatchParentLinksResponse,
   ClassStudentSummary,
   ClassStudyGroup,
   K12Stage,
+  LessonPlanToAssignmentDraft,
   ResetClassStudentPasswordResponse,
   SchoolClassSummary,
+  StudentProfile360Response,
 } from "@shared/types";
 import {
   addClassTeacher,
@@ -41,6 +49,7 @@ import {
   createClassStudyGroup,
   exportClassStudentsCsv,
   fetchClassInviteCode,
+  fetchStudentProfile360Api,
   importClassStudents,
   issueStudentPasswordResetToken,
   listClassesByStatus,
@@ -143,6 +152,10 @@ import {
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
+import {
+  BehaviorLogEncouragementBadge,
+  StudentProfile360LoopbackCard,
+} from "./StudentProfile360LoopbackCard";
 
 export interface TeacherClassesViewProps {
   initialClasses: SchoolClassSummary[];
@@ -150,6 +163,8 @@ export interface TeacherClassesViewProps {
   onSelectClassId: (classId: string) => void;
   currentUserId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
+  onCreateTargetedAssignment?: (draft: LessonPlanToAssignmentDraft) => void;
+  onMessageStudent?: (studentId: string, classId?: string) => void;
   onRefreshWorkspace?: () => void;
   initialSearchQuery?: string | null;
   initialAction?: "create-study-group" | null;
@@ -172,6 +187,9 @@ export function TeacherClassesView({
   initialClasses,
   selectedClassId,
   onSelectClassId,
+  onNavigateTab,
+  onCreateTargetedAssignment,
+  onMessageStudent,
   onRefreshWorkspace,
   initialSearchQuery,
   initialAction,
@@ -248,6 +266,86 @@ export function TeacherClassesView({
   // Co-teachers Sheet
   const [teachersSheetOpen, setTeachersSheetOpen] = useState(false);
   const [coTeachers, setCoTeachers] = useState<ClassTeacherSummary[]>([]);
+
+  // Student 360° Learning Profile Sheet
+  const [profile360Open, setProfile360Open] = useState(false);
+  const [profile360Student, setProfile360Student] = useState<ClassStudentSummary | null>(null);
+  const [profile360Data, setProfile360Data] = useState<StudentProfile360Response | null>(null);
+  const [loadingProfile360, setLoadingProfile360] = useState(false);
+
+  const openStudentProfile360 = useCallback(
+    async (stu: ClassStudentSummary) => {
+      if (!selectedClassId) return;
+      setProfile360Student(stu);
+      setProfile360Open(true);
+      setLoadingProfile360(true);
+      setProfile360Data(null);
+      try {
+        const res = await fetchStudentProfile360Api(selectedClassId, stu.studentId);
+        setProfile360Data(res);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "加载学生 360° 学情画像失败");
+      } finally {
+        setLoadingProfile360(false);
+      }
+    },
+    [selectedClassId],
+  );
+
+  const handleInterveneAssignmentFrom360 = useCallback(() => {
+    if (!profile360Student) return;
+    const weakKps = (profile360Data?.knowledgeGraph?.weakNodes ?? [])
+      .map((n) => n.titleZh || n.nameZh || "")
+      .filter(Boolean)
+      .slice(0, 5);
+    const mistakeQuestions: AssignmentQuestion[] = (profile360Data?.mistakes ?? [])
+      .slice(0, 5)
+      .map((m, idx) => ({
+        id: `q_p360_${idx + 1}_${m.id.slice(-4) || idx}`,
+        type: "short-answer",
+        prompt: `${m.knowledgePoint ? `[${m.knowledgePoint}] ` : ""}${m.questionText}`,
+        points: 20,
+      }));
+    const draft: LessonPlanToAssignmentDraft = {
+      titleZh: `${profile360Student.displayName} · 定向巩固练习`,
+      titleEn: `${profile360Student.displayName} Targeted Practice`,
+      descriptionZh:
+        weakKps.length > 0
+          ? `围绕近期薄弱知识点（${weakKps.join("、")}）生成的定向巩固练习，请认真完成并写出关键步骤。`
+          : `针对 ${profile360Student.displayName} 近期学情生成的定向巩固练习。`,
+      subject: profile360Data?.classSubject || undefined,
+      knowledgePoints: weakKps,
+      questions: mistakeQuestions,
+      targetClassId: selectedClassId,
+      targetStudentIds: [profile360Student.studentId],
+      lockedTargetStudent: {
+        id: profile360Student.studentId,
+        name: profile360Student.displayName,
+      },
+    };
+    setProfile360Open(false);
+    if (onCreateTargetedAssignment) {
+      onCreateTargetedAssignment(draft);
+    } else {
+      onNavigateTab?.("assignments");
+    }
+  }, [
+    onCreateTargetedAssignment,
+    onNavigateTab,
+    profile360Data,
+    profile360Student,
+    selectedClassId,
+  ]);
+
+  const handleInterveneMessageFrom360 = useCallback(() => {
+    if (!profile360Student) return;
+    setProfile360Open(false);
+    if (onMessageStudent) {
+      onMessageStudent(profile360Student.studentId, selectedClassId);
+    } else {
+      onNavigateTab?.("messages");
+    }
+  }, [onMessageStudent, onNavigateTab, profile360Student, selectedClassId]);
   const [loadingTeachers, setLoadingTeachers] = useState(false);
   const [newTeacherEmail, setNewTeacherEmail] = useState("");
   const [newTeacherRole, setNewTeacherRole] = useState<ClassTeacherRole>("subject_teacher");
@@ -1865,7 +1963,14 @@ export function TeacherClassesView({
                           {stu.studentNo || String(idx + 1).padStart(2, "0")}
                         </TableCell>
                         <TableCell className="font-hand font-bold text-ink">
-                          {stu.displayName}
+                          <button
+                            type="button"
+                            data-testid={`roster-student-profile360-name-${stu.studentId}`}
+                            onClick={() => void openStudentProfile360(stu)}
+                            className="text-left underline-offset-4 hover:text-ink-you hover:underline"
+                          >
+                            {stu.displayName}
+                          </button>
                         </TableCell>
                         <TableCell className="text-xs text-ink-muted">{stu.email || "预邀未认领"}</TableCell>
                         <TableCell>
@@ -1890,6 +1995,16 @@ export function TeacherClassesView({
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex items-center justify-end gap-1">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              data-testid={`roster-profile360-${stu.studentId}`}
+                              onClick={() => void openStudentProfile360(stu)}
+                            >
+                              <UserSearch className="size-3.5" />
+                              <span className="hidden sm:inline">360° 画像</span>
+                            </Button>
                             <Button
                               type="button"
                               size="sm"
@@ -2718,6 +2833,196 @@ export function TeacherClassesView({
               </Table>
             )}
           </ScrollCueContainer>
+        </SheetContent>
+      </Sheet>
+
+      {/* 学生 360° 学情画像与一键干预抽屉 */}
+      <Sheet open={profile360Open} onOpenChange={setProfile360Open}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-xl"
+          data-testid="student-profile360-sheet"
+        >
+          <SheetHeader>
+            <SheetTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
+              <UserSearch className="size-5 text-ink-you" />
+              <span>
+                {profile360Data?.student.displayName ?? profile360Student?.displayName ?? "学生"} ·
+                360° 学情画像
+              </span>
+            </SheetTitle>
+            <SheetDescription>
+              {profile360Data?.className ?? ""}
+              {profile360Data?.student.email ? ` · ${profile360Data.student.email}` : ""}
+            </SheetDescription>
+          </SheetHeader>
+
+          {/* 一键预警干预操作栏 */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              data-testid="profile360-intervene-assignment-btn"
+              onClick={handleInterveneAssignmentFrom360}
+            >
+              <ClipboardCheck className="size-4" />
+              <span>布置定向巩固作业</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="profile360-intervene-message-btn"
+              onClick={handleInterveneMessageFrom360}
+            >
+              <Mail className="size-4" />
+              <span>发送家校私信</span>
+            </Button>
+            {profile360Data ? (
+              <Badge variant="outline" className="ml-auto text-xs">
+                {profile360Data.hasLinkedParent
+                  ? `已绑定 ${profile360Data.linkedParents.length} 位家长`
+                  : "未绑定家长"}
+              </Badge>
+            ) : null}
+          </div>
+
+          <Separator />
+
+          {loadingProfile360 ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-sm text-ink-muted">
+              <Loader2 className="size-4 animate-spin" />
+              <span>正在汇总该生近期成绩、错题、课堂行为与家校回流...</span>
+            </div>
+          ) : !profile360Data ? (
+            <Empty seed="profile360-empty">
+              <EmptyHeader>
+                <EmptyTitle>暂未获取到 360° 学情数据</EmptyTitle>
+                <EmptyDescription>请稍后重试，或确认该生已加入当前班级。</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <div className="space-y-4 pb-6">
+              {/* 1. 脱敏家校协同回流卡片（严格遵循隐私护栏） */}
+              <StudentProfile360LoopbackCard
+                loopback={profile360Data.homeSchoolLoopback}
+                recentPositiveLogs={profile360Data.behavior?.recentLogs ?? []}
+                studentName={profile360Data.student.displayName}
+              />
+
+              {/* 2. 近期作业成绩与班级均分对照 */}
+              <Paper stock="paper" seed="profile360-scores" className="space-y-3 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 font-hand text-base font-bold text-ink">
+                    <BookOpenCheck className="size-4 text-ink-you" />
+                    <span>近期成绩趋势（vs 班级均分）</span>
+                  </h3>
+                  <Badge variant="secondary" className="tabular-nums text-xs">
+                    共 {profile360Data.recentScores.length} 次
+                  </Badge>
+                </div>
+                {profile360Data.recentScores.length === 0 ? (
+                  <p className="text-xs text-ink-muted">近期暂无已发布作业成绩记录。</p>
+                ) : (
+                  <div className="space-y-2">
+                    {profile360Data.recentScores.slice(0, 6).map((item) => (
+                      <div
+                        key={item.assignmentId}
+                        className="flex items-center justify-between gap-2 border-b border-line-soft pb-1.5 text-xs"
+                      >
+                        <span className="truncate font-medium text-ink">{item.titleZh}</span>
+                        <div className="flex shrink-0 items-center gap-2 tabular-nums">
+                          <span className="font-bold text-ink">
+                            {item.score !== null ? `${item.score}/${item.maxScore}` : "未评分"}
+                          </span>
+                          {item.classAveragePercent !== null ? (
+                            <span className="text-ink-muted">
+                              班均 {Math.round(item.classAveragePercent)}%
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Paper>
+
+              {/* 3. 知识图谱薄弱点与未掌握错题 */}
+              <Paper stock="paper" seed="profile360-weak-nodes" className="space-y-3 p-4">
+                <h3 className="font-hand text-base font-bold text-ink">薄弱知识点与近期错题</h3>
+                {(profile360Data.knowledgeGraph?.weakNodes ?? []).length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {(profile360Data.knowledgeGraph?.weakNodes ?? []).slice(0, 6).map((node) => (
+                      <Badge key={node.id} variant="outline" className="text-xs tabular-nums">
+                        {node.titleZh || node.nameZh} · {Math.round(node.pKnow)}%
+                      </Badge>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-ink-muted">暂无显著薄弱知识节点。</p>
+                )}
+
+                {profile360Data.mistakes.length > 0 ? (
+                  <div className="space-y-2 pt-1">
+                    {profile360Data.mistakes.slice(0, 4).map((m) => (
+                      <div
+                        key={m.id}
+                        className="rounded-sm border border-line-soft bg-paper-soft/60 p-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-ink">{m.knowledgePoint || m.subject}</span>
+                          <Badge variant="secondary" className="text-xs">
+                            复习 {m.reviewCount} 次
+                          </Badge>
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-ink-soft">{m.questionText}</p>
+                        {m.errorReason ? (
+                          <p className="mt-1 text-ink-muted">错因：{m.errorReason}</p>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </Paper>
+
+              {/* 4. 课堂行为与考勤摘要 */}
+              <Paper stock="paper" seed="profile360-behavior" className="space-y-3 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-hand text-base font-bold text-ink">课堂行为与考勤摘要</h3>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+                    <Badge variant="secondary">
+                      总积分 {profile360Data.behavior?.totalPoints ?? 0}
+                    </Badge>
+                    <Badge variant="outline">
+                      表扬 {profile360Data.behavior?.positiveCount ?? 0}
+                    </Badge>
+                    <Badge variant="outline">
+                      出勤 {profile360Data.attendance?.summary?.present ?? 0} /{" "}
+                      {profile360Data.attendance?.summary?.total ?? 0}
+                    </Badge>
+                  </div>
+                </div>
+
+                {(profile360Data.behavior?.recentLogs ?? []).length > 0 ? (
+                  <div className="space-y-2">
+                    {(profile360Data.behavior?.recentLogs ?? []).slice(0, 5).map((log) => (
+                      <div
+                        key={log.id}
+                        className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft pb-1.5 text-xs"
+                      >
+                        <span className="font-medium text-ink">
+                          {log.labelZh}（{log.delta >= 0 ? `+${log.delta}` : log.delta}）
+                        </span>
+                        <BehaviorLogEncouragementBadge log={log} />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-ink-muted">近期暂无课堂行为记录。</p>
+                )}
+              </Paper>
+            </div>
+          )}
         </SheetContent>
       </Sheet>
     </div>
