@@ -14,6 +14,7 @@ import {
   Link2,
   Loader2,
   Mail,
+  MessageSquare,
   Pencil,
   Plus,
   Printer,
@@ -261,7 +262,7 @@ export interface TeacherClassesViewProps {
   currentUserId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onCreateTargetedAssignment?: (draft: LessonPlanToAssignmentDraft) => void;
-  onMessageStudent?: (studentId: string, classId?: string) => void;
+  onMessageStudent?: (studentId: string, classId?: string, parentId?: string) => void;
   onRefreshWorkspace?: () => void;
   initialSearchQuery?: string | null;
   initialAction?: "create-study-group" | null;
@@ -2422,6 +2423,7 @@ export function TeacherClassesView({
                     <TableHead>学号</TableHead>
                     <TableHead>学生姓名</TableHead>
                     <TableHead>账号邮箱</TableHead>
+                    <TableHead>家长绑定</TableHead>
                     <TableHead>分层分组</TableHead>
                     <TableHead className="text-right">教务操作</TableHead>
                   </TableRow>
@@ -2430,6 +2432,10 @@ export function TeacherClassesView({
                   {filteredStudents.map((stu, idx) => {
                     const groups = studentGroupMap.get(stu.studentId) ?? [];
                     const isRowSelected = selectedStudentIds.includes(stu.studentId);
+                    const linkedParents = stu.linkedParents ?? [];
+                    const isParentBound = Boolean(stu.parentBound && linkedParents.length > 0);
+                    const relLabel = (rel?: string) =>
+                      rel === "mother" ? "妈妈" : rel === "father" ? "爸爸" : "监护人";
                     return (
                       <TableRow
                         key={stu.studentId}
@@ -2459,6 +2465,26 @@ export function TeacherClassesView({
                           </button>
                         </TableCell>
                         <TableCell className="text-xs text-ink-muted">{stu.email || "预邀未认领"}</TableCell>
+                        <TableCell data-testid={`roster-parent-status-${stu.studentId}`}>
+                          {isParentBound ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge
+                                variant="secondary"
+                                className="border-green/40 bg-green/10 text-xs text-green"
+                              >
+                                已绑定家长（
+                                {linkedParents
+                                  .map((p) => `${p.displayName}·${relLabel(p.relationship)}`)
+                                  .join("、")}
+                                ）
+                              </Badge>
+                            </div>
+                          ) : (
+                            <Badge variant="outline" className="text-xs text-ink-muted">
+                              未绑定
+                            </Badge>
+                          )}
+                        </TableCell>
                         <TableCell>
                           {groups.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
@@ -2481,6 +2507,63 @@ export function TeacherClassesView({
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex items-center justify-end gap-1">
+                            {isParentBound && onMessageStudent ? (
+                              linkedParents.length === 1 ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  data-testid={`roster-contact-parent-${stu.studentId}`}
+                                  onClick={() =>
+                                    onMessageStudent(
+                                      stu.studentId,
+                                      selectedClassId,
+                                      linkedParents[0].parentId,
+                                    )
+                                  }
+                                >
+                                  <MessageSquare className="size-3.5 text-ink-you" />
+                                  <span className="hidden sm:inline">联系家长</span>
+                                </Button>
+                              ) : (
+                                <Popover>
+                                  <PopoverTrigger asChild>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      data-testid={`roster-contact-parent-${stu.studentId}`}
+                                    >
+                                      <MessageSquare className="size-3.5 text-ink-you" />
+                                      <span className="hidden sm:inline">联系家长</span>
+                                    </Button>
+                                  </PopoverTrigger>
+                                  <PopoverContent align="end" className="w-56 space-y-1.5 p-2.5 text-left">
+                                    <p className="text-xs font-medium text-ink-muted">
+                                      选择要私信的家长（{stu.displayName}）
+                                    </p>
+                                    {linkedParents.map((p) => (
+                                      <Button
+                                        key={p.parentId}
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        className="w-full justify-start text-xs"
+                                        data-testid={`roster-contact-parent-option-${stu.studentId}-${p.parentId}`}
+                                        onClick={() =>
+                                          onMessageStudent(stu.studentId, selectedClassId, p.parentId)
+                                        }
+                                      >
+                                        <MessageSquare className="size-3.5 text-ink-you" />
+                                        <span>
+                                          {p.displayName}（{relLabel(p.relationship)}）
+                                        </span>
+                                      </Button>
+                                    ))}
+                                  </PopoverContent>
+                                </Popover>
+                              )
+                            ) : null}
                             <Button
                               type="button"
                               size="sm"

@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   BookMarked,
+  CalendarDays,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -14,6 +15,7 @@ import {
   FileText,
   FileUp,
   History,
+  List,
   Lock,
   Paperclip,
   Play,
@@ -129,6 +131,10 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import {
+  AssignmentDeadlineCalendar,
+  type CalendarAssignmentItem,
+} from "@/features/shared/AssignmentDeadlineCalendar";
 import { StudentSubjectToolsDrawer } from "./StudentSubjectToolsDrawer";
 import {
   formatSecondsClock,
@@ -442,7 +448,43 @@ export function StudentAssignmentsView({
   });
   const [localImportedCountMap, setLocalImportedCountMap] = useState<Record<string, number>>({});
   const [query, setQuery] = useState("");
+  const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
   const [activeId, setActiveId] = useState<string | null>(initialAssignmentId ?? null);
+
+  const calendarItems = useMemo<CalendarAssignmentItem[]>(
+    () =>
+      assignments
+        .filter((a) => Boolean(a.dueAt))
+        .map((a) => {
+          const isCompleted = a.submissionStatus === "submitted" || a.submissionStatus === "graded";
+          const statusLabelMap: Record<string, { zh: string; en: string }> = {
+            pending: { zh: "待完成", en: "Pending" },
+            returned: { zh: "退回订正", en: "Returned" },
+            submitted: { zh: "已提交", en: "Submitted" },
+            graded: { zh: "已批改", en: "Graded" },
+          };
+          const labels = statusLabelMap[a.submissionStatus] ?? { zh: a.submissionStatus, en: a.submissionStatus };
+          return {
+            id: a.id,
+            titleZh: a.titleZh || a.titleEn,
+            titleEn: a.titleEn,
+            subject: a.className || "学科",
+            classId: a.classId,
+            className: a.className,
+            dueAt: a.dueAt,
+            status: a.submissionStatus,
+            statusLabelZh: labels.zh,
+            statusLabelEn: labels.en,
+            isCompleted,
+            isOverdue: Boolean(a.isOverdue && !isCompleted),
+            scoreLabel:
+              a.submissionStatus === "graded" && a.score != null
+                ? `${a.score}/${a.maxScore}`
+                : undefined,
+          };
+        }),
+    [assignments],
+  );
 
   // Exam / homework draft state
   const [answerText, setAnswerText] = useState("");
@@ -2896,38 +2938,74 @@ export function StudentAssignmentsView({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Tabs
-            value={filter}
-            onValueChange={(v) => setFilter(v as StatusFilter)}
-            className="min-w-0 max-w-full"
-          >
-            <ScrollCueContainer direction="horizontal" className="max-w-full">
-              <TabsList className="max-w-none overflow-x-visible" data-testid="assignments-status-tabs">
-                <TabsTrigger value="pending" data-testid="assignments-tab-pending">
-                  待完成 ({tabCounts.pending}
-                  {tabCounts.overdue > 0 ? ` · ${tabCounts.overdue} 逾期` : ""})
-                </TabsTrigger>
-                <TabsTrigger value="submitted" data-testid="assignments-tab-submitted">
-                  已提交 ({tabCounts.submitted})
-                </TabsTrigger>
-                <TabsTrigger value="graded" data-testid="assignments-tab-graded">
-                  已批改 ({tabCounts.graded})
-                </TabsTrigger>
-              </TabsList>
-            </ScrollCueContainer>
-          </Tabs>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-md border border-line bg-paper-shade/40 p-0.5">
+              <Button
+                type="button"
+                size="xs"
+                variant={viewMode === "list" ? "default" : "ghost"}
+                onClick={() => setViewMode("list")}
+                data-testid="student-assignments-mode-list"
+              >
+                <List className="size-3.5" />
+                <span>列表</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant={viewMode === "calendar" ? "default" : "ghost"}
+                onClick={() => setViewMode("calendar")}
+                data-testid="student-assignments-mode-calendar"
+              >
+                <CalendarDays className="size-3.5" />
+                <span>日历与待办</span>
+              </Button>
+            </div>
 
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索作业标题或班级..."
-            className="w-full sm:w-64"
-            aria-label="搜索作业"
-          />
+            {viewMode === "list" ? (
+              <Tabs
+                value={filter}
+                onValueChange={(v) => setFilter(v as StatusFilter)}
+                className="min-w-0 max-w-full"
+              >
+                <ScrollCueContainer direction="horizontal" className="max-w-full">
+                  <TabsList className="max-w-none overflow-x-visible" data-testid="assignments-status-tabs">
+                    <TabsTrigger value="pending" data-testid="assignments-tab-pending">
+                      待完成 ({tabCounts.pending}
+                      {tabCounts.overdue > 0 ? ` · ${tabCounts.overdue} 逾期` : ""})
+                    </TabsTrigger>
+                    <TabsTrigger value="submitted" data-testid="assignments-tab-submitted">
+                      已提交 ({tabCounts.submitted})
+                    </TabsTrigger>
+                    <TabsTrigger value="graded" data-testid="assignments-tab-graded">
+                      已批改 ({tabCounts.graded})
+                    </TabsTrigger>
+                  </TabsList>
+                </ScrollCueContainer>
+              </Tabs>
+            ) : null}
+          </div>
+
+          {viewMode === "list" ? (
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索作业标题或班级..."
+              className="w-full sm:w-64"
+              aria-label="搜索作业"
+            />
+          ) : null}
         </div>
       </Paper>
 
-      {filteredAssignments.length === 0 ? (
+      {viewMode === "calendar" ? (
+        <AssignmentDeadlineCalendar
+          items={calendarItems}
+          role="student"
+          calendarTitle="我的作业截止日历"
+          onSelectAssignment={(item) => setActiveId(item.id)}
+        />
+      ) : filteredAssignments.length === 0 ? (
         <Paper stock="index-card" seed="student-asg-empty" className="p-8">
           <Empty>
             <EmptyMedia pose="write" size={84} seed="student-asg-empty-mascot" />

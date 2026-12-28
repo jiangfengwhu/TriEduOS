@@ -499,6 +499,189 @@ func (r *TimetableRepository) BulkReplaceAndInsert(
 	return insertedIDs, nil
 }
 
+// CopyClassDaySlotsTx atomically reads school slots, delegates conflict validation to
+// validateFn, optionally replaces existing target-day slots for classID, and inserts
+// copied slots inside a single database transaction with a school-scoped advisory lock.
+func (r *TimetableRepository) CopyClassDaySlotsTx(
+	ctx context.Context,
+	schoolID, classID, sourceDay string,
+	targetDays []string,
+	replaceTarget bool,
+	now time.Time,
+	validateFn func(sourceSlots []TimetableSlot, allSchoolSlots []TimetableSlot) ([]TimetableSlotInsert, error),
+) ([]TimetableSlot, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var insertedIDs []string
+	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "timetable:"+schoolID); err != nil {
+			return err
+		}
+
+		rows, err := tx.Query(ctx, timetableJoinSelect+` WHERE ts.school_id = $1 ORDER BY ts.start_time ASC`, schoolID)
+		if err != nil {
+			return err
+		}
+		allSchoolSlots := make([]TimetableSlot, 0)
+		sourceSlots := make([]TimetableSlot, 0)
+		for rows.Next() {
+			s, scanErr := scanTimetableSlotWithJoins(rows)
+			if scanErr != nil {
+				rows.Close()
+				return scanErr
+			}
+			allSchoolSlots = append(allSchoolSlots, *s)
+			if s.ClassID == classID && s.DayOfWeek == sourceDay {
+				sourceSlots = append(sourceSlots, *s)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		inserts, err := validateFn(sourceSlots, allSchoolSlots)
+		if err != nil {
+			return err
+		}
+
+		if replaceTarget && len(targetDays) > 0 {
+			if _, err := tx.Exec(
+				ctx,
+				`DELETE FROM class_timetable_slots WHERE school_id = $1 AND class_id = $2 AND day_of_week = ANY($3)`,
+				schoolID, classID, targetDays,
+			); err != nil {
+				return err
+			}
+		}
+
+		ts := now.UTC()
+		insertedIDs = make([]string, 0, len(inserts))
+		for _, in := range inserts {
+			id := in.ID
+			if id == "" {
+				id = auth.NewID("tt", 10)
+			}
+			insertedIDs = append(insertedIDs, id)
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO class_timetable_slots (
+					id, school_id, class_id, teacher_user_id, day_of_week, period_label,
+					start_time, end_time, subject, room, note, created_at, updated_at
+				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+				id, schoolID, in.ClassID, in.TeacherUserID, in.DayOfWeek, in.PeriodLabel,
+				in.StartTime, in.EndTime, in.Subject, in.Room, in.Note, ts, ts,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.ListSlotsByIDs(ctx, schoolID, insertedIDs)
+}
+
+// SwapTimetableSlotsTx atomically swaps the schedule position (day_of_week, period_label,
+// start_time, end_time) of two timetable slots inside a single database transaction after
+// validateFn verifies zero 3D conflicts against all remaining school slots.
+func (r *TimetableRepository) SwapTimetableSlotsTx(
+	ctx context.Context,
+	schoolID, slotAID, slotBID string,
+	now time.Time,
+	validateFn func(slotA, slotB TimetableSlot, otherSlots []TimetableSlot) error,
+) (*TimetableSlot, *TimetableSlot, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, nil, err
+	}
+	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "timetable:"+schoolID); err != nil {
+			return err
+		}
+
+		rows, err := tx.Query(ctx, timetableJoinSelect+` WHERE ts.school_id = $1 ORDER BY ts.start_time ASC`, schoolID)
+		if err != nil {
+			return err
+		}
+		var (
+			slotA, slotB *TimetableSlot
+			otherSlots   = make([]TimetableSlot, 0)
+		)
+		for rows.Next() {
+			s, scanErr := scanTimetableSlotWithJoins(rows)
+			if scanErr != nil {
+				rows.Close()
+				return scanErr
+			}
+			switch s.ID {
+			case slotAID:
+				cp := *s
+				slotA = &cp
+			case slotBID:
+				cp := *s
+				slotB = &cp
+			default:
+				otherSlots = append(otherSlots, *s)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		if slotA == nil || slotB == nil {
+			return pgx.ErrNoRows
+		}
+		if err := validateFn(*slotA, *slotB, otherSlots); err != nil {
+			return err
+		}
+
+		ts := now.UTC()
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE class_timetable_slots
+			 SET day_of_week = $1, period_label = $2, start_time = $3, end_time = $4, updated_at = $5
+			 WHERE id = $6 AND school_id = $7`,
+			slotB.DayOfWeek, slotB.PeriodLabel, slotB.StartTime, slotB.EndTime, ts, slotA.ID, schoolID,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE class_timetable_slots
+			 SET day_of_week = $1, period_label = $2, start_time = $3, end_time = $4, updated_at = $5
+			 WHERE id = $6 AND school_id = $7`,
+			slotA.DayOfWeek, slotA.PeriodLabel, slotA.StartTime, slotA.EndTime, ts, slotB.ID, schoolID,
+		); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	updated, err := r.ListSlotsByIDs(ctx, schoolID, []string{slotAID, slotBID})
+	if err != nil {
+		return nil, nil, err
+	}
+	var outA, outB *TimetableSlot
+	for i := range updated {
+		if updated[i].ID == slotAID {
+			cp := updated[i]
+			outA = &cp
+		} else if updated[i].ID == slotBID {
+			cp := updated[i]
+			outB = &cp
+		}
+	}
+	return outA, outB, nil
+}
+
 // SchoolTeacherOption represents a teacher/admin selectable for timetable assignment.
 type SchoolTeacherOption struct {
 	ID            string `json:"id"`

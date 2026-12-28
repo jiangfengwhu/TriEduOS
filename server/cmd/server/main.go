@@ -100,6 +100,7 @@ func main() {
 	var aiMeteringService *service.AIMeteringService
 	var assignmentService *service.AssignmentService
 	var parentConferenceService *service.ParentConferenceService
+	var communicationService *service.CommunicationService
 	var recycleBinService *service.RecycleBinService
 	var paperScanService *service.PaperScanService
 	var voiceTranscriptionService *service.VoiceTranscriptionService
@@ -129,6 +130,9 @@ func main() {
 		},
 		OnParentConferenceReady: func(pc *service.ParentConferenceService) {
 			parentConferenceService = pc
+		},
+		OnCommunicationReady: func(cs *service.CommunicationService) {
+			communicationService = cs
 		},
 		OnRecycleBinReady: func(rb *service.RecycleBinService) {
 			recycleBinService = rb
@@ -174,6 +178,12 @@ func main() {
 		parentConferenceService.StartReminderLoop(ctx, 2*time.Minute)
 		logger.Info("parent conference pre-meeting reminder scheduler started",
 			slog.String("interval", (2*time.Minute).String()),
+		)
+	}
+	if communicationService != nil {
+		communicationService.StartScheduledAnnouncementPublishLoop(ctx, time.Minute)
+		logger.Info("scheduled announcement publish loop started",
+			slog.String("interval", time.Minute.String()),
 		)
 	}
 	if recycleBinService != nil {

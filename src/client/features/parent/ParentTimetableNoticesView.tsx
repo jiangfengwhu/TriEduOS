@@ -4,6 +4,7 @@ import {
   CalendarDays,
   CheckCheck,
   ClipboardPlus,
+  Download,
   Lock,
   XCircle,
 } from "lucide-react";
@@ -74,6 +75,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import { downloadIcsFile, generateTimetableIcs } from "@/lib/ics-export";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import {
   ParentNoticeAckCardList,
@@ -649,15 +651,50 @@ export function ParentTimetableNoticesView({
               轻点星期表头可申请当天全天请假，轻点上午/下午课程格可预填对应时段
             </p>
           </div>
-          <Stamp
-            text="GRAPH WEEK"
-            shape="rect"
-            ink="ink-you"
-            w={96}
-            h={28}
-            tilt={-2}
-            seed="parent-tt-stamp"
-          />
+          <div className="flex items-center gap-2">
+            {timetable.length > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="print:hidden"
+                data-testid="parent-timetable-export-ics"
+                onClick={() => {
+                  const ics = generateTimetableIcs(
+                    timetable.map((slot) => ({
+                      id: slot.id,
+                      dayOfWeek: slot.dayOfWeek,
+                      periodLabel: slot.periodLabel,
+                      startTime: slot.startTime,
+                      endTime: slot.endTime,
+                      subject: slot.subject,
+                      room: slot.room,
+                      teacherName: slot.teacherName,
+                      className: slot.className,
+                    })),
+                    {
+                      calendarName: `${activeChild.displayName} 周课表`,
+                      locale: "zh-CN",
+                    },
+                  );
+                  downloadIcsFile(`timetable-${activeChild.studentId}.ics`, ics);
+                  toast.success("已导出孩子周课表 (.ics)");
+                }}
+              >
+                <Download className="size-3.5" />
+                <span>导出 .ics</span>
+              </Button>
+            ) : null}
+            <Stamp
+              text="GRAPH WEEK"
+              shape="rect"
+              ink="ink-you"
+              w={96}
+              h={28}
+              tilt={-2}
+              seed="parent-tt-stamp"
+            />
+          </div>
         </div>
 
         <ScrollCueContainer
@@ -947,6 +984,8 @@ export function ParentTimetableNoticesView({
             onAckSingle={handleAckAnnouncement}
             ackTestIdPrefix="timetable-ack-notice"
             highlightedNoticeId={highlightedNoticeId}
+            studentUserId={activeChild.studentId}
+            onFormSubmitted={onRefreshChildHub}
             onItemRef={(id, el) => {
               noticeRefs.current[id] = el;
             }}

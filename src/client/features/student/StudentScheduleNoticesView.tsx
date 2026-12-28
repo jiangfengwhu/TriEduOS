@@ -3,6 +3,7 @@ import {
   Bell,
   CalendarDays,
   CheckCircle2,
+  Download,
   Heart,
 } from "lucide-react";
 import type {
@@ -35,6 +36,8 @@ import {
 } from "@/components/ui/table";
 import { Tally } from "@/components/ui/tally";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import { AnnouncementFormCard } from "@/features/shared/AnnouncementFormCard";
+import { downloadIcsFile, generateTimetableIcs } from "@/lib/ics-export";
 import type { PendingEntityFocus } from "@/lib/agent-store";
 import {
   ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
@@ -238,7 +241,38 @@ export function StudentScheduleNoticesView({
               </Badge>
             ) : null}
           </div>
-          <Stamp text="WEEKLY" shape="rect" ink="ink-you" w={78} h={28} tilt={-2} seed="week-stamp" />
+          <div className="flex items-center gap-2">
+            {timetable.length > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="student-timetable-export-ics"
+                onClick={() => {
+                  const ics = generateTimetableIcs(
+                    timetable.map((slot) => ({
+                      id: slot.id,
+                      dayOfWeek: slot.dayOfWeek,
+                      periodLabel: slot.periodLabel,
+                      startTime: slot.startTime,
+                      endTime: slot.endTime,
+                      subject: slot.subject,
+                      room: slot.room,
+                      teacherName: slot.teacherName,
+                      className: slot.className,
+                    })),
+                    { calendarName: "TriEduOS 学生周课表", locale: "zh-CN" },
+                  );
+                  downloadIcsFile("student-weekly-timetable.ics", ics);
+                  toast.success("已导出周课表日历 (.ics)");
+                }}
+              >
+                <Download className="size-3.5" />
+                <span>导出 .ics</span>
+              </Button>
+            ) : null}
+            <Stamp text="WEEKLY" shape="rect" ink="ink-you" w={78} h={28} tilt={-2} seed="week-stamp" />
+          </div>
         </div>
 
         <ScrollCueContainer
@@ -429,6 +463,15 @@ export function StudentScheduleNoticesView({
                         </span>
                       </div>
                       <p className="text-sm leading-relaxed text-ink-soft">{ann.bodyZh}</p>
+                      {ann.form ? (
+                        <div className="pt-1">
+                          <AnnouncementFormCard
+                            announcementId={ann.id}
+                            form={ann.form}
+                            onSubmitted={() => onRefreshHub?.()}
+                          />
+                        </div>
+                      ) : null}
                       <div className="flex items-center justify-between pt-1">
                         <span className="text-xs text-ink-muted">
                           发布人：{ann.authorName || "班主任"}

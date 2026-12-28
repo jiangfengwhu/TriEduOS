@@ -18,6 +18,7 @@ import {
   Flower2,
   HandHeart,
   Heart,
+  List,
   MessageCircleHeart,
   Printer,
   RefreshCw,
@@ -44,6 +45,10 @@ import { useI18n } from "@/core";
 import { requestOpenFamilyAIPackDialog } from "@/features/agent/FamilyAIPackDialog";
 import { useGlobalAssistantActions } from "@/features/agent/GlobalAssistantContext";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
+import {
+  AssignmentDeadlineCalendar,
+  type CalendarAssignmentItem,
+} from "@/features/shared/AssignmentDeadlineCalendar";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
 import { WorksheetBackfillDialog } from "@/features/shared/WorksheetBackfillDialog";
@@ -149,6 +154,7 @@ export function ParentOverviewView({
   const [highlightedAssignmentId, setHighlightedAssignmentId] = useState<string | null>(null);
   const [highlightedHighlightId, setHighlightedHighlightId] = useState<string | null>(null);
   const [selectedSubject, setSelectedSubject] = useState<string>("all");
+  const [homeworkViewMode, setHomeworkViewMode] = useState<"list" | "calendar">("list");
   const [showCompletedAssignments, setShowCompletedAssignments] = useState(false);
   const [textbooksDrawerOpen, setTextbooksDrawerOpen] = useState(false);
   const [textbooksSubjectHint, setTextbooksSubjectHint] = useState<string | null>(null);
@@ -218,6 +224,39 @@ export function ParentOverviewView({
     () => groupAndFilterAssignments(scopedHub?.assignments ?? [], selectedSubject),
     [scopedHub?.assignments, selectedSubject],
   );
+
+  const parentCalendarItems = useMemo<CalendarAssignmentItem[]>(() => {
+    const items = scopedHub?.assignments ?? [];
+    return items
+      .filter((a) => Boolean(a.dueAt))
+      .map((a) => {
+        const isCompleted = a.submissionStatus === "submitted" || a.submissionStatus === "graded";
+        const statusMap: Record<string, { zh: string; en: string }> = {
+          pending: { zh: "待完成", en: "Pending" },
+          returned: { zh: "退回订正", en: "Returned" },
+          submitted: { zh: "已提交", en: "Submitted" },
+          graded: { zh: "已批改", en: "Graded" },
+        };
+        const labels = statusMap[a.submissionStatus] ?? { zh: a.submissionStatus, en: a.submissionStatus };
+        return {
+          id: a.id,
+          titleZh: a.titleZh || a.titleEn,
+          titleEn: a.titleEn,
+          subject: a.className || "学科",
+          className: a.className,
+          dueAt: a.dueAt,
+          status: a.submissionStatus,
+          statusLabelZh: labels.zh,
+          statusLabelEn: labels.en,
+          isCompleted,
+          isOverdue: !isCompleted && isAssignmentOverdue(a),
+          scoreLabel:
+            a.submissionStatus === "graded" && !a.gradePendingRelease && a.score != null
+              ? `${a.score}/${a.maxScore}`
+              : undefined,
+        };
+      });
+  }, [scopedHub?.assignments]);
 
   const handleOpenHomeworkTutoring = useCallback(
     (asg: ParentChildAssignmentItem) => {
@@ -987,10 +1026,32 @@ export function ParentOverviewView({
                     <BookOpen className="size-3.5 text-ink-you" />
                     <span>核对课本</span>
                   </Button>
+                  <div className="inline-flex rounded-md border border-line bg-paper-shade/40 p-0.5 print:hidden">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={homeworkViewMode === "list" ? "default" : "ghost"}
+                      data-testid="parent-homework-mode-list"
+                      onClick={() => setHomeworkViewMode("list")}
+                    >
+                      <List className="size-3.5" />
+                      <span>列表</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={homeworkViewMode === "calendar" ? "default" : "ghost"}
+                      data-testid="parent-homework-mode-calendar"
+                      onClick={() => setHomeworkViewMode("calendar")}
+                    >
+                      <CalendarDays className="size-3.5" />
+                      <span>日历与待办</span>
+                    </Button>
+                  </div>
                 </div>
 
                 {/* 学科筛选胶囊 */}
-                {groupedAssignments.subjects.length > 0 ? (
+                {homeworkViewMode === "list" && groupedAssignments.subjects.length > 0 ? (
                   <div
                     className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5"
                     role="group"
@@ -1027,7 +1088,13 @@ export function ParentOverviewView({
                 ) : null}
               </div>
 
-              {groupedAssignments.pendingAndOverdue.length === 0 &&
+              {homeworkViewMode === "calendar" ? (
+                <AssignmentDeadlineCalendar
+                  items={parentCalendarItems}
+                  role="parent"
+                  calendarTitle={`${activeChild.displayName} 的作业截止日历`}
+                />
+              ) : groupedAssignments.pendingAndOverdue.length === 0 &&
               groupedAssignments.returned.length === 0 &&
               groupedAssignments.completed.length === 0 ? (
                 <Paper stock="slip" seed="parent-homework-empty" className="p-4 text-center">
@@ -1564,6 +1631,8 @@ export function ParentOverviewView({
                     batchAckingNotices={batchAckingNotices}
                     onAckSingle={handleAckSingleNotice}
                     ackTestIdPrefix="parent-overview-ack"
+                    studentUserId={activeChild.studentId}
+                    onFormSubmitted={onRefreshChildHub}
                   />
                   {unreadAnnouncements.length > 3 ? (
                     <p className="text-xs text-ink-muted">

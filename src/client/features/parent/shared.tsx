@@ -81,6 +81,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
+import { AnnouncementFormCard } from "@/features/shared/AnnouncementFormCard";
 
 const LazyParentTextbooksView = lazy(() =>
   import("./ParentTextbooksView").then((m) => ({ default: m.ParentTextbooksView })),
@@ -572,6 +573,8 @@ export interface ParentNoticeAckCardListProps {
   highlightedNoticeId?: string | null;
   onItemRef?: (id: string, el: HTMLDivElement | null) => void;
   renderExtraFooter?: (ann: AnnouncementItem) => ReactNode;
+  studentUserId?: string;
+  onFormSubmitted?: () => void;
 }
 
 export function ParentNoticeAckCardList({
@@ -585,6 +588,8 @@ export function ParentNoticeAckCardList({
   highlightedNoticeId,
   onItemRef,
   renderExtraFooter,
+  studentUserId,
+  onFormSubmitted,
 }: ParentNoticeAckCardListProps) {
   const isCompact = variant === "compact";
 
@@ -678,6 +683,16 @@ export function ParentNoticeAckCardList({
                   )}
                 </div>
               </div>
+              {ann.form ? (
+                <div className="pt-1 print:hidden">
+                  <AnnouncementFormCard
+                    announcementId={ann.id}
+                    form={ann.form}
+                    studentUserId={studentUserId}
+                    onSubmitted={() => onFormSubmitted?.()}
+                  />
+                </div>
+              ) : null}
               {renderExtraFooter ? renderExtraFooter(ann) : null}
             </Paper>
           </div>

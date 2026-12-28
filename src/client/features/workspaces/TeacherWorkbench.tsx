@@ -306,6 +306,7 @@ export function TeacherWorkbench({
   const [pendingRemediationContext, setPendingRemediationContext] =
     useState<RemediationLessonContext | null>(null);
   const [pendingMessageStudentId, setPendingMessageStudentId] = useState<string | null>(null);
+  const [pendingMessageParentId, setPendingMessageParentId] = useState<string | null>(null);
   const [pendingHandoverOverrideId, setPendingHandoverOverrideId] = useState<string | null>(null);
   const [pendingClassesAction, setPendingClassesAction] = useState<"create-study-group" | null>(null);
   const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
@@ -491,11 +492,12 @@ export function TeacherWorkbench({
   );
 
   const handleOpenDirectMessageForStudent = useCallback(
-    (studentId: string, classId?: string) => {
+    (studentId: string, classId?: string, parentId?: string) => {
       if (classId) {
         setSelectedClassId(classId);
       }
       setPendingMessageStudentId(studentId);
+      setPendingMessageParentId(parentId ?? null);
       onSelectTab("messages");
     },
     [onSelectTab],
@@ -1030,7 +1032,11 @@ export function TeacherWorkbench({
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
             initialStudentId={pendingMessageStudentId}
-            onClearInitialStudentId={() => setPendingMessageStudentId(null)}
+            initialParentId={pendingMessageParentId}
+            onClearInitialStudentId={() => {
+              setPendingMessageStudentId(null);
+              setPendingMessageParentId(null);
+            }}
             pendingAgentPrefill={
               pendingAgentPrefill &&
               (pendingAgentPrefill.formKey === "announcement" ||

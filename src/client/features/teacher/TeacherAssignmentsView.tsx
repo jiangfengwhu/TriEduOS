@@ -17,6 +17,7 @@ import {
   BellRing,
   BookMarked,
   BookOpenCheck,
+  CalendarDays,
   CheckCircle2,
   ChevronDown,
   ClipboardCheck,
@@ -25,6 +26,7 @@ import {
   FileScan,
   FileUp,
   History,
+  List,
   Loader2,
   MessageSquareQuote,
   MoreHorizontal,
@@ -99,6 +101,10 @@ import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
 import { buildQuestionAnalyticsRemediationContext } from "@/lib/remediation-context";
 import { listClassesByStatus, type ClassLifecycleSummary } from "@/lib/class-lifecycle-api";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
+import {
+  AssignmentDeadlineCalendar,
+  type CalendarAssignmentItem,
+} from "@/features/shared/AssignmentDeadlineCalendar";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
 import { ShareLinkDialog, type ShareLinkDialogTarget } from "@/features/share/ShareLinkDialog";
@@ -2005,8 +2011,44 @@ export function TeacherAssignmentsView({
   const [assignments, setAssignments] = useState<AssignmentItem[]>(initialAssignments);
   const [loadingList, setLoadingList] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [assignmentViewMode, setAssignmentViewMode] = useState<"list" | "calendar">("list");
   const [readOnlyPreviewAssignment, setReadOnlyPreviewAssignment] = useState<AssignmentItem | null>(
     null,
+  );
+
+  const teacherCalendarItems = useMemo<CalendarAssignmentItem[]>(
+    () =>
+      assignments
+        .filter((a) => Boolean(a.dueAt))
+        .map((a) => {
+          const statusMap: Record<string, { zh: string; en: string }> = {
+            published: { zh: "已发布", en: "Published" },
+            draft: { zh: "草稿", en: "Draft" },
+            closed: { zh: "已截止", en: "Closed" },
+          };
+          const labels = statusMap[a.status] ?? { zh: a.status, en: a.status };
+          const dueMs = new Date(a.dueAt).getTime();
+          const isOverdue = a.status === "published" && !Number.isNaN(dueMs) && dueMs < Date.now();
+          return {
+            id: a.id,
+            titleZh: a.titleZh || a.titleEn,
+            titleEn: a.titleEn,
+            subject: activeClass?.subject || "学科",
+            classId: a.classId,
+            className: activeClass?.className,
+            dueAt: a.dueAt,
+            status: a.status,
+            statusLabelZh: labels.zh,
+            statusLabelEn: labels.en,
+            isCompleted: a.status === "closed",
+            isOverdue,
+            scoreLabel:
+              typeof a.submittedCount === "number"
+                ? `${a.submittedCount} 已交`
+                : undefined,
+          };
+        }),
+    [assignments, activeClass],
   );
 
   // Unified Create / Edit Assignment Sheet Drawer trigger state (form states isolated in AssignmentEditorDrawer)
@@ -3398,20 +3440,62 @@ export function TeacherAssignmentsView({
             </p>
           </div>
 
-          <Tabs value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
-            <TabsList>
-              <TabsTrigger value="all">全部 ({filteredAssignments.length})</TabsTrigger>
-              <TabsTrigger value="published">已发布</TabsTrigger>
-              {!isSubstituteReadOnly ? <TabsTrigger value="draft">草稿</TabsTrigger> : null}
-              <TabsTrigger value="closed">已截止</TabsTrigger>
-            </TabsList>
-          </Tabs>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-md border border-line bg-paper-shade/40 p-0.5">
+              <Button
+                type="button"
+                size="xs"
+                variant={assignmentViewMode === "list" ? "default" : "ghost"}
+                onClick={() => setAssignmentViewMode("list")}
+                data-testid="teacher-assignments-mode-list"
+              >
+                <List className="size-3.5" />
+                <span>列表</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant={assignmentViewMode === "calendar" ? "default" : "ghost"}
+                onClick={() => setAssignmentViewMode("calendar")}
+                data-testid="teacher-assignments-mode-calendar"
+              >
+                <CalendarDays className="size-3.5" />
+                <span>日历与待办</span>
+              </Button>
+            </div>
+
+            {assignmentViewMode === "list" ? (
+              <Tabs value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
+                <TabsList>
+                  <TabsTrigger value="all">全部 ({filteredAssignments.length})</TabsTrigger>
+                  <TabsTrigger value="published">已发布</TabsTrigger>
+                  {!isSubstituteReadOnly ? <TabsTrigger value="draft">草稿</TabsTrigger> : null}
+                  <TabsTrigger value="closed">已截止</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            ) : null}
+          </div>
         </div>
 
         <Separator className="my-4" />
 
         {loadingList ? (
           <LooseleafSectionSkeleton rows={3} />
+        ) : assignmentViewMode === "calendar" ? (
+          <AssignmentDeadlineCalendar
+            items={teacherCalendarItems}
+            role="teacher"
+            calendarTitle={activeClass ? `${activeClass.className} 作业截止日历` : "班级作业截止日历"}
+            onSelectAssignment={(item) => {
+              const found = assignments.find((a) => a.id === item.id);
+              if (!found) return;
+              if (isSubstituteReadOnly) {
+                setReadOnlyPreviewAssignment(found);
+              } else {
+                handleOpenGradingCard(found);
+              }
+            }}
+          />
         ) : filteredAssignments.length === 0 ? (
           <Empty seed="asg-dir-empty">
             <EmptyHeader>

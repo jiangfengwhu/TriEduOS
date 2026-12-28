@@ -1,15 +1,18 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   BookOpen,
   CalendarCheck,
   CalendarDays,
   Check,
   CheckCheck,
   Clock,
+  Copy,
   Download,
   FileSpreadsheet,
   Pencil,
+  Printer,
   Repeat2,
   Trash2,
   Upload,
@@ -33,6 +36,7 @@ type AttendanceStatus = AttendanceItem["status"];
 import {
   bulkMarkAttendance,
   bulkSaveSchoolTimetable,
+  copyTimetableDay,
   createTimetableOverride,
   createTimetableSlot,
   deleteTimetableOverride,
@@ -46,8 +50,10 @@ import {
   listSchoolTeachers,
   listSchoolTimetable,
   reviewClassLeaveRequestApi,
+  swapTimetableSlots,
   updateTimetableSlot,
 } from "@/api";
+import { downloadIcsFile, generateTimetableIcs } from "@/lib/ics-export";
 import { MAX_IMPORT_FILE_BYTES, decodeTextBufferAuto, parseCsvMatrix } from "@/lib/roster-import";
 import {
   isLegacyXlsFile,
@@ -1505,6 +1511,85 @@ export function TeacherAttendanceTimetableView({
     [activeClass, guardWrite],
   );
 
+  // 复制当天课表弹窗与原子节次互换模式状态
+  const [copyDayDialogOpen, setCopyDayDialogOpen] = useState(false);
+  const [copySourceDay, setCopySourceDay] = useState<DayOfWeek>("Mon");
+  const [copyTargetDays, setCopyTargetDays] = useState<DayOfWeek[]>(["Tue"]);
+  const [copyReplaceTarget, setCopyReplaceTarget] = useState(true);
+  const [copyingDay, setCopyingDay] = useState(false);
+  const [copyConflictMsg, setCopyConflictMsg] = useState<string | null>(null);
+
+  const [swapMode, setSwapMode] = useState(false);
+  const [swapFirstSlotId, setSwapFirstSlotId] = useState<string | null>(null);
+  const [swappingSlots, setSwappingSlots] = useState(false);
+
+  const handleConfirmCopyDay = useCallback(async () => {
+    if (!activeClass || !guardWrite("复制当天课表")) return;
+    const validTargets = copyTargetDays.filter((d) => d !== copySourceDay);
+    if (validTargets.length === 0) {
+      toast.error("请至少选择一个不同于源日期的目标星期");
+      return;
+    }
+    setCopyingDay(true);
+    setCopyConflictMsg(null);
+    try {
+      const res = await copyTimetableDay(activeClass.id, {
+        sourceDay: copySourceDay,
+        targetDays: validTargets,
+        replaceTarget: copyReplaceTarget,
+      });
+      toast.success(`已成功复制 ${res.copiedCount} 节课至目标日期`);
+      setCopyDayDialogOpen(false);
+      await loadAll(activeClass.id, attendanceDate);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "复制课表失败，存在排课冲突";
+      setCopyConflictMsg(msg);
+      toast.error(msg);
+    } finally {
+      setCopyingDay(false);
+    }
+  }, [activeClass, attendanceDate, copyReplaceTarget, copySourceDay, copyTargetDays, guardWrite, loadAll]);
+
+  const handleSwapSlotSelect = useCallback(
+    async (slot: TimetableSlot) => {
+      if (!activeClass || !guardWrite("互换课表节次")) return;
+      if (!swapFirstSlotId) {
+        setSwapFirstSlotId(slot.id);
+        toast.info(`已选中「${slot.subject}」，请点击第二个节次完成互换`);
+        return;
+      }
+      if (swapFirstSlotId === slot.id) {
+        setSwapFirstSlotId(null);
+        return;
+      }
+      setSwappingSlots(true);
+      try {
+        await swapTimetableSlots({ slotAId: swapFirstSlotId, slotBId: slot.id });
+        toast.success("已原子互换两个节次，无三维排课冲突");
+        setSwapFirstSlotId(null);
+        setSwapMode(false);
+        await loadAll(activeClass.id, attendanceDate);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "互换节次失败，存在三维排课冲突");
+      } finally {
+        setSwappingSlots(false);
+      }
+    },
+    [activeClass, attendanceDate, guardWrite, loadAll, swapFirstSlotId],
+  );
+
+  const handlePrintTimetable = useCallback(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    document.body.classList.add("printing-timetable");
+    const cleanup = () => {
+      document.body.classList.remove("printing-timetable");
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+    window.print();
+    setTimeout(cleanup, 1500);
+  }, []);
+
   const handleCreateOverride = useCallback(
     async (
       explicitSlotId: string,
@@ -1944,10 +2029,87 @@ export function TeacherAttendanceTimetableView({
                   点击空白格原位快排，点击已有节次可直接编辑或发起定向调代课
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 print:hidden">
                 {overrides.length > 0 ? (
                   <Badge variant="secondary">本周调代课记录 {overrides.length} 条</Badge>
                 ) : null}
+                {!isSubstituteClass ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="timetable-copy-day-btn"
+                      disabled={!activeClass?.id || slots.length === 0}
+                      onClick={() => {
+                        setCopyConflictMsg(null);
+                        setCopyDayDialogOpen(true);
+                      }}
+                    >
+                      <Copy className="size-4" />
+                      <span>复制当天</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={swapMode ? "default" : "outline"}
+                      data-testid="timetable-swap-mode-btn"
+                      disabled={!activeClass?.id || slots.length < 2 || swappingSlots}
+                      onClick={() => {
+                        setSwapMode((prev) => {
+                          const next = !prev;
+                          if (!next) setSwapFirstSlotId(null);
+                          else setActivePopover(null);
+                          return next;
+                        });
+                      }}
+                    >
+                      <ArrowLeftRight className="size-4" />
+                      <span>{swapMode ? "退出互换" : "互换节次"}</span>
+                    </Button>
+                  </>
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="timetable-print-btn"
+                  disabled={!activeClass?.id}
+                  onClick={handlePrintTimetable}
+                >
+                  <Printer className="size-4" />
+                  <span>打印课表</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="timetable-export-ics-btn"
+                  disabled={!activeClass?.id || slots.length === 0}
+                  onClick={() => {
+                    const ics = generateTimetableIcs(
+                      slots.map((s) => ({
+                        id: s.id,
+                        dayOfWeek: s.dayOfWeek,
+                        periodLabel: s.periodLabel,
+                        startTime: s.startTime,
+                        endTime: s.endTime,
+                        subject: s.subject,
+                        room: s.room,
+                        className: activeClass?.className,
+                      })),
+                      {
+                        calendarName: `${activeClass?.className ?? "班级"} 周课表`,
+                        locale: "zh-CN",
+                      },
+                    );
+                    downloadIcsFile(`timetable-${activeClass?.className ?? "class"}.ics`, ics);
+                    toast.success("已导出班级周课表 (.ics)");
+                  }}
+                >
+                  <Download className="size-4" />
+                  <span>导出 .ics</span>
+                </Button>
                 <Button
                   type="button"
                   size="sm"
@@ -1964,7 +2126,7 @@ export function TeacherAttendanceTimetableView({
                   }}
                 >
                   <Download className="size-4" />
-                  <span>导出课表 CSV</span>
+                  <span>导出 CSV</span>
                 </Button>
                 {!isSubstituteClass ? (
                   <Button
@@ -1975,11 +2137,34 @@ export function TeacherAttendanceTimetableView({
                     onClick={openTimetableImportDialog}
                   >
                     <Upload className="size-4" />
-                    <span>批量导入课表</span>
+                    <span>批量导入</span>
                   </Button>
                 ) : null}
               </div>
             </div>
+            {swapMode ? (
+              <div
+                data-testid="timetable-swap-mode-banner"
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-ink-you/40 bg-ink-you/10 px-3.5 py-2 text-xs text-ink print:hidden"
+              >
+                <span>
+                  {swapFirstSlotId
+                    ? "已选中第一个节次，请点击另一个课表节次完成原子互换（自动校验教师/教室/班级冲突）。"
+                    : "互换节次模式已开启：请先点击第一个要互换的课表节次。"}
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    setSwapMode(false);
+                    setSwapFirstSlotId(null);
+                  }}
+                >
+                  取消互换
+                </Button>
+              </div>
+            ) : null}
             {slots.length === 0 && !isSubstituteClass ? (
               <Paper
                 stock="slip"
@@ -2045,6 +2230,10 @@ export function TeacherAttendanceTimetableView({
                                   }
                                   return;
                                 }
+                                if (swapMode) {
+                                  void handleSwapSlotSelect(slot);
+                                  return;
+                                }
                                 popoverAnchorRef.current = e.currentTarget;
                                 setActivePopover((prev) =>
                                   prev?.kind === "slot" && prev.slot.id === slot.id
@@ -2057,7 +2246,13 @@ export function TeacherAttendanceTimetableView({
                                       },
                                 );
                               }}
-                              className="size-full h-auto flex-col items-stretch justify-between gap-1 rounded-sm p-0.5 text-left font-normal whitespace-normal transition-colors hover:bg-paper-shade/50"
+                              className={`size-full h-auto flex-col items-stretch justify-between gap-1 rounded-sm p-0.5 text-left font-normal whitespace-normal transition-colors hover:bg-paper-shade/50 ${
+                                swapFirstSlotId === slot.id
+                                  ? "ring-2 ring-ink-you bg-ink-you/10"
+                                  : swapMode
+                                    ? "ring-1 ring-dashed ring-ink-you/50"
+                                    : ""
+                              }`}
                             >
                               <div className="flex w-full items-start justify-between gap-1">
                                 <span className="font-hand text-sm font-bold text-ink">
@@ -2731,6 +2926,151 @@ export function TeacherAttendanceTimetableView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* 复制当天课表弹窗 */}
+      <Dialog open={copyDayDialogOpen} onOpenChange={setCopyDayDialogOpen}>
+        <DialogContent className="max-w-md" data-testid="timetable-copy-day-dialog">
+          <DialogHeader>
+            <DialogTitle className="font-hand text-xl">复制当天课表</DialogTitle>
+            <DialogDescription>
+              将源日期的全部节次原子复制到选定的目标星期，后端事务将自动校验教师、教室与班级三维冲突。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label>源日期</Label>
+              <Select
+                value={copySourceDay}
+                onValueChange={(val) => {
+                  const next = val as DayOfWeek;
+                  setCopySourceDay(next);
+                  setCopyTargetDays((prev) => prev.filter((d) => d !== next));
+                }}
+              >
+                <SelectTrigger data-testid="timetable-copy-source-day">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {WEEKDAYS.map((d) => (
+                    <SelectItem key={d.key} value={d.key}>
+                      {d.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>目标星期（可多选）</Label>
+              <div className="flex flex-wrap gap-2">
+                {WEEKDAYS.map((d) => {
+                  const disabled = d.key === copySourceDay;
+                  const checked = copyTargetDays.includes(d.key);
+                  return (
+                    <label
+                      key={d.key}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs ${
+                        disabled
+                          ? "cursor-not-allowed border-line-soft opacity-40"
+                          : checked
+                            ? "border-ink-you bg-ink-you/10 text-ink"
+                            : "border-line bg-paper text-ink-soft"
+                      }`}
+                    >
+                      <Checkbox
+                        disabled={disabled}
+                        checked={checked}
+                        onCheckedChange={(val) => {
+                          setCopyTargetDays((prev) =>
+                            val ? [...prev, d.key] : prev.filter((x) => x !== d.key),
+                          );
+                        }}
+                      />
+                      <span>{d.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-ink">
+              <Checkbox
+                checked={copyReplaceTarget}
+                onCheckedChange={(val) => setCopyReplaceTarget(Boolean(val))}
+              />
+              <span>覆盖目标日期已有排课（不勾选则在空节次上追加）</span>
+            </label>
+
+            {copyConflictMsg ? (
+              <div className="rounded-md border border-red/40 bg-red/10 p-2.5 text-xs text-red">
+                {copyConflictMsg}
+              </div>
+            ) : null}
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setCopyDayDialogOpen(false)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              data-testid="timetable-copy-day-confirm-btn"
+              disabled={copyingDay || copyTargetDays.length === 0}
+              onClick={() => void handleConfirmCopyDay()}
+            >
+              {copyingDay ? "复制中..." : "确认复制"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 横向 A4 打印专用课表纸页 */}
+      <div className="timetable-print-sheet" data-testid="timetable-print-sheet">
+        <div className="mb-3 flex items-baseline justify-between border-b border-ink pb-2">
+          <h1 className="text-xl font-bold">
+            {activeClass?.className ?? "班级"} · 周课表
+          </h1>
+          <span className="text-xs">
+            打印日期：{formatDateOnly(new Date().toISOString())}
+          </span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style={{ width: "14%" }}>节次 / 时间</th>
+              {WEEKDAYS.map((d) => (
+                <th key={d.key}>{d.label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {displayPeriods.map((p) => (
+              <tr key={p.key}>
+                <td>
+                  <div className="font-bold">{p.label}</div>
+                  <div className="text-xs">{p.start}-{p.end}</div>
+                </td>
+                {WEEKDAYS.map((d) => {
+                  const slot = slotByCellKey.get(buildTimetableCellKey(d.key, p.label));
+                  return (
+                    <td key={`${d.key}-${p.key}`}>
+                      {slot ? (
+                        <div>
+                          <div className="font-bold">{slot.subject}</div>
+                          <div className="text-xs">{slot.room || "本班教室"}</div>
+                        </div>
+                      ) : (
+                        <span className="text-xs opacity-40">—</span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
 
       {/* 代课教学交接包抽屉 */}
       <SubstituteHandoverPackSheet

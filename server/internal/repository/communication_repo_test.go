@@ -516,7 +516,7 @@ func TestInsertRemindMessages_BulkInsertAndQueryCount(t *testing.T) {
 	commRepo := NewCommunicationRepository(pool)
 	teacher := &auth.AuthUser{ID: "usr_teacher_01", SchoolID: "sch_triedu_01", Role: "teacher"}
 	cls := "cls_mid_8a"
-	ann, err := commRepo.CreateAnnouncement(ctx, teacher, &cls, "催读测试公告", "Remind Test", "正文", "Body", "parents", "normal", true, nil, nil, nil)
+	ann, err := commRepo.CreateAnnouncement(ctx, teacher, &cls, "催读测试公告", "Remind Test", "正文", "Body", "parents", "normal", true, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("CreateAnnouncement failed: %v", err)
 	}
@@ -668,7 +668,7 @@ func TestScanAnnouncementItem(t *testing.T) {
 				"ann_01", &classID, &className, &classNameEn, "usr_t1",
 				"期中通知", "Midterm Notice", "内容", "Body", "all", "high",
 				"李老师", "Mr. Li", pubAt, 1, true,
-				&attKey, &attName, &attMime, &updAt, &remAt, &ackAt,
+				&attKey, &attName, &attMime, &updAt, &remAt, (*time.Time)(nil), &ackAt,
 			},
 		}, true)
 		if err != nil {
@@ -693,7 +693,7 @@ func TestScanAnnouncementItem(t *testing.T) {
 				"ann_02", (*string)(nil), (*string)(nil), (*string)(nil), "usr_t1",
 				"全校通知", "School Notice", "内容", "Body", "parents", "normal",
 				"李老师", "Mr. Li", pubAt, 0, false,
-				(*string)(nil), (*string)(nil), (*string)(nil), (*time.Time)(nil), (*time.Time)(nil), (*time.Time)(nil),
+				(*string)(nil), (*string)(nil), (*string)(nil), (*time.Time)(nil), (*time.Time)(nil), (*time.Time)(nil), (*time.Time)(nil),
 			},
 		}, true)
 		if err != nil {
@@ -704,13 +704,13 @@ func TestScanAnnouncementItem(t *testing.T) {
 		}
 	})
 
-	t.Run("includeAck=false (21 columns for UpdateAnnouncement)", func(t *testing.T) {
+	t.Run("includeAck=false (22 columns for UpdateAnnouncement)", func(t *testing.T) {
 		got, err := scanAnnouncementItem(fakeRowScanner{
 			values: []any{
 				"ann_03", (*string)(nil), (*string)(nil), (*string)(nil), "usr_t2",
 				"更新公告", "Updated Notice", "新内容", "New Body", "all", "normal",
 				"王老师", "Mr. Wang", pubAt, 0, true,
-				(*string)(nil), (*string)(nil), (*string)(nil), &updAt, (*time.Time)(nil),
+				(*string)(nil), (*string)(nil), (*string)(nil), &updAt, (*time.Time)(nil), (*time.Time)(nil),
 			},
 		}, false)
 		if err != nil {

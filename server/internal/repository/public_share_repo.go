@@ -370,7 +370,8 @@ func (r *PublicShareRepository) LoadPublicAnnouncement(ctx context.Context, anno
 		        a.priority, COALESCE(u.display_name, ''), a.published_at
 		 FROM announcements a
 		 LEFT JOIN users u ON u.id = a.author_user_id
-		 WHERE a.id = $1 AND a.deleted_at IS NULL`,
+		 WHERE a.id = $1 AND a.deleted_at IS NULL
+		   AND (a.scheduled_publish_at IS NULL OR a.scheduled_publish_at <= NOW())`,
 		announcementID,
 	).Scan(&p.Title, &p.TitleEn, &p.Body, &p.BodyEn, &p.Priority, &p.AuthorName, &publishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
