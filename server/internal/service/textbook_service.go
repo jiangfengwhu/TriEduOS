@@ -29,9 +29,10 @@ type documentReadStore interface {
 }
 
 type TextbookService struct {
-	repo             *repository.TextbookRepository
-	docReadStore     documentReadStore
-	classRepo        *repository.ClassRepository
+	repo               *repository.TextbookRepository
+	docReadStore       documentReadStore
+	customChapterStore customChapterStore
+	classRepo          *repository.ClassRepository
 	store            storage.Store
 	mistakeIngestor  MistakeIngestor
 	attachmentFinder attachmentBindingFinder
@@ -1231,63 +1232,43 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 	var materializedChapters []repository.TextbookChapter
 	if in.TextbookID != nil && strings.TrimSpace(*in.TextbookID) != "" && s.repo != nil && s.repo.Pool() != nil {
 		tbID := strings.TrimSpace(*in.TextbookID)
-		tbItem, _, existingFlat, tbErr := s.repo.GetTextbookDetailForSchool(ctx, user.SchoolID, tbID)
-		if tbErr != nil {
-			return nil, tbErr
+		syncRes, syncErr := s.syncDocumentWithLinkedTextbook(
+			ctx,
+			user,
+			tbID,
+			sourceType,
+			r2Key,
+			filename,
+			fileSize,
+			in.ChapterID,
+			&parsed,
+			chunkRows,
+			outlineSource,
+			outlineFallback,
+			documentTextbookSyncHooks{
+				getTextbookDetail: func(ctx context.Context, schoolID, textbookID string) (*repository.TextbookItem, []repository.TextbookChapter, error) {
+					tbItem, _, existingFlat, err := s.repo.GetTextbookDetailForSchool(ctx, schoolID, textbookID)
+					return tbItem, existingFlat, err
+				},
+				updatePDFSource: func(ctx context.Context, schoolID, textbookID, srcType, srcID, fname string, fsize int64) error {
+					return s.repo.UpdateTextbookPDFSource(ctx, schoolID, textbookID, srcType, srcID, fname, fsize)
+				},
+				replaceChaptersAndSyncKG: func(ctx context.Context, textbookID string, rows []repository.TextbookChapterUpsertRow) ([]repository.TextbookChapter, error) {
+					return s.repo.ReplaceTextbookChaptersAndSyncKG(ctx, textbookID, rows)
+				},
+				applyChapterPageUpdates: func(ctx context.Context, updates []chapterPageUpdate) error {
+					return s.applyBuiltinChapterUpdates(ctx, updates)
+				},
+			},
+		)
+		if syncErr != nil {
+			return nil, syncErr
 		}
-		isCustom := tbItem.SchoolID != nil && strings.TrimSpace(*tbItem.SchoolID) == strings.TrimSpace(user.SchoolID)
-		if isCustom {
-			_ = s.repo.UpdateTextbookPDFSource(ctx, user.SchoolID, tbID, "storage", r2Key, filename, fileSize)
-		}
-		if sourceType == "textbook" && (isCustom || len(existingFlat) == 0) {
-			var candidateOutline []DocumentOutlineItem
-			candidateOutline, outlineSource, outlineFallback = ResolveTextbookParseOutline(
-				parsed.Outline,
-				parsed.Chunks,
-				tbItem.TitleZh,
-				parsed.PageCount,
-			)
-			if outlineSource != "bookmark" {
-				parsed.Outline = candidateOutline
-				outlineJSON, _ = json.Marshal(parsed.Outline)
-			}
-			chapterRows := NormalizeOutlineToChapters(tbID, candidateOutline, parsed.PageCount)
-			if len(chapterRows) > 0 {
-				if synced, syncErr := s.repo.ReplaceTextbookChaptersAndSyncKG(ctx, tbID, chapterRows); syncErr == nil {
-					existingFlat = synced
-					materializedChapters = synced
-				}
-			}
-		}
-		if len(existingFlat) > 0 {
-			aligned := AssignChapterIDsToChunkRows(chunkRows, existingFlat, in.ChapterID)
-			// Persist refined page ranges discovered during PDF page alignment.
-			updates := make([]chapterPageUpdate, 0)
-			for i := range aligned {
-				if i >= len(existingFlat) {
-					break
-				}
-				ac := aligned[i]
-				orig := existingFlat[i]
-				if ac.StartPage == nil || *ac.StartPage <= 0 {
-					continue
-				}
-				changed := orig.StartPage == nil || *orig.StartPage != *ac.StartPage ||
-					(ac.EndPage != nil && (orig.EndPage == nil || *orig.EndPage != *ac.EndPage))
-				if changed {
-					updates = append(updates, chapterPageUpdate{
-						id:        ac.ID,
-						startPage: ac.StartPage,
-						endPage:   ac.EndPage,
-					})
-				}
-			}
-			if len(updates) > 0 {
-				_ = s.applyBuiltinChapterUpdates(ctx, updates)
-			}
-			if len(materializedChapters) > 0 {
-				materializedChapters = aligned
-			}
+		outlineSource = syncRes.outlineSource
+		outlineFallback = syncRes.outlineFallback
+		materializedChapters = syncRes.materializedChapters
+		if syncRes.outlineUpdated {
+			outlineJSON, _ = json.Marshal(parsed.Outline)
 		}
 	}
 
@@ -1665,4 +1646,130 @@ func (s *TextbookService) DeleteAnnotation(ctx context.Context, user *auth.AuthU
 		return apierror.Internal("Failed to delete annotation")
 	}
 	return nil
+}
+
+type documentTextbookSyncHooks struct {
+	getTextbookDetail        func(ctx context.Context, schoolID, textbookID string) (*repository.TextbookItem, []repository.TextbookChapter, error)
+	updatePDFSource          func(ctx context.Context, schoolID, textbookID, srcType, srcID, filename string, fileSize int64) error
+	replaceChaptersAndSyncKG func(ctx context.Context, textbookID string, rows []repository.TextbookChapterUpsertRow) ([]repository.TextbookChapter, error)
+	applyChapterPageUpdates  func(ctx context.Context, updates []chapterPageUpdate) error
+}
+
+type documentTextbookSyncResult struct {
+	outlineSource        string
+	outlineFallback      bool
+	outlineUpdated       bool
+	materializedChapters []repository.TextbookChapter
+}
+
+// canMutateCustomTextbookByDocument returns true only when the target textbook is a
+// school-owned custom textbook in the caller's school, the uploaded document is a
+// textbook source, and the caller is either the textbook creator or a school admin.
+func canMutateCustomTextbookByDocument(user *auth.AuthUser, tbItem *repository.TextbookItem, sourceType string) bool {
+	if user == nil || tbItem == nil || tbItem.SchoolID == nil {
+		return false
+	}
+	userSchool := strings.TrimSpace(user.SchoolID)
+	tbSchool := strings.TrimSpace(*tbItem.SchoolID)
+	if userSchool == "" || tbSchool == "" || tbSchool != userSchool {
+		return false
+	}
+	if strings.TrimSpace(sourceType) != "textbook" {
+		return false
+	}
+	if user.Role == "admin" {
+		return true
+	}
+	return tbItem.CreatedByUserID != nil &&
+		strings.TrimSpace(*tbItem.CreatedByUserID) != "" &&
+		strings.TrimSpace(*tbItem.CreatedByUserID) == strings.TrimSpace(user.ID)
+}
+
+func (s *TextbookService) syncDocumentWithLinkedTextbook(
+	ctx context.Context,
+	user *auth.AuthUser,
+	tbID string,
+	sourceType string,
+	r2Key string,
+	filename string,
+	fileSize int64,
+	explicitChapterID *string,
+	parsed *ParsedDocumentOutput,
+	chunkRows []documentChunkInsertRow,
+	outlineSource string,
+	outlineFallback bool,
+	hooks documentTextbookSyncHooks,
+) (documentTextbookSyncResult, error) {
+	res := documentTextbookSyncResult{
+		outlineSource:   outlineSource,
+		outlineFallback: outlineFallback,
+	}
+	if hooks.getTextbookDetail == nil {
+		return res, nil
+	}
+	tbItem, existingFlat, tbErr := hooks.getTextbookDetail(ctx, user.SchoolID, tbID)
+	if tbErr != nil {
+		return res, tbErr
+	}
+
+	canMutateCustom := canMutateCustomTextbookByDocument(user, tbItem, sourceType)
+	if canMutateCustom {
+		if hooks.updatePDFSource != nil {
+			_ = hooks.updatePDFSource(ctx, user.SchoolID, tbID, "storage", r2Key, filename, fileSize)
+		}
+		var candidateOutline []DocumentOutlineItem
+		candidateOutline, res.outlineSource, res.outlineFallback = ResolveTextbookParseOutline(
+			parsed.Outline,
+			parsed.Chunks,
+			tbItem.TitleZh,
+			parsed.PageCount,
+		)
+		if res.outlineSource != "bookmark" {
+			parsed.Outline = candidateOutline
+			res.outlineUpdated = true
+		}
+		chapterRows := NormalizeOutlineToChapters(tbID, candidateOutline, parsed.PageCount)
+		if len(chapterRows) > 0 && hooks.replaceChaptersAndSyncKG != nil {
+			if synced, syncErr := hooks.replaceChaptersAndSyncKG(ctx, tbID, chapterRows); syncErr == nil {
+				existingFlat = synced
+				res.materializedChapters = synced
+			}
+		}
+	}
+
+	if len(existingFlat) > 0 {
+		aligned := AssignChapterIDsToChunkRows(chunkRows, existingFlat, explicitChapterID)
+		// Never write back page ranges to global built-in textbooks (tbItem.SchoolID == nil)
+		// or from unauthorized/non-textbook document parses.
+		if canMutateCustom && hooks.applyChapterPageUpdates != nil {
+			updates := make([]chapterPageUpdate, 0)
+			for i := range aligned {
+				if i >= len(existingFlat) {
+					break
+				}
+				ac := aligned[i]
+				orig := existingFlat[i]
+				if ac.StartPage == nil || *ac.StartPage <= 0 {
+					continue
+				}
+				changed := orig.StartPage == nil || *orig.StartPage != *ac.StartPage ||
+					(ac.EndPage != nil && (orig.EndPage == nil || *orig.EndPage != *ac.EndPage))
+				if changed {
+					updates = append(updates, chapterPageUpdate{
+						id:        ac.ID,
+						startPage: ac.StartPage,
+						endPage:   ac.EndPage,
+					})
+				}
+			}
+			if len(updates) > 0 {
+				_ = hooks.applyChapterPageUpdates(ctx, updates)
+			}
+		}
+		if len(res.materializedChapters) > 0 {
+			res.materializedChapters = aligned
+		}
+	}
+
+	return res, nil
 }
