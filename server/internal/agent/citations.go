@@ -58,13 +58,13 @@ func resolveCitationTargetTab(role, entityType string) string {
 		}
 	default: // teacher / admin
 		switch et {
-		case "textbook", "chapter", "courseware":
+		case "textbook", "chapter", "courseware", "lesson_plan":
 			return "lesson-prep"
 		case "assignment", "submission", "mistake", "knowledge_node":
 			return "assignments"
 		case "gradebook":
 			return "gradebook"
-		case "student", "class":
+		case "student", "class", "class_qa":
 			return "classes"
 		case "announcement", "message":
 			return "messages"

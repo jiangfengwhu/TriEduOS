@@ -178,6 +178,8 @@ export function mapSearchEntityTypeToAgentType(
       return "mistake";
     case "course":
       return "document";
+    case "class_qa":
+      return "class_qa";
   }
 }
 
@@ -293,6 +295,8 @@ export function getSearchEntityGroupLabel(
       return isEn ? "Mistakes" : "错题";
     case "course":
       return isEn ? "Courses" : "课程";
+    case "class_qa":
+      return isEn ? "Class Q&A" : "班级答疑";
   }
 }
 

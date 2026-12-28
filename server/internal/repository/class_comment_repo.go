@@ -1,8 +1,10 @@
 package repository
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -811,4 +813,252 @@ func (r *ClassCommentRepository) ListRecentParticipantCommenters(
 		}
 	}
 	return out, nil
+}
+
+// ClassQAHotspotItem 表示班级答疑区或作业公开答疑中的单条热点提问或教师置顶解答。
+type ClassQAHotspotItem struct {
+	ID              string  `json:"id"`
+	ClassID         string  `json:"classId"`
+	TargetType      string  `json:"targetType"`
+	TargetID        string  `json:"targetId"`
+	ParentCommentID *string `json:"parentCommentId,omitempty"`
+	AuthorRole      string  `json:"authorRole"`
+	Body            string  `json:"body"`
+	IsPinned        bool    `json:"isPinned"`
+	IsResolved      bool    `json:"isResolved"`
+	ReplyCount      int     `json:"replyCount"`
+	CreatedAt       string  `json:"createdAt"`
+}
+
+// ClassQAHotspotsSummary 汇总班级近期高频答疑提问与教师置顶精华解答。
+type ClassQAHotspotsSummary struct {
+	TotalComments     int                  `json:"totalComments"`
+	PinnedCount       int                  `json:"pinnedCount"`
+	UnresolvedCount   int                  `json:"unresolvedCount"`
+	PinnedAnswers     []ClassQAHotspotItem `json:"pinnedAnswers"`
+	FrequentQuestions []ClassQAHotspotItem `json:"frequentQuestions"`
+}
+
+// AggregateClassQAHotspots 将原始公开答疑评论记录聚合为置顶精华解答与高频提问列表（纯函数便于单测）。
+func AggregateClassQAHotspots(records []ClassCommentRecord, limit int) ClassQAHotspotsSummary {
+	if limit <= 0 {
+		limit = 6
+	}
+	if limit > 20 {
+		limit = 20
+	}
+
+	replyCounts := make(map[string]int, len(records))
+	for _, rec := range records {
+		if rec.ParentCommentID != nil && strings.TrimSpace(*rec.ParentCommentID) != "" {
+			replyCounts[strings.TrimSpace(*rec.ParentCommentID)]++
+		}
+	}
+
+	pinned := make([]ClassQAHotspotItem, 0)
+	questions := make([]ClassQAHotspotItem, 0)
+	unresolvedCount := 0
+
+	for _, rec := range records {
+		body := strings.TrimSpace(rec.Body)
+		if body == "" {
+			continue
+		}
+		cid := ""
+		if rec.ClassID != nil {
+			cid = strings.TrimSpace(*rec.ClassID)
+		}
+		if cid == "" && rec.TargetType == CommentTargetClassQA {
+			cid = strings.TrimSpace(rec.TargetID)
+		}
+		item := ClassQAHotspotItem{
+			ID:              rec.ID,
+			ClassID:         cid,
+			TargetType:      rec.TargetType,
+			TargetID:        rec.TargetID,
+			ParentCommentID: rec.ParentCommentID,
+			AuthorRole:      rec.AuthorRole,
+			Body:            body,
+			IsPinned:        rec.IsPinned,
+			IsResolved:      rec.IsResolved,
+			ReplyCount:      replyCounts[rec.ID],
+			CreatedAt:       FormatISO(rec.CreatedAt),
+		}
+		if rec.IsPinned {
+			pinned = append(pinned, item)
+		}
+		isTopLevel := rec.ParentCommentID == nil || strings.TrimSpace(*rec.ParentCommentID) == ""
+		if isTopLevel && (rec.AuthorRole == "student" || rec.AuthorRole == "parent" || !rec.IsPinned) {
+			if !rec.IsResolved && (rec.AuthorRole == "student" || rec.AuthorRole == "parent") {
+				unresolvedCount++
+			}
+			if !rec.IsPinned {
+				questions = append(questions, item)
+			}
+		}
+	}
+
+	slices.SortFunc(pinned, func(a, b ClassQAHotspotItem) int {
+		aTeacher := a.AuthorRole == "teacher" || a.AuthorRole == "admin"
+		bTeacher := b.AuthorRole == "teacher" || b.AuthorRole == "admin"
+		if aTeacher != bTeacher {
+			if aTeacher {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(b.ReplyCount, a.ReplyCount); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.CreatedAt, a.CreatedAt)
+	})
+	if len(pinned) > limit {
+		pinned = pinned[:limit]
+	}
+
+	slices.SortFunc(questions, func(a, b ClassQAHotspotItem) int {
+		if c := cmp.Compare(b.ReplyCount, a.ReplyCount); c != 0 {
+			return c
+		}
+		if a.IsResolved != b.IsResolved {
+			if !a.IsResolved {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(b.CreatedAt, a.CreatedAt)
+	})
+	if len(questions) > limit {
+		questions = questions[:limit]
+	}
+
+	return ClassQAHotspotsSummary{
+		TotalComments:     len(records),
+		PinnedCount:       len(pinned),
+		UnresolvedCount:   unresolvedCount,
+		PinnedAnswers:     pinned,
+		FrequentQuestions: questions,
+	}
+}
+
+// ListClassQAHotspots 查询同校指定班级近期公开的班级答疑（class_qa）与作业答疑（assignment）记录，
+// 并聚合为高频提问与教师置顶精华解答。
+func (r *ClassCommentRepository) ListClassQAHotspots(
+	ctx context.Context,
+	schoolID, classID string,
+	since *time.Time,
+	limit int,
+) (ClassQAHotspotsSummary, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return ClassQAHotspotsSummary{}, err
+	}
+	schoolID = strings.TrimSpace(schoolID)
+	classID = strings.TrimSpace(classID)
+	if schoolID == "" || classID == "" {
+		return ClassQAHotspotsSummary{}, nil
+	}
+
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if since != nil && !since.IsZero() {
+		rows, err = r.pool.Query(
+			ctx,
+			`SELECT id, school_id, class_id, target_type, target_id, visibility,
+			        parent_comment_id, author_user_id, author_role, body,
+			        is_pinned, is_resolved, resolved_at, resolved_by, created_at, updated_at
+			 FROM class_comments
+			 WHERE school_id = $1
+			   AND deleted_at IS NULL
+			   AND visibility = 'public'
+			   AND target_type IN ('class_qa', 'assignment')
+			   AND (class_id = $2 OR (target_type = 'class_qa' AND target_id = $2))
+			   AND (is_pinned = TRUE OR created_at >= $3)
+			 ORDER BY is_pinned DESC, created_at DESC
+			 LIMIT 200`,
+			schoolID, classID, since.UTC(),
+		)
+	} else {
+		rows, err = r.pool.Query(
+			ctx,
+			`SELECT id, school_id, class_id, target_type, target_id, visibility,
+			        parent_comment_id, author_user_id, author_role, body,
+			        is_pinned, is_resolved, resolved_at, resolved_by, created_at, updated_at
+			 FROM class_comments
+			 WHERE school_id = $1
+			   AND deleted_at IS NULL
+			   AND visibility = 'public'
+			   AND target_type IN ('class_qa', 'assignment')
+			   AND (class_id = $2 OR (target_type = 'class_qa' AND target_id = $2))
+			 ORDER BY is_pinned DESC, created_at DESC
+			 LIMIT 200`,
+			schoolID, classID,
+		)
+	}
+	if err != nil {
+		return ClassQAHotspotsSummary{}, apierror.Internal("查询班级答疑热点失败")
+	}
+	defer rows.Close()
+
+	records := make([]ClassCommentRecord, 0)
+	for rows.Next() {
+		var rec ClassCommentRecord
+		if scanErr := rows.Scan(
+			&rec.ID, &rec.SchoolID, &rec.ClassID, &rec.TargetType, &rec.TargetID, &rec.Visibility,
+			&rec.ParentCommentID, &rec.AuthorUserID, &rec.AuthorRole, &rec.Body,
+			&rec.IsPinned, &rec.IsResolved, &rec.ResolvedAt, &rec.ResolvedBy, &rec.CreatedAt, &rec.UpdatedAt,
+		); scanErr == nil {
+			records = append(records, rec)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return ClassQAHotspotsSummary{}, apierror.Internal("遍历班级答疑热点失败")
+	}
+	return AggregateClassQAHotspots(records, limit), nil
+}
+
+// ListCommentThreadReplies 查询指定公开评论下的未删除回复列表（按时间正序，最多返回 limit 条）。
+func (r *ClassCommentRepository) ListCommentThreadReplies(
+	ctx context.Context,
+	schoolID, parentCommentID string,
+	limit int,
+) ([]ClassCommentRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, school_id, class_id, target_type, target_id, visibility,
+		        parent_comment_id, author_user_id, author_role, body,
+		        is_pinned, is_resolved, resolved_at, resolved_by, created_at, updated_at
+		 FROM class_comments
+		 WHERE school_id = $1
+		   AND parent_comment_id = $2
+		   AND visibility = 'public'
+		   AND deleted_at IS NULL
+		 ORDER BY created_at ASC, id ASC
+		 LIMIT $3`,
+		strings.TrimSpace(schoolID), strings.TrimSpace(parentCommentID), limit,
+	)
+	if err != nil {
+		return nil, apierror.Internal("查询评论回复失败")
+	}
+	defer rows.Close()
+
+	out := make([]ClassCommentRecord, 0)
+	for rows.Next() {
+		var rec ClassCommentRecord
+		if scanErr := rows.Scan(
+			&rec.ID, &rec.SchoolID, &rec.ClassID, &rec.TargetType, &rec.TargetID, &rec.Visibility,
+			&rec.ParentCommentID, &rec.AuthorUserID, &rec.AuthorRole, &rec.Body,
+			&rec.IsPinned, &rec.IsResolved, &rec.ResolvedAt, &rec.ResolvedBy, &rec.CreatedAt, &rec.UpdatedAt,
+		); scanErr == nil {
+			out = append(out, rec)
+		}
+	}
+	return out, rows.Err()
 }

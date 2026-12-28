@@ -61,6 +61,7 @@ func TestRoleEntityIsolationMatrix(t *testing.T) {
 		SearchEntityStudent,
 		SearchEntityTextbook,
 		SearchEntityLessonPlan,
+		SearchEntityClassQA,
 	} {
 		if !slices.Contains(teacherTypes, expected) {
 			t.Errorf("expected teacher to search %q, got %v", expected, teacherTypes)
@@ -84,6 +85,7 @@ func TestRoleEntityIsolationMatrix(t *testing.T) {
 		SearchEntityTextbook,
 		SearchEntityCourse,
 		SearchEntityClass,
+		SearchEntityClassQA,
 	} {
 		if !slices.Contains(studentTypes, expected) {
 			t.Errorf("expected student to search %q, got %v", expected, studentTypes)
@@ -99,6 +101,7 @@ func TestRoleEntityIsolationMatrix(t *testing.T) {
 		SearchEntityAssignment,
 		SearchEntityAnnouncement,
 		SearchEntityTextbook,
+		SearchEntityClassQA,
 	} {
 		if !slices.Contains(parentTypes, expected) {
 			t.Errorf("expected parent to search %q, got %v", expected, parentTypes)

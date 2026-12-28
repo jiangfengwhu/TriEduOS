@@ -23,6 +23,7 @@ const (
 	MaxClassMistakesLimit          = 50
 	LessonPrepMaxWeakPoints        = 5
 	LessonPrepMaxFrequentMistakes  = 5
+	LessonPrepMaxQAHotspots        = 5
 	LessonPrepClassContextMaxRunes = 1800
 )
 
@@ -90,6 +91,19 @@ type ClassWeakKnowledgeNode struct {
 	ChapterID        *string `json:"chapterId,omitempty"`
 }
 
+// ClassQAHotspotInsight 表示经花名册 PII 脱敏后的班级高频答疑或教师置顶解答摘要。
+type ClassQAHotspotInsight struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"` // "pinned_answer" | "frequent_question"
+	TargetType string `json:"targetType"`
+	TargetID   string `json:"targetId"`
+	Summary    string `json:"summary"`
+	ReplyCount int    `json:"replyCount"`
+	IsPinned   bool   `json:"isPinned"`
+	IsResolved bool   `json:"isResolved"`
+	CreatedAt  string `json:"createdAt"`
+}
+
 // ClassMistakesAnalyticsResult 为 GET /api/classes/:classId/mistakes/analytics 的完整响应结构。
 type ClassMistakesAnalyticsResult struct {
 	ClassID                 string                       `json:"classId"`
@@ -102,6 +116,7 @@ type ClassMistakesAnalyticsResult struct {
 	KnowledgeGroups         []ClassMistakeKnowledgeGroup `json:"knowledgeGroups"`
 	FrequentMistakes        []ClassFrequentMistakeItem   `json:"frequentMistakes"`
 	WeakNodes               []ClassWeakKnowledgeNode     `json:"weakNodes"`
+	QAHotspots              []ClassQAHotspotInsight      `json:"qaHotspots,omitempty"`
 	GeneratedAt             string                       `json:"generatedAt"`
 	// StudentNames holds enrolled student names (internal-only, omitted from JSON responses)
 	// so server-side lesson-prep sanitization can mask bare student names without prefixes.
@@ -648,6 +663,22 @@ func (s *TeacherWorkflowService) GetClassMistakesAnalytics(
 		}
 	}
 
+	// 查询班级答疑热点与教师置顶精华解答（平滑降级，绝不阻断错题分析主流程）。
+	qaHotspots := make([]ClassQAHotspotInsight, 0)
+	if qaSummary, qaErr := repository.NewClassCommentRepository(pool).ListClassQAHotspots(
+		ctx,
+		user.SchoolID,
+		classID,
+		sinceTime,
+		min(limit, LessonPrepMaxQAHotspots),
+	); qaErr == nil {
+		qaPII := NewPIISanitizer()
+		if len(studentNames) > 0 {
+			qaPII.RegisterStudentName(studentNames...)
+		}
+		qaHotspots = BuildSanitizedClassQAHotspots(qaSummary, qaPII, min(limit, 8))
+	}
+
 	return &ClassMistakesAnalyticsResult{
 		ClassID:                 classID,
 		ClassName:               className,
@@ -659,9 +690,59 @@ func (s *TeacherWorkflowService) GetClassMistakesAnalytics(
 		KnowledgeGroups:         agg.KnowledgeGroups,
 		FrequentMistakes:        agg.FrequentMistakes,
 		WeakNodes:               weakNodes,
+		QAHotspots:              qaHotspots,
 		GeneratedAt:             repository.FormatISO(time.Now().UTC()),
 		StudentNames:            studentNames,
 	}, nil
+}
+
+// BuildSanitizedClassQAHotspots 将班级答疑热点聚合结果经花名册 PII 脱敏与长度裁剪转换为安全摘要列表。
+func BuildSanitizedClassQAHotspots(
+	summary repository.ClassQAHotspotsSummary,
+	pii *PIISanitizer,
+	maxItems int,
+) []ClassQAHotspotInsight {
+	if maxItems <= 0 {
+		maxItems = LessonPrepMaxQAHotspots
+	}
+	out := make([]ClassQAHotspotInsight, 0, maxItems)
+	seen := make(map[string]struct{}, maxItems)
+
+	appendItem := func(kind string, item repository.ClassQAHotspotItem) {
+		if len(out) >= maxItems {
+			return
+		}
+		if _, dup := seen[item.ID]; dup && item.ID != "" {
+			return
+		}
+		clean := sanitizeClassPromptTextWithPII(item.Body, pii)
+		clean = textutil.SanitizeControlChars(textutil.EscapeUntrustedDelimiterTags(clean))
+		if clean == "" {
+			return
+		}
+		if item.ID != "" {
+			seen[item.ID] = struct{}{}
+		}
+		out = append(out, ClassQAHotspotInsight{
+			ID:         item.ID,
+			Kind:       kind,
+			TargetType: item.TargetType,
+			TargetID:   item.TargetID,
+			Summary:    textutil.TruncateRunesWithEllipsis(clean, 140),
+			ReplyCount: item.ReplyCount,
+			IsPinned:   item.IsPinned,
+			IsResolved: item.IsResolved,
+			CreatedAt:  item.CreatedAt,
+		})
+	}
+
+	for _, p := range summary.PinnedAnswers {
+		appendItem("pinned_answer", p)
+	}
+	for _, q := range summary.FrequentQuestions {
+		appendItem("frequent_question", q)
+	}
+	return out
 }
 
 var (
@@ -703,7 +784,7 @@ func BuildSanitizedLessonPrepClassContext(
 	if analytics == nil {
 		return nil, nil
 	}
-	if len(analytics.WeakNodes) == 0 && len(analytics.FrequentMistakes) == 0 && len(analytics.KnowledgeGroups) == 0 {
+	if len(analytics.WeakNodes) == 0 && len(analytics.FrequentMistakes) == 0 && len(analytics.KnowledgeGroups) == 0 && len(analytics.QAHotspots) == 0 {
 		return nil, nil
 	}
 	if maxWeakPoints <= 0 || maxWeakPoints > LessonPrepMaxWeakPoints {
@@ -796,7 +877,36 @@ func BuildSanitizedLessonPrepClassContext(
 		})
 	}
 
-	if len(weakPoints) == 0 && len(mistakes) == 0 {
+	// 2b. 收集脱敏后的班级高频答疑与教师置顶解答（再次执行花名册 PII 脱敏以防直接构造输入泄漏姓名）。
+	qaHotspots := make([]ai.ClassLearningQAHotspot, 0, LessonPrepMaxQAHotspots)
+	for _, h := range analytics.QAHotspots {
+		if len(qaHotspots) >= LessonPrepMaxQAHotspots {
+			break
+		}
+		clean := sanitizeClassPromptTextWithPII(h.Summary, pii)
+		clean = textutil.SanitizeControlChars(textutil.EscapeUntrustedDelimiterTags(clean))
+		if clean == "" {
+			continue
+		}
+		kind := h.Kind
+		if kind == "" {
+			if h.IsPinned {
+				kind = "pinned_answer"
+			} else {
+				kind = "frequent_question"
+			}
+		}
+		qaHotspots = append(qaHotspots, ai.ClassLearningQAHotspot{
+			Kind:       kind,
+			TargetType: h.TargetType,
+			Summary:    textutil.TruncateRunesWithEllipsis(clean, 140),
+			ReplyCount: h.ReplyCount,
+			IsPinned:   h.IsPinned,
+			IsResolved: h.IsResolved,
+		})
+	}
+
+	if len(weakPoints) == 0 && len(mistakes) == 0 && len(qaHotspots) == 0 {
 		return nil, nil
 	}
 
@@ -862,6 +972,30 @@ func BuildSanitizedLessonPrepClassContext(
 		}
 	}
 
+	includedQAHotspots := make([]ai.ClassLearningQAHotspot, 0, len(qaHotspots))
+	if len(qaHotspots) > 0 && utf8.RuneCountInString(sb.String()) < maxRunes-24 {
+		if appendBounded("【班级高频答疑与教师置顶精华】") {
+			for idx, h := range qaHotspots {
+				tag := "高频提问"
+				if h.Kind == "pinned_answer" || h.IsPinned {
+					tag = "教师置顶解答"
+				}
+				replySuffix := ""
+				if h.ReplyCount > 0 {
+					replySuffix = fmt.Sprintf("（%d条讨论）", h.ReplyCount)
+				}
+				line := fmt.Sprintf("%d. [%s]%s %s", idx+1, tag, replySuffix, h.Summary)
+				if !appendBounded(line) {
+					if utf8.RuneCountInString(sb.String()) > 0 {
+						includedQAHotspots = append(includedQAHotspots, h)
+					}
+					break
+				}
+				includedQAHotspots = append(includedQAHotspots, h)
+			}
+		}
+	}
+
 	promptText := textutil.TruncateRunesWithEllipsis(sb.String(), maxRunes)
 	if strings.TrimSpace(promptText) == "" {
 		return nil, nil
@@ -873,6 +1007,7 @@ func BuildSanitizedLessonPrepClassContext(
 		AffectedStudents:        analytics.AffectedStudents,
 		WeakPoints:              weakPoints,
 		FrequentMistakes:        includedMistakes,
+		QAHotspots:              includedQAHotspots,
 		PromptText:              promptText,
 	}
 	summary := &ai.ClassLearningContextSummary{
@@ -881,6 +1016,7 @@ func BuildSanitizedLessonPrepClassContext(
 		AffectedStudents:        analytics.AffectedStudents,
 		WeakPointNames:          weakNames,
 		FrequentMistakeCount:    len(includedMistakes),
+		QAHotspotCount:          len(includedQAHotspots),
 		InjectedRuneCount:       utf8.RuneCountInString(promptText),
 	}
 	return ctxObj, summary

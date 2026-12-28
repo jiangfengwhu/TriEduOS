@@ -10,6 +10,7 @@ import {
   Globe,
   GraduationCap,
   Megaphone,
+  MessageSquare,
   Moon,
   SlidersHorizontal,
   Sparkles,
@@ -53,6 +54,7 @@ export const SEARCH_ENTITY_META: Record<
   lesson_plan: { heading: "教案与备课", badge: "教案" },
   mistake: { heading: "错题记录", badge: "错题" },
   course: { heading: "课程目录", badge: "课程" },
+  class_qa: { heading: "班级答疑精华", badge: "答疑" },
 };
 
 export function getCommandPaletteCopy(role: WorkspaceRole): {
@@ -101,6 +103,8 @@ function renderSearchEntityIcon(entityType: GlobalSearchEntityType) {
       return <BookMarked className="size-4 shrink-0 text-red" aria-hidden="true" />;
     case "course":
       return <GraduationCap className="size-4 shrink-0 text-green" aria-hidden="true" />;
+    case "class_qa":
+      return <MessageSquare className="size-4 shrink-0 text-ink-you" aria-hidden="true" />;
   }
 }
 

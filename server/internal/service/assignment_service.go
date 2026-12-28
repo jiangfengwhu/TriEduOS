@@ -46,20 +46,29 @@ type cloneAssignmentHooks struct {
 }
 
 type AssignmentService struct {
-	repo               *repository.AssignmentRepository
-	classRepo          *repository.ClassRepository
-	commRepo           *repository.CommunicationRepository
-	ttRepo             *repository.TimetableRepository
-	store              storage.Store
-	auditSvc           *AuditService
-	mistakeIngestor    MistakeIngestor
-	attachmentFinder   attachmentBindingFinder
-	hubHooks           *studentHubHooks
-	cloneHooks         *cloneAssignmentHooks
-	autoRemindTxRunner func(ctx context.Context, fn func(tx repository.AutoRemindTx) error) error
-	bgWg               sync.WaitGroup
-	recorderMu         sync.RWMutex
-	errorRecorder      observability.ErrorRecorder
+	repo                  *repository.AssignmentRepository
+	classRepo             *repository.ClassRepository
+	commRepo              *repository.CommunicationRepository
+	ttRepo                *repository.TimetableRepository
+	store                 storage.Store
+	auditSvc              *AuditService
+	mistakeIngestor       MistakeIngestor
+	voiceTranscriptionSvc *VoiceTranscriptionService
+	attachmentFinder      attachmentBindingFinder
+	hubHooks              *studentHubHooks
+	cloneHooks            *cloneAssignmentHooks
+	autoRemindTxRunner    func(ctx context.Context, fn func(tx repository.AutoRemindTx) error) error
+	bgWg                  sync.WaitGroup
+	recorderMu            sync.RWMutex
+	errorRecorder         observability.ErrorRecorder
+}
+
+// SetVoiceTranscriptionService attaches an optional asynchronous voice transcription service.
+func (s *AssignmentService) SetVoiceTranscriptionService(svc *VoiceTranscriptionService) {
+	if s == nil {
+		return
+	}
+	s.voiceTranscriptionSvc = svc
 }
 
 // SetTimetableRepository attaches an optional TimetableRepository for timetable override lookups.
@@ -2544,6 +2553,10 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		}
 	}
 
+	voiceChanged := nextVoiceKey != nil && (prevVoiceKey == nil || strings.TrimSpace(*prevVoiceKey) != strings.TrimSpace(*nextVoiceKey))
+	voiceCleared := nextVoiceKey == nil && prevVoiceKey != nil
+	resetVoiceTranscript := voiceChanged || voiceCleared
+
 	if err := repository.WithTxInternal(
 		ctx,
 		s.repo.Pool(),
@@ -2560,6 +2573,10 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 				     voice_feedback_key = $5,
 				     voice_feedback_mime = $6,
 				     voice_feedback_duration_sec = $7,
+				     voice_feedback_transcript = CASE WHEN $13 THEN NULL ELSE voice_feedback_transcript END,
+				     voice_feedback_transcript_status = CASE WHEN $13 THEN 'none' ELSE voice_feedback_transcript_status END,
+				     voice_feedback_transcript_error = CASE WHEN $13 THEN NULL ELSE voice_feedback_transcript_error END,
+				     voice_feedback_transcribed_at = CASE WHEN $13 THEN NULL ELSE voice_feedback_transcribed_at END,
 				     status = 'graded',
 				     graded_at = $8,
 				     grade_release_status = $9,
@@ -2568,7 +2585,7 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 				 WHERE id = $12`,
 				finalScore, fbPtr, rubJSON, qScoresJSON,
 				nextVoiceKey, nextVoiceMime, nextVoiceDuration,
-				now, nextReleaseStatus, nextReleasedAt, nextReleasedBy, submissionID,
+				now, nextReleaseStatus, nextReleasedAt, nextReleasedBy, submissionID, resetVoiceTranscript,
 			); err != nil {
 				return apierror.Internal("Failed to grade submission")
 			}
@@ -2634,6 +2651,24 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		},
 	); err != nil {
 		return nil, err
+	}
+
+	// 异步触发语音评语转写（不阻塞批改提交，且自动执行未成年人安全护栏与 PII 脱敏）
+	if s.voiceTranscriptionSvc != nil && voiceChanged && nextVoiceKey != nil {
+		targetSchoolID := studentSchoolID
+		if targetSchoolID == "" {
+			targetSchoolID = teacher.SchoolID
+		}
+		s.voiceTranscriptionSvc.EnqueueSubmissionVoiceFeedback(
+			ctx,
+			teacher,
+			submissionID,
+			targetSchoolID,
+			classID,
+			studentID,
+			*nextVoiceKey,
+			derefStr(nextVoiceMime),
+		)
 	}
 
 	// 仅当成绩正式放分（released）时，触发 BKT 写回、错题自动入库以及学生与家长成绩通知；

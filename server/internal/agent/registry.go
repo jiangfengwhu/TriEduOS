@@ -379,9 +379,17 @@ func NewDefaultToolRegistry() *ToolRegistry {
 	return reg
 }
 
-// enrichToolArgsFromContext fills missing context-backed defaults (e.g. classId, studentId)
-// from the structured AgentContextPayload without mutating the original map. All populated values
-// still pass strict JSON Schema validation and RBAC/multi-tenant Guard checks.
+// enrichToolArgsFromContext fills missing context-backed defaults (e.g. classId, studentId,
+// lessonPlanId, mistakeId, announcementId, commentId, assignmentId, textbookId) from the
+// structured AgentContextPayload without mutating the original map.
+//
+// Resolution priority:
+//  1. Model explicit arguments (never overwritten).
+//  2. @-referenced entities in agentCtx.Entities (manualAttached entities take precedence).
+//  3. Current page fallback (agentCtx.ClassID / agentCtx.StudentID), strictly suppressed when
+//     a cross-class @ reference is present so current-page classId is never silently leaked.
+//
+// All populated values still pass strict JSON Schema validation and RBAC/multi-tenant Guard checks.
 func enrichToolArgsFromContext(
 	tool *ToolDefinition,
 	rawArgs any,
@@ -400,42 +408,187 @@ func enrichToolArgsFromContext(
 		return rawArgs
 	}
 
-	cloned := make(map[string]any, len(src)+2)
+	cloned := make(map[string]any, len(src)+4)
 	maps.Copy(cloned, src)
 
-	if _, hasProp := tool.InputSchema.Properties["classId"]; hasProp {
-		if strArg(cloned, "classId") == "" {
-			if cid := strings.TrimSpace(agentCtx.ClassID); cid != "" {
-				cloned["classId"] = cid
+	// Order entities so explicitly @-referenced (manualAttached == true) entities are consumed first.
+	orderedEntities := orderFocusedEntitiesByManualRef(agentCtx.Entities)
+	pageClassID := strings.TrimSpace(agentCtx.ClassID)
+	hasCrossClassRef := detectCrossClassEntityReference(orderedEntities, pageClassID)
+
+	// Step 2: Fill entity-ID properties from @-referenced / focused entities (when not explicitly provided).
+	fillFromEntityType := func(propName string, entityTypes ...string) bool {
+		if _, hasProp := tool.InputSchema.Properties[propName]; !hasProp {
+			return false
+		}
+		if strArg(cloned, propName) != "" {
+			return false
+		}
+		for _, ent := range orderedEntities {
+			et := strings.ToLower(strings.TrimSpace(ent.Type))
+			eid := strings.TrimSpace(ent.ID)
+			if eid == "" {
+				continue
+			}
+			for _, want := range entityTypes {
+				if et == want {
+					cloned[propName] = eid
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	fillFromEntityType("assignmentId", "assignment")
+	fillFromEntityType("lessonPlanId", "lesson_plan")
+	fillFromEntityType("mistakeId", "mistake")
+	fillFromEntityType("announcementId", "announcement")
+	fillFromEntityType("commentId", "class_qa")
+	fillFromEntityType("textbookId", "textbook")
+
+	// Handle studentId: explicit arg > @-referenced student entity > page StudentID,
+	// preserving strict student self-only and parent cross-child conflict guards.
+	if _, hasProp := tool.InputSchema.Properties["studentId"]; hasProp {
+		if strArg(cloned, "studentId") == "" {
+			pageStudentID := strings.TrimSpace(agentCtx.StudentID)
+			parentConflict := hasParentStudentMismatch(user, pageStudentID, orderedEntities)
+			if !parentConflict {
+				candidateStudentID := ""
+				// Prefer @-referenced / focused student entity first.
+				for _, ent := range orderedEntities {
+					if strings.EqualFold(strings.TrimSpace(ent.Type), "student") {
+						if eid := strings.TrimSpace(ent.ID); eid != "" {
+							candidateStudentID = eid
+							break
+						}
+					}
+				}
+				// Fallback to page-level StudentID.
+				if candidateStudentID == "" {
+					candidateStudentID = pageStudentID
+				}
+				if candidateStudentID != "" {
+					allowFill := true
+					if user != nil && user.Role == "student" && candidateStudentID != user.ID {
+						allowFill = false
+					}
+					if allowFill {
+						cloned["studentId"] = candidateStudentID
+					}
+				}
 			}
 		}
 	}
 
-	if _, hasProp := tool.InputSchema.Properties["studentId"]; hasProp {
-		if strArg(cloned, "studentId") == "" {
-			if sid := strings.TrimSpace(agentCtx.StudentID); sid != "" {
-				allowFill := true
-				if user != nil && user.Role == "student" && sid != user.ID {
-					allowFill = false
-				}
-				if allowFill && user != nil && user.Role == "parent" {
-					for _, ent := range agentCtx.Entities {
-						if strings.EqualFold(strings.TrimSpace(ent.Type), "student") {
-							if eid := strings.TrimSpace(ent.ID); eid != "" && eid != sid {
-								allowFill = false
-								break
-							}
-						}
-					}
-				}
-				if allowFill {
-					cloned["studentId"] = sid
-				}
+	// Handle classId: explicit arg > @-referenced class entity (or entity metadata classId) > page ClassID.
+	// When a cross-class @ reference is detected, NEVER silently fall back to current page ClassID.
+	if _, hasProp := tool.InputSchema.Properties["classId"]; hasProp {
+		if strArg(cloned, "classId") == "" {
+			if entityClassID := resolveClassIDFromEntities(orderedEntities); entityClassID != "" {
+				cloned["classId"] = entityClassID
+			} else if !hasCrossClassRef && pageClassID != "" {
+				cloned["classId"] = pageClassID
 			}
 		}
 	}
 
 	return cloned
+}
+
+func isManualAttachedFocusedEntity(ent ai.AgentFocusedEntity) bool {
+	if len(ent.Metadata) == 0 {
+		return false
+	}
+	b, ok := ent.Metadata["manualAttached"].(bool)
+	return ok && b
+}
+
+func orderFocusedEntitiesByManualRef(entities []ai.AgentFocusedEntity) []ai.AgentFocusedEntity {
+	if len(entities) <= 1 {
+		return entities
+	}
+	ordered := make([]ai.AgentFocusedEntity, 0, len(entities))
+	for _, ent := range entities {
+		if isManualAttachedFocusedEntity(ent) {
+			ordered = append(ordered, ent)
+		}
+	}
+	for _, ent := range entities {
+		if !isManualAttachedFocusedEntity(ent) {
+			ordered = append(ordered, ent)
+		}
+	}
+	return ordered
+}
+
+func entityMetadataClassID(ent ai.AgentFocusedEntity) string {
+	if len(ent.Metadata) == 0 {
+		return ""
+	}
+	if s, ok := ent.Metadata["classId"].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func resolveClassIDFromEntities(orderedEntities []ai.AgentFocusedEntity) string {
+	for _, ent := range orderedEntities {
+		if strings.EqualFold(strings.TrimSpace(ent.Type), "class") {
+			if eid := strings.TrimSpace(ent.ID); eid != "" {
+				return eid
+			}
+		}
+	}
+	for _, ent := range orderedEntities {
+		if cid := entityMetadataClassID(ent); cid != "" {
+			return cid
+		}
+	}
+	return ""
+}
+
+func detectCrossClassEntityReference(orderedEntities []ai.AgentFocusedEntity, pageClassID string) bool {
+	if len(orderedEntities) == 0 || pageClassID == "" {
+		return false
+	}
+	for _, ent := range orderedEntities {
+		et := strings.ToLower(strings.TrimSpace(ent.Type))
+		eid := strings.TrimSpace(ent.ID)
+		metaClassID := entityMetadataClassID(ent)
+
+		// Explicit class entity pointing to a different class.
+		if et == "class" && eid != "" && eid != pageClassID {
+			return true
+		}
+		// Any entity declaring ownership of a different class.
+		if metaClassID != "" && metaClassID != pageClassID {
+			return true
+		}
+		// Any manually @-attached cross-page entity (student, lesson_plan, mistake, announcement,
+		// assignment, class_qa) without an explicit matching classId must not inherit current page classId.
+		if isManualAttachedFocusedEntity(ent) && metaClassID == "" {
+			switch et {
+			case "student", "lesson_plan", "mistake", "announcement", "assignment", "class_qa":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasParentStudentMismatch(user *auth.AuthUser, pageStudentID string, entities []ai.AgentFocusedEntity) bool {
+	if user == nil || user.Role != "parent" || pageStudentID == "" {
+		return false
+	}
+	for _, ent := range entities {
+		if strings.EqualFold(strings.TrimSpace(ent.Type), "student") {
+			if eid := strings.TrimSpace(ent.ID); eid != "" && eid != pageStudentID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // -------------------- Shared Helpers --------------------

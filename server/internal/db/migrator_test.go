@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	expectedMigrationCount = 78
-	latestMigrationFile    = "0078_substitute_handover_pack.sql"
+	expectedMigrationCount = 79
+	latestMigrationFile    = "0079_voice_feedback_transcripts.sql"
 )
 
 var forbiddenSQLitePatterns = []struct {
@@ -364,6 +364,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"uq_user_identities_provider_subject",
 		"idx_user_identities_user_id",
 		"idx_timetable_overrides_substitute_lookup",
+		"idx_submissions_voice_transcript_status",
+		"idx_home_school_messages_audio_transcript_status",
 	}
 	for _, idxName := range requiredIndexes {
 		var exists bool
@@ -400,7 +402,7 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 			t.Fatalf("expected redundant index %q to be dropped in schema %s (exists=%v, err=%v)", droppedIdx, schemaName, exists, err)
 		}
 	}
-	for _, migFile := range []string{"0032_hub_progress_composite_indexes.sql", "0033_observability_school_isolation.sql", "0034_teacher_message_batches.sql", "0035_school_ai_settings.sql", "0036_class_pre_invites_and_parent_link_reuse.sql", "0037_assignment_targeting_and_deadline_policy.sql", "0038_global_search_trgm_indexes.sql", "0039_period_attendance_timetable_overrides_behavior.sql", "0040_pep_grade9_textbooks_and_reader.sql", "0041_class_collaborators_and_lifecycle.sql", "0042_multimodal_chat_attachments.sql", "0043_parent_weekly_checklist.sql", "0044_ai_metering_cost_and_token_details.sql", "0045_user_textbook_shelf.sql", "0047_observability_group_triage_and_event_id_index.sql", "0048_ai_guardrail_events.sql", "0049_student_mistakes_auto_ingest.sql", "0050_quiz_policy_regrade_draft.sql", "0051_grade9_textbook_kg_rag_and_deeplink.sql", "0052_class_mistakes_analytics_index.sql", "0053_gradebook_ledger_excused_drop_lowest.sql", "0054_k12_unclaimed_roster_and_student_no.sql", "0057_agent_pending_action_workspace_target.sql", "0058_parent_encouragements.sql", "0059_agent_workflows.sql", "0060_knowledge_nodes_indexes.sql", "0061_agent_workflows_governance.sql", "0062_lower_email_functional_indexes.sql", "0063_bkt_fsrs_integrity_and_pagination.sql", "0064_observability_indexes_and_cleanup_tuning.sql", "0065_ai_governance_shared_state.sql", "0066_student_claim_codes.sql", "0067_school_plans_and_quota_requests.sql", "0068_school_custom_textbooks_and_k12_catalog.sql", "0069_ai_custom_instructions_and_prompts.sql", "0070_school_onboarding_and_teacher_invites.sql", "0071_class_comments.sql", "0072_paper_scan_and_print_worksheets.sql", "0073_voice_feedback_and_audio_support.sql", "0074_session_metadata_and_oauth_identities.sql", "0075_paper_scan_processing_status.sql", "0076_ai_governance_daily_reservations_expires_idx.sql", "0077_tutor_message_result_cards.sql", "0078_substitute_handover_pack.sql"} {
+	for _, migFile := range []string{"0032_hub_progress_composite_indexes.sql", "0033_observability_school_isolation.sql", "0034_teacher_message_batches.sql", "0035_school_ai_settings.sql", "0036_class_pre_invites_and_parent_link_reuse.sql", "0037_assignment_targeting_and_deadline_policy.sql", "0038_global_search_trgm_indexes.sql", "0039_period_attendance_timetable_overrides_behavior.sql", "0040_pep_grade9_textbooks_and_reader.sql", "0041_class_collaborators_and_lifecycle.sql", "0042_multimodal_chat_attachments.sql", "0043_parent_weekly_checklist.sql", "0044_ai_metering_cost_and_token_details.sql", "0045_user_textbook_shelf.sql", "0047_observability_group_triage_and_event_id_index.sql", "0048_ai_guardrail_events.sql", "0049_student_mistakes_auto_ingest.sql", "0050_quiz_policy_regrade_draft.sql", "0051_grade9_textbook_kg_rag_and_deeplink.sql", "0052_class_mistakes_analytics_index.sql", "0053_gradebook_ledger_excused_drop_lowest.sql", "0054_k12_unclaimed_roster_and_student_no.sql", "0057_agent_pending_action_workspace_target.sql", "0058_parent_encouragements.sql", "0059_agent_workflows.sql", "0060_knowledge_nodes_indexes.sql", "0061_agent_workflows_governance.sql", "0062_lower_email_functional_indexes.sql", "0063_bkt_fsrs_integrity_and_pagination.sql", "0064_observability_indexes_and_cleanup_tuning.sql", "0065_ai_governance_shared_state.sql", "0066_student_claim_codes.sql", "0067_school_plans_and_quota_requests.sql", "0068_school_custom_textbooks_and_k12_catalog.sql", "0069_ai_custom_instructions_and_prompts.sql", "0070_school_onboarding_and_teacher_invites.sql", "0071_class_comments.sql", "0072_paper_scan_and_print_worksheets.sql", "0073_voice_feedback_and_audio_support.sql", "0074_session_metadata_and_oauth_identities.sql", "0075_paper_scan_processing_status.sql", "0076_ai_governance_daily_reservations_expires_idx.sql", "0077_tutor_message_result_cards.sql", "0078_substitute_handover_pack.sql", "0079_voice_feedback_transcripts.sql"} {
 		rawMig, err := fs.ReadFile(embeddedmigrations.FS, migFile)
 		if err != nil {
 			t.Fatalf("read embedded %s migration: %v", migFile, err)
@@ -837,6 +839,35 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 			colName,
 		).Scan(&colExists); err != nil || !colExists {
 			t.Fatalf("expected timetable_date_overrides.%s column to exist after migration 0078 (exists=%v, err=%v)", colName, colExists, err)
+		}
+	}
+
+	// Verify 0079 added voice transcript columns to submissions and home_school_messages.
+	for _, tc := range []struct {
+		table string
+		col   string
+	}{
+		{"submissions", "voice_feedback_transcript"},
+		{"submissions", "voice_feedback_transcript_status"},
+		{"submissions", "voice_feedback_transcript_error"},
+		{"submissions", "voice_feedback_transcribed_at"},
+		{"home_school_messages", "audio_transcript"},
+		{"home_school_messages", "audio_transcript_status"},
+		{"home_school_messages", "audio_transcript_error"},
+		{"home_school_messages", "audio_transcribed_at"},
+	} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = $2 AND column_name = $3
+			)`,
+			schemaName,
+			tc.table,
+			tc.col,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected %s.%s column to exist after migration 0079 (exists=%v, err=%v)", tc.table, tc.col, colExists, err)
 		}
 	}
 

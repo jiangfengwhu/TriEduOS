@@ -22,6 +22,7 @@ func TimetableAnnouncementTools() []*ToolDefinition {
 		listTimetableOverridesTool(),
 		createTimetableDateOverrideTool(),
 		getChildTimetableOverridesTool(),
+		getAnnouncementDetailTool(),
 		acknowledgeParentAnnouncementTool(),
 		listPendingLeavesAndAnnouncementsTool(),
 		publishAnnouncementTool(),
@@ -1384,6 +1385,153 @@ func createTimetableDateOverrideTool() *ToolDefinition {
 				},
 				Items: []ResultCardItem{mapTimetableOverrideToCardItem(*created)},
 				Data:  map[string]any{"override": created},
+			}, nil
+		},
+	}
+}
+
+func getAnnouncementDetailTool() *ToolDefinition {
+	loadAuthorizedAnnouncement := func(ctx context.Context, execCtx *ToolExecutionContext, annID string) (*repository.AnnouncementRecord, error) {
+		if execCtx == nil || execCtx.Services == nil || execCtx.Services.Pool == nil {
+			return nil, NewGuardError(http.StatusServiceUnavailable, "DB_UNAVAILABLE", "Database pool is not available")
+		}
+		commRepo := repository.NewCommunicationRepository(execCtx.Services.Pool)
+		rec, err := commRepo.GetAnnouncementByID(ctx, annID)
+		if err != nil {
+			return nil, err
+		}
+		if err := AssertSameSchool(execCtx.User, rec.SchoolID, fmt.Sprintf("announcement %q", annID)); err != nil {
+			return nil, err
+		}
+		classID := ""
+		if rec.ClassID != nil {
+			classID = strings.TrimSpace(*rec.ClassID)
+		}
+		switch execCtx.User.Role {
+		case "admin":
+			return rec, nil
+		case "teacher":
+			if rec.AuthorUserID == execCtx.User.ID || classID == "" {
+				return rec, nil
+			}
+			if err := AssertCanReadClass(ctx, execCtx, classID); err != nil {
+				return nil, err
+			}
+			return rec, nil
+		case "student":
+			if rec.Audience != "all" && rec.Audience != "students" {
+				return nil, NewGuardError(http.StatusForbidden, "FORBIDDEN", "该公告不对学生受众开放", map[string]any{"announcementId": annID})
+			}
+			if classID != "" {
+				if err := AssertStudentEnrolledInClass(ctx, execCtx, classID, execCtx.User.ID); err != nil {
+					return nil, err
+				}
+			}
+			return rec, nil
+		case "parent":
+			if rec.Audience != "all" && rec.Audience != "parents" {
+				return nil, NewGuardError(http.StatusForbidden, "FORBIDDEN", "该公告不对家长受众开放", map[string]any{"announcementId": annID})
+			}
+			if classID != "" {
+				if err := AssertCanReadClass(ctx, execCtx, classID); err != nil {
+					return nil, err
+				}
+			}
+			return rec, nil
+		default:
+			return nil, NewGuardError(http.StatusForbidden, "FORBIDDEN", "无权查看该公告详情")
+		}
+	}
+
+	return &ToolDefinition{
+		Name:         "get_announcement_detail",
+		Description:  "按公告 ID 读取公告完整标题、正文、受众、优先级与发布时间，严格校验学校、受众与班级权限。",
+		Category:     CategoryTimetableAnnouncement,
+		AllowedRoles: []string{"teacher", "student", "parent", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"announcementId"},
+			Properties: map[string]*JSONSchema{
+				"announcementId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "目标公告 ID"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			_, err := loadAuthorizedAnnouncement(ctx, execCtx, strArg(args, "announcementId"))
+			return err
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			annID := strArg(args, "announcementId")
+			rec, err := loadAuthorizedAnnouncement(ctx, execCtx, annID)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			title := strings.TrimSpace(rec.TitleZh)
+			body := strings.TrimSpace(rec.BodyZh)
+			if execCtx.Locale == "en" {
+				if strings.TrimSpace(rec.TitleEn) != "" {
+					title = strings.TrimSpace(rec.TitleEn)
+				}
+				if strings.TrimSpace(rec.BodyEn) != "" {
+					body = strings.TrimSpace(rec.BodyEn)
+				}
+			}
+			if title == "" {
+				title = strings.TrimSpace(rec.TitleEn)
+			}
+			if body == "" {
+				body = strings.TrimSpace(rec.BodyEn)
+			}
+
+			classIDStr := ""
+			if rec.ClassID != nil {
+				classIDStr = strings.TrimSpace(*rec.ClassID)
+			}
+
+			return ToolHandlerResult{
+				CardType: "announcement",
+				Title:    fmt.Sprintf("公告详情：%s", title),
+				Summary:  fmt.Sprintf("公告《%s》（受众：%s · 优先级：%s · 发布时间：%s）。", title, rec.Audience, rec.Priority, repository.FormatISO(rec.PublishedAt)),
+				Metrics: []ResultCardMetric{
+					{Label: "受众", Value: rec.Audience},
+					{Label: "优先级", Value: rec.Priority},
+					{Label: "置顶", Value: rec.IsPinned > 0},
+				},
+				Items: []ResultCardItem{{
+					ID:       rec.ID,
+					Title:    title,
+					Subtitle: textutil.TruncateRunes(body, 200),
+					Badge:    rec.Priority,
+					Meta: map[string]any{
+						"audience":    rec.Audience,
+						"classId":     classIDStr,
+						"publishedAt": repository.FormatISO(rec.PublishedAt),
+					},
+				}},
+				Data: map[string]any{
+					"id":          rec.ID,
+					"titleZh":     rec.TitleZh,
+					"titleEn":     rec.TitleEn,
+					"bodyZh":      rec.BodyZh,
+					"bodyEn":      rec.BodyEn,
+					"audience":    rec.Audience,
+					"priority":    rec.Priority,
+					"isPinned":    rec.IsPinned > 0,
+					"classId":     classIDStr,
+					"publishedAt": repository.FormatISO(rec.PublishedAt),
+				},
+				Citations: []CitationItem{{
+					EntityType: "announcement",
+					EntityID:   rec.ID,
+					Label:      title,
+					Sublabel:   fmt.Sprintf("受众：%s · %s", rec.Audience, rec.Priority),
+					Snippet:    textutil.TruncateRunes(body, 120),
+					TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "announcement"),
+					ClassID:    classIDStr,
+					ToolName:   "get_announcement_detail",
+				}},
 			}, nil
 		},
 	}

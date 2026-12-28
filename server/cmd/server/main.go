@@ -101,6 +101,7 @@ func main() {
 	var assignmentService *service.AssignmentService
 	var recycleBinService *service.RecycleBinService
 	var paperScanService *service.PaperScanService
+	var voiceTranscriptionService *service.VoiceTranscriptionService
 	var governanceStore *middleware.PostgresGovernanceStore
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
@@ -128,6 +129,9 @@ func main() {
 		},
 		OnPaperScanReady: func(ps *service.PaperScanService) {
 			paperScanService = ps
+		},
+		OnVoiceTranscriptionReady: func(vt *service.VoiceTranscriptionService) {
+			voiceTranscriptionService = vt
 		},
 	})
 
@@ -204,6 +208,13 @@ func main() {
 			logger.Error("paper scan service graceful shutdown failed", slog.String("error", err.Error()))
 		}
 		psCancel()
+	}
+	if voiceTranscriptionService != nil {
+		vtCtx, vtCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := voiceTranscriptionService.Shutdown(vtCtx); err != nil {
+			logger.Error("voice transcription service graceful shutdown failed", slog.String("error", err.Error()))
+		}
+		vtCancel()
 	}
 	if recycleBinService != nil {
 		rbCtx, rbCancel := context.WithTimeout(context.Background(), 3*time.Second)

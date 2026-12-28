@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
@@ -20,6 +22,7 @@ func StudentLearningTools() []*ToolDefinition {
 	return []*ToolDefinition{
 		getStudentLearningHubTool(),
 		listDueMistakesTool(),
+		getMistakeDetailTool(),
 		scheduleMistakeReviewTool(),
 		startOrResumeSocraticTutorTool(),
 		generateWeakPointPracticeTool(),
@@ -620,6 +623,167 @@ func addStudentMistakeTool() *ToolDefinition {
 					Payload: map[string]any{"tab": "mistakes", "mistakeId": id},
 				}},
 				Data: created,
+			}, nil
+		},
+	}
+}
+
+func getMistakeDetailTool() *ToolDefinition {
+	loadAuthorizedMistake := func(ctx context.Context, execCtx *ToolExecutionContext, mistakeID string) (*repository.MistakeRow, error) {
+		if execCtx == nil || execCtx.Services == nil || execCtx.Services.Pool == nil {
+			return nil, NewGuardError(http.StatusServiceUnavailable, "DB_UNAVAILABLE", "Database pool is not available")
+		}
+		mistakeRepo := repository.NewMistakeRepository(execCtx.Services.Pool)
+		row, err := mistakeRepo.GetMistakeByID(ctx, mistakeID)
+		if err != nil {
+			return nil, err
+		}
+		if err := AssertSameSchool(execCtx.User, row.SchoolID, fmt.Sprintf("mistake %q", mistakeID)); err != nil {
+			return nil, err
+		}
+		switch execCtx.User.Role {
+		case "admin":
+			return row, nil
+		case "student":
+			if row.StudentUserID != execCtx.User.ID {
+				return nil, NewGuardError(http.StatusForbidden, "FORBIDDEN", "学生仅可查看本人的错题详情", map[string]any{"mistakeId": mistakeID})
+			}
+			return row, nil
+		case "parent":
+			if err := AssertParentLinkedToChild(ctx, execCtx, row.StudentUserID); err != nil {
+				return nil, err
+			}
+			return row, nil
+		case "teacher":
+			allowed, err := repository.NewClassAccessScope(execCtx.Services.Pool).IsTeacherOfStudentInSchool(
+				ctx,
+				execCtx.User.SchoolID,
+				execCtx.User.ID,
+				row.StudentUserID,
+			)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				return nil, NewGuardError(http.StatusForbidden, "FORBIDDEN", "您仅可查看所任教班级学生的错题详情", map[string]any{"mistakeId": mistakeID})
+			}
+			return row, nil
+		default:
+			return nil, NewGuardError(http.StatusForbidden, "FORBIDDEN", "无权查看该错题详情")
+		}
+	}
+
+	return &ToolDefinition{
+		Name:         "get_mistake_detail",
+		Description:  "按错题 ID 读取错题完整详情（学科、知识点、题干、错因、掌握状态与关联教材章节），严格校验多租户与角色归属。",
+		Category:     CategoryStudentLearning,
+		AllowedRoles: []string{"student", "parent", "teacher", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"mistakeId"},
+			Properties: map[string]*JSONSchema{
+				"mistakeId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "目标错题 ID"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			_, err := loadAuthorizedMistake(ctx, execCtx, strArg(args, "mistakeId"))
+			return err
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			mistakeID := strArg(args, "mistakeId")
+			row, err := loadAuthorizedMistake(ctx, execCtx, mistakeID)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			classIDStr := ""
+			if row.ClassID != nil {
+				classIDStr = strings.TrimSpace(*row.ClassID)
+			}
+			tbIDStr := ""
+			if row.TextbookID != nil {
+				tbIDStr = strings.TrimSpace(*row.TextbookID)
+			}
+			chIDStr := ""
+			if row.ChapterID != nil {
+				chIDStr = strings.TrimSpace(*row.ChapterID)
+			}
+			asgIDStr := ""
+			if row.AssignmentID != nil {
+				asgIDStr = strings.TrimSpace(*row.AssignmentID)
+			}
+
+			lbl := fallbackText(row.KnowledgePoint, textutil.TruncateRunes(row.QuestionText, 30))
+			items := []ResultCardItem{
+				{
+					ID:       row.ID,
+					Title:    fmt.Sprintf("[%s] %s", row.Subject, lbl),
+					Subtitle: textutil.TruncateRunes(row.QuestionText, 180),
+					Badge:    row.MasteryStatus,
+					Meta: map[string]any{
+						"difficulty":    row.Difficulty,
+						"practiceCount": row.PracticeCount,
+						"errorReason":   row.ErrorReason,
+					},
+				},
+			}
+			if strings.TrimSpace(row.ErrorReason) != "" {
+				items = append(items, ResultCardItem{
+					ID:       row.ID + "_reason",
+					Title:    "错因分析",
+					Subtitle: textutil.TruncateRunes(strings.TrimSpace(row.ErrorReason), 180),
+				})
+			}
+
+			data := map[string]any{
+				"id":             row.ID,
+				"subject":        row.Subject,
+				"knowledgePoint": row.KnowledgePoint,
+				"questionText":   row.QuestionText,
+				"studentAnswer":  row.StudentAnswer,
+				"errorReason":    row.ErrorReason,
+				"difficulty":     row.Difficulty,
+				"masteryStatus":  row.MasteryStatus,
+				"notes":          row.Notes,
+				"practiceCount":  row.PracticeCount,
+				"classId":        classIDStr,
+				"studentId":      row.StudentUserID,
+				"textbookId":     tbIDStr,
+				"chapterId":      chIDStr,
+			}
+			// 仅向教师/管理员/家长或已掌握状态的错题提供参考答案，保护学生防泄题边界。
+			if execCtx.User.Role != "student" || row.MasteryStatus == "mastered" {
+				data["correctAnswer"] = row.CorrectAnswer
+			}
+
+			return ToolHandlerResult{
+				CardType: "mistake_detail",
+				Title:    fmt.Sprintf("错题详情：[%s] %s", row.Subject, lbl),
+				Summary:  fmt.Sprintf("学科 %s，知识点「%s」，当前掌握状态：%s，已复习 %d 次。", row.Subject, lbl, row.MasteryStatus, row.PracticeCount),
+				Metrics: []ResultCardMetric{
+					{Label: "学科", Value: row.Subject},
+					{Label: "掌握状态", Value: row.MasteryStatus},
+					{Label: "难度", Value: fallbackText(row.Difficulty, "medium")},
+					{Label: "复习次数", Value: row.PracticeCount, Unit: "次"},
+				},
+				Items: items,
+				Data:  data,
+				Citations: []CitationItem{{
+					EntityType:   "mistake",
+					EntityID:     row.ID,
+					Label:        fallbackText(lbl, row.ID),
+					Sublabel:     row.Subject,
+					Snippet:      textutil.TruncateRunes(row.QuestionText, 120),
+					TargetTab:    resolveCitationTargetTab(execCtx.User.Role, "mistake"),
+					ClassID:      classIDStr,
+					StudentID:    row.StudentUserID,
+					AssignmentID: asgIDStr,
+					TextbookID:   tbIDStr,
+					ChapterID:    chIDStr,
+					ToolName:     "get_mistake_detail",
+				}},
 			}, nil
 		},
 	}
