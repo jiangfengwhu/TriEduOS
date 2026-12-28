@@ -20,24 +20,29 @@ function collectFiles(dir: string, exts: string[]): string[] {
   return results;
 }
 
-describe("全局隐藏视觉滚动条与 Looseleaf 前端性能回归守卫", () => {
-  it("全局 looseleaf.css 包含跨浏览器隐藏滚动条规则且全站无显式恢复滚动条覆盖", () => {
+describe("纸墨风细滚动条与 Looseleaf 前端性能回归守卫", () => {
+  it("全局 looseleaf.css 提供纸墨风默认细滚动条，且仅在 .ll-scroll-cue-viewport 等自定义滚动提示容器内隐藏原生滚动条", () => {
     const css = readFileSync(resolve(CLIENT_DIR, "styles/looseleaf.css"), "utf8");
 
-    // Firefox / 标准 + 旧版 Edge/IE + WebKit/Chromium/Safari 跨浏览器规则
-    expect(css).toMatch(/scrollbar-width:\s*none;/);
-    expect(css).toMatch(/-ms-overflow-style:\s*none;/);
-    expect(css).toContain("::-webkit-scrollbar");
-    expect(css).toMatch(/display:\s*none;/);
-    expect(css).toMatch(/width:\s*0;/);
-    expect(css).toMatch(/height:\s*0;/);
+    // 默认细滚动条（兼容 Firefox / 标准与 WebKit/Chromium/Safari，适配明暗纸墨主题）
+    expect(css).toMatch(/scrollbar-width:\s*thin;/);
+    expect(css).toContain("scrollbar-color:");
+    expect(css).toContain("::-webkit-scrollbar-thumb");
+    expect(css).toContain("var(--ll-ink)");
 
-    // 禁止任何样式或组件重新开启 thin/auto 滚动条
+    // 显式自定义滚动提示视口仍隐藏原生滚动条
+    expect(css).toMatch(/\.ll-scroll-cue-viewport\s*\{[\s\S]*scrollbar-width:\s*none;/);
+    expect(css).toMatch(/\.ll-scroll-cue-viewport::-webkit-scrollbar\s*\{[\s\S]*display:\s*none;/);
+
+    // 确认不再全局强制隐藏所有元素的原生滚动条
+    expect(css).not.toMatch(/html,\s*body,\s*\*\s*\{[^}]*scrollbar-width:\s*none;/);
+
+    // 确认无非预期的大宽系统默认 auto 滚动条覆盖
     const sourceFiles = collectFiles(CLIENT_DIR, [".ts", ".tsx", ".css"]);
     const violations: string[] = [];
     const forbidden = [
-      /scrollbar-width:\s*(?:thin|auto)/i,
-      /\[scrollbar-width:(?:thin|auto)\]/i,
+      /scrollbar-width:\s*auto/i,
+      /\[scrollbar-width:auto\]/i,
     ];
 
     for (const file of sourceFiles) {

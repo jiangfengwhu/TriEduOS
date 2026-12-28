@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 
 import { useMergedRef } from "@/lib/ink/react";
 import { cn } from "@/lib/utils";
@@ -18,6 +18,7 @@ export interface ScrollCueState {
 export interface ScrollCueContainerProps extends React.ComponentProps<"div"> {
   direction?: ScrollCueDirection;
   showHorizontalHint?: boolean;
+  showScrollButtons?: boolean;
   hintLabel?: string;
   fadeSize?: number;
   viewportClassName?: string;
@@ -33,6 +34,26 @@ const EMPTY_STATE: ScrollCueState = {
   top: false,
   bottom: false,
 };
+
+function getElementChildren(parent: HTMLElement): Element[] {
+  const result: Element[] = [];
+  if (parent.children && typeof parent.children.length === "number") {
+    for (let i = 0; i < parent.children.length; i += 1) {
+      const child = parent.children[i];
+      if (child) result.push(child);
+    }
+    return result;
+  }
+  if (parent.childNodes) {
+    for (let i = 0; i < parent.childNodes.length; i += 1) {
+      const node = parent.childNodes[i];
+      if (node && node.nodeType === 1) {
+        result.push(node as unknown as Element);
+      }
+    }
+  }
+  return result;
+}
 
 function computeScrollCueState(
   el: HTMLElement,
@@ -63,6 +84,7 @@ function sameScrollState(a: ScrollCueState, b: ScrollCueState): boolean {
 function ScrollCueContainer({
   direction = "horizontal",
   showHorizontalHint = false,
+  showScrollButtons = true,
   hintLabel = "左右滑动查看更多",
   fadeSize = 24,
   className,
@@ -86,6 +108,20 @@ function ScrollCueContainer({
   const onChangeRef = React.useRef(onScrollStateChange);
   onChangeRef.current = onScrollStateChange;
 
+  const syncNow = React.useCallback(() => {
+    const el = internalViewportRef.current;
+    if (!el) return;
+    const next = computeScrollCueState(el, direction);
+    if (el.scrollLeft > EDGE_EPSILON) {
+      setHasScrolledHorizontal(true);
+    }
+    if (!sameScrollState(stateRef.current, next)) {
+      stateRef.current = next;
+      setCueState(next);
+      onChangeRef.current?.(next);
+    }
+  }, [direction]);
+
   React.useEffect(() => {
     const el = internalViewportRef.current;
     if (!el) return;
@@ -94,15 +130,7 @@ function ScrollCueContainer({
 
     const sync = () => {
       rafId = null;
-      const next = computeScrollCueState(el, direction);
-      if (el.scrollLeft > EDGE_EPSILON) {
-        setHasScrolledHorizontal(true);
-      }
-      if (!sameScrollState(stateRef.current, next)) {
-        stateRef.current = next;
-        setCueState(next);
-        onChangeRef.current?.(next);
-      }
+      syncNow();
     };
 
     const scheduleSync = () => {
@@ -117,27 +145,88 @@ function ScrollCueContainer({
     sync();
 
     el.addEventListener("scroll", scheduleSync, { passive: true });
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("resize", scheduleSync);
+    }
 
     let ro: ResizeObserver | null = null;
+    const observedChildren = new Set<Element>();
+
+    const syncObservedChildren = () => {
+      if (!ro) return;
+      const currentChildren = new Set<Element>(getElementChildren(el));
+      for (const child of observedChildren) {
+        if (!currentChildren.has(child)) {
+          ro.unobserve(child);
+          observedChildren.delete(child);
+        }
+      }
+      for (const child of currentChildren) {
+        if (!observedChildren.has(child)) {
+          ro.observe(child);
+          observedChildren.add(child);
+        }
+      }
+    };
+
     if (typeof ResizeObserver === "function") {
       ro = new ResizeObserver(scheduleSync);
       ro.observe(el);
-      const firstChild = el.firstElementChild;
-      if (firstChild) {
-        ro.observe(firstChild);
-      }
+      syncObservedChildren();
+    }
+
+    let mo: MutationObserver | null = null;
+    if (typeof MutationObserver === "function") {
+      mo = new MutationObserver(() => {
+        syncObservedChildren();
+        scheduleSync();
+      });
+      mo.observe(el, { childList: true, subtree: true });
     }
 
     return () => {
       el.removeEventListener("scroll", scheduleSync);
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("resize", scheduleSync);
+      }
+      if (mo) {
+        mo.disconnect();
+      }
       if (ro) {
         ro.disconnect();
       }
+      observedChildren.clear();
       if (rafId !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(rafId);
       }
     };
-  }, [direction]);
+  }, [direction, syncNow]);
+
+  // Re-evaluate overflow state when React children change (covers dynamic list updates even without MutationObserver)
+  React.useEffect(() => {
+    syncNow();
+  }, [children, syncNow]);
+
+  const handleHorizontalStep = React.useCallback(
+    (dir: "left" | "right") => {
+      const el = internalViewportRef.current;
+      if (!el) return;
+      const step = Math.max(160, Math.round(el.clientWidth * 0.72));
+      const delta = dir === "right" ? step : -step;
+      const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+      const nextScrollLeft = Math.max(
+        0,
+        Math.min(maxScrollLeft, el.scrollLeft + delta),
+      );
+      if (typeof el.scrollBy === "function") {
+        el.scrollBy({ left: delta, behavior: "smooth" });
+      } else {
+        el.scrollLeft = nextScrollLeft;
+        syncNow();
+      }
+    },
+    [syncNow],
+  );
 
   const overflowClass =
     direction === "horizontal"
@@ -146,13 +235,13 @@ function ScrollCueContainer({
         ? "overflow-y-auto overflow-x-hidden"
         : "overflow-auto";
 
+  const isHorizontalTrack = direction === "horizontal" || direction === "both";
   const hasXMask = cueState.left || cueState.right;
   const hasYMask = cueState.top || cueState.bottom;
-  const canShowHint =
-    showHorizontalHint &&
-    (direction === "horizontal" || direction === "both") &&
-    cueState.right;
+  const canShowHint = showHorizontalHint && isHorizontalTrack && cueState.right;
   const hintVisible = canShowHint && !hasScrolledHorizontal;
+  const showPrevButton = showScrollButtons && isHorizontalTrack && cueState.left;
+  const showNextButton = showScrollButtons && isHorizontalTrack && cueState.right;
 
   const fadeVars =
     fadeSize !== 24
@@ -192,14 +281,37 @@ function ScrollCueContainer({
         {children}
       </div>
 
-      {showHorizontalHint &&
-      (direction === "horizontal" || direction === "both") ? (
+      {showPrevButton ? (
+        <button
+          type="button"
+          data-slot="scroll-cue-prev"
+          aria-label="向左滚动查看更多"
+          onClick={() => handleHorizontalStep("left")}
+          className="absolute top-1/2 left-1.5 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
+        >
+          <ChevronLeft className="size-3.5" />
+        </button>
+      ) : null}
+
+      {showNextButton ? (
+        <button
+          type="button"
+          data-slot="scroll-cue-next"
+          aria-label="向右滚动查看更多"
+          onClick={() => handleHorizontalStep("right")}
+          className="absolute top-1/2 right-1.5 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
+        >
+          <ChevronRight className="size-3.5" />
+        </button>
+      ) : null}
+
+      {showHorizontalHint && isHorizontalTrack ? (
         <div
           aria-hidden="true"
           data-slot="scroll-cue-hint"
           data-visible={hintVisible ? "true" : "false"}
           className={cn(
-            "ll-scroll-cue-hint pointer-events-none absolute right-2 bottom-2 z-10 inline-flex select-none items-center gap-1 rounded-full border border-line-soft bg-paper/95 px-2.5 py-0.5 text-[11px] font-medium text-ink-soft shadow-xs",
+            "ll-scroll-cue-hint pointer-events-none absolute right-10 bottom-2 z-10 inline-flex select-none items-center gap-1 rounded-full border border-line-soft bg-paper/95 px-2.5 py-0.5 text-[11px] font-medium text-ink-soft shadow-xs",
             hintVisible ? "opacity-100" : "opacity-0",
           )}
         >
