@@ -25,6 +25,7 @@ import {
   fetchClassBehaviorSummary,
   listClassStudents,
 } from "@/api";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import {
   getSubjectTagLabel,
   partitionSubjectToolPluginsBySubject,
@@ -178,6 +179,16 @@ export function TeacherClassroomToolkit({
       void loadClassData(activeClass.id);
     }
   }, [activeClass?.id, loadClassData]);
+
+  useAgentWorkspaceRefresh(
+    ["behavior"],
+    () => {
+      if (activeClass?.id) {
+        void loadClassData(activeClass.id);
+      }
+    },
+    { enabled: Boolean(activeClass?.id) },
+  );
 
   useEffect(() => {
     if (!running) return;

@@ -42,6 +42,7 @@ import { Separator } from "@/components/ui/separator";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ParentSectionSkeleton } from "./shared";
+import type { PendingEntityFocus } from "@/lib/agent-store";
 
 export interface ParentTextbooksViewProps {
   activeChild: LinkedChildSummary;
@@ -51,6 +52,8 @@ export interface ParentTextbooksViewProps {
     nonce: number;
   } | null;
   onClearNotificationFocus?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
 }
 
 const FOCUS_HIGHLIGHT_DURATION_MS = 4500;
@@ -70,6 +73,8 @@ export function ParentTextbooksView({
   activeChild,
   notificationFocus,
   onClearNotificationFocus,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: ParentTextbooksViewProps) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -159,20 +164,26 @@ export function ParentTextbooksView({
     void loadChildTextbooks(activeChild.studentId);
   }, [activeChild.studentId, loadChildTextbooks]);
 
-  const openTextbookReadOnly = useCallback(async (book: TextbookSummary) => {
-    readerAbortRef.current?.abort();
-    chunkAbortRef.current?.abort();
-    const controller = new AbortController();
-    readerAbortRef.current = controller;
-    const seq = ++readerSeqRef.current;
+  const openTextbookReadOnly = useCallback(
+    async (book: TextbookSummary, options?: { initialPage?: number }) => {
+      readerAbortRef.current?.abort();
+      chunkAbortRef.current?.abort();
+      const controller = new AbortController();
+      readerAbortRef.current = controller;
+      const seq = ++readerSeqRef.current;
 
-    setActiveBook(book);
-    setReaderLoading(true);
-    setReaderError(null);
-    setChapters([]);
-    setDocDetail(null);
-    setPageChunkCache({});
-    setCurrentPage(1);
+      const requestedPage =
+        typeof options?.initialPage === "number" && options.initialPage > 0
+          ? Math.floor(options.initialPage)
+          : 1;
+
+      setActiveBook(book);
+      setReaderLoading(true);
+      setReaderError(null);
+      setChapters([]);
+      setDocDetail(null);
+      setPageChunkCache({});
+      setCurrentPage(requestedPage);
 
     try {
       const [detailRes, readerRes] = await Promise.allSettled([
@@ -202,7 +213,7 @@ export function ParentTextbooksView({
   }, []);
 
   const openTextbookById = useCallback(
-    async (textbookId: string) => {
+    async (textbookId: string, options?: { initialPage?: number }) => {
       readerAbortRef.current?.abort();
       chunkAbortRef.current?.abort();
       const controller = new AbortController();
@@ -214,7 +225,7 @@ export function ParentTextbooksView({
       try {
         const detail = await fetchTextbookDetail(textbookId, controller.signal);
         if (seq !== readerSeqRef.current || controller.signal.aborted) return;
-        await openTextbookReadOnly(detail.textbook);
+        await openTextbookReadOnly(detail.textbook, options);
       } catch (err) {
         if (isAbortError(err) || seq !== readerSeqRef.current) return;
         setReaderLoading(false);
@@ -253,6 +264,87 @@ export function ParentTextbooksView({
   }, [activeBook, currentPage, docDetail?.document?.id]);
 
   // 深链与 AI 引用聚焦：匹配孩子书架上的目标教材或直接打开只读教材详情
+  const lastConsumedFocusNonceRef = useRef<number | null>(null);
+  const pendingChapterIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!pendingEntityFocus || pendingEntityFocus.tab !== "textbooks") return;
+    const targetStudentId = (
+      pendingEntityFocus.childStudentId ||
+      pendingEntityFocus.studentId ||
+      ""
+    ).trim();
+    if (targetStudentId && targetStudentId !== activeChild.studentId) return;
+    if (loading || dataStudentId !== activeChild.studentId) return;
+    if (lastConsumedFocusNonceRef.current === pendingEntityFocus.nonce) return;
+    lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
+
+    const targetTextbookId = pendingEntityFocus.textbookId?.trim();
+    const targetChapterId = pendingEntityFocus.chapterId?.trim();
+    const targetPage =
+      typeof pendingEntityFocus.pageNumber === "number" && pendingEntityFocus.pageNumber > 0
+        ? Math.floor(pendingEntityFocus.pageNumber)
+        : undefined;
+
+    pendingChapterIdRef.current = targetPage ? null : (targetChapterId ?? null);
+
+    if (!targetTextbookId) {
+      if (targetPage && activeBook) {
+        setCurrentPage(targetPage);
+      }
+      onClearEntityFocus?.();
+      return;
+    }
+
+    if (activeBook?.id === targetTextbookId) {
+      if (targetPage) {
+        setCurrentPage(targetPage);
+      } else if (targetChapterId) {
+        const matchedChapter = flattenChapters(chapters).find((c) => c.id === targetChapterId);
+        if (matchedChapter?.startPage && matchedChapter.startPage > 0) {
+          setCurrentPage(matchedChapter.startPage);
+          pendingChapterIdRef.current = null;
+        }
+      }
+      onClearEntityFocus?.();
+      return;
+    }
+
+    const matched = shelfItems.find((item) => item.textbook.id === targetTextbookId);
+    if (matched) {
+      if (subjectTab !== "all" && matched.textbook.subjectZh !== subjectTab) {
+        setSubjectTab("all");
+      }
+      setHighlightedTextbookId(matched.textbook.id);
+      void openTextbookReadOnly(matched.textbook, { initialPage: targetPage });
+    } else {
+      void openTextbookById(targetTextbookId, { initialPage: targetPage });
+    }
+    onClearEntityFocus?.();
+  }, [
+    activeBook,
+    activeChild.studentId,
+    chapters,
+    dataStudentId,
+    loading,
+    onClearEntityFocus,
+    openTextbookById,
+    openTextbookReadOnly,
+    pendingEntityFocus,
+    shelfItems,
+    subjectTab,
+  ]);
+
+  useEffect(() => {
+    const pendingChapterId = pendingChapterIdRef.current;
+    if (!pendingChapterId || readerLoading || chapters.length === 0) return;
+    const matched = flattenChapters(chapters).find((c) => c.id === pendingChapterId);
+    pendingChapterIdRef.current = null;
+    if (matched?.startPage && matched.startPage > 0) {
+      setCurrentPage(matched.startPage);
+    }
+  }, [chapters, readerLoading]);
+
   useEffect(() => {
     const targetId = notificationFocus?.targetEntityId?.trim();
     if (!targetId) return;

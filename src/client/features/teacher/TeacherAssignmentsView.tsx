@@ -225,6 +225,8 @@ import {
   type TeacherViewAssistantContextInput,
 } from "./useTeacherViewAssistantContext";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
 export interface TeacherAssignmentsViewProps {
   classes: SchoolClassSummary[];
@@ -245,6 +247,10 @@ export interface TeacherAssignmentsViewProps {
   pendingAssignmentDraft?: LessonPlanToAssignmentDraft | null;
   onClearPendingAssignmentDraft?: () => void;
   onStartRemediationLesson?: (ctx: RemediationLessonContext) => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: (nonce?: number) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: (nonce?: number) => void;
 }
 
 export function buildInitialQuestionScoresMap(
@@ -788,6 +794,7 @@ interface AssignmentEditorSession {
   initialSlot: AssignmentDrawerSlot;
   prefillDraft?: LessonPlanToAssignmentDraft | null;
   reuseSourceAssignment?: AssignmentItem | null;
+  initialBankSearchQuery?: string;
 }
 
 const RETURN_REVISION_QUICK_CHIPS = [
@@ -1968,6 +1975,10 @@ export function TeacherAssignmentsView({
   pendingAssignmentDraft,
   onClearPendingAssignmentDraft,
   onStartRemediationLesson,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: TeacherAssignmentsViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const isDesktopSplit = useMediaQuery("(min-width: 1024px)");
@@ -2014,6 +2025,13 @@ export function TeacherAssignmentsView({
   const [classWorksheetOpen, setClassWorksheetOpen] = useState(false);
   const [classWorksheetItems, setClassWorksheetItems] = useState<PrintWorksheetItemSnapshot[]>([]);
   const [loadingClassWorksheet, setLoadingClassWorksheet] = useState(false);
+  const [bankRefreshNonce, setBankRefreshNonce] = useState(0);
+  const [commentTemplateDraftOpen, setCommentTemplateDraftOpen] = useState(false);
+  const [commentTemplateDraftTitle, setCommentTemplateDraftTitle] = useState("");
+  const [commentTemplateDraftContent, setCommentTemplateDraftContent] = useState("");
+  const [commentTemplateDraftCategory, setCommentTemplateDraftCategory] = useState("鼓励肯定");
+  const consumedPrefillNonceRef = useRef<number>(0);
+  const consumedFocusNonceRef = useRef<number>(0);
 
   const gradingDraftCacheRef = useRef<Map<string, GradingDraftSnapshot>>(new Map());
   const saveGradeActionRef = useRef<(() => Promise<void>) | null>(null);
@@ -2328,6 +2346,156 @@ export function TeacherAssignmentsView({
     }
     onClearPendingAssignmentDraft?.();
   }, [isSubstituteReadOnly, onClearPendingAssignmentDraft, pendingAssignmentDraft]);
+
+  // 消费全局助手作业发布、校本题库收录与评语模板预填草稿
+  useEffect(() => {
+    if (
+      !pendingAgentPrefill ||
+      consumedPrefillNonceRef.current === pendingAgentPrefill.nonce
+    ) {
+      return;
+    }
+    const draft = pendingAgentPrefill.draftParams ?? {};
+    if (pendingAgentPrefill.formKey === "assignment") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      if (!isSubstituteReadOnly) {
+        const titleZh =
+          (typeof draft.titleZh === "string" && draft.titleZh.trim()) ||
+          (typeof draft.title === "string" && draft.title.trim()) ||
+          pendingAgentPrefill.entityLabel ||
+          "AI 作业草稿";
+        const descriptionZh =
+          (typeof draft.descriptionZh === "string" && draft.descriptionZh.trim()) ||
+          (typeof draft.description === "string" && draft.description.trim()) ||
+          "";
+        const knowledgePoints = Array.isArray(draft.knowledgePoints)
+          ? draft.knowledgePoints.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0,
+            )
+          : [];
+        const questions = Array.isArray(draft.questions)
+          ? (draft.questions as AssignmentQuestion[])
+          : [];
+        const prefillDraft: LessonPlanToAssignmentDraft = {
+          titleZh,
+          titleEn: typeof draft.titleEn === "string" ? draft.titleEn.trim() : undefined,
+          descriptionZh,
+          subject: typeof draft.subject === "string" ? draft.subject.trim() : undefined,
+          textbookId: typeof draft.textbookId === "string" ? draft.textbookId.trim() : null,
+          chapterId: typeof draft.chapterId === "string" ? draft.chapterId.trim() : null,
+          knowledgePoints,
+          questions,
+          layerFilter: "all",
+          targetClassId:
+            typeof draft.classId === "string" && draft.classId.trim()
+              ? draft.classId.trim()
+              : activeClass?.id,
+        };
+        setGradingAssignment(null);
+        setEditorSession((prev) => ({
+          nonce: prev.nonce + 1,
+          editingAsg: null,
+          initialSlot: "none",
+          prefillDraft,
+        }));
+        setEditorOpen(true);
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+      return;
+    }
+    if (pendingAgentPrefill.formKey === "question_bank_collect") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      if (!isSubstituteReadOnly) {
+        const kpList = Array.isArray(draft.knowledgePoints)
+          ? draft.knowledgePoints.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0,
+            )
+          : [];
+        const searchHint =
+          kpList[0] ||
+          (typeof draft.keyword === "string" && draft.keyword.trim()) ||
+          (typeof draft.subjectCode === "string" && draft.subjectCode.trim()) ||
+          "";
+        setGradingAssignment(null);
+        setEditorSession((prev) => ({
+          nonce: prev.nonce + 1,
+          editingAsg: null,
+          initialSlot: "bank",
+          initialBankSearchQuery: searchHint,
+        }));
+        setEditorOpen(true);
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+      return;
+    }
+    if (pendingAgentPrefill.formKey === "comment_template") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      if (!isSubstituteReadOnly) {
+        setCommentTemplateDraftTitle(
+          (typeof draft.title === "string" && draft.title.trim()) ||
+            pendingAgentPrefill.entityLabel ||
+            "高频红笔评语草稿",
+        );
+        setCommentTemplateDraftContent(
+          (typeof draft.content === "string" && draft.content.trim()) ||
+            (typeof draft.body === "string" && draft.body.trim()) ||
+            "",
+        );
+        setCommentTemplateDraftCategory(
+          (typeof draft.category === "string" && draft.category.trim()) || "鼓励肯定",
+        );
+        setCommentTemplateDraftOpen(true);
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+    }
+  }, [activeClass?.id, isSubstituteReadOnly, onClearPendingPrefill, pendingAgentPrefill]);
+
+  // 消费来源深链定位到具体作业与学生批改
+  useEffect(() => {
+    if (
+      !pendingEntityFocus ||
+      consumedFocusNonceRef.current === pendingEntityFocus.nonce
+    ) {
+      return;
+    }
+    const targetAsgId =
+      pendingEntityFocus.assignmentId ||
+      (pendingEntityFocus.entityType === "assignment" ? pendingEntityFocus.entityId : undefined);
+    if (!targetAsgId) {
+      consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+      onClearEntityFocus?.(pendingEntityFocus.nonce);
+      return;
+    }
+    if (assignments.length === 0) return;
+    const found = assignments.find((a) => a.id === targetAsgId);
+    consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    if (found) {
+      void openGradingWorkbench(found, pendingEntityFocus.studentId ?? null);
+    }
+    onClearEntityFocus?.(pendingEntityFocus.nonce);
+  }, [assignments, onClearEntityFocus, openGradingWorkbench, pendingEntityFocus]);
+
+  useAgentWorkspaceRefresh(["assignments", "question_bank", "comment_templates"], (detail) => {
+    const domains = new Set(detail.domains);
+    if (domains.has("assignments")) {
+      if (activeClass?.id) {
+        void loadAssignments(activeClass.id);
+      }
+      if (gradingAssignment?.id) {
+        void listAssignmentSubmissions(gradingAssignment.id)
+          .then((res) => setSubmissions(res.submissions ?? []))
+          .catch(() => {});
+      }
+    }
+    if (domains.has("comment_templates")) {
+      void listCommentTemplatesApi()
+        .then((res) => setCommentTemplates(res.templates ?? []))
+        .catch(() => {});
+    }
+    if (domains.has("question_bank")) {
+      setBankRefreshNonce((n) => n + 1);
+    }
+  });
 
   // Question Analytics Sheet state & One-Click Collect to School Question Bank
   const [questionAnalyticsOpen, setQuestionAnalyticsOpen] = useState(false);
@@ -3347,8 +3515,92 @@ export function TeacherAssignmentsView({
           schoolId={schoolId}
           guardWrite={guardWrite}
           onSaved={loadAssignments}
+          bankRefreshNonce={bankRefreshNonce}
         />
       ) : null}
+
+      {/* 高频评语模板预填草稿弹窗 */}
+      <Dialog open={commentTemplateDraftOpen} onOpenChange={setCommentTemplateDraftOpen}>
+        <DialogContent className="sm:max-w-lg" data-testid="teacher-comment-template-prefill-dialog">
+          <DialogHeader>
+            <DialogTitle className="font-hand text-xl">评语模板草稿</DialogTitle>
+            <DialogDescription>
+              已从全局助手载入评语草稿，可微调后加入本场红笔批改评语库或复制使用。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="prefill-tpl-title">模板名称</Label>
+              <Input
+                id="prefill-tpl-title"
+                value={commentTemplateDraftTitle}
+                onChange={(e) => setCommentTemplateDraftTitle(e.target.value)}
+                placeholder="例如：解题步骤规范表扬"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="prefill-tpl-category">分类标签</Label>
+              <Input
+                id="prefill-tpl-category"
+                value={commentTemplateDraftCategory}
+                onChange={(e) => setCommentTemplateDraftCategory(e.target.value)}
+                placeholder="例如：鼓励肯定 / 错因提醒"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="prefill-tpl-content">评语正文</Label>
+              <Textarea
+                id="prefill-tpl-content"
+                rows={4}
+                value={commentTemplateDraftContent}
+                onChange={(e) => setCommentTemplateDraftContent(e.target.value)}
+                placeholder="输入可复用的红笔批改评语..."
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setCommentTemplateDraftOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                const content = commentTemplateDraftContent.trim();
+                if (!content) {
+                  toast.warning("请先填写评语正文");
+                  return;
+                }
+                const nowIso = new Date().toISOString();
+                const titlePrefix = commentTemplateDraftTitle.trim();
+                const finalContent =
+                  titlePrefix && !content.startsWith(titlePrefix)
+                    ? `【${titlePrefix}】${content}`
+                    : content;
+                const nextTpl: TeacherCommentTemplate = {
+                  id: `local-tpl-${Date.now()}`,
+                  schoolId: schoolId || "default",
+                  teacherUserId: currentUserId || "teacher-local",
+                  content: finalContent,
+                  category: commentTemplateDraftCategory.trim() || "鼓励肯定",
+                  isPinned: false,
+                  sortOrder: 0,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                };
+                setCommentTemplates((prev) => [nextTpl, ...prev]);
+                setCommentTemplateDraftOpen(false);
+                toast.success("已加入当前批改评语库");
+              }}
+            >
+              加入评语库
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* 删除作业确认 AlertDialog */}
       <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
@@ -3407,6 +3659,7 @@ interface AssignmentEditorDrawerProps {
   schoolId?: string;
   guardWrite: (actionLabel: string) => boolean;
   onSaved: (classId: string) => Promise<void>;
+  bankRefreshNonce?: number;
 }
 
 const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
@@ -3420,6 +3673,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   schoolId,
   guardWrite,
   onSaved,
+  bankRefreshNonce = 0,
 }: AssignmentEditorDrawerProps) {
   const [editingAsg, setEditingAsg] = useState<AssignmentItem | null>(null);
   const [drawerSlot, setDrawerSlot] = useState<AssignmentDrawerSlot>("none");
@@ -3510,6 +3764,12 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       setLoadingBank(false);
     }
   }, [activeClass?.subject]);
+
+  useEffect(() => {
+    if (bankRefreshNonce > 0 && editorOpen && drawerSlot === "bank") {
+      void loadBankQuestions();
+    }
+  }, [bankRefreshNonce, drawerSlot, editorOpen, loadBankQuestions]);
 
   const assignmentDraftData = useMemo<TeacherAssignmentDraftData>(
     () => ({
@@ -3725,7 +3985,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       setRubricExpanded(false);
       setAdvancedConfigExpanded(false);
       setSelectedBankIds([]);
-      setBankSearchQuery("");
+      setBankSearchQuery(openSession.initialBankSearchQuery ?? "");
       setExamFile(null);
       setExamPasteText("");
       setExamParsedTitleHint("");

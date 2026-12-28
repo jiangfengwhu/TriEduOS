@@ -9,6 +9,7 @@ import type {
 } from "@shared/types";
 import { joinClassByCode } from "@/api";
 import { useIsSandbox } from "@/core";
+import { hasWorkspaceActionContextPayload } from "@/lib/agent-store";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -52,12 +53,22 @@ export function handleStudentAgentCardAction(
   if (action.kind !== "navigate" || !action.payload || typeof action.payload !== "object") {
     return false;
   }
-  const rawTab = typeof action.payload.tab === "string" ? action.payload.tab.trim() : "";
+  const payload = action.payload as Record<string, unknown>;
+  const rawTab = typeof payload.tab === "string" ? payload.tab.trim() : "";
   const assignmentId =
-    typeof action.payload.assignmentId === "string" ? action.payload.assignmentId.trim() : "";
-  if (rawTab === "assignments" && assignmentId && onOpenAssignment) {
+    typeof payload.assignmentId === "string" ? payload.assignmentId.trim() : "";
+  if (
+    rawTab === "assignments" &&
+    assignmentId &&
+    onOpenAssignment &&
+    !hasWorkspaceActionContextPayload(payload, ["assignmentId"])
+  ) {
     onOpenAssignment(assignmentId);
     return true;
+  }
+  // 携带实体/错题/教材页码/子页签或草稿上下文时放行至统一桥接层
+  if (hasWorkspaceActionContextPayload(payload)) {
+    return false;
   }
   const normalizedTab = rawTab === "timetable" ? "schedule" : rawTab;
   if (onNavigateTab && VALID_STUDENT_TABS.has(normalizedTab)) {

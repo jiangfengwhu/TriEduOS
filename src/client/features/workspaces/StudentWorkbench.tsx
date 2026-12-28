@@ -20,6 +20,8 @@ import { Paper } from "@/components/ui/paper";
 import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { StudentOverviewView } from "@/features/student/StudentOverviewView";
 import {
   collectActiveTimedQuizzes,
@@ -156,6 +158,10 @@ export interface StudentWorkbenchProps {
   onClearNotificationFocus?: () => void;
   notificationSyncNonce?: number;
   onNotificationRead?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
 }
 
 function fallbackAssignmentsFromWorkspace(
@@ -194,6 +200,10 @@ export function StudentWorkbench({
   onClearNotificationFocus,
   notificationSyncNonce = 0,
   onNotificationRead,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: StudentWorkbenchProps) {
   const [hub, setHub] = useState<StudentHubResponse | null>(null);
   const [encouragements, setEncouragements] = useState<StudentEncouragementsResponse | null>(null);
@@ -238,6 +248,30 @@ export function StudentWorkbench({
   useEffect(() => {
     void loadStudentData();
   }, [loadStudentData]);
+
+  // 订阅 Agent 域级刷新事件：作业/公告/考勤/表扬/通知域写操作完成后静默同步学生工作台数据
+  useAgentWorkspaceRefresh(
+    ["assignments", "announcements", "attendance", "behavior", "notifications"],
+    () => {
+      void loadStudentData();
+    },
+  );
+
+  // 接收来自 Agent 卡片/引用的实体聚焦信号，自动下发到对应子页签状态
+  useEffect(() => {
+    if (!pendingEntityFocus) return;
+    if (pendingEntityFocus.tab === "assignments") {
+      const targetId = pendingEntityFocus.assignmentId || pendingEntityFocus.entityId;
+      if (targetId) {
+        setPendingAssignmentId(targetId);
+      }
+    } else if (pendingEntityFocus.tab === "mistakes") {
+      const sub = pendingEntityFocus.subtab;
+      if (sub === "catalog" || sub === "review" || sub === "knowledge") {
+        setPendingMistakeMode(sub);
+      }
+    }
+  }, [pendingEntityFocus]);
 
   // 顶栏统一通知抽屉执行单条已读或全部已读后，同步刷新局部未读提示条，避免展示过期未读项
   useEffect(() => {
@@ -559,6 +593,8 @@ export function StudentWorkbench({
               studentName={currentStudentName}
               initialAssignmentId={pendingAssignmentId}
               onClearInitialAssignment={() => setPendingAssignmentId(null)}
+              pendingEntityFocus={pendingEntityFocus}
+              onClearEntityFocus={onClearEntityFocus}
               onRefreshHub={handleRefreshAll}
               onNavigateTab={handleNavigateTab}
               onNavigateMistakes={() => onSelectTab("mistakes")}
@@ -573,6 +609,10 @@ export function StudentWorkbench({
               isExamLocked={examLocked}
               initialMode={pendingMistakeMode}
               onClearInitialMode={() => setPendingMistakeMode(undefined)}
+              pendingAgentPrefill={pendingAgentPrefill}
+              onClearPendingPrefill={onClearPendingPrefill}
+              pendingEntityFocus={pendingEntityFocus}
+              onClearEntityFocus={onClearEntityFocus}
               onLaunchTutor={handleLaunchTutor}
               onNavigateTab={handleNavigateTab}
               onRefreshHub={handleRefreshAll}
@@ -589,7 +629,11 @@ export function StudentWorkbench({
               onActiveSessionChange={setActiveTutorSessionId}
             />
           ) : normalizedTab === "textbooks" ? (
-            <StudentTextbooksView onLaunchTutor={handleLaunchTutor} />
+            <StudentTextbooksView
+              onLaunchTutor={handleLaunchTutor}
+              pendingEntityFocus={pendingEntityFocus}
+              onClearEntityFocus={onClearEntityFocus}
+            />
           ) : normalizedTab === "schedule" ? (
             <StudentScheduleNoticesView
               timetable={hub?.timetable ?? []}
@@ -598,6 +642,8 @@ export function StudentWorkbench({
               classId={currentClassId ?? hub?.enrolledClasses?.[0]?.id ?? null}
               notificationFocus={effectiveNotificationFocus}
               onClearNotificationFocus={handleClearFocus}
+              pendingEntityFocus={pendingEntityFocus}
+              onClearEntityFocus={onClearEntityFocus}
               onRefreshHub={handleRefreshAll}
             />
           ) : (

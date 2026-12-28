@@ -105,6 +105,8 @@ import {
   AvailableTeacherSelector,
   SubstituteHandoverPackSheet,
 } from "./SubstituteHandoverPackSheet";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
 export interface TeacherAttendanceTimetableViewProps {
   classes: SchoolClassSummary[];
@@ -118,6 +120,10 @@ export interface TeacherAttendanceTimetableViewProps {
   initialHandoverOverrideId?: string | null;
   onClearInitialHandover?: () => void;
   onOpenClassroomToolkit?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: (nonce?: number) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: (nonce?: number) => void;
 }
 
 const WEEKDAYS: Array<{ key: DayOfWeek; label: string }> = [
@@ -1019,6 +1025,10 @@ export function TeacherAttendanceTimetableView({
   initialHandoverOverrideId,
   onClearInitialHandover,
   onOpenClassroomToolkit,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: TeacherAttendanceTimetableViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -1051,6 +1061,12 @@ export function TeacherAttendanceTimetableView({
   const [selectedLeaveIds, setSelectedLeaveIds] = useState<string[]>([]);
   const pendingLeaveBatchesRef = useRef<Map<string, PendingLeaveBatch>>(new Map());
   const mountedRef = useRef(true);
+  const consumedPrefillNonceRef = useRef<number>(0);
+  const consumedFocusNonceRef = useRef<number>(0);
+  const pendingAttendanceDraftRef = useRef<{
+    date?: string;
+    records: Record<string, AttendanceStatus>;
+  } | null>(null);
 
   const timetableAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
     const absentCount = Object.values(attendanceDraft).filter((s) => s === "absent").length;
@@ -1120,9 +1136,16 @@ export function TeacherAttendanceTimetableView({
     if (ovRes.status === "fulfilled") setOverrides(ovRes.value.overrides ?? []);
     if (attRes.status === "fulfilled") {
       setAttendanceData(attRes.value);
-      setAttendanceDraft(
-        buildAttendanceDraftFromEntries(buildAttendanceRollCallEntries(attRes.value)),
+      const baseDraft = buildAttendanceDraftFromEntries(
+        buildAttendanceRollCallEntries(attRes.value),
       );
+      const pendingDraft = pendingAttendanceDraftRef.current;
+      if (pendingDraft && (!pendingDraft.date || pendingDraft.date === date)) {
+        setAttendanceDraft({ ...baseDraft, ...pendingDraft.records });
+        pendingAttendanceDraftRef.current = null;
+      } else {
+        setAttendanceDraft(baseDraft);
+      }
     }
     if (leaveRes.status === "fulfilled") setLeaveRequests(leaveRes.value.leaveRequests ?? []);
   }, []);
@@ -1237,6 +1260,98 @@ export function TeacherAttendanceTimetableView({
       void loadAll(activeClass.id, attendanceDate, isSubstituteClass);
     }
   }, [activeClass?.id, attendanceDate, isSubstituteClass, loadAll]);
+
+  // 消费考勤与请假审批预填草稿
+  useEffect(() => {
+    if (
+      !pendingAgentPrefill ||
+      consumedPrefillNonceRef.current === pendingAgentPrefill.nonce
+    ) {
+      return;
+    }
+    const draft = pendingAgentPrefill.draftParams ?? {};
+    if (pendingAgentPrefill.formKey === "attendance") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      setActiveSubTab("attendance");
+      const targetDate =
+        (typeof draft.recordDate === "string" && draft.recordDate.trim()) ||
+        (typeof draft.attendanceDate === "string" && draft.attendanceDate.trim()) ||
+        undefined;
+      if (targetDate) {
+        setAttendanceDate(formatDateOnly(targetDate));
+      }
+      const nextPatch: Record<string, AttendanceStatus> = {};
+      const validStatuses = new Set<AttendanceStatus>(["present", "late", "absent", "excused"]);
+      if (Array.isArray(draft.records)) {
+        for (const rec of draft.records) {
+          if (!rec || typeof rec !== "object") continue;
+          const r = rec as Record<string, unknown>;
+          const sid =
+            (typeof r.studentUserId === "string" && r.studentUserId.trim()) ||
+            (typeof r.studentId === "string" && r.studentId.trim()) ||
+            "";
+          const st = typeof r.status === "string" ? (r.status.trim() as AttendanceStatus) : null;
+          if (sid && st && validStatuses.has(st)) {
+            nextPatch[sid] = st;
+          }
+        }
+      } else if (typeof draft.studentId === "string" && typeof draft.status === "string") {
+        const st = draft.status.trim() as AttendanceStatus;
+        if (draft.studentId.trim() && validStatuses.has(st)) {
+          nextPatch[draft.studentId.trim()] = st;
+        }
+      }
+      if (Object.keys(nextPatch).length > 0) {
+        pendingAttendanceDraftRef.current = {
+          date: targetDate ? formatDateOnly(targetDate) : undefined,
+          records: nextPatch,
+        };
+        setAttendanceDraft((prev) => ({ ...prev, ...nextPatch }));
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+      return;
+    }
+    if (pendingAgentPrefill.formKey === "leave_review") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      if (!isSubstituteClass) {
+        setActiveSubTab("leaves");
+        const leaveId =
+          (typeof draft.leaveRequestId === "string" && draft.leaveRequestId.trim()) ||
+          (typeof draft.requestId === "string" && draft.requestId.trim()) ||
+          "";
+        if (leaveId) {
+          setSelectedLeaveIds([leaveId]);
+        }
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+    }
+  }, [isSubstituteClass, onClearPendingPrefill, pendingAgentPrefill]);
+
+  // 消费课表/考勤/请假深链定位
+  useEffect(() => {
+    if (!pendingEntityFocus || consumedFocusNonceRef.current === pendingEntityFocus.nonce) {
+      return;
+    }
+    consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    if (pendingEntityFocus.subtab === "attendance") {
+      setActiveSubTab("attendance");
+    } else if (pendingEntityFocus.subtab === "leaves" && !isSubstituteClass) {
+      setActiveSubTab("leaves");
+    } else if (pendingEntityFocus.subtab === "timetable") {
+      setActiveSubTab("timetable");
+    }
+    onClearEntityFocus?.(pendingEntityFocus.nonce);
+  }, [isSubstituteClass, onClearEntityFocus, pendingEntityFocus]);
+
+  useAgentWorkspaceRefresh(
+    ["attendance", "leaves"],
+    () => {
+      if (activeClass?.id) {
+        void loadAll(activeClass.id, attendanceDate, isSubstituteClass);
+      }
+    },
+    { enabled: Boolean(activeClass?.id) },
+  );
 
   // Handle ⌘K & substitute guard deep action triggers
   useEffect(() => {

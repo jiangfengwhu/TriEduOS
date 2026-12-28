@@ -33,6 +33,8 @@ import {
   resolveDefaultTranslationTargetLocale,
   validateAttachmentFile,
 } from "@/lib/messaging-utils";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { formatParentDate, useParentSandboxWriteGuard } from "./shared";
 
 /**
@@ -80,6 +82,10 @@ export interface ParentMessagesViewProps {
   currentUserId: string;
   teachers: HomeSchoolContactTeacher[];
   onRefreshThreads?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
 }
 
 export function ParentMessagesView({
@@ -87,6 +93,10 @@ export function ParentMessagesView({
   currentUserId,
   teachers,
   onRefreshThreads,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: ParentMessagesViewProps) {
   const { locale } = useI18n();
   const { isSandbox, guardWrite } = useParentSandboxWriteGuard();
@@ -226,6 +236,86 @@ export function ParentMessagesView({
     }
     void loadMessages(activeChild.studentId, activeTeacherId);
   }, [activeChild.studentId, activeTeacherId, loadMessages, clearPendingAttachment]);
+
+  // 订阅家校留言域级刷新：Agent 发送家校留言后实时刷新当前对话时间线
+  useAgentWorkspaceRefresh(["messages"], () => {
+    if (activeTeacherId) {
+      void loadMessages(activeChild.studentId, activeTeacherId);
+    }
+  });
+
+  // 消费来自 Agent 的「家校留言」预填草稿（严格校验子女 ID，防止跨子女错发）
+  const lastConsumedPrefillNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingAgentPrefill || pendingAgentPrefill.formKey !== "home_school_message") return;
+    const params = pendingAgentPrefill.draftParams ?? {};
+    const targetStudentId = (
+      pendingAgentPrefill.studentId ||
+      (typeof params.studentId === "string" ? params.studentId : "") ||
+      (typeof params.childStudentId === "string" ? params.childStudentId : "")
+    ).trim();
+    if (targetStudentId && targetStudentId !== activeChild.studentId) {
+      return;
+    }
+    if (lastConsumedPrefillNonceRef.current === pendingAgentPrefill.nonce) return;
+    lastConsumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+
+    const readStr = (key: string): string => {
+      const val = params[key];
+      return typeof val === "string" ? val.trim() : "";
+    };
+    const nextDraft =
+      readStr("body") || readStr("content") || readStr("message") || readStr("draft");
+    const targetTeacherId = readStr("teacherId") || readStr("recipientUserId");
+    const targetTeacherName = readStr("teacherName") || readStr("recipientName");
+
+    if (targetTeacherId) {
+      const matched = teachers.find((t) => t.teacherId === targetTeacherId);
+      if (matched) {
+        setSelectedTeacherId(matched.teacherId);
+        setMobileShowDetail(true);
+      }
+    } else if (targetTeacherName) {
+      const matched = teachers.find((t) => t.displayName.includes(targetTeacherName));
+      if (matched) {
+        setSelectedTeacherId(matched.teacherId);
+        setMobileShowDetail(true);
+      }
+    } else if (teachers[0]) {
+      setMobileShowDetail(true);
+    }
+
+    if (nextDraft) {
+      setDraft(nextDraft);
+    }
+    onClearPendingPrefill?.();
+  }, [activeChild.studentId, onClearPendingPrefill, pendingAgentPrefill, teachers]);
+
+  // 消费来自 Agent 卡片的会话实体聚焦
+  const lastConsumedFocusNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingEntityFocus || pendingEntityFocus.tab !== "messages") return;
+    const targetStudentId = (
+      pendingEntityFocus.childStudentId ||
+      pendingEntityFocus.studentId ||
+      ""
+    ).trim();
+    if (targetStudentId && targetStudentId !== activeChild.studentId) {
+      return;
+    }
+    if (lastConsumedFocusNonceRef.current === pendingEntityFocus.nonce) return;
+    lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
+
+    const targetTeacherId = pendingEntityFocus.entityId?.trim();
+    if (targetTeacherId) {
+      const matched = teachers.find((t) => t.teacherId === targetTeacherId);
+      if (matched) {
+        setSelectedTeacherId(matched.teacherId);
+        setMobileShowDetail(true);
+      }
+    }
+    onClearEntityFocus?.();
+  }, [activeChild.studentId, onClearEntityFocus, pendingEntityFocus, teachers]);
 
   const handleSelectTeacher = (teacher: HomeSchoolContactTeacher) => {
     setSelectedTeacherId(teacher.teacherId);

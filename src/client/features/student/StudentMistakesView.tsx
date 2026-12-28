@@ -118,6 +118,8 @@ import {
   type TutorLaunchContext,
 } from "./shared";
 import { useGlobalAssistantExamLocked } from "@/features/agent/GlobalAssistantContext";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
 import {
   formatMistakeDiagnosisForRecord,
@@ -140,6 +142,10 @@ export interface StudentMistakesViewProps {
   isExamLocked?: boolean;
   initialMode?: "catalog" | "review" | "knowledge";
   onClearInitialMode?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
   onLaunchTutor?: (ctx: TutorLaunchContext) => void;
   onNavigateTab?: (tab: StudentTabId) => void;
   onRefreshHub?: () => void;
@@ -444,6 +450,10 @@ export function StudentMistakesView({
   isExamLocked,
   initialMode,
   onClearInitialMode,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
   onLaunchTutor,
   onRefreshHub,
 }: StudentMistakesViewProps) {
@@ -582,6 +592,77 @@ export function StudentMistakesView({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useAgentWorkspaceRefresh(["mistakes"], () => {
+    void loadData();
+  });
+
+  // 消费来自 Agent 的「错题录入」表单预填草稿
+  const lastConsumedPrefillNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingAgentPrefill || pendingAgentPrefill.formKey !== "student_mistake") return;
+    if (lastConsumedPrefillNonceRef.current === pendingAgentPrefill.nonce) return;
+    lastConsumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+
+    const params = pendingAgentPrefill.draftParams ?? {};
+    const readStr = (key: string): string => {
+      const val = params[key];
+      return typeof val === "string" ? val.trim() : "";
+    };
+
+    const nextSubject = readStr("subject");
+    const nextKp = readStr("knowledgePoint") || readStr("topic");
+    const nextQuestion =
+      readStr("questionText") || readStr("question") || readStr("stem") || readStr("content");
+    const nextStudentAns = readStr("studentAnswer") || readStr("myAnswer");
+    const nextCorrectAns = readStr("correctAnswer") || readStr("answer");
+    const nextErrorReason = readStr("errorReason") || readStr("reason");
+    const nextNotes = readStr("notes") || readStr("reflection") || readStr("summary");
+    const rawDifficulty = readStr("difficulty");
+    const nextDifficulty: MistakeDifficulty =
+      rawDifficulty === "easy" || rawDifficulty === "medium" || rawDifficulty === "hard"
+        ? rawDifficulty
+        : "medium";
+
+    setMode("catalog");
+    setEditingItem(null);
+    setCreateInputMode("text");
+    setFormSubject(nextSubject || "数学");
+    setFormKnowledgePoint(nextKp);
+    setFormQuestionText(nextQuestion);
+    setFormStudentAnswer(nextStudentAns);
+    setFormCorrectAnswer(nextCorrectAns);
+    setFormErrorReason(nextErrorReason);
+    setFormDifficulty(nextDifficulty);
+    setFormNotes(nextNotes);
+    setFormSubjectTouched(Boolean(nextSubject));
+    setFormKpTouched(Boolean(nextKp));
+    setAutoDetectedHint(null);
+    setFormOpen(true);
+    onClearPendingPrefill?.();
+  }, [pendingAgentPrefill, onClearPendingPrefill]);
+
+  // 消费来自 Agent 的错题本子页签与实体聚焦
+  const lastConsumedFocusNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingEntityFocus || pendingEntityFocus.tab !== "mistakes") return;
+    if (lastConsumedFocusNonceRef.current === pendingEntityFocus.nonce) return;
+
+    const sub = pendingEntityFocus.subtab;
+    if (sub === "catalog" || sub === "review" || sub === "knowledge") {
+      setMode(sub);
+    }
+    if (pendingEntityFocus.entityId) {
+      if (loading && mistakes.length === 0) return;
+      const matched = mistakes.find((item) => item.id === pendingEntityFocus.entityId);
+      if (matched) {
+        if (!sub) setMode("catalog");
+        setSearchQuery(matched.knowledgePoint || matched.questionText.slice(0, 24));
+      }
+    }
+    lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    onClearEntityFocus?.();
+  }, [pendingEntityFocus, loading, mistakes, onClearEntityFocus]);
 
   const activeReviewCard = dueQueue[0] ?? null;
 

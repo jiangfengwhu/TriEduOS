@@ -104,6 +104,9 @@ import {
   type TeacherViewAssistantContextInput,
 } from "./useTeacherViewAssistantContext";
 
+import type { PendingAgentPrefill } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
+
 export interface TeacherGradebookViewProps {
   classes: SchoolClassSummary[];
   selectedClassId: string;
@@ -115,6 +118,8 @@ export interface TeacherGradebookViewProps {
   initialAction?: "open-weights" | null;
   onClearInitialAction?: () => void;
   onRefreshWorkspace?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: (nonce?: number) => void;
 }
 
 const GRADEBOOK_CATEGORY_META: Array<{ key: AssignmentCategory; label: string }> = [
@@ -725,6 +730,8 @@ export function TeacherGradebookView({
   onStartRemediationLesson,
   initialAction,
   onClearInitialAction,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
 }: TeacherGradebookViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -864,12 +871,80 @@ export function TeacherGradebookView({
     }
   }, [activeClass?.id, applyWeightConfigToForm]);
 
+  const consumedPrefillNonceRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (
+      !pendingAgentPrefill ||
+      pendingAgentPrefill.formKey !== "gradebook_weights" ||
+      consumedPrefillNonceRef.current === pendingAgentPrefill.nonce
+    ) {
+      return;
+    }
+    consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+    const draft = pendingAgentPrefill.draftParams ?? {};
+    const nextWeights: Record<AssignmentCategory, number> = { ...DEFAULT_GRADEBOOK_WEIGHTS };
+    const rawWeights = draft.weights;
+    if (Array.isArray(rawWeights)) {
+      for (const row of rawWeights) {
+        if (!row || typeof row !== "object") continue;
+        const cat = (row as Record<string, unknown>).category;
+        const val = Number((row as Record<string, unknown>).weight);
+        if (typeof cat === "string" && cat in nextWeights && Number.isFinite(val)) {
+          nextWeights[cat as AssignmentCategory] = val;
+        }
+      }
+    } else if (rawWeights && typeof rawWeights === "object") {
+      for (const [k, v] of Object.entries(rawWeights as Record<string, unknown>)) {
+        const val = Number(v);
+        if (k in nextWeights && Number.isFinite(val)) {
+          nextWeights[k as AssignmentCategory] = val;
+        }
+      }
+    }
+    setWeightInputs(nextWeights);
+    if (
+      draft.missingCategoryPolicy === "normalize" ||
+      draft.missingCategoryPolicy === "zero"
+    ) {
+      setMissingCategoryPolicy(draft.missingCategoryPolicy);
+    }
+    if (draft.dropLowestRules && typeof draft.dropLowestRules === "object" && !Array.isArray(draft.dropLowestRules)) {
+      const nextRules: Partial<Record<AssignmentCategory, number>> = {};
+      for (const [k, v] of Object.entries(draft.dropLowestRules as Record<string, unknown>)) {
+        const num = Number(v);
+        if (k in nextWeights && Number.isFinite(num) && num >= 0) {
+          nextRules[k as AssignmentCategory] = Math.floor(num);
+        }
+      }
+      setDropLowestRules(nextRules);
+    }
+    setWeightsSheetOpen(true);
+    onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+    if (initialAction === "open-weights") {
+      onClearInitialAction?.();
+    }
+  }, [initialAction, onClearInitialAction, onClearPendingPrefill, pendingAgentPrefill]);
+
   useEffect(() => {
     if (initialAction === "open-weights") {
+      if (pendingAgentPrefill?.formKey === "gradebook_weights") {
+        return;
+      }
       void openWeightsDrawer();
       onClearInitialAction?.();
     }
-  }, [initialAction, onClearInitialAction, openWeightsDrawer]);
+  }, [initialAction, onClearInitialAction, openWeightsDrawer, pendingAgentPrefill?.formKey]);
+
+  useAgentWorkspaceRefresh(
+    ["gradebook", "assignments"],
+    () => {
+      if (activeClass?.id) {
+        void loadGradebook(activeClass.id, { silent: true });
+      }
+    },
+    { enabled: Boolean(activeClass?.id) },
+  );
 
   const totalWeightPercent = useMemo(
     () =>

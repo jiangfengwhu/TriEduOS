@@ -43,6 +43,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { ParentOverviewView } from "@/features/parent/ParentOverviewView";
 import {
   handleParentAgentCardAction,
@@ -159,6 +161,10 @@ export interface ParentWorkbenchProps {
   } | null;
   onClearNotificationFocus?: () => void;
   onRefreshBadges?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
 }
 
 export function ParentWorkbench({
@@ -170,6 +176,10 @@ export function ParentWorkbench({
   notificationFocus,
   onClearNotificationFocus,
   onRefreshBadges,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: ParentWorkbenchProps) {
   const childrenList = useMemo<LinkedChildSummary[]>(() => {
     if (workspace?.linkedChildren && workspace.linkedChildren.length > 0) {
@@ -558,6 +568,72 @@ export function ParentWorkbench({
       handleSelectChild(targetId);
     }
   }, [childrenList, focusedChildStudentId, handleSelectChild]);
+
+  // 来自 Agent 预填或实体聚焦的子女上下文校验与切换（绝不切向未关联子女）
+  useEffect(() => {
+    if (!pendingAgentPrefill && !pendingEntityFocus) return;
+    const rawDraftStudentId =
+      typeof pendingAgentPrefill?.draftParams?.studentId === "string"
+        ? pendingAgentPrefill.draftParams.studentId
+        : typeof pendingAgentPrefill?.draftParams?.childStudentId === "string"
+          ? pendingAgentPrefill.draftParams.childStudentId
+          : undefined;
+    const targetChildId = (
+      pendingEntityFocus?.childStudentId ||
+      pendingEntityFocus?.studentId ||
+      pendingAgentPrefill?.studentId ||
+      rawDraftStudentId ||
+      ""
+    ).trim();
+
+    if (targetChildId) {
+      if (childrenList.some((c) => c.studentId === targetChildId)) {
+        if (selectedChildId !== targetChildId) {
+          handleSelectChild(targetChildId);
+        }
+      }
+      return;
+    }
+
+    if (isAllChildrenView && childrenList[0]?.studentId) {
+      handleSelectChild(childrenList[0].studentId);
+    }
+  }, [
+    childrenList,
+    handleSelectChild,
+    isAllChildrenView,
+    pendingAgentPrefill,
+    pendingEntityFocus,
+    selectedChildId,
+  ]);
+
+  // 订阅 Agent 域级刷新事件，仅按变更域静默刷新当前子女受影响的切片
+  useAgentWorkspaceRefresh(
+    ["attendance", "leaves", "announcements", "assignments", "messages", "notifications"],
+    (detail) => {
+      const domains = detail.domains;
+      if (activeStudentId) {
+        if (
+          domains.includes("attendance") ||
+          domains.includes("announcements") ||
+          domains.includes("assignments") ||
+          domains.includes("leaves")
+        ) {
+          void loadHub(activeStudentId, { background: true });
+        }
+        if (domains.includes("leaves")) {
+          void loadLeaveRequests(activeStudentId, { background: true });
+        }
+        if (domains.includes("messages")) {
+          void loadThreads(activeStudentId, { background: true });
+        }
+      }
+      if (domains.includes("messages") || domains.includes("notifications")) {
+        void loadUnreadSummary();
+        onRefreshBadges?.();
+      }
+    },
+  );
 
   const handleReportsChanged = useCallback(
     (nextReports: ParentWeeklyReportWithChecklist[]) => {
@@ -1107,6 +1183,10 @@ export function ParentWorkbench({
                         onMarkAckedNoticeIds={handleMarkAckedNoticeIds}
                         notificationFocus={notificationFocus}
                         onClearNotificationFocus={onClearNotificationFocus}
+                        pendingAgentPrefill={pendingAgentPrefill}
+                        onClearPendingPrefill={onClearPendingPrefill}
+                        pendingEntityFocus={pendingEntityFocus}
+                        onClearEntityFocus={onClearEntityFocus}
                       />
                     </div>
                   ) : safeTab === "textbooks" ? (
@@ -1115,6 +1195,8 @@ export function ParentWorkbench({
                       activeChild={activeChild}
                       notificationFocus={notificationFocus}
                       onClearNotificationFocus={onClearNotificationFocus}
+                      pendingEntityFocus={pendingEntityFocus}
+                      onClearEntityFocus={onClearEntityFocus}
                     />
                   ) : safeTab === "messages" ? (
                     <div className="flex flex-col gap-4">
@@ -1148,6 +1230,10 @@ export function ParentWorkbench({
                         currentUserId={workspace?.currentUser.id ?? ""}
                         teachers={scopedTeachers}
                         onRefreshThreads={handleRefreshThreads}
+                        pendingAgentPrefill={pendingAgentPrefill}
+                        onClearPendingPrefill={onClearPendingPrefill}
+                        pendingEntityFocus={pendingEntityFocus}
+                        onClearEntityFocus={onClearEntityFocus}
                       />
                     </div>
                   ) : (

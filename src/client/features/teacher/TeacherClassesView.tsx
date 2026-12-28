@@ -251,6 +251,8 @@ export function inferClassMetaFromName(
   return { academicYear };
 }
 
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
+
 export interface TeacherClassesViewProps {
   initialClasses: SchoolClassSummary[];
   selectedClassId: string;
@@ -578,6 +580,16 @@ export function TeacherClassesView({
       void loadRoster(activeClass.id);
     }
   }, [activeClass?.id, loadRoster]);
+
+  useAgentWorkspaceRefresh(
+    ["behavior", "attendance"],
+    () => {
+      if (activeClass?.id) {
+        void loadRoster(activeClass.id);
+      }
+    },
+    { enabled: Boolean(activeClass?.id) },
+  );
 
   useEffect(() => {
     if (!initialSearchQuery && !initialAction) return;

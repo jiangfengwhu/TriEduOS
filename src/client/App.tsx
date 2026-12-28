@@ -71,6 +71,8 @@ import {
   AGENT_WORKSPACE_ACTION_EVENT,
   type AgentWorkspaceActionEventDetail,
 } from "@/features/agent/GlobalAssistantContext";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
 const AppShell = lazy(() =>
   import("@/features/shell/AppShell").then((m) => ({ default: m.AppShell })),
@@ -280,12 +282,20 @@ function AppContent() {
     studentId: string;
     nonce: number;
   } | null>(null);
+  const [pendingAgentPrefill, setPendingAgentPrefill] = useState<PendingAgentPrefill | null>(null);
+  const [pendingEntityFocus, setPendingEntityFocus] = useState<PendingEntityFocus | null>(null);
+  const agentBridgeNonceRef = useRef(0);
   const mountedRef = useRef(true);
   const activeUserIdRef = useRef<string | null>(null);
 
   const role: WorkspaceRole = user ? toWorkspaceRole(user.role) : "teacher";
   const isSandbox = Boolean(user?.isSandbox);
   const parentFeatureFlags = useFeatureFlags("parent", user?.id);
+
+  useEffect(() => {
+    setPendingAgentPrefill(null);
+    setPendingEntityFocus(null);
+  }, [role, user?.id]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -702,103 +712,230 @@ function AppContent() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const nextNonce = () => {
+      agentBridgeNonceRef.current += 1;
+      return Date.now() * 1000 + (agentBridgeNonceRef.current % 1000);
+    };
+    const readStr = (obj: Record<string, unknown> | null | undefined, key: string): string | undefined => {
+      if (!obj) return undefined;
+      const val = obj[key];
+      return typeof val === "string" && val.trim() ? val.trim() : undefined;
+    };
+    const readPositiveInt = (
+      obj: Record<string, unknown> | null | undefined,
+      key: string,
+    ): number | undefined => {
+      if (!obj) return undefined;
+      const raw = obj[key];
+      const num = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+      return Number.isFinite(num) && num > 0 ? Math.floor(num) : undefined;
+    };
+
     const handleWorkspaceAction = (evt: Event) => {
       const detail = (evt as CustomEvent<AgentWorkspaceActionEventDetail>).detail;
       if (!detail || !detail.payload) return;
-      const rawTab = typeof detail.payload.tab === "string" ? detail.payload.tab.trim() : "";
-      if (!rawTab) return;
+      if (detail.role && detail.role !== role) return;
+
+      const payload = detail.payload;
+      const draftParams =
+        payload.draftParams &&
+        typeof payload.draftParams === "object" &&
+        !Array.isArray(payload.draftParams)
+          ? (payload.draftParams as Record<string, unknown>)
+          : payload.draftValues &&
+              typeof payload.draftValues === "object" &&
+              !Array.isArray(payload.draftValues)
+            ? (payload.draftValues as Record<string, unknown>)
+            : {};
+
+      const formKey = readStr(payload, "formKey") ?? readStr(payload, "targetFormKey") ?? "";
+      const toolName = readStr(payload, "toolName");
+      const isPrefill = detail.kind === "prefill_form" || Boolean(formKey);
+      const rawTab = readStr(payload, "tab") ?? "";
+      if (!rawTab && !formKey) return;
+
+      const subtab = readStr(payload, "subtab") ?? readStr(draftParams, "subtab");
+      const classId = readStr(payload, "classId") ?? readStr(draftParams, "classId");
+      const studentId = readStr(payload, "studentId") ?? readStr(draftParams, "studentId");
+      const childStudentId =
+        readStr(payload, "childStudentId") ??
+        readStr(draftParams, "childStudentId") ??
+        (role === "parent" ? studentId : undefined);
+      const assignmentId = readStr(payload, "assignmentId") ?? readStr(draftParams, "assignmentId");
+      const textbookId = readStr(payload, "textbookId") ?? readStr(draftParams, "textbookId");
+      const chapterId = readStr(payload, "chapterId") ?? readStr(draftParams, "chapterId");
+      const pageNumber =
+        readPositiveInt(payload, "pageNumber") ?? readPositiveInt(draftParams, "pageNumber");
+      const entityType = readStr(payload, "entityType");
+      const entityId = readStr(payload, "entityId");
+      const entityLabel = readStr(payload, "entityLabel");
+      const entityLabelSuffix = entityLabel ? `（${entityLabel}）` : "";
+      const prefillDisplayLabel =
+        (typeof detail.label === "string" && detail.label.trim()) || entityLabel || "表单";
+
+      const hasEntityFocus = Boolean(
+        subtab ||
+          classId ||
+          studentId ||
+          childStudentId ||
+          assignmentId ||
+          textbookId ||
+          chapterId ||
+          pageNumber ||
+          entityType ||
+          entityId,
+      );
+
+      const commitPrefillAndFocus = (targetTab: string) => {
+        const nonce = nextNonce();
+        if (isPrefill && formKey) {
+          setPendingAgentPrefill({
+            nonce,
+            role,
+            formKey,
+            toolName,
+            tab: targetTab,
+            draftParams,
+            entityLabel,
+            actionId: detail.actionId,
+          });
+        }
+        if (hasEntityFocus) {
+          setPendingEntityFocus({
+            nonce,
+            role,
+            tab: targetTab,
+            subtab,
+            classId,
+            studentId,
+            childStudentId,
+            assignmentId,
+            textbookId,
+            chapterId,
+            pageNumber,
+            entityType,
+            entityId,
+            entityLabel,
+          });
+        }
+      };
 
       if (role === "teacher") {
-        const resolved = resolveTeacherTabWithFallback(rawTab, user?.role, activeTab);
+        const teacherTabHint =
+          formKey === "gradebook_weights"
+            ? "gradebook"
+            : formKey === "lesson_plan"
+              ? "lesson-prep"
+              : formKey === "assignment" ||
+                  formKey === "question_bank_collect" ||
+                  formKey === "comment_template"
+                ? "assignments"
+                : formKey === "announcement" || formKey === "home_school_message"
+                  ? "messages"
+                  : formKey === "attendance" || formKey === "leave_review"
+                    ? "timetable"
+                    : rawTab;
+        const resolved = resolveTeacherTabWithFallback(teacherTabHint, user?.role, activeTab);
         if (resolved.openToolkitSheet) {
           setActiveTab(resolved.tab);
           setToolkitTriggerNonce((n) => n + 1);
+          commitPrefillAndFocus(resolved.tab);
           if (resolved.notice) toast.info(resolved.notice);
           return;
         }
         if (resolved.tab === "gradebook") {
           setActiveTab("gradebook");
-          toast.info("已切换至「教务成绩册」");
+          commitPrefillAndFocus("gradebook");
+          toast.info(
+            isPrefill
+              ? `已载入「${prefillDisplayLabel}」草稿`
+              : `已切换至「教务成绩册」${entityLabelSuffix}`,
+          );
           return;
         }
         const matched = navItems.find((item) => item.id === resolved.tab);
         if (matched) {
           setActiveTab(matched.id);
-          const entityLabel =
-            typeof detail.payload.entityLabel === "string" && detail.payload.entityLabel.trim()
-              ? `（${detail.payload.entityLabel.trim()}）`
-              : "";
-          toast.info(resolved.notice ?? `已切换至「${matched.label}」${entityLabel}`);
+          commitPrefillAndFocus(matched.id);
+          toast.info(
+            isPrefill
+              ? `已载入「${prefillDisplayLabel}」草稿`
+              : (resolved.notice ?? `已切换至「${matched.label}」${entityLabelSuffix}`),
+          );
         }
         return;
       }
 
       if (role === "parent") {
-        const canonicalTab = normalizeTabForRole("parent", normalizeTabAliasForRole("parent", rawTab), {
+        const parentTabHint =
+          formKey === "leave_request" || formKey === "announcement_ack"
+            ? "timetable"
+            : formKey === "home_school_message"
+              ? "messages"
+              : rawTab;
+        const aliasedTab = normalizeTabAliasForRole("parent", parentTabHint);
+        const canonicalTab = normalizeTabForRole("parent", aliasedTab, {
           featureFlags: parentFeatureFlags,
           userId: user?.id,
           userRole: user?.role,
         });
-        const targetChildId =
-          (typeof detail.payload.childStudentId === "string" &&
-            detail.payload.childStudentId.trim()) ||
-          (typeof detail.payload.studentId === "string" && detail.payload.studentId.trim()) ||
-          "";
-        if (targetChildId) {
-          setParentFocusedChild({ studentId: targetChildId, nonce: Date.now() });
+        const degradedFromTextbooks = aliasedTab === "textbooks" && canonicalTab !== "textbooks";
+
+        if (childStudentId) {
+          setParentFocusedChild({ studentId: childStudentId, nonce: nextNonce() });
         }
-        const focusEntityId =
-          (typeof detail.payload.textbookId === "string" && detail.payload.textbookId.trim()) ||
-          (typeof detail.payload.assignmentId === "string" && detail.payload.assignmentId.trim()) ||
-          (typeof detail.payload.entityId === "string" && detail.payload.entityId.trim()) ||
-          null;
-        const focusCategory =
-          typeof detail.payload.entityType === "string" && detail.payload.entityType.trim()
-            ? detail.payload.entityType.trim()
-            : null;
-        if (focusEntityId) {
+        const focusEntityId = textbookId || assignmentId || entityId || null;
+        if (focusEntityId && !degradedFromTextbooks) {
           setNotificationFocus({
             targetEntityId: focusEntityId,
-            category: focusCategory,
-            nonce: Date.now(),
+            category: entityType ?? null,
+            nonce: nextNonce(),
           });
         }
         setActiveTab(canonicalTab);
+        if (!degradedFromTextbooks) {
+          commitPrefillAndFocus(canonicalTab);
+        }
         const matched = navItems.find((item) => item.id === canonicalTab);
-        const entityLabel =
-          typeof detail.payload.entityLabel === "string" && detail.payload.entityLabel.trim()
-            ? `（${detail.payload.entityLabel.trim()}）`
-            : "";
-        toast.info(`已切换至「${matched?.label ?? "伴学手账"}」${entityLabel}`);
+        if (degradedFromTextbooks) {
+          toast.info("电子教材阅读台当前未向家长端开放，已为您返回「伴学手账」");
+        } else if (isPrefill) {
+          toast.info(`已载入「${prefillDisplayLabel}」草稿`);
+        } else {
+          toast.info(`已切换至「${matched?.label ?? "伴学手账"}」${entityLabelSuffix}`);
+        }
         return;
       }
 
+      const studentTabHint =
+        formKey === "student_mistake" ? "mistakes" : rawTab;
       const normalizedTab =
-        role === "student" && rawTab === "timetable"
+        role === "student" && studentTabHint === "timetable"
           ? "schedule"
-          : role === "student" && rawTab === "knowledge-graph"
+          : role === "student" && studentTabHint === "knowledge-graph"
             ? "mistakes"
-            : rawTab;
+            : studentTabHint;
 
       const matched = navItems.find((item) => item.id === normalizedTab);
       if (matched) {
         setActiveTab(matched.id);
-        const entityId =
-          typeof detail.payload.entityId === "string" && detail.payload.entityId.trim()
-            ? detail.payload.entityId.trim()
-            : null;
-        if (role === "student" && (matched.id === "overview" || matched.id === "schedule") && entityId) {
+        commitPrefillAndFocus(matched.id);
+        if (
+          role === "student" &&
+          (matched.id === "overview" || matched.id === "schedule") &&
+          entityId
+        ) {
           setNotificationFocus({
             targetEntityId: entityId,
-            category: "message",
-            nonce: Date.now(),
+            category: entityType ?? "message",
+            nonce: nextNonce(),
           });
         }
-        const entityLabel =
-          typeof detail.payload.entityLabel === "string" && detail.payload.entityLabel.trim()
-            ? `（${detail.payload.entityLabel.trim()}）`
-            : "";
-        toast.info(`已切换至「${matched.label}」${entityLabel}`);
+        toast.info(
+          isPrefill
+            ? `已载入「${prefillDisplayLabel}」草稿`
+            : `已切换至「${matched.label}」${entityLabelSuffix}`,
+        );
       }
     };
 
@@ -807,6 +944,16 @@ function AppContent() {
       window.removeEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleWorkspaceAction);
     };
   }, [activeTab, navItems, parentFeatureFlags, role, user?.id, user?.role]);
+
+  useAgentWorkspaceRefresh(
+    ["notifications", "announcements", "messages"],
+    () => {
+      if (!user) return;
+      void refreshBadgeCounts();
+      setNotificationSyncNonce((n) => n + 1);
+    },
+    { enabled: Boolean(user) },
+  );
 
   const handleUpgradeToAuth = useCallback(() => {
     void handleLogout();
@@ -851,6 +998,22 @@ function AppContent() {
 
   const handleClearNotificationFocus = useCallback(() => {
     setNotificationFocus(null);
+  }, []);
+
+  const handleClearPendingAgentPrefill = useCallback((nonce?: number) => {
+    setPendingAgentPrefill((prev) => {
+      if (!prev) return null;
+      if (typeof nonce === "number" && prev.nonce !== nonce) return prev;
+      return null;
+    });
+  }, []);
+
+  const handleClearPendingEntityFocus = useCallback((nonce?: number) => {
+    setPendingEntityFocus((prev) => {
+      if (!prev) return null;
+      if (typeof nonce === "number" && prev.nonce !== nonce) return prev;
+      return null;
+    });
   }, []);
 
   const handleNotificationsMutated = useCallback(() => {
@@ -1162,6 +1325,14 @@ function AppContent() {
                       onClearNotificationFocus={handleClearNotificationFocus}
                       notificationSyncNonce={notificationSyncNonce}
                       onNotificationRead={handleStudentStripNotificationRead}
+                      pendingAgentPrefill={
+                        pendingAgentPrefill?.role === "student" ? pendingAgentPrefill : null
+                      }
+                      onClearPendingPrefill={handleClearPendingAgentPrefill}
+                      pendingEntityFocus={
+                        pendingEntityFocus?.role === "student" ? pendingEntityFocus : null
+                      }
+                      onClearEntityFocus={handleClearPendingEntityFocus}
                     />
                   </ErrorBoundary>
                 ) : role === "parent" ? (
@@ -1183,6 +1354,14 @@ function AppContent() {
                       notificationFocus={notificationFocus}
                       onClearNotificationFocus={handleClearNotificationFocus}
                       onRefreshBadges={refreshBadgeCounts}
+                      pendingAgentPrefill={
+                        pendingAgentPrefill?.role === "parent" ? pendingAgentPrefill : null
+                      }
+                      onClearPendingPrefill={handleClearPendingAgentPrefill}
+                      pendingEntityFocus={
+                        pendingEntityFocus?.role === "parent" ? pendingEntityFocus : null
+                      }
+                      onClearEntityFocus={handleClearPendingEntityFocus}
                     />
                   </ErrorBoundary>
                 ) : (
@@ -1203,6 +1382,14 @@ function AppContent() {
                       onCommandGroupsChange={setTeacherCommandGroups}
                       onActiveClassRoleChange={setActiveTeacherClassRole}
                       openToolkitNonce={toolkitTriggerNonce}
+                      pendingAgentPrefill={
+                        pendingAgentPrefill?.role === "teacher" ? pendingAgentPrefill : null
+                      }
+                      onClearPendingPrefill={handleClearPendingAgentPrefill}
+                      pendingEntityFocus={
+                        pendingEntityFocus?.role === "teacher" ? pendingEntityFocus : null
+                      }
+                      onClearEntityFocus={handleClearPendingEntityFocus}
                     />
                   </ErrorBoundary>
                 )}

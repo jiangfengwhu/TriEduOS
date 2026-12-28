@@ -55,6 +55,7 @@ import {
   type PageChunkCache,
 } from "@/lib/textbook-chunks-api";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import type { PendingEntityFocus } from "@/lib/agent-store";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
@@ -119,6 +120,8 @@ import {
 export interface StudentTextbooksViewProps {
   userRole?: UserRole;
   onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
 }
 
 const ANNOTATION_COLOR_MAP: Record<AnnotationColor, "yellow" | "green" | "blue" | "pink"> = {
@@ -261,6 +264,8 @@ function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
 
 export function StudentTextbooksView({
   onLaunchTutor,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: StudentTextbooksViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
   const [loading, setLoading] = useState(true);
@@ -472,13 +477,21 @@ export function StudentTextbooksView({
     }
   };
 
-  const handleOpenReader = async (book: TextbookSummary) => {
+  const handleOpenReader = async (
+    book: TextbookSummary,
+    options?: { initialPage?: number },
+  ) => {
     abortAllReaderRequests();
     const controller = new AbortController();
     readerAbortRef.current = controller;
 
     const savedResume = readTextbookResumeMap()[book.id];
-    const initialPage = savedResume && savedResume.lastPage > 1 ? savedResume.lastPage : 1;
+    const requestedPage =
+      typeof options?.initialPage === "number" && options.initialPage > 0
+        ? Math.floor(options.initialPage)
+        : null;
+    const initialPage =
+      requestedPage ?? (savedResume && savedResume.lastPage > 1 ? savedResume.lastPage : 1);
 
     setActiveBook(book);
     setReaderLoading(true);
@@ -704,6 +717,96 @@ export function StudentTextbooksView({
     setCurrentPage(clamped);
     setPageInput(String(clamped));
   };
+
+  // 消费来自 Agent 教材引用的细粒度深链聚焦（textbookId / chapterId / pageNumber）
+  const lastConsumedFocusNonceRef = useRef<number | null>(null);
+  const pendingChapterIdRef = useRef<string | null>(null);
+  const handleOpenReaderRef = useRef(handleOpenReader);
+  handleOpenReaderRef.current = handleOpenReader;
+
+  useEffect(() => {
+    if (!pendingEntityFocus || pendingEntityFocus.tab !== "textbooks") return;
+    if (lastConsumedFocusNonceRef.current === pendingEntityFocus.nonce) return;
+
+    const targetTextbookId = pendingEntityFocus.textbookId;
+    const targetChapterId = pendingEntityFocus.chapterId;
+    const targetPage =
+      typeof pendingEntityFocus.pageNumber === "number" && pendingEntityFocus.pageNumber > 0
+        ? Math.floor(pendingEntityFocus.pageNumber)
+        : undefined;
+
+    if (!targetTextbookId) {
+      if (targetPage && activeBook) {
+        const clamped = Math.max(1, Math.min(totalPages, targetPage));
+        setCurrentPage(clamped);
+        setPageInput(String(clamped));
+      }
+      lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
+      onClearEntityFocus?.();
+      return;
+    }
+
+    if (loading && shelfItems.length === 0) return;
+
+    lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    pendingChapterIdRef.current = targetPage ? null : (targetChapterId ?? null);
+
+    if (activeBook?.id === targetTextbookId) {
+      if (targetPage) {
+        const clamped = Math.max(1, Math.min(totalPages, targetPage));
+        setCurrentPage(clamped);
+        setPageInput(String(clamped));
+      } else if (targetChapterId) {
+        const matched = flatChapters.find((c) => c.id === targetChapterId);
+        if (matched?.startPage && matched.startPage > 0) {
+          const clamped = Math.max(1, Math.min(totalPages, matched.startPage));
+          setCurrentPage(clamped);
+          setPageInput(String(clamped));
+          pendingChapterIdRef.current = null;
+        }
+      }
+      onClearEntityFocus?.();
+      return;
+    }
+
+    const shelfMatch = shelfItems.find((item) => item.textbook.id === targetTextbookId)?.textbook;
+    if (shelfMatch) {
+      void handleOpenReaderRef.current(shelfMatch, { initialPage: targetPage });
+      onClearEntityFocus?.();
+      return;
+    }
+
+    void fetchTextbookDetail(targetTextbookId)
+      .then((res) => {
+        if (res.textbook) {
+          void handleOpenReaderRef.current(res.textbook, { initialPage: targetPage });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        onClearEntityFocus?.();
+      });
+  }, [
+    pendingEntityFocus,
+    loading,
+    shelfItems,
+    activeBook,
+    flatChapters,
+    totalPages,
+    onClearEntityFocus,
+  ]);
+
+  useEffect(() => {
+    const pendingChapterId = pendingChapterIdRef.current;
+    if (!pendingChapterId || readerLoading || flatChapters.length === 0) return;
+    const matched = flatChapters.find((c) => c.id === pendingChapterId);
+    pendingChapterIdRef.current = null;
+    if (matched?.startPage && matched.startPage > 0) {
+      const clamped = Math.max(1, Math.min(totalPages, matched.startPage));
+      setCurrentPage(clamped);
+      setPageInput(String(clamped));
+    }
+  }, [flatChapters, readerLoading, totalPages]);
 
   // Persist real reading resume page whenever the reader is active
   useEffect(() => {

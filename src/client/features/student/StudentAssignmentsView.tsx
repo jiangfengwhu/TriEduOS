@@ -42,6 +42,8 @@ import {
   uploadStorageFile,
 } from "@/api";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import type { PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
 import {
@@ -236,6 +238,8 @@ export interface StudentAssignmentsViewProps {
   studentName?: string | null;
   initialAssignmentId?: string | null;
   onClearInitialAssignment?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
   onRefreshHub?: () => void;
   onNavigateTab?: (tab: StudentTabId) => void;
   onNavigateMistakes?: () => void;
@@ -411,6 +415,8 @@ export function StudentAssignmentsView({
   studentId,
   initialAssignmentId,
   onClearInitialAssignment,
+  pendingEntityFocus,
+  onClearEntityFocus,
   onRefreshHub,
   onNavigateMistakes,
   onLaunchTutor,
@@ -489,6 +495,19 @@ export function StudentAssignmentsView({
       onClearInitialAssignment?.();
     }
   }, [initialAssignmentId, onClearInitialAssignment]);
+
+  useEffect(() => {
+    if (!pendingEntityFocus || pendingEntityFocus.tab !== "assignments") return;
+    const targetId = pendingEntityFocus.assignmentId || pendingEntityFocus.entityId;
+    if (targetId) {
+      setActiveId(targetId);
+    }
+    onClearEntityFocus?.();
+  }, [pendingEntityFocus, onClearEntityFocus]);
+
+  useAgentWorkspaceRefresh(["assignments"], () => {
+    onRefreshHub?.();
+  });
 
   const activeAssignment = useMemo(
     () => assignments.find((a) => a.id === activeId) ?? null,

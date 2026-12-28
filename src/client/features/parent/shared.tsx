@@ -25,6 +25,7 @@ import {
   updateParentChildRelationship,
 } from "@/api";
 import { useIsSandbox } from "@/core";
+import { hasWorkspaceActionContextPayload } from "@/lib/agent-store";
 import { normalizeDateKey } from "@/lib/parent-hub";
 import {
   isTabReachableForRole,
@@ -96,7 +97,12 @@ export function handleParentAgentCardAction(
   if (action.kind !== "navigate" || !action.payload || typeof action.payload !== "object") {
     return false;
   }
-  const rawTab = typeof action.payload.tab === "string" ? action.payload.tab.trim() : "";
+  const payload = action.payload as Record<string, unknown>;
+  // 若载荷携带子女 ID、实体定位、教材页码、子页签或预填草稿，交由统一桥接事件流完整消费，严禁提前拦截吞掉上下文
+  if (hasWorkspaceActionContextPayload(payload)) {
+    return false;
+  }
+  const rawTab = typeof payload.tab === "string" ? payload.tab.trim() : "";
   if (!rawTab || !onNavigateTab) {
     return false;
   }

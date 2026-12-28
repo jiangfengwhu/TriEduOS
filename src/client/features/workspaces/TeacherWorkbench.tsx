@@ -37,6 +37,7 @@ import {
   useRegisterAssistantContext,
   type AgentWorkspaceActionEventDetail,
 } from "@/features/agent/GlobalAssistantContext";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
 import {
@@ -104,9 +105,14 @@ export interface TeacherPrefillRouteResolution {
   tab: TeacherTabId;
   classId?: string;
   assignmentId?: string;
+  studentId?: string;
+  textbookId?: string;
+  chapterId?: string;
+  pageNumber?: number;
+  subtab?: string;
   assignmentsAction?: "create-assignment";
   gradebookAction?: "open-weights";
-  timetableAction?: "open-slot" | "view-leaves";
+  timetableAction?: "open-slot" | "view-leaves" | "open-attendance";
   lessonPrepAction?: "open-textbooks";
   handoverOverrideId?: string;
   formKey?: string;
@@ -155,6 +161,21 @@ export function resolveTeacherPrefillRoute(
 
   const classId = extractString("classId");
   const assignmentId = extractString("assignmentId");
+  const studentId = extractString("studentId");
+  const textbookId = extractString("textbookId");
+  const chapterId = extractString("chapterId");
+  const subtab = extractString("subtab");
+  const rawPage = payload.pageNumber ?? draftParams?.pageNumber;
+  const parsedPage =
+    typeof rawPage === "number" ? rawPage : typeof rawPage === "string" ? Number(rawPage) : NaN;
+  const pageNumber = Number.isFinite(parsedPage) && parsedPage > 0 ? Math.floor(parsedPage) : undefined;
+  const fineGrainedFields = {
+    ...(studentId ? { studentId } : {}),
+    ...(textbookId ? { textbookId } : {}),
+    ...(chapterId ? { chapterId } : {}),
+    ...(pageNumber ? { pageNumber } : {}),
+    ...(subtab ? { subtab } : {}),
+  };
   const entityId = extractString("entityId");
   const parsedHandover = parseHandoverEntityId(entityId);
   if (parsedHandover) {
@@ -181,14 +202,14 @@ export function resolveTeacherPrefillRoute(
         formKey: rawFormKey,
       };
     case "lesson_plan":
-      return { tab: "lesson-prep", classId, formKey: rawFormKey };
+      return { tab: "lesson-prep", classId, formKey: rawFormKey, ...fineGrainedFields };
     case "announcement":
     case "home_school_message":
-      return { tab: "messages", classId, formKey: rawFormKey };
+      return { tab: "messages", classId, formKey: rawFormKey, ...fineGrainedFields };
     case "leave_review":
       return { tab: "timetable", classId, timetableAction: "view-leaves", formKey: rawFormKey };
     case "attendance":
-      return { tab: "timetable", classId, formKey: rawFormKey };
+      return { tab: "timetable", classId, timetableAction: "open-attendance", formKey: rawFormKey };
     case "recycle_bin":
       return { tab: "system", classId, formKey: rawFormKey };
     default:
@@ -213,8 +234,9 @@ export function resolveTeacherPrefillRoute(
       tab: normalizedTab as TeacherTabId,
       classId,
       assignmentId,
-      lessonPrepAction: rawTab === "textbooks" ? "open-textbooks" : undefined,
+      lessonPrepAction: rawTab === "textbooks" || Boolean(textbookId) ? "open-textbooks" : undefined,
       formKey: rawFormKey || undefined,
+      ...fineGrainedFields,
     };
   }
 
@@ -239,6 +261,10 @@ export interface TeacherWorkbenchProps {
   onCommandGroupsChange?: (groups: ShellCommandGroup[]) => void;
   onActiveClassRoleChange?: (role: SchoolClassSummary["myRole"] | null) => void;
   openToolkitNonce?: number;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: (nonce?: number) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: (nonce?: number) => void;
 }
 
 export function TeacherWorkbench({
@@ -249,6 +275,10 @@ export function TeacherWorkbench({
   onCommandGroupsChange,
   onActiveClassRoleChange,
   openToolkitNonce = 0,
+  pendingAgentPrefill = null,
+  onClearPendingPrefill,
+  pendingEntityFocus = null,
+  onClearEntityFocus,
 }: TeacherWorkbenchProps) {
   const classes = useMemo(() => workspace?.classes ?? [], [workspace?.classes]);
   const assignments = useMemo(() => workspace?.assignments ?? [], [workspace?.assignments]);
@@ -289,6 +319,19 @@ export function TeacherWorkbench({
       setToolkitSheetOpen(true);
     }
   }, [openToolkitNonce]);
+
+  // 根据类型化预填/深链聚焦自动切换目标班级
+  useEffect(() => {
+    const prefillClassId =
+      typeof pendingAgentPrefill?.draftParams?.classId === "string"
+        ? pendingAgentPrefill.draftParams.classId.trim()
+        : "";
+    const focusClassId = pendingEntityFocus?.classId?.trim() || "";
+    const targetClassId = prefillClassId || focusClassId;
+    if (targetClassId && classes.some((cls) => cls.id === targetClassId)) {
+      setSelectedClassId(targetClassId);
+    }
+  }, [classes, pendingAgentPrefill, pendingEntityFocus]);
 
   // Smooth fallback if activeTab directly receives legacy "toolkit", "textbooks", or non-admin "system"
   useEffect(() => {
@@ -886,6 +929,16 @@ export function TeacherWorkbench({
             onCreateAssignmentFromPlan={handleDeliverAssignmentDraft}
             pendingRemediationContext={pendingRemediationContext}
             onClearPendingRemediationContext={() => setPendingRemediationContext(null)}
+            pendingAgentPrefill={
+              pendingAgentPrefill?.formKey === "lesson_plan" ? pendingAgentPrefill : null
+            }
+            onClearPendingPrefill={onClearPendingPrefill}
+            pendingEntityFocus={
+              pendingEntityFocus?.tab === "lesson-prep" || Boolean(pendingEntityFocus?.textbookId)
+                ? pendingEntityFocus
+                : null
+            }
+            onClearEntityFocus={onClearEntityFocus}
           />
         ) : activeTab === "assignments" ? (
           <TeacherAssignmentsView
@@ -910,6 +963,19 @@ export function TeacherWorkbench({
             pendingAssignmentDraft={pendingAssignmentDraft}
             onClearPendingAssignmentDraft={() => setPendingAssignmentDraft(null)}
             onStartRemediationLesson={handleDeliverRemediationContext}
+            pendingAgentPrefill={
+              pendingAgentPrefill &&
+              (pendingAgentPrefill.formKey === "assignment" ||
+                pendingAgentPrefill.formKey === "question_bank_collect" ||
+                pendingAgentPrefill.formKey === "comment_template")
+                ? pendingAgentPrefill
+                : null
+            }
+            onClearPendingPrefill={onClearPendingPrefill}
+            pendingEntityFocus={
+              pendingEntityFocus?.tab === "assignments" ? pendingEntityFocus : null
+            }
+            onClearEntityFocus={onClearEntityFocus}
           />
         ) : activeTab === "gradebook" ? (
           <TeacherGradebookView
@@ -923,6 +989,10 @@ export function TeacherWorkbench({
             initialAction={pendingGradebookAction}
             onClearInitialAction={() => setPendingGradebookAction(null)}
             onStartRemediationLesson={handleDeliverRemediationContext}
+            pendingAgentPrefill={
+              pendingAgentPrefill?.formKey === "gradebook_weights" ? pendingAgentPrefill : null
+            }
+            onClearPendingPrefill={onClearPendingPrefill}
           />
         ) : activeTab === "timetable" ? (
           <TeacherAttendanceTimetableView
@@ -937,6 +1007,18 @@ export function TeacherWorkbench({
             initialHandoverOverrideId={pendingHandoverOverrideId}
             onClearInitialHandover={() => setPendingHandoverOverrideId(null)}
             onOpenClassroomToolkit={() => setToolkitSheetOpen(true)}
+            pendingAgentPrefill={
+              pendingAgentPrefill &&
+              (pendingAgentPrefill.formKey === "attendance" ||
+                pendingAgentPrefill.formKey === "leave_review")
+                ? pendingAgentPrefill
+                : null
+            }
+            onClearPendingPrefill={onClearPendingPrefill}
+            pendingEntityFocus={
+              pendingEntityFocus?.tab === "timetable" ? pendingEntityFocus : null
+            }
+            onClearEntityFocus={onClearEntityFocus}
           />
         ) : activeTab === "messages" ? (
           <TeacherMessagesView
@@ -949,6 +1031,18 @@ export function TeacherWorkbench({
             onRefreshWorkspace={onRefreshWorkspace}
             initialStudentId={pendingMessageStudentId}
             onClearInitialStudentId={() => setPendingMessageStudentId(null)}
+            pendingAgentPrefill={
+              pendingAgentPrefill &&
+              (pendingAgentPrefill.formKey === "announcement" ||
+                pendingAgentPrefill.formKey === "home_school_message")
+                ? pendingAgentPrefill
+                : null
+            }
+            onClearPendingPrefill={onClearPendingPrefill}
+            pendingEntityFocus={
+              pendingEntityFocus?.tab === "messages" ? pendingEntityFocus : null
+            }
+            onClearEntityFocus={onClearEntityFocus}
           />
         ) : activeTab === "system" && isAdmin ? (
           <TeacherSystemSettingsView
