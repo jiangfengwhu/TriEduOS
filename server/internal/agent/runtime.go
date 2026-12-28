@@ -71,8 +71,9 @@ type RuntimeService struct {
 	activeBackgroundRuns int
 	activeUserRuns       map[string]int
 
-	// 仅用于无 PostgreSQL 依赖的单测覆盖考中锁定校验。
-	examLockChecker func(ctx context.Context, user *auth.AuthUser) error
+	// 仅用于无 PostgreSQL 依赖的单测覆盖考中锁定校验与家长亲子绑定校验。
+	examLockChecker        func(ctx context.Context, user *auth.AuthUser) error
+	parentChildLinkChecker func(ctx context.Context, execCtx *ToolExecutionContext, studentID string) error
 	// 仅用于无 PostgreSQL 依赖的单测覆盖后台调度超时读取与执行钩子。
 	runTimeoutLoader       func(ctx context.Context, runID string) (time.Time, error)
 	executeRunHook         func(ctx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error)
@@ -1290,11 +1291,19 @@ func (s *RuntimeService) CheckExamAILock(ctx context.Context, user *auth.AuthUse
 	return service.CheckStudentActiveTimedQuizLock(ctx, pool, user)
 }
 
-// prepareSanitizedAgentContext 统一执行服务端角色覆写、上下文消毒与学生班级/作业访问权限过滤。
+func derefTrimmedString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
+}
+
+// prepareSanitizedAgentContext 统一执行服务端角色覆写、上下文消毒、家长会话学生作用域校验与学生班级/作业访问权限过滤。
 func (s *RuntimeService) prepareSanitizedAgentContext(
 	ctx context.Context,
 	user *auth.AuthUser,
 	raw *ai.AgentContextPayload,
+	boundSessionStudentID ...string,
 ) (string, *ai.AgentContextPayload) {
 	requestedRole := ""
 	if raw != nil {
@@ -1326,7 +1335,11 @@ func (s *RuntimeService) prepareSanitizedAgentContext(
 			classRepo = repository.NewClassRepository(pool)
 		}
 	}
-	safeCtx := service.PrepareSanitizedAgentContext(ctx, pool, classRepo, user, authRole, raw)
+	boundSID := ""
+	if len(boundSessionStudentID) > 0 {
+		boundSID = strings.TrimSpace(boundSessionStudentID[0])
+	}
+	safeCtx := service.PrepareSanitizedAgentContextWithSessionStudent(ctx, pool, classRepo, user, authRole, raw, boundSID)
 	return authRole, safeCtx
 }
 
@@ -1687,9 +1700,14 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 	if imgErr != nil {
 		return CreateRunResponse{}, imgErr
 	}
+	var imageDataURLs []string
 	imageDataURL := ""
 	if len(sanitizedAttachments) > 0 {
-		imageDataURL = sanitizedAttachments[0].DataURL
+		imageDataURLs = make([]string, len(sanitizedAttachments))
+		for i, att := range sanitizedAttachments {
+			imageDataURLs[i] = att.DataURL
+		}
+		imageDataURL = imageDataURLs[0]
 	}
 
 	locale := in.Locale
@@ -1782,7 +1800,7 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 	timeoutAt := now.Add(time.Duration(timeoutSec) * time.Second)
 
 	historyMessages := make([]ai.Message, 0, 16)
-	authRole, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, in.AgentContext)
+	authRole, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, in.AgentContext, derefTrimmedString(verifiedStudentID))
 	if authPrompt := service.BuildAuthoritativeSystemPrompt(authRole, locale); authPrompt != "" {
 		historyMessages = append(historyMessages, ai.Message{
 			Role:       "system",
@@ -1836,11 +1854,7 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 			}
 		}
 	}
-	historyMessages = append(historyMessages, ai.Message{
-		Role:         "user",
-		Content:      message,
-		ImageDataURL: imageDataURL,
-	})
+	historyMessages = append(historyMessages, buildAgentUserMessage(message, imageDataURL, imageDataURLs))
 	msgBytes, _ := json.Marshal(historyMessages)
 
 	persistedAttachments := ai.BuildPersistedImageAttachments(imageDataURL, sanitizedAttachments)
@@ -2113,7 +2127,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		IsDemo:     user.IsDemo,
 	})
 
-	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, opts.AgentContext)
+	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, opts.AgentContext, derefTrimmedString(initialRow.StudentID))
 	pii := s.getOrInitRunPIISanitizer(runID, user, safeAgentCtx, collectedCards)
 	outboundMessages := pii.MaskMessages(workingMessages)
 	outboundAgentCtx := maskAgentContextForLLM(pii, safeAgentCtx)
@@ -2262,8 +2276,8 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				}
 			}
 
-			// 4.5 家长 HITL 上下文闭环：自动回填会话 studentId 并校验亲子绑定关系
-			snapshotParams, ctxErr := s.ensureParentPendingActionStudentContext(
+			// 4.5 家长 HITL 上下文闭环：自动回填会话 studentId 并校验亲子绑定关系与会话作用域
+			snapshotParams, ctxErr := s.ensureParentToolStudentScope(
 				stepCtx, user, initialRow.StudentID, toolDef, validation.Value, execCtx,
 			)
 			if ctxErr != nil {
@@ -2419,12 +2433,37 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			return ai.ToolExecutionOutcome{Output: string(outBytes), StopLoop: true}, nil
 		}
 
-		// Read-only tool: auto-execute immediately
-		toolRes := s.toolRegistry.Execute(stepCtx, tc.Name, tc.Arguments, ToolExecuteOptions{
+		// 只读工具执行前：对家长角色强制校验会话绑定的 studentId 作用域并按需回填，阻断跨子女数据读取
+		readReqID := opts.RequestID
+		if readReqID == "" {
+			readReqID = observability.RequestIDFromContext(stepCtx)
+		}
+		readExecCtx := &ToolExecutionContext{
 			User:         user,
 			Services:     s.services,
 			Confirmed:    false,
 			Locale:       locale,
+			RequestID:    readReqID,
+			MaxListItems: DefaultMaxListItems,
+			AgentContext: safeAgentCtx,
+		}
+		scopedReadArgs, readScopeErr := s.ensureParentToolStudentScope(
+			stepCtx, user, initialRow.StudentID, toolDef, enrichedMap, readExecCtx,
+		)
+		if readScopeErr != nil {
+			_, code, msg := ExtractErrorInfo(readScopeErr)
+			recordValidationFailure(toolDef.Name, toolDef.RiskLevel, enrichedMap, "家长子女上下文校验未通过："+toolDef.Name, code, msg, true)
+			outBytes, _ := json.Marshal(map[string]any{"ok": false, "error": code, "message": msg})
+			return ai.ToolExecutionOutcome{Output: string(outBytes), IsError: true}, nil
+		}
+
+		// Read-only tool: auto-execute immediately
+		toolRes := s.toolRegistry.Execute(stepCtx, tc.Name, scopedReadArgs, ToolExecuteOptions{
+			User:         user,
+			Services:     s.services,
+			Confirmed:    false,
+			Locale:       locale,
+			RequestID:    readReqID,
 			AgentContext: safeAgentCtx,
 		})
 
@@ -2438,7 +2477,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		auditIn := newRunAuditInput(
 			user, initialRow.SessionID, runID, tc.Name, toolDef.RiskLevel,
 			"auto_executed", outcomeStatus, tc.Arguments,
-		).withParamsAfter(tc.Arguments).withErrorPtrs(errCodePtr, errMsgPtr)
+		).withParamsAfter(scopedReadArgs).withErrorPtrs(errCodePtr, errMsgPtr)
 
 		// 先将工具新返回的 PII 实体（显式声明 + Data 兜底提取）动态注册到 PIISanitizer，
 		// 再对入模摘要执行统一假名化；授权前端展示的 collectedCards 与 result_card 保持真实姓名。
@@ -3321,25 +3360,66 @@ func (s *RuntimeService) RetryRun(ctx context.Context, user *auth.AuthUser, runI
 	})
 }
 
+// buildAgentUserMessage 构造持久化到 messages_json 的用户消息，
+// 同时写入完整 ImageDataURLs 与兼容首图 ImageDataURL，避免多图在入模或重试时被静默截断。
+func buildAgentUserMessage(content string, imageDataURL string, imageDataURLs []string) ai.Message {
+	var urls []string
+	if len(imageDataURLs) > 0 {
+		urls = make([]string, len(imageDataURLs))
+		copy(urls, imageDataURLs)
+		if strings.TrimSpace(imageDataURL) == "" {
+			imageDataURL = urls[0]
+		}
+	}
+	return ai.Message{
+		Role:          "user",
+		Content:       content,
+		ImageDataURL:  imageDataURL,
+		ImageDataURLs: urls,
+	}
+}
+
 func extractRetryAttachments(row runRow) []ai.ImageAttachment {
 	persisted := safeJSONUnmarshal(row.AttachmentsJSON, []ai.ImageAttachment{})
 	msgs := safeJSONUnmarshal(row.MessagesJSON, []ai.Message{})
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == "user" && strings.TrimSpace(msgs[i].ImageDataURL) != "" {
+		if msgs[i].Role != "user" {
+			continue
+		}
+		urls := msgs[i].EffectiveImageDataURLs()
+		if len(urls) == 0 {
+			continue
+		}
+		out := make([]ai.ImageAttachment, 0, max(len(urls), len(persisted)))
+		for idx, u := range urls {
 			name := "image"
 			mimeType := ""
-			if len(persisted) > 0 {
-				if strings.TrimSpace(persisted[0].Name) != "" {
-					name = persisted[0].Name
+			if idx < len(persisted) {
+				if strings.TrimSpace(persisted[idx].Name) != "" {
+					name = persisted[idx].Name
 				}
-				mimeType = persisted[0].MimeType
+				mimeType = persisted[idx].MimeType
 			}
-			return []ai.ImageAttachment{{
+			out = append(out, ai.ImageAttachment{
 				Name:     name,
 				MimeType: mimeType,
-				DataURL:  strings.TrimSpace(msgs[i].ImageDataURL),
-			}}
+				DataURL:  u,
+			})
 		}
+		// 兼容修复前落库的旧多图记录：messages_json 仅含首图原图，attachments_json 含全部 2~4 张缩略图。
+		if len(persisted) > len(urls) {
+			for idx := len(urls); idx < len(persisted); idx++ {
+				att := persisted[idx]
+				if strings.TrimSpace(att.DataURL) == "" {
+					continue
+				}
+				if strings.TrimSpace(att.Name) == "" {
+					att.Name = "image"
+				}
+				out = append(out, att)
+			}
+		}
+		return out
 	}
 	if len(persisted) > 0 {
 		return persisted
@@ -4034,14 +4114,28 @@ func (s *RuntimeService) CancelAction(ctx context.Context, user *auth.AuthUser, 
 	}, nil
 }
 
-func (s *RuntimeService) restoreSanitizedAgentContext(ctx context.Context, user *auth.AuthUser, runID string) *ai.AgentContextPayload {
+func (s *RuntimeService) restoreSanitizedAgentContext(
+	ctx context.Context,
+	user *auth.AuthUser,
+	runID string,
+	boundSessionStudentID ...string,
+) *ai.AgentContextPayload {
 	var savedAgentCtx *ai.AgentContextPayload
 	s.mu.Lock()
 	if savedOpts, ok := s.ephemeralOpts[runID]; ok {
 		savedAgentCtx = savedOpts.AgentContext
 	}
 	s.mu.Unlock()
-	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, savedAgentCtx)
+	boundSID := ""
+	if len(boundSessionStudentID) > 0 {
+		boundSID = strings.TrimSpace(boundSessionStudentID[0])
+	}
+	if boundSID == "" && user != nil && user.Role == "parent" && s != nil && s.repo != nil && s.repo.pool != nil {
+		if rRow, err := s.repo.getRunByID(ctx, runID); err == nil && rRow != nil {
+			boundSID = derefTrimmedString(rRow.StudentID)
+		}
+	}
+	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, savedAgentCtx, boundSID)
 	return safeAgentCtx
 }
 
@@ -4129,9 +4223,27 @@ func (s *RuntimeService) ListAuditLogs(ctx context.Context, user *auth.AuthUser,
 
 // InvokeCardTool deterministically executes a read-only tool or creates a HITL pending action
 // for a mutating tool directly from a structured card button click, bypassing LLM prompt generation.
-// ensureParentPendingActionStudentContext 在为家长角色创建待确认动作快照前，
-// 若 paramsSnapshot 缺失 studentId，则自动从当前会话绑定的 student_id 回填（当工具 Schema 允许时），
-// 并对显式传入或回填得到的 studentId 统一执行 AssertParentLinkedToChild 校验，防止跨子女越权。
+// ensureParentToolStudentScope 读写通用家长工具学生作用域校验：
+// 若工具参数缺失 studentId，则自动从当前会话绑定的 student_id 回填（当工具 Schema 允许时），
+// 并对显式传入或回填得到的 studentId 统一执行亲子绑定与会话作用域一致性校验，防止跨子女越权。
+func (s *RuntimeService) ensureParentToolStudentScope(
+	ctx context.Context,
+	user *auth.AuthUser,
+	sessionStudentID *string,
+	toolDef *ToolDefinition,
+	params map[string]any,
+	execCtx *ToolExecutionContext,
+) (map[string]any, error) {
+	checkLinked := AssertParentLinkedToChild
+	if s != nil && s.parentChildLinkChecker != nil {
+		checkLinked = s.parentChildLinkChecker
+	}
+	return ensureParentToolStudentScopeWith(
+		ctx, user, sessionStudentID, toolDef, params, execCtx, checkLinked,
+	)
+}
+
+// ensureParentPendingActionStudentContext 保留既有命名兼容，委托给读写通用的 ensureParentToolStudentScope。
 func (s *RuntimeService) ensureParentPendingActionStudentContext(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -4140,9 +4252,37 @@ func (s *RuntimeService) ensureParentPendingActionStudentContext(
 	params map[string]any,
 	execCtx *ToolExecutionContext,
 ) (map[string]any, error) {
-	return ensureParentPendingActionStudentContextWith(
-		ctx, user, sessionStudentID, toolDef, params, execCtx, AssertParentLinkedToChild,
-	)
+	return s.ensureParentToolStudentScope(ctx, user, sessionStudentID, toolDef, params, execCtx)
+}
+
+// validateParentCardContextScope 在卡片工具直调入口校验家长显式传入的 AgentContext.StudentID
+// 是否与当前会话绑定的 student_id 冲突，冲突时记录安全审计日志并返回 409 SESSION_STUDENT_SCOPE_CONFLICT。
+func validateParentCardContextScope(
+	ctx context.Context,
+	user *auth.AuthUser,
+	sessionStudentID *string,
+	rawAgentCtx *ai.AgentContextPayload,
+) error {
+	if user == nil || user.Role != "parent" || rawAgentCtx == nil {
+		return nil
+	}
+	boundSID := derefTrimmedString(sessionStudentID)
+	ctxSID := strings.TrimSpace(rawAgentCtx.StudentID)
+	if boundSID != "" && ctxSID != "" && ctxSID != boundSID {
+		service.LogGuardrailAudit(
+			ctx,
+			user.ID,
+			"parent",
+			service.SafetyCategoryRoleSpoof,
+			"block_cross_child_card_context",
+			"agent_context_student_conflicts_with_session",
+		)
+		return apierror.Conflict(
+			"SESSION_STUDENT_SCOPE_CONFLICT",
+			"当前卡片操作携带的学生上下文与会话绑定的学生不一致，请切换到对应子女会话后再试。",
+		)
+	}
+	return nil
 }
 
 // resolveSessionStudentScopeWith 校验并解析 CreateRun 复用会话时的学生作用域：
@@ -4180,7 +4320,8 @@ func resolveSessionStudentScopeWith(
 	return verifyAccess(ctx, user, requestedStudentID)
 }
 
-func ensureParentPendingActionStudentContextWith(
+// ensureParentToolStudentScopeWith 为家长角色的只读与写操作工具提供统一的会话学生作用域校验与自动回填。
+func ensureParentToolStudentScopeWith(
 	ctx context.Context,
 	user *auth.AuthUser,
 	sessionStudentID *string,
@@ -4217,11 +4358,24 @@ func ensureParentPendingActionStudentContextWith(
 		if boundSessionSID != "" && sid != boundSessionSID {
 			return nil, apierror.Conflict(
 				"SESSION_STUDENT_SCOPE_CONFLICT",
-				"待确认操作指定的学生与当前会话绑定的学生不一致，已拒绝跨子女操作。",
+				"工具调用指定的学生与当前会话绑定的学生不一致，已拒绝跨子女操作。",
 			)
 		}
 	}
 	return cloned, nil
+}
+
+// ensureParentPendingActionStudentContextWith 保留既有命名兼容，委托给 ensureParentToolStudentScopeWith。
+func ensureParentPendingActionStudentContextWith(
+	ctx context.Context,
+	user *auth.AuthUser,
+	sessionStudentID *string,
+	toolDef *ToolDefinition,
+	params map[string]any,
+	execCtx *ToolExecutionContext,
+	checkLinked func(context.Context, *ToolExecutionContext, string) error,
+) (map[string]any, error) {
+	return ensureParentToolStudentScopeWith(ctx, user, sessionStudentID, toolDef, params, execCtx, checkLinked)
 }
 
 func (s *RuntimeService) InvokeCardTool(
@@ -4262,8 +4416,11 @@ func (s *RuntimeService) InvokeCardTool(
 		rawArgs = map[string]any{}
 	}
 
-	// 0. Sanitize client-supplied AgentContext with authoritative role & tenant/class access checks.
-	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, in.AgentContext)
+	// 0. 家长会话作用域前置校验与工作区上下文消毒：阻断跨子女 AgentContext.StudentID。
+	if err := validateParentCardContextScope(ctx, user, sessRow.StudentID, in.AgentContext); err != nil {
+		return InvokeCardToolResponse{}, err
+	}
+	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, in.AgentContext, derefTrimmedString(sessRow.StudentID))
 
 	// 1. Enrich arguments from sanitized context BEFORE evaluating HITL policy.
 	enrichedArgs := enrichToolArgsFromContext(toolDef, rawArgs, safeAgentCtx, user)
@@ -4285,7 +4442,8 @@ func (s *RuntimeService) InvokeCardTool(
 	}
 	policy = EvaluateHitlPolicy(toolDef, validation.Value)
 
-	// 4. Multi-tenant / domain Guard check
+	// 3.5 家长会话学生作用域统一强校验（同时覆盖 Path A 写操作待确认与 Path B 只读直调）：
+	// 冲突时立即返回 409 SESSION_STUDENT_SCOPE_CONFLICT，禁止执行工具及写入 agent_runs/agent_run_steps。
 	if requestID == "" {
 		requestID = observability.RequestIDFromContext(ctx)
 	}
@@ -4298,6 +4456,15 @@ func (s *RuntimeService) InvokeCardTool(
 		MaxListItems: DefaultMaxListItems,
 		AgentContext: safeAgentCtx,
 	}
+	scopedParams, scopeErr := s.ensureParentToolStudentScope(
+		ctx, user, sessRow.StudentID, toolDef, validation.Value, execCtx,
+	)
+	if scopeErr != nil {
+		return InvokeCardToolResponse{}, scopeErr
+	}
+	validation.Value = scopedParams
+
+	// 4. Multi-tenant / domain Guard check
 	if toolDef.Guard != nil {
 		if gErr := toolDef.Guard(ctx, validation.Value, execCtx); gErr != nil {
 			return InvokeCardToolResponse{}, gErr
@@ -4315,14 +4482,6 @@ func (s *RuntimeService) InvokeCardTool(
 
 	// Path A: Mutating / high-risk tool -> create HITL pending action without executing business writes.
 	if policy.RequiresConfirmation {
-		// 家长 HITL 上下文闭环：自动回填会话 studentId 并校验亲子绑定关系
-		snapshotParams, ctxErr := s.ensureParentPendingActionStudentContext(
-			ctx, user, sessRow.StudentID, toolDef, validation.Value, execCtx,
-		)
-		if ctxErr != nil {
-			return InvokeCardToolResponse{}, ctxErr
-		}
-		validation.Value = snapshotParams
 
 		preview := ConfirmationPreview{
 			Title:   "待确认操作：" + toolDef.Name,

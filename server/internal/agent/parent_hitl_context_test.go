@@ -288,3 +288,142 @@ func TestEnsureParentPendingActionStudentContext_MultiChildScopeConflict(t *test
 	}
 }
 
+func TestEnsureParentToolStudentScopeWith_ReadOnlyTools(t *testing.T) {
+	t.Parallel()
+
+	parentUser := &auth.AuthUser{
+		ID:       "usr_parent_multi_ro",
+		Role:     "parent",
+		SchoolID: "sch_01",
+	}
+	teacherUser := &auth.AuthUser{
+		ID:       "usr_teacher_ro",
+		Role:     "teacher",
+		SchoolID: "sch_01",
+	}
+	readTool := &ToolDefinition{
+		Name:                 "get_parent_child_overview",
+		RiskLevel:            RiskRead,
+		RequiresConfirmation: false,
+		InputSchema: JSONSchema{
+			Type: "object",
+			Properties: map[string]*JSONSchema{
+				"studentId": {Type: "string"},
+				"window":    {Type: "string"},
+			},
+		},
+	}
+	execCtx := &ToolExecutionContext{User: parentUser}
+	multiChildLinkedCheck := func(_ context.Context, _ *ToolExecutionContext, studentID string) error {
+		if studentID == "stu_child_a" || studentID == "stu_child_b" {
+			return nil
+		}
+		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "You are not linked to this student")
+	}
+
+	childA := "stu_child_a"
+
+	t.Run("read-only tool blocks cross-child studentId with 409 SESSION_STUDENT_SCOPE_CONFLICT", func(t *testing.T) {
+		_, err := ensureParentToolStudentScopeWith(
+			context.Background(),
+			parentUser,
+			&childA,
+			readTool,
+			map[string]any{"studentId": "stu_child_b", "window": "7d"},
+			execCtx,
+			multiChildLinkedCheck,
+		)
+		if err == nil {
+			t.Fatalf("expected 409 conflict when read-only tool requests child B in child A session")
+		}
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusConflict || code != "SESSION_STUDENT_SCOPE_CONFLICT" {
+			t.Fatalf("expected 409 SESSION_STUDENT_SCOPE_CONFLICT, got %d %s (%v)", status, code, err)
+		}
+	})
+
+	t.Run("read-only tool backfills bound session studentId when omitted", func(t *testing.T) {
+		raw := map[string]any{"window": "7d"}
+		got, err := ensureParentToolStudentScopeWith(
+			context.Background(),
+			parentUser,
+			&childA,
+			readTool,
+			raw,
+			execCtx,
+			multiChildLinkedCheck,
+		)
+		if err != nil {
+			t.Fatalf("expected nil error on backfill, got %v", err)
+		}
+		if got["studentId"] != childA {
+			t.Fatalf("expected backfilled studentId=%q, got %v", childA, got["studentId"])
+		}
+		if _, mutated := raw["studentId"]; mutated {
+			t.Fatalf("caller params map must not be mutated")
+		}
+	})
+
+	t.Run("read-only tool allows explicit matching childA in childA session", func(t *testing.T) {
+		got, err := ensureParentToolStudentScopeWith(
+			context.Background(),
+			parentUser,
+			&childA,
+			readTool,
+			map[string]any{"studentId": childA},
+			execCtx,
+			multiChildLinkedCheck,
+		)
+		if err != nil {
+			t.Fatalf("expected nil error for matching childA, got %v", err)
+		}
+		if got["studentId"] != childA {
+			t.Fatalf("expected studentId=%q, got %v", childA, got["studentId"])
+		}
+	})
+
+	t.Run("unbound session allows linked childB", func(t *testing.T) {
+		got, err := ensureParentToolStudentScopeWith(
+			context.Background(),
+			parentUser,
+			nil,
+			readTool,
+			map[string]any{"studentId": "stu_child_b"},
+			execCtx,
+			multiChildLinkedCheck,
+		)
+		if err != nil {
+			t.Fatalf("expected nil error for unbound session with linked childB, got %v", err)
+		}
+		if got["studentId"] != "stu_child_b" {
+			t.Fatalf("expected studentId=stu_child_b, got %v", got["studentId"])
+		}
+	})
+
+	t.Run("non-parent role bypasses parent read-only student scope check", func(t *testing.T) {
+		called := false
+		got, err := ensureParentToolStudentScopeWith(
+			context.Background(),
+			teacherUser,
+			&childA,
+			readTool,
+			map[string]any{"studentId": "stu_child_b"},
+			&ToolExecutionContext{User: teacherUser},
+			func(_ context.Context, _ *ToolExecutionContext, _ string) error {
+				called = true
+				return nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("expected nil error for teacher, got %v", err)
+		}
+		if called {
+			t.Fatalf("parent link checker must not be called for teacher")
+		}
+		if got["studentId"] != "stu_child_b" {
+			t.Fatalf("expected teacher studentId unchanged, got %v", got["studentId"])
+		}
+	})
+}
+
+

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -990,4 +991,141 @@ func TestRuntimeSecurity_StreamGuardedOutputDoesNotDoubleReportGuardrailEvent(t 
 		t.Fatalf("expected exactly one set of urgent alerts (2) without duplicates, got %d", len(reviewStore.notifications))
 	}
 }
+
+func TestRuntimeSecurity_ParentSessionScopeContextAndCardGuard(t *testing.T) {
+	rt := NewRuntimeService(nil, NewDefaultToolRegistry(), nil)
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	parent := &auth.AuthUser{
+		ID:          "par_multi_sec_1",
+		Role:        "parent",
+		SchoolID:    "sch_alpha",
+		DisplayName: "周家长",
+	}
+	teacher := &auth.AuthUser{
+		ID:       "tch_sec_1",
+		Role:     "teacher",
+		SchoolID: "sch_alpha",
+	}
+	childA := "stu_child_a"
+
+	childBContext := &ai.AgentContextPayload{
+		Role:        "parent",
+		ActiveTab:   "overview",
+		TabLabel:    "学情概览",
+		StudentID:   "stu_child_b",
+		StudentName: "周乙同学",
+		ClassID:     "cls_b",
+		ClassName:   "七年级(3)班",
+		Entities: []ai.AgentFocusedEntity{
+			{Type: "student", ID: "stu_child_b", Label: "周乙同学"},
+			{Type: "assignment", ID: "asg_child_b", Label: "周乙数学作业"},
+			{Type: "announcement", ID: "ann_child_b", Label: "周乙班级通知"},
+			{Type: "textbook", ID: "td_child_b", Label: "周乙讲义"},
+		},
+	}
+
+	t.Run("prepareSanitizedAgentContext strips cross-child context when bound to childA", func(t *testing.T) {
+		authRole, safeCtx := rt.prepareSanitizedAgentContext(context.Background(), parent, childBContext, childA)
+		if authRole != "parent" {
+			t.Fatalf("expected parent role, got %q", authRole)
+		}
+		if safeCtx == nil {
+			t.Fatalf("expected non-nil safeCtx")
+		}
+		if safeCtx.StudentID != "" || safeCtx.StudentName != "" || safeCtx.ClassID != "" || safeCtx.ClassName != "" {
+			t.Fatalf("expected cross-child B student/class cleared, got student=%q/%q class=%q/%q",
+				safeCtx.StudentID, safeCtx.StudentName, safeCtx.ClassID, safeCtx.ClassName)
+		}
+		if len(safeCtx.Entities) != 0 {
+			t.Fatalf("expected restricted cross-child B entities stripped, got %+v", safeCtx.Entities)
+		}
+		msg := service.BuildSanitizedAgentContextMessage(authRole, "zh-CN", safeCtx)
+		for _, leaked := range []string{"周乙同学", "七年级(3)班", "周乙数学作业", "周乙班级通知", "周乙讲义"} {
+			if strings.Contains(msg, leaked) {
+				t.Fatalf("expected cross-child detail %q absent from workspace context message, got: %s", leaked, msg)
+			}
+		}
+	})
+
+	t.Run("restoreSanitizedAgentContext strips cross-child context when bound to childA", func(t *testing.T) {
+		runID := "agrun_restore_scope_1"
+		rt.mu.Lock()
+		rt.ephemeralOpts[runID] = RunExecutionOptions{AgentContext: childBContext}
+		rt.mu.Unlock()
+
+		safeCtx := rt.restoreSanitizedAgentContext(context.Background(), parent, runID, childA)
+		if safeCtx == nil {
+			t.Fatalf("expected non-nil restored context")
+		}
+		if safeCtx.StudentID != "" || safeCtx.StudentName != "" || safeCtx.ClassID != "" || len(safeCtx.Entities) != 0 {
+			t.Fatalf("expected restored context to strip cross-child B fields, got %+v", safeCtx)
+		}
+	})
+
+	t.Run("validateParentCardContextScope blocks cross-child AgentContext with 409 SESSION_STUDENT_SCOPE_CONFLICT", func(t *testing.T) {
+		err := validateParentCardContextScope(context.Background(), parent, &childA, childBContext)
+		if err == nil {
+			t.Fatalf("expected 409 conflict when card tool carries child B AgentContext in child A session")
+		}
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusConflict || code != "SESSION_STUDENT_SCOPE_CONFLICT" {
+			t.Fatalf("expected 409 SESSION_STUDENT_SCOPE_CONFLICT, got %d %s (%v)", status, code, err)
+		}
+
+		// 同子女上下文放行
+		sameChildCtx := &ai.AgentContextPayload{Role: "parent", StudentID: childA}
+		if err := validateParentCardContextScope(context.Background(), parent, &childA, sameChildCtx); err != nil {
+			t.Fatalf("expected matching childA context allowed, got %v", err)
+		}
+		// 未绑定会话放行
+		if err := validateParentCardContextScope(context.Background(), parent, nil, childBContext); err != nil {
+			t.Fatalf("expected unbound session allowed, got %v", err)
+		}
+		// 非家长角色放行
+		if err := validateParentCardContextScope(context.Background(), teacher, &childA, childBContext); err != nil {
+			t.Fatalf("expected non-parent role allowed, got %v", err)
+		}
+	})
+
+	t.Run("RuntimeService ensureParentToolStudentScope enforces read-only cross-child conflict and backfill", func(t *testing.T) {
+		rt.parentChildLinkChecker = func(_ context.Context, _ *ToolExecutionContext, studentID string) error {
+			if studentID == "stu_child_a" || studentID == "stu_child_b" {
+				return nil
+			}
+			return NewGuardError(http.StatusForbidden, "FORBIDDEN", "not linked")
+		}
+		readTool := &ToolDefinition{
+			Name:      "get_parent_schedule",
+			RiskLevel: RiskRead,
+			InputSchema: JSONSchema{
+				Type: "object",
+				Properties: map[string]*JSONSchema{
+					"studentId": {Type: "string"},
+				},
+			},
+		}
+		execCtx := &ToolExecutionContext{User: parent}
+
+		// 跨子女只读调用必须被拦截
+		_, err := rt.ensureParentToolStudentScope(context.Background(), parent, &childA, readTool, map[string]any{"studentId": "stu_child_b"}, execCtx)
+		if err == nil {
+			t.Fatalf("expected 409 conflict for cross-child read-only tool call")
+		}
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusConflict || code != "SESSION_STUDENT_SCOPE_CONFLICT" {
+			t.Fatalf("expected 409 SESSION_STUDENT_SCOPE_CONFLICT, got %d %s", status, code)
+		}
+
+		// 缺省 studentId 自动回填会话绑定子女 A
+		scoped, err := rt.ensureParentToolStudentScope(context.Background(), parent, &childA, readTool, map[string]any{}, execCtx)
+		if err != nil {
+			t.Fatalf("expected nil error on backfill, got %v", err)
+		}
+		if scoped["studentId"] != childA {
+			t.Fatalf("expected backfilled studentId=%q, got %v", childA, scoped["studentId"])
+		}
+	})
+}
+
 
