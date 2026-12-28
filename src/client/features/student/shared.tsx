@@ -124,7 +124,7 @@ export function useStudentSandboxWriteGuard() {
     (actionLabel = "此操作"): boolean => {
       if (!isSandbox) return true;
       toast.warning(
-        `当前处于 30 秒只读沙盒模式（SANDBOX_READ_ONLY），已拦截「${actionLabel}」。请登录正式学生账号后继续。`,
+        `当前处于 30 秒只读体验模式，已拦截「${actionLabel}」。请登录正式学生账号后继续。`,
       );
       return false;
     },

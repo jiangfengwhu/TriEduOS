@@ -72,6 +72,7 @@ export interface XYBuildInput {
   domain?: readonly [DomainEnd, DomainEnd]
   xDomain?: readonly [DomainEnd, DomainEnd]
   zero?: boolean
+  integerAxis?: boolean
   tickCount?: number
   yFormat?: (v: number) => string
   xFormat?: (v: unknown, index: number) => string
@@ -191,6 +192,7 @@ export function buildXYRows(i: XYBuildInput): { spec: XYSpec; rows: readonly Row
     ticks: i.tickCount ?? 5,
     format: yFormat,
     include: refs.filter((r) => r.axis === 'y').map((r) => r.value),
+    integerAxis: i.integerAxis,
   })
   const cats = scatter ? [] : i.rows.map((r, idx) => (i.xFormat ? i.xFormat(r[i.xKey], idx) : String(r[i.xKey] ?? '')))
   let x: { xMin?: number; xMax?: number; xTicks?: XYSpec['xTicks']; xTicksAlt?: XYSpec['xTicksAlt'] } = {}

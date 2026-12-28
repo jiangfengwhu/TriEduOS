@@ -633,8 +633,9 @@ export function StudentTutorView({
             {variant === "page" ? (
               <Seal
                 variant="scallop"
-                text="Q&A"
+                text="答疑"
                 tone="ink-you"
+                textColor="paper"
                 size={46}
                 seed="tutor-brand-seal"
               />

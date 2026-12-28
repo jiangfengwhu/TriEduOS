@@ -3248,8 +3248,8 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="grid gap-1.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid gap-1.5 sm:col-span-2">
                   <Label htmlFor="asg-due">截止时间</Label>
                   <Input
                     id="asg-due"

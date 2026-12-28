@@ -299,7 +299,7 @@ export function InlineTextAssistTrigger({
 
   const blockedReason = useMemo(() => {
     if (examLocked) return "考试防作弊锁定期间已禁用 AI 起草与润色";
-    if (isSandbox) return "只读沙盒模式（SANDBOX_READ_ONLY）下已禁用 AI 起草与润色";
+    if (isSandbox) return "只读体验模式下已禁用 AI 起草与润色";
     if (disabled) return "当前输入不可编辑，暂不可调用 AI 辅助";
     return null;
   }, [disabled, examLocked, isSandbox]);

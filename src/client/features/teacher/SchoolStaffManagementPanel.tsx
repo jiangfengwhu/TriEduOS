@@ -1254,14 +1254,14 @@ export function SchoolStaffManagementPanel({
                           <TableCell className="font-mono text-xs">{row.email || "—"}</TableCell>
                           <TableCell className="text-xs">
                             {row.status === "created" ? (
-                              <span className="inline-flex items-center gap-1 text-emerald-700">
+                              <span className="inline-flex items-center gap-1 text-check-ink">
                                 <CheckCircle2 className="size-3.5" />
                                 {row.mailSent ? "已开通并发送邮件" : "已开通待激活"}
                               </span>
                             ) : row.status === "valid" ? (
-                              <span className="text-emerald-700">校验通过（可导入）</span>
+                              <span className="text-check-ink">校验通过（可导入）</span>
                             ) : row.status === "duplicate" ? (
-                              <span className="text-amber-700">重复跳过（{row.reason}）</span>
+                              <span className="text-orange-text">重复跳过（{row.reason}）</span>
                             ) : (
                               <span className="text-red">格式异常（{row.reason}）</span>
                             )}

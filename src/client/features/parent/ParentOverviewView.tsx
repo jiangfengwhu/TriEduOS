@@ -346,14 +346,15 @@ export function ParentOverviewView({
           <div className="flex items-center gap-3">
             <Seal
               variant="scallop"
-              text="WARM"
+              text="温暖"
               tone="green"
+              textColor="paper"
               size={44}
               seed="parent-overview-seal"
               decorative
             />
             <Stamp
-              text="WARM HUB"
+              text="温暖陪伴"
               shape="rect"
               ink="green"
               w={88}

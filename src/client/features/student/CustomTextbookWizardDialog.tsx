@@ -336,7 +336,7 @@ export function CustomTextbookWizardDialog({
             <span>上传校本 PDF 新建教材</span>
           </DialogTitle>
           <DialogDescription>
-            支持小学、初中、高中全学段独立建书，自动识别章节目录、派生知识图谱节点并建立章节级 RAG 索引。
+            支持小学、初中、高中全学段独立建书，自动识别章节目录、派生知识图谱节点并建立章节知识检索。
           </DialogDescription>
         </DialogHeader>
 
@@ -650,7 +650,7 @@ export function CustomTextbookWizardDialog({
                 data-testid="custom-tb-save-chapters-btn"
               >
                 <CheckCircle2 className="size-4" />
-                <span>{savingChapters ? "同步章节与 RAG 索引中..." : "确认章节并同步知识节点"}</span>
+                <span>{savingChapters ? "正在同步章节知识检索..." : "确认章节并同步知识节点"}</span>
               </Button>
             </DialogFooter>
           </div>

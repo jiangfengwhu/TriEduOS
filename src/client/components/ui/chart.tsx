@@ -963,6 +963,7 @@ type XYChartProps = Standalone & {
   yDomain?: readonly [DomainEnd, DomainEnd]
   xDomain?: readonly [DomainEnd, DomainEnd]
   zero?: boolean
+  integerAxis?: boolean
   xFormatter?: (value: unknown, index: number) => string
   yFormatter?: (value: number) => string
   valueFormatter?: (value: number) => string
@@ -1001,7 +1002,7 @@ function inferXKey(rows: readonly Row[]): string {
 
 function XYChartBody(props: XYChartProps & { kind: XYKind; horizontal?: boolean }) {
   const {
-    kind, data, xKey, series, kinds, stacked, horizontal, curve, yDomain, xDomain, zero, xFormatter, yFormatter, valueFormatter, dots, showValues, showGrid = true, showXAxis = true, showYAxis = true,
+    kind, data, xKey, series, kinds, stacked, horizontal, curve, yDomain, xDomain, zero, integerAxis, xFormatter, yFormatter, valueFormatter, dots, showValues, showGrid = true, showXAxis = true, showYAxis = true,
     annotations, references, highlights, label, description, xLabel, loading, emptyText, animate, seed, onActiveChange, sizeKey,
   } = props
   const ctx = useChart()
@@ -1019,11 +1020,11 @@ function XYChartBody(props: XYChartProps & { kind: XYKind; horizontal?: boolean 
   const built = React.useMemo(
     () =>
       buildXYRows({
-        rows: data, xKey: xk, series: inputs, kind, stacked, horizontal, curve, domain: yDomain, xDomain, zero, xFormat: xFormatter, yFormat: yFormatter, valueFormat: valueFormatter,
+        rows: data, xKey: xk, series: inputs, kind, stacked, horizontal, curve, domain: yDomain, xDomain, zero, integerAxis, xFormat: xFormatter, yFormat: yFormatter, valueFormat: valueFormatter,
         dots, values: showValues ?? "auto", grid: showGrid, showX: showXAxis, showY: showYAxis, notes: annotations, refs: references, bands: highlights, patterns: ctx.patterns, hidden: ctx.hidden,
         state: loading ? "loading" : undefined, stateText: loading ? "Loading" : emptyText, sizeKey,
       }),
-    [sizeKey, data, xk, inputs, kind, stacked, horizontal, curve, yDomain, xDomain, zero, xFormatter, yFormatter, valueFormatter, dots, showValues, showGrid, showXAxis, showYAxis, annotations, references, highlights, ctx.patterns, ctx.hidden, loading, emptyText],
+    [sizeKey, data, xk, inputs, kind, stacked, horizontal, curve, yDomain, xDomain, zero, integerAxis, xFormatter, yFormatter, valueFormatter, dots, showValues, showGrid, showXAxis, showYAxis, annotations, references, highlights, ctx.patterns, ctx.hidden, loading, emptyText],
   )
   const spec: XYSpec = built.spec
   const rows = built.rows

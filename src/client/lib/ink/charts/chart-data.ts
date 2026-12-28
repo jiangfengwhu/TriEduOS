@@ -1,4 +1,4 @@
-import { coarserTicks, formatCompact, formatNumber, isNum, niceScale, round, ticksIn } from '@/lib/ink/charts/chart-scale'
+import { coarserTicks, formatCompact, formatNumber, integerTicksIn, isNum, niceIntegerScale, niceScale, round, ticksIn } from '@/lib/ink/charts/chart-scale'
 import { stackRanges } from '@/lib/ink/charts/chart-xy'
 import type { AxisTick, XYSeries, XYSpec } from '@/lib/ink/charts/chart-types'
 
@@ -12,6 +12,7 @@ export interface ScaleOpts {
   ticks?: number
   format?: (v: number) => string
   include?: readonly number[]
+  integerAxis?: boolean
 }
 
 export function yScaleFor(series: readonly XYSeries[], o: ScaleOpts): { yMin: number; yMax: number; yTicks: AxisTick[]; yTicksAlt: AxisTick[][] } {
@@ -46,12 +47,14 @@ export function yScaleFor(series: readonly XYSeries[], o: ScaleOpts): { yMin: nu
   const [dLo, dHi] = o.domain ?? [undefined, undefined]
   const pinLo = typeof dLo === 'number' ? dLo : undefined
   const pinHi = typeof dHi === 'number' ? dHi : undefined
-  const sc = niceScale(pinLo ?? lo, pinHi ?? hi, o.ticks ?? 5)
+  const scaleFn = o.integerAxis ? niceIntegerScale : niceScale
+  const ticksFn = o.integerAxis ? integerTicksIn : ticksIn
+  const sc = scaleFn(pinLo ?? lo, pinHi ?? hi, o.ticks ?? 5)
   const yMin = pinLo ?? sc.min
   const yMax = pinHi ?? sc.max
-  const values = pinLo !== undefined || pinHi !== undefined ? ticksIn(yMin, yMax, o.ticks ?? 5) : sc.ticks
+  const values = pinLo !== undefined || pinHi !== undefined ? ticksFn(yMin, yMax, o.ticks ?? 5) : sc.ticks
   const label = (v: number): AxisTick => ({ v, label: fmt(v) })
-  return { yMin, yMax, yTicks: values.map(label), yTicksAlt: coarserTicks(yMin, yMax, values).map((t) => t.map(label)) }
+  return { yMin, yMax, yTicks: values.map(label), yTicksAlt: coarserTicks(yMin, yMax, values, !!o.integerAxis).map((t) => t.map(label)) }
 }
 
 export function xScaleFor(values: readonly number[], o: { domain?: readonly [DomainEnd, DomainEnd]; ticks?: number; format?: (v: number) => string; include?: readonly number[] } = {}): { xMin: number; xMax: number; xTicks: AxisTick[]; xTicksAlt: AxisTick[][] } {

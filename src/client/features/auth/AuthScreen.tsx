@@ -1,5 +1,5 @@
 import { useEffect, useState, type SyntheticEvent } from "react";
-import { ArrowLeft, BookOpen, Building2, CheckCircle2, Eye, GraduationCap, HeartHandshake, IdCard, KeyRound, LogIn, Moon, Sparkles, Sun, UserPlus } from "lucide-react";
+import { ArrowLeft, BookOpen, Building2, Check, CheckCircle2, Eye, Globe, GraduationCap, HeartHandshake, IdCard, KeyRound, LogIn, Moon, Sparkles, Sun, UserPlus } from "lucide-react";
 import type { AuthUser, OAuthProviderInfo, WorkspaceRole } from "@shared/types";
 import {
   bootstrapSchool,
@@ -28,6 +28,14 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Desk } from "@/components/ui/desk";
 import { Doodle } from "@/components/ui/doodle";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Folder, FolderContent, FolderTab, FolderTabs } from "@/components/ui/folder";
 import { Highlight } from "@/components/ui/highlight";
 import { Input } from "@/components/ui/input";
@@ -87,7 +95,7 @@ export function AuthScreen({
   demoLoginEnabled: demoLoginEnabledProp,
 }: AuthScreenProps) {
   const { theme, setTheme } = useTheme();
-  const { t, locale } = useI18n();
+  const { t, locale, setLocale } = useI18n();
   const [authTab, setAuthTab] = useState<"login" | "claim" | "register">("login");
   const [panelMode, setPanelMode] = useState<"standard" | "bootstrap" | "activate">("standard");
   const [onboardingStatus, setOnboardingStatus] = useState<SchoolOnboardingStatus | null>(null);
@@ -486,16 +494,52 @@ export function AuthScreen({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Stamp
-              text="LOOSELEAF"
+              text="活页纸墨"
               shape="rect"
               ink="ink-you"
-              w={128}
-              h={40}
+              w={116}
+              h={38}
               tilt={-3}
               seed="auth-stamp-ll"
             />
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="auth-locale-trigger"
+                  aria-label={locale === "en" ? "Switch language" : "切换界面语言"}
+                >
+                  <Globe className="size-4" />
+                  <span>{locale === "en" ? "EN (Beta)" : "简体中文"}</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuLabel className="text-xs text-ink-muted">
+                  界面语言 / Language
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  data-testid="auth-locale-zh"
+                  className="flex items-center justify-between gap-2 whitespace-nowrap"
+                  onSelect={() => setLocale("zh-CN")}
+                >
+                  <span>简体中文（默认）</span>
+                  {locale === "zh-CN" ? <Check className="size-4 text-green" /> : null}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="auth-locale-en"
+                  className="flex items-center justify-between gap-2 whitespace-nowrap"
+                  onSelect={() => setLocale("en")}
+                >
+                  <span>English（Beta 实验版）</span>
+                  {locale === "en" ? <Check className="size-4 text-green" /> : null}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button
               type="button"
               variant="outline"
@@ -629,7 +673,7 @@ export function AuthScreen({
                 </div>
               </PeelCornerPage>
               <PeelCornerUnder className="flex items-end justify-end p-4 text-xs font-bold text-ink-you">
-                SANDBOX_READ_ONLY · 安全只读保护
+                只读体验模式 · 安全只读保护
               </PeelCornerUnder>
             </PeelCorner>
           </section>

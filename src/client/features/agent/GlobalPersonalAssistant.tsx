@@ -232,7 +232,7 @@ export function resolveQuotaErrorGuidance(
           : role === "student"
             ? "今日学校 AI 学习额度已用完，将于明日自动重置。您可以一键向学校申请扩容，或先继续离线浏览作业与教材。"
             : "今日学校 AI 辅导额度已用完，将于明日自动重置。您可以一键向学校申请扩容或联系任课老师。",
-      stampText: "QUOTA",
+      stampText: "额度已满",
       showExpansionCta: true,
       showByokCta: false,
       showAdminManageCta: false,
@@ -246,8 +246,8 @@ export function resolveQuotaErrorGuidance(
       description:
         err.message && !/向学校管理员申请/i.test(err.message)
           ? err.message
-          : "当前学校今日平台 AI 配额已用尽。您拥有管理员权限，可直接前往配额与模型管理调整学校额度，或配置个人 BYOK 密钥恢复服务。",
-      stampText: "ADMIN QUOTA",
+          : "当前学校今日平台 AI 配额已用尽。您拥有管理员权限，可直接前往配额与模型管理调整学校额度，或配置个人模型密钥恢复服务。",
+      stampText: "学校额度",
       showExpansionCta: false,
       showByokCta: err.allowByok !== false,
       showAdminManageCta: true,
@@ -259,8 +259,8 @@ export function resolveQuotaErrorGuidance(
     title: "今日平台 AI 配额已用尽",
     description:
       err.message ||
-      "当前教师或学校今日平台 AI 配额已用尽，建议向学校管理员申请临时扩容，或按需使用个人 BYOK 密钥恢复。",
-    stampText: "QUOTA",
+      "当前教师或学校今日平台 AI 配额已用尽，建议向学校管理员申请临时扩容，或按需使用个人模型密钥恢复。",
+    stampText: "额度已满",
     showExpansionCta: true,
     showByokCta: err.allowByok !== false,
     showAdminManageCta: false,
@@ -396,7 +396,7 @@ export const AssistantComposer = memo(
     {
       role,
       locale,
-      sectionLabel,
+      sectionLabel: _sectionLabel,
       status,
       isExamLocked,
       isSandbox,
@@ -1007,8 +1007,8 @@ export const AssistantComposer = memo(
                 isExamLocked
                   ? "限时测验进行中，交卷后恢复提问..."
                   : locale === "en"
-                    ? `Ask assistant about "${sectionLabel}" (@ to mention, / for templates, Enter to send)...`
-                    : `结合「${sectionLabel}」向全局个人助手提问（输入 @ 引用实体，/ 调用模板，Enter 发送）...`
+                    ? "Ask assistant, type / for templates..."
+                    : "向助教提问，输入 / 调用模板..."
               }
               aria-label="向全局个人助手提问"
             />
@@ -1540,7 +1540,7 @@ export function GlobalPersonalAssistant({
         setErrorState({
           code: "SANDBOX_READ_ONLY",
           message:
-            "当前处于 30 秒只读沙盒模式（SANDBOX_READ_ONLY），AI 实时生成已暂停；登录正式账号即可开启完整 SSE 对话与工具推演。",
+            "当前处于 30 秒只读体验模式，AI 实时生成已暂停；登录正式账号即可开启完整实时对话与辅助功能。",
         });
         setStatus("error");
         return;
@@ -2447,7 +2447,7 @@ export function GlobalPersonalAssistant({
           setErrorState({
             code: "SANDBOX_READ_ONLY",
             message:
-              "当前处于 30 秒只读沙盒模式（SANDBOX_READ_ONLY），无法执行卡片工具操作；登录正式账号即可开启完整闭环。",
+              "当前处于 30 秒只读体验模式，无法执行卡片操作；登录正式账号即可开启完整功能。",
           });
           setStatus("error");
           return;
@@ -2661,12 +2661,12 @@ export function GlobalPersonalAssistant({
           <Stamp
             text={
               isExamLocked
-                ? "LOCKED"
+                ? "测验锁定"
                 : isSandbox
-                  ? "READONLY"
+                  ? "只读体验"
                   : status === "streaming"
-                    ? "WRITING"
-                    : "READY"
+                    ? "生成中"
+                    : "就绪"
             }
             shape="rect"
             ink={isExamLocked ? "red" : isSandbox ? "ink" : "ink-you"}
@@ -3090,12 +3090,12 @@ export function GlobalPersonalAssistant({
                     <Stamp
                       text={
                         errorKind === "exam-locked"
-                          ? "EXAM LOCK"
+                          ? "测验锁定中"
                           : errorKind === "quota-byok" && quotaGuidance
                             ? quotaGuidance.stampText
                             : errorKind === "scope-conflict"
-                              ? "SCOPE"
-                              : "NOTICE"
+                              ? "范围冲突"
+                              : "提示"
                       }
                       shape="rect"
                       ink={
@@ -3159,7 +3159,7 @@ export function GlobalPersonalAssistant({
                             onClick={openByokRecovery}
                           >
                             <KeyRound className="size-3.5" />
-                            <span>配置个人 BYOK 密钥</span>
+                            <span>配置个人模型密钥</span>
                           </Button>
                         ) : null}
                         {lastPrompt ? (

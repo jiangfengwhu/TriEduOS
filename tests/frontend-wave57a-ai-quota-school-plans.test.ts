@@ -60,7 +60,7 @@ describe("Wave 57A：按角色差异化 AI 额度引导与学校套餐/扩容申
       });
       expect(student.showByokCta).toBe(false);
       expect(student.showExpansionCta).toBe(true);
-      expect(student.stampText).toBe("QUOTA");
+      expect(student.stampText).toBe("额度已满");
       expect(student.resetLabel).toBeTruthy();
 
       const parent = resolveQuotaErrorGuidance("parent", {
@@ -99,7 +99,7 @@ describe("Wave 57A：按角色差异化 AI 额度引导与学校套餐/扩容申
       expect(html).toContain('data-testid="inline-ai-request-expansion-btn"');
       expect(html).toContain('data-testid="inline-ai-byok-trigger"');
       expect(html).toContain("向学校申请扩容");
-      expect(html).toContain("配置个人 BYOK 密钥");
+      expect(html).toContain("配置个人模型密钥");
     });
   });
 

@@ -264,9 +264,12 @@ export class Ink {
     if (svg) this.cur.add(material, { raw: svg })
   }
 
-  text(x: number, y: number, s: string, o: { size: number; fill?: PaintKey; font?: string; anchor?: 'start' | 'middle' | 'end'; weight?: number } = { size: 16 }): void {
+  text(x: number, y: number, s: string, o: { size: number; fill?: PaintKey; op?: number; font?: string; anchor?: 'start' | 'middle' | 'end'; weight?: number; baseline?: string } = { size: 16 }): void {
     const attrs = `x="${n(x)}" y="${n(y)}" font-size="${n(o.size)}" fill="${paint(o.fill ?? 'ink')}" font-family="${esc(o.font ?? 'var(--font-hand, cursive)')}"` +
-      (o.anchor ? ` text-anchor="${o.anchor}"` : '') + (o.weight ? ` font-weight="${o.weight}"` : '')
+      (o.op !== undefined && o.op < 1 ? ` fill-opacity="${n(o.op, 100)}"` : '') +
+      (o.anchor ? ` text-anchor="${o.anchor}"` : '') +
+      (o.weight ? ` font-weight="${o.weight}"` : '') +
+      (o.baseline ? ` dominant-baseline="${esc(o.baseline)}"` : '')
     this.raw(`<text ${attrs}>${esc(s)}</text>`, 'text')
   }
 

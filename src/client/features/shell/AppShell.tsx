@@ -8,6 +8,7 @@ import {
   ChevronsUpDown,
   Command as CommandIcon,
   Eye,
+  Globe,
   GraduationCap,
   HeartHandshake,
   LogOut,
@@ -32,6 +33,7 @@ import {
   type GlobalSearchItem,
 } from "@/api";
 import {
+  useI18n,
   useIsSandbox,
   useSandbox,
   useTheme,
@@ -153,7 +155,7 @@ const ROLE_STAMP_INK: Record<WorkspaceRole, "ink-you" | "green" | "marker"> = {
 
 const DENSITY_OPTIONS: Array<{ value: VisualDensity; label: string; hint: string }> = [
   { value: "calm", label: "舒朗", hint: "留白更多、笔触克制" },
-  { value: "default", label: "标准", hint: "原版 Looseleaf 纸墨节奏" },
+  { value: "default", label: "标准", hint: "标准活页纸墨节奏" },
   { value: "compact", label: "紧凑", hint: "一屏容纳更多教务信息" },
 ];
 
@@ -262,6 +264,7 @@ function AppShellCommandPaletteSlot({
   open,
   onOpenChange,
   role,
+  userRole,
   navItems,
   activeTab,
   onSelectTab,
@@ -276,6 +279,7 @@ function AppShellCommandPaletteSlot({
   open: boolean;
   onOpenChange: (next: boolean) => void;
   role: WorkspaceRole;
+  userRole: AuthUser["role"];
   navItems: ShellNavItem[];
   activeTab: string;
   onSelectTab: (tabId: string) => void;
@@ -296,6 +300,7 @@ function AppShellCommandPaletteSlot({
         open={open}
         onOpenChange={onOpenChange}
         role={role}
+        userRole={userRole}
         navItems={navItems}
         activeTab={activeTab}
         onSelectTab={onSelectTab}
@@ -339,6 +344,7 @@ function AppShellInner({
   children,
 }: AppShellProps) {
   const { theme, setTheme, density, setDensity } = useTheme();
+  const { locale, setLocale } = useI18n();
   const isSandbox = useIsSandbox();
   const { onUpgradeToAuth } = useSandbox();
   const { isMobile, setOpenMobile } = useSidebar();
@@ -694,7 +700,7 @@ function AppShellInner({
                   </h1>
                 </div>
                 <Stamp
-                  text={role.toUpperCase()}
+                  text={ROLE_LABELS[role]}
                   shape="rect"
                   ink={ROLE_STAMP_INK[role]}
                   w={76}
@@ -766,6 +772,46 @@ function AppShellInner({
                   </TooltipContent>
                 </Tooltip>
 
+                {/* Topbar Language Switcher (All Roles) */}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="app-shell-locale-trigger"
+                      aria-label={locale === "en" ? "Switch language" : "切换界面语言"}
+                    >
+                      <Globe className="size-4" />
+                      <span className="hidden lg:inline">
+                        {locale === "en" ? "EN (Beta)" : "中文"}
+                      </span>
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-56">
+                    <DropdownMenuLabel className="text-xs text-ink-muted">
+                      界面语言 / Language
+                    </DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      data-testid="app-shell-locale-zh"
+                      className="flex items-center justify-between gap-2 whitespace-nowrap"
+                      onSelect={() => setLocale("zh-CN")}
+                    >
+                      <span>简体中文（默认）</span>
+                      {locale === "zh-CN" ? <Check className="size-4 text-green" /> : null}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      data-testid="app-shell-locale-en"
+                      className="flex items-center justify-between gap-2 whitespace-nowrap"
+                      onSelect={() => setLocale("en")}
+                    >
+                      <span>English（Beta 实验版）</span>
+                      {locale === "en" ? <Check className="size-4 text-green" /> : null}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+
                 {showTopbarStaffControls ? (
                   <>
                     {/* Topbar Personal AI Settings Trigger (Teacher / Admin only) */}
@@ -777,13 +823,13 @@ function AppShellInner({
                           size="sm"
                           data-testid="app-shell-topbar-ai-settings"
                           onClick={() => openPersonalAISettings("quota")}
-                          aria-label="打开个人 BYOK AI 配置"
+                          aria-label="打开个人模型密钥与配额配置"
                         >
                           <Bot className="size-4" />
                           <span className="hidden lg:inline">个人 AI</span>
                         </Button>
                       </TooltipTrigger>
-                      <TooltipContent>个人 BYOK AI 配置与配额</TooltipContent>
+                      <TooltipContent>个人模型密钥与配额</TooltipContent>
                     </Tooltip>
                   </>
                 ) : null}
@@ -813,7 +859,7 @@ function AppShellInner({
               <div className="px-4 pt-4 sm:px-6">
                 <Alert>
                   <Eye className="size-4" />
-                  <AlertTitle>30 秒只读沙盒体验模式（SANDBOX_READ_ONLY）</AlertTitle>
+                  <AlertTitle>30 秒只读体验模式</AlertTitle>
                   <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-3">
                     <span>
                       您正在安全浏览真实演示数据结构，写操作与正式 AI 配额已锁定。
@@ -879,6 +925,7 @@ function AppShellInner({
             open={commandOpen}
             onOpenChange={setCommandOpen}
             role={role}
+            userRole={user.role}
             navItems={navItems}
             activeTab={activeTab}
             onSelectTab={onSelectTab}

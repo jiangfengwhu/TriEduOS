@@ -565,6 +565,7 @@ const GradebookDistributionCard = memo(function GradebookDistributionCard({
             data={distributionData}
             xKey="band"
             series={["count"]}
+            integerAxis
             showValues
             showGrid
             label="班级成绩分数段分布"

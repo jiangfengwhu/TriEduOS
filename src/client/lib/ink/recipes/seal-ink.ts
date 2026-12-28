@@ -1,5 +1,6 @@
 import { Ink, type InkResult } from '@/lib/ink/builder'
 import { badgeSkeleton, paintSkeleton, textPath } from '@/lib/ink/art-draw'
+import { hasAllGlyphs } from '@/lib/ink/art/glyph-text'
 import { smoothClosed, TIERS } from '@/lib/ink/geom'
 import type { PaintKey } from '@/lib/ink/paint'
 import { clamp } from '@/lib/ink/rng'
@@ -83,9 +84,27 @@ function recolour(parts: readonly Part[], ribbon: SealTone | undefined): Part[] 
   })
 }
 
+const HIGH_CONTRAST_PAPER_TONES: ReadonlySet<SealTone> = new Set([
+  'ink-you',
+  'green',
+  'red',
+  'marker',
+  'tomato',
+  'teal',
+  'grape',
+])
+
+function resolveSealTextColor(tone: SealTone | undefined, explicit: SealTone | undefined): SealTone | undefined {
+  if (explicit) return explicit
+  if (tone && HIGH_CONTRAST_PAPER_TONES.has(tone)) return 'paper'
+  return undefined
+}
+
 function badgeDef(p: SealParams, px: number): ArtDef {
   const shape = p.variant as NonNullable<BadgeGen['shape']>
-  const base = badgeSkeleton(p.text || 'A', { shape, color: p.tone ?? 'bubblegum', sub: p.variant === 'ticket' ? undefined : p.sub, deco: p.deco, textColor: p.textColor })
+  const tone = p.tone ?? 'bubblegum'
+  const textColor = resolveSealTextColor(tone, p.textColor)
+  const base = badgeSkeleton(p.text || 'A', { shape, color: tone, sub: p.variant === 'ticket' ? undefined : p.sub, deco: p.deco, textColor })
   let parts = [...base.parts]
   let small = [...(base.small ?? base.parts)]
   if (p.mark) {
@@ -179,22 +198,31 @@ function waxSeal(ink: Ink, size: number, p: SealParams): void {
   ink.poly('under', inner(rIn * 0.96, R * 0.012, R * 0.012), tone, 1)
   ink.stroke(inner(rIn).concat([inner(rIn)[0]]), 'ink.fine', { poly: true, alpha: 0.55, width: 0.9 })
   ink.stroke(inner(rIn * 1.02, -R * 0.02, -R * 0.02).slice(28).concat(inner(rIn * 1.02, -R * 0.02, -R * 0.02).slice(0, 8)), 'ink.fine', { poly: true, color: 'photo', alpha: 0.55, width: 0.9 })
-  const word = (p.text ?? '').toUpperCase().slice(0, 2)
+  const word = (p.text ?? '').trim().toUpperCase().slice(0, 3)
+  const fgColor = resolveSealTextColor(tone, p.textColor) ?? 'paper'
   if (p.mark === 'check') {
     const pts: Pt[] = [[c - R * 0.3, c + R * 0.02], [c - R * 0.07, c + R * 0.24], [c + R * 0.34, c - R * 0.26]]
-    ink.stroke(pts.map(([x, y]) => [x + 0.9, y + 0.9] as Pt), 'ink.brush', { poly: true, alpha: 0.6, width: 1.15, start: 'soft', end: 'flick' })
-    ink.stroke(pts, 'ink.brush', { poly: true, color: 'photo', alpha: 0.6, width: 1.05, start: 'soft', end: 'flick' })
+    ink.stroke(pts, 'ink.brush', { poly: true, color: fgColor, alpha: 0.95, width: 1.15, start: 'soft', end: 'flick' })
   } else if (word) {
-    const em = R * (word.length > 1 ? 0.62 : 0.9)
+    const em = R * (word.length > 2 ? 0.48 : word.length > 1 ? 0.62 : 0.88)
     const base = c + 0.745 * em * 0.5
-    const t = textPath(word, c + 0.9, base + 0.9, em, rng.fork('t'), { font: 'hand', jitter: 0.5 })
-    const t2 = textPath(word, c, base, em, rng.fork('t'), { font: 'hand', jitter: 0.5 })
-    ink.flat('text', t.d, 'ink', 0.6, { bbox: t.bbox })
-    ink.flat('text', t2.d, 'photo', 0.55, { bbox: t2.bbox })
+    if (hasAllGlyphs('hand', word)) {
+      const t2 = textPath(word, c, base, em, rng.fork('t'), { font: 'hand', jitter: 0.35 })
+      ink.flat('text', t2.d, fgColor, 0.96, { bbox: t2.bbox })
+    } else {
+      ink.text(c, c, word, {
+        size: Math.max(9, em * 0.85),
+        fill: fgColor,
+        op: 0.96,
+        anchor: 'middle',
+        weight: 700,
+        baseline: 'central',
+        font: 'var(--font-hand, sans-serif)',
+      })
+    }
   } else {
     const s = starPath(c, c, R * 0.34)
-    ink.flat('text', s, 'ink', 0.45)
-    ink.flat('text', s, 'photo', 0.4)
+    ink.flat('text', s, fgColor, 0.92)
   }
   ink.stroke(outline.concat([outline[0]]), 'ink.fine', { poly: true, alpha: 0.8, width: 0.95 })
   ink.stroke([[c - R * 0.72, c - R * 0.42], [c - R * 0.55, c - R * 0.66], [c - R * 0.3, c - R * 0.82]], 'ink.fine', { poly: true, color: 'photo', alpha: 0.85, width: 1.2 })

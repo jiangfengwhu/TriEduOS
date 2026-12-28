@@ -445,7 +445,7 @@ export function PrintableWorksheetDialog({
               className="flex items-start gap-2 border-amber-500/40 bg-amber-50/70 px-3 py-2 text-xs text-ink"
               data-testid="worksheet-offline-notice"
             >
-              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-700" />
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-orange-text" />
               <span>
                 当前为离线本地打印卷，仅支持直接打印或另存为 PDF，暂不支持线上登记掌握情况。请在网络恢复后重新生成打印批次再进行练后回填。
               </span>
