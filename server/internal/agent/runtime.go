@@ -74,9 +74,10 @@ type RuntimeService struct {
 	// 仅用于无 PostgreSQL 依赖的单测覆盖考中锁定校验。
 	examLockChecker func(ctx context.Context, user *auth.AuthUser) error
 	// 仅用于无 PostgreSQL 依赖的单测覆盖后台调度超时读取与执行钩子。
-	runTimeoutLoader     func(ctx context.Context, runID string) (time.Time, error)
-	executeRunHook       func(ctx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error)
-	completionTxBeginner agentTxBeginner
+	runTimeoutLoader       func(ctx context.Context, runID string) (time.Time, error)
+	executeRunHook         func(ctx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error)
+	completionTxBeginner   agentTxBeginner
+	guardrailEventSinkHook service.GuardrailEventSink
 
 	// Built-in Cron workflow scheduler state, quota/admission control & governance limits.
 	workflowQuotaChecker            WorkflowQuotaChecker
@@ -1977,8 +1978,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 
 	// Deterministic minor safety input short-circuit for student sessions (zero upstream LLM call).
 	if user.Role == "student" {
-		if inSafety := service.EvaluateMinorSafetyInput(initialRow.InputMessage, user.Role, locale); inSafety.Blocked {
-			service.LogGuardrailAudit(ctx, user.ID, user.Role, inSafety.Category, "block_agent_input", inSafety.RuleName)
+		if inSafety := s.checkStudentInputMinorSafety(ctx, user, initialRow.InputMessage, locale); inSafety.Blocked {
 			safeReply := inSafety.SafeResponse
 			workingMessages = append(workingMessages, ai.Message{Role: "assistant", Content: safeReply})
 			wmBytes, _ := json.Marshal(workingMessages)
@@ -2606,18 +2606,16 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 
 	finalReply := ai.SanitizeSecret(chatResp.Reply, opts.APIKey)
 	if user.Role == "student" {
-		if hasGuardedStreamFinal {
-			// 与流式收尾校验结果保持严格一致，确保学生端 SSE 流出内容与持久化落库内容一致。
-			finalReply = guardedStreamFinalReply
-		} else {
-			finalReply = pii.Restore(finalReply)
-			if outSafety := service.EvaluateMinorSafetyOutput(finalReply, user.Role, locale); outSafety.Blocked {
-				service.LogGuardrailAudit(ctx, user.ID, user.Role, outSafety.Category, "block_agent_output", outSafety.RuleName)
-				finalReply = outSafety.SafeResponse
-			} else if socRes := service.GuardSocraticOutput(finalReply, studentSocraticOpts); socRes.Leaked {
-				finalReply = socRes.Reply
-			}
-		}
+		finalReply = s.finalizeStudentAgentReply(
+			ctx,
+			user,
+			locale,
+			finalReply,
+			hasGuardedStreamFinal,
+			guardedStreamFinalReply,
+			pii,
+			studentSocraticOpts,
+		)
 	} else {
 		finalReply = pii.Restore(finalReply)
 	}
@@ -4632,10 +4630,94 @@ func (s *RuntimeService) buildStudentSocraticGuardOptions(
 		opts.UserID = user.ID
 		opts.SchoolID = user.SchoolID
 	}
-	if s != nil && s.services != nil && s.services.AISvc != nil {
-		opts.OnGuardrailEvent = s.services.AISvc.RecordGuardrailEvent
-	}
+	opts.OnGuardrailEvent = s.guardrailEventSink()
 	return opts
+}
+
+// guardrailEventSink 返回护栏审计落库与家校危机告警回调；当依赖未注入时返回 nil，
+// 由 service.EmitGuardrailEvent 自动降级为仅记录结构化审计日志。
+func (s *RuntimeService) guardrailEventSink() service.GuardrailEventSink {
+	if s == nil {
+		return nil
+	}
+	if s.guardrailEventSinkHook != nil {
+		return s.guardrailEventSinkHook
+	}
+	if s.services != nil && s.services.AISvc != nil {
+		return s.services.AISvc.RecordGuardrailEvent
+	}
+	return nil
+}
+
+// checkStudentInputMinorSafety 对学生端输入执行未成年人安全与危机拦截检测，
+// 命中时通过 EmitGuardrailEvent 同步完成结构化审计日志、ai_guardrail_events 落库与家校紧急告警。
+// 注意：ai_guardrail_events.session_id 外键关联 student_tutor_sessions(id)，此处显式留空 SessionID。
+func (s *RuntimeService) checkStudentInputMinorSafety(
+	ctx context.Context,
+	user *auth.AuthUser,
+	inputMessage string,
+	locale string,
+) service.MinorSafetyResult {
+	if user == nil || user.Role != "student" {
+		return service.MinorSafetyResult{Blocked: false, Category: service.SafetyCategorySafe}
+	}
+	inSafety := service.EvaluateMinorSafetyInput(inputMessage, user.Role, locale)
+	if inSafety.Blocked {
+		service.EmitGuardrailEvent(ctx, s.guardrailEventSink(), service.GuardrailEventRecord{
+			SchoolID:      user.SchoolID,
+			StudentUserID: user.ID,
+			SessionID:     "",
+			Role:          user.Role,
+			Category:      inSafety.Category,
+			RuleHit:       inSafety.RuleName,
+			Action:        "block_agent_input",
+			RawExcerpt:    inputMessage,
+		})
+	}
+	return inSafety
+}
+
+// finalizeStudentAgentReply 对学生端助手最终回复执行流式结果对齐、非流式未成年人安全拦截与苏格拉底防泄题兜底。
+// 当 hasGuardedStreamFinal 为 true 时直接复用 StudentStreamGuard 的收尾结果，避免重复上报护栏事件；
+// 当进入非流式兜底且命中未成年人安全拦截时，通过 EmitGuardrailEvent 落库审计并派发危机告警，
+// 且遵循输出拦截脱敏惯例省略 RawExcerpt 并将 SessionID 留空。
+func (s *RuntimeService) finalizeStudentAgentReply(
+	ctx context.Context,
+	user *auth.AuthUser,
+	locale string,
+	rawReply string,
+	hasGuardedStreamFinal bool,
+	guardedStreamFinalReply string,
+	pii *service.PIISanitizer,
+	studentSocraticOpts service.SocraticGuardOptions,
+) string {
+	if hasGuardedStreamFinal {
+		// 与流式收尾校验结果保持严格一致，确保学生端 SSE 流出内容与持久化落库内容一致。
+		return guardedStreamFinalReply
+	}
+	finalReply := rawReply
+	if pii != nil {
+		finalReply = pii.Restore(finalReply)
+	}
+	if user == nil || user.Role != "student" {
+		return finalReply
+	}
+	if outSafety := service.EvaluateMinorSafetyOutput(finalReply, user.Role, locale); outSafety.Blocked {
+		service.EmitGuardrailEvent(ctx, s.guardrailEventSink(), service.GuardrailEventRecord{
+			SchoolID:      user.SchoolID,
+			StudentUserID: user.ID,
+			SessionID:     "",
+			Role:          user.Role,
+			Category:      outSafety.Category,
+			RuleHit:       outSafety.RuleName,
+			Action:        "block_agent_output",
+		})
+		return outSafety.SafeResponse
+	}
+	if socRes := service.GuardSocraticOutput(finalReply, studentSocraticOpts); socRes.Leaked {
+		return socRes.Reply
+	}
+	return finalReply
 }
 
 // isRunForceMockPersisted 检查指定运行是否在初始入队步骤元数据中持久化了 force_mock 隔离标记，
