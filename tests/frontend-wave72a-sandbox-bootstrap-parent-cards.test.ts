@@ -140,7 +140,9 @@ describe("Wave 72A：生产隔离沙盒、强制建校令牌门禁与可打印�
       const src = readClient("features/teacher/TeacherClassesView.tsx");
       expect(src).toContain("setParentLinksBatch");
       expect(src).toContain("setParentLinkMap");
-      expect(src).toContain('data-testid="batch-parent-links-dialog"');
+      expect(src).toContain('data-testid="class-credentials-center-panel"');
+      expect(src).toContain('data-testid="batch-parent-links-panel"');
+      expect(src).not.toContain('data-testid="open-cards-from-parent-links-btn"');
       expect(src).toContain('data-testid="copy-all-parent-links-btn"');
       expect(src).toContain('data-testid="export-parent-links-csv-btn"');
       expect(src).toContain("buildParentLinksCsv");

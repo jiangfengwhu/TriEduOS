@@ -119,6 +119,14 @@ vi.mock("@/features/teacher/TeacherRecycleBinSheet", () => ({
   TeacherRecycleBinSheet: () => null,
 }));
 
+vi.mock("@/components/ui/dropdown-menu", () => ({
+  DropdownMenu: passthrough("div"),
+  DropdownMenuTrigger: passthrough("div"),
+  DropdownMenuContent: passthrough("div"),
+  DropdownMenuItem: passthrough("button"),
+  DropdownMenuSeparator: passthrough("hr"),
+}));
+
 vi.mock("@/features/teacher/shared", () => ({
   formatShortDate: (v: string) => v || "",
   useSandboxWriteGuard: () => ({

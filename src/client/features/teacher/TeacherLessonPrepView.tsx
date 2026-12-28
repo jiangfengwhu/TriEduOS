@@ -12,6 +12,7 @@ import {
   Layers,
   Link2,
   ListTree,
+  MoreHorizontal,
   Plus,
   Printer,
   Save,
@@ -79,6 +80,12 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1049,40 +1056,6 @@ export function TeacherLessonPrepView({
         <Button
           type="button"
           size="sm"
-          variant="outline"
-          data-testid="lesson-prep-upload-textbook-btn"
-          onClick={() => setCustomWizardOpen(true)}
-        >
-          <BookPlus className="size-4" />
-          <span>上传校本 PDF</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="lesson-prep-recycle-bin-btn"
-          onClick={() => setRecycleBinOpen(true)}
-        >
-          <Trash2 className="size-4" />
-          <span>教案回收站</span>
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={handleExportMarkdown}>
-          <Download className="size-4" />
-          <span>导出教案</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="lesson-prep-print-btn"
-          onClick={handlePrintLessonPlan}
-        >
-          <Printer className="size-4" />
-          <span>打印讲义 / PDF</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
           variant="secondary"
           data-testid="lesson-prep-to-assignment-btn"
           onClick={handleConvertPlanToAssignment}
@@ -1094,6 +1067,40 @@ export function TeacherLessonPrepView({
           <Save className="size-4" />
           <span>{saving ? "保存中..." : "保存活页"}</span>
         </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="lesson-prep-more-menu-btn"
+              aria-label="更多备课操作"
+            >
+              <MoreHorizontal className="size-4" />
+              <span>更多</span>
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={handleExportMarkdown}>
+              <Download className="size-4" />
+              <span>导出教案</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              data-testid="lesson-prep-print-btn"
+              onClick={handlePrintLessonPlan}
+            >
+              <Printer className="size-4" />
+              <span>打印讲义 / PDF</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              data-testid="lesson-prep-recycle-bin-btn"
+              onClick={() => setRecycleBinOpen(true)}
+            >
+              <Trash2 className="size-4" />
+              <span>教案回收站</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       {remediationNotes.trim().length > 0 ? (
@@ -1539,16 +1546,18 @@ export function TeacherLessonPrepView({
                       <span>班级绑定管理</span>
                     </Button>
                   ) : null}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="lesson-textbook-upload-btn"
-                    onClick={() => setCustomWizardOpen(true)}
-                  >
-                    <BookPlus className="size-3.5" />
-                    <span>上传校本 PDF 新建教材</span>
-                  </Button>
+                  {availableTextbooks.length > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="lesson-textbook-upload-btn"
+                      onClick={() => setCustomWizardOpen(true)}
+                    >
+                      <BookPlus className="size-3.5" />
+                      <span>上传校本 PDF 新建教材</span>
+                    </Button>
+                  ) : null}
                 </div>
               </div>
 

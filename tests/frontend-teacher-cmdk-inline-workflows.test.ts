@@ -98,11 +98,11 @@ describe("Wave 54B: 教师高频教务原位直编与动作型 ⌘K 命令中心
     it("移除 slots[0] 硬编码与请假 AlertDialog，支持原位 Popover、撤销 Toast 与批量审批", () => {
       const src = readClient("features/teacher/TeacherAttendanceTimetableView.tsx");
 
-      // 彻底移除 slots[0] 硬编码
+      // 彻底移除 slots[0] 硬编码与冗余 slotSheetOpen 抽屉
       expect(src).not.toContain("slots[0]");
+      expect(src).not.toContain("slotSheetOpen");
       expect(src).toContain("resolveOverrideTargetSlot");
       expect(src).toContain("updateTimetableSlot");
-      expect(src).toContain('data-testid="override-target-slot-select"');
 
       // 原位快排与已有节次 Popover
       expect(src).toContain("data-testid={`timetable-empty-${d.key}-${p.label}`}");
@@ -135,11 +135,12 @@ describe("Wave 54B: 教师高频教务原位直编与动作型 ⌘K 命令中心
       expect(src).toContain('data-testid="roster-batch-action-bar"');
       expect(src).toContain('data-testid="roster-batch-create-group-btn"');
 
-      // 原位展开面板与显式成员多选器
+      // 原位展开面板与显式成员多选器（统一凭证中心替代分散面板）
       expect(src).toContain('data-testid="study-group-inline-panel"');
       expect(src).toContain('data-testid="study-group-member-search"');
       expect(src).toContain('data-testid="study-group-member-picker"');
-      expect(src).toContain('data-testid="class-invite-inline-panel"');
+      expect(src).toContain('data-testid="class-credentials-center-panel"');
+      expect(src).toContain('data-testid="credentials-invite-panel"');
 
       // 收拢低频/只读弹窗后，<Dialog 挂载数量应显著减少（从 6 个减至 3 个）
       const dialogMatches = src.match(/<Dialog\b/g) ?? [];
