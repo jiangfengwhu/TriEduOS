@@ -11,6 +11,7 @@ import {
   LogOut,
   Moon,
   RefreshCw,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -70,6 +71,9 @@ export type { ShellCommandGroup, ShellCommandItem, ShellNavItem };
 
 const PersonalAISettingsDialog = lazy(() =>
   import("./PersonalAISettingsDialog").then((m) => ({ default: m.PersonalAISettingsDialog })),
+);
+const AccountSecurityDialog = lazy(() =>
+  import("./AccountSecurityDialog").then((m) => ({ default: m.AccountSecurityDialog })),
 );
 const GlobalPersonalAssistant = lazy(() =>
   import("@/features/agent/GlobalPersonalAssistant").then((m) => ({
@@ -173,6 +177,7 @@ function AppShellInner({
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandHasOpened, setCommandHasOpened] = useState(false);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
 
   const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);
 
@@ -415,6 +420,13 @@ function AppShellInner({
                       ? "AI 额度与扩容申请"
                       : "个人 AI 配置与配额"}
                   </span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="app-shell-account-security"
+                  onSelect={() => setAccountSecurityOpen(true)}
+                >
+                  <ShieldCheck className="size-4" />
+                  <span>账号安全与设备</span>
                 </DropdownMenuItem>
 
                 <DropdownMenuSeparator />
@@ -676,6 +688,18 @@ function AppShellInner({
               onOpenChange={setAiSettingsOpen}
               userId={user.id}
               userRole={user.role}
+            />
+          </Suspense>
+        ) : null}
+
+        {/* Account Security, Active Sessions & Third-Party SSO Dialog */}
+        {accountSecurityOpen ? (
+          <Suspense fallback={null}>
+            <AccountSecurityDialog
+              open={accountSecurityOpen}
+              onOpenChange={setAccountSecurityOpen}
+              user={user}
+              onLogout={onLogout}
             />
           </Suspense>
         ) : null}

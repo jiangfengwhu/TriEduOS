@@ -3141,8 +3141,17 @@ export interface UpdateProfileRequest {
   avatarKey?: string | null;
 }
 
+export type SessionDeviceType = "desktop" | "mobile" | "tablet" | "unknown";
+
 export interface UserSessionSummary {
   id: string;
+  deviceType?: SessionDeviceType;
+  browserName?: string;
+  osName?: string;
+  deviceLabel?: string;
+  maskedIp?: string;
+  userAgentSummary?: string;
+  lastActiveAt?: string;
   createdAt: string;
   expiresAt: string;
   isCurrent: boolean;
@@ -3150,6 +3159,36 @@ export interface UserSessionSummary {
 
 export interface ActiveSessionsResponse {
   sessions: UserSessionSummary[];
+  isDemo: boolean;
+}
+
+export type OAuthProviderId = "google" | "microsoft" | "wechat" | "dingtalk";
+
+export interface OAuthProviderInfo {
+  id: OAuthProviderId | string;
+  name: string;
+  displayName: string;
+  protocol: "oidc" | "oauth2";
+  enabled: boolean;
+}
+
+export interface OAuthProvidersResponse {
+  providers: OAuthProviderInfo[];
+}
+
+export interface UserIdentitySummary {
+  id: string;
+  provider: OAuthProviderId | string;
+  email?: string;
+  emailVerified: boolean;
+  displayName?: string;
+  createdAt: string;
+}
+
+export interface UserIdentitiesResponse {
+  identities: UserIdentitySummary[];
+  enabledProviders: OAuthProviderInfo[];
+  hasLocalPassword: boolean;
   isDemo: boolean;
 }
 

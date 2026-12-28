@@ -25,6 +25,7 @@ import {
   fetchOptionalSession,
   fetchSavedAccounts,
   fetchWorkspace,
+  getOAuthProviderDisplayName,
   logoutAccount,
   logoutAllAccounts,
   removeSavedAccount,
@@ -229,6 +230,18 @@ function AppContent() {
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const boundProvider = params.get("oauth_bound");
+    if (!boundProvider) return;
+    params.delete("oauth_bound");
+    const nextSearch = params.toString();
+    const cleaned = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState(null, "", cleaned);
+    toast.success(`已成功绑定 ${getOAuthProviderDisplayName(boundProvider)} 账号`);
   }, []);
 
   useEffect(() => {

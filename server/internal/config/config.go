@@ -106,6 +106,31 @@ type AIConfig struct {
 	DemoMaxConcurrent   int
 }
 
+// OAuthProviderConfig holds runtime settings for a single OIDC/OAuth2 provider.
+type OAuthProviderConfig struct {
+	ClientID     string
+	ClientSecret string
+	RedirectURL  string
+	Tenant       string
+	AuthURL      string
+	TokenURL     string
+	UserInfoURL  string
+}
+
+// IsConfigured reports whether the provider has both ClientID and ClientSecret set.
+func (p OAuthProviderConfig) IsConfigured() bool {
+	return strings.TrimSpace(p.ClientID) != "" && strings.TrimSpace(p.ClientSecret) != ""
+}
+
+// OAuthConfig holds configurable OIDC/OAuth2 SSO provider credentials.
+type OAuthConfig struct {
+	CallbackBaseURL string
+	Google          OAuthProviderConfig
+	Microsoft       OAuthProviderConfig
+	WeChat          OAuthProviderConfig
+	DingTalk        OAuthProviderConfig
+}
+
 // Config holds runtime configuration for the Go + Gin TriEduOS server.
 type Config struct {
 	ListenAddr            string
@@ -141,6 +166,7 @@ type Config struct {
 	AgentWorkflowScanInterval    time.Duration
 	AI                           AIConfig
 	Mail                  MailConfig
+	OAuth                 OAuthConfig
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -222,6 +248,44 @@ func Load() Config {
 		ResendBaseURL: strings.TrimRight(firstNonEmpty(os.Getenv("RESEND_BASE_URL"), DefaultMailResendBaseURL), "/"),
 	}
 
+	oauthCallbackBaseURL := normalizeBaseURL(firstNonEmpty(os.Getenv("OAUTH_CALLBACK_BASE_URL"), os.Getenv("APP_BASE_URL")), appDomain)
+	oauthCfg := OAuthConfig{
+		CallbackBaseURL: oauthCallbackBaseURL,
+		Google: OAuthProviderConfig{
+			ClientID:     strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_CLIENT_ID")),
+			ClientSecret: strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_CLIENT_SECRET")),
+			RedirectURL:  strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_REDIRECT_URL")),
+			AuthURL:      strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_AUTH_URL")),
+			TokenURL:     strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_TOKEN_URL")),
+			UserInfoURL:  strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_USERINFO_URL")),
+		},
+		Microsoft: OAuthProviderConfig{
+			ClientID:     strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_CLIENT_ID")),
+			ClientSecret: strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_CLIENT_SECRET")),
+			RedirectURL:  strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_REDIRECT_URL")),
+			Tenant:       firstNonEmpty(os.Getenv("OAUTH_MICROSOFT_TENANT"), "common"),
+			AuthURL:      strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_AUTH_URL")),
+			TokenURL:     strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_TOKEN_URL")),
+			UserInfoURL:  strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_USERINFO_URL")),
+		},
+		WeChat: OAuthProviderConfig{
+			ClientID:     firstNonEmpty(os.Getenv("OAUTH_WECHAT_APP_ID"), os.Getenv("OAUTH_WECHAT_CLIENT_ID")),
+			ClientSecret: firstNonEmpty(os.Getenv("OAUTH_WECHAT_APP_SECRET"), os.Getenv("OAUTH_WECHAT_CLIENT_SECRET")),
+			RedirectURL:  strings.TrimSpace(os.Getenv("OAUTH_WECHAT_REDIRECT_URL")),
+			AuthURL:      strings.TrimSpace(os.Getenv("OAUTH_WECHAT_AUTH_URL")),
+			TokenURL:     strings.TrimSpace(os.Getenv("OAUTH_WECHAT_TOKEN_URL")),
+			UserInfoURL:  strings.TrimSpace(os.Getenv("OAUTH_WECHAT_USERINFO_URL")),
+		},
+		DingTalk: OAuthProviderConfig{
+			ClientID:     firstNonEmpty(os.Getenv("OAUTH_DINGTALK_CLIENT_ID"), os.Getenv("OAUTH_DINGTALK_APP_KEY")),
+			ClientSecret: firstNonEmpty(os.Getenv("OAUTH_DINGTALK_CLIENT_SECRET"), os.Getenv("OAUTH_DINGTALK_APP_SECRET")),
+			RedirectURL:  strings.TrimSpace(os.Getenv("OAUTH_DINGTALK_REDIRECT_URL")),
+			AuthURL:      strings.TrimSpace(os.Getenv("OAUTH_DINGTALK_AUTH_URL")),
+			TokenURL:     strings.TrimSpace(os.Getenv("OAUTH_DINGTALK_TOKEN_URL")),
+			UserInfoURL:  strings.TrimSpace(os.Getenv("OAUTH_DINGTALK_USERINFO_URL")),
+		},
+	}
+
 	logLevel := strings.TrimSpace(os.Getenv("LOG_LEVEL"))
 	obsEventRetentionDays := int(parsePositiveInt32(os.Getenv("OBS_EVENT_RETENTION_DAYS"), int32(DefaultObsEventRetentionDays)))
 	obsGroupRetentionDays := int(parsePositiveInt32(os.Getenv("OBS_GROUP_RETENTION_DAYS"), int32(DefaultObsGroupRetentionDays)))
@@ -268,6 +332,7 @@ func Load() Config {
 		AgentWorkflowScanInterval:    agentWorkflowScanInterval,
 		AI:                           aiCfg,
 		Mail:                  mailCfg,
+		OAuth:                 oauthCfg,
 	}
 }
 

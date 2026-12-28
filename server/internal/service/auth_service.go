@@ -86,6 +86,11 @@ type VaultSessionStore interface {
 	ResolveVaultSessionsByHashes(ctx context.Context, tokenHashes []string) ([]repository.VaultSessionRow, error)
 }
 
+type sessionMetadataStore interface {
+	CreateSessionWithMeta(ctx context.Context, id, userID, tokenHash string, expiresAt time.Time, meta auth.SessionMetadata, now time.Time) error
+	RevokeSessionByID(ctx context.Context, userID, sessionID string, now time.Time) (*repository.SessionRow, error)
+}
+
 type classRosterLookupStore interface {
 	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
 	ListClassStudents(ctx context.Context, classID string) ([]repository.ClassStudentSummary, error)
@@ -328,9 +333,21 @@ type UpdateProfileInput struct {
 }
 
 type UserSessionSummary struct {
-	ID        string `json:"id"`
-	CreatedAt string `json:"createdAt"`
-	ExpiresAt string `json:"expiresAt"`
+	ID               string `json:"id"`
+	DeviceType       string `json:"deviceType"`
+	BrowserName      string `json:"browserName"`
+	OSName           string `json:"osName"`
+	DeviceLabel      string `json:"deviceLabel"`
+	MaskedIP         string `json:"maskedIp"`
+	UserAgentSummary string `json:"userAgentSummary,omitempty"`
+	LastActiveAt     string `json:"lastActiveAt"`
+	CreatedAt        string `json:"createdAt"`
+	ExpiresAt        string `json:"expiresAt"`
+	IsCurrent        bool   `json:"isCurrent"`
+}
+
+type RevokeSessionResult struct {
+	SessionID string `json:"sessionId"`
 	IsCurrent bool   `json:"isCurrent"`
 }
 
@@ -388,11 +405,26 @@ func (s *AuthService) createSession(ctx context.Context, userID string) (string,
 	}
 	tokenHash := auth.HashSessionToken(token)
 	id := auth.NewID("ses", 12)
-	expiresAt := s.now().Add(sessionTTL)
+	now := s.now()
+	expiresAt := now.Add(sessionTTL)
+	if metaStore, ok := s.authRepo.(sessionMetadataStore); ok {
+		reqMeta := AuditRequestMetaFromContext(ctx)
+		sessionMeta := auth.ParseSessionMetadata(reqMeta.UserAgent, reqMeta.IPAddress)
+		if err := metaStore.CreateSessionWithMeta(ctx, id, userID, tokenHash, expiresAt, sessionMeta, now); err != nil {
+			return "", err
+		}
+		return token, nil
+	}
 	if err := s.authRepo.CreateSession(ctx, id, userID, tokenHash, expiresAt); err != nil {
 		return "", err
 	}
 	return token, nil
+}
+
+// IssueSessionForUser issues a new stateful PostgreSQL session with parsed device metadata
+// for an already-authenticated user (e.g., OIDC/OAuth2 callback).
+func (s *AuthService) IssueSessionForUser(ctx context.Context, userID string) (string, error) {
+	return s.createSession(ctx, userID)
 }
 
 func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.AuthUser, string, error) {
@@ -1594,16 +1626,81 @@ func (s *AuthService) ListActiveSessions(ctx context.Context, user *auth.AuthUse
 	}
 	sessions := make([]UserSessionSummary, 0, len(rows))
 	for _, r := range rows {
+		lastActive := r.CreatedAt
+		if r.LastActiveAt != nil && !r.LastActiveAt.IsZero() {
+			lastActive = *r.LastActiveAt
+		}
 		sessions = append(sessions, UserSessionSummary{
-			ID:        r.ID,
-			CreatedAt: repository.FormatISO(r.CreatedAt),
-			ExpiresAt: repository.FormatISO(r.ExpiresAt),
-			IsCurrent: currentHash != "" && r.TokenHash == currentHash,
+			ID:               r.ID,
+			DeviceType:       auth.NormalizeDeviceType(r.DeviceType),
+			BrowserName:      strings.TrimSpace(r.BrowserName),
+			OSName:           strings.TrimSpace(r.OSName),
+			DeviceLabel:      auth.FormatDeviceLabel(r.BrowserName, r.OSName),
+			MaskedIP:         auth.MaskClientIP(r.ClientIP),
+			UserAgentSummary: strings.TrimSpace(r.UserAgentSummary),
+			LastActiveAt:     repository.FormatISO(lastActive),
+			CreatedAt:        repository.FormatISO(r.CreatedAt),
+			ExpiresAt:        repository.FormatISO(r.ExpiresAt),
+			IsCurrent:        currentHash != "" && r.TokenHash == currentHash,
 		})
 	}
 	return &ActiveSessionsResponse{
 		Sessions: sessions,
 		IsDemo:   user.IsDemo || auth.IsDemoUserID(user.ID),
+	}, nil
+}
+
+func (s *AuthService) RevokeSessionByID(ctx context.Context, user *auth.AuthUser, sessionID, currentToken string) (*RevokeSessionResult, error) {
+	if user == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	if user.IsDemo || auth.IsDemoUserID(user.ID) || user.IsSandbox {
+		return nil, apierror.Forbidden("DEMO_ACCOUNT_READONLY", "Demo accounts are read-only and cannot revoke shared demo sessions")
+	}
+	trimmedID := strings.TrimSpace(sessionID)
+	if trimmedID == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "sessionId is required")
+	}
+	metaStore, ok := s.authRepo.(sessionMetadataStore)
+	if !ok {
+		return nil, apierror.Internal("Session revocation store is not available")
+	}
+	now := s.now()
+	revoked, err := metaStore.RevokeSessionByID(ctx, user.ID, trimmedID, now)
+	if err != nil {
+		return nil, err
+	}
+	if revoked == nil {
+		return nil, apierror.NotFound("SESSION_NOT_FOUND", "Session not found or already revoked")
+	}
+	isCurrent := currentToken != "" && revoked.TokenHash == auth.HashSessionToken(currentToken)
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "auth.revoke_session",
+			ResourceType: "user_session",
+			ResourceID:   revoked.ID,
+			BeforeSnapshot: map[string]any{
+				"sessionId":   revoked.ID,
+				"deviceType":  auth.NormalizeDeviceType(revoked.DeviceType),
+				"browserName": revoked.BrowserName,
+				"osName":      revoked.OSName,
+				"maskedIp":    auth.MaskClientIP(revoked.ClientIP),
+			},
+			AfterSnapshot: map[string]any{
+				"sessionId": revoked.ID,
+				"isCurrent": isCurrent,
+				"revokedAt": repository.FormatISO(now),
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return &RevokeSessionResult{
+		SessionID: revoked.ID,
+		IsCurrent: isCurrent,
 	}, nil
 }
 

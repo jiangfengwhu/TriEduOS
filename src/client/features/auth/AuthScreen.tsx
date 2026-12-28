@@ -1,13 +1,17 @@
 import { useEffect, useState, type SyntheticEvent } from "react";
 import { ArrowLeft, BookOpen, Building2, CheckCircle2, Eye, GraduationCap, HeartHandshake, IdCard, KeyRound, LogIn, Moon, Sparkles, Sun, UserPlus } from "lucide-react";
-import type { AuthUser, WorkspaceRole } from "@shared/types";
+import type { AuthUser, OAuthProviderInfo, WorkspaceRole } from "@shared/types";
 import {
   bootstrapSchool,
+  buildOAuthStartUrl,
   claimStudentAccount,
   completeTeacherActivation,
   extractTeacherActivationTokenFromLocation,
+  fetchOAuthProvidersApi,
+  formatOAuthErrorMessage,
   getAuthRecoveryStatus,
   getLocalizedErrorInfo,
+  getOAuthProviderDisplayName,
   getSchoolOnboardingStatus,
   inspectTeacherActivationToken,
   loginAccount,
@@ -125,6 +129,38 @@ export function AuthScreen({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [oauthProviders, setOauthProviders] = useState<OAuthProviderInfo[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void fetchOAuthProvidersApi()
+      .then((res) => {
+        if (active) {
+          setOauthProviders(Array.isArray(res?.providers) ? res.providers.filter((p) => p.enabled) : []);
+        }
+      })
+      .catch(() => {
+        if (active) setOauthProviders([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const oauthErr = params.get("oauth_error");
+    if (!oauthErr) return;
+    const oauthProvider = params.get("oauth_provider");
+    setErrorCode(oauthErr);
+    setErrorMsg(formatOAuthErrorMessage(oauthErr, oauthProvider));
+    params.delete("oauth_error");
+    params.delete("oauth_provider");
+    const nextSearch = params.toString();
+    const cleaned = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState(null, "", cleaned);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1078,6 +1114,44 @@ export function AuthScreen({
                       <span>{busyKey === "login" ? "正在打开工作台..." : "登录工作台"}</span>
                     </Button>
                   </form>
+
+                  {oauthProviders.length > 0 ? (
+                    <div className="mt-5 space-y-3" data-testid="auth-oauth-providers-section">
+                      <div className="relative flex items-center justify-center">
+                        <Separator className="w-full" />
+                        <span className="absolute bg-paper px-2.5 text-xs text-ink-muted">
+                          或使用校园 / 社交账号免登
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {oauthProviders.map((provider) => (
+                          <Button
+                            key={provider.id}
+                            type="button"
+                            variant="outline"
+                            className="w-full justify-center"
+                            data-testid={`auth-oauth-btn-${provider.id}`}
+                            disabled={isBusy}
+                            onClick={() => {
+                              setBusyKey(`oauth-${provider.id}`);
+                              setErrorMsg(null);
+                              setErrorCode(null);
+                              if (typeof window !== "undefined") {
+                                window.location.assign(buildOAuthStartUrl(provider.id));
+                              }
+                            }}
+                          >
+                            <KeyRound className="size-3.5" />
+                            <span>
+                              {busyKey === `oauth-${provider.id}`
+                                ? "正在跳转..."
+                                : provider.displayName || `${getOAuthProviderDisplayName(provider.id)} 登录`}
+                            </span>
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
                 </TabsContent>
 
                 <TabsContent value="claim">
