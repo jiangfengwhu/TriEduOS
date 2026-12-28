@@ -345,14 +345,24 @@ func TestSchoolPlanAndQuotaExpansionClosedLoop(t *testing.T) {
 		t.Fatalf("expected 404 when adminB tries to review sch_a request, got %d body=%s", wCrossReview.Code, wCrossReview.Body.String())
 	}
 
-	// 5. 同校管理员升级套餐 PUT /api/admin/ai/plan 并查询 GET /api/admin/ai/plan
-	reqUpsertPlan := httptest.NewRequest(http.MethodPut, "/api/admin/ai/plan", bytes.NewBufferString(`{"planCode":"campus_standard","maxSeats":600,"defaultDailyTokenLimit":1500000,"status":"active"}`))
+	// 5. 同校管理员企图通过 PUT /api/admin/ai/plan 直接越权提档至付费版 -> 严格拒绝 (403 PLAN_UPGRADE_REQUIRES_CHECKOUT)
+	reqIllegalUpgrade := httptest.NewRequest(http.MethodPut, "/api/admin/ai/plan", bytes.NewBufferString(`{"planCode":"campus_standard","maxSeats":600,"defaultDailyTokenLimit":1500000,"status":"active"}`))
+	reqIllegalUpgrade.Header.Set("Authorization", adminABearer)
+	reqIllegalUpgrade.Header.Set("Content-Type", "application/json")
+	wIllegalUpgrade := httptest.NewRecorder()
+	r.ServeHTTP(wIllegalUpgrade, reqIllegalUpgrade)
+	if wIllegalUpgrade.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when bypassing checkout via PUT /api/admin/ai/plan, got %d body=%s", wIllegalUpgrade.Code, wIllegalUpgrade.Body.String())
+	}
+
+	// 同校管理员在当前已购席位与档位内微调校内默认日配额 -> 允许 (200 OK)
+	reqUpsertPlan := httptest.NewRequest(http.MethodPut, "/api/admin/ai/plan", bytes.NewBufferString(`{"planCode":"trial","maxSeats":200,"defaultDailyTokenLimit":600000}`))
 	reqUpsertPlan.Header.Set("Authorization", adminABearer)
 	reqUpsertPlan.Header.Set("Content-Type", "application/json")
 	wUpsertPlan := httptest.NewRecorder()
 	r.ServeHTTP(wUpsertPlan, reqUpsertPlan)
 	if wUpsertPlan.Code != http.StatusOK {
-		t.Fatalf("expected 200 on PUT /api/admin/ai/plan, got %d body=%s", wUpsertPlan.Code, wUpsertPlan.Body.String())
+		t.Fatalf("expected 200 on in-plan PUT /api/admin/ai/plan, got %d body=%s", wUpsertPlan.Code, wUpsertPlan.Body.String())
 	}
 
 	reqGetPlan := httptest.NewRequest(http.MethodGet, "/api/admin/ai/plan", nil)
@@ -364,7 +374,7 @@ func TestSchoolPlanAndQuotaExpansionClosedLoop(t *testing.T) {
 	}
 	var planOverview service.SchoolPlanOverviewResponse
 	_ = json.Unmarshal(wGetPlan.Body.Bytes(), &planOverview)
-	if planOverview.Plan.PlanCode != "campus_standard" || planOverview.ActiveSeats != 128 || planOverview.PendingRequestsCount != 1 {
+	if planOverview.Plan.PlanCode != "trial" || planOverview.Plan.DefaultDailyTokenLimit != 600000 || planOverview.ActiveSeats != 128 || planOverview.PendingRequestsCount != 1 {
 		t.Fatalf("unexpected planOverview: %+v", planOverview)
 	}
 

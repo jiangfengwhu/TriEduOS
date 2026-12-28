@@ -103,6 +103,7 @@ type AIGovernanceConfig struct {
 	FallbackStore             GovernanceStore // 共享存储短时故障时的有界本地兜底存储
 	FailOpenToLocal           *bool           // 前台请求在共享存储故障时是否降级到本地兜底（默认 true）；后台任务恒定 fail-closed
 	SchoolBYOKChecker         func(ctx context.Context, schoolID string) (bool, error)
+	FamilyBonusChecker        func(ctx context.Context, schoolID, userID, role string, now time.Time) (int64, error)
 	ExamLockChecker           func(ctx context.Context, user *auth.AuthUser) error
 	DefaultUserRPM            int
 	DefaultSchoolRPM          int
@@ -135,6 +136,7 @@ type AIGovernor struct {
 	fallbackStore           GovernanceStore
 	failOpenToLocal         bool
 	schoolBYOKChecker       func(ctx context.Context, schoolID string) (bool, error)
+	familyBonusChecker      func(ctx context.Context, schoolID, userID, role string, now time.Time) (int64, error)
 	examLockChecker         func(ctx context.Context, user *auth.AuthUser) error
 	defaultUserRPM          int
 	defaultSchoolRPM        int
@@ -261,6 +263,7 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 		fallbackStore:           fallbackStore,
 		failOpenToLocal:         failOpen,
 		schoolBYOKChecker:       byokChecker,
+		familyBonusChecker:      cfg.FamilyBonusChecker,
 		examLockChecker:         cfg.ExamLockChecker,
 		defaultUserRPM:          cfg.DefaultUserRPM,
 		defaultSchoolRPM:        cfg.DefaultSchoolRPM,
@@ -1197,7 +1200,15 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 							reservedTokens = r
 						}
 						if usedTokens+reservedTokens >= policy.DailyTokenLimit {
-							if allowRequestBYOK && requestHasBYOKKey(c) {
+							hasFamilyBonus := false
+							if g.familyBonusChecker != nil && (role == "parent" || role == "student") && userID != "" {
+								if bonus, bErr := g.familyBonusChecker(reqCtx, schoolID, userID, role, now); bErr == nil && bonus > 0 {
+									hasFamilyBonus = true
+								}
+							}
+							if hasFamilyBonus {
+								// 家庭 AI 加量包余额充足，放行本次请求
+							} else if allowRequestBYOK && requestHasBYOKKey(c) {
 								if c.Request != nil {
 									c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
 									reqCtx = c.Request.Context()

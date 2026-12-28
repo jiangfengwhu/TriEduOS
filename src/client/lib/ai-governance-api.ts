@@ -19,9 +19,149 @@ export interface SchoolPlanSummary {
 
 export interface SchoolPlanRecord extends SchoolPlanSummary {
   schoolId: string;
+  billingCycle?: "monthly" | "annual" | string;
+  currentPeriodStart?: string | null;
+  currentPeriodEnd?: string | null;
+  unitPriceCents?: number;
+  currency?: string;
   updatedBy?: string | null;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export type BillingCycle = "monthly" | "annual";
+export type BillingPaymentMethod = "online" | "corporate_po";
+export type BillingOrderStatus =
+  | "pending_payment"
+  | "quote_issued"
+  | "proof_submitted"
+  | "paid"
+  | "cancelled"
+  | "refunded";
+export type InvoiceType = "vat_normal" | "vat_special" | "electronic_receipt";
+
+export interface SchoolPlanPricingTier {
+  planCode: SchoolPlanCode;
+  planName: string;
+  tagline: string;
+  monthlyPricePerSeatCents: number;
+  annualPricePerSeatCents: number;
+  minSeats: number;
+  defaultSeats: number;
+  maxAllowedSeats: number;
+  includedDailyTokensPerSeat: number;
+  defaultDailyTokenLimit: number;
+  currency: string;
+  requiresCheckout: boolean;
+  recommended?: boolean;
+  features: string[];
+}
+
+export interface SchoolBillingOrder {
+  id: string;
+  schoolId: string;
+  orderNo: string;
+  planCode: SchoolPlanCode | string;
+  planName: string;
+  billingCycle: BillingCycle;
+  seatCount: number;
+  dailyTokenLimit: number;
+  unitPriceCents: number;
+  subtotalCents: number;
+  discountCents: number;
+  totalCents: number;
+  currency: string;
+  paymentMethod: BillingPaymentMethod;
+  paymentProvider: string;
+  providerTradeNo?: string;
+  status: BillingOrderStatus;
+  quoteNo?: string;
+  paymentProofRef?: string;
+  paymentProofNote?: string;
+  buyerUserId?: string | null;
+  buyerName?: string;
+  confirmedBy?: string | null;
+  paidAt?: string | null;
+  periodStart?: string | null;
+  periodEnd?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SchoolInvoiceProfile {
+  schoolId: string;
+  title: string;
+  taxId: string;
+  invoiceType: InvoiceType;
+  bankName: string;
+  bankAccount: string;
+  addressPhone: string;
+  recipientEmail: string;
+  updatedBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SchoolBillingVoucher {
+  id: string;
+  schoolId: string;
+  orderId: string;
+  voucherNo: string;
+  voucherType: "receipt" | "invoice" | "quote";
+  invoiceTitle: string;
+  taxId: string;
+  amountCents: number;
+  currency: string;
+  status: "issued" | "void";
+  issuedAt: string;
+  payload?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface SchoolCheckoutResponse {
+  order: SchoolBillingOrder;
+  plan?: SchoolPlanRecord | null;
+  voucher?: SchoolBillingVoucher | null;
+  session?: {
+    provider: string;
+    providerTradeNo: string;
+    checkoutUrl?: string;
+    signature?: string;
+  } | null;
+}
+
+export interface FamilyAIPackOffer {
+  packCode: "family_boost_200k" | "family_boost_600k" | "family_term_2m" | string;
+  packName: string;
+  description: string;
+  totalTokens: number;
+  priceCents: number;
+  currency: string;
+  validDays: number;
+  recommended?: boolean;
+  highlights: string[];
+}
+
+export interface FamilyAIPackRecord {
+  id: string;
+  schoolId: string;
+  parentUserId: string;
+  studentUserId?: string | null;
+  orderNo: string;
+  packCode: string;
+  packName: string;
+  totalTokens: number;
+  usedTokens: number;
+  remainingTokens: number;
+  priceCents: number;
+  currency: string;
+  paymentProvider: string;
+  providerTradeNo?: string;
+  status: "pending" | "active" | "exhausted" | "expired" | "refunded";
+  paidAt?: string | null;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface SchoolPlanOverviewResponse {
@@ -100,6 +240,8 @@ export interface MyAIQuotaResponse {
   canUsePersonalByok?: boolean;
   schoolPlan?: SchoolPlanSummary | null;
   pendingExpansionRequest?: QuotaExpansionRequestItem | null;
+  familyPackRemainingTokens?: number;
+  familyPackActiveCount?: number;
 }
 
 export interface AIUsageFilterParams {
@@ -392,6 +534,184 @@ export function reviewAdminQuotaExpansionRequest(
     {
       method: "PATCH",
       body: JSON.stringify(input),
+    },
+  );
+}
+
+/** 管理员获取校园透明定价目录。 */
+export function fetchAdminBillingCatalog(
+  signal?: AbortSignal,
+): Promise<{ tiers: SchoolPlanPricingTier[]; currency: string }> {
+  return requestJson<{ tiers: SchoolPlanPricingTier[]; currency: string }>(
+    "/admin/ai/billing/catalog",
+    { method: "GET", signal },
+  );
+}
+
+/** 管理员获取本校历史账单订单列表。 */
+export function fetchAdminBillingOrders(
+  signal?: AbortSignal,
+): Promise<{ orders: SchoolBillingOrder[] }> {
+  return requestJson<{ orders: SchoolBillingOrder[] }>("/admin/ai/billing/orders", {
+    method: "GET",
+    signal,
+  });
+}
+
+/** 管理员发起自助在线结账订单。 */
+export function createAdminOnlineCheckout(input: {
+  planCode: SchoolPlanCode;
+  billingCycle: BillingCycle;
+  seatCount: number;
+  autoComplete?: boolean;
+}): Promise<SchoolCheckoutResponse> {
+  return requestJson<SchoolCheckoutResponse>("/admin/ai/billing/checkout", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** 管理员完成待支付在线订单支付确认。 */
+export function completeAdminOnlineOrder(
+  orderId: string,
+  providerTradeNo?: string,
+): Promise<{ order: SchoolBillingOrder; plan: SchoolPlanRecord; voucher: SchoolBillingVoucher }> {
+  return requestJson<{
+    order: SchoolBillingOrder;
+    plan: SchoolPlanRecord;
+    voucher: SchoolBillingVoucher;
+  }>(`/admin/ai/billing/orders/${encodeURIComponent(orderId)}/pay`, {
+    method: "POST",
+    body: JSON.stringify(providerTradeNo ? { providerTradeNo } : {}),
+  });
+}
+
+/** 管理员生成对公采购报价单。 */
+export function createAdminCorporatePO(input: {
+  planCode: SchoolPlanCode;
+  billingCycle: BillingCycle;
+  seatCount: number;
+}): Promise<SchoolCheckoutResponse> {
+  return requestJson<SchoolCheckoutResponse>("/admin/ai/billing/po", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** 管理员提交对公银行付款回单凭证。 */
+export function submitAdminCorporateProof(
+  orderId: string,
+  input: { proofRef: string; proofNote?: string },
+): Promise<{ order: SchoolBillingOrder }> {
+  return requestJson<{ order: SchoolBillingOrder }>(
+    `/admin/ai/billing/orders/${encodeURIComponent(orderId)}/proof`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+/** 管理员/财务确认对公采购单到账并原子激活学校套餐。 */
+export function confirmAdminCorporateOrder(
+  orderId: string,
+): Promise<{ order: SchoolBillingOrder; plan: SchoolPlanRecord; voucher: SchoolBillingVoucher }> {
+  return requestJson<{
+    order: SchoolBillingOrder;
+    plan: SchoolPlanRecord;
+    voucher: SchoolBillingVoucher;
+  }>(`/admin/ai/billing/orders/${encodeURIComponent(orderId)}/confirm`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+/** 获取指定账单订单的电子收据/报价单/发票凭证详情。 */
+export function fetchAdminOrderVoucher(
+  orderId: string,
+): Promise<{
+  voucher: SchoolBillingVoucher | null;
+  order: SchoolBillingOrder;
+  invoiceProfile: SchoolInvoiceProfile | null;
+}> {
+  return requestJson<{
+    voucher: SchoolBillingVoucher | null;
+    order: SchoolBillingOrder;
+    invoiceProfile: SchoolInvoiceProfile | null;
+  }>(`/admin/ai/billing/orders/${encodeURIComponent(orderId)}/voucher`, {
+    method: "GET",
+  });
+}
+
+/** 获取学校发票抬头配置。 */
+export function fetchAdminInvoiceProfile(
+  signal?: AbortSignal,
+): Promise<{ invoiceProfile: SchoolInvoiceProfile | null }> {
+  return requestJson<{ invoiceProfile: SchoolInvoiceProfile | null }>(
+    "/admin/ai/billing/invoice-profile",
+    { method: "GET", signal },
+  );
+}
+
+/** 保存学校发票抬头配置。 */
+export function upsertAdminInvoiceProfile(input: {
+  title: string;
+  taxId?: string;
+  invoiceType: InvoiceType;
+  bankName?: string;
+  bankAccount?: string;
+  addressPhone?: string;
+  recipientEmail?: string;
+}): Promise<{ invoiceProfile: SchoolInvoiceProfile }> {
+  return requestJson<{ invoiceProfile: SchoolInvoiceProfile }>(
+    "/admin/ai/billing/invoice-profile",
+    {
+      method: "PUT",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+/** 获取家庭 AI 加量包透明定价目录（家长/学生可见）。 */
+export function fetchFamilyAIPackCatalog(
+  signal?: AbortSignal,
+): Promise<{ packs: FamilyAIPackOffer[]; currency: string }> {
+  return requestJson<{ packs: FamilyAIPackOffer[]; currency: string }>(
+    "/ai/family-packs/catalog",
+    { method: "GET", signal },
+  );
+}
+
+/** 家长获取已购家庭 AI 加量包记录与收据。 */
+export function fetchMyFamilyAIPacks(
+  signal?: AbortSignal,
+): Promise<{ packs: FamilyAIPackRecord[] }> {
+  return requestJson<{ packs: FamilyAIPackRecord[] }>("/ai/family-packs/me", {
+    method: "GET",
+    signal,
+  });
+}
+
+/** 家长自助购买家庭 AI 加量包（严格限制仅家长角色可调用）。 */
+export function purchaseFamilyAIPack(input: {
+  packCode: string;
+  studentId?: string;
+}): Promise<{ pack: FamilyAIPackRecord }> {
+  return requestJson<{ pack: FamilyAIPackRecord }>("/ai/family-packs/purchase", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** 学生向绑定家长发送家庭 AI 加量包开通提醒（严禁学生端直接拉起支付）。 */
+export function notifyParentForFamilyPack(
+  message?: string,
+): Promise<{ notifiedCount: number; message: string }> {
+  return requestJson<{ notifiedCount: number; message: string }>(
+    "/ai/family-packs/notify-parent",
+    {
+      method: "POST",
+      body: JSON.stringify(message ? { message } : {}),
     },
   );
 }

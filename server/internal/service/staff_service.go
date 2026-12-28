@@ -92,6 +92,7 @@ type StaffService struct {
 	store              StaffStore
 	sessions           StaffSessionCreator
 	auditSvc           *AuditService
+	seatGuard          *SchoolSeatGuardService
 	mailer             mail.Mailer
 	bootstrapToken     string
 	isProduction       bool
@@ -130,6 +131,12 @@ func NewStaffService(
 
 func (s *StaffService) SetAuditService(auditSvc *AuditService) {
 	s.auditSvc = auditSvc
+}
+
+func (s *StaffService) SetSeatGuardService(guard *SchoolSeatGuardService) {
+	if s != nil {
+		s.seatGuard = guard
+	}
 }
 
 func (s *StaffService) SetErrorRecorder(recorder observability.ErrorRecorder) {
@@ -311,6 +318,7 @@ type BatchImportTeachersResult struct {
 	InvalidCount   int                  `json:"invalidCount"`
 	MailConfigured bool                 `json:"mailConfigured"`
 	MailQueued     bool                 `json:"mailQueued,omitempty"`
+	SeatCheck      *SeatCapacityPreview `json:"seatCheck,omitempty"`
 	Rows           []CSVImportRowResult `json:"rows"`
 }
 
@@ -755,9 +763,21 @@ func (s *StaffService) ProvisionTeacher(
 		ExpiresAt:       expiresAt,
 	}
 
-	created, err := s.store.ProvisionTeacherWithInvite(ctx, rec, now)
-	if err != nil {
-		return nil, apierror.Internal("Failed to provision teacher account")
+	var created *repository.StaffMemberSummary
+	provisionFn := func() error {
+		var pErr error
+		created, pErr = s.store.ProvisionTeacherWithInvite(ctx, rec, now)
+		if pErr != nil {
+			return apierror.Internal("Failed to provision teacher account")
+		}
+		return nil
+	}
+	if s.seatGuard != nil {
+		if err := s.seatGuard.WithSchoolSeatLock(ctx, actor.SchoolID, 1, provisionFn); err != nil {
+			return nil, err
+		}
+	} else if err := provisionFn(); err != nil {
+		return nil, err
 	}
 
 	school, _ := s.store.GetSchoolByID(ctx, actor.SchoolID)
@@ -936,6 +956,11 @@ func (s *StaffService) BatchImportTeachersCSV(
 			res.Rows[cand.rowIdx].Status = "valid"
 			res.ValidCount++
 		}
+		if s.seatGuard != nil {
+			if preview, pErr := s.seatGuard.PreviewSeatCapacity(ctx, actor.SchoolID, res.ValidCount); pErr == nil {
+				res.SeatCheck = preview
+			}
+		}
 		return res, nil
 	}
 
@@ -1011,11 +1036,21 @@ func (s *StaffService) BatchImportTeachersCSV(
 
 	// Persist all new teachers atomically in a single PostgreSQL transaction (no network I/O inside tx).
 	if len(provisionRecs) > 0 {
-		if err := s.store.ProvisionTeachersBatchWithInvites(ctx, provisionRecs, now); err != nil {
-			if isBatchEmailConflictError(err) {
-				return nil, apierror.Conflict("EMAIL_EXISTS", "One or more teacher emails were concurrently registered; batch import was rolled back")
+		commitBatchFn := func() error {
+			if err := s.store.ProvisionTeachersBatchWithInvites(ctx, provisionRecs, now); err != nil {
+				if isBatchEmailConflictError(err) {
+					return apierror.Conflict("EMAIL_EXISTS", "One or more teacher emails were concurrently registered; batch import was rolled back")
+				}
+				return apierror.Internal("Failed to batch provision teacher accounts")
 			}
-			return nil, apierror.Internal("Failed to batch provision teacher accounts")
+			return nil
+		}
+		if s.seatGuard != nil {
+			if err := s.seatGuard.WithSchoolSeatLock(ctx, actor.SchoolID, len(provisionRecs), commitBatchFn); err != nil {
+				return nil, err
+			}
+		} else if err := commitBatchFn(); err != nil {
+			return nil, err
 		}
 		for _, item := range provisioned {
 			res.Rows[item.rowIdx].Status = "created"
