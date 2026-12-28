@@ -1025,6 +1025,25 @@ const (
 	MaxExamUploadBytes            = 20 * 1024 * 1024
 )
 
+var (
+	submissionImageAllowedMIMEs = []string{
+		"image/png",
+		"image/jpeg",
+		"image/webp",
+		"image/gif",
+	}
+	submissionAttachmentAllowedMIMEs = []string{
+		"image/png",
+		"image/jpeg",
+		"image/webp",
+		"image/gif",
+		"application/pdf",
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+		"text/*",
+	}
+)
+
 func detectVisionAttachmentImageMIME(data []byte, key, contentType string) (string, bool) {
 	if mime, ok := detectSupportedImageMIME(data, key, contentType); ok {
 		return mime, true
@@ -1415,12 +1434,42 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 		if s.store == nil {
 			return ai.AIGradeSuggestion{}, apierror.ServiceUnavailable("STORAGE_UNAVAILABLE", "对象存储服务暂不可用，无法读取学生作业附件，请稍后重试。")
 		}
-		obj, getErr := s.store.Get(ctx, attachKey)
-		if getErr != nil {
-			if errors.Is(getErr, storage.ErrNotFound) || errors.Is(getErr, fs.ErrNotExist) {
+		head, headErr := s.store.Head(ctx, attachKey)
+		if headErr != nil {
+			if errors.Is(headErr, storage.ErrNotFound) || errors.Is(headErr, fs.ErrNotExist) {
 				return ai.AIGradeSuggestion{}, apierror.NotFound("NOT_FOUND", "未找到学生提交的作业附件，可能已被删除或尚未上传完成；系统未生成 0 分批改建议。")
 			}
 			return ai.AIGradeSuggestion{}, apierror.ServiceUnavailable("STORAGE_UNAVAILABLE", "读取学生作业附件失败，请稍后重试；系统未生成 0 分批改建议。")
+		}
+		if head == nil {
+			return ai.AIGradeSuggestion{}, apierror.NotFound("NOT_FOUND", "未找到学生提交的作业附件，可能已被删除或尚未上传完成；系统未生成 0 分批改建议。")
+		}
+
+		_, isLikelyImage := detectVisionAttachmentImageMIME(nil, attachKey, head.ContentType)
+		maxReadBytes := int64(maxSubmissionDocumentBytes)
+		allowedMIMEs := submissionAttachmentAllowedMIMEs
+		if isLikelyImage {
+			maxReadBytes = int64(maxSubmissionVisionImageBytes)
+			allowedMIMEs = submissionImageAllowedMIMEs
+		}
+
+		obj, getErr := storage.ReadBoundedValidated(ctx, s.store, attachKey, maxReadBytes, allowedMIMEs)
+		if getErr != nil {
+			switch {
+			case errors.Is(getErr, storage.ErrNotFound) || errors.Is(getErr, fs.ErrNotExist):
+				return ai.AIGradeSuggestion{}, apierror.NotFound("NOT_FOUND", "未找到学生提交的作业附件，可能已被删除或尚未上传完成；系统未生成 0 分批改建议。")
+			case errors.Is(getErr, storage.ErrEmptyObject):
+				return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", "学生作业附件内容为空，无法自动解析，请人工批改或让学生重新上传。")
+			case errors.Is(getErr, storage.ErrTooLarge):
+				if isLikelyImage {
+					return ai.AIGradeSuggestion{}, apierror.BadRequest("IMAGE_TOO_LARGE", "作业照片体积超过 4MB 上限，请让学生压缩图片后重新提交。")
+				}
+				return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "FILE_TOO_LARGE", fmt.Sprintf("作业附件体积超过 %dMB 上限，暂不支持自动解析，请人工批改或上传压缩后的文件。", maxSubmissionDocumentBytes/(1024*1024)))
+			case errors.Is(getErr, storage.ErrUnsupportedMediaType):
+				return ai.AIGradeSuggestion{}, apierror.New(http.StatusUnprocessableEntity, "DOCUMENT_PARSE_FAILED", "作业附件格式不受支持或文件内容与扩展名不符，请人工批改或让学生上传清晰的作业照片或 PDF/DOCX 文档。")
+			default:
+				return ai.AIGradeSuggestion{}, apierror.ServiceUnavailable("STORAGE_UNAVAILABLE", "读取学生作业附件失败，请稍后重试；系统未生成 0 分批改建议。")
+			}
 		}
 		if obj == nil {
 			return ai.AIGradeSuggestion{}, apierror.NotFound("NOT_FOUND", "未找到学生提交的作业附件，可能已被删除或尚未上传完成；系统未生成 0 分批改建议。")

@@ -423,16 +423,20 @@ func (s *PaperScanService) canRunVisionOCR(ctx context.Context) bool {
 	return true
 }
 
+const maxPaperScanHeaderImageBytes int64 = 10 << 20 // 10 MiB
+
+var paperScanHeaderAllowedMIMEs = []string{"image/*"}
+
 func (s *PaperScanService) extractHeaderWithVisionOCR(ctx context.Context, fileKey, contentType string) (rawText, studentNo, studentName string, ok bool) {
 	if s.store == nil || s.aiRegistry == nil {
 		return "", "", "", false
 	}
-	obj, err := s.store.Get(ctx, fileKey)
-	if err != nil || obj == nil || len(obj.Body) == 0 || len(obj.Body) > 10<<20 {
+	obj, err := storage.ReadBoundedValidated(ctx, s.store, fileKey, maxPaperScanHeaderImageBytes, paperScanHeaderAllowedMIMEs)
+	if err != nil || obj == nil || len(obj.Body) == 0 {
 		return "", "", "", false
 	}
-	ct := contentType
-	if ct == "" {
+	ct := strings.TrimSpace(contentType)
+	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
 		ct = obj.ContentType
 	}
 	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
