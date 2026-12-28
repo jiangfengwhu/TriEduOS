@@ -571,6 +571,9 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 		if opts.RequireBYOK {
 			runCtx = ai.WithRequireBYOK(runCtx)
 		}
+		if opts.ForceMock || s.isRunForceMockPersisted(runCtx, runID) {
+			runCtx = ai.WithForceMock(runCtx)
+		}
 
 		s.mu.Lock()
 		if prev, exists := s.runCancels[runID]; exists {
@@ -1766,8 +1769,15 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 	}
 	timeoutAt := now.Add(time.Duration(timeoutSec) * time.Second)
 
-	historyMessages := make([]ai.Message, 0, 14)
+	historyMessages := make([]ai.Message, 0, 16)
 	authRole, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, in.AgentContext)
+	if authPrompt := service.BuildAuthoritativeSystemPrompt(authRole, locale); authPrompt != "" {
+		historyMessages = append(historyMessages, ai.Message{
+			Role:       "system",
+			Content:    authPrompt,
+			SystemKind: ai.SystemKindAuthoritativeGuardrail,
+		})
+	}
 	if s.services != nil && s.services.CustomInstructionsSvc != nil {
 		classIDForInstr := ""
 		if safeAgentCtx != nil {
@@ -1775,16 +1785,27 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 		}
 		if instrMsg := s.services.CustomInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, user, authRole, locale, classIDForInstr); instrMsg != "" {
 			historyMessages = append(historyMessages, ai.Message{
-				Role:    "system",
-				Content: instrMsg,
+				Role:       "system",
+				Content:    instrMsg,
+				SystemKind: ai.SystemKindCustomInstructions,
+			})
+		}
+	}
+	if authRole == "parent" && verifiedStudentID != nil && strings.TrimSpace(*verifiedStudentID) != "" {
+		if parentPrompt := s.buildParentSingleChildGuardrailPrompt(ctx, user, strings.TrimSpace(*verifiedStudentID), locale, safeAgentCtx); parentPrompt != "" {
+			historyMessages = append(historyMessages, ai.Message{
+				Role:       "system",
+				Content:    parentPrompt,
+				SystemKind: ai.SystemKindAuthoritativeGuardrail,
 			})
 		}
 	}
 	if safeAgentCtx != nil {
 		if ctxContent := service.BuildSanitizedAgentContextMessage(authRole, locale, safeAgentCtx); ctxContent != "" {
 			historyMessages = append(historyMessages, ai.Message{
-				Role:    "system",
-				Content: ctxContent,
+				Role:       "system",
+				Content:    ctxContent,
+				SystemKind: ai.SystemKindWorkspaceContext,
 			})
 		}
 	}
@@ -1835,10 +1856,14 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 
 	_, _ = repo.pool.Exec(ctx, `UPDATE agent_sessions SET last_run_id = $1, updated_at = $2 WHERE id = $3`, runID, now, session.ID)
 
-	step, err := repo.appendStep(ctx, runID, "status_change", "任务已入队", map[string]any{
+	queuedPayload := map[string]any{
 		"status":    "queued",
 		"sessionId": session.ID,
-	})
+	}
+	if ai.IsForceMock(ctx) {
+		queuedPayload["force_mock"] = true
+	}
+	step, err := repo.appendStep(ctx, runID, "status_change", "任务已入队", queuedPayload)
 	if err != nil {
 		return CreateRunResponse{}, err
 	}
@@ -2074,6 +2099,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		AgentRunID: runID,
 		SessionID:  initialRow.SessionID,
 		Locale:     locale,
+		IsDemo:     user.IsDemo,
 	})
 
 	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, opts.AgentContext)
@@ -3265,7 +3291,12 @@ func (s *RuntimeService) RetryRun(ctx context.Context, user *auth.AuthUser, runI
 	// Preserve original multimodal image attachment context when retrying a failed/timed_out/cancelled run.
 	retryAttachments := extractRetryAttachments(reconciled)
 
-	return s.CreateRun(ctx, user, CreateRunRequest{
+	createCtx := ctx
+	if !ai.IsForceMock(createCtx) && s.isRunForceMockPersisted(createCtx, runID) {
+		createCtx = ai.WithForceMock(createCtx)
+	}
+
+	return s.CreateRun(createCtx, user, CreateRunRequest{
 		SessionID:     reconciled.SessionID,
 		StudentID:     reconciled.StudentID,
 		Message:       reconciled.InputMessage,
@@ -4598,4 +4629,75 @@ func (s *RuntimeService) buildStudentSocraticGuardOptions(
 		opts.OnGuardrailEvent = s.services.AISvc.RecordGuardrailEvent
 	}
 	return opts
+}
+
+// isRunForceMockPersisted 检查指定运行是否在初始入队步骤元数据中持久化了 force_mock 隔离标记，
+// 用于跨步确认续跑（confirmAction）与重试（retryRun）时兜底恢复强制 Mock 上下文。
+func (s *RuntimeService) isRunForceMockPersisted(ctx context.Context, runID string) bool {
+	if s == nil || s.repo == nil || s.repo.pool == nil || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var payloadJSON string
+	err := s.repo.pool.QueryRow(qCtx, `
+		SELECT payload_json
+		FROM agent_run_steps
+		WHERE run_id = $1 AND step_type = 'status_change'
+		ORDER BY seq ASC
+		LIMIT 1`,
+		runID,
+	).Scan(&payloadJSON)
+	if err != nil || strings.TrimSpace(payloadJSON) == "" {
+		return false
+	}
+	var payload map[string]any
+	if uErr := json.Unmarshal([]byte(payloadJSON), &payload); uErr != nil {
+		return false
+	}
+	if v, ok := payload["force_mock"].(bool); ok && v {
+		return true
+	}
+	if v, ok := payload["forceMock"].(bool); ok && v {
+		return true
+	}
+	return false
+}
+
+// buildParentSingleChildGuardrailPrompt 为已绑定单名受权子女的家长 Agent 会话按需构造单子女伴学护栏。
+// 当依赖不可用或查询失败时安全降级返回空串，保留基础权威家长护栏。
+func (s *RuntimeService) buildParentSingleChildGuardrailPrompt(
+	ctx context.Context,
+	user *auth.AuthUser,
+	verifiedStudentID string,
+	locale string,
+	safeAgentCtx *ai.AgentContextPayload,
+) string {
+	if s == nil || user == nil || strings.TrimSpace(verifiedStudentID) == "" {
+		return ""
+	}
+	var aiRepo *repository.AIRepository
+	if s.services != nil && s.services.AIRepo != nil {
+		aiRepo = s.services.AIRepo
+	} else if s.repo != nil && s.repo.pool != nil {
+		aiRepo = repository.NewAIRepository(s.repo.pool)
+	}
+	if aiRepo == nil {
+		return ""
+	}
+	childSummary, err := aiRepo.GetChildAIContextSummary(ctx, user, strings.TrimSpace(verifiedStudentID))
+	if err != nil {
+		slog.WarnContext(ctx, "agent_parent_child_summary_lookup_failed",
+			slog.String("user_id", user.ID),
+			slog.String("student_id", verifiedStudentID),
+			slog.String("error", err.Error()),
+		)
+		return ""
+	}
+	var parentCtx *ai.ParentChatContext
+	if safeAgentCtx != nil {
+		parentCtx = safeAgentCtx.ParentContext
+	}
+	return ai.BuildParentAdvisorSystemPrompt(locale, childSummary, parentCtx)
 }

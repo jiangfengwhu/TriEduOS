@@ -331,6 +331,7 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		AgentContext:  in.AgentContext,
 		RequestID:     observability.RequestIDFromGin(c),
 		RequireBYOK:   ai.IsRequireBYOK(c.Request.Context()),
+		ForceMock:     ai.IsForceMock(c.Request.Context()),
 	}, combinedRelease)
 
 	c.JSON(http.StatusAccepted, res)
@@ -641,6 +642,7 @@ func (h *AgentHandler) retryRun(c *gin.Context) {
 		AgentContext:  in.AgentContext,
 		RequestID:     observability.RequestIDFromGin(c),
 		RequireBYOK:   ai.IsRequireBYOK(c.Request.Context()),
+		ForceMock:     ai.IsForceMock(c.Request.Context()),
 	}, combinedRelease)
 
 	c.JSON(http.StatusAccepted, res)
@@ -725,6 +727,7 @@ func (h *AgentHandler) confirmAction(c *gin.Context) {
 		cr.ScheduleRunWithSlot(outcome.Run.ID, user, agent.RunExecutionOptions{
 			RequestID:   observability.RequestIDFromGin(c),
 			RequireBYOK: ai.IsRequireBYOK(c.Request.Context()),
+			ForceMock:   ai.IsForceMock(c.Request.Context()),
 		}, combinedRelease)
 	}
 	c.JSON(http.StatusOK, outcome)
@@ -829,6 +832,7 @@ func (h *AgentHandler) triggerWorkflowNow(c *gin.Context) {
 		AllowFallback: true,
 		RequestID:     observability.RequestIDFromGin(c),
 		RequireBYOK:   ai.IsRequireBYOK(c.Request.Context()),
+		ForceMock:     ai.IsForceMock(c.Request.Context()),
 		Endpoint:      agent.AgentRunEndpointWorkflowManual,
 	}, releaseGovSlot)
 	if err != nil {

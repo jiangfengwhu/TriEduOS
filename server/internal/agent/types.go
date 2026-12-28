@@ -235,8 +235,9 @@ type ServiceBundle struct {
 	BehaviorSvc        *service.BehaviorService
 	CommSvc            *service.CommunicationService
 	TextbookSvc   *service.TextbookService
-	AssignmentSvc      *service.AssignmentService
-	MistakeSvc         *service.MistakeService
+	AssignmentSvc         *service.AssignmentService
+	MistakeSvc            *service.MistakeService
+	AIRepo                *repository.AIRepository
 	AISvc                 *service.AIService
 	CustomInstructionsSvc *service.AICustomInstructionsService
 	TeacherWorkflowSvc    *service.TeacherWorkflowService
@@ -600,6 +601,7 @@ type RunExecutionOptions struct {
 	AgentContext  *ai.AgentContextPayload
 	RequestID     string
 	RequireBYOK   bool
+	ForceMock     bool
 	Endpoint      string
 }
 

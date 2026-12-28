@@ -86,6 +86,16 @@ type govConcurrencySlot struct {
 	handedOff atomic.Bool
 }
 
+type bgTPMReservation struct {
+	schoolID        string
+	userID          string
+	estimatedTokens int64
+	bucketTime      time.Time
+	hasUserTPM      bool
+	hasSchoolTPM    bool
+	reconciled      atomic.Bool
+}
+
 // AIQuotaProvider supplies school/role quota policies and daily platform token usage.
 type AIQuotaProvider interface {
 	GetEffectiveQuotaPolicy(ctx context.Context, schoolID, role string) (*repository.AIQuotaPolicy, error)
@@ -158,6 +168,9 @@ type AIGovernor struct {
 	demoMaxConcurrent       int
 	isProd                  bool
 	now                     func() time.Time
+
+	bgTPMMu           sync.Mutex
+	bgTPMReservations map[string][]*bgTPMReservation
 
 	mu              sync.Mutex
 	userRPMBuckets  *rpmBucketTable
@@ -373,7 +386,80 @@ func (g *AIGovernor) AddDailyPlatformTokens(schoolID, role string, date time.Tim
 	g.cacheMu.Unlock()
 }
 
+func bgTPMReservationKey(schoolID, userID string) string {
+	return strings.TrimSpace(schoolID) + "|" + strings.TrimSpace(userID)
+}
+
+func (g *AIGovernor) registerBackgroundTPMReservation(res *bgTPMReservation) {
+	if g == nil || res == nil || res.estimatedTokens <= 0 || (!res.hasUserTPM && !res.hasSchoolTPM) {
+		return
+	}
+	key := bgTPMReservationKey(res.schoolID, res.userID)
+	g.bgTPMMu.Lock()
+	if g.bgTPMReservations == nil {
+		g.bgTPMReservations = make(map[string][]*bgTPMReservation)
+	}
+	g.bgTPMReservations[key] = append(g.bgTPMReservations[key], res)
+	g.bgTPMMu.Unlock()
+}
+
+func (g *AIGovernor) removeBackgroundTPMReservation(res *bgTPMReservation) {
+	if g == nil || res == nil {
+		return
+	}
+	key := bgTPMReservationKey(res.schoolID, res.userID)
+	g.bgTPMMu.Lock()
+	if list := g.bgTPMReservations[key]; len(list) > 0 {
+		filtered := list[:0]
+		for _, item := range list {
+			if item != res {
+				filtered = append(filtered, item)
+			}
+		}
+		if len(filtered) == 0 {
+			delete(g.bgTPMReservations, key)
+		} else {
+			g.bgTPMReservations[key] = filtered
+		}
+	}
+	g.bgTPMMu.Unlock()
+}
+
+func (g *AIGovernor) popBackgroundTPMReservation(schoolID, userID string) *bgTPMReservation {
+	if g == nil {
+		return nil
+	}
+	key := bgTPMReservationKey(schoolID, userID)
+	g.bgTPMMu.Lock()
+	defer g.bgTPMMu.Unlock()
+	list := g.bgTPMReservations[key]
+	for len(list) > 0 {
+		head := list[0]
+		list = list[1:]
+		if len(list) == 0 {
+			delete(g.bgTPMReservations, key)
+		} else {
+			g.bgTPMReservations[key] = list
+		}
+		if head != nil && head.reconciled.CompareAndSwap(false, true) {
+			return head
+		}
+	}
+	return nil
+}
+
+func (g *AIGovernor) adjustTPMScope(ctx context.Context, scopeKey string, delta int64, bucketTime time.Time) {
+	if g == nil || delta == 0 || strings.TrimSpace(scopeKey) == "" {
+		return
+	}
+	if err := g.store.AdjustRateUsage(ctx, scopeKey, delta, g.rpmWindow, bucketTime); err != nil && g.failOpenToLocal && g.fallbackStore != nil {
+		_ = g.fallbackStore.AdjustRateUsage(ctx, scopeKey, delta, g.rpmWindow, bucketTime)
+	}
+}
+
 // RecordTPMUsage 在真实模型调用完成后将实际消耗的 Token 数写入共享滑动窗口 TPM 计数器。
+// 若该调用对应后台工作流的在途 TPM 预占，则按 actualTokens - estimatedTokens 执行单次幂等差额对账，
+// 避免后台任务被重复扣减两倍 TPM。
 func (g *AIGovernor) RecordTPMUsage(schoolID, userID string, tokens int64, ts time.Time) {
 	if g == nil || tokens <= 0 {
 		return
@@ -382,13 +468,29 @@ func (g *AIGovernor) RecordTPMUsage(schoolID, userID string, tokens int64, ts ti
 		ts = g.now()
 	}
 	ctx := context.Background()
-	if uid := strings.TrimSpace(userID); uid != "" {
+	sid := strings.TrimSpace(schoolID)
+	uid := strings.TrimSpace(userID)
+
+	if res := g.popBackgroundTPMReservation(sid, uid); res != nil {
+		delta := tokens - res.estimatedTokens
+		if delta != 0 {
+			if res.hasUserTPM && uid != "" {
+				g.adjustTPMScope(ctx, "tpm:user:"+uid, delta, res.bucketTime)
+			}
+			if res.hasSchoolTPM && sid != "" {
+				g.adjustTPMScope(ctx, "tpm:school:"+sid, delta, res.bucketTime)
+			}
+		}
+		return
+	}
+
+	if uid != "" {
 		scopeKey := "tpm:user:" + uid
 		if err := g.store.AddRateUsage(ctx, scopeKey, tokens, g.rpmWindow, ts); err != nil && g.failOpenToLocal && g.fallbackStore != nil {
 			_ = g.fallbackStore.AddRateUsage(ctx, scopeKey, tokens, g.rpmWindow, ts)
 		}
 	}
-	if sid := strings.TrimSpace(schoolID); sid != "" {
+	if sid != "" {
 		scopeKey := "tpm:school:" + sid
 		if err := g.store.AddRateUsage(ctx, scopeKey, tokens, g.rpmWindow, ts); err != nil && g.failOpenToLocal && g.fallbackStore != nil {
 			_ = g.fallbackStore.AddRateUsage(ctx, scopeKey, tokens, g.rpmWindow, ts)
@@ -750,16 +852,17 @@ func (g *AIGovernor) CheckBackgroundQuota(ctx context.Context, schoolID, role st
 }
 
 // AcquireBackgroundAdmission enforces unified background admission across replicas via GovernanceStore:
-// 1) daily platform token quota + TTL reservation (fail-closed)
+// 1) daily platform token quota + TTL reservation (fail-closed; demo low quota & demoForceMock isolation)
 // 2) user & school concurrency leases with TTL
-// 3) user & school sliding-window RPM & TPM budgets
+// 3) user & school sliding-window RPM & TPM budgets (with idempotent post-call reconciliation / refund)
 // Checks daily quota and concurrency BEFORE consuming RPM/TPM so rejected runs never waste rate budget.
 func (g *AIGovernor) AcquireBackgroundAdmission(
 	ctx context.Context,
 	schoolID, userID, role string,
-) (func(), error) {
+	isDemo bool,
+) (func(), bool, error) {
 	if g == nil {
-		return func() {}, nil
+		return func() {}, false, nil
 	}
 	sid := strings.TrimSpace(schoolID)
 	uid := strings.TrimSpace(userID)
@@ -775,7 +878,7 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 				slog.String("role", rl),
 				slog.String("error", err.Error()),
 			)
-			return nil, apierror.ServiceUnavailable(
+			return nil, false, apierror.ServiceUnavailable(
 				"AI_QUOTA_UNAVAILABLE",
 				"学校 AI 配额策略查询异常，本次定时工作流已安全跳过。",
 			)
@@ -783,8 +886,27 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 		policy = p
 	}
 
+	// 演示账号独立配额隔离：与前台中间件保持一致，无学校配额策略时强制套用演示默认低配额策略。
+	demoPolicyApplied := false
+	if isDemo && (policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0) {
+		demoRole := rl
+		if demoRole == "" {
+			demoRole = "*"
+		}
+		policy = &repository.AIQuotaPolicy{
+			SchoolID:        sid,
+			Role:            demoRole,
+			DailyTokenLimit: g.demoDailyTokenLimit,
+			RPMLimit:        g.demoRPMLimit,
+			MaxConcurrent:   g.demoMaxConcurrent,
+			Enabled:         true,
+		}
+		demoPolicyApplied = true
+	}
+
 	userRPMLimit := g.defaultUserRPM
 	userMaxConcurr := g.defaultUserConcurr
+	userTPMLimit := g.defaultUserTPM
 	if policy != nil && policy.Enabled {
 		if policy.RPMLimit > 0 {
 			userRPMLimit = policy.RPMLimit
@@ -793,9 +915,11 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 			userMaxConcurr = policy.MaxConcurrent
 		}
 	}
+	if demoPolicyApplied && g.demoTPMLimit > 0 {
+		userTPMLimit = min(userTPMLimit, g.demoTPMLimit)
+	}
 	schoolRPMLimit := max(g.defaultSchoolRPM, userRPMLimit)
 	schoolMaxConcurr := max(g.defaultSchoolConcur, userMaxConcurr)
-	userTPMLimit := g.defaultUserTPM
 	schoolTPMLimit := max(g.defaultSchoolTPM, userTPMLimit)
 
 	now := g.now()
@@ -804,9 +928,10 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 		est = DefaultBackgroundEstimatedTokens
 	}
 
-	// 2. Daily platform token quota check & atomic shared reservation FIRST (fail-closed; school BYOK exempt).
+	// 2. Daily platform token quota check & atomic shared reservation FIRST (fail-closed; school BYOK & demoForceMock exempt).
+	forceMockActive := isDemo && g.demoForceMock
 	hasSchoolBYOK := sid != "" && g.hasSchoolBYOK(ctx, sid)
-	quotaApplies := !hasSchoolBYOK && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && sid != ""
+	quotaApplies := !forceMockActive && !hasSchoolBYOK && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && sid != ""
 	var reservationID string
 	if quotaApplies {
 		usedTokens, err := g.getDailyPlatformTokens(ctx, sid, policy.Role, now)
@@ -815,13 +940,13 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 				slog.String("school_id", sid),
 				slog.String("error", err.Error()),
 			)
-			return nil, apierror.ServiceUnavailable(
+			return nil, false, apierror.ServiceUnavailable(
 				"AI_QUOTA_UNAVAILABLE",
 				"学校 AI 用量查询异常，本次定时工作流已安全跳过。",
 			)
 		}
 		if usedTokens >= policy.DailyTokenLimit {
-			return nil, apierror.TooManyRequests(
+			return nil, false, apierror.TooManyRequests(
 				"AI_DAILY_QUOTA_EXCEEDED",
 				"当前学校或角色今日平台 AI Token 配额已用尽，本次定时工作流已顺延至下一周期。",
 			)
@@ -832,13 +957,13 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 				slog.String("school_id", sid),
 				slog.String("error", resErr.Error()),
 			)
-			return nil, apierror.ServiceUnavailable(
+			return nil, false, apierror.ServiceUnavailable(
 				"AI_QUOTA_UNAVAILABLE",
 				"学校 AI 预留配额写入异常，本次定时工作流已安全跳过。",
 			)
 		}
 		if !allowed {
-			return nil, apierror.TooManyRequests(
+			return nil, false, apierror.TooManyRequests(
 				"AI_DAILY_QUOTA_EXCEEDED",
 				"当前学校今日平台 AI Token 预留配额已满，本次定时工作流已顺延至下一周期。",
 			)
@@ -859,6 +984,8 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 		userKey = "user:" + uid
 	}
 	rateChecks := make([]AdmissionRateCheck, 0, 4)
+	reservedUserTPM := false
+	reservedSchoolTPM := false
 	if userKey != "" {
 		rateChecks = append(rateChecks, AdmissionRateCheck{
 			ScopeKey:        "rpm:" + userKey,
@@ -868,7 +995,8 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 			RejectedCode:    "AI_RPM_LIMITED",
 			RejectedMessage: "当前用户 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。",
 		})
-		if userTPMLimit > 0 {
+		if !forceMockActive && userTPMLimit > 0 {
+			reservedUserTPM = true
 			rateChecks = append(rateChecks, AdmissionRateCheck{
 				ScopeKey:        "tpm:" + userKey,
 				Delta:           est,
@@ -888,7 +1016,8 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 			RejectedCode:    "AI_SCHOOL_RPM_LIMITED",
 			RejectedMessage: "当前学校 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。",
 		})
-		if schoolTPMLimit > 0 {
+		if !forceMockActive && schoolTPMLimit > 0 {
+			reservedSchoolTPM = true
 			rateChecks = append(rateChecks, AdmissionRateCheck{
 				ScopeKey:        "tpm:school:" + sid,
 				Delta:           est,
@@ -915,18 +1044,43 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 			slog.String("school_id", sid),
 			slog.String("error", admErr.Error()),
 		)
-		return nil, apierror.ServiceUnavailable(
+		return nil, false, apierror.ServiceUnavailable(
 			"AI_QUOTA_UNAVAILABLE",
 			"学校 AI 准入状态异常，本次定时工作流已安全跳过。",
 		)
 	}
 	if !admRes.Allowed {
 		releaseReservation()
-		return nil, apierror.TooManyRequests(admRes.RejectedCode, admRes.RejectedMessage)
+		return nil, false, apierror.TooManyRequests(admRes.RejectedCode, admRes.RejectedMessage)
+	}
+
+	var tpmRes *bgTPMReservation
+	if (reservedUserTPM || reservedSchoolTPM) && est > 0 {
+		tpmRes = &bgTPMReservation{
+			schoolID:        sid,
+			userID:          uid,
+			estimatedTokens: est,
+			bucketTime:      now,
+			hasUserTPM:      reservedUserTPM,
+			hasSchoolTPM:    reservedSchoolTPM,
+		}
+		g.registerBackgroundTPMReservation(tpmRes)
 	}
 
 	leaseID := admRes.LeaseID
 	releaseLeaseAndReservation := func() {
+		if tpmRes != nil {
+			g.removeBackgroundTPMReservation(tpmRes)
+			if tpmRes.reconciled.CompareAndSwap(false, true) {
+				bgCtx := context.Background()
+				if tpmRes.hasUserTPM && tpmRes.userID != "" {
+					g.adjustTPMScope(bgCtx, "tpm:user:"+tpmRes.userID, -tpmRes.estimatedTokens, tpmRes.bucketTime)
+				}
+				if tpmRes.hasSchoolTPM && tpmRes.schoolID != "" {
+					g.adjustTPMScope(bgCtx, "tpm:school:"+tpmRes.schoolID, -tpmRes.estimatedTokens, tpmRes.bucketTime)
+				}
+			}
+		}
 		if leaseID != "" {
 			_ = g.store.ReleaseConcurrencyLease(context.Background(), leaseID)
 		}
@@ -937,7 +1091,7 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 	release := func() {
 		once.Do(releaseLeaseAndReservation)
 	}
-	return release, nil
+	return release, forceMockActive, nil
 }
 
 // Middleware returns a Gin middleware enforcing multi-dimensional AI governance and

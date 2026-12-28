@@ -1905,6 +1905,25 @@ func (r *AuthRepository) EnsureDefaultParentWeeklyWorkflowsBackfill(ctx context.
 	}
 	nowUTC := now.UTC()
 	baseFriUTC := baseFriday1900AsiaShanghai(nowUTC)
+
+	// 幂等停用历史上已为演示家长或演示学生自动回填的默认成长周报定时任务，避免持续触发真实模型调用。
+	_, _ = r.pool.Exec(
+		ctx,
+		`UPDATE agent_workflows aw
+		 SET enabled = FALSE,
+		     disabled_reason = COALESCE(NULLIF(aw.disabled_reason, ''), 'demo_account_excluded'),
+		     disabled_at = COALESCE(aw.disabled_at, $2),
+		     updated_at = $2
+		 FROM users p
+		 LEFT JOIN users s ON s.id = aw.student_id
+		 WHERE aw.user_id = p.id
+		   AND aw.template_type = $1
+		   AND aw.enabled = TRUE
+		   AND (COALESCE(p.is_demo, FALSE) = TRUE OR COALESCE(s.is_demo, FALSE) = TRUE)`,
+		DefaultParentWeeklyReportTemplate,
+		nowUTC,
+	)
+
 	tag, err := r.pool.Exec(
 		ctx,
 		`WITH candidates AS (
@@ -1920,6 +1939,8 @@ func (r *AuthRepository) EnsureDefaultParentWeeklyWorkflowsBackfill(ctx context.
 			WHERE p.role = 'parent'
 			  AND p.status = 'active'
 			  AND s.status = 'active'
+			  AND COALESCE(p.is_demo, FALSE) = FALSE
+			  AND COALESCE(s.is_demo, FALSE) = FALSE
 			  AND COALESCE(p.school_id, '') <> ''
 			  AND p.school_id = s.school_id
 			  AND NOT EXISTS (
