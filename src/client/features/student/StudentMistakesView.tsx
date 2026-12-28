@@ -922,6 +922,12 @@ export function StudentMistakesView({
     });
   }, [masteryFilter, mistakes, searchQuery, subjectFilter]);
 
+  const studentWorksheetItems = useMemo(() => {
+    const presetItems = filterMistakesForWorksheetPreset(mistakes, worksheetPreset);
+    const source = presetItems.length > 0 ? presetItems : filteredMistakes;
+    return source.map(mistakeItemToWorksheetSnapshot);
+  }, [mistakes, worksheetPreset, filteredMistakes]);
+
   const reviewedToday = (stats?.reviewedToday ?? 0) + reviewedInSession;
   const reviewTotalTarget = Math.max(1, reviewedToday + dueQueue.length);
   const reviewPercent = Math.min(100, Math.round((reviewedToday / reviewTotalTarget) * 100));
@@ -1811,11 +1817,7 @@ export function StudentMistakesView({
         }
         subtitle="支持按今日到期或本周未掌握快速组卷，附独立参考答案页，纸面重做后可一键回填掌握进度。"
         studentUserId={studentId ?? undefined}
-        items={(
-          filterMistakesForWorksheetPreset(mistakes, worksheetPreset).length > 0
-            ? filterMistakesForWorksheetPreset(mistakes, worksheetPreset)
-            : filteredMistakes
-        ).map(mistakeItemToWorksheetSnapshot)}
+        items={studentWorksheetItems}
         onOpenBackfill={(batch) => {
           setActiveBackfillBatch(batch);
           setBackfillDialogOpen(true);

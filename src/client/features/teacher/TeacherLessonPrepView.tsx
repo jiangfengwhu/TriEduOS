@@ -181,6 +181,22 @@ export function TeacherLessonPrepView({
   const [mistakes, setMistakes] = useState<ClassMistakesAnalyticsResponse | null>(null);
   const [classWorksheetOpen, setClassWorksheetOpen] = useState(false);
 
+  const classWorksheetItems = useMemo<PrintWorksheetItemSnapshot[]>(
+    () =>
+      (mistakes?.frequentMistakes ?? []).map((fm) => ({
+        id: fm.id,
+        subject: fm.subject || activeClass?.subject || "综合",
+        knowledgePoint: fm.knowledgePoint,
+        questionText: fm.questionText,
+        correctAnswer: fm.correctAnswer || "",
+        errorReasons: fm.errorReasons ?? [],
+        difficulty: fm.difficulty,
+        studentRatio: fm.studentRatio,
+        mistakeCount: fm.mistakeCount,
+      })),
+    [mistakes?.frequentMistakes, activeClass?.subject],
+  );
+
   const setActivePlanIdSync = useCallback((nextId: string | null) => {
     activePlanIdRef.current = nextId;
     setActivePlanId(nextId);
@@ -1127,17 +1143,7 @@ export function TeacherLessonPrepView({
         defaultTitle={`${activeClass?.className || "班级"} · 讲评课高频错题巩固卷`}
         classId={activeClass?.id}
         className={activeClass?.className}
-        items={(mistakes?.frequentMistakes ?? []).map<PrintWorksheetItemSnapshot>((fm) => ({
-          id: fm.id,
-          subject: fm.subject || activeClass?.subject || "综合",
-          knowledgePoint: fm.knowledgePoint,
-          questionText: fm.questionText,
-          correctAnswer: fm.correctAnswer || "",
-          errorReasons: fm.errorReasons ?? [],
-          difficulty: fm.difficulty,
-          studentRatio: fm.studentRatio,
-          mistakeCount: fm.mistakeCount,
-        }))}
+        items={classWorksheetItems}
       />
 
       <Sheet open={libraryOpen} onOpenChange={setLibraryOpen}>

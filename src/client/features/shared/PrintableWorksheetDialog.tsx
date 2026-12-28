@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { CheckSquare, ClipboardCheck, FileText, Printer, Sparkles } from "lucide-react";
+import { AlertTriangle, CheckSquare, ClipboardCheck, FileText, Printer, Sparkles } from "lucide-react";
 import { Paper } from "@/components/ui/paper";
 import { toast } from "@/components/ui/sonner";
 import { Badge } from "@/components/ui/badge";
@@ -28,6 +28,7 @@ import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import {
   createPrintWorksheetApi,
+  isLocalWorksheetBatch,
   type PrintWorksheetBatchRecord,
   type PrintWorksheetItemSnapshot,
   type PrintWorksheetScopeType,
@@ -76,14 +77,46 @@ export function PrintableWorksheetDialog({
   const [blankHeightMm, setBlankHeightMm] = useState<number>(36);
   const [printing, setPrinting] = useState(false);
   const [activeBatch, setActiveBatch] = useState<PrintWorksheetBatchRecord | null>(null);
+  const prevOpenRef = useRef(false);
+  const latestDefaultsRef = useRef({ defaultTitle, items });
+  latestDefaultsRef.current = { defaultTitle, items };
+  const printCleanupRef = useRef<(() => void) | null>(null);
+  const printDelayTimerRef = useRef<number | null>(null);
+
+  const cleanupPrintMode = useCallback(() => {
+    if (printDelayTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(printDelayTimerRef.current);
+      printDelayTimerRef.current = null;
+    }
+    const activeCleanup = printCleanupRef.current;
+    printCleanupRef.current = null;
+    if (activeCleanup) {
+      activeCleanup();
+    } else if (typeof document !== "undefined") {
+      document.body?.classList?.remove("printing-worksheet");
+    }
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
-    setTitle(defaultTitle);
-    setSelectedIds(items.slice(0, 20).map((it) => it.id));
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!open) {
+      cleanupPrintMode();
+      return;
+    }
+    if (wasOpen) return;
+    const { defaultTitle: nextTitle, items: nextItems } = latestDefaultsRef.current;
+    setTitle(nextTitle);
+    setSelectedIds(nextItems.slice(0, 20).map((it) => it.id));
     setIncludeAnswerSheet(true);
     setActiveBatch(null);
-  }, [open, defaultTitle, items]);
+  }, [open, cleanupPrintMode]);
+
+  useEffect(() => {
+    return () => {
+      cleanupPrintMode();
+    };
+  }, [cleanupPrintMode]);
 
   const selectedItems = useMemo(() => {
     const idSet = new Set(selectedIds);
@@ -109,18 +142,46 @@ export function PrintableWorksheetDialog({
 
   const triggerNativeWorksheetPrint = () => {
     if (typeof window === "undefined" || typeof document === "undefined") return;
-    document.body.classList.add("printing-worksheet");
+    cleanupPrintMode();
+    document.body?.classList?.add("printing-worksheet");
+
+    const mediaQueryList =
+      typeof window.matchMedia === "function" ? window.matchMedia("print") : null;
+    let enteredPrintMedia = Boolean(mediaQueryList?.matches);
+    let cleaned = false;
+
     const cleanup = () => {
-      document.body.classList.remove("printing-worksheet");
+      if (cleaned) return;
+      cleaned = true;
+      document.body?.classList?.remove("printing-worksheet");
       window.removeEventListener("afterprint", cleanup);
+      if (mediaQueryList && typeof mediaQueryList.removeEventListener === "function") {
+        mediaQueryList.removeEventListener("change", handleMediaChange);
+      }
+      if (printCleanupRef.current === cleanup) {
+        printCleanupRef.current = null;
+      }
     };
+
+    const handleMediaChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        enteredPrintMedia = true;
+      } else if (enteredPrintMedia) {
+        cleanup();
+      }
+    };
+
+    printCleanupRef.current = cleanup;
     window.addEventListener("afterprint", cleanup);
-    window.setTimeout(() => {
+    if (mediaQueryList && typeof mediaQueryList.addEventListener === "function") {
+      mediaQueryList.addEventListener("change", handleMediaChange);
+    }
+
+    printDelayTimerRef.current = window.setTimeout(() => {
+      printDelayTimerRef.current = null;
       if (typeof window.print === "function") {
         window.print();
       }
-      // 兜底清理，防止部分浏览器不触发 afterprint
-      window.setTimeout(cleanup, 1200);
     }, 60);
   };
 
@@ -149,7 +210,7 @@ export function PrintableWorksheetDialog({
       onBatchCreated?.(res.batch);
       toast.success(`已生成打印批次 ${res.batch.batchCode}，正在调起 A4 打印预览`);
       triggerNativeWorksheetPrint();
-    } catch (err) {
+    } catch {
       // 体验模式或离线时依然允许直接打印预览，不阻断纸面练习
       const fallbackBatch: PrintWorksheetBatchRecord = {
         id: `local_${Date.now()}`,
@@ -171,11 +232,7 @@ export function PrintableWorksheetDialog({
         updatedAt: new Date().toISOString(),
       };
       setActiveBatch(fallbackBatch);
-      toast.info(
-        err instanceof Error
-          ? `${err.message}（已为您直接打开本地 A4 打印视图）`
-          : "已为您直接打开本地 A4 打印视图",
-      );
+      toast.info("当前网络或服务暂不可用，已为您直接打开本地 A4 打印视图（离线批次暂不支持线上回填）");
       triggerNativeWorksheetPrint();
     } finally {
       setPrinting(false);
@@ -196,6 +253,7 @@ export function PrintableWorksheetDialog({
         ? "独立家长核对答案与辅导解析页（请撕下保管）"
         : "独立参考答案与错因解析页";
 
+  const isOfflineBatch = isLocalWorksheetBatch(activeBatch);
   const displayBatchCode = activeBatch?.batchCode ?? "打印时自动生成批次号";
 
   const printPortal =
@@ -246,7 +304,12 @@ export function PrintableWorksheetDialog({
                     <h2 className="worksheet-print-title">{answerSheetTitle}</h2>
                     <div className="worksheet-print-meta">
                       <span>对应试卷：{title.trim() || defaultTitle}</span>
-                      <span>批次号：{displayBatchCode}（重做后可按此批次一键回填掌握情况）</span>
+                      <span>
+                        批次号：{displayBatchCode}
+                        {isOfflineBatch
+                          ? "（本地离线打印卷，联网后重新生成即可线上回填）"
+                          : "（重做后可按此批次一键回填掌握情况）"}
+                      </span>
                     </div>
                   </div>
                   {selectedItems.map((item, idx) => (
@@ -362,8 +425,8 @@ export function PrintableWorksheetDialog({
                 <Badge variant="outline">仅打印空白练习卷</Badge>
               )}
               {activeBatch ? (
-                <Badge variant="secondary" className="font-mono">
-                  批次 {activeBatch.batchCode}
+                <Badge variant={isOfflineBatch ? "outline" : "secondary"} className="font-mono">
+                  {isOfflineBatch ? "本地离线打印" : `批次 ${activeBatch.batchCode}`}
                 </Badge>
               ) : null}
             </div>
@@ -372,6 +435,22 @@ export function PrintableWorksheetDialog({
               <span>{selectedIds.length === items.length ? "取消全选" : "全选题目"}</span>
             </Button>
           </div>
+
+          {isOfflineBatch ? (
+            <Paper
+              stock="slip"
+              edge="cut"
+              tilt={false}
+              seed="worksheet-offline-banner"
+              className="flex items-start gap-2 border-amber-500/40 bg-amber-50/70 px-3 py-2 text-xs text-ink"
+              data-testid="worksheet-offline-notice"
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-700" />
+              <span>
+                当前为离线本地打印卷，仅支持直接打印或另存为 PDF，暂不支持线上登记掌握情况。请在网络恢复后重新生成打印批次再进行练后回填。
+              </span>
+            </Paper>
+          ) : null}
 
           <Separator />
 
@@ -436,11 +515,12 @@ export function PrintableWorksheetDialog({
               <span>打印时可在浏览器弹窗中选择「另存为 PDF」保存电子归档</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {activeBatch && onOpenBackfill && role !== "teacher" ? (
+              {activeBatch && !isOfflineBatch && onOpenBackfill && role !== "teacher" ? (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
+                  data-testid="worksheet-open-backfill-btn"
                   onClick={() => {
                     onOpenChange(false);
                     onOpenBackfill(activeBatch);
