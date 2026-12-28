@@ -520,6 +520,8 @@ func beginSSEWithHeartbeatAndRecorder(c *gin.Context, interval time.Duration, re
 	return w
 }
 
+var sseIDSanitizer = strings.NewReplacer("\r", "", "\n", "")
+
 func (w *sseWriter) send(event string, payload any) {
 	if w == nil || w.reqCtx.Err() != nil {
 		return
@@ -538,6 +540,38 @@ func (w *sseWriter) send(event string, payload any) {
 	if w.flusher != nil {
 		w.flusher.Flush()
 	}
+}
+
+// sendWithID writes an SSE frame with an explicit id field (when non-empty).
+// When id is empty, the id: line is omitted so ephemeral events do not overwrite
+// the client's Last-Event-ID checkpoint.
+func (w *sseWriter) sendWithID(id string, event string, payload any) bool {
+	if w == nil || w.reqCtx.Err() != nil {
+		return false
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	safeID := sseIDSanitizer.Replace(strings.TrimSpace(id))
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.reqCtx.Err() != nil {
+		return false
+	}
+	if safeID != "" {
+		if _, err := fmt.Fprintf(w.c.Writer, "id: %s\nevent: %s\ndata: %s\n\n", safeID, event, string(raw)); err != nil {
+			return false
+		}
+	} else {
+		if _, err := fmt.Fprintf(w.c.Writer, "event: %s\ndata: %s\n\n", event, string(raw)); err != nil {
+			return false
+		}
+	}
+	if w.flusher != nil {
+		w.flusher.Flush()
+	}
+	return true
 }
 
 func (w *sseWriter) sendComment(comment string) bool {
