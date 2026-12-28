@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -1007,6 +1008,64 @@ func (s *TextbookService) ListDocuments(ctx context.Context, user *auth.AuthUser
 	return filtered, nil
 }
 
+const MaxTextbookParseBytes int64 = MaxPDFParseBytes // 25 MiB cap aligned with MaxPDFParseBytes
+
+var textbookDocumentAllowedMIMEs = []string{
+	"application/pdf",
+	"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	"text/*",
+	"image/png",
+	"image/jpeg",
+	"image/webp",
+}
+
+func (s *TextbookService) readAndParseStoredDocument(
+	ctx context.Context,
+	r2Key string,
+	filename string,
+	mimeType string,
+	initialFileSize int64,
+) (parsed ParsedDocumentOutput, parseStatus string, parseError *string, fileSize int64, resolvedMIME string) {
+	parseStatus = "pending"
+	fileSize = initialFileSize
+	resolvedMIME = mimeType
+
+	obj, err := storage.ReadBoundedValidated(ctx, s.store, r2Key, MaxTextbookParseBytes, textbookDocumentAllowedMIMEs)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrTooLarge):
+			msg := fmt.Sprintf("文档体积超过 %dMB 解析上限，请压缩或拆分后重新上传。", MaxTextbookParseBytes/(1024*1024))
+			return parsed, "failed", &msg, fileSize, resolvedMIME
+		case errors.Is(err, storage.ErrUnsupportedMediaType):
+			msg := fmt.Sprintf("不支持的文档类型（%s），仅支持 PDF、PPTX、DOCX、TXT/MD 或 PNG/JPEG/WebP 图片。", filename)
+			return parsed, "failed", &msg, fileSize, resolvedMIME
+		case errors.Is(err, storage.ErrEmptyObject):
+			msg := "文档文件内容为空，无法解析，请重新上传。"
+			return parsed, "failed", &msg, fileSize, resolvedMIME
+		default:
+			return parsed, parseStatus, nil, fileSize, resolvedMIME
+		}
+	}
+	if obj == nil {
+		return parsed, parseStatus, nil, fileSize, resolvedMIME
+	}
+
+	fileSize = int64(len(obj.Body))
+	if obj.ContentType != "" && resolvedMIME == "application/octet-stream" {
+		resolvedMIME = obj.ContentType
+	}
+	out, parseErr := ParseDocumentBytes(obj.Body, filename, resolvedMIME)
+	if parseErr != nil {
+		msg := parseErr.Error()
+		return parsed, "failed", &msg, fileSize, resolvedMIME
+	}
+	if out.IsScanned {
+		return out, "needs_ocr", nil, fileSize, resolvedMIME
+	}
+	return out, "ready", nil, fileSize, resolvedMIME
+}
+
 type ParseDocumentInput struct {
 	R2Key           string                `json:"r2Key"`
 	Filename        string                `json:"filename"`
@@ -1128,26 +1187,7 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 			parseStatus = "ready"
 		}
 	} else if s.store != nil {
-		obj, err := s.store.Get(ctx, r2Key)
-		if err == nil && obj != nil {
-			fileSize = int64(len(obj.Body))
-			if obj.ContentType != "" && mimeType == "application/octet-stream" {
-				mimeType = obj.ContentType
-			}
-			out, parseErr := ParseDocumentBytes(obj.Body, filename, mimeType)
-			if parseErr != nil {
-				msg := parseErr.Error()
-				parseStatus = "failed"
-				parseError = &msg
-			} else {
-				parsed = out
-				if parsed.IsScanned {
-					parseStatus = "needs_ocr"
-				} else {
-					parseStatus = "ready"
-				}
-			}
-		}
+		parsed, parseStatus, parseError, fileSize, mimeType = s.readAndParseStoredDocument(ctx, r2Key, filename, mimeType, fileSize)
 	}
 
 	if parsed.ScannedPages == nil {

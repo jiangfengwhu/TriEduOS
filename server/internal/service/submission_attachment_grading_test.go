@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -18,8 +19,16 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
+type nopReadSeekCloser struct {
+	*bytes.Reader
+}
+
+func (nopReadSeekCloser) Close() error { return nil }
+
 type stubAttachmentStore struct {
-	getFn func(ctx context.Context, key string) (*storage.ObjectData, error)
+	getFn  func(ctx context.Context, key string) (*storage.ObjectData, error)
+	headFn func(ctx context.Context, key string) (*storage.ObjectSummary, error)
+	openFn func(ctx context.Context, key string) (io.ReadSeekCloser, *storage.ObjectSummary, error)
 }
 
 func (s *stubAttachmentStore) Put(context.Context, string, []byte, string, string) (*storage.ObjectSummary, error) {
@@ -32,12 +41,55 @@ func (s *stubAttachmentStore) UploadStream(context.Context, storage.UploadStream
 	return nil, nil
 }
 func (s *stubAttachmentStore) Get(ctx context.Context, key string) (*storage.ObjectData, error) {
-	return s.getFn(ctx, key)
+	if s.getFn != nil {
+		return s.getFn(ctx, key)
+	}
+	return nil, storage.ErrNotFound
 }
-func (s *stubAttachmentStore) Head(context.Context, string) (*storage.ObjectSummary, error) {
+func (s *stubAttachmentStore) Head(ctx context.Context, key string) (*storage.ObjectSummary, error) {
+	if s.headFn != nil {
+		return s.headFn(ctx, key)
+	}
+	if s.getFn != nil {
+		obj, err := s.getFn(ctx, key)
+		if err != nil || obj == nil {
+			return nil, err
+		}
+		size := obj.Size
+		if size == 0 && len(obj.Body) > 0 {
+			size = int64(len(obj.Body))
+		}
+		return &storage.ObjectSummary{
+			Key:         key,
+			Filename:    obj.Filename,
+			Size:        size,
+			ContentType: obj.ContentType,
+			UploadedAt:  obj.UploadedAt,
+		}, nil
+	}
 	return nil, nil
 }
-func (s *stubAttachmentStore) Open(context.Context, string) (io.ReadSeekCloser, *storage.ObjectSummary, error) {
+func (s *stubAttachmentStore) Open(ctx context.Context, key string) (io.ReadSeekCloser, *storage.ObjectSummary, error) {
+	if s.openFn != nil {
+		return s.openFn(ctx, key)
+	}
+	if s.getFn != nil {
+		obj, err := s.getFn(ctx, key)
+		if err != nil || obj == nil {
+			return nil, nil, err
+		}
+		size := obj.Size
+		if size == 0 && len(obj.Body) > 0 {
+			size = int64(len(obj.Body))
+		}
+		return nopReadSeekCloser{bytes.NewReader(obj.Body)}, &storage.ObjectSummary{
+			Key:         key,
+			Filename:    obj.Filename,
+			Size:        size,
+			ContentType: obj.ContentType,
+			UploadedAt:  obj.UploadedAt,
+		}, nil
+	}
 	return nil, nil, nil
 }
 func (s *stubAttachmentStore) Delete(context.Context, string) error { return nil }
@@ -341,6 +393,131 @@ func TestAIService_GenerateSubmissionAIGrade_AttachmentPreprocessingAndErrorIsol
 		}
 		if !saveCalled {
 			t.Fatalf("expected SaveSubmissionAIGrade to be called for truly empty submission")
+		}
+	})
+
+	t.Run("Oversized image (>4 MiB) returns 400 IMAGE_TOO_LARGE without opening body or saving 0-score draft", func(t *testing.T) {
+		saveCalled := false
+		openCalled := false
+		svc := newTestService("schools/sch_1/homework/stu_1/huge.png", &stubAttachmentStore{
+			headFn: func(_ context.Context, key string) (*storage.ObjectSummary, error) {
+				return &storage.ObjectSummary{
+					Key:         key,
+					Filename:    "huge.png",
+					Size:        maxSubmissionVisionImageBytes + 1024,
+					ContentType: "image/png",
+				}, nil
+			},
+			openFn: func(context.Context, string) (io.ReadSeekCloser, *storage.ObjectSummary, error) {
+				openCalled = true
+				return nil, nil, errors.New("Open should not be called for Head-oversized image")
+			},
+		}, &saveCalled)
+
+		_, err := svc.GenerateSubmissionAIGrade(context.Background(), teacher, "sub_1", ai.RequestProviderConfig{})
+		var appErr *apierror.AppError
+		if !errors.As(err, &appErr) || appErr.Status != http.StatusBadRequest || appErr.Code != "IMAGE_TOO_LARGE" {
+			t.Fatalf("expected 400 IMAGE_TOO_LARGE, got %T: %v", err, err)
+		}
+		if openCalled {
+			t.Fatalf("expected 0 Open calls for Head-oversized image")
+		}
+		if saveCalled {
+			t.Fatalf("must NOT save 0-score draft for oversized image")
+		}
+	})
+
+	t.Run("Oversized document (>10 MiB) returns 422 FILE_TOO_LARGE without opening body or saving 0-score draft", func(t *testing.T) {
+		saveCalled := false
+		openCalled := false
+		svc := newTestService("schools/sch_1/homework/stu_1/huge.pdf", &stubAttachmentStore{
+			headFn: func(_ context.Context, key string) (*storage.ObjectSummary, error) {
+				return &storage.ObjectSummary{
+					Key:         key,
+					Filename:    "huge.pdf",
+					Size:        maxSubmissionDocumentBytes + 1024,
+					ContentType: "application/pdf",
+				}, nil
+			},
+			openFn: func(context.Context, string) (io.ReadSeekCloser, *storage.ObjectSummary, error) {
+				openCalled = true
+				return nil, nil, errors.New("Open should not be called for Head-oversized document")
+			},
+		}, &saveCalled)
+
+		_, err := svc.GenerateSubmissionAIGrade(context.Background(), teacher, "sub_1", ai.RequestProviderConfig{})
+		var appErr *apierror.AppError
+		if !errors.As(err, &appErr) || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "FILE_TOO_LARGE" {
+			t.Fatalf("expected 422 FILE_TOO_LARGE, got %T: %v", err, err)
+		}
+		if openCalled {
+			t.Fatalf("expected 0 Open calls for Head-oversized document")
+		}
+		if saveCalled {
+			t.Fatalf("must NOT save 0-score draft for oversized document")
+		}
+	})
+
+	t.Run("Empty attachment returns 422 DOCUMENT_PARSE_FAILED without opening body or saving 0-score draft", func(t *testing.T) {
+		saveCalled := false
+		openCalled := false
+		svc := newTestService("schools/sch_1/homework/stu_1/empty.pdf", &stubAttachmentStore{
+			headFn: func(_ context.Context, key string) (*storage.ObjectSummary, error) {
+				return &storage.ObjectSummary{
+					Key:         key,
+					Filename:    "empty.pdf",
+					Size:        0,
+					ContentType: "application/pdf",
+				}, nil
+			},
+			openFn: func(context.Context, string) (io.ReadSeekCloser, *storage.ObjectSummary, error) {
+				openCalled = true
+				return nil, nil, errors.New("Open should not be called for empty attachment")
+			},
+		}, &saveCalled)
+
+		_, err := svc.GenerateSubmissionAIGrade(context.Background(), teacher, "sub_1", ai.RequestProviderConfig{})
+		var appErr *apierror.AppError
+		if !errors.As(err, &appErr) || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "DOCUMENT_PARSE_FAILED" {
+			t.Fatalf("expected 422 DOCUMENT_PARSE_FAILED, got %T: %v", err, err)
+		}
+		if openCalled {
+			t.Fatalf("expected 0 Open calls for empty attachment")
+		}
+		if saveCalled {
+			t.Fatalf("must NOT save 0-score draft for empty attachment")
+		}
+	})
+
+	t.Run("Spoofed binary attachment returns 422 DOCUMENT_PARSE_FAILED without saving 0-score draft", func(t *testing.T) {
+		saveCalled := false
+		elfBytes := append([]byte{0x7f, 'E', 'L', 'F', 0x02, 0x01, 0x01, 0x00}, bytes.Repeat([]byte{0x00}, 4096)...)
+		svc := newTestService("schools/sch_1/homework/stu_1/spoofed.pdf", &stubAttachmentStore{
+			headFn: func(_ context.Context, key string) (*storage.ObjectSummary, error) {
+				return &storage.ObjectSummary{
+					Key:         key,
+					Filename:    "spoofed.pdf",
+					Size:        int64(len(elfBytes)),
+					ContentType: "application/pdf",
+				}, nil
+			},
+			openFn: func(_ context.Context, key string) (io.ReadSeekCloser, *storage.ObjectSummary, error) {
+				return nopReadSeekCloser{bytes.NewReader(elfBytes)}, &storage.ObjectSummary{
+					Key:         key,
+					Filename:    "spoofed.pdf",
+					Size:        int64(len(elfBytes)),
+					ContentType: "application/pdf",
+				}, nil
+			},
+		}, &saveCalled)
+
+		_, err := svc.GenerateSubmissionAIGrade(context.Background(), teacher, "sub_1", ai.RequestProviderConfig{})
+		var appErr *apierror.AppError
+		if !errors.As(err, &appErr) || appErr.Status != http.StatusUnprocessableEntity || appErr.Code != "DOCUMENT_PARSE_FAILED" {
+			t.Fatalf("expected 422 DOCUMENT_PARSE_FAILED, got %T: %v", err, err)
+		}
+		if saveCalled {
+			t.Fatalf("must NOT save 0-score draft for spoofed binary attachment")
 		}
 	})
 }
