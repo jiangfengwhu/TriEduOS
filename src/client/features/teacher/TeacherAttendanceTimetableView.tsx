@@ -121,7 +121,7 @@ export interface TeacherAttendanceTimetableViewProps {
   currentUserId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
-  initialAction?: "open-slot" | "view-leaves" | null;
+  initialAction?: "open-slot" | "view-leaves" | "open-attendance" | "open-handover" | null;
   onClearInitialAction?: () => void;
   initialHandoverOverrideId?: string | null;
   onClearInitialHandover?: () => void;
@@ -1134,13 +1134,15 @@ export function TeacherAttendanceTimetableView({
   >({});
   const [importingTimetable, setImportingTimetable] = useState(false);
 
-  const loadAll = useCallback(async (classId: string, date: string) => {
+  const [pendingAutoOpenTodayHandover, setPendingAutoOpenTodayHandover] = useState(false);
+
+  const loadAll = useCallback(async (classId: string, date: string, skipLeaves = false) => {
     if (!classId) return;
     const [slotRes, ovRes, attRes, leaveRes] = await Promise.allSettled([
       listClassTimetable(classId),
       listClassTimetableOverrides(classId),
       fetchClassAttendance(classId, date),
-      fetchClassLeaveRequests(classId),
+      skipLeaves ? Promise.resolve({ leaveRequests: [] }) : fetchClassLeaveRequests(classId),
     ]);
     if (!mountedRef.current) return;
     if (slotRes.status === "fulfilled") setSlots(slotRes.value.slots ?? []);
@@ -1265,9 +1267,9 @@ export function TeacherAttendanceTimetableView({
 
   useEffect(() => {
     if (activeClass?.id) {
-      void loadAll(activeClass.id, attendanceDate);
+      void loadAll(activeClass.id, attendanceDate, isSubstituteClass);
     }
-  }, [activeClass?.id, attendanceDate, loadAll]);
+  }, [activeClass?.id, attendanceDate, isSubstituteClass, loadAll]);
 
   // Clear invalid overrideTargetSlotId if slots changed
   useEffect(() => {
@@ -1276,17 +1278,42 @@ export function TeacherAttendanceTimetableView({
     }
   }, [overrideTargetSlotId, slots]);
 
-  // Handle ⌘K deep action triggers
+  // Handle ⌘K & substitute guard deep action triggers
   useEffect(() => {
     if (!initialAction) return;
     if (initialAction === "open-slot") {
-      setActiveSubTab("timetable");
-      setSlotSheetOpen(true);
+      if (!isSubstituteClass) {
+        setActiveSubTab("timetable");
+        setSlotSheetOpen(true);
+      }
     } else if (initialAction === "view-leaves") {
-      setActiveSubTab("leaves");
+      if (!isSubstituteClass) {
+        setActiveSubTab("leaves");
+      }
+    } else if (initialAction === "open-attendance") {
+      setActiveSubTab("attendance");
+    } else if (initialAction === "open-handover") {
+      setActiveSubTab("timetable");
+      setPendingAutoOpenTodayHandover(true);
     }
     onClearInitialAction?.();
-  }, [initialAction, onClearInitialAction]);
+  }, [initialAction, isSubstituteClass, onClearInitialAction]);
+
+  // Auto-open today's substitute handover pack when requested from guard panel or ⌘K
+  useEffect(() => {
+    if (!pendingAutoOpenTodayHandover || overrides.length === 0) return;
+    const todayStr = formatDateOnly();
+    const matched =
+      overrides.find((ov) => ov.overrideType === "substitute" && ov.overrideDate === todayStr) ??
+      overrides.find((ov) => ov.overrideType === "substitute");
+    if (matched) {
+      setHandoverOverrideId(matched.id);
+      setHandoverSheetOpen(true);
+    } else {
+      toast.info("当前班级今日暂无关联的教学交接包记录");
+    }
+    setPendingAutoOpenTodayHandover(false);
+  }, [overrides, pendingAutoOpenTodayHandover]);
 
   // Handle notification deep-link directly opening a substitute handover pack drawer
   useEffect(() => {
@@ -1896,38 +1923,29 @@ export function TeacherAttendanceTimetableView({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          {isSubstituteClass ? (
-            <Badge variant="secondary" data-testid="substitute-class-badge">
-              临时授信代课班 · 仅今日课表/点名/课堂表扬与交接包权限
-            </Badge>
-          ) : null}
+      {!isSubstituteClass ? (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="timetable-open-import-btn"
+            onClick={openTimetableImportDialog}
+          >
+            <Upload className="size-4" />
+            <span>批量导入课表</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            data-testid="timetable-open-sheet-btn"
+            onClick={() => setSlotSheetOpen(true)}
+          >
+            <Plus className="size-4" />
+            <span>排课与调代课</span>
+          </Button>
         </div>
-        {!isSubstituteClass ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="timetable-open-import-btn"
-              onClick={openTimetableImportDialog}
-            >
-              <Upload className="size-4" />
-              <span>批量导入课表</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              data-testid="timetable-open-sheet-btn"
-              onClick={() => setSlotSheetOpen(true)}
-            >
-              <Plus className="size-4" />
-              <span>排课与调代课</span>
-            </Button>
-          </div>
-        ) : null}
-      </div>
+      ) : null}
 
       <Tabs
         value={activeSubTab}

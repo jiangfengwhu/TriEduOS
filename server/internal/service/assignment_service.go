@@ -545,9 +545,27 @@ func (s *AssignmentService) formatAssignmentForUserWithAttempt(
 	return s.formatAssignmentForUserAt(a, user, submissionStatus, startedAt, time.Now().UTC())
 }
 
+func assignmentListVisibilityFilterForRole(userRole, classRole string) string {
+	if userRole == "student" || userRole == "parent" || classRole == repository.ClassRoleSubstitute {
+		return ` AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= NOW())`
+	}
+	return ""
+}
+
 func (s *AssignmentService) formatAssignmentForUserAt(
 	a repository.AssignmentRecord,
 	user *auth.AuthUser,
+	submissionStatus string,
+	startedAt *time.Time,
+	now time.Time,
+) map[string]any {
+	return s.formatAssignmentForUserAndClassRoleAt(a, user, "", submissionStatus, startedAt, now)
+}
+
+func (s *AssignmentService) formatAssignmentForUserAndClassRoleAt(
+	a repository.AssignmentRecord,
+	user *auth.AuthUser,
+	classRole string,
 	submissionStatus string,
 	startedAt *time.Time,
 	now time.Time,
@@ -572,6 +590,7 @@ func (s *AssignmentService) formatAssignmentForUserAt(
 	if graceSec < 0 {
 		graceSec = DefaultTimeLimitGraceSeconds
 	}
+	isSubstituteReadOnly := classRole == repository.ClassRoleSubstitute
 	answersReleased := true
 	// CRITICAL: Enforce unstarted timed-quiz masking, delayed answer release & deterministic shuffling for students!
 	if user != nil && user.Role == "student" {
@@ -585,10 +604,14 @@ func (s *AssignmentService) formatAssignmentForUserAt(
 				questions = ShuffleQuestionsForStudent(questions, a.ID, user.ID, a.ShuffleQuestions, a.ShuffleOptions)
 			}
 		}
+	} else if isSubstituteReadOnly {
+		// 代课教师只读查看已发布作业：剥离标准答案与未公开解析，防止敏感评分依据泄露。
+		answersReleased = false
+		questions = StripAnswerKeysForStudent(questions, false)
 	}
 
 	rubric := make([]map[string]any, 0)
-	if !isTrivialJSONArray(a.RubricJSON) {
+	if !isSubstituteReadOnly && !isTrivialJSONArray(a.RubricJSON) {
 		_ = json.Unmarshal([]byte(a.RubricJSON), &rubric)
 		if rubric == nil {
 			rubric = make([]map[string]any, 0)
@@ -656,15 +679,24 @@ func (s *AssignmentService) formatAssignmentForUserAt(
 }
 
 func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth.AuthUser, classID string) ([]map[string]any, error) {
-	ok, err := s.classRepo.CanReadClass(ctx, user, classID)
-	if err != nil || !ok {
-		return nil, apierror.Forbidden("FORBIDDEN", "You do not have access to this class")
+	classRole := ""
+	if user != nil && user.Role == "teacher" {
+		role, err := s.classRepo.GetUserClassRole(ctx, user, classID)
+		if err != nil || !repository.CanClassRolePerform(role, repository.ClassActionAssignmentRead) {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not have access to this class")
+		}
+		classRole = role
+	} else {
+		ok, err := s.classRepo.CanReadClass(ctx, user, classID)
+		if err != nil || !ok {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not have access to this class")
+		}
+		if user != nil && user.Role == "admin" {
+			classRole = repository.ClassRoleAdmin
+		}
 	}
 
-	visibilityFilter := ""
-	if user.Role == "student" || user.Role == "parent" {
-		visibilityFilter = ` AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= NOW())`
-	}
+	visibilityFilter := assignmentListVisibilityFilterForRole(user.Role, classRole)
 	query := fmt.Sprintf(`
 		WITH scoped_assignments AS (
 			SELECT a.id, a.course_id, a.class_id, a.teacher_user_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
@@ -829,9 +861,10 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 	}
 
 	out := make([]map[string]any, 0, len(records))
+	now := time.Now().UTC()
 	for _, rec := range records {
 		startedAt := subStartedAtByAsg[rec.record.ID]
-		item := s.formatAssignmentForUserWithAttempt(rec.record, user, subStatusByAsg[rec.record.ID], startedAt)
+		item := s.formatAssignmentForUserAndClassRoleAt(rec.record, user, classRole, subStatusByAsg[rec.record.ID], startedAt, now)
 		if user.Role == "student" {
 			item["startedAt"] = repository.FormatISOPtr(startedAt)
 		}
@@ -841,7 +874,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		}
 		item["submittedCount"] = rec.submittedCount
 		item["totalStudents"] = totalStudents
-		if user.Role == "teacher" || user.Role == "admin" {
+		if (user.Role == "teacher" && classRole != repository.ClassRoleSubstitute) || user.Role == "admin" {
 			item["draftGradedCount"] = rec.draftGradedCount
 			item["releasedGradedCount"] = rec.releasedGradedCount
 		}

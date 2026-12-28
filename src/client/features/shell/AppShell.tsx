@@ -504,13 +504,26 @@ function AppShellInner({
                       <SidebarMenuItem key={item.id}>
                         <SidebarMenuButton
                           isActive={isShellNavItemActive(item, activeTab)}
-                          tooltip={item.label}
+                          tooltip={item.statusTag ? `${item.label}（${item.statusTag}）` : item.label}
                           data-testid={`nav-item-${role}-${item.id}`}
                           data-nav-id={item.id}
+                          data-nav-status={item.statusTone ?? "full"}
                           onClick={() => handleSelectNavTab(item.id)}
                         >
                           {item.icon}
-                          <span>{item.label}</span>
+                          <span className="truncate">{item.label}</span>
+                          {item.statusTag ? (
+                            <span
+                              data-testid={`nav-status-${role}-${item.id}`}
+                              className={
+                                item.statusTone === "restricted"
+                                  ? "ml-auto shrink-0 rounded-sm border border-line-soft bg-paper-shade px-1.5 py-0.5 text-xs font-medium text-ink-muted group-data-[collapsible=icon]:hidden"
+                                  : "ml-auto shrink-0 rounded-sm border border-line-soft bg-paper px-1.5 py-0.5 text-xs font-medium text-ink-you group-data-[collapsible=icon]:hidden"
+                              }
+                            >
+                              {item.statusTag}
+                            </span>
+                          ) : null}
                         </SidebarMenuButton>
                         {item.badge && item.badge > 0 ? (
                           <SidebarMenuBadge>{item.badge}</SidebarMenuBadge>

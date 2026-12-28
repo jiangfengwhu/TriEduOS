@@ -1,5 +1,5 @@
-import { useCallback } from "react";
-import { Lock, School } from "lucide-react";
+import { useCallback, useMemo } from "react";
+import { Lock, School, ShieldCheck } from "lucide-react";
 import type {
   AgentPendingActionItem,
   AgentResultCard,
@@ -7,12 +7,19 @@ import type {
   SchoolClassSummary,
 } from "@shared/types";
 import { useIsSandbox } from "@/core";
+import {
+  groupTeacherClassesByRole,
+  isSubstituteClassRole,
+} from "@/lib/class-role-capabilities";
 import { Badge } from "@/components/ui/badge";
 import { Paper } from "@/components/ui/paper";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -122,6 +129,12 @@ export function ClassContextBar({
 }) {
   const isSandbox = useIsSandbox();
   const currentClass = classes.find((c) => c.id === selectedClassId) ?? classes[0];
+  const isSubstituteClass = isSubstituteClassRole(currentClass?.myRole);
+  const { teachingClasses, substituteClasses } = useMemo(
+    () => groupTeacherClassesByRole(classes),
+    [classes],
+  );
+  const hasBothGroups = teachingClasses.length > 0 && substituteClasses.length > 0;
 
   return (
     <Paper
@@ -131,7 +144,7 @@ export function ClassContextBar({
       seed="teacher-class-context-bar"
       className="flex flex-wrap items-center gap-2 px-3 py-2 sm:gap-2.5 sm:px-3.5 sm:py-2"
     >
-      <div className="order-1 flex min-w-0 flex-1 items-center gap-2 sm:flex-none">
+      <div className="order-1 flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:flex-none">
         <div className="hidden shrink-0 items-center gap-1.5 text-xs font-bold text-ink md:flex">
           <School className="size-3.5 text-ink-you" />
           <span>当前授课班级</span>
@@ -141,20 +154,47 @@ export function ClassContextBar({
             <SelectTrigger
               className="h-8 min-w-0 flex-1 text-xs sm:w-auto sm:flex-none sm:min-w-52 sm:max-w-xs"
               aria-label="切换当前授课班级"
+              data-testid="class-context-select-trigger"
             >
               <SelectValue placeholder="选择班级" />
             </SelectTrigger>
-            <SelectContent>
-              {classes.map((cls) => (
-                <SelectItem key={cls.id} value={cls.id}>
-                  {cls.className} · {cls.subject || "综合"}（{cls.studentCount}人）
-                </SelectItem>
-              ))}
+            <SelectContent data-testid="class-context-select-content">
+              {teachingClasses.length > 0 ? (
+                <SelectGroup data-testid="class-group-teaching">
+                  <SelectLabel>我的任教班级</SelectLabel>
+                  {teachingClasses.map((cls) => (
+                    <SelectItem key={cls.id} value={cls.id}>
+                      {cls.className} · {cls.subject || "综合"}（{cls.studentCount}人）
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              ) : null}
+              {hasBothGroups ? <SelectSeparator /> : null}
+              {substituteClasses.length > 0 ? (
+                <SelectGroup data-testid="class-group-substitute">
+                  <SelectLabel>今日代课</SelectLabel>
+                  {substituteClasses.map((cls) => (
+                    <SelectItem key={cls.id} value={cls.id}>
+                      [代课] {cls.className} · {cls.subject || "综合"}（{cls.studentCount}人）
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              ) : null}
             </SelectContent>
           </Select>
         ) : (
           <Badge variant="outline" className="shrink-0">暂无班级</Badge>
         )}
+        {isSubstituteClass ? (
+          <Badge
+            variant="secondary"
+            data-testid="substitute-class-badge"
+            className="shrink-0 gap-1 border border-line-soft text-xs font-medium text-ink-you"
+          >
+            <ShieldCheck className="size-3.5 shrink-0" />
+            <span>临时授信代课 · 仅课表考勤/课堂行为/交接包/作业只读</span>
+          </Badge>
+        ) : null}
         {isSandbox ? (
           <Badge variant="secondary" className="hidden shrink-0 gap-1 text-xs sm:inline-flex">
             <Lock className="size-3" />

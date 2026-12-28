@@ -16,9 +16,16 @@ import type {
   ClassStudentSummary,
   LessonPlanToAssignmentDraft,
   RemediationLessonContext,
+  SchoolClassSummary,
   WorkspaceDashboardResponse,
 } from "@shared/types";
 import { listClassStudents } from "@/api";
+import {
+  getTeacherTabAccessForClassRole,
+  groupTeacherClassesByRole,
+  isSubstituteClassRole,
+  isTeacherCommandAllowedForClassRole,
+} from "@/lib/class-role-capabilities";
 import { normalizeRemediationContext } from "@/lib/remediation-context";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
@@ -40,6 +47,7 @@ import {
   type TeacherTabId,
 } from "@/features/teacher/shared";
 import { parseHandoverEntityId } from "@/features/teacher/SubstituteHandoverPackSheet";
+import { SubstituteAccessGuardPanel } from "@/features/teacher/SubstituteAccessGuardPanel";
 
 const TeacherAttendanceTimetableView = lazy(() =>
   import("@/features/teacher/TeacherAttendanceTimetableView").then((m) => ({
@@ -229,6 +237,7 @@ export interface TeacherWorkbenchProps {
   onSelectTab: (tab: string) => void;
   onRefreshWorkspace?: () => void;
   onCommandGroupsChange?: (groups: ShellCommandGroup[]) => void;
+  onActiveClassRoleChange?: (role: SchoolClassSummary["myRole"] | null) => void;
   openToolkitNonce?: number;
 }
 
@@ -238,6 +247,7 @@ export function TeacherWorkbench({
   onSelectTab,
   onRefreshWorkspace,
   onCommandGroupsChange,
+  onActiveClassRoleChange,
   openToolkitNonce = 0,
 }: TeacherWorkbenchProps) {
   const classes = useMemo(() => workspace?.classes ?? [], [workspace?.classes]);
@@ -255,7 +265,7 @@ export function TeacherWorkbench({
     null,
   );
   const [pendingTimetableAction, setPendingTimetableAction] = useState<
-    "open-slot" | "view-leaves" | null
+    "open-slot" | "view-leaves" | "open-attendance" | "open-handover" | null
   >(null);
   const [pendingLessonPrepAction, setPendingLessonPrepAction] = useState<"open-textbooks" | null>(
     null,
@@ -308,7 +318,43 @@ export function TeacherWorkbench({
     () => classes.find((c) => c.id === effectiveClassId) ?? classes[0] ?? null,
     [classes, effectiveClassId],
   );
+  const activeClassRole = activeClass?.myRole ?? null;
+  const isSubstituteClass = isSubstituteClassRole(activeClassRole);
+  const firstTeachingClass = useMemo(
+    () => groupTeacherClassesByRole(classes).teachingClasses[0] ?? null,
+    [classes],
+  );
+  const activeTabAccess = useMemo(
+    () => getTeacherTabAccessForClassRole(activeClassRole, activeTab),
+    [activeClassRole, activeTab],
+  );
   const currentUserId = workspace?.currentUser?.id ?? "";
+
+  useEffect(() => {
+    onActiveClassRoleChange?.(activeClassRole);
+  }, [activeClassRole, onActiveClassRoleChange]);
+
+  useEffect(() => {
+    return () => {
+      onActiveClassRoleChange?.(null);
+    };
+  }, [onActiveClassRoleChange]);
+
+  const handleOpenSubstituteHandover = useCallback(() => {
+    setPendingTimetableAction("open-handover");
+    onSelectTab("timetable");
+  }, [onSelectTab]);
+
+  const handleOpenSubstituteAttendance = useCallback(() => {
+    setPendingTimetableAction("open-attendance");
+    onSelectTab("timetable");
+  }, [onSelectTab]);
+
+  const handleSwitchToFirstTeachingClass = useCallback(() => {
+    if (!firstTeachingClass) return;
+    setSelectedClassId(firstTeachingClass.id);
+    toast.success(`已切回我的任教班级：${firstTeachingClass.className}`);
+  }, [firstTeachingClass]);
 
   useEffect(() => {
     if (!effectiveClassId) {
@@ -461,110 +507,151 @@ export function TeacherWorkbench({
   }, [isAdmin, onSelectTab]);
 
   const commandGroups = useMemo<ShellCommandGroup[]>(() => {
+    const rawQuickActionItems: ShellCommandGroup["items"] = [
+      {
+        id: "action-upload-textbook",
+        label: "上传校本 PDF / 管理班级教材",
+        description: "直达备课教材管理面板，上传校本 PDF 建书、识别扫描件并绑定班级",
+        keywords: ["textbook", "pdf", "ocr", "校本", "教材", "上传", "绑定", "扫描"],
+        icon: <BookPlus className="size-4" />,
+        shortcut: "教材",
+        onSelect: () => {
+          setPendingLessonPrepAction("open-textbooks");
+          onSelectTab("lesson-prep");
+        },
+      },
+      {
+        id: "action-create-assignment",
+        label: "新建作业 / 发布作业",
+        description: "打开统一作业发布抽屉（支持题库选题与 AI 试卷解析）",
+        keywords: ["assignment", "homework", "布置作业", "新建作业", "发布作业"],
+        icon: <Plus className="size-4" />,
+        shortcut: "作业",
+        onSelect: () => {
+          setPendingAssignmentsAction("create-assignment");
+          onSelectTab("assignments");
+        },
+      },
+      {
+        id: "action-timetable-slot",
+        label: "新增排课 / 登记调代课",
+        description: "直达五日周课表并打开排课与定向调代课面板",
+        keywords: ["timetable", "schedule", "override", "排课", "调代课", "停课"],
+        icon: <CalendarPlus className="size-4" />,
+        shortcut: "课表",
+        onSelect: () => {
+          setPendingTimetableAction("open-slot");
+          onSelectTab("timetable");
+        },
+      },
+      {
+        id: "action-pending-leaves",
+        label: "查看待审请假",
+        description: "直达家长请假审批队列，支持单点生效与批量审批",
+        keywords: ["leave", "approval", "请假", "审批", "待审"],
+        icon: <Clock className="size-4" />,
+        shortcut: "考勤",
+        onSelect: () => {
+          setPendingTimetableAction("view-leaves");
+          onSelectTab("timetable");
+        },
+      },
+      {
+        id: "action-create-study-group",
+        label: "新建分层小组",
+        description: "打开班级花名册分层编组面板，显式勾选小组成员",
+        keywords: ["group", "study group", "分层", "小组", "编组"],
+        icon: <Layers className="size-4" />,
+        shortcut: "花名册",
+        onSelect: () => {
+          setPendingClassesAction("create-study-group");
+          onSelectTab("classes");
+        },
+      },
+      {
+        id: "action-classroom-toolkit",
+        label: "打开课堂工具箱抽屉",
+        description: "随手翻牌抽签、讨论倒计时、即席分组与完整名单表扬印章",
+        keywords: ["toolkit", "picker", "timer", "praise", "课堂工具", "点名", "抽签", "倒计时", "表扬"],
+        icon: <Sparkles className="size-4" />,
+        shortcut: "课堂",
+        onSelect: () => {
+          setToolkitSheetOpen(true);
+        },
+      },
+      {
+        id: "action-agent-workflows",
+        label: "定时教务自动化工作流",
+        description: "启停每日作业催交汇总、每周班级薄弱点简报与手动立即触发",
+        keywords: ["workflow", "automation", "schedule", "定时", "自动化", "工作流", "催交", "简报"],
+        icon: <CalendarClock className="size-4" />,
+        shortcut: "自动化",
+        onSelect: () => {
+          setWorkflowsSheetOpen(true);
+        },
+      },
+    ];
+
+    const filteredQuickActions = rawQuickActionItems.filter((item) =>
+      isTeacherCommandAllowedForClassRole(activeClassRole, item.id),
+    );
+    if (isSubstituteClass && activeClass) {
+      filteredQuickActions.unshift(
+        {
+          id: "action-substitute-handover",
+          label: `打开今日交接包（${activeClass.className}）`,
+          description: "查看原任教师留存的教学交接包、教案与课堂备注",
+          keywords: ["handover", "substitute", "交接包", "代课", activeClass.className],
+          icon: <BookPlus className="size-4" />,
+          shortcut: "交接包",
+          onSelect: handleOpenSubstituteHandover,
+        },
+        {
+          id: "action-substitute-attendance",
+          label: `前往课表与点名考勤（${activeClass.className}）`,
+          description: "打开代课班级今日点名考勤台",
+          keywords: ["attendance", "roll call", "点名", "考勤", "代课", activeClass.className],
+          icon: <Clock className="size-4" />,
+          shortcut: "点名",
+          onSelect: handleOpenSubstituteAttendance,
+        },
+      );
+    }
+
     const quickActionGroup: ShellCommandGroup = {
       id: "teacher-actions",
-      heading: "高频教务快捷动作",
-      items: [
-        {
-          id: "action-upload-textbook",
-          label: "上传校本 PDF / 管理班级教材",
-          description: "直达备课教材管理面板，上传校本 PDF 建书、识别扫描件并绑定班级",
-          keywords: ["textbook", "pdf", "ocr", "校本", "教材", "上传", "绑定", "扫描"],
-          icon: <BookPlus className="size-4" />,
-          shortcut: "教材",
-          onSelect: () => {
-            setPendingLessonPrepAction("open-textbooks");
-            onSelectTab("lesson-prep");
-          },
-        },
-        {
-          id: "action-create-assignment",
-          label: "新建作业 / 发布作业",
-          description: "打开统一作业发布抽屉（支持题库选题与 AI 试卷解析）",
-          keywords: ["assignment", "homework", "布置作业", "新建作业", "发布作业"],
-          icon: <Plus className="size-4" />,
-          shortcut: "作业",
-          onSelect: () => {
-            setPendingAssignmentsAction("create-assignment");
-            onSelectTab("assignments");
-          },
-        },
-        {
-          id: "action-timetable-slot",
-          label: "新增排课 / 登记调代课",
-          description: "直达五日周课表并打开排课与定向调代课面板",
-          keywords: ["timetable", "schedule", "override", "排课", "调代课", "停课"],
-          icon: <CalendarPlus className="size-4" />,
-          shortcut: "课表",
-          onSelect: () => {
-            setPendingTimetableAction("open-slot");
-            onSelectTab("timetable");
-          },
-        },
-        {
-          id: "action-pending-leaves",
-          label: "查看待审请假",
-          description: "直达家长请假审批队列，支持单点生效与批量审批",
-          keywords: ["leave", "approval", "请假", "审批", "待审"],
-          icon: <Clock className="size-4" />,
-          shortcut: "考勤",
-          onSelect: () => {
-            setPendingTimetableAction("view-leaves");
-            onSelectTab("timetable");
-          },
-        },
-        {
-          id: "action-create-study-group",
-          label: "新建分层小组",
-          description: "打开班级花名册分层编组面板，显式勾选小组成员",
-          keywords: ["group", "study group", "分层", "小组", "编组"],
-          icon: <Layers className="size-4" />,
-          shortcut: "花名册",
-          onSelect: () => {
-            setPendingClassesAction("create-study-group");
-            onSelectTab("classes");
-          },
-        },
-        {
-          id: "action-classroom-toolkit",
-          label: "打开课堂工具箱抽屉",
-          description: "随手翻牌抽签、讨论倒计时、即席分组与完整名单表扬印章",
-          keywords: ["toolkit", "picker", "timer", "praise", "课堂工具", "点名", "抽签", "倒计时", "表扬"],
-          icon: <Sparkles className="size-4" />,
-          shortcut: "课堂",
-          onSelect: () => {
-            setToolkitSheetOpen(true);
-          },
-        },
-        {
-          id: "action-agent-workflows",
-          label: "定时教务自动化工作流",
-          description: "启停每日作业催交汇总、每周班级薄弱点简报与手动立即触发",
-          keywords: ["workflow", "automation", "schedule", "定时", "自动化", "工作流", "催交", "简报"],
-          icon: <CalendarClock className="size-4" />,
-          shortcut: "自动化",
-          onSelect: () => {
-            setWorkflowsSheetOpen(true);
-          },
-        },
-      ],
+      heading:
+        isSubstituteClass && activeClass
+          ? `高频教务快捷动作（今日代课：${activeClass.className}）`
+          : "高频教务快捷动作",
+      items: filteredQuickActions,
     };
 
     const classSwitchGroup: ShellCommandGroup = {
       id: "teacher-classes",
       heading: "切换授课班级",
-      items: classes.map((cls) => ({
-        id: `switch-class-${cls.id}`,
-        label: cls.className,
-        description: `${cls.subject || "综合"} · ${cls.studentCount} 人`,
-        keywords: ["班级", "切换", cls.className, cls.subject || "", cls.classNameEn || ""],
-        icon: <School className="size-4" />,
-        shortcut: cls.id === effectiveClassId ? "当前" : undefined,
-        onSelect: () => {
-          setSelectedClassId(cls.id);
-          toast.success(`已切换当前班级：${cls.className}`);
-        },
-      })),
+      items: classes.map((cls) => {
+        const clsIsSub = isSubstituteClassRole(cls.myRole);
+        return {
+          id: `switch-class-${cls.id}`,
+          label: clsIsSub ? `[今日代课] ${cls.className}` : cls.className,
+          description: `${clsIsSub ? "临时授信代课 · " : ""}${cls.subject || "综合"} · ${cls.studentCount} 人`,
+          keywords: [
+            "班级",
+            "切换",
+            clsIsSub ? "代课" : "任教",
+            cls.className,
+            cls.subject || "",
+            cls.classNameEn || "",
+          ],
+          icon: <School className="size-4" />,
+          shortcut: cls.id === effectiveClassId ? "当前" : clsIsSub ? "代课" : undefined,
+          onSelect: () => {
+            setSelectedClassId(cls.id);
+            toast.success(`已切换当前班级：${cls.className}`);
+          },
+        };
+      }),
     };
 
     const studentGroup: ShellCommandGroup = {
@@ -584,17 +671,24 @@ export function TeacherWorkbench({
       })),
     };
 
+    const visibleAssignments = isSubstituteClass
+      ? assignments.filter((asg) => asg.status !== "draft")
+      : assignments;
     const assignmentGroup: ShellCommandGroup = {
       id: "teacher-assignments",
-      heading: "作业直达批改",
-      items: assignments.slice(0, 20).map((asg) => ({
+      heading: isSubstituteClass ? "已发布作业（只读查看）" : "作业直达批改",
+      items: visibleAssignments.slice(0, 20).map((asg) => ({
         id: `assignment-${asg.id}`,
         label: asg.titleZh,
         description: `截止 ${formatShortDate(asg.dueAt)} · 满分 ${asg.maxScore ?? 100}`,
-        keywords: ["作业", "批改", asg.titleZh, asg.titleEn || "", asg.status],
+        keywords: ["作业", isSubstituteClass ? "只读" : "批改", asg.titleZh, asg.titleEn || "", asg.status],
         icon: <ClipboardCheck className="size-4" />,
-        shortcut: "批改",
+        shortcut: isSubstituteClass ? "只读" : "批改",
         onSelect: () => {
+          if (isSubstituteClass) {
+            onSelectTab("assignments");
+            return;
+          }
           handleOpenGradingForAssignment(asg.id, asg.classId);
         },
       })),
@@ -604,11 +698,16 @@ export function TeacherWorkbench({
       (g) => g.items.length > 0,
     );
   }, [
+    activeClass,
+    activeClassRole,
     assignments,
     classes,
     effectiveClassId,
     handleOpenGradingForAssignment,
+    handleOpenSubstituteAttendance,
+    handleOpenSubstituteHandover,
     indexedStudents,
+    isSubstituteClass,
     onSelectTab,
   ]);
 
@@ -679,7 +778,7 @@ export function TeacherWorkbench({
         onClick={() => onSelectTab("assignments")}
       >
         <ClipboardCheck className="size-3.5" />
-        <span>作业与红笔批改</span>
+        <span>{isSubstituteClass ? "已发布作业（只读）" : "作业与红笔批改"}</span>
       </Button>
       <Button
         type="button"
@@ -690,7 +789,7 @@ export function TeacherWorkbench({
         onClick={() => onSelectTab("gradebook")}
       >
         <FileSpreadsheet className="size-3.5" />
-        <span>教务成绩册</span>
+        <span>{isSubstituteClass ? "教务成绩册（受限）" : "教务成绩册"}</span>
       </Button>
     </div>
   ) : null;
@@ -724,19 +823,21 @@ export function TeacherWorkbench({
                   <span className="hidden sm:inline">课堂工具箱</span>
                   <span className="sm:hidden">工具</span>
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="teacher-workflows-trigger"
-                  className="h-8 gap-1.5 px-2 text-xs sm:px-2.5"
-                  aria-label="定时自动化工作流"
-                  title="定时自动化工作流"
-                  onClick={() => setWorkflowsSheetOpen(true)}
-                >
-                  <CalendarClock className="size-3.5 shrink-0" />
-                  <span className="hidden lg:inline">定时自动化工作流</span>
-                </Button>
+                {!isSubstituteClass ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="teacher-workflows-trigger"
+                    className="h-8 gap-1.5 px-2 text-xs sm:px-2.5"
+                    aria-label="定时自动化工作流"
+                    title="定时自动化工作流"
+                    onClick={() => setWorkflowsSheetOpen(true)}
+                  >
+                    <CalendarClock className="size-3.5 shrink-0" />
+                    <span className="hidden lg:inline">定时自动化工作流</span>
+                  </Button>
+                ) : null}
               </>
             }
           />
@@ -745,7 +846,17 @@ export function TeacherWorkbench({
 
       <Suspense fallback={<TeacherViewFallback />}>
         <Reveal key={activeTab} effect="soak" threshold={0.01}>
-        {activeTab === "classes" ? (
+        {activeTabAccess.level === "restricted" && activeClass ? (
+          <SubstituteAccessGuardPanel
+            activeClass={activeClass}
+            blockedTab={activeTab}
+            reason={activeTabAccess.reason}
+            firstTeachingClass={firstTeachingClass}
+            onOpenHandoverPack={handleOpenSubstituteHandover}
+            onOpenAttendance={handleOpenSubstituteAttendance}
+            onSwitchToTeachingClass={firstTeachingClass ? handleSwitchToFirstTeachingClass : undefined}
+          />
+        ) : activeTab === "classes" ? (
           <TeacherClassesView
             initialClasses={classes}
             selectedClassId={effectiveClassId}
