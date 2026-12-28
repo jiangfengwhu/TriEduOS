@@ -10,8 +10,11 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
@@ -22,6 +25,11 @@ const (
 	teacherActivationTokenTTL   = 72 * time.Hour
 	teacherActivationTokenHours = 72
 	maxCSVTeacherImportRows     = 200
+	defaultBatchMailWorkers     = 8
+	minBatchMailWorkers         = 1
+	maxBatchMailWorkers         = 10
+	defaultBatchMailQueueSize   = 1024
+	defaultBatchMailTimeout     = 8 * time.Second
 )
 
 var schoolCodeRegex = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{1,31}$`)
@@ -32,6 +40,7 @@ type StaffStore interface {
 	GetSchoolByID(ctx context.Context, schoolID string) (*repository.SchoolRecord, error)
 	SchoolCodeExists(ctx context.Context, upperCode string) (bool, error)
 	EmailExists(ctx context.Context, lowerEmail string) (bool, error)
+	FindExistingEmails(ctx context.Context, emails []string) (map[string]bool, error)
 	BootstrapSchoolWithAdmin(
 		ctx context.Context,
 		school repository.SchoolRecord,
@@ -43,6 +52,7 @@ type StaffStore interface {
 	ListSchoolStaff(ctx context.Context, schoolID string, filter repository.StaffListFilter) ([]repository.StaffMemberSummary, int, error)
 	GetStaffMemberByID(ctx context.Context, schoolID, staffID string) (*repository.StaffMemberSummary, error)
 	ProvisionTeacherWithInvite(ctx context.Context, rec repository.StaffProvisionRecord, now time.Time) (*repository.StaffMemberSummary, error)
+	ProvisionTeachersBatchWithInvites(ctx context.Context, recs []repository.StaffProvisionRecord, now time.Time) error
 	ReissueTeacherActivationToken(ctx context.Context, schoolID, staffID, invitedBy, tokenID, tokenHash string, expiresAt, now time.Time) (*repository.StaffMemberSummary, error)
 	RevokeTeacherActivationTokens(ctx context.Context, schoolID, staffID string, now time.Time) (int64, error)
 	FindTeacherActivationToken(ctx context.Context, tokenHash string) (*repository.TeacherActivationTokenRow, error)
@@ -57,16 +67,41 @@ type StaffSessionCreator interface {
 	CreateSession(ctx context.Context, id, userID, tokenHash string, expiresAt time.Time) error
 }
 
+type batchMailProgress struct {
+	baseCtx          context.Context
+	schoolID         string
+	total            int
+	remaining        atomic.Int64
+	succeeded        atomic.Int64
+	failed           atomic.Int64
+	mu               sync.Mutex
+	failedRecipients []string
+}
+
+type batchMailTask struct {
+	baseCtx   context.Context
+	recipient string
+	msg       mail.Message
+	progress  *batchMailProgress
+}
+
 // StaffService orchestrates school onboarding, teacher provisioning, CSV import, activation,
 // role changes, and atomic offboarding with class/course handover.
 type StaffService struct {
-	store          StaffStore
-	sessions       StaffSessionCreator
-	auditSvc       *AuditService
-	mailer         mail.Mailer
-	bootstrapToken string
-	appBaseURL     string
-	now            func() time.Time
+	store              StaffStore
+	sessions           StaffSessionCreator
+	auditSvc           *AuditService
+	mailer             mail.Mailer
+	bootstrapToken     string
+	appBaseURL         string
+	now                func() time.Time
+	batchMailWorkers   int
+	batchMailQueueSize int
+	batchMailTimeout   time.Duration
+	mailPoolMu         sync.Mutex
+	mailQueue          chan batchMailTask
+	mailClosed         bool
+	mailWg             sync.WaitGroup
 }
 
 func NewStaffService(
@@ -77,12 +112,15 @@ func NewStaffService(
 	appBaseURL string,
 ) *StaffService {
 	return &StaffService{
-		store:          store,
-		sessions:       sessions,
-		mailer:         mailer,
-		bootstrapToken: strings.TrimSpace(bootstrapToken),
-		appBaseURL:     strings.TrimRight(strings.TrimSpace(appBaseURL), "/"),
-		now:            func() time.Time { return time.Now().UTC() },
+		store:              store,
+		sessions:           sessions,
+		mailer:             mailer,
+		bootstrapToken:     strings.TrimSpace(bootstrapToken),
+		appBaseURL:         strings.TrimRight(strings.TrimSpace(appBaseURL), "/"),
+		now:                func() time.Time { return time.Now().UTC() },
+		batchMailWorkers:   defaultBatchMailWorkers,
+		batchMailQueueSize: defaultBatchMailQueueSize,
+		batchMailTimeout:   defaultBatchMailTimeout,
 	}
 }
 
@@ -93,6 +131,63 @@ func (s *StaffService) SetAuditService(auditSvc *AuditService) {
 func (s *StaffService) SetClock(fn func() time.Time) {
 	if s != nil && fn != nil {
 		s.now = fn
+	}
+}
+
+// SetBatchMailPoolConfig configures the bounded background mail worker pool used by CSV batch imports.
+// Must be called before the first batch mail dispatch; worker count is clamped to [1, 10].
+func (s *StaffService) SetBatchMailPoolConfig(workers, queueSize int, perMailTimeout time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mailPoolMu.Lock()
+	defer s.mailPoolMu.Unlock()
+	if s.mailQueue != nil {
+		return
+	}
+	if workers > 0 {
+		if workers < minBatchMailWorkers {
+			workers = minBatchMailWorkers
+		}
+		if workers > maxBatchMailWorkers {
+			workers = maxBatchMailWorkers
+		}
+		s.batchMailWorkers = workers
+	}
+	if queueSize > 0 {
+		s.batchMailQueueSize = queueSize
+	}
+	if perMailTimeout > 0 {
+		s.batchMailTimeout = perMailTimeout
+	}
+}
+
+// Shutdown stops accepting new background batch mail tasks and waits for in-flight
+// and queued invitation emails to drain until ctx is canceled or expires.
+func (s *StaffService) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.mailPoolMu.Lock()
+	if !s.mailClosed {
+		s.mailClosed = true
+		if s.mailQueue != nil {
+			close(s.mailQueue)
+		}
+	}
+	s.mailPoolMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		s.mailWg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -163,6 +258,7 @@ type CSVImportRowResult struct {
 	StaffID       string `json:"staffId,omitempty"`
 	ActivationURL string `json:"activationUrl,omitempty"`
 	MailSent      bool   `json:"mailSent,omitempty"`
+	MailQueued    bool   `json:"mailQueued,omitempty"`
 }
 
 type BatchImportTeachersResult struct {
@@ -173,6 +269,7 @@ type BatchImportTeachersResult struct {
 	DuplicateCount int                  `json:"duplicateCount"`
 	InvalidCount   int                  `json:"invalidCount"`
 	MailConfigured bool                 `json:"mailConfigured"`
+	MailQueued     bool                 `json:"mailQueued,omitempty"`
 	Rows           []CSVImportRowResult `json:"rows"`
 }
 
@@ -629,18 +726,28 @@ func (s *StaffService) BatchImportTeachersCSV(
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "At most 200 teachers can be imported per CSV batch")
 	}
 
-	school, _ := s.store.GetSchoolByID(ctx, actor.SchoolID)
-	seenEmails := make(map[string]int)
+	type csvCandidate struct {
+		rowIdx   int
+		name     string
+		nameEn   string
+		email    string
+		empNo    string
+		phone    string
+		subjects []string
+	}
+
+	seenEmails := make(map[string]int, len(dataRows))
+	candidates := make([]csvCandidate, 0, len(dataRows))
+	candidateEmails := make([]string, 0, len(dataRows))
+
 	res := &BatchImportTeachersResult{
 		DryRun:         dryRun,
 		TotalRows:      len(dataRows),
 		MailConfigured: s.isMailConfigured(),
-		Rows:           make([]CSVImportRowResult, 0, len(dataRows)),
+		Rows:           make([]CSVImportRowResult, len(dataRows)),
 	}
 
-	now := s.now()
-	expiresAt := now.Add(teacherActivationTokenTTL)
-
+	// Pass 1: parse, validate format, and deduplicate within CSV before hitting the database.
 	for i, cols := range dataRows {
 		rowNum := i + 2
 		name := csvCell(cols, colIdx.name)
@@ -664,52 +771,100 @@ func (s *StaffService) BatchImportTeachersCSV(
 			rowRes.Status = "invalid"
 			rowRes.Reason = "MISSING_NAME"
 			res.InvalidCount++
-			res.Rows = append(res.Rows, rowRes)
+			res.Rows[i] = rowRes
 			continue
 		}
 		if !emailRegex.MatchString(email) {
 			rowRes.Status = "invalid"
 			rowRes.Reason = "INVALID_EMAIL"
 			res.InvalidCount++
-			res.Rows = append(res.Rows, rowRes)
+			res.Rows[i] = rowRes
 			continue
 		}
 		if phone != "" && !phoneRegex.MatchString(phone) {
 			rowRes.Status = "invalid"
 			rowRes.Reason = "INVALID_PHONE"
 			res.InvalidCount++
-			res.Rows = append(res.Rows, rowRes)
+			res.Rows[i] = rowRes
 			continue
 		}
-		if firstRow, dup := seenEmails[email]; dup {
+		if _, dup := seenEmails[email]; dup {
 			rowRes.Status = "duplicate"
 			rowRes.Reason = "DUPLICATE_IN_CSV"
-			_ = firstRow
 			res.DuplicateCount++
-			res.Rows = append(res.Rows, rowRes)
+			res.Rows[i] = rowRes
 			continue
 		}
 		seenEmails[email] = rowNum
+		res.Rows[i] = rowRes
+		candidates = append(candidates, csvCandidate{
+			rowIdx:   i,
+			name:     name,
+			nameEn:   nameEn,
+			email:    email,
+			empNo:    empNo,
+			phone:    phone,
+			subjects: subjects,
+		})
+		candidateEmails = append(candidateEmails, email)
+	}
 
-		exists, err := s.store.EmailExists(ctx, email)
+	// Single batch query to check existing emails in the database (shared by dryRun and commit).
+	var existingEmails map[string]bool
+	if len(candidateEmails) > 0 {
+		var err error
+		existingEmails, err = s.store.FindExistingEmails(ctx, candidateEmails)
 		if err != nil {
 			return nil, apierror.Internal("Failed to check existing email during CSV import")
 		}
-		if exists {
-			rowRes.Status = "duplicate"
-			rowRes.Reason = "EMAIL_EXISTS"
-			res.DuplicateCount++
-			res.Rows = append(res.Rows, rowRes)
-			continue
-		}
+	}
 
-		if dryRun {
-			rowRes.Status = "valid"
+	if dryRun {
+		for _, cand := range candidates {
+			if existingEmails[cand.email] {
+				res.Rows[cand.rowIdx].Status = "duplicate"
+				res.Rows[cand.rowIdx].Reason = "EMAIL_EXISTS"
+				res.DuplicateCount++
+				continue
+			}
+			res.Rows[cand.rowIdx].Status = "valid"
 			res.ValidCount++
-			res.Rows = append(res.Rows, rowRes)
+		}
+		return res, nil
+	}
+
+	now := s.now()
+	expiresAt := now.Add(teacherActivationTokenTTL)
+	resolvedBaseURL := s.resolveBaseURL(baseURL)
+
+	type provisionedItem struct {
+		rowIdx        int
+		userID        string
+		displayName   string
+		email         string
+		locale        string
+		rawToken      string
+		activationURL string
+	}
+
+	var (
+		school        *repository.SchoolRecord
+		schoolLoaded  bool
+		provisionRecs = make([]repository.StaffProvisionRecord, 0, len(candidates))
+		provisioned   = make([]provisionedItem, 0, len(candidates))
+	)
+
+	for _, cand := range candidates {
+		if existingEmails[cand.email] {
+			res.Rows[cand.rowIdx].Status = "duplicate"
+			res.Rows[cand.rowIdx].Reason = "EMAIL_EXISTS"
+			res.DuplicateCount++
 			continue
 		}
-
+		if !schoolLoaded {
+			school, _ = s.store.GetSchoolByID(ctx, actor.SchoolID)
+			schoolLoaded = true
+		}
 		rawToken, err := auth.GenerateSessionToken()
 		if err != nil {
 			return nil, apierror.Internal("Failed to generate activation token")
@@ -718,59 +873,254 @@ func (s *StaffService) BatchImportTeachersCSV(
 		if school != nil && school.DefaultLocale == "en" {
 			locale = "en"
 		}
-		rec := repository.StaffProvisionRecord{
-			UserID:          auth.NewID("usr", 12),
+		userID := auth.NewID("usr", 12)
+		activationURL := mail.BuildTeacherActivationURL(resolvedBaseURL, rawToken)
+
+		provisionRecs = append(provisionRecs, repository.StaffProvisionRecord{
+			UserID:          userID,
 			ProfileID:       auth.NewID("prf", 12),
 			SchoolID:        actor.SchoolID,
-			Email:           email,
-			Phone:           phone,
-			DisplayName:     name,
-			DisplayNameEn:   nameEn,
+			Email:           cand.email,
+			Phone:           cand.phone,
+			DisplayName:     cand.name,
+			DisplayNameEn:   cand.nameEn,
 			PreferredLocale: locale,
-			EmployeeNo:      empNo,
-			Subjects:        subjects,
+			EmployeeNo:      cand.empNo,
+			Subjects:        cand.subjects,
 			TokenID:         auth.NewID("tat", 12),
 			TokenHash:       auth.HashSessionToken(rawToken),
 			InvitedBy:       actor.ID,
 			ExpiresAt:       expiresAt,
-		}
-		created, err := s.store.ProvisionTeacherWithInvite(ctx, rec, now)
-		if err != nil {
-			rowRes.Status = "invalid"
-			rowRes.Reason = "PROVISION_FAILED"
-			res.InvalidCount++
-			res.Rows = append(res.Rows, rowRes)
-			continue
-		}
-
-		delivery := s.deliverActivationInvite(ctx, school, name, email, locale, rawToken, baseURL, expiresAt)
-		rowRes.Status = "created"
-		rowRes.StaffID = created.ID
-		rowRes.ActivationURL = delivery.ActivationURL
-		rowRes.MailSent = delivery.MailSent
-		res.CreatedCount++
-		res.ValidCount++
-		res.Rows = append(res.Rows, rowRes)
-	}
-
-	if !dryRun {
-		s.recordAudit(ctx, AuditRecordInput{
-			SchoolID:     actor.SchoolID,
-			ActorID:      actor.ID,
-			ActorRole:    actor.Role,
-			Action:       "staff.batch_import",
-			ResourceType: "school",
-			ResourceID:   actor.SchoolID,
-			AfterSnapshot: map[string]any{
-				"totalRows":      res.TotalRows,
-				"createdCount":   res.CreatedCount,
-				"duplicateCount": res.DuplicateCount,
-				"invalidCount":   res.InvalidCount,
-			},
+		})
+		provisioned = append(provisioned, provisionedItem{
+			rowIdx:        cand.rowIdx,
+			userID:        userID,
+			displayName:   cand.name,
+			email:         cand.email,
+			locale:        locale,
+			rawToken:      rawToken,
+			activationURL: activationURL,
 		})
 	}
 
+	// Persist all new teachers atomically in a single PostgreSQL transaction (no network I/O inside tx).
+	if len(provisionRecs) > 0 {
+		if err := s.store.ProvisionTeachersBatchWithInvites(ctx, provisionRecs, now); err != nil {
+			if isBatchEmailConflictError(err) {
+				return nil, apierror.Conflict("EMAIL_EXISTS", "One or more teacher emails were concurrently registered; batch import was rolled back")
+			}
+			return nil, apierror.Internal("Failed to batch provision teacher accounts")
+		}
+		for _, item := range provisioned {
+			res.Rows[item.rowIdx].Status = "created"
+			res.Rows[item.rowIdx].StaffID = item.userID
+			res.Rows[item.rowIdx].ActivationURL = item.activationURL
+			res.CreatedCount++
+			res.ValidCount++
+		}
+	}
+
+	// Record audit log immediately after transaction commit.
+	s.recordAudit(ctx, AuditRecordInput{
+		SchoolID:     actor.SchoolID,
+		ActorID:      actor.ID,
+		ActorRole:    actor.Role,
+		Action:       "staff.batch_import",
+		ResourceType: "school",
+		ResourceID:   actor.SchoolID,
+		AfterSnapshot: map[string]any{
+			"totalRows":      res.TotalRows,
+			"createdCount":   res.CreatedCount,
+			"duplicateCount": res.DuplicateCount,
+			"invalidCount":   res.InvalidCount,
+		},
+	})
+
+	// After commit and audit logging, dispatch activation emails to the bounded background pool.
+	if s.isMailConfigured() && len(provisioned) > 0 {
+		schoolName := ""
+		schoolNameEn := ""
+		if school != nil {
+			schoolName = school.Name
+			schoolNameEn = school.NameEn
+		}
+		type queuedItem struct {
+			rowIdx    int
+			recipient string
+			msg       mail.Message
+		}
+		items := make([]queuedItem, len(provisioned))
+		for i, item := range provisioned {
+			items[i] = queuedItem{
+				rowIdx:    item.rowIdx,
+				recipient: item.email,
+				msg: mail.BuildTeacherActivationMessage(mail.TeacherActivationEmailParams{
+					To:             item.email,
+					DisplayName:    item.displayName,
+					SchoolName:     schoolName,
+					SchoolNameEn:   schoolNameEn,
+					Token:          item.rawToken,
+					ActivationURL:  item.activationURL,
+					Locale:         item.locale,
+					ExpiresInHours: teacherActivationTokenHours,
+				}),
+			}
+		}
+		baseCtx := context.WithoutCancel(ctx)
+		enqueued := s.enqueueBatchActivationMails(baseCtx, actor.SchoolID, len(items), func(idx int) (string, mail.Message) {
+			return items[idx].recipient, items[idx].msg
+		})
+		for idx, ok := range enqueued {
+			if ok {
+				res.Rows[items[idx].rowIdx].MailQueued = true
+				res.MailQueued = true
+			}
+		}
+	}
+
 	return res, nil
+}
+
+func isBatchEmailConflictError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, repository.ErrBatchEmailConflict) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func (s *StaffService) ensureBatchMailPoolLocked() {
+	if s.mailQueue != nil {
+		return
+	}
+	workers := s.batchMailWorkers
+	if workers < minBatchMailWorkers {
+		workers = defaultBatchMailWorkers
+	}
+	if workers > maxBatchMailWorkers {
+		workers = maxBatchMailWorkers
+	}
+	queueSize := s.batchMailQueueSize
+	if queueSize <= 0 {
+		queueSize = defaultBatchMailQueueSize
+	}
+	queue := make(chan batchMailTask, queueSize)
+	s.mailQueue = queue
+	for range workers {
+		s.mailWg.Add(1)
+		go s.runBatchMailWorker(queue)
+	}
+}
+
+func (s *StaffService) enqueueBatchActivationMails(
+	baseCtx context.Context,
+	schoolID string,
+	count int,
+	itemAt func(idx int) (recipient string, msg mail.Message),
+) []bool {
+	enqueued := make([]bool, count)
+	if count == 0 {
+		return enqueued
+	}
+
+	progress := &batchMailProgress{
+		baseCtx:  baseCtx,
+		schoolID: schoolID,
+		total:    count,
+	}
+	progress.remaining.Store(int64(count))
+
+	s.mailPoolMu.Lock()
+	if s.mailClosed {
+		s.mailPoolMu.Unlock()
+		slog.WarnContext(baseCtx, "staff_batch_import_mail_skipped_shutting_down",
+			slog.String("school_id", schoolID),
+			slog.Int("skipped", count),
+		)
+		return enqueued
+	}
+	s.ensureBatchMailPoolLocked()
+	queue := s.mailQueue
+
+	dropped := 0
+	for i := range count {
+		recipient, msg := itemAt(i)
+		task := batchMailTask{
+			baseCtx:   baseCtx,
+			recipient: recipient,
+			msg:       msg,
+			progress:  progress,
+		}
+		select {
+		case queue <- task:
+			enqueued[i] = true
+		default:
+			dropped++
+			progress.recordResult(recipient, errors.New("batch mail queue is full"))
+		}
+	}
+	s.mailPoolMu.Unlock()
+
+	if dropped > 0 {
+		slog.WarnContext(baseCtx, "staff_batch_import_mail_queue_full",
+			slog.String("school_id", schoolID),
+			slog.Int("total", count),
+			slog.Int("dropped", dropped),
+		)
+	}
+	return enqueued
+}
+
+func (s *StaffService) runBatchMailWorker(queue <-chan batchMailTask) {
+	defer s.mailWg.Done()
+	timeout := s.batchMailTimeout
+	if timeout <= 0 {
+		timeout = defaultBatchMailTimeout
+	}
+	for task := range queue {
+		s.processBatchMailTask(task, timeout)
+	}
+}
+
+func (s *StaffService) processBatchMailTask(task batchMailTask, timeout time.Duration) {
+	var sendErr error
+	defer func() {
+		if r := recover(); r != nil {
+			sendErr = errors.New("mailer panic")
+		}
+		if task.progress != nil {
+			task.progress.recordResult(task.recipient, sendErr)
+		}
+	}()
+	sendCtx, cancel := context.WithTimeout(task.baseCtx, timeout)
+	defer cancel()
+	sendErr = s.mailer.Send(sendCtx, task.msg)
+}
+
+func (p *batchMailProgress) recordResult(recipient string, err error) {
+	if err != nil {
+		p.failed.Add(1)
+		p.mu.Lock()
+		p.failedRecipients = append(p.failedRecipients, mail.MaskEmail(recipient))
+		p.mu.Unlock()
+	} else {
+		p.succeeded.Add(1)
+	}
+	if p.remaining.Add(-1) == 0 {
+		p.mu.Lock()
+		failedRecipients := append([]string(nil), p.failedRecipients...)
+		p.mu.Unlock()
+		slog.InfoContext(p.baseCtx, "staff_batch_import_mail_completed",
+			slog.String("school_id", p.schoolID),
+			slog.Int("total", p.total),
+			slog.Int64("succeeded", p.succeeded.Load()),
+			slog.Int64("failed", p.failed.Load()),
+			slog.Any("failed_recipients", failedRecipients),
+		)
+	}
 }
 
 func (s *StaffService) ReissueInvite(

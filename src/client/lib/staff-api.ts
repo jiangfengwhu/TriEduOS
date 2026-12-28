@@ -105,6 +105,7 @@ export interface CSVImportRowResult {
   staffId?: string;
   activationUrl?: string;
   mailSent?: boolean;
+  mailQueued?: boolean;
 }
 
 export interface BatchImportTeachersResult {
@@ -115,6 +116,7 @@ export interface BatchImportTeachersResult {
   duplicateCount: number;
   invalidCount: number;
   mailConfigured: boolean;
+  mailQueued?: boolean;
   rows: CSVImportRowResult[];
 }
 

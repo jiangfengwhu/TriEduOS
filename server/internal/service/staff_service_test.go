@@ -3,13 +3,16 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
@@ -91,13 +94,19 @@ type fakeStaffClass struct {
 }
 
 type fakeStaffStore struct {
-	mu           sync.Mutex
-	schools      map[string]*repository.SchoolRecord
-	users        map[string]*fakeStaffUser
-	tokens       map[string]*fakeStaffToken // tokenHash -> token
-	courses      map[string]*fakeStaffCourse
-	classes      map[string]*fakeStaffClass
-	sessionCount map[string]int
+	mu                      sync.Mutex
+	schools                 map[string]*repository.SchoolRecord
+	users                   map[string]*fakeStaffUser
+	tokens                  map[string]*fakeStaffToken // tokenHash -> token
+	courses                 map[string]*fakeStaffCourse
+	classes                 map[string]*fakeStaffClass
+	sessionCount            map[string]int
+	emailExistsCalls        int
+	findExistingEmailsCalls int
+	provisionSingleCalls    int
+	provisionBatchCalls     int
+	getStaffByIDCalls       int
+	batchProvisionErr       error
 }
 
 func newFakeStaffStore() *fakeStaffStore {
@@ -157,12 +166,33 @@ func (f *fakeStaffStore) SchoolCodeExists(_ context.Context, upperCode string) (
 func (f *fakeStaffStore) EmailExists(_ context.Context, lowerEmail string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.emailExistsCalls++
 	for _, u := range f.users {
 		if strings.EqualFold(u.summary.Email, lowerEmail) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+func (f *fakeStaffStore) FindExistingEmails(_ context.Context, emails []string) (map[string]bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.findExistingEmailsCalls++
+	want := make(map[string]struct{}, len(emails))
+	for _, e := range emails {
+		if norm := strings.ToLower(strings.TrimSpace(e)); norm != "" {
+			want[norm] = struct{}{}
+		}
+	}
+	existing := make(map[string]bool)
+	for _, u := range f.users {
+		norm := strings.ToLower(strings.TrimSpace(u.summary.Email))
+		if _, ok := want[norm]; ok {
+			existing[norm] = true
+		}
+	}
+	return existing, nil
 }
 
 func (f *fakeStaffStore) BootstrapSchoolWithAdmin(
@@ -264,6 +294,7 @@ func (f *fakeStaffStore) decorateSummaryLocked(u *fakeStaffUser) repository.Staf
 func (f *fakeStaffStore) GetStaffMemberByID(_ context.Context, schoolID, staffID string) (*repository.StaffMemberSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.getStaffByIDCalls++
 	u, ok := f.users[staffID]
 	if !ok || u.summary.SchoolID != schoolID {
 		return nil, nil
@@ -275,6 +306,7 @@ func (f *fakeStaffStore) GetStaffMemberByID(_ context.Context, schoolID, staffID
 func (f *fakeStaffStore) ProvisionTeacherWithInvite(_ context.Context, rec repository.StaffProvisionRecord, now time.Time) (*repository.StaffMemberSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.provisionSingleCalls++
 	u := &fakeStaffUser{
 		summary: repository.StaffMemberSummary{
 			ID:               rec.UserID,
@@ -303,6 +335,59 @@ func (f *fakeStaffStore) ProvisionTeacherWithInvite(_ context.Context, rec repos
 	}
 	cp := u.summary
 	return &cp, nil
+}
+
+func (f *fakeStaffStore) ProvisionTeachersBatchWithInvites(_ context.Context, recs []repository.StaffProvisionRecord, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.provisionBatchCalls++
+	if f.batchProvisionErr != nil {
+		return f.batchProvisionErr
+	}
+	// Check email uniqueness atomically before mutating state (simulating single-tx rollback).
+	existingEmails := make(map[string]struct{}, len(f.users))
+	for _, u := range f.users {
+		existingEmails[strings.ToLower(u.summary.Email)] = struct{}{}
+	}
+	batchSeen := make(map[string]struct{}, len(recs))
+	for _, rec := range recs {
+		norm := strings.ToLower(rec.Email)
+		if _, exists := existingEmails[norm]; exists {
+			return repository.ErrBatchEmailConflict
+		}
+		if _, dup := batchSeen[norm]; dup {
+			return repository.ErrBatchEmailConflict
+		}
+		batchSeen[norm] = struct{}{}
+	}
+	for _, rec := range recs {
+		f.users[rec.UserID] = &fakeStaffUser{
+			summary: repository.StaffMemberSummary{
+				ID:               rec.UserID,
+				SchoolID:         rec.SchoolID,
+				Email:            rec.Email,
+				Phone:            rec.Phone,
+				DisplayName:      rec.DisplayName,
+				DisplayNameEn:    rec.DisplayNameEn,
+				Role:             "teacher",
+				Status:           "unclaimed",
+				PreferredLocale:  rec.PreferredLocale,
+				EmployeeNo:       rec.EmployeeNo,
+				Subjects:         rec.Subjects,
+				CreatedAt:        now.UTC().Format(time.RFC3339),
+				HasPendingInvite: true,
+				InviteExpiresAt:  rec.ExpiresAt.UTC().Format(time.RFC3339),
+			},
+		}
+		f.tokens[rec.TokenHash] = &fakeStaffToken{
+			id:        rec.TokenID,
+			schoolID:  rec.SchoolID,
+			userID:    rec.UserID,
+			tokenHash: rec.TokenHash,
+			expiresAt: rec.ExpiresAt,
+		}
+	}
+	return nil
 }
 
 func (f *fakeStaffStore) ReissueTeacherActivationToken(_ context.Context, schoolID, staffID, _, tokenID, tokenHash string, expiresAt, now time.Time) (*repository.StaffMemberSummary, error) {
@@ -861,5 +946,275 @@ func TestStaffService_OffboardHandoverLastAdminAndTenantIsolation(t *testing.T) 
 	}
 	if !foundOffboardAudit {
 		t.Fatalf("expected staff.offboard audit log entry")
+	}
+}
+
+func buildTeachersCSV(count int) string {
+	var b strings.Builder
+	b.WriteString("\uFEFF姓名,邮箱,工号,学科,手机号\n")
+	for i := 1; i <= count; i++ {
+		fmt.Fprintf(&b, "教师%03d,teacher%03d@mingde.edu,T%04d,数学;物理,1380013%04d\n", i, i, i, i)
+	}
+	return b.String()
+}
+
+type instrumentedStaffMailer struct {
+	configured     bool
+	delay          time.Duration
+	sendErr        error
+	active         atomic.Int64
+	peakActive     atomic.Int64
+	sentCount      atomic.Int64
+	failedCount    atomic.Int64
+	ctxCanceledErr atomic.Int64
+}
+
+func (m *instrumentedStaffMailer) Provider() string   { return "instrumented" }
+func (m *instrumentedStaffMailer) IsConfigured() bool { return m.configured }
+func (m *instrumentedStaffMailer) Send(ctx context.Context, _ mail.Message) error {
+	cur := m.active.Add(1)
+	defer m.active.Add(-1)
+	for {
+		peak := m.peakActive.Load()
+		if cur <= peak || m.peakActive.CompareAndSwap(peak, cur) {
+			break
+		}
+	}
+	if m.delay > 0 {
+		select {
+		case <-time.After(m.delay):
+		case <-ctx.Done():
+			m.ctxCanceledErr.Add(1)
+			m.failedCount.Add(1)
+			return ctx.Err()
+		}
+	}
+	if ctx.Err() != nil {
+		m.ctxCanceledErr.Add(1)
+		m.failedCount.Add(1)
+		return ctx.Err()
+	}
+	if m.sendErr != nil {
+		m.failedCount.Add(1)
+		return m.sendErr
+	}
+	m.sentCount.Add(1)
+	return nil
+}
+
+func TestStaffService_BatchImport200Rows_SingleQueryAndSingleTx(t *testing.T) {
+	store := newFakeStaffStore()
+	store.schools["sch_batch"] = &repository.SchoolRecord{ID: "sch_batch", Name: "明德中学", Code: "MINGDE"}
+	admin := &auth.AuthUser{ID: "adm_1", SchoolID: "sch_batch", Role: "admin", Email: "admin@mingde.edu"}
+	mailer := &fakeStaffMailer{configured: true}
+	auditStore := &fakeStaffAuditStore{}
+
+	svc := NewStaffService(store, store, mailer, "", "https://campus.example.edu")
+	svc.SetAuditService(NewAuditService(auditStore))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = svc.Shutdown(ctx)
+	})
+
+	csv200 := buildTeachersCSV(200)
+
+	// 1. 200-row dryRun must execute exactly 1 batch email lookup and 0 per-row queries/writes.
+	dryRes, err := svc.BatchImportTeachersCSV(context.Background(), admin, csv200, true, "")
+	if err != nil {
+		t.Fatalf("dryRun 200 rows failed: %v", err)
+	}
+	if dryRes.TotalRows != 200 || dryRes.ValidCount != 200 || dryRes.CreatedCount != 0 || dryRes.DuplicateCount != 0 || dryRes.InvalidCount != 0 {
+		t.Fatalf("unexpected dryRun summary: %+v", dryRes)
+	}
+	if dryRes.MailQueued {
+		t.Fatalf("expected MailQueued=false for dryRun")
+	}
+	if store.findExistingEmailsCalls != 1 || store.emailExistsCalls != 0 || store.provisionBatchCalls != 0 || store.provisionSingleCalls != 0 || store.getStaffByIDCalls != 0 {
+		t.Fatalf("unexpected DB call counts for dryRun: findBatch=%d emailExists=%d batchProv=%d singleProv=%d getByID=%d",
+			store.findExistingEmailsCalls, store.emailExistsCalls, store.provisionBatchCalls, store.provisionSingleCalls, store.getStaffByIDCalls)
+	}
+
+	// 2. 200-row formal import must execute 1 batch email lookup + 1 batch provision tx, 0 GetStaffMemberByID.
+	commitRes, err := svc.BatchImportTeachersCSV(context.Background(), admin, csv200, false, "")
+	if err != nil {
+		t.Fatalf("commit 200 rows failed: %v", err)
+	}
+	if commitRes.TotalRows != 200 || commitRes.CreatedCount != 200 || commitRes.ValidCount != 200 || !commitRes.MailQueued {
+		t.Fatalf("unexpected commit summary: total=%d created=%d valid=%d mailQueued=%v",
+			commitRes.TotalRows, commitRes.CreatedCount, commitRes.ValidCount, commitRes.MailQueued)
+	}
+	if store.findExistingEmailsCalls != 2 || store.emailExistsCalls != 0 || store.provisionBatchCalls != 1 || store.provisionSingleCalls != 0 || store.getStaffByIDCalls != 0 {
+		t.Fatalf("unexpected DB call counts after commit: findBatch=%d emailExists=%d batchProv=%d singleProv=%d getByID=%d",
+			store.findExistingEmailsCalls, store.emailExistsCalls, store.provisionBatchCalls, store.provisionSingleCalls, store.getStaffByIDCalls)
+	}
+	for i, row := range commitRes.Rows {
+		if row.Status != "created" || row.StaffID == "" || row.ActivationURL == "" || !row.MailQueued {
+			t.Fatalf("row %d missing created fields: %+v", i, row)
+		}
+		_ = extractTokenFromFragmentURL(t, row.ActivationURL)
+	}
+
+	// Audit log recorded immediately.
+	if len(auditStore.entries) != 1 || auditStore.entries[0].Action != "staff.batch_import" {
+		t.Fatalf("expected 1 staff.batch_import audit log, got %+v", auditStore.entries)
+	}
+
+	// Drain worker pool and verify all 200 activation emails were delivered asynchronously.
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer drainCancel()
+	if err := svc.Shutdown(drainCtx); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+	mailer.mu.Lock()
+	sentLen := len(mailer.sent)
+	mailer.mu.Unlock()
+	if sentLen != 200 {
+		t.Fatalf("expected 200 async emails sent after Shutdown, got %d", sentLen)
+	}
+}
+
+func TestStaffService_BatchImportAsyncMail_BoundedConcurrencyAndContextDetached(t *testing.T) {
+	store := newFakeStaffStore()
+	store.schools["sch_conc"] = &repository.SchoolRecord{ID: "sch_conc", Name: "博雅中学", Code: "BOYA"}
+	admin := &auth.AuthUser{ID: "adm_1", SchoolID: "sch_conc", Role: "admin"}
+
+	const maxWorkers = 6
+	mailer := &instrumentedStaffMailer{
+		configured: true,
+		delay:      5 * time.Millisecond,
+	}
+	svc := NewStaffService(store, store, mailer, "", "https://campus.example.edu")
+	svc.SetBatchMailPoolConfig(maxWorkers, 512, 5*time.Second)
+
+	reqCtx, reqCancel := context.WithCancel(context.Background())
+	res, err := svc.BatchImportTeachersCSV(reqCtx, admin, buildTeachersCSV(200), false, "")
+	if err != nil {
+		reqCancel()
+		t.Fatalf("BatchImportTeachersCSV failed: %v", err)
+	}
+	// Immediately cancel HTTP request context to prove background workers use context.WithoutCancel.
+	reqCancel()
+
+	if res.CreatedCount != 200 || !res.MailQueued {
+		t.Fatalf("unexpected result: created=%d mailQueued=%v", res.CreatedCount, res.MailQueued)
+	}
+
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer drainCancel()
+	if err := svc.Shutdown(drainCtx); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+
+	if got := mailer.sentCount.Load(); got != 200 {
+		t.Fatalf("expected all 200 emails delivered despite request ctx cancel, got %d (ctxCanceled=%d)", got, mailer.ctxCanceledErr.Load())
+	}
+	if peak := mailer.peakActive.Load(); peak > maxWorkers || peak < 1 {
+		t.Fatalf("expected peak concurrent Mailer.Send in [1, %d], got %d", maxWorkers, peak)
+	}
+}
+
+func TestStaffService_BatchImportAsyncMail_SlowAndFailingMailerDoesNotBlock(t *testing.T) {
+	store := newFakeStaffStore()
+	store.schools["sch_slow"] = &repository.SchoolRecord{ID: "sch_slow", Name: "启明中学", Code: "QIMING"}
+	admin := &auth.AuthUser{ID: "adm_1", SchoolID: "sch_slow", Role: "admin"}
+
+	mailer := &instrumentedStaffMailer{
+		configured: true,
+		delay:      2 * time.Second,
+		sendErr:    context.DeadlineExceeded,
+	}
+	svc := NewStaffService(store, store, mailer, "", "https://campus.example.edu")
+	svc.SetBatchMailPoolConfig(5, 256, 50*time.Millisecond)
+
+	start := time.Now()
+	res, err := svc.BatchImportTeachersCSV(context.Background(), admin, buildTeachersCSV(200), false, "")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("BatchImportTeachersCSV failed: %v", err)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("expected non-blocking return well under 2s, took %v", elapsed)
+	}
+	if res.CreatedCount != 200 || !res.MailQueued {
+		t.Fatalf("expected 200 created with mailQueued=true, got created=%d mailQueued=%v", res.CreatedCount, res.MailQueued)
+	}
+	for i, row := range res.Rows {
+		if row.ActivationURL == "" || row.StaffID == "" {
+			t.Fatalf("row %d missing activationUrl/staffId: %+v", i, row)
+		}
+	}
+
+	// Shutdown with a tight timeout should return context.DeadlineExceeded without hanging.
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer shortCancel()
+	if err := svc.Shutdown(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected Shutdown to respect short context deadline, got %v", err)
+	}
+}
+
+func TestStaffService_BatchImport_ConcurrentEmailConflictAtomicRollback(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{name: "ErrBatchEmailConflict", err: repository.ErrBatchEmailConflict},
+		{name: "PgError23505", err: &pgconn.PgError{Code: "23505", Message: "duplicate key value violates unique constraint \"users_email_key\""}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeStaffStore()
+			store.schools["sch_conflict"] = &repository.SchoolRecord{ID: "sch_conflict", Name: "立德中学", Code: "LIDE"}
+			store.batchProvisionErr = tc.err
+			mailer := &fakeStaffMailer{configured: true}
+			admin := &auth.AuthUser{ID: "adm_1", SchoolID: "sch_conflict", Role: "admin"}
+
+			svc := NewStaffService(store, store, mailer, "", "https://campus.example.edu")
+			_, err := svc.BatchImportTeachersCSV(context.Background(), admin, buildTeachersCSV(10), false, "")
+			assertStaffAPIErrorCode(t, err, "EMAIL_EXISTS")
+			if len(store.users) != 0 {
+				t.Fatalf("expected atomic rollback with 0 persisted users, got %d", len(store.users))
+			}
+			if len(mailer.sent) != 0 {
+				t.Fatalf("expected 0 emails dispatched on failed batch tx, got %d", len(mailer.sent))
+			}
+		})
+	}
+}
+
+func TestStaffService_BatchImport_ValidationAndMaxLimitRegressions(t *testing.T) {
+	store := newFakeStaffStore()
+	store.schools["sch_reg"] = &repository.SchoolRecord{ID: "sch_reg", Name: "求实中学", Code: "QIUSHI"}
+	store.users["u_exist"] = &fakeStaffUser{
+		summary: repository.StaffMemberSummary{ID: "u_exist", SchoolID: "sch_reg", Email: "existing@qiushi.edu", Role: "teacher", Status: "active"},
+	}
+	admin := &auth.AuthUser{ID: "adm_1", SchoolID: "sch_reg", Role: "admin"}
+	svc := NewStaffService(store, store, &fakeStaffMailer{configured: false}, "", "https://campus.example.edu")
+
+	// >200 rows rejected
+	_, err := svc.BatchImportTeachersCSV(context.Background(), admin, buildTeachersCSV(201), false, "")
+	assertStaffAPIErrorCode(t, err, "VALIDATION_ERROR")
+
+	// Mixed valid, missing name, invalid email, invalid phone, duplicate in CSV, existing in DB.
+	mixedCSV := "姓名,邮箱,手机号\n" +
+		",missing@qiushi.edu,13800138000\n" +
+		"坏邮箱,not-email,13800138001\n" +
+		"坏手机,badphone@qiushi.edu,abc\n" +
+		"已有老师,EXISTING@qiushi.edu,13800138002\n" +
+		"正常老师,ok@qiushi.edu,13800138003\n" +
+		"重复老师,OK@qiushi.edu,13800138004\n"
+
+	res, err := svc.BatchImportTeachersCSV(context.Background(), admin, mixedCSV, false, "")
+	if err != nil {
+		t.Fatalf("mixed CSV import failed: %v", err)
+	}
+	if res.TotalRows != 6 || res.InvalidCount != 3 || res.DuplicateCount != 2 || res.CreatedCount != 1 || res.MailQueued {
+		t.Fatalf("unexpected mixed import summary: %+v", res)
+	}
+	wantReasons := []string{"MISSING_NAME", "INVALID_EMAIL", "INVALID_PHONE", "EMAIL_EXISTS", "", "DUPLICATE_IN_CSV"}
+	for i, want := range wantReasons {
+		if res.Rows[i].Reason != want {
+			t.Fatalf("row %d reason = %q, want %q (row=%+v)", i, res.Rows[i].Reason, want, res.Rows[i])
+		}
 	}
 }

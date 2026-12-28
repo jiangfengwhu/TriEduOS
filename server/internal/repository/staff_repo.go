@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 )
@@ -23,6 +24,7 @@ var (
 	ErrHandoverSuccessorRequired   = errors.New("handover successor is required")
 	ErrInvalidHandoverSuccessor    = errors.New("invalid handover successor")
 	ErrLastActiveAdminProtected    = errors.New("cannot remove or deactivate the last active admin")
+	ErrBatchEmailConflict          = errors.New("one or more emails already exist")
 )
 
 const schoolBootstrapAdvisoryLockKey int64 = 701948271
@@ -223,6 +225,59 @@ func (r *StaffRepository) EmailExists(ctx context.Context, lowerEmail string) (b
 		strings.ToLower(strings.TrimSpace(lowerEmail)),
 	).Scan(&exists)
 	return exists, err
+}
+
+// FindExistingEmails checks a batch of emails against users in a single query
+// and returns a map of normalized (lowercased, trimmed) emails that already exist.
+func (r *StaffRepository) FindExistingEmails(ctx context.Context, emails []string) (map[string]bool, error) {
+	normalized := normalizeUniqueEmails(emails)
+	existing := make(map[string]bool)
+	if len(normalized) == 0 {
+		return existing, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT LOWER(email) FROM users WHERE LOWER(email) = ANY($1::text[])`,
+		normalized,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var email string
+		if err := rows.Scan(&email); err != nil {
+			return nil, err
+		}
+		existing[strings.ToLower(strings.TrimSpace(email))] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return existing, nil
+}
+
+func normalizeUniqueEmails(emails []string) []string {
+	if len(emails) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(emails))
+	seen := make(map[string]struct{}, len(emails))
+	for _, raw := range emails {
+		e := strings.ToLower(strings.TrimSpace(raw))
+		if e == "" {
+			continue
+		}
+		if _, dup := seen[e]; dup {
+			continue
+		}
+		seen[e] = struct{}{}
+		out = append(out, e)
+	}
+	return out
 }
 
 func (r *StaffRepository) BootstrapSchoolWithAdmin(
@@ -524,6 +579,136 @@ func (r *StaffRepository) ProvisionTeacherWithInvite(
 		return nil, err
 	}
 	return r.GetStaffMemberByID(ctx, rec.SchoolID, rec.UserID)
+}
+
+// ProvisionTeachersBatchWithInvites inserts all teachers, their role profiles, and
+// activation tokens atomically inside a single PostgreSQL transaction using UNNEST.
+// Unlike ProvisionTeacherWithInvite, it does not perform post-commit GetStaffMemberByID lookups.
+func (r *StaffRepository) ProvisionTeachersBatchWithInvites(
+	ctx context.Context,
+	recs []StaffProvisionRecord,
+	now time.Time,
+) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+
+	n := len(recs)
+	userIDs := make([]string, n)
+	profileIDs := make([]string, n)
+	schoolIDs := make([]string, n)
+	emails := make([]string, n)
+	phones := make([]string, n)
+	displayNames := make([]string, n)
+	displayNamesEn := make([]string, n)
+	preferredLocales := make([]string, n)
+	employeeNos := make([]string, n)
+	subjectsJSONs := make([]string, n)
+	tokenIDs := make([]string, n)
+	tokenHashes := make([]string, n)
+	invitedBys := make([]string, n)
+	expiresAts := make([]time.Time, n)
+
+	for i, rec := range recs {
+		subjectsJSON, err := json.Marshal(nonNilStrings(rec.Subjects))
+		if err != nil {
+			subjectsJSON = []byte("[]")
+		}
+		userIDs[i] = rec.UserID
+		profileIDs[i] = rec.ProfileID
+		schoolIDs[i] = rec.SchoolID
+		emails[i] = rec.Email
+		phones[i] = strings.TrimSpace(rec.Phone)
+		displayNames[i] = rec.DisplayName
+		displayNamesEn[i] = rec.DisplayNameEn
+		preferredLocales[i] = rec.PreferredLocale
+		employeeNos[i] = strings.TrimSpace(rec.EmployeeNo)
+		subjectsJSONs[i] = string(subjectsJSON)
+		tokenIDs[i] = rec.TokenID
+		tokenHashes[i] = rec.TokenHash
+		invitedBys[i] = strings.TrimSpace(rec.InvitedBy)
+		expiresAts[i] = rec.ExpiresAt
+	}
+
+	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO users (id, school_id, email, phone, display_name, display_name_en, role, preferred_locale, status, created_at, updated_at)
+			 SELECT t.id, t.school_id, t.email, NULLIF(t.phone, ''), t.display_name, t.display_name_en, 'teacher', t.preferred_locale, 'unclaimed', $8, $8
+			 FROM UNNEST(
+				$1::text[],
+				$2::text[],
+				$3::text[],
+				$4::text[],
+				$5::text[],
+				$6::text[],
+				$7::text[]
+			 ) AS t(id, school_id, email, phone, display_name, display_name_en, preferred_locale)`,
+			userIDs,
+			schoolIDs,
+			emails,
+			phones,
+			displayNames,
+			displayNamesEn,
+			preferredLocales,
+			now,
+		); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return fmt.Errorf("%w: %w", ErrBatchEmailConflict, err)
+			}
+			return err
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO role_profiles (id, school_id, user_id, role, employee_no, subjects_json, created_at)
+			 SELECT t.id, t.school_id, t.user_id, 'teacher', NULLIF(t.employee_no, ''), t.subjects_json, $6
+			 FROM UNNEST(
+				$1::text[],
+				$2::text[],
+				$3::text[],
+				$4::text[],
+				$5::text[]
+			 ) AS t(id, school_id, user_id, employee_no, subjects_json)`,
+			profileIDs,
+			schoolIDs,
+			userIDs,
+			employeeNos,
+			subjectsJSONs,
+			now,
+		); err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO teacher_activation_tokens (id, school_id, user_id, token_hash, invited_by, expires_at, created_at)
+			 SELECT t.id, t.school_id, t.user_id, t.token_hash, NULLIF(t.invited_by, ''), t.expires_at, $7
+			 FROM UNNEST(
+				$1::text[],
+				$2::text[],
+				$3::text[],
+				$4::text[],
+				$5::text[],
+				$6::timestamptz[]
+			 ) AS t(id, school_id, user_id, token_hash, invited_by, expires_at)`,
+			tokenIDs,
+			schoolIDs,
+			userIDs,
+			tokenHashes,
+			invitedBys,
+			expiresAts,
+			now,
+		); err != nil {
+			return err
+		}
+		return nil
+	})
+	return err
 }
 
 func (r *StaffRepository) ReissueTeacherActivationToken(
