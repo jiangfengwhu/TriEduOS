@@ -318,17 +318,23 @@ func searchTextbookCurriculumTool() *ToolDefinition {
 				ctxLabel = "已加载"
 				ctxSuffix = "，并已加载教材课标上下文"
 			}
+			uiArt := BuildTextbookCurriculumSearchPayload(bindings, chapterContext, execCtx.User.Role, strArg(args, "classId"), tbID, chID)
 			return ToolHandlerResult{
-				CardType: "textbook",
-				Title:    "教材与课程标准检索",
-				Summary:  fmt.Sprintf("共找到 %d 条教材绑定记录%s。", total, ctxSuffix),
+				SchemaVersion: uiArt.SchemaVersion,
+				CardType:      "textbook",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         "教材与课程标准检索",
+				Summary:       fmt.Sprintf("共找到 %d 条教材绑定记录%s。", total, ctxSuffix),
 				Metrics: []ResultCardMetric{
 					{Label: "绑定教材数", Value: total},
 					{Label: "章节上下文", Value: ctxLabel},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
+				Items:         items,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"bindings":       bindings,
 					"chapterContext": chapterContext,
@@ -452,17 +458,23 @@ func searchCoursewareDocumentsTool() *ToolDefinition {
 			if aiContext != nil {
 				ctxSuffix = fmt.Sprintf("，已汇总 %d 份文档的 AI 上下文", aiIncludedCount)
 			}
+			uiArt := BuildCoursewareDocumentsSearchPayload(docs, aiContext, execCtx.User.Role, strArg(args, "textbookId"), argChapterID)
 			return ToolHandlerResult{
-				CardType: "courseware",
-				Title:    "课件与教材文档检索",
-				Summary:  fmt.Sprintf("共找到 %d 份可访问文档%s。", total, ctxSuffix),
+				SchemaVersion: uiArt.SchemaVersion,
+				CardType:      "courseware",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         "课件与教材文档检索",
+				Summary:       fmt.Sprintf("共找到 %d 份可访问文档%s。", total, ctxSuffix),
 				Metrics: []ResultCardMetric{
 					{Label: "可访问文档", Value: total},
 					{Label: "AI 上下文文档数", Value: aiIncludedCount},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
+				Items:         items,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"documents": docs,
 					"aiContext": aiContext,
@@ -585,10 +597,14 @@ func createAndSaveLessonPlanTool() *ToolDefinition {
 			if err != nil {
 				return ToolHandlerResult{}, err
 			}
+			uiArt := BuildLessonPlanCardPayload(saved, "saved")
 			return ToolHandlerResult{
-				CardType: "lesson_plan",
-				Title:    fmt.Sprintf("教案已保存：《%s》", saved.Topic),
-				Summary:  fmt.Sprintf("已保存 %s（%d 年级 · %d 分钟）教案《%s》到备课室。", saved.Subject, saved.GradeLevel, saved.DurationMinutes, saved.Topic),
+				SchemaVersion: uiArt.SchemaVersion,
+				CardType:      "lesson_plan",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         fmt.Sprintf("教案已保存：《%s》", saved.Topic),
+				Summary:       fmt.Sprintf("已保存 %s（%d 年级 · %d 分钟）教案《%s》到备课室。", saved.Subject, saved.GradeLevel, saved.DurationMinutes, saved.Topic),
 				Metrics: []ResultCardMetric{
 					{Label: "教案 ID", Value: saved.ID},
 					{Label: "课时时长", Value: saved.DurationMinutes, Unit: "分钟"},
@@ -601,7 +617,9 @@ func createAndSaveLessonPlanTool() *ToolDefinition {
 					Badge:    "已保存",
 					Meta:     map[string]any{"lessonPlanId": saved.ID, "classId": saved.ClassID},
 				}},
-				Data: map[string]any{"lessonPlan": saved},
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				Data:          map[string]any{"lessonPlan": saved},
 			}, nil
 		},
 	}
@@ -706,18 +724,24 @@ func getLessonPlanDetailTool() *ToolDefinition {
 				lp.Topic, lp.Subject, lp.GradeLevel, lp.DurationMinutes,
 				len(lp.Objectives), len(lp.TeachingFlow), len(lp.DifferentiatedExercises))
 
+			uiArt := BuildLessonPlanCardPayload(lp, "detail")
 			return ToolHandlerResult{
-				CardType: "lesson_plan",
-				Title:    fmt.Sprintf("教案详情：《%s》", lp.Topic),
-				Summary:  summary,
+				SchemaVersion: uiArt.SchemaVersion,
+				CardType:      "lesson_plan",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         fmt.Sprintf("教案详情：《%s》", lp.Topic),
+				Summary:       summary,
 				Metrics: []ResultCardMetric{
 					{Label: "学科", Value: lp.Subject},
 					{Label: "课时时长", Value: lp.DurationMinutes, Unit: "分钟"},
 					{Label: "教学目标", Value: len(lp.Objectives), Unit: "项"},
 					{Label: "教学环节", Value: len(lp.TeachingFlow), Unit: "步"},
 				},
-				Items: items,
-				Data:  map[string]any{"lessonPlan": lp},
+				Items:         items,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				Data:          map[string]any{"lessonPlan": lp},
 				Citations: []CitationItem{{
 					EntityType: "lesson_plan",
 					EntityID:   lp.ID,

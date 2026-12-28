@@ -1,9 +1,11 @@
 import { createContext, useContext, useState, type ComponentType } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   Award,
   BarChart3,
   BookMarked,
+  BookOpen,
   BookOpenCheck,
   CalendarClock,
   CalendarDays,
@@ -11,12 +13,19 @@ import {
   ClipboardCheck,
   Clock,
   ExternalLink,
+  FileText,
+  FolderSearch,
   GitBranch,
   GraduationCap,
   HeartHandshake,
   HelpCircle,
+  Info,
+  Layers,
+  ListChecks,
   Loader2,
+  MessageCircleQuestion,
   Sparkles,
+  Trash2,
   UserCheck,
 } from "lucide-react";
 import type {
@@ -24,6 +33,7 @@ import type {
   AgentResultCardAction,
   AgentResultCardFollowUpChip,
   AgentResultCardMetric,
+  WorkspaceRole,
 } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -73,6 +83,13 @@ export const REGISTERED_UI_COMPONENTS = [
   "behavior_praise",
   "timetable_overrides",
   "subject_tool",
+  "lesson_plan_card",
+  "textbook_courseware_search",
+  "class_assignment_list",
+  "class_mistakes_cluster",
+  "student_learning_hub",
+  "socratic_mistake_tutor",
+  "recycle_bin_manager",
 ] as const;
 
 export type RegisteredUIComponentName = (typeof REGISTERED_UI_COMPONENTS)[number];
@@ -140,6 +157,7 @@ export interface AgentCardRendererProps {
   followUps: AgentResultCardFollowUpChip[];
   invokingActionId?: string | null;
   cardActionStates?: CardActionStatesMap;
+  role?: WorkspaceRole;
   onFollowUp?: (prompt: string) => void;
   onCardAction?: (
     card: AgentResultCard,
@@ -523,13 +541,123 @@ function TimetableConflictPreviewCard(props: AgentCardRendererProps) {
 
 // 2. knowledge_graph_mini
 function KnowledgeGraphMiniCard(props: AgentCardRendererProps) {
-  const { card, cardId, title, summary, sources, actions, followUps, invokingActionId, onCardAction, onFollowUp } =
-    props;
+  const {
+    card,
+    cardId,
+    title,
+    summary,
+    sources,
+    actions,
+    followUps,
+    invokingActionId,
+    cardActionStates,
+    role,
+    onCardAction,
+    onFollowUp,
+  } = props;
   const payload = asRecord(card.uiPayload);
   const summaryRec = asRecord(payload.summary);
   const nodes = asArray(payload.nodes);
   const edges = asArray(payload.edges);
+  const weakPrereqMap = asRecord(payload.weakPrerequisites);
   const studentName = strVal(payload, "studentName");
+  const subjectCode = strVal(payload, "subjectCode");
+  const effectiveRole = (strVal(payload, "userRole") || role || "").toLowerCase();
+  const isStudent = effectiveRole === "student";
+
+  // Build quick node lookup by id
+  const nodeById = new Map<string, Record<string, unknown>>();
+  for (const n of nodes) {
+    const id = strVal(n, "id");
+    if (id) nodeById.set(id, n);
+  }
+
+  // Build incoming prerequisite map from edges + weakPrerequisites
+  const incomingPrereqs = new Map<string, string[]>();
+  const outgoingTargets = new Map<string, string[]>();
+  for (const e of edges) {
+    const src = strVal(e, "sourceNodeId");
+    const dst = strVal(e, "targetNodeId");
+    if (!src || !dst) continue;
+    const prevIn = incomingPrereqs.get(dst) ?? [];
+    if (!prevIn.includes(src)) prevIn.push(src);
+    incomingPrereqs.set(dst, prevIn);
+    const prevOut = outgoingTargets.get(src) ?? [];
+    if (!prevOut.includes(dst)) prevOut.push(dst);
+    outgoingTargets.set(src, prevOut);
+  }
+
+  // Default selected node: first weak node (or first node overall)
+  const defaultSelectedId = (() => {
+    const weakNode = nodes.find((n) => strVal(n, "masteryBand") === "weak");
+    return strVal(weakNode ?? nodes[0] ?? {}, "id");
+  })();
+  const [selectedNodeId, setSelectedNodeId] = useState<string>(defaultSelectedId);
+  const selectedNode =
+    (selectedNodeId ? nodeById.get(selectedNodeId) : undefined) ?? nodes[0] ?? null;
+  const activeNodeId = selectedNode ? strVal(selectedNode, "id") : "";
+
+  // Collect direct prerequisite IDs for the active node (from weakPrerequisites + incoming edges)
+  const activePrereqIds = (() => {
+    if (!activeNodeId) return [] as string[];
+    const set = new Set<string>();
+    const wp = weakPrereqMap[activeNodeId];
+    if (Array.isArray(wp)) {
+      for (const item of wp) {
+        if (typeof item === "string" && item.trim()) set.add(item.trim());
+      }
+    }
+    for (const src of incomingPrereqs.get(activeNodeId) ?? []) {
+      set.add(src);
+    }
+    return Array.from(set);
+  })();
+  const activePrereqSet = new Set(activePrereqIds);
+
+  // Build an ordered prerequisite chain (topological order of nodes participating in edges)
+  const orderedChainNodes: Record<string, unknown>[] = (() => {
+    if (edges.length === 0) return [];
+    const participating = new Set<string>();
+    for (const e of edges) {
+      const s = strVal(e, "sourceNodeId");
+      const d = strVal(e, "targetNodeId");
+      if (s && nodeById.has(s)) participating.add(s);
+      if (d && nodeById.has(d)) participating.add(d);
+    }
+    const inDegree = new Map<string, number>();
+    for (const id of participating) inDegree.set(id, 0);
+    for (const e of edges) {
+      const s = strVal(e, "sourceNodeId");
+      const d = strVal(e, "targetNodeId");
+      if (participating.has(s) && participating.has(d)) {
+        inDegree.set(d, (inDegree.get(d) ?? 0) + 1);
+      }
+    }
+    const queue = Array.from(participating).filter((id) => (inDegree.get(id) ?? 0) === 0);
+    const orderedIds: string[] = [];
+    const visited = new Set<string>();
+    while (queue.length > 0 && orderedIds.length < 6) {
+      const cur = queue.shift()!;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      orderedIds.push(cur);
+      for (const nxt of outgoingTargets.get(cur) ?? []) {
+        if (!participating.has(nxt)) continue;
+        const deg = (inDegree.get(nxt) ?? 1) - 1;
+        inDegree.set(nxt, deg);
+        if (deg <= 0 && !visited.has(nxt)) queue.push(nxt);
+      }
+    }
+    for (const id of participating) {
+      if (!visited.has(id) && orderedIds.length < 6) orderedIds.push(id);
+    }
+    return orderedIds
+      .map((id) => nodeById.get(id))
+      .filter((n): n is Record<string, unknown> => Boolean(n));
+  })();
+
+  const chainIdSet = new Set(orderedChainNodes.map((n) => strVal(n, "id")));
+  const remainingNodes = nodes.filter((n) => !chainIdSet.has(strVal(n, "id"))).slice(0, 6);
 
   const computedMetrics: AgentResultCardMetric[] =
     props.metrics.length > 0
@@ -540,6 +668,56 @@ function KnowledgeGraphMiniCard(props: AgentCardRendererProps) {
           { label: "薄弱项", value: numVal(summaryRec, "weakCount") },
           { label: "平均掌握度", value: `${Math.round(numVal(summaryRec, "avgPKnow") * 100)}%` },
         ];
+
+  const selectedName = selectedNode ? strVal(selectedNode, "nameZh", "未命名知识点") : "";
+  const selectedSubject = selectedNode ? strVal(selectedNode, "subjectZh") || subjectCode : subjectCode;
+  const selectedPKnow = selectedNode ? Math.round(numVal(selectedNode, "pKnow") * 100) : 0;
+  const selectedBand = selectedNode ? strVal(selectedNode, "masteryBand", "weak") : "weak";
+  const selectedMistakes = selectedNode ? numVal(selectedNode, "mistakeCount") : 0;
+
+  const drillDownActions: AgentResultCardAction[] = selectedNode
+    ? isStudent
+      ? [
+          {
+            id: `kg-drill-practice-${activeNodeId || "node"}`,
+            label: `一键练题：${selectedName}`,
+            kind: "invoke_tool",
+            variant: "primary",
+            payload: {
+              toolName: "generate_weak_point_practice",
+              args: {
+                subject: selectedSubject || "综合",
+                knowledgePoint: selectedName,
+                questionCount: 3,
+              },
+            },
+          },
+          {
+            id: `kg-drill-tutor-${activeNodeId || "node"}`,
+            label: "苏格拉底辅导",
+            kind: "invoke_tool",
+            variant: "secondary",
+            payload: {
+              toolName: "start_or_resume_socratic_tutor",
+              args: {
+                subject: selectedSubject || "综合",
+                knowledgePoint: selectedName,
+              },
+            },
+          },
+        ]
+      : [
+          {
+            id: `kg-drill-advice-${activeNodeId || "node"}`,
+            label: `获取补弱建议：${selectedName}`,
+            kind: "prompt",
+            variant: "secondary",
+            payload: {
+              prompt: `请结合${studentName || "该学生"}在「${selectedName}」（当前掌握度 ${selectedPKnow}%）及其前置薄弱依赖上的表现，给出针对性的复习与辅导建议。`,
+            },
+          },
+        ]
+    : [];
 
   return (
     <Paper
@@ -557,7 +735,9 @@ function KnowledgeGraphMiniCard(props: AgentCardRendererProps) {
           {summary ? (
             <p className="text-sm text-ink-soft">{summary}</p>
           ) : studentName ? (
-            <p className="text-sm text-ink-soft">{studentName} 的知识点掌握与先修依赖迷你图谱</p>
+            <p className="text-sm text-ink-soft">
+              {studentName} 的知识点掌握与先修依赖迷你图谱
+            </p>
           ) : null}
         </div>
         <Stamp text="GRAPH" shape="rect" ink="ink-you" w={76} h={26} tilt={-2} seed={`stamp-kg-${cardId}`} />
@@ -566,42 +746,211 @@ function KnowledgeGraphMiniCard(props: AgentCardRendererProps) {
       <CardMetricsGrid cardId={cardId} metrics={computedMetrics} />
 
       {nodes.length > 0 ? (
-        <div className="space-y-2">
-          {nodes.slice(0, 8).map((node, idx) => {
-            const pKnow = Math.round(numVal(node, "pKnow") * 100);
-            const band = strVal(node, "masteryBand", "weak");
-            return (
-              <div
-                key={strVal(node, "id", `kg-node-${idx}`)}
-                className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                  <span className="font-medium text-ink">
-                    {strVal(node, "nameZh", "未命名知识点")}
-                    {strVal(node, "subjectZh") ? (
-                      <span className="ml-1.5 text-xs text-ink-muted">· {strVal(node, "subjectZh")}</span>
-                    ) : null}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <Badge variant={band === "weak" ? "destructive" : band === "mastered" ? "default" : "secondary"}>
-                      {band === "weak" ? "薄弱" : band === "mastered" ? "已掌握" : "巩固中"} {pKnow}%
-                    </Badge>
-                  </div>
-                </div>
-                <Progress
-                  value={pKnow}
-                  size="sm"
-                  tone={band === "weak" ? "hi" : band === "mastered" ? "green" : "marker"}
-                  aria-label={`${strVal(node, "nameZh")} 掌握度`}
-                />
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+          {/* 左侧：先修依赖拓扑链路与可点击节点 */}
+          <div className="flex flex-col justify-between gap-3 rounded-sm border border-line-soft bg-paper-shade/35 p-3 lg:col-span-7">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between text-xs text-ink-muted">
+                <span className="font-medium">先修依赖链路（点击节点下钻）</span>
+                {edges.length > 0 ? <span>由浅入深 →</span> : null}
               </div>
-            );
-          })}
-        </div>
-      ) : null}
 
-      {edges.length > 0 ? (
-        <p className="text-xs text-ink-muted">已识别 {edges.length} 条先修知识依赖链路，建议优先补齐前置薄弱节点。</p>
+              {orderedChainNodes.length > 0 ? (
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-kg-dependency-chain="true"
+                >
+                  {orderedChainNodes.map((node, idx) => {
+                    const nid = strVal(node, "id", `chain-${idx}`);
+                    const pKnow = Math.round(numVal(node, "pKnow") * 100);
+                    const band = strVal(node, "masteryBand", "weak");
+                    const isSelected = nid === activeNodeId;
+                    const isPrereq = activePrereqSet.has(nid);
+                    return (
+                      <div key={nid} className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedNodeId(nid)}
+                          data-kg-node-id={nid}
+                          data-kg-selected={isSelected ? "true" : "false"}
+                          data-kg-prereq-highlight={isPrereq ? "true" : "false"}
+                          className={`min-w-[112px] rounded-sm border px-2.5 py-2 text-left transition-colors ${
+                            isSelected
+                              ? "border-2 border-ink-you bg-paper shadow-xs ring-2 ring-ink-you/15"
+                              : isPrereq
+                                ? "border-dashed border-hi bg-hi/5 hover:border-ink-you"
+                                : "border-line-soft bg-paper/80 hover:border-ink-you/60"
+                          }`}
+                        >
+                          <div className="truncate text-xs font-semibold text-ink">
+                            {strVal(node, "nameZh", "未命名知识点")}
+                          </div>
+                          <div className="mt-1 flex items-center gap-1">
+                            <Badge
+                              variant={
+                                band === "weak"
+                                  ? "destructive"
+                                  : band === "mastered"
+                                    ? "default"
+                                    : "secondary"
+                              }
+                              className="px-1.5 py-0 text-xs"
+                            >
+                              {pKnow}% {band === "weak" ? "薄弱" : band === "mastered" ? "已掌握" : "巩固中"}
+                            </Badge>
+                            {isPrereq ? (
+                              <span className="rounded-xs bg-hi/40 px-1 text-xs font-semibold text-ink">
+                                前置
+                              </span>
+                            ) : null}
+                          </div>
+                        </button>
+                        {idx < orderedChainNodes.length - 1 ? (
+                          <ArrowRight className="size-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {remainingNodes.length > 0 ? (
+                <div className="space-y-1.5">
+                  {orderedChainNodes.length > 0 ? (
+                    <p className="text-xs text-ink-muted">其他知识点（点击切换诊断）</p>
+                  ) : null}
+                  {remainingNodes.map((node, idx) => {
+                    const nid = strVal(node, "id", `kg-node-${idx}`);
+                    const pKnow = Math.round(numVal(node, "pKnow") * 100);
+                    const band = strVal(node, "masteryBand", "weak");
+                    const isSelected = nid === activeNodeId;
+                    const isPrereq = activePrereqSet.has(nid);
+                    return (
+                      <button
+                        key={nid}
+                        type="button"
+                        onClick={() => setSelectedNodeId(nid)}
+                        data-kg-node-id={nid}
+                        data-kg-selected={isSelected ? "true" : "false"}
+                        data-kg-prereq-highlight={isPrereq ? "true" : "false"}
+                        className={`w-full space-y-1 rounded-sm border px-3 py-2 text-left transition-colors ${
+                          isSelected
+                            ? "border-2 border-ink-you bg-paper ring-2 ring-ink-you/15"
+                            : isPrereq
+                              ? "border-dashed border-hi bg-hi/5"
+                              : "border-line-soft bg-paper/70 hover:border-ink-you/60"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                          <span className="font-medium text-ink">
+                            {strVal(node, "nameZh", "未命名知识点")}
+                            {strVal(node, "subjectZh") ? (
+                              <span className="ml-1.5 text-xs text-ink-muted">
+                                · {strVal(node, "subjectZh")}
+                              </span>
+                            ) : null}
+                          </span>
+                          <Badge
+                            variant={
+                              band === "weak"
+                                ? "destructive"
+                                : band === "mastered"
+                                  ? "default"
+                                  : "secondary"
+                            }
+                          >
+                            {band === "weak" ? "薄弱" : band === "mastered" ? "已掌握" : "巩固中"} {pKnow}%
+                          </Badge>
+                        </div>
+                        <Progress
+                          value={pKnow}
+                          size="sm"
+                          tone={band === "weak" ? "hi" : band === "mastered" ? "green" : "marker"}
+                          aria-label={`${strVal(node, "nameZh")} 掌握度`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+
+            {edges.length > 0 ? (
+              <p className="flex items-center gap-1.5 text-xs text-ink-muted">
+                <Info className="size-3.5 shrink-0 text-ink-you" />
+                <span>已识别 {edges.length} 条先修知识依赖链路，建议优先补齐前置薄弱节点。</span>
+              </p>
+            ) : null}
+          </div>
+
+          {/* 右侧：选中节点下钻诊断抽屉 */}
+          {selectedNode ? (
+            <div
+              className="flex flex-col justify-between gap-3 rounded-sm border border-line-soft bg-paper p-3 lg:col-span-5"
+              data-kg-drilldown="true"
+            >
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <h5 className="text-sm font-semibold text-ink">当前选中：{selectedName}</h5>
+                  <Badge variant={selectedMistakes > 0 ? "destructive" : "secondary"}>
+                    关联错题 {selectedMistakes} 道
+                  </Badge>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs text-ink-muted">
+                    <span>掌握度评估</span>
+                    <span className="font-medium text-ink">
+                      {selectedPKnow}%（{selectedBand === "weak" ? "薄弱" : selectedBand === "mastered" ? "已掌握" : "巩固中"}）
+                    </span>
+                  </div>
+                  <Progress
+                    value={selectedPKnow}
+                    size="sm"
+                    tone={selectedBand === "weak" ? "hi" : selectedBand === "mastered" ? "green" : "marker"}
+                    aria-label={`${selectedName} 掌握度`}
+                  />
+                </div>
+
+                <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-2.5 text-xs">
+                  <p className="mb-1 font-medium text-ink-muted">诊断溯源</p>
+                  {activePrereqIds.length > 0 ? (
+                    <p className="leading-relaxed text-ink">
+                      前置薄弱依赖：
+                      {activePrereqIds
+                        .map((pid) => {
+                          const pn = nodeById.get(pid);
+                          if (!pn) return pid;
+                          return `${strVal(pn, "nameZh", pid)} (${Math.round(numVal(pn, "pKnow") * 100)}%)`;
+                        })
+                        .join("、")}
+                    </p>
+                  ) : (
+                    <p className="leading-relaxed text-ink-soft">
+                      该节点暂无直接前置薄弱依赖，可围绕当前知识点开展专项巩固。
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {drillDownActions.length > 0 ? (
+                <div className="flex flex-col gap-1.5" data-kg-drilldown-actions="true">
+                  {drillDownActions.map((act) => (
+                    <CardActionButton
+                      key={act.id}
+                      card={card}
+                      cardId={cardId}
+                      action={act}
+                      invokingActionId={invokingActionId}
+                      cardActionStates={cardActionStates}
+                      onCardAction={onCardAction}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       ) : null}
 
       <CardActionsAndFollowUps
@@ -610,6 +959,7 @@ function KnowledgeGraphMiniCard(props: AgentCardRendererProps) {
         actions={actions}
         followUps={followUps}
         invokingActionId={invokingActionId}
+        cardActionStates={cardActionStates}
         onCardAction={onCardAction}
         onFollowUp={onFollowUp}
       />
@@ -1821,6 +2171,1040 @@ function SubjectToolGenUICard(props: AgentCardRendererProps) {
   );
 }
 
+// 14. lesson_plan_card
+function LessonPlanCard(props: AgentCardRendererProps) {
+  const {
+    card,
+    cardId,
+    title,
+    summary,
+    sources,
+    actions,
+    followUps,
+    invokingActionId,
+    cardActionStates,
+    onCardAction,
+    onFollowUp,
+  } = props;
+  const payload = asRecord(card.uiPayload);
+  const stageLabel = strVal(payload, "stageLabel", "初中");
+  const gradeLevel = numVal(payload, "gradeLevel");
+  const subject = strVal(payload, "subject", "学科");
+  const topic = strVal(payload, "topic", title);
+  const durationMinutes = numVal(payload, "durationMinutes", 45);
+  const objectives = asArray<string>(payload.objectives).filter((s) => typeof s === "string" && s.trim());
+  const keyPoints = asArray<string>(payload.keyPoints).filter((s) => typeof s === "string" && s.trim());
+  const difficultPoints = asArray<string>(payload.difficultPoints).filter((s) => typeof s === "string" && s.trim());
+  const teachingFlow = asArray(payload.teachingFlow);
+  const exercises = asArray(payload.differentiatedExercises);
+  const notes = strVal(payload, "notes");
+
+  const computedMetrics: AgentResultCardMetric[] =
+    props.metrics.length > 0
+      ? props.metrics
+      : [
+          { label: "学段/年级", value: gradeLevel > 0 ? `${stageLabel} · ${gradeLevel}年级` : stageLabel },
+          { label: "学科", value: subject },
+          { label: "课时时长", value: durationMinutes, unit: "分钟" },
+          { label: "教学环节", value: teachingFlow.length },
+        ];
+
+  return (
+    <Paper
+      stock="index-card"
+      seed={`genui-lp-${cardId}`}
+      className="space-y-3 p-4"
+      data-genui-component="lesson_plan_card"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <h4 className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+            <FileText className="size-4 text-green" />
+            <span>{title || `教案：《${topic}》`}</span>
+          </h4>
+          {summary ? (
+            <p className="text-sm text-ink-soft">{summary}</p>
+          ) : (
+            <p className="text-xs text-ink-muted">
+              {stageLabel} · {gradeLevel > 0 ? `${gradeLevel} 年级 · ` : ""}
+              {subject} · {durationMinutes} 分钟
+            </p>
+          )}
+        </div>
+        <Stamp text="LESSON" shape="rect" ink="green" w={82} h={26} tilt={-2} seed={`stamp-lp-${cardId}`} />
+      </div>
+
+      <CardMetricsGrid cardId={cardId} metrics={computedMetrics} />
+
+      {objectives.length > 0 ? (
+        <div className="rounded-sm border border-line-soft bg-paper-shade/30 p-3 text-sm">
+          <p className="mb-1.5 text-xs font-semibold text-ink-muted">教学目标（{objectives.length}）</p>
+          <ul className="space-y-1 text-xs leading-relaxed text-ink">
+            {objectives.map((obj, idx) => (
+              <li key={`${cardId}-obj-${idx}`} className="flex items-start gap-1.5">
+                <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-green" />
+                <span>{obj}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {keyPoints.length > 0 || difficultPoints.length > 0 ? (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {keyPoints.length > 0 ? (
+            <div className="rounded-sm border border-line-soft bg-paper-shade/25 p-2.5 text-xs">
+              <p className="mb-1 font-semibold text-ink-you">教学重点</p>
+              <div className="flex flex-wrap gap-1">
+                {keyPoints.map((kp, i) => (
+                  <Badge key={`${cardId}-kp-${i}`} variant="secondary">
+                    {kp}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {difficultPoints.length > 0 ? (
+            <div className="rounded-sm border border-line-soft bg-paper-shade/25 p-2.5 text-xs">
+              <p className="mb-1 font-semibold text-hi">教学难点</p>
+              <div className="flex flex-wrap gap-1">
+                {difficultPoints.map((dp, i) => (
+                  <Badge key={`${cardId}-dp-${i}`} variant="destructive">
+                    {dp}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {teachingFlow.length > 0 ? (
+        <div className="space-y-1.5">
+          <p className="text-xs font-semibold text-ink-muted">教学环节时间轴</p>
+          <div className="space-y-1.5 border-l-2 border-line-soft pl-3">
+            {teachingFlow.map((step, idx) => {
+              const mins = numVal(step, "durationMinutes");
+              return (
+                <div
+                  key={`${cardId}-flow-${idx}`}
+                  className="rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-semibold text-ink">
+                      {idx + 1}. {strVal(step, "title", `环节 ${idx + 1}`)}
+                    </span>
+                    {mins > 0 ? <Badge variant="outline">{mins} 分钟</Badge> : null}
+                  </div>
+                  {strVal(step, "activity") ? (
+                    <p className="mt-0.5 text-ink-soft">{strVal(step, "activity")}</p>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {exercises.length > 0 ? (
+        <div className="space-y-1.5">
+          <p className="text-xs font-semibold text-ink-muted">分层练习设计（{exercises.length}）</p>
+          <div className="space-y-1.5">
+            {exercises.map((ex, idx) => (
+              <div
+                key={`${cardId}-ex-${idx}`}
+                className="flex items-start gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-2.5 py-1.5 text-xs"
+              >
+                <Badge variant="outline" className="shrink-0">
+                  {strVal(ex, "level", "分层")}
+                </Badge>
+                <span className="text-ink">{strVal(ex, "prompt")}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {notes ? (
+        <Callout direction="left" tone="marker" arrow={false} seed={`callout-lp-${cardId}`}>
+          <span className="font-medium">板书与反思备注：</span>
+          {notes}
+        </Callout>
+      ) : null}
+
+      <CardActionsAndFollowUps
+        card={card}
+        cardId={cardId}
+        actions={actions}
+        followUps={followUps}
+        invokingActionId={invokingActionId}
+        cardActionStates={cardActionStates}
+        onCardAction={onCardAction}
+        onFollowUp={onFollowUp}
+      />
+      <CardSourcesFooter cardId={cardId} sources={sources} />
+    </Paper>
+  );
+}
+
+// 15. textbook_courseware_search
+function TextbookCoursewareSearchCard(props: AgentCardRendererProps) {
+  const {
+    card,
+    cardId,
+    title,
+    summary,
+    sources,
+    actions,
+    followUps,
+    invokingActionId,
+    cardActionStates,
+    onCardAction,
+    onFollowUp,
+  } = props;
+  const payload = asRecord(card.uiPayload);
+  const mode = strVal(payload, "mode", "textbook");
+  const bindings = asArray(payload.bindings);
+  const documents = asArray(payload.documents);
+  const chapterContext = asRecord(payload.chapterContext);
+  const chapters = asArray(chapterContext.chapters);
+  const aiExcerpt = strVal(payload, "aiExcerpt");
+
+  return (
+    <Paper
+      stock="index-card"
+      seed={`genui-tb-${cardId}`}
+      className="space-y-3 p-4"
+      data-genui-component="textbook_courseware_search"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <h4 className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+            {mode === "courseware" ? (
+              <FolderSearch className="size-4 text-ink-you" />
+            ) : (
+              <BookOpen className="size-4 text-ink-you" />
+            )}
+            <span>{title}</span>
+          </h4>
+          {summary ? <p className="text-sm text-ink-soft">{summary}</p> : null}
+        </div>
+        <Stamp
+          text={mode === "courseware" ? "COURSEWARE" : "TEXTBOOK"}
+          shape="rect"
+          ink="ink-you"
+          w={96}
+          h={26}
+          tilt={-2}
+          seed={`stamp-tb-${cardId}`}
+        />
+      </div>
+
+      <CardMetricsGrid cardId={cardId} metrics={props.metrics} />
+
+      {bindings.length > 0 ? (
+        <div className="space-y-2">
+          <p className="text-xs font-semibold text-ink-muted">教材版本绑定（{bindings.length}）</p>
+          {bindings.map((b, idx) => {
+            const locateAct = parseSingleEmbeddedAction(b.locateAction);
+            const prepAct = parseSingleEmbeddedAction(b.prepAction);
+            return (
+              <div
+                key={strVal(b, "id", `tb-${idx}`)}
+                className="flex flex-wrap items-start justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-sm"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-ink">{strVal(b, "titleZh", "教材")}</span>
+                    {strVal(b, "subjectZh") ? <Badge variant="secondary">{strVal(b, "subjectZh")}</Badge> : null}
+                    {strVal(b, "semester") ? <Badge variant="outline">{strVal(b, "semester")}</Badge> : null}
+                  </div>
+                  <p className="text-xs text-ink-muted">
+                    {[strVal(b, "className"), strVal(b, "editionName")].filter(Boolean).join(" · ")}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {locateAct ? (
+                    <CardActionButton
+                      card={card}
+                      cardId={cardId}
+                      action={locateAct}
+                      invokingActionId={invokingActionId}
+                      cardActionStates={cardActionStates}
+                      onCardAction={onCardAction}
+                      compact
+                    />
+                  ) : null}
+                  {prepAct ? (
+                    <CardActionButton
+                      card={card}
+                      cardId={cardId}
+                      action={prepAct}
+                      invokingActionId={invokingActionId}
+                      cardActionStates={cardActionStates}
+                      onCardAction={onCardAction}
+                      compact
+                    />
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {strVal(chapterContext, "curriculumStandard") || chapters.length > 0 ? (
+        <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/25 p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-ink">
+              课标与章节要点：{strVal(chapterContext, "titleZh", "当前教材")}
+            </span>
+            {strVal(chapterContext, "editionName") ? (
+              <Badge variant="outline">{strVal(chapterContext, "editionName")}</Badge>
+            ) : null}
+          </div>
+          {strVal(chapterContext, "curriculumStandard") ? (
+            <p className="leading-relaxed text-ink-soft">{strVal(chapterContext, "curriculumStandard")}</p>
+          ) : null}
+          {chapters.length > 0 ? (
+            <div className="space-y-1 pt-1">
+              {chapters.map((ch, i) => (
+                <div key={strVal(ch, "id", `ch-${i}`)} className="rounded-sm bg-paper px-2.5 py-1.5">
+                  <span className="font-medium text-ink">{strVal(ch, "titleZh")}</span>
+                  {strVal(ch, "keyPoints") ? (
+                    <span className="ml-2 text-ink-muted">{strVal(ch, "keyPoints")}</span>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {documents.length > 0 ? (
+        <div className="space-y-2">
+          <p className="text-xs font-semibold text-ink-muted">命中课件与教材文档（{documents.length}）</p>
+          {documents.map((doc, idx) => {
+            const locateAct = parseSingleEmbeddedAction(doc.locateAction);
+            const prepAct = parseSingleEmbeddedAction(doc.prepAction);
+            return (
+              <div
+                key={strVal(doc, "id", `doc-${idx}`)}
+                className="space-y-1.5 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-sm"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-ink">{strVal(doc, "filename", "未命名文档")}</span>
+                      <Badge variant="outline">{strVal(doc, "sourceType", "courseware")}</Badge>
+                      <Badge variant="secondary">{numVal(doc, "wordCount")} 字</Badge>
+                    </div>
+                    {strVal(doc, "summaryText") ? (
+                      <p className="mt-1 text-xs leading-relaxed text-ink-soft">{strVal(doc, "summaryText")}</p>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {locateAct ? (
+                      <CardActionButton
+                        card={card}
+                        cardId={cardId}
+                        action={locateAct}
+                        invokingActionId={invokingActionId}
+                        cardActionStates={cardActionStates}
+                        onCardAction={onCardAction}
+                        compact
+                      />
+                    ) : null}
+                    {prepAct ? (
+                      <CardActionButton
+                        card={card}
+                        cardId={cardId}
+                        action={prepAct}
+                        invokingActionId={invokingActionId}
+                        cardActionStates={cardActionStates}
+                        onCardAction={onCardAction}
+                        compact
+                      />
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {aiExcerpt ? (
+        <Callout direction="left" tone="green" arrow={false} seed={`callout-cw-${cardId}`}>
+          <span className="font-medium">AI 上下文摘要：</span>
+          {aiExcerpt}
+        </Callout>
+      ) : null}
+
+      <CardActionsAndFollowUps
+        card={card}
+        cardId={cardId}
+        actions={actions}
+        followUps={followUps}
+        invokingActionId={invokingActionId}
+        cardActionStates={cardActionStates}
+        onCardAction={onCardAction}
+        onFollowUp={onFollowUp}
+      />
+      <CardSourcesFooter cardId={cardId} sources={sources} />
+    </Paper>
+  );
+}
+
+// 16. class_assignment_list
+function ClassAssignmentListCard(props: AgentCardRendererProps) {
+  const {
+    card,
+    cardId,
+    title,
+    summary,
+    sources,
+    actions,
+    followUps,
+    invokingActionId,
+    cardActionStates,
+    role,
+    onCardAction,
+    onFollowUp,
+  } = props;
+  const payload = asRecord(card.uiPayload);
+  const assignments = asArray(payload.assignments);
+  const effectiveRole = (strVal(payload, "userRole") || role || "").toLowerCase();
+  const isStudent = effectiveRole === "student";
+
+  const statusBadge = (status: string): { label: string; variant: "default" | "secondary" | "destructive" | "outline" } => {
+    switch (status.toLowerCase()) {
+      case "published":
+        return { label: "已发布", variant: "default" };
+      case "draft":
+        return { label: "草稿", variant: "outline" };
+      case "closed":
+        return { label: "已截止", variant: "secondary" };
+      case "submitted":
+        return { label: "已提交", variant: "secondary" };
+      case "graded":
+        return { label: "已批改", variant: "default" };
+      case "returned":
+        return { label: "待订正", variant: "destructive" };
+      case "pending":
+        return { label: "待完成", variant: "destructive" };
+      default:
+        return { label: status || "进行中", variant: "secondary" };
+    }
+  };
+
+  return (
+    <Paper
+      stock="index-card"
+      seed={`genui-asglist-${cardId}`}
+      className="space-y-3 p-4"
+      data-genui-component="class_assignment_list"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <h4 className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+            <ListChecks className="size-4 text-ink-you" />
+            <span>{title}</span>
+          </h4>
+          {summary ? <p className="text-sm text-ink-soft">{summary}</p> : null}
+        </div>
+        <Stamp text="HOMEWORK" shape="rect" ink="ink-you" w={92} h={26} tilt={-2} seed={`stamp-asgl-${cardId}`} />
+      </div>
+
+      <CardMetricsGrid cardId={cardId} metrics={props.metrics} />
+
+      {assignments.length > 0 ? (
+        <div className="space-y-2">
+          {assignments.map((asg, idx) => {
+            const itemActions = parseEmbeddedActions(asg.actions);
+            const rawStatus = isStudent
+              ? strVal(asg, "submissionStatus", strVal(asg, "status", "pending"))
+              : strVal(asg, "status", "published");
+            const badge = statusBadge(rawStatus);
+            const submitted = numVal(asg, "submittedCount");
+            const graded = numVal(asg, "gradedCount");
+            const totalStu = numVal(asg, "totalStudents");
+            const submitPct = totalStu > 0 ? Math.round((submitted / totalStu) * 100) : 0;
+            const maxScore = numVal(asg, "maxScore", 100);
+            const hasScore = asg.score !== null && asg.score !== undefined && asg.score !== "";
+
+            return (
+              <div
+                key={strVal(asg, "id", `asg-${idx}`)}
+                className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2.5 text-sm"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-ink">{strVal(asg, "titleZh", "未命名作业")}</span>
+                      <Badge variant={badge.variant}>{badge.label}</Badge>
+                      <Badge variant="outline">
+                        {strVal(asg, "assignmentType") === "quiz" ? "随堂测验" : "课后作业"}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-ink-muted">
+                      截止 {strVal(asg, "dueAt", "未设截止时间")} · 满分 {maxScore}
+                      {isStudent && hasScore ? ` · 得分 ${String(asg.score)}/${maxScore}` : ""}
+                    </p>
+                  </div>
+                  {itemActions.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {itemActions.map((act) => (
+                        <CardActionButton
+                          key={act.id}
+                          card={card}
+                          cardId={cardId}
+                          action={act}
+                          invokingActionId={invokingActionId}
+                          cardActionStates={cardActionStates}
+                          onCardAction={onCardAction}
+                          compact
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+                {!isStudent && totalStu > 0 ? (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs text-ink-muted">
+                      <span>
+                        已提交 {submitted}/{totalStu}（已批改 {graded}）
+                      </span>
+                      <span>{submitPct}%</span>
+                    </div>
+                    <Progress
+                      value={submitPct}
+                      size="sm"
+                      tone={submitPct >= 80 ? "green" : submitPct >= 50 ? "marker" : "hi"}
+                      aria-label={`${strVal(asg, "titleZh")} 提交进度`}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <CardActionsAndFollowUps
+        card={card}
+        cardId={cardId}
+        actions={actions}
+        followUps={followUps}
+        invokingActionId={invokingActionId}
+        cardActionStates={cardActionStates}
+        onCardAction={onCardAction}
+        onFollowUp={onFollowUp}
+      />
+      <CardSourcesFooter cardId={cardId} sources={sources} />
+    </Paper>
+  );
+}
+
+// 17. class_mistakes_cluster
+function ClassMistakesClusterCard(props: AgentCardRendererProps) {
+  const {
+    card,
+    cardId,
+    title,
+    summary,
+    sources,
+    actions,
+    followUps,
+    invokingActionId,
+    cardActionStates,
+    onCardAction,
+    onFollowUp,
+  } = props;
+  const payload = asRecord(card.uiPayload);
+  const groups = asArray(payload.knowledgeGroups);
+  const frequentMistakes = asArray(payload.frequentMistakes);
+  const totalStudents = numVal(payload, "totalStudents");
+
+  const computedMetrics: AgentResultCardMetric[] =
+    props.metrics.length > 0
+      ? props.metrics
+      : [
+          { label: "未掌握错题", value: numVal(payload, "totalUnmasteredMistakes") },
+          {
+            label: "涉及学生",
+            value:
+              totalStudents > 0
+                ? `${numVal(payload, "affectedStudents")}/${totalStudents}`
+                : numVal(payload, "affectedStudents"),
+          },
+          { label: "涉及比例", value: `${Math.round(numVal(payload, "affectedRatio") * 100)}%` },
+          { label: "薄弱知识点", value: groups.length },
+        ];
+
+  return (
+    <Paper
+      stock="index-card"
+      seed={`genui-cmc-${cardId}`}
+      className="space-y-3 p-4"
+      data-genui-component="class_mistakes_cluster"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <h4 className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+            <Layers className="size-4 text-green" />
+            <span>{title}</span>
+          </h4>
+          {summary ? <p className="text-sm text-ink-soft">{summary}</p> : null}
+        </div>
+        <Stamp text="TEACHING" shape="rect" ink="green" w={90} h={26} tilt={-2} seed={`stamp-cmc-${cardId}`} />
+      </div>
+
+      <CardMetricsGrid cardId={cardId} metrics={computedMetrics} />
+
+      {groups.length > 0 ? (
+        <div className="divide-y divide-line-soft border-y border-line-soft">
+          {groups.map((g, idx) => {
+            const kp = strVal(g, "knowledgePoint", "薄弱知识点");
+            const subj = strVal(g, "subject");
+            const stuCount = numVal(g, "studentCount");
+            const groupTotalStu = numVal(g, "totalStudents", totalStudents);
+            const ratioPct = Math.round(numVal(g, "studentRatio") * 100);
+            const hasPKnow = typeof g.avgPKnow === "number" && Number.isFinite(g.avgPKnow);
+            const masteryPct = hasPKnow ? Math.round((g.avgPKnow as number) * 100) : Math.max(0, 100 - ratioPct);
+            const reasons = asArray<string>(g.topErrorReasons).filter((r) => typeof r === "string" && r.trim());
+
+            return (
+              <div key={`${cardId}-grp-${idx}`} className="space-y-2 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {subj ? <Badge variant="secondary">{subj}</Badge> : null}
+                    <span className="text-sm font-semibold text-ink">{kp}</span>
+                    <Badge variant="outline">{numVal(g, "mistakeCount")} 题</Badge>
+                  </div>
+                  <span className="text-xs text-ink-muted">
+                    涉及 {groupTotalStu > 0 ? `${stuCount}/${groupTotalStu}` : stuCount} 名学生 · {ratioPct}%
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <div className="flex-1">
+                    <Progress
+                      value={masteryPct}
+                      size="sm"
+                      tone={masteryPct < 55 ? "hi" : masteryPct < 75 ? "marker" : "green"}
+                      aria-label={`${kp} 掌握度`}
+                    />
+                  </div>
+                  <span className="w-20 text-right text-xs font-semibold text-hi">掌握度 {masteryPct}%</span>
+                </div>
+
+                {reasons.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-ink-muted">高频错因：</span>
+                    {reasons.map((r, ri) => (
+                      <Badge key={`${cardId}-rsn-${idx}-${ri}`} variant="destructive" className="font-normal">
+                        {r}
+                      </Badge>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {frequentMistakes.length > 0 ? (
+        <div className="space-y-1.5">
+          <p className="text-xs font-semibold text-ink-muted">典型高频错题（{frequentMistakes.length}）</p>
+          {frequentMistakes.slice(0, 3).map((fm, idx) => (
+            <div
+              key={strVal(fm, "id", `fm-${idx}`)}
+              className="rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-ink">{strVal(fm, "knowledgePoint")}</span>
+                <Badge variant="destructive">{numVal(fm, "mistakeCount")} 人次出错</Badge>
+              </div>
+              <p className="mt-1 text-ink-soft">{strVal(fm, "questionText")}</p>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      <CardActionsAndFollowUps
+        card={card}
+        cardId={cardId}
+        actions={actions}
+        followUps={followUps}
+        invokingActionId={invokingActionId}
+        cardActionStates={cardActionStates}
+        onCardAction={onCardAction}
+        onFollowUp={onFollowUp}
+      />
+      <CardSourcesFooter cardId={cardId} sources={sources} />
+    </Paper>
+  );
+}
+
+// 18. student_learning_hub
+function StudentLearningHubCard(props: AgentCardRendererProps) {
+  const {
+    card,
+    cardId,
+    title,
+    summary,
+    sources,
+    actions,
+    followUps,
+    invokingActionId,
+    cardActionStates,
+    onCardAction,
+    onFollowUp,
+  } = props;
+  const payload = asRecord(card.uiPayload);
+  const pendingAssignments = asArray(payload.pendingAssignments);
+  const todayTimetable = asArray(payload.todayTimetable);
+  const mistakesTotal = numVal(payload, "mistakesTotal");
+  const dueMistakesCount = numVal(payload, "dueMistakesCount");
+  const avgScore = payload.averageScorePercent;
+
+  const computedMetrics: AgentResultCardMetric[] =
+    props.metrics.length > 0
+      ? props.metrics
+      : [
+          { label: "待完成作业", value: numVal(payload, "pendingAssignmentCount", pendingAssignments.length) },
+          { label: "课表节数", value: numVal(payload, "timetableCount", todayTimetable.length) },
+          { label: "错题总数", value: mistakesTotal },
+          { label: "平均分", value: avgScore !== null && avgScore !== undefined ? `${String(avgScore)}%` : "—" },
+        ];
+
+  return (
+    <Paper
+      stock="index-card"
+      seed={`genui-slh-${cardId}`}
+      className="space-y-3 p-4"
+      data-genui-component="student_learning_hub"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <h4 className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+            <GraduationCap className="size-4 text-green" />
+            <span>{title}</span>
+          </h4>
+          {summary ? <p className="text-sm text-ink-soft">{summary}</p> : null}
+        </div>
+        <Stamp text="STUDY HUB" shape="rect" ink="green" w={96} h={26} tilt={-2} seed={`stamp-slh-${cardId}`} />
+      </div>
+
+      <CardMetricsGrid cardId={cardId} metrics={computedMetrics} />
+
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        {/* 待完成作业栏 */}
+        <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/30 p-3">
+          <div className="flex items-center justify-between text-xs font-semibold text-ink-muted">
+            <span>待完成作业（{pendingAssignments.length}）</span>
+            {dueMistakesCount > 0 ? <Badge variant="destructive">到期错题 {dueMistakesCount}</Badge> : null}
+          </div>
+          {pendingAssignments.length > 0 ? (
+            <div className="space-y-1.5">
+              {pendingAssignments.map((asg, idx) => {
+                const act = parseSingleEmbeddedAction(asg.action);
+                return (
+                  <div
+                    key={strVal(asg, "id", `hub-asg-${idx}`)}
+                    className="flex items-center justify-between gap-2 rounded-sm bg-paper px-2.5 py-1.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-medium text-ink">{strVal(asg, "titleZh", "待完成作业")}</p>
+                      <p className="text-ink-muted">截止 {strVal(asg, "dueAt", "近期")}</p>
+                    </div>
+                    {act ? (
+                      <CardActionButton
+                        card={card}
+                        cardId={cardId}
+                        action={act}
+                        invokingActionId={invokingActionId}
+                        cardActionStates={cardActionStates}
+                        onCardAction={onCardAction}
+                        compact
+                      />
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-xs text-ink-muted">当前暂无待完成作业，可优先复习错题或预习新课。</p>
+          )}
+        </div>
+
+        {/* 今日课表概览栏 */}
+        <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/30 p-3">
+          <p className="text-xs font-semibold text-ink-muted">课表概览（{todayTimetable.length}）</p>
+          {todayTimetable.length > 0 ? (
+            <div className="space-y-1.5">
+              {todayTimetable.slice(0, 6).map((slot, idx) => (
+                <div
+                  key={`${cardId}-tt-${idx}`}
+                  className="flex items-center justify-between gap-2 rounded-sm bg-paper px-2.5 py-1.5 text-xs"
+                >
+                  <span className="font-medium text-ink">{strVal(slot, "subject", "课程")}</span>
+                  <span className="text-ink-muted">
+                    {[strVal(slot, "dayOfWeek"), `${strVal(slot, "startTime")}-${strVal(slot, "endTime")}`]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    {strVal(slot, "room") ? ` · ${strVal(slot, "room")}` : ""}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-ink-muted">今日暂无排课记录。</p>
+          )}
+        </div>
+      </div>
+
+      <CardActionsAndFollowUps
+        card={card}
+        cardId={cardId}
+        actions={actions}
+        followUps={followUps}
+        invokingActionId={invokingActionId}
+        cardActionStates={cardActionStates}
+        onCardAction={onCardAction}
+        onFollowUp={onFollowUp}
+      />
+      <CardSourcesFooter cardId={cardId} sources={sources} />
+    </Paper>
+  );
+}
+
+// 19. socratic_mistake_tutor
+function SocraticMistakeTutorCard(props: AgentCardRendererProps) {
+  const {
+    card,
+    cardId,
+    title,
+    summary,
+    sources,
+    actions,
+    followUps,
+    invokingActionId,
+    cardActionStates,
+    onCardAction,
+    onFollowUp,
+  } = props;
+  const payload = asRecord(card.uiPayload);
+  const mode = strVal(payload, "mode", "mistake_detail");
+  const subject = strVal(payload, "subject");
+  const knowledgePoint = strVal(payload, "knowledgePoint");
+  const questionText = strVal(payload, "questionText");
+  const studentAnswer = strVal(payload, "studentAnswer");
+  const correctAnswer = strVal(payload, "correctAnswer");
+  const errorReason = strVal(payload, "errorReason");
+  const masteryStatus = strVal(payload, "masteryStatus");
+  const sessionStatus = strVal(payload, "sessionStatus");
+  const sessionTitle = strVal(payload, "sessionTitle");
+
+  return (
+    <Paper
+      stock="index-card"
+      seed={`genui-smt-${cardId}`}
+      className="space-y-3 p-4"
+      data-genui-component="socratic_mistake_tutor"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <h4 className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+            <MessageCircleQuestion className="size-4 text-ink-you" />
+            <span>{title}</span>
+          </h4>
+          {summary ? <p className="text-sm text-ink-soft">{summary}</p> : null}
+        </div>
+        <Stamp
+          text={mode === "session" ? "SOCRATIC" : "MISTAKE"}
+          shape="rect"
+          ink="ink-you"
+          w={90}
+          h={26}
+          tilt={-2}
+          seed={`stamp-smt-${cardId}`}
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {subject ? <Badge variant="secondary">{subject}</Badge> : null}
+        {knowledgePoint ? <Badge variant="outline">{knowledgePoint}</Badge> : null}
+        {masteryStatus ? (
+          <Badge variant={masteryStatus === "mastered" ? "default" : "destructive"}>
+            {masteryStatus === "mastered" ? "已掌握" : masteryStatus === "reviewing" ? "复习中" : "待攻克"}
+          </Badge>
+        ) : null}
+        {sessionStatus ? <Badge variant="default">{sessionStatus}</Badge> : null}
+      </div>
+
+      <CardMetricsGrid cardId={cardId} metrics={props.metrics} />
+
+      {mode === "session" && sessionTitle ? (
+        <div className="rounded-sm border-l-2 border-green bg-paper-shade/40 px-3 py-2 text-xs text-ink">
+          导学主题：<span className="font-semibold">{sessionTitle}</span>（采用启发式追问，不直接剧透答案）
+        </div>
+      ) : null}
+
+      {questionText ? (
+        <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/30 p-3 text-sm">
+          <p className="text-xs font-semibold text-ink-muted">错题题干</p>
+          <p className="leading-relaxed text-ink">{questionText}</p>
+          {studentAnswer ? (
+            <p className="text-xs text-ink-muted">
+              原作答：<span className="text-ink">{studentAnswer}</span>
+            </p>
+          ) : null}
+          {correctAnswer ? (
+            <p className="text-xs text-green">
+              参考答案：<span className="font-medium">{correctAnswer}</span>
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {errorReason ? (
+        <div className="rounded-sm border-l-2 border-red bg-paper-shade/40 px-3 py-2 text-xs text-ink">
+          <span className="font-semibold text-red">错因分析：</span>
+          {errorReason}
+        </div>
+      ) : null}
+
+      <CardActionsAndFollowUps
+        card={card}
+        cardId={cardId}
+        actions={actions}
+        followUps={followUps}
+        invokingActionId={invokingActionId}
+        cardActionStates={cardActionStates}
+        onCardAction={onCardAction}
+        onFollowUp={onFollowUp}
+      />
+      <CardSourcesFooter cardId={cardId} sources={sources} />
+    </Paper>
+  );
+}
+
+// 20. recycle_bin_manager
+function RecycleBinManagerCard(props: AgentCardRendererProps) {
+  const {
+    card,
+    cardId,
+    title,
+    summary,
+    sources,
+    actions,
+    followUps,
+    invokingActionId,
+    cardActionStates,
+    onCardAction,
+    onFollowUp,
+  } = props;
+  const payload = asRecord(card.uiPayload);
+  const groups = asArray(payload.groups);
+  const retentionDays = numVal(payload, "retentionDays", 30);
+
+  return (
+    <Paper
+      stock="index-card"
+      seed={`genui-rb-${cardId}`}
+      className="space-y-3 p-4"
+      data-genui-component="recycle_bin_manager"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <h4 className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+            <Trash2 className="size-4 text-hi" />
+            <span>{title}</span>
+          </h4>
+          {summary ? (
+            <p className="text-sm text-ink-soft">{summary}</p>
+          ) : (
+            <p className="text-xs text-ink-muted">回收站保留期 {retentionDays} 天，恢复前需人工确认。</p>
+          )}
+        </div>
+        <Stamp text="RECYCLE" shape="rect" ink="red" w={86} h={26} tilt={-2} seed={`stamp-rb-${cardId}`} />
+      </div>
+
+      <CardMetricsGrid cardId={cardId} metrics={props.metrics} />
+
+      {groups.length > 0 ? (
+        <div className="space-y-2.5">
+          {groups.map((grp, gi) => {
+            const grpItems = asArray(grp.items);
+            return (
+              <div key={strVal(grp, "entityType", `rb-grp-${gi}`)} className="space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-ink-muted">
+                  <span>{strVal(grp, "label", "教学资产")}</span>
+                  <Badge variant="outline">{numVal(grp, "count", grpItems.length)} 项</Badge>
+                </div>
+                {grpItems.map((it, ii) => {
+                  const restoreAct = parseSingleEmbeddedAction(it.restoreAction);
+                  const remaining = numVal(it, "remainingDays");
+                  return (
+                    <div
+                      key={strVal(it, "id", `rb-it-${gi}-${ii}`)}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-sm"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-ink">{strVal(it, "titleZh", "已删除资产")}</span>
+                          <Badge variant={remaining <= 5 ? "destructive" : "secondary"}>
+                            剩余 {remaining} 天
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-ink-muted">
+                          {[strVal(it, "className"), strVal(it, "deletedAt") ? `删除于 ${strVal(it, "deletedAt")}` : ""]
+                            .filter(Boolean)
+                            .join(" · ") || strVal(it, "entityTypeLabel")}
+                        </p>
+                      </div>
+                      {restoreAct ? (
+                        <CardActionButton
+                          card={card}
+                          cardId={cardId}
+                          action={restoreAct}
+                          invokingActionId={invokingActionId}
+                          cardActionStates={cardActionStates}
+                          onCardAction={onCardAction}
+                          compact
+                        />
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="rounded-sm border border-dashed border-line-soft px-3 py-2 text-xs text-ink-muted">
+          当前回收站为空，暂无待恢复的教学资产。
+        </p>
+      )}
+
+      <CardActionsAndFollowUps
+        card={card}
+        cardId={cardId}
+        actions={actions}
+        followUps={followUps}
+        invokingActionId={invokingActionId}
+        cardActionStates={cardActionStates}
+        onCardAction={onCardAction}
+        onFollowUp={onFollowUp}
+      />
+      <CardSourcesFooter cardId={cardId} sources={sources} />
+    </Paper>
+  );
+}
+
 export const AGENT_CARD_REGISTRY: Record<RegisteredUIComponentName, ComponentType<AgentCardRendererProps>> = {
   timetable_conflict_preview: TimetableConflictPreviewCard,
   knowledge_graph_mini: KnowledgeGraphMiniCard,
@@ -1835,6 +3219,13 @@ export const AGENT_CARD_REGISTRY: Record<RegisteredUIComponentName, ComponentTyp
   behavior_praise: BehaviorPraiseCard,
   timetable_overrides: TimetableOverridesCard,
   subject_tool: SubjectToolGenUICard,
+  lesson_plan_card: LessonPlanCard,
+  textbook_courseware_search: TextbookCoursewareSearchCard,
+  class_assignment_list: ClassAssignmentListCard,
+  class_mistakes_cluster: ClassMistakesClusterCard,
+  student_learning_hub: StudentLearningHubCard,
+  socratic_mistake_tutor: SocraticMistakeTutorCard,
+  recycle_bin_manager: RecycleBinManagerCard,
 };
 
 export function resolveRegisteredCardComponent(

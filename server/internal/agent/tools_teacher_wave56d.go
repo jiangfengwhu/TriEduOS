@@ -127,9 +127,13 @@ func getClassMistakesAnalyticsTool() *ToolDefinition {
 			truncatedItems, total, truncated := TruncateItems(items, execCtx.MaxListItems)
 			tCopy := total
 			className := fallbackText(res.ClassName, classID)
+			uiArt := BuildClassMistakesClusterPayload(res)
 			return ToolHandlerResult{
-				CardType: "class_mistakes_analytics",
-				Title:    fmt.Sprintf("%s · 全班错题聚合分析", className),
+				SchemaVersion: uiArt.SchemaVersion,
+				CardType:      "class_mistakes_analytics",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         fmt.Sprintf("%s · 全班错题聚合分析", className),
 				Summary: fmt.Sprintf(
 					"班级 %s 共统计 %d 道未掌握错题，涉及 %d/%d 名学生，识别出 %d 个高频薄弱知识点与 %d 道高频典型错题。",
 					className, res.TotalUnmasteredMistakes, res.AffectedStudents, res.TotalStudents, len(res.KnowledgeGroups), len(res.FrequentMistakes),
@@ -140,17 +144,11 @@ func getClassMistakesAnalyticsTool() *ToolDefinition {
 					{Label: "薄弱知识点", Value: len(res.KnowledgeGroups)},
 					{Label: "高频错题", Value: len(res.FrequentMistakes)},
 				},
-				Items:      truncatedItems,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
-				Actions: []ResultCardAction{
-					{
-						ID:      "open-lesson-prep",
-						Label:   "前往备课室针对性讲评",
-						Kind:    "navigate",
-						Payload: map[string]any{"tab": "lesson-prep", "classId": classID},
-					},
-				},
+				Items:         truncatedItems,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
 				PIIEntities: &ToolPIIEntities{
 					ClassNames:   []string{res.ClassName},
 					StudentNames: res.StudentNames,
@@ -463,9 +461,13 @@ func listRecycleBinItemsTool() *ToolDefinition {
 
 			items, total, truncated := TruncateItems(mapped, limit)
 			tCopy := total
+			uiArt := BuildRecycleBinManagerPayload(entityType, &res)
 			return ToolHandlerResult{
-				CardType: "recycle_bin",
-				Title:    "教学资产回收站",
+				SchemaVersion: uiArt.SchemaVersion,
+				CardType:      "recycle_bin",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         "教学资产回收站",
 				Summary: fmt.Sprintf(
 					"当前回收站共有 %d 条可恢复记录（作业 %d · 教案 %d · 公告 %d · 教材课件 %d），保留期 %d 天。",
 					res.Counts.All, res.Counts.Assignment, res.Counts.LessonPlan, res.Counts.Announcement, res.Counts.TextbookDocument, res.RetentionDays,
@@ -475,10 +477,12 @@ func listRecycleBinItemsTool() *ToolDefinition {
 					{Label: "作业/教案", Value: fmt.Sprintf("%d/%d", res.Counts.Assignment, res.Counts.LessonPlan)},
 					{Label: "公告/课件", Value: fmt.Sprintf("%d/%d", res.Counts.Announcement, res.Counts.TextbookDocument)},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
-				Data:       res,
+				Items:         items,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
+				Data:          res,
 			}, nil
 		},
 	}

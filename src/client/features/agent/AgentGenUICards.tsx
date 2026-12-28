@@ -212,6 +212,7 @@ export const AgentGenUICards = memo(function AgentGenUICards({
                 followUps={followUps}
                 invokingActionId={invokingActionId}
                 cardActionStates={cardActionStates}
+                role={role}
                 onFollowUp={onFollowUp}
                 onCardAction={onCardAction}
               />
