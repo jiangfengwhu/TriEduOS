@@ -303,13 +303,7 @@ type failingGovernanceStore struct{}
 func (failingGovernanceStore) AcquireAdmission(context.Context, AdmissionRequest) (AdmissionResult, error) {
 	return AdmissionResult{}, errors.New("db unavailable")
 }
-func (failingGovernanceStore) AcquireConcurrencyLease(context.Context, string, int, string, int, time.Duration, time.Time) (string, string, string, error) {
-	return "", "", "", errors.New("db unavailable")
-}
 func (failingGovernanceStore) ReleaseConcurrencyLease(context.Context, string) error { return nil }
-func (failingGovernanceStore) ConsumeRateBudget(context.Context, string, int64, int64, time.Duration, time.Time) (bool, time.Duration, error) {
-	return false, 0, errors.New("db unavailable")
-}
 func (failingGovernanceStore) AddRateUsage(context.Context, string, int64, time.Duration, time.Time) error {
 	return errors.New("db unavailable")
 }
@@ -461,11 +455,9 @@ func TestPostgresGovernanceStore_DualReplicaSharedState(t *testing.T) {
 // ==================== 单事务原子准入与只读免锁回退防护测试 ====================
 
 type spyGovernanceStore struct {
-	inner                GovernanceStore
-	acquireAdmissionCnt  atomic.Int32
-	acquireLeaseCnt      atomic.Int32
-	consumeRateBudgetCnt atomic.Int32
-	releaseLeaseCnt      atomic.Int32
+	inner               GovernanceStore
+	acquireAdmissionCnt atomic.Int32
+	releaseLeaseCnt     atomic.Int32
 }
 
 func (s *spyGovernanceStore) AcquireAdmission(ctx context.Context, req AdmissionRequest) (AdmissionResult, error) {
@@ -473,19 +465,9 @@ func (s *spyGovernanceStore) AcquireAdmission(ctx context.Context, req Admission
 	return s.inner.AcquireAdmission(ctx, req)
 }
 
-func (s *spyGovernanceStore) AcquireConcurrencyLease(ctx context.Context, userKey string, userLimit int, schoolID string, schoolLimit int, ttl time.Duration, now time.Time) (string, string, string, error) {
-	s.acquireLeaseCnt.Add(1)
-	return s.inner.AcquireConcurrencyLease(ctx, userKey, userLimit, schoolID, schoolLimit, ttl, now)
-}
-
 func (s *spyGovernanceStore) ReleaseConcurrencyLease(ctx context.Context, leaseID string) error {
 	s.releaseLeaseCnt.Add(1)
 	return s.inner.ReleaseConcurrencyLease(ctx, leaseID)
-}
-
-func (s *spyGovernanceStore) ConsumeRateBudget(ctx context.Context, scopeKey string, delta, limit int64, window time.Duration, now time.Time) (bool, time.Duration, error) {
-	s.consumeRateBudgetCnt.Add(1)
-	return s.inner.ConsumeRateBudget(ctx, scopeKey, delta, limit, window, now)
 }
 
 func (s *spyGovernanceStore) AddRateUsage(ctx context.Context, scopeKey string, delta int64, window time.Duration, now time.Time) error {
@@ -541,12 +523,6 @@ func TestAIGovernor_SingleAcquireAdmissionCallRegressionGuard(t *testing.T) {
 	if got := spy.acquireAdmissionCnt.Load(); got != 1 {
 		t.Fatalf("expected single HTTP admission to call AcquireAdmission exactly 1 time, got %d", got)
 	}
-	if got := spy.acquireLeaseCnt.Load(); got != 0 {
-		t.Fatalf("regression: HTTP admission must not call AcquireConcurrencyLease separately, got %d", got)
-	}
-	if got := spy.consumeRateBudgetCnt.Load(); got != 0 {
-		t.Fatalf("regression: HTTP admission must not call ConsumeRateBudget separately, got %d", got)
-	}
 	if got := spy.releaseLeaseCnt.Load(); got != 1 {
 		t.Fatalf("expected concurrency lease released once after request, got %d", got)
 	}
@@ -560,8 +536,8 @@ func TestAIGovernor_SingleAcquireAdmissionCallRegressionGuard(t *testing.T) {
 	if got := spy.acquireAdmissionCnt.Load(); got != 2 {
 		t.Fatalf("expected AcquireBackgroundAdmission to call AcquireAdmission once (total 2), got %d", got)
 	}
-	if got := spy.acquireLeaseCnt.Load(); got != 0 || spy.consumeRateBudgetCnt.Load() != 0 {
-		t.Fatalf("regression: background admission fell back to serial calls (lease=%d, rate=%d)", spy.acquireLeaseCnt.Load(), spy.consumeRateBudgetCnt.Load())
+	if got := spy.releaseLeaseCnt.Load(); got != 2 {
+		t.Fatalf("expected concurrency lease released once after background admission (total 2), got %d", got)
 	}
 }
 
@@ -585,14 +561,8 @@ func TestAcquireAdmission_AtomicRollbackAndReadOnlyLockKeys(t *testing.T) {
 		t.Fatalf("unexpected lock keys: got %v, want %v", lockKeys, wantLocks)
 	}
 
-	// 2. 验证 SQL 常量在只读路径不含 pg_advisory_xact_lock 且热路径不含 DELETE
-	if strings.Contains(strings.ToLower(sqlRateBudgetReadOnly), "pg_advisory_xact_lock") ||
-		strings.Contains(strings.ToLower(sqlRateBudgetReadOnly), "delete") {
-		t.Fatalf("sqlRateBudgetReadOnly must not contain advisory lock or DELETE")
-	}
-	if strings.Contains(strings.ToLower(sqlAcquireAdmissionCTE), "delete") ||
-		strings.Contains(strings.ToLower(sqlRateBudgetConsumeCTE), "delete") ||
-		strings.Contains(strings.ToLower(sqlAcquireConcurrencyLeaseCTE), "delete") {
+	// 2. 验证热路径 SQL 常量不含 DELETE
+	if strings.Contains(strings.ToLower(sqlAcquireAdmissionCTE), "delete") {
 		t.Fatalf("hot-path admission SQL must not execute DELETE")
 	}
 
@@ -731,31 +701,9 @@ func TestPostgresGovernanceStore_SingleTxAtomicAdmissionReadOnlyLockFreeAndClean
 	ctx := context.Background()
 	now := time.Date(2026, 12, 27, 14, 0, 0, 0, time.UTC)
 
-	// 1. 写入一条 TPM 用量，随后执行 delta == 0 只读预检：断言无事务、无咨询锁、无 DELETE、仅 1 次 SELECT
+	// 1. 写入一条 TPM 用量供后续 AcquireAdmission 只读预检读取
 	if err := store.AddRateUsage(ctx, "tpm:school:sch_ro", 1200, time.Minute, now); err != nil {
 		t.Fatalf("AddRateUsage failed: %v", err)
-	}
-
-	tracer.Reset()
-	allowed, retryAfter, err := store.ConsumeRateBudget(ctx, "tpm:school:sch_ro", 0, 5000, time.Minute, now)
-	if err != nil || !allowed || retryAfter != 0 {
-		t.Fatalf("expected read-only ConsumeRateBudget allowed, got allowed=%v retry=%v err=%v", allowed, retryAfter, err)
-	}
-	roEvents := tracer.Snapshot()
-	if len(roEvents) != 1 {
-		t.Fatalf("expected exactly 1 SQL round-trip for delta==0 read-only check, got %d: %+v", len(roEvents), roEvents)
-	}
-	for _, ev := range roEvents {
-		low := strings.ToLower(ev.SQL)
-		if strings.Contains(low, "pg_advisory_xact_lock") || strings.Contains(low, "delete") || strings.Contains(low, "begin") {
-			t.Fatalf("delta==0 read-only check must not lock, delete, or open tx, got SQL: %s", ev.SQL)
-		}
-	}
-
-	// 验证达到上限时 delta == 0 正确拒绝
-	allowedExceed, retryExceed, err := store.ConsumeRateBudget(ctx, "tpm:school:sch_ro", 0, 1200, time.Minute, now)
-	if err != nil || allowedExceed || retryExceed < time.Second {
-		t.Fatalf("expected delta==0 check to reject at limit, got allowed=%v retry=%v err=%v", allowedExceed, retryExceed, err)
 	}
 
 	// 2. 验证单次 AcquireAdmission 仅开启 1 个事务、SQL 往返 <= 5、零 DELETE、且不对 TPM(delta=0) 加咨询锁
