@@ -59,13 +59,20 @@ export type PaperScanMatchStatus =
   | "manual_assigned"
   | "skipped";
 
+export type PaperScanBatchStatus =
+  | "processing"
+  | "draft"
+  | "archived"
+  | "pregrading"
+  | "completed";
+
 export interface PaperScanBatchRecord {
   id: string;
   schoolId: string;
   classId: string;
   assignmentId: string;
   teacherUserId: string;
-  status: "draft" | "archived" | "pregrading" | "completed";
+  status: PaperScanBatchStatus;
   totalPages: number;
   matchedCount: number;
   archivedCount: number;
@@ -316,6 +323,25 @@ export function backfillPrintWorksheetApi(
 }
 
 // ==================== 纯函数工具（便于单测） ====================
+
+export const PAPER_SCAN_POLL_INTERVAL_MS = 1500;
+
+export function isPaperScanBatchProcessing(
+  batch: Pick<PaperScanBatchRecord, "status"> | null | undefined,
+): boolean {
+  return batch?.status === "processing";
+}
+
+export function canConfirmPaperScanBatch(
+  detail: { batch: Pick<PaperScanBatchRecord, "status"> } | null | undefined,
+  assignableCount: number,
+  confirming: boolean,
+): boolean {
+  if (!detail || confirming || assignableCount <= 0) {
+    return false;
+  }
+  return !isPaperScanBatchProcessing(detail.batch);
+}
 
 export const WORKSHEET_BACKFILL_RATING_OPTIONS: ReadonlyArray<{
   rating: 1 | 2 | 3 | 4;

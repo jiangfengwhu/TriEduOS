@@ -1,8 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   FileScan,
+  Loader2,
   Sparkles,
   Upload,
   UserCheck,
@@ -30,8 +31,12 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { uploadStorageFile } from "@/lib/api";
 import {
+  PAPER_SCAN_POLL_INTERVAL_MS,
+  canConfirmPaperScanBatch,
   confirmPaperScanBatchApi,
   createPaperScanBatchApi,
+  getPaperScanBatchApi,
+  isPaperScanBatchProcessing,
   updatePaperScanBatchPagesApi,
   type PaperScanBatchDetail,
   type PaperScanFilePayload,
@@ -82,9 +87,52 @@ export function PaperScanArchiveDialog({
     Record<string, { matchedStudentId: string | null; skipped: boolean }>
   >({});
 
+  const isProcessing = isPaperScanBatchProcessing(detail?.batch);
+  const pollingBatchId = open && isProcessing ? detail?.batch.id ?? null : null;
+
+  useEffect(() => {
+    if (!pollingBatchId) return;
+    let cancelled = false;
+    let inFlight = false;
+
+    const pollOnce = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const latest = await getPaperScanBatchApi(pollingBatchId);
+        if (cancelled) return;
+        setDetail(latest);
+        if (!isPaperScanBatchProcessing(latest.batch)) {
+          if (latest.batch.ocrMode === "fallback_manual") {
+            toast.info(
+              `视觉识别已自动降级为手动核对：当前已匹配 ${latest.batch.matchedCount} / ${latest.pages.length} 页，可继续手动归属并归档`,
+            );
+          } else {
+            toast.success(
+              `后台识别已完成：共 ${latest.pages.length} 页，自动匹配 ${latest.summary.autoMatched} 页，待核对/未识别 ${latest.summary.lowConfidence + latest.summary.unmatched} 页`,
+            );
+          }
+        }
+      } catch {
+        // 轮询瞬时网络波动不打断，等待下一次轮询重试
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void pollOnce();
+    }, PAPER_SCAN_POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [pollingBatchId]);
+
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList).slice(0, 60);
+    const files = Array.from(fileList).slice(0, 100);
     setUploading(true);
     try {
       const uploaded: PaperScanFilePayload[] = [];
@@ -103,9 +151,15 @@ export function PaperScanArchiveDialog({
       const batchRes = await createPaperScanBatchApi(assignmentId, uploaded);
       setDetail(batchRes);
       setPendingOverrides({});
-      toast.success(
-        `已识别 ${batchRes.pages.length} 页答卷：自动匹配 ${batchRes.summary.autoMatched} 页，待核对/未识别 ${batchRes.summary.lowConfidence + batchRes.summary.unmatched} 页`,
-      );
+      if (isPaperScanBatchProcessing(batchRes.batch)) {
+        toast.info(
+          `已提交 ${batchRes.pages.length} 页答卷，正在后台自动识别学号与姓名，请稍候...`,
+        );
+      } else {
+        toast.success(
+          `已识别 ${batchRes.pages.length} 页答卷：自动匹配 ${batchRes.summary.autoMatched} 页，待核对/未识别 ${batchRes.summary.lowConfidence + batchRes.summary.unmatched} 页`,
+        );
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "上传或识别纸质答卷失败，请稍后重试");
     } finally {
@@ -171,6 +225,11 @@ export function PaperScanArchiveDialog({
         return val !== UNASSIGNED_VALUE && val !== SKIPPED_VALUE;
       }).length
     : 0;
+  const canConfirm = canConfirmPaperScanBatch(detail, assignableCount, confirming);
+  const progressPercent =
+    detail && detail.pages.length > 0
+      ? Math.min(100, Math.round((detail.batch.matchedCount / detail.pages.length) * 100))
+      : 0;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -226,11 +285,43 @@ export function PaperScanArchiveDialog({
 
         {detail ? (
           <>
+            {isProcessing ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="paper-scan-processing-banner"
+                className="space-y-2 p-3"
+                data-testid="paper-scan-processing-banner"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="flex items-center gap-1.5 font-bold text-ink">
+                    <Loader2 className="size-4 animate-spin text-ink-you" />
+                    <span>正在后台并发识别卷头学号与姓名，识别完成后即可确认归档</span>
+                  </span>
+                  <span className="tabular-nums text-ink-soft">
+                    已匹配 {detail.batch.matchedCount} / {detail.pages.length} 页（{progressPercent}%）
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink/10">
+                  <div
+                    className="h-full rounded-full bg-ink-you transition-[width] duration-300"
+                    style={{ width: `${Math.max(progressPercent, 8)}%` }}
+                  />
+                </div>
+              </Paper>
+            ) : null}
+
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="secondary" className="tabular-nums">
                   共 {detail.pages.length} 页
                 </Badge>
+                {isProcessing ? (
+                  <Badge variant="outline" className="tabular-nums">
+                    识别中
+                  </Badge>
+                ) : null}
                 <Badge variant="secondary" className="tabular-nums">
                   已自动匹配 {detail.summary.autoMatched}
                 </Badge>
@@ -241,10 +332,10 @@ export function PaperScanArchiveDialog({
                   未识别 {detail.summary.unmatched}
                 </Badge>
               </div>
-              {detail.batch.ocrMode === "fallback_manual" ? (
+              {!isProcessing && detail.batch.ocrMode === "fallback_manual" ? (
                 <span className="flex items-center gap-1 text-xs text-ink-muted">
                   <AlertTriangle className="size-3.5 text-marker" />
-                  <span>当前未启用视觉识别模型，已自动按文件名匹配并支持人工快速归属</span>
+                  <span>当前已切换为手动核对模式，已按文件名自动预匹配并支持人工快速归属</span>
                 </span>
               ) : null}
             </div>
@@ -319,22 +410,28 @@ export function PaperScanArchiveDialog({
             type="button"
             size="sm"
             variant="outline"
-            disabled={!detail || confirming || assignableCount === 0}
+            disabled={!canConfirm}
             data-testid="confirm-paper-scan-archive-btn"
             onClick={() => void handleConfirmArchive(false)}
           >
             <CheckCircle2 className="size-4" />
-            <span>{confirming ? "正在归档..." : `仅确认归档（${assignableCount} 页）`}</span>
+            <span>
+              {confirming
+                ? "正在归档..."
+                : isProcessing
+                  ? "识别中，暂不可归档"
+                  : `仅确认归档（${assignableCount} 页）`}
+            </span>
           </Button>
           <Button
             type="button"
             size="sm"
-            disabled={!detail || confirming || assignableCount === 0}
+            disabled={!canConfirm}
             data-testid="confirm-paper-scan-and-ai-btn"
             onClick={() => void handleConfirmArchive(true)}
           >
             <Sparkles className="size-4" />
-            <span>确认归档并启动批量 AI 预批</span>
+            <span>{isProcessing ? "等待识别完成..." : "确认归档并启动批量 AI 预批"}</span>
           </Button>
         </DialogFooter>
       </DialogContent>
