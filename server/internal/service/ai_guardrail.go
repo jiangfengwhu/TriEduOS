@@ -395,6 +395,20 @@ func PrepareSanitizedAgentContext(
 	authRole string,
 	raw *ai.AgentContextPayload,
 ) *ai.AgentContextPayload {
+	return PrepareSanitizedAgentContextWithSessionStudent(ctx, pool, classRepo, authUser, authRole, raw, "")
+}
+
+// PrepareSanitizedAgentContextWithSessionStudent 在通用上下文消毒的基础上，
+// 额外约束家长会话已绑定的 student_id 作用域，阻断跨子女工作区上下文与受限实体注入。
+func PrepareSanitizedAgentContextWithSessionStudent(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	classRepo *repository.ClassRepository,
+	authUser *auth.AuthUser,
+	authRole string,
+	raw *ai.AgentContextPayload,
+	boundSessionStudentID string,
+) *ai.AgentContextPayload {
 	if raw == nil {
 		return nil
 	}
@@ -431,7 +445,7 @@ func PrepareSanitizedAgentContext(
 			safe.Entities = filtered
 		}
 	} else if authRole == "parent" && authUser != nil {
-		sanitizeParentAgentContext(ctx, pool, authUser, authRole, safe)
+		sanitizeParentAgentContext(ctx, pool, authUser, authRole, safe, boundSessionStudentID)
 	}
 	return safe
 }
@@ -445,19 +459,21 @@ func isParentRestrictedEntityType(entityType string) bool {
 	}
 }
 
-// sanitizeParentAgentContext 核验家长上下文中的目标子女绑定关系及同校约束，
-// 并逐项过滤不属于该子女及其在读班级的 student/assignment/announcement/textbook 实体。
+// sanitizeParentAgentContext 核验家长上下文中的目标子女绑定关系、会话绑定学生作用域及同校约束，
+// 并逐项过滤不属于该子女及其在读班级的 student/assignment/announcement/textbook/document 实体。
 func sanitizeParentAgentContext(
 	ctx context.Context,
 	pool *pgxpool.Pool,
 	authUser *auth.AuthUser,
 	authRole string,
 	safe *ai.AgentContextPayload,
+	boundSessionStudentID string,
 ) {
 	if safe == nil || authUser == nil {
 		return
 	}
 	studentID := strings.TrimSpace(safe.StudentID)
+	boundSID := strings.TrimSpace(boundSessionStudentID)
 	schoolID := strings.TrimSpace(authUser.SchoolID)
 
 	clearRestrictedEntities := func(reason string) {
@@ -484,6 +500,17 @@ func sanitizeParentAgentContext(
 		safe.ClassID = ""
 		safe.ClassName = ""
 		clearRestrictedEntities("missing_selected_child")
+		return
+	}
+
+	// 会话已绑定目标子女时，严禁客户端工作区上下文注入另一名子女的数据与受限实体。
+	if boundSID != "" && studentID != boundSID {
+		logGuardrailAudit(ctx, authUser.ID, authRole, SafetyCategoryRoleSpoof, "strip_cross_child_session_context", "agent_context_student_conflicts_with_session")
+		safe.StudentID = ""
+		safe.StudentName = ""
+		safe.ClassID = ""
+		safe.ClassName = ""
+		clearRestrictedEntities("agent_context_student_conflicts_with_session")
 		return
 	}
 
