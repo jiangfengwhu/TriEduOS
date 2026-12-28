@@ -150,7 +150,7 @@ export function resolveAppNotificationNavigation(
   } else if (rawView === "mistakes" || rawView === "knowledge-graph" || rawView === "progress") {
     tab = "mistakes";
   } else if (rawView === "tutor" || rawView === "ai-tutor") {
-    tab = "tutor";
+    tab = "overview";
   } else if (rawView === "textbooks") {
     tab = "textbooks";
   } else if (rawView === "schedule" || rawView === "timetable" || rawView === "attendance") {

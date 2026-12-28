@@ -27,6 +27,7 @@ import {
   filterParentPendingActions,
   isRunActiveStatus,
 } from "@/lib/agent-store";
+import type { TutorLaunchContext } from "@/features/student/shared";
 
 export const OPEN_GLOBAL_ASSISTANT_EVENT = "trieduos:open-global-assistant";
 
@@ -49,12 +50,24 @@ export interface AgentWorkspaceActionEventDetail {
   payload: Record<string, unknown>;
 }
 
+export type StudentAssistantMode = "general" | "socratic";
+
 export interface OpenGlobalAssistantOptions {
   prompt?: string;
   autoSend?: boolean;
   sessionId?: string;
   runId?: string;
   actionId?: string;
+  mode?: StudentAssistantMode;
+  tutorContext?: TutorLaunchContext;
+}
+
+export interface AssistantPendingSocraticLaunch {
+  id: number;
+  mode: StudentAssistantMode;
+  tutorContext?: TutorLaunchContext;
+  prompt?: string;
+  autoSend: boolean;
 }
 
 export interface AssistantPendingPrompt {
@@ -105,6 +118,8 @@ export interface GlobalAssistantActionsContextValue {
   consumePendingPrompt: (id: number) => void;
   openWithFocusTarget: (target: Omit<AssistantFocusTarget, "id">) => void;
   consumePendingFocusTarget: (id: number) => void;
+  openWithSocraticLaunch: (launch: Omit<AssistantPendingSocraticLaunch, "id">) => void;
+  consumePendingSocraticLaunch: (id: number) => void;
   clearUnreadCompletions: () => void;
   reportLocalRunState: (patch: LocalAssistantRunStatePatch) => void;
   setWorkbenchContext: (patch: AssistantContextPatch | null) => void;
@@ -116,6 +131,7 @@ export interface GlobalAssistantStateContextValue {
   hasOpened: boolean;
   pendingPrompt: AssistantPendingPrompt | null;
   pendingFocusTarget: AssistantFocusTarget | null;
+  pendingSocraticLaunch: AssistantPendingSocraticLaunch | null;
   runningCount: number;
   pendingActionCount: number;
   unreadCompletionCount: number;
@@ -215,6 +231,8 @@ const NOOP_ACTIONS_VALUE: GlobalAssistantActionsContextValue = {
   consumePendingPrompt: () => {},
   openWithFocusTarget: () => {},
   consumePendingFocusTarget: () => {},
+  openWithSocraticLaunch: () => {},
+  consumePendingSocraticLaunch: () => {},
   clearUnreadCompletions: () => {},
   reportLocalRunState: () => {},
   setWorkbenchContext: () => {},
@@ -226,6 +244,7 @@ const NOOP_STATE_VALUE: GlobalAssistantStateContextValue = {
   hasOpened: false,
   pendingPrompt: null,
   pendingFocusTarget: null,
+  pendingSocraticLaunch: null,
   runningCount: 0,
   pendingActionCount: 0,
   unreadCompletionCount: 0,
@@ -330,6 +349,8 @@ export function GlobalAssistantProvider({
   const [hasOpened, setHasOpened] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState<AssistantPendingPrompt | null>(null);
   const [pendingFocusTarget, setPendingFocusTarget] = useState<AssistantFocusTarget | null>(null);
+  const [pendingSocraticLaunch, setPendingSocraticLaunch] =
+    useState<AssistantPendingSocraticLaunch | null>(null);
   const [workbenchPatch, setWorkbenchPatch] = useState<AssistantContextPatch | null>(null);
   const [viewPatch, setViewPatch] = useState<AssistantContextPatch | null>(null);
   const [runningCount, setRunningCount] = useState(0);
@@ -339,6 +360,7 @@ export function GlobalAssistantProvider({
 
   const promptSeqRef = useRef(0);
   const focusSeqRef = useRef(0);
+  const socraticLaunchSeqRef = useRef(0);
   const openRef = useRef(open);
   openRef.current = open;
 
@@ -407,6 +429,25 @@ export function GlobalAssistantProvider({
     setPendingFocusTarget((prev) => (prev && prev.id === id ? null : prev));
   }, []);
 
+  const openWithSocraticLaunch = useCallback(
+    (launch: Omit<AssistantPendingSocraticLaunch, "id">) => {
+      setOpen(true);
+      socraticLaunchSeqRef.current += 1;
+      setPendingSocraticLaunch({
+        id: socraticLaunchSeqRef.current,
+        mode: launch.mode,
+        tutorContext: launch.tutorContext,
+        prompt: launch.prompt?.trim() ? launch.prompt.trim() : undefined,
+        autoSend: launch.autoSend,
+      });
+    },
+    [setOpen],
+  );
+
+  const consumePendingSocraticLaunch = useCallback((id: number) => {
+    setPendingSocraticLaunch((prev) => (prev && prev.id === id ? null : prev));
+  }, []);
+
   const clearUnreadCompletions = useCallback(() => {
     setUnreadCompletionCount(0);
   }, []);
@@ -444,14 +485,34 @@ export function GlobalAssistantProvider({
     if (typeof window === "undefined") return;
     const handleOpenEvent = (event: Event) => {
       const detail = (event as CustomEvent<OpenGlobalAssistantOptions>).detail;
-      if (detail?.sessionId || detail?.runId || detail?.actionId) {
+      if (detail?.mode === "socratic" || detail?.tutorContext) {
+        openWithSocraticLaunch({
+          mode: detail.mode ?? "socratic",
+          tutorContext: detail.tutorContext,
+          prompt: detail.prompt,
+          autoSend: detail.autoSend ?? false,
+        });
+      } else if (detail?.sessionId || detail?.runId || detail?.actionId) {
         openWithFocusTarget({
           sessionId: detail.sessionId,
           runId: detail.runId,
           actionId: detail.actionId,
         });
       } else if (detail?.prompt && detail.prompt.trim()) {
-        openWithPrompt(detail.prompt, { autoSend: detail.autoSend });
+        if (detail.mode === "general") {
+          openWithSocraticLaunch({
+            mode: "general",
+            prompt: detail.prompt,
+            autoSend: detail.autoSend ?? false,
+          });
+        } else {
+          openWithPrompt(detail.prompt, { autoSend: detail.autoSend });
+        }
+      } else if (detail?.mode === "general") {
+        openWithSocraticLaunch({
+          mode: "general",
+          autoSend: false,
+        });
       } else {
         setOpen(true);
       }
@@ -460,7 +521,7 @@ export function GlobalAssistantProvider({
     return () => {
       window.removeEventListener(OPEN_GLOBAL_ASSISTANT_EVENT, handleOpenEvent);
     };
-  }, [openWithFocusTarget, openWithPrompt, setOpen]);
+  }, [openWithFocusTarget, openWithPrompt, openWithSocraticLaunch, setOpen]);
 
   const context = useMemo<AssistantPageContext>(() => {
     const merged: AssistantPageContext = {
@@ -511,6 +572,7 @@ export function GlobalAssistantProvider({
     setPendingActionCount(0);
     setUnreadCompletionCount(0);
     setPendingFocusTarget(null);
+    setPendingSocraticLaunch(null);
   }, [scopeKey, stopBackgroundPolling]);
 
   const syncBackgroundStatus = useCallback(async () => {
@@ -695,6 +757,8 @@ export function GlobalAssistantProvider({
       consumePendingPrompt,
       openWithFocusTarget,
       consumePendingFocusTarget,
+      openWithSocraticLaunch,
+      consumePendingSocraticLaunch,
       clearUnreadCompletions,
       reportLocalRunState,
       setWorkbenchContext,
@@ -704,8 +768,10 @@ export function GlobalAssistantProvider({
       clearUnreadCompletions,
       consumePendingFocusTarget,
       consumePendingPrompt,
+      consumePendingSocraticLaunch,
       openWithFocusTarget,
       openWithPrompt,
+      openWithSocraticLaunch,
       reportLocalRunState,
       setOpen,
       setViewContext,
@@ -720,6 +786,7 @@ export function GlobalAssistantProvider({
       hasOpened,
       pendingPrompt,
       pendingFocusTarget,
+      pendingSocraticLaunch,
       runningCount,
       pendingActionCount,
       unreadCompletionCount,
@@ -732,6 +799,7 @@ export function GlobalAssistantProvider({
       pendingActionCount,
       pendingFocusTarget,
       pendingPrompt,
+      pendingSocraticLaunch,
       runningCount,
       unreadCompletionCount,
     ],

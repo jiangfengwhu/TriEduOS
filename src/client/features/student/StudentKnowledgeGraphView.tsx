@@ -65,6 +65,7 @@ export interface StudentKnowledgeGraphViewProps {
   userId?: string | null;
   studentId?: string | null;
   studentName?: string | null;
+  isExamLocked?: boolean;
   onNavigateMistakes?: () => void;
   onLaunchTutor?: (ctx: TutorLaunchContext) => void;
   onNavigateTab?: (tab: StudentTabId) => void;
@@ -87,6 +88,7 @@ const SUBJECT_CHART_CONFIG: ChartConfig = {
 
 export function StudentKnowledgeGraphView({
   embedded = false,
+  isExamLocked = false,
   onNavigateMistakes,
   onLaunchTutor,
 }: StudentKnowledgeGraphViewProps) {
@@ -527,6 +529,7 @@ export function StudentKnowledgeGraphView({
                   type="button"
                   size="sm"
                   variant="outline"
+                  disabled={isExamLocked}
                   data-testid="knowledge-launch-tutor-btn"
                   onClick={() =>
                     onLaunchTutor(
@@ -598,6 +601,7 @@ export function StudentKnowledgeGraphView({
                       <Button
                         type="button"
                         size="sm"
+                        disabled={isExamLocked}
                         onClick={() => {
                           onLaunchTutor({
                             subject: selectedNode.subjectZh,

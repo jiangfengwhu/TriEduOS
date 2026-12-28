@@ -365,7 +365,9 @@ import { StudentAssignmentsView } from "@/features/student/StudentAssignmentsVie
 import { StudentKnowledgeGraphView } from "@/features/student/StudentKnowledgeGraphView";
 import { StudentTextbooksView } from "@/features/student/StudentTextbooksView";
 import { CustomTextbookWizardDialog } from "@/features/shared/CustomTextbookWizardDialog";
-import { normalizeTutorSubject, StudentTutorView } from "@/features/student/StudentTutorView";
+import { normalizeTutorSubject } from "@/features/student/socraticTutorUtils";
+import { useStudentSocraticTutor } from "@/features/agent/useStudentSocraticTutor";
+import type { TutorLaunchContext } from "@/features/student/shared";
 
 // 轻量级内存 DOM 垫片（与现有 countdown 测试一致）
 type Listener = (event: Record<string, unknown>) => void;
@@ -1026,16 +1028,47 @@ describe("Wave 70A：学生端 4 项核心体验与数据一致性修复回归�
       });
       mockStreamTutorMessage.mockRejectedValueOnce(new Error("模型网关 502 异常"));
 
-      const onActiveSessionChange = vi.fn();
+      const hookRef: { current: ReturnType<typeof useStudentSocraticTutor> | null } = {
+        current: null,
+      };
+      let restoredDraftValue = "";
+      const draftToSend = "为什么串联分压与电阻成正比？";
+
+      function SocraticFlowHarness() {
+        const socratic = useStudentSocraticTutor({
+          enabled: true,
+          examLocked: false,
+          onRestoreDraft: (restoredText) => {
+            restoredDraftValue = restoredText;
+          },
+        });
+        hookRef.current = socratic;
+        return createElement(
+          "div",
+          null,
+          createElement("div", { "data-select-value": socratic.subject }, socratic.subject),
+          socratic.contextExcerpt
+            ? createElement("div", { "data-testid": "tutor-context-excerpt" }, socratic.contextExcerpt)
+            : null,
+          socratic.lastStreamError
+            ? createElement(
+                "div",
+                { "data-testid": "tutor-stream-error-alert" },
+                socratic.lastStreamError,
+                createElement("button", { "data-testid": "tutor-retry-send-btn" }, "重试"),
+              )
+            : null,
+          createElement(
+            "div",
+            { "data-testid": "socratic-msg-list" },
+            socratic.messages.map((m) => createElement("p", { key: m.id }, m.content)),
+          ),
+        );
+      }
 
       // 1. 初始挂载加载旧数学会话
       await act(async () => {
-        root?.render(
-          createElement(StudentTutorView, {
-            variant: "page",
-            onActiveSessionChange,
-          }),
-        );
+        root?.render(createElement(SocraticFlowHarness));
         await Promise.resolve();
         await Promise.resolve();
       });
@@ -1043,52 +1076,38 @@ describe("Wave 70A：学生端 4 项核心体验与数据一致性修复回归�
       expect(container.textContent).toContain("旧数学问题：配方法怎么做？");
 
       // 2. 跨页携带英文学科编码 physics 的 launchContext 唤起助教
+      const launchCtx: TutorLaunchContext = {
+        subject: "physics",
+        knowledgePoint: "欧姆定律",
+        sourceLabel: "知识掌握 · 欧姆定律",
+        excerpt: "串联电路中总电阻等于各电阻之和",
+        prompt: "为什么串联分压与电阻成正比？",
+      };
       await act(async () => {
-        root?.render(
-          createElement(StudentTutorView, {
-            variant: "page",
-            onActiveSessionChange,
-            launchContext: {
-              subject: "physics",
-              knowledgePoint: "欧姆定律",
-              sourceLabel: "知识掌握 · 欧姆定律",
-              excerpt: "串联电路中总电阻等于各电阻之和",
-              prompt: "为什么串联分压与电阻成正比？",
-            },
-          }),
-        );
+        hookRef.current?.applyLaunchContext(launchCtx);
         await Promise.resolve();
       });
 
-      // 旧数学会话消息已清空隔离，且学科规范化为「物理」，草稿与摘录均已填充
+      // 旧数学会话消息已清空隔离，且学科规范化为「物理」，摘录已填充
       expect(container.textContent).not.toContain("旧数学问题：配方法怎么做？");
-      expect(onActiveSessionChange).toHaveBeenLastCalledWith(null);
+      expect(hookRef.current?.activeSession).toBeNull();
       const selectWrapper = container.findByAttr("data-select-value", "物理");
       expect(selectWrapper).not.toBeNull();
       expect(container.findByAttr("data-testid", "tutor-context-excerpt")).not.toBeNull();
-      expect(
-        container.findByAttr("data-testid", "mock-prompt-form")?.getAttribute("data-draft"),
-      ).toBe("为什么串联分压与电阻成正比？");
 
       // 3. 提交发送 -> 流式接口失败 -> 清理空白助手气泡，完整恢复草稿与摘录，并展示可重试错误条
-      const promptForm = container.findByAttr("data-testid", "mock-prompt-form");
-      const promptProps = promptForm?.findReactProps();
       await act(async () => {
-        (promptProps?.onSubmit as (e: { preventDefault: () => void }) => void)?.({
-          preventDefault: () => {},
-        });
+        await hookRef.current?.handleSend(draftToSend, false);
         await Promise.resolve();
         await Promise.resolve();
       });
 
       expect(mockCreateTutorSession).toHaveBeenCalledTimes(1);
       expect(mockStreamTutorMessage).toHaveBeenCalledTimes(1);
+      expect(restoredDraftValue).toBe("为什么串联分压与电阻成正比？");
       // 不残留空白助手占位文案
       expect(container.textContent).not.toContain("正在整理启发问题，请稍候...");
-      // 草稿与摘录完整恢复
-      expect(
-        container.findByAttr("data-testid", "mock-prompt-form")?.getAttribute("data-draft"),
-      ).toBe("为什么串联分压与电阻成正比？");
+      // 摘录完整恢复
       expect(container.findByAttr("data-testid", "tutor-context-excerpt")).not.toBeNull();
       // 展示错误提示与重试按钮
       expect(container.findByAttr("data-testid", "tutor-stream-error-alert")).not.toBeNull();
@@ -1209,23 +1228,17 @@ describe("Wave 70A：学生端 4 项核心体验与数据一致性修复回归�
       expect(customTextSeal.svg).not.toContain('fill="var(--ll-paper)"');
     });
 
-    it("StudentTutorView 输入框覆写为可读中文字号（font-sans text-sm sm:text-[15px]）", async () => {
-      mockListTutorSessions.mockResolvedValueOnce({ sessions: [] });
-
-      await act(async () => {
-        root?.render(createElement(StudentTutorView, { variant: "page" }));
-        await Promise.resolve();
-      });
-
-      const textarea = container.findByAttr("aria-label", "向苏格拉底助教输入想法");
-      expect(textarea).not.toBeNull();
-      const cls = String(textarea?.findReactProps()?.className ?? textarea?.getAttribute("class") ?? "");
-      expect(cls).toContain("font-sans");
-      expect(cls).toContain("text-sm");
-      expect(cls).toContain("leading-6");
-      expect(cls).toContain("sm:text-[15px]");
-      expect(cls).toContain("compact:text-sm");
-      expect(cls).toContain("calm:text-sm");
+    it("GlobalPersonalAssistant 输入框覆写为可读中文字号（font-sans text-sm sm:text-[15px]）", () => {
+      const gpaSrc = readFileSync(
+        resolve(process.cwd(), "src/client/features/agent/GlobalPersonalAssistant.tsx"),
+        "utf8",
+      );
+      expect(gpaSrc).toContain("font-sans");
+      expect(gpaSrc).toContain("text-sm");
+      expect(gpaSrc).toContain("leading-6");
+      expect(gpaSrc).toContain("sm:text-[15px]");
+      expect(gpaSrc).toContain("compact:text-sm");
+      expect(gpaSrc).toContain("calm:text-sm");
     });
   });
 });

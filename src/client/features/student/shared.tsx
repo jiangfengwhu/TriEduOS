@@ -11,6 +11,7 @@ import type {
 import { joinClassByCode } from "@/api";
 import { useIsSandbox } from "@/core";
 import { hasWorkspaceActionContextPayload } from "@/lib/agent-store";
+import { openGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -31,7 +32,6 @@ export type StudentTabId =
   | "assignments"
   | "mistakes"
   | "knowledge-graph"
-  | "tutor"
   | "textbooks"
   | "schedule";
 
@@ -40,7 +40,6 @@ const VALID_STUDENT_TABS: ReadonlySet<string> = new Set<StudentTabId>([
   "assignments",
   "mistakes",
   "knowledge-graph",
-  "tutor",
   "textbooks",
   "schedule",
 ]);
@@ -65,6 +64,26 @@ export function handleStudentAgentCardAction(
     !hasWorkspaceActionContextPayload(payload, ["assignmentId"])
   ) {
     onOpenAssignment(assignmentId);
+    return true;
+  }
+  if (rawTab === "tutor" || rawTab === "ai-tutor") {
+    const prompt = typeof payload.prompt === "string" ? payload.prompt.trim() : undefined;
+    const subject = typeof payload.subject === "string" ? payload.subject.trim() : undefined;
+    const knowledgePoint =
+      typeof payload.knowledgePoint === "string" ? payload.knowledgePoint.trim() : undefined;
+    openGlobalAssistant({
+      mode: "socratic",
+      tutorContext:
+        subject || knowledgePoint
+          ? {
+              subject,
+              knowledgePoint,
+              prompt,
+            }
+          : undefined,
+      prompt,
+      autoSend: false,
+    });
     return true;
   }
   // 携带实体/错题/教材页码/子页签或草稿上下文时放行至统一桥接层

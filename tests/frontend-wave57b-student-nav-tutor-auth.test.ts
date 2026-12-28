@@ -17,7 +17,7 @@ function readServer(relPath: string): string {
 }
 
 describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空间）与登录页去重回归", () => {
-  it("1. App.tsx 学生端导航从 7 项精简为 6 项（保留 tutor，合并 knowledge-graph），且不改动教师端与家长端导航", () => {
+  it("1. App.tsx 学生端导航精简为 5 项（裁撤独立 tutor 与 knowledge-graph），且不改动教师端与家长端导航", () => {
     const appSrc = readClient("App.tsx");
     const studentBlockMatch = appSrc.match(
       /if \(role === "student"\) \{([\s\S]*?)return \[([\s\S]*?)\];\s*\}/,
@@ -30,12 +30,11 @@ describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空�
       "overview",
       "assignments",
       "mistakes",
-      "tutor",
       "textbooks",
       "schedule",
     ]);
     expect(navIds).not.toContain("knowledge-graph");
-    expect(navIds).toContain("tutor");
+    expect(navIds).not.toContain("tutor");
 
     // 教师端核心入口与家长端导航入口保持完整
     expect(appSrc).toContain('id: "classes"');
@@ -45,12 +44,16 @@ describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空�
     expect(appSrc).toContain('id: "messages"');
   });
 
-  it("2. StudentWorkbench 保留 knowledge-graph 兼容回退与 StudentTutorView 专项空间，不新建独立助教抽屉", () => {
+  it("2. StudentWorkbench 保留 knowledge-graph 与旧 tutor 兼容回退，原位唤起右侧全局助手苏格拉底模式", () => {
     const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
     expect(wbSrc).toContain('activeTab === "knowledge-graph"');
-    expect(wbSrc).toContain('normalizedTab === "tutor"');
-    expect(wbSrc).toContain("<StudentTutorView");
+    expect(wbSrc).toContain('activeTab === "tutor" || activeTab === "ai-tutor"');
+    expect(wbSrc).not.toContain("<StudentTutorView");
     expect(wbSrc).not.toContain("StudentTutorDrawer");
+    expect(
+      existsSync(resolve(ROOT, "src/client/features/student/StudentTutorView.tsx")),
+      "不应再保留独立的 StudentTutorView.tsx 页面组件",
+    ).toBe(false);
     expect(
       existsSync(resolve(ROOT, "src/client/features/student/StudentTutorDrawer.tsx")),
       "不应存在独立的 StudentTutorDrawer.tsx 抽屉组件",
@@ -58,7 +61,7 @@ describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空�
     expect(wbSrc).toContain('data-testid="student-workbench-utility-bar"');
     expect(wbSrc).toContain('data-testid="student-workbench-join-class-btn"');
     expect(wbSrc).toContain('data-testid="student-workbench-ai-settings-btn"');
-    expect(wbSrc).toContain("activeTutorSessionId");
+    expect(wbSrc).toContain('mode: "socratic"');
     expect(wbSrc).toContain("examLocked");
     expect(wbSrc).toContain("useRegisterAssistantContext");
   });
@@ -96,13 +99,13 @@ describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空�
     expect(graphSrc).toContain('data-testid="knowledge-launch-tutor-btn"');
   });
 
-  it("5. StudentTutorView 专项空间保留防泄题考试锁与只读沙盒守卫，且学生端各视图零残留 InlineContextualAgentBar", () => {
-    const tutorSrc = readClient("features/student/StudentTutorView.tsx");
+  it("5. 全局助手内苏格拉底导学保留防泄题考试锁与只读沙盒守卫，且学生端各视图零残留 InlineContextualAgentBar", () => {
+    const socraticHookSrc = readClient("features/agent/useStudentSocraticTutor.ts");
     const assignmentsSrc = readClient("features/student/StudentAssignmentsView.tsx");
 
-    expect(tutorSrc).toContain("EXAM_IN_PROGRESS_AI_LOCKED_CODE");
-    expect(tutorSrc).toContain("isExamInProgressAILockedError");
-    expect(tutorSrc).toContain("useStudentSandboxWriteGuard");
+    expect(socraticHookSrc).toContain("EXAM_IN_PROGRESS_AI_LOCKED_CODE");
+    expect(socraticHookSrc).toContain("isExamInProgressAILockedError");
+    expect(socraticHookSrc).toContain("useStudentSandboxWriteGuard");
 
     expect(assignmentsSrc).toContain("onExamLockChange");
     expect(assignmentsSrc).toContain('data-testid="assignment-launch-tutor-btn"');

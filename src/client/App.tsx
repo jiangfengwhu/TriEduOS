@@ -11,7 +11,6 @@ import {
   MessageSquare,
   NotebookPen,
   ShieldAlert,
-  Sparkles,
   Users,
 } from "lucide-react";
 import type {
@@ -69,6 +68,7 @@ import { useFeatureFlags } from "@/lib/featureFlags";
 import { normalizeTabForRole, parseWorkspaceUrl } from "@/lib/url-routing";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
+  openGlobalAssistant,
   type AgentWorkspaceActionEventDetail,
 } from "@/features/agent/GlobalAssistantContext";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
@@ -138,7 +138,6 @@ export function buildNavItems(
       { id: "overview", label: "学习书桌", icon: <LayoutGrid className="size-4" /> },
       { id: "assignments", label: "活页作业", icon: <NotebookPen className="size-4" /> },
       { id: "mistakes", label: "错题与学情", icon: <BookMarked className="size-4" /> },
-      { id: "tutor", label: "苏格拉底助教", icon: <Sparkles className="size-4" /> },
       { id: "textbooks", label: "教材阅读台", icon: <BookOpen className="size-4" /> },
       { id: "schedule", label: "课表与公告", icon: <CalendarDays className="size-4" /> },
     ];
@@ -685,12 +684,19 @@ function AppContent() {
       }
       return;
     }
+    const normalizedDeepLinkTab = parsed.tab.trim().toLowerCase();
     setActiveTab(
       normalizeTabForRole(userWorkspaceRole, parsed.tab, {
         userId: user.id,
         userRole: user.role,
       }),
     );
+    if (
+      userWorkspaceRole === "student" &&
+      (normalizedDeepLinkTab === "tutor" || normalizedDeepLinkTab === "ai-tutor")
+    ) {
+      openGlobalAssistant({ mode: "socratic" });
+    }
   }, [parentFeatureFlags, user]);
 
   const navItems = useMemo(
@@ -909,6 +915,17 @@ function AppContent() {
 
       const studentTabHint =
         formKey === "student_mistake" ? "mistakes" : rawTab;
+      if (
+        role === "student" &&
+        (studentTabHint === "tutor" || studentTabHint === "ai-tutor")
+      ) {
+        if (!navItems.some((item) => item.id === activeTab)) {
+          setActiveTab("overview");
+        }
+        openGlobalAssistant({ mode: "socratic" });
+        toast.info("已为您原位展开右侧「苏格拉底导学」");
+        return;
+      }
       const normalizedTab =
         role === "student" && studentTabHint === "timetable"
           ? "schedule"
@@ -1113,13 +1130,18 @@ function AppContent() {
       }
 
       // student
+      if (rawView === "tutor" || rawView === "ai-tutor") {
+        if (!isTabReachableForRole("student", activeTab)) {
+          setActiveTab("overview");
+        }
+        openGlobalAssistant({ mode: "socratic" });
+        return;
+      }
       let targetTab = "overview";
       if (rawView === "assignments" || rawView === "homework") {
         targetTab = "assignments";
       } else if (rawView === "mistakes" || rawView === "knowledge-graph" || rawView === "progress") {
         targetTab = "mistakes";
-      } else if (rawView === "tutor" || rawView === "ai-tutor") {
-        targetTab = "tutor";
       } else if (rawView === "textbooks") {
         targetTab = "textbooks";
       } else if (rawView === "schedule" || rawView === "timetable" || rawView === "attendance") {
@@ -1140,7 +1162,7 @@ function AppContent() {
       });
       setActiveTab(targetTab);
     },
-    [handleSelectTab, parentFeatureFlags, role, user?.id, user?.role],
+    [activeTab, handleSelectTab, parentFeatureFlags, role, user?.id, user?.role],
   );
 
   const handleSelectSearchResult = useCallback(
@@ -1216,6 +1238,22 @@ function AppContent() {
       }
 
       // student
+      if (rawTab === "tutor" || rawTab === "ai-tutor") {
+        if (!isTabReachableForRole("student", activeTab)) {
+          setActiveTab("overview");
+        }
+        openGlobalAssistant({
+          mode: "socratic",
+          tutorContext: item.title
+            ? {
+                sourceLabel: item.title,
+                knowledgePoint: item.title,
+              }
+            : undefined,
+        });
+        toast.info(`已为您原位展开右侧「苏格拉底导学」（${item.title}）`);
+        return;
+      }
       const normalizedTab =
         rawTab === "homework" || rawTab === "assignments"
           ? "assignments"
@@ -1225,9 +1263,7 @@ function AppContent() {
               ? "mistakes"
               : rawTab === "textbooks"
                 ? "textbooks"
-                : rawTab === "tutor" || rawTab === "ai-tutor"
-                  ? "tutor"
-                  : "overview";
+                : "overview";
       if (item.entityType === "assignment" || item.entityType === "announcement") {
         setNotificationFocus({
           targetEntityId: item.id,
@@ -1239,7 +1275,7 @@ function AppContent() {
       const matched = navItems.find((nav) => nav.id === normalizedTab);
       toast.info(`已切换至「${matched?.label ?? "学习书桌"}」（${item.title}）`);
     },
-    [handleSelectTab, navItems, parentFeatureFlags, role, user?.id, user?.role],
+    [activeTab, handleSelectTab, navItems, parentFeatureFlags, role, user?.id, user?.role],
   );
 
   return (

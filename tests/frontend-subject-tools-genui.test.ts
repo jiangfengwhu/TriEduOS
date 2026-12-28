@@ -11,10 +11,7 @@ import {
 } from "../src/client/features/agent/AgentCardRegistry";
 import { AgentGenUICards } from "../src/client/features/agent/AgentGenUICards";
 import { GlobalPersonalAssistant } from "../src/client/features/agent/GlobalPersonalAssistant";
-import {
-  StudentTutorView,
-  stripStreamingSubjectToolDirective,
-} from "../src/client/features/student/StudentTutorView";
+import { stripStreamingSubjectToolDirective } from "../src/client/features/student/socraticTutorUtils";
 import { SandboxProvider } from "../src/client/context/SandboxContext";
 import {
   OPEN_SUBJECT_TOOL_WORKBENCH_EVENT,
@@ -210,7 +207,7 @@ describe("学科互动教具插件系统（第二阶段）：GenUI 卡片协议�
     expect(dialogSrc).toContain("payload.state");
   });
 
-  it("5. 学生苏格拉底导学（StudentTutorView）平滑过滤流式 <subject_tool> 标签并支持渲染历史/实时教具卡片", () => {
+  it("5. 学生苏格拉底导学模式（GlobalPersonalAssistant）平滑过滤流式 <subject_tool> 标签并支持渲染历史/实时教具卡片", () => {
     expect(
       stripStreamingSubjectToolDirective(
         '我们先观察抛物线的开口方向。\n<subject_tool>{"tool_id":"geometry-function-board"}</subject_tool>',
@@ -223,21 +220,27 @@ describe("学科互动教具插件系统（第二阶段）：GenUI 卡片协议�
       ),
     ).toBe("试着拖动滑块看看变化：");
 
-    // 静态验证 StudentTutorView 已接入 AgentGenUICards 渲染 msg.resultCards
-    const tutorSrc = readClientFile("features/student/StudentTutorView.tsx");
-    expect(tutorSrc).toContain("AgentGenUICards");
-    expect(tutorSrc).toContain("msg.resultCards");
-    expect(tutorSrc).toContain('data-testid="student-tutor-genui-cards"');
+    // 静态验证 GlobalPersonalAssistant 苏格拉底模式已接入 AgentGenUICards 渲染 msg.resultCards
+    const gpaSrc = readClientFile("features/agent/GlobalPersonalAssistant.tsx");
+    expect(gpaSrc).toContain("AgentGenUICards");
+    expect(gpaSrc).toContain("msg.resultCards");
+    expect(gpaSrc).toContain('data-testid="student-tutor-genui-cards"');
 
-    // 验证空态渲染无报错
+    // 验证学生端全局个人助手渲染无报错且包含模式切换条
     const html = renderToStaticMarkup(
       createElement(SandboxProvider, {
         isSandbox: true,
         onUpgradeToAuth: () => {},
-        children: createElement(StudentTutorView, { variant: "page" }),
+        children: createElement(GlobalPersonalAssistant, {
+          open: true,
+          onClose: () => {},
+          role: "student",
+          sectionLabel: "今日学习",
+          usePersistentAgent: false,
+        }),
       }),
     );
-    expect(html).toContain("苏格拉底启发式 AI 助教");
+    expect(html).toContain("苏格拉底导学");
   });
 
   it("6. 视觉零红线与懒加载边界静态审计（严禁 fixed inset-0 / slate-* / transition-all / backdrop-blur / bg-white）", () => {

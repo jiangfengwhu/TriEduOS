@@ -9,9 +9,12 @@ import {
   useState,
 } from "react";
 import {
+  AlertCircle,
   AlertTriangle,
   AtSign,
   BellRing,
+  BookmarkCheck,
+  BookmarkPlus,
   Camera,
   Check,
   CheckCircle2,
@@ -21,18 +24,21 @@ import {
   History,
   ImagePlus,
   KeyRound,
+  Lightbulb,
   Lock,
   Mic,
   MicOff,
   PanelRightClose,
   Pencil,
   Pin,
+  Plus,
   RefreshCw,
   RotateCcw,
   Send,
   ShoppingBag,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   X,
   ZoomIn,
 } from "lucide-react";
@@ -106,6 +112,14 @@ import { createKeyedDeltaBatcher, type KeyedDeltaBatcher } from "@/lib/rafBatche
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -180,7 +194,16 @@ import {
   useGlobalAssistant,
   type AgentWorkspaceActionEventDetail,
   type AssistantPendingPrompt,
+  type StudentAssistantMode,
 } from "./GlobalAssistantContext";
+import { useStudentSocraticTutor } from "./useStudentSocraticTutor";
+import { formatShortDate } from "@/features/student/shared";
+import {
+  DEFAULT_SOCRATIC_HINT_PROMPT,
+  SCAFFOLD_STAGES,
+  SOCRATIC_QUICK_STARTERS,
+  stripStreamingSubjectToolDirective,
+} from "@/features/student/socraticTutorUtils";
 
 export { AGENT_WORKSPACE_ACTION_EVENT, type AgentWorkspaceActionEventDetail };
 
@@ -203,6 +226,7 @@ export interface GlobalPersonalAssistantProps {
   prioritySlashIntents?: readonly string[];
   isExamLocked?: boolean;
   usePersistentAgent?: boolean;
+  initialMode?: StudentAssistantMode;
   pendingPrompt?: AssistantPendingPrompt | null;
   onConsumePendingPrompt?: (id: number) => void;
   initialResultCards?: AgentResultCard[];
@@ -502,6 +526,8 @@ export interface AssistantComposerProps {
   onSubmitPrompt: (rawText: string, attachments?: ChatImageAttachment[]) => void;
   onStop: () => void;
   onOpenInstructionsManager: () => void;
+  socraticMode?: boolean;
+  onRequestSocraticHint?: (draftText: string, attachments: ChatImageAttachment[]) => void;
 }
 
 export const AssistantComposer = memo(
@@ -524,6 +550,8 @@ export const AssistantComposer = memo(
       onSubmitPrompt,
       onStop,
       onOpenInstructionsManager,
+      socraticMode = false,
+      onRequestSocraticHint,
     },
     ref,
   ) {
@@ -1360,18 +1388,25 @@ export const AssistantComposer = memo(
             <PromptInputTextarea
               ref={textareaRef}
               disabled={isExamLocked}
+              className="font-sans text-sm leading-6 sm:text-[15px] compact:text-sm calm:text-sm"
               placeholder={
                 isExamLocked
-                  ? "限时测验进行中，交卷后恢复提问..."
+                  ? socraticMode
+                    ? "限时测验进行中，交卷后恢复启发问答..."
+                    : "限时测验进行中，交卷后恢复提问..."
                   : attachments.length > 0
                     ? locale === "en"
                       ? "Add a question or send the image directly..."
-                      : "补充你想问的内容，或直接发送让助手看图解答..."
-                    : locale === "en"
-                      ? "Ask assistant, type / for templates..."
-                      : "向助教提问，输入 / 调用模板..."
+                      : socraticMode
+                        ? "补充你想问的地方，或直接点击发送让助教看图引导..."
+                        : "补充你想问的内容，或直接发送让助手看图解答..."
+                    : socraticMode
+                      ? "写下你的解题思路、粘贴/拖入题目截图，或点击下方语音口述..."
+                      : locale === "en"
+                        ? "Ask assistant, type / for templates..."
+                        : "向助教提问，输入 / 调用模板..."
               }
-              aria-label="向全局个人助手提问"
+              aria-label={socraticMode ? "向苏格拉底助教输入想法" : "向全局个人助手提问"}
               onPaste={(e) => {
                 const pastedImages = extractImageFilesFromDataTransfer(e.clipboardData);
                 if (pastedImages.length === 0) return;
@@ -1458,30 +1493,49 @@ export const AssistantComposer = memo(
                   </>
                 )}
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={isExamLocked}
-                className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
-                data-testid="assistant-mention-trigger-btn"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={handleInsertMentionTrigger}
-              >
-                <AtSign className="size-3.5" />
-                <span>{locale === "en" ? "Mention" : "引用"}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
-                data-testid="assistant-manage-instructions-btn"
-                onClick={onOpenInstructionsManager}
-              >
-                <SlidersHorizontal className="size-3.5" />
-                <span>{locale === "en" ? "Instructions" : "指令与模板"}</span>
-              </Button>
+              {socraticMode ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isExamLocked || status === "streaming"}
+                  className="min-h-9 h-9 gap-1 px-2 text-xs"
+                  data-testid="assistant-socratic-hint-btn"
+                  onClick={() =>
+                    onRequestSocraticHint?.(draftRef.current, attachmentsRef.current)
+                  }
+                >
+                  <Lightbulb className="size-3.5 text-marker" />
+                  <span>给我一步小提示</span>
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={isExamLocked}
+                    className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
+                    data-testid="assistant-mention-trigger-btn"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleInsertMentionTrigger}
+                  >
+                    <AtSign className="size-3.5" />
+                    <span>{locale === "en" ? "Mention" : "引用"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
+                    data-testid="assistant-manage-instructions-btn"
+                    onClick={onOpenInstructionsManager}
+                  >
+                    <SlidersHorizontal className="size-3.5" />
+                    <span>{locale === "en" ? "Instructions" : "指令与模板"}</span>
+                  </Button>
+                </>
+              )}
             </PromptInputTools>
             <PromptInputSubmit disabled={isExamLocked} className="shrink-0" />
           </PromptInputFooter>
@@ -1795,6 +1849,7 @@ export function GlobalPersonalAssistant({
   prioritySlashIntents,
   isExamLocked = false,
   usePersistentAgent = true,
+  initialMode = "general",
   pendingPrompt = null,
   onConsumePendingPrompt,
   initialResultCards = [],
@@ -1812,10 +1867,19 @@ export function GlobalPersonalAssistant({
     pendingActionCount,
     unreadCompletionCount,
     pendingFocusTarget,
+    pendingSocraticLaunch,
     consumePendingFocusTarget,
+    consumePendingSocraticLaunch,
     clearUnreadCompletions,
     reportLocalRunState,
   } = useGlobalAssistant();
+  const [assistantMode, setAssistantMode] = useState<StudentAssistantMode>(
+    role === "student" ? initialMode : "general",
+  );
+  const [historyScope, setHistoryScope] = useState<StudentAssistantMode>(
+    role === "student" ? initialMode : "general",
+  );
+  const isSocraticMode = role === "student" && assistantMode === "socratic";
   const [lastPrompt, setLastPrompt] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">(
@@ -1860,6 +1924,46 @@ export function GlobalPersonalAssistant({
 
   const abortRef = useRef<AbortController | null>(null);
   const composerRef = useRef<AssistantComposerHandle | null>(null);
+
+  const handleRestoreSocraticDraft = useCallback(
+    (restoredDraft: string, restoredAttachments: ChatImageAttachment[]) => {
+      composerRef.current?.setDraft(restoredDraft);
+      if (restoredAttachments.length > 0) {
+        composerRef.current?.setAttachments?.(restoredAttachments);
+      }
+    },
+    [],
+  );
+
+  const handleClearSocraticComposer = useCallback(() => {
+    composerRef.current?.setDraft("");
+    composerRef.current?.clearAttachments?.();
+  }, []);
+
+  const socratic = useStudentSocraticTutor({
+    enabled: role === "student" && open && (assistantMode === "socratic" || historyOpen),
+    activeTab,
+    sectionLabel,
+    examLocked: isExamLocked,
+    onRestoreDraft: handleRestoreSocraticDraft,
+    onClearComposer: handleClearSocraticComposer,
+  });
+
+  const {
+    applyLaunchContext: applySocraticLaunchContext,
+    handleSend: handleSocraticSend,
+    handleStop: handleSocraticStop,
+    loadSessions: loadSocraticSessions,
+  } = socratic;
+
+  const effectiveExamLocked = isExamLocked || (isSocraticMode && socratic.effectiveExamLocked);
+  const activeStatus = isSocraticMode ? socratic.status : status;
+
+  useEffect(() => {
+    if (role !== "student" && assistantMode !== "general") {
+      setAssistantMode("general");
+    }
+  }, [assistantMode, role]);
   const desktopAsideRef = useRef<HTMLElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -2495,9 +2599,46 @@ export function GlobalPersonalAssistant({
     onConsumePendingPrompt?.(pendingPrompt.id);
     composerRef.current?.setDraft(pendingPrompt.prompt);
     if (pendingPrompt.autoSend) {
-      void handleSend(pendingPrompt.prompt);
+      if (isSocraticMode) {
+        void handleSocraticSend(pendingPrompt.prompt, false);
+      } else {
+        void handleSend(pendingPrompt.prompt);
+      }
     }
-  }, [handleSend, onConsumePendingPrompt, open, pendingPrompt]);
+  }, [handleSend, handleSocraticSend, isSocraticMode, onConsumePendingPrompt, open, pendingPrompt]);
+
+  // 响应来自学生端 11 处原位入口或旧路由回退的苏格拉底导学唤起
+  useEffect(() => {
+    if (!open || !pendingSocraticLaunch) return;
+    consumePendingSocraticLaunch(pendingSocraticLaunch.id);
+    if (role === "student") {
+      setAssistantMode(pendingSocraticLaunch.mode);
+      if (pendingSocraticLaunch.mode === "socratic") {
+        applySocraticLaunchContext(pendingSocraticLaunch.tutorContext);
+        if (pendingSocraticLaunch.prompt) {
+          composerRef.current?.setDraft(pendingSocraticLaunch.prompt);
+          if (pendingSocraticLaunch.autoSend) {
+            void handleSocraticSend(pendingSocraticLaunch.prompt, false);
+          }
+        }
+        return;
+      }
+    }
+    if (pendingSocraticLaunch.prompt) {
+      composerRef.current?.setDraft(pendingSocraticLaunch.prompt);
+      if (pendingSocraticLaunch.autoSend) {
+        void handleSend(pendingSocraticLaunch.prompt);
+      }
+    }
+  }, [
+    applySocraticLaunchContext,
+    consumePendingSocraticLaunch,
+    handleSend,
+    handleSocraticSend,
+    open,
+    pendingSocraticLaunch,
+    role,
+  ]);
 
   const resumeRunEventStream = useCallback(
     async (runId: string, afterSeq: number) => {
@@ -2996,19 +3137,25 @@ export function GlobalPersonalAssistant({
     const nextOpen = !historyOpen;
     setHistoryOpen(nextOpen);
     if (!nextOpen || isSandbox) return;
+    if (role === "student") {
+      setHistoryScope(assistantMode);
+    }
     setHistoryLoading(true);
     try {
-      const res = await listAgentSessionsApi({
-        studentId: role === "parent" && studentId ? studentId : undefined,
-        limit: 20,
-      });
-      setHistorySessions(Array.isArray(res.sessions) ? res.sessions : []);
+      const [agentRes] = await Promise.all([
+        listAgentSessionsApi({
+          studentId: role === "parent" && studentId ? studentId : undefined,
+          limit: 20,
+        }),
+        role === "student" ? loadSocraticSessions(true) : Promise.resolve(),
+      ]);
+      setHistorySessions(Array.isArray(agentRes.sessions) ? agentRes.sessions : []);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "加载历史会话列表失败");
     } finally {
       setHistoryLoading(false);
     }
-  }, [historyOpen, isSandbox, role, studentId]);
+  }, [assistantMode, historyOpen, isSandbox, loadSocraticSessions, role, studentId]);
 
   const handleExportCurrentSessionMarkdown = useCallback(() => {
     const rounds: AgentMarkdownRound[] = [];
@@ -3472,9 +3619,24 @@ export function GlobalPersonalAssistant({
 
   const handleComposerSubmit = useCallback(
     (val: string, attachedImages?: ChatImageAttachment[]) => {
+      if (isSocraticMode) {
+        void handleSocraticSend(val, false, attachedImages ?? []);
+        return;
+      }
       void handleSend(val, attachedImages);
     },
-    [handleSend],
+    [handleSend, handleSocraticSend, isSocraticMode],
+  );
+
+  const handleRequestSocraticHint = useCallback(
+    (draftText: string, attachedImages: ChatImageAttachment[]) => {
+      void handleSocraticSend(
+        draftText.trim() || DEFAULT_SOCRATIC_HINT_PROMPT,
+        true,
+        attachedImages,
+      );
+    },
+    [handleSocraticSend],
   );
 
   const hasInteractiveContent =
@@ -3517,16 +3679,18 @@ export function GlobalPersonalAssistant({
           </div>
           <Stamp
             text={
-              isExamLocked
+              effectiveExamLocked
                 ? "测验锁定"
                 : isSandbox
                   ? "只读体验"
-                  : status === "streaming"
+                  : activeStatus === "streaming"
                     ? "生成中"
-                    : "就绪"
+                    : isSocraticMode
+                      ? "导学就绪"
+                      : "就绪"
             }
             shape="rect"
-            ink={isExamLocked ? "red" : isSandbox ? "ink" : "ink-you"}
+            ink={effectiveExamLocked ? "red" : isSandbox ? "ink" : "ink-you"}
             w={72}
             h={24}
             tilt={-2}
@@ -3635,13 +3799,71 @@ export function GlobalPersonalAssistant({
         </div>
       </div>
 
+      {/* 学生端顶部紧凑模式切换条：统一通用伴学与苏格拉底导学双模式 */}
+      {role === "student" ? (
+        <div
+          role="tablist"
+          aria-label="学生端 AI 伴学模式切换"
+          data-testid="student-assistant-mode-bar"
+          className="flex items-center justify-between gap-2 border-b border-line-soft bg-paper-shade/30 px-4 py-2"
+        >
+          <div className="inline-flex rounded-sm border border-line-soft bg-paper p-0.5">
+            <Button
+              type="button"
+              role="tab"
+              size="sm"
+              variant={!isSocraticMode ? "default" : "ghost"}
+              aria-selected={!isSocraticMode}
+              data-testid="assistant-mode-general"
+              className="h-7 px-2.5 text-xs"
+              onClick={() => {
+                requestStopReadAloud();
+                setAssistantMode("general");
+              }}
+            >
+              通用伴学
+            </Button>
+            <Button
+              type="button"
+              role="tab"
+              size="sm"
+              variant={isSocraticMode ? "default" : "ghost"}
+              aria-selected={isSocraticMode}
+              data-testid="assistant-mode-socratic"
+              className="h-7 gap-1 px-2.5 text-xs"
+              onClick={() => {
+                requestStopReadAloud();
+                setAssistantMode("socratic");
+              }}
+            >
+              <Sparkles className="size-3 text-marker" />
+              <span>苏格拉底导学</span>
+            </Button>
+          </div>
+          {isSocraticMode ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={effectiveExamLocked}
+              data-testid="tutor-new-session-btn"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={() => void socratic.handleCreateSession()}
+            >
+              <Plus className="size-3.5" />
+              <span>新开一页</span>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* 历史会话列表与逐会话 Markdown 导出菜单 */}
       {historyOpen ? (
         <ScrollCueContainer
           direction="vertical"
           data-testid="global-assistant-history-panel"
           className="border-b border-line-soft bg-paper-shade/55"
-          viewportClassName="max-h-56 space-y-2 px-4 py-2.5"
+          viewportClassName="max-h-60 space-y-2 px-4 py-2.5"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="font-hand text-xs font-bold text-ink">历史会话</span>
@@ -3655,14 +3877,92 @@ export function GlobalPersonalAssistant({
               收起
             </Button>
           </div>
-          {historyLoading ? (
+          {role === "student" ? (
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={historyScope === "general" ? "secondary" : "ghost"}
+                data-testid="assistant-history-tab-general"
+                className="h-6 px-2 text-xs"
+                onClick={() => setHistoryScope("general")}
+              >
+                通用会话 ({historySessions.length})
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={historyScope === "socratic" ? "secondary" : "ghost"}
+                data-testid="assistant-history-tab-socratic"
+                className="h-6 px-2 text-xs"
+                onClick={() => setHistoryScope("socratic")}
+              >
+                苏格拉底会话 ({socratic.sessions.length})
+              </Button>
+            </div>
+          ) : null}
+          {role === "student" && historyScope === "socratic" ? (
+            socratic.sessionsLoading ? (
+              <p className="text-xs text-ink-muted">正在加载苏格拉底会话...</p>
+            ) : socratic.sessions.length === 0 ? (
+              <p className="text-xs text-ink-muted">暂无历史苏格拉底导学会话。</p>
+            ) : (
+              <ul className="space-y-1.5" data-testid="assistant-history-socratic-list">
+                {socratic.sessions.map((sess) => {
+                  const isActive = socratic.activeSession?.id === sess.id;
+                  return (
+                    <li
+                      key={sess.id}
+                      className={`flex items-center justify-between gap-2 rounded-sm border px-2.5 py-1.5 text-xs ${
+                        isActive
+                          ? "border-ink-you bg-paper"
+                          : "border-line-soft bg-paper/70 hover:border-line"
+                      }`}
+                    >
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="h-auto min-w-0 flex-1 flex-col items-start gap-0.5 px-1 py-0.5 text-left font-sans text-xs font-medium text-ink hover:bg-transparent"
+                        onClick={() => {
+                          setAssistantMode("socratic");
+                          setHistoryOpen(false);
+                          void socratic.handleSelectSession(sess);
+                        }}
+                        title={sess.title}
+                      >
+                        <span className="flex w-full items-center gap-1.5 truncate">
+                          <Badge variant="outline" className="h-5 px-1.5 text-xs">
+                            {sess.subject || "综合"}
+                          </Badge>
+                          <span className="truncate">{sess.title}</span>
+                        </span>
+                        <span className="ll-num text-xs font-normal tabular-nums text-ink-muted">
+                          {sess.messageCount} 条对话 · {formatShortDate(sess.updatedAt)}
+                        </span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-6 shrink-0 text-ink-muted hover:text-red"
+                        aria-label={`删除对话 ${sess.title}`}
+                        onClick={() => void socratic.handleDeleteSession(sess.id)}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )
+          ) : historyLoading ? (
             <p className="text-xs text-ink-muted">正在加载历史会话...</p>
           ) : historySessions.length === 0 ? (
             <p className="text-xs text-ink-muted">暂无历史会话记录。</p>
           ) : (
-            <ul className="space-y-1.5">
+            <ul className="space-y-1.5" data-testid="assistant-history-general-list">
               {historySessions.map((sess) => {
-                const isActive = sess.id === sessionId;
+                const isActive = !isSocraticMode && sess.id === sessionId;
                 const isExporting = exportingSessionId === sess.id;
                 return (
                   <li
@@ -3677,7 +3977,10 @@ export function GlobalPersonalAssistant({
                       type="button"
                       variant="ghost"
                       className="h-auto min-w-0 flex-1 justify-start truncate px-1 py-0.5 text-left font-sans text-xs font-medium text-ink hover:bg-transparent"
-                      onClick={() => void loadSessionById(sess.id)}
+                      onClick={() => {
+                        if (role === "student") setAssistantMode("general");
+                        void loadSessionById(sess.id);
+                      }}
                       title={sess.title || "未命名会话"}
                     >
                       {sess.title || "未命名会话"}
@@ -3703,53 +4006,360 @@ export function GlobalPersonalAssistant({
         </ScrollCueContainer>
       ) : null}
 
-      {/* 自动上下文感知胶囊 */}
-      <div
-        data-testid="global-assistant-context-capsule"
-        className="space-y-1.5 border-b border-line-soft bg-paper-shade/40 px-4 py-2.5"
-      >
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant="secondary" className="text-xs font-normal">
-            页签：{sectionLabel}
-          </Badge>
-          {classNameLabel ? (
-            <Badge variant="outline" className="text-xs font-normal">
-              班级：{classNameLabel}
+      {/* 苏格拉底导学上下文与四阶段支架条 */}
+      {isSocraticMode ? (
+        <div
+          data-testid="student-socratic-context-bar"
+          className="space-y-2 border-b border-line-soft bg-paper-shade/40 px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="secondary" className="text-xs font-normal">
+              {socratic.activeSession ? socratic.activeSession.title : "新启发会话"}
             </Badge>
+            {socratic.contextSourceLabel ? (
+              <Badge
+                variant="outline"
+                className="max-w-[200px] truncate text-xs font-normal"
+                data-testid="tutor-context-source"
+              >
+                上下文：{socratic.contextSourceLabel}
+              </Badge>
+            ) : null}
+          </div>
+          {socratic.contextExcerpt ? (
+            <div
+              className="flex items-start justify-between gap-2 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-xs text-ink-soft"
+              data-testid="tutor-context-excerpt"
+            >
+              <p className="line-clamp-2">已携带摘录：「{socratic.contextExcerpt}」</p>
+              <Button
+                type="button"
+                variant="link"
+                size="xs"
+                className="h-auto shrink-0 p-0 text-xs font-normal text-ink-muted underline"
+                onClick={socratic.clearContextExcerpt}
+              >
+                清除
+              </Button>
+            </div>
           ) : null}
-          {studentName ? (
-            <Badge variant="outline" className="text-xs font-normal">
-              {role === "parent" ? "子女" : "学生"}：{studentName}
-            </Badge>
-          ) : null}
-          {entities && entities.length > 0
-            ? entities
-                .filter((ent) => {
-                  const label = (ent.label ?? "").trim();
-                  if (!label) return false;
-                  if (classNameLabel && label === classNameLabel.trim()) return false;
-                  if (studentName && label === studentName.trim()) return false;
-                  return true;
-                })
-                .slice(0, 2)
-                .map((ent) => (
-                  <Badge
-                    key={`${ent.type}-${ent.id}`}
-                    variant="outline"
-                    className="max-w-[180px] truncate text-xs font-normal"
-                  >
-                    {ent.label}
-                  </Badge>
-                ))
-            : null}
+          <div className="grid grid-cols-12 gap-2">
+            <div className="col-span-4">
+              <Select value={socratic.subject} onValueChange={socratic.setSubject}>
+                <SelectTrigger
+                  aria-label="选择提问学科"
+                  data-testid="tutor-subject-select"
+                  className="h-8 text-xs"
+                >
+                  <SelectValue placeholder="选择学科" />
+                </SelectTrigger>
+                <SelectContent>
+                  {socratic.subjectSelectOptions.map((sub) => (
+                    <SelectItem key={sub} value={sub}>
+                      {sub}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="col-span-8">
+              <Input
+                value={socratic.knowledgePoint}
+                onChange={(e) => socratic.setKnowledgePoint(e.target.value)}
+                placeholder="卡壳知识点（如：二次函数配方法）"
+                aria-label="当前知识点"
+                className="h-8 text-xs"
+              />
+            </div>
+          </div>
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            data-testid="socratic-scaffold-stages"
+          >
+            {SCAFFOLD_STAGES.map((st) => (
+              <Badge
+                key={st.id}
+                variant={socratic.scaffoldStage === st.id ? "default" : "outline"}
+                className="text-xs"
+              >
+                {st.label}
+              </Badge>
+            ))}
+          </div>
         </div>
-        {contextSummary ? (
-          <p className="line-clamp-2 text-xs leading-relaxed text-ink-muted">{contextSummary}</p>
-        ) : null}
-      </div>
+      ) : (
+        /* 自动上下文感知胶囊 */
+        <div
+          data-testid="global-assistant-context-capsule"
+          className="space-y-1.5 border-b border-line-soft bg-paper-shade/40 px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="secondary" className="text-xs font-normal">
+              页签：{sectionLabel}
+            </Badge>
+            {classNameLabel ? (
+              <Badge variant="outline" className="text-xs font-normal">
+                班级：{classNameLabel}
+              </Badge>
+            ) : null}
+            {studentName ? (
+              <Badge variant="outline" className="text-xs font-normal">
+                {role === "parent" ? "子女" : "学生"}：{studentName}
+              </Badge>
+            ) : null}
+            {entities && entities.length > 0
+              ? entities
+                  .filter((ent) => {
+                    const label = (ent.label ?? "").trim();
+                    if (!label) return false;
+                    if (classNameLabel && label === classNameLabel.trim()) return false;
+                    if (studentName && label === studentName.trim()) return false;
+                    return true;
+                  })
+                  .slice(0, 2)
+                  .map((ent) => (
+                    <Badge
+                      key={`${ent.type}-${ent.id}`}
+                      variant="outline"
+                      className="max-w-[180px] truncate text-xs font-normal"
+                    >
+                      {ent.label}
+                    </Badge>
+                  ))
+              : null}
+          </div>
+          {contextSummary ? (
+            <p className="line-clamp-2 text-xs leading-relaxed text-ink-muted">{contextSummary}</p>
+          ) : null}
+        </div>
+      )}
 
       {/* 主体对话与结果单层滚动区 */}
-      <MessageScrollerProvider>
+      {isSocraticMode ? (
+        <MessageScrollerProvider>
+          <MessageScroller
+            data-testid="global-assistant-socratic-scroller"
+            className="relative flex min-h-0 flex-1 flex-col"
+          >
+            <MessageScrollerViewport className="px-4 py-3">
+              <MessageScrollerContent
+                role="log"
+                aria-live="polite"
+                aria-relevant="additions text"
+                aria-busy={socratic.status === "streaming"}
+                className="flex flex-col gap-3 p-0"
+              >
+                {effectiveExamLocked ? (
+                  <div
+                    role="alert"
+                    data-testid="student-tutor-exam-lock-alert"
+                    className="space-y-2 rounded-sm border border-line bg-paper-shade/50 p-3.5 text-ink"
+                  >
+                    <div className="flex items-center gap-2 font-hand text-sm font-bold text-ink">
+                      <Lock className="size-4 text-red" />
+                      <span>限时测验防作弊锁已开启</span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-ink-muted">
+                      当前存在进行中的限时测验，交卷前已锁定苏格拉底助教提问与新会话创建，请独立完成作答。
+                    </p>
+                  </div>
+                ) : null}
+
+                {socratic.messages.length === 0 ? (
+                  <div className="space-y-2.5" data-testid="socratic-empty-state">
+                    <p className="text-xs text-ink-muted">
+                      绝不直接剧透答案，用四步启发提问带你亲手推导出结论。写下你的卡壳点，或试试示范开场白：
+                    </p>
+                    <div className="flex flex-col gap-2" aria-label="苏格拉底示范提问">
+                      {SOCRATIC_QUICK_STARTERS.map((q) => (
+                        <Button
+                          key={q}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={effectiveExamLocked}
+                          className="min-h-9 h-auto w-full justify-start whitespace-normal px-3 py-2 text-left text-xs"
+                          onClick={() => {
+                            composerRef.current?.setDraft(q);
+                            void socratic.handleSend(q, false);
+                          }}
+                        >
+                          {q}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  socratic.messages.map((msg, idx) => {
+                    const isStreamingThisMessage =
+                      msg.role === "assistant" &&
+                      socratic.status === "streaming" &&
+                      idx === socratic.messages.length - 1;
+                    const cleanedAssistantText =
+                      msg.role === "assistant"
+                        ? stripStreamingSubjectToolDirective(msg.content)
+                        : msg.content;
+                    return (
+                      <MessageScrollerItem key={msg.id}>
+                        <BubbleGroup>
+                          <Bubble
+                            align={msg.role === "user" ? "end" : "start"}
+                            variant={msg.role === "user" ? "secondary" : "tinted"}
+                            shape={msg.role === "user" ? "cloud" : "note"}
+                          >
+                            <BubbleContent className="space-y-2 text-sm leading-relaxed">
+                              {msg.role === "user" &&
+                              msg.attachments &&
+                              msg.attachments.length > 0 ? (
+                                <div
+                                  className="flex flex-wrap gap-2"
+                                  data-testid={`tutor-message-attachments-${msg.id}`}
+                                >
+                                  {msg.attachments.map((att, attIdx) => (
+                                    <button
+                                      key={`${msg.id}-att-${attIdx}`}
+                                      type="button"
+                                      data-testid="tutor-message-image-thumb"
+                                      aria-label={`查看大图：${att.name || "题目图片"}`}
+                                      onClick={() =>
+                                        setPreviewImage({
+                                          dataUrl: att.dataUrl,
+                                          name: att.name || "题目图片",
+                                        })
+                                      }
+                                      className="group relative overflow-hidden rounded-sm border border-line-soft bg-paper p-1 text-left transition-colors hover:border-ink-you"
+                                    >
+                                      <img
+                                        src={att.dataUrl}
+                                        alt={att.name || "题目图片"}
+                                        className="max-h-36 max-w-[200px] rounded-sm object-contain"
+                                      />
+                                      <span className="mt-1 flex items-center justify-between gap-1 text-xs text-ink-muted">
+                                        <span className="max-w-[150px] truncate">
+                                          {att.name || "题目图片"}
+                                        </span>
+                                        <ZoomIn className="size-3 shrink-0 text-ink-you" />
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {msg.role === "assistant" &&
+                              cleanedAssistantText.trim().length > 0 ? (
+                                <RichMarkdownMath content={cleanedAssistantText} />
+                              ) : (
+                                <p className="whitespace-pre-wrap">
+                                  {msg.content || "正在整理启发问题，请稍候..."}
+                                </p>
+                              )}
+                              {msg.role === "assistant" &&
+                              msg.resultCards &&
+                              msg.resultCards.length > 0 ? (
+                                <div className="pt-1" data-testid="student-tutor-genui-cards">
+                                  <AgentGenUICards
+                                    cards={msg.resultCards}
+                                    role="student"
+                                    onFollowUp={(prompt) => void socratic.handleSend(prompt, false)}
+                                  />
+                                </div>
+                              ) : null}
+                              {msg.role === "assistant" &&
+                              cleanedAssistantText.trim().length > 0 ? (
+                                <div className="flex flex-wrap items-center justify-end gap-1 pt-1">
+                                  {!isStreamingThisMessage ? (
+                                    <ReadAloudButton
+                                      text={cleanedAssistantText}
+                                      locale="zh-CN"
+                                      size="xs"
+                                      testId={`tutor-read-aloud-${msg.id}`}
+                                    />
+                                  ) : null}
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    data-testid={`tutor-save-note-${msg.id}`}
+                                    className="h-7 px-2 text-xs"
+                                    onClick={() => void socratic.handleSaveInspirationNote(msg)}
+                                  >
+                                    {socratic.savedNotes[msg.id] ? (
+                                      <>
+                                        <BookmarkCheck className="size-3.5 text-green" />
+                                        <span>已收藏笔记</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <BookmarkPlus className="size-3.5" />
+                                        <span>一键收藏启发笔记</span>
+                                      </>
+                                    )}
+                                  </Button>
+                                </div>
+                              ) : null}
+                            </BubbleContent>
+                          </Bubble>
+                        </BubbleGroup>
+                      </MessageScrollerItem>
+                    );
+                  })
+                )}
+
+                {socratic.lastStreamError ? (
+                  <div
+                    role="alert"
+                    data-testid="tutor-stream-error-alert"
+                    className="space-y-2 rounded-sm border border-red/40 bg-paper-shade/60 p-3 text-xs text-ink"
+                  >
+                    <div className="flex items-center gap-1.5 font-medium text-red">
+                      <AlertCircle className="size-4 shrink-0" />
+                      <span>发送失败，已保留你的输入草稿</span>
+                    </div>
+                    <p className="text-ink-muted">{socratic.lastStreamError}</p>
+                    {socratic.lastStreamErrorIsVision ? (
+                      <p className="text-ink-muted" data-testid="tutor-vision-fallback-hint">
+                        当前模型暂不支持识图，你可以移除图片继续纯文本提问，或在右上角 AI 设置中切换支持视觉的模型。
+                      </p>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {socratic.lastStreamErrorIsVision && socratic.lastAttachmentsCount > 0 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="tutor-remove-image-retry-btn"
+                          disabled={socratic.status === "streaming" || effectiveExamLocked}
+                          onClick={() => {
+                            composerRef.current?.clearAttachments?.();
+                            socratic.retryLastSend(true);
+                          }}
+                        >
+                          <X className="size-3.5" />
+                          <span>
+                            {socratic.lastDraftText.trim() ? "移除图片并纯文本重发" : "移除图片"}
+                          </span>
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={socratic.status === "streaming" || effectiveExamLocked}
+                        data-testid="tutor-retry-send-btn"
+                        onClick={() => socratic.retryLastSend(false)}
+                      >
+                        <RotateCcw className="size-3.5" />
+                        <span>重新发送</span>
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton />
+          </MessageScroller>
+        </MessageScrollerProvider>
+      ) : (
+        <MessageScrollerProvider>
         <MessageScroller
           data-testid="global-assistant-scroller"
           className="relative flex min-h-0 flex-1 flex-col"
@@ -4129,6 +4739,7 @@ export function GlobalPersonalAssistant({
           />
         </MessageScroller>
       </MessageScrollerProvider>
+      )}
 
       {/* 底部输入区：独立 AssistantComposer 隔离击键与斜杠/@ 引用态 */}
       <AssistantComposer
@@ -4136,8 +4747,8 @@ export function GlobalPersonalAssistant({
         role={role}
         locale={locale}
         sectionLabel={sectionLabel}
-        status={status}
-        isExamLocked={isExamLocked}
+        status={activeStatus}
+        isExamLocked={effectiveExamLocked}
         isSandbox={isSandbox}
         customTemplates={customTemplates}
         prioritySlashIntents={prioritySlashIntents}
@@ -4148,8 +4759,10 @@ export function GlobalPersonalAssistant({
         onRemoveEntity={handleRemoveManualEntity}
         onPreviewImage={setPreviewImage}
         onSubmitPrompt={handleComposerSubmit}
-        onStop={handleStop}
+        onStop={isSocraticMode ? handleSocraticStop : handleStop}
         onOpenInstructionsManager={openInstructionsManager}
+        socraticMode={isSocraticMode}
+        onRequestSocraticHint={handleRequestSocraticHint}
       />
 
       {previewImage ? (

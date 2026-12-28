@@ -182,10 +182,10 @@ describe("Wave 57C：AI 结构化引用契约与可点击深链来源胶囊", ()
       expect(blocked).toBeNull();
     });
 
-    it("学生端不越权跳转至教师页签，并保留苏格拉底辅导路由映射", () => {
+    it("学生端不越权跳转至教师页签，并将旧 tutor 路由平滑回退至 overview（配合右侧全局助手苏格拉底模式）", () => {
       expect(resolveRoleSafeTargetTab("student", "gradebook", "assignment")).toBe("assignments");
       expect(resolveRoleSafeTargetTab("student", "lesson-prep", "textbook")).toBe("textbooks");
-      expect(resolveRoleSafeTargetTab("student", "tutor", "socratic")).toBe("tutor");
+      expect(resolveRoleSafeTargetTab("student", "tutor", "socratic")).toBe("overview");
       expect(resolveRoleSafeTargetTab("teacher", "lesson-prep", "textbook")).toBe("lesson-prep");
     });
   });

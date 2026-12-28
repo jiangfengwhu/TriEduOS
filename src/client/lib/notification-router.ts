@@ -30,7 +30,6 @@ export const WORKSPACE_TAB_IDS_BY_ROLE = {
     "overview",
     "assignments",
     "mistakes",
-    "tutor",
     "textbooks",
     "schedule",
   ] as const,
@@ -63,7 +62,8 @@ const LEGACY_TAB_ALIASES_BY_ROLE: Record<NotificationWorkspaceRole, Readonly<Rec
   },
   student: {
     homework: "assignments",
-    "ai-tutor": "tutor",
+    tutor: "overview",
+    "ai-tutor": "overview",
     timetable: "schedule",
     attendance: "schedule",
     notices: "schedule",

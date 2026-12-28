@@ -86,6 +86,7 @@ export interface StudentOverviewViewProps {
   hub: StudentHubResponse | null;
   encouragements: StudentEncouragementsResponse | null;
   focusMode?: boolean;
+  isExamLocked?: boolean;
   onEnterFocusMode?: () => void;
   onNavigateTab: (tab: StudentTabId) => void;
   onOpenAssignment: (assignmentId: string) => void;
@@ -99,6 +100,7 @@ export function StudentOverviewView({
   hub,
   encouragements,
   focusMode = false,
+  isExamLocked = false,
   onEnterFocusMode,
   onNavigateTab,
   onOpenAssignment,
@@ -493,6 +495,7 @@ export function StudentOverviewView({
                 type="button"
                 size="sm"
                 variant="outline"
+                disabled={isExamLocked}
                 data-testid="overview-note-tutor-btn"
                 onClick={() => {
                   maybeEnterFocusMode();
@@ -578,6 +581,7 @@ export function StudentOverviewView({
                       type="button"
                       size="sm"
                       variant="outline"
+                      disabled={isExamLocked}
                       onClick={() =>
                         onLaunchTutor({
                           subject: node.subjectZh,

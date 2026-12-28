@@ -382,7 +382,20 @@ export function TextbookInlineAnalysisCard({
     const prompt = selectedExcerpt.trim()
       ? `我在阅读《${textbookTitle}》第 ${currentPage} 页时划选了以下内容，想继续深入追问：\n「${selectedExcerpt.trim().slice(0, 260)}」`
       : `我在阅读《${textbookTitle}》第 ${currentPage} 页（${chapterTitle || "本节"}），想结合当前页核心概念继续追问。`;
-    openGlobalAssistant({ prompt, autoSend: false });
+    openGlobalAssistant({
+      mode: "socratic",
+      tutorContext: {
+        subject: subject || undefined,
+        knowledgePoint: chapterTitle || analysis?.title || textbookTitle,
+        sourceTab: "textbooks",
+        sourceLabel: `${textbookTitle} · 第 ${currentPage} 页`,
+        excerpt: selectedExcerpt.trim() || undefined,
+        pageContext: pageContent?.trim() ? pageContent.trim().slice(0, 420) : undefined,
+        prompt,
+      },
+      prompt,
+      autoSend: false,
+    });
   };
 
   return (

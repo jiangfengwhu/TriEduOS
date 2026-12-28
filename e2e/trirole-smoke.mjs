@@ -31,13 +31,13 @@ export const CONTRAST_THEMES = ["light", "dark"];
 
 export const MOBILE_CONTRAST_TABS_BY_ROLE = {
   teacher: new Set(["overview", "lesson-prep", "assignments"]),
-  student: new Set(["overview", "assignments", "mistakes", "tutor"]),
+  student: new Set(["overview", "assignments", "mistakes"]),
   parent: new Set(["overview", "weekly-report"]),
 };
 
 export const MOBILE_GUARDRAIL_TABS_BY_ROLE = {
   teacher: new Set(["overview", "assignments"]),
-  student: new Set(["overview", "textbooks", "tutor"]),
+  student: new Set(["overview", "textbooks"]),
   parent: new Set(["overview", "weekly-report"]),
 };
 
@@ -152,7 +152,6 @@ export const TRI_ROLE_ENTRIES = [
       { id: "overview", labelZh: "学习书桌", labelEn: "Study Desk" },
       { id: "assignments", labelZh: "活页作业", labelEn: "Assignments" },
       { id: "mistakes", labelZh: "错题与学情", labelEn: "Mistakes & Mastery" },
-      { id: "tutor", labelZh: "苏格拉底导学", labelEn: "Socratic Tutor" },
       { id: "textbooks", labelZh: "教材阅读台", labelEn: "Textbooks Reader" },
       { id: "schedule", labelZh: "课表与公告", labelEn: "Schedule & Notices" },
     ],
