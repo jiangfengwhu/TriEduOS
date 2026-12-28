@@ -1198,13 +1198,14 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	imageDataURLs, imgErr := ai.ResolveEffectiveImageDataURLs(in.ImageDataURL, in.Attachments)
+	sanitizedAttachments, imgErr := ai.ResolveEffectiveImageAttachments(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		h.writeError(c, imgErr)
 		return
 	}
-	if len(imageDataURLs) > 0 {
-		in.ImageDataURL = imageDataURLs[0]
+	in.Attachments = sanitizedAttachments
+	if len(sanitizedAttachments) > 0 {
+		in.ImageDataURL = sanitizedAttachments[0].DataURL
 	} else {
 		in.ImageDataURL = ""
 	}

@@ -1682,9 +1682,13 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 	if err := s.CheckExamAILock(ctx, user); err != nil {
 		return CreateRunResponse{}, err
 	}
-	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
+	sanitizedAttachments, imgErr := ai.ResolveEffectiveImageAttachments(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		return CreateRunResponse{}, imgErr
+	}
+	imageDataURL := ""
+	if len(sanitizedAttachments) > 0 {
+		imageDataURL = sanitizedAttachments[0].DataURL
 	}
 
 	locale := in.Locale
@@ -1838,7 +1842,7 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 	})
 	msgBytes, _ := json.Marshal(historyMessages)
 
-	persistedAttachments := ai.BuildPersistedImageAttachments(imageDataURL, in.Attachments)
+	persistedAttachments := ai.BuildPersistedImageAttachments(imageDataURL, sanitizedAttachments)
 	attachmentsJSON := "[]"
 	if len(persistedAttachments) > 0 {
 		if rawAtts, mErr := json.Marshal(persistedAttachments); mErr == nil {

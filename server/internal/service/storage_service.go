@@ -15,6 +15,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/imageutil"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
@@ -578,14 +579,37 @@ func (s *StorageService) UploadMultipartStream(
 		return nil, err
 	}
 
-	combined := io.MultiReader(bytes.NewReader(headerBytes), body)
+	var uploadBody io.Reader = io.MultiReader(bytes.NewReader(headerBytes), body)
+	if imageutil.IsAllowedImageMIME(verifiedCT) {
+		maxBytes := storage.MaxUploadBytesForCategory(category)
+		rawImage, imgReadErr := io.ReadAll(io.LimitReader(uploadBody, maxBytes+1))
+		if imgReadErr != nil {
+			if _, ok := errors.AsType[*http.MaxBytesError](imgReadErr); ok {
+				return nil, apierror.PayloadTooLarge("FILE_TOO_LARGE", "Upload payload exceeds maximum allowed size")
+			}
+			return nil, apierror.BadRequest("UPLOAD_ERROR", "Failed to read upload stream")
+		}
+		if int64(len(rawImage)) > maxBytes {
+			return nil, mapStorageUploadError(fmt.Errorf("%w: max %d bytes", storage.ErrFileTooLarge, maxBytes))
+		}
+		if len(rawImage) == 0 {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "Cannot upload an empty file")
+		}
+		cleaned, cleanMIME, sanitizeErr := imageutil.SanitizeImageBytes(rawImage, verifiedCT)
+		if sanitizeErr != nil {
+			return nil, sanitizeErr
+		}
+		verifiedCT = cleanMIME
+		uploadBody = bytes.NewReader(cleaned)
+	}
+
 	obj, err := s.store.UploadStream(ctx, storage.UploadStreamInput{
 		SchoolID:    user.SchoolID,
 		Category:    category,
 		ScopeID:     scopeID,
 		Filename:    safeFilename,
 		ContentType: verifiedCT,
-		Body:        combined,
+		Body:        uploadBody,
 	})
 	if err != nil {
 		return nil, mapStorageUploadError(err)
