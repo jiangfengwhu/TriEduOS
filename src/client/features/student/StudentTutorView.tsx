@@ -70,11 +70,24 @@ import {
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { StickyNote, StickyNoteContent, StickyNoteTitle } from "@/components/ui/sticky-note";
+import { AgentGenUICards } from "@/features/agent/AgentGenUICards";
 import {
   formatShortDate,
   useStudentSandboxWriteGuard,
   type TutorLaunchContext,
 } from "./shared";
+
+/**
+ * 流式输出期间隐藏尚未闭合或已闭合的 <subject_tool>...</subject_tool> 原始指令块，
+ * 完成后由服务端返回的标准 resultCards 渲染为交互式学科教具 GenUI 卡片。
+ */
+export function stripStreamingSubjectToolDirective(content: string): string {
+  if (!content || !content.includes("<subject_tool")) return content;
+  const withoutClosed = content.replace(/<subject_tool>[\s\S]*?<\/subject_tool>/g, "");
+  const openIdx = withoutClosed.indexOf("<subject_tool");
+  const cleaned = openIdx >= 0 ? withoutClosed.slice(0, openIdx) : withoutClosed;
+  return cleaned.trimEnd();
+}
 
 export interface StudentTutorViewProps {
   variant?: "page" | "drawer";
@@ -625,13 +638,27 @@ export function StudentTutorView({
                               shape={msg.role === "user" ? "cloud" : "note"}
                             >
                               <BubbleContent className="space-y-2 text-sm leading-relaxed">
-                                {msg.role === "assistant" && msg.content.trim().length > 0 ? (
-                                  <RichMarkdownMath content={msg.content} />
+                                {msg.role === "assistant" &&
+                                stripStreamingSubjectToolDirective(msg.content).trim().length > 0 ? (
+                                  <RichMarkdownMath
+                                    content={stripStreamingSubjectToolDirective(msg.content)}
+                                  />
                                 ) : (
                                   <p className="whitespace-pre-wrap">
                                     {msg.content || "正在整理启发问题，请稍候..."}
                                   </p>
                                 )}
+                                {msg.role === "assistant" &&
+                                msg.resultCards &&
+                                msg.resultCards.length > 0 ? (
+                                  <div className="pt-1" data-testid="student-tutor-genui-cards">
+                                    <AgentGenUICards
+                                      cards={msg.resultCards}
+                                      role="student"
+                                      onFollowUp={(prompt) => void handleSend(prompt, false)}
+                                    />
+                                  </div>
+                                ) : null}
                                 {msg.role === "assistant" && msg.content.trim().length > 0 ? (
                                   <div className="flex justify-end pt-1">
                                     <Button

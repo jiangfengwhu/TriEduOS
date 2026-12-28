@@ -54,6 +54,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { SubjectToolHost } from "@/features/subject-tools/SubjectToolHost";
+import { openSubjectToolWorkbench } from "@/features/subject-tools/workbench-bus";
+import type { SubjectToolId, SubjectToolMode } from "@/features/subject-tools/types";
 
 export const REGISTERED_UI_COMPONENTS = [
   "timetable_conflict_preview",
@@ -68,6 +71,7 @@ export const REGISTERED_UI_COMPONENTS = [
   "companion_overview",
   "behavior_praise",
   "timetable_overrides",
+  "subject_tool",
 ] as const;
 
 export type RegisteredUIComponentName = (typeof REGISTERED_UI_COMPONENTS)[number];
@@ -1579,6 +1583,81 @@ function TimetableOverridesCard(props: AgentCardRendererProps) {
   );
 }
 
+// 13. subject_tool（学科互动教具 GenUI 卡片，复用 SubjectToolHost 按需懒加载插件并打通全局工作台）
+function SubjectToolGenUICard(props: AgentCardRendererProps) {
+  const { card, cardId, title, summary, sources, actions, followUps, invokingActionId, onCardAction, onFollowUp } =
+    props;
+  const payload = asRecord(card.uiPayload);
+  const toolId = (strVal(payload, "toolId") || strVal(payload, "tool_id")) as SubjectToolId;
+  const resolvedTitle = strVal(payload, "title", title);
+  const subject = strVal(payload, "subject") || undefined;
+  const caption = strVal(payload, "caption") || summary || "";
+  const guidingQuestion = strVal(payload, "guidingQuestion") || strVal(payload, "guiding_question");
+  const rawMode = strVal(payload, "mode", "embedded");
+  const mode: SubjectToolMode =
+    rawMode === "interactive" || rawMode === "readonly" || rawMode === "embedded"
+      ? rawMode
+      : "embedded";
+  const initialState =
+    payload.initialState && typeof payload.initialState === "object" && !Array.isArray(payload.initialState)
+      ? (payload.initialState as Record<string, unknown>)
+      : payload.initial_state && typeof payload.initial_state === "object" && !Array.isArray(payload.initial_state)
+        ? (payload.initial_state as Record<string, unknown>)
+        : undefined;
+
+  return (
+    <Paper
+      stock="index-card"
+      seed={`genui-st-${cardId}`}
+      className="space-y-3 p-4"
+      data-genui-component="subject_tool"
+      data-subject-tool-card-id={toolId || "unknown"}
+    >
+      {caption ? <p className="text-sm leading-relaxed text-ink-soft">{caption}</p> : null}
+
+      {toolId ? (
+        <SubjectToolHost
+          toolId={toolId}
+          title={resolvedTitle}
+          subject={subject}
+          mode={mode}
+          initialState={initialState}
+          onOpenInWorkbench={(workbenchPayload) => {
+            openSubjectToolWorkbench({
+              toolId: workbenchPayload.toolId,
+              state: workbenchPayload.state,
+              subject: workbenchPayload.subject ?? subject,
+              title: resolvedTitle,
+            });
+          }}
+        />
+      ) : (
+        <div className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-3 text-xs text-ink-muted">
+          学科互动教具卡片缺少有效的 toolId 参数，无法加载对应插件。
+        </div>
+      )}
+
+      {guidingQuestion ? (
+        <Callout direction="left" tone="marker" arrow={false} seed={`callout-st-${cardId}`}>
+          <span className="font-medium">探究思考：</span>
+          {guidingQuestion}
+        </Callout>
+      ) : null}
+
+      <CardActionsAndFollowUps
+        card={card}
+        cardId={cardId}
+        actions={actions}
+        followUps={followUps}
+        invokingActionId={invokingActionId}
+        onCardAction={onCardAction}
+        onFollowUp={onFollowUp}
+      />
+      <CardSourcesFooter cardId={cardId} sources={sources} />
+    </Paper>
+  );
+}
+
 export const AGENT_CARD_REGISTRY: Record<RegisteredUIComponentName, ComponentType<AgentCardRendererProps>> = {
   timetable_conflict_preview: TimetableConflictPreviewCard,
   knowledge_graph_mini: KnowledgeGraphMiniCard,
@@ -1592,6 +1671,7 @@ export const AGENT_CARD_REGISTRY: Record<RegisteredUIComponentName, ComponentTyp
   companion_overview: CompanionOverviewCard,
   behavior_praise: BehaviorPraiseCard,
   timetable_overrides: TimetableOverridesCard,
+  subject_tool: SubjectToolGenUICard,
 };
 
 export function resolveRegisteredCardComponent(

@@ -61,10 +61,11 @@ func TestNewDefaultToolRegistry_HasAll43Tools(t *testing.T) {
 		"upsert_gradebook_cell_exempt",
 		"list_recycle_bin_items",
 		"restore_recycle_bin_item",
+		"render_subject_tool",
 	}
 
-	if len(all) != 49 {
-		t.Fatalf("expected 49 registered tools, got %d", len(all))
+	if len(all) != 50 {
+		t.Fatalf("expected 50 registered tools, got %d", len(all))
 	}
 	for _, name := range expected {
 		if reg.Get(name) == nil {
@@ -78,14 +79,14 @@ func TestNewDefaultToolRegistry_HasAll43Tools(t *testing.T) {
 	student := &auth.AuthUser{ID: "s-1", Role: "student", SchoolID: "sch-1"}
 	admin := &auth.AuthUser{ID: "a-1", Role: "admin", SchoolID: "sch-1"}
 
-	// Verify parent role now has exactly 11 tools (8 baseline + 3 Wave #122 tools)
+	// Verify parent role now has exactly 12 tools (8 baseline + 3 Wave #122 tools + render_subject_tool)
 	parentTools := reg.ListToolsForUser(parent)
-	if len(parentTools) != 11 {
+	if len(parentTools) != 12 {
 		names := make([]string, 0, len(parentTools))
 		for _, pt := range parentTools {
 			names = append(names, pt.Name)
 		}
-		t.Fatalf("expected parent role to have 11 tools, got %d: %v", len(parentTools), names)
+		t.Fatalf("expected parent role to have 12 tools, got %d: %v", len(parentTools), names)
 	}
 	wave122ParentOnly := map[string]bool{
 		"get_child_behavior_praise":       true,

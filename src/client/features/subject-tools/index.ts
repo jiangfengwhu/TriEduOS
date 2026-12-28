@@ -66,3 +66,8 @@ export {
   SubjectToolContentRenderer,
   type SubjectToolContentRendererProps,
 } from "./SubjectToolContentRenderer";
+export {
+  OPEN_SUBJECT_TOOL_WORKBENCH_EVENT,
+  openSubjectToolWorkbench,
+  type SubjectToolWorkbenchLaunchPayload,
+} from "./workbench-bus";
