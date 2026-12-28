@@ -158,15 +158,14 @@ func TestSubmitTutorMasteryCheck_OwnershipAndIdempotency_PG16(t *testing.T) {
 	// 2. Cross-session attack: submit session A's practice under session B -> 403 PRACTICE_SESSION_MISMATCH, zero BKT writes.
 	prcA := createMCPractice(&sessA)
 	_, err = aiSvc.SubmitTutorMasteryCheck(ctx, student, sessB, prcA.ID, SubmitTutorMasteryCheckRequest{Answer: "B"})
-	var apiErr *apierror.AppError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "PRACTICE_SESSION_MISMATCH" {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusForbidden || apiErr.Code != "PRACTICE_SESSION_MISMATCH" {
 		t.Fatalf("expected 403 PRACTICE_SESSION_MISMATCH for cross-session submit, got %v", err)
 	}
 
 	// 3. Unbound legacy practice (tutor_session_id IS NULL) -> 403 PRACTICE_SESSION_MISMATCH, zero BKT writes.
 	prcLegacy := createMCPractice(nil)
 	_, err = aiSvc.SubmitTutorMasteryCheck(ctx, student, sessA, prcLegacy.ID, SubmitTutorMasteryCheckRequest{Answer: "B"})
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "PRACTICE_SESSION_MISMATCH" {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusForbidden || apiErr.Code != "PRACTICE_SESSION_MISMATCH" {
 		t.Fatalf("expected 403 PRACTICE_SESSION_MISMATCH for unbound practice, got %v", err)
 	}
 
@@ -540,8 +539,7 @@ func TestReviewAndUndoMistake_ServerSnapshotAndAtomicBKTRollback_PG16(t *testing
 			Stability:     500,
 		},
 	})
-	var apiErr *apierror.AppError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "UNDO_SNAPSHOT_UNAVAILABLE" {
+	if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusBadRequest || apiErr.Code != "UNDO_SNAPSHOT_UNAVAILABLE" {
 		t.Fatalf("expected 400 UNDO_SNAPSHOT_UNAVAILABLE for legacy log, got %v", err)
 	}
 }
@@ -679,15 +677,18 @@ func TestListStudentMistakes_PaginationAndCursorOver200_PG16(t *testing.T) {
 	}
 
 	// 4. Invalid cursor and mode-mismatched cursor return 400 INVALID_CURSOR.
-	var apiErr *apierror.AppError
-	if _, err := svc.ListMistakesPage(ctx, student, repository.MistakeFilter{Cursor: "not-a-valid-cursor!!!"}); !errors.As(err, &apiErr) || apiErr.Code != "INVALID_CURSOR" {
+	if _, err := svc.ListMistakesPage(ctx, student, repository.MistakeFilter{Cursor: "not-a-valid-cursor!!!"}); err == nil {
+		t.Fatalf("expected INVALID_CURSOR for malformed cursor, got nil")
+	} else if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Code != "INVALID_CURSOR" {
 		t.Fatalf("expected INVALID_CURSOR for malformed cursor, got %v", err)
 	}
 	defaultPage1, err := svc.ListMistakesPage(ctx, student, repository.MistakeFilter{Limit: 10})
 	if err != nil || defaultPage1.NextCursor == "" {
 		t.Fatalf("expected page 1 cursor, err=%v", err)
 	}
-	if _, err := svc.ListMistakesPage(ctx, student, repository.MistakeFilter{DueOnly: true, Cursor: defaultPage1.NextCursor}); !errors.As(err, &apiErr) || apiErr.Code != "INVALID_CURSOR" {
+	if _, err := svc.ListMistakesPage(ctx, student, repository.MistakeFilter{DueOnly: true, Cursor: defaultPage1.NextCursor}); err == nil {
+		t.Fatalf("expected INVALID_CURSOR for mode-mismatched cursor, got nil")
+	} else if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Code != "INVALID_CURSOR" {
 		t.Fatalf("expected INVALID_CURSOR for mode-mismatched cursor, got %v", err)
 	}
 

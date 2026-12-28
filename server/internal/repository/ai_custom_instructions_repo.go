@@ -329,8 +329,7 @@ func (r *AICustomInstructionsRepository) CreatePromptTemplate(ctx context.Contex
 	`, id, in.SchoolID, in.UserID, in.Command, in.Title, in.Description, in.Content, string(kwJSON), in.IsPinned)
 	item, err := scanPromptTemplateRow(row)
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
 			return AIPromptTemplate{}, apierror.Conflict("DUPLICATE_PROMPT_COMMAND", "已存在同名的斜杠指令，请更换命令名")
 		}
 		return AIPromptTemplate{}, err
@@ -363,8 +362,7 @@ func (r *AICustomInstructionsRepository) UpdatePromptTemplate(ctx context.Contex
 		if errors.Is(err, pgx.ErrNoRows) {
 			return AIPromptTemplate{}, apierror.NotFound("PROMPT_TEMPLATE_NOT_FOUND", "提示词模板不存在或无权编辑")
 		}
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
 			return AIPromptTemplate{}, apierror.Conflict("DUPLICATE_PROMPT_COMMAND", "已存在同名的斜杠指令，请更换命令名")
 		}
 		return AIPromptTemplate{}, err

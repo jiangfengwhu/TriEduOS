@@ -186,11 +186,9 @@ func TestAIGovernor_GetDailyPlatformTokensDoesNotOverwriteConcurrentIncrement(t 
 		err error
 		wg  sync.WaitGroup
 	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		got, err = gov.getDailyPlatformTokens(context.Background(), "sch_race", "*", now)
-	}()
+	})
 
 	<-provider.started
 	// 查库期间并发累加 450 tokens
@@ -247,7 +245,7 @@ func TestAIGovernor_ConcurrencyRejectedDoesNotConsumeRPMAndLeaseTTLExpires(t *te
 	})
 
 	// 并发槽已满时连续触发 3 次被拒请求，均应返回 AI_CONCURRENCY_LIMITED 且不消耗 RPM
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		req := httptest.NewRequest(http.MethodPost, "/ai/chat", nil)
 		req.Header.Set("Authorization", "Bearer real:usr_ttl:sch_ttl:teacher")
 		w := httptest.NewRecorder()

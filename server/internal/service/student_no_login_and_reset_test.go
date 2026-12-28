@@ -266,16 +266,14 @@ func TestStudentNoLogin_DedicatedRateLimitAndRace(t *testing.T) {
 
 	// Exhaust loginRateMaxRequests (10) on CLS-RL01:S202501 concurrently to verify -race safety
 	var wg sync.WaitGroup
-	for i := 0; i < loginRateMaxRequests; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range loginRateMaxRequests {
+		wg.Go(func() {
 			_, _, _ = svc.Login(context.Background(), LoginInput{
 				StudentNo: "S202501",
 				ClassCode: "CLS-RL01",
 				Password:  "WrongPass!",
 			})
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -408,12 +406,10 @@ func TestClassService_ResetClassStudentPassword_AuthzIsolationAndRace(t *testing
 
 	// 6. Concurrent resets are race-safe
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 4 {
+		wg.Go(func() {
 			_, _ = svc.ResetClassStudentPassword(context.Background(), teacherA, "cls_a", "usr_stu_1", ResetClassStudentPasswordInput{})
-		}()
+		})
 	}
 	wg.Wait()
 }

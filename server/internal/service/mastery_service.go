@@ -1,13 +1,14 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -104,8 +105,8 @@ func buildFuzzyCandidateSubjectScope(subjectHints []string) (scoped bool, lowerS
 	if len(lowerSubjects) == 0 && len(rawSubjects) == 0 {
 		return false, nil, nil, false
 	}
-	sort.Strings(lowerSubjects)
-	sort.Strings(rawSubjects)
+	slices.Sort(lowerSubjects)
+	slices.Sort(rawSubjects)
 	return true, lowerSubjects, rawSubjects, allCanonical
 }
 
@@ -1262,11 +1263,8 @@ func recordKnowledgeObservationsChunk(
 	}
 
 	// Sort (student_user_id, node_id) ascending for deadlock-free locking and upserts.
-	sort.Slice(sortedPairs, func(i, j int) bool {
-		if sortedPairs[i].StudentID != sortedPairs[j].StudentID {
-			return sortedPairs[i].StudentID < sortedPairs[j].StudentID
-		}
-		return sortedPairs[i].NodeID < sortedPairs[j].NodeID
+	slices.SortFunc(sortedPairs, func(a, b studentNodeKey) int {
+		return cmp.Or(cmp.Compare(a.StudentID, b.StudentID), cmp.Compare(a.NodeID, b.NodeID))
 	})
 
 	pairStudents := make([]string, len(sortedPairs))

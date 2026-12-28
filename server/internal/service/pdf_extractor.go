@@ -16,6 +16,7 @@ import (
 
 	dslipakpdf "github.com/dslipak/pdf"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 const (
@@ -687,7 +688,7 @@ func alignChaptersWithPDFPages(
 		}
 		titlePrefix := ""
 		if normTitle != "" {
-			titlePrefix = truncateRunes(normTitle, 4)
+			titlePrefix = textutil.TruncateRunes(normTitle, 4)
 		}
 		for _, pg := range normPages {
 			matched := false
@@ -811,7 +812,7 @@ func BuildChapterBoundChunks(pages []PDFExtractedPage, chapters []repository.Tex
 			chunks = append(chunks, BuiltinTextbookChunk{
 				PageNumber: pg.PageNumber,
 				ChapterID:  chID,
-				Heading:    truncateRunes(heading, 120),
+				Heading:    textutil.TruncateRunes(heading, 120),
 				Content:    part,
 			})
 		}

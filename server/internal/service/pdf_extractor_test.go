@@ -10,6 +10,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 func encodeUTF16BEHex(s string) string {
@@ -212,7 +213,7 @@ func legacyAlignChaptersWithPDFPagesForTest(chapters []repository.TextbookChapte
 			if len([]rune(normTitle)) >= 2 && bytes.Contains([]byte(normPage), []byte(normTitle)) {
 				matched = true
 			} else if len([]rune(normCode)) >= 2 && bytes.Contains([]byte(normPage), []byte(normCode)) &&
-				(normTitle == "" || bytes.Contains([]byte(normPage), []byte(truncateRunes(normTitle, 4)))) {
+				(normTitle == "" || bytes.Contains([]byte(normPage), []byte(textutil.TruncateRunes(normTitle, 4)))) {
 				matched = true
 			}
 			if matched {

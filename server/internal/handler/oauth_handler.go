@@ -93,8 +93,7 @@ func (h *AuthHandler) HandleOAuthCallback(c *gin.Context) {
 			return
 		}
 		errCode := "OAUTH_CALLBACK_FAILED"
-		var appErr *apierror.AppError
-		if errors.As(err, &appErr) && appErr.Code != "" {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); ok && appErr.Code != "" {
 			errCode = appErr.Code
 		}
 		c.Redirect(http.StatusFound, buildOAuthErrorRedirect("/", provider, errCode))

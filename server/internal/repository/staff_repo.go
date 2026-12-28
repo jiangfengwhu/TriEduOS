@@ -15,16 +15,16 @@ import (
 )
 
 var (
-	ErrSchoolAlreadyInitialized    = errors.New("formal school already initialized")
-	ErrSchoolCodeAlreadyExists     = errors.New("school code already exists")
-	ErrStaffNotFound               = errors.New("staff member not found")
-	ErrStaffAlreadyActive          = errors.New("staff member already active")
-	ErrActivationTokenInvalid      = errors.New("teacher activation token invalid")
-	ErrActivationTokenExpired      = errors.New("teacher activation token expired")
-	ErrHandoverSuccessorRequired   = errors.New("handover successor is required")
-	ErrInvalidHandoverSuccessor    = errors.New("invalid handover successor")
-	ErrLastActiveAdminProtected    = errors.New("cannot remove or deactivate the last active admin")
-	ErrBatchEmailConflict          = errors.New("one or more emails already exist")
+	ErrSchoolAlreadyInitialized  = errors.New("formal school already initialized")
+	ErrSchoolCodeAlreadyExists   = errors.New("school code already exists")
+	ErrStaffNotFound             = errors.New("staff member not found")
+	ErrStaffAlreadyActive        = errors.New("staff member already active")
+	ErrActivationTokenInvalid    = errors.New("teacher activation token invalid")
+	ErrActivationTokenExpired    = errors.New("teacher activation token expired")
+	ErrHandoverSuccessorRequired = errors.New("handover successor is required")
+	ErrInvalidHandoverSuccessor  = errors.New("invalid handover successor")
+	ErrLastActiveAdminProtected  = errors.New("cannot remove or deactivate the last active admin")
+	ErrBatchEmailConflict        = errors.New("one or more emails already exist")
 )
 
 const schoolBootstrapAdvisoryLockKey int64 = 701948271
@@ -139,13 +139,13 @@ type TeacherHandoverPreview struct {
 
 // OffboardHandoverResult summarizes the atomic offboarding and handover transaction.
 type OffboardHandoverResult struct {
-	StaffID                     string `json:"staffId"`
-	Status                      string `json:"status"`
-	SuccessorID                 string `json:"successorId,omitempty"`
-	RevokedSessions             int64  `json:"revokedSessions"`
-	TransferredHomeroomClasses  int64  `json:"transferredHomeroomClasses"`
-	TransferredCollaborations   int64  `json:"transferredCollaborations"`
-	TransferredCourses          int64  `json:"transferredCourses"`
+	StaffID                    string `json:"staffId"`
+	Status                     string `json:"status"`
+	SuccessorID                string `json:"successorId,omitempty"`
+	RevokedSessions            int64  `json:"revokedSessions"`
+	TransferredHomeroomClasses int64  `json:"transferredHomeroomClasses"`
+	TransferredCollaborations  int64  `json:"transferredCollaborations"`
+	TransferredCourses         int64  `json:"transferredCourses"`
 }
 
 // StaffRepository handles PostgreSQL persistence for school onboarding, teacher invites,
@@ -370,10 +370,7 @@ func (r *StaffRepository) ListSchoolStaff(
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 
 	whereParts := []string{
 		"u.school_id = $1",
@@ -656,8 +653,7 @@ func (r *StaffRepository) ProvisionTeachersBatchWithInvites(
 			preferredLocales,
 			now,
 		); err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
 				return fmt.Errorf("%w: %w", ErrBatchEmailConflict, err)
 			}
 			return err
@@ -1370,11 +1366,11 @@ func (r *StaffRepository) UpdateStaffRole(
 
 func scanStaffSummary(s rowScanner) (StaffMemberSummary, error) {
 	var (
-		item             StaffMemberSummary
-		subjectsRaw      string
-		claimedAt        *time.Time
-		createdAt        time.Time
-		inviteExpiresAt  *time.Time
+		item            StaffMemberSummary
+		subjectsRaw     string
+		claimedAt       *time.Time
+		createdAt       time.Time
+		inviteExpiresAt *time.Time
 	)
 	if err := s.Scan(
 		&item.ID,

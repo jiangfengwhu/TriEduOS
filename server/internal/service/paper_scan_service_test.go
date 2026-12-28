@@ -435,7 +435,7 @@ func TestPaperScanService_Async100PagesFastCreateAndBoundedConcurrency(t *testin
 	}
 
 	files := make([]PaperScanFileInput, 100)
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		files[i] = PaperScanFileInput{
 			FileKey:     fmt.Sprintf("schools/sch_01/homework/page_%03d.jpg", i),
 			Filename:    fmt.Sprintf("page_%03d.jpg", i),
@@ -507,7 +507,7 @@ func TestPaperScanService_CircuitBreakerTripsAfterThreeConsecutiveFailures(t *te
 	}
 
 	files := make([]PaperScanFileInput, 20)
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		files[i] = PaperScanFileInput{
 			FileKey:     fmt.Sprintf("schools/sch_01/homework/cb_%02d.jpg", i),
 			Filename:    fmt.Sprintf("cb_%02d.jpg", i),

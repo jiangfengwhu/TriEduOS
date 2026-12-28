@@ -2345,8 +2345,8 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 }
 
 func isPgUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == "23505"
 }
 
 func (s *AuthService) ListParentLinkCodes(ctx context.Context, actor *auth.AuthUser, requestedStudentID string) ([]repository.ParentLinkCodeInfo, error) {

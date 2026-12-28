@@ -8,6 +8,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 // MaxClassCommentRunes 规定单条评论纯文本上限为 1000 字符。
@@ -90,18 +91,6 @@ func CanDeleteClassComment(user *auth.AuthUser, commentAuthorID string, canManag
 		return true
 	}
 	return user.ID == commentAuthorID
-}
-
-// truncateCommentPreview 截取用于站内通知展示的评论摘要。
-func truncateCommentPreview(body string, maxRunes int) string {
-	if maxRunes <= 0 {
-		maxRunes = 60
-	}
-	runes := []rune(strings.TrimSpace(body))
-	if len(runes) <= maxRunes {
-		return string(runes)
-	}
-	return string(runes[:maxRunes]) + "…"
 }
 
 func (s *ClassCommentService) decorateCommentPermissions(
@@ -794,7 +783,7 @@ func (s *ClassCommentService) notifyOnAssignmentComment(
 	body string,
 	parentID *string,
 ) {
-	preview := truncateCommentPreview(body, 60)
+	preview := textutil.TruncateRunesAppendEllipsis(strings.TrimSpace(body), 60)
 	targetID := ac.AssignmentID
 	notifs := make([]repository.NotificationInput, 0)
 
@@ -879,7 +868,7 @@ func (s *ClassCommentService) notifyOnSubmissionComment(
 	sc *repository.SubmissionCommentContext,
 	body string,
 ) {
-	preview := truncateCommentPreview(body, 60)
+	preview := textutil.TruncateRunesAppendEllipsis(strings.TrimSpace(body), 60)
 	targetID := sc.AssignmentID
 	notifs := make([]repository.NotificationInput, 0)
 
@@ -934,7 +923,7 @@ func (s *ClassCommentService) notifyOnAnnouncementComment(
 	body string,
 	parentID *string,
 ) {
-	preview := truncateCommentPreview(body, 60)
+	preview := textutil.TruncateRunesAppendEllipsis(strings.TrimSpace(body), 60)
 	targetID := ac.AnnouncementID
 	notifs := make([]repository.NotificationInput, 0)
 
@@ -1042,7 +1031,7 @@ func (s *ClassCommentService) notifyOnClassQAComment(
 	body string,
 	parentID *string,
 ) {
-	preview := truncateCommentPreview(body, 60)
+	preview := textutil.TruncateRunesAppendEllipsis(strings.TrimSpace(body), 60)
 	targetID := qc.ClassID
 	notifs := make([]repository.NotificationInput, 0)
 

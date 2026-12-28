@@ -178,7 +178,7 @@ func TestAuthDemoRoute_EnforcesLoginRateLimit(t *testing.T) {
 
 	// 默认 rl.Login IP 限流为 60 次/15 分钟；连续发送 61 次请求后第 61 次应命中 429 RATE_LIMITED
 	hit429 := false
-	for i := 0; i < 65; i++ {
+	for range 65 {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/demo", bytes.NewBufferString(`{"role":"teacher"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = "198.51.100.42:12345"

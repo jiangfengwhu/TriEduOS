@@ -82,8 +82,7 @@ func TestSandboxWorkspaceDashboardInMemoryFallback(t *testing.T) {
 
 		// Requesting a non-sandbox student ID must be rejected with 403
 		_, err = svc.GetWorkspaceDashboard(context.Background(), &parent, "parent", "usr_student_01")
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusForbidden {
 			t.Fatalf("expected 403 FORBIDDEN for unauthorized sandbox studentId, got %v", err)
 		}
 	})

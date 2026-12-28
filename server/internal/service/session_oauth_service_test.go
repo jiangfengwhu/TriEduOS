@@ -324,14 +324,13 @@ func TestSessionMetadataAndSingleDeviceRevocation(t *testing.T) {
 
 	// 2. Cross-account revocation MUST fail with 404 SESSION_NOT_FOUND
 	_, err = authSvc.RevokeSessionByID(context.Background(), otherTeacher, pcSessionID, "")
-	var appErr *apierror.AppError
-	if !errors.As(err, &appErr) || appErr.Code != "SESSION_NOT_FOUND" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "SESSION_NOT_FOUND" {
 		t.Fatalf("expected SESSION_NOT_FOUND for cross-account revoke, got %v", err)
 	}
 
 	// 3. Demo account revocation MUST fail with 403 DEMO_ACCOUNT_READONLY
 	_, err = authSvc.RevokeSessionByID(context.Background(), demoTeacher, pcSessionID, "")
-	if !errors.As(err, &appErr) || appErr.Code != "DEMO_ACCOUNT_READONLY" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "DEMO_ACCOUNT_READONLY" {
 		t.Fatalf("expected DEMO_ACCOUNT_READONLY for demo account, got %v", err)
 	}
 
@@ -445,14 +444,13 @@ func TestOAuthService_VerifiedAutoLink_UnverifiedReject_AndAntiLockout(t *testin
 	currentNonce = extractQueryParam(t, start1.AuthURL, "nonce")
 
 	_, err = oauthSvc.HandleCallback(context.Background(), "google", "code-unverified", start1.State)
-	var appErr *apierror.AppError
-	if !errors.As(err, &appErr) || appErr.Code != "OAUTH_ACCOUNT_NOT_LINKED" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "OAUTH_ACCOUNT_NOT_LINKED" {
 		t.Fatalf("expected OAUTH_ACCOUNT_NOT_LINKED for unverified email, got %v", err)
 	}
 
 	// 2. Replaying consumed state MUST fail with OAUTH_STATE_INVALID
 	_, err = oauthSvc.HandleCallback(context.Background(), "google", "code-replay", start1.State)
-	if !errors.As(err, &appErr) || appErr.Code != "OAUTH_STATE_INVALID" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "OAUTH_STATE_INVALID" {
 		t.Fatalf("expected OAUTH_STATE_INVALID on state replay, got %v", err)
 	}
 
@@ -486,11 +484,11 @@ func TestOAuthService_VerifiedAutoLink_UnverifiedReject_AndAntiLockout(t *testin
 
 	// 4. Demo account cannot bind or unbind
 	_, err = oauthSvc.StartAuth(context.Background(), "google", oauth.ModeBind, demoUser, "/")
-	if !errors.As(err, &appErr) || appErr.Code != "DEMO_ACCOUNT_READONLY" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "DEMO_ACCOUNT_READONLY" {
 		t.Fatalf("expected DEMO_ACCOUNT_READONLY on demo bind, got %v", err)
 	}
 	err = oauthSvc.UnbindIdentity(context.Background(), demoUser, "google")
-	if !errors.As(err, &appErr) || appErr.Code != "DEMO_ACCOUNT_READONLY" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "DEMO_ACCOUNT_READONLY" {
 		t.Fatalf("expected DEMO_ACCOUNT_READONLY on demo unbind, got %v", err)
 	}
 
@@ -500,7 +498,7 @@ func TestOAuthService_VerifiedAutoLink_UnverifiedReject_AndAntiLockout(t *testin
 		Email: ssoOnlyUser.Email, EmailVerified: true, DisplayName: ssoOnlyUser.DisplayName,
 	})
 	err = oauthSvc.UnbindIdentity(context.Background(), ssoOnlyUser, "google")
-	if !errors.As(err, &appErr) || appErr.Code != "CANNOT_UNBIND_LAST_LOGIN_METHOD" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "CANNOT_UNBIND_LAST_LOGIN_METHOD" {
 		t.Fatalf("expected CANNOT_UNBIND_LAST_LOGIN_METHOD, got %v", err)
 	}
 
@@ -541,15 +539,14 @@ func TestChangePasswordPureOAuthSetupAndUnbindLoop(t *testing.T) {
 	}
 
 	// 1. Before setting local password, unbinding the last OAuth identity is blocked
-	var appErr *apierror.AppError
 	err = oauthSvc.UnbindIdentity(context.Background(), ssoUser, "google")
-	if !errors.As(err, &appErr) || appErr.Code != "CANNOT_UNBIND_LAST_LOGIN_METHOD" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "CANNOT_UNBIND_LAST_LOGIN_METHOD" {
 		t.Fatalf("expected CANNOT_UNBIND_LAST_LOGIN_METHOD before setting password, got %v", err)
 	}
 
 	// 2. Weak password (< 8 chars) is rejected even on initial setup
 	err = authSvc.ChangePassword(context.Background(), ssoUser, "", "1234567", curTok)
-	if !errors.As(err, &appErr) || appErr.Code != "WEAK_PASSWORD" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "WEAK_PASSWORD" {
 		t.Fatalf("expected WEAK_PASSWORD for 7-char password, got %v", err)
 	}
 
@@ -574,11 +571,11 @@ func TestChangePasswordPureOAuthSetupAndUnbindLoop(t *testing.T) {
 
 	// 5. Subsequent password changes MUST strictly require and verify currentPassword
 	err = authSvc.ChangePassword(context.Background(), ssoUser, "", "AnotherPass!2026", curTok)
-	if !errors.As(err, &appErr) || appErr.Code != "MISSING_CREDENTIALS" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "MISSING_CREDENTIALS" {
 		t.Fatalf("expected MISSING_CREDENTIALS when local password already exists, got %v", err)
 	}
 	err = authSvc.ChangePassword(context.Background(), ssoUser, "WrongCurrentPass", "AnotherPass!2026", curTok)
-	if !errors.As(err, &appErr) || appErr.Code != "INVALID_CURRENT_PASSWORD" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "INVALID_CURRENT_PASSWORD" {
 		t.Fatalf("expected INVALID_CURRENT_PASSWORD for wrong current password, got %v", err)
 	}
 	if err := authSvc.ChangePassword(context.Background(), ssoUser, "InitialPass!2026", "UpdatedPass!2026", curTok); err != nil {
@@ -588,7 +585,7 @@ func TestChangePasswordPureOAuthSetupAndUnbindLoop(t *testing.T) {
 	// 6. Sandbox and demo users remain blocked from changing passwords
 	sandboxTeacher := auth.SandboxUsersByRole["teacher"]
 	err = authSvc.ChangePassword(context.Background(), &sandboxTeacher, "", "SandboxPass!2026", "")
-	if !errors.As(err, &appErr) || appErr.Code != "DEMO_ACCOUNT_RESTRICTED" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "DEMO_ACCOUNT_RESTRICTED" {
 		t.Fatalf("expected DEMO_ACCOUNT_RESTRICTED for sandbox user, got %v", err)
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 const (
@@ -549,7 +550,7 @@ func buildOutlineFromChapters(chapters []repository.TextbookChapter) []DocumentO
 			level = 1
 		}
 		outline = append(outline, DocumentOutlineItem{
-			Title:      truncateRunes(title, 120),
+			Title:      textutil.TruncateRunes(title, 120),
 			PageNumber: *ch.StartPage,
 			Level:      level,
 		})

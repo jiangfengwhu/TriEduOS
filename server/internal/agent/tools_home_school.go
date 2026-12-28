@@ -12,6 +12,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 func HomeSchoolTools() []*ToolDefinition {
@@ -105,7 +106,7 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 						mappedReports = append(mappedReports, ResultCardItem{
 							ID:       r.ID,
 							Title:    r.Title,
-							Subtitle: fmt.Sprintf("%s ~ %s · %s", r.WeekStart, r.WeekEnd, truncateRunes(r.Summary, 90)),
+							Subtitle: fmt.Sprintf("%s ~ %s · %s", r.WeekStart, r.WeekEnd, textutil.TruncateRunes(r.Summary, 90)),
 							Badge:    "周报",
 						})
 					}
@@ -686,7 +687,7 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 		},
 		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
 			subj := fallbackText(strArg(args, "subject"), "家校沟通消息")
-			bodyPreview := truncateRunes(strArg(args, "body"), 64)
+			bodyPreview := textutil.TruncateRunes(strArg(args, "body"), 64)
 			return ConfirmationPreview{
 				Title:   fmt.Sprintf("确认发送家校消息：《%s》", subj),
 				Summary: fmt.Sprintf("将发送正式家校沟通消息（正文预览：%s），确认前不会发送或推送通知。", bodyPreview),
@@ -734,7 +735,7 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 			return ToolHandlerResult{
 				CardType: "message",
 				Title:    fmt.Sprintf("家校私信已发送给 %s", recipientName),
-				Summary:  fmt.Sprintf("已围绕学生 %s 向 %s 发送私信：%s", studentID, recipientName, truncateRunes(body, 80)),
+				Summary:  fmt.Sprintf("已围绕学生 %s 向 %s 发送私信：%s", studentID, recipientName, textutil.TruncateRunes(body, 80)),
 				Metrics: []ResultCardMetric{
 					{Label: "消息 ID", Value: msgID},
 					{Label: "接收人", Value: recipientName},
@@ -742,7 +743,7 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 				Items: []ResultCardItem{{
 					ID:       msgID,
 					Title:    itemTitle,
-					Subtitle: truncateRunes(body, 120),
+					Subtitle: textutil.TruncateRunes(body, 120),
 					Badge:    "已发送",
 				}},
 				Data: msg,
@@ -765,7 +766,7 @@ func buildNotificationAckActions(notifications []repository.NotificationItem, un
 		if len(actions) >= maxNotificationAckActions {
 			break
 		}
-		title := truncateRunes(strings.TrimSpace(n.Title), 18)
+		title := textutil.TruncateRunes(strings.TrimSpace(n.Title), 18)
 		label := "标记已读"
 		if title != "" {
 			label = fmt.Sprintf("标记已读：%s", title)
@@ -869,7 +870,7 @@ func listAndAckNotificationsTool() *ToolDefinition {
 				mapped = append(mapped, ResultCardItem{
 					ID:       n.ID,
 					Title:    n.Title,
-					Subtitle: truncateRunes(n.Body, 100),
+					Subtitle: textutil.TruncateRunes(n.Body, 100),
 					Badge:    badge,
 					Meta:     map[string]any{"category": n.Category, "severity": n.Severity},
 				})
@@ -990,7 +991,7 @@ func getChildBehaviorPraiseTool() *ToolDefinition {
 					subtitleParts = append(subtitleParts, strings.TrimSpace(l.ClassName))
 				}
 				if strings.TrimSpace(l.Comment) != "" {
-					subtitleParts = append(subtitleParts, truncateRunes(strings.TrimSpace(l.Comment), 90))
+					subtitleParts = append(subtitleParts, textutil.TruncateRunes(strings.TrimSpace(l.Comment), 90))
 				}
 				mapped = append(mapped, ResultCardItem{
 					ID:       l.ID,
@@ -1340,13 +1341,13 @@ func sendBatchParentMessagesTool() *ToolDefinition {
 					}
 					return ""
 				}()),
-				Subtitle: truncateRunes(bodyTpl, 160),
+				Subtitle: textutil.TruncateRunes(bodyTpl, 160),
 				Badge:    "模板",
 			})
 			items = append(items, ResultCardItem{
 				ID:       "batch_rendered_sample",
 				Title:    fmt.Sprintf("渲染样例（致 %s / %s家长）", sampleValues.ParentName, sampleValues.StudentName),
-				Subtitle: truncateRunes(renderedSample, 180),
+				Subtitle: textutil.TruncateRunes(renderedSample, 180),
 				Badge:    "样例",
 			})
 			repLimit := min(recipientCount, 5)

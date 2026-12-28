@@ -526,14 +526,6 @@ func strSliceArg(args map[string]any, key string) []string {
 	return out
 }
 
-func truncateRunes(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max])
-}
-
 func mapStr(m map[string]any, key string) string {
 	if m == nil {
 		return ""

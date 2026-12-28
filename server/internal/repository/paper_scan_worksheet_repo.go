@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -549,7 +549,7 @@ func (r *PaperScanWorksheetRepository) ConfirmPaperScanBatchSubmissions(
 			studentIDs = append(studentIDs, sid)
 		}
 	}
-	sort.Strings(studentIDs)
+	slices.Sort(studentIDs)
 
 	candidateSubIDs := make([]string, 0, len(studentIDs))
 	contents := make([]string, 0, len(studentIDs))
@@ -840,11 +840,11 @@ func (r *PaperScanWorksheetRepository) CreatePrintWorksheetBatch(ctx context.Con
 
 func scanPrintWorksheetBatch(row pgx.Row) (*PrintWorksheetBatchRecord, error) {
 	var (
-		rec             PrintWorksheetBatchRecord
-		idsJSON         string
-		itemsJSON       string
-		lastBackfilled  *time.Time
-		ca, ua          time.Time
+		rec            PrintWorksheetBatchRecord
+		idsJSON        string
+		itemsJSON      string
+		lastBackfilled *time.Time
+		ca, ua         time.Time
 	)
 	if err := row.Scan(
 		&rec.ID, &rec.BatchCode, &rec.SchoolID, &rec.CreatorUserID, &rec.CreatorRole, &rec.ScopeType,

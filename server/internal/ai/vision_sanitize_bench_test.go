@@ -15,9 +15,9 @@ import (
 func buildBenchJPEG(b *testing.B, w, h, orientation int) []byte {
 	b.Helper()
 	img := image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio420)
-	for y := 0; y < h; y++ {
+	for y := range h {
 		yOff := y * img.YStride
-		for x := 0; x < w; x++ {
+		for x := range w {
 			img.Y[yOff+x] = uint8((x + y) & 0xFF)
 		}
 	}
@@ -64,9 +64,9 @@ func buildBenchJPEG(b *testing.B, w, h, orientation int) []byte {
 func buildBenchPNG(b *testing.B, w, h int) []byte {
 	b.Helper()
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
+	for y := range h {
 		off := y * img.Stride
-		for x := 0; x < w; x++ {
+		for x := range w {
 			img.Pix[off+x*4] = uint8(x & 0xFF)
 			img.Pix[off+x*4+1] = uint8(y & 0xFF)
 			img.Pix[off+x*4+2] = uint8((x ^ y) & 0xFF)
@@ -158,7 +158,7 @@ func BenchmarkApplyExifOrientation_YCbCr_12MP(b *testing.B) {
 
 func BenchmarkSanitizeImageDataURL_4Images(b *testing.B) {
 	urls := make([]string, 4)
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		raw := buildBenchJPEG(b, 2000+i*16, 1500, 1)
 		urls[i] = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(raw)
 	}
@@ -176,7 +176,7 @@ func BenchmarkSanitizeImageDataURL_4Images(b *testing.B) {
 
 func BenchmarkSanitizeImageDataURL_4Images_Parallel(b *testing.B) {
 	urls := make([]string, 4)
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		raw := buildBenchJPEG(b, 2000+i*16, 1500, 1)
 		urls[i] = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(raw)
 	}

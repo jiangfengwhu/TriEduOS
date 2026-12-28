@@ -14,6 +14,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 func TestAIService_RecognizeMistakePhoto_BlockedByExamAILock(t *testing.T) {
@@ -46,8 +47,7 @@ func TestAIService_RecognizeMistakePhoto_BlockedByExamAILock(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected EXAM_IN_PROGRESS_AI_LOCKED error, got nil")
 	}
-	var appErr *apierror.AppError
-	if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden || appErr.Code != "EXAM_IN_PROGRESS_AI_LOCKED" {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusForbidden || appErr.Code != "EXAM_IN_PROGRESS_AI_LOCKED" {
 		t.Fatalf("expected 403 EXAM_IN_PROGRESS_AI_LOCKED, got %v", err)
 	}
 	if upstreamCalls.Load() != 0 {
@@ -169,7 +169,7 @@ func TestAIService_PrepareChatWithOptions_LoadsReferenceAnswersForChatAndStream(
 }
 
 func TestMergeUniqueStrings(t *testing.T) {
-	got := mergeUniqueStrings([]string{"1/2", "  ", "B"}, []string{"1/2", "x=4", "B"})
+	got := textutil.DedupeTrimmedStrings([]string{"1/2", "  ", "B"}, []string{"1/2", "x=4", "B"})
 	want := []string{"1/2", "B", "x=4"}
 	if len(got) != len(want) {
 		t.Fatalf("mergeUniqueStrings len=%d, want %d (%v)", len(got), len(want), got)

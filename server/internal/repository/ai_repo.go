@@ -15,6 +15,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 type AIRepository struct {
@@ -307,26 +308,6 @@ type documentExcerptChunk struct {
 	Content    string
 }
 
-func dedupeTrimmedStrings(items []string) []string {
-	if len(items) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(items))
-	seen := make(map[string]struct{}, len(items))
-	for _, raw := range items {
-		v := strings.TrimSpace(raw)
-		if v == "" {
-			continue
-		}
-		if _, dup := seen[v]; dup {
-			continue
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
-	}
-	return out
-}
-
 func isStudentCoursewareRole(role string) bool {
 	r := strings.ToLower(strings.TrimSpace(role))
 	return r == "" || r == "student"
@@ -383,7 +364,7 @@ func (r *AIRepository) BuildCoursewareContext(
 	var docIDs []string
 	var docNames = make(map[string]string)
 
-	cleanKeys := dedupeTrimmedStrings(attachmentKeys)
+	cleanKeys := textutil.DedupeTrimmedStrings(attachmentKeys)
 	if len(cleanKeys) > 0 {
 		var rows pgx.Rows
 		var err error
@@ -937,21 +918,6 @@ type TutorContextSection struct {
 	Content  string
 }
 
-func truncateContextRunes(s string, maxRunes int) string {
-	trimmed := strings.TrimSpace(s)
-	if maxRunes <= 0 || trimmed == "" {
-		return ""
-	}
-	r := []rune(trimmed)
-	if len(r) <= maxRunes {
-		return trimmed
-	}
-	if maxRunes <= 1 {
-		return string(r[:maxRunes])
-	}
-	return string(r[:maxRunes-1]) + "…"
-}
-
 // AssembleTutorContextWithBudget combines priority-ordered context sections while enforcing
 // per-section and overall rune budgets so prompts stay bounded and fast.
 func AssembleTutorContextWithBudget(sections []TutorContextSection, maxRunes int) string {
@@ -979,7 +945,7 @@ func AssembleTutorContextWithBudget(sections []TutorContextSection, maxRunes int
 			continue
 		}
 		if sec.MaxRunes > 0 {
-			text = truncateContextRunes(text, sec.MaxRunes)
+			text = textutil.TruncateRunesWithEllipsis(strings.TrimSpace(text), sec.MaxRunes)
 		}
 		sepLen := 0
 		if len(kept) > 0 {
@@ -991,7 +957,7 @@ func AssembleTutorContextWithBudget(sections []TutorContextSection, maxRunes int
 		}
 		r := []rune(text)
 		if len(r) > remaining {
-			text = truncateContextRunes(text, remaining)
+			text = textutil.TruncateRunesWithEllipsis(strings.TrimSpace(text), remaining)
 			r = []rune(text)
 		}
 		kept = append(kept, text)
@@ -1014,7 +980,7 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 	if sess.AssignmentID != nil && *sess.AssignmentID != "" {
 		var titleZh, descZh string
 		if err := r.pool.QueryRow(ctx, `SELECT title_zh, description_zh FROM assignments WHERE id = $1 LIMIT 1`, *sess.AssignmentID).Scan(&titleZh, &descZh); err == nil {
-			coreParts = append(coreParts, fmt.Sprintf("Linked Assignment: %s — %s", titleZh, truncateContextRunes(descZh, 180)))
+			coreParts = append(coreParts, fmt.Sprintf("Linked Assignment: %s — %s", titleZh, textutil.TruncateRunesWithEllipsis(strings.TrimSpace(descZh), 180)))
 		}
 	}
 	if sess.MistakeID != nil && *sess.MistakeID != "" {
@@ -1024,7 +990,7 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 			 FROM student_mistakes WHERE id = $1 AND student_user_id = $2 LIMIT 1`,
 			*sess.MistakeID, studentID,
 		).Scan(&kp, &qText, &stuAns, &errReason); err == nil {
-			coreParts = append(coreParts, fmt.Sprintf(`Linked Mistake (%s): Question="%s", Student's prior wrong answer="%s", Error reason="%s"`, kp, truncateContextRunes(qText, 160), truncateContextRunes(stuAns, 80), truncateContextRunes(errReason, 80)))
+			coreParts = append(coreParts, fmt.Sprintf(`Linked Mistake (%s): Question="%s", Student's prior wrong answer="%s", Error reason="%s"`, kp, textutil.TruncateRunesWithEllipsis(strings.TrimSpace(qText), 160), textutil.TruncateRunesWithEllipsis(strings.TrimSpace(stuAns), 80), textutil.TruncateRunesWithEllipsis(strings.TrimSpace(errReason), 80)))
 		}
 	}
 	tbID, chID := "", ""
@@ -1041,7 +1007,7 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 				coreParts = append(coreParts, fmt.Sprintf("Textbook Chapter: %s %s", tbCtx.ChapterCode, tbCtx.ChapterTitleZh))
 			}
 			if tbCtx.LearningObjectives != "" {
-				coreParts = append(coreParts, "Chapter Objectives: "+truncateContextRunes(tbCtx.LearningObjectives, 140))
+				coreParts = append(coreParts, "Chapter Objectives: "+textutil.TruncateRunesWithEllipsis(strings.TrimSpace(tbCtx.LearningObjectives), 140))
 			}
 			if len(tbCtx.KeyPoints) > 0 {
 				chapterKeyPoints = tbCtx.KeyPoints
@@ -1090,7 +1056,7 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 			liveParts = append(liveParts, "聚焦上下文实体: "+strings.Join(entLabels, "；"))
 		}
 		if strings.TrimSpace(liveCtx.Summary) != "" {
-			liveParts = append(liveParts, "工作台摘要: "+truncateContextRunes(liveCtx.Summary, 220))
+			liveParts = append(liveParts, "工作台摘要: "+textutil.TruncateRunesWithEllipsis(strings.TrimSpace(liveCtx.Summary), 220))
 		}
 	}
 
@@ -1162,7 +1128,7 @@ func formatDocumentExcerpts(
 			break
 		}
 	}
-	return truncateContextRunes(sb.String(), maxChars)
+	return textutil.TruncateRunesWithEllipsis(strings.TrimSpace(sb.String()), maxChars)
 }
 
 func (r *AIRepository) buildDocumentExcerptByIDs(ctx context.Context, schoolID, role string, docIDs []string, chapterID string, maxChars int) string {
@@ -1172,7 +1138,7 @@ func (r *AIRepository) buildDocumentExcerptByIDs(ctx context.Context, schoolID, 
 	if maxChars <= 0 {
 		maxChars = tutorCoursewareSectionLimit
 	}
-	cleanDocIDs := dedupeTrimmedStrings(docIDs)
+	cleanDocIDs := textutil.DedupeTrimmedStrings(docIDs)
 	if len(cleanDocIDs) == 0 {
 		return ""
 	}
@@ -2618,4 +2584,3 @@ func (r *AIRepository) InsertUrgentGuardrailNotifications(ctx context.Context, i
 	}
 	return dispatchNotificationsWithDB(ctx, r.pool, items, urgentGuardrailNotificationDispatchOptions())
 }
-

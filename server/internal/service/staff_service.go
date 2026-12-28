@@ -198,17 +198,17 @@ type SchoolOnboardingStatus struct {
 }
 
 type BootstrapSchoolInput struct {
-	SchoolName      string `json:"schoolName"`
-	SchoolNameEn    string `json:"schoolNameEn"`
-	SchoolCode      string `json:"schoolCode"`
-	StageRange      string `json:"stageRange"`
-	Timezone        string `json:"timezone"`
-	DefaultLocale   string `json:"defaultLocale"`
-	AdminName       string `json:"adminName"`
-	AdminNameEn     string `json:"adminNameEn"`
-	AdminEmail      string `json:"adminEmail"`
-	AdminPassword   string `json:"adminPassword"`
-	BootstrapToken  string `json:"bootstrapToken,omitempty"`
+	SchoolName     string `json:"schoolName"`
+	SchoolNameEn   string `json:"schoolNameEn"`
+	SchoolCode     string `json:"schoolCode"`
+	StageRange     string `json:"stageRange"`
+	Timezone       string `json:"timezone"`
+	DefaultLocale  string `json:"defaultLocale"`
+	AdminName      string `json:"adminName"`
+	AdminNameEn    string `json:"adminNameEn"`
+	AdminEmail     string `json:"adminEmail"`
+	AdminPassword  string `json:"adminPassword"`
+	BootstrapToken string `json:"bootstrapToken,omitempty"`
 }
 
 type BootstrapSchoolResult struct {
@@ -244,12 +244,12 @@ type ProvisionTeacherInput struct {
 }
 
 type InviteDeliveryInfo struct {
-	ActivationURL   string `json:"activationUrl,omitempty"`
-	ExpiresAt       string `json:"expiresAt"`
-	ExpiresInHours  int    `json:"expiresInHours"`
-	MailConfigured  bool   `json:"mailConfigured"`
-	MailSent        bool   `json:"mailSent"`
-	MailWarning     string `json:"mailWarning,omitempty"`
+	ActivationURL  string `json:"activationUrl,omitempty"`
+	ExpiresAt      string `json:"expiresAt"`
+	ExpiresInHours int    `json:"expiresInHours"`
+	MailConfigured bool   `json:"mailConfigured"`
+	MailSent       bool   `json:"mailSent"`
+	MailWarning    string `json:"mailWarning,omitempty"`
 }
 
 type ProvisionTeacherResult struct {
@@ -590,7 +590,7 @@ func (s *StaffService) computeSchoolStaffSummary(
 	const pageSize = 200
 	const maxPages = 10
 	all := make([]repository.StaffMemberSummary, 0, pageSize)
-	for page := 0; page < maxPages; page++ {
+	for page := range maxPages {
 		pageItems, pageTotal, err := s.store.ListSchoolStaff(ctx, schoolID, repository.StaffListFilter{
 			Limit:  pageSize,
 			Offset: page * pageSize,
@@ -1052,8 +1052,8 @@ func isBatchEmailConflictError(err error) bool {
 	if errors.Is(err, repository.ErrBatchEmailConflict) {
 		return true
 	}
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == "23505"
 }
 
 func (s *StaffService) ensureBatchMailPoolLocked() {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 func KnowledgeCoursewareTools() []*ToolDefinition {
@@ -294,7 +295,7 @@ func searchTextbookCurriculumTool() *ToolDefinition {
 					EntityID:   entityID,
 					Label:      chLabel,
 					Sublabel:   mapStr(chapterContext, "editionName"),
-					Snippet:    truncateRunes(mapStr(chapterContext, "curriculumStandard"), 120),
+					Snippet:    textutil.TruncateRunes(mapStr(chapterContext, "curriculumStandard"), 120),
 					TargetTab:  resolveCitationTargetTab(execCtx.User.Role, entityType),
 					ClassID:    strArg(args, "classId"),
 					StudentID:  studentArg,
@@ -393,7 +394,7 @@ func searchCoursewareDocumentsTool() *ToolDefinition {
 						break
 					}
 					part := fmt.Sprintf("【%s】%s\n", d.Filename, d.SummaryText)
-					snippetBuilder.WriteString(truncateRunes(part, maxChars-snippetBuilder.Len()))
+					snippetBuilder.WriteString(textutil.TruncateRunes(part, maxChars-snippetBuilder.Len()))
 					included = append(included, d.ID)
 				}
 				aiIncludedCount = len(included)
@@ -432,7 +433,7 @@ func searchCoursewareDocumentsTool() *ToolDefinition {
 					EntityID:   d.ID,
 					Label:      d.Filename,
 					Sublabel:   fmt.Sprintf("%s · %d 字", d.SourceType, d.WordCount),
-					Snippet:    truncateRunes(d.SummaryText, 120),
+					Snippet:    textutil.TruncateRunes(d.SummaryText, 120),
 					TargetTab:  cwTargetTab,
 					TextbookID: tbVal,
 					ChapterID:  chVal,

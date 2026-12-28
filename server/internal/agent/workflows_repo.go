@@ -9,24 +9,25 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 type workflowRow struct {
-	ID               string
-	SchoolID         string
-	UserID           string
-	Role             string
-	StudentID        *string
-	ClassID          *string
-	Name             string
-	TemplateType     string
-	CronExpr         string
-	Timezone         string
-	CustomPrompt     string
-	Enabled          bool
-	NextRunAt        *time.Time
-	LastRunAt        *time.Time
-	LastRunStatus    *string
+	ID                  string
+	SchoolID            string
+	UserID              string
+	Role                string
+	StudentID           *string
+	ClassID             *string
+	Name                string
+	TemplateType        string
+	CronExpr            string
+	Timezone            string
+	CustomPrompt        string
+	Enabled             bool
+	NextRunAt           *time.Time
+	LastRunAt           *time.Time
+	LastRunStatus       *string
 	LastRunID           *string
 	LastSessionID       *string
 	LastErrorMessage    *string
@@ -55,21 +56,21 @@ type workflowRunRow struct {
 
 func mapWorkflowRow(r workflowRow) WorkflowItem {
 	return WorkflowItem{
-		ID:               r.ID,
-		SchoolID:         r.SchoolID,
-		UserID:           r.UserID,
-		Role:             r.Role,
-		StudentID:        r.StudentID,
-		ClassID:          r.ClassID,
-		Name:             r.Name,
-		TemplateType:     WorkflowTemplateType(r.TemplateType),
-		CronExpr:         r.CronExpr,
-		Timezone:         r.Timezone,
-		CustomPrompt:     r.CustomPrompt,
-		Enabled:          r.Enabled,
-		NextRunAt:        formatTimePtr(r.NextRunAt),
-		LastRunAt:        formatTimePtr(r.LastRunAt),
-		LastRunStatus:    r.LastRunStatus,
+		ID:                  r.ID,
+		SchoolID:            r.SchoolID,
+		UserID:              r.UserID,
+		Role:                r.Role,
+		StudentID:           r.StudentID,
+		ClassID:             r.ClassID,
+		Name:                r.Name,
+		TemplateType:        WorkflowTemplateType(r.TemplateType),
+		CronExpr:            r.CronExpr,
+		Timezone:            r.Timezone,
+		CustomPrompt:        r.CustomPrompt,
+		Enabled:             r.Enabled,
+		NextRunAt:           formatTimePtr(r.NextRunAt),
+		LastRunAt:           formatTimePtr(r.LastRunAt),
+		LastRunStatus:       r.LastRunStatus,
 		LastRunID:           r.LastRunID,
 		LastSessionID:       r.LastSessionID,
 		LastErrorMessage:    r.LastErrorMessage,
@@ -498,7 +499,7 @@ func (r *runtimeRepo) syncWorkflowStatusByAgentRun(
 		}
 		reason := "WORKFLOW_CIRCUIT_BREAKER_TRIPPED"
 		if errMsg != nil && strings.TrimSpace(*errMsg) != "" {
-			reason = fmt.Sprintf("连续失败 %d 次已自动停用：%s", circuitBreakerThreshold, truncateRunes(strings.TrimSpace(*errMsg), 200))
+			reason = fmt.Sprintf("连续失败 %d 次已自动停用：%s", circuitBreakerThreshold, textutil.TruncateRunes(strings.TrimSpace(*errMsg), 200))
 		} else {
 			reason = fmt.Sprintf("连续失败 %d 次已自动停用（最近状态：%s）", circuitBreakerThreshold, status)
 		}

@@ -110,7 +110,7 @@ type AIGovernanceConfig struct {
 	DefaultSchoolTPM          int64
 	DefaultUserConcurr        int
 	DefaultSchoolConcur       int
-	BackgroundEstimatedTokens int64         // <=0 uses DefaultBackgroundEstimatedTokens
+	BackgroundEstimatedTokens int64 // <=0 uses DefaultBackgroundEstimatedTokens
 	RPMWindow                 time.Duration
 	LeaseTTL                  time.Duration // 并发租约 TTL（<=0 默认 2m）
 	ReservationTTL            time.Duration // 日配额预留 TTL（<=0 默认 3m）
@@ -691,10 +691,7 @@ func (g *AIGovernor) getDailyPlatformTokens(ctx context.Context, schoolID, role 
 	}
 
 	g.cacheMu.Lock()
-	concurrentDelta := g.dailyUsagePendingDelta[key] - startDelta
-	if concurrentDelta < 0 {
-		concurrentDelta = 0
-	}
+	concurrentDelta := max(g.dailyUsagePendingDelta[key]-startDelta, 0)
 	effectiveTokens := usedTokens + concurrentDelta
 	writeNow := g.now()
 	if existing, ok := g.dailyUsageCache[key]; ok {

@@ -11,6 +11,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 // ParentEncouragementNotifCooldown throttles repeated notifications when the same parent
@@ -352,7 +353,7 @@ func (s *BehaviorService) AwardBehavior(
 	if err := s.ensureTeacherOwnsClass(ctx, user, classID); err != nil {
 		return nil, err
 	}
-	uniqueStudentIDs := uniqueNonEmptyStrings(input.StudentUserIDs)
+	uniqueStudentIDs := textutil.DedupeTrimmedStrings(input.StudentUserIDs)
 	if len(uniqueStudentIDs) == 0 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "studentUserIds must be a non-empty array")
 	}
@@ -560,7 +561,7 @@ func (s *BehaviorService) ListParentChildBehavior(ctx context.Context, parent *a
 const MaxParentEncouragementNoteRunes = 80
 
 type CreateParentEncouragementInput struct {
-	TargetType   string `json:"targetType"`   // behavior_log | assignment
+	TargetType   string `json:"targetType"` // behavior_log | assignment
 	TargetID     string `json:"targetId"`
 	ReactionType string `json:"reactionType"` // flower | heart | clap
 	Note         string `json:"note"`

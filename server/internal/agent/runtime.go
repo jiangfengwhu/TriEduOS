@@ -24,6 +24,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 const (
@@ -905,7 +906,7 @@ func (s *RuntimeService) markRunTerminalError(ctx context.Context, runID string,
 		}
 		if err := s.repo.dispatchAgentNotificationWith(
 			ctx, tx, user.SchoolID, user.ID, user.Role, studentID,
-			"warning", notifTitle, truncateRunes(errMsg, 140), runID,
+			"warning", notifTitle, textutil.TruncateRunes(errMsg, 140), runID,
 		); err != nil {
 			return err
 		}
@@ -1036,7 +1037,7 @@ func (s *RuntimeService) CreateSession(ctx context.Context, user *auth.AuthUser,
 	}
 	id := "agses_" + ai.RandomHex(6)
 	now := time.Now().UTC()
-	title := truncateRunes(strings.TrimSpace(in.Title), 120)
+	title := textutil.TruncateRunes(strings.TrimSpace(in.Title), 120)
 	if title == "" {
 		title = "新对话"
 	}
@@ -1122,7 +1123,7 @@ func (s *RuntimeService) RenameSession(ctx context.Context, user *auth.AuthUser,
 	if trimmed == "" {
 		return SessionItem{}, apierror.BadRequest("VALIDATION_ERROR", "会话标题不能为空。")
 	}
-	title := truncateRunes(trimmed, 120)
+	title := textutil.TruncateRunes(trimmed, 120)
 	if _, err := s.assertSessionOwnership(ctx, user, sessionID); err != nil {
 		return SessionItem{}, err
 	}
@@ -1736,7 +1737,7 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 		session = mapSessionRow(*existing)
 	} else {
 		session, err = s.CreateSession(ctx, user, CreateSessionRequest{
-			Title:     truncateRunes(message, 48),
+			Title:     textutil.TruncateRunes(message, 48),
 			StudentID: in.StudentID,
 		})
 		if err != nil {
@@ -2624,7 +2625,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 
 	wmBytes, _ := json.Marshal(workingMessages)
 	cardsBytes, _ := json.Marshal(collectedCards)
-	notifBody := truncateRunes(finalReply, 140)
+	notifBody := textutil.TruncateRunes(finalReply, 140)
 	if notifBody == "" {
 		notifBody = "您的后台 AI 助手任务已完成，点击查看结果。"
 	}

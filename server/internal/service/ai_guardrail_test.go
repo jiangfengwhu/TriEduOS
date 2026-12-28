@@ -849,8 +849,7 @@ func TestCheckStudentActiveTimedQuizLock_FailClosedOnDBErrorAndTimeout(t *testin
 		if err == nil {
 			t.Fatalf("expected Fail-Closed 503 error on closed DB pool, got nil")
 		}
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != ErrCodeExamLockCheckUnavailable {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != ErrCodeExamLockCheckUnavailable {
 			t.Fatalf("expected 503 %s, got %v", ErrCodeExamLockCheckUnavailable, err)
 		}
 
@@ -900,8 +899,7 @@ func TestCheckStudentActiveTimedQuizLock_FailClosedOnDBErrorAndTimeout(t *testin
 		if err == nil {
 			t.Fatalf("expected Fail-Closed 503 error on stalled DB connection, got nil")
 		}
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != ErrCodeExamLockCheckUnavailable {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != ErrCodeExamLockCheckUnavailable {
 			t.Fatalf("expected 503 %s, got %v", ErrCodeExamLockCheckUnavailable, err)
 		}
 		if elapsed > 4*time.Second {
@@ -909,4 +907,3 @@ func TestCheckStudentActiveTimedQuizLock_FailClosedOnDBErrorAndTimeout(t *testin
 		}
 	})
 }
-

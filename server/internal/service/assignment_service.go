@@ -19,6 +19,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 type studentHubHooks struct {
@@ -1491,7 +1492,7 @@ func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *aut
 
 	candidates := make([]string, 0, len(missingSet))
 	if len(studentIDs) > 0 {
-		for _, sid := range dedupeTrimmedIDs(studentIDs) {
+		for _, sid := range textutil.DedupeTrimmedStrings(studentIDs) {
 			if _, ok := missingSet[sid]; ok {
 				candidates = append(candidates, sid)
 			}
@@ -1556,34 +1557,34 @@ func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *aut
 // ==================== Submissions, Start, Submit, Unsubmit, Grade, Return ====================
 
 type assignmentSubmissionRowParams struct {
-	AssignmentID       string
-	StudentID          string
-	StudentName        string
-	StudentNameEn      string
-	StudentEmail       string
-	SubmissionID       *string
-	Content            *string
-	AttachmentKey      *string
-	AnswersJSON        *string
+	AssignmentID             string
+	StudentID                string
+	StudentName              string
+	StudentNameEn            string
+	StudentEmail             string
+	SubmissionID             *string
+	Content                  *string
+	AttachmentKey            *string
+	AnswersJSON              *string
 	Score                    *float64
 	Feedback                 *string
 	VoiceFeedbackKey         *string
 	VoiceFeedbackMime        *string
 	VoiceFeedbackDurationSec *int
 	AISuggestedScore         *float64
-	AIFeedbackJSON     *string
-	RubricScoresJSON   *string
-	AutoObjectiveScore *float64
-	AutoObjSummaryJSON *string
-	QuestionScoresJSON *string
-	Status             *string
-	SubmittedAt        *time.Time
-	GradedAt           *time.Time
-	ReturnedAt         *time.Time
-	ReturnReason       *string
-	RevisionCount      *int
-	StartedAt          *time.Time
-	FlaggedJSON        *string
+	AIFeedbackJSON           *string
+	RubricScoresJSON         *string
+	AutoObjectiveScore       *float64
+	AutoObjSummaryJSON       *string
+	QuestionScoresJSON       *string
+	Status                   *string
+	SubmittedAt              *time.Time
+	GradedAt                 *time.Time
+	ReturnedAt               *time.Time
+	ReturnReason             *string
+	RevisionCount            *int
+	StartedAt                *time.Time
+	FlaggedJSON              *string
 	IsLate                   *bool
 	LatePenaltyApplied       *float64
 	TimedOut                 *bool
@@ -3394,33 +3395,33 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 
 // StudentAssignmentRowParams holds scanned fields for building a student-facing assignment payload.
 type StudentAssignmentRowParams struct {
-	Assignment           repository.AssignmentRecord
-	Student              *auth.AuthUser
-	ClassName            string
-	ClassNameEn          string
-	CourseNameZh         string
-	CourseNameEn         string
-	SubmissionID         *string
-	SubmissionStatus     *string
+	Assignment               repository.AssignmentRecord
+	Student                  *auth.AuthUser
+	ClassName                string
+	ClassNameEn              string
+	CourseNameZh             string
+	CourseNameEn             string
+	SubmissionID             *string
+	SubmissionStatus         *string
 	Score                    *float64
 	Feedback                 *string
 	VoiceFeedbackKey         *string
 	VoiceFeedbackMime        *string
 	VoiceFeedbackDurationSec *int
 	SubContent               *string
-	SubAttachmentKey     *string
-	AnswersJSON          *string
-	SubmittedAt          *time.Time
-	GradedAt             *time.Time
-	ReturnedAt           *time.Time
-	ReturnReason         *string
-	RevisionCount        *int
-	StartedAt            *time.Time
-	FlaggedJSON          *string
-	AISuggestedScore     *float64
-	AIFeedbackJSON       *string
-	RubricScoresJSON     *string
-	QuestionScoresJSON   *string
+	SubAttachmentKey         *string
+	AnswersJSON              *string
+	SubmittedAt              *time.Time
+	GradedAt                 *time.Time
+	ReturnedAt               *time.Time
+	ReturnReason             *string
+	RevisionCount            *int
+	StartedAt                *time.Time
+	FlaggedJSON              *string
+	AISuggestedScore         *float64
+	AIFeedbackJSON           *string
+	RubricScoresJSON         *string
+	QuestionScoresJSON       *string
 	IsLate                   *bool
 	LatePenaltyApplied       *float64
 	DraftAnswersJSON         *string
@@ -3643,16 +3644,16 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 	out := make([]map[string]any, 0)
 	for rows.Next() {
 		var (
-			a                                                               repository.AssignmentRecord
-			cname, cnameEn, courseNameZh, courseNameEn                      string
+			a                                                                                    repository.AssignmentRecord
+			cname, cnameEn, courseNameZh, courseNameEn                                           string
 			subID, subStatus, fb, voiceKey, voiceMime, subContent, subAttKey, ansJSON, retReason *string
 			flaggedJSON, aiFBJSON, rubScoresJSON, qScoresJSON                                    *string
 			draftAnswersJSON, timeoutReason, gradeReleaseStatus                                  *string
 			score, aiScore, latePenalty                                                          *float64
 			subAt, gradAt, retAt, startAt, draftUpdatedAt, gradeReleasedAt                       *time.Time
 			voiceDuration, revCount, exceededSec                                                 *int
-			isLate, timedOut                                                *bool
-			versionCount, importedMistakeCount                              int
+			isLate, timedOut                                                                     *bool
+			versionCount, importedMistakeCount                                                   int
 		)
 		if rows.Scan(
 			&a.ID, &a.CourseID, &a.ClassID, &a.TeacherUserID, &a.TitleZh, &a.TitleEn,
@@ -5069,22 +5070,6 @@ var visibleDashboardMaterialCategories = map[storage.Category]struct{}{
 	storage.CategoryAnnouncements:   {},
 }
 
-func uniqueNonEmptyStrings(values []string) []string {
-	out := make([]string, 0, len(values))
-	seen := make(map[string]struct{}, len(values))
-	for _, v := range values {
-		trimmed := strings.TrimSpace(v)
-		if trimmed == "" {
-			continue
-		}
-		if _, ok := seen[trimmed]; !ok {
-			seen[trimmed] = struct{}{}
-			out = append(out, trimmed)
-		}
-	}
-	return out
-}
-
 func (s *AssignmentService) queryVisibleMaterialKeysBatch(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -5223,8 +5208,8 @@ func (s *AssignmentService) aggregateVisibleMaterials(
 		return make([]storage.ObjectSummary, 0)
 	}
 
-	classIDs := uniqueNonEmptyStrings(scopedClassIDs)
-	studentIDs := uniqueNonEmptyStrings(visibleStudentIDs)
+	classIDs := textutil.DedupeTrimmedStrings(scopedClassIDs)
+	studentIDs := textutil.DedupeTrimmedStrings(visibleStudentIDs)
 	schoolPrefix := storage.BuildSchoolPrefix(effectiveSchoolID)
 
 	candidateKeys := make([]string, 0, len(extraKeys))
@@ -5275,7 +5260,7 @@ func (s *AssignmentService) aggregateVisibleMaterials(
 		}
 	}
 
-	for _, rawKey := range uniqueNonEmptyStrings(candidateKeys) {
+	for _, rawKey := range textutil.DedupeTrimmedStrings(candidateKeys) {
 		parsed, ok := parseCanonicalStorageKey(rawKey)
 		if !ok || parsed.SchoolID != effectiveSchoolID {
 			continue
@@ -5545,17 +5530,17 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 	dailyGoal := ComputeDailyGoal(asgs, reviewedMistakesToday, dueMistakesNow, nowLocal)
 
 	return map[string]any{
-		"enrolledClasses":  classes,
-		"classes":          classes, // backward-compatible alias
+		"enrolledClasses":    classes,
+		"classes":            classes, // backward-compatible alias
 		"assignments":        asgs,
 		"timetable":          timetable,
 		"timetableOverrides": timetableOverrides,
 		"materials":          materials,
-		"r2Materials":      r2Materials,
-		"announcements":    anns,
-		"mistakesSummary":  mistakesSummary,
-		"knowledgeMastery": knowledgeMastery,
-		"progress":         prog,
+		"r2Materials":        r2Materials,
+		"announcements":      anns,
+		"mistakesSummary":    mistakesSummary,
+		"knowledgeMastery":   knowledgeMastery,
+		"progress":           prog,
 		"dailyActivity": map[string]any{
 			"streakDays":     streakDays,
 			"checkedInToday": checkedInToday,
@@ -5608,32 +5593,32 @@ type WorkspaceCourseItem struct {
 }
 
 type WorkspaceAssignmentItem struct {
-	ID               string   `json:"id"`
-	CourseID         string   `json:"courseId"`
-	ClassID          string   `json:"classId"`
-	CourseNameZh     string   `json:"courseNameZh"`
-	CourseNameEn     string   `json:"courseNameEn"`
-	TitleZh          string   `json:"titleZh"`
-	TitleEn          string   `json:"titleEn"`
-	DescriptionZh    string   `json:"descriptionZh"`
-	DescriptionEn    string   `json:"descriptionEn"`
-	AssignmentType   string   `json:"assignmentType"`
-	AttachmentKey    *string  `json:"attachmentKey"`
-	DueAt            string   `json:"dueAt"`
-	PublishAt        *string  `json:"publishAt"`
-	IsScheduled      bool     `json:"isScheduled"`
-	MaxScore         int      `json:"maxScore"`
-	Status           string   `json:"status"`
-	SubmissionStatus    string   `json:"submissionStatus"`
+	ID                       string   `json:"id"`
+	CourseID                 string   `json:"courseId"`
+	ClassID                  string   `json:"classId"`
+	CourseNameZh             string   `json:"courseNameZh"`
+	CourseNameEn             string   `json:"courseNameEn"`
+	TitleZh                  string   `json:"titleZh"`
+	TitleEn                  string   `json:"titleEn"`
+	DescriptionZh            string   `json:"descriptionZh"`
+	DescriptionEn            string   `json:"descriptionEn"`
+	AssignmentType           string   `json:"assignmentType"`
+	AttachmentKey            *string  `json:"attachmentKey"`
+	DueAt                    string   `json:"dueAt"`
+	PublishAt                *string  `json:"publishAt"`
+	IsScheduled              bool     `json:"isScheduled"`
+	MaxScore                 int      `json:"maxScore"`
+	Status                   string   `json:"status"`
+	SubmissionStatus         string   `json:"submissionStatus"`
 	Score                    *float64 `json:"score"`
 	Feedback                 *string  `json:"feedback"`
 	VoiceFeedbackKey         *string  `json:"voiceFeedbackKey,omitempty"`
 	VoiceFeedbackMime        *string  `json:"voiceFeedbackMime,omitempty"`
 	VoiceFeedbackDurationSec *int     `json:"voiceFeedbackDurationSec,omitempty"`
 	GradeReleaseStatus       string   `json:"gradeReleaseStatus,omitempty"`
-	GradePendingRelease bool     `json:"gradePendingRelease,omitempty"`
-	SubmittedCount      int      `json:"submittedCount"`
-	TotalStudents       int      `json:"totalStudents"`
+	GradePendingRelease      bool     `json:"gradePendingRelease,omitempty"`
+	SubmittedCount           int      `json:"submittedCount"`
+	TotalStudents            int      `json:"totalStudents"`
 }
 
 type WorkspaceAnnouncementItem struct {

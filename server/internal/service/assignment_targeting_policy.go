@@ -13,6 +13,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 const (
@@ -38,7 +39,7 @@ func parseTargetIDsJSON(raw string) []string {
 	if err := json.Unmarshal([]byte(raw), &ids); err != nil || ids == nil {
 		return []string{}
 	}
-	return dedupeTrimmedIDs(ids)
+	return textutil.DedupeTrimmedStrings(ids)
 }
 
 // targetStudentSet represents a pre-parsed set of targeted student IDs for an assignment.
@@ -201,8 +202,8 @@ func (s *AssignmentService) resolveAssignmentTargetsForClass(
 	targetGroupIDs []string,
 	targetStudentIDs []string,
 ) (resolvedStudentIDs []string, normalizedGroupIDs []string, err error) {
-	normGroups := dedupeTrimmedIDs(targetGroupIDs)
-	normStudents := dedupeTrimmedIDs(targetStudentIDs)
+	normGroups := textutil.DedupeTrimmedStrings(targetGroupIDs)
+	normStudents := textutil.DedupeTrimmedStrings(targetStudentIDs)
 	scope, err := validateTargetScope(targetScope, len(normGroups), len(normStudents))
 	if err != nil {
 		return nil, nil, err

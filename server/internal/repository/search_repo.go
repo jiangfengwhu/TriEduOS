@@ -6,11 +6,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 const (
@@ -183,20 +183,6 @@ func ResolveTargetEntityTypes(role string, requested []SearchEntityType) []Searc
 		}
 	}
 	return filtered
-}
-
-func truncateSnippet(s string, maxRunes int) string {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" || maxRunes <= 0 {
-		return ""
-	}
-	// 将换行与多余空白折叠为单空格，便于前端单行展示
-	collapsed := strings.Join(strings.Fields(trimmed), " ")
-	if utf8.RuneCountInString(collapsed) <= maxRunes {
-		return collapsed
-	}
-	runes := []rune(collapsed)
-	return string(runes[:maxRunes]) + "…"
 }
 
 // Search 按当前登录用户的角色与 school_id 租户边界并发检索跨实体结果。
@@ -557,7 +543,7 @@ func (r *SearchRepository) searchAssignments(
 			TitleEn:        titleEn,
 			Subtitle:       className,
 			SubtitleEn:     classNameEn,
-			Snippet:        truncateSnippet(descZh, 80),
+			Snippet:        textutil.TruncateRunesAppendEllipsis(strings.Join(strings.Fields(descZh), " "), 80),
 			TargetTab:      targetTab,
 			ClassID:        classID,
 			ChildStudentID: childStudentID,
@@ -697,7 +683,7 @@ func (r *SearchRepository) searchAnnouncements(
 			TitleEn:    titleEn,
 			Subtitle:   priority,
 			SubtitleEn: priority,
-			Snippet:    truncateSnippet(bodyZh, 80),
+			Snippet:    textutil.TruncateRunesAppendEllipsis(strings.Join(strings.Fields(bodyZh), " "), 80),
 			TargetTab:  targetTab,
 			ClassID:    classID,
 		})
@@ -963,7 +949,7 @@ func (r *SearchRepository) searchTextbooks(
 			TitleEn:    titleEn,
 			Subtitle:   subZh,
 			SubtitleEn: subEn,
-			Snippet:    truncateSnippet(snippet, 80),
+			Snippet:    textutil.TruncateRunesAppendEllipsis(strings.Join(strings.Fields(snippet), " "), 80),
 			TargetTab:  "textbooks",
 		})
 	}
@@ -1030,7 +1016,7 @@ func (r *SearchRepository) searchLessonPlans(
 			TitleEn:    topic,
 			Subtitle:   subject,
 			SubtitleEn: subject,
-			Snippet:    truncateSnippet(notes, 80),
+			Snippet:    textutil.TruncateRunesAppendEllipsis(strings.Join(strings.Fields(notes), " "), 80),
 			TargetTab:  "lesson-prep",
 			ClassID:    classID,
 		})
@@ -1081,7 +1067,7 @@ func (r *SearchRepository) searchMistakes(
 			TitleEn:    kp,
 			Subtitle:   subject,
 			SubtitleEn: subject,
-			Snippet:    truncateSnippet(questionText, 80),
+			Snippet:    textutil.TruncateRunesAppendEllipsis(strings.Join(strings.Fields(questionText), " "), 80),
 			TargetTab:  "mistakes",
 			ClassID:    classID,
 		})

@@ -204,10 +204,7 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 	// maxSamples == 0 means full-patrol mode (execute all samples in enabled scenarios).
 	maxSamples := opts.MaxSamples
 
-	effectiveOffset := opts.SampleOffset
-	if effectiveOffset < 0 {
-		effectiveOffset = 0
-	}
+	effectiveOffset := max(opts.SampleOffset, 0)
 	if effectiveOffset == 0 && opts.RotateByDate {
 		effectiveOffset = max(time.Now().UTC().YearDay()-1, 0)
 	}
@@ -498,9 +495,7 @@ func collectOfflineStreamSplits(ds *Dataset, overrides map[string][]int) map[str
 			m[s.ID] = s.StreamSplitPoints
 		}
 	}
-	for k, v := range overrides {
-		m[k] = v
-	}
+	maps.Copy(m, overrides)
 	return m
 }
 
@@ -1735,10 +1730,7 @@ func aggregateReport(
 
 	for _, sc := range scenarios {
 		items := byScenario[sc]
-		avail := availableByScenario[sc]
-		if avail < len(items) {
-			avail = len(items)
-		}
+		avail := max(availableByScenario[sc], len(items))
 		if len(items) == 0 {
 			hasUncovered = true
 			minRate := gate.MinPassRate(sc)

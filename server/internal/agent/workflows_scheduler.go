@@ -15,6 +15,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 const (
@@ -668,7 +669,7 @@ func (s *RuntimeService) handleScheduledTransientFailure(
 	_ = s.repo.updateWorkflowLastRun(ctx, wf.ID, now, "failed", nil, nil, msgPtr)
 
 	threshold := s.getWorkflowCircuitBreakerThreshold()
-	reason := fmt.Sprintf("连续失败 %d 次已自动停用：%s", threshold, truncateRunes(strings.TrimSpace(errMsg), 200))
+	reason := fmt.Sprintf("连续失败 %d 次已自动停用：%s", threshold, textutil.TruncateRunes(strings.TrimSpace(errMsg), 200))
 	disabledNow, _, err := s.repo.recordWorkflowFailureAndMaybeDisable(ctx, wf.ID, threshold, reason, now)
 	if err != nil {
 		slog.WarnContext(ctx, "agent_workflow_circuit_breaker_update_failed",

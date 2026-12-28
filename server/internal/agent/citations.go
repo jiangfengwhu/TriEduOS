@@ -7,6 +7,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 const (
@@ -85,7 +86,7 @@ func sanitizeCitationText(raw string, maxRunes int) string {
 	regexPII := service.NewPIISanitizer()
 	masked := regexPII.Mask(redacted)
 	if maxRunes > 0 {
-		masked = truncateRunes(masked, maxRunes)
+		masked = textutil.TruncateRunes(masked, maxRunes)
 	}
 	return strings.TrimSpace(masked)
 }

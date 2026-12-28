@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 var fsrsRatingLabels = map[int]string{
@@ -186,7 +187,7 @@ func listDueMistakesTool() *ToolDefinition {
 				qText := mapStr(m, "questionText")
 				titleSuffix := kp
 				if titleSuffix == "" {
-					titleSuffix = truncateRunes(qText, 40)
+					titleSuffix = textutil.TruncateRunes(qText, 40)
 				}
 				fsrsMap, _ := m["fsrs"].(map[string]any)
 				dueAt := m["dueAt"]
@@ -200,7 +201,7 @@ func listDueMistakesTool() *ToolDefinition {
 				mapped = append(mapped, ResultCardItem{
 					ID:       mapStr(m, "id"),
 					Title:    fmt.Sprintf("[%s] %s", subj, titleSuffix),
-					Subtitle: truncateRunes(qText, 100),
+					Subtitle: textutil.TruncateRunes(qText, 100),
 					Badge:    mapStr(m, "masteryStatus"),
 					Meta:     map[string]any{"subject": subj, "dueAt": dueAt, "reps": reps},
 				})
@@ -227,14 +228,14 @@ func listDueMistakesTool() *ToolDefinition {
 				qText := mapStr(m, "questionText")
 				lbl := kp
 				if lbl == "" {
-					lbl = truncateRunes(qText, 30)
+					lbl = textutil.TruncateRunes(qText, 30)
 				}
 				citations = append(citations, CitationItem{
 					EntityType: "mistake",
 					EntityID:   mid,
 					Label:      fallbackText(lbl, mid),
 					Sublabel:   subj,
-					Snippet:    truncateRunes(qText, 120),
+					Snippet:    textutil.TruncateRunes(qText, 120),
 					TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "mistake"),
 					StudentID:  execCtx.User.ID,
 					ToolName:   "list_due_mistakes",
@@ -521,7 +522,7 @@ func generateWeakPointPracticeTool() *ToolDefinition {
 				structuredQs = append(structuredQs, m)
 				items = append(items, ResultCardItem{
 					ID:       mapStr(m, "id"),
-					Title:    fmt.Sprintf("第 %d 题 · %s", idx+1, truncateRunes(mapStr(m, "prompt"), 60)),
+					Title:    fmt.Sprintf("第 %d 题 · %s", idx+1, textutil.TruncateRunes(mapStr(m, "prompt"), 60)),
 					Subtitle: mapStr(m, "type"),
 					Badge:    fmt.Sprintf("%d 分", mapInt(m, "points")),
 				})
@@ -609,7 +610,7 @@ func addStudentMistakeTool() *ToolDefinition {
 				Items: []ResultCardItem{{
 					ID:       id,
 					Title:    fmt.Sprintf("[%s] %s", subj, kp),
-					Subtitle: truncateRunes(mapStr(created, "questionText"), 80),
+					Subtitle: textutil.TruncateRunes(mapStr(created, "questionText"), 80),
 					Badge:    mapStr(created, "difficulty"),
 				}},
 				Actions: []ResultCardAction{{

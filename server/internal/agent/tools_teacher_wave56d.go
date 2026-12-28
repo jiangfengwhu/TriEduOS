@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
 
 // TeacherWave56DTools exposes four new teacher business capabilities (6 tools total):
@@ -88,10 +89,7 @@ func getClassMistakesAnalyticsTool() *ToolDefinition {
 				return ToolHandlerResult{}, err
 			}
 			classID := strArg(args, "classId")
-			limit := intArg(args, "limit", service.DefaultClassMistakesLimit)
-			if limit > execCtx.MaxListItems {
-				limit = execCtx.MaxListItems
-			}
+			limit := min(intArg(args, "limit", service.DefaultClassMistakesLimit), execCtx.MaxListItems)
 			res, err := twSvc.GetClassMistakesAnalytics(ctx, execCtx.User, classID, service.ClassMistakesAnalyticsFilter{
 				Subject:    strArg(args, "subject"),
 				TextbookID: strArg(args, "textbookId"),
@@ -195,7 +193,7 @@ func releaseAssignmentGradesTool() *ToolDefinition {
 			note := strArg(args, "releaseNote")
 			summary := fmt.Sprintf("将把作业 %s 中所有已批改但尚未公开的成绩统一放分，并向对应学生和家长发送成绩通知，确认前不会修改放分状态。", aid)
 			if note != "" {
-				summary = fmt.Sprintf("%s（备注：%s）", summary, truncateRunes(note, 60))
+				summary = fmt.Sprintf("%s（备注：%s）", summary, textutil.TruncateRunes(note, 60))
 			}
 			return ConfirmationPreview{
 				Title:   fmt.Sprintf("确认批量放分：作业 %s", aid),
@@ -343,7 +341,7 @@ func upsertGradebookCellExemptTool() *ToolDefinition {
 			}
 			summary := fmt.Sprintf("将在班级 %s 成绩册中把学生 %s 的作业 %s %s，确认前不会修改成绩册。", classID, sid, aid, modeLabel)
 			if note != "" {
-				summary = fmt.Sprintf("%s（备注：%s）", summary, truncateRunes(note, 60))
+				summary = fmt.Sprintf("%s（备注：%s）", summary, textutil.TruncateRunes(note, 60))
 			}
 			return ConfirmationPreview{
 				Title:   fmt.Sprintf("确认成绩册单元格%s", modeLabel),
