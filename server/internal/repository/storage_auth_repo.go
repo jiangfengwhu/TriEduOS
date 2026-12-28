@@ -165,7 +165,7 @@ func (r *StorageAuthRepository) FindHomeworkSubmissionByAttachmentKey(ctx contex
 		ctx,
 		`SELECT sc.school_id, a.class_id, sub.assignment_id, sub.student_user_id, a.teacher_user_id,
 		        COALESCE(sub.grade_release_status, 'released'),
-		        (sub.voice_feedback_key = $1)
+		        COALESCE(sub.voice_feedback_key = $1, FALSE)
 		 FROM submissions sub
 		 JOIN assignments a ON a.id = sub.assignment_id
 		 JOIN subjects_courses sc ON sc.id = a.course_id
