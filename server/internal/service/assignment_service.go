@@ -37,6 +37,13 @@ type studentHubHooks struct {
 	queryKnowledgeMastery func(ctx context.Context, studentID string) StudentKnowledgeMasterySummary
 }
 
+type cloneAssignmentHooks struct {
+	getAssignmentByID    func(ctx context.Context, id string) (*repository.AssignmentRecord, error)
+	isTeacherOfClass     func(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+	ensureCourseForClass func(ctx context.Context, classID, teacherID, schoolID string) (string, error)
+	insertCloned         func(ctx context.Context, newID, courseID, classID string, user *auth.AuthUser, rec *repository.AssignmentRecord, dueAt time.Time, publishAt *time.Time, status string) error
+}
+
 type AssignmentService struct {
 	repo               *repository.AssignmentRepository
 	classRepo          *repository.ClassRepository
@@ -47,6 +54,7 @@ type AssignmentService struct {
 	mistakeIngestor    MistakeIngestor
 	attachmentFinder   attachmentBindingFinder
 	hubHooks           *studentHubHooks
+	cloneHooks         *cloneAssignmentHooks
 	autoRemindTxRunner func(ctx context.Context, fn func(tx repository.AutoRemindTx) error) error
 	bgWg               sync.WaitGroup
 	recorderMu         sync.RWMutex
@@ -1335,42 +1343,39 @@ func (s *AssignmentService) DeleteAssignment(ctx context.Context, user *auth.Aut
 	)
 }
 
-func (s *AssignmentService) CloneAssignment(ctx context.Context, user *auth.AuthUser, assignmentID string, targetClassIDs []string, dueAtStr string, publishAtStr *string) ([]map[string]any, error) {
-	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
-	if err != nil {
-		return nil, err
+func normalizeCloneAssignmentStatus(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "draft", "published", "closed":
+		return strings.TrimSpace(raw)
+	default:
+		return "published"
 	}
-	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, rec.ClassID)
-	if err != nil || !owns {
-		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage the source assignment")
-	}
-	if len(targetClassIDs) == 0 {
-		return nil, apierror.BadRequest("VALIDATION_ERROR", "targetClassIds must contain at least one class")
-	}
-	dueAt := rec.DueAt
-	if strings.TrimSpace(dueAtStr) != "" {
-		dueAt = parseISOOrDefault(dueAtStr, rec.DueAt)
-	}
-	publishAt := rec.PublishAt
-	if publishAtStr != nil {
-		publishAt = parseISOOptional(publishAtStr)
-	}
+}
 
-	created := make([]map[string]any, 0, len(targetClassIDs))
-	for _, cid := range targetClassIDs {
-		cid = strings.TrimSpace(cid)
-		if cid == "" {
-			continue
+func (s *AssignmentService) CloneAssignment(ctx context.Context, user *auth.AuthUser, assignmentID string, targetClassIDs []string, dueAtStr string, publishAtStr *string, status string) ([]map[string]any, error) {
+	getAssignmentByID := func(ctx context.Context, id string) (*repository.AssignmentRecord, error) {
+		if s.cloneHooks != nil && s.cloneHooks.getAssignmentByID != nil {
+			return s.cloneHooks.getAssignmentByID(ctx, id)
 		}
-		if ok, err := s.classRepo.IsTeacherOfClass(ctx, user, cid); err != nil || !ok {
-			return nil, apierror.Forbidden("FORBIDDEN", "You do not manage target class "+cid)
+		return s.repo.GetAssignmentByID(ctx, id)
+	}
+	isTeacherOfClass := func(ctx context.Context, u *auth.AuthUser, classID string) (bool, error) {
+		if s.cloneHooks != nil && s.cloneHooks.isTeacherOfClass != nil {
+			return s.cloneHooks.isTeacherOfClass(ctx, u, classID)
 		}
-		courseID, err := s.repo.EnsureCourseForClass(ctx, cid, user.ID, user.SchoolID)
-		if err != nil {
-			return nil, err
+		return s.classRepo.IsTeacherOfClass(ctx, u, classID)
+	}
+	ensureCourseForClass := func(ctx context.Context, classID, teacherID, schoolID string) (string, error) {
+		if s.cloneHooks != nil && s.cloneHooks.ensureCourseForClass != nil {
+			return s.cloneHooks.ensureCourseForClass(ctx, classID, teacherID, schoolID)
 		}
-		newID := auth.NewID("asg", 10)
-		_, err = s.repo.Pool().Exec(
+		return s.repo.EnsureCourseForClass(ctx, classID, teacherID, schoolID)
+	}
+	insertCloned := func(ctx context.Context, newID, courseID, classID string, u *auth.AuthUser, rec *repository.AssignmentRecord, dueAt time.Time, publishAt *time.Time, normalizedStatus string) error {
+		if s.cloneHooks != nil && s.cloneHooks.insertCloned != nil {
+			return s.cloneHooks.insertCloned(ctx, newID, courseID, classID, u, rec, dueAt, publishAt, normalizedStatus)
+		}
+		_, err := s.repo.Pool().Exec(
 			ctx,
 			`INSERT INTO assignments (
 			   id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
@@ -1383,17 +1388,69 @@ func (s *AssignmentService) CloneAssignment(ctx context.Context, user *auth.Auth
 			   time_limit_grace_seconds, multi_select_scoring, grade_release_policy,
 			   created_at
 			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, '[]', '[]', $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, NOW())`,
-			newID, courseID, cid, user.ID, rec.TitleZh, rec.TitleEn, rec.DescriptionZh, rec.DescriptionEn,
-			rec.AttachmentKey, dueAt, publishAt, rec.MaxScore, "published", rec.AssignmentType,
+			newID, courseID, classID, u.ID, rec.TitleZh, rec.TitleEn, rec.DescriptionZh, rec.DescriptionEn,
+			rec.AttachmentKey, dueAt, publishAt, rec.MaxScore, normalizedStatus, rec.AssignmentType,
 			rec.QuestionsJSON, rec.RubricJSON, rec.TextbookID, rec.ChapterID, rec.KnowledgePtsJSON,
 			rec.TimeLimitMinutes, rec.LatePolicy, rec.LateWindowMinutes, rec.LateDeductPercent, rec.AutoRemindBeforeMinutes,
 			NormalizeAnswerReleasePolicy(rec.AnswerReleasePolicy), rec.ShuffleQuestions, rec.ShuffleOptions,
 			rec.TimeLimitGraceSeconds, NormalizeMultiSelectScoring(rec.MultiSelectScoring), NormalizeGradeReleasePolicy(rec.GradeReleasePolicy),
 		)
+		return err
+	}
+
+	rec, err := getAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	owns, err := isTeacherOfClass(ctx, user, rec.ClassID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage the source assignment")
+	}
+
+	dedupTargetIDs := make([]string, 0, len(targetClassIDs))
+	seenTargets := make(map[string]struct{}, len(targetClassIDs))
+	for _, rawCID := range targetClassIDs {
+		cid := strings.TrimSpace(rawCID)
+		if cid == "" {
+			continue
+		}
+		if _, dup := seenTargets[cid]; dup {
+			continue
+		}
+		seenTargets[cid] = struct{}{}
+		dedupTargetIDs = append(dedupTargetIDs, cid)
+	}
+	if len(dedupTargetIDs) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "targetClassIds must contain at least one class")
+	}
+
+	for _, cid := range dedupTargetIDs {
+		if ok, err := isTeacherOfClass(ctx, user, cid); err != nil || !ok {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not manage target class "+cid)
+		}
+	}
+
+	dueAt := rec.DueAt
+	if strings.TrimSpace(dueAtStr) != "" {
+		dueAt = parseISOOrDefault(dueAtStr, rec.DueAt)
+	}
+	publishAt := rec.PublishAt
+	if publishAtStr != nil {
+		publishAt = parseISOOptional(publishAtStr)
+	}
+	normalizedStatus := normalizeCloneAssignmentStatus(status)
+
+	created := make([]map[string]any, 0, len(dedupTargetIDs))
+	for _, cid := range dedupTargetIDs {
+		courseID, err := ensureCourseForClass(ctx, cid, user.ID, user.SchoolID)
 		if err != nil {
+			return nil, err
+		}
+		newID := auth.NewID("asg", 10)
+		if err := insertCloned(ctx, newID, courseID, cid, user, rec, dueAt, publishAt, normalizedStatus); err != nil {
 			return nil, apierror.Internal("Failed to clone assignment")
 		}
-		cloned, _ := s.repo.GetAssignmentByID(ctx, newID)
+		cloned, _ := getAssignmentByID(ctx, newID)
 		if cloned != nil {
 			created = append(created, s.formatAssignmentForUser(*cloned, user, ""))
 		}
