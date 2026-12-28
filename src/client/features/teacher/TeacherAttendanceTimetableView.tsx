@@ -151,6 +151,207 @@ const PERIODS = [
   { label: "第6节", start: "14:55", end: "15:40" },
 ];
 
+export interface AttendanceRollCallEntry {
+  studentId: string;
+  studentName: string;
+  studentNameEn?: string;
+  status: AttendanceStatus;
+  hasRecord: boolean;
+}
+
+/**
+ * 合并班级学生花名册与当日考勤记录，以 studentId 去重：
+ * - 优先保留当日已有考勤记录（如请假审批自动生成的 excused 状态）；
+ * - 尚无当日记录的花名册学生默认回退为 present（出勤）待点名状态；
+ * - 兼容仅存在于历史 records 中的转出学生记录。
+ */
+export function buildAttendanceRollCallEntries(
+  attendanceData: ClassAttendanceResponse | null | undefined,
+): AttendanceRollCallEntry[] {
+  if (!attendanceData) return [];
+
+  const records = attendanceData.records ?? [];
+  const students = attendanceData.students ?? [];
+
+  const recordByStudentId = new Map<string, AttendanceItem>();
+  for (const rec of records) {
+    const sid = rec.studentId?.trim();
+    if (!sid || recordByStudentId.has(sid)) continue;
+    recordByStudentId.set(sid, rec);
+  }
+
+  const entries: AttendanceRollCallEntry[] = [];
+  const seenIds = new Set<string>();
+
+  for (const student of students) {
+    const sid = student.studentId?.trim();
+    if (!sid || seenIds.has(sid)) continue;
+    seenIds.add(sid);
+    const existing = recordByStudentId.get(sid);
+    entries.push({
+      studentId: sid,
+      studentName: student.displayName || existing?.studentName || student.displayNameEn || sid,
+      studentNameEn: student.displayNameEn || existing?.studentNameEn,
+      status: existing?.status ?? "present",
+      hasRecord: Boolean(existing),
+    });
+  }
+
+  for (const rec of records) {
+    const sid = rec.studentId?.trim();
+    if (!sid || seenIds.has(sid)) continue;
+    seenIds.add(sid);
+    entries.push({
+      studentId: sid,
+      studentName: rec.studentName || rec.studentNameEn || sid,
+      studentNameEn: rec.studentNameEn,
+      status: rec.status ?? "present",
+      hasRecord: true,
+    });
+  }
+
+  return entries;
+}
+
+function buildAttendanceDraftFromEntries(
+  entries: ReadonlyArray<AttendanceRollCallEntry>,
+): Record<string, AttendanceStatus> {
+  const draft: Record<string, AttendanceStatus> = {};
+  for (const entry of entries) {
+    draft[entry.studentId] = entry.status;
+  }
+  return draft;
+}
+
+export interface NormalizedTimetablePeriod {
+  key: string;
+  label: string;
+  periodNumber: number | null;
+}
+
+export interface DisplayTimetablePeriod {
+  key: string;
+  label: string;
+  start: string;
+  end: string;
+  periodNumber: number | null;
+}
+
+/**
+ * 规范化课表节次标签：
+ * - 解析 `第N节`、`PN`、`Period N`（含 `第1节 / P1` 等双语格式）为统一键 `period:N` 与纯中文展示标签 `第N节`；
+ * - 非序号自定义节次（如 `早读`、`晚自习`）按去空格原文保留为独立键。
+ */
+export function normalizeTimetablePeriod(rawLabel: string): NormalizedTimetablePeriod {
+  const trimmed = rawLabel.trim();
+  if (!trimmed) {
+    return { key: "", label: "", periodNumber: null };
+  }
+
+  const zhMatch = trimmed.match(/第\s*(\d+)\s*节/);
+  if (zhMatch) {
+    const num = Number(zhMatch[1]);
+    if (Number.isInteger(num) && num > 0) {
+      return { key: `period:${num}`, label: `第${num}节`, periodNumber: num };
+    }
+  }
+
+  const enMatch = trimmed.match(/(?:^|[\s/()·-])(?:period\s*|p)(\d+)(?:$|[\s/()·-])/i);
+  if (enMatch) {
+    const num = Number(enMatch[1]);
+    if (Number.isInteger(num) && num > 0) {
+      return { key: `period:${num}`, label: `第${num}节`, periodNumber: num };
+    }
+  }
+
+  return {
+    key: `custom:${trimmed}`,
+    label: trimmed,
+    periodNumber: null,
+  };
+}
+
+export function buildTimetableCellKey(dayOfWeek: DayOfWeek, periodLabel: string): string {
+  const normalized = normalizeTimetablePeriod(periodLabel);
+  return `${dayOfWeek}-${normalized.key || periodLabel.trim()}`;
+}
+
+export function buildSlotByCellKeyMap(
+  slots: ReadonlyArray<TimetableSlot>,
+): Map<string, TimetableSlot> {
+  const map = new Map<string, TimetableSlot>();
+  for (const s of slots) {
+    const cellKey = buildTimetableCellKey(s.dayOfWeek, s.periodLabel ?? "");
+    if (!map.has(cellKey)) {
+      map.set(cellKey, s);
+    }
+  }
+  return map;
+}
+
+/**
+ * 按规范化节次键合并默认模板 PERIODS 与后端排课槽位：
+ * - 命中默认模板时采用后端实际起止时间覆盖默认时间段，并保持纯中文规范标签；
+ * - 保留非编号自定义节次，按开始时间与节次序号稳定排序。
+ */
+export function mergeDisplayPeriods(
+  slots: ReadonlyArray<Pick<TimetableSlot, "periodLabel" | "startTime" | "endTime">>,
+  defaultPeriods: ReadonlyArray<{ label: string; start: string; end: string }> = PERIODS,
+): DisplayTimetablePeriod[] {
+  const map = new Map<string, DisplayTimetablePeriod>();
+  const overriddenBySlot = new Set<string>();
+
+  for (const p of defaultPeriods) {
+    const normalized = normalizeTimetablePeriod(p.label);
+    if (!normalized.key) continue;
+    map.set(normalized.key, {
+      key: normalized.key,
+      label: normalized.label,
+      start: p.start,
+      end: p.end,
+      periodNumber: normalized.periodNumber,
+    });
+  }
+
+  for (const s of slots) {
+    const normalized = normalizeTimetablePeriod(s.periodLabel ?? "");
+    if (!normalized.key) continue;
+    const existing = map.get(normalized.key);
+    if (existing) {
+      if (!overriddenBySlot.has(normalized.key) && (s.startTime || s.endTime)) {
+        map.set(normalized.key, {
+          ...existing,
+          start: s.startTime || existing.start,
+          end: s.endTime || existing.end,
+        });
+        overriddenBySlot.add(normalized.key);
+      }
+    } else {
+      map.set(normalized.key, {
+        key: normalized.key,
+        label: normalized.label,
+        start: s.startTime || "",
+        end: s.endTime || "",
+        periodNumber: normalized.periodNumber,
+      });
+      if (s.startTime || s.endTime) {
+        overriddenBySlot.add(normalized.key);
+      }
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    const timeCmp = (a.start || "").localeCompare(b.start || "");
+    if (timeCmp !== 0) return timeCmp;
+    if (a.periodNumber !== null && b.periodNumber !== null) {
+      return a.periodNumber - b.periodNumber;
+    }
+    if (a.periodNumber !== null) return -1;
+    if (b.periodNumber !== null) return 1;
+    return a.label.localeCompare(b.label, "zh-CN");
+  });
+}
+
 const ATTENDANCE_STATUS_META: Record<
   AttendanceStatus,
   { label: string; stamp: string; ink: "green" | "ink-you" | "red" | "ink" }
@@ -903,11 +1104,9 @@ export function TeacherAttendanceTimetableView({
     if (ovRes.status === "fulfilled") setOverrides(ovRes.value.overrides ?? []);
     if (attRes.status === "fulfilled") {
       setAttendanceData(attRes.value);
-      const draft: Record<string, AttendanceStatus> = {};
-      for (const rec of attRes.value.records ?? []) {
-        draft[rec.studentId] = rec.status;
-      }
-      setAttendanceDraft(draft);
+      setAttendanceDraft(
+        buildAttendanceDraftFromEntries(buildAttendanceRollCallEntries(attRes.value)),
+      );
     }
     if (leaveRes.status === "fulfilled") setLeaveRequests(leaveRes.value.leaveRequests ?? []);
   }, []);
@@ -976,11 +1175,9 @@ export function TeacherAttendanceTimetableView({
           }
           if (refreshed.attendance) {
             setAttendanceData(refreshed.attendance);
-            const draft: Record<string, AttendanceStatus> = {};
-            for (const rec of refreshed.attendance.records ?? []) {
-              draft[rec.studentId] = rec.status;
-            }
-            setAttendanceDraft(draft);
+            setAttendanceDraft(
+              buildAttendanceDraftFromEntries(buildAttendanceRollCallEntries(refreshed.attendance)),
+            );
           }
         } catch {
           // 忽略静默刷新异常，保留已提交的本地状态
@@ -1062,6 +1259,15 @@ export function TeacherAttendanceTimetableView({
     setHandoverSheetOpen(true);
   }, []);
 
+  const displayPeriods = useMemo(() => mergeDisplayPeriods(slots), [slots]);
+
+  const slotByCellKey = useMemo(() => buildSlotByCellKeyMap(slots), [slots]);
+
+  const rollCallEntries = useMemo(
+    () => buildAttendanceRollCallEntries(attendanceData),
+    [attendanceData],
+  );
+
   const handleSaveSlot = useCallback(
     async (overrideParams?: {
       dayOfWeek: DayOfWeek;
@@ -1072,11 +1278,17 @@ export function TeacherAttendanceTimetableView({
     }): Promise<boolean> => {
       if (!activeClass || !guardWrite("保存课表排课")) return false;
       const targetDay = overrideParams?.dayOfWeek ?? slotDay;
-      const targetPeriod = overrideParams?.periodLabel ?? slotPeriod;
+      const rawTargetPeriod = overrideParams?.periodLabel ?? slotPeriod;
+      const normalizedTarget = normalizeTimetablePeriod(rawTargetPeriod);
+      const targetPeriod = normalizedTarget.label || rawTargetPeriod;
       const targetSubject = (overrideParams?.subject ?? slotSubject).trim() || "数学";
       const targetRoom = (overrideParams?.room ?? slotRoom).trim() || "本班教室";
       const targetNote = (overrideParams?.note ?? slotNote).trim();
-      const periodSpec = PERIODS.find((p) => p.label === targetPeriod) ?? PERIODS[0];
+      const periodSpec =
+        displayPeriods.find((p) => p.key === normalizedTarget.key) ??
+        PERIODS.find((p) => normalizeTimetablePeriod(p.label).key === normalizedTarget.key) ??
+        displayPeriods[0] ??
+        PERIODS[0];
 
       try {
         await createTimetableSlot(activeClass.id, {
@@ -1099,7 +1311,18 @@ export function TeacherAttendanceTimetableView({
         return false;
       }
     },
-    [activeClass, attendanceDate, guardWrite, loadAll, slotDay, slotNote, slotPeriod, slotRoom, slotSubject],
+    [
+      activeClass,
+      attendanceDate,
+      displayPeriods,
+      guardWrite,
+      loadAll,
+      slotDay,
+      slotNote,
+      slotPeriod,
+      slotRoom,
+      slotSubject,
+    ],
   );
 
   const handleUpdateSlot = useCallback(
@@ -1241,9 +1464,13 @@ export function TeacherAttendanceTimetableView({
   );
 
   const handleMarkAllPresent = () => {
+    if (rollCallEntries.length === 0) {
+      toast.error("当前班级暂无学生可点名");
+      return;
+    }
     const next: Record<string, AttendanceStatus> = {};
-    for (const rec of attendanceData?.records ?? []) {
-      next[rec.studentId] = "present";
+    for (const entry of rollCallEntries) {
+      next[entry.studentId] = "present";
     }
     setAttendanceDraft(next);
     toast.success("已一键预填全班出勤，点击「提交点名」生效");
@@ -1251,9 +1478,9 @@ export function TeacherAttendanceTimetableView({
 
   const handleSubmitAttendance = async () => {
     if (!activeClass || !attendanceData || !guardWrite("提交课堂点名考勤")) return;
-    const records = (attendanceData.records ?? []).map((rec) => ({
-      studentUserId: rec.studentId,
-      status: attendanceDraft[rec.studentId] ?? "present",
+    const records = rollCallEntries.map((entry) => ({
+      studentUserId: entry.studentId,
+      status: attendanceDraft[entry.studentId] ?? entry.status ?? "present",
     }));
     if (records.length === 0) {
       toast.error("当前班级暂无学生可点名");
@@ -1529,31 +1756,6 @@ export function TeacherAttendanceTimetableView({
     return map;
   }, [schoolTeachers]);
 
-  const displayPeriods = useMemo(() => {
-    const map = new Map<string, { label: string; start: string; end: string }>();
-    for (const p of PERIODS) {
-      map.set(p.label, p);
-    }
-    for (const s of slots) {
-      if (s.periodLabel && !map.has(s.periodLabel)) {
-        map.set(s.periodLabel, {
-          label: s.periodLabel,
-          start: s.startTime,
-          end: s.endTime,
-        });
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => a.start.localeCompare(b.start));
-  }, [slots]);
-
-  const slotByCellKey = useMemo(() => {
-    const map = new Map<string, TimetableSlot>();
-    for (const s of slots) {
-      map.set(`${s.dayOfWeek}-${s.periodLabel}`, s);
-    }
-    return map;
-  }, [slots]);
-
   const overrideBySlotId = useMemo(() => {
     const map = new Map<string, TimetableDateOverride>();
     for (const ov of overrides) {
@@ -1734,7 +1936,7 @@ export function TeacherAttendanceTimetableView({
                 ))}
 
                 {displayPeriods.map((p) => (
-                  <div key={p.label} className="contents">
+                  <div key={p.key} className="contents">
                     <div className="flex flex-col justify-center rounded-sm border border-line-soft bg-paper/70 p-2 text-center">
                       <span className="font-hand text-xs font-bold text-ink">{p.label}</span>
                       <span className="font-mono text-xs tabular-nums text-ink-muted">
@@ -1742,7 +1944,7 @@ export function TeacherAttendanceTimetableView({
                       </span>
                     </div>
                     {WEEKDAYS.map((d) => {
-                      const cellKey = `${d.key}-${p.label}`;
+                      const cellKey = buildTimetableCellKey(d.key, p.label);
                       const slot = slotByCellKey.get(cellKey);
                       const ov = slot ? overrideBySlotId.get(slot.id) : undefined;
                       return (
@@ -1978,7 +2180,7 @@ export function TeacherAttendanceTimetableView({
 
             <Separator className="my-4" />
 
-            {!attendanceData || (attendanceData.records ?? []).length === 0 ? (
+            {!attendanceData || rollCallEntries.length === 0 ? (
               <Empty seed="attendance-empty">
                 <EmptyHeader>
                   <EmptyMedia doodle="cup" size={56} />
@@ -1988,12 +2190,12 @@ export function TeacherAttendanceTimetableView({
               </Empty>
             ) : (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {attendanceData.records.map((rec) => (
+                {rollCallEntries.map((entry) => (
                   <AttendanceStudentCard
-                    key={rec.studentId}
-                    studentId={rec.studentId}
-                    studentName={rec.studentName}
-                    currentStatus={attendanceDraft[rec.studentId] ?? rec.status ?? "present"}
+                    key={entry.studentId}
+                    studentId={entry.studentId}
+                    studentName={entry.studentName}
+                    currentStatus={attendanceDraft[entry.studentId] ?? entry.status}
                     onSelectStatus={handleSelectAttendanceStatus}
                   />
                 ))}
