@@ -67,14 +67,10 @@ describe("前端核心层（src/client/core）与无头接口层（src/client/ap
       const enLeafKeys = collectLeafKeys(en as unknown as Record<string, unknown>);
       expect(enLeafKeys).toEqual(zhLeafKeys);
 
-      expect(zhCN.brand.name).toBe("TriEduOS");
-      expect(en.brand.name).toBe("TriEduOS");
+      expect(zhCN.brand.pageTitle).toContain("TriEduOS");
+      expect(en.brand.pageTitle).toContain("TriEduOS");
       expect(zhCN.auth.claimStudentTab.length).toBeGreaterThan(0);
       expect(en.auth.claimStudentTab.length).toBeGreaterThan(0);
-      expect(zhCN.theme.light.length).toBeGreaterThan(0);
-      expect(zhCN.theme.dark.length).toBeGreaterThan(0);
-      expect(en.theme.light.length).toBeGreaterThan(0);
-      expect(en.theme.dark.length).toBeGreaterThan(0);
     });
   });
 

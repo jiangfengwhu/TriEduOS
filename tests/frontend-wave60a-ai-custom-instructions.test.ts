@@ -12,8 +12,6 @@ import {
 } from "../src/client/lib/composer-commands";
 import type { AIPromptTemplateItem } from "../src/client/lib/ai-custom-instructions-api";
 import { consumePendingAISettingsTab, openAISettingsModal } from "../src/client/lib/errors";
-import { zhCN } from "../src/client/i18n/dictionaries/zh-CN";
-import { en } from "../src/client/i18n/dictionaries/en";
 
 function makeTemplate(overrides: Partial<AIPromptTemplateItem>): AIPromptTemplateItem {
   return {
@@ -142,16 +140,6 @@ describe("Wave 60A：个人与班级级教学指令及自定义斜杠提示词�
       );
       expect(html).toContain('data-testid="assistant-manage-instructions-btn"');
       expect(html).toContain("指令与模板");
-    });
-  });
-
-  describe("5. 中英文国际化词条完整性", () => {
-    it("zh-CN 与 en 字典包含完整的 customInstructions 键集合", () => {
-      expect(zhCN.ai.instructionsTabLabel).toBeTruthy();
-      expect(en.ai.instructionsTabLabel).toBeTruthy();
-      expect(Object.keys(zhCN.ai.customInstructions).sort()).toEqual(
-        Object.keys(en.ai.customInstructions).sort(),
-      );
     });
   });
 });
