@@ -206,18 +206,20 @@ func (r *ClassRepository) GetUserClassRole(ctx context.Context, user *auth.AuthU
 		return "", err
 	}
 	var (
-		homeroomID string
-		collabRole string
+		homeroomID    string
+		collabRole    string
+		hasSubstitute bool
 	)
 	err := r.pool.QueryRow(
 		ctx,
 		`SELECT COALESCE(gc.homeroom_teacher_id, ''),
-		        COALESCE((SELECT ct.role FROM class_teachers ct WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2 LIMIT 1), '')
+		        COALESCE((SELECT ct.role FROM class_teachers ct WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2 LIMIT 1), ''),
+		        `+TeacherTodaySubstitutePredicate("gc", "$2", "$3")+`
 		 FROM grades_classes gc
 		 WHERE gc.id = $1 AND gc.school_id = $3
 		 LIMIT 1`,
 		classID, user.ID, user.SchoolID,
-	).Scan(&homeroomID, &collabRole)
+	).Scan(&homeroomID, &collabRole, &hasSubstitute)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -227,7 +229,62 @@ func (r *ClassRepository) GetUserClassRole(ctx context.Context, user *auth.AuthU
 	if homeroomID == user.ID || collabRole == "homeroom" {
 		return "homeroom", nil
 	}
-	return collabRole, nil
+	if collabRole != "" {
+		return collabRole, nil
+	}
+	if hasSubstitute {
+		return ClassRoleSubstitute, nil
+	}
+	return "", nil
+}
+
+// GetSchoolTodayDate 返回学校所属时区下的当日日期字符串（YYYY-MM-DD）。
+func (r *ClassRepository) GetSchoolTodayDate(ctx context.Context, schoolID string) (string, error) {
+	if strings.TrimSpace(schoolID) == "" {
+		_, loc := ResolveTimezone(DefaultTimezone)
+		return time.Now().In(loc).Format("2006-01-02"), nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return "", err
+	}
+	var today string
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT `+SchoolTodayDateSQL("$1"),
+		schoolID,
+	).Scan(&today)
+	if err != nil {
+		return "", err
+	}
+	return today, nil
+}
+
+// HasSubstituteOverrideOnDate 检查教师在指定学校、指定班级与指定日期是否存在有效的临时代课记录。
+func (r *ClassRepository) HasSubstituteOverrideOnDate(ctx context.Context, schoolID, teacherID, classID, dateStr string) (bool, error) {
+	if strings.TrimSpace(schoolID) == "" || strings.TrimSpace(teacherID) == "" || strings.TrimSpace(classID) == "" || strings.TrimSpace(dateStr) == "" {
+		return false, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var exists bool
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT EXISTS(
+			SELECT 1
+			FROM timetable_date_overrides tdo
+			WHERE tdo.school_id = $1
+			  AND tdo.teacher_user_id = $2
+			  AND tdo.class_id = $3
+			  AND tdo.override_type = 'substitute'
+			  AND tdo.override_date = $4
+		)`,
+		schoolID, teacherID, classID, dateStr,
+	).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists, nil
 }
 
 func (r *ClassRepository) IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error) {
@@ -235,7 +292,8 @@ func (r *ClassRepository) IsTeacherOfClass(ctx context.Context, user *auth.AuthU
 	if err != nil {
 		return false, err
 	}
-	return role != "", nil
+	// Fail-closed：临时当日代课角色不视为持久化班级归属教师，仅通过 CanClassRolePerform 放通最小权限范围。
+	return role != "" && role != ClassRoleSubstitute, nil
 }
 
 // ListTeacherClassRoles 批量查询教师或管理员对一组班级的角色映射（classID -> role）。
@@ -292,7 +350,11 @@ func (r *ClassRepository) CanReadClass(ctx context.Context, user *auth.AuthUser,
 		return r.IsTeacherOfClass(ctx, user, classID)
 	}
 	if user.Role == "teacher" {
-		return r.IsTeacherOfClass(ctx, user, classID)
+		role, err := r.GetUserClassRole(ctx, user, classID)
+		if err != nil {
+			return false, err
+		}
+		return CanClassRolePerform(role, ClassActionRead), nil
 	}
 	if err := RequirePool(r.pool); err != nil {
 		return false, err
@@ -393,7 +455,10 @@ func (r *ClassRepository) ListClassesForUserByStatus(ctx context.Context, user *
 				        gc.archived_at, COALESCE(gc.archived_by, ''), COALESCE(gc.promoted_from_class_id, ''),
 				        CASE
 				          WHEN gc.homeroom_teacher_id = $2 THEN 'homeroom'
-				          ELSE COALESCE((SELECT ct.role FROM class_teachers ct WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2 LIMIT 1), 'subject_teacher')
+				          WHEN EXISTS (SELECT 1 FROM class_teachers ct WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2)
+				            THEN COALESCE((SELECT ct.role FROM class_teachers ct WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2 LIMIT 1), 'subject_teacher')
+				          WHEN `+TeacherTodaySubstitutePredicate("gc", "$2", "$1")+` THEN 'substitute'
+				          ELSE 'subject_teacher'
 				        END
 				 FROM grades_classes gc
 				 LEFT JOIN LATERAL (
@@ -408,6 +473,7 @@ func (r *ClassRepository) ListClassesForUserByStatus(ctx context.Context, user *
 				       SELECT 1 FROM class_teachers ct
 				       WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2
 				     )
+				     OR `+TeacherTodaySubstitutePredicate("gc", "$2", "$1")+`
 				   )`+filterClause+`
 				 ORDER BY
 				   CASE WHEN gc.archived_at IS NULL THEN 0 ELSE 1 END ASC,

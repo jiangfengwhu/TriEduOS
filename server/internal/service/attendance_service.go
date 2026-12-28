@@ -175,6 +175,35 @@ func (s *AttendanceService) ensureTeacherOwnsClass(ctx context.Context, user *au
 	return nil
 }
 
+// ensureTeacherCanAccessAttendance 允许原班教师/管理员以及当日有效代课教师读取或提交考勤。
+// 当身份为临时当日代课教师（ClassRoleSubstitute）且指定了 targetDate 时，强制校验 targetDate 必须为学校当日且存在有效代课记录。
+func (s *AttendanceService) ensureTeacherCanAccessAttendance(ctx context.Context, user *auth.AuthUser, classID, targetDate string) (string, error) {
+	role, err := s.classRepo.GetUserClassRole(ctx, user, classID)
+	if err != nil {
+		return "", err
+	}
+	if !repository.CanClassRolePerform(role, repository.ClassActionAttendance) {
+		return "", apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	if role == repository.ClassRoleSubstitute && strings.TrimSpace(targetDate) != "" {
+		today, err := s.classRepo.GetSchoolTodayDate(ctx, user.SchoolID)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(targetDate) != today {
+			return "", apierror.Forbidden("FORBIDDEN", "Substitute teachers can only access attendance on their assigned substitute date")
+		}
+		hasSub, err := s.classRepo.HasSubstituteOverrideOnDate(ctx, user.SchoolID, user.ID, classID, today)
+		if err != nil {
+			return "", err
+		}
+		if !hasSub {
+			return "", apierror.Forbidden("FORBIDDEN", "Substitute access has expired or been revoked")
+		}
+	}
+	return role, nil
+}
+
 func (s *AttendanceService) ensureParentLinkedToChild(ctx context.Context, parent *auth.AuthUser, studentID string) (*auth.AuthUser, error) {
 	linked, err := s.authRepo.IsParentLinkedToStudent(ctx, parent.ID, studentID)
 	if err != nil {
@@ -194,12 +223,27 @@ func (s *AttendanceService) ensureParentLinkedToChild(ctx context.Context, paren
 }
 
 func (s *AttendanceService) GetClassAttendance(ctx context.Context, user *auth.AuthUser, classID string, opts AttendanceQueryOptions) (*ClassAttendanceResponse, error) {
-	if err := s.ensureTeacherOwnsClass(ctx, user, classID); err != nil {
+	role, err := s.ensureTeacherCanAccessAttendance(ctx, user, classID, opts.Date)
+	if err != nil {
 		return nil, err
 	}
 	students, err := s.classRepo.ListClassStudents(ctx, classID)
 	if err != nil {
 		return nil, err
+	}
+	if role == repository.ClassRoleSubstitute {
+		sanitized := make([]repository.ClassStudentSummary, len(students))
+		for i, st := range students {
+			sanitized[i] = repository.ClassStudentSummary{
+				StudentID:     st.StudentID,
+				DisplayName:   st.DisplayName,
+				DisplayNameEn: st.DisplayNameEn,
+				StudentNo:     st.StudentNo,
+				Status:        st.Status,
+				EnrolledAt:    st.EnrolledAt,
+			}
+		}
+		students = sanitized
 	}
 
 	fromDate := ""
@@ -414,11 +458,11 @@ func (s *AttendanceService) BulkUpsertAttendanceForSlot(
 	entries []BulkAttendanceEntry,
 	notifyGuardiansOnAnomaly bool,
 ) (*ClassAttendanceResponse, error) {
-	if err := s.ensureTeacherOwnsClass(ctx, user, classID); err != nil {
-		return nil, err
-	}
 	if !isoDateRegex.MatchString(recordDate) {
 		return nil, apierror.BadRequest("INVALID_DATE", "recordDate must be in YYYY-MM-DD format")
+	}
+	if _, err := s.ensureTeacherCanAccessAttendance(ctx, user, classID, recordDate); err != nil {
+		return nil, err
 	}
 	if len(entries) == 0 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "records must be a non-empty array")

@@ -222,8 +222,19 @@ func (s *BehaviorService) ensureTeacherOwnsClass(ctx context.Context, user *auth
 	return nil
 }
 
+func (s *BehaviorService) ensureTeacherCanRecordBehavior(ctx context.Context, user *auth.AuthUser, classID string) error {
+	role, err := s.classRepo.GetUserClassRole(ctx, user, classID)
+	if err != nil {
+		return err
+	}
+	if !repository.CanClassRolePerform(role, repository.ClassActionBehavior) {
+		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	return nil
+}
+
 func (s *BehaviorService) ListRules(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.BehaviorRule, error) {
-	if err := s.ensureTeacherOwnsClass(ctx, user, classID); err != nil {
+	if err := s.ensureTeacherCanRecordBehavior(ctx, user, classID); err != nil {
 		return nil, err
 	}
 	_ = s.behaviorRepo.EnsureDefaultRules(ctx, user.SchoolID)
@@ -302,7 +313,7 @@ func (s *BehaviorService) DeleteRule(ctx context.Context, user *auth.AuthUser, c
 }
 
 func (s *BehaviorService) GetClassSummary(ctx context.Context, user *auth.AuthUser, classID string, limit int) (*ClassBehaviorSummaryResponse, error) {
-	if err := s.ensureTeacherOwnsClass(ctx, user, classID); err != nil {
+	if err := s.ensureTeacherCanRecordBehavior(ctx, user, classID); err != nil {
 		return nil, err
 	}
 	_ = s.behaviorRepo.EnsureDefaultRules(ctx, user.SchoolID)
@@ -350,7 +361,7 @@ func (s *BehaviorService) AwardBehavior(
 	classID string,
 	input AwardBehaviorInput,
 ) ([]repository.BehaviorLog, error) {
-	if err := s.ensureTeacherOwnsClass(ctx, user, classID); err != nil {
+	if err := s.ensureTeacherCanRecordBehavior(ctx, user, classID); err != nil {
 		return nil, err
 	}
 	uniqueStudentIDs := textutil.DedupeTrimmedStrings(input.StudentUserIDs)

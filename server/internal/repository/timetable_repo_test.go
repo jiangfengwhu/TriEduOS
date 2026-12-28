@@ -163,6 +163,7 @@ func TestScanTimetableDateOverride_FieldsAndISOFormatting(t *testing.T) {
 	createdAt := time.Date(2026, 4, 10, 16, 30, 45, 123000000, loc)
 	updatedAt := time.Date(2026, 4, 10, 17, 15, 0, 456000000, loc)
 	baseSlotID := "slot_01"
+	lessonPlanID := "lp_01"
 
 	row := fakeTimetableOverrideRow{
 		values: []any{
@@ -171,6 +172,7 @@ func TestScanTimetableDateOverride_FieldsAndISOFormatting(t *testing.T) {
 			&baseSlotID, "2026-04-11", "substitute",
 			"usr_t2", "王老师", "Ms. Wang",
 			"第1节", "08:00", "08:45", "数学", "302", "教研代课",
+			&lessonPlanID, "重点讲解例题 2",
 			"usr_admin", createdAt, updatedAt,
 		},
 	}
@@ -187,6 +189,9 @@ func TestScanTimetableDateOverride_FieldsAndISOFormatting(t *testing.T) {
 	}
 	if got.BaseSlotID == nil || *got.BaseSlotID != baseSlotID {
 		t.Fatalf("unexpected baseSlotId: %v", got.BaseSlotID)
+	}
+	if got.LessonPlanID == nil || *got.LessonPlanID != lessonPlanID || got.HandoverNote != "重点讲解例题 2" {
+		t.Fatalf("unexpected handover fields: lessonPlanId=%v handoverNote=%q", got.LessonPlanID, got.HandoverNote)
 	}
 	if got.OverrideDate != "2026-04-11" || got.OverrideType != "substitute" {
 		t.Fatalf("unexpected override date/type: %+v", got)

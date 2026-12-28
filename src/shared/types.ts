@@ -251,6 +251,7 @@ export interface SchoolClassSummary {
   inviteCode?: string;
   studentCount: number;
   archivedAt?: string | null;
+  myRole?: "admin" | "homeroom" | "subject_teacher" | "assistant" | "substitute";
 }
 
 export interface AuthUser {
@@ -1462,6 +1463,8 @@ export interface TimetableDateOverride {
   subject: string;
   room: string;
   reason: string;
+  lessonPlanId?: string | null;
+  handoverNote?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -1478,6 +1481,137 @@ export interface CreateTimetableOverrideRequest {
   subject?: string;
   room?: string;
   reason?: string;
+  lessonPlanId?: string;
+  handoverNote?: string;
+}
+
+export type TeacherRecommendationGroup =
+  | "recommended_same_subject"
+  | "available_other"
+  | "conflicted";
+
+export interface AvailableTeacherConflict {
+  source: "base_slot" | "override" | string;
+  classId: string;
+  className: string;
+  subject: string;
+  startTime: string;
+  endTime: string;
+  room?: string;
+}
+
+export interface AvailableTeacherItem {
+  id: string;
+  displayName: string;
+  displayNameEn: string;
+  email: string;
+  role: string;
+  subjects: string[];
+  sameSubject: boolean;
+  available: boolean;
+  recommendationGroup: TeacherRecommendationGroup;
+  dailySlotCount: number;
+  conflicts: AvailableTeacherConflict[];
+}
+
+export interface AvailableTeachersResponse {
+  date: string;
+  dayOfWeek: DayOfWeek;
+  startTime: string;
+  endTime: string;
+  subject: string;
+  teachers: AvailableTeacherItem[];
+}
+
+export interface HandoverLessonPlanSummary {
+  id: string;
+  topic: string;
+  subject: string;
+  durationMinutes: number;
+  objectives: string[];
+  keyPoints: string[];
+  difficultPoints: string[];
+  teachingFlow: Array<Record<string, unknown>>;
+  notes: string;
+  attachmentKeys: string[];
+  isFallback: boolean;
+  updatedAt: string;
+}
+
+export interface HandoverStudentItem {
+  studentId: string;
+  displayName: string;
+  displayNameEn: string;
+  studentNo?: string;
+  leaveStatus: "none" | "approved" | "pending" | string;
+  leaveType?: string;
+  leaveDurationSlot?: string;
+  leaveReason?: string;
+}
+
+export interface HandoverRosterSummary {
+  totalStudents: number;
+  onLeaveCount: number;
+  students: HandoverStudentItem[];
+}
+
+export interface HandoverAssignmentItem {
+  id: string;
+  titleZh: string;
+  titleEn: string;
+  dueAt: string;
+  status: string;
+  submittedCount: number;
+  unsubmittedCount: number;
+  totalStudents: number;
+}
+
+export interface HandoverMistakesSummary {
+  windowDays: number;
+  totalUnmasteredMistakes: number;
+  affectedStudents: number;
+  weakNodes: Array<{
+    nodeId: string;
+    nameZh: string;
+    nameEn: string;
+    subjectCode: string;
+    avgPKnow: number;
+    studentCount: number;
+    weakStudentCount: number;
+    masteryBand: string;
+  }>;
+  knowledgeGroups: Array<{
+    knowledgePoint: string;
+    subject: string;
+    mistakeCount: number;
+    studentCount: number;
+    studentRatio: number;
+    topErrorReasons: string[];
+    sampleQuestion: string;
+  }>;
+  frequentMistakes: Array<{
+    id: string;
+    knowledgePoint: string;
+    subject: string;
+    questionText: string;
+    correctAnswer?: string;
+    errorReasons: string[];
+    mistakeCount: number;
+    studentCount: number;
+    studentRatio: number;
+    difficulty: string;
+    latestAt: string;
+  }>;
+}
+
+export interface TimetableHandoverPackResponse {
+  override: TimetableDateOverride;
+  lessonPlan: HandoverLessonPlanSummary | null;
+  roster: HandoverRosterSummary;
+  recentAssignments: HandoverAssignmentItem[];
+  mistakesSummary: HandoverMistakesSummary;
+  canAccessClassroomToday: boolean;
+  generatedAt: string;
 }
 
 export type BehaviorCategory = "positive" | "needs_work";

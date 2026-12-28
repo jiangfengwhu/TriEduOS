@@ -32,6 +32,7 @@ import {
   shouldRefreshOnAgentActionUpdate,
   type TeacherTabId,
 } from "@/features/teacher/shared";
+import { parseHandoverEntityId } from "@/features/teacher/SubstituteHandoverPackSheet";
 
 const TeacherAttendanceTimetableView = lazy(() =>
   import("@/features/teacher/TeacherAttendanceTimetableView").then((m) => ({
@@ -90,6 +91,7 @@ export interface TeacherPrefillRouteResolution {
   assignmentId?: string;
   assignmentsAction?: "create-assignment";
   timetableAction?: "open-slot" | "view-leaves";
+  handoverOverrideId?: string;
   formKey?: string;
 }
 
@@ -136,6 +138,16 @@ export function resolveTeacherPrefillRoute(
 
   const classId = extractString("classId");
   const assignmentId = extractString("assignmentId");
+  const entityId = extractString("entityId");
+  const parsedHandover = parseHandoverEntityId(entityId);
+  if (parsedHandover) {
+    return {
+      tab: "timetable",
+      classId: parsedHandover.classId ?? classId,
+      handoverOverrideId: parsedHandover.overrideId,
+      formKey: rawFormKey || undefined,
+    };
+  }
 
   switch (rawFormKey) {
     case "gradebook_weights":
@@ -235,6 +247,7 @@ export function TeacherWorkbench({
   const [pendingTimetableAction, setPendingTimetableAction] = useState<
     "open-slot" | "view-leaves" | null
   >(null);
+  const [pendingHandoverOverrideId, setPendingHandoverOverrideId] = useState<string | null>(null);
   const [pendingClassesAction, setPendingClassesAction] = useState<"create-study-group" | null>(null);
   const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
   const [toolkitSheetOpen, setToolkitSheetOpen] = useState(false);
@@ -364,6 +377,9 @@ export function TeacherWorkbench({
       }
       if (resolved.timetableAction) {
         setPendingTimetableAction(resolved.timetableAction);
+      }
+      if (resolved.handoverOverrideId) {
+        setPendingHandoverOverrideId(resolved.handoverOverrideId);
       }
       if (resolved.formKey === "recycle_bin" && !isAdmin) {
         setRecycleBinSheetOpen(true);
@@ -711,6 +727,9 @@ export function TeacherWorkbench({
             onRefreshWorkspace={onRefreshWorkspace}
             initialAction={pendingTimetableAction}
             onClearInitialAction={() => setPendingTimetableAction(null)}
+            initialHandoverOverrideId={pendingHandoverOverrideId}
+            onClearInitialHandover={() => setPendingHandoverOverrideId(null)}
+            onOpenClassroomToolkit={() => setToolkitSheetOpen(true)}
           />
         ) : activeTab === "messages" ? (
           <TeacherMessagesView

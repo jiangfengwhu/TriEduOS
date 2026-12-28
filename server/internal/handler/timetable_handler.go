@@ -28,7 +28,9 @@ func (h *TimetableHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/classes/:classId/timetable/overrides", h.authenticator.RequireAuth(), h.ListClassTimetableOverrides)
 	api.POST("/classes/:classId/timetable/overrides", h.authenticator.RequireAuth("teacher", "admin"), h.CreateTimetableDateOverride)
 	api.DELETE("/timetable/overrides/:overrideId", h.authenticator.RequireAuth("teacher", "admin"), h.DeleteTimetableDateOverride)
+	api.GET("/timetable/overrides/:overrideId/handover-pack", h.authenticator.RequireAuth("teacher", "admin"), h.GetTimetableOverrideHandoverPack)
 	api.GET("/school/teachers", h.authenticator.RequireAuth("teacher", "admin"), h.ListSchoolTeachers)
+	api.GET("/school/timetable/available-teachers", h.authenticator.RequireAuth("teacher", "admin"), h.ListAvailableTeachers)
 	api.GET("/school/timetable", h.authenticator.RequireAuth("teacher", "admin"), h.ListSchoolTimetable)
 	api.POST("/school/timetable/bulk", h.authenticator.RequireAuth("teacher", "admin"), h.BulkSaveTimetable)
 	api.POST("/school/timetable/allocate-quotas", h.authenticator.RequireAuth("teacher", "admin"), h.AllocateQuotas)
@@ -90,6 +92,25 @@ func (h *TimetableHandler) DeleteTimetableDateOverride(c *gin.Context) {
 	user := h.currentUser(c)
 	err := h.ttSvc.DeleteTimetableDateOverride(c.Request.Context(), user, c.Param("overrideId"))
 	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
+}
+
+func (h *TimetableHandler) ListAvailableTeachers(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.ttSvc.ListAvailableTeachers(c.Request.Context(), user, service.AvailableTeachersQuery{
+		Date:       c.Query("date"),
+		StartTime:  c.Query("startTime"),
+		EndTime:    c.Query("endTime"),
+		Subject:    c.Query("subject"),
+		BaseSlotID: c.Query("baseSlotId"),
+		ClassID:    c.Query("classId"),
+	})
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *TimetableHandler) GetTimetableOverrideHandoverPack(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.ttSvc.GetTimetableOverrideHandoverPack(c.Request.Context(), user, c.Param("overrideId"))
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *TimetableHandler) ListSchoolTimetable(c *gin.Context) {

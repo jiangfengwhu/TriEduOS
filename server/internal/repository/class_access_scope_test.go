@@ -65,6 +65,23 @@ func TestCanClassRolePerformMatrix(t *testing.T) {
 		}
 	}
 
+	// substitute：当日最小必要权限（仅读取、考勤点名、课堂行为记分），严禁家校群发、公告管理、基础课表改写与班级生命周期管理
+	substituteExpected := map[ClassAction]bool{
+		ClassActionRead:               true,
+		ClassActionAttendance:         true,
+		ClassActionBehavior:           true,
+		ClassActionCommunicate:        false,
+		ClassActionNotify:             false,
+		ClassActionAnnouncementManage: false,
+		ClassActionTimetableWrite:     false,
+		ClassActionLifecycleManage:    false,
+	}
+	for act, want := range substituteExpected {
+		if got := CanClassRolePerform(ClassRoleSubstitute, act); got != want {
+			t.Errorf("CanClassRolePerform(%q, %q) = %v, want %v", ClassRoleSubstitute, act, got, want)
+		}
+	}
+
 	// 空角色、未知角色、非教师角色一律 fail-closed
 	for _, role := range []string{"", " ", "student", "parent", "guest", "superadmin"} {
 		for _, act := range allActions {

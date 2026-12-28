@@ -25,7 +25,7 @@ export interface ClassLifecycleSummary extends SchoolClassSummary {
   archivedAt?: string | null;
   archivedBy?: string;
   promotedFromClassId?: string;
-  myRole?: "admin" | ClassTeacherRole;
+  myRole?: "admin" | ClassTeacherRole | "substitute";
   teachers?: ClassTeacherSummary[];
 }
 

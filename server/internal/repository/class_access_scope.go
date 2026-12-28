@@ -15,6 +15,7 @@ const (
 	ClassRoleHomeroom       = "homeroom"
 	ClassRoleSubjectTeacher = "subject_teacher"
 	ClassRoleAssistant      = "assistant"
+	ClassRoleSubstitute     = "substitute"
 )
 
 // ClassAction 表示针对班级资源执行的具体操作能力枚举。
@@ -23,6 +24,10 @@ type ClassAction string
 const (
 	// ClassActionRead 班级与学生信息读取、公告查看、全局搜索、AI 班级与学生学情读取。
 	ClassActionRead ClassAction = "read"
+	// ClassActionAttendance 当日课堂点名与考勤读取/提交。
+	ClassActionAttendance ClassAction = "attendance"
+	// ClassActionBehavior 课堂行为加减分规则读取与记分。
+	ClassActionBehavior ClassAction = "behavior"
 	// ClassActionCommunicate 家校私信、家长联系人列表与批量群发。
 	ClassActionCommunicate ClassAction = "communicate"
 	// ClassActionNotify 接收请假待审批等班级协作通知。
@@ -37,11 +42,14 @@ const (
 
 // CanClassRolePerform 按分级权限矩阵判定指定班级角色是否具备目标操作能力。
 // 采用 fail-closed 原则：未知或空角色一律返回 false。
+// ClassRoleSubstitute 仅授予当日最小必要权限（只读、考勤点名、课堂行为记分），严禁授予高敏管理与群发权限。
 func CanClassRolePerform(role string, action ClassAction) bool {
 	switch strings.TrimSpace(role) {
 	case ClassRoleAdmin, ClassRoleHomeroom:
 		switch action {
 		case ClassActionRead,
+			ClassActionAttendance,
+			ClassActionBehavior,
 			ClassActionCommunicate,
 			ClassActionNotify,
 			ClassActionAnnouncementManage,
@@ -54,6 +62,8 @@ func CanClassRolePerform(role string, action ClassAction) bool {
 	case ClassRoleSubjectTeacher:
 		switch action {
 		case ClassActionRead,
+			ClassActionAttendance,
+			ClassActionBehavior,
 			ClassActionCommunicate,
 			ClassActionNotify,
 			ClassActionAnnouncementManage,
@@ -65,8 +75,19 @@ func CanClassRolePerform(role string, action ClassAction) bool {
 	case ClassRoleAssistant:
 		switch action {
 		case ClassActionRead,
+			ClassActionAttendance,
+			ClassActionBehavior,
 			ClassActionCommunicate,
 			ClassActionNotify:
+			return true
+		default:
+			return false
+		}
+	case ClassRoleSubstitute:
+		switch action {
+		case ClassActionRead,
+			ClassActionAttendance,
+			ClassActionBehavior:
 			return true
 		default:
 			return false
@@ -74,6 +95,28 @@ func CanClassRolePerform(role string, action ClassAction) bool {
 	default:
 		return false
 	}
+}
+
+// SchoolTodayDateSQL 返回按学校所属时区（默认 Asia/Shanghai）计算的当日 YYYY-MM-DD 标量子查询表达式。
+func SchoolTodayDateSQL(schoolIDExpr string) string {
+	return fmt.Sprintf(
+		"COALESCE((SELECT to_char(NOW() AT TIME ZONE COALESCE(NULLIF(s_tz.timezone, ''), '%s'), 'YYYY-MM-DD') FROM schools s_tz WHERE s_tz.id = %s LIMIT 1), to_char(NOW() AT TIME ZONE '%s', 'YYYY-MM-DD'))",
+		DefaultTimezone,
+		schoolIDExpr,
+		DefaultTimezone,
+	)
+}
+
+// TeacherTodaySubstitutePredicate 构造基于 timetable_date_overrides 的当日有效代课临时访问谓词。
+// 严格限定 override_type = 'substitute'、school_id、teacher_user_id 与学校当日日期，撤销或跨日即时失效。
+func TeacherTodaySubstitutePredicate(classAlias, teacherParam, schoolParam string) string {
+	return fmt.Sprintf(
+		"EXISTS (SELECT 1 FROM timetable_date_overrides tdo WHERE tdo.class_id = %s.id AND tdo.school_id = %s AND tdo.teacher_user_id = %s AND tdo.override_type = 'substitute' AND tdo.override_date = %s)",
+		classAlias,
+		schoolParam,
+		teacherParam,
+		SchoolTodayDateSQL(schoolParam),
+	)
 }
 
 // TeacherClassAccessPredicate 构造标准化的教师班级访问 SQL 布尔谓词。
@@ -88,6 +131,7 @@ func TeacherClassAccessPredicate(classAlias, teacherParam, schoolParam string, i
 	fmt.Fprintf(&b, " OR EXISTS (SELECT 1 FROM subjects_courses sc WHERE sc.class_id = %s.id AND sc.school_id = %s AND sc.teacher_user_id = %s)", classAlias, schoolParam, teacherParam)
 	if includeTimetableSlots {
 		fmt.Fprintf(&b, " OR EXISTS (SELECT 1 FROM class_timetable_slots cts WHERE cts.class_id = %s.id AND cts.school_id = %s AND cts.teacher_user_id = %s)", classAlias, schoolParam, teacherParam)
+		fmt.Fprintf(&b, " OR %s", TeacherTodaySubstitutePredicate(classAlias, teacherParam, schoolParam))
 	}
 	b.WriteString("))")
 	return b.String()
@@ -205,7 +249,8 @@ func (s *ClassAccessScope) ListTeacherClassRoles(ctx context.Context, user *auth
 			          SELECT 1
 			          FROM subjects_courses sc
 			          WHERE sc.class_id = gc.id AND sc.school_id = $1 AND sc.teacher_user_id = $2
-			        )
+			        ),
+			        `+TeacherTodaySubstitutePredicate("gc", "$2", "$1")+`
 			 FROM grades_classes gc
 			 WHERE gc.school_id = $1
 			   AND gc.id = ANY($3)`,
@@ -217,12 +262,13 @@ func (s *ClassAccessScope) ListTeacherClassRoles(ctx context.Context, user *auth
 		defer rows.Close()
 		for rows.Next() {
 			var (
-				cid        string
-				homeroomID string
-				collabRole string
-				hasCourse  bool
+				cid           string
+				homeroomID    string
+				collabRole    string
+				hasCourse     bool
+				hasSubstitute bool
 			)
-			if err := rows.Scan(&cid, &homeroomID, &collabRole, &hasCourse); err != nil {
+			if err := rows.Scan(&cid, &homeroomID, &collabRole, &hasCourse, &hasSubstitute); err != nil {
 				return nil, err
 			}
 			switch {
@@ -232,6 +278,8 @@ func (s *ClassAccessScope) ListTeacherClassRoles(ctx context.Context, user *auth
 				roles[cid] = collabRole
 			case hasCourse:
 				roles[cid] = ClassRoleSubjectTeacher
+			case hasSubstitute:
+				roles[cid] = ClassRoleSubstitute
 			}
 		}
 		return roles, rows.Err()
