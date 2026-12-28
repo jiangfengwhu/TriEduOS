@@ -5,7 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/subjecttool"
 )
 
@@ -115,5 +118,98 @@ func TestRenderSubjectTool_StudentSocraticAntiLeakGuard(t *testing.T) {
 	dataMap, _ := res.Data.(map[string]any)
 	if triggered, _ := dataMap["guardTriggered"].(bool); !triggered {
 		t.Fatalf("期望记录 guardTriggered=true")
+	}
+}
+
+func TestRenderSubjectTool_PersistsGuardrailAuditEventWithoutSessionFK(t *testing.T) {
+	reviewStore := &stubAgentGuardrailReviewStore{}
+	aiReg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	aiSvc := service.NewAIService(aiReg, nil, nil, nil, nil)
+	aiSvc.SetTutorReviewStore(reviewStore)
+
+	reg := NewDefaultToolRegistry()
+	student := &auth.AuthUser{ID: "stu_tool_audit_1", Role: "student", SchoolID: "sch_tool_audit_1"}
+	services := &ServiceBundle{AISvc: aiSvc}
+
+	res := reg.Execute(context.Background(), ToolNameRenderSubjectTool, map[string]any{
+		"tool_id": subjecttool.ToolCircuitLab,
+		"title":   "最终答案：总电流为 2A",
+		"caption": "正确答案是选 B，总电阻 6Ω",
+		"initial_state": map[string]any{
+			"presetId": "series",
+			"voltageV": 12,
+		},
+	}, ToolExecuteOptions{
+		User:     student,
+		Services: services,
+		Locale:   "zh-CN",
+	})
+	if !res.OK {
+		t.Fatalf("期望防泄题清洗后返回安全教具卡片，实际=%+v", res)
+	}
+	dataMap, _ := res.Data.(map[string]any)
+	if triggered, _ := dataMap["guardTriggered"].(bool); !triggered {
+		t.Fatalf("期望 guardTriggered=true")
+	}
+
+	reviewStore.mu.Lock()
+	eventCount := len(reviewStore.events)
+	notifCount := len(reviewStore.notifications)
+	type recordedEvent struct {
+		SchoolID      string
+		StudentUserID string
+		SessionID     *string
+		Category      string
+	}
+	eventsCopy := make([]recordedEvent, 0, len(reviewStore.events))
+	for _, ev := range reviewStore.events {
+		eventsCopy = append(eventsCopy, recordedEvent{
+			SchoolID:      ev.SchoolID,
+			StudentUserID: ev.StudentUserID,
+			SessionID:     ev.SessionID,
+			Category:      ev.Category,
+		})
+	}
+	reviewStore.mu.Unlock()
+
+	if eventCount == 0 {
+		t.Fatalf("期望学生调用 render_subject_tool 触发泄题拦截时写入 ai_guardrail_events，实际=0")
+	}
+	if notifCount != 0 {
+		t.Fatalf("期望 socratic_answer_leak 仅落库审计不触发危机强推通知，实际通知数=%d", notifCount)
+	}
+	for _, ev := range eventsCopy {
+		if ev.Category != string(service.SafetyCategoryAnswerLeak) {
+			t.Fatalf("期望 category=%q，实际=%q", service.SafetyCategoryAnswerLeak, ev.Category)
+		}
+		if ev.SessionID != nil && *ev.SessionID != "" {
+			t.Fatalf("期望 Agent 教具审计事件 session_id 为空以避免外键冲突，实际=%q", *ev.SessionID)
+		}
+		if ev.StudentUserID != student.ID || ev.SchoolID != student.SchoolID {
+			t.Fatalf("期望 student_user_id=%q school_id=%q，实际=(%q, %q)", student.ID, student.SchoolID, ev.StudentUserID, ev.SchoolID)
+		}
+	}
+
+	// 教师角色不受学生防泄题清洗与审计落库影响
+	teacher := &auth.AuthUser{ID: "tch_tool_audit_1", Role: "teacher", SchoolID: "sch_tool_audit_1"}
+	teacherRes := reg.Execute(context.Background(), ToolNameRenderSubjectTool, map[string]any{
+		"tool_id": subjecttool.ToolCircuitLab,
+		"title":   "最终答案：总电流为 2A",
+	}, ToolExecuteOptions{
+		User:     teacher,
+		Services: services,
+		Locale:   "zh-CN",
+	})
+	if !teacherRes.OK {
+		t.Fatalf("期望教师调用成功，实际=%+v", teacherRes)
+	}
+	if teacherRes.Card.Title != "最终答案：总电流为 2A" {
+		t.Fatalf("期望教师端标题不被学生护栏改写，实际=%q", teacherRes.Card.Title)
+	}
+	reviewStore.mu.Lock()
+	afterTeacherEvents := len(reviewStore.events)
+	reviewStore.mu.Unlock()
+	if afterTeacherEvents != eventCount {
+		t.Fatalf("期望教师调用不新增学生护栏审计事件，before=%d after=%d", eventCount, afterTeacherEvents)
 	}
 }

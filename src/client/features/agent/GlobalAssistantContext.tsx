@@ -474,6 +474,7 @@ export function GlobalAssistantProvider({
     if (!viewPatch?.activeTab) {
       merged.activeTab = activeTab;
     }
+    merged.isExamLocked = Boolean(workbenchPatch?.isExamLocked || viewPatch?.isExamLocked);
     return merged;
   }, [activeTab, locale, role, sectionLabel, userId, viewPatch, workbenchPatch]);
 
