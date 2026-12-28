@@ -80,7 +80,9 @@ import {
 } from "@/components/ui/index-card";
 import { Paper } from "@/components/ui/paper";
 import { Progress } from "@/components/ui/progress";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Seal } from "@/components/ui/seal";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
@@ -436,7 +438,7 @@ export function ParentOverviewView({
       const scrollTarget = () => {
         const node = assignmentRefs.current[targetId];
         if (node && typeof node.scrollIntoView === "function") {
-          node.scrollIntoView({ behavior: "smooth", block: "center" });
+          node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
         }
       };
       const rafId =
@@ -466,7 +468,7 @@ export function ParentOverviewView({
       const scrollTarget = () => {
         const node = highlightRefs.current[targetId];
         if (node && typeof node.scrollIntoView === "function") {
-          node.scrollIntoView({ behavior: "smooth", block: "center" });
+          node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
         }
       };
       const rafId =
@@ -1052,8 +1054,10 @@ export function ParentOverviewView({
 
                 {/* 学科筛选胶囊 */}
                 {homeworkViewMode === "list" && groupedAssignments.subjects.length > 0 ? (
-                  <div
-                    className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5"
+                  <ScrollCueContainer
+                    direction="horizontal"
+                    className="max-w-full"
+                    viewportClassName="flex items-center gap-1.5 pb-0.5"
                     role="group"
                     aria-label="按学科筛选作业"
                     data-testid="parent-homework-subject-filters"
@@ -1084,7 +1088,7 @@ export function ParentOverviewView({
                         <span className="ll-num tabular-nums opacity-75">({sub.count})</span>
                       </Button>
                     ))}
-                  </div>
+                  </ScrollCueContainer>
                 ) : null}
               </div>
 
@@ -1251,7 +1255,7 @@ export function ParentOverviewView({
                         aria-expanded={showCompletedAssignments}
                         data-testid="parent-homework-toggle-completed"
                         onClick={() => setShowCompletedAssignments((prev) => !prev)}
-                        className="flex w-full items-center justify-between rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2 text-xs font-medium text-ink-soft transition-colors hover:bg-paper-shade/70"
+                        className="flex w-full items-center justify-between rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2 text-xs font-medium text-ink-soft transition-[background-color,transform] hover:bg-paper-shade/70 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                       >
                         <span className="flex items-center gap-1.5">
                           <CheckCircle2 className="size-3.5 text-green" />

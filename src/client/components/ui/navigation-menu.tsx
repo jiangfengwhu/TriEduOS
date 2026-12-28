@@ -143,7 +143,7 @@ function NavigationMenuLink({
         ref={ref}
         active={active}
         className={cn(
-          "flex flex-col gap-1 p-2 font-hand text-base transition-all hover:ll-swipe focus-visible:ll-swipe data-[active]:ll-swipe [&_svg:not(.absolute):not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-soft",
+          "flex flex-col gap-1 p-2 font-hand text-base transition-[color,background-color,box-shadow] hover:ll-swipe focus-visible:ll-swipe data-[active]:ll-swipe [&_svg:not(.absolute):not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-ink-soft",
           className
         )}
         {...props}

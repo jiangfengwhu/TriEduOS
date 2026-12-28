@@ -253,7 +253,7 @@ export const AgentGenUICards = memo(function AgentGenUICards({
                     {items.map((item) => (
                       <li key={item.id} className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-medium text-ink">· {item.title}</span>
-                        {item.badge ? <Badge variant="secondary">{item.badge}</Badge> : null}
+                        {item.badge ? <Badge variant="secondary" className="tabular-nums">{item.badge}</Badge> : null}
                       </li>
                     ))}
                   </ul>
@@ -356,7 +356,7 @@ export const AgentGenUICards = memo(function AgentGenUICards({
                         <p className="text-xs text-ink-muted">{item.subtitle}</p>
                       ) : null}
                     </div>
-                    {item.badge ? <Badge variant="secondary">{item.badge}</Badge> : null}
+                    {item.badge ? <Badge variant="secondary" className="tabular-nums">{item.badge}</Badge> : null}
                   </div>
                 ))}
               </div>

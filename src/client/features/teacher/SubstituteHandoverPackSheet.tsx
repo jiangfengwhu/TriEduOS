@@ -41,6 +41,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export interface ParsedHandoverEntity {
@@ -308,7 +309,7 @@ export function SubstituteHandoverPackSheet({
               </EmptyHeader>
             </Empty>
           ) : (
-            <>
+            <Reveal effect="soak" threshold={0.01} className="space-y-4">
               {/* 1. 代课课程概览与一键进班动作 */}
               <Paper stock="slip" seed={`handover-ov-${pack.override.id}`} className="space-y-3 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -586,7 +587,7 @@ export function SubstituteHandoverPackSheet({
                   </p>
                 ) : null}
               </Paper>
-            </>
+            </Reveal>
           )}
         </ScrollCueContainer>
       </SheetContent>

@@ -276,7 +276,7 @@ export function StudentOverviewView({
                     <span
                       data-testid="student-daily-tally-zero"
                       aria-hidden="true"
-                      className="inline-flex size-6 items-center justify-center rounded border border-dashed border-ink-muted/50 bg-paper-shade/40 font-mono text-xs text-ink-muted"
+                      className="inline-flex size-6 items-center justify-center rounded border border-dashed border-ink-muted/50 bg-paper-shade/40 font-mono text-xs tabular-nums text-ink-muted"
                     >
                       0
                     </span>

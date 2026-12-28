@@ -1728,7 +1728,7 @@ export function StudentMistakesView({
                   type="button"
                   role="menuitem"
                   data-testid="student-print-worksheet-btn"
-                  className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink hover:bg-paper-shade"
+                  className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink transition-[background-color,transform] hover:bg-paper-shade active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                   onClick={() => {
                     setMoreToolsOpen(false);
                     const dueItems = filterMistakesForWorksheetPreset(mistakes, "due_today");
@@ -1743,7 +1743,7 @@ export function StudentMistakesView({
                   type="button"
                   role="menuitem"
                   data-testid="student-backfill-worksheet-btn"
-                  className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink hover:bg-paper-shade"
+                  className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink transition-[background-color,transform] hover:bg-paper-shade active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                   onClick={() => {
                     setMoreToolsOpen(false);
                     setBackfillDialogOpen(true);
@@ -2159,7 +2159,7 @@ export function StudentMistakesView({
                             data-testid={`inline-difficulty-trigger-${item.id}`}
                             title="点击循环切换难度标签（基础 / 中等 / 进阶）"
                             onClick={() => void handleCycleInlineDifficulty(item)}
-                            className="inline-flex items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
+                            className="inline-flex items-center rounded-sm transition-transform active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
                           >
                             <Badge
                               variant="secondary"
@@ -2197,7 +2197,7 @@ export function StudentMistakesView({
                             onClick={() => startInlineKpEdit(item)}
                             data-testid={`inline-kp-trigger-${item.id}`}
                             title="点击行内编辑知识点"
-                            className="group flex max-w-full items-center gap-1 rounded-sm text-left hover:text-ink-you focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
+                            className="group flex max-w-full items-center gap-1 rounded-sm text-left transition-[color,transform] hover:text-ink-you active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
                           >
                             <IndexCardTitle className="font-hand text-base leading-snug font-bold text-ink group-hover:text-ink-you">
                               {item.knowledgePoint}
@@ -2729,7 +2729,7 @@ export function StudentMistakesView({
                                 ? "考试锁定期间已暂停 AI 错因诊断"
                                 : "原位生成结构化错因诊断草稿"
                             }
-                            className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink hover:bg-paper-shade disabled:cursor-not-allowed disabled:opacity-50"
+                            className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink transition-[background-color,transform] hover:bg-paper-shade active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
                             onClick={() => {
                               if (effectiveExamLocked) return;
                               setOpenCardMenuId(null);
@@ -2754,7 +2754,7 @@ export function StudentMistakesView({
                             type="button"
                             role="menuitem"
                             data-testid={`mistake-edit-detail-btn-${item.id}`}
-                            className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink hover:bg-paper-shade"
+                            className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink transition-[background-color,transform] hover:bg-paper-shade active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                             onClick={() => {
                               setOpenCardMenuId(null);
                               openEditDialog(item);
@@ -2769,7 +2769,7 @@ export function StudentMistakesView({
                               role="menuitem"
                               disabled={isExamLocked}
                               data-testid={`mistake-ask-tutor-btn-${item.id}`}
-                              className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink hover:bg-paper-shade disabled:opacity-50"
+                              className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink transition-[background-color,transform] hover:bg-paper-shade active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 disabled:opacity-50"
                               onClick={() => {
                                 setOpenCardMenuId(null);
                                 onLaunchTutor({
@@ -2790,7 +2790,7 @@ export function StudentMistakesView({
                             role="menuitem"
                             aria-label={`删除错题 ${item.knowledgePoint}`}
                             data-testid={`mistake-delete-btn-${item.id}`}
-                            className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-red hover:bg-red/10"
+                            className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-red transition-[background-color,transform] hover:bg-red/10 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                             onClick={() => {
                               setOpenCardMenuId(null);
                               setDeleteTarget(item);
@@ -2833,7 +2833,7 @@ export function StudentMistakesView({
                     >
                       <span
                         aria-hidden="true"
-                        className="inline-flex size-5 items-center justify-center rounded border border-dashed border-ink-muted/50 bg-paper-shade/40 font-mono text-xs"
+                        className="inline-flex size-5 items-center justify-center rounded border border-dashed border-ink-muted/50 bg-paper-shade/40 font-mono text-xs tabular-nums"
                       >
                         0
                       </span>

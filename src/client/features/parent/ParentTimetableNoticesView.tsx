@@ -21,6 +21,7 @@ import {
   cancelParentLeaveRequestApi,
   createParentLeaveRequestApi,
 } from "@/api";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
   getDayOfWeekFromDateKey,
   getWeekDateKeys,
@@ -398,8 +399,9 @@ export function ParentTimetableNoticesView({
       setHighlightedNoticeId(targetAnnouncementId);
       if (typeof window !== "undefined") {
         window.requestAnimationFrame(() => {
-          noticeRefs.current[targetAnnouncementId]?.scrollIntoView({
-            behavior: "smooth",
+          const node = noticeRefs.current[targetAnnouncementId];
+          node?.scrollIntoView({
+            behavior: getScrollBehavior(node),
             block: "center",
           });
         });
@@ -433,8 +435,9 @@ export function ParentTimetableNoticesView({
         setHighlightedLeaveId(targetId);
         if (typeof window !== "undefined") {
           window.requestAnimationFrame(() => {
-            leaveRefs.current[targetId]?.scrollIntoView({
-              behavior: "smooth",
+            const node = leaveRefs.current[targetId];
+            node?.scrollIntoView({
+              behavior: getScrollBehavior(node),
               block: "center",
             });
           });
@@ -444,8 +447,9 @@ export function ParentTimetableNoticesView({
         setHighlightedNoticeId(targetId);
         if (typeof window !== "undefined") {
           window.requestAnimationFrame(() => {
-            noticeRefs.current[targetId]?.scrollIntoView({
-              behavior: "smooth",
+            const node = noticeRefs.current[targetId];
+            node?.scrollIntoView({
+              behavior: getScrollBehavior(node),
               block: "center",
             });
           });
@@ -472,7 +476,7 @@ export function ParentTimetableNoticesView({
       const scrollTarget = () => {
         const node = noticeRefs.current[targetId];
         if (node && typeof node.scrollIntoView === "function") {
-          node.scrollIntoView({ behavior: "smooth", block: "center" });
+          node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
         }
       };
       const rafId =
@@ -504,7 +508,7 @@ export function ParentTimetableNoticesView({
       const scrollTarget = () => {
         const node = leaveRefs.current[targetId];
         if (node && typeof node.scrollIntoView === "function") {
-          node.scrollIntoView({ behavior: "smooth", block: "center" });
+          node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
         }
       };
       const rafId =

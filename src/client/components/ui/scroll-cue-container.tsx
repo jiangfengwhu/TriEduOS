@@ -4,6 +4,7 @@ import * as React from "react";
 import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 
 import { useMergedRef } from "@/lib/ink/react";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import { cn } from "@/lib/utils";
 
 export type ScrollCueDirection = "horizontal" | "vertical" | "both";
@@ -223,7 +224,7 @@ function ScrollCueContainer({
         Math.min(maxScrollLeft, el.scrollLeft + delta),
       );
       if (typeof el.scrollBy === "function") {
-        el.scrollBy({ left: delta, behavior: "smooth" });
+        el.scrollBy({ left: delta, behavior: getScrollBehavior(el) });
       } else {
         el.scrollLeft = nextScrollLeft;
         syncNow();
@@ -290,7 +291,7 @@ function ScrollCueContainer({
             aria-hidden="true"
             data-slot="scroll-cue-hint"
             data-visible={hintVisible ? "true" : "false"}
-            className="inline-flex select-none items-center gap-1 px-1.5 text-[11px] font-medium text-ink-soft"
+            className="inline-flex select-none items-center gap-1 px-1.5 text-xs font-medium text-ink-soft"
           >
             <span>{hintLabel}</span>
           </span>
@@ -397,7 +398,7 @@ function ScrollCueContainer({
             data-slot="scroll-cue-hint"
             data-visible={hintVisible ? "true" : "false"}
             className={cn(
-              "ll-scroll-cue-hint inline-flex select-none items-center gap-1 rounded-full border border-line-soft bg-paper/95 px-2.5 py-0.5 text-[11px] font-medium text-ink-soft shadow-xs",
+              "ll-scroll-cue-hint inline-flex select-none items-center gap-1 rounded-full border border-line-soft bg-paper/95 px-2.5 py-0.5 text-xs font-medium text-ink-soft shadow-xs",
               hintVisible ? "opacity-100" : "opacity-0",
             )}
           >

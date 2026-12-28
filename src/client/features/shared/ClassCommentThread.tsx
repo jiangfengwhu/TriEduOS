@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { ClassCommentItem, ClassCommentTargetType } from "@shared/types";
 import { updateAnnouncement } from "@/api";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
   type ClassCommentListParams,
   createAnnouncementCommentApi,
@@ -248,7 +249,7 @@ export function ClassCommentThread({
       if (!el) return;
       el.focus();
       if (typeof el.scrollIntoView === "function") {
-        el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        el.scrollIntoView({ behavior: getScrollBehavior(el), block: "nearest" });
       }
     };
     focusInput();

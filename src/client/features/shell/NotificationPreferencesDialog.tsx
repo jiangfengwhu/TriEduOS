@@ -24,6 +24,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
+import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Switch } from "@/components/ui/switch";
@@ -289,11 +290,12 @@ export function NotificationPreferencesPanel({
   }
 
   return (
-    <form
-      onSubmit={(e) => void handleSubmit(e)}
-      className="space-y-4"
-      data-testid="notification-preferences-panel"
-    >
+    <Reveal effect="soak" threshold={0.01}>
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        className="space-y-4"
+        data-testid="notification-preferences-panel"
+      >
       {loadError ? (
         <Alert variant="destructive">
           <ShieldAlert className="size-4" aria-hidden="true" />
@@ -524,7 +526,8 @@ export function NotificationPreferencesPanel({
           )}
         </Button>
       </div>
-    </form>
+      </form>
+    </Reveal>
   );
 }
 

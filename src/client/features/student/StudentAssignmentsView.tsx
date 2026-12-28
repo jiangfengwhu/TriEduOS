@@ -1460,8 +1460,9 @@ export function StudentAssignmentsView({
             <button
               type="button"
               data-testid={`${options.testIdPrefix}-thumb`}
+              aria-label={`放大预览图片：${displayName}`}
               onClick={() => setPreviewAttachmentKey(key)}
-              className="size-12 shrink-0 overflow-hidden rounded-sm border border-line-soft bg-paper"
+              className="size-12 shrink-0 overflow-hidden rounded-sm border border-line-soft bg-paper transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
               title="点击放大预览图片"
             >
               <img
@@ -1672,7 +1673,7 @@ export function StudentAssignmentsView({
                 <Badge variant="secondary">
                   {activeAssignment.assignmentType === "quiz" ? "限时测验" : "日常作业"}
                 </Badge>
-                <span>满分 {activeAssignment.maxScore} 分</span>
+                <span className="tabular-nums">满分 {activeAssignment.maxScore} 分</span>
                 <span>·</span>
                 <span className="flex items-center gap-1">
                   <Clock className="size-3.5" />
@@ -3066,9 +3067,9 @@ export function StudentAssignmentsView({
                       "请按要求完成本题单并在截止时间前提交。"}
                   </p>
                   <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
-                    <span>截止：{formatShortDate(asg.dueAt)}</span>
-                    <span>满分：{asg.maxScore} 分</span>
-                    <span>题目数：{asg.questions?.length ?? 0} 题</span>
+                    <span className="tabular-nums">截止：{formatShortDate(asg.dueAt)}</span>
+                    <span className="tabular-nums">满分：{asg.maxScore} 分</span>
+                    <span className="tabular-nums">题目数：{asg.questions?.length ?? 0} 题</span>
                   </div>
                 </IndexCardContent>
 

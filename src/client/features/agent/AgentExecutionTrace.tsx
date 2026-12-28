@@ -56,7 +56,7 @@ export function AgentExecutionTrace({
             <Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5 px-1.5 text-xs">
               {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
               <Cpu className="size-3.5 text-ink-you" />
-              <span className="font-hand font-bold text-ink">
+              <span className="font-hand font-bold tabular-nums text-ink">
                 助教推理与工具调用轨迹（{steps.length} 步）
               </span>
             </Button>
@@ -95,7 +95,7 @@ export function AgentExecutionTrace({
                     ) : null}
                   </div>
                 </div>
-                <Badge variant="outline" className="shrink-0 text-xs font-normal">
+                <Badge variant="outline" className="shrink-0 text-xs font-normal tabular-nums">
                   #{step.seq} · {label}
                 </Badge>
               </div>

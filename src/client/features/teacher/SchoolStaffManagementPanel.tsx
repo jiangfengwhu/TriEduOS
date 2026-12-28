@@ -65,7 +65,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -75,6 +75,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -739,9 +740,10 @@ export function SchoolStaffManagementPanel({
                   key={step}
                   type="button"
                   disabled={!canJump}
+                  aria-current={isCurrent ? "step" : undefined}
                   data-testid={`staff-import-step-${step}`}
                   onClick={() => setImportStep(step)}
-                  className={`flex items-center justify-between rounded-sm border px-3 py-2 text-left text-xs transition-colors ${
+                  className={`flex items-center justify-between rounded-sm border px-3 py-2 text-left text-xs transition-[background-color,border-color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                     isCurrent
                       ? "border-ink bg-paper font-medium text-ink shadow-xs"
                       : isDone
@@ -787,7 +789,7 @@ export function SchoolStaffManagementPanel({
                     <button
                       type="button"
                       aria-label="清除已选文件"
-                      className="text-ink-muted hover:text-ink"
+                      className="rounded-sm text-ink-muted transition-[color,transform] hover:text-ink active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                       onClick={() => {
                         resetStaffFileState();
                         setCsvText("");
@@ -975,7 +977,10 @@ export function SchoolStaffManagementPanel({
                     <span>实时映射预览（前 {Math.min(csvPreview.rows.length, 5)} 条数据）</span>
                     <span>全宽展示，无水平裁切</span>
                   </div>
-                  <div className="overflow-x-auto rounded-sm border border-line-soft">
+                  <ScrollCueContainer
+                    direction="horizontal"
+                    className="rounded-sm border border-line-soft"
+                  >
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -1009,7 +1014,7 @@ export function SchoolStaffManagementPanel({
                         )}
                       </TableBody>
                     </Table>
-                  </div>
+                  </ScrollCueContainer>
                 </div>
               ) : null}
 
@@ -1240,9 +1245,10 @@ export function SchoolStaffManagementPanel({
                   key={step}
                   type="button"
                   disabled={!canJump}
+                  aria-current={isCurrent ? "step" : undefined}
                   data-testid={`staff-offboard-step-${step}`}
                   onClick={() => setOffboardStep(step)}
-                  className={`flex items-center justify-between rounded-sm border px-3 py-2 text-left text-xs transition-colors ${
+                  className={`flex items-center justify-between rounded-sm border px-3 py-2 text-left text-xs transition-[background-color,border-color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                     isCurrent
                       ? "border-ink bg-paper font-medium text-ink shadow-xs"
                       : isDone
@@ -1696,6 +1702,7 @@ export function SchoolStaffManagementPanel({
         ) : staff.length === 0 ? (
           <Empty seed="staff-empty">
             <EmptyHeader>
+              <EmptyMedia doodle="book" size={56} />
               <EmptyTitle>暂无匹配的教职工记录</EmptyTitle>
               <EmptyDescription>
                 可点击右上角「开通教师账号」或「CSV 批量导入」为本校教师开通账号。
@@ -1703,7 +1710,7 @@ export function SchoolStaffManagementPanel({
             </EmptyHeader>
           </Empty>
         ) : (
-          <div className="overflow-x-auto">
+          <ScrollCueContainer direction="horizontal">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -1831,7 +1838,7 @@ export function SchoolStaffManagementPanel({
                 })}
               </TableBody>
             </Table>
-          </div>
+          </ScrollCueContainer>
         )}
       </Paper>
 

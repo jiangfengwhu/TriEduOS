@@ -476,7 +476,7 @@ export function AssignmentDeadlineCalendar({
                         key={it.id}
                         type="button"
                         onClick={() => onSelectAssignment?.(it)}
-                        className={`w-full rounded-sm border p-2 text-left transition-colors hover:border-primary ${
+                        className={`w-full rounded-sm border p-2 text-left transition-[border-color,transform] hover:border-primary active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                           it.isOverdue
                             ? "border-destructive/40 bg-destructive/5"
                             : it.isCompleted
@@ -550,7 +550,7 @@ export function AssignmentDeadlineCalendar({
                         key={it.id}
                         type="button"
                         onClick={() => onSelectAssignment?.(it)}
-                        className="block w-full truncate rounded-sm border border-line-soft bg-paper-soft px-1.5 py-0.5 text-left text-xs text-ink hover:border-primary"
+                        className="block w-full truncate rounded-sm border border-line-soft bg-paper-soft px-1.5 py-0.5 text-left text-xs text-ink transition-[border-color,transform] hover:border-primary active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                         title={`${it.subject} · ${isEn && it.titleEn ? it.titleEn : it.titleZh}`}
                       >
                         {isEn && it.titleEn ? it.titleEn : it.titleZh}

@@ -145,7 +145,7 @@ export function UnifiedPreferencesDrawer({
                   data-testid={`preferences-tab-${sec.id}`}
                   aria-current={isActive ? "page" : undefined}
                   onClick={() => setActiveSection(sec.id)}
-                  className={`flex shrink-0 items-center gap-2.5 rounded-md border px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  className={`flex shrink-0 items-center gap-2.5 rounded-md border px-3 py-2 text-left text-sm transition-[background-color,border-color,color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     isActive
                       ? "border-line bg-paper font-hand font-bold text-ink shadow-xs"
                       : "border-transparent text-ink-muted hover:bg-paper/60 hover:text-ink"
@@ -243,7 +243,7 @@ export function UnifiedPreferencesDrawer({
                         data-testid="preferences-theme-light"
                         aria-pressed={theme !== "dark"}
                         onClick={() => setTheme("light")}
-                        className={`flex items-center justify-between rounded-md border px-3.5 py-2.5 text-left transition-colors ${
+                        className={`flex items-center justify-between rounded-md border px-3.5 py-2.5 text-left transition-[background-color,border-color,color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                           theme !== "dark"
                             ? "border-ink-you bg-paper font-bold text-ink"
                             : "border-line-soft bg-paper/60 text-ink-muted hover:text-ink"
@@ -265,7 +265,7 @@ export function UnifiedPreferencesDrawer({
                         data-testid="preferences-theme-dark"
                         aria-pressed={theme === "dark"}
                         onClick={() => setTheme("dark")}
-                        className={`flex items-center justify-between rounded-md border px-3.5 py-2.5 text-left transition-colors ${
+                        className={`flex items-center justify-between rounded-md border px-3.5 py-2.5 text-left transition-[background-color,border-color,color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                           theme === "dark"
                             ? "border-ink-you bg-paper font-bold text-ink"
                             : "border-line-soft bg-paper/60 text-ink-muted hover:text-ink"
@@ -306,7 +306,7 @@ export function UnifiedPreferencesDrawer({
                             data-testid={`app-shell-density-${opt.value}`}
                             aria-pressed={selected}
                             onClick={() => setDensity(opt.value)}
-                            className={`flex flex-col justify-between gap-1.5 rounded-md border p-3 text-left transition-colors ${
+                            className={`flex flex-col justify-between gap-1.5 rounded-md border p-3 text-left transition-[background-color,border-color,color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                               selected
                                 ? "border-ink-you bg-paper text-ink"
                                 : "border-line-soft bg-paper/60 text-ink-muted hover:text-ink"
@@ -340,7 +340,7 @@ export function UnifiedPreferencesDrawer({
                         data-testid="app-shell-locale-zh"
                         aria-pressed={locale === "zh-CN"}
                         onClick={() => setLocale("zh-CN")}
-                        className={`flex items-center justify-between rounded-md border px-3.5 py-2.5 text-left transition-colors ${
+                        className={`flex items-center justify-between rounded-md border px-3.5 py-2.5 text-left transition-[background-color,border-color,color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                           locale === "zh-CN"
                             ? "border-ink-you bg-paper font-bold text-ink"
                             : "border-line-soft bg-paper/60 text-ink-muted hover:text-ink"
@@ -354,7 +354,7 @@ export function UnifiedPreferencesDrawer({
                         data-testid="app-shell-locale-en"
                         aria-pressed={locale === "en"}
                         onClick={() => setLocale("en")}
-                        className={`flex items-center justify-between rounded-md border px-3.5 py-2.5 text-left transition-colors ${
+                        className={`flex items-center justify-between rounded-md border px-3.5 py-2.5 text-left transition-[background-color,border-color,color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                           locale === "en"
                             ? "border-ink-you bg-paper font-bold text-ink"
                             : "border-line-soft bg-paper/60 text-ink-muted hover:text-ink"

@@ -1521,7 +1521,7 @@ export function CustomTextbookWizardDialog({
                         nodeType: ch.nodeType === "unit" ? "section" : "unit",
                       })
                     }
-                    className="shrink-0 rounded-sm focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
+                    className="shrink-0 rounded-sm transition-transform active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
                   >
                     <Badge variant={ch.nodeType === "unit" ? "default" : "outline"} className="text-xs">
                       {ch.nodeType === "unit" ? "章" : "节"}

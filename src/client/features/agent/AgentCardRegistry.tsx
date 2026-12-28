@@ -345,7 +345,7 @@ export function CardMetricsGrid({
           <IndexCardHeader className="px-3 pt-2.5 pb-1">
             <IndexCardTitle className="text-xs text-ink-muted">{metric.label}</IndexCardTitle>
           </IndexCardHeader>
-          <IndexCardContent className="px-3 pb-2.5 font-hand text-xl font-bold text-ink">
+          <IndexCardContent className="px-3 pb-2.5 font-hand text-xl font-bold tabular-nums text-ink">
             {formatMetricValue(metric)}
           </IndexCardContent>
         </IndexCard>
@@ -770,11 +770,12 @@ function KnowledgeGraphMiniCard(props: AgentCardRendererProps) {
                       <div key={nid} className="flex items-center gap-1.5">
                         <button
                           type="button"
+                          aria-pressed={isSelected}
                           onClick={() => setSelectedNodeId(nid)}
                           data-kg-node-id={nid}
                           data-kg-selected={isSelected ? "true" : "false"}
                           data-kg-prereq-highlight={isPrereq ? "true" : "false"}
-                          className={`min-w-[112px] rounded-sm border px-2.5 py-2 text-left transition-colors ${
+                          className={`min-w-[112px] rounded-sm border px-2.5 py-2 text-left transition-[background-color,border-color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                             isSelected
                               ? "border-2 border-ink-you bg-paper shadow-xs ring-2 ring-ink-you/15"
                               : isPrereq
@@ -829,11 +830,12 @@ function KnowledgeGraphMiniCard(props: AgentCardRendererProps) {
                       <button
                         key={nid}
                         type="button"
+                        aria-pressed={isSelected}
                         onClick={() => setSelectedNodeId(nid)}
                         data-kg-node-id={nid}
                         data-kg-selected={isSelected ? "true" : "false"}
                         data-kg-prereq-highlight={isPrereq ? "true" : "false"}
-                        className={`w-full space-y-1 rounded-sm border px-3 py-2 text-left transition-colors ${
+                        className={`w-full space-y-1 rounded-sm border px-3 py-2 text-left transition-[background-color,border-color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                           isSelected
                             ? "border-2 border-ink-you bg-paper ring-2 ring-ink-you/15"
                             : isPrereq

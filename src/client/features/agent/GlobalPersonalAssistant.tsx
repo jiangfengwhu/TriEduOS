@@ -94,6 +94,7 @@ import {
   type AgentMarkdownRound,
 } from "@/lib/agent-markdown-export";
 import { getEntityKey, isRunActiveStatus } from "@/lib/agent-store";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
   applyMentionSelection,
   formatSlashCommandDisplay,
@@ -942,7 +943,7 @@ export const AssistantComposer = memo(
                         ? `Remove referenced entity ${ent.label}`
                         : `移除引用实体 ${ent.label}`
                     }
-                    className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-ink-muted hover:bg-paper hover:text-ink"
+                    className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-ink-muted transition-[background-color,color,transform] hover:bg-paper hover:text-ink active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                     onClick={() => onRemoveEntity?.(key)}
                   >
                     <X className="size-3" />
@@ -1315,13 +1316,13 @@ export const AssistantComposer = memo(
                       type="button"
                       onClick={() => onPreviewImage?.({ dataUrl: att.dataUrl, name: att.name })}
                       aria-label={locale === "en" ? `Preview ${att.name}` : `预览图片 ${att.name}`}
-                      className="shrink-0 overflow-hidden rounded-sm border border-line-soft"
+                      className="shrink-0 overflow-hidden rounded-sm border border-line-soft transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                     >
                       <img src={att.dataUrl} alt={att.name} className="size-9 object-cover" />
                     </button>
                     <div className="min-w-0">
                       <p className="max-w-[140px] truncate font-medium text-ink">{att.name}</p>
-                      <p className="text-xs text-ink-muted">
+                      <p className="text-xs tabular-nums text-ink-muted">
                         {formatAttachmentSize(att.sizeBytes)}
                       </p>
                     </div>
@@ -1716,7 +1717,7 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                         name: att.name || (locale === "en" ? "Image attachment" : "题目图片"),
                       })
                     }
-                    className="group overflow-hidden rounded-sm border border-line-soft bg-paper p-1 text-left transition-colors hover:border-ink-you"
+                    className="group overflow-hidden rounded-sm border border-line-soft bg-paper p-1 text-left transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                   >
                     <img
                       src={att.dataUrl}
@@ -1858,7 +1859,7 @@ function AssistantStreamAutoScroll({
     prevPendingRef.current = pendingActionCount;
     prevErrorRef.current = hasError;
     if (newActionArrived || newErrorArrived) {
-      scrollToEnd({ behavior: "smooth" });
+      scrollToEnd({ behavior: getScrollBehavior() });
     }
   }, [hasError, pendingActionCount, scrollToEnd]);
 
@@ -2993,8 +2994,9 @@ export function GlobalPersonalAssistant({
             const selector = focus?.actionId
               ? `[data-hitl-action-id="${focus.actionId}"]`
               : `[data-turn-run-id="${focus?.runId}"]`;
-            document.querySelector(selector)?.scrollIntoView?.({
-              behavior: "smooth",
+            const target = document.querySelector(selector);
+            target?.scrollIntoView?.({
+              behavior: getScrollBehavior(target),
               block: "center",
             });
           }, 120);
@@ -4443,7 +4445,7 @@ export function GlobalPersonalAssistant({
                                           name: att.name || "题目图片",
                                         })
                                       }
-                                      className="group relative overflow-hidden rounded-sm border border-line-soft bg-paper p-1 text-left transition-colors hover:border-ink-you"
+                                      className="group relative overflow-hidden rounded-sm border border-line-soft bg-paper p-1 text-left transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                                     >
                                       <img
                                         src={att.dataUrl}

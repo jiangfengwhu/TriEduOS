@@ -135,7 +135,7 @@ export function TeacherClassroomToolkit({
         type="button"
         data-testid={`toolkit-subject-tool-${plugin.id}`}
         onClick={() => setActiveSubjectToolId(plugin.id)}
-        className="flex w-full items-start justify-between gap-2.5 rounded-sm border border-line-soft bg-paper/80 p-3 text-left transition-colors motion-reduce:transition-none hover:border-ink-you hover:bg-paper-shade/60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-you"
+        className="flex w-full items-start justify-between gap-2.5 rounded-sm border border-line-soft bg-paper/80 p-3 text-left transition-[background-color,border-color,transform] motion-reduce:transition-none hover:border-ink-you hover:bg-paper-shade/60 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-you"
       >
         <div className="flex min-w-0 items-start gap-2.5">
           <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-sm border border-line-soft bg-paper-shade text-ink-you">
