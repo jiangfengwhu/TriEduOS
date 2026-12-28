@@ -7,23 +7,34 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Columns2,
+  Download,
+  ExternalLink,
+  Eye,
+  FileText,
   FileUp,
+  History,
   Lock,
+  Paperclip,
   Play,
   RotateCcw,
   Save,
   Send,
   ShieldAlert,
   Sparkles,
+  Trash2,
+  Wrench,
 } from "lucide-react";
 import type {
   AssignmentQuestion,
   StartAssignmentResponse,
   StudentAssignmentDetail,
+  SubmissionVersionItem,
 } from "@shared/types";
 import {
   buildStorageDownloadUrl,
   importMistakeFromSubmission,
+  listSubmissionVersions,
   saveAssignmentDraft,
   startStudentAssignment,
   submitStudentAssignment,
@@ -37,6 +48,17 @@ import {
   stripSubjectToolBlocksForSpeech,
   SubjectToolContentRenderer,
 } from "@/features/subject-tools";
+import {
+  removeSubjectToolBlockAt,
+  replaceSubjectToolBlockAt,
+  type SubjectToolBlockMatch,
+} from "@/features/subject-tools/block-codec";
+import {
+  clearStudentAssignmentDraft,
+  isLocalDraftNewerThanServer,
+  readStudentAssignmentDraft,
+  writeStudentAssignmentDraft,
+} from "@/lib/student-assignment-draft";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -59,6 +81,13 @@ import {
 } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -72,6 +101,7 @@ import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { Progress } from "@/components/ui/progress";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
@@ -92,6 +122,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import { StudentSubjectToolsDrawer } from "./StudentSubjectToolsDrawer";
 import {
   formatSecondsClock,
   formatShortDate,
@@ -229,6 +260,76 @@ const STEM_SYMBOLS = [
   "→",
 ] as const;
 
+interface StemLatexTemplate {
+  id: string;
+  label: string;
+  snippet: string;
+  selectPlaceholder?: string;
+}
+
+const STEM_LATEX_TEMPLATES: readonly StemLatexTemplate[] = [
+  { id: "frac", label: "分式", snippet: "$\\frac{a}{b}$", selectPlaceholder: "a" },
+  { id: "sqrt", label: "根号", snippet: "$\\sqrt{x}$", selectPlaceholder: "x" },
+  { id: "pow", label: "上标", snippet: "$x^{2}$", selectPlaceholder: "2" },
+  { id: "sub", label: "下标", snippet: "$a_{n}$", selectPlaceholder: "n" },
+  {
+    id: "cases",
+    label: "方程组",
+    snippet: "$$\\begin{cases} x + y = 1 \\\\ x - y = 0 \\end{cases}$$",
+    selectPlaceholder: "x + y = 1",
+  },
+  { id: "sum", label: "求和", snippet: "$\\sum_{i=1}^{n} a_i$", selectPlaceholder: "a_i" },
+  { id: "int", label: "积分", snippet: "$\\int_{a}^{b} f(x)\\,dx$", selectPlaceholder: "f(x)" },
+  {
+    id: "chem-arrow",
+    label: "化学箭头",
+    snippet: "$\\xrightarrow{\\Delta}$",
+    selectPlaceholder: "\\Delta",
+  },
+  { id: "block", label: "块级公式", snippet: "$$y = kx + b$$", selectPlaceholder: "y = kx + b" },
+];
+
+type StemEditorMode = "split" | "edit" | "preview";
+
+const PREVIEW_DEBOUNCE_MS = 200;
+
+function safeBuildStorageUrl(key: string, disposition: "inline" | "attachment"): string {
+  if (typeof buildStorageDownloadUrl === "function") {
+    return buildStorageDownloadUrl(key, disposition);
+  }
+  return `/api/storage/download?key=${encodeURIComponent(key)}&disposition=${disposition}`;
+}
+
+function getAttachmentDisplayName(key: string): string {
+  const name = key.split("/").pop();
+  return name && name.trim() ? name : key;
+}
+
+function isImageAttachmentKey(key: string): boolean {
+  return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(key.split("?")[0] ?? key);
+}
+
+function isPdfAttachmentKey(key: string): boolean {
+  return /\.pdf$/i.test(key.split("?")[0] ?? key);
+}
+
+function formatVersionTriggerLabel(triggerEvent: string): string {
+  switch (triggerEvent) {
+    case "return":
+      return "退回订正快照";
+    case "resubmit":
+      return "订正重交";
+    case "submit":
+      return "提交记录";
+    case "current":
+      return "当前版本";
+    case "regrade_snapshot":
+      return "重评快照";
+    default:
+      return "历史版本";
+  }
+}
+
 const STEM_SUBJECT_PATTERN =
   /数学|物理|化学|生物|科学|几何|代数|函数|方程|力学|电学|微积分|数理|理工|math|physics|chemistry|biology|science|stem|algebra|geometry|calculus/i;
 
@@ -301,6 +402,8 @@ function isSingleChoiceQuestion(q: AssignmentQuestion): boolean {
 
 export function StudentAssignmentsView({
   assignments,
+  userId,
+  studentId,
   initialAssignmentId,
   onClearInitialAssignment,
   onRefreshHub,
@@ -308,6 +411,7 @@ export function StudentAssignmentsView({
   onLaunchTutor,
   onExamLockChange,
 }: StudentAssignmentsViewProps) {
+  const effectiveUserId = userId ?? studentId ?? "anon";
   const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
   const [filter, setFilter] = useState<StatusFilter>("all");
   const [query, setQuery] = useState("");
@@ -315,14 +419,24 @@ export function StudentAssignmentsView({
 
   // Exam / homework draft state
   const [answerText, setAnswerText] = useState("");
+  const [debouncedAnswerPreview, setDebouncedAnswerPreview] = useState("");
   const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
   const [attachmentKey, setAttachmentKey] = useState<string | null>(null);
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
   const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
+  const [localDraftRecovered, setLocalDraftRecovered] = useState(false);
   const [draftDirtyVersion, setDraftDirtyVersion] = useState(0);
   const draftDirtyVersionRef = useRef(0);
   const [stemBarOpen, setStemBarOpen] = useState(false);
+  const [stemEditorMode, setStemEditorMode] = useState<StemEditorMode>("edit");
+  const [mobileEditorTab, setMobileEditorTab] = useState<"edit" | "preview">("edit");
+  const [subjectToolsDrawerOpen, setSubjectToolsDrawerOpen] = useState(false);
+  const [previewAttachmentKey, setPreviewAttachmentKey] = useState<string | null>(null);
+  const [showRevisionCompare, setShowRevisionCompare] = useState(true);
+  const [submissionVersions, setSubmissionVersions] = useState<SubmissionVersionItem[]>([]);
+  const [loadingVersions, setLoadingVersions] = useState(false);
+  const [selectedVersionId, setSelectedVersionId] = useState<string>("latest");
   const [submitConfirmOpen, setSubmitConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -340,6 +454,11 @@ export function StudentAssignmentsView({
   } | null>(null);
   const [tabSwitchWarnings, setTabSwitchWarnings] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const essayTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const questionTextareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const hydratedAssignmentIdRef = useRef<string | null>(null);
+  const hydratedServerStampRef = useRef<string | null>(null);
+  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoSubmittedKeyRef = useRef<string | null>(null);
   const autoSubmitInFlightRef = useRef(false);
 
@@ -375,29 +494,147 @@ export function StudentAssignmentsView({
 
   const canEditAnswers = isEditable && !needsQuizStartGate;
 
-  // Hydrate form state when opening an assignment
+  const activeAssignmentRef = useRef<StudentAssignmentDetail | null>(activeAssignment);
+  activeAssignmentRef.current = activeAssignment;
+
+  const activeAssignmentId = activeAssignment?.id ?? null;
+  const activeSubmissionStatus = activeAssignment?.submissionStatus ?? null;
+  const activeServerDraftUpdatedAt = activeAssignment?.draftUpdatedAt ?? null;
+  const activeSubmittedAt = activeAssignment?.submittedAt ?? null;
+  const activeReturnedAt = activeAssignment?.returnedAt ?? null;
+  const activeGradedAt = activeAssignment?.gradedAt ?? null;
+  const activeServerStamp = activeAssignmentId
+    ? `${activeSubmissionStatus ?? ""}|${activeServerDraftUpdatedAt ?? ""}|${activeSubmittedAt ?? ""}|${activeReturnedAt ?? ""}|${activeGradedAt ?? ""}`
+    : null;
+
+  // 隔离草稿水合生命周期：仅在切换作业 ID、或本地无脏修改且服务端版本/状态变更时才水合，避免后台刷新覆盖未保存编辑
   useEffect(() => {
-    if (!activeAssignment) return;
-    const cloud = activeAssignment.cloudDraft;
-    setAnswerText(cloud?.answerText ?? activeAssignment.submissionContent ?? "");
-    const initialMap: Record<string, string> = {};
-    for (const item of activeAssignment.quizAnswers ?? []) {
-      initialMap[item.questionId] = item.answer;
+    if (!activeAssignmentId) {
+      hydratedAssignmentIdRef.current = null;
+      hydratedServerStampRef.current = null;
+      return;
+    }
+    const asg = activeAssignmentRef.current;
+    if (!asg) return;
+
+    const isNewAssignment = hydratedAssignmentIdRef.current !== activeAssignmentId;
+    const serverChanged = hydratedServerStampRef.current !== activeServerStamp;
+
+    if (!isNewAssignment && (!serverChanged || draftDirtyVersionRef.current > 0)) {
+      return;
+    }
+
+    const cloud = asg.cloudDraft;
+    let nextAnswerText = cloud?.answerText ?? asg.submissionContent ?? "";
+    const nextQuizAnswers: Record<string, string> = {};
+    for (const item of asg.quizAnswers ?? []) {
+      nextQuizAnswers[item.questionId] = item.answer;
     }
     if (cloud?.quizAnswers) {
-      Object.assign(initialMap, cloud.quizAnswers);
+      Object.assign(nextQuizAnswers, cloud.quizAnswers);
     }
-    setQuizAnswers(initialMap);
-    setAttachmentKey(cloud?.attachmentKey ?? activeAssignment.submissionAttachmentKey ?? null);
+    let nextAttachmentKey = cloud?.attachmentKey ?? asg.submissionAttachmentKey ?? null;
+    let recoveredFromLocal = false;
+
+    const editableStatus =
+      asg.submissionStatus === "pending" || asg.submissionStatus === "returned";
+    if (isNewAssignment && editableStatus && !needsQuizStartGate && !isSandbox) {
+      const localDraft = readStudentAssignmentDraft(effectiveUserId, asg.id);
+      if (isLocalDraftNewerThanServer(localDraft, asg.draftUpdatedAt) && localDraft) {
+        nextAnswerText = localDraft.data.answerText;
+        for (const k of Object.keys(nextQuizAnswers)) {
+          delete nextQuizAnswers[k];
+        }
+        Object.assign(nextQuizAnswers, localDraft.data.quizAnswers);
+        nextAttachmentKey = localDraft.data.attachmentKey;
+        recoveredFromLocal = true;
+      }
+    }
+
+    setAnswerText(nextAnswerText);
+    setDebouncedAnswerPreview(nextAnswerText);
+    setQuizAnswers(nextQuizAnswers);
+    setAttachmentKey(nextAttachmentKey);
     setDraftStatus("idle");
-    setDraftSavedAt(activeAssignment.draftUpdatedAt ?? null);
-    draftDirtyVersionRef.current = 0;
-    setDraftDirtyVersion(0);
-    setStemBarOpen(isStemAssignment(activeAssignment));
-    setTabSwitchWarnings(0);
-    setStartQuizError(null);
-    setActiveQuestionId(activeAssignment.questions?.[0]?.id ?? null);
-  }, [activeAssignment]);
+    setDraftSavedAt(asg.draftUpdatedAt ?? null);
+    setLocalDraftRecovered(recoveredFromLocal);
+
+    if (recoveredFromLocal) {
+      draftDirtyVersionRef.current = 1;
+      setDraftDirtyVersion(1);
+      toast.info("已为你自动恢复上次未同步的本地草稿，正在续传云端");
+    } else {
+      draftDirtyVersionRef.current = 0;
+      setDraftDirtyVersion(0);
+    }
+
+    if (isNewAssignment) {
+      const isStem = isStemAssignment(asg);
+      setStemBarOpen(isStem);
+      setStemEditorMode(isStem ? "split" : "edit");
+      setMobileEditorTab("edit");
+      setShowRevisionCompare(asg.submissionStatus === "returned");
+      setSelectedVersionId("latest");
+      setSubmissionVersions([]);
+      setSubjectToolsDrawerOpen(false);
+      setPreviewAttachmentKey(null);
+      setTabSwitchWarnings(0);
+      setStartQuizError(null);
+      setActiveQuestionId(asg.questions?.[0]?.id ?? null);
+    }
+
+    hydratedAssignmentIdRef.current = activeAssignmentId;
+    hydratedServerStampRef.current = activeServerStamp;
+  }, [
+    activeAssignmentId,
+    activeServerStamp,
+    effectiveUserId,
+    isSandbox,
+    needsQuizStartGate,
+  ]);
+
+  // 200ms 防抖同步实时公式与教具预览内容，避免高频输入导致卡顿
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedAnswerPreview(answerText);
+    }, PREVIEW_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [answerText]);
+
+  // 打回订正态按需加载提交历史版本，供学生回溯多轮订正
+  const activeSubmissionId = activeAssignment?.submissionId ?? null;
+  useEffect(() => {
+    if (
+      !activeAssignmentId ||
+      activeSubmissionStatus !== "returned" ||
+      !activeSubmissionId ||
+      typeof listSubmissionVersions !== "function"
+    ) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingVersions(true);
+    void listSubmissionVersions(activeSubmissionId)
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.versions) ? [...res.versions] : [];
+        list.sort((a, b) => b.versionNumber - a.versionNumber);
+        setSubmissionVersions(list);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSubmissionVersions([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingVersions(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAssignmentId, activeSubmissionId, activeSubmissionStatus]);
 
   // Compute stable deadline for timed quiz leaf component strictly from server startedAt
   useEffect(() => {
@@ -495,6 +732,7 @@ export function StudentAssignmentsView({
   // Latest submission snapshot for stable onExpire auto-submit callback
   const latestAutoSubmitContextRef = useRef({
     activeAssignment,
+    effectiveUserId,
     answerText,
     quizAnswers,
     attachmentKey,
@@ -509,6 +747,7 @@ export function StudentAssignmentsView({
   useEffect(() => {
     latestAutoSubmitContextRef.current = {
       activeAssignment,
+      effectiveUserId,
       answerText,
       quizAnswers,
       attachmentKey,
@@ -523,6 +762,7 @@ export function StudentAssignmentsView({
     activeAssignment,
     answerText,
     attachmentKey,
+    effectiveUserId,
     guardWrite,
     isExamLocked,
     isSandbox,
@@ -562,6 +802,9 @@ export function StudentAssignmentsView({
       attachmentKey: ctx.attachmentKey,
     })
       .then(() => {
+        clearStudentAssignmentDraft(ctx.effectiveUserId, assignmentId);
+        draftDirtyVersionRef.current = 0;
+        setDraftDirtyVersion(0);
         toast.warning("限时测验时间已到，系统已自动为你交卷");
         ctx.onRefreshHub?.();
       })
@@ -616,48 +859,136 @@ export function StudentAssignmentsView({
     }
   }, [activeAssignment, guardWrite, onRefreshHub, startingQuiz]);
 
+  const latestDraftRef = useRef({
+    assignmentId: activeAssignment?.id ?? null,
+    effectiveUserId,
+    answerText,
+    quizAnswers,
+    attachmentKey,
+    canEditAnswers,
+    isSandbox,
+    submitting,
+  });
+
+  latestDraftRef.current = {
+    assignmentId: activeAssignment?.id ?? null,
+    effectiveUserId,
+    answerText,
+    quizAnswers,
+    attachmentKey,
+    canEditAnswers,
+    isSandbox,
+    submitting,
+  };
+
+  const flushLocalDraftNow = useCallback(() => {
+    const cur = latestDraftRef.current;
+    if (
+      !cur.assignmentId ||
+      !cur.canEditAnswers ||
+      cur.isSandbox ||
+      cur.submitting ||
+      autoSubmitInFlightRef.current ||
+      draftDirtyVersionRef.current === 0
+    ) {
+      return;
+    }
+    writeStudentAssignmentDraft(cur.effectiveUserId, cur.assignmentId, {
+      answerText: cur.answerText,
+      quizAnswers: cur.quizAnswers,
+      attachmentKey: cur.attachmentKey,
+    });
+  }, []);
+
   const markDraftDirty = useCallback(() => {
     draftDirtyVersionRef.current += 1;
     setDraftDirtyVersion(draftDirtyVersionRef.current);
   }, []);
 
   const handleSaveDraft = useCallback(
-    async (silent = false) => {
-      if (!activeAssignment || !canEditAnswers) return;
-      if (isSandbox) {
+    async (
+      silent = false,
+      override?: {
+        answerText?: string;
+        quizAnswers?: Record<string, string>;
+        attachmentKey?: string | null;
+      },
+    ) => {
+      const cur = latestDraftRef.current;
+      if (!cur.assignmentId || !cur.canEditAnswers) return;
+      if (cur.isSandbox) {
         if (!silent) guardWrite("保存作业草稿");
         return;
       }
+      if (autoSubmitInFlightRef.current) return;
+      const targetAssignmentId = cur.assignmentId;
+      const payload = {
+        answerText: override?.answerText ?? cur.answerText,
+        quizAnswers: override?.quizAnswers ?? cur.quizAnswers,
+        attachmentKey:
+          override && "attachmentKey" in override
+            ? (override.attachmentKey ?? null)
+            : cur.attachmentKey,
+        flaggedQuestionIds: [] as string[],
+      };
       const saveVersion = draftDirtyVersionRef.current;
       setDraftStatus("saving");
       try {
-        const res = await saveAssignmentDraft(activeAssignment.id, {
-          answerText,
-          quizAnswers,
-          attachmentKey,
-          flaggedQuestionIds: [],
-        });
+        const res = await saveAssignmentDraft(targetAssignmentId, payload);
         setDraftStatus("saved");
         setDraftSavedAt(res.draftUpdatedAt);
+        setLocalDraftRecovered(false);
         if (draftDirtyVersionRef.current === saveVersion) {
           draftDirtyVersionRef.current = 0;
           setDraftDirtyVersion(0);
+          clearStudentAssignmentDraft(cur.effectiveUserId, targetAssignmentId);
         }
         if (!silent) toast.success("草稿已自动同步到云端活页本");
       } catch (err) {
         setDraftStatus("idle");
+        writeStudentAssignmentDraft(cur.effectiveUserId, targetAssignmentId, {
+          answerText: payload.answerText,
+          quizAnswers: payload.quizAnswers,
+          attachmentKey: payload.attachmentKey,
+        });
         if (!silent) {
-          toast.error(err instanceof Error ? err.message : "草稿保存失败");
+          toast.error(err instanceof Error ? err.message : "草稿保存失败，已暂存到本地防丢缓存");
         }
       }
     },
-    [activeAssignment, answerText, attachmentKey, canEditAnswers, guardWrite, isSandbox, quizAnswers],
+    [guardWrite],
   );
+
+  // 返回作业列表前即时落盘待保存草稿，防止 1.5s 防抖窗口内静默丢失
+  const flushPendingDraft = useCallback(async () => {
+    if (autosaveTimerRef.current !== null) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    const cur = latestDraftRef.current;
+    if (
+      !cur.assignmentId ||
+      !cur.canEditAnswers ||
+      cur.isSandbox ||
+      cur.submitting ||
+      autoSubmitInFlightRef.current ||
+      draftDirtyVersionRef.current === 0
+    ) {
+      return;
+    }
+    flushLocalDraftNow();
+    await handleSaveDraft(true);
+  }, [flushLocalDraftNow, handleSaveDraft]);
+
+  const handleExitAssignment = useCallback(async () => {
+    await flushPendingDraft();
+    setActiveId(null);
+  }, [flushPendingDraft]);
 
   // 区分初始 hydrate 与用户编辑：用户修改答案/附件停顿 1.5 秒后静默自动保存（沙箱只读态及未开考门禁态静默跳过）
   useEffect(() => {
     if (
-      !activeAssignment ||
+      !activeAssignmentId ||
       !canEditAnswers ||
       isSandbox ||
       submitting ||
@@ -666,24 +997,148 @@ export function StudentAssignmentsView({
     ) {
       return;
     }
+    flushLocalDraftNow();
     const timer = setTimeout(() => {
+      autosaveTimerRef.current = null;
       void handleSaveDraft(true);
     }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [activeAssignment, canEditAnswers, draftDirtyVersion, handleSaveDraft, isSandbox, submitting]);
+    autosaveTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (autosaveTimerRef.current === timer) {
+        autosaveTimerRef.current = null;
+      }
+      flushLocalDraftNow();
+    };
+  }, [
+    activeAssignmentId,
+    canEditAnswers,
+    draftDirtyVersion,
+    flushLocalDraftNow,
+    handleSaveDraft,
+    isSandbox,
+    submitting,
+  ]);
+
+  // 页面隐藏、关闭或组件卸载时触发本地容灾落盘，并在有未同步修改时弹出 beforeunload 提醒
+  useEffect(() => {
+    if (!activeAssignmentId || !canEditAnswers || isSandbox || submitting) return;
+    if (typeof window === "undefined") return;
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (draftDirtyVersionRef.current > 0) {
+        flushLocalDraftNow();
+        event.preventDefault();
+      }
+    };
+    const handlePageHide = () => {
+      flushLocalDraftNow();
+    };
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        flushLocalDraftNow();
+      }
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("pagehide", handlePageHide);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+    return () => {
+      flushLocalDraftNow();
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("pagehide", handlePageHide);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+    };
+  }, [activeAssignmentId, canEditAnswers, flushLocalDraftNow, isSandbox, submitting]);
+
+  const insertSnippetAtCursor = useCallback(
+    (snippet: string, selectPlaceholder?: string) => {
+      if (!canEditAnswers) return;
+      const isQuestionTarget = Boolean(activeQuestionId && activeAssignment?.questions?.length);
+      const targetEl = isQuestionTarget && activeQuestionId
+        ? questionTextareaRefs.current[activeQuestionId] ?? null
+        : essayTextareaRef.current;
+
+      const computeNext = (prev: string): { next: string; selStart: number; selEnd: number } => {
+        const start =
+          targetEl && typeof targetEl.selectionStart === "number"
+            ? targetEl.selectionStart
+            : prev.length;
+        const end =
+          targetEl && typeof targetEl.selectionEnd === "number"
+            ? targetEl.selectionEnd
+            : start;
+        const next = `${prev.slice(0, start)}${snippet}${prev.slice(end)}`;
+        if (selectPlaceholder) {
+          const placeholderIdx = snippet.indexOf(selectPlaceholder);
+          if (placeholderIdx >= 0) {
+            return {
+              next,
+              selStart: start + placeholderIdx,
+              selEnd: start + placeholderIdx + selectPlaceholder.length,
+            };
+          }
+        }
+        return {
+          next,
+          selStart: start + snippet.length,
+          selEnd: start + snippet.length,
+        };
+      };
+
+      let rangeToSelect: { start: number; end: number } | null = null;
+      if (isQuestionTarget && activeQuestionId) {
+        setQuizAnswers((prev) => {
+          const computed = computeNext(prev[activeQuestionId] ?? "");
+          rangeToSelect = { start: computed.selStart, end: computed.selEnd };
+          return { ...prev, [activeQuestionId]: computed.next };
+        });
+      } else {
+        setAnswerText((prev) => {
+          const computed = computeNext(prev);
+          rangeToSelect = { start: computed.selStart, end: computed.selEnd };
+          return computed.next;
+        });
+      }
+      markDraftDirty();
+
+      if (targetEl && rangeToSelect && typeof window !== "undefined") {
+        const { start, end } = rangeToSelect as { start: number; end: number };
+        const applySelection = () => {
+          try {
+            targetEl.focus();
+            targetEl.setSelectionRange(start, end);
+          } catch {
+            // 忽略非 DOM 测试环境
+          }
+        };
+        if (typeof window.requestAnimationFrame === "function") {
+          window.requestAnimationFrame(applySelection);
+        } else {
+          applySelection();
+        }
+      }
+    },
+    [activeAssignment?.questions?.length, activeQuestionId, canEditAnswers, markDraftDirty],
+  );
 
   const handleInsertSymbol = (symbol: string) => {
-    if (!canEditAnswers) return;
-    if (activeQuestionId && activeAssignment?.questions?.length) {
-      setQuizAnswers((prev) => ({
-        ...prev,
-        [activeQuestionId]: `${prev[activeQuestionId] ?? ""}${symbol}`,
-      }));
-    } else {
-      setAnswerText((prev) => `${prev}${symbol}`);
-    }
-    markDraftDirty();
+    insertSnippetAtCursor(symbol);
   };
+
+  const handleInsertSubjectToolBlock = useCallback(
+    (fencedBlock: string, toolName: string) => {
+      if (!canEditAnswers || isExamLocked) return;
+      const snippet = `\n\n${fencedBlock}\n\n`;
+      insertSnippetAtCursor(snippet);
+      toast.success(`已将「${toolName}」图形快照插入作答区`);
+    },
+    [canEditAnswers, insertSnippetAtCursor, isExamLocked],
+  );
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -697,6 +1152,7 @@ export function StudentAssignmentsView({
         scopeId: activeAssignment.id,
       });
       setAttachmentKey(uploaded.object.key);
+      latestDraftRef.current.attachmentKey = uploaded.object.key;
       markDraftDirty();
       toast.success(`已上传附件：${file.name}`);
     } catch (err) {
@@ -706,6 +1162,19 @@ export function StudentAssignmentsView({
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
+
+  const handleDeleteAttachment = useCallback(() => {
+    if (!activeAssignment || !canEditAnswers) return;
+    if (!guardWrite("删除作业附件")) return;
+    setAttachmentKey(null);
+    setPreviewAttachmentKey(null);
+    latestDraftRef.current.attachmentKey = null;
+    markDraftDirty();
+    if (!isSandbox) {
+      void handleSaveDraft(true, { attachmentKey: null });
+    }
+    toast.success("已移除当前附件，可重新拍照上传");
+  }, [activeAssignment, canEditAnswers, guardWrite, handleSaveDraft, isSandbox, markDraftDirty]);
 
   const handleUnsubmit = useCallback(
     async (targetAssignmentId?: string) => {
@@ -742,6 +1211,10 @@ export function StudentAssignmentsView({
         quizAnswers: formattedQuizAnswers.length > 0 ? formattedQuizAnswers : undefined,
         attachmentKey,
       });
+      clearStudentAssignmentDraft(effectiveUserId, submittedAssignmentId);
+      draftDirtyVersionRef.current = 0;
+      setDraftDirtyVersion(0);
+      setLocalDraftRecovered(false);
       toast.success("作业已成功提交，等待老师红笔批阅", {
         action: allowUndoToast
           ? {
@@ -805,16 +1278,167 @@ export function StudentAssignmentsView({
     const questions = activeAssignment.questions ?? [];
     const rubricScores = activeAssignment.rubricScores ?? [];
     const questionGrades = activeAssignment.questionGrades ?? [];
+    const hasEssayOrAttachment = answerText.trim().length > 0 || Boolean(attachmentKey);
     const answeredCount = questions.filter((q) => (quizAnswers[q.id] ?? "").trim().length > 0).length;
     const unansweredCount =
       questions.length > 0
         ? Math.max(0, questions.length - answeredCount)
-        : answerText.trim().length > 0
+        : hasEssayOrAttachment
           ? 0
           : 1;
     const progressPct =
-      questions.length > 0 ? Math.round((answeredCount / questions.length) * 100) : answerText.trim() ? 100 : 0;
+      questions.length > 0
+        ? Math.round((answeredCount / questions.length) * 100)
+        : hasEssayOrAttachment
+          ? 100
+          : 0;
     const canDirectSubmit = progressPct === 100 && unansweredCount === 0 && !isExamLocked;
+    const isReturned = activeAssignment.submissionStatus === "returned";
+    const hasTeacherFeedbackBlock =
+      activeAssignment.submissionStatus === "graded" ||
+      (isReturned &&
+        (Boolean(activeAssignment.feedback) ||
+          Boolean(activeAssignment.voiceFeedbackKey) ||
+          rubricScores.length > 0));
+    const canUseSubjectTools = canEditAnswers && !isExamLocked;
+    const assignmentSubject = activeAssignment.courseNameZh ?? activeAssignment.className;
+
+    // 打回订正基线（默认对比上次提交原答案，支持切换历史版本）
+    const selectedHistoryVersion =
+      selectedVersionId !== "latest"
+        ? submissionVersions.find((v) => v.id === selectedVersionId) ?? null
+        : null;
+    const baselineContent = selectedHistoryVersion
+      ? selectedHistoryVersion.content
+      : activeAssignment.submissionContent ?? "";
+    const baselineAttachmentKey = selectedHistoryVersion
+      ? selectedHistoryVersion.attachmentKey ?? null
+      : activeAssignment.submissionAttachmentKey ?? null;
+    const baselineQuizMap: Record<string, string> = {};
+    for (const item of selectedHistoryVersion?.answers ?? activeAssignment.quizAnswers ?? []) {
+      baselineQuizMap[item.questionId] = item.answer;
+    }
+    const isEssayModifiedFromBaseline =
+      isReturned && answerText.trim() !== baselineContent.trim();
+
+    const renderAttachmentCard = (
+      key: string,
+      options: {
+        editable: boolean;
+        testIdPrefix: string;
+        label?: string;
+      },
+    ) => {
+      const inlineUrl = safeBuildStorageUrl(key, "inline");
+      const downloadUrl = safeBuildStorageUrl(key, "attachment");
+      const displayName = getAttachmentDisplayName(key);
+      const isImage = isImageAttachmentKey(key);
+      const isPdf = isPdfAttachmentKey(key);
+
+      return (
+        <div
+          data-testid={`${options.testIdPrefix}-card`}
+          className="flex flex-wrap items-center gap-3 rounded-sm border border-line-soft bg-paper-shade/50 p-2.5"
+        >
+          {isImage ? (
+            <button
+              type="button"
+              data-testid={`${options.testIdPrefix}-thumb`}
+              onClick={() => setPreviewAttachmentKey(key)}
+              className="size-12 shrink-0 overflow-hidden rounded-sm border border-line-soft bg-paper"
+              title="点击放大预览图片"
+            >
+              <img
+                src={inlineUrl}
+                alt={displayName}
+                className="size-full object-cover"
+              />
+            </button>
+          ) : (
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-sm border border-line-soft bg-paper text-ink-you">
+              {isPdf ? <FileText className="size-5" /> : <Paperclip className="size-5" />}
+            </span>
+          )}
+
+          <div className="min-w-0 flex-1 space-y-0.5">
+            {options.label ? (
+              <p className="text-xs font-bold text-ink-muted">{options.label}</p>
+            ) : null}
+            <p className="truncate text-sm font-medium text-ink" title={displayName}>
+              {displayName}
+            </p>
+            <p className="text-xs text-ink-muted">
+              {isImage ? "手写拍照图片 · 点击可放大核对清晰度" : isPdf ? "PDF 附件" : "作业附件"}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isImage ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 gap-1 px-2 text-xs"
+                data-testid={`${options.testIdPrefix}-preview-btn`}
+                onClick={() => setPreviewAttachmentKey(key)}
+              >
+                <Eye className="size-3.5" />
+                <span>预览</span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 gap-1 px-2 text-xs"
+                asChild
+              >
+                <a
+                  href={inlineUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid={`${options.testIdPrefix}-open-btn`}
+                >
+                  <ExternalLink className="size-3.5" />
+                  <span>新窗口打开</span>
+                </a>
+              </Button>
+            )}
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 gap-1 px-2 text-xs"
+              asChild
+            >
+              <a
+                href={downloadUrl}
+                download={displayName}
+                data-testid={`${options.testIdPrefix}-download-btn`}
+              >
+                <Download className="size-3.5" />
+                <span>下载</span>
+              </a>
+            </Button>
+
+            {options.editable ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 gap-1 px-2 text-xs text-red"
+                data-testid={`${options.testIdPrefix}-delete-btn`}
+                onClick={handleDeleteAttachment}
+              >
+                <Trash2 className="size-3.5" />
+                <span>删除附件</span>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      );
+    };
 
     return (
       <div className="flex flex-col gap-6" data-student-view="assignment-sheet">
@@ -824,9 +1448,10 @@ export function StudentAssignmentsView({
               <BreadcrumbItem>
                 <BreadcrumbLink
                   href="#assignments"
+                  data-testid="assignment-breadcrumb-back"
                   onClick={(e) => {
                     e.preventDefault();
-                    setActiveId(null);
+                    void handleExitAssignment();
                   }}
                 >
                   我的作业本
@@ -839,7 +1464,13 @@ export function StudentAssignmentsView({
             </BreadcrumbList>
           </Breadcrumb>
 
-          <Button type="button" variant="outline" size="sm" onClick={() => setActiveId(null)}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="assignment-back-to-list-btn"
+            onClick={() => void handleExitAssignment()}
+          >
             <ArrowLeft className="size-4" />
             <span>返回作业目录</span>
           </Button>
@@ -970,14 +1601,21 @@ export function StudentAssignmentsView({
           {canEditAnswers ? (
             <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-                <span>作答完成度：{progressPct}%</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span data-testid="assignment-progress-label">作答完成度：{progressPct}%</span>
+                  {localDraftRecovered ? (
+                    <Badge variant="secondary" data-testid="local-draft-recovered-badge">
+                      已从本地防丢缓存恢复
+                    </Badge>
+                  ) : null}
+                </div>
                 <div className="flex items-center gap-2">
                   <span>
                     {draftStatus === "saving"
                       ? "正在同步草稿..."
                       : draftSavedAt
                         ? `草稿已保存 (${formatShortDate(draftSavedAt)})`
-                        : "支持云端草稿自动保存"}
+                        : "支持云端与本地双保险草稿"}
                   </span>
                   <Button
                     type="button"
@@ -996,72 +1634,98 @@ export function StudentAssignmentsView({
           ) : null}
 
           {/* 老师退回订正提示 */}
-          {activeAssignment.submissionStatus === "returned" && activeAssignment.returnReason ? (
-            <StickyNote color="pink" seed="returned-note" tilt={false}>
+          {isReturned && activeAssignment.returnReason ? (
+            <StickyNote color="pink" seed="returned-note" tilt={false} data-testid="returned-reason-note">
               <StickyNoteTitle className="text-sm font-bold">老师退回订正说明</StickyNoteTitle>
-              <StickyNoteContent className="text-sm">{activeAssignment.returnReason}</StickyNoteContent>
+              <StickyNoteContent className="text-sm">
+                <RichMarkdownMath content={activeAssignment.returnReason} />
+              </StickyNoteContent>
             </StickyNote>
           ) : null}
 
-          {/* 已批改评语便签与量规得分 */}
-          {activeAssignment.submissionStatus === "graded" ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-                <div className="md:col-span-7">
-                  <StickyNote color="yellow" seed={`feedback-${activeAssignment.id}`} tilt={false}>
-                    <StickyNoteTitle className="flex flex-wrap items-center justify-between gap-2 text-base font-bold">
-                      <span>老师红笔评语便签</span>
-                      <ReadAloudButton
-                        text={
-                          activeAssignment.feedback ||
-                          "整体书写工整，解题逻辑清晰，继续保持！"
-                        }
-                        label="朗读评语"
-                        testId="student-assignment-feedback-tts"
-                      />
-                    </StickyNoteTitle>
-                    <StickyNoteContent className="space-y-3 text-sm leading-relaxed">
-                      <p>
-                        {activeAssignment.feedback || "整体书写工整，解题逻辑清晰，继续保持！"}
-                      </p>
-                      {activeAssignment.voiceFeedbackKey ? (
-                        <VoiceAudioBubble
-                          src={buildStorageDownloadUrl(
-                            activeAssignment.voiceFeedbackKey,
-                            "inline",
-                          )}
-                          durationSec={activeAssignment.voiceFeedbackDurationSec}
-                          label="老师语音评语"
-                          testId="student-assignment-voice-feedback"
-                        />
-                      ) : null}
-                    </StickyNoteContent>
-                    <StickyNoteFooter className="text-xs text-ink-muted">
-                      批改时间：{formatShortDate(activeAssignment.gradedAt)}
-                    </StickyNoteFooter>
-                  </StickyNote>
-                </div>
-                <div className="flex flex-col justify-between gap-3 md:col-span-5">
-                  <Paper stock="index-card" seed="graded-actions" className="space-y-3 p-4">
-                    <p className="font-hand text-base font-bold text-ink">考后复盘收录</p>
-                    <p className="text-xs leading-relaxed text-ink-muted">
-                      把本次答卷中的薄弱题一键收入活页错题本，系统将自动安排科学间隔复习。
-                    </p>
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => void handleImportMistakes()}
-                      disabled={importingMistakes || !activeAssignment.submissionId}
+          {/* 批改评语便签、语音反馈与量规得分（已批改与打回订正态均展示教师反馈；一键收录错题仅在已批改态展示） */}
+          {hasTeacherFeedbackBlock ? (
+            <div className="space-y-4" data-testid="teacher-feedback-section">
+              {activeAssignment.submissionStatus === "graded" ||
+              activeAssignment.feedback ||
+              activeAssignment.voiceFeedbackKey ? (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
+                  <div
+                    className={
+                      activeAssignment.submissionStatus === "graded"
+                        ? "md:col-span-7"
+                        : "md:col-span-12"
+                    }
+                  >
+                    <StickyNote
+                      color="yellow"
+                      seed={`feedback-${activeAssignment.id}`}
+                      tilt={false}
+                      data-testid="teacher-feedback-sticky-note"
                     >
-                      <BookMarked className="size-4" />
-                      <span>{importingMistakes ? "收录中..." : "一键收录错题到错题本"}</span>
-                    </Button>
-                  </Paper>
+                      <StickyNoteTitle className="flex flex-wrap items-center justify-between gap-2 text-base font-bold">
+                        <span>老师红笔评语便签</span>
+                        <ReadAloudButton
+                          text={
+                            activeAssignment.feedback ||
+                            "整体书写工整，解题逻辑清晰，继续保持！"
+                          }
+                          label="朗读评语"
+                          testId="student-assignment-feedback-tts"
+                        />
+                      </StickyNoteTitle>
+                      <StickyNoteContent className="space-y-3 text-sm leading-relaxed">
+                        <RichMarkdownMath
+                          content={
+                            activeAssignment.feedback ||
+                            "整体书写工整，解题逻辑清晰，继续保持！"
+                          }
+                        />
+                        {activeAssignment.voiceFeedbackKey ? (
+                          <VoiceAudioBubble
+                            src={safeBuildStorageUrl(
+                              activeAssignment.voiceFeedbackKey,
+                              "inline",
+                            )}
+                            durationSec={activeAssignment.voiceFeedbackDurationSec}
+                            label="老师语音评语"
+                            testId="student-assignment-voice-feedback"
+                          />
+                        ) : null}
+                      </StickyNoteContent>
+                      <StickyNoteFooter className="text-xs text-ink-muted">
+                        {activeAssignment.gradedAt
+                          ? `批改时间：${formatShortDate(activeAssignment.gradedAt)}`
+                          : activeAssignment.returnedAt
+                            ? `退回时间：${formatShortDate(activeAssignment.returnedAt)}`
+                            : "教师批改反馈"}
+                      </StickyNoteFooter>
+                    </StickyNote>
+                  </div>
+                  {activeAssignment.submissionStatus === "graded" ? (
+                    <div className="flex flex-col justify-between gap-3 md:col-span-5">
+                      <Paper stock="index-card" seed="graded-actions" className="space-y-3 p-4">
+                        <p className="font-hand text-base font-bold text-ink">考后复盘收录</p>
+                        <p className="text-xs leading-relaxed text-ink-muted">
+                          把本次答卷中的薄弱题一键收入活页错题本，系统将自动安排科学间隔复习。
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => void handleImportMistakes()}
+                          disabled={importingMistakes || !activeAssignment.submissionId}
+                        >
+                          <BookMarked className="size-4" />
+                          <span>{importingMistakes ? "收录中..." : "一键收录错题到错题本"}</span>
+                        </Button>
+                      </Paper>
+                    </div>
+                  ) : null}
                 </div>
-              </div>
+              ) : null}
 
               {rubricScores.length > 0 ? (
-                <div className="space-y-2">
+                <div className="space-y-2" data-testid="teacher-rubric-scores-table">
                   <h3 className="font-hand text-base font-bold text-ink">评分量规逐项得分</h3>
                   <Table>
                     <TableHeader>
@@ -1209,44 +1873,156 @@ export function StudentAssignmentsView({
             </Paper>
           ) : null}
 
-          {/* STEM 公式快捷符号栏（理科默认展开，非理科默认收起） */}
-          {canEditAnswers ? (
-            <div className="space-y-2" data-testid="stem-toolbar-section">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-bold text-ink-muted">
-                  STEM 数理公式快捷符号栏（点击插入）
-                </p>
+          {/* 打回订正「对照上次提交」控制条与历史版本选择器 */}
+          {isReturned && !needsQuizStartGate ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-line-soft bg-paper-shade/40 px-3.5 py-2.5"
+              data-testid="revision-compare-bar"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <Columns2 className="size-4 text-ink-you" />
+                <span className="text-xs font-bold text-ink">
+                  订正对照模式（上次提交原答案 vs 本次订正）
+                </span>
+                {activeAssignment.revisionCount ? (
+                  <Badge variant="outline" className="text-xs">
+                    第 {activeAssignment.revisionCount} 轮订正
+                  </Badge>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {submissionVersions.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <History className="size-3.5 text-ink-muted" />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={selectedVersionId === "latest" ? "secondary" : "ghost"}
+                      className="h-7 px-2 text-xs"
+                      data-testid="revision-version-latest-btn"
+                      onClick={() => setSelectedVersionId("latest")}
+                    >
+                      上次退回版
+                    </Button>
+                    {submissionVersions.slice(0, 4).map((ver) => (
+                      <Button
+                        key={ver.id}
+                        type="button"
+                        size="sm"
+                        variant={selectedVersionId === ver.id ? "secondary" : "ghost"}
+                        className="h-7 px-2 text-xs"
+                        data-testid={`revision-version-btn-${ver.versionNumber}`}
+                        onClick={() => setSelectedVersionId(ver.id)}
+                      >
+                        v{ver.versionNumber} · {formatVersionTriggerLabel(ver.triggerEvent)}
+                      </Button>
+                    ))}
+                  </div>
+                ) : loadingVersions ? (
+                  <span className="text-xs text-ink-muted">正在加载历史版本...</span>
+                ) : null}
                 <Button
                   type="button"
                   size="sm"
-                  variant="ghost"
-                  className="h-7 px-2 text-xs text-ink-muted"
-                  aria-expanded={stemBarOpen}
-                  data-testid="stem-toolbar-toggle"
-                  onClick={() => setStemBarOpen((open) => !open)}
+                  variant={showRevisionCompare ? "secondary" : "outline"}
+                  className="h-7 gap-1 px-2.5 text-xs"
+                  data-testid="revision-compare-toggle"
+                  aria-pressed={showRevisionCompare}
+                  onClick={() => setShowRevisionCompare((v) => !v)}
                 >
-                  <span>{stemBarOpen ? "收起公式栏" : "展开公式栏"}</span>
-                  {stemBarOpen ? (
-                    <ChevronUp className="size-3.5" />
-                  ) : (
-                    <ChevronDown className="size-3.5" />
-                  )}
+                  <Columns2 className="size-3.5" />
+                  <span>{showRevisionCompare ? "收起原答案对照" : "对照上次提交"}</span>
                 </Button>
               </div>
-              {stemBarOpen ? (
-                <div className="flex flex-wrap gap-1.5" data-testid="stem-symbols-panel">
-                  {STEM_SYMBOLS.map((sym) => (
+            </div>
+          ) : null}
+
+          {/* STEM 理科作答工作室工具栏（理科默认展开，非理科默认收起） */}
+          {canEditAnswers ? (
+            <div
+              className="space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/30 p-3"
+              data-testid="stem-toolbar-section"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-ink-muted">
+                  STEM 理科公式与教具工作室（点击在光标处插入）
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {canUseSubjectTools ? (
                     <Button
-                      key={sym}
                       type="button"
                       size="sm"
                       variant="outline"
-                      className="h-7 min-w-8 px-2 font-mono text-xs"
-                      onClick={() => handleInsertSymbol(sym)}
+                      className="h-7 gap-1 px-2.5 text-xs"
+                      data-testid="student-open-subject-tools-btn"
+                      onClick={() => setSubjectToolsDrawerOpen(true)}
                     >
-                      {sym}
+                      <Wrench className="size-3.5 text-ink-you" />
+                      <span>学科教具</span>
                     </Button>
-                  ))}
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs text-ink-muted"
+                    aria-expanded={stemBarOpen}
+                    data-testid="stem-toolbar-toggle"
+                    onClick={() => setStemBarOpen((open) => !open)}
+                  >
+                    <span>{stemBarOpen ? "收起公式栏" : "展开公式栏"}</span>
+                    {stemBarOpen ? (
+                      <ChevronUp className="size-3.5" />
+                    ) : (
+                      <ChevronDown className="size-3.5" />
+                    )}
+                  </Button>
+                </div>
+              </div>
+
+              {stemBarOpen ? (
+                <div className="space-y-2.5" data-testid="stem-symbols-panel">
+                  {/* 常用 LaTeX 模板分组 */}
+                  <div className="space-y-1">
+                    <span className="text-xs text-ink-muted">常用公式模板：</span>
+                    <div
+                      className="flex flex-wrap gap-1.5"
+                      data-testid="stem-latex-templates-panel"
+                    >
+                      {STEM_LATEX_TEMPLATES.map((tpl) => (
+                        <Button
+                          key={tpl.id}
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          className="h-7 px-2.5 text-xs"
+                          data-testid={`stem-latex-tpl-${tpl.id}`}
+                          onClick={() => insertSnippetAtCursor(tpl.snippet, tpl.selectPlaceholder)}
+                        >
+                          {tpl.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 17 个常用数理符号 */}
+                  <div className="space-y-1">
+                    <span className="text-xs text-ink-muted">快捷数理符号：</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {STEM_SYMBOLS.map((sym) => (
+                        <Button
+                          key={sym}
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 min-w-8 px-2 font-mono text-xs"
+                          onClick={() => handleInsertSymbol(sym)}
+                        >
+                          {sym}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               ) : null}
             </div>
@@ -1257,11 +2033,24 @@ export function StudentAssignmentsView({
             <div className="space-y-5">
               {questions.map((q, idx) => {
                 const currentVal = quizAnswers[q.id] ?? "";
+                const prevVal = baselineQuizMap[q.id] ?? "";
+                const isQuestionModified =
+                  isReturned && currentVal.trim() !== prevVal.trim();
                 const grade = questionGrades.find((g) => g.questionId === q.id);
                 const selectedMulti = currentVal
                   .split(",")
                   .map((s) => s.trim())
                   .filter(Boolean);
+                const isSubjectiveQuestion =
+                  !isSingleChoiceQuestion(q) &&
+                  !isMultipleChoiceQuestion(q) &&
+                  q.type !== "true_false";
+                const showQuestionFormulaPreview =
+                  isSubjectiveQuestion &&
+                  currentVal.trim().length > 0 &&
+                  (currentVal.includes("$") ||
+                    currentVal.includes("```subject-tool") ||
+                    stemBarOpen);
 
                 return (
                   <Paper
@@ -1271,10 +2060,22 @@ export function StudentAssignmentsView({
                     className="space-y-3 p-4"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <p className="font-hand text-base font-bold text-ink">
-                        第 {idx + 1} 题：{q.prompt}
-                      </p>
-                      <div className="flex items-center gap-2">
+                      <div className="flex min-w-0 flex-1 items-baseline gap-1 font-hand text-base font-bold text-ink">
+                        <span className="shrink-0">第 {idx + 1} 题：</span>
+                        <RichMarkdownMath
+                          content={q.prompt}
+                          className="min-w-0 flex-1 font-hand text-base font-bold text-ink"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isQuestionModified ? (
+                          <Badge
+                            variant="secondary"
+                            data-testid={`question-modified-badge-${q.id}`}
+                          >
+                            已修改
+                          </Badge>
+                        ) : null}
                         <Badge variant="outline">{q.points} 分</Badge>
                         {grade ? (
                           <Badge variant={grade.isCorrect ? "secondary" : "destructive"}>
@@ -1283,6 +2084,24 @@ export function StudentAssignmentsView({
                         ) : null}
                       </div>
                     </div>
+
+                    {isReturned && showRevisionCompare ? (
+                      <div
+                        data-testid={`question-prev-answer-${q.id}`}
+                        className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-soft"
+                      >
+                        <span className="font-bold text-ink-muted">上次原答案：</span>
+                        {prevVal.trim() ? (
+                          <RichMarkdownMath
+                            content={prevVal}
+                            compact
+                            className="mt-1 text-ink-soft"
+                          />
+                        ) : (
+                          <span className="text-ink-muted">（上次未作答）</span>
+                        )}
+                      </div>
+                    ) : null}
 
                     {isSingleChoiceQuestion(q) && q.options && q.options.length > 0 ? (
                       <RadioGroup
@@ -1298,10 +2117,22 @@ export function StudentAssignmentsView({
                         {q.options.map((opt, oIdx) => {
                           const optKey = q.optionKeys?.[oIdx] ?? String.fromCharCode(65 + oIdx);
                           return (
-                            <div key={optKey} className="flex items-center gap-2.5">
-                              <RadioGroupItem value={optKey} id={`${q.id}-${optKey}`} />
-                              <Label htmlFor={`${q.id}-${optKey}`} className="cursor-pointer text-sm">
-                                {optKey}. {opt}
+                            <div key={optKey} className="flex items-start gap-2.5">
+                              <RadioGroupItem
+                                value={optKey}
+                                id={`${q.id}-${optKey}`}
+                                className="mt-0.5"
+                              />
+                              <Label
+                                htmlFor={`${q.id}-${optKey}`}
+                                className="flex min-w-0 flex-1 cursor-pointer items-start gap-1.5 text-sm leading-relaxed"
+                              >
+                                <span className="shrink-0 font-bold">{optKey}.</span>
+                                <RichMarkdownMath
+                                  content={opt}
+                                  compact
+                                  className="min-w-0 flex-1 text-sm"
+                                />
                               </Label>
                             </div>
                           );
@@ -1313,11 +2144,12 @@ export function StudentAssignmentsView({
                           const optKey = q.optionKeys?.[oIdx] ?? String.fromCharCode(65 + oIdx);
                           const checked = selectedMulti.includes(optKey);
                           return (
-                            <div key={optKey} className="flex items-center gap-2.5">
+                            <div key={optKey} className="flex items-start gap-2.5">
                               <Checkbox
                                 id={`${q.id}-${optKey}`}
                                 checked={checked}
                                 disabled={!canEditAnswers}
+                                className="mt-0.5"
                                 onCheckedChange={(nextChecked) => {
                                   setActiveQuestionId(q.id);
                                   const nextSet = new Set(selectedMulti);
@@ -1330,8 +2162,16 @@ export function StudentAssignmentsView({
                                   markDraftDirty();
                                 }}
                               />
-                              <Label htmlFor={`${q.id}-${optKey}`} className="cursor-pointer text-sm">
-                                {optKey}. {opt}
+                              <Label
+                                htmlFor={`${q.id}-${optKey}`}
+                                className="flex min-w-0 flex-1 cursor-pointer items-start gap-1.5 text-sm leading-relaxed"
+                              >
+                                <span className="shrink-0 font-bold">{optKey}.</span>
+                                <RichMarkdownMath
+                                  content={opt}
+                                  compact
+                                  className="min-w-0 flex-1 text-sm"
+                                />
                               </Label>
                             </div>
                           );
@@ -1358,21 +2198,77 @@ export function StudentAssignmentsView({
                         </div>
                       </RadioGroup>
                     ) : (
-                      <Textarea
-                        value={currentVal}
-                        onFocus={() => setActiveQuestionId(q.id)}
-                        onChange={(e) => {
-                          setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
-                          markDraftDirty();
-                        }}
-                        disabled={!canEditAnswers}
-                        rows={3}
-                        placeholder="在此写下你的解题步骤与答案..."
-                      />
+                      <div className="space-y-2">
+                        <Textarea
+                          ref={(el) => {
+                            questionTextareaRefs.current[q.id] = el;
+                          }}
+                          value={currentVal}
+                          onFocus={() => setActiveQuestionId(q.id)}
+                          onChange={(e) => {
+                            setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
+                            markDraftDirty();
+                          }}
+                          disabled={!canEditAnswers}
+                          rows={3}
+                          placeholder="在此写下你的解题步骤与答案（支持 $LaTeX$ 公式）..."
+                        />
+                        {showQuestionFormulaPreview ? (
+                          <div
+                            data-testid={`question-live-preview-${q.id}`}
+                            className="rounded-sm border border-line-soft bg-paper-shade/30 p-3"
+                          >
+                            <p className="mb-1.5 text-xs font-bold text-ink-muted">
+                              {canEditAnswers ? "实时公式与教具预览" : "已提交作答预览"}
+                            </p>
+                            <SubjectToolContentRenderer
+                              content={currentVal}
+                              subject={assignmentSubject}
+                              mode={canUseSubjectTools ? "interactive" : "readonly"}
+                              onBlockStateChange={
+                                canUseSubjectTools
+                                  ? (match: SubjectToolBlockMatch, nextState: unknown) => {
+                                      setQuizAnswers((prev) => ({
+                                        ...prev,
+                                        [q.id]: replaceSubjectToolBlockAt(
+                                          prev[q.id] ?? "",
+                                          match,
+                                          nextState,
+                                        ),
+                                      }));
+                                      markDraftDirty();
+                                    }
+                                  : undefined
+                              }
+                              onRemoveBlock={
+                                canUseSubjectTools
+                                  ? (match: SubjectToolBlockMatch) => {
+                                      setQuizAnswers((prev) => ({
+                                        ...prev,
+                                        [q.id]: removeSubjectToolBlockAt(
+                                          prev[q.id] ?? "",
+                                          match,
+                                        ),
+                                      }));
+                                      markDraftDirty();
+                                    }
+                                  : undefined
+                              }
+                            />
+                          </div>
+                        ) : null}
+                      </div>
                     )}
 
                     {grade?.comment ? (
-                      <p className="text-xs text-red">老师批注：{grade.comment}</p>
+                      <div className="flex flex-wrap items-baseline gap-1 text-xs text-red">
+                        <span className="shrink-0 font-bold">老师批注：</span>
+                        <RichMarkdownMath
+                          content={grade.comment}
+                          compact
+                          className="min-w-0 flex-1 text-xs text-red"
+                        />
+                      </div>
                     ) : null}
                   </Paper>
                 );
@@ -1380,24 +2276,286 @@ export function StudentAssignmentsView({
             </div>
           ) : null}
 
-          {/* 综合主观作答区与拍照附件上传 */}
+          {/* 综合主观作答区（支持理科分栏实时公式预览 + 打回订正新旧并排对照 + 附件管理） */}
           {!needsQuizStartGate ? (
             <div className="space-y-3">
-              <Label htmlFor="student-assignment-essay" className="font-hand text-base font-bold text-ink">
-                {questions.length > 0 ? "补充解答过程 / 纸质作业说明" : "活页作答区"}
-              </Label>
-              <Textarea
-                id="student-assignment-essay"
-                value={answerText}
-                onFocus={() => setActiveQuestionId(null)}
-                onChange={(e) => {
-                  setAnswerText(e.target.value);
-                  markDraftDirty();
-                }}
-                disabled={!canEditAnswers}
-                rows={5}
-                placeholder="在这里写出你的解题思路、推导过程或作业心得..."
-              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Label
+                    htmlFor="student-assignment-essay"
+                    className="font-hand text-base font-bold text-ink"
+                  >
+                    {questions.length > 0 ? "补充解答过程 / 纸质作业说明" : "活页作答区"}
+                  </Label>
+                  {isEssayModifiedFromBaseline ? (
+                    <Badge variant="secondary" data-testid="essay-modified-badge">
+                      已修改
+                    </Badge>
+                  ) : null}
+                </div>
+
+                {/* 桌面端三模式切换 + 移动端双标签页切换 */}
+                {canEditAnswers ? (
+                  <div className="flex items-center gap-1.5">
+                    <div
+                      className="hidden items-center gap-1 md:flex"
+                      data-testid="stem-editor-mode-toggle"
+                    >
+                      {(
+                        [
+                          { id: "split", label: "分栏实时预览" },
+                          { id: "edit", label: "仅编辑" },
+                          { id: "preview", label: "仅预览" },
+                        ] as const
+                      ).map((opt) => (
+                        <Button
+                          key={opt.id}
+                          type="button"
+                          size="sm"
+                          variant={stemEditorMode === opt.id ? "secondary" : "ghost"}
+                          className="h-7 px-2 text-xs"
+                          data-testid={`stem-mode-${opt.id}`}
+                          onClick={() => setStemEditorMode(opt.id)}
+                        >
+                          {opt.label}
+                        </Button>
+                      ))}
+                    </div>
+                    <div
+                      className="flex items-center gap-1 md:hidden"
+                      data-testid="stem-mobile-tab-toggle"
+                    >
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={mobileEditorTab === "edit" ? "secondary" : "ghost"}
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() => setMobileEditorTab("edit")}
+                      >
+                        编辑
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={mobileEditorTab === "preview" ? "secondary" : "ghost"}
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() => setMobileEditorTab("preview")}
+                      >
+                        实时预览
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* 打回订正并排对照模式 vs 常规理科分栏模式 vs 只读态 */}
+              {isReturned && showRevisionCompare ? (
+                <div
+                  className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+                  data-testid="revision-compare-panel"
+                >
+                  {/* 左侧：上次提交原答案（只读） */}
+                  <Paper
+                    stock="slip"
+                    seed={`revision-prev-${activeAssignment.id}`}
+                    className="space-y-3 p-4"
+                    data-testid="revision-previous-submission"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft pb-2">
+                      <span className="font-hand text-sm font-bold text-ink">
+                        {selectedHistoryVersion
+                          ? `历史版本 v${selectedHistoryVersion.versionNumber}（${formatVersionTriggerLabel(selectedHistoryVersion.triggerEvent)}）`
+                          : "上次提交原答案"}
+                      </span>
+                      <Badge variant="outline" className="text-xs">
+                        只读对照
+                      </Badge>
+                    </div>
+                    {baselineContent.trim() ? (
+                      <SubjectToolContentRenderer
+                        content={baselineContent}
+                        subject={assignmentSubject}
+                        mode="readonly"
+                      />
+                    ) : (
+                      <p className="text-xs text-ink-muted">（上次提交未填写文本答案）</p>
+                    )}
+                    {baselineAttachmentKey ? (
+                      <div className="pt-1">
+                        {renderAttachmentCard(baselineAttachmentKey, {
+                          editable: false,
+                          testIdPrefix: "revision-prev-attachment",
+                          label: "上次提交附件",
+                        })}
+                      </div>
+                    ) : null}
+                  </Paper>
+
+                  {/* 右侧：本次订正编辑区与实时预览 */}
+                  <div className="space-y-3" data-testid="revision-current-editor">
+                    <Textarea
+                      ref={essayTextareaRef}
+                      id="student-assignment-essay"
+                      value={answerText}
+                      onFocus={() => setActiveQuestionId(null)}
+                      onChange={(e) => {
+                        setAnswerText(e.target.value);
+                        markDraftDirty();
+                      }}
+                      disabled={!canEditAnswers}
+                      rows={6}
+                      placeholder="对照左侧上次答案与老师批注，在此完成订正作答（支持 $LaTeX$ 公式）..."
+                    />
+                    {debouncedAnswerPreview.trim() ? (
+                      <div
+                        data-testid="stem-live-preview-pane"
+                        className="rounded-sm border border-line-soft bg-paper-shade/30 p-3.5"
+                      >
+                        <p className="mb-1.5 text-xs font-bold text-ink-muted">
+                          本次订正实时公式与教具预览
+                        </p>
+                        <SubjectToolContentRenderer
+                          content={debouncedAnswerPreview}
+                          subject={assignmentSubject}
+                          mode={canUseSubjectTools ? "interactive" : "readonly"}
+                          onBlockStateChange={
+                            canUseSubjectTools
+                              ? (match: SubjectToolBlockMatch, nextState: unknown) => {
+                                  const updated = replaceSubjectToolBlockAt(
+                                    answerText,
+                                    match,
+                                    nextState,
+                                  );
+                                  if (updated !== answerText) {
+                                    setAnswerText(updated);
+                                    markDraftDirty();
+                                  }
+                                }
+                              : undefined
+                          }
+                          onRemoveBlock={
+                            canUseSubjectTools
+                              ? (match: SubjectToolBlockMatch) => {
+                                  setAnswerText(removeSubjectToolBlockAt(answerText, match));
+                                  markDraftDirty();
+                                }
+                              : undefined
+                          }
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : canEditAnswers ? (
+                <div
+                  className={
+                    stemEditorMode === "split"
+                      ? "grid grid-cols-1 gap-4 md:grid-cols-2"
+                      : "grid grid-cols-1 gap-4"
+                  }
+                >
+                  <div
+                    className={
+                      stemEditorMode === "preview"
+                        ? "hidden"
+                        : mobileEditorTab === "preview"
+                          ? "hidden md:block"
+                          : "block"
+                    }
+                  >
+                    <Textarea
+                      ref={essayTextareaRef}
+                      id="student-assignment-essay"
+                      value={answerText}
+                      onFocus={() => setActiveQuestionId(null)}
+                      onChange={(e) => {
+                        setAnswerText(e.target.value);
+                        markDraftDirty();
+                      }}
+                      rows={6}
+                      placeholder="在这里写出你的解题思路、推导过程或作业心得（支持 $y = kx + b$ 数学公式）..."
+                    />
+                  </div>
+
+                  <div
+                    data-testid="stem-live-preview-pane"
+                    className={
+                      stemEditorMode === "edit"
+                        ? mobileEditorTab === "preview"
+                          ? "block md:hidden"
+                          : "hidden"
+                        : stemEditorMode === "split"
+                          ? mobileEditorTab === "edit"
+                            ? "hidden md:block"
+                            : "block"
+                          : "block"
+                    }
+                  >
+                    <div className="min-h-[156px] rounded-sm border border-line-soft bg-paper-shade/30 p-3.5">
+                      <p className="mb-2 text-xs font-bold text-ink-muted">
+                        实时公式与教具预览
+                      </p>
+                      {debouncedAnswerPreview.trim() ? (
+                        <SubjectToolContentRenderer
+                          content={debouncedAnswerPreview}
+                          subject={assignmentSubject}
+                          mode={canUseSubjectTools ? "interactive" : "readonly"}
+                          onBlockStateChange={
+                            canUseSubjectTools
+                              ? (match: SubjectToolBlockMatch, nextState: unknown) => {
+                                  const updated = replaceSubjectToolBlockAt(
+                                    answerText,
+                                    match,
+                                    nextState,
+                                  );
+                                  if (updated !== answerText) {
+                                    setAnswerText(updated);
+                                    markDraftDirty();
+                                  }
+                                }
+                              : undefined
+                          }
+                          onRemoveBlock={
+                            canUseSubjectTools
+                              ? (match: SubjectToolBlockMatch) => {
+                                  setAnswerText(removeSubjectToolBlockAt(answerText, match));
+                                  markDraftDirty();
+                                }
+                              : undefined
+                          }
+                        />
+                      ) : (
+                        <p className="text-xs leading-relaxed text-ink-muted">
+                          在左侧输入文字或点击上方公式模板（例如 $y = kx + b$），这里将实时渲染数学公式与互动教具。
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  data-testid="submitted-answer-readonly-view"
+                  className="rounded-sm border border-line-soft bg-paper-shade/30 p-4"
+                >
+                  {answerText.trim() ? (
+                    <SubjectToolContentRenderer
+                      content={answerText}
+                      subject={assignmentSubject}
+                      mode="readonly"
+                    />
+                  ) : (
+                    <p className="text-xs text-ink-muted">（未填写文本作答内容）</p>
+                  )}
+                </div>
+              )}
+
+              {/* 交互式附件卡片（缩略图/灯箱预览、下载与删除） */}
+              {attachmentKey
+                ? renderAttachmentCard(attachmentKey, {
+                    editable: canEditAnswers,
+                    testIdPrefix: "student-attachment",
+                  })
+                : null}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -1414,14 +2572,18 @@ export function StudentAssignmentsView({
                       variant="outline"
                       size="sm"
                       disabled={uploading}
+                      data-testid="upload-attachment-btn"
                       onClick={() => fileInputRef.current?.click()}
                     >
                       <FileUp className="size-4" />
-                      <span>{uploading ? "上传中..." : "上传拍照/手写附件"}</span>
+                      <span>
+                        {uploading
+                          ? "上传中..."
+                          : attachmentKey
+                            ? "重新上传/替换附件"
+                            : "上传拍照/手写附件"}
+                      </span>
                     </Button>
-                  ) : null}
-                  {attachmentKey ? (
-                    <Badge variant="secondary">已附手写附件：{attachmentKey.split("/").pop()}</Badge>
                   ) : null}
                 </div>
 
@@ -1455,6 +2617,59 @@ export function StudentAssignmentsView({
           ) : null}
         </Paper>
 
+        {/* 手写拍照附件灯箱预览（支持 Escape 关闭，移动端零溢出） */}
+        {previewAttachmentKey ? (
+          <Dialog
+            open={Boolean(previewAttachmentKey)}
+            onOpenChange={(open) => {
+              if (!open) setPreviewAttachmentKey(null);
+            }}
+          >
+            <DialogContent
+              data-testid="student-attachment-lightbox"
+              className="max-h-[90vh] max-w-3xl overflow-y-auto p-5"
+            >
+              <DialogHeader>
+                <DialogTitle className="truncate pr-8 font-hand text-lg font-bold text-ink">
+                  {getAttachmentDisplayName(previewAttachmentKey)}
+                </DialogTitle>
+                <DialogDescription className="text-xs text-ink-muted">
+                  按 Esc 键或点击右上角关闭预览，也可直接下载原图核对细节。
+                </DialogDescription>
+              </DialogHeader>
+              <div className="flex max-w-full flex-col items-center gap-3">
+                <img
+                  src={safeBuildStorageUrl(previewAttachmentKey, "inline")}
+                  alt={getAttachmentDisplayName(previewAttachmentKey)}
+                  className="max-h-[68vh] max-w-full rounded-sm border border-line-soft object-contain"
+                />
+                <div className="flex flex-wrap items-center justify-end gap-2 self-stretch">
+                  <Button type="button" size="sm" variant="outline" asChild>
+                    <a
+                      href={safeBuildStorageUrl(previewAttachmentKey, "attachment")}
+                      download={getAttachmentDisplayName(previewAttachmentKey)}
+                    >
+                      <Download className="size-3.5" />
+                      <span>下载原文件</span>
+                    </a>
+                  </Button>
+                </div>
+              </div>
+            </DialogContent>
+          </Dialog>
+        ) : null}
+
+        {/* 学生端学科互动教具抽屉（仅可编辑且非考试锁态可打开） */}
+        {subjectToolsDrawerOpen && canUseSubjectTools ? (
+          <StudentSubjectToolsDrawer
+            open={subjectToolsDrawerOpen}
+            onOpenChange={setSubjectToolsDrawerOpen}
+            subject={assignmentSubject}
+            canInsert={canUseSubjectTools}
+            onInsertBlock={handleInsertSubjectToolBlock}
+          />
+        ) : null}
+
         {/* 提交前二次确认 AlertDialog（存在未作答题或限时测验手动交卷时提示） */}
         <AlertDialog open={submitConfirmOpen} onOpenChange={setSubmitConfirmOpen}>
           <AlertDialogContent>
@@ -1468,7 +2683,7 @@ export function StudentAssignmentsView({
                 {unansweredCount > 0
                   ? questions.length > 0
                     ? `当前已完成 ${answeredCount} / ${questions.length} 题，仍有 ${unansweredCount} 道未作答题。提交后老师将收到你的答卷并开始批阅。`
-                    : "当前作答区尚未填写内容。提交后老师将收到你的答卷并开始批阅。"
+                    : "当前作答区尚未填写内容或上传手写附件。提交后老师将收到你的答卷并开始批阅。"
                   : "提交后老师将收到你的答卷并开始批阅。请确认所有必填题目与解题过程均已检查无误。"}
               </AlertDialogDescription>
             </AlertDialogHeader>
