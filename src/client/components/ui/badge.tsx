@@ -63,12 +63,14 @@ function Badge({
   const v = variant ?? "default"
   const s = size ?? "default"
   const tallied = !asChild && tally && count !== undefined && count > 0 && count <= TALLY_MAX
-  const hoverable = asChild || typeof props.onClick === "function"
+  const hoverable = asChild || typeof props.onClick === "function" || "data-hover" in props
+  const forced = "data-focus-visible" in props || "data-hover" in props
   const { hostRef, hostProps, node } = useInk({
     recipe: badgeRecipe,
     params: { variant: v, size: s, tone, tally: tallied ? count : undefined, hoverable },
     kind: "chip",
     seed,
+    layers: forced ? "all" : undefined,
   })
   const mergedRef = useMergedRef<HTMLElement>(hostRef, ref as React.Ref<HTMLElement> | undefined)
   const shared = {

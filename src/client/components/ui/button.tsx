@@ -59,7 +59,7 @@ function Button({
   const v = variant ?? "default"
   const s = size ?? "default"
   const pill = !!className && className.split(/\s+/).includes("rounded-full")
-  const forced = "data-focus-visible" in props || "data-pressed" in props
+  const forced = "data-focus-visible" in props || "data-pressed" in props || "data-hover" in props
   const { hostRef, hostProps, node } = useInk({
     recipe: buttonRecipe,
     params: { variant: v, size: s, disabled: !!disabled, shape: pill ? "pill" : "default" },

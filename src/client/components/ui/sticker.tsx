@@ -10,6 +10,7 @@ import { hashSeed } from "@/lib/ink/rng"
 import type { StickerDef } from "@/lib/ink/art/types"
 
 const autoTilt = (seed: string): number => ((hashSeed(seed) % 640) - 320) / 100
+const STICKER_ID_PLACEHOLDER = "__LL_STICKER_ID__"
 
 function Sticker({
   name,
@@ -39,7 +40,12 @@ function Sticker({
   if (!def) return null
   const px = Math.max(32, Math.round(size))
   const s = `${seed ?? name}`
-  const res = memo(`sticker|${name}|${px}|${peel}|${border ?? ""}|${s}|${uid}`, () => renderSticker(def, px, s, { peel: peel === false ? undefined : peel, border, idPrefix: `ll-${uid}` }), 120)
+  const res = memo(
+    `sticker|${name}|${px}|${peel}|${border ?? ""}|${s}`,
+    () => renderSticker(def, px, s, { peel: peel === false ? undefined : peel, border, idPrefix: STICKER_ID_PLACEHOLDER }),
+    120,
+  )
+  const svg = res.svg.includes(STICKER_ID_PLACEHOLDER) ? res.svg.replaceAll(STICKER_ID_PLACEHOLDER, `ll-${uid}`) : res.svg
   const tilt = rotate === "auto" ? autoTilt(s) : rotate
   return (
     <svg
@@ -55,7 +61,7 @@ function Sticker({
       height={res.h}
       style={rotate === "auto" ? ({ "--ll-tilt": `${tilt}deg`, ...style } as React.CSSProperties) : tilt ? { rotate: `${tilt}deg`, ...style } : style}
       className={cn("pointer-events-none shrink-0 overflow-visible", shadow && "ll-drop-sticker", rotate === "auto" && "ll-tilt-layer", className)}
-      dangerouslySetInnerHTML={{ __html: res.svg }}
+      dangerouslySetInnerHTML={{ __html: svg }}
       {...props}
     />
   )

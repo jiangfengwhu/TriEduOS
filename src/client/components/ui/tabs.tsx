@@ -64,7 +64,15 @@ function TabsTrigger({
   seed?: string | number
 }) {
   const { orientation, variant } = React.useContext(TabsContext)
-  const { hostRef, hostProps, node } = useInk({ recipe: tabsRecipe, params: { variant, orientation, disabled: !!disabled }, kind: "tab", seed, still: true })
+  const forced = "data-focus-visible" in props || "data-hover" in props
+  const { hostRef, hostProps, node } = useInk({
+    recipe: tabsRecipe,
+    params: { variant, orientation, disabled: !!disabled },
+    kind: "tab",
+    seed,
+    still: true,
+    layers: forced ? "all" : undefined,
+  })
   return (
     <TabsPrimitive.Trigger
       data-slot="tabs-trigger"

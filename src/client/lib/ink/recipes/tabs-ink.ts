@@ -65,32 +65,42 @@ export const tabsRecipe = defineRecipe<TabsParams>({
   id: 'tabs',
   kind: 'tab',
   layers: ['rest', 'hover', 'checked', 'focus', 'disabled'],
-  lazy: ['focus'],
+  lazy: ['hover', 'focus'],
   pad: 12,
   draw(ink, { w, h }, { variant, orientation, disabled }, ctx) {
     const vertical = orientation === 'vertical'
     const rtl = ctx.dir === 'rtl'
-    const base = (color: PaintKey, width = HAIR, alpha = 1) => {
+    const base = (target: Ink, color: PaintKey, width = HAIR, alpha = 1) => {
       if (vertical) {
         const x = rtl ? 0 : w
-        rule(ink, [[x, -REACH], [x, h + REACH]], color, width, alpha)
-      } else rule(ink, [[-REACH, h], [w + REACH, h]], color, width, alpha)
+        rule(target, [[x, -REACH], [x, h + REACH]], color, width, alpha)
+      } else rule(target, [[-REACH, h], [w + REACH, h]], color, width, alpha)
     }
 
-    if (!disabled) ctx.lazy('focus', (f) => focusRing(f, 0, 0, w, h, { r: R }))
+    if (!disabled) {
+      ctx.lazy('focus', (f) => focusRing(f, 0, 0, w, h, { r: R }))
+      ctx.lazy('hover', (hink) => {
+        if (variant === 'line') {
+          base(hink, 'pencil')
+          return
+        }
+        const outline = tabEdge(w, h, vertical, rtl, 0)
+        wash(hink, outline, 'hi', { alpha: 0.35 })
+        rule(hink, outline, 'pencil', HAIR)
+      })
+    }
     if (ctx.lazyOnly) return
 
     if (disabled) {
       ink.layer('disabled', () => {
-        base('pencil-mark', HAIR, 0.6)
+        base(ink, 'pencil-mark', HAIR, 0.6)
         if (variant === 'default') rule(ink, tabEdge(w, h, vertical, rtl, 0), 'pencil-mark', HAIR, 0.45)
       })
       return
     }
 
     if (variant === 'line') {
-      ink.layer('rest', () => base('pencil-mark'))
-      ink.layer('hover', () => base('pencil'))
+      ink.layer('rest', () => base(ink, 'pencil-mark'))
       ink.layer('checked', () => {
         ink.part(
           'swipe',
@@ -109,13 +119,9 @@ export const tabsRecipe = defineRecipe<TabsParams>({
     const outline = tabEdge(w, h, vertical, rtl, 0)
     ink.layer('rest', () => {
       ink.group({ hideOn: 'checked' }, () => {
-        base('pencil-mark')
+        base(ink, 'pencil-mark')
         rule(ink, outline, 'pencil-mark', HAIR)
       }, 'text')
-    })
-    ink.layer('hover', () => {
-      wash(ink, outline, 'hi', { alpha: 0.35 })
-      rule(ink, outline, 'pencil', HAIR)
     })
     ink.layer('checked', () => {
       const lifted = tabEdge(w, h, vertical, rtl, vertical ? -LIFT : LIFT)
