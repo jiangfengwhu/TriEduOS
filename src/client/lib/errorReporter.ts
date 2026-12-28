@@ -1,3 +1,5 @@
+import { isAbortLikeError } from "./abort";
+
 declare const __APP_RELEASE__: string | undefined;
 
 export interface ErrorReporterContext {
@@ -339,14 +341,6 @@ export function computeErrorFingerprint(errorType: string, message: string, stac
 
 export function isTelemetrySelfPath(pathOrUrl: string): boolean {
   return pathOrUrl.includes("/telemetry/client-errors");
-}
-
-function isAbortLikeError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const e = err as { name?: unknown; message?: unknown };
-  if (e.name === "AbortError") return true;
-  if (typeof e.message === "string" && e.message.toLowerCase().includes("aborted")) return true;
-  return false;
 }
 
 function extractRequestIdFromError(err: unknown): string | undefined {

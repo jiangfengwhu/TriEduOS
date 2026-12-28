@@ -1,39 +1,5 @@
 import type { MistakeNotebookItem } from "@shared/types";
-import { ApiError } from "./api";
-
-const API_BASE = "/api";
-
-async function worksheetRequestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-  });
-  const text = await response.text();
-  let data: Record<string, unknown> = {};
-  if (text) {
-    try {
-      data = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      // 非 JSON 响应走默认错误消息
-    }
-  }
-  if (!response.ok) {
-    const errObj =
-      data.error && typeof data.error === "object"
-        ? (data.error as { code?: string; message?: string })
-        : undefined;
-    throw new ApiError(
-      response.status,
-      errObj?.message || `请求失败（${response.status}）`,
-      errObj?.code,
-    );
-  }
-  return data as T;
-}
+import { DEFAULT_UPLOAD_TIMEOUT_MS, requestJson } from "./api";
 
 // ==================== 教师批量扫卷归档 ====================
 
@@ -145,11 +111,12 @@ export function createPaperScanBatchApi(
   assignmentId: string,
   files: PaperScanFilePayload[],
 ): Promise<PaperScanBatchDetail> {
-  return worksheetRequestJson<PaperScanBatchDetail>(
+  return requestJson<PaperScanBatchDetail>(
     `/assignments/${encodeURIComponent(assignmentId)}/paper-scans`,
     {
       method: "POST",
       body: JSON.stringify({ files }),
+      timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
     },
   );
 }
@@ -157,13 +124,13 @@ export function createPaperScanBatchApi(
 export function listPaperScanBatchesApi(
   assignmentId: string,
 ): Promise<{ batches: PaperScanBatchRecord[] }> {
-  return worksheetRequestJson<{ batches: PaperScanBatchRecord[] }>(
+  return requestJson<{ batches: PaperScanBatchRecord[] }>(
     `/assignments/${encodeURIComponent(assignmentId)}/paper-scans`,
   );
 }
 
 export function getPaperScanBatchApi(batchId: string): Promise<PaperScanBatchDetail> {
-  return worksheetRequestJson<PaperScanBatchDetail>(
+  return requestJson<PaperScanBatchDetail>(
     `/paper-scans/${encodeURIComponent(batchId)}`,
   );
 }
@@ -172,7 +139,7 @@ export function updatePaperScanBatchPagesApi(
   batchId: string,
   pages: Array<{ pageId: string; matchedStudentId: string | null; skipped: boolean }>,
 ): Promise<PaperScanBatchDetail> {
-  return worksheetRequestJson<PaperScanBatchDetail>(
+  return requestJson<PaperScanBatchDetail>(
     `/paper-scans/${encodeURIComponent(batchId)}/pages`,
     {
       method: "PUT",
@@ -184,7 +151,7 @@ export function updatePaperScanBatchPagesApi(
 export function confirmPaperScanBatchApi(
   batchId: string,
 ): Promise<ConfirmPaperScanBatchResponse> {
-  return worksheetRequestJson<ConfirmPaperScanBatchResponse>(
+  return requestJson<ConfirmPaperScanBatchResponse>(
     `/paper-scans/${encodeURIComponent(batchId)}/confirm`,
     {
       method: "POST",
@@ -213,7 +180,7 @@ export function fetchParentChildMistakesApi(
   if (params?.dueOnly) qs.set("dueOnly", "1");
   if (params?.limit) qs.set("limit", String(params.limit));
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return worksheetRequestJson<ParentChildMistakesResponse>(
+  return requestJson<ParentChildMistakesResponse>(
     `/parent/children/${encodeURIComponent(studentId)}/mistakes${suffix}`,
   );
 }
@@ -290,7 +257,7 @@ export interface BackfillWorksheetResponse {
 export function createPrintWorksheetApi(
   payload: CreatePrintWorksheetRequest,
 ): Promise<{ batch: PrintWorksheetBatchRecord }> {
-  return worksheetRequestJson<{ batch: PrintWorksheetBatchRecord }>("/print-worksheets", {
+  return requestJson<{ batch: PrintWorksheetBatchRecord }>("/print-worksheets", {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -304,7 +271,7 @@ export function listPrintWorksheetsApi(params?: {
   if (params?.classId) qs.set("classId", params.classId);
   if (params?.studentId) qs.set("studentId", params.studentId);
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return worksheetRequestJson<{ batches: PrintWorksheetBatchRecord[] }>(
+  return requestJson<{ batches: PrintWorksheetBatchRecord[] }>(
     `/print-worksheets${suffix}`,
   );
 }
@@ -313,7 +280,7 @@ export function backfillPrintWorksheetApi(
   batchIdOrCode: string,
   results: Array<{ mistakeId: string; rating: 1 | 2 | 3 | 4 }>,
 ): Promise<BackfillWorksheetResponse> {
-  return worksheetRequestJson<BackfillWorksheetResponse>(
+  return requestJson<BackfillWorksheetResponse>(
     `/print-worksheets/${encodeURIComponent(batchIdOrCode)}/backfill`,
     {
       method: "POST",

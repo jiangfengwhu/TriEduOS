@@ -3,6 +3,7 @@ import type {
   ParentUnifiedFeedResponse,
   StudentHubResponse,
 } from "../../shared/types";
+import { createAbortError } from "./abort";
 import { fetchParentChildHub, fetchParentUnifiedFeed, fetchStudentHub } from "./api";
 import { clearInFlightRequests, runInFlightDedup } from "./polling";
 
@@ -24,12 +25,6 @@ const parentUnifiedFeedSnapshotCache = new Map<
   string,
   { data: ParentUnifiedFeedResponse; cachedAt: number }
 >();
-
-function createAbortError(): Error {
-  const err = new Error("Aborted");
-  err.name = "AbortError";
-  return err;
-}
 
 function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;

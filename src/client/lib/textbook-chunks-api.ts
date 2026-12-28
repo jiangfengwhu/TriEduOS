@@ -170,10 +170,7 @@ export function submitDocumentOcrPageLightApi(
   );
 }
 
-export function isAbortError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  return (err as { name?: unknown }).name === "AbortError";
-}
+export { isAbortError } from "./abort";
 
 /**
  * 将按页查询返回的分块合并进页码缓存；若同一页含多条分块则合并正文，若请求页无分块则记录为 null 防止重复请求。

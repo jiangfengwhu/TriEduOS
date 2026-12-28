@@ -4,41 +4,7 @@ import type {
   CreateClassCommentRequest,
   UpdateClassCommentRequest,
 } from "@shared/types";
-import { ApiError } from "./api";
-
-const API_BASE = "/api";
-
-async function commentRequestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-  });
-  const text = await response.text();
-  let data: Record<string, unknown> = {};
-  if (text) {
-    try {
-      data = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      // 非 JSON 响应走默认错误消息
-    }
-  }
-  if (!response.ok) {
-    const errObj =
-      data.error && typeof data.error === "object"
-        ? (data.error as { code?: string; message?: string })
-        : undefined;
-    throw new ApiError(
-      response.status,
-      errObj?.message || `请求失败（${response.status}）`,
-      errObj?.code,
-    );
-  }
-  return data as T;
-}
+import { requestJson } from "./api";
 
 /** 校验单条评论文本（去除空白后 1~1000 字符） */
 export const MAX_CLASS_COMMENT_CHARS = 1000;
@@ -88,7 +54,7 @@ export function listAssignmentCommentsApi(
   assignmentId: string,
   params?: ClassCommentListParams,
 ): Promise<PaginatedClassCommentListResponse> {
-  return commentRequestJson<PaginatedClassCommentListResponse>(
+  return requestJson<PaginatedClassCommentListResponse>(
     `/assignments/${encodeURIComponent(assignmentId)}/comments${buildClassCommentListQuery(params)}`,
   );
 }
@@ -97,7 +63,7 @@ export function createAssignmentCommentApi(
   assignmentId: string,
   payload: CreateClassCommentRequest,
 ): Promise<{ comment: ClassCommentItem }> {
-  return commentRequestJson<{ comment: ClassCommentItem }>(
+  return requestJson<{ comment: ClassCommentItem }>(
     `/assignments/${encodeURIComponent(assignmentId)}/comments`,
     {
       method: "POST",
@@ -110,7 +76,7 @@ export function setAssignmentCommentsSettingApi(
   assignmentId: string,
   allowComments: boolean,
 ): Promise<{ assignmentId: string; allowComments: boolean }> {
-  return commentRequestJson<{ assignmentId: string; allowComments: boolean }>(
+  return requestJson<{ assignmentId: string; allowComments: boolean }>(
     `/assignments/${encodeURIComponent(assignmentId)}/comments-setting`,
     {
       method: "PATCH",
@@ -125,7 +91,7 @@ export function listSubmissionCommentsApi(
   submissionId: string,
   params?: ClassCommentListParams,
 ): Promise<PaginatedClassCommentListResponse> {
-  return commentRequestJson<PaginatedClassCommentListResponse>(
+  return requestJson<PaginatedClassCommentListResponse>(
     `/submissions/${encodeURIComponent(submissionId)}/comments${buildClassCommentListQuery(params)}`,
   );
 }
@@ -134,7 +100,7 @@ export function createSubmissionCommentApi(
   submissionId: string,
   payload: CreateClassCommentRequest,
 ): Promise<{ comment: ClassCommentItem }> {
-  return commentRequestJson<{ comment: ClassCommentItem }>(
+  return requestJson<{ comment: ClassCommentItem }>(
     `/submissions/${encodeURIComponent(submissionId)}/comments`,
     {
       method: "POST",
@@ -149,7 +115,7 @@ export function listAnnouncementCommentsApi(
   announcementId: string,
   params?: ClassCommentListParams,
 ): Promise<PaginatedClassCommentListResponse> {
-  return commentRequestJson<PaginatedClassCommentListResponse>(
+  return requestJson<PaginatedClassCommentListResponse>(
     `/announcements/${encodeURIComponent(announcementId)}/comments${buildClassCommentListQuery(params)}`,
   );
 }
@@ -158,7 +124,7 @@ export function createAnnouncementCommentApi(
   announcementId: string,
   payload: CreateClassCommentRequest,
 ): Promise<{ comment: ClassCommentItem }> {
-  return commentRequestJson<{ comment: ClassCommentItem }>(
+  return requestJson<{ comment: ClassCommentItem }>(
     `/announcements/${encodeURIComponent(announcementId)}/comments`,
     {
       method: "POST",
@@ -173,7 +139,7 @@ export function listClassQACommentsApi(
   classId: string,
   params?: ClassCommentListParams,
 ): Promise<PaginatedClassCommentListResponse> {
-  return commentRequestJson<PaginatedClassCommentListResponse>(
+  return requestJson<PaginatedClassCommentListResponse>(
     `/classes/${encodeURIComponent(classId)}/qa-comments${buildClassCommentListQuery(params)}`,
   );
 }
@@ -182,7 +148,7 @@ export function createClassQACommentApi(
   classId: string,
   payload: CreateClassCommentRequest,
 ): Promise<{ comment: ClassCommentItem }> {
-  return commentRequestJson<{ comment: ClassCommentItem }>(
+  return requestJson<{ comment: ClassCommentItem }>(
     `/classes/${encodeURIComponent(classId)}/qa-comments`,
     {
       method: "POST",
@@ -197,7 +163,7 @@ export function updateClassCommentApi(
   commentId: string,
   payload: UpdateClassCommentRequest,
 ): Promise<{ comment: ClassCommentItem }> {
-  return commentRequestJson<{ comment: ClassCommentItem }>(
+  return requestJson<{ comment: ClassCommentItem }>(
     `/comments/${encodeURIComponent(commentId)}`,
     {
       method: "PATCH",
@@ -207,7 +173,7 @@ export function updateClassCommentApi(
 }
 
 export function deleteClassCommentApi(commentId: string): Promise<{ deleted: boolean }> {
-  return commentRequestJson<{ deleted: boolean }>(
+  return requestJson<{ deleted: boolean }>(
     `/comments/${encodeURIComponent(commentId)}`,
     {
       method: "DELETE",
