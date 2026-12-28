@@ -15,6 +15,7 @@ import {
   Moon,
   RefreshCw,
   ShieldCheck,
+  ShoppingBag,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -81,6 +82,10 @@ import {
   useGlobalAssistantState,
 } from "@/features/agent/GlobalAssistantContext";
 import {
+  OPEN_FAMILY_AI_PACK_EVENT,
+  type OpenFamilyAIPackEventDetail,
+} from "@/features/agent/FamilyAIPackDialog";
+import {
   OPEN_SUBJECT_TOOL_WORKBENCH_EVENT,
   type SubjectToolWorkbenchLaunchPayload,
 } from "@/features/subject-tools/workbench-bus";
@@ -115,6 +120,11 @@ const NotificationInboxDrawer = lazy(() =>
 const NotificationPreferencesDialog = lazy(() =>
   import("./NotificationPreferencesDialog").then((m) => ({
     default: m.NotificationPreferencesDialog,
+  })),
+);
+const FamilyAIPackDialog = lazy(() =>
+  import("@/features/agent/FamilyAIPackDialog").then((m) => ({
+    default: m.FamilyAIPackDialog,
   })),
 );
 
@@ -378,7 +388,10 @@ function AppShellInner({
   const [aiSettingsTab, setAiSettingsTab] = useState<"quota" | "instructions">("quota");
   const [aiSettingsRequestId, setAiSettingsRequestId] = useState(0);
   const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
+  const [familyPackOpen, setFamilyPackOpen] = useState(false);
+  const [familyPackStudentId, setFamilyPackStudentId] = useState<string | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
+  const canUseParentFamilyPack = role === "parent" && user.role !== "student";
 
   const openPersonalAISettings = useCallback((tab: "quota" | "instructions" = "quota") => {
     setAiSettingsTab(tab);
@@ -441,6 +454,18 @@ function AppShellInner({
     return () => window.removeEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
   }, [openPersonalAISettings]);
 
+  // Global OPEN_FAMILY_AI_PACK_EVENT listener (parent role only)
+  useEffect(() => {
+    if (!canUseParentFamilyPack) return;
+    function handleOpenFamilyPack(event: Event) {
+      const detail = (event as CustomEvent<OpenFamilyAIPackEventDetail>).detail;
+      setFamilyPackStudentId(detail?.studentId ?? null);
+      setFamilyPackOpen(true);
+    }
+    window.addEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
+    return () => window.removeEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
+  }, [canUseParentFamilyPack]);
+
   const handleSelectNavTab = useCallback(
     (tabId: string) => {
       onSelectTab(tabId);
@@ -460,6 +485,17 @@ function AppShellInner({
 
   const primaryNavItems = navItems.filter((item) => item.group !== "admin");
   const adminNavItems = navItems.filter((item) => item.group === "admin");
+  const parentMobileBottomNavItems =
+    role === "parent"
+      ? primaryNavItems
+          .filter((item) =>
+            item.id === "overview" ||
+            item.id === "weekly-report" ||
+            item.id === "timetable" ||
+            item.id === "messages",
+          )
+          .slice(0, 4)
+      : [];
   const activeNav =
     navItems.find((item) => isShellNavItemActive(item, activeTab)) ?? navItems[0];
   const headerTitle = SECONDARY_TAB_LABELS[activeTab] ?? activeNav?.label ?? ROLE_LABELS[role];
@@ -668,6 +704,18 @@ function AppShellInner({
                     {density === opt.value ? <Check className="size-4 text-green" /> : null}
                   </DropdownMenuItem>
                 ))}
+                {canUseParentFamilyPack ? (
+                  <DropdownMenuItem
+                    data-testid="app-shell-parent-family-ai-pack"
+                    onSelect={() => {
+                      setFamilyPackStudentId(null);
+                      setFamilyPackOpen(true);
+                    }}
+                  >
+                    <ShoppingBag className="size-4 text-ink-you" />
+                    <span>家庭 AI 额度与加量包</span>
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuItem
                   data-testid="app-shell-account-ai-settings"
                   onSelect={() => openPersonalAISettings("quota")}
@@ -892,7 +940,11 @@ function AppShellInner({
             <div className="flex min-w-0 flex-1 items-start">
               <main
                 data-testid="app-shell-main"
-                className="mx-auto flex min-w-0 w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8"
+                className={
+                  role === "parent"
+                    ? "mx-auto flex min-w-0 w-full max-w-6xl flex-1 flex-col gap-6 px-4 pt-6 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pt-8 md:pb-8"
+                    : "mx-auto flex min-w-0 w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8"
+                }
               >
                 {/* Read-Only Sandbox Banner (inside main column so right-docked assistant stays flush with viewport) */}
                 {isSandbox ? (
@@ -948,6 +1000,54 @@ function AppShellInner({
 
               <AppShellAssistantDrawer role={role} userRole={user.role} userId={user.id} />
             </div>
+
+            {/* 家长端移动端专属固定 4 宫格底部导航栏（仅 role === "parent" 且 < md 视口渲染） */}
+            {role === "parent" && parentMobileBottomNavItems.length > 0 ? (
+              <nav
+                aria-label="家长端移动底部导航"
+                data-testid="parent-mobile-bottom-nav"
+                data-role="parent"
+                className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-paper shadow-sm md:hidden print:hidden"
+                style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
+              >
+                <div className="mx-auto grid max-w-lg grid-cols-4">
+                  {parentMobileBottomNavItems.map((item) => {
+                    const active = isShellNavItemActive(item, activeTab);
+                    const badgeCount = item.badge && item.badge > 0 ? item.badge : 0;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`parent-mobile-nav-${item.id}`}
+                        data-active={active ? "true" : "false"}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => handleSelectNavTab(item.id)}
+                        className={`relative flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                          active
+                            ? "bg-paper-shade/60 font-hand font-bold text-ink"
+                            : "text-ink-muted hover:text-ink"
+                        }`}
+                      >
+                        <span className="relative inline-flex items-center justify-center">
+                          {item.icon}
+                          {badgeCount > 0 ? (
+                            <span
+                              data-testid={`parent-mobile-nav-badge-${item.id}`}
+                              className="ll-num absolute -top-1.5 -right-2.5 flex min-w-4 items-center justify-center rounded-full bg-red px-1 text-xs leading-4 font-bold text-paper tabular-nums"
+                            >
+                              {badgeCount > 99 ? "99+" : badgeCount}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="max-w-full truncate text-xs leading-tight">
+                          {item.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </nav>
+            ) : null}
           </Desk>
         </SidebarInset>
 
@@ -1052,6 +1152,27 @@ function AppShellInner({
                 onOpenChange={setAccountSecurityOpen}
                 user={user}
                 onLogout={onLogout}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
+
+        {/* Parent-Only Family AI Pack Dialog (K-12 compliant) */}
+        {canUseParentFamilyPack && familyPackOpen ? (
+          <ErrorBoundary
+            scope="family-ai-pack"
+            variant="section"
+            resetKeys={[user.id, role, familyPackOpen, familyPackStudentId]}
+            homeLabel="关闭窗口"
+            onGoHome={() => setFamilyPackOpen(false)}
+          >
+            <Suspense fallback={null}>
+              <FamilyAIPackDialog
+                open={familyPackOpen}
+                onOpenChange={setFamilyPackOpen}
+                role={role}
+                studentId={familyPackStudentId}
+                isSandbox={isSandbox}
               />
             </Suspense>
           </ErrorBoundary>

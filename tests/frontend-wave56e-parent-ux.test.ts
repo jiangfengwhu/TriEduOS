@@ -270,6 +270,7 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
 
   it("需求 2：课堂表扬便签墙移除全屏模态 Dialog，改为原地便签输入并经沙盒写保护与跨子女草稿重置", () => {
     const overviewSrc = readClient("features/parent/ParentOverviewView.tsx");
+    const sharedSrc = readClient("features/parent/shared.tsx");
     expect(overviewSrc).not.toContain("@/components/ui/dialog");
     expect(overviewSrc).not.toContain("<Dialog");
     expect(overviewSrc).toContain("editingNoteId");
@@ -277,9 +278,10 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
     expect(overviewSrc).toContain("maxLength={200}");
     expect(overviewSrc).toContain("贴到书桌");
     expect(overviewSrc).toContain("setEditingNoteId(null)");
-    expect(overviewSrc).toContain("setAckedNoticeIds({})");
-    expect(overviewSrc).toContain('guardWrite("确认班级通知已读回执")');
-    expect(overviewSrc).toContain('guardWrite("一键确认全部通知已读回执")');
+    expect(overviewSrc).toContain("useParentNoticeAck");
+    expect(sharedSrc).toContain("setLocalAckedIds({})");
+    expect(sharedSrc).toContain('guardWrite("确认班级通知已读回执")');
+    expect(sharedSrc).toContain('guardWrite("一键确认全部通知已读回执")');
     expect(overviewSrc).toContain('guardWrite("给孩子发送温暖鼓励")');
   });
 
@@ -373,13 +375,13 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
     expect(html).toContain('data-testid="timetable-ack-all-notices-btn"');
     expect(html).toContain("一键全部确认已读 (2)");
 
-    // 源码结构校验：分段胶囊替代 Select 下拉、快捷事由芯片、沙盒写保护、无本地 new Date(
+    // 源码结构校验：分段胶囊用于请假类型/时段、多班时提供班级 Select、快捷事由芯片、沙盒写保护、无本地 new Date(
     const timetableSrc = readClient("features/parent/ParentTimetableNoticesView.tsx");
-    expect(timetableSrc).not.toContain("@/components/ui/select");
+    expect(timetableSrc).toContain('data-testid="leave-class-select"');
     expect(timetableSrc).toContain('data-testid="leave-type-segmented"');
     expect(timetableSrc).toContain('data-testid="leave-slot-segmented"');
     expect(timetableSrc).toContain('data-testid="leave-reason-chips"');
-    expect(timetableSrc).toContain('guardWrite("一键确认全部通知已读回执")');
+    expect(timetableSrc).toContain("useParentNoticeAck");
     expect(timetableSrc).toContain('guardWrite("提交请假申请")');
     expect(timetableSrc).not.toContain("new Date(");
   });

@@ -5,6 +5,7 @@ import {
   BookOpenCheck,
   CalendarHeart,
   RefreshCw,
+  Settings2,
   ShieldCheck,
   UserPlus,
   Users,
@@ -46,6 +47,7 @@ import { ParentOverviewView } from "@/features/parent/ParentOverviewView";
 import {
   handleParentAgentCardAction,
   LinkChildDialog,
+  ManageChildRelationshipDialog,
   normalizeParentTab,
   PARENT_COLD_START_QUICK_PROMPTS,
   ParentUnlinkedGuide,
@@ -196,6 +198,10 @@ export function ParentWorkbench({
     childrenList[0]?.studentId ?? "",
   );
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const [manageChildTarget, setManageChildTarget] = useState<LinkedChildSummary | null>(null);
+  const [ackedNoticeIdsByChild, setAckedNoticeIdsByChild] = useState<
+    Record<string, Record<string, boolean>>
+  >({});
   const [unreadByChild, setUnreadByChild] = useState<Record<string, number>>({});
   const [dataStudentId, setDataStudentId] = useState<string>("");
   const [loadingSlices, setLoadingSlices] = useState<SliceLoadingState>(INITIAL_SLICE_LOADING);
@@ -615,6 +621,35 @@ export function ParentWorkbench({
     onRefreshWorkspace?.();
   }, [activeStudentId, ensureTabSlicesLoaded, onRefreshWorkspace, safeTab]);
 
+  const activeSharedAckedNoticeIds = useMemo(
+    () => (activeStudentId ? ackedNoticeIdsByChild[activeStudentId] ?? {} : {}),
+    [ackedNoticeIdsByChild, activeStudentId],
+  );
+
+  const handleMarkAckedNoticeIds = useCallback(
+    (ids: string[]) => {
+      if (!activeStudentId || ids.length === 0) return;
+      setAckedNoticeIdsByChild((prev) => {
+        const current = prev[activeStudentId] ?? {};
+        const nextChildMap = { ...current };
+        for (const id of ids) nextChildMap[id] = true;
+        return { ...prev, [activeStudentId]: nextChildMap };
+      });
+    },
+    [activeStudentId],
+  );
+
+  const handleChildUnlinked = useCallback(
+    (unlinkedStudentId: string) => {
+      const remaining = childrenList.filter((c) => c.studentId !== unlinkedStudentId);
+      setSelectedChildId(remaining[0]?.studentId ?? "");
+      setManageChildTarget(null);
+      loadedSlicesRef.current.clear();
+      onRefreshWorkspace?.();
+    },
+    [childrenList, onRefreshWorkspace],
+  );
+
   const isActiveTabLoading = useMemo(() => {
     if (safeTab === "weekly-report") {
       return loadingSlices.reports;
@@ -805,17 +840,32 @@ export function ParentWorkbench({
                 </ScrollCueContainer>
               </div>
 
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="shrink-0 whitespace-nowrap"
-                data-testid="parent-link-child-button"
-                onClick={() => setLinkDialogOpen(true)}
-              >
-                <UserPlus className="size-4" />
-                <span>关联孩子</span>
-              </Button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {activeChild ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
+                    data-testid="parent-manage-child-button"
+                    onClick={() => setManageChildTarget(activeChild)}
+                  >
+                    <Settings2 className="size-3.5" />
+                    <span>管理关系</span>
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0 whitespace-nowrap"
+                  data-testid="parent-link-child-button"
+                  onClick={() => setLinkDialogOpen(true)}
+                >
+                  <UserPlus className="size-4" />
+                  <span>关联孩子</span>
+                </Button>
+              </div>
             </Paper>
           ) : activeChild ? (
             <div
@@ -844,17 +894,30 @@ export function ParentWorkbench({
                 ) : null}
               </div>
 
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-xs text-ink-muted hover:text-ink"
-                data-testid="parent-link-child-button"
-                onClick={() => setLinkDialogOpen(true)}
-              >
-                <UserPlus className="size-3.5" />
-                <span>关联孩子</span>
-              </Button>
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-ink-muted hover:text-ink"
+                  data-testid="parent-manage-child-button"
+                  onClick={() => setManageChildTarget(activeChild)}
+                >
+                  <Settings2 className="size-3.5" />
+                  <span>管理关系</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-ink-muted hover:text-ink"
+                  data-testid="parent-link-child-button"
+                  onClick={() => setLinkDialogOpen(true)}
+                >
+                  <UserPlus className="size-3.5" />
+                  <span>关联孩子</span>
+                </Button>
+              </div>
             </div>
           ) : null}
 
@@ -1040,6 +1103,8 @@ export function ParentWorkbench({
                         leaveRequestsLoading={loadingSlices.leaveRequests}
                         onLeaveRequestsChanged={handleLeaveRequestsChanged}
                         onRefreshChildHub={handleRefreshHub}
+                        sharedAckedNoticeIds={activeSharedAckedNoticeIds}
+                        onMarkAckedNoticeIds={handleMarkAckedNoticeIds}
                         notificationFocus={notificationFocus}
                         onClearNotificationFocus={onClearNotificationFocus}
                       />
@@ -1095,6 +1160,8 @@ export function ParentWorkbench({
                       onRetryHub={handleRetryHub}
                       onNavigateTab={handleNavigateTab}
                       onRefreshChildHub={handleRefreshHub}
+                      sharedAckedNoticeIds={activeSharedAckedNoticeIds}
+                      onMarkAckedNoticeIds={handleMarkAckedNoticeIds}
                       notificationFocus={notificationFocus}
                       onClearNotificationFocus={onClearNotificationFocus}
                     />
@@ -1111,6 +1178,17 @@ export function ParentWorkbench({
         open={linkDialogOpen}
         onOpenChange={setLinkDialogOpen}
         onLinked={handleRefreshAll}
+      />
+
+      {/* 管理亲子关系与解绑弹窗 */}
+      <ManageChildRelationshipDialog
+        open={Boolean(manageChildTarget)}
+        onOpenChange={(open) => {
+          if (!open) setManageChildTarget(null);
+        }}
+        child={manageChildTarget}
+        onUpdated={handleRefreshAll}
+        onUnlinked={handleChildUnlinked}
       />
     </div>
   );

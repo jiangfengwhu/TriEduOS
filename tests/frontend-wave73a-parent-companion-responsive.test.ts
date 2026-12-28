@@ -804,11 +804,13 @@ describe("Wave 73A: 家长端周报首屏瘦身、中文化回退、响应式容
       }),
     );
 
-    expect(html).toContain('data-testid="weekly-report-mobile-utility-strip"');
+    expect(html).toContain('data-testid="weekly-report-auto-settings-trigger"');
     expect(html).toContain("自动周报：");
-    expect(html).toContain("错题巩固卷");
-    expect(html).toContain("hidden sm:flex");
-    expect(html).toContain("order-last");
+    expect(html).toContain('data-testid="weekly-report-generate-btn"');
+    expect(html).toContain("生成本周周报");
+    expect(html).toContain('data-testid="parent-ai-weekly-draft-btn"');
+    expect(html).toContain("微调编辑");
+    expect(html).not.toContain('data-testid="parent-mistake-worksheet-card"');
     expect(html).toContain("2026-12-17 ~ 2026-12-23");
     expect(html).not.toContain("2026-12-17 至 2026-12-23");
     expect(html).not.toContain("Automatic Weekly Growth Report");

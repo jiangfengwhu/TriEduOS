@@ -147,7 +147,9 @@ describe("Wave 70B：统一路由白名单、旧链别名兼容与移动端侧�
       expect(resolveNotificationNavigation("parent", "communication").tab).toBe("messages");
       expect(resolveNotificationNavigation("parent", "messages").tab).toBe("messages");
 
-      // Parent textbooks is default-on (Wave 72D) and remains feature-flag gated when explicitly disabled
+      // Parent textbooks defaults to off (4-tab convergence) and remains feature-flag gated when explicitly enabled
+      expect(normalizeTabForRole("parent", "textbooks")).toBe("overview");
+      setFeatureFlagOverrides({ enableParentTextbooksNav: true });
       expect(normalizeTabForRole("parent", "textbooks")).toBe("textbooks");
       setFeatureFlagOverrides({ enableParentTextbooksNav: false });
       expect(normalizeTabForRole("parent", "textbooks")).toBe("overview");
