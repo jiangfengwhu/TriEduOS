@@ -5,6 +5,7 @@ import {
   BookPlus,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Download,
   FileText,
   FolderOpen,
@@ -18,6 +19,7 @@ import {
   Trash2,
   Unlink,
   Users,
+  X,
 } from "lucide-react";
 import {
   buildLessonPlanPrintModel,
@@ -25,10 +27,13 @@ import {
   type LessonPlanPrintSource,
 } from "@/lib/lesson-plan-document";
 import type {
+  AssignmentQuestion,
   ClassMistakesAnalyticsResponse,
   ClassTextbookBindingItem,
   DocumentChunkItem,
   LessonPlanItem,
+  LessonPlanToAssignmentDraft,
+  RemediationLessonContext,
   SchoolClassSummary,
   TextbookChapterNode,
   TextbookSummary,
@@ -59,6 +64,17 @@ import {
 import { CustomTextbookWizardDialog } from "@/features/shared/CustomTextbookWizardDialog";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
 import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
+import { formatRemediationAdditionalContext } from "@/lib/remediation-context";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -108,9 +124,59 @@ export interface TeacherLessonPrepViewProps {
   onSelectClassId: (classId: string) => void;
   currentUserId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
+  onCreateAssignmentFromPlan?: (draft: LessonPlanToAssignmentDraft) => void;
+  pendingRemediationContext?: RemediationLessonContext | null;
+  onClearPendingRemediationContext?: () => void;
   onRefreshWorkspace?: () => void;
   initialLibraryTab?: "plans" | "textbook" | null;
   onClearInitialLibraryTab?: () => void;
+}
+
+export function buildLessonPlanToAssignmentDraft(input: {
+  activePlanId?: string | null;
+  topic: string;
+  subject: string;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  keyPointsText: string;
+  tierContent: { foundation: string; advanced: string; challenge: string };
+  targetClassId?: string;
+}): LessonPlanToAssignmentDraft {
+  const knowledgePoints = input.keyPointsText
+    .split(/[、,，\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const layers: Array<{ label: string; prompt: string; points: number }> = [
+    { label: "基础层", prompt: input.tierContent.foundation.trim(), points: 30 },
+    { label: "进阶层", prompt: input.tierContent.advanced.trim(), points: 35 },
+    { label: "挑战层", prompt: input.tierContent.challenge.trim(), points: 35 },
+  ];
+  const questions: AssignmentQuestion[] = layers
+    .filter((l) => l.prompt.length > 0)
+    .map((l, idx) => ({
+      id: `q_lp_${idx + 1}`,
+      type: "short-answer",
+      prompt: `【${l.label}】${l.prompt}`,
+      points: l.points,
+    }));
+
+  const safeTopic = input.topic.trim() || "课堂分层练习";
+  return {
+    sourceLessonPlanId: input.activePlanId || undefined,
+    titleZh: `${safeTopic} · 课后分层作业`,
+    titleEn: `${safeTopic} Practice`,
+    descriptionZh:
+      knowledgePoints.length > 0
+        ? `围绕本课重点（${knowledgePoints.join("、")}）布置的分层巩固作业，请按自身层级完成并写出关键推导步骤。`
+        : `围绕《${safeTopic}》教案生成的课后分层巩固作业。`,
+    subject: input.subject.trim() || undefined,
+    textbookId: input.textbookId || null,
+    chapterId: input.chapterId || null,
+    knowledgePoints,
+    questions,
+    layerFilter: "all",
+    targetClassId: input.targetClassId || undefined,
+  };
 }
 
 type TierKey = "general" | "foundation" | "advanced" | "challenge";
@@ -175,6 +241,10 @@ function areLessonPrepAssistantContextsEqual(
 export function TeacherLessonPrepView({
   classes,
   selectedClassId,
+  onNavigateTab,
+  onCreateAssignmentFromPlan,
+  pendingRemediationContext,
+  onClearPendingRemediationContext,
   initialLibraryTab,
   onClearInitialLibraryTab,
 }: TeacherLessonPrepViewProps) {
@@ -258,6 +328,78 @@ export function TeacherLessonPrepView({
   const [generatingAI, setGeneratingAI] = useState(false);
   const [printTimestamp, setPrintTimestamp] = useState("");
   const [isPrintMounted, setIsPrintMounted] = useState(false);
+  const [remediationNotes, setRemediationNotes] = useState("");
+  const [remediationSourceLabel, setRemediationSourceLabel] = useState("");
+  const [pendingOverwriteRemediation, setPendingOverwriteRemediation] =
+    useState<RemediationLessonContext | null>(null);
+  const hasUserEditedRef = useRef(false);
+
+  const applyRemediationContext = useCallback(
+    (ctx: RemediationLessonContext) => {
+      setActivePlanIdSync(null);
+      if (ctx.topic?.trim()) {
+        setTopic(ctx.topic.trim());
+      }
+      if (ctx.subject?.trim()) {
+        setSubject(ctx.subject.trim());
+      }
+      if (ctx.knowledgePoints && ctx.knowledgePoints.length > 0) {
+        setKeyPointsText(ctx.knowledgePoints.join("、"));
+      }
+      if (ctx.textbookId !== undefined) {
+        setSelectedTextbookId(ctx.textbookId || "");
+      }
+      if (ctx.chapterId !== undefined) {
+        setSelectedChapterId(ctx.chapterId || "");
+      }
+      const formatted = formatRemediationAdditionalContext(ctx, "zh-CN");
+      setRemediationNotes(formatted);
+      setRemediationSourceLabel(ctx.sourceLabel || ctx.topic || "学情补救上下文");
+      hasUserEditedRef.current = false;
+      toast.success(`已注入补救备课上下文：《${ctx.topic}》`);
+    },
+    [setActivePlanIdSync],
+  );
+
+  useEffect(() => {
+    if (!pendingRemediationContext) return;
+    if (hasUserEditedRef.current) {
+      setPendingOverwriteRemediation(pendingRemediationContext);
+    } else {
+      applyRemediationContext(pendingRemediationContext);
+    }
+    onClearPendingRemediationContext?.();
+  }, [applyRemediationContext, onClearPendingRemediationContext, pendingRemediationContext]);
+
+  const handleConvertPlanToAssignment = useCallback(() => {
+    const draft = buildLessonPlanToAssignmentDraft({
+      activePlanId,
+      topic,
+      subject,
+      textbookId: selectedTextbookId || null,
+      chapterId: selectedChapterId || null,
+      keyPointsText,
+      tierContent,
+      targetClassId: activeClass?.id,
+    });
+    if (onCreateAssignmentFromPlan) {
+      onCreateAssignmentFromPlan(draft);
+      toast.success("已携带教材章节与分层练习跳转至作业布置草稿");
+    } else {
+      onNavigateTab?.("assignments");
+    }
+  }, [
+    activeClass?.id,
+    activePlanId,
+    keyPointsText,
+    onCreateAssignmentFromPlan,
+    onNavigateTab,
+    selectedChapterId,
+    selectedTextbookId,
+    subject,
+    tierContent,
+    topic,
+  ]);
 
   const lessonPrepAssistantContext = useMemo<AssistantContextPatch>(
     () => ({
@@ -392,6 +534,8 @@ export function TeacherLessonPrepView({
         prev.challenge,
     }));
     setSelectedTextbookId(plan.textbookId || "");
+    setSelectedChapterId(plan.chapterId || "");
+    hasUserEditedRef.current = false;
     setLibraryOpen(false);
     toast.success(`已载入教案《${plan.topic}》`);
   };
@@ -434,16 +578,19 @@ export function TeacherLessonPrepView({
         ],
         notes: tierContent.general,
         textbookId: selectedTextbookId || null,
+        chapterId: selectedChapterId || null,
       };
 
       if (activePlanId) {
         const res = await updateLessonPlan(activePlanId, payload);
         setPlans((prev) => prev.map((p) => (p.id === activePlanId ? res.lessonPlan : p)));
+        hasUserEditedRef.current = false;
         toast.success("已更新活页教案");
       } else {
         const res = await createLessonPlan(payload);
         setActivePlanIdSync(res.lessonPlan.id);
         setPlans((prev) => [res.lessonPlan, ...prev]);
+        hasUserEditedRef.current = false;
         toast.success("已新建并保存活页教案");
       }
     } catch (err) {
@@ -469,6 +616,8 @@ export function TeacherLessonPrepView({
         topic: topic.trim(),
         durationMinutes: Math.max(15, Number(duration) || 45),
         textbookId: selectedTextbookId || null,
+        chapterId: selectedChapterId || null,
+        ...(remediationNotes.trim() ? { additionalContext: remediationNotes.trim() } : {}),
       });
       const plan = res.draft;
       setObjectivesText((plan.objectives ?? []).join("\n"));
@@ -978,11 +1127,62 @@ export function TeacherLessonPrepView({
           <Printer className="size-4" />
           <span>打印讲义 / PDF</span>
         </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          data-testid="lesson-prep-to-assignment-btn"
+          onClick={handleConvertPlanToAssignment}
+        >
+          <ClipboardCheck className="size-4" />
+          <span>一键转为结构化作业</span>
+        </Button>
         <Button type="button" size="sm" disabled={saving} onClick={() => void handleSavePlan()}>
           <Save className="size-4" />
           <span>{saving ? "保存中..." : "保存活页"}</span>
         </Button>
       </div>
+
+      {remediationNotes.trim().length > 0 ? (
+        <Paper
+          stock="slip"
+          edge="cut"
+          tilt={false}
+          seed="lesson-prep-remediation-banner"
+          data-testid="lesson-prep-remediation-context"
+          className="space-y-2 border border-marker/40 bg-marker/10 p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="size-4 text-ink-you" />
+              <span className="font-hand text-sm font-bold text-ink">
+                已注入学情补救备课上下文：{remediationSourceLabel}
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs text-ink-muted"
+              onClick={() => {
+                setRemediationNotes("");
+                setRemediationSourceLabel("");
+              }}
+            >
+              <X className="size-3.5" />
+              <span>清除上下文</span>
+            </Button>
+          </div>
+          <Textarea
+            rows={4}
+            value={remediationNotes}
+            onChange={(e) => setRemediationNotes(e.target.value)}
+            data-testid="lesson-prep-remediation-notes-input"
+            className="bg-paper/80 text-xs leading-relaxed"
+            placeholder="AI 备课补充上下文（将随「AI 生成教案」一并提交，保留完整题干与干扰项错因）"
+          />
+        </Paper>
+      ) : null}
 
       {/* 主画布：左 8 栏 3 孔活页教案纸 + 右 4 栏暖黄学情依据便签 */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -1044,7 +1244,10 @@ export function TeacherLessonPrepView({
                   <Input
                     id="lp-topic"
                     value={topic}
-                    onChange={(e) => setTopic(e.target.value)}
+                    onChange={(e) => {
+                      hasUserEditedRef.current = true;
+                      setTopic(e.target.value);
+                    }}
                     placeholder="输入本节课课题..."
                     className="mt-1"
                   />
@@ -1690,6 +1893,38 @@ export function TeacherLessonPrepView({
         defaultClassId={activeClass?.id}
         onCreated={handleCustomTextbookCreated}
       />
+
+      {/* 补救备课上下文覆盖未保存编辑确认框 */}
+      <AlertDialog
+        open={Boolean(pendingOverwriteRemediation)}
+        onOpenChange={(open) => {
+          if (!open) setPendingOverwriteRemediation(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>覆盖当前未保存的备课内容？</AlertDialogTitle>
+            <AlertDialogDescription>
+              检测到当前活页教案有未保存的编辑内容。确认后将注入补救备课上下文
+              {pendingOverwriteRemediation?.topic ? `《${pendingOverwriteRemediation.topic}》` : ""}
+              并替换当前课题与教材章节。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>保留当前内容</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (pendingOverwriteRemediation) {
+                  applyRemediationContext(pendingOverwriteRemediation);
+                  setPendingOverwriteRemediation(null);
+                }
+              }}
+            >
+              确认注入补救上下文
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       </div>
 
       {/* 专属打印讲义视图：仅在打印按钮或 beforeprint 触发时按需挂载，afterprint 后释放 */}

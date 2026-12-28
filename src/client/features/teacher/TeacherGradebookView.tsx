@@ -1,17 +1,35 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, FilePenLine, Loader2, Send, Upload } from "lucide-react";
+import {
+  AlertTriangle,
+  BookOpen,
+  Download,
+  FilePenLine,
+  Flame,
+  Loader2,
+  Send,
+  SlidersHorizontal,
+  Upload,
+} from "lucide-react";
 import type {
+  AssignmentCategory,
   GradebookResponse,
   GradebookStudentRow,
+  GradebookWeightConfig,
+  GradebookWeightMissingPolicy,
+  GradebookWeakPoint,
+  RemediationLessonContext,
   SchoolClassSummary,
+  ScoreDistributionStats,
   UpsertGradebookCellPayload,
   UpsertGradebookCellResponse,
 } from "@shared/types";
 import {
   commitGradebookCsvImportApi,
   fetchClassGradebook,
+  fetchClassGradebookWeightsApi,
   previewGradebookCsvImportApi,
   releaseAssignmentGrades,
+  updateClassGradebookWeightsApi,
   upsertGradebookCellApi,
 } from "@/api";
 import {
@@ -43,9 +61,25 @@ import {
   IndexCardTitle,
 } from "@/components/ui/index-card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
@@ -59,6 +93,7 @@ import {
 import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
 import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
+import { normalizeRemediationContext } from "@/lib/remediation-context";
 import {
   LooseleafSectionSkeleton,
   useSandboxWriteGuard,
@@ -72,7 +107,62 @@ export interface TeacherGradebookViewProps {
   currentUserId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onOpenGradingCell?: (assignmentId: string, studentId: string, classId?: string) => void;
+  onStartRemediationLesson?: (ctx: RemediationLessonContext) => void;
+  initialAction?: "open-weights" | null;
+  onClearInitialAction?: () => void;
   onRefreshWorkspace?: () => void;
+}
+
+const GRADEBOOK_CATEGORY_META: Array<{ key: AssignmentCategory; label: string }> = [
+  { key: "homework", label: "平时作业" },
+  { key: "quiz", label: "随堂测验" },
+  { key: "midterm", label: "期中考试" },
+  { key: "final", label: "期末考试" },
+  { key: "participation", label: "课堂参与" },
+];
+
+const DEFAULT_GRADEBOOK_WEIGHTS: Record<AssignmentCategory, number> = {
+  homework: 30,
+  quiz: 20,
+  midterm: 20,
+  final: 25,
+  participation: 5,
+};
+
+export function getGradebookHeatmapCellClass(
+  score: number | null | undefined,
+  maxScore: number,
+  enabled: boolean,
+): string {
+  if (!enabled || typeof score !== "number" || maxScore <= 0) return "";
+  const pct = (score / maxScore) * 100;
+  if (pct >= 85) return "bg-green/15";
+  if (pct >= 70) return "bg-ink-you/10";
+  if (pct >= 60) return "bg-marker/20";
+  return "bg-red/15";
+}
+
+export function resolveStudentDisplayScore(
+  student: GradebookStudentRow,
+  assignments: GradebookResponse["assignments"],
+  useWeighted: boolean,
+): { value: number | null; isWeighted: boolean } {
+  if (useWeighted && typeof student.weightedAverageScore === "number") {
+    return { value: student.weightedAverageScore, isWeighted: true };
+  }
+  if (typeof student.averageScore === "number") {
+    return { value: student.averageScore, isWeighted: false };
+  }
+  let sum = 0;
+  let count = 0;
+  for (const asg of assignments) {
+    const score = student.scores[asg.id]?.score;
+    if (typeof score === "number") {
+      sum += score;
+      count += 1;
+    }
+  }
+  return { value: count > 0 ? sum / count : null, isWeighted: false };
 }
 
 export type GradebookCellSnapshot = GradebookStudentRow["scores"][string];
@@ -344,6 +434,7 @@ interface GradebookCellProps {
   assignmentId: string;
   assignmentTitleZh: string;
   cell: GradebookCellSnapshot | undefined;
+  heatmapClassName?: string;
   isSaving: boolean;
   isEditing: boolean;
   activeClassId?: string;
@@ -359,6 +450,7 @@ const GradebookCell = memo(function GradebookCell({
   assignmentId,
   assignmentTitleZh,
   cell,
+  heatmapClassName,
   isSaving,
   isEditing,
   activeClassId,
@@ -388,7 +480,7 @@ const GradebookCell = memo(function GradebookCell({
     <TableCell
       data-cell-key={cellKey}
       data-saving={isSaving ? "true" : undefined}
-      className="text-center tabular-nums"
+      className={`text-center tabular-nums transition-colors ${heatmapClassName ?? ""}`}
     >
       {isEditing ? (
         <Input
@@ -486,6 +578,8 @@ interface GradebookRowProps {
   activeClassId?: string;
   activeEditingAssignmentId: string | null;
   savingAssignmentMap?: Record<string, boolean>;
+  heatmapMode: boolean;
+  useWeightedTotal: boolean;
   onStartEdit: (cellKey: string) => void;
   onCancelEdit: () => void;
   onCommitEdit: (studentId: string, assignmentId: string, raw: string) => Promise<void>;
@@ -498,28 +592,42 @@ const GradebookRow = memo(function GradebookRow({
   activeClassId,
   activeEditingAssignmentId,
   savingAssignmentMap,
+  heatmapMode,
+  useWeightedTotal,
   onStartEdit,
   onCancelEdit,
   onCommitEdit,
   onOpenGradingCell,
 }: GradebookRowProps) {
-  const avg = useMemo(() => {
-    let sum = 0;
-    let count = 0;
-    for (const asg of assignments) {
-      const score = student.scores[asg.id]?.score;
-      if (typeof score === "number") {
-        sum += score;
-        count += 1;
-      }
-    }
-    return count > 0 ? sum / count : null;
-  }, [assignments, student.scores]);
+  const displayScore = useMemo(
+    () => resolveStudentDisplayScore(student, assignments, useWeightedTotal),
+    [assignments, student, useWeightedTotal],
+  );
 
   return (
-    <TableRow>
+    <TableRow data-outlier={student.isOutlier ? "true" : undefined}>
       <TableCell className="sticky left-0 z-10 bg-paper font-hand font-bold text-ink">
-        {student.displayName}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span>{student.displayName}</span>
+          {student.isOutlier ? (
+            <Badge
+              variant="destructive"
+              data-testid={`gradebook-outlier-badge-${student.studentId}`}
+              className="gap-0.5 px-1.5 py-0 text-xs tabular-nums"
+              title={
+                typeof student.zScore === "number"
+                  ? `成绩显著偏离班级均值（Z = ${student.zScore.toFixed(2)}）`
+                  : "成绩显著离群，建议关注"
+              }
+            >
+              <AlertTriangle className="size-2.5" />
+              <span>
+                离群
+                {typeof student.zScore === "number" ? ` Z=${student.zScore.toFixed(1)}` : ""}
+              </span>
+            </Badge>
+          ) : null}
+        </div>
       </TableCell>
       {assignments.map((asg) => (
         <GradebookCell
@@ -529,6 +637,11 @@ const GradebookRow = memo(function GradebookRow({
           assignmentId={asg.id}
           assignmentTitleZh={asg.titleZh}
           cell={student.scores[asg.id]}
+          heatmapClassName={getGradebookHeatmapCellClass(
+            student.scores[asg.id]?.score,
+            asg.maxScore || 100,
+            heatmapMode,
+          )}
           isSaving={Boolean(savingAssignmentMap?.[asg.id])}
           isEditing={activeEditingAssignmentId === asg.id}
           activeClassId={activeClassId}
@@ -538,8 +651,16 @@ const GradebookRow = memo(function GradebookRow({
           onOpenGradingCell={onOpenGradingCell}
         />
       ))}
-      <TableCell className="text-right font-mono font-bold tabular-nums text-ink">
-        {avg !== null ? avg.toFixed(1) : "--"}
+      <TableCell
+        className="text-right font-mono font-bold tabular-nums text-ink"
+        data-testid={`gradebook-total-cell-${student.studentId}`}
+      >
+        <div>{displayScore.value !== null ? displayScore.value.toFixed(1) : "--"}</div>
+        {displayScore.isWeighted && typeof student.equalAverageScore === "number" ? (
+          <div className="text-xs font-normal text-ink-muted">
+            算术 {student.equalAverageScore.toFixed(1)}
+          </div>
+        ) : null}
       </TableCell>
     </TableRow>
   );
@@ -547,17 +668,34 @@ const GradebookRow = memo(function GradebookRow({
 
 interface GradebookDistributionCardProps {
   distributionData: Array<{ band: string; count: number }>;
+  statistics?: ScoreDistributionStats | null;
 }
 
 const GradebookDistributionCard = memo(function GradebookDistributionCard({
   distributionData,
+  statistics,
 }: GradebookDistributionCardProps) {
   return (
     <IndexCard seed="gradebook-dist-card" hole className="h-full">
       <IndexCardHeader>
-        <IndexCardTitle className="font-hand text-lg font-bold text-ink">
-          班级成绩分布纸墨图
-        </IndexCardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <IndexCardTitle className="font-hand text-lg font-bold text-ink">
+            班级成绩分布纸墨图
+          </IndexCardTitle>
+          {statistics && statistics.count > 0 ? (
+            <div
+              className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums"
+              data-testid="gradebook-statistics-summary"
+            >
+              <Badge variant="secondary">均值 {statistics.mean.toFixed(1)}</Badge>
+              <Badge variant="outline">中位数 {statistics.median.toFixed(1)}</Badge>
+              <Badge variant="outline">标准差 {statistics.stdDev.toFixed(1)}</Badge>
+              <Badge variant="outline">
+                区间 {statistics.min.toFixed(0)}~{statistics.max.toFixed(0)}
+              </Badge>
+            </div>
+          ) : null}
+        </div>
       </IndexCardHeader>
       <IndexCardContent>
         <ChartContainer config={CHART_CONFIG} className="h-56 w-full">
@@ -580,6 +718,9 @@ export function TeacherGradebookView({
   classes,
   selectedClassId,
   onOpenGradingCell,
+  onStartRemediationLesson,
+  initialAction,
+  onClearInitialAction,
 }: TeacherGradebookViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -621,6 +762,20 @@ export function TeacherGradebookView({
 
   // Release draft grades AlertDialog
   const [releaseDialogOpen, setReleaseDialogOpen] = useState(false);
+
+  // Heatmap toggle & Weights Configuration Sheet
+  const [heatmapMode, setHeatmapMode] = useState(false);
+  const [weightsSheetOpen, setWeightsSheetOpen] = useState(false);
+  const [loadingWeights, setLoadingWeights] = useState(false);
+  const [savingWeights, setSavingWeights] = useState(false);
+  const [weightInputs, setWeightInputs] = useState<Record<AssignmentCategory, number>>(
+    () => ({ ...DEFAULT_GRADEBOOK_WEIGHTS }),
+  );
+  const [missingCategoryPolicy, setMissingCategoryPolicy] =
+    useState<GradebookWeightMissingPolicy>("normalize");
+  const [dropLowestRules, setDropLowestRules] = useState<Partial<Record<AssignmentCategory, number>>>(
+    {},
+  );
 
   // CSV Import Dialog
   const [csvOpen, setCsvOpen] = useState(false);
@@ -669,6 +824,124 @@ export function TeacherGradebookView({
       void loadGradebook(activeClass.id);
     }
   }, [activeClass?.id, loadGradebook]);
+
+  const applyWeightConfigToForm = useCallback((cfg?: GradebookWeightConfig | null) => {
+    if (!cfg) {
+      setWeightInputs({ ...DEFAULT_GRADEBOOK_WEIGHTS });
+      setMissingCategoryPolicy("normalize");
+      setDropLowestRules({});
+      return;
+    }
+    setWeightInputs({
+      homework: Number(cfg.weights?.homework ?? 0),
+      quiz: Number(cfg.weights?.quiz ?? 0),
+      midterm: Number(cfg.weights?.midterm ?? 0),
+      final: Number(cfg.weights?.final ?? 0),
+      participation: Number(cfg.weights?.participation ?? 0),
+    });
+    setMissingCategoryPolicy(cfg.missingCategoryPolicy || "normalize");
+    setDropLowestRules(cfg.dropLowestRules ? { ...cfg.dropLowestRules } : {});
+  }, []);
+
+  const openWeightsDrawer = useCallback(async () => {
+    setWeightsSheetOpen(true);
+    if (!activeClass?.id) return;
+    if (gradebookRef.current?.weightConfig) {
+      applyWeightConfigToForm(gradebookRef.current.weightConfig);
+    }
+    setLoadingWeights(true);
+    try {
+      const cfg = await fetchClassGradebookWeightsApi(activeClass.id);
+      applyWeightConfigToForm(cfg);
+    } catch {
+      // Fallback to gradebook.weightConfig or default weights
+    } finally {
+      setLoadingWeights(false);
+    }
+  }, [activeClass?.id, applyWeightConfigToForm]);
+
+  useEffect(() => {
+    if (initialAction === "open-weights") {
+      void openWeightsDrawer();
+      onClearInitialAction?.();
+    }
+  }, [initialAction, onClearInitialAction, openWeightsDrawer]);
+
+  const totalWeightPercent = useMemo(
+    () =>
+      GRADEBOOK_CATEGORY_META.reduce(
+        (sum, item) => sum + (Number(weightInputs[item.key]) || 0),
+        0,
+      ),
+    [weightInputs],
+  );
+
+  const handleSaveWeights = useCallback(async () => {
+    if (!activeClass?.id) return;
+    if (!guardWrite("保存成绩册权重配置")) return;
+    if (Math.abs(totalWeightPercent - 100) > 0.01) {
+      toast.error(`各项权重总和需等于 100%（当前为 ${totalWeightPercent.toFixed(1)}%）`);
+      return;
+    }
+    setSavingWeights(true);
+    try {
+      const cleanDropRules: Record<string, number> = {};
+      for (const item of GRADEBOOK_CATEGORY_META) {
+        const val = Number(dropLowestRules[item.key] ?? 0);
+        if (val > 0) cleanDropRules[item.key] = Math.floor(val);
+      }
+      await updateClassGradebookWeightsApi(activeClass.id, {
+        weights: weightInputs,
+        missingCategoryPolicy,
+        dropLowestRules: cleanDropRules,
+      });
+      toast.success("已保存加权总评权重配置，成绩册总评已实时刷新");
+      setWeightsSheetOpen(false);
+      await loadGradebook(activeClass.id, { silent: true });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "保存权重配置失败");
+    } finally {
+      setSavingWeights(false);
+    }
+  }, [
+    activeClass?.id,
+    dropLowestRules,
+    guardWrite,
+    loadGradebook,
+    missingCategoryPolicy,
+    totalWeightPercent,
+    weightInputs,
+  ]);
+
+  const handleStartWeakPointRemediation = useCallback(
+    (wp: GradebookWeakPoint) => {
+      if (!onStartRemediationLesson) return;
+      const ctx = normalizeRemediationContext(
+        {
+          topic: `${wp.titleZh} 针对性补救与讲评`,
+          classId: activeClass?.id,
+          subject: activeClass?.subject,
+          textbookId: wp.textbookId ?? null,
+          chapterId: wp.chapterId ?? null,
+          sourceAssignmentId: wp.assignmentId,
+          sourceLabel: `教务成绩册薄弱项：${wp.titleZh}（班均 ${Math.round(wp.averagePercent)}%）`,
+          knowledgePoints: wp.knowledgeGaps ?? [],
+          frequentMistakes: (wp.knowledgeGaps ?? []).map((gap, idx) => ({
+            id: `${wp.assignmentId}-gap-${idx}`,
+            knowledgePoint: gap,
+            prompt: `作业《${wp.titleZh}》中「${gap}」相关题型得分偏低（班级均分 ${Math.round(wp.averagePercent)}%，共 ${wp.belowThresholdCount} 人待强化）`,
+            scoreRate: wp.averagePercent,
+            studentCount: wp.belowThresholdCount,
+          })),
+        },
+        activeClass?.id,
+      );
+      onStartRemediationLesson(ctx);
+    },
+    [activeClass?.id, activeClass?.subject, onStartRemediationLesson],
+  );
+
+  const isWeightedConfigured = Boolean(gradebook?.weightConfig?.configured);
 
   const draftAssignmentIds = useMemo(() => {
     if (!gradebook) return [];
@@ -900,6 +1173,26 @@ export function TeacherGradebookView({
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant={heatmapMode ? "default" : "outline"}
+          data-testid="gradebook-heatmap-toggle"
+          onClick={() => setHeatmapMode((prev) => !prev)}
+        >
+          <Flame className="size-4" />
+          <span>{heatmapMode ? "关闭热力图" : "热力图视图"}</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="gradebook-weights-trigger"
+          onClick={() => void openWeightsDrawer()}
+        >
+          <SlidersHorizontal className="size-4" />
+          <span>权重配置{isWeightedConfigured ? "（已启用）" : ""}</span>
+        </Button>
         <Button type="button" size="sm" variant="outline" onClick={() => setCsvOpen(true)}>
           <Upload className="size-4" />
           <span>CSV 导入</span>
@@ -967,7 +1260,9 @@ export function TeacherGradebookView({
                       </div>
                     </TableHead>
                   ))}
-                  <TableHead className="min-w-24 text-right font-bold">个人均分</TableHead>
+                  <TableHead className="min-w-24 text-right font-bold">
+                    {isWeightedConfigured ? "加权总评" : "个人均分"}
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -983,6 +1278,8 @@ export function TeacherGradebookView({
                         : null
                     }
                     savingAssignmentMap={savingByStudentMap.get(stu.studentId)}
+                    heatmapMode={heatmapMode}
+                    useWeightedTotal={isWeightedConfigured}
                     onStartEdit={handleStartCellEdit}
                     onCancelEdit={handleCancelCellEdit}
                     onCommitEdit={commitCellEdit}
@@ -998,7 +1295,10 @@ export function TeacherGradebookView({
       {/* 成绩分布纸墨图表 + 薄弱知识点分析卡 */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
-          <GradebookDistributionCard distributionData={distributionData} />
+          <GradebookDistributionCard
+            distributionData={distributionData}
+            statistics={gradebook?.statistics}
+          />
         </div>
 
         <div className="lg:col-span-5">
@@ -1015,7 +1315,7 @@ export function TeacherGradebookView({
                     key={wp.assignmentId}
                     className="flex items-center justify-between gap-2 border-b border-line-soft pb-2"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <p className="truncate font-hand text-sm font-bold text-ink">
                         {wp.titleZh}
                       </p>
@@ -1024,12 +1324,27 @@ export function TeacherGradebookView({
                         {wp.knowledgeGaps?.length ? ` · ${wp.knowledgeGaps.slice(0, 2).join("、")}` : ""}
                       </p>
                     </div>
-                    <Tally
-                      count={Math.max(1, Math.min(15, wp.belowThresholdCount ?? 3))}
-                      size="sm"
-                      tone="red"
-                      seed={`wp-${wp.assignmentId}`}
-                    />
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Tally
+                        count={Math.max(1, Math.min(15, wp.belowThresholdCount ?? 3))}
+                        size="sm"
+                        tone="red"
+                        seed={`wp-${wp.assignmentId}`}
+                      />
+                      {onStartRemediationLesson ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid={`gradebook-remediate-${wp.assignmentId}`}
+                          onClick={() => handleStartWeakPointRemediation(wp)}
+                          className="h-7 gap-1 px-2 text-xs"
+                        >
+                          <BookOpen className="size-3" />
+                          <span>补救备课</span>
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
                 ))
               ) : (
@@ -1089,6 +1404,126 @@ export function TeacherGradebookView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* 加权总评权重配置抽屉 */}
+      <Sheet open={weightsSheetOpen} onOpenChange={setWeightsSheetOpen}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-md"
+          data-testid="gradebook-weights-sheet"
+        >
+          <SheetHeader>
+            <SheetTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
+              <SlidersHorizontal className="size-5 text-ink-you" />
+              <span>成绩册加权总评配置</span>
+            </SheetTitle>
+            <SheetDescription>
+              按作业、测验、期中、期末与课堂参与设置权重（总和须为 100%），保存后立即重新计算学生加权总评。
+            </SheetDescription>
+          </SheetHeader>
+
+          {loadingWeights ? (
+            <div className="flex items-center justify-center gap-2 py-8 text-sm text-ink-muted">
+              <Loader2 className="size-4 animate-spin" />
+              <span>正在读取班级权重配置...</span>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="space-y-3">
+                {GRADEBOOK_CATEGORY_META.map((cat) => (
+                  <div
+                    key={cat.key}
+                    className="grid grid-cols-12 items-center gap-2 rounded-sm border border-line-soft bg-paper-soft/60 p-2.5"
+                  >
+                    <Label htmlFor={`weight-${cat.key}`} className="col-span-4 text-xs font-bold text-ink">
+                      {cat.label}
+                    </Label>
+                    <div className="col-span-4 flex items-center gap-1">
+                      <Input
+                        id={`weight-${cat.key}`}
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={5}
+                        data-testid={`gradebook-weight-input-${cat.key}`}
+                        value={weightInputs[cat.key]}
+                        onChange={(e) =>
+                          setWeightInputs((prev) => ({
+                            ...prev,
+                            [cat.key]: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                          }))
+                        }
+                        className="h-8 text-right font-mono text-xs tabular-nums"
+                      />
+                      <span className="text-xs text-ink-muted">%</span>
+                    </div>
+                    <div className="col-span-4 flex items-center justify-end gap-1">
+                      <span className="text-xs text-ink-muted">去最低</span>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={5}
+                        value={dropLowestRules[cat.key] ?? 0}
+                        onChange={(e) =>
+                          setDropLowestRules((prev) => ({
+                            ...prev,
+                            [cat.key]: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
+                          }))
+                        }
+                        className="h-8 w-14 text-right font-mono text-xs tabular-nums"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between rounded-sm border border-line-soft px-3 py-2 text-xs">
+                <span className="font-bold text-ink">当前权重总和</span>
+                <Badge
+                  variant={Math.abs(totalWeightPercent - 100) <= 0.01 ? "secondary" : "destructive"}
+                  className="tabular-nums"
+                >
+                  {totalWeightPercent.toFixed(1)}%
+                </Badge>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs font-bold text-ink">缺失分类成绩策略</Label>
+                <Select
+                  value={missingCategoryPolicy}
+                  onValueChange={(v) => setMissingCategoryPolicy(v as GradebookWeightMissingPolicy)}
+                >
+                  <SelectTrigger data-testid="gradebook-weight-policy-select">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="normalize">按已有分类等比例归一化（推荐）</SelectItem>
+                    <SelectItem value="zero">缺失分类按 0 分计入总评</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          )}
+
+          <SheetFooter className="mt-auto pt-4">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setWeightsSheetOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              disabled={savingWeights || loadingWeights}
+              data-testid="gradebook-weights-save-btn"
+              onClick={() => void handleSaveWeights()}
+            >
+              {savingWeights ? "保存中..." : "保存权重并刷新总评"}
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }

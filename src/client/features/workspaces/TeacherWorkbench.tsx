@@ -12,8 +12,14 @@ import {
   Sparkles,
   UserSearch,
 } from "lucide-react";
-import type { ClassStudentSummary, WorkspaceDashboardResponse } from "@shared/types";
+import type {
+  ClassStudentSummary,
+  LessonPlanToAssignmentDraft,
+  RemediationLessonContext,
+  WorkspaceDashboardResponse,
+} from "@shared/types";
 import { listClassStudents } from "@/api";
+import { normalizeRemediationContext } from "@/lib/remediation-context";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { Reveal } from "@/components/ui/reveal";
@@ -91,6 +97,7 @@ export interface TeacherPrefillRouteResolution {
   classId?: string;
   assignmentId?: string;
   assignmentsAction?: "create-assignment";
+  gradebookAction?: "open-weights";
   timetableAction?: "open-slot" | "view-leaves";
   lessonPrepAction?: "open-textbooks";
   handoverOverrideId?: string;
@@ -153,7 +160,7 @@ export function resolveTeacherPrefillRoute(
 
   switch (rawFormKey) {
     case "gradebook_weights":
-      return { tab: "gradebook", classId, formKey: rawFormKey };
+      return { tab: "gradebook", classId, gradebookAction: "open-weights", formKey: rawFormKey };
     case "question_bank_collect":
     case "comment_template":
       return { tab: "assignments", classId, assignmentId, formKey: rawFormKey };
@@ -253,6 +260,12 @@ export function TeacherWorkbench({
   const [pendingLessonPrepAction, setPendingLessonPrepAction] = useState<"open-textbooks" | null>(
     null,
   );
+  const [pendingGradebookAction, setPendingGradebookAction] = useState<"open-weights" | null>(null);
+  const [pendingAssignmentDraft, setPendingAssignmentDraft] =
+    useState<LessonPlanToAssignmentDraft | null>(null);
+  const [pendingRemediationContext, setPendingRemediationContext] =
+    useState<RemediationLessonContext | null>(null);
+  const [pendingMessageStudentId, setPendingMessageStudentId] = useState<string | null>(null);
   const [pendingHandoverOverrideId, setPendingHandoverOverrideId] = useState<string | null>(null);
   const [pendingClassesAction, setPendingClassesAction] = useState<"create-study-group" | null>(null);
   const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
@@ -365,6 +378,40 @@ export function TeacherWorkbench({
     }
   }, [gradingReturnTab, onSelectTab]);
 
+  const handleDeliverAssignmentDraft = useCallback(
+    (draft: LessonPlanToAssignmentDraft) => {
+      if (draft.targetClassId) {
+        setSelectedClassId(draft.targetClassId);
+      }
+      setPendingAssignmentDraft(draft);
+      onSelectTab("assignments");
+    },
+    [onSelectTab],
+  );
+
+  const handleDeliverRemediationContext = useCallback(
+    (ctx: RemediationLessonContext) => {
+      const normalized = normalizeRemediationContext(ctx);
+      if (normalized.classId) {
+        setSelectedClassId(normalized.classId);
+      }
+      setPendingRemediationContext(normalized);
+      onSelectTab("lesson-prep");
+    },
+    [onSelectTab],
+  );
+
+  const handleOpenDirectMessageForStudent = useCallback(
+    (studentId: string, classId?: string) => {
+      if (classId) {
+        setSelectedClassId(classId);
+      }
+      setPendingMessageStudentId(studentId);
+      onSelectTab("messages");
+    },
+    [onSelectTab],
+  );
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleTeacherWorkspaceEvent = (evt: Event) => {
@@ -383,6 +430,9 @@ export function TeacherWorkbench({
       }
       if (resolved.assignmentsAction) {
         setPendingAssignmentsAction(resolved.assignmentsAction);
+      }
+      if (resolved.gradebookAction) {
+        setPendingGradebookAction(resolved.gradebookAction);
       }
       if (resolved.timetableAction) {
         setPendingTimetableAction(resolved.timetableAction);
@@ -700,6 +750,8 @@ export function TeacherWorkbench({
               setPendingClassesAction(null);
               setPendingStudentSearch(null);
             }}
+            onCreateTargetedAssignment={handleDeliverAssignmentDraft}
+            onMessageStudent={handleOpenDirectMessageForStudent}
           />
         ) : activeTab === "lesson-prep" ? (
           <TeacherLessonPrepView
@@ -711,6 +763,9 @@ export function TeacherWorkbench({
             onRefreshWorkspace={onRefreshWorkspace}
             initialLibraryTab={pendingLessonPrepAction === "open-textbooks" ? "textbook" : null}
             onClearInitialLibraryTab={() => setPendingLessonPrepAction(null)}
+            onCreateAssignmentFromPlan={handleDeliverAssignmentDraft}
+            pendingRemediationContext={pendingRemediationContext}
+            onClearPendingRemediationContext={() => setPendingRemediationContext(null)}
           />
         ) : activeTab === "assignments" ? (
           <TeacherAssignmentsView
@@ -732,6 +787,9 @@ export function TeacherWorkbench({
             }}
             initialAction={pendingAssignmentsAction}
             onClearInitialAction={() => setPendingAssignmentsAction(null)}
+            pendingAssignmentDraft={pendingAssignmentDraft}
+            onClearPendingAssignmentDraft={() => setPendingAssignmentDraft(null)}
+            onStartRemediationLesson={handleDeliverRemediationContext}
           />
         ) : activeTab === "gradebook" ? (
           <TeacherGradebookView
@@ -742,6 +800,9 @@ export function TeacherWorkbench({
             onNavigateTab={handleNavigateTab}
             onOpenGradingCell={handleOpenGradingCellFromGradebook}
             onRefreshWorkspace={onRefreshWorkspace}
+            initialAction={pendingGradebookAction}
+            onClearInitialAction={() => setPendingGradebookAction(null)}
+            onStartRemediationLesson={handleDeliverRemediationContext}
           />
         ) : activeTab === "timetable" ? (
           <TeacherAttendanceTimetableView
@@ -766,6 +827,8 @@ export function TeacherWorkbench({
             onSelectClassId={setSelectedClassId}
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
+            initialStudentId={pendingMessageStudentId}
+            onClearInitialStudentId={() => setPendingMessageStudentId(null)}
           />
         ) : activeTab === "system" && isAdmin ? (
           <TeacherSystemSettingsView
