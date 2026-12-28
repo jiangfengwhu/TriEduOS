@@ -618,3 +618,190 @@ func TestStreamRetryBoundary_PreOutputRetryAndPostOutputForbidWithCircuitAccount
 		}
 	})
 }
+
+type stubToolStreamAdapter struct {
+	id         ProviderID
+	chatFn     func(ctx context.Context, req ChatRequest) (InvocationResult, error)
+	streamFn   func(ctx context.Context, req ChatRequest, onDelta DeltaCallback) (InvocationResult, error)
+	configured bool
+}
+
+func (a *stubToolStreamAdapter) ID() ProviderID         { return a.id }
+func (a *stubToolStreamAdapter) Name() string           { return string(a.id) }
+func (a *stubToolStreamAdapter) Mode() string           { return "stub" }
+func (a *stubToolStreamAdapter) DefaultModel() string   { return "stub-model" }
+func (a *stubToolStreamAdapter) IsConfigured() bool     { return a.configured }
+func (a *stubToolStreamAdapter) IsConfiguredForRequest(_, _ string) bool { return a.configured }
+func (a *stubToolStreamAdapter) GetStatus(isDefault bool) ProviderStatus {
+	return ProviderStatus{ID: a.id, Configured: a.configured, IsDefault: isDefault}
+}
+func (a *stubToolStreamAdapter) Capabilities() ProviderCapabilities {
+	return ProviderCapabilities{
+		Streaming:        true,
+		ToolCalling:      true,
+		MaxContextTokens: 8192,
+	}
+}
+func (a *stubToolStreamAdapter) Chat(ctx context.Context, req ChatRequest) (InvocationResult, error) {
+	if a.chatFn != nil {
+		return a.chatFn(ctx, req)
+	}
+	return InvocationResult{}, errors.New("not implemented")
+}
+func (a *stubToolStreamAdapter) ChatStream(ctx context.Context, req ChatRequest, onDelta DeltaCallback) (InvocationResult, error) {
+	if a.streamFn != nil {
+		return a.streamFn(ctx, req, onDelta)
+	}
+	return InvocationResult{}, errors.New("not implemented")
+}
+
+func TestChatToolStep_StreamTTFTBackfillAndEmptyPartialUsageGuard(t *testing.T) {
+	t.Run("流式成功且上游未返回TTFTMs时自动回填ClientTTFTMs", func(t *testing.T) {
+		reg := NewRegistryWithOptions(config.AIConfig{DefaultProvider: "openai"}, http.DefaultClient, RegistryOptions{
+			RetryPolicy: &RetryPolicy{MaxRetries: 0, BaseBackoff: time.Millisecond, MaxBackoff: time.Millisecond},
+		})
+		reg.providers[ProviderOpenAI] = &stubToolStreamAdapter{
+			id:         ProviderOpenAI,
+			configured: true,
+			streamFn: func(_ context.Context, _ ChatRequest, onDelta DeltaCallback) (InvocationResult, error) {
+				if onDelta != nil {
+					onDelta("工具流式回答")
+				}
+				return InvocationResult{
+					Model:            "gpt-4o-mini",
+					Reply:            "工具流式回答",
+					PromptTokens:     12,
+					CompletionTokens: 6,
+					TotalTokens:      18,
+					// 刻意留空 TTFTMs/UpstreamTTFTMs/ClientTTFTMs，验证 normalizeStreamTTFT 兜底回填。
+				}, nil
+			},
+		}
+
+		var deltas []string
+		stepResp, usedReact, emittedLive, _, err := reg.chatToolStep(
+			context.Background(),
+			ChatRequest{
+				Provider:      ProviderOpenAI,
+				AllowFallback: new(false),
+				Messages:      []Message{{Role: "user", Content: "请给出提示"}},
+				Tools:         []ToolDefinition{{Name: "lookup", Description: "lookup"}},
+			},
+			1,
+			map[ProviderID]bool{},
+			func(delta string, _ StreamDeltaMeta) {
+				deltas = append(deltas, delta)
+			},
+		)
+		if err != nil {
+			t.Fatalf("chatToolStep 预期成功，实际失败: %v", err)
+		}
+		if usedReact || !emittedLive {
+			t.Fatalf("预期原生实时流式成功，实际 usedReact=%v emittedLive=%v", usedReact, emittedLive)
+		}
+		if strings.Join(deltas, "") != "工具流式回答" {
+			t.Fatalf("流式输出不匹配: %v", deltas)
+		}
+		if stepResp.Usage.ClientTTFTMs <= 0 {
+			t.Fatalf("预期 ClientTTFTMs > 0，实际=%d", stepResp.Usage.ClientTTFTMs)
+		}
+		if stepResp.Usage.TTFTMs != stepResp.Usage.ClientTTFTMs {
+			t.Fatalf("预期 TTFTMs 兜底回填为 ClientTTFTMs(%d)，实际=%d", stepResp.Usage.ClientTTFTMs, stepResp.Usage.TTFTMs)
+		}
+
+		// 验证无 ClientTTFTMs 时也会回退使用 UpstreamTTFTMs。
+		upstreamOnly := normalizeStreamTTFT(InvocationResult{UpstreamTTFTMs: 42}, 0)
+		if upstreamOnly.TTFTMs != 42 {
+			t.Fatalf("预期 TTFTMs 回退为 UpstreamTTFTMs(42)，实际=%d", upstreamOnly.TTFTMs)
+		}
+	})
+
+	t.Run("流式失败且无有效用量指标时不返回空部分用量响应", func(t *testing.T) {
+		reg := NewRegistryWithOptions(config.AIConfig{DefaultProvider: "openai"}, http.DefaultClient, RegistryOptions{
+			RetryPolicy: &RetryPolicy{MaxRetries: 0, BaseBackoff: time.Millisecond, MaxBackoff: time.Millisecond},
+		})
+		reg.providers[ProviderOpenAI] = &stubToolStreamAdapter{
+			id:         ProviderOpenAI,
+			configured: true,
+			streamFn: func(_ context.Context, _ ChatRequest, _ DeltaCallback) (InvocationResult, error) {
+				return InvocationResult{}, errors.New("upstream stream failed before output")
+			},
+		}
+
+		stepResp, _, emittedLive, _, err := reg.chatToolStep(
+			context.Background(),
+			ChatRequest{
+				Provider:      ProviderOpenAI,
+				AllowFallback: new(false),
+				Messages:      []Message{{Role: "user", Content: "请给出提示"}},
+				Tools:         []ToolDefinition{{Name: "lookup", Description: "lookup"}},
+			},
+			1,
+			map[ProviderID]bool{},
+			func(string, StreamDeltaMeta) {},
+		)
+		if err == nil {
+			t.Fatal("预期 chatToolStep 返回错误")
+		}
+		if emittedLive {
+			t.Fatal("预期未输出任何实时文本")
+		}
+		if stepResp.Provider != "" || hasUsageMetrics(stepResp.Usage) {
+			t.Fatalf("无有效用量指标时不应返回空部分用量响应，实际=%+v", stepResp)
+		}
+	})
+
+	t.Run("仅触发部分用量捕获但Usage指标全为零时不返回空部分用量响应", func(t *testing.T) {
+		for _, allowFallback := range []bool{false, true} {
+			name := "allowFallback=false"
+			if allowFallback {
+				name = "allowFallback=true"
+			}
+			t.Run(name, func(t *testing.T) {
+				reg := NewRegistryWithOptions(config.AIConfig{DefaultProvider: "openai"}, http.DefaultClient, RegistryOptions{
+					RetryPolicy:   &RetryPolicy{MaxRetries: 0, BaseBackoff: time.Millisecond, MaxBackoff: time.Millisecond},
+					FallbackOrder: []ProviderID{},
+				})
+				stub := &stubToolStreamAdapter{id: ProviderOpenAI, configured: true}
+				reg.providers[ProviderOpenAI] = stub
+
+				prep := preparedRequest{
+					sessionID:         "sess_empty_usage",
+					requestedProvider: ProviderOpenAI,
+					adapter:           stub,
+					isConfigured:      true,
+					allowFallback:     allowFallback,
+					startedAt:         time.Now(),
+					// Messages 为空且返回空白 Reply，使 hasPartialInvocationUsage 为真但所有 Usage 指标均为 0。
+					normalized: ChatRequest{Provider: ProviderOpenAI},
+				}
+
+				execRes, err := reg.executeWithFailover(context.Background(), failoverConfig{
+					prep:               prep,
+					origReq:            ChatRequest{Provider: ProviderOpenAI},
+					emptyFailureFormat: `AI provider "%s" tool request failed`,
+					invokeCandidate: func(_ failoverCandidate) failoverAttemptResult {
+						return failoverAttemptResult{
+							res:                InvocationResult{Reply: " "},
+							err:                errors.New("stream aborted with zero usage"),
+							enablePartialUsage: true,
+						}
+					},
+				})
+				if err == nil {
+					t.Fatal("预期 executeWithFailover 返回错误")
+				}
+				if execRes.partialUsage.resp.Provider == "" {
+					t.Fatal("测试前置条件未满足：预期已触发 capturePartialUsage")
+				}
+				if hasUsageMetrics(execRes.partialUsage.resp.Usage) {
+					t.Fatalf("测试前置条件未满足：预期 Usage 指标全为零，实际=%+v", execRes.partialUsage.resp.Usage)
+				}
+				if execRes.resp.Provider != "" || hasUsageMetrics(execRes.resp.Usage) {
+					t.Fatalf("无有效用量指标时应返回零值 ChatResponse，实际=%+v", execRes.resp)
+				}
+			})
+		}
+	})
+}
+
