@@ -16,6 +16,11 @@ const (
 	maxCitationLabelRune   = 80
 )
 
+// ResolveCitationTargetTab 根据用户角色与引用实体类型返回合法的 Looseleaf 目标页签。
+func ResolveCitationTargetTab(role, entityType string) string {
+	return resolveCitationTargetTab(role, entityType)
+}
+
 // resolveCitationTargetTab 根据用户角色与引用实体类型返回合法的 Looseleaf 目标页签。
 func resolveCitationTargetTab(role, entityType string) string {
 	r := strings.ToLower(strings.TrimSpace(role))

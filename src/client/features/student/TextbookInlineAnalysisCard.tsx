@@ -22,6 +22,7 @@ import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
+import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { classifyLessonAIError } from "@/lib/lesson-plan-ai";
@@ -485,9 +486,11 @@ export function TextbookInlineAnalysisCard({
             <p className="text-xs font-bold text-ink-muted">
               {analysis.mode === "concept" ? "核心定义" : "核心考点与规律"}
             </p>
-            <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink">
-              {analysis.coreDefinition}
-            </p>
+            <RichMarkdownMath
+              content={analysis.coreDefinition}
+              compact
+              className="text-sm text-ink"
+            />
           </div>
 
           <Separator />
@@ -499,7 +502,9 @@ export function TextbookInlineAnalysisCard({
             </p>
             <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink-soft">
               {analysis.pitfalls.map((pitfall, idx) => (
-                <li key={idx}>{pitfall}</li>
+                <li key={idx}>
+                  <RichMarkdownMath content={pitfall} compact className="text-ink-soft" />
+                </li>
               ))}
             </ul>
           </div>
@@ -507,7 +512,11 @@ export function TextbookInlineAnalysisCard({
           {analysis.exampleHint ? (
             <div className="rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-soft">
               <span className="font-bold text-ink">例题/思维提示：</span>
-              {analysis.exampleHint}
+              <RichMarkdownMath
+                content={analysis.exampleHint}
+                compact
+                className="mt-1 text-ink-soft"
+              />
             </div>
           ) : null}
         </div>

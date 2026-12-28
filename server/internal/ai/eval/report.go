@@ -33,6 +33,10 @@ func FormatMarkdownSummary(report Report) string {
 	b.WriteString("## K12 AI 教学评测门禁报告\n\n")
 	b.WriteString(fmt.Sprintf("- **门禁结果**：%s（状态：`%s`）\n", statusIcon, report.Status))
 	b.WriteString(fmt.Sprintf("- **运行模式**：`%s` | **提供方**：`%s` | **样本集版本**：`%s`\n", report.Mode, report.Provider, report.DatasetVersion))
+	if report.TotalDatasetSamples > 0 {
+		b.WriteString(fmt.Sprintf("- **抽样覆盖**：`%d/%d`（覆盖率 `%.1f%%`，轮换偏移 `offset=%d`）| **耗时**：`%dms`\n",
+			report.TotalSamples, report.TotalDatasetSamples, report.CoverageRate*100, report.SamplingOffset, report.DurationMs))
+	}
 	b.WriteString(fmt.Sprintf("- **总通过率**：`%d/%d`（`%.1f%%`）| **耗时**：`%dms`\n",
 		report.PassedSamples, report.TotalSamples, report.OverallPassRate*100, report.DurationMs))
 	b.WriteString(fmt.Sprintf("- **累计用量**：`%d` tokens（输入 `%d` / 输出 `%d`，LLM 调用 `%d` 次）| **估算费用**：`$%.6f`\n",
@@ -58,7 +62,7 @@ func FormatMarkdownSummary(report Report) string {
 	}
 	b.WriteString("\n")
 
-	b.WriteString("| 评测场景 | 通过数/总数 | 通过率 | 阈值 | 批改平均/最大分差 | 状态 |\n")
+	b.WriteString("| 评测场景 | 通过数/已测(全量) | 通过率 | 阈值 | 批改平均/最大分差 | 状态 |\n")
 	b.WriteString("| :--- | :---: | :---: | :---: | :---: | :---: |\n")
 
 	for _, sc := range report.Scenarios {
@@ -71,9 +75,15 @@ func FormatMarkdownSummary(report Report) string {
 			scIcon = "⚠️ 未覆盖 (SKIPPED_UNCOVERED)"
 		} else if !sc.GatePassed {
 			scIcon = "❌ 失败"
+		} else if sc.StatisticalWarning != "" {
+			scIcon = "✅ 通过（⚠️ 样本不足）"
 		}
-		b.WriteString(fmt.Sprintf("| %s (`%s`) | %d/%d | %.1f%% | %.1f%% | %s | %s |\n",
-			sc.Label, sc.Scenario, sc.Passed, sc.Total, sc.PassRate*100, sc.MinPassRate*100, diffCol, scIcon))
+		avail := sc.AvailableTotal
+		if avail <= 0 {
+			avail = sc.Total
+		}
+		b.WriteString(fmt.Sprintf("| %s (`%s`) | %d/%d (%d) | %.1f%% | %.1f%% | %s | %s |\n",
+			sc.Label, sc.Scenario, sc.Passed, sc.Total, avail, sc.PassRate*100, sc.MinPassRate*100, diffCol, scIcon))
 	}
 
 	if report.Budget.Tripped {

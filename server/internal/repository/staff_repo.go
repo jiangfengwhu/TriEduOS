@@ -1368,10 +1368,6 @@ func (r *StaffRepository) UpdateStaffRole(
 	return oldRole, updated, nil
 }
 
-type rowScanner interface {
-	Scan(dest ...any) error
-}
-
 func scanStaffSummary(s rowScanner) (StaffMemberSummary, error) {
 	var (
 		item             StaffMemberSummary

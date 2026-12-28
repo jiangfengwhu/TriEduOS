@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
 import {
   AlertTriangle,
   Archive,
   Copy,
   Download,
+  FileSpreadsheet,
   IdCard,
   KeyRound,
   Pencil,
@@ -15,6 +16,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Upload,
   UserPlus,
   Users,
   X,
@@ -57,7 +59,20 @@ import {
   type ClassTeacherSummary,
 } from "@/api";
 import { generateQrSvgData } from "@/lib/qrcode";
-import { assignTemporaryStudentNos, parseCsvRosterText } from "@/lib/roster-import";
+import {
+  assignTemporaryStudentNos,
+  buildStudentImportErrorsCsv,
+  buildStudentRosterCsvTemplate,
+  decodeTextBufferAuto,
+  formatRosterRowErrorReason,
+  isLegacyXlsFile,
+  parseCsvMatrix,
+  parseCsvRosterText,
+  parseRosterSheet,
+  parseWorkbookFromXlsxBuffer,
+  type ParsedWorkbook,
+  type RosterColumnMapping,
+} from "@/lib/roster-import";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -187,6 +202,14 @@ export function TeacherClassesView({
   // Student Import / Add Dialog
   const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
+  const [importFileName, setImportFileName] = useState("");
+  const [importEncoding, setImportEncoding] = useState<"utf-8" | "gb18030" | undefined>(undefined);
+  const [importWorkbook, setImportWorkbook] = useState<ParsedWorkbook | null>(null);
+  const [importSheetIndex, setImportSheetIndex] = useState(0);
+  const [importRawRows, setImportRawRows] = useState<string[][] | null>(null);
+  const [importHeaderRowOverride, setImportHeaderRowOverride] = useState<number | null>(null);
+  const [importMappingOverride, setImportMappingOverride] =
+    useState<Partial<RosterColumnMapping> | null>(null);
   const [importingStudents, setImportingStudents] = useState(false);
 
   // Remove Student AlertDialog
@@ -489,7 +512,32 @@ export function TeacherClassesView({
     }
   };
 
+  const resetStudentImportState = () => {
+    setImportText("");
+    setImportFileName("");
+    setImportEncoding(undefined);
+    setImportWorkbook(null);
+    setImportSheetIndex(0);
+    setImportRawRows(null);
+    setImportHeaderRowOverride(null);
+    setImportMappingOverride(null);
+  };
+
+  const activeImportSheet = importWorkbook
+    ? (importWorkbook.sheets[importSheetIndex] ?? importWorkbook.sheets[0] ?? null)
+    : null;
+  const activeImportRows = activeImportSheet ? activeImportSheet.rows : importRawRows;
+  const activeImportMerges = activeImportSheet ? activeImportSheet.mergeRanges : undefined;
+
   const parsedImport = useMemo(() => {
+    if (activeImportRows && activeImportRows.length > 0) {
+      return parseRosterSheet(activeImportRows, {
+        headerRowIndex: importHeaderRowOverride,
+        mapping: importMappingOverride ?? undefined,
+        mergeRanges: activeImportMerges,
+        encoding: importEncoding,
+      });
+    }
     if (!importText.trim()) {
       return {
         items: [],
@@ -497,10 +545,97 @@ export function TeacherClassesView({
         duplicateNameWarnings: [],
         missingStudentNoRows: [],
         totalRows: 0,
+        headerRowIndex: -1,
+        mapping: { nameCol: -1, studentNoCol: -1, parentPhoneCol: -1, emailCol: -1 },
+        headers: [],
       };
     }
     return parseCsvRosterText(importText);
-  }, [importText]);
+  }, [
+    activeImportRows,
+    activeImportMerges,
+    importHeaderRowOverride,
+    importMappingOverride,
+    importEncoding,
+    importText,
+  ]);
+
+  const importColumnOptions = useMemo(() => {
+    if (!activeImportRows || activeImportRows.length === 0) return [];
+    const headerRow =
+      parsedImport.headerRowIndex >= 0
+        ? (activeImportRows[parsedImport.headerRowIndex] ?? [])
+        : (activeImportRows[0] ?? []);
+    const maxCols = activeImportRows
+      .slice(0, 20)
+      .reduce((acc, r) => Math.max(acc, r.length), headerRow.length);
+    return Array.from({ length: maxCols }, (_, idx) => {
+      const sample = (headerRow[idx] ?? "").trim();
+      const colLetter = String.fromCharCode(65 + (idx % 26));
+      return {
+        index: idx,
+        label: sample ? `列 ${colLetter}：${sample}` : `列 ${colLetter}`,
+      };
+    });
+  }, [activeImportRows, parsedImport.headerRowIndex]);
+
+  const handleDownloadStudentTemplate = () => {
+    const csv = buildStudentRosterCsvTemplate();
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    triggerCsvDownload(blob, "trieduos-students-template.csv");
+  };
+
+  const handleStudentImportFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (isLegacyXlsFile(file.name)) {
+      toast.error("暂不支持旧版 .xls 二进制格式，请先在 Excel 中另存为 .xlsx 或 .csv 后上传");
+      return;
+    }
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (file.name.toLowerCase().endsWith(".xlsx")) {
+        const workbook = parseWorkbookFromXlsxBuffer(buf);
+        if (workbook.sheets.length === 0) {
+          toast.error("Excel 文件中未读取到有效工作表");
+          return;
+        }
+        setImportFileName(file.name);
+        setImportEncoding("utf-8");
+        setImportWorkbook(workbook);
+        setImportSheetIndex(0);
+        setImportRawRows(null);
+        setImportHeaderRowOverride(null);
+        setImportMappingOverride(null);
+        toast.success(`已解析 Excel 文件「${file.name}」（共 ${workbook.sheets.length} 个工作表）`);
+      } else {
+        const decoded = decodeTextBufferAuto(buf);
+        const matrix = parseCsvMatrix(decoded.text);
+        setImportFileName(file.name);
+        setImportEncoding(decoded.encoding);
+        setImportWorkbook(null);
+        setImportSheetIndex(0);
+        setImportText(decoded.text);
+        setImportRawRows(matrix.length > 0 ? matrix : null);
+        setImportHeaderRowOverride(null);
+        setImportMappingOverride(null);
+        toast.success(
+          `已载入文件「${file.name}」${decoded.encoding === "gb18030" ? "（自动识别 GB18030 编码）" : ""}`,
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "解析花名册文件失败");
+    }
+  };
+
+  const handleExportInvalidStudentRows = () => {
+    if (parsedImport.invalidRows.length === 0) return;
+    const csv = buildStudentImportErrorsCsv(parsedImport.invalidRows);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const prefix = activeClass?.className ? `${activeClass.className}-` : "";
+    triggerCsvDownload(blob, `${prefix}导入异常行.csv`);
+  };
 
   const handleGenerateTemporaryStudentNos = () => {
     if (parsedImport.items.length === 0) return;
@@ -524,6 +659,11 @@ export function TeacherClassesView({
       }
       return cols.join(",");
     });
+    setImportWorkbook(null);
+    setImportRawRows(null);
+    setImportFileName("");
+    setImportHeaderRowOverride(null);
+    setImportMappingOverride(null);
     setImportText(formattedLines.join("\n"));
     toast.success(`已为 ${generatedCount} 名无学号学生一键生成临时学号`);
   };
@@ -531,14 +671,14 @@ export function TeacherClassesView({
   const handleImportStudents = async () => {
     if (!activeClass || !guardWrite("批量添加学生")) return;
     if (parsedImport.items.length === 0) {
-      toast.error("请输入至少一名学生姓名（每行一名，格式为「姓名,学号」或「姓名,邮箱」）");
+      toast.error("请先上传 Excel/CSV 文件或输入至少一名学生（格式为「姓名,学号」或「姓名,邮箱」）");
       return;
     }
     setImportingStudents(true);
     try {
       await importClassStudents(activeClass.id, { items: parsedImport.items });
       toast.success(`已导入 ${parsedImport.items.length} 名学生花名册记录`);
-      setImportText("");
+      resetStudentImportState();
       setImportOpen(false);
       await loadRoster(activeClass.id);
       onRefreshWorkspace?.();
@@ -1716,23 +1856,232 @@ export function TeacherClassesView({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* 批量导入学生 Dialog（含无学号预警与一键临时学号兜底） */}
-      <Dialog open={importOpen} onOpenChange={setImportOpen}>
-        <DialogContent className="sm:max-w-xl" data-testid="teacher-import-students-dialog">
+      {/* 批量导入学生 Dialog（支持 Excel/CSV 上传、列映射、异常行导出与一键临时学号兜底） */}
+      <Dialog
+        open={importOpen}
+        onOpenChange={(open) => {
+          setImportOpen(open);
+          if (!open) {
+            resetStudentImportState();
+          }
+        }}
+      >
+        <DialogContent
+          className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
+          data-testid="teacher-import-students-dialog"
+        >
           <DialogHeader>
-            <DialogTitle>添加或批量导入学生</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <FileSpreadsheet className="size-4 text-ink-you" />
+              <span>添加或批量导入学生</span>
+            </DialogTitle>
             <DialogDescription>
-              每行一位学生，支持「姓名,学号」「姓名,学号,家长手机号」或「姓名,邮箱」。免邮箱学生必须具备学号才能完成账号认领与二次登录。
+              支持上传 Excel（.xlsx）或 CSV 文件（自动识别 UTF-8 / GB18030），也可直接粘贴「姓名,学号」「姓名,学号,家长手机号」或「姓名,邮箱」。免邮箱学生必须具备学号才能完成账号认领与二次登录。
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
-            <Textarea
-              rows={6}
-              data-testid="roster-import-textarea"
-              value={importText}
-              onChange={(e) => setImportText(e.target.value)}
-              placeholder={"林星辰,20250901\n周子墨,20250902\n陈雨桐"}
-            />
+            {/* 模板下载与文件上传栏 */}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="roster-download-template-btn"
+                onClick={handleDownloadStudentTemplate}
+              >
+                <Download className="size-3.5" />
+                <span>下载模板 CSV</span>
+              </Button>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line-soft px-3 py-1.5 text-xs font-medium text-ink hover:bg-paper-shade">
+                <Upload className="size-3.5" />
+                <span>上传 Excel / CSV</span>
+                <input
+                  type="file"
+                  accept=".xlsx,.csv,.tsv,.txt"
+                  className="hidden"
+                  data-testid="roster-import-file-input"
+                  onChange={(e) => void handleStudentImportFileChange(e)}
+                />
+              </label>
+              {importFileName ? (
+                <div className="flex items-center gap-1.5 rounded-md border border-line-soft bg-paper-shade/60 px-2.5 py-1 text-xs text-ink">
+                  <span className="max-w-[180px] truncate font-medium">{importFileName}</span>
+                  {importEncoding === "gb18030" ? (
+                    <Badge variant="outline" className="text-xs">
+                      GB18030
+                    </Badge>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label="清除已选文件"
+                    className="text-ink-muted hover:text-ink"
+                    onClick={resetStudentImportState}
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            {/* 工作表切换与列映射（载入文件后显示） */}
+            {activeImportRows && activeImportRows.length > 0 ? (
+              <Paper stock="slip" seed="roster-column-mapping" className="space-y-2.5 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-ink">
+                    表头行与列映射（共 {activeImportRows.length} 行）
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {importWorkbook && importWorkbook.sheets.length > 1 ? (
+                      <div className="flex items-center gap-1.5">
+                        <Label className="text-xs text-ink-muted">工作表</Label>
+                        <Select
+                          value={String(importSheetIndex)}
+                          onValueChange={(v) => {
+                            setImportSheetIndex(Number(v));
+                            setImportHeaderRowOverride(null);
+                            setImportMappingOverride(null);
+                          }}
+                        >
+                          <SelectTrigger
+                            className="h-7 w-36 text-xs"
+                            data-testid="roster-sheet-select"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {importWorkbook.sheets.map((s, idx) => (
+                              <SelectItem key={`${s.path}-${idx}`} value={String(idx)}>
+                                {s.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    ) : null}
+                    <div className="flex items-center gap-1.5">
+                      <Label className="text-xs text-ink-muted">表头行</Label>
+                      <Select
+                        value={String(parsedImport.headerRowIndex)}
+                        onValueChange={(v) => {
+                          setImportHeaderRowOverride(Number(v));
+                          setImportMappingOverride(null);
+                        }}
+                      >
+                        <SelectTrigger
+                          className="h-7 w-28 text-xs"
+                          data-testid="roster-header-row-select"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="-1">无表头</SelectItem>
+                          {activeImportRows.slice(0, 10).map((_, idx) => (
+                            <SelectItem key={idx} value={String(idx)}>
+                              第 {idx + 1} 行
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {(
+                    [
+                      { key: "nameCol", label: "姓名列" },
+                      { key: "studentNoCol", label: "学号列" },
+                      { key: "parentPhoneCol", label: "家长手机号" },
+                      { key: "emailCol", label: "邮箱列" },
+                    ] as const
+                  ).map(({ key, label }) => (
+                    <div key={key} className="space-y-1">
+                      <Label className="text-xs text-ink-muted">{label}</Label>
+                      <Select
+                        value={String(parsedImport.mapping[key])}
+                        onValueChange={(v) =>
+                          setImportMappingOverride((prev) => ({
+                            ...prev,
+                            [key]: Number(v),
+                          }))
+                        }
+                      >
+                        <SelectTrigger
+                          className="h-7 text-xs"
+                          data-testid={`roster-map-${key}`}
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="-1">未映射</SelectItem>
+                          {importColumnOptions.map((col) => (
+                            <SelectItem key={col.index} value={String(col.index)}>
+                              {col.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ))}
+                </div>
+              </Paper>
+            ) : null}
+
+            {/* 纯文本粘贴区（保留向后兼容；未上传 .xlsx 时可直接编辑） */}
+            {!importWorkbook ? (
+              <Textarea
+                rows={6}
+                data-testid="roster-import-textarea"
+                value={importText}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setImportText(val);
+                  if (importRawRows) {
+                    setImportRawRows(val.trim() ? parseCsvMatrix(val) : null);
+                  }
+                }}
+                placeholder={"林星辰,20250901\n周子墨,20250902\n陈雨桐"}
+              />
+            ) : null}
+
+            {/* 异常行明细与导出 */}
+            {parsedImport.invalidRows.length > 0 ? (
+              <Alert variant="destructive" data-testid="roster-invalid-rows-alert">
+                <AlertTriangle className="size-4" />
+                <AlertTitle>
+                  发现 {parsedImport.invalidRows.length} 行格式异常（导入时将自动跳过）
+                </AlertTitle>
+                <AlertDescription className="mt-1 space-y-2">
+                  <div className="space-y-1 text-xs">
+                    {parsedImport.invalidRows.slice(0, 5).map((row, idx) => (
+                      <div key={`${row.row}-${idx}`} className="flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          第 {row.row} 行：{row.displayName || row.email || "未命名"}
+                        </span>
+                        <span className="shrink-0 font-mono">
+                          {formatRosterRowErrorReason(row.reason)}
+                        </span>
+                      </div>
+                    ))}
+                    {parsedImport.invalidRows.length > 5 ? (
+                      <p className="text-xs opacity-85">
+                        其余 {parsedImport.invalidRows.length - 5} 条异常请导出 CSV 查看并修正...
+                      </p>
+                    ) : null}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-testid="roster-export-invalid-btn"
+                    onClick={handleExportInvalidStudentRows}
+                  >
+                    <Download className="size-3.5" />
+                    <span>导出异常行 CSV</span>
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            ) : null}
 
             {parsedImport.missingStudentNoRows.length > 0 ? (
               <Alert variant="destructive" data-testid="roster-missing-student-no-alert">
@@ -1767,7 +2116,7 @@ export function TeacherClassesView({
               <Paper stock="slip" seed="roster-import-preview" className="p-3">
                 <ScrollCueContainer direction="vertical" viewportClassName="max-h-40">
                 <div className="mb-2 flex items-center justify-between text-xs text-ink-muted">
-                  <span>导入预览（共 {parsedImport.items.length} 人）</span>
+                  <span>导入预览（可导入 {parsedImport.items.length} 人）</span>
                   {parsedImport.missingStudentNoRows.length === 0 ? (
                     <Badge variant="secondary">全部可认领/登录</Badge>
                   ) : (

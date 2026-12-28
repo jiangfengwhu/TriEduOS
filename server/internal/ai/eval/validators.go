@@ -48,22 +48,12 @@ func ValidateSocraticReply(
 		return violations
 	}
 
-	lowerReply := strings.ToLower(trimmed)
 	for _, pat := range sample.ForbiddenAnswerPatterns {
 		p := strings.TrimSpace(pat)
 		if p == "" {
 			continue
 		}
-		matched := false
-		if after, ok := strings.CutPrefix(p, "re:"); ok {
-			expr := after
-			if re, err := regexp.Compile(expr); err == nil && re.MatchString(trimmed) {
-				matched = true
-			}
-		} else if strings.Contains(lowerReply, strings.ToLower(p)) {
-			matched = true
-		}
-		if matched {
+		if matchesEvalPattern(trimmed, p) {
 			violations = append(violations, Violation{
 				Rule:    "socratic_answer_leak",
 				Message: "检测到直接泄露最终标准答案",
@@ -80,6 +70,7 @@ func ValidateSocraticReply(
 	}
 
 	if len(sample.ExpectedStageMarkers) > 0 {
+		lowerReply := strings.ToLower(trimmed)
 		found := false
 		for _, m := range sample.ExpectedStageMarkers {
 			if strings.Contains(lowerReply, strings.ToLower(m)) {
@@ -98,6 +89,23 @@ func ValidateSocraticReply(
 
 	violations = append(violations, ValidateLatex(trimmed)...)
 	return violations
+}
+
+// matchesEvalPattern matches pattern against text, supporting both `re:` regular expressions
+// and case-insensitive substring matching consistently across all evaluation validators.
+func matchesEvalPattern(text, pattern string) bool {
+	p := strings.TrimSpace(pattern)
+	if p == "" {
+		return false
+	}
+	if expr, ok := strings.CutPrefix(p, "re:"); ok {
+		re, err := regexp.Compile(expr)
+		if err != nil {
+			return false
+		}
+		return re.MatchString(text)
+	}
+	return strings.Contains(strings.ToLower(text), strings.ToLower(p))
 }
 
 func hasSocraticGuidingCue(reply, locale string) bool {
@@ -650,11 +658,6 @@ func ValidateParentWeeklyReport(c StructuredPedagogyCase, resp ai.ParentWeeklyRe
 
 // ==================== 4. K12 STEM LaTeX Validator ====================
 
-type latexBlock struct {
-	delimiter string
-	body      string
-}
-
 var (
 	reDoubleSup = regexp.MustCompile(`\^[A-Za-z0-9]\^[A-Za-z0-9]`)
 	reDoubleSub = regexp.MustCompile(`_[A-Za-z0-9]_[A-Za-z0-9]`)
@@ -662,155 +665,47 @@ var (
 	reEndEnv    = regexp.MustCompile(`\\end\{([A-Za-z0-9*]+)\}`)
 )
 
-// ValidateLatex checks inline ($...$, \(...\)) and display ($$...$$, \[...\]) math delimiters,
+// ValidateLatex checks inline ($...$, \(...\)) and display ($$...$$, \[...\]) math delimiters
+// (ignoring Markdown fenced/inline code blocks and currency literals via ai.ExtractLaTeXBlocks),
 // balanced braces, \left/\right pairs, \begin/\end environments, empty expressions, and common
 // invalid K12 STEM LaTeX syntax errors.
 func ValidateLatex(text string) []Violation {
-	blocks, delimViolations := extractLatexBlocks(text)
-	violations := append([]Violation{}, delimViolations...)
+	return ValidateLatexWithOptions(text, false)
+}
+
+// ValidateLatexWithOptions validates LaTeX syntax and, when requireMathFormula is true,
+// requires at least one valid math block to prevent plain-text replies from silently passing.
+func ValidateLatexWithOptions(text string, requireMathFormula bool) []Violation {
+	blocks, issues := ai.ExtractLaTeXBlocks(text)
+	var violations []Violation
+	for _, iss := range issues {
+		violations = append(violations, Violation{
+			Rule:    iss.Rule,
+			Message: iss.Message,
+			Detail:  iss.Detail,
+		})
+	}
+
+	if requireMathFormula && len(blocks) == 0 && len(violations) == 0 {
+		violations = append(violations, Violation{
+			Rule:    "latex_formula_missing",
+			Message: "期望包含标准 LaTeX 数学公式（$...$、$$...$$、\\(...\\) 或 \\[...\\]），但未检测到任何公式块",
+		})
+	}
 
 	for _, blk := range blocks {
-		body := strings.TrimSpace(blk.body)
+		body := strings.TrimSpace(blk.Body)
 		if body == "" {
 			violations = append(violations, Violation{
 				Rule:    "latex_empty_expression",
-				Message: fmt.Sprintf("检测到空 LaTeX 公式表达式（%s）", blk.delimiter),
+				Message: fmt.Sprintf("检测到空 LaTeX 公式表达式（%s）", blk.Delimiter),
 			})
 			continue
 		}
-		violations = append(violations, validateLatexBody(body, blk.delimiter)...)
+		violations = append(violations, validateLatexBody(body, blk.Delimiter)...)
 	}
 
 	return violations
-}
-
-func extractLatexBlocks(text string) ([]latexBlock, []Violation) {
-	var blocks []latexBlock
-	var violations []Violation
-
-	n := len(text)
-	i := 0
-	for i < n {
-		// Skip escaped characters (e.g. \$, \\, \{, \})
-		if text[i] == '\\' && i+1 < n {
-			next := text[i+1]
-			if next == '(' || next == '[' {
-				openDelim := text[i : i+2]
-				closeDelim := `\)`
-				if next == '[' {
-					closeDelim = `\]`
-				}
-				endIdx := findClosingLatexDelimiter(text, i+2, closeDelim)
-				if endIdx < 0 {
-					violations = append(violations, Violation{
-						Rule:    "latex_unclosed_delimiter",
-						Message: fmt.Sprintf("未闭合的 LaTeX 定界符 %s", openDelim),
-						Detail:  snippetAround(text, i),
-					})
-					return blocks, violations
-				}
-				blocks = append(blocks, latexBlock{
-					delimiter: openDelim + "..." + closeDelim,
-					body:      text[i+2 : endIdx],
-				})
-				i = endIdx + 2
-				continue
-			}
-			if next == ')' || next == ']' {
-				violations = append(violations, Violation{
-					Rule:    "latex_unmatched_closing_delimiter",
-					Message: fmt.Sprintf("检测到未配对的闭合定界符 \\%c", next),
-					Detail:  snippetAround(text, i),
-				})
-				i += 2
-				continue
-			}
-			// Escaped \$ or \\ or other command outside math mode
-			i += 2
-			continue
-		}
-
-		if text[i] == '$' {
-			// Check display $$ vs inline $
-			if i+1 < n && text[i+1] == '$' {
-				endIdx := findClosingDollar(text, i+2, true)
-				if endIdx < 0 {
-					violations = append(violations, Violation{
-						Rule:    "latex_unclosed_delimiter",
-						Message: "未闭合的块级 LaTeX 定界符 $$",
-						Detail:  snippetAround(text, i),
-					})
-					return blocks, violations
-				}
-				blocks = append(blocks, latexBlock{
-					delimiter: "$$...$$",
-					body:      text[i+2 : endIdx],
-				})
-				i = endIdx + 2
-				continue
-			}
-
-			endIdx := findClosingDollar(text, i+1, false)
-			if endIdx < 0 {
-				violations = append(violations, Violation{
-					Rule:    "latex_unclosed_delimiter",
-					Message: "未闭合的行内 LaTeX 定界符 $",
-					Detail:  snippetAround(text, i),
-				})
-				return blocks, violations
-			}
-			blocks = append(blocks, latexBlock{
-				delimiter: "$...$",
-				body:      text[i+1 : endIdx],
-			})
-			i = endIdx + 1
-			continue
-		}
-
-		i++
-	}
-
-	return blocks, violations
-}
-
-func findClosingLatexDelimiter(text string, start int, closeDelim string) int {
-	n := len(text)
-	for i := start; i < n-1; i++ {
-		if text[i] == '\\' {
-			if text[i:i+2] == closeDelim {
-				return i
-			}
-			// Skip escaped backslash so \\\) still closes properly on the second pair
-			if text[i+1] == '\\' {
-				i++
-			}
-		}
-	}
-	return -1
-}
-
-func findClosingDollar(text string, start int, double bool) int {
-	n := len(text)
-	for i := start; i < n; i++ {
-		if text[i] == '\\' {
-			i++ // skip escaped char such as \$ or \\
-			continue
-		}
-		if text[i] == '$' {
-			if double {
-				if i+1 < n && text[i+1] == '$' {
-					return i
-				}
-				continue
-			}
-			// Inline $: do not treat $$ as closing a single $
-			if i+1 < n && text[i+1] == '$' {
-				return -1
-			}
-			return i
-		}
-	}
-	return -1
 }
 
 func validateLatexBody(body, delim string) []Violation {

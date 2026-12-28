@@ -16,6 +16,7 @@ import {
   UserMinus,
   UserPlus,
   Users,
+  X,
   XCircle,
 } from "lucide-react";
 import {
@@ -28,6 +29,7 @@ import {
   provisionTeacher,
   reissueTeacherInvite,
   revokeTeacherInvite,
+  triggerCsvDownload,
   updateStaffRole,
   type BatchImportTeachersResult,
   type InviteDeliveryInfo,
@@ -35,6 +37,19 @@ import {
   type StaffStatus,
   type TeacherHandoverPreview,
 } from "@/api";
+import {
+  MAX_TEACHER_CSV_IMPORT_ROWS,
+  buildTeacherCsvFromSheet,
+  buildTeacherImportErrorsCsv,
+  countCsvDataRows,
+  decodeTextBufferAuto,
+  inferTeacherHeaderAndMapping,
+  isLegacyXlsFile,
+  parseWorkbookFromXlsxBuffer,
+  type ParsedWorkbook,
+  type ParsedWorkbookSheet,
+  type TeacherColumnMapping,
+} from "@/lib/roster-import";
 import { useI18n } from "@/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -122,11 +137,24 @@ export function SchoolStaffManagementPanel({
     invite: InviteDeliveryInfo;
   } | null>(null);
 
-  // CSV batch import dialog state
+  // CSV / Excel batch import dialog state
   const [csvOpen, setCsvOpen] = useState(false);
   const [csvText, setCsvText] = useState("");
   const [csvBusy, setCsvBusy] = useState(false);
   const [csvResult, setCsvResult] = useState<BatchImportTeachersResult | null>(null);
+  const [staffFileName, setStaffFileName] = useState("");
+  const [staffEncoding, setStaffEncoding] = useState<"utf-8" | "gb18030" | undefined>(undefined);
+  const [staffWorkbook, setStaffWorkbook] = useState<ParsedWorkbook | null>(null);
+  const [staffSheetIndex, setStaffSheetIndex] = useState(0);
+  const [staffHeaderRowIndex, setStaffHeaderRowIndex] = useState<number>(-1);
+  const [staffMapping, setStaffMapping] = useState<TeacherColumnMapping>({
+    nameCol: -1,
+    emailCol: -1,
+    employeeNoCol: -1,
+    subjectsCol: -1,
+    phoneCol: -1,
+    nameEnCol: -1,
+  });
 
   // Offboard & handover dialog state
   const [offboardTarget, setOffboardTarget] = useState<StaffMemberSummary | null>(null);
@@ -191,28 +219,143 @@ export function SchoolStaffManagementPanel({
   function handleDownloadTemplate() {
     const content = buildTeacherImportCsvTemplate();
     const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "trieduos-teachers-template.csv";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerCsvDownload(blob, "trieduos-teachers-template.csv");
   }
 
-  function handleCsvFileUpload(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setCsvText(reader.result);
-        setCsvResult(null);
-      }
+  const activeStaffSheet = staffWorkbook
+    ? (staffWorkbook.sheets[staffSheetIndex] ?? staffWorkbook.sheets[0] ?? null)
+    : null;
+
+  const staffColumnOptions = useMemo(() => {
+    if (!activeStaffSheet || activeStaffSheet.rows.length === 0) return [];
+    const headerRow =
+      staffHeaderRowIndex >= 0
+        ? (activeStaffSheet.rows[staffHeaderRowIndex] ?? [])
+        : (activeStaffSheet.rows[0] ?? []);
+    const maxCols = activeStaffSheet.rows
+      .slice(0, 20)
+      .reduce((acc, r) => Math.max(acc, r.length), headerRow.length);
+    return Array.from({ length: maxCols }, (_, idx) => {
+      const sample = (headerRow[idx] ?? "").trim();
+      const colLetter = String.fromCharCode(65 + (idx % 26));
+      return {
+        index: idx,
+        label: sample ? `列 ${colLetter}：${sample}` : `列 ${colLetter}`,
+      };
+    });
+  }, [activeStaffSheet, staffHeaderRowIndex]);
+
+  const staffDataRowCount = useMemo(() => countCsvDataRows(csvText), [csvText]);
+  const staffExceedsRowLimit = staffDataRowCount > MAX_TEACHER_CSV_IMPORT_ROWS;
+
+  function resetStaffFileState() {
+    setStaffFileName("");
+    setStaffEncoding(undefined);
+    setStaffWorkbook(null);
+    setStaffSheetIndex(0);
+    setStaffHeaderRowIndex(-1);
+    setStaffMapping({
+      nameCol: -1,
+      emailCol: -1,
+      employeeNoCol: -1,
+      subjectsCol: -1,
+      phoneCol: -1,
+      nameEnCol: -1,
+    });
+  }
+
+  function applyStaffSheetSelection(
+    sheet: ParsedWorkbookSheet,
+    headerRowIdx: number,
+    mapping: TeacherColumnMapping,
+  ) {
+    const { csvText: generated } = buildTeacherCsvFromSheet(sheet.rows, {
+      headerRowIndex: headerRowIdx,
+      mapping,
+    });
+    setCsvText(generated);
+    setCsvResult(null);
+  }
+
+  function handleSelectStaffSheet(nextSheetIdx: number) {
+    if (!staffWorkbook) return;
+    const sheet = staffWorkbook.sheets[nextSheetIdx] ?? staffWorkbook.sheets[0];
+    if (!sheet) return;
+    const inferred = inferTeacherHeaderAndMapping(sheet.rows, sheet.mergeRanges);
+    setStaffSheetIndex(nextSheetIdx);
+    setStaffHeaderRowIndex(inferred.headerRowIndex);
+    setStaffMapping(inferred.mapping);
+    applyStaffSheetSelection(sheet, inferred.headerRowIndex, inferred.mapping);
+  }
+
+  function handleChangeStaffHeaderRow(nextHeaderRowIdx: number) {
+    if (!activeStaffSheet) return;
+    const nextMapping =
+      nextHeaderRowIdx >= 0 && nextHeaderRowIdx < activeStaffSheet.rows.length
+        ? inferTeacherHeaderAndMapping([activeStaffSheet.rows[nextHeaderRowIdx]], []).mapping
+        : staffMapping;
+    setStaffHeaderRowIndex(nextHeaderRowIdx);
+    setStaffMapping(nextMapping);
+    applyStaffSheetSelection(activeStaffSheet, nextHeaderRowIdx, nextMapping);
+  }
+
+  function handleChangeStaffMapping(field: keyof TeacherColumnMapping, colIdx: number) {
+    if (!activeStaffSheet) return;
+    const nextMapping: TeacherColumnMapping = {
+      ...staffMapping,
+      [field]: colIdx,
     };
-    reader.readAsText(file, "utf-8");
+    setStaffMapping(nextMapping);
+    applyStaffSheetSelection(activeStaffSheet, staffHeaderRowIndex, nextMapping);
+  }
+
+  async function handleCsvFileUpload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
     event.target.value = "";
+    if (!file) return;
+    if (isLegacyXlsFile(file.name)) {
+      toast.error("暂不支持旧版 .xls 二进制格式，请先在 Excel 中另存为 .xlsx 或 .csv 后上传");
+      return;
+    }
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (file.name.toLowerCase().endsWith(".xlsx")) {
+        const workbook = parseWorkbookFromXlsxBuffer(buf);
+        const firstSheet = workbook.sheets[0];
+        if (!firstSheet) {
+          toast.error("Excel 文件中未读取到有效工作表");
+          return;
+        }
+        const inferred = inferTeacherHeaderAndMapping(firstSheet.rows, firstSheet.mergeRanges);
+        setStaffWorkbook(workbook);
+        setStaffSheetIndex(0);
+        setStaffFileName(file.name);
+        setStaffEncoding("utf-8");
+        setStaffHeaderRowIndex(inferred.headerRowIndex);
+        setStaffMapping(inferred.mapping);
+        applyStaffSheetSelection(firstSheet, inferred.headerRowIndex, inferred.mapping);
+        toast.success(`已解析 Excel 文件「${file.name}」（共 ${workbook.sheets.length} 个工作表）`);
+      } else {
+        const decoded = decodeTextBufferAuto(buf);
+        resetStaffFileState();
+        setStaffFileName(file.name);
+        setStaffEncoding(decoded.encoding);
+        setCsvText(decoded.text);
+        setCsvResult(null);
+        toast.success(
+          `已载入文件「${file.name}」${decoded.encoding === "gb18030" ? "（自动识别 GB18030 编码）" : ""}`,
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "解析教职工表格文件失败");
+    }
+  }
+
+  function handleExportStaffImportErrors() {
+    if (!csvResult) return;
+    const csv = buildTeacherImportErrorsCsv(csvResult.rows);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    triggerCsvDownload(blob, "trieduos-staff-import-errors.csv");
   }
 
   async function handleProvisionSubmit() {
@@ -777,7 +920,15 @@ export function SchoolStaffManagementPanel({
       </Dialog>
 
       {/* CSV Batch Import Dialog */}
-      <Dialog open={csvOpen} onOpenChange={setCsvOpen}>
+      <Dialog
+        open={csvOpen}
+        onOpenChange={(open) => {
+          setCsvOpen(open);
+          if (!open) {
+            resetStaffFileState();
+          }
+        }}
+      >
         <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 font-hand text-xl">
@@ -785,7 +936,7 @@ export function SchoolStaffManagementPanel({
               <span>{t.staffOnboarding.batchImportBtn}</span>
             </DialogTitle>
             <DialogDescription>
-              下载标准 CSV 模板填写教师姓名、邮箱、工号与学科，支持先预校验再批量开通。
+              支持上传 Excel（.xlsx）或 CSV 文件（自动识别 UTF-8 / GB18030）并调整列映射，也可下载标准 CSV 模板填写后先预校验再批量开通（单批最多 {MAX_TEACHER_CSV_IMPORT_ROWS} 人）。
             </DialogDescription>
           </DialogHeader>
 
@@ -797,18 +948,148 @@ export function SchoolStaffManagementPanel({
               </Button>
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line-soft px-3 py-1.5 text-xs font-medium text-ink hover:bg-paper-shade">
                 <Upload className="size-3.5" />
-                <span>选择 CSV 文件</span>
+                <span>上传 Excel / CSV</span>
                 <input
                   type="file"
-                  accept=".csv,text/csv"
+                  accept=".xlsx,.csv,.tsv,.txt"
                   className="hidden"
-                  onChange={handleCsvFileUpload}
+                  data-testid="staff-import-file-input"
+                  onChange={(e) => void handleCsvFileUpload(e)}
                 />
               </label>
+              {staffFileName ? (
+                <div className="flex items-center gap-1.5 rounded-md border border-line-soft bg-paper-shade/60 px-2.5 py-1 text-xs text-ink">
+                  <span className="max-w-[200px] truncate font-medium">{staffFileName}</span>
+                  {staffEncoding === "gb18030" ? (
+                    <Badge variant="outline" className="text-xs">
+                      GB18030
+                    </Badge>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label="清除已选文件"
+                    className="text-ink-muted hover:text-ink"
+                    onClick={() => {
+                      resetStaffFileState();
+                      setCsvText("");
+                      setCsvResult(null);
+                    }}
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+              ) : null}
             </div>
 
+            {activeStaffSheet ? (
+              <Paper stock="slip" seed="staff-column-mapping" className="space-y-2.5 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-ink">
+                    工作表与列映射（共 {activeStaffSheet.rows.length} 行，已映射 {staffDataRowCount} 条教师记录）
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {staffWorkbook && staffWorkbook.sheets.length > 1 ? (
+                      <div className="flex items-center gap-1.5">
+                        <Label className="text-xs text-ink-muted">工作表</Label>
+                        <Select
+                          value={String(staffSheetIndex)}
+                          onValueChange={(v) => handleSelectStaffSheet(Number(v))}
+                        >
+                          <SelectTrigger
+                            className="h-7 w-36 text-xs"
+                            data-testid="staff-sheet-select"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {staffWorkbook.sheets.map((s, idx) => (
+                              <SelectItem key={`${s.path}-${idx}`} value={String(idx)}>
+                                {s.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    ) : null}
+                    <div className="flex items-center gap-1.5">
+                      <Label className="text-xs text-ink-muted">表头行</Label>
+                      <Select
+                        value={String(staffHeaderRowIndex)}
+                        onValueChange={(v) => handleChangeStaffHeaderRow(Number(v))}
+                      >
+                        <SelectTrigger
+                          className="h-7 w-28 text-xs"
+                          data-testid="staff-header-row-select"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="-1">无表头</SelectItem>
+                          {activeStaffSheet.rows.slice(0, 10).map((_, idx) => (
+                            <SelectItem key={idx} value={String(idx)}>
+                              第 {idx + 1} 行
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {(
+                    [
+                      { key: "nameCol", label: "姓名列 *" },
+                      { key: "emailCol", label: "邮箱列 *" },
+                      { key: "employeeNoCol", label: "工号列" },
+                      { key: "subjectsCol", label: "任教学科列" },
+                      { key: "phoneCol", label: "手机号列" },
+                      { key: "nameEnCol", label: "英文名列" },
+                    ] as const
+                  ).map(({ key, label }) => (
+                    <div key={key} className="space-y-1">
+                      <Label className="text-xs text-ink-muted">{label}</Label>
+                      <Select
+                        value={String(staffMapping[key])}
+                        onValueChange={(v) => handleChangeStaffMapping(key, Number(v))}
+                      >
+                        <SelectTrigger
+                          className="h-7 text-xs"
+                          data-testid={`staff-map-${key}`}
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="-1">未映射</SelectItem>
+                          {staffColumnOptions.map((col) => (
+                            <SelectItem key={col.index} value={String(col.index)}>
+                              {col.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ))}
+                </div>
+              </Paper>
+            ) : null}
+
+            {staffExceedsRowLimit ? (
+              <Alert variant="destructive" data-testid="staff-import-row-limit-alert">
+                <AlertTriangle className="size-4" />
+                <AlertTitle>
+                  当前共 {staffDataRowCount} 行数据，超过单批 {MAX_TEACHER_CSV_IMPORT_ROWS} 行上限
+                </AlertTitle>
+                <AlertDescription className="text-xs">
+                  后端单次最多导入 {MAX_TEACHER_CSV_IMPORT_ROWS} 名教职工，请拆分表格或分批粘贴后再执行预校验与批量开通。
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
             <div className="grid gap-1.5">
-              <Label htmlFor="csv-textarea">CSV 内容（首行为表头：姓名,邮箱,工号,任教学科）</Label>
+              <Label htmlFor="csv-textarea">
+                CSV 内容（首行为表头：姓名,邮箱,工号,任教学科,手机号,英文名）
+              </Label>
               <Textarea
                 id="csv-textarea"
                 rows={6}
@@ -828,7 +1109,7 @@ export function SchoolStaffManagementPanel({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={csvBusy || !csvText.trim()}
+                disabled={csvBusy || !csvText.trim() || staffExceedsRowLimit}
                 data-testid="csv-import-dryrun-btn"
                 onClick={() => void handleCsvImport(true)}
               >
@@ -837,7 +1118,7 @@ export function SchoolStaffManagementPanel({
               <Button
                 type="button"
                 size="sm"
-                disabled={csvBusy || !csvText.trim()}
+                disabled={csvBusy || !csvText.trim() || staffExceedsRowLimit}
                 data-testid="csv-import-commit-btn"
                 onClick={() => void handleCsvImport(false)}
               >
@@ -847,15 +1128,29 @@ export function SchoolStaffManagementPanel({
 
             {csvResult ? (
               <div className="space-y-3 rounded-sm border border-line-soft bg-paper-shade/40 p-3.5">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <Badge variant="secondary">总行数：{csvResult.totalRows}</Badge>
-                  <Badge variant="secondary">
-                    {csvResult.dryRun ? `可导入：${csvResult.validCount}` : `已开通：${csvResult.createdCount}`}
-                  </Badge>
-                  <Badge variant="outline">重复：{csvResult.duplicateCount}</Badge>
-                  <Badge variant={csvResult.invalidCount > 0 ? "destructive" : "outline"}>
-                    异常：{csvResult.invalidCount}
-                  </Badge>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="secondary">总行数：{csvResult.totalRows}</Badge>
+                    <Badge variant="secondary">
+                      {csvResult.dryRun ? `可导入：${csvResult.validCount}` : `已开通：${csvResult.createdCount}`}
+                    </Badge>
+                    <Badge variant="outline">重复：{csvResult.duplicateCount}</Badge>
+                    <Badge variant={csvResult.invalidCount > 0 ? "destructive" : "outline"}>
+                      异常：{csvResult.invalidCount}
+                    </Badge>
+                  </div>
+                  {csvResult.invalidCount > 0 || csvResult.duplicateCount > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="staff-export-errors-btn"
+                      onClick={handleExportStaffImportErrors}
+                    >
+                      <Download className="size-3.5" />
+                      <span>导出异常/重复行 CSV</span>
+                    </Button>
+                  ) : null}
                 </div>
 
                 <div className="max-h-64 overflow-y-auto">

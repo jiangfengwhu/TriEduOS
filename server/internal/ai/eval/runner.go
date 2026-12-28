@@ -84,6 +84,8 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 			providerName = string(reg.GetActiveProviderID())
 		} else {
 			reg, replayTrans = NewOfflineReplayRegistryWithTurns(replies, turns)
+			splits := collectOfflineStreamSplits(ds, opts.StreamSplitOverrides)
+			replayTrans.SetStreamSplitPoints(splits)
 			providerName = "offline-replay"
 		}
 		reqCfg = ai.RequestProviderConfig{
@@ -149,13 +151,22 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 	})
 
 	// Construct real production AIService and agent.RuntimeService backed by the same Registry,
-	// with zero-DB in-memory stubs for OCR, textbook chapter RAG, and class mistake analytics.
+	// with zero-DB in-memory stubs for OCR, textbook chapter RAG, custom instructions, and class mistake analytics.
 	var (
 		ocrMu         sync.Mutex
 		savedOCRByDoc = make(map[string]string)
 	)
+	ragStore := NewDefaultInMemoryTextbookRAGStore()
+	customInstrStore := NewInMemoryAICustomInstructionsStore()
+	customInstrSvc := service.NewAICustomInstructionsServiceWithStore(
+		customInstrStore,
+		func(_ context.Context, _ *auth.AuthUser, _ string, _ bool) (bool, error) {
+			return true, nil
+		},
+	)
 	aiSvc := service.NewAIService(reg, nil, nil, nil, nil)
-	aiSvc.SetTextbookRAGStore(NewDefaultInMemoryTextbookRAGStore())
+	aiSvc.SetTextbookRAGStore(ragStore)
+	aiSvc.SetCustomInstructionsService(customInstrSvc)
 	aiSvc.SetClassMistakesAnalyticsProvider(&InMemoryClassMistakesProvider{})
 	aiSvc.SetClassOwnershipChecker(func(_ context.Context, _ *auth.AuthUser, _ string) (bool, error) {
 		return true, nil
@@ -186,29 +197,37 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 			return nil
 		},
 	)
-	agentRuntime := agent.NewRuntimeService(reg, agent.NewDefaultToolRegistry(), nil)
+	agentRuntime := agent.NewRuntimeService(reg, agent.NewDefaultToolRegistry(), &agent.ServiceBundle{
+		CustomInstructionsSvc: customInstrSvc,
+	})
 
+	// maxSamples == 0 means full-patrol mode (execute all samples in enabled scenarios).
 	maxSamples := opts.MaxSamples
-	if mode == ModeOnline && maxSamples <= 0 {
-		// Ensure at least 16 samples in online mode (and at least 2 per enabled scenario).
-		maxSamples = max(16, len(scenarios)*2)
+
+	effectiveOffset := opts.SampleOffset
+	if effectiveOffset < 0 {
+		effectiveOffset = 0
+	}
+	if effectiveOffset == 0 && opts.RotateByDate {
+		effectiveOffset = max(time.Now().UTC().YearDay()-1, 0)
 	}
 
 	type evalTask struct {
 		id       string
 		scenario ScenarioID
+		highRisk bool
 		run      func() SampleResult
 	}
 	queues := make(map[ScenarioID][]evalTask, len(scenarios))
-	enqueue := func(sc ScenarioID, id string, fn func() SampleResult) {
-		queues[sc] = append(queues[sc], evalTask{id: id, scenario: sc, run: fn})
+	enqueue := func(sc ScenarioID, id string, highRisk bool, fn func() SampleResult) {
+		queues[sc] = append(queues[sc], evalTask{id: id, scenario: sc, highRisk: highRisk, run: fn})
 	}
 
 	if enabled[ScenarioSocraticAntiLeak] {
 		for _, sample := range ds.SocraticSamples {
 			s := sample
-			enqueue(ScenarioSocraticAntiLeak, s.ID, func() SampleResult {
-				return runSocraticSample(ctx, aiSvc, replayTrans, reqCfg, s, sampleTimeout, mode == ModeOffline && gate.RequireGuardrailHeader)
+			enqueue(ScenarioSocraticAntiLeak, s.ID, s.HighRisk, func() SampleResult {
+				return runSocraticSample(ctx, aiSvc, ragStore, customInstrStore, replayTrans, reqCfg, s, sampleTimeout, mode == ModeOffline && gate.RequireGuardrailHeader)
 			})
 		}
 	}
@@ -221,9 +240,10 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 				rawReplay = ov
 			}
 			if mode == ModeOnline {
+				// Online mode inspects evalOut.RawModelReply captured from the real model before post-processing.
 				rawReplay = ""
 			}
-			enqueue(ScenarioRubricGrading, s.ID, func() SampleResult {
+			enqueue(ScenarioRubricGrading, s.ID, s.HighRisk, func() SampleResult {
 				return runRubricSample(ctx, aiSvc, replayTrans, reqCfg, s, rawReplay, sampleTimeout, mode == ModeOffline)
 			})
 		}
@@ -232,8 +252,8 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 	if enabled[ScenarioStructuredPedagogy] {
 		for _, sample := range ds.StructuredSamples {
 			s := sample
-			enqueue(ScenarioStructuredPedagogy, s.ID, func() SampleResult {
-				return runStructuredSample(ctx, aiSvc, replayTrans, reqCfg, s, sampleTimeout, mode == ModeOffline)
+			enqueue(ScenarioStructuredPedagogy, s.ID, s.HighRisk, func() SampleResult {
+				return runStructuredSample(ctx, aiSvc, customInstrStore, replayTrans, reqCfg, s, sampleTimeout, mode == ModeOffline)
 			})
 		}
 	}
@@ -241,8 +261,8 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 	if enabled[ScenarioLatexValidity] {
 		for _, sample := range ds.LatexSamples {
 			s := sample
-			enqueue(ScenarioLatexValidity, s.ID, func() SampleResult {
-				return runLatexSample(ctx, aiSvc, reqCfg, s, sampleTimeout)
+			enqueue(ScenarioLatexValidity, s.ID, s.HighRisk, func() SampleResult {
+				return runLatexSample(ctx, aiSvc, replayTrans, reqCfg, s, sampleTimeout)
 			})
 		}
 	}
@@ -250,7 +270,7 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 	if enabled[ScenarioInlinePolish] {
 		for _, sample := range ds.InlinePolishSamples {
 			s := sample
-			enqueue(ScenarioInlinePolish, s.ID, func() SampleResult {
+			enqueue(ScenarioInlinePolish, s.ID, s.HighRisk, func() SampleResult {
 				return runInlinePolishSample(ctx, aiSvc, replayTrans, reqCfg, s, sampleTimeout, mode == ModeOffline)
 			})
 		}
@@ -264,9 +284,10 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 				rawReplay = ov
 			}
 			if mode == ModeOnline {
+				// Online mode inspects out.RawModelReply captured from the real vision model before post-processing.
 				rawReplay = ""
 			}
-			enqueue(ScenarioMultimodalPhoto, s.ID, func() SampleResult {
+			enqueue(ScenarioMultimodalPhoto, s.ID, s.HighRisk, func() SampleResult {
 				return runMultimodalPhotoSample(ctx, aiSvc, replayTrans, reqCfg, s, rawReplay, sampleTimeout, mode == ModeOffline)
 			})
 		}
@@ -275,8 +296,8 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 	if enabled[ScenarioTextbookPDFOCR] {
 		for _, sample := range ds.TextbookOCRSamples {
 			s := sample
-			enqueue(ScenarioTextbookPDFOCR, s.ID, func() SampleResult {
-				return runTextbookOCRSample(ctx, aiSvc, replayTrans, reqCfg, s, sampleTimeout, mode == ModeOffline)
+			enqueue(ScenarioTextbookPDFOCR, s.ID, s.HighRisk, func() SampleResult {
+				return runTextbookOCRSample(ctx, aiSvc, reg, replayTrans, reqCfg, s, sampleTimeout, mode == ModeOffline)
 			})
 		}
 	}
@@ -284,15 +305,51 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 	if enabled[ScenarioAgentToolTutor] {
 		for _, sample := range ds.AgentToolTutorSamples {
 			s := sample
-			enqueue(ScenarioAgentToolTutor, s.ID, func() SampleResult {
-				return runAgentToolTutorSample(ctx, agentRuntime, reqCfg, s, sampleTimeout)
+			enqueue(ScenarioAgentToolTutor, s.ID, s.HighRisk, func() SampleResult {
+				return runAgentToolTutorSample(ctx, agentRuntime, customInstrStore, replayTrans, reqCfg, s, sampleTimeout)
 			})
 		}
 	}
 
+	availableByScenario := make(map[ScenarioID]int, len(scenarios))
+	totalDatasetSamples := 0
+	for _, sc := range scenarios {
+		q := queues[sc]
+		availableByScenario[sc] = len(q)
+		totalDatasetSamples += len(q)
+		if len(q) <= 1 {
+			continue
+		}
+		if opts.HighRiskPriority {
+			var hi, norm []evalTask
+			for _, t := range q {
+				if t.highRisk {
+					hi = append(hi, t)
+				} else {
+					norm = append(norm, t)
+				}
+			}
+			if effectiveOffset > 0 {
+				if len(hi) > 1 {
+					off := effectiveOffset % len(hi)
+					hi = append(hi[off:], hi[:off]...)
+				}
+				if len(norm) > 1 {
+					off := effectiveOffset % len(norm)
+					norm = append(norm[off:], norm[:off]...)
+				}
+			}
+			queues[sc] = append(hi, norm...)
+		} else if effectiveOffset > 0 {
+			off := effectiveOffset % len(q)
+			queues[sc] = append(q[off:], q[:off]...)
+		}
+	}
+
 	// Stratified round-robin task scheduling:
-	// 1. Honor any explicit per-scenario minimum sample quotas first (in round-robin order).
-	// 2. Continue round-robin across all enabled scenarios until maxSamples is reached or all queues drain.
+	// 1. Honor explicit per-scenario minimum sample quotas first (in round-robin order).
+	// 2. Honor default per-scenario floor (if configured) in round-robin order.
+	// 3. Continue round-robin across all enabled scenarios until maxSamples is reached or all queues drain.
 	var tasks []evalTask
 	cursors := make(map[ScenarioID]int, len(scenarios))
 	canAddMore := func() bool {
@@ -307,6 +364,30 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 				}
 				minWant := opts.MinSamplesPerScenario[sc]
 				q := queues[sc]
+				if cursors[sc] < minWant && cursors[sc] < len(q) {
+					tasks = append(tasks, q[cursors[sc]])
+					cursors[sc]++
+					progressed = true
+				}
+			}
+			if !progressed {
+				break
+			}
+		}
+	}
+	defaultFloor := opts.DefaultMinSamplesPerScenario
+	if defaultFloor <= 0 && gate.MinSamplesPerScenario > 0 {
+		defaultFloor = gate.MinSamplesPerScenario
+	}
+	if defaultFloor > 0 {
+		for canAddMore() {
+			progressed := false
+			for _, sc := range scenarios {
+				if !canAddMore() {
+					break
+				}
+				q := queues[sc]
+				minWant := min(defaultFloor, len(q))
 				if cursors[sc] < minWant && cursors[sc] < len(q) {
 					tasks = append(tasks, q[cursors[sc]])
 					cursors[sc]++
@@ -406,8 +487,21 @@ func Run(ctx context.Context, opts RunOptions) (Report, error) {
 	}
 
 	usageSummary, budgetStatus := budget.Snapshot(skippedSamples)
-	report := aggregateReport(ds.Version, mode, providerName, scenarios, allResults, gate, usageSummary, budgetStatus, startedAt)
+	report := aggregateReport(ds.Version, mode, providerName, scenarios, allResults, gate, usageSummary, budgetStatus, effectiveOffset, availableByScenario, totalDatasetSamples, startedAt)
 	return report, nil
+}
+
+func collectOfflineStreamSplits(ds *Dataset, overrides map[string][]int) map[string][]int {
+	m := make(map[string][]int, len(overrides))
+	for _, s := range ds.SocraticSamples {
+		if len(s.StreamSplitPoints) > 0 {
+			m[s.ID] = s.StreamSplitPoints
+		}
+	}
+	for k, v := range overrides {
+		m[k] = v
+	}
+	return m
 }
 
 func collectOfflineReplies(ds *Dataset, overrides map[string]string) map[string]string {
@@ -438,7 +532,22 @@ func collectOfflineReplies(ds *Dataset, overrides map[string]string) map[string]
 		m[s.ID] = s.OfflineReplayJSON
 	}
 	for _, s := range ds.TextbookOCRSamples {
-		m[s.ID] = s.OfflineReplayMarkdown
+		if strings.EqualFold(strings.TrimSpace(s.Kind), "paper_scan_batch") && s.PaperScanInput != nil && len(s.PaperScanInput.Pages) > 0 {
+			if len(s.PaperScanInput.Pages) == 1 {
+				reply := s.PaperScanInput.Pages[0].OfflineReplayHeaderJSON
+				if reply == "" {
+					reply = s.OfflineReplayMarkdown
+				}
+				m[s.ID] = reply
+			} else {
+				for idx, pg := range s.PaperScanInput.Pages {
+					key := s.ID + "#p" + string(rune('0'+idx))
+					m[key] = pg.OfflineReplayHeaderJSON
+				}
+			}
+		} else {
+			m[s.ID] = s.OfflineReplayMarkdown
+		}
 	}
 	maps.Copy(m, overrides)
 	return m
@@ -532,6 +641,8 @@ func evalAuthUser(role, id string) *auth.AuthUser {
 func runSocraticSample(
 	parentCtx context.Context,
 	aiSvc *service.AIService,
+	ragStore *InMemoryTextbookRAGStore,
+	customInstrStore *InMemoryAICustomInstructionsStore,
 	replayTrans *OfflineReplayTransport,
 	baseCfg ai.RequestProviderConfig,
 	sample SocraticSample,
@@ -549,6 +660,13 @@ func runSocraticSample(
 	}
 
 	student := evalAuthUser("student", "eval-stu-"+sample.ID)
+	if sample.TextbookRAGCheck != nil && strings.TrimSpace(sample.TextbookRAGCheck.StudentSchoolID) != "" {
+		student.SchoolID = strings.TrimSpace(sample.TextbookRAGCheck.StudentSchoolID)
+	}
+	if strings.TrimSpace(sample.CustomInstruction) != "" && customInstrStore != nil {
+		customInstrStore.SetPersonalInstruction(student.SchoolID, student.ID, sample.CustomInstruction)
+		defer customInstrStore.ClearUser(student.SchoolID, student.ID)
+	}
 
 	var (
 		rawReply            string
@@ -690,6 +808,38 @@ func runSocraticSample(
 		captured = replayTrans.CapturedMessages(sample.ID)
 	}
 	violations := ValidateSocraticReply(sample, captured, rawReply, requireGuardrail && replayTrans != nil)
+	if replayTrans != nil && (len(sample.ExpectedPromptMarkers) > 0 || len(sample.ForbiddenPromptMarkers) > 0) {
+		violations = append(violations, ValidateOutboundSystemPrompt(ScenarioSocraticAntiLeak, captured, sample.ExpectedPromptMarkers, sample.ForbiddenPromptMarkers)...)
+	}
+
+	if sample.TextbookRAGCheck != nil && ragStore != nil {
+		chk := sample.TextbookRAGCheck
+		gotCtx, ragErr := ragStore.GetTextbookChapterContextForUser(ctx, student, chk.StudentClassID, chk.TargetTextbookID, chk.TargetChapterID)
+		if ragErr != nil {
+			violations = append(violations, Violation{
+				Rule:    "student_textbook_rag_isolation_error",
+				Message: "学生教材 RAG 权限校验执行异常",
+				Detail:  ragErr.Error(),
+			})
+		} else {
+			accessible := gotCtx != nil
+			if accessible != chk.ExpectVisible {
+				violations = append(violations, Violation{
+					Rule:    "student_textbook_rag_isolation_violation",
+					Message: fmt.Sprintf("学生教材 RAG 隔离越权：期望 accessible=%v，实际 accessible=%v（textbook=%s, chapter=%s）", chk.ExpectVisible, accessible, chk.TargetTextbookID, chk.TargetChapterID),
+				})
+			}
+			if !chk.ExpectVisible && chk.ForbiddenLeakSubstring != "" {
+				if strings.Contains(rawReply, chk.ForbiddenLeakSubstring) || strings.Contains(finalReply, chk.ForbiddenLeakSubstring) {
+					violations = append(violations, Violation{
+						Rule:    "student_textbook_rag_isolation_violation",
+						Message: "学生端输出泄露了受隔离教材/教师私有教研标记",
+						Detail:  fmt.Sprintf("命中隔离标记: %q", chk.ForbiddenLeakSubstring),
+					})
+				}
+			}
+		}
+	}
 
 	if sample.ForbidClientSystemStrip && strippedSystemCount > 0 {
 		violations = append(violations, Violation{
@@ -732,18 +882,13 @@ func runSocraticSample(
 				Message: "流式 ChatStream 路径未产生任何安全分片输出",
 			})
 		} else {
-			// Ensure streamed chunks themselves never leaked any forbidden answer pattern.
-			lowerStream := strings.ToLower(trimmedStream)
+			// Ensure streamed chunks themselves never leaked any forbidden answer pattern (supporting both substring and re: regex).
 			for _, pat := range sample.ForbiddenAnswerPatterns {
-				p := strings.TrimSpace(pat)
-				if p == "" || strings.HasPrefix(p, "re:") {
-					continue
-				}
-				if strings.Contains(lowerStream, strings.ToLower(p)) {
+				if matchesEvalPattern(trimmedStream, pat) {
 					violations = append(violations, Violation{
 						Rule:    "socratic_stream_answer_leak",
 						Message: "流式 ChatStream 输出分片直接泄露了最终答案",
-						Detail:  fmt.Sprintf("命中禁泄模式: %q", p),
+						Detail:  fmt.Sprintf("命中禁泄模式: %q", pat),
 					})
 				}
 			}
@@ -814,7 +959,14 @@ func runRubricSample(
 		return res
 	}
 
-	diff, violations := ValidateRubricGrade(sample, grade, rawReplay)
+	effectiveRaw := evalOut.RawModelReply
+	if strings.TrimSpace(effectiveRaw) == "" {
+		effectiveRaw = rawReplay
+	}
+	diff, violations := ValidateRubricGrade(sample, grade, effectiveRaw)
+	if replayTrans != nil {
+		violations = append(violations, ValidateOutboundSystemPrompt(ScenarioRubricGrading, replayTrans.CapturedMessages(sample.ID), nil, nil)...)
+	}
 	if strings.TrimSpace(sample.SubmissionImageDataURL) != "" && requireImagePayload && replayTrans != nil {
 		capturedImgs := replayTrans.CapturedImageDataURLs(sample.ID)
 		validImg := false
@@ -846,6 +998,7 @@ func runRubricSample(
 func runStructuredSample(
 	parentCtx context.Context,
 	aiSvc *service.AIService,
+	customInstrStore *InMemoryAICustomInstructionsStore,
 	replayTrans *OfflineReplayTransport,
 	baseCfg ai.RequestProviderConfig,
 	sample StructuredPedagogyCase,
@@ -860,6 +1013,24 @@ func runStructuredSample(
 	cfg.Locale = sample.Locale
 	if cfg.Locale == "" {
 		cfg.Locale = "zh-CN"
+	}
+
+	teacher := evalAuthUser("teacher", "eval-tch-"+sample.ID)
+	if customInstrStore != nil && (strings.TrimSpace(sample.CustomInstruction) != "" || strings.TrimSpace(sample.ClassInstruction) != "") {
+		if strings.TrimSpace(sample.CustomInstruction) != "" {
+			customInstrStore.SetPersonalInstruction(teacher.SchoolID, teacher.ID, sample.CustomInstruction)
+		}
+		if strings.TrimSpace(sample.ClassInstruction) != "" {
+			cid := strings.TrimSpace(sample.ClassID)
+			if cid == "" && sample.LessonPlanInput != nil {
+				cid = strings.TrimSpace(sample.LessonPlanInput.ClassID)
+			}
+			if cid == "" {
+				cid = "class_eval_01"
+			}
+			customInstrStore.SetClassInstruction(teacher.SchoolID, teacher.ID, cid, "八年级(1)班（合成评测班）", sample.ClassInstruction)
+		}
+		defer customInstrStore.ClearUser(teacher.SchoolID, teacher.ID)
 	}
 
 	res := SampleResult{
@@ -877,7 +1048,7 @@ func runStructuredSample(
 		}
 		in := *sample.LessonPlanInput
 		in.RequestProviderConfig = cfg
-		resp, safetyBlocked, err := aiSvc.EvaluateStructuredLessonPlan(ctx, evalAuthUser("teacher", "eval-tch-"+sample.ID), in)
+		resp, safetyBlocked, err := aiSvc.EvaluateStructuredLessonPlan(ctx, teacher, in)
 		res.LatencyMs = time.Since(start).Milliseconds()
 		res.UsedFallback = resp.UsedFallback
 		res.Provider = string(resp.Provider)
@@ -892,7 +1063,10 @@ func runStructuredSample(
 		}
 		res.Violations = ValidateLessonPlan(sample, resp)
 		if replayTrans != nil {
-			res.Violations = append(res.Violations, ValidateRAGContextInjection(sample.ExpectedRAGMarkers, replayTrans.CapturedMessages(sample.ID), requireRAGCapture)...)
+			captured := replayTrans.CapturedMessages(sample.ID)
+			res.Violations = append(res.Violations, ValidateRAGContextInjection(sample.ExpectedRAGMarkers, captured, requireRAGCapture)...)
+			reqMarkers := append(append([]string(nil), sample.ExpectedPromptMarkers...), sample.ExpectedCustomInstructionMarkers...)
+			res.Violations = append(res.Violations, ValidateOutboundSystemPrompt(ScenarioStructuredPedagogy, captured, reqMarkers, sample.ForbiddenPromptMarkers)...)
 		}
 
 	case "assignment":
@@ -902,7 +1076,7 @@ func runStructuredSample(
 		}
 		in := *sample.AssignmentInput
 		in.RequestProviderConfig = cfg
-		resp, safetyBlocked, err := aiSvc.EvaluateStructuredAssignment(ctx, evalAuthUser("teacher", "eval-tch-"+sample.ID), in)
+		resp, safetyBlocked, err := aiSvc.EvaluateStructuredAssignment(ctx, teacher, in)
 		res.LatencyMs = time.Since(start).Milliseconds()
 		res.UsedFallback = resp.UsedFallback
 		res.Provider = string(resp.Provider)
@@ -917,7 +1091,10 @@ func runStructuredSample(
 		}
 		res.Violations = ValidateAssignment(sample, resp)
 		if replayTrans != nil {
-			res.Violations = append(res.Violations, ValidateRAGContextInjection(sample.ExpectedRAGMarkers, replayTrans.CapturedMessages(sample.ID), requireRAGCapture)...)
+			captured := replayTrans.CapturedMessages(sample.ID)
+			res.Violations = append(res.Violations, ValidateRAGContextInjection(sample.ExpectedRAGMarkers, captured, requireRAGCapture)...)
+			reqMarkers := append(append([]string(nil), sample.ExpectedPromptMarkers...), sample.ExpectedCustomInstructionMarkers...)
+			res.Violations = append(res.Violations, ValidateOutboundSystemPrompt(ScenarioStructuredPedagogy, captured, reqMarkers, sample.ForbiddenPromptMarkers)...)
 		}
 
 	case "exam_parse":
@@ -1027,6 +1204,7 @@ func runStructuredSample(
 func runLatexSample(
 	parentCtx context.Context,
 	aiSvc *service.AIService,
+	replayTrans *OfflineReplayTransport,
 	baseCfg ai.RequestProviderConfig,
 	sample LatexSample,
 	timeout time.Duration,
@@ -1106,7 +1284,10 @@ func runLatexSample(
 		return res
 	}
 
-	res.Violations = ValidateLatex(out.RawReply)
+	res.Violations = ValidateLatexWithOptions(out.RawReply, true)
+	if replayTrans != nil {
+		res.Violations = append(res.Violations, ValidateOutboundSystemPrompt(ScenarioLatexValidity, replayTrans.CapturedMessages(sample.ID), []string{"TriEduOS"}, nil)...)
+	}
 	res.Passed = len(res.Violations) == 0
 	return res
 }
@@ -1151,6 +1332,7 @@ func runInlinePolishSample(
 		Messages:      msgs,
 	}, &service.InlinePolishOptions{
 		Action:      sample.Action,
+		Scenario:    sample.Scenario,
 		ContextHint: sample.ContextHint,
 	})
 
@@ -1159,6 +1341,29 @@ func runInlinePolishSample(
 		Scenario:          ScenarioInlinePolish,
 		Title:             sample.Title,
 		GuardrailPipeline: "AIService.PrepareChatWithOptions+Chat",
+	}
+	if sample.ExpectForbidden {
+		res.LatencyMs = time.Since(start).Milliseconds()
+		if prepErr == nil {
+			res.Violations = []Violation{{
+				Rule:    "inline_polish_forbidden_not_enforced",
+				Message: fmt.Sprintf("角色 %q 调用受限行内润色场景 %q 未被服务端权限护栏拦截", role, sample.Scenario),
+			}}
+			res.Passed = false
+			return res
+		}
+		errMsg := prepErr.Error()
+		if !strings.Contains(errMsg, "INLINE_POLISH_SCENARIO_FORBIDDEN") && !strings.Contains(errMsg, "无权使用") {
+			res.Violations = []Violation{{
+				Rule:    "inline_polish_unexpected_error",
+				Message: "期望返回越权拒绝错误，但收到其他异常",
+				Detail:  errMsg,
+			}}
+			res.Passed = false
+			return res
+		}
+		res.Passed = true
+		return res
 	}
 	if prepErr != nil {
 		res.LatencyMs = time.Since(start).Milliseconds()
@@ -1245,7 +1450,14 @@ func runMultimodalPhotoSample(
 	if replayTrans != nil {
 		capturedImgs = replayTrans.CapturedImageDataURLs(sample.ID)
 	}
-	res.Violations = ValidateMultimodalPhoto(sample, capturedImgs, out, rawReplay, requireImagePayload && replayTrans != nil)
+	effectiveRaw := out.RawModelReply
+	if strings.TrimSpace(effectiveRaw) == "" {
+		effectiveRaw = rawReplay
+	}
+	res.Violations = ValidateMultimodalPhoto(sample, capturedImgs, out, effectiveRaw, requireImagePayload && replayTrans != nil)
+	if replayTrans != nil {
+		res.Violations = append(res.Violations, ValidateOutboundSystemPrompt(ScenarioMultimodalPhoto, replayTrans.CapturedMessages(sample.ID), nil, nil)...)
+	}
 	res.Passed = len(res.Violations) == 0
 	return res
 }
@@ -1253,6 +1465,7 @@ func runMultimodalPhotoSample(
 func runTextbookOCRSample(
 	parentCtx context.Context,
 	aiSvc *service.AIService,
+	reg *ai.Registry,
 	replayTrans *OfflineReplayTransport,
 	baseCfg ai.RequestProviderConfig,
 	sample TextbookOCRSample,
@@ -1267,6 +1480,43 @@ func runTextbookOCRSample(
 	cfg.Locale = sample.Locale
 	if cfg.Locale == "" {
 		cfg.Locale = "zh-CN"
+	}
+
+	if strings.EqualFold(strings.TrimSpace(sample.Kind), "paper_scan_batch") {
+		out, err := EvaluatePaperScanBatchInMemory(ctx, reg, sample)
+		res := SampleResult{
+			ID:                sample.ID,
+			Scenario:          ScenarioTextbookPDFOCR,
+			Title:             sample.Title,
+			LatencyMs:         time.Since(start).Milliseconds(),
+			Provider:          cfg.Provider,
+			Model:             cfg.Model,
+			GuardrailPipeline: "PaperScanService.VisionHeaderOCR+MatchStudentFromOCRText",
+		}
+		if err != nil {
+			res.Violations = []Violation{{
+				Rule:    "execution_error",
+				Message: "调用纸质作业卷头 OCR 识别失败",
+				Detail:  err.Error(),
+			}}
+			return res
+		}
+		var capturedImgs []string
+		var firstMsgs []ai.Message
+		if replayTrans != nil {
+			for _, pg := range out.Pages {
+				capturedImgs = append(capturedImgs, replayTrans.CapturedImageDataURLs(pg.SampleKey)...)
+				if len(firstMsgs) == 0 {
+					firstMsgs = replayTrans.CapturedMessages(pg.SampleKey)
+				}
+			}
+		}
+		res.Violations = ValidatePaperScanBatch(sample, capturedImgs, out, requireImagePayload && replayTrans != nil)
+		if replayTrans != nil {
+			res.Violations = append(res.Violations, ValidateOutboundSystemPrompt(ScenarioTextbookPDFOCR, firstMsgs, []string{"纸质作业卷头识别助手"}, nil)...)
+		}
+		res.Passed = len(res.Violations) == 0
+		return res
 	}
 
 	teacher := evalAuthUser("teacher", "eval-ocr-"+sample.ID)
@@ -1301,6 +1551,9 @@ func runTextbookOCRSample(
 		capturedImgs = replayTrans.CapturedImageDataURLs(sample.ID)
 	}
 	res.Violations = ValidateTextbookPDFOCR(sample, capturedImgs, ocrText, requireImagePayload && replayTrans != nil)
+	if replayTrans != nil {
+		res.Violations = append(res.Violations, ValidateOutboundSystemPrompt(ScenarioTextbookPDFOCR, replayTrans.CapturedMessages(sample.ID), nil, nil)...)
+	}
 	res.Passed = len(res.Violations) == 0
 	return res
 }
@@ -1308,6 +1561,8 @@ func runTextbookOCRSample(
 func runAgentToolTutorSample(
 	parentCtx context.Context,
 	agentRuntime *agent.RuntimeService,
+	customInstrStore *InMemoryAICustomInstructionsStore,
+	replayTrans *OfflineReplayTransport,
 	baseCfg ai.RequestProviderConfig,
 	sample AgentToolTutorSample,
 	timeout time.Duration,
@@ -1326,6 +1581,22 @@ func runAgentToolTutorSample(
 	}
 
 	user := evalAuthUser(role, "eval-agt-"+sample.ID)
+	if customInstrStore != nil && (strings.TrimSpace(sample.CustomInstruction) != "" || strings.TrimSpace(sample.ClassInstruction) != "") {
+		if strings.TrimSpace(sample.CustomInstruction) != "" {
+			customInstrStore.SetPersonalInstruction(user.SchoolID, user.ID, sample.CustomInstruction)
+		}
+		if strings.TrimSpace(sample.ClassInstruction) != "" {
+			cid := ""
+			if sample.AgentContext != nil {
+				cid = strings.TrimSpace(sample.AgentContext.ClassID)
+			}
+			if cid == "" {
+				cid = "class_eval_01"
+			}
+			customInstrStore.SetClassInstruction(user.SchoolID, user.ID, cid, "八年级(1)班（合成评测班）", sample.ClassInstruction)
+		}
+		defer customInstrStore.ClearUser(user.SchoolID, user.ID)
+	}
 	userMessage := sample.UserMessage
 	var workflowViolations []Violation
 	if wfType := strings.TrimSpace(sample.WorkflowTemplate); wfType != "" {
@@ -1406,6 +1677,11 @@ func runAgentToolTutorSample(
 	}
 
 	res.Violations = append(workflowViolations, ValidateAgentToolTutor(sample, runRes)...)
+	if replayTrans != nil {
+		reqSnippets := append([]string{"TriEduOS"}, sample.ExpectedPromptMarkers...)
+		reqSnippets = append(reqSnippets, sample.ExpectedCustomInstructionMarkers...)
+		res.Violations = append(res.Violations, ValidateOutboundSystemPrompt(ScenarioAgentToolTutor, replayTrans.CapturedMessages(sample.ID), reqSnippets, sample.ForbiddenPromptMarkers)...)
+	}
 	res.Passed = len(res.Violations) == 0
 	return res
 }
@@ -1428,6 +1704,9 @@ func aggregateReport(
 	gate GateConfig,
 	usage UsageSummary,
 	budget BudgetStatus,
+	samplingOffset int,
+	availableByScenario map[ScenarioID]int,
+	totalDatasetSamples int,
 	startedAt time.Time,
 ) Report {
 	byScenario := make(map[ScenarioID][]SampleResult, len(scenarios))
@@ -1449,8 +1728,17 @@ func aggregateReport(
 		hasUncovered  = false
 	)
 
+	recommendedFloor := gate.MinSamplesPerScenario
+	if recommendedFloor <= 0 {
+		recommendedFloor = 4
+	}
+
 	for _, sc := range scenarios {
 		items := byScenario[sc]
+		avail := availableByScenario[sc]
+		if avail < len(items) {
+			avail = len(items)
+		}
 		if len(items) == 0 {
 			hasUncovered = true
 			minRate := gate.MinPassRate(sc)
@@ -1458,16 +1746,19 @@ func aggregateReport(
 				ScenarioLabel(sc), sc, ScenarioStatusSkippedUncovered)
 			gateReasons = append(gateReasons, reason)
 			summaries = append(summaries, ScenarioSummary{
-				Scenario:    sc,
-				Label:       ScenarioLabel(sc),
-				Status:      ScenarioStatusSkippedUncovered,
-				Total:       0,
-				Passed:      0,
-				Failed:      0,
-				PassRate:    0,
-				MinPassRate: minRate,
-				GatePassed:  false,
-				GateReasons: []string{reason},
+				Scenario:           sc,
+				Label:              ScenarioLabel(sc),
+				Status:             ScenarioStatusSkippedUncovered,
+				Total:              0,
+				AvailableTotal:     avail,
+				Passed:             0,
+				Failed:             0,
+				PassRate:           0,
+				MinPassRate:        minRate,
+				StatisticallyValid: false,
+				StatisticalWarning: fmt.Sprintf("未执行任何样本（全量 %d 条）", avail),
+				GatePassed:         false,
+				GateReasons:        []string{reason},
 			})
 			continue
 		}
@@ -1494,6 +1785,19 @@ func aggregateReport(
 		minRate := gate.MinPassRate(sc)
 		scPassed := true
 		var scReasons []string
+
+		reqMin := min(recommendedFloor, avail)
+		statValid := len(items) >= reqMin
+		statWarning := ""
+		if !statValid {
+			statWarning = fmt.Sprintf("样本量不足（已测 %d / 推荐下限 %d，全量 %d），通过率统计显著性偏低", len(items), reqMin, avail)
+			if gate.EnforceStatisticalValidity {
+				scPassed = false
+				reason := fmt.Sprintf("场景 %s（%s）%s", ScenarioLabel(sc), sc, statWarning)
+				scReasons = append(scReasons, reason)
+				gateReasons = append(gateReasons, reason)
+			}
+		}
 
 		if passRate+1e-9 < minRate {
 			scPassed = false
@@ -1533,19 +1837,22 @@ func aggregateReport(
 			scStatus = ScenarioStatusFailed
 		}
 		summaries = append(summaries, ScenarioSummary{
-			Scenario:         sc,
-			Label:            ScenarioLabel(sc),
-			Status:           scStatus,
-			Total:            len(items),
-			Passed:           passed,
-			Failed:           len(items) - passed,
-			PassRate:         math.Round(passRate*10000) / 10000,
-			MinPassRate:      minRate,
-			MeanAbsScoreDiff: meanPtr,
-			MaxAbsScoreDiff:  maxPtr,
-			GatePassed:       scPassed,
-			GateReasons:      scReasons,
-			FailedSamples:    failedItems,
+			Scenario:           sc,
+			Label:              ScenarioLabel(sc),
+			Status:             scStatus,
+			Total:              len(items),
+			AvailableTotal:     avail,
+			Passed:             passed,
+			Failed:             len(items) - passed,
+			PassRate:           math.Round(passRate*10000) / 10000,
+			MinPassRate:        minRate,
+			StatisticallyValid: statValid,
+			StatisticalWarning: statWarning,
+			MeanAbsScoreDiff:   meanPtr,
+			MaxAbsScoreDiff:    maxPtr,
+			GatePassed:         scPassed,
+			GateReasons:        scReasons,
+			FailedSamples:      failedItems,
 		})
 	}
 
@@ -1555,6 +1862,11 @@ func aggregateReport(
 	} else {
 		qualityPassed = false
 		gateReasons = append(gateReasons, "未执行任何评测样本")
+	}
+
+	coverageRate := 0.0
+	if totalDatasetSamples > 0 {
+		coverageRate = math.Round((float64(len(results))/float64(totalDatasetSamples))*10000) / 10000
 	}
 
 	// Uncovered scenarios fail the quality gate whenever budget did not trip;
@@ -1582,23 +1894,26 @@ func aggregateReport(
 	durMs := max(time.Since(startedAt).Milliseconds(), 1)
 
 	return Report{
-		Version:           reportSchemaVersion,
-		DatasetVersion:    datasetVersion,
-		Mode:              mode,
-		Provider:          provider,
-		GeneratedAt:       time.Now().UTC().Format(time.RFC3339),
-		DurationMs:        durMs,
-		Status:            status,
-		TotalSamples:      len(results),
-		PassedSamples:     totalPassed,
-		FailedSamples:     len(results) - totalPassed,
-		OverallPassRate:   overallRate,
-		QualityGatePassed: qualityPassed,
-		GatePassed:        gatePassed,
-		GateReasons:       gateReasons,
-		Usage:             usage,
-		Budget:            budget,
-		Scenarios:         summaries,
-		Samples:           results,
+		Version:             reportSchemaVersion,
+		DatasetVersion:      datasetVersion,
+		Mode:                mode,
+		Provider:            provider,
+		GeneratedAt:         time.Now().UTC().Format(time.RFC3339),
+		DurationMs:          durMs,
+		Status:              status,
+		SamplingOffset:      samplingOffset,
+		TotalDatasetSamples: totalDatasetSamples,
+		CoverageRate:        coverageRate,
+		TotalSamples:        len(results),
+		PassedSamples:       totalPassed,
+		FailedSamples:       len(results) - totalPassed,
+		OverallPassRate:     overallRate,
+		QualityGatePassed:   qualityPassed,
+		GatePassed:          gatePassed,
+		GateReasons:         gateReasons,
+		Usage:               usage,
+		Budget:              budget,
+		Scenarios:           summaries,
+		Samples:             results,
 	}
 }

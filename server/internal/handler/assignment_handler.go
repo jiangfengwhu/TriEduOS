@@ -147,11 +147,12 @@ func (h *AssignmentHandler) cloneAssignment(c *gin.Context) {
 		TargetClassIDs []string `json:"targetClassIds"`
 		DueAt          string   `json:"dueAt"`
 		PublishAt      *string  `json:"publishAt"`
+		Status         string   `json:"status"`
 	}
 	if !h.bindJSON(c, &in, false) {
 		return
 	}
-	cloned, err := h.svc.CloneAssignment(c.Request.Context(), user, c.Param("assignmentId"), in.TargetClassIDs, in.DueAt, in.PublishAt)
+	cloned, err := h.svc.CloneAssignment(c.Request.Context(), user, c.Param("assignmentId"), in.TargetClassIDs, in.DueAt, in.PublishAt, in.Status)
 	h.writeJSON(c, http.StatusCreated, gin.H{"assignments": cloned}, err)
 }
 

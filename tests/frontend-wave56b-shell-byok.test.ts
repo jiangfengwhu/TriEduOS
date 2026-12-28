@@ -116,7 +116,7 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       expect(shouldShowTopbarStaffControls("parent", "parent")).toBe(false);
     });
 
-    it("SSR 渲染验证：教师/管理员顶栏展示 ⌘K 与个人 AI 入口，学生/家长顶栏不展示且四视角均无功能开关抽屉", () => {
+    it("SSR 渲染验证：全角色顶栏均展示 ⌘K 与通知铃铛入口，个人 AI 入口仅教师/管理员可见且四视角均无功能开关抽屉", () => {
       const teacherHtml = renderShellForRole("teacher", "teacher");
       const adminHtml = renderShellForRole("teacher", "admin");
       const studentHtml = renderShellForRole("student", "student");
@@ -127,20 +127,18 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
         expect(html).not.toContain("功能开关");
         expect(html).not.toContain("书桌偏好");
         expect(html).toContain('aria-label="刷新工作台数据"');
-        // 全三端顶栏均常驻全局个人助手入口（⌘J）
+        // 全三端顶栏均常驻全局个人助手入口（⌘J）、全局搜索（⌘K）与统一通知铃铛
         expect(html).toContain('data-testid="app-shell-assistant-trigger"');
+        expect(html).toContain('data-testid="app-shell-command-trigger"');
+        expect(html).toContain('data-testid="app-shell-notifications-trigger"');
       }
 
-      // 教师与管理员可见顶栏高频入口
-      expect(teacherHtml).toContain('data-testid="app-shell-command-trigger"');
+      // 教师与管理员可见顶栏个人 AI 配置入口
       expect(teacherHtml).toContain('data-testid="app-shell-topbar-ai-settings"');
-      expect(adminHtml).toContain('data-testid="app-shell-command-trigger"');
       expect(adminHtml).toContain('data-testid="app-shell-topbar-ai-settings"');
 
-      // 学生与家长顶栏不暴露快捷命令与顶栏 AI 入口
-      expect(studentHtml).not.toContain('data-testid="app-shell-command-trigger"');
+      // 学生与家长顶栏不暴露顶栏个人 AI 入口
       expect(studentHtml).not.toContain('data-testid="app-shell-topbar-ai-settings"');
-      expect(parentHtml).not.toContain('data-testid="app-shell-command-trigger"');
       expect(parentHtml).not.toContain('data-testid="app-shell-topbar-ai-settings"');
     });
   });

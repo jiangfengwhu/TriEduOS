@@ -1075,6 +1075,17 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 	}
 	in.TextbookContext = tbCtx
 	in.CoursewareContext = cwCtx
+	if strings.TrimSpace(in.CustomInstructions) == "" && s.customInstructionsSvc != nil && user != nil {
+		role := user.Role
+		if strings.TrimSpace(role) == "" {
+			role = "teacher"
+		}
+		locale := "zh-CN"
+		if in.Locale == "en" {
+			locale = "en"
+		}
+		in.CustomInstructions = s.customInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, user, role, locale, in.ClassID)
+	}
 
 	res, err := ai.GenerateStructuredLessonPlan(ctx, s.registry, in)
 	if err != nil {
@@ -1156,6 +1167,17 @@ func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser,
 	}
 	in.TextbookContext = tbCtx
 	in.CoursewareContext = cwCtx
+	if strings.TrimSpace(in.CustomInstructions) == "" && s.customInstructionsSvc != nil && user != nil {
+		role := user.Role
+		if strings.TrimSpace(role) == "" {
+			role = "teacher"
+		}
+		locale := "zh-CN"
+		if in.Locale == "en" {
+			locale = "en"
+		}
+		in.CustomInstructions = s.customInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, user, role, locale, in.ClassID)
+	}
 
 	res, err := ai.GenerateStructuredAssignmentContent(ctx, s.registry, in)
 	if err != nil {
@@ -1678,6 +1700,15 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 		}
 	}
 
+	customInstr := ""
+	if s.customInstructionsSvc != nil && user != nil {
+		role := user.Role
+		if strings.TrimSpace(role) == "" {
+			role = "teacher"
+		}
+		customInstr = s.customInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, user, role, locale, subCtx.ClassID)
+	}
+
 	suggestion, err := ai.GenerateSubmissionAIGrade(ctx, s.registry, ai.SubmissionGradeInput{
 		RequestProviderConfig:  cfg,
 		AssignmentTitle:        title,
@@ -1688,6 +1719,8 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 		SubmissionContent:      safeSubmission,
 		SubmissionImageDataURL: imageDataURL,
 		HasAttachment:          attachKey != "",
+		ClassID:                subCtx.ClassID,
+		CustomInstructions:     customInstr,
 	})
 	if err != nil {
 		return ai.AIGradeSuggestion{}, mapVisionGradingError(err, cfg.APIKey)
@@ -2521,6 +2554,10 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 	}
 
 	displayHint := max(hintLevel, 1)
+	customInstr := ""
+	if s.customInstructionsSvc != nil && student != nil {
+		customInstr = s.customInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, student, "student", locale, "")
+	}
 
 	return &PreparedTutorTurn{
 		SessionID:            sessionID,
@@ -2544,6 +2581,7 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 			MaxHintLevel:          MaxTutorHintLevel,
 			RequestHint:           in.RequestHint,
 			ScaffoldStage:         scaffoldStage,
+			CustomInstructions:    customInstr,
 		},
 	}, nil
 }

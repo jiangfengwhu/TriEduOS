@@ -7,6 +7,7 @@ import type {
   WorkspaceRole,
 } from "@shared/types";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
+import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import {
   dispatchCitationNavigation,
   extractRunSources,
@@ -81,7 +82,11 @@ export function AgentMessageBubble({
         shape={isUser ? "cloud" : "note"}
       >
         <BubbleContent className={contentClassName}>
-          <div>{content || placeholder}</div>
+          {!isUser && content.trim().length > 0 ? (
+            <RichMarkdownMath content={content} />
+          ) : (
+            <div className="whitespace-pre-wrap">{content || placeholder}</div>
+          )}
           {!isUser && resolvedSources.length > 0 ? (
             <AgentSourcesBar sources={resolvedSources} onSelectSource={handleSelectSource} />
           ) : null}

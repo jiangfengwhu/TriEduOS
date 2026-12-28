@@ -41,6 +41,7 @@ import {
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
 import { Paper } from "@/components/ui/paper";
+import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   PromptInput,
@@ -623,8 +624,14 @@ export function StudentTutorView({
                               variant={msg.role === "user" ? "secondary" : "tinted"}
                               shape={msg.role === "user" ? "cloud" : "note"}
                             >
-                              <BubbleContent className="space-y-2 whitespace-pre-wrap text-sm leading-relaxed">
-                                <p>{msg.content || "正在整理启发问题，请稍候..."}</p>
+                              <BubbleContent className="space-y-2 text-sm leading-relaxed">
+                                {msg.role === "assistant" && msg.content.trim().length > 0 ? (
+                                  <RichMarkdownMath content={msg.content} />
+                                ) : (
+                                  <p className="whitespace-pre-wrap">
+                                    {msg.content || "正在整理启发问题，请稍候..."}
+                                  </p>
+                                )}
                                 {msg.role === "assistant" && msg.content.trim().length > 0 ? (
                                   <div className="flex justify-end pt-1">
                                     <Button

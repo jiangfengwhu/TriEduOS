@@ -46,18 +46,6 @@ const (
 	HeaderAIBYOK          = "X-AI-BYOK"
 )
 
-type rpmBucketTable struct {
-	buckets map[string]*rateLimitBucket
-	lru     *list.List
-}
-
-func newRPMBucketTable() *rpmBucketTable {
-	return &rpmBucketTable{
-		buckets: make(map[string]*rateLimitBucket),
-		lru:     list.New(),
-	}
-}
-
 type quotaPolicyCacheEntry struct {
 	key       string
 	schoolID  string
@@ -171,13 +159,6 @@ type AIGovernor struct {
 
 	bgTPMMu           sync.Mutex
 	bgTPMReservations map[string][]*bgTPMReservation
-
-	mu              sync.Mutex
-	userRPMBuckets  *rpmBucketTable
-	schoolRPMBucket *rpmBucketTable
-	userInFlight    map[string]int
-	schoolInFlight  map[string]int
-	maxEntries      int
 
 	cacheMu                sync.Mutex
 	policyCache            map[string]*quotaPolicyCacheEntry
@@ -301,11 +282,6 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 		demoMaxConcurrent:       demoConcurr,
 		isProd:                  cfg.IsProd,
 		now:                     nowFn,
-		userRPMBuckets:          newRPMBucketTable(),
-		schoolRPMBucket:         newRPMBucketTable(),
-		userInFlight:            make(map[string]int),
-		schoolInFlight:          make(map[string]int),
-		maxEntries:              DefaultMaxRateLimitEntries,
 		policyCache:             make(map[string]*quotaPolicyCacheEntry),
 		policyLRU:               list.New(),
 		dailyUsageCache:         make(map[string]*dailyUsageCacheEntry),
@@ -773,20 +749,6 @@ func TakeAIGovernorRelease(c *gin.Context) func() {
 		return slot.release
 	}
 	return func() {}
-}
-
-// SetBackgroundEstimatedTokens configures the estimated per-run platform token reservation
-// held while a background scheduled workflow is in-flight to prevent 10s cache-window overshoot.
-func (g *AIGovernor) SetBackgroundEstimatedTokens(tokens int64) {
-	if g == nil {
-		return
-	}
-	if tokens <= 0 {
-		tokens = DefaultBackgroundEstimatedTokens
-	}
-	g.mu.Lock()
-	g.bgEstimatedTokensPerRun = tokens
-	g.mu.Unlock()
 }
 
 // CheckBackgroundQuota validates school-level daily platform token quota for background
@@ -1340,112 +1302,6 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 	}
 }
 
-func (g *AIGovernor) allowRPM(table *rpmBucketTable, key string, limit int) (bool, time.Duration) {
-	if limit <= 0 || key == "" || table == nil {
-		return true, 0
-	}
-	now := g.now()
-	cutoff := now.Add(-g.rpmWindow)
-
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	if table.lru == nil {
-		table.lru = list.New()
-	}
-
-	// O(1) bounded tail expiration: LRU tail always holds the oldest lastSeen bucket.
-	for range maxLazyStaleEvictions {
-		back := table.lru.Back()
-		if back == nil {
-			break
-		}
-		oldest := back.Value.(*rateLimitBucket)
-		if oldest.lastSeen.After(cutoff) {
-			break
-		}
-		table.lru.Remove(back)
-		delete(table.buckets, oldest.key)
-	}
-
-	b, ok := table.buckets[key]
-	if !ok {
-		for len(table.buckets) >= g.maxEntries {
-			back := table.lru.Back()
-			if back == nil {
-				break
-			}
-			oldest := back.Value.(*rateLimitBucket)
-			table.lru.Remove(back)
-			delete(table.buckets, oldest.key)
-		}
-		b = &rateLimitBucket{
-			key:        key,
-			timestamps: make([]time.Time, 0, min(limit, 16)),
-			lastSeen:   now,
-		}
-		b.elem = table.lru.PushFront(b)
-		table.buckets[key] = b
-	} else if b.elem != nil {
-		table.lru.MoveToFront(b.elem)
-	}
-
-	kept := b.timestamps[:0]
-	for _, ts := range b.timestamps {
-		if ts.After(cutoff) {
-			kept = append(kept, ts)
-		}
-	}
-	b.timestamps = kept
-	b.lastSeen = now
-
-	if len(b.timestamps) >= limit {
-		retryAfter := max(b.timestamps[0].Add(g.rpmWindow).Sub(now), time.Second)
-		return false, retryAfter
-	}
-
-	b.timestamps = append(b.timestamps, now)
-	return true, 0
-}
-
-func (g *AIGovernor) acquireConcurrency(userKey string, userLimit int, schoolID string, schoolLimit int) (func(), string, string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	if userLimit > 0 && g.userInFlight[userKey] >= userLimit {
-		return nil, "AI_CONCURRENCY_LIMITED", "您当前同时进行的 AI 请求过多，请等待上一请求完成后再试。"
-	}
-	if schoolID != "" && schoolLimit > 0 && g.schoolInFlight[schoolID] >= schoolLimit {
-		return nil, "AI_SCHOOL_CONCURRENCY_LIMITED", "当前学校正在处理的 AI 请求已达并发上限，请稍后再试。"
-	}
-
-	g.userInFlight[userKey]++
-	if schoolID != "" {
-		g.schoolInFlight[schoolID]++
-	}
-
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			g.mu.Lock()
-			if g.userInFlight[userKey] <= 1 {
-				delete(g.userInFlight, userKey)
-			} else {
-				g.userInFlight[userKey]--
-			}
-			if schoolID != "" {
-				if g.schoolInFlight[schoolID] <= 1 {
-					delete(g.schoolInFlight, schoolID)
-				} else {
-					g.schoolInFlight[schoolID]--
-				}
-			}
-			g.mu.Unlock()
-		})
-	}
-	return release, "", ""
-}
-
 func (g *AIGovernor) acquireAdmission(ctx context.Context, req AdmissionRequest) (func(), string, string, time.Duration) {
 	if req.Now.IsZero() {
 		req.Now = g.now()
@@ -1483,58 +1339,6 @@ func (g *AIGovernor) acquireAdmission(ctx context.Context, req AdmissionRequest)
 		})
 	}
 	return release, "", "", 0
-}
-
-func (g *AIGovernor) consumeRate(ctx context.Context, scopeKey string, delta, limit int64) (bool, time.Duration) {
-	if limit <= 0 || strings.TrimSpace(scopeKey) == "" {
-		return true, 0
-	}
-	now := g.now()
-	allowed, retryAfter, err := g.store.ConsumeRateBudget(ctx, scopeKey, delta, limit, g.rpmWindow, now)
-	if err == nil {
-		return allowed, retryAfter
-	}
-	slog.WarnContext(ctx, "ai_governance_store_rate_error",
-		slog.String("scope_key", scopeKey),
-		slog.String("error", err.Error()),
-	)
-	if g.failOpenToLocal && g.fallbackStore != nil {
-		fbAllowed, fbRetry, fbErr := g.fallbackStore.ConsumeRateBudget(ctx, scopeKey, delta, limit, g.rpmWindow, now)
-		if fbErr == nil {
-			return fbAllowed, fbRetry
-		}
-	}
-	return false, 3 * time.Second
-}
-
-func (g *AIGovernor) acquireConcurrencyLease(ctx context.Context, userKey string, userLimit int, schoolID string, schoolLimit int) (func(), string, string) {
-	now := g.now()
-	activeStore := g.store
-	leaseID, code, msg, err := activeStore.AcquireConcurrencyLease(ctx, userKey, userLimit, schoolID, schoolLimit, g.leaseTTL, now)
-	if err != nil {
-		slog.WarnContext(ctx, "ai_governance_store_lease_error",
-			slog.String("user_key", userKey),
-			slog.String("school_id", schoolID),
-			slog.String("error", err.Error()),
-		)
-		if g.failOpenToLocal && g.fallbackStore != nil {
-			activeStore = g.fallbackStore
-			leaseID, code, msg, err = activeStore.AcquireConcurrencyLease(ctx, userKey, userLimit, schoolID, schoolLimit, g.leaseTTL, now)
-		}
-		if err != nil {
-			return nil, "AI_CONCURRENCY_UNAVAILABLE", "AI 并发治理服务暂不可用，请稍后重试。"
-		}
-	}
-	if code != "" {
-		return nil, code, msg
-	}
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			_ = activeStore.ReleaseConcurrencyLease(context.Background(), leaseID)
-		})
-	}
-	return release, "", ""
 }
 
 func (g *AIGovernor) abortTooManyRequests(c *gin.Context, code string, retryAfter time.Duration, message string) {
