@@ -45,9 +45,9 @@ jobs:
             echo "$output"
             echo "Auto-merge (squash) enabled."
           elif echo "$output" | grep -qi "in clean status"; then
-            echo "$output"
-            echo "PR is already in clean status; performing squash merge directly."
-            gh pr merge "$PR_URL" --squash
+            echo "$output" >&2
+            echo "::error::PR is reported in clean status because required status checks / branch protection Ruleset is not enforced on main. Refusing to bypass CI with direct squash merge; please configure a main branch Ruleset with required CI checks first." >&2
+            exit 1
           elif echo "$output" | grep -qi "already enabled"; then
             echo "$output"
             echo "Auto-merge is already enabled."

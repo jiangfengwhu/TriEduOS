@@ -21,6 +21,7 @@ const ALERT_SCRIPT = resolve(ROOT, "scripts/smoke-alert.mjs");
 const HEADERS_SCRIPT = resolve(ROOT, "scripts/check-security-headers.mjs");
 const DEPLOY_SCRIPT = resolve(ROOT, "deploy/baremetal/deploy.sh");
 const CI_WORKFLOW = resolve(ROOT, ".github/workflows/ci.yml");
+const AUTO_MERGE_WORKFLOW = resolve(ROOT, ".github/workflows/auto-merge.yml");
 const DEPLOY_WORKFLOW = resolve(ROOT, ".github/workflows/deploy-baremetal.yml");
 const MONITOR_WORKFLOW = resolve(ROOT, ".github/workflows/live-smoke-monitor.yml");
 const PKG_JSON = resolve(ROOT, "package.json");
@@ -138,14 +139,21 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
     }
   });
 
-  describe("1. 新版 e2e/trirole-smoke.mjs 16 入口、凭据解析与门禁解耦契约", () => {
-    it("覆盖教师 6 + 学生 6 + 家长 4 共 16 个新版 Looseleaf 入口，且保留全部 package.json 脚本入口", () => {
+  describe("1. 新版 e2e/trirole-smoke.mjs 19 入口、凭据解析与门禁解耦契约", () => {
+    it("覆盖教师 8 + 学生 6 + 家长 5 共 19 个新版 Looseleaf 入口，且保留全部 package.json 脚本入口", () => {
       const counts = Object.fromEntries(
         smokeMod.TRI_ROLE_ENTRIES.map((r) => [r.role, r.navItems.length]),
       );
-      expect(counts).toEqual({ teacher: 6, student: 6, parent: 4 });
+      expect(counts).toEqual({ teacher: 8, student: 6, parent: 5 });
       const total = smokeMod.TRI_ROLE_ENTRIES.reduce((sum, r) => sum + r.navItems.length, 0);
-      expect(total).toBe(16);
+      expect(total).toBe(19);
+
+      const entryIdsByRole = Object.fromEntries(
+        smokeMod.TRI_ROLE_ENTRIES.map((r) => [r.role, r.navItems.map((i) => i.id)]),
+      );
+      expect(entryIdsByRole.teacher).toContain("gradebook");
+      expect(entryIdsByRole.teacher).toContain("system");
+      expect(entryIdsByRole.parent).toContain("textbooks");
 
       const pkg = JSON.parse(readFileSync(PKG_JSON, "utf8")) as {
         scripts: Record<string, string>;
@@ -308,7 +316,7 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
           },
         ],
       });
-      expect(md).toContain("## ✅ TriEduOS 三端 16 入口巡检报告");
+      expect(md).toContain("## ✅ TriEduOS 三端 19 入口巡检报告");
       expect(md).toContain("运行时可用性通过率**：**1/1 (100%)**");
       expect(md).toContain("WCAG 2.1 AA 视觉对比度违规详情");
 
@@ -326,7 +334,7 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
       expect(parsed.gateMode).toBe("contrast");
       expect(parsed.checkContrast).toBe(true);
       expect(parsed.failOnContrast).toBe(true);
-      expect(parsed.totalEntries).toBe(16);
+      expect(parsed.totalEntries).toBe(19);
     });
   });
 
@@ -572,24 +580,39 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
   });
 
   describe("5. GitHub Actions 工作流一致性契约", () => {
-    it("ci.yml、deploy-baremetal.yml 与 live-smoke-monitor.yml 保持可用性门禁与告警闭环", () => {
+    it("ci.yml、auto-merge.yml、deploy-baremetal.yml 与 live-smoke-monitor.yml 保持 19 入口可用性门禁、防旁路合入与全链路告警闭环", () => {
       const ci = readFileSync(CI_WORKFLOW, "utf8");
+      expect(ci).toContain("Playwright Tri-Role 19-Entry Zero-Error Smoke");
       expect(ci).toContain("SMOKE_MODE: availability");
       expect(ci).toContain("trirole-contrast-audit:");
       expect(ci).toContain("continue-on-error: true");
       expect(ci).toContain("npm run test:smoke:contrast");
+      expect(ci).toContain("Go Test Failure Summary (PostgreSQL 16)");
+
+      const autoMerge = readFileSync(AUTO_MERGE_WORKFLOW, "utf8");
+      expect(autoMerge).toContain('gh pr merge "$PR_URL" --auto --squash');
+      expect(autoMerge).not.toMatch(/gh pr merge "\$PR_URL" --squash\b/);
+      expect(autoMerge).toContain("in clean status");
 
       const deploy = readFileSync(DEPLOY_WORKFLOW, "utf8");
       expect(deploy).not.toContain("test:smoke:live || true");
+      expect(deploy).toContain("19 入口");
       expect(deploy).toContain("scripts/check-security-headers.mjs");
       expect(deploy).toContain("scripts/smoke-alert.mjs");
       expect(deploy).toContain("incident/deploy-rollback");
+      expect(deploy).toContain("incident/deploy-build-failure");
+      expect(deploy).toContain("notify-deploy-status:");
+      expect(deploy).toContain("Go Test Failure Summary (PostgreSQL 16)");
 
       const monitor = readFileSync(MONITOR_WORKFLOW, "utf8");
+      expect(monitor).toContain("Hourly Read-Only 19-Entry Availability Smoke Monitor");
       expect(monitor).toContain("SMOKE_MODE: availability");
       expect(monitor).toContain("incident/live-smoke");
       expect(monitor).toContain("--status failure");
       expect(monitor).toContain("--status recovered");
+      expect(monitor).not.toContain('cron: "0 * * * *"');
+      expect(monitor).toMatch(/cron:\s*"[1-5]?\d \* \* \* \*"/);
+      expect(monitor).toContain("if: failure()");
     });
   });
 });
