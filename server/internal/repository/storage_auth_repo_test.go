@@ -85,8 +85,32 @@ func TestStorageAuthRepository_PostgresQueries(t *testing.T) {
 	if err != nil || subRec == nil {
 		t.Fatalf("FindHomeworkSubmissionByAttachmentKey failed: rec=%v err=%v", subRec, err)
 	}
-	if subRec.SchoolID != "sch_triedu_01" || subRec.ClassID != "cls_mid_8a" || subRec.StudentUserID != "usr_student_01" {
+	if subRec.SchoolID != "sch_triedu_01" || subRec.ClassID != "cls_mid_8a" || subRec.StudentUserID != "usr_student_01" || subRec.MatchedVoiceFeedback {
 		t.Fatalf("unexpected submission auth record: %+v", subRec)
+	}
+
+	voiceKey := "schools/sch_triedu_01/homework/usr_teacher_01/1700000005-voice.webm"
+	if _, err := pool.Exec(ctx, `
+		UPDATE submissions
+		SET voice_feedback_key = $1, grade_release_status = 'draft'
+		WHERE id = 'sub_storage_auth_1'
+	`, voiceKey); err != nil {
+		t.Fatalf("seed submission voice feedback key: %v", err)
+	}
+	voiceRec, err := repo.FindHomeworkSubmissionByAttachmentKey(ctx, voiceKey)
+	if err != nil || voiceRec == nil {
+		t.Fatalf("FindHomeworkSubmissionByAttachmentKey(voiceKey) failed: rec=%v err=%v", voiceRec, err)
+	}
+	if !voiceRec.MatchedVoiceFeedback || voiceRec.GradeReleaseStatus != "draft" || voiceRec.StudentUserID != "usr_student_01" {
+		t.Fatalf("unexpected voice feedback auth record: %+v", voiceRec)
+	}
+	subRecAfterVoice, err := repo.FindHomeworkSubmissionByAttachmentKey(ctx, subKey)
+	if err != nil || subRecAfterVoice == nil || subRecAfterVoice.MatchedVoiceFeedback {
+		t.Fatalf("expected student attachment key not to match voice feedback: rec=%+v err=%v", subRecAfterVoice, err)
+	}
+	voiceBindings, err := repo.FindAttachmentBindingsByKey(ctx, voiceKey)
+	if err != nil || len(voiceBindings) != 1 || voiceBindings[0].EntityType != AttachmentEntitySubmission || voiceBindings[0].OwnerUserID != "usr_teacher_01" {
+		t.Fatalf("FindAttachmentBindingsByKey(voiceKey) failed: bindings=%+v err=%v", voiceBindings, err)
 	}
 
 	asgRec, err := repo.FindAssignmentByAttachmentKey(ctx, asgKey)
