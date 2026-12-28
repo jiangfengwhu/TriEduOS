@@ -7,6 +7,7 @@ import type {
   SchoolClassSummary,
 } from "@shared/types";
 import { useIsSandbox } from "@/core";
+import { hasWorkspaceActionContextPayload } from "@/lib/agent-store";
 import {
   groupTeacherClassesByRole,
   isSubstituteClassRole,
@@ -58,15 +59,25 @@ export function handleTeacherAgentCardAction(
   if (action.kind !== "navigate" || !action.payload || typeof action.payload !== "object") {
     return false;
   }
-  const rawTab = typeof action.payload.tab === "string" ? action.payload.tab.trim() : "";
+  const payload = action.payload as Record<string, unknown>;
+  const rawTab = typeof payload.tab === "string" ? payload.tab.trim() : "";
   const assignmentId =
-    typeof action.payload.assignmentId === "string" ? action.payload.assignmentId.trim() : "";
+    typeof payload.assignmentId === "string" ? payload.assignmentId.trim() : "";
   const classId =
-    typeof action.payload.classId === "string" ? action.payload.classId.trim() : undefined;
+    typeof payload.classId === "string" ? payload.classId.trim() : undefined;
 
-  if ((rawTab === "grading" || rawTab === "assignments") && assignmentId && onOpenGradingForAssignment) {
+  if (
+    (rawTab === "grading" || rawTab === "assignments") &&
+    assignmentId &&
+    onOpenGradingForAssignment &&
+    !hasWorkspaceActionContextPayload(payload, ["assignmentId", "classId"])
+  ) {
     onOpenGradingForAssignment(assignmentId, classId);
     return true;
+  }
+  // 携带班级/学生/教材页码/子页签/实体或草稿上下文时放行至统一桥接层
+  if (hasWorkspaceActionContextPayload(payload)) {
+    return false;
   }
   const normalizedTab = rawTab === "grading" ? "assignments" : rawTab;
   if (onNavigateTab && VALID_TEACHER_TABS.has(normalizedTab)) {

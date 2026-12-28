@@ -143,6 +143,8 @@ import {
   type TeacherTabId,
 } from "./shared";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
 export interface TeacherLessonPrepViewProps {
   classes: SchoolClassSummary[];
@@ -156,6 +158,10 @@ export interface TeacherLessonPrepViewProps {
   onRefreshWorkspace?: () => void;
   initialLibraryTab?: "plans" | "textbook" | null;
   onClearInitialLibraryTab?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: (nonce?: number) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: (nonce?: number) => void;
 }
 
 export function buildLessonPlanToAssignmentDraft(input: {
@@ -257,6 +263,10 @@ export function TeacherLessonPrepView({
   onClearPendingRemediationContext,
   initialLibraryTab,
   onClearInitialLibraryTab,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: TeacherLessonPrepViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -343,6 +353,14 @@ export function TeacherLessonPrepView({
   const [selectedChapterId, setSelectedChapterId] = useState<string>("");
   const [chapterChunks, setChapterChunks] = useState<DocumentChunkItem[]>([]);
   const [loadingChapterChunks, setLoadingChapterChunks] = useState(false);
+  const [focusedTextbookPage, setFocusedTextbookPage] = useState<number | null>(null);
+  const pendingTextbookFocusRef = useRef<{
+    textbookId?: string;
+    chapterId?: string;
+    pageNumber?: number;
+  } | null>(null);
+  const consumedPrefillNonceRef = useRef<number>(0);
+  const consumedFocusNonceRef = useRef<number>(0);
   const chapterDetailCacheRef = useRef<Map<string, TextbookChapterNode[]>>(new Map());
   const textbookDocIdCacheRef = useRef<Map<string, string | null>>(new Map());
 
@@ -513,6 +531,137 @@ export function TeacherLessonPrepView({
       loadSeqRef.current += 1;
     };
   }, []);
+
+  // 消费教案预填草稿
+  useEffect(() => {
+    if (
+      !pendingAgentPrefill ||
+      pendingAgentPrefill.formKey !== "lesson_plan" ||
+      consumedPrefillNonceRef.current === pendingAgentPrefill.nonce
+    ) {
+      return;
+    }
+    consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+    const draft = pendingAgentPrefill.draftParams ?? {};
+    setWorkspaceView("editor");
+    setMetaOpen(true);
+    setActivePlanIdSync(null);
+    setViewingSharedPlan(null);
+    if (typeof draft.topic === "string" && draft.topic.trim()) {
+      setTopic(draft.topic.trim());
+    } else if (typeof draft.title === "string" && draft.title.trim()) {
+      setTopic(draft.title.trim());
+    }
+    if (typeof draft.subject === "string" && draft.subject.trim()) {
+      setSubject(draft.subject.trim());
+    }
+    const rawDuration = draft.durationMinutes ?? draft.duration;
+    if (typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0) {
+      setDuration(String(Math.floor(rawDuration)));
+    } else if (typeof rawDuration === "string" && rawDuration.trim()) {
+      setDuration(rawDuration.trim());
+    }
+    if (Array.isArray(draft.objectives)) {
+      const lines = draft.objectives
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim());
+      if (lines.length > 0) setObjectivesText(lines.join("\n"));
+    } else if (typeof draft.objectives === "string" && draft.objectives.trim()) {
+      setObjectivesText(draft.objectives.trim());
+    }
+    if (Array.isArray(draft.keyPoints)) {
+      const pts = draft.keyPoints
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim());
+      if (pts.length > 0) setKeyPointsText(pts.join("、"));
+    } else if (typeof draft.keyPoints === "string" && draft.keyPoints.trim()) {
+      setKeyPointsText(draft.keyPoints.trim());
+    }
+    const generalNotes =
+      (typeof draft.notes === "string" && draft.notes.trim()) ||
+      (typeof draft.content === "string" && draft.content.trim()) ||
+      (Array.isArray(draft.teachingFlow)
+        ? draft.teachingFlow
+            .map((step) => {
+              if (!step || typeof step !== "object") return "";
+              const s = step as Record<string, unknown>;
+              const phase = typeof s.phase === "string" ? s.phase : "课堂环节";
+              const mins = typeof s.durationMinutes === "number" ? `${s.durationMinutes}min` : "";
+              const act = typeof s.activity === "string" ? s.activity : "";
+              return act ? `【${phase}${mins ? ` ${mins}` : ""}】${act}` : "";
+            })
+            .filter(Boolean)
+            .join("\n")
+        : "");
+    if (generalNotes) {
+      setTierContent((prev) => ({ ...prev, general: generalNotes }));
+    }
+    if (
+      draft.visibility === "private" ||
+      draft.visibility === "class" ||
+      draft.visibility === "school"
+    ) {
+      setVisibility(draft.visibility);
+    }
+    if (typeof draft.scheduledDate === "string" && draft.scheduledDate.trim()) {
+      setScheduledDate(draft.scheduledDate.trim());
+    }
+    if (typeof draft.pacingWeek === "number" && Number.isFinite(draft.pacingWeek)) {
+      setPacingWeek(String(draft.pacingWeek));
+    } else if (typeof draft.pacingWeek === "string" && draft.pacingWeek.trim()) {
+      setPacingWeek(draft.pacingWeek.trim());
+    }
+    if (typeof draft.textbookId === "string" && draft.textbookId.trim()) {
+      setSelectedTextbookId(draft.textbookId.trim());
+    }
+    hasUserEditedRef.current = true;
+    onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+  }, [onClearPendingPrefill, pendingAgentPrefill, setActivePlanIdSync]);
+
+  // 消费教材/章节/页码深链聚焦
+  useEffect(() => {
+    if (
+      !pendingEntityFocus ||
+      consumedFocusNonceRef.current === pendingEntityFocus.nonce
+    ) {
+      return;
+    }
+    const hasTextbookTarget = Boolean(
+      pendingEntityFocus.textbookId ||
+        pendingEntityFocus.chapterId ||
+        pendingEntityFocus.pageNumber,
+    );
+    if (!hasTextbookTarget) {
+      if (pendingEntityFocus.subtab === "pacing") {
+        consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+        setWorkspaceView("pacing");
+        onClearEntityFocus?.(pendingEntityFocus.nonce);
+      }
+      return;
+    }
+    consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    pendingTextbookFocusRef.current = {
+      textbookId: pendingEntityFocus.textbookId,
+      chapterId: pendingEntityFocus.chapterId,
+      pageNumber: pendingEntityFocus.pageNumber,
+    };
+    if (pendingEntityFocus.textbookId) {
+      setSelectedTextbookId(pendingEntityFocus.textbookId);
+    }
+    if (pendingEntityFocus.chapterId) {
+      setSelectedChapterId(pendingEntityFocus.chapterId);
+    }
+    if (pendingEntityFocus.pageNumber) {
+      setFocusedTextbookPage(pendingEntityFocus.pageNumber);
+    }
+    setLibraryTab("textbook");
+    setLibraryOpen(true);
+    onClearEntityFocus?.(pendingEntityFocus.nonce);
+  }, [onClearEntityFocus, pendingEntityFocus]);
+
+  useAgentWorkspaceRefresh(["lesson_plans", "mistakes"], () => {
+    void loadData();
+  });
 
   // 仅当打开教案库且切换至「班级共享」或「校内教研库」时按需加载共享教案
   useEffect(() => {
@@ -1139,12 +1288,39 @@ export function TeacherLessonPrepView({
     if (!selectedTextbookId) {
       setSelectedTextbookId(targetId);
     }
+    const resolvePreferredChapterId = (flat: TextbookChapterNode[], prevId: string): string => {
+      const pendingFocus = pendingTextbookFocusRef.current;
+      if (pendingFocus && (!pendingFocus.textbookId || pendingFocus.textbookId === targetId)) {
+        if (pendingFocus.chapterId && flat.some((c) => c.id === pendingFocus.chapterId)) {
+          pendingTextbookFocusRef.current = null;
+          return pendingFocus.chapterId;
+        }
+        if (typeof pendingFocus.pageNumber === "number" && pendingFocus.pageNumber > 0) {
+          const targetPage = pendingFocus.pageNumber;
+          const byPage =
+            flat.find(
+              (c) =>
+                typeof c.startPage === "number" &&
+                targetPage >= c.startPage &&
+                targetPage <= (c.endPage ?? c.startPage + 8),
+            ) ?? flat.find((c) => typeof c.startPage === "number" && c.startPage <= targetPage);
+          if (byPage) {
+            pendingTextbookFocusRef.current = null;
+            return byPage.id;
+          }
+        }
+        pendingTextbookFocusRef.current = null;
+      }
+      if (flat.some((c) => c.id === prevId)) return prevId;
+      const preferred = flat.find((c) => c.nodeType === "section") ?? flat[0];
+      return preferred?.id ?? "";
+    };
+
     const cached = chapterDetailCacheRef.current.get(targetId);
     if (cached) {
       setChapters(cached);
       const flat = flattenTextbookChapters(cached);
-      const preferred = flat.find((c) => c.nodeType === "section") ?? flat[0];
-      setSelectedChapterId((prev) => (flat.some((c) => c.id === prev) ? prev : (preferred?.id ?? "")));
+      setSelectedChapterId((prev) => resolvePreferredChapterId(flat, prev));
       return;
     }
     let cancelled = false;
@@ -1156,8 +1332,7 @@ export function TeacherLessonPrepView({
         chapterDetailCacheRef.current.set(targetId, tree);
         setChapters(tree);
         const flat = flattenTextbookChapters(tree);
-        const preferred = flat.find((c) => c.nodeType === "section") ?? flat[0];
-        setSelectedChapterId(preferred?.id ?? "");
+        setSelectedChapterId((prev) => resolvePreferredChapterId(flat, prev));
       })
       .catch(() => {
         if (!cancelled) {
@@ -1212,8 +1387,16 @@ export function TeacherLessonPrepView({
           if (active) setChapterChunks([]);
           return;
         }
-        const pageStart = activeChapter.startPage ?? 1;
-        const pageEnd = activeChapter.endPage ?? pageStart + 3;
+        const baseStart = activeChapter.startPage ?? 1;
+        const baseEnd = activeChapter.endPage ?? baseStart + 3;
+        const pageStart =
+          focusedTextbookPage && focusedTextbookPage > 0
+            ? Math.min(baseStart, focusedTextbookPage)
+            : baseStart;
+        const pageEnd =
+          focusedTextbookPage && focusedTextbookPage > 0
+            ? Math.max(baseEnd, focusedTextbookPage)
+            : baseEnd;
         const res = await fetchDocumentChunksApi(
           docId,
           { pageStart, pageEnd, limit: 12 },
@@ -1235,7 +1418,7 @@ export function TeacherLessonPrepView({
       active = false;
       controller.abort();
     };
-  }, [activeChapter, activeTextbook, libraryOpen, libraryTab]);
+  }, [activeChapter, activeTextbook, focusedTextbookPage, libraryOpen, libraryTab]);
 
   const handleOpenTextbookReader = (textbookId?: string) => {
     if (textbookId) {

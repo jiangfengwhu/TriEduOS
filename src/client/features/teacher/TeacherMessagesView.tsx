@@ -87,6 +87,9 @@ import {
 } from "./useTeacherViewAssistantContext";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
 
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
+
 export interface TeacherMessagesViewProps {
   classes: SchoolClassSummary[];
   initialAnnouncements: AnnouncementItem[];
@@ -97,6 +100,10 @@ export interface TeacherMessagesViewProps {
   onRefreshWorkspace?: () => void;
   initialStudentId?: string | null;
   onClearInitialStudentId?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: (nonce?: number) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: (nonce?: number) => void;
 }
 
 export function TeacherMessagesView({
@@ -106,6 +113,10 @@ export function TeacherMessagesView({
   selectedClassId,
   initialStudentId,
   onClearInitialStudentId,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: TeacherMessagesViewProps) {
   const { isSandbox, guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -303,6 +314,10 @@ export function TeacherMessagesView({
     }
   }, [activeContact, loadThread]);
 
+  const consumedPrefillNonceRef = useRef<number>(0);
+  const consumedFocusNonceRef = useRef<number>(0);
+  const pendingContactLookupRef = useRef<{ studentId?: string; parentId?: string } | null>(null);
+
   useEffect(() => {
     if (!initialStudentId || contacts.length === 0) return;
     const matched = contacts.find((c) => c.studentId === initialStudentId);
@@ -312,6 +327,128 @@ export function TeacherMessagesView({
     }
     onClearInitialStudentId?.();
   }, [contacts, initialStudentId, onClearInitialStudentId, setActiveContactSync]);
+
+  // 联系人列表到达后自动匹配预填或深链目标家长会话
+  useEffect(() => {
+    const lookup = pendingContactLookupRef.current;
+    if (!lookup || contacts.length === 0) return;
+    const matched =
+      (lookup.parentId && contacts.find((c) => c.parentId === lookup.parentId)) ||
+      (lookup.studentId && contacts.find((c) => c.studentId === lookup.studentId)) ||
+      null;
+    if (matched) {
+      setActiveContactSync(matched);
+      setMobileShowDetail(true);
+      pendingContactLookupRef.current = null;
+    }
+  }, [contacts, setActiveContactSync]);
+
+  // 消费公告与家校消息预填草稿
+  useEffect(() => {
+    if (
+      !pendingAgentPrefill ||
+      consumedPrefillNonceRef.current === pendingAgentPrefill.nonce
+    ) {
+      return;
+    }
+    const draft = pendingAgentPrefill.draftParams ?? {};
+    if (pendingAgentPrefill.formKey === "announcement") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      setActiveSubTab("announcements");
+      setComposeMode("announcement");
+      setEditingAnn(null);
+      const titleVal =
+        (typeof draft.titleZh === "string" && draft.titleZh) ||
+        (typeof draft.title === "string" && draft.title) ||
+        "";
+      const bodyVal =
+        (typeof draft.bodyZh === "string" && draft.bodyZh) ||
+        (typeof draft.content === "string" && draft.content) ||
+        (typeof draft.body === "string" && draft.body) ||
+        "";
+      setAnnTitle(titleVal);
+      setAnnBody(bodyVal);
+      if (typeof draft.allowComments === "boolean") {
+        setAnnAllowComments(draft.allowComments);
+      }
+      setComposeOpen(true);
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+      return;
+    }
+    if (pendingAgentPrefill.formKey === "home_school_message") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      setActiveSubTab("letters");
+      const msgVal =
+        (typeof draft.body === "string" && draft.body) ||
+        (typeof draft.content === "string" && draft.content) ||
+        (typeof draft.message === "string" && draft.message) ||
+        "";
+      if (msgVal) {
+        setMessageDraft(msgVal);
+      }
+      const targetStudentId =
+        typeof draft.studentId === "string" && draft.studentId.trim()
+          ? draft.studentId.trim()
+          : undefined;
+      const targetParentId =
+        typeof draft.parentId === "string" && draft.parentId.trim()
+          ? draft.parentId.trim()
+          : typeof draft.recipientUserId === "string" && draft.recipientUserId.trim()
+            ? draft.recipientUserId.trim()
+            : undefined;
+      if (targetStudentId || targetParentId) {
+        const matched =
+          (targetParentId && contacts.find((c) => c.parentId === targetParentId)) ||
+          (targetStudentId && contacts.find((c) => c.studentId === targetStudentId)) ||
+          null;
+        if (matched) {
+          setActiveContactSync(matched);
+          setMobileShowDetail(true);
+        } else {
+          pendingContactLookupRef.current = {
+            studentId: targetStudentId,
+            parentId: targetParentId,
+          };
+        }
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+    }
+  }, [contacts, onClearPendingPrefill, pendingAgentPrefill, setActiveContactSync]);
+
+  // 消费来源深链定位
+  useEffect(() => {
+    if (!pendingEntityFocus || consumedFocusNonceRef.current === pendingEntityFocus.nonce) {
+      return;
+    }
+    consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    if (
+      pendingEntityFocus.subtab === "announcements" ||
+      pendingEntityFocus.entityType === "announcement"
+    ) {
+      setActiveSubTab("announcements");
+    } else if (pendingEntityFocus.subtab === "class-qa") {
+      setActiveSubTab("class-qa");
+    } else if (pendingEntityFocus.subtab === "letters" || pendingEntityFocus.studentId) {
+      setActiveSubTab("letters");
+    }
+    if (pendingEntityFocus.studentId) {
+      const matched = contacts.find((c) => c.studentId === pendingEntityFocus.studentId);
+      if (matched) {
+        setActiveContactSync(matched);
+        setMobileShowDetail(true);
+      } else {
+        pendingContactLookupRef.current = { studentId: pendingEntityFocus.studentId };
+      }
+    }
+    onClearEntityFocus?.(pendingEntityFocus.nonce);
+  }, [contacts, onClearEntityFocus, pendingEntityFocus, setActiveContactSync]);
+
+  useAgentWorkspaceRefresh(["announcements", "messages", "notifications"], () => {
+    void loadData();
+    if (activeContactRef.current) {
+      void loadThread(activeContactRef.current);
+    }
+  });
 
   const handleTranslateMessage = useCallback(
     async (msg: HomeSchoolThreadMessage) => {

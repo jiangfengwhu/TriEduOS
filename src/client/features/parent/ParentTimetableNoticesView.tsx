@@ -74,6 +74,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import {
   ParentNoticeAckCardList,
   useParentNoticeAck,
@@ -136,6 +137,10 @@ export interface ParentTimetableNoticesViewProps {
     nonce: number;
   } | null;
   onClearNotificationFocus?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
 }
 
 const FOCUS_HIGHLIGHT_DURATION_MS = 4500;
@@ -169,6 +174,10 @@ export function ParentTimetableNoticesView({
   onMarkAckedNoticeIds,
   notificationFocus,
   onClearNotificationFocus,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: ParentTimetableNoticesViewProps) {
   const { isSandbox, guardWrite } = useParentSandboxWriteGuard();
   const scopedHub = useMemo(
@@ -316,6 +325,133 @@ export function ParentTimetableNoticesView({
   }, [announcements, isAnnouncementAcked, noticeFilter]);
 
   // 深链与通知聚焦：等待当前子女切片数据就绪后精准滚动并短暂高亮目标公告或请假记录
+  const lastConsumedPrefillNonceRef = useRef<number | null>(null);
+  const lastConsumedFocusNonceRef = useRef<number | null>(null);
+
+  // 消费来自 Agent 的「请假申请」与「公告回执」预填草稿（严格校验目标子女 ID 防止跨子女串台）
+  useEffect(() => {
+    if (!pendingAgentPrefill) return;
+    if (
+      pendingAgentPrefill.formKey !== "leave_request" &&
+      pendingAgentPrefill.formKey !== "announcement_ack"
+    ) {
+      return;
+    }
+    const params = pendingAgentPrefill.draftParams ?? {};
+    const targetStudentId = (
+      pendingAgentPrefill.studentId ||
+      (typeof params.studentId === "string" ? params.studentId : "") ||
+      (typeof params.childStudentId === "string" ? params.childStudentId : "")
+    ).trim();
+    if (targetStudentId && targetStudentId !== activeChild.studentId) {
+      return;
+    }
+    if (lastConsumedPrefillNonceRef.current === pendingAgentPrefill.nonce) return;
+    lastConsumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+
+    const readStr = (key: string): string => {
+      const val = params[key];
+      return typeof val === "string" ? val.trim() : "";
+    };
+
+    if (pendingAgentPrefill.formKey === "leave_request") {
+      const rawType = readStr("leaveType") || readStr("type");
+      const nextLeaveType: LeaveType = rawType === "personal" ? "personal" : "sick";
+      const rawDuration = readStr("durationSlot") || readStr("duration");
+      const nextDuration: LeaveDurationSlot =
+        rawDuration === "morning" || rawDuration === "afternoon" || rawDuration === "full_day"
+          ? rawDuration
+          : "full_day";
+      const nextStartDate = readStr("startDate") || readStr("date");
+      const nextEndDate = readStr("endDate") || nextStartDate;
+      const nextReason = readStr("reason") || readStr("note") || readStr("body");
+      const targetClassId = (pendingAgentPrefill.classId || readStr("classId")).trim();
+
+      setLeaveType(nextLeaveType);
+      setDurationSlot(nextDuration);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(nextStartDate)) {
+        setStartDate(nextStartDate);
+        setStartDateDirty(true);
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(nextEndDate)) {
+        setEndDate(nextEndDate);
+        setEndDateDirty(true);
+      }
+      if (nextReason) {
+        setReason(nextReason);
+      }
+      if (targetClassId && enrolledClasses.some((cls) => cls.id === targetClassId)) {
+        setSelectedClassId(targetClassId);
+      }
+      setLeaveDialogOpen(true);
+      onClearPendingPrefill?.();
+      return;
+    }
+
+    // announcement_ack: 聚焦到待确认公告区并高亮目标公告
+    const targetAnnouncementId = readStr("announcementId") || readStr("entityId");
+    if (targetAnnouncementId) {
+      setNoticeFilter("all");
+      setHighlightedNoticeId(targetAnnouncementId);
+      if (typeof window !== "undefined") {
+        window.requestAnimationFrame(() => {
+          noticeRefs.current[targetAnnouncementId]?.scrollIntoView({
+            behavior: "smooth",
+            block: "center",
+          });
+        });
+      }
+    } else {
+      setNoticeFilter("unread");
+    }
+    onClearPendingPrefill?.();
+  }, [activeChild.studentId, enrolledClasses, onClearPendingPrefill, pendingAgentPrefill]);
+
+  // 消费来自 Agent 卡片/引用的实体聚焦（公告或请假记录）
+  useEffect(() => {
+    if (!pendingEntityFocus || pendingEntityFocus.tab !== "timetable") return;
+    const targetStudentId = (
+      pendingEntityFocus.childStudentId ||
+      pendingEntityFocus.studentId ||
+      ""
+    ).trim();
+    if (targetStudentId && targetStudentId !== activeChild.studentId) {
+      return;
+    }
+    if (lastConsumedFocusNonceRef.current === pendingEntityFocus.nonce) return;
+    lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
+
+    const targetId = pendingEntityFocus.entityId?.trim();
+    if (targetId) {
+      if (
+        pendingEntityFocus.entityType === "leave" ||
+        leaveRequests.some((item) => item.id === targetId)
+      ) {
+        setHighlightedLeaveId(targetId);
+        if (typeof window !== "undefined") {
+          window.requestAnimationFrame(() => {
+            leaveRefs.current[targetId]?.scrollIntoView({
+              behavior: "smooth",
+              block: "center",
+            });
+          });
+        }
+      } else {
+        setNoticeFilter("all");
+        setHighlightedNoticeId(targetId);
+        if (typeof window !== "undefined") {
+          window.requestAnimationFrame(() => {
+            noticeRefs.current[targetId]?.scrollIntoView({
+              behavior: "smooth",
+              block: "center",
+            });
+          });
+        }
+      }
+    }
+    onClearEntityFocus?.();
+  }, [activeChild.studentId, leaveRequests, onClearEntityFocus, pendingEntityFocus]);
+
   useEffect(() => {
     const targetId = notificationFocus?.targetEntityId?.trim();
     if (!targetId) return;

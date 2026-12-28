@@ -523,11 +523,30 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
       return;
     }
     if (typeof window !== "undefined") {
+      const targetRole = role ?? (action.actorRole === "admin" ? "teacher" : action.actorRole);
+      const classId =
+        typeof mergedDraft.classId === "string" && mergedDraft.classId.trim()
+          ? mergedDraft.classId.trim()
+          : undefined;
+      const studentId =
+        typeof mergedDraft.studentId === "string" && mergedDraft.studentId.trim()
+          ? mergedDraft.studentId.trim()
+          : undefined;
+      const childStudentId =
+        typeof mergedDraft.childStudentId === "string" && mergedDraft.childStudentId.trim()
+          ? mergedDraft.childStudentId.trim()
+          : targetRole === "parent"
+            ? studentId
+            : undefined;
+      const assignmentId =
+        typeof mergedDraft.assignmentId === "string" && mergedDraft.assignmentId.trim()
+          ? mergedDraft.assignmentId.trim()
+          : undefined;
       window.dispatchEvent(
         new CustomEvent("trieduos:agent-workspace-action", {
           detail: {
             kind: "prefill_form",
-            role: role ?? (action.actorRole === "admin" ? "teacher" : action.actorRole),
+            role: targetRole,
             actionId: action.id,
             label: locale === "en" ? workspaceTarget.labelEn : workspaceTarget.labelZh,
             payload: {
@@ -536,11 +555,14 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
               draftParams: mergedDraft,
               toolName: action.toolName,
               entityLabel: action.title,
+              ...(classId ? { classId } : {}),
+              ...(studentId ? { studentId } : {}),
+              ...(childStudentId ? { childStudentId } : {}),
+              ...(assignmentId ? { assignmentId } : {}),
             },
           },
         }),
       );
-      toast.info(`已转交草稿至「${locale === "en" ? workspaceTarget.labelEn : workspaceTarget.labelZh}」`);
     }
   };
 

@@ -596,6 +596,89 @@ export interface AgentWorkspaceRefreshDetail extends AgentActionTerminalEvent {
   domains: AgentWorkspaceRefreshDomain[];
 }
 
+export interface PendingAgentPrefill {
+  nonce: number;
+  role: WorkspaceRole;
+  formKey: string;
+  toolName?: string;
+  tab: string;
+  classId?: string;
+  studentId?: string;
+  draftParams: Record<string, unknown>;
+  entityLabel?: string;
+  actionId?: string;
+}
+
+export interface PendingEntityFocus {
+  nonce: number;
+  role: WorkspaceRole;
+  tab: string;
+  subtab?: string;
+  classId?: string;
+  studentId?: string;
+  childStudentId?: string;
+  assignmentId?: string;
+  textbookId?: string;
+  chapterId?: string;
+  pageNumber?: number;
+  entityType?: string;
+  entityId?: string;
+  entityLabel?: string;
+}
+
+const CONTEXTUAL_NAV_PAYLOAD_KEYS = [
+  "childStudentId",
+  "studentId",
+  "classId",
+  "assignmentId",
+  "textbookId",
+  "chapterId",
+  "pageNumber",
+  "subtab",
+  "entityType",
+  "entityId",
+  "formKey",
+  "targetFormKey",
+  "draftParams",
+  "draftValues",
+] as const;
+
+/**
+ * 判断工作区导航载荷是否携带子女/班级/实体/教材页码/子页签或预填草稿上下文。
+ * 当返回 true 时，各端局部 onCardAction 不应截断，而应放行至统一桥接事件流。
+ */
+export function hasWorkspaceActionContextPayload(
+  payload?: Record<string, unknown> | null,
+  ignoredKeys?: readonly string[],
+): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  const ignored = ignoredKeys ? new Set(ignoredKeys) : null;
+  for (const key of CONTEXTUAL_NAV_PAYLOAD_KEYS) {
+    if (ignored?.has(key)) continue;
+    const val = payload[key];
+    if (typeof val === "string" && val.trim().length > 0) return true;
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) return true;
+    if (val && typeof val === "object" && Object.keys(val as Record<string, unknown>).length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判断刷新事件携带的业务域集合与当前视图订阅域集合是否存在交集。
+ */
+export function hasRefreshDomainIntersection(
+  eventDomains: readonly string[] | null | undefined,
+  subscribedDomains: readonly AgentWorkspaceRefreshDomain[],
+): boolean {
+  if (!Array.isArray(eventDomains) || eventDomains.length === 0 || subscribedDomains.length === 0) {
+    return false;
+  }
+  const subSet = new Set<string>(subscribedDomains);
+  return eventDomains.some((domain) => typeof domain === "string" && subSet.has(domain.trim()));
+}
+
 /**
  * 优先解析服务端下发的 refreshDomains（校验并去重），若为空则回退至本地工具名兜底映射。
  */
