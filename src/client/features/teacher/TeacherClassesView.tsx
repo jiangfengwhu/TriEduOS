@@ -5,8 +5,10 @@ import {
   Copy,
   Download,
   FileSpreadsheet,
+  HeartHandshake,
   IdCard,
   KeyRound,
+  Link2,
   Pencil,
   Plus,
   Printer,
@@ -22,6 +24,8 @@ import {
   X,
 } from "lucide-react";
 import type {
+  BatchParentLinkItem,
+  BatchParentLinksResponse,
   ClassStudentSummary,
   ClassStudyGroup,
   K12Stage,
@@ -59,6 +63,11 @@ import {
   type ClassTeacherSummary,
 } from "@/api";
 import { generateQrSvgData } from "@/lib/qrcode";
+import {
+  buildParentBindUrl,
+  buildParentLinksCsv,
+  buildStudentClaimUrl,
+} from "@/lib/invite-codes";
 import {
   assignTemporaryStudentNos,
   buildStudentImportErrorsCsv,
@@ -224,10 +233,17 @@ export function TeacherClassesView({
 
   // Printable Student Account Login Cards Dialog
   const [accountCardsOpen, setAccountCardsOpen] = useState(false);
+  const [accountCardsMode, setAccountCardsMode] = useState<"combined" | "student" | "parent">("combined");
   const [accountCardsInviteCode, setAccountCardsInviteCode] = useState("");
   const [claimCodeMap, setClaimCodeMap] = useState<Record<string, ClassStudentClaimCodeItem>>({});
   const [loadingClaimCodes, setLoadingClaimCodes] = useState(false);
   const [rotatingClaimStudentId, setRotatingClaimStudentId] = useState<string | null>(null);
+
+  // Batch Parent Link Codes State & Management Dialog
+  const [parentLinksBatch, setParentLinksBatch] = useState<BatchParentLinksResponse | null>(null);
+  const [parentLinkMap, setParentLinkMap] = useState<Record<string, BatchParentLinkItem>>({});
+  const [loadingParentLinks, setLoadingParentLinks] = useState(false);
+  const [parentLinksDialogOpen, setParentLinksDialogOpen] = useState(false);
 
   // Co-teachers Sheet
   const [teachersSheetOpen, setTeachersSheetOpen] = useState(false);
@@ -249,6 +265,21 @@ export function TeacherClassesView({
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId],
   );
+
+  const siteOrigin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "https://eduos.297782.xyz";
+
+  const studentNoById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const stu of students) {
+      if (stu.studentNo) {
+        map[stu.studentId] = stu.studentNo;
+      }
+    }
+    return map;
+  }, [students]);
 
   const loadClasses = useCallback(async (filter: ClassStatusFilter) => {
     setLoadingClasses(true);
@@ -298,6 +329,9 @@ export function TeacherClassesView({
     setInviteOpen(false);
     setAccountCardsOpen(false);
     setClaimCodeMap({});
+    setParentLinksBatch(null);
+    setParentLinkMap({});
+    setParentLinksDialogOpen(false);
     if (activeClass?.id) {
       void loadRoster(activeClass.id);
     }
@@ -502,14 +536,58 @@ export function TeacherClassesView({
     }
   };
 
-  const handleBatchParentCodes = async () => {
-    if (!activeClass || !guardWrite("批量生成家长绑定码")) return;
+  const handleBatchParentCodes = async (options?: { openDialog?: boolean; silent?: boolean }) => {
+    if (!activeClass) return;
+    const openDialog = options?.openDialog !== false;
+    const silent = options?.silent === true;
+    if (!silent && !guardWrite("批量生成家长绑定码")) return;
+    setLoadingParentLinks(true);
     try {
       const res = await batchGenerateClassParentLinks(activeClass.id);
-      toast.success(`已为全班生成 ${res.items?.length ?? 0} 份家长绑定码`);
+      const items = Array.isArray(res.items) ? res.items : [];
+      const nextMap: Record<string, BatchParentLinkItem> = {};
+      for (const item of items) {
+        nextMap[item.studentId] = item;
+      }
+      setParentLinksBatch({ ...res, items });
+      setParentLinkMap(nextMap);
+      if (openDialog) {
+        setParentLinksDialogOpen(true);
+      }
+      if (!silent) {
+        toast.success(`已为全班生成 ${items.length} 份家长绑定码`);
+      }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "批量生成失败");
+      if (!silent) {
+        toast.error(err instanceof Error ? err.message : "批量生成失败");
+      }
+    } finally {
+      setLoadingParentLinks(false);
     }
+  };
+
+  const handleCopyAllParentLinks = () => {
+    const items = parentLinksBatch?.items ?? [];
+    if (items.length === 0) return;
+    const lines = items.map((item) => {
+      const studentNo = studentNoById[item.studentId] || "未分配";
+      const directUrl = buildParentBindUrl(siteOrigin, item.code);
+      return `${item.displayName}\t学号:${studentNo}\t家长绑定码:${item.code}\t剩余次数:${item.remainingUses}/${item.maxUses}\t直达链接:${directUrl}`;
+    });
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(lines.join("\n"));
+      toast.success(`已复制 ${lines.length} 名学生的家长绑定清单`);
+    }
+  };
+
+  const handleExportParentLinksCsv = () => {
+    if (!activeClass) return;
+    const items = parentLinksBatch?.items ?? [];
+    if (items.length === 0) return;
+    const csv = buildParentLinksCsv(items, studentNoById, siteOrigin);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    triggerCsvDownload(blob, `${activeClass.className}-家长绑定码.csv`);
+    toast.success(`已导出 ${items.length} 条家长绑定码 CSV`);
   };
 
   const resetStudentImportState = () => {
@@ -824,6 +902,9 @@ export function TeacherClassesView({
       }
     }
     void handleBatchIssueClaimCodes(false, true);
+    if (Object.keys(parentLinkMap).length === 0) {
+      void handleBatchParentCodes({ openDialog: false, silent: true });
+    }
   };
 
   const handleExportCsv = async () => {
@@ -1050,9 +1131,12 @@ export function TeacherClassesView({
                     type="button"
                     variant="secondary"
                     size="sm"
-                    onClick={() => void handleBatchParentCodes()}
+                    data-testid="invite-batch-parent-links-btn"
+                    disabled={loadingParentLinks}
+                    onClick={() => void handleBatchParentCodes({ openDialog: true })}
                   >
-                    <span>批量生成家长绑定码</span>
+                    <HeartHandshake className="size-3.5" />
+                    <span>{loadingParentLinks ? "生成中..." : "批量生成家长绑定码"}</span>
                   </Button>
                 </div>
               </div>
@@ -1202,7 +1286,24 @@ export function TeacherClassesView({
                 }}
               >
                 <IdCard className="size-3.5" />
-                <span>学生账号登录卡</span>
+                <span>家校直达打印卡</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="teacher-batch-parent-links-btn"
+                disabled={loadingParentLinks || students.length === 0}
+                onClick={() => {
+                  if ((parentLinksBatch?.items?.length ?? 0) > 0) {
+                    setParentLinksDialogOpen(true);
+                  } else {
+                    void handleBatchParentCodes({ openDialog: true });
+                  }
+                }}
+              >
+                <HeartHandshake className="size-3.5" />
+                <span>{loadingParentLinks ? "生成家长码..." : "家长绑定码清单"}</span>
               </Button>
               <Button
                 type="button"
@@ -1423,17 +1524,40 @@ export function TeacherClassesView({
               data-testid="student-account-cards-dialog"
               className="mt-4 space-y-4 p-4"
             >
-              <div className="flex flex-wrap items-start justify-between gap-2 print:hidden">
-                <div>
-                  <p className="flex items-center gap-2 font-hand text-base font-bold text-ink">
-                    <IdCard className="size-4 text-ink-you" />
-                    <span>学生账号登录卡 · {activeClass.className}</span>
-                  </p>
-                  <p className="text-xs text-ink-muted">
-                    每张卡片包含学生姓名、学号、班级码、未激活学生专属一次性认领码与扫码入班二维码，支持 A4 纸打印裁切后线下发放。
-                  </p>
+              <div className="space-y-3 print:hidden">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+                      <IdCard className="size-4 text-ink-you" />
+                      <span>家校一体直达登录卡 · {activeClass.className}</span>
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      整合学生学号、班级码、未激活专属一次性认领码、家长绑定码及双直达二维码（学生扫码直达认领页、家长扫码直达家长注册绑定页），支持 A4 纸打印裁切发放。
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="shrink-0"
+                    aria-label="收起家校直达登录卡"
+                    onClick={() => setAccountCardsOpen(false)}
+                  >
+                    <X className="size-4" />
+                  </Button>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <Tabs
+                    value={accountCardsMode}
+                    onValueChange={(v) => setAccountCardsMode(v as "combined" | "student" | "parent")}
+                    data-testid="account-cards-mode-tabs"
+                  >
+                    <TabsList>
+                      <TabsTrigger value="combined">家校一体</TabsTrigger>
+                      <TabsTrigger value="student">仅学生卡</TabsTrigger>
+                      <TabsTrigger value="parent">仅家长卡</TabsTrigger>
+                    </TabsList>
+                  </Tabs>
                   <Button
                     type="button"
                     size="sm"
@@ -1443,7 +1567,18 @@ export function TeacherClassesView({
                     onClick={() => void handleBatchIssueClaimCodes(false, false)}
                   >
                     <RefreshCw className={`size-3.5 ${loadingClaimCodes ? "animate-spin" : ""}`} />
-                    <span>{loadingClaimCodes ? "补发中..." : "批量补发未激活认领码"}</span>
+                    <span>{loadingClaimCodes ? "补发中..." : "补发学生认领码"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="cards-batch-parent-links-btn"
+                    disabled={loadingParentLinks || students.length === 0}
+                    onClick={() => void handleBatchParentCodes({ openDialog: false })}
+                  >
+                    <HeartHandshake className="size-3.5" />
+                    <span>{loadingParentLinks ? "生成中..." : "生成/刷新家长码"}</span>
                   </Button>
                   <Button
                     type="button"
@@ -1456,11 +1591,15 @@ export function TeacherClassesView({
                           s.status === "unclaimed"
                             ? `\t专属认领码:${claimCodeMap[s.studentId]?.claimCode || "待补发"}`
                             : "\t状态:已激活";
-                        return `${s.displayName}\t学号:${s.studentNo || "未分配"}\t班级码:${classJoinCode}${personalCode}`;
+                        const pCode = parentLinkMap[s.studentId]?.code;
+                        const parentPart = pCode
+                          ? `\t家长绑定码:${pCode}\t家长直达:${buildParentBindUrl(siteOrigin, pCode)}`
+                          : "\t家长绑定码:待生成";
+                        return `${s.displayName}\t学号:${s.studentNo || "未分配"}\t班级码:${classJoinCode}${personalCode}${parentPart}`;
                       });
                       if (navigator.clipboard && lines.length > 0) {
                         void navigator.clipboard.writeText(lines.join("\n"));
-                        toast.success(`已复制 ${lines.length} 名学生账号清单`);
+                        toast.success(`已复制 ${lines.length} 名学生家校凭证清单`);
                       }
                     }}
                   >
@@ -1479,16 +1618,7 @@ export function TeacherClassesView({
                     }}
                   >
                     <Printer className="size-3.5" />
-                    <span>打印全班账号卡</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    aria-label="收起学生账号登录卡"
-                    onClick={() => setAccountCardsOpen(false)}
-                  >
-                    <X className="size-4" />
+                    <span>打印全班家校卡</span>
                   </Button>
                 </div>
               </div>
@@ -1504,15 +1634,27 @@ export function TeacherClassesView({
                     <EmptyHeader>
                       <EmptyMedia doodle="key" size={56} />
                       <EmptyTitle>当前班级暂无学生</EmptyTitle>
-                      <EmptyDescription>请先导入班级花名册后再生成学生账号登录卡。</EmptyDescription>
+                      <EmptyDescription>请先导入班级花名册后再生成家校直达登录卡。</EmptyDescription>
                     </EmptyHeader>
                   </Empty>
                 ) : (
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 print:grid-cols-2 print:gap-3">
                     {students.map((stu) => {
                       const classJoinCode = accountCardsInviteCode || activeClass.inviteCode || "";
-                      const cardQr = classJoinCode ? generateQrSvgData(classJoinCode, 2) : null;
+                      const studentClaimUrl = classJoinCode
+                        ? buildStudentClaimUrl(siteOrigin, classJoinCode, stu.studentNo)
+                        : "";
+                      const studentQr = studentClaimUrl
+                        ? generateQrSvgData(studentClaimUrl, 2)
+                        : null;
+                      const parentLink = parentLinkMap[stu.studentId];
+                      const parentBindUrl = parentLink?.code
+                        ? buildParentBindUrl(siteOrigin, parentLink.code)
+                        : "";
+                      const parentQr = parentBindUrl ? generateQrSvgData(parentBindUrl, 2) : null;
                       const isUnclaimed = stu.status === "unclaimed";
+                      const showStudentSection = accountCardsMode !== "parent";
+                      const showParentSection = accountCardsMode !== "student";
                       return (
                         <Paper
                           key={stu.studentId}
@@ -1524,7 +1666,14 @@ export function TeacherClassesView({
                         >
                           <div className="flex items-start justify-between gap-2 border-b border-line-soft pb-2">
                             <div className="min-w-0">
-                              <p className="text-xs text-ink-muted">{activeClass.className} · 学生账号登录卡</p>
+                              <p className="text-xs text-ink-muted">
+                                {activeClass.className} ·{" "}
+                                {accountCardsMode === "parent"
+                                  ? "家长直达绑定卡"
+                                  : accountCardsMode === "student"
+                                    ? "学生账号认领卡"
+                                    : "家校一体直达卡"}
+                              </p>
                               <p className="truncate font-hand text-lg font-bold text-ink">{stu.displayName}</p>
                             </div>
                             <Badge variant={isUnclaimed ? "outline" : "secondary"}>
@@ -1532,71 +1681,123 @@ export function TeacherClassesView({
                             </Badge>
                           </div>
 
-                          <div className="mt-3 flex items-start justify-between gap-3">
-                            <div className="min-w-0 flex-1 space-y-1.5 text-xs text-ink-soft">
-                              <p className="flex items-center justify-between gap-2">
-                                <span className="text-ink-muted">学号</span>
-                                <span className="font-mono text-sm font-bold text-ink">
-                                  {stu.studentNo || "未分配（请补录）"}
-                                </span>
-                              </p>
-                              <p className="flex items-center justify-between gap-2">
-                                <span className="text-ink-muted">班级码</span>
-                                <span className="font-mono text-sm font-bold text-ink-you">
-                                  {classJoinCode || "待生成"}
-                                </span>
-                              </p>
-                              {isUnclaimed ? (
-                                <div className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-warm/60 px-2 py-1">
-                                  <span className="text-ink-muted">专属认领码（一次性）</span>
-                                  <span
-                                    className="font-mono text-sm font-bold text-ink"
-                                    data-testid={`student-claim-code-value-${stu.studentId}`}
-                                  >
-                                    {claimCodeMap[stu.studentId]?.claimCode ||
-                                      (loadingClaimCodes ? "加载中..." : "待补发")}
+                          {showStudentSection ? (
+                            <div className="mt-3 flex items-start justify-between gap-3">
+                              <div className="min-w-0 flex-1 space-y-1.5 text-xs text-ink-soft">
+                                <p className="flex items-center justify-between gap-2">
+                                  <span className="text-ink-muted">学号</span>
+                                  <span className="font-mono text-sm font-bold text-ink">
+                                    {stu.studentNo || "未分配（请补录）"}
                                   </span>
-                                </div>
-                              ) : null}
-                              <div className="pt-1 text-xs leading-relaxed text-ink-muted">
-                                <p>1. 首次使用：点「学生认领账号」，填班级码 + 姓名 + 学号 + 专属认领码设密码（用后即废）。</p>
-                                <p>2. 再次登录：切「学号 + 班级码登录」，凭学号 + 班级码 + 密码进入。</p>
-                              </div>
-                              {isUnclaimed ? (
-                                <div className="pt-1 print:hidden">
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-7 px-2 text-xs"
-                                    data-testid={`rotate-claim-code-${stu.studentId}`}
-                                    disabled={rotatingClaimStudentId === stu.studentId}
-                                    onClick={() => void handleRotateStudentClaimCode(stu)}
-                                  >
-                                    <RotateCcw className="size-3.5" />
-                                    <span>
-                                      {rotatingClaimStudentId === stu.studentId
-                                        ? "重置中..."
-                                        : "重置认领码（作废旧码）"}
+                                </p>
+                                <p className="flex items-center justify-between gap-2">
+                                  <span className="text-ink-muted">班级码</span>
+                                  <span className="font-mono text-sm font-bold text-ink-you">
+                                    {classJoinCode || "待生成"}
+                                  </span>
+                                </p>
+                                {isUnclaimed ? (
+                                  <div className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-warm/60 px-2 py-1">
+                                    <span className="text-ink-muted">专属认领码（一次性）</span>
+                                    <span
+                                      className="font-mono text-sm font-bold text-ink"
+                                      data-testid={`student-claim-code-value-${stu.studentId}`}
+                                    >
+                                      {claimCodeMap[stu.studentId]?.claimCode ||
+                                        (loadingClaimCodes ? "加载中..." : "待补发")}
                                     </span>
-                                  </Button>
+                                  </div>
+                                ) : null}
+                                <div className="pt-1 text-xs leading-relaxed text-ink-muted">
+                                  <p>1. 学生扫码直达认领页（自动填入班级码与学号），补填姓名与一次性认领码设密码激活。</p>
+                                  <p>2. 再次登录：输入学号 + 班级码 + 密码即可进入学习空间。</p>
+                                </div>
+                                {isUnclaimed ? (
+                                  <div className="pt-1 print:hidden">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2 text-xs"
+                                      data-testid={`rotate-claim-code-${stu.studentId}`}
+                                      disabled={rotatingClaimStudentId === stu.studentId}
+                                      onClick={() => void handleRotateStudentClaimCode(stu)}
+                                    >
+                                      <RotateCcw className="size-3.5" />
+                                      <span>
+                                        {rotatingClaimStudentId === stu.studentId
+                                          ? "重置中..."
+                                          : "重置认领码（作废旧码）"}
+                                      </span>
+                                    </Button>
+                                  </div>
+                                ) : null}
+                              </div>
+
+                              {studentQr ? (
+                                <div className="flex shrink-0 flex-col items-center gap-1 rounded-sm border border-line-soft p-1.5">
+                                  <svg
+                                    viewBox={studentQr.viewBox}
+                                    className="size-20 text-ink"
+                                    role="img"
+                                    data-testid={`student-claim-qr-${stu.studentId}`}
+                                    data-qr-url={studentClaimUrl}
+                                    aria-label={`${stu.displayName} 学生扫码直达认领二维码`}
+                                  >
+                                    <path d={studentQr.pathD} fill="currentColor" />
+                                  </svg>
+                                  <span className="text-xs font-medium text-ink-muted">学生扫码认领</span>
                                 </div>
                               ) : null}
                             </div>
+                          ) : null}
 
-                            {cardQr ? (
-                              <div className="shrink-0 rounded-sm border border-line-soft p-1.5">
-                                <svg
-                                  viewBox={cardQr.viewBox}
-                                  className="size-16 text-ink"
-                                  role="img"
-                                  aria-label={`${stu.displayName} 班级码二维码 ${classJoinCode}`}
-                                >
-                                  <path d={cardQr.pathD} fill="currentColor" />
-                                </svg>
+                          {showParentSection ? (
+                            <div
+                              className={`${showStudentSection ? "mt-3 border-t border-dashed border-line-soft pt-3" : "mt-3"} flex items-start justify-between gap-3`}
+                              data-testid={`student-card-parent-section-${stu.studentId}`}
+                            >
+                              <div className="min-w-0 flex-1 space-y-1.5 text-xs text-ink-soft">
+                                <div className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-soft/70 px-2 py-1">
+                                  <span className="inline-flex items-center gap-1 text-ink-muted">
+                                    <HeartHandshake className="size-3.5 text-ink-you" />
+                                    <span>家长绑定码</span>
+                                  </span>
+                                  <span
+                                    className="font-mono text-sm font-bold text-ink-you"
+                                    data-testid={`student-card-parent-code-${stu.studentId}`}
+                                  >
+                                    {parentLink?.code || (loadingParentLinks ? "生成中..." : "待生成")}
+                                  </span>
+                                </div>
+                                {parentLink ? (
+                                  <p className="text-xs text-ink-muted">
+                                    剩余可用 {parentLink.remainingUses}/{parentLink.maxUses} 次 · 有效期至{" "}
+                                    {parentLink.expiresAt ? parentLink.expiresAt.slice(0, 10) : "—"}
+                                  </p>
+                                ) : null}
+                                <p className="text-xs leading-relaxed text-ink-muted">
+                                  家长微信/浏览器扫码直达家长注册页（自动锁定家长身份并绑定孩子），或登录后在家长端输入上方绑定码关联。
+                                </p>
                               </div>
-                            ) : null}
-                          </div>
+
+                              {parentQr ? (
+                                <div className="flex shrink-0 flex-col items-center gap-1 rounded-sm border border-line-soft p-1.5">
+                                  <svg
+                                    viewBox={parentQr.viewBox}
+                                    className="size-20 text-ink"
+                                    role="img"
+                                    data-testid={`parent-bind-qr-${stu.studentId}`}
+                                    data-qr-url={parentBindUrl}
+                                    aria-label={`${stu.displayName} 家长扫码直达绑定二维码`}
+                                  >
+                                    <path d={parentQr.pathD} fill="currentColor" />
+                                  </svg>
+                                  <span className="text-xs font-medium text-ink-muted">家长扫码绑定</span>
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </Paper>
                       );
                     })}
@@ -2364,6 +2565,158 @@ export function TeacherClassesView({
                 ))
               )}
             </div>
+          </ScrollCueContainer>
+        </SheetContent>
+      </Sheet>
+
+      {/* 批量家长绑定码管理抽屉 */}
+      <Sheet open={parentLinksDialogOpen} onOpenChange={setParentLinksDialogOpen}>
+        <SheetContent
+          side="right"
+          className="w-full sm:max-w-3xl"
+          data-testid="batch-parent-links-dialog"
+        >
+          <SheetHeader>
+            <SheetTitle className="flex items-center gap-2 font-hand text-xl">
+              <HeartHandshake className="size-5 text-ink-you" />
+              <span>
+                全班家长绑定码清单 · {parentLinksBatch?.className || activeClass?.className || ""}
+              </span>
+            </SheetTitle>
+            <SheetDescription>
+              共 {parentLinksBatch?.items?.length ?? 0} 名学生，每枚绑定码最多支持{" "}
+              {parentLinksBatch?.maxUses ?? 2} 位家长（如父母双方）复用。可逐条复制、整班复制、导出 UTF-8 CSV，或直接打印家校一体直达卡。
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="copy-all-parent-links-btn"
+                disabled={(parentLinksBatch?.items?.length ?? 0) === 0}
+                onClick={handleCopyAllParentLinks}
+              >
+                <Copy className="size-3.5" />
+                <span>复制全班文本</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="export-parent-links-csv-btn"
+                disabled={(parentLinksBatch?.items?.length ?? 0) === 0}
+                onClick={handleExportParentLinksCsv}
+              >
+                <Download className="size-3.5" />
+                <span>导出 UTF-8 CSV</span>
+              </Button>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              data-testid="open-cards-from-parent-links-btn"
+              onClick={() => {
+                setParentLinksDialogOpen(false);
+                void openAccountCardsDialog();
+              }}
+            >
+              <Printer className="size-3.5" />
+              <span>打开家校打印卡</span>
+            </Button>
+          </div>
+
+          <ScrollCueContainer
+            direction="vertical"
+            viewportClassName="mt-4 max-h-[72vh] py-1"
+          >
+            {(parentLinksBatch?.items?.length ?? 0) === 0 ? (
+              <Empty seed="parent-links-empty">
+                <EmptyHeader>
+                  <EmptyMedia doodle="key" size={48} />
+                  <EmptyTitle>暂无可展示的家长绑定码</EmptyTitle>
+                  <EmptyDescription>请先导入班级学生花名册后再批量生成家长绑定码。</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <Table data-testid="batch-parent-links-table">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>学生 / 学号</TableHead>
+                    <TableHead>家长绑定码</TableHead>
+                    <TableHead>剩余 / 有效期</TableHead>
+                    <TableHead className="text-right">快捷复制</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {(parentLinksBatch?.items ?? []).map((item) => {
+                    const directUrl = buildParentBindUrl(siteOrigin, item.code);
+                    return (
+                      <TableRow key={item.studentId} data-testid={`parent-link-row-${item.studentId}`}>
+                        <TableCell>
+                          <div className="font-medium text-ink">{item.displayName}</div>
+                          <div className="font-mono text-xs text-ink-muted">
+                            {studentNoById[item.studentId] || "未分配学号"}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <span
+                            className="font-mono text-sm font-bold text-ink-you"
+                            data-testid={`parent-link-code-${item.studentId}`}
+                          >
+                            {item.code}
+                          </span>
+                        </TableCell>
+                        <TableCell>
+                          <div className="text-xs font-medium text-ink-soft">
+                            剩余 {item.remainingUses}/{item.maxUses} 次
+                          </div>
+                          <div className="text-xs text-ink-muted">
+                            至 {item.expiresAt ? item.expiresAt.slice(0, 10) : "—"}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-testid={`copy-parent-link-${item.studentId}`}
+                              onClick={() => {
+                                if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                  void navigator.clipboard.writeText(item.code);
+                                  toast.success(`已复制 ${item.displayName} 的家长绑定码`);
+                                }
+                              }}
+                            >
+                              <Copy className="size-3.5" />
+                              <span>绑定码</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-testid={`copy-parent-url-${item.studentId}`}
+                              onClick={() => {
+                                if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                  void navigator.clipboard.writeText(directUrl);
+                                  toast.success(`已复制 ${item.displayName} 的家长直达链接`);
+                                }
+                              }}
+                            >
+                              <Link2 className="size-3.5" />
+                              <span>直达链接</span>
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
           </ScrollCueContainer>
         </SheetContent>
       </Sheet>

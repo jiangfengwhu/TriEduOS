@@ -218,6 +218,7 @@ function AppContent() {
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [demoLoginEnabled, setDemoLoginEnabled] = useState(false);
+  const [sandboxTourEnabled, setSandboxTourEnabled] = useState<boolean | undefined>(undefined);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [savedAccounts, setSavedAccounts] = useState<SavedAccountItem[]>([]);
   const [workspace, setWorkspace] = useState<WorkspaceDashboardResponse | null>(null);
@@ -343,6 +344,9 @@ function AppContent() {
         const session = await fetchOptionalSession();
         if (!active) return;
         setDemoLoginEnabled(session?.capabilities?.demoLoginEnabled === true);
+        if (typeof session?.capabilities?.sandboxTourEnabled === "boolean") {
+          setSandboxTourEnabled(session.capabilities.sandboxTourEnabled);
+        }
         if (session?.authenticated && session.user) {
           activeUserIdRef.current = session.user.id;
           setUser(session.user);
@@ -940,6 +944,7 @@ function AppContent() {
                 onAuthenticated={handleAuthenticated}
                 initialNotice={authNotice}
                 demoLoginEnabled={demoLoginEnabled}
+                sandboxTourEnabled={sandboxTourEnabled}
               />
             </Suspense>
           </ErrorBoundary>

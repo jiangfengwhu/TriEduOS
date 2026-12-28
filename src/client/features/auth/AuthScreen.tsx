@@ -1,5 +1,5 @@
 import { useEffect, useState, type SyntheticEvent } from "react";
-import { ArrowLeft, BookOpen, Building2, Check, CheckCircle2, Eye, Globe, GraduationCap, HeartHandshake, IdCard, KeyRound, LogIn, Moon, Sparkles, Sun, UserPlus } from "lucide-react";
+import { ArrowLeft, BookOpen, Building2, Check, CheckCircle2, Eye, Globe, GraduationCap, HeartHandshake, IdCard, KeyRound, Link2, LogIn, Moon, ShieldAlert, Sparkles, Sun, UserPlus } from "lucide-react";
 import type { AuthUser, OAuthProviderInfo, WorkspaceRole } from "@shared/types";
 import {
   bootstrapSchool,
@@ -16,12 +16,19 @@ import {
   inspectTeacherActivationToken,
   loginAccount,
   loginDemoAccount,
+  redeemParentLinkCode,
   registerAccount,
   startSandboxTour,
   stripTeacherActivationTokenFromURL,
   type SchoolOnboardingStatus,
   type TeacherActivationPreview,
 } from "@/api";
+import {
+  clearPendingCodeFromBrowser,
+  parseStudentClaimDeepLink,
+  readPendingLinkCodeFromStorage,
+  resolveAuthDeepLinkLock,
+} from "@/lib/invite-codes";
 import { useI18n, useTheme } from "@/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -53,6 +60,7 @@ export interface AuthScreenProps {
   onAuthenticated: (user: AuthUser) => void;
   initialNotice?: string | null;
   demoLoginEnabled?: boolean;
+  sandboxTourEnabled?: boolean;
 }
 
 const ROLE_HIGHLIGHTS: Array<{
@@ -93,6 +101,7 @@ export function AuthScreen({
   onAuthenticated,
   initialNotice,
   demoLoginEnabled: demoLoginEnabledProp,
+  sandboxTourEnabled: sandboxTourEnabledProp,
 }: AuthScreenProps) {
   const { theme, setTheme } = useTheme();
   const { t, locale, setLocale } = useI18n();
@@ -100,6 +109,7 @@ export function AuthScreen({
   const [panelMode, setPanelMode] = useState<"standard" | "bootstrap" | "activate">("standard");
   const [onboardingStatus, setOnboardingStatus] = useState<SchoolOnboardingStatus | null>(null);
   const [probedDemoLoginEnabled, setProbedDemoLoginEnabled] = useState(false);
+  const [probedSandboxTourEnabled, setProbedSandboxTourEnabled] = useState(false);
 
   // School first-time bootstrap wizard state
   const [bootSchoolName, setBootSchoolName] = useState("");
@@ -134,6 +144,9 @@ export function AuthScreen({
   const [claimPersonalCode, setClaimPersonalCode] = useState("");
   const [claimPassword, setClaimPassword] = useState("");
   const [claimOptionalEmail, setClaimOptionalEmail] = useState("");
+  const [claimPrefilledFromLink, setClaimPrefilledFromLink] = useState(false);
+  const [pendingParentLinkCode, setPendingParentLinkCode] = useState<string | null>(null);
+  const [parentLinkRelationship, setParentLinkRelationship] = useState<"mother" | "father" | "guardian">("mother");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -227,24 +240,64 @@ export function AuthScreen({
   }, [t]);
 
   useEffect(() => {
-    if (demoLoginEnabledProp !== undefined) return;
+    if (typeof window === "undefined") return;
+    const claimLink = parseStudentClaimDeepLink(window.location.search);
+    if (claimLink.isClaimTab) {
+      setAuthTab("claim");
+      if (claimLink.joinCode) {
+        setClaimCode(claimLink.joinCode);
+      }
+      if (claimLink.studentNo) {
+        setClaimStudentNo(claimLink.studentNo);
+      }
+      if (claimLink.joinCode || claimLink.studentNo) {
+        setClaimPrefilledFromLink(true);
+      }
+      return;
+    }
+
+    const storedLinkCode = readPendingLinkCodeFromStorage();
+    if (!storedLinkCode) return;
+    const lock = resolveAuthDeepLinkLock(null, storedLinkCode);
+    if (lock.kind === "link" && lock.code) {
+      setPendingParentLinkCode(lock.code.toUpperCase());
+      setAuthTab("register");
+      setRegisterRole("parent");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (demoLoginEnabledProp !== undefined && sandboxTourEnabledProp !== undefined) return;
     let active = true;
     void getAuthRecoveryStatus()
       .then((res) => {
-        if (active) {
+        if (!active) return;
+        if (demoLoginEnabledProp === undefined) {
           setProbedDemoLoginEnabled(res?.demoLoginEnabled === true);
+        }
+        if (sandboxTourEnabledProp === undefined) {
+          setProbedSandboxTourEnabled(res?.sandboxTourEnabled === true);
         }
       })
       .catch(() => {
-        if (active) setProbedDemoLoginEnabled(false);
+        if (!active) return;
+        if (demoLoginEnabledProp === undefined) {
+          setProbedDemoLoginEnabled(false);
+        }
+        if (sandboxTourEnabledProp === undefined) {
+          setProbedSandboxTourEnabled(false);
+        }
       });
     return () => {
       active = false;
     };
-  }, [demoLoginEnabledProp]);
+  }, [demoLoginEnabledProp, sandboxTourEnabledProp]);
 
   const demoLoginEnabled =
     demoLoginEnabledProp !== undefined ? demoLoginEnabledProp === true : probedDemoLoginEnabled;
+  const sandboxTourEnabled =
+    sandboxTourEnabledProp !== undefined ? sandboxTourEnabledProp === true : probedSandboxTourEnabled;
+  const canBootstrapSchool = onboardingStatus?.bootstrapEnabled !== false;
 
   const isBusy = busyKey !== null;
 
@@ -354,12 +407,25 @@ export function AuthScreen({
     setErrorCode(null);
     setBusyKey("register");
     try {
+      const effectiveRole = pendingParentLinkCode ? "parent" : registerRole;
       const res = await registerAccount({
-        role: registerRole,
+        role: effectiveRole,
         displayName: displayName.trim(),
         email: registerEmail.trim(),
         password: registerPassword,
       });
+      if (effectiveRole === "parent" && pendingParentLinkCode) {
+        try {
+          await redeemParentLinkCode({
+            code: pendingParentLinkCode,
+            relationship: parentLinkRelationship,
+          });
+          clearPendingCodeFromBrowser("link");
+          setPendingParentLinkCode(null);
+        } catch {
+          // Keep user authenticated even if link code expired; parent can re-enter in workspace.
+        }
+      }
       onAuthenticated(res.user);
     } catch (err) {
       const info = getLocalizedErrorInfo(err, t, "注册失败，请稍后重试。");
@@ -617,65 +683,72 @@ export function AuthScreen({
               </div>
             </Notebook>
 
-            {/* PeelCorner 30s Read-Only Sandbox Experience */}
-            <PeelCorner seed="auth-sandbox-peel" corner="bottom-right" className="w-full">
-              <PeelCornerPage stock="index-card" className="p-5 pb-6">
-                <div className="flex flex-col gap-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <Eye className="size-4 shrink-0 text-ink-you" />
-                      <h2 className="font-hand text-lg font-bold text-ink">
-                        30 秒免注册 · 只读沙盒体验
-                      </h2>
+            {/* PeelCorner 30s Read-Only Sandbox Experience (rendered only when backend enables sandboxTourEnabled) */}
+            {sandboxTourEnabled ? (
+              <PeelCorner
+                seed="auth-sandbox-peel"
+                corner="bottom-right"
+                data-testid="auth-sandbox-card"
+                className="w-full"
+              >
+                <PeelCornerPage stock="index-card" className="p-5 pb-6">
+                  <div className="flex flex-col gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <Eye className="size-4 shrink-0 text-ink-you" />
+                        <h2 className="font-hand text-lg font-bold text-ink">
+                          30 秒免注册 · 只读沙盒体验
+                        </h2>
+                      </div>
+                      <p className="text-sm text-ink-muted">
+                        无需输入密码，立即以只读模式漫游教师、学生或家长工作台（不修改真实数据）。
+                      </p>
                     </div>
-                    <p className="text-sm text-ink-muted">
-                      无需输入密码，立即以只读模式漫游教师、学生或家长工作台（不修改真实数据）。
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pr-10 sm:flex-nowrap">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="shrink-0 whitespace-nowrap"
+                        data-testid="auth-sandbox-teacher"
+                        disabled={isBusy}
+                        onClick={() => void handleSandboxStart("teacher")}
+                      >
+                        <GraduationCap className="size-4 shrink-0" />
+                        <span>{busyKey === "sandbox:teacher" ? "进入中..." : "教师沙盒"}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="shrink-0 whitespace-nowrap"
+                        data-testid="auth-sandbox-student"
+                        disabled={isBusy}
+                        onClick={() => void handleSandboxStart("student")}
+                      >
+                        <BookOpen className="size-4 shrink-0" />
+                        <span>{busyKey === "sandbox:student" ? "进入中..." : "学生沙盒"}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="shrink-0 whitespace-nowrap"
+                        data-testid="auth-sandbox-parent"
+                        disabled={isBusy}
+                        onClick={() => void handleSandboxStart("parent")}
+                      >
+                        <HeartHandshake className="size-4 shrink-0" />
+                        <span>{busyKey === "sandbox:parent" ? "进入中..." : "家长沙盒"}</span>
+                      </Button>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 pr-10 sm:flex-nowrap">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      className="shrink-0 whitespace-nowrap"
-                      data-testid="auth-sandbox-teacher"
-                      disabled={isBusy}
-                      onClick={() => void handleSandboxStart("teacher")}
-                    >
-                      <GraduationCap className="size-4 shrink-0" />
-                      <span>{busyKey === "sandbox:teacher" ? "进入中..." : "教师沙盒"}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      className="shrink-0 whitespace-nowrap"
-                      data-testid="auth-sandbox-student"
-                      disabled={isBusy}
-                      onClick={() => void handleSandboxStart("student")}
-                    >
-                      <BookOpen className="size-4 shrink-0" />
-                      <span>{busyKey === "sandbox:student" ? "进入中..." : "学生沙盒"}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      className="shrink-0 whitespace-nowrap"
-                      data-testid="auth-sandbox-parent"
-                      disabled={isBusy}
-                      onClick={() => void handleSandboxStart("parent")}
-                    >
-                      <HeartHandshake className="size-4 shrink-0" />
-                      <span>{busyKey === "sandbox:parent" ? "进入中..." : "家长沙盒"}</span>
-                    </Button>
-                  </div>
-                </div>
-              </PeelCornerPage>
-              <PeelCornerUnder className="flex items-end justify-end p-4 text-xs font-bold text-ink-you">
-                只读体验模式 · 安全只读保护
-              </PeelCornerUnder>
-            </PeelCorner>
+                </PeelCornerPage>
+                <PeelCornerUnder className="flex items-end justify-end p-4 text-xs font-bold text-ink-you">
+                  只读体验模式 · 安全只读保护
+                </PeelCornerUnder>
+              </PeelCorner>
+            ) : null}
           </section>
 
           {/* Right Spread: Clean Paper Auth Card + Quick Demo Folder */}
@@ -723,26 +796,36 @@ export function AuthScreen({
               ) : null}
 
               {onboardingStatus && !onboardingStatus.initialized && panelMode === "standard" ? (
-                <Alert className="mb-4 border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/30" data-testid="auth-school-bootstrap-banner">
-                  <Building2 className="size-4" />
-                  <AlertTitle>{t.staffOnboarding.bootstrapBannerTitle}</AlertTitle>
-                  <AlertDescription className="space-y-2.5">
-                    <p>{t.staffOnboarding.bootstrapBannerDesc}</p>
-                    <Button
-                      type="button"
-                      size="sm"
-                      data-testid="auth-open-bootstrap-btn"
-                      onClick={() => {
-                        setErrorMsg(null);
-                        setErrorCode(null);
-                        setPanelMode("bootstrap");
-                      }}
-                    >
-                      <Building2 className="size-3.5" />
-                      <span>{t.staffOnboarding.bootstrapOpenBtn}</span>
-                    </Button>
-                  </AlertDescription>
-                </Alert>
+                canBootstrapSchool ? (
+                  <Alert className="mb-4 border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/30" data-testid="auth-school-bootstrap-banner">
+                    <Building2 className="size-4" />
+                    <AlertTitle>{t.staffOnboarding.bootstrapBannerTitle}</AlertTitle>
+                    <AlertDescription className="space-y-2.5">
+                      <p>{t.staffOnboarding.bootstrapBannerDesc}</p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        data-testid="auth-open-bootstrap-btn"
+                        onClick={() => {
+                          setErrorMsg(null);
+                          setErrorCode(null);
+                          setPanelMode("bootstrap");
+                        }}
+                      >
+                        <Building2 className="size-3.5" />
+                        <span>{t.staffOnboarding.bootstrapOpenBtn}</span>
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                ) : (
+                  <Alert className="mb-4 border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/30" data-testid="auth-school-bootstrap-locked-banner">
+                    <ShieldAlert className="size-4" />
+                    <AlertTitle>{t.staffOnboarding.bootstrapLockedTitle}</AlertTitle>
+                    <AlertDescription>
+                      <p>{t.staffOnboarding.bootstrapLockedDesc}</p>
+                    </AlertDescription>
+                  </Alert>
+                )
               ) : null}
 
               {panelMode === "activate" ? (
@@ -972,11 +1055,13 @@ export function AuthScreen({
                           id="boot-token"
                           type="password"
                           data-testid="boot-token-input"
+                          placeholder={t.staffOnboarding.bootstrapTokenHint}
                           value={bootToken}
                           onChange={(e) => setBootToken(e.target.value)}
                           disabled={isBusy}
                           required
                         />
+                        <p className="text-xs text-ink-muted">{t.staffOnboarding.bootstrapTokenHint}</p>
                       </div>
                     ) : null}
 
@@ -1203,6 +1288,15 @@ export function AuthScreen({
 
                 <TabsContent value="claim">
                   <form className="flex flex-col gap-3.5" onSubmit={(e) => void handleClaimSubmit(e)}>
+                    {claimPrefilledFromLink ? (
+                      <Alert data-testid="auth-claim-prefill-notice">
+                        <IdCard className="size-4" />
+                        <AlertTitle>已自动识别学生扫码认领信息</AlertTitle>
+                        <AlertDescription>
+                          已为您预填班级码与学号，请核对后补充姓名、纸质卡上的一次性专属认领码并设置登录密码。
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
                     <p className="text-xs leading-relaxed text-ink-muted">
                       {t.auth.claimStudentSubtitle}
                     </p>
@@ -1313,6 +1407,50 @@ export function AuthScreen({
 
                 <TabsContent value="register">
                   <form className="flex flex-col gap-4" onSubmit={(e) => void handleRegisterSubmit(e)}>
+                    {pendingParentLinkCode ? (
+                      <Alert data-testid="auth-parent-link-lock-banner">
+                        <Link2 className="size-4" />
+                        <AlertTitle>已识别家长直达绑定码：{pendingParentLinkCode}</AlertTitle>
+                        <AlertDescription className="space-y-2">
+                          <p>系统已自动锁定家长注册身份，完成注册后将自动关联孩子档案。</p>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Label htmlFor="auth-parent-link-rel" className="text-xs">
+                                与孩子关系
+                              </Label>
+                              <select
+                                id="auth-parent-link-rel"
+                                data-testid="auth-parent-link-relationship"
+                                className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                                value={parentLinkRelationship}
+                                onChange={(e) =>
+                                  setParentLinkRelationship(
+                                    e.target.value as "mother" | "father" | "guardian",
+                                  )
+                                }
+                                disabled={isBusy}
+                              >
+                                <option value="mother">妈妈</option>
+                                <option value="father">爸爸</option>
+                                <option value="guardian">监护人</option>
+                              </select>
+                            </div>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              data-testid="auth-clear-parent-link-btn"
+                              onClick={() => {
+                                clearPendingCodeFromBrowser("link");
+                                setPendingParentLinkCode(null);
+                              }}
+                            >
+                              清除绑定码
+                            </Button>
+                          </div>
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
                     <div className="flex flex-col gap-1.5">
                       <Label>选择身份</Label>
                       <div className="grid grid-cols-2 gap-2">
@@ -1320,7 +1458,7 @@ export function AuthScreen({
                           type="button"
                           variant={registerRole === "student" ? "default" : "outline"}
                           onClick={() => setRegisterRole("student")}
-                          disabled={isBusy}
+                          disabled={isBusy || Boolean(pendingParentLinkCode)}
                         >
                           <BookOpen className="size-4" />
                           <span>我是学生</span>

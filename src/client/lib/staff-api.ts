@@ -4,6 +4,7 @@ import { requestJson } from "./api";
 export interface SchoolOnboardingStatus {
   initialized: boolean;
   requiresBootstrapToken: boolean;
+  bootstrapEnabled?: boolean;
   mailConfigured: boolean;
 }
 

@@ -39,7 +39,7 @@ func NewAuthHandler(
 		baseHandler:           newBaseHandler(authenticator, isProduction),
 		authSvc:               authSvc,
 		enableDemoLogin:       !isProduction,
-		enableSandboxTour:     !isProduction,
+		enableSandboxTour:     true,
 		mailer:                mailer,
 		appBaseURL:            strings.TrimRight(strings.TrimSpace(appBaseURL), "/"),
 		onPasswordResetIssued: onPasswordResetIssued,

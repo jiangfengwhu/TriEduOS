@@ -93,6 +93,7 @@ type StaffService struct {
 	auditSvc           *AuditService
 	mailer             mail.Mailer
 	bootstrapToken     string
+	isProduction       bool
 	appBaseURL         string
 	now                func() time.Time
 	batchMailWorkers   int
@@ -126,6 +127,12 @@ func NewStaffService(
 
 func (s *StaffService) SetAuditService(auditSvc *AuditService) {
 	s.auditSvc = auditSvc
+}
+
+func (s *StaffService) SetProductionMode(isProd bool) {
+	if s != nil {
+		s.isProduction = isProd
+	}
 }
 
 func (s *StaffService) SetClock(fn func() time.Time) {
@@ -194,6 +201,7 @@ func (s *StaffService) Shutdown(ctx context.Context) error {
 type SchoolOnboardingStatus struct {
 	Initialized            bool `json:"initialized"`
 	RequiresBootstrapToken bool `json:"requiresBootstrapToken"`
+	BootstrapEnabled       bool `json:"bootstrapEnabled"`
 	MailConfigured         bool `json:"mailConfigured"`
 }
 
@@ -351,9 +359,12 @@ func (s *StaffService) GetOnboardingStatus(ctx context.Context) (*SchoolOnboardi
 	if err != nil {
 		return nil, apierror.Internal("Failed to check school onboarding status")
 	}
+	requiresToken := s.isProduction || s.bootstrapToken != ""
+	bootstrapEnabled := !initialized && (!s.isProduction || s.bootstrapToken != "")
 	return &SchoolOnboardingStatus{
 		Initialized:            initialized,
-		RequiresBootstrapToken: s.bootstrapToken != "",
+		RequiresBootstrapToken: requiresToken,
+		BootstrapEnabled:       bootstrapEnabled,
 		MailConfigured:         s.isMailConfigured(),
 	}, nil
 }
@@ -365,6 +376,13 @@ func (s *StaffService) BootstrapSchool(ctx context.Context, input BootstrapSchoo
 	}
 	if initialized {
 		return nil, "", apierror.Forbidden("SCHOOL_ALREADY_INITIALIZED", "A formal school has already been initialized for this deployment")
+	}
+
+	if s.isProduction && s.bootstrapToken == "" {
+		return nil, "", apierror.Forbidden(
+			"BOOTSTRAP_TOKEN_REQUIRED",
+			"Production school initialization requires SCHOOL_BOOTSTRAP_TOKEN to be configured on the server",
+		)
 	}
 
 	if s.bootstrapToken != "" {
