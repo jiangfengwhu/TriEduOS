@@ -16,6 +16,7 @@ import type {
   AgentRunItem,
   AgentRunStatus,
   Locale,
+  SchoolClassSummary,
   WorkspaceRole,
 } from "@shared/types";
 import { listAgentPendingActionsApi, listAgentRunsApi } from "@/api";
@@ -52,6 +53,8 @@ export interface AgentWorkspaceActionEventDetail {
 
 export type StudentAssistantMode = "general" | "socratic";
 
+export type AssistantSubview = "chat" | "instructions" | "automation";
+
 export interface OpenGlobalAssistantOptions {
   prompt?: string;
   autoSend?: boolean;
@@ -60,6 +63,14 @@ export interface OpenGlobalAssistantOptions {
   actionId?: string;
   mode?: StudentAssistantMode;
   tutorContext?: TutorLaunchContext;
+  subview?: AssistantSubview;
+  prefillTemplateContent?: string;
+}
+
+export interface AssistantPendingSubviewRequest {
+  id: number;
+  subview: AssistantSubview;
+  prefillTemplateContent?: string;
 }
 
 export interface AssistantPendingSocraticLaunch {
@@ -105,6 +116,9 @@ export interface AssistantPageContext {
   quickPrompts?: string[];
   prioritySlashIntents?: string[];
   isExamLocked?: boolean;
+  classes?: SchoolClassSummary[];
+  onSelectClassId?: (classId: string) => void;
+  onRefreshWorkspace?: () => void;
   onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => boolean | void;
   onActionUpdated?: (action: AgentPendingActionItem) => void;
 }
@@ -120,6 +134,8 @@ export interface GlobalAssistantActionsContextValue {
   consumePendingFocusTarget: (id: number) => void;
   openWithSocraticLaunch: (launch: Omit<AssistantPendingSocraticLaunch, "id">) => void;
   consumePendingSocraticLaunch: (id: number) => void;
+  openWithSubview: (subview: AssistantSubview, options?: { prefillTemplateContent?: string }) => void;
+  consumePendingSubviewRequest: (id: number) => void;
   clearUnreadCompletions: () => void;
   reportLocalRunState: (patch: LocalAssistantRunStatePatch) => void;
   setWorkbenchContext: (patch: AssistantContextPatch | null) => void;
@@ -132,6 +148,7 @@ export interface GlobalAssistantStateContextValue {
   pendingPrompt: AssistantPendingPrompt | null;
   pendingFocusTarget: AssistantFocusTarget | null;
   pendingSocraticLaunch: AssistantPendingSocraticLaunch | null;
+  pendingSubviewRequest: AssistantPendingSubviewRequest | null;
   runningCount: number;
   pendingActionCount: number;
   unreadCompletionCount: number;
@@ -233,6 +250,8 @@ const NOOP_ACTIONS_VALUE: GlobalAssistantActionsContextValue = {
   consumePendingFocusTarget: () => {},
   openWithSocraticLaunch: () => {},
   consumePendingSocraticLaunch: () => {},
+  openWithSubview: () => {},
+  consumePendingSubviewRequest: () => {},
   clearUnreadCompletions: () => {},
   reportLocalRunState: () => {},
   setWorkbenchContext: () => {},
@@ -245,6 +264,7 @@ const NOOP_STATE_VALUE: GlobalAssistantStateContextValue = {
   pendingPrompt: null,
   pendingFocusTarget: null,
   pendingSocraticLaunch: null,
+  pendingSubviewRequest: null,
   runningCount: 0,
   pendingActionCount: 0,
   unreadCompletionCount: 0,
@@ -351,6 +371,8 @@ export function GlobalAssistantProvider({
   const [pendingFocusTarget, setPendingFocusTarget] = useState<AssistantFocusTarget | null>(null);
   const [pendingSocraticLaunch, setPendingSocraticLaunch] =
     useState<AssistantPendingSocraticLaunch | null>(null);
+  const [pendingSubviewRequest, setPendingSubviewRequest] =
+    useState<AssistantPendingSubviewRequest | null>(null);
   const [workbenchPatch, setWorkbenchPatch] = useState<AssistantContextPatch | null>(null);
   const [viewPatch, setViewPatch] = useState<AssistantContextPatch | null>(null);
   const [runningCount, setRunningCount] = useState(0);
@@ -361,6 +383,7 @@ export function GlobalAssistantProvider({
   const promptSeqRef = useRef(0);
   const focusSeqRef = useRef(0);
   const socraticLaunchSeqRef = useRef(0);
+  const subviewSeqRef = useRef(0);
   const openRef = useRef(open);
   openRef.current = open;
 
@@ -448,6 +471,23 @@ export function GlobalAssistantProvider({
     setPendingSocraticLaunch((prev) => (prev && prev.id === id ? null : prev));
   }, []);
 
+  const openWithSubview = useCallback(
+    (subview: AssistantSubview, options?: { prefillTemplateContent?: string }) => {
+      setOpen(true);
+      subviewSeqRef.current += 1;
+      setPendingSubviewRequest({
+        id: subviewSeqRef.current,
+        subview,
+        prefillTemplateContent: options?.prefillTemplateContent,
+      });
+    },
+    [setOpen],
+  );
+
+  const consumePendingSubviewRequest = useCallback((id: number) => {
+    setPendingSubviewRequest((prev) => (prev && prev.id === id ? null : prev));
+  }, []);
+
   const clearUnreadCompletions = useCallback(() => {
     setUnreadCompletionCount(0);
   }, []);
@@ -485,6 +525,12 @@ export function GlobalAssistantProvider({
     if (typeof window === "undefined") return;
     const handleOpenEvent = (event: Event) => {
       const detail = (event as CustomEvent<OpenGlobalAssistantOptions>).detail;
+      if (detail?.subview) {
+        openWithSubview(detail.subview, {
+          prefillTemplateContent: detail.prefillTemplateContent,
+        });
+        return;
+      }
       if (detail?.mode === "socratic" || detail?.tutorContext) {
         openWithSocraticLaunch({
           mode: detail.mode ?? "socratic",
@@ -521,7 +567,7 @@ export function GlobalAssistantProvider({
     return () => {
       window.removeEventListener(OPEN_GLOBAL_ASSISTANT_EVENT, handleOpenEvent);
     };
-  }, [openWithFocusTarget, openWithPrompt, openWithSocraticLaunch, setOpen]);
+  }, [openWithFocusTarget, openWithPrompt, openWithSocraticLaunch, openWithSubview, setOpen]);
 
   const context = useMemo<AssistantPageContext>(() => {
     const merged: AssistantPageContext = {
@@ -573,6 +619,7 @@ export function GlobalAssistantProvider({
     setUnreadCompletionCount(0);
     setPendingFocusTarget(null);
     setPendingSocraticLaunch(null);
+    setPendingSubviewRequest(null);
   }, [scopeKey, stopBackgroundPolling]);
 
   const syncBackgroundStatus = useCallback(async () => {
@@ -759,6 +806,8 @@ export function GlobalAssistantProvider({
       consumePendingFocusTarget,
       openWithSocraticLaunch,
       consumePendingSocraticLaunch,
+      openWithSubview,
+      consumePendingSubviewRequest,
       clearUnreadCompletions,
       reportLocalRunState,
       setWorkbenchContext,
@@ -769,9 +818,11 @@ export function GlobalAssistantProvider({
       consumePendingFocusTarget,
       consumePendingPrompt,
       consumePendingSocraticLaunch,
+      consumePendingSubviewRequest,
       openWithFocusTarget,
       openWithPrompt,
       openWithSocraticLaunch,
+      openWithSubview,
       reportLocalRunState,
       setOpen,
       setViewContext,
@@ -787,6 +838,7 @@ export function GlobalAssistantProvider({
       pendingPrompt,
       pendingFocusTarget,
       pendingSocraticLaunch,
+      pendingSubviewRequest,
       runningCount,
       pendingActionCount,
       unreadCompletionCount,
@@ -800,6 +852,7 @@ export function GlobalAssistantProvider({
       pendingFocusTarget,
       pendingPrompt,
       pendingSocraticLaunch,
+      pendingSubviewRequest,
       runningCount,
       unreadCompletionCount,
     ],

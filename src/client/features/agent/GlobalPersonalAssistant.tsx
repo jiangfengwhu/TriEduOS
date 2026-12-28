@@ -1,6 +1,8 @@
 import {
   forwardRef,
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -15,6 +17,7 @@ import {
   BellRing,
   BookmarkCheck,
   BookmarkPlus,
+  CalendarClock,
   Camera,
   Check,
   CheckCircle2,
@@ -26,6 +29,7 @@ import {
   KeyRound,
   Lightbulb,
   Lock,
+  MessageSquare,
   Mic,
   MicOff,
   PanelRightClose,
@@ -149,6 +153,7 @@ import {
   type PromptInputActiveTrigger,
 } from "@/components/ui/prompt-input";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Sheet,
   SheetContent,
@@ -194,8 +199,21 @@ import {
   useGlobalAssistant,
   type AgentWorkspaceActionEventDetail,
   type AssistantPendingPrompt,
+  type AssistantSubview,
   type StudentAssistantMode,
 } from "./GlobalAssistantContext";
+
+const AIInstructionsAndPromptsTab = lazy(() =>
+  import("@/features/shell/AIInstructionsAndPromptsTab").then((m) => ({
+    default: m.AIInstructionsAndPromptsTab,
+  })),
+);
+
+const TeacherAgentWorkflowsPanel = lazy(() =>
+  import("@/features/teacher/TeacherAgentWorkflowsPanel").then((m) => ({
+    default: m.TeacherAgentWorkflowsPanel,
+  })),
+);
 import { useStudentSocraticTutor } from "./useStudentSocraticTutor";
 import { formatShortDate } from "@/features/student/shared";
 import {
@@ -525,7 +543,7 @@ export interface AssistantComposerProps {
   onPreviewImage?: (img: { dataUrl: string; name?: string }) => void;
   onSubmitPrompt: (rawText: string, attachments?: ChatImageAttachment[]) => void;
   onStop: () => void;
-  onOpenInstructionsManager: () => void;
+  onOpenInstructionsManager?: () => void;
   socraticMode?: boolean;
   onRequestSocraticHint?: (draftText: string, attachments: ChatImageAttachment[]) => void;
 }
@@ -1273,7 +1291,7 @@ export const AssistantComposer = memo(
                 data-testid="assistant-slash-manage-btn"
                 onClick={() => {
                   setSlashTrigger(null);
-                  onOpenInstructionsManager();
+                  onOpenInstructionsManager?.();
                 }}
               >
                 <SlidersHorizontal className="size-3.5" />
@@ -1523,17 +1541,19 @@ export const AssistantComposer = memo(
                     <AtSign className="size-3.5" />
                     <span>{locale === "en" ? "Mention" : "引用"}</span>
                   </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
-                    data-testid="assistant-manage-instructions-btn"
-                    onClick={onOpenInstructionsManager}
-                  >
-                    <SlidersHorizontal className="size-3.5" />
-                    <span>{locale === "en" ? "Instructions" : "指令与模板"}</span>
-                  </Button>
+                  {onOpenInstructionsManager ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
+                      data-testid="assistant-manage-instructions-btn"
+                      onClick={onOpenInstructionsManager}
+                    >
+                      <SlidersHorizontal className="size-3.5" />
+                      <span>{locale === "en" ? "Instructions" : "指令与模板"}</span>
+                    </Button>
+                  ) : null}
                 </>
               )}
             </PromptInputTools>
@@ -1576,6 +1596,7 @@ export interface AssistantTurnItemProps {
   onSelectSource: (source: AgentSourcePillItem) => void;
   onCopyReply: (content: string) => void;
   onEditAndResend: (promptText: string) => void;
+  onSaveAsTemplate?: (content: string) => void;
   onPreviewImage?: (img: { dataUrl: string; name?: string }) => void;
   onFollowUp?: (prompt: string) => void;
   onCardAction?: (
@@ -1603,6 +1624,7 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   onSelectSource,
   onCopyReply,
   onEditAndResend,
+  onSaveAsTemplate,
   onPreviewImage,
   onFollowUp,
   onCardAction,
@@ -1783,6 +1805,19 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                   <Copy className="size-3" />
                   <span>复制回复</span>
                 </Button>
+                {onSaveAsTemplate ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-6 sm:px-1.5"
+                    data-testid="assistant-save-as-template-btn"
+                    onClick={() => onSaveAsTemplate(precedingUserPrompt || turn.content)}
+                  >
+                    <BookmarkPlus className="size-3" />
+                    <span>存为 / 模板</span>
+                  </Button>
+                ) : null}
                 {precedingUserPrompt ? (
                   <Button
                     type="button"
@@ -1868,11 +1903,18 @@ export function GlobalPersonalAssistant({
     unreadCompletionCount,
     pendingFocusTarget,
     pendingSocraticLaunch,
+    pendingSubviewRequest,
+    context: assistantPageContext,
+    openWithFocusTarget,
     consumePendingFocusTarget,
     consumePendingSocraticLaunch,
+    consumePendingSubviewRequest,
     clearUnreadCompletions,
     reportLocalRunState,
   } = useGlobalAssistant();
+  const canUseStaffSubviews = role === "teacher" || userRole === "admin";
+  const [activeSubview, setActiveSubview] = useState<AssistantSubview>("chat");
+  const [prefillTemplateContent, setPrefillTemplateContent] = useState<string | null>(null);
   const [assistantMode, setAssistantMode] = useState<StudentAssistantMode>(
     role === "student" ? initialMode : "general",
   );
@@ -2085,8 +2127,61 @@ export function GlobalPersonalAssistant({
   }, []);
 
   const openInstructionsManager = useCallback(() => {
-    openAISettingsModal("instructions");
+    if (canUseStaffSubviews) {
+      setActiveSubview("instructions");
+    } else {
+      openAISettingsModal("personal");
+    }
+  }, [canUseStaffSubviews]);
+
+  const handleSaveMessageAsTemplate = useCallback(
+    (content: string) => {
+      if (!canUseStaffSubviews) return;
+      const trimmed = content.trim();
+      if (!trimmed) return;
+      setPrefillTemplateContent(trimmed);
+      setActiveSubview("instructions");
+    },
+    [canUseStaffSubviews],
+  );
+
+  const handleConsumePrefillTemplate = useCallback(() => {
+    setPrefillTemplateContent(null);
   }, []);
+
+  const handleWorkflowFocusInAssistant = useCallback(
+    (target: { sessionId?: string; runId?: string }) => {
+      setActiveSubview("chat");
+      if (target.sessionId || target.runId) {
+        openWithFocusTarget({
+          sessionId: target.sessionId,
+          runId: target.runId,
+        });
+      }
+    },
+    [openWithFocusTarget],
+  );
+
+  // 响应外部通过 openGlobalAssistant({ subview }) 发起的子视图切换
+  useEffect(() => {
+    if (!open || !pendingSubviewRequest) return;
+    if (canUseStaffSubviews) {
+      setActiveSubview(pendingSubviewRequest.subview);
+      if (pendingSubviewRequest.prefillTemplateContent?.trim()) {
+        setPrefillTemplateContent(pendingSubviewRequest.prefillTemplateContent.trim());
+      }
+    } else {
+      setActiveSubview("chat");
+    }
+    consumePendingSubviewRequest(pendingSubviewRequest.id);
+  }, [canUseStaffSubviews, consumePendingSubviewRequest, open, pendingSubviewRequest]);
+
+  // 角色切换时非教职工重置回对话子视图，防止串用
+  useEffect(() => {
+    if (!canUseStaffSubviews && activeSubview !== "chat") {
+      setActiveSubview("chat");
+    }
+  }, [activeSubview, canUseStaffSubviews]);
 
   // 加载用户自定义 / 提示词模板，并监听模板库更新事件实时同步
   const loadCustomTemplates = useCallback(async () => {
@@ -3799,6 +3894,127 @@ export function GlobalPersonalAssistant({
         </div>
       </div>
 
+      {/* 教师/管理员顶栏紧凑三视图切换条：对话 / 指令与模板 / 自动化 */}
+      {canUseStaffSubviews ? (
+        <div
+          role="tablist"
+          aria-label="全局个人助手子视图切换"
+          data-testid="assistant-subview-bar"
+          className="flex items-center gap-1 border-b border-line-soft bg-paper-shade/30 px-4 py-1.5"
+        >
+          <Button
+            type="button"
+            role="tab"
+            size="sm"
+            variant={activeSubview === "chat" ? "default" : "ghost"}
+            aria-selected={activeSubview === "chat"}
+            data-testid="assistant-subview-chat"
+            className="min-h-8 flex-1 gap-1 px-2 text-xs sm:min-h-0 sm:h-7"
+            onClick={() => setActiveSubview("chat")}
+          >
+            <MessageSquare className="size-3.5" />
+            <span>对话</span>
+          </Button>
+          <Button
+            type="button"
+            role="tab"
+            size="sm"
+            variant={activeSubview === "instructions" ? "default" : "ghost"}
+            aria-selected={activeSubview === "instructions"}
+            data-testid="assistant-subview-instructions"
+            className="min-h-8 flex-1 gap-1 px-2 text-xs sm:min-h-0 sm:h-7"
+            onClick={() => setActiveSubview("instructions")}
+          >
+            <SlidersHorizontal className="size-3.5" />
+            <span>指令与模板</span>
+          </Button>
+          <Button
+            type="button"
+            role="tab"
+            size="sm"
+            variant={activeSubview === "automation" ? "default" : "ghost"}
+            aria-selected={activeSubview === "automation"}
+            data-testid="assistant-subview-automation"
+            className="min-h-8 flex-1 gap-1 px-2 text-xs sm:min-h-0 sm:h-7"
+            onClick={() => setActiveSubview("automation")}
+          >
+            <CalendarClock className="size-3.5" />
+            <span>自动化</span>
+            {pendingActionCount > 0 ? (
+              <span
+                data-testid="assistant-subview-automation-badge"
+                className="inline-flex min-w-4 items-center justify-center rounded-full bg-marker px-1 text-xs font-bold leading-4 text-paper tabular-nums"
+              >
+                {pendingActionCount > 99 ? "99+" : pendingActionCount}
+              </span>
+            ) : null}
+          </Button>
+        </div>
+      ) : null}
+
+      {/* 教师/管理员「指令与模板」子视图（按需挂载，切回对话不丢失流式与草稿状态） */}
+      {canUseStaffSubviews && activeSubview === "instructions" ? (
+        <ScrollCueContainer
+          direction="vertical"
+          data-testid="assistant-subview-panel-instructions"
+          className="flex-1 min-h-0"
+          viewportClassName="h-full px-4 py-3"
+        >
+          <Suspense
+            fallback={
+              <div className="space-y-3 py-4">
+                <Skeleton className="h-6 w-36" />
+                <Skeleton className="h-24 w-full" />
+              </div>
+            }
+          >
+            <AIInstructionsAndPromptsTab
+              userRole={userRole ?? "teacher"}
+              isSandbox={isSandbox}
+              prefillTemplateContent={prefillTemplateContent}
+              onConsumePrefillTemplate={handleConsumePrefillTemplate}
+            />
+          </Suspense>
+        </ScrollCueContainer>
+      ) : null}
+
+      {/* 教师/管理员「自动化」子视图（内嵌定时工作流并支持就地切回对话审批） */}
+      {canUseStaffSubviews && activeSubview === "automation" ? (
+        <ScrollCueContainer
+          direction="vertical"
+          data-testid="assistant-subview-panel-automation"
+          className="flex-1 min-h-0"
+          viewportClassName="h-full px-4 py-3"
+        >
+          <Suspense
+            fallback={
+              <div className="space-y-3 py-4">
+                <Skeleton className="h-6 w-40" />
+                <Skeleton className="h-28 w-full" />
+              </div>
+            }
+          >
+            <TeacherAgentWorkflowsPanel
+              classes={assistantPageContext.classes ?? []}
+              selectedClassId={classId ?? ""}
+              onSelectClassId={assistantPageContext.onSelectClassId}
+              onRefreshWorkspace={assistantPageContext.onRefreshWorkspace}
+              onFocusInAssistant={handleWorkflowFocusInAssistant}
+            />
+          </Suspense>
+        </ScrollCueContainer>
+      ) : null}
+
+      {/* 对话主视图：切换子视图时通过 CSS hidden 保活对话流、草稿与流式生成状态 */}
+      <div
+        className={
+          !canUseStaffSubviews || activeSubview === "chat"
+            ? "flex min-h-0 flex-1 flex-col"
+            : "hidden"
+        }
+        aria-hidden={canUseStaffSubviews && activeSubview !== "chat"}
+        data-testid="assistant-subview-panel-chat"
+      >
       {/* 学生端顶部紧凑模式切换条：统一通用伴学与苏格拉底导学双模式 */}
       {role === "student" ? (
         <div
@@ -4455,6 +4671,7 @@ export function GlobalPersonalAssistant({
                     onSelectSource={handleSelectSource}
                     onCopyReply={handleCopyReply}
                     onEditAndResend={handleEditAndResend}
+                    onSaveAsTemplate={canUseStaffSubviews ? handleSaveMessageAsTemplate : undefined}
                     onPreviewImage={setPreviewImage}
                     onFollowUp={handleFollowUp}
                     onCardAction={handleGenUICardAction}
@@ -4760,10 +4977,11 @@ export function GlobalPersonalAssistant({
         onPreviewImage={setPreviewImage}
         onSubmitPrompt={handleComposerSubmit}
         onStop={isSocraticMode ? handleSocraticStop : handleStop}
-        onOpenInstructionsManager={openInstructionsManager}
+        onOpenInstructionsManager={canUseStaffSubviews ? openInstructionsManager : undefined}
         socraticMode={isSocraticMode}
         onRequestSocraticHint={handleRequestSocraticHint}
       />
+      </div>
 
       {previewImage ? (
         <Dialog

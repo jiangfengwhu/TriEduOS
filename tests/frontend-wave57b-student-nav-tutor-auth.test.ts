@@ -58,22 +58,24 @@ describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空�
       existsSync(resolve(ROOT, "src/client/features/student/StudentTutorDrawer.tsx")),
       "不应存在独立的 StudentTutorDrawer.tsx 抽屉组件",
     ).toBe(false);
-    expect(wbSrc).toContain('data-testid="student-workbench-utility-bar"');
-    expect(wbSrc).toContain('data-testid="student-workbench-join-class-btn"');
-    expect(wbSrc).toContain('data-testid="student-workbench-ai-settings-btn"');
+    expect(wbSrc).not.toContain('data-testid="student-workbench-utility-bar"');
+    expect(wbSrc).not.toContain('data-testid="student-workbench-join-class-btn"');
+    expect(wbSrc).not.toContain('data-testid="student-workbench-ai-settings-btn"');
+    expect(wbSrc).toContain('data-testid="student-exam-lock-badge"');
     expect(wbSrc).toContain('mode: "socratic"');
     expect(wbSrc).toContain("examLocked");
     expect(wbSrc).toContain("useRegisterAssistantContext");
   });
 
-  it("3. StudentOverviewView 精简为今日摘要与快捷入口，StudentScheduleNoticesView 成为课表/公告回执/鼓励墙唯一宿主", () => {
+  it("3. StudentOverviewView 承载紧凑「加入班级」与今日摘要，StudentScheduleNoticesView 成为课表/公告回执/鼓励墙唯一宿主", () => {
     const overviewSrc = readClient("features/student/StudentOverviewView.tsx");
     const scheduleSrc = readClient("features/student/StudentScheduleNoticesView.tsx");
 
-    // Overview 不再承载完整鼓励墙与重复加入班级/AI配置按钮
+    // Overview 不再承载完整鼓励墙与重复 AI 配置按钮，班级信息旁保留紧凑加入班级入口
     expect(overviewSrc).not.toContain('data-testid="student-encouragement-wall"');
     expect(overviewSrc).not.toContain("acknowledgeAnnouncement");
-    expect(overviewSrc).not.toContain("onOpenJoinClass");
+    expect(overviewSrc).toContain("onOpenJoinClass");
+    expect(overviewSrc).toContain('data-testid="student-overview-join-class-btn"');
     expect(overviewSrc).not.toContain("onOpenAISettings");
     expect(overviewSrc).toContain('data-testid="overview-announcements-summary-card"');
     expect(overviewSrc).toContain('data-testid="overview-encouragements-summary-card"');

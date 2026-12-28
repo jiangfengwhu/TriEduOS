@@ -44,14 +44,13 @@ describe("移动端响应式布局、36px 触控下限与登录页系统性打�
     expect(tabsSrc).toContain("px-2.5 sm:px-4");
   });
 
-  it("AppShell 顶栏全局搜索按钮在移动端隐藏重复 ⌘K 徽章并满足 36px 触控下限", () => {
+  it("AppShell 顶栏全局搜索按钮去除 ⌘K 视觉键帽并满足 36px 触控下限", () => {
     const shellSrc = readClient("features/shell/AppShell.tsx");
     const cmdStart = shellSrc.indexOf('data-testid="app-shell-command-trigger"');
     expect(cmdStart).toBeGreaterThan(-1);
-    const cmdSnippet = shellSrc.slice(cmdStart - 160, cmdStart + 600);
+    const cmdSnippet = shellSrc.slice(cmdStart - 160, cmdStart + 400);
     expect(cmdSnippet).toContain("min-h-9 min-w-9 sm:min-h-0 sm:min-w-0");
-    expect(cmdSnippet).toContain("hidden rounded bg-paper-shade");
-    expect(cmdSnippet).toContain("sm:inline-flex");
+    expect(cmdSnippet).not.toContain("<kbd");
   });
 
   it("Sonner Toast 与主题样式保持移动端紧凑内边距并避免 ll-paper 覆盖原生绝对定位", () => {

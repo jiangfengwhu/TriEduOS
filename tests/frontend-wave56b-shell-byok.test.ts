@@ -137,11 +137,9 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
         expect(html).toContain('data-testid="app-shell-notifications-trigger"');
       }
 
-      // 教师与管理员可见顶栏个人 AI 配置入口
-      expect(teacherHtml).toContain('data-testid="app-shell-topbar-ai-settings"');
-      expect(adminHtml).toContain('data-testid="app-shell-topbar-ai-settings"');
-
-      // 学生与家长顶栏不暴露顶栏个人 AI 入口
+      // 四视角均不再于顶栏重复渲染「个人 AI」按钮，统一收口至左下角账号菜单
+      expect(teacherHtml).not.toContain('data-testid="app-shell-topbar-ai-settings"');
+      expect(adminHtml).not.toContain('data-testid="app-shell-topbar-ai-settings"');
       expect(studentHtml).not.toContain('data-testid="app-shell-topbar-ai-settings"');
       expect(parentHtml).not.toContain('data-testid="app-shell-topbar-ai-settings"');
     });
@@ -211,11 +209,11 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       const agentBarSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
       const teacherSysSrc = readClient("features/teacher/TeacherSystemSettingsView.tsx");
 
-      // 学生端：移除重复弹窗，统一调用 openAISettingsModal("personal")
+      // 学生端：移除重复弹窗与工作台顶部重复个人 AI 配置按钮，统一收口至左下角账号菜单
       expect(studentSharedSrc).not.toContain("StudentSettingsDialog");
       expect(studentSharedSrc).not.toContain("saveClientAISettings");
       expect(studentWbSrc).not.toContain("StudentSettingsDialog");
-      expect(studentWbSrc).toContain('openAISettingsModal("personal")');
+      expect(studentWbSrc).not.toContain('data-testid="student-workbench-ai-settings-btn"');
 
       // 助教条：移除过期内联表单与错误 sessionStorage 说明，统一调用全局弹窗
       expect(agentBarSrc).not.toContain('data-testid="inline-ai-byok-form"');

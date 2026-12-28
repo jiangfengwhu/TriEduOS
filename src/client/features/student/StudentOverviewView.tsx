@@ -8,6 +8,7 @@ import {
   Focus,
   Heart,
   NotebookPen,
+  Plus,
   Sparkles,
   Target,
 } from "lucide-react";
@@ -88,6 +89,7 @@ export interface StudentOverviewViewProps {
   focusMode?: boolean;
   isExamLocked?: boolean;
   onEnterFocusMode?: () => void;
+  onOpenJoinClass?: () => void;
   onNavigateTab: (tab: StudentTabId) => void;
   onOpenAssignment: (assignmentId: string) => void;
   onOpenMistakeReview: () => void;
@@ -102,6 +104,7 @@ export function StudentOverviewView({
   focusMode = false,
   isExamLocked = false,
   onEnterFocusMode,
+  onOpenJoinClass,
   onNavigateTab,
   onOpenAssignment,
   onOpenMistakeReview,
@@ -199,6 +202,19 @@ export function StudentOverviewView({
               <span>{schoolName}</span>
               <span>·</span>
               <span>{className}</span>
+              {onOpenJoinClass ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  data-testid="student-overview-join-class-btn"
+                  className="h-6 gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
+                  onClick={onOpenJoinClass}
+                >
+                  <Plus className="size-3" />
+                  <span>加入班级</span>
+                </Button>
+              ) : null}
               {hub?.dailyActivity?.streakDays ? (
                 <Badge variant="secondary" className="ll-num tabular-nums">
                   连续自习 {hub.dailyActivity.streakDays} 天

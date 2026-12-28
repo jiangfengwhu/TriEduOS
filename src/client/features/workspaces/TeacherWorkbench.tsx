@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
   BookPlus,
   CalendarClock,
@@ -10,16 +10,13 @@ import {
   Plus,
   School,
   Sparkles,
-  UserSearch,
 } from "lucide-react";
 import type {
-  ClassStudentSummary,
   LessonPlanToAssignmentDraft,
   RemediationLessonContext,
   SchoolClassSummary,
   WorkspaceDashboardResponse,
 } from "@shared/types";
-import { listClassStudents } from "@/api";
 import {
   getTeacherTabAccessForClassRole,
   groupTeacherClassesByRole,
@@ -34,6 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
+  openGlobalAssistant,
   useRegisterAssistantContext,
   type AgentWorkspaceActionEventDetail,
 } from "@/features/agent/GlobalAssistantContext";
@@ -42,7 +40,6 @@ import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
 import {
   ClassContextBar,
-  formatShortDate,
   handleTeacherAgentCardAction,
   shouldRefreshOnAgentActionUpdate,
   type TeacherTabId,
@@ -93,11 +90,6 @@ const TeacherMessagesView = lazy(() =>
 const TeacherSystemSettingsView = lazy(() =>
   import("@/features/teacher/TeacherSystemSettingsView").then((m) => ({
     default: m.TeacherSystemSettingsView,
-  })),
-);
-const TeacherAgentWorkflowsSheet = lazy(() =>
-  import("@/features/teacher/TeacherAgentWorkflowsPanel").then((m) => ({
-    default: m.TeacherAgentWorkflowsSheet,
   })),
 );
 
@@ -311,7 +303,6 @@ export function TeacherWorkbench({
   const [pendingClassesAction, setPendingClassesAction] = useState<"create-study-group" | null>(null);
   const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
   const [toolkitSheetOpen, setToolkitSheetOpen] = useState(false);
-  const [workflowsSheetOpen, setWorkflowsSheetOpen] = useState(false);
   const [recycleBinSheetOpen, setRecycleBinSheetOpen] = useState(false);
 
   // Open toolkit drawer when triggered via legacy deep-link / bookmark fallback
@@ -346,10 +337,6 @@ export function TeacherWorkbench({
       onSelectTab("overview");
     }
   }, [activeTab, isAdmin, onSelectTab, workspace]);
-
-  // Lightweight cached roster index for ⌘K student search (fetched once per class, never per keystroke)
-  const studentCacheRef = useRef<Map<string, ClassStudentSummary[]>>(new Map());
-  const [indexedStudents, setIndexedStudents] = useState<ClassStudentSummary[]>([]);
 
   useEffect(() => {
     if (!selectedClassId && (workspace?.defaultClassId || classes[0]?.id)) {
@@ -399,32 +386,6 @@ export function TeacherWorkbench({
     setSelectedClassId(firstTeachingClass.id);
     toast.success(`已切回我的任教班级：${firstTeachingClass.className}`);
   }, [firstTeachingClass]);
-
-  useEffect(() => {
-    if (!effectiveClassId) {
-      setIndexedStudents([]);
-      return;
-    }
-    const cached = studentCacheRef.current.get(effectiveClassId);
-    if (cached) {
-      setIndexedStudents(cached);
-      return;
-    }
-    let cancelled = false;
-    void listClassStudents(effectiveClassId)
-      .then((res) => {
-        if (cancelled) return;
-        const list = res.students ?? [];
-        studentCacheRef.current.set(effectiveClassId, list);
-        setIndexedStudents(list);
-      })
-      .catch(() => {
-        if (!cancelled) setIndexedStudents([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [effectiveClassId]);
 
   const handleNavigateTab = useCallback(
     (tab: TeacherTabId) => {
@@ -627,12 +588,12 @@ export function TeacherWorkbench({
       {
         id: "action-agent-workflows",
         label: "定时教务自动化工作流",
-        description: "启停每日作业催交汇总、每周班级薄弱点简报与手动立即触发",
+        description: "在右侧 AI 助手「自动化」子视图中启停定时汇总与审批待执行提案",
         keywords: ["workflow", "automation", "schedule", "定时", "自动化", "工作流", "催交", "简报"],
         icon: <CalendarClock className="size-4" />,
         shortcut: "自动化",
         onSelect: () => {
-          setWorkflowsSheetOpen(true);
+          openGlobalAssistant({ subview: "automation" });
         },
       },
     ];
@@ -675,7 +636,7 @@ export function TeacherWorkbench({
     const classSwitchGroup: ShellCommandGroup = {
       id: "teacher-classes",
       heading: "切换授课班级",
-      items: classes.map((cls) => {
+      items: classes.slice(0, 3).map((cls) => {
         const clsIsSub = isSubstituteClassRole(cls.myRole);
         return {
           id: `switch-class-${cls.id}`,
@@ -699,59 +660,16 @@ export function TeacherWorkbench({
       }),
     };
 
-    const studentGroup: ShellCommandGroup = {
-      id: "teacher-students",
-      heading: "本班学生直达",
-      items: indexedStudents.slice(0, 40).map((stu) => ({
-        id: `student-${stu.studentId}`,
-        label: stu.displayName,
-        description: stu.studentNo ? `学号 ${stu.studentNo}` : stu.email || "在籍学生",
-        keywords: ["学生", "花名册", stu.displayName, stu.studentNo || "", stu.email || ""],
-        icon: <UserSearch className="size-4" />,
-        shortcut: "花名册",
-        onSelect: () => {
-          setPendingStudentSearch(stu.displayName);
-          onSelectTab("classes");
-        },
-      })),
-    };
-
-    const visibleAssignments = isSubstituteClass
-      ? assignments.filter((asg) => asg.status !== "draft")
-      : assignments;
-    const assignmentGroup: ShellCommandGroup = {
-      id: "teacher-assignments",
-      heading: isSubstituteClass ? "已发布作业（只读查看）" : "作业直达批改",
-      items: visibleAssignments.slice(0, 20).map((asg) => ({
-        id: `assignment-${asg.id}`,
-        label: asg.titleZh,
-        description: `截止 ${formatShortDate(asg.dueAt)} · 满分 ${asg.maxScore ?? 100}`,
-        keywords: ["作业", isSubstituteClass ? "只读" : "批改", asg.titleZh, asg.titleEn || "", asg.status],
-        icon: <ClipboardCheck className="size-4" />,
-        shortcut: isSubstituteClass ? "只读" : "批改",
-        onSelect: () => {
-          if (isSubstituteClass) {
-            onSelectTab("assignments");
-            return;
-          }
-          handleOpenGradingForAssignment(asg.id, asg.classId);
-        },
-      })),
-    };
-
-    return [quickActionGroup, classSwitchGroup, studentGroup, assignmentGroup].filter(
-      (g) => g.items.length > 0,
-    );
+    // 全量学生与作业检索统一交由 ShellCommandPalette 的服务端跨实体搜索承担，
+    // 避免空态 ⌘K 平铺数十条静态实体列表。
+    return [quickActionGroup, classSwitchGroup].filter((g) => g.items.length > 0);
   }, [
     activeClass,
     activeClassRole,
-    assignments,
     classes,
     effectiveClassId,
-    handleOpenGradingForAssignment,
     handleOpenSubstituteAttendance,
     handleOpenSubstituteHandover,
-    indexedStudents,
     isSubstituteClass,
     onSelectTab,
   ]);
@@ -770,6 +688,9 @@ export function TeacherWorkbench({
     () => ({
       classId: effectiveClassId || null,
       classNameLabel: activeClass?.className,
+      classes,
+      onSelectClassId: setSelectedClassId,
+      onRefreshWorkspace,
       entities: activeClass
         ? [
             {
@@ -794,6 +715,7 @@ export function TeacherWorkbench({
     [
       activeClass,
       assignments.length,
+      classes,
       effectiveClassId,
       handleNavigateTab,
       handleOpenGradingForAssignment,
@@ -854,36 +776,19 @@ export function TeacherWorkbench({
             onSelectClassId={setSelectedClassId}
             middle={assignmentsGradebookSwitcher}
             extra={
-              <>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  data-testid="teacher-toolkit-trigger"
-                  className="h-8 gap-1.5 px-2.5 text-xs"
-                  aria-label="课堂工具箱"
-                  onClick={() => setToolkitSheetOpen(true)}
-                >
-                  <Sparkles className="size-3.5 shrink-0" />
-                  <span className="hidden sm:inline">课堂工具箱</span>
-                  <span className="sm:hidden">工具</span>
-                </Button>
-                {!isSubstituteClass ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="teacher-workflows-trigger"
-                    className="h-8 gap-1.5 px-2 text-xs sm:px-2.5"
-                    aria-label="定时自动化工作流"
-                    title="定时自动化工作流"
-                    onClick={() => setWorkflowsSheetOpen(true)}
-                  >
-                    <CalendarClock className="size-3.5 shrink-0" />
-                    <span className="hidden lg:inline">定时自动化工作流</span>
-                  </Button>
-                ) : null}
-              </>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="teacher-toolkit-trigger"
+                className="h-8 gap-1.5 px-2.5 text-xs"
+                aria-label="课堂工具箱"
+                onClick={() => setToolkitSheetOpen(true)}
+              >
+                <Sparkles className="size-3.5 shrink-0" />
+                <span className="hidden sm:inline">课堂工具箱</span>
+                <span className="sm:hidden">工具</span>
+              </Button>
             }
           />
         </div>
@@ -1078,20 +983,6 @@ export function TeacherWorkbench({
             classes={classes}
             selectedClassId={effectiveClassId}
             onSelectClassId={setSelectedClassId}
-          />
-        </Suspense>
-      ) : null}
-
-      {/* 教师端定时教务自动化工作流抽屉 */}
-      {workflowsSheetOpen ? (
-        <Suspense fallback={null}>
-          <TeacherAgentWorkflowsSheet
-            open={workflowsSheetOpen}
-            onOpenChange={setWorkflowsSheetOpen}
-            classes={classes}
-            selectedClassId={effectiveClassId}
-            onSelectClassId={setSelectedClassId}
-            onRefreshWorkspace={onRefreshWorkspace}
           />
         </Suspense>
       ) : null}
