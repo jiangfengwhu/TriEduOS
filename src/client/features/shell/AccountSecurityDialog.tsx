@@ -33,6 +33,16 @@ import {
 } from "@/api";
 import { useI18n, useIsSandbox } from "@/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -105,6 +115,7 @@ export function AccountSecurityDialog({
   const [isDemoAccount, setIsDemoAccount] = useState(Boolean(user.isDemo || isSandbox));
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [batchRevoking, setBatchRevoking] = useState<"others" | "all" | null>(null);
+  const [confirmRevokeAllOpen, setConfirmRevokeAllOpen] = useState(false);
 
   // Third-party identities state
   const [identities, setIdentities] = useState<UserIdentitySummary[]>([]);
@@ -235,16 +246,30 @@ export function AccountSecurityDialog({
     }
     setPasswordError(null);
     setPasswordBusy(true);
+    const isInitialSetup = !hasLocalPassword;
     try {
-      await changePasswordApi({ currentPassword, newPassword });
+      await changePasswordApi({
+        currentPassword: isInitialSetup ? "" : currentPassword,
+        newPassword,
+      });
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
       setHasLocalPassword(true);
-      toast.success("密码已更新，其他设备的登录态已自动注销。");
+      toast.success(
+        isInitialSetup
+          ? "本地密码已设置，其他设备的登录态已自动注销。"
+          : "密码已更新，其他设备的登录态已自动注销。",
+      );
       void loadSecurityData();
     } catch (err) {
-      const info = getLocalizedErrorInfo(err, t, "修改密码失败，请检查当前密码是否正确。");
+      const info = getLocalizedErrorInfo(
+        err,
+        t,
+        isInitialSetup
+          ? "设置本地密码失败，请稍后重试。"
+          : "修改密码失败，请检查当前密码是否正确。",
+      );
       setPasswordError(info.message);
     } finally {
       setPasswordBusy(false);
@@ -253,6 +278,21 @@ export function AccountSecurityDialog({
 
   const showOAuthSection = enabledProviders.length > 0 || identities.length > 0;
   const boundByProvider = new Map(identities.map((item) => [item.provider, item]));
+  const enabledProviderIds = new Set(enabledProviders.map((provider) => provider.id));
+  const displayProviders: Array<{ id: string; displayName: string; isDisabled: boolean }> = [
+    ...enabledProviders.map((provider) => ({
+      id: provider.id,
+      displayName: provider.displayName || getOAuthProviderDisplayName(provider.id),
+      isDisabled: false,
+    })),
+    ...identities
+      .filter((identity) => !enabledProviderIds.has(identity.provider))
+      .map((identity) => ({
+        id: identity.provider,
+        displayName: getOAuthProviderDisplayName(identity.provider),
+        isDisabled: true,
+      })),
+  ];
   const otherSessionsCount = sessions.filter((s) => !s.isCurrent).length;
 
   return (
@@ -292,7 +332,7 @@ export function AccountSecurityDialog({
             </TabsTrigger>
             <TabsTrigger value="password" className="flex-1" data-testid="security-tab-password">
               <KeyRound className="size-4" />
-              <span>修改密码</span>
+              <span>{hasLocalPassword ? "修改密码" : "设置本地密码"}</span>
             </TabsTrigger>
           </TabsList>
 
@@ -425,7 +465,7 @@ export function AccountSecurityDialog({
                   variant="destructive"
                   data-testid="revoke-all-sessions-btn"
                   disabled={isReadOnly || batchRevoking !== null || revokingId !== null}
-                  onClick={() => void handleRevokeBatch(false)}
+                  onClick={() => setConfirmRevokeAllOpen(true)}
                 >
                   {batchRevoking === "all" ? (
                     <Loader2 className="size-3.5 animate-spin" />
@@ -452,14 +492,27 @@ export function AccountSecurityDialog({
                     <Alert data-testid="oauth-anti-lockout-hint">
                       <ShieldAlert className="size-4" />
                       <AlertTitle>防锁死安全提示</AlertTitle>
-                      <AlertDescription>
-                        您尚未设置本地密码，需先设置密码后再解绑最后一个第三方登录方式。
+                      <AlertDescription className="space-y-2">
+                        <p>
+                          您尚未设置本地密码，需先设置密码后再解绑最后一个第三方登录方式。
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="oauth-goto-set-password-btn"
+                          disabled={isReadOnly}
+                          onClick={() => setActiveTab("password")}
+                        >
+                          <KeyRound className="size-3.5" />
+                          <span>前往设置本地密码</span>
+                        </Button>
                       </AlertDescription>
                     </Alert>
                   ) : null}
 
                   <div className="space-y-2">
-                    {enabledProviders.map((provider) => {
+                    {displayProviders.map((provider) => {
                       const bound = boundByProvider.get(provider.id);
                       const isBusy = identityBusyProvider === provider.id;
                       const blockedByLockout = !hasLocalPassword && identities.length <= 1;
@@ -471,13 +524,22 @@ export function AccountSecurityDialog({
                           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line-soft bg-paper p-3"
                         >
                           <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="text-sm font-bold text-ink">
-                                {provider.displayName || getOAuthProviderDisplayName(provider.id)}
+                                {provider.displayName}
                               </span>
                               <Badge variant={bound ? "default" : "outline"} className="text-xs">
                                 {bound ? "已绑定" : "未绑定"}
                               </Badge>
+                              {provider.isDisabled ? (
+                                <Badge
+                                  variant="secondary"
+                                  className="text-xs"
+                                  data-testid={`oauth-provider-disabled-badge-${provider.id}`}
+                                >
+                                  渠道已停用
+                                </Badge>
+                              ) : null}
                             </div>
                             {bound ? (
                               <p className="truncate text-xs text-ink-muted">
@@ -507,7 +569,7 @@ export function AccountSecurityDialog({
                               )}
                               <span>解绑</span>
                             </Button>
-                          ) : (
+                          ) : !provider.isDisabled ? (
                             <Button
                               type="button"
                               size="sm"
@@ -523,7 +585,7 @@ export function AccountSecurityDialog({
                               )}
                               <span>绑定账号</span>
                             </Button>
-                          )}
+                          ) : null}
                         </div>
                       );
                     })}
@@ -535,28 +597,42 @@ export function AccountSecurityDialog({
 
           <TabsContent value="password" className="mt-4">
             <form className="space-y-4" onSubmit={(e) => void handleChangePassword(e)}>
+              {!hasLocalPassword ? (
+                <Alert data-testid="security-initial-password-hint">
+                  <KeyRound className="size-4" />
+                  <AlertTitle>首次设置本地密码</AlertTitle>
+                  <AlertDescription>
+                    当前账号尚未设置本地密码，无需输入当前密码。设置至少 8 位本地密码后即可使用邮箱密码登录，并可安全解绑第三方账号。
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
               {passwordError ? (
                 <Alert variant="destructive">
-                  <AlertTitle>修改失败</AlertTitle>
+                  <AlertTitle>{hasLocalPassword ? "修改失败" : "设置失败"}</AlertTitle>
                   <AlertDescription>{passwordError}</AlertDescription>
                 </Alert>
               ) : null}
 
-              <div className="space-y-1.5">
-                <Label htmlFor="sec-current-password">当前密码</Label>
-                <Input
-                  id="sec-current-password"
-                  type="password"
-                  autoComplete="current-password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  disabled={isReadOnly || passwordBusy}
-                  required
-                />
-              </div>
+              {hasLocalPassword ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="sec-current-password">当前密码</Label>
+                  <Input
+                    id="sec-current-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    disabled={isReadOnly || passwordBusy}
+                    required
+                  />
+                </div>
+              ) : null}
 
               <div className="space-y-1.5">
-                <Label htmlFor="sec-new-password">新密码（至少 8 位）</Label>
+                <Label htmlFor="sec-new-password">
+                  {hasLocalPassword ? "新密码（至少 8 位）" : "首次设置本地密码（至少 8 位）"}
+                </Label>
                 <Input
                   id="sec-new-password"
                   type="password"
@@ -570,7 +646,9 @@ export function AccountSecurityDialog({
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="sec-confirm-password">确认新密码</Label>
+                <Label htmlFor="sec-confirm-password">
+                  {hasLocalPassword ? "确认新密码" : "确认本地密码"}
+                </Label>
                 <Input
                   id="sec-confirm-password"
                   type="password"
@@ -590,7 +668,15 @@ export function AccountSecurityDialog({
                 data-testid="security-change-password-submit"
               >
                 {passwordBusy ? <Loader2 className="size-4 animate-spin" /> : <KeyRound className="size-4" />}
-                <span>{passwordBusy ? "正在更新密码..." : "保存新密码并注销其他设备"}</span>
+                <span>
+                  {passwordBusy
+                    ? hasLocalPassword
+                      ? "正在更新密码..."
+                      : "正在设置本地密码..."
+                    : hasLocalPassword
+                      ? "保存新密码并注销其他设备"
+                      : "设置本地密码并注销其他设备"}
+                </span>
               </Button>
             </form>
           </TabsContent>
@@ -602,6 +688,30 @@ export function AccountSecurityDialog({
           </Button>
         </DialogFooter>
       </DialogContent>
+
+      <AlertDialog open={confirmRevokeAllOpen} onOpenChange={setConfirmRevokeAllOpen}>
+        <AlertDialogContent tone="danger" data-testid="revoke-all-confirm-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认注销全部设备？</AlertDialogTitle>
+            <AlertDialogDescription>
+              此操作将立即下线包括当前设备在内的所有活跃登录会话，您将被退出登录并返回登录页。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="revoke-all-cancel-btn">取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="revoke-all-confirm-btn"
+              onClick={() => {
+                setConfirmRevokeAllOpen(false);
+                void handleRevokeBatch(false);
+              }}
+            >
+              确认全部注销
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Dialog>
   );
 }

@@ -5787,19 +5787,442 @@ func SyncWorkspaceCurrentUserClass(
 	}
 }
 
+func isSandboxTenantUser(user *auth.AuthUser) bool {
+	return user != nil && user.IsSandbox && strings.TrimSpace(user.SchoolID) == auth.SandboxSchoolID
+}
+
+func buildSandboxWorkspaceDashboard(
+	role string,
+	user *auth.AuthUser,
+	selectedStudentID string,
+) (*WorkspaceDashboardResponse, error) {
+	normalizedRole := strings.ToLower(strings.TrimSpace(role))
+	if normalizedRole != "student" && normalizedRole != "parent" {
+		normalizedRole = "teacher"
+	}
+
+	sandboxTeacher := auth.SandboxUsersByRole["teacher"]
+	sandboxStudent := auth.SandboxUsersByRole["student"]
+	sandboxParent := auth.SandboxUsersByRole["parent"]
+
+	if normalizedRole == "parent" && selectedStudentID != "" && selectedStudentID != sandboxStudent.ID {
+		return nil, apierror.Forbidden("FORBIDDEN", "You are not authorized to access this student's records")
+	}
+
+	actor := sandboxTeacher
+	switch normalizedRole {
+	case "student":
+		actor = sandboxStudent
+	case "parent":
+		actor = sandboxParent
+	}
+	if user != nil {
+		if strings.TrimSpace(user.ID) != "" {
+			actor.ID = user.ID
+		}
+		if strings.TrimSpace(user.DisplayName) != "" {
+			actor.DisplayName = user.DisplayName
+		}
+		if strings.TrimSpace(user.DisplayNameEn) != "" {
+			actor.DisplayNameEn = user.DisplayNameEn
+		}
+	}
+
+	school := WorkspaceSchool{
+		ID:     auth.SandboxSchoolID,
+		Name:   "TriEduOS 体验实验学校（沙盒）",
+		NameEn: "TriEduOS Sandbox Academy",
+		Code:   "SANDBOX",
+	}
+
+	primaryClass := repository.SchoolClassSummary{
+		ID:                "cls_sandbox_g8_1",
+		Stage:             "middle",
+		GradeLevel:        8,
+		ClassName:         "八年级(1)班",
+		ClassNameEn:       "Grade 8 Class 1",
+		Subject:           "数学",
+		AcademicYear:      "2026-2027",
+		HomeroomTeacherID: sandboxTeacher.ID,
+		StudentCount:      36,
+	}
+	secondaryClass := repository.SchoolClassSummary{
+		ID:                "cls_sandbox_g8_2",
+		Stage:             "middle",
+		GradeLevel:        8,
+		ClassName:         "八年级(2)班",
+		ClassNameEn:       "Grade 8 Class 2",
+		Subject:           "数学",
+		AcademicYear:      "2026-2027",
+		HomeroomTeacherID: sandboxTeacher.ID,
+		StudentCount:      34,
+	}
+
+	classes := []repository.SchoolClassSummary{primaryClass}
+	if normalizedRole == "teacher" {
+		classes = append(classes, secondaryClass)
+	}
+
+	currentUser := WorkspaceCurrentUser{
+		ID:            actor.ID,
+		DisplayName:   actor.DisplayName,
+		DisplayNameEn: actor.DisplayNameEn,
+		Role:          normalizedRole,
+		ClassID:       primaryClass.ID,
+		ClassName:     primaryClass.ClassName,
+		ClassNameEn:   primaryClass.ClassNameEn,
+	}
+	defaultClassID := ResolveDefaultWorkspaceClassID(classes, currentUser.ClassID)
+	SyncWorkspaceCurrentUserClass(&currentUser, classes, defaultClassID)
+
+	courses := []WorkspaceCourseItem{
+		{
+			ID:            "crs_sandbox_math_801",
+			ClassID:       primaryClass.ID,
+			Code:          "MATH-801",
+			NameZh:        "八年级数学（上）",
+			NameEn:        "Grade 8 Mathematics",
+			Stage:         "middle",
+			TeacherName:   sandboxTeacher.DisplayName,
+			TeacherNameEn: sandboxTeacher.DisplayNameEn,
+			Schedule: []WorkspaceCourseSchedule{
+				{Day: "Mon", Time: "08:30-09:15", Room: "教学楼 302"},
+				{Day: "Wed", Time: "10:15-11:00", Room: "教学楼 302"},
+			},
+		},
+		{
+			ID:            "crs_sandbox_phys_801",
+			ClassID:       primaryClass.ID,
+			Code:          "PHYS-801",
+			NameZh:        "八年级物理实验",
+			NameEn:        "Grade 8 Physics Lab",
+			Stage:         "middle",
+			TeacherName:   sandboxTeacher.DisplayName,
+			TeacherNameEn: sandboxTeacher.DisplayNameEn,
+			Schedule: []WorkspaceCourseSchedule{
+				{Day: "Tue", Time: "14:00-14:45", Room: "实验楼 204"},
+				{Day: "Thu", Time: "15:00-15:45", Room: "实验楼 204"},
+			},
+		},
+	}
+
+	now := time.Now().UTC()
+	score92 := 92.0
+	feedback1 := "解题步骤清晰，辅助线构造准确，继续保持！"
+	assignments := []WorkspaceAssignmentItem{
+		{
+			ID:                 "asg_sandbox_01",
+			CourseID:           courses[0].ID,
+			ClassID:            primaryClass.ID,
+			CourseNameZh:       courses[0].NameZh,
+			CourseNameEn:       courses[0].NameEn,
+			TitleZh:            "全等三角形判定专题练习（沙盒示例）",
+			TitleEn:            "Congruent Triangles Practice (Sandbox)",
+			DescriptionZh:      "完成教材第 42 页第 1-5 题，重点写出已知条件与判定依据（SAS / ASA / SSS）。",
+			DescriptionEn:      "Complete textbook p.42 exercises 1-5 with clear proof steps.",
+			AssignmentType:     "homework",
+			DueAt:              repository.FormatISO(now.Add(24 * time.Hour)),
+			MaxScore:           100,
+			Status:             "published",
+			SubmissionStatus:   "graded",
+			Score:              &score92,
+			Feedback:           &feedback1,
+			GradeReleaseStatus: "released",
+			SubmittedCount:     32,
+			TotalStudents:      primaryClass.StudentCount,
+		},
+		{
+			ID:                 "asg_sandbox_02",
+			CourseID:           courses[0].ID,
+			ClassID:            primaryClass.ID,
+			CourseNameZh:       courses[0].NameZh,
+			CourseNameEn:       courses[0].NameEn,
+			TitleZh:            "一次函数图像与性质随堂测（沙盒示例）",
+			TitleEn:            "Linear Functions Quiz (Sandbox)",
+			DescriptionZh:      "结合坐标纸绘制 y = 2x - 1 图像，并说明斜率与截距含义。",
+			DescriptionEn:      "Plot y = 2x - 1 and explain slope and intercept.",
+			AssignmentType:     "quiz",
+			DueAt:              repository.FormatISO(now.Add(72 * time.Hour)),
+			MaxScore:           100,
+			Status:             "published",
+			SubmissionStatus:   "pending",
+			GradeReleaseStatus: "released",
+			SubmittedCount:     18,
+			TotalStudents:      primaryClass.StudentCount,
+		},
+	}
+
+	attendance := []repository.AttendanceItem{
+		{
+			ID:            "att_sandbox_01",
+			ClassID:       primaryClass.ID,
+			StudentID:     sandboxStudent.ID,
+			StudentName:   sandboxStudent.DisplayName,
+			StudentNameEn: sandboxStudent.DisplayNameEn,
+			RecordDate:    now.AddDate(0, 0, -4).Format("2006-01-02"),
+			Status:        "present",
+			NoteZh:        "按时出勤",
+			NoteEn:        "On time",
+		},
+		{
+			ID:            "att_sandbox_02",
+			ClassID:       primaryClass.ID,
+			StudentID:     sandboxStudent.ID,
+			StudentName:   sandboxStudent.DisplayName,
+			StudentNameEn: sandboxStudent.DisplayNameEn,
+			RecordDate:    now.AddDate(0, 0, -3).Format("2006-01-02"),
+			Status:        "present",
+			NoteZh:        "课堂互动积极",
+			NoteEn:        "Active in class",
+		},
+		{
+			ID:            "att_sandbox_03",
+			ClassID:       primaryClass.ID,
+			StudentID:     sandboxStudent.ID,
+			StudentName:   sandboxStudent.DisplayName,
+			StudentNameEn: sandboxStudent.DisplayNameEn,
+			RecordDate:    now.AddDate(0, 0, -2).Format("2006-01-02"),
+			Status:        "present",
+			NoteZh:        "按时出勤",
+			NoteEn:        "On time",
+		},
+		{
+			ID:            "att_sandbox_04",
+			ClassID:       primaryClass.ID,
+			StudentID:     sandboxStudent.ID,
+			StudentName:   sandboxStudent.DisplayName,
+			StudentNameEn: sandboxStudent.DisplayNameEn,
+			RecordDate:    now.AddDate(0, 0, -1).Format("2006-01-02"),
+			Status:        "present",
+			NoteZh:        "按时出勤",
+			NoteEn:        "On time",
+		},
+		{
+			ID:            "att_sandbox_05",
+			ClassID:       primaryClass.ID,
+			StudentID:     sandboxStudent.ID,
+			StudentName:   sandboxStudent.DisplayName,
+			StudentNameEn: sandboxStudent.DisplayNameEn,
+			RecordDate:    now.Format("2006-01-02"),
+			Status:        "late",
+			NoteZh:        "迟到 3 分钟（沙盒示例）",
+			NoteEn:        "Arrived 3 min late (Sandbox)",
+		},
+	}
+
+	classIDRef := primaryClass.ID
+	announcements := []WorkspaceAnnouncementItem{
+		{
+			ID:           "ann_sandbox_01",
+			ClassID:      &classIDRef,
+			Audience:     "all",
+			TitleZh:      "欢迎体验 TriEduOS 30 秒只读沙盒工作台",
+			TitleEn:      "Welcome to TriEduOS 30s Read-Only Sandbox",
+			BodyZh:       "当前展示的是隔离沙盒内存示例数据，您可以自由浏览班级、作业、课表与家校联动视图，所有写操作均受只读保护。",
+			BodyEn:       "You are viewing isolated in-memory sandbox sample data. All write actions are safely blocked in read-only mode.",
+			Priority:     "normal",
+			IsPinned:     true,
+			AuthorID:     sandboxTeacher.ID,
+			AuthorName:   sandboxTeacher.DisplayName,
+			AuthorNameEn: sandboxTeacher.DisplayNameEn,
+			PublishedAt:  repository.FormatISO(now.Add(-2 * time.Hour)),
+		},
+	}
+
+	messages := []WorkspaceMessageItem{
+		{
+			ID:              "msg_sandbox_01",
+			SenderID:        sandboxTeacher.ID,
+			SenderName:      sandboxTeacher.DisplayName,
+			SenderNameEn:    sandboxTeacher.DisplayNameEn,
+			SenderRole:      "teacher",
+			RecipientID:     sandboxParent.ID,
+			RecipientName:   sandboxParent.DisplayName,
+			RecipientNameEn: sandboxParent.DisplayNameEn,
+			Subject:         "本周几何专题学习反馈（沙盒示例）",
+			Body:            "张宇涵同学本周课堂专注度很高，全等三角形证明题思路清晰，建议周末复习一次函数例题。",
+			CreatedAt:       repository.FormatISO(now.Add(-4 * time.Hour)),
+		},
+	}
+
+	var (
+		scoreSum       float64
+		scoredCount    int
+		publishedCount int
+		pendingCount   int
+		completedCount int
+	)
+	for _, a := range assignments {
+		if a.Score != nil {
+			scoreSum += *a.Score
+			scoredCount++
+		}
+		if a.Status == "published" {
+			publishedCount++
+		}
+		if a.SubmissionStatus == "pending" || a.SubmissionStatus == "returned" {
+			pendingCount++
+		}
+		if a.SubmissionStatus == "submitted" || a.SubmissionStatus == "graded" || a.SubmissionStatus == "late" {
+			completedCount++
+		}
+	}
+	avgScore := 0
+	if scoredCount > 0 {
+		avgScore = int(math.Round(scoreSum / float64(scoredCount)))
+	}
+
+	presentCount := 0
+	for _, att := range attendance {
+		if att.Status == "present" {
+			presentCount++
+		}
+	}
+	attendanceRate := 100.0
+	if len(attendance) > 0 {
+		attendanceRate = math.Round((float64(presentCount)/float64(len(attendance)))*1000) / 10
+	}
+	attendanceRateStr := fmt.Sprintf("%g%%", attendanceRate)
+
+	var (
+		stats              WorkspaceStats
+		parentLinkCodesPtr *[]repository.ParentLinkCodeInfo
+		linkedChildrenPtr  *[]repository.LinkedChildSummary
+		childSummary       *WorkspaceChildSummary
+	)
+
+	switch normalizedRole {
+	case "student":
+		emptyCodes := make([]repository.ParentLinkCodeInfo, 0)
+		parentLinkCodesPtr = &emptyCodes
+		tertiary := "—"
+		if avgScore > 0 {
+			tertiary = fmt.Sprintf("%d", avgScore)
+		}
+		stats = WorkspaceStats{
+			PrimaryCount:    len(courses),
+			SecondaryCount:  pendingCount,
+			TertiaryValue:   tertiary,
+			QuaternaryCount: completedCount,
+		}
+	case "parent":
+		parentScoreItems := make([]NormalizedScoreItem, 0, len(assignments))
+		for _, a := range assignments {
+			if a.Score != nil {
+				scoreCopy := *a.Score
+				parentScoreItems = append(parentScoreItems, NormalizedScoreItem{
+					Score:    &scoreCopy,
+					MaxScore: a.MaxScore,
+				})
+			}
+		}
+		pPresent, pLate, pAbsent, pExcused := 0, 0, 0, 0
+		for _, att := range attendance {
+			switch att.Status {
+			case "present":
+				pPresent++
+			case "late":
+				pLate++
+			case "absent":
+				pAbsent++
+			case "excused":
+				pExcused++
+			}
+		}
+		parentMetrics := ComputeParentWorkspaceMetrics(parentScoreItems, pPresent, pLate, pAbsent, pExcused)
+		child := repository.LinkedChildSummary{
+			StudentID:            sandboxStudent.ID,
+			DisplayName:          sandboxStudent.DisplayName,
+			DisplayNameEn:        sandboxStudent.DisplayNameEn,
+			Relationship:         "parent",
+			ClassName:            primaryClass.ClassName,
+			ClassNameEn:          primaryClass.ClassNameEn,
+			AttendanceRate:       attendanceRate,
+			AverageScore:         avgScore,
+			CompletedAssignments: completedCount,
+			TotalAssignments:     len(assignments),
+		}
+		children := []repository.LinkedChildSummary{child}
+		linkedChildrenPtr = &children
+		childSummary = &WorkspaceChildSummary{
+			StudentID:            child.StudentID,
+			DisplayName:          child.DisplayName,
+			DisplayNameEn:        child.DisplayNameEn,
+			ClassName:            child.ClassName,
+			ClassNameEn:          child.ClassNameEn,
+			AttendanceRate:       attendanceRate,
+			AverageScore:         avgScore,
+			CompletedAssignments: completedCount,
+			TotalAssignments:     len(assignments),
+		}
+		stats = WorkspaceStats{
+			PrimaryCount:    parentMetrics.AverageScoreInt,
+			SecondaryCount:  completedCount,
+			TertiaryValue:   parentMetrics.AttendanceRateEn,
+			QuaternaryCount: len(messages),
+		}
+	default:
+		stats = WorkspaceStats{
+			PrimaryCount:    len(classes),
+			SecondaryCount:  publishedCount,
+			TertiaryValue:   attendanceRateStr,
+			QuaternaryCount: len(announcements),
+		}
+	}
+
+	return &WorkspaceDashboardResponse{
+		Role:            normalizedRole,
+		DataSource:      "seed-fallback",
+		School:          school,
+		CurrentUser:     currentUser,
+		DefaultClassID:  defaultClassID,
+		Stats:           stats,
+		Classes:         classes,
+		Courses:         courses,
+		Assignments:     assignments,
+		Attendance:      attendance,
+		Announcements:   announcements,
+		Messages:        messages,
+		Materials:       make([]storage.ObjectSummary, 0),
+		ParentLinkCodes: parentLinkCodesPtr,
+		LinkedChildren:  linkedChildrenPtr,
+		ChildSummary:    childSummary,
+	}, nil
+}
+
 func (s *AssignmentService) GetWorkspaceDashboard(
 	ctx context.Context,
 	user *auth.AuthUser,
 	role string,
 	selectedStudentID string,
 ) (*WorkspaceDashboardResponse, error) {
+	selectedStudentID = strings.TrimSpace(selectedStudentID)
+	sandboxTenant := isSandboxTenantUser(user)
+	if sandboxTenant && (s.repo == nil || s.repo.Pool() == nil) {
+		return buildSandboxWorkspaceDashboard(role, user, selectedStudentID)
+	}
+
 	pool := s.repo.Pool()
 	if err := repository.RequirePool(pool); err != nil {
 		return nil, err
 	}
 
+	if sandboxTenant {
+		var existingSchoolID string
+		err := pool.QueryRow(
+			ctx,
+			`SELECT id FROM schools WHERE id = $1 LIMIT 1`,
+			auth.SandboxSchoolID,
+		).Scan(&existingSchoolID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return buildSandboxWorkspaceDashboard(role, user, selectedStudentID)
+		}
+		if err != nil {
+			return nil, apierror.Internal("Failed to load school metadata")
+		}
+	}
+
 	authRepo := repository.NewAuthRepository(pool)
-	selectedStudentID = strings.TrimSpace(selectedStudentID)
 	isUnrestricted := user.Role == "admin"
 
 	// Parent authorization check when ?studentId= is explicitly provided

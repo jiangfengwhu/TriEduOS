@@ -128,4 +128,50 @@ describe("Wave 65：设备会话元数据、单设备精准下线与标准 OIDC/
     expect(authSrc).toContain("oauth_error");
     expect(authSrc).toContain("formatOAuthErrorMessage");
   });
+
+  it("修复验证：TeacherOverviewView 移除硬编码 98%，AuthScreen 统一 8 位密码与沙盒按钮单行防裁切", () => {
+    const teacherOverviewSrc = readClient("features/teacher/TeacherOverviewView.tsx");
+    const authSrc = readClient("features/auth/AuthScreen.tsx");
+
+    expect(teacherOverviewSrc).not.toContain('?? "98%"');
+    expect(teacherOverviewSrc).toContain('stats?.tertiaryValue ?? "--"');
+
+    // 注册表单密码规则统一为 8 位
+    expect(authSrc).toContain("设置密码（至少 8 位）");
+    expect(authSrc).not.toContain("设置密码（至少 6 位）");
+    expect(authSrc).not.toContain("minLength={6}");
+
+    // 沙盒按钮采用独立行 + shrink-0 whitespace-nowrap 防止 1280x800 折行裁切
+    expect(authSrc).toContain("shrink-0 whitespace-nowrap");
+    expect(authSrc).toContain("sm:flex-nowrap");
+  });
+
+  it("修复验证：AccountSecurityDialog 支持纯 OAuth 首设密码、停用渠道展示与全部注销二次确认，App.tsx 消费已登录态 oauth_error", () => {
+    const dialogSrc = readClient("features/shell/AccountSecurityDialog.tsx");
+    const appSrc = readClient("App.tsx");
+
+    // 纯 OAuth 首次设置本地密码闭环
+    expect(dialogSrc).toContain("oauth-goto-set-password-btn");
+    expect(dialogSrc).toContain("前往设置本地密码");
+    expect(dialogSrc).toContain("security-initial-password-hint");
+    expect(dialogSrc).toContain("设置本地密码");
+    expect(dialogSrc).toContain("currentPassword: isInitialSetup ? \"\" : currentPassword");
+
+    // 展示已停用渠道的历史绑定并支持解绑
+    expect(dialogSrc).toContain("渠道已停用");
+    expect(dialogSrc).toContain("oauth-provider-disabled-badge-");
+
+    // 全部注销二次确认对话框
+    expect(dialogSrc).toContain("revoke-all-confirm-dialog");
+    expect(dialogSrc).toContain("确认注销全部设备？");
+    expect(dialogSrc).toContain("setConfirmRevokeAllOpen(true)");
+
+    // 已登录态 App.tsx 消费 oauth_error 与 oauth_provider 并清理 URL
+    expect(appSrc).toContain("formatOAuthErrorMessage");
+    expect(appSrc).toContain('params.get("oauth_error")');
+    expect(appSrc).toContain('params.get("oauth_provider")');
+    expect(appSrc).toContain('params.delete("oauth_error")');
+    expect(appSrc).toContain('params.delete("oauth_provider")');
+    expect(appSrc).toContain("toast.error(formatOAuthErrorMessage(oauthError, oauthProvider))");
+  });
 });

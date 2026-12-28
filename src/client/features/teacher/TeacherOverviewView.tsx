@@ -237,10 +237,10 @@ export function TeacherOverviewView({
               </IndexCardTitle>
             </IndexCardHeader>
             <IndexCardContent className="font-hand text-3xl font-bold tabular-nums text-ink">
-              {stats?.tertiaryValue ?? "98%"}
+              {stats?.tertiaryValue ?? "--"}
             </IndexCardContent>
             <IndexCardFooter className="text-xs text-ink-muted">
-              方格纸课表与进班点名联动
+              {stats?.tertiaryValue ? "方格纸课表与进班点名联动" : "暂无本周出勤统计 · 点击进班点名"}
             </IndexCardFooter>
           </IndexCard>
 

@@ -55,6 +55,7 @@ type wave65AuthStore struct {
 	sessions    map[string]wave65Session
 	identities  []repository.UserIdentityRow
 	hasPassword map[string]bool
+	creds       map[string]*auth.PasswordHashResult
 	usersByID   map[string]*auth.AuthUser
 	usersByMail map[string]*auth.AuthUser
 }
@@ -70,6 +71,7 @@ func newWave65AuthStore() *wave65AuthStore {
 		fakeAuthStore: &fakeAuthStore{},
 		sessions:      make(map[string]wave65Session),
 		hasPassword:   make(map[string]bool),
+		creds:         make(map[string]*auth.PasswordHashResult),
 		usersByID:     make(map[string]*auth.AuthUser),
 		usersByMail:   make(map[string]*auth.AuthUser),
 	}
@@ -191,7 +193,43 @@ func (s *wave65AuthStore) DeleteUserIdentity(_ context.Context, userID, provider
 func (s *wave65AuthStore) HasPasswordCredential(_ context.Context, userID string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.creds[userID] != nil {
+		return true, nil
+	}
 	return s.hasPassword[userID], nil
+}
+
+func (s *wave65AuthStore) GetUserCredentials(_ context.Context, userID string) (*auth.PasswordHashResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cred := s.creds[userID]
+	if cred == nil {
+		return nil, nil
+	}
+	cp := *cred
+	return &cp, nil
+}
+
+func (s *wave65AuthStore) UpdatePasswordAndRevokeOthers(
+	_ context.Context,
+	userID string,
+	cred auth.PasswordHashResult,
+	keepTokenHash string,
+	now time.Time,
+) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := cred
+	s.creds[userID] = &cp
+	s.hasPassword[userID] = true
+	ts := now.UTC()
+	for id, ses := range s.sessions {
+		if ses.userID == userID && ses.revokedAt == nil && (keepTokenHash == "" || ses.row.TokenHash != keepTokenHash) {
+			ses.revokedAt = &ts
+			s.sessions[id] = ses
+		}
+	}
+	return nil
 }
 
 func TestSessionMetadataAndSingleDeviceRevocation(t *testing.T) {
@@ -469,6 +507,89 @@ func TestOAuthService_VerifiedAutoLink_UnverifiedReject_AndAntiLockout(t *testin
 	// 6. Teacher WITH local password CAN unbind their Google identity
 	if err := oauthSvc.UnbindIdentity(context.Background(), teacher, "google"); err != nil {
 		t.Fatalf("expected teacher with local password to unbind google, got %v", err)
+	}
+}
+
+func TestChangePasswordPureOAuthSetupAndUnbindLoop(t *testing.T) {
+	store := newWave65AuthStore()
+	auditStore := &memoryAuditStore{}
+	auditSvc := NewAuditService(auditStore)
+
+	ssoUser := &auth.AuthUser{
+		ID: "usr_pure_oauth_01", SchoolID: "sch_01", Email: "oauth.only@school.edu",
+		DisplayName: "纯OAuth老师", Role: "teacher",
+	}
+	store.addUser(ssoUser, false)
+	_ = store.CreateUserIdentity(context.Background(), repository.UserIdentityRow{
+		ID: "uid_pure_google", UserID: ssoUser.ID, Provider: "google", ProviderSubject: "sub-pure-google",
+		Email: ssoUser.Email, EmailVerified: true, DisplayName: ssoUser.DisplayName,
+	})
+
+	authSvc := NewAuthServiceWithStores(store, nil)
+	authSvc.SetAuditService(auditSvc)
+	reg := oauth.NewRegistry(config.OAuthConfig{}, http.DefaultClient)
+	oauthSvc := NewOAuthService(reg, oauth.NewStateStore(5*time.Minute), store, authSvc)
+	oauthSvc.SetAuditService(auditSvc)
+
+	// Issue two sessions so we can verify other-session revocation on initial password setup
+	curTok, err := authSvc.IssueSessionForUser(context.Background(), ssoUser.ID)
+	if err != nil {
+		t.Fatalf("IssueSessionForUser current failed: %v", err)
+	}
+	if _, err := authSvc.IssueSessionForUser(context.Background(), ssoUser.ID); err != nil {
+		t.Fatalf("IssueSessionForUser other failed: %v", err)
+	}
+
+	// 1. Before setting local password, unbinding the last OAuth identity is blocked
+	var appErr *apierror.AppError
+	err = oauthSvc.UnbindIdentity(context.Background(), ssoUser, "google")
+	if !errors.As(err, &appErr) || appErr.Code != "CANNOT_UNBIND_LAST_LOGIN_METHOD" {
+		t.Fatalf("expected CANNOT_UNBIND_LAST_LOGIN_METHOD before setting password, got %v", err)
+	}
+
+	// 2. Weak password (< 8 chars) is rejected even on initial setup
+	err = authSvc.ChangePassword(context.Background(), ssoUser, "", "1234567", curTok)
+	if !errors.As(err, &appErr) || appErr.Code != "WEAK_PASSWORD" {
+		t.Fatalf("expected WEAK_PASSWORD for 7-char password, got %v", err)
+	}
+
+	// 3. Pure OAuth user (GetUserCredentials == nil) CAN set initial local password with empty currentPassword
+	if err := authSvc.ChangePassword(context.Background(), ssoUser, "", "InitialPass!2026", curTok); err != nil {
+		t.Fatalf("expected initial local password setup to succeed, got %v", err)
+	}
+
+	// Verify other session was revoked and current session remains active
+	sessRes, err := authSvc.ListActiveSessions(context.Background(), ssoUser, curTok)
+	if err != nil {
+		t.Fatalf("ListActiveSessions failed: %v", err)
+	}
+	if len(sessRes.Sessions) != 1 || !sessRes.Sessions[0].IsCurrent {
+		t.Fatalf("expected only current session to remain active, got %+v", sessRes.Sessions)
+	}
+
+	// 4. Now pure OAuth user HAS local password and CAN unbind their last Google identity
+	if err := oauthSvc.UnbindIdentity(context.Background(), ssoUser, "google"); err != nil {
+		t.Fatalf("expected unbind to succeed after setting local password, got %v", err)
+	}
+
+	// 5. Subsequent password changes MUST strictly require and verify currentPassword
+	err = authSvc.ChangePassword(context.Background(), ssoUser, "", "AnotherPass!2026", curTok)
+	if !errors.As(err, &appErr) || appErr.Code != "MISSING_CREDENTIALS" {
+		t.Fatalf("expected MISSING_CREDENTIALS when local password already exists, got %v", err)
+	}
+	err = authSvc.ChangePassword(context.Background(), ssoUser, "WrongCurrentPass", "AnotherPass!2026", curTok)
+	if !errors.As(err, &appErr) || appErr.Code != "INVALID_CURRENT_PASSWORD" {
+		t.Fatalf("expected INVALID_CURRENT_PASSWORD for wrong current password, got %v", err)
+	}
+	if err := authSvc.ChangePassword(context.Background(), ssoUser, "InitialPass!2026", "UpdatedPass!2026", curTok); err != nil {
+		t.Fatalf("expected password update with valid current password to succeed, got %v", err)
+	}
+
+	// 6. Sandbox and demo users remain blocked from changing passwords
+	sandboxTeacher := auth.SandboxUsersByRole["teacher"]
+	err = authSvc.ChangePassword(context.Background(), &sandboxTeacher, "", "SandboxPass!2026", "")
+	if !errors.As(err, &appErr) || appErr.Code != "DEMO_ACCOUNT_RESTRICTED" {
+		t.Fatalf("expected DEMO_ACCOUNT_RESTRICTED for sandbox user, got %v", err)
 	}
 }
 
