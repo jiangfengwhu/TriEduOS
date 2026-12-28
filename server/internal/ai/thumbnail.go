@@ -20,39 +20,45 @@ const (
 	MaxPersistedAttachmentsPerMessage = 2
 )
 
-// BuildPersistedImageAttachments converts incoming validated image inputs into lightweight
+// BuildPersistedImageAttachments converts incoming image inputs into sanitized, lightweight
 // attachment metadata suitable for database persistence and history rendering.
 func BuildPersistedImageAttachments(imageDataURL string, attachments []ImageAttachment) []ImageAttachment {
 	rawList := make([]ImageAttachment, 0, len(attachments)+1)
-	seen := make(map[string]bool)
+	rawSeen := make(map[string]int, len(attachments)+1)
 
-	for _, att := range attachments {
-		trimmed := strings.TrimSpace(att.DataURL)
-		if trimmed == "" || seen[trimmed] {
-			continue
+	addCandidate := func(name, mimeType, rawURL string) {
+		trimmed := strings.TrimSpace(rawURL)
+		if trimmed == "" {
+			return
 		}
-		seen[trimmed] = true
+		cleanName := strings.TrimSpace(name)
+		if idx, exists := rawSeen[trimmed]; exists {
+			if rawList[idx].Name == "" && cleanName != "" {
+				rawList[idx].Name = cleanName
+			}
+			return
+		}
+		rawSeen[trimmed] = len(rawList)
 		rawList = append(rawList, ImageAttachment{
-			Name:     strings.TrimSpace(att.Name),
-			MimeType: strings.TrimSpace(att.MimeType),
+			Name:     cleanName,
+			MimeType: strings.TrimSpace(mimeType),
 			DataURL:  trimmed,
 		})
 	}
-	if trimmed := strings.TrimSpace(imageDataURL); trimmed != "" && !seen[trimmed] {
-		rawList = append(rawList, ImageAttachment{
-			Name:    "image",
-			DataURL: trimmed,
-		})
+
+	for _, att := range attachments {
+		addCandidate(att.Name, att.MimeType, att.DataURL)
+	}
+	if trimmed := strings.TrimSpace(imageDataURL); trimmed != "" {
+		addCandidate("image", "", trimmed)
 	}
 
 	if len(rawList) == 0 {
 		return nil
 	}
-	if len(rawList) > MaxPersistedAttachmentsPerMessage {
-		rawList = rawList[:MaxPersistedAttachmentsPerMessage]
-	}
 
-	out := make([]ImageAttachment, 0, len(rawList))
+	out := make([]ImageAttachment, 0, min(len(rawList), MaxPersistedAttachmentsPerMessage))
+	thumbSeen := make(map[string]int, len(rawList))
 	for _, item := range rawList {
 		thumbURL, mimeType, ok := BuildImageThumbnailDataURL(item.DataURL, MaxPersistedThumbnailEdge, MaxPersistedThumbnailBytes)
 		if !ok {
@@ -62,6 +68,16 @@ func BuildPersistedImageAttachments(imageDataURL string, attachments []ImageAtta
 		if len(name) > 120 {
 			name = name[:120]
 		}
+		if idx, exists := thumbSeen[thumbURL]; exists {
+			if (out[idx].Name == "" || out[idx].Name == "image") && name != "" && name != "image" {
+				out[idx].Name = name
+			}
+			continue
+		}
+		if len(out) >= MaxPersistedAttachmentsPerMessage {
+			break
+		}
+		thumbSeen[thumbURL] = len(out)
 		out = append(out, ImageAttachment{
 			Name:     name,
 			MimeType: mimeType,
@@ -74,10 +90,10 @@ func BuildPersistedImageAttachments(imageDataURL string, attachments []ImageAtta
 	return out
 }
 
-// BuildImageThumbnailDataURL decodes a validated PNG/JPEG/WebP data URL, scales it down
-// to fit within maxEdge x maxEdge, and encodes a compact JPEG data URL within maxBytes.
-// If the input is already small enough and cannot be decoded by stdlib (e.g. small WebP),
-// it is preserved as-is if within maxBytes.
+// BuildImageThumbnailDataURL validates and strips EXIF/GPS/XMP/IPTC metadata from a
+// PNG/JPEG/WebP data URL, scales it down to fit within maxEdge x maxEdge when needed,
+// and encodes a compact JPEG data URL within maxBytes. Unsanitized input bytes are never
+// passed through; sanitization failure always returns ok=false.
 func BuildImageThumbnailDataURL(dataURL string, maxEdge int, maxBytes int) (string, string, bool) {
 	trimmed := strings.TrimSpace(dataURL)
 	if trimmed == "" {
@@ -100,11 +116,21 @@ func BuildImageThumbnailDataURL(dataURL string, maxEdge int, maxBytes int) (stri
 		return "", "", false
 	}
 
-	img, _, decErr := image.Decode(bytes.NewReader(decoded))
+	// Mandatory metadata stripping (EXIF/GPS/XMP/IPTC/text) and decompression-bomb guard.
+	// Never fall back to raw bytes on failure.
+	cleaned, cleanMIME, sanitizeErr := SanitizeImageBytes(decoded, mimeType)
+	if sanitizeErr != nil || len(cleaned) == 0 {
+		return "", "", false
+	}
+	cleanDataURL := "data:" + cleanMIME + ";base64," + base64.StdEncoding.EncodeToString(cleaned)
+
+	img, _, decErr := image.Decode(bytes.NewReader(cleaned))
 	if decErr != nil {
-		// e.g. WebP without external decoder: keep as-is only if already within budget.
-		if len(trimmed) <= maxBytes {
-			return trimmed, mimeType, true
+		// Go stdlib lacks a WebP decoder; SanitizeImageBytes has already validated the RIFF
+		// container, dimensions, and stripped all EXIF/XMP/ICCP chunks. Allow sanitized WebP
+		// only if within byte budget; reject all other decode failures.
+		if cleanMIME == "image/webp" && len(cleanDataURL) <= maxBytes {
+			return cleanDataURL, cleanMIME, true
 		}
 		return "", "", false
 	}
@@ -116,9 +142,9 @@ func BuildImageThumbnailDataURL(dataURL string, maxEdge int, maxBytes int) (stri
 		return "", "", false
 	}
 
-	// If already small enough in both dimensions and bytes, keep original data URL.
-	if srcW <= maxEdge && srcH <= maxEdge && len(trimmed) <= maxBytes {
-		return trimmed, mimeType, true
+	// If already small enough in both dimensions and bytes, return the sanitized data URL.
+	if srcW <= maxEdge && srcH <= maxEdge && len(cleanDataURL) <= maxBytes {
+		return cleanDataURL, cleanMIME, true
 	}
 
 	targetEdge := maxEdge

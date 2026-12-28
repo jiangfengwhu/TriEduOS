@@ -189,6 +189,7 @@ type SubmissionVersionItem struct {
 	SubmissionStatus   string   `json:"submissionStatus"`
 	Content            string   `json:"content"`
 	AttachmentKey      *string  `json:"attachmentKey"`
+	AttachmentKeys     []string `json:"attachmentKeys,omitempty"`
 	Answers            any      `json:"answers"`
 	Score              *float64 `json:"score"`
 	Feedback           *string  `json:"feedback"`
@@ -231,16 +232,16 @@ func archiveSubmissionVersionTx(
 	overrideReturnedAt *time.Time,
 ) (int, error) {
 	var (
-		assignmentID, studentID, status, content, answersJSON, gradeReleaseStatus string
-		attachmentKey, feedback, rubricJSON, qScoresJSON, returnReason            *string
-		score                                                                     *float64
-		revisionCount                                                             int
-		submittedAt, gradedAt, returnedAt                                         *time.Time
+		assignmentID, studentID, status, content, attachmentKeysJSON, answersJSON, gradeReleaseStatus string
+		attachmentKey, feedback, rubricJSON, qScoresJSON, returnReason                                *string
+		score                                                                                         *float64
+		revisionCount                                                                                 int
+		submittedAt, gradedAt, returnedAt                                                             *time.Time
 	)
 	err := tx.QueryRow(
 		ctx,
 		`SELECT assignment_id, student_user_id, status, COALESCE(content, ''),
-		        attachment_key, COALESCE(answers_json, '[]'),
+		        attachment_key, COALESCE(attachment_keys_json, '[]'), COALESCE(answers_json, '[]'),
 		        score, feedback, rubric_scores_json, question_scores_json,
 		        COALESCE(grade_release_status, 'released'),
 		        return_reason, COALESCE(revision_count, 0),
@@ -251,7 +252,7 @@ func archiveSubmissionVersionTx(
 		submissionID,
 	).Scan(
 		&assignmentID, &studentID, &status, &content,
-		&attachmentKey, &answersJSON,
+		&attachmentKey, &attachmentKeysJSON, &answersJSON,
 		&score, &feedback, &rubricJSON, &qScoresJSON,
 		&gradeReleaseStatus,
 		&returnReason, &revisionCount,
@@ -290,13 +291,13 @@ func archiveSubmissionVersionTx(
 		ctx,
 		`INSERT INTO submission_versions (
 		   id, submission_id, assignment_id, student_user_id, version_number,
-		   trigger_event, submission_status, content, attachment_key, answers_json,
+		   trigger_event, submission_status, content, attachment_key, attachment_keys_json, answers_json,
 		   score, feedback, rubric_scores_json, question_scores_json,
 		   grade_release_status, return_reason, revision_count,
 		   submitted_at, graded_at, returned_at, created_by
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
 		auth.NewID("sver", 10), submissionID, assignmentID, studentID, nextVer,
-		triggerEvent, status, content, attachmentKey, answersJSON,
+		triggerEvent, status, content, attachmentKey, attachmentKeysJSON, answersJSON,
 		score, feedback, rubricJSON, qScoresJSON,
 		NormalizeGradeReleaseStatus(gradeReleaseStatus), returnReason, revisionCount,
 		submittedAt, gradedAt, returnedAt, createdByPtr,
@@ -952,17 +953,17 @@ func (s *AssignmentService) SetSubmissionGradeRelease(ctx context.Context, teach
 // - 学生仅可查看本人提交，且对未放分版本的草稿分与评语做严格脱敏
 func (s *AssignmentService) ListSubmissionVersions(ctx context.Context, user *auth.AuthUser, submissionID string) (map[string]any, error) {
 	var (
-		assignmentID, studentID, classID, status, content, answersJSON, gradeReleaseStatus string
-		attachmentKey, feedback, rubricJSON, qScoresJSON, returnReason                     *string
-		score                                                                              *float64
-		revisionCount                                                                      int
-		submittedAt, gradedAt, returnedAt                                                  *time.Time
-		createdAt                                                                          time.Time
+		assignmentID, studentID, classID, status, content, attachmentKeysJSON, answersJSON, gradeReleaseStatus string
+		attachmentKey, feedback, rubricJSON, qScoresJSON, returnReason                                         *string
+		score                                                                                                  *float64
+		revisionCount                                                                                          int
+		submittedAt, gradedAt, returnedAt                                                                      *time.Time
+		createdAt                                                                                              time.Time
 	)
 	err := s.repo.Pool().QueryRow(
 		ctx,
 		`SELECT s.assignment_id, s.student_user_id, a.class_id, s.status,
-		        COALESCE(s.content, ''), s.attachment_key, COALESCE(s.answers_json, '[]'),
+		        COALESCE(s.content, ''), s.attachment_key, COALESCE(s.attachment_keys_json, '[]'), COALESCE(s.answers_json, '[]'),
 		        s.score, s.feedback, s.rubric_scores_json, s.question_scores_json,
 		        COALESCE(s.grade_release_status, 'released'),
 		        s.return_reason, COALESCE(s.revision_count, 0),
@@ -973,7 +974,7 @@ func (s *AssignmentService) ListSubmissionVersions(ctx context.Context, user *au
 		submissionID,
 	).Scan(
 		&assignmentID, &studentID, &classID, &status,
-		&content, &attachmentKey, &answersJSON,
+		&content, &attachmentKey, &attachmentKeysJSON, &answersJSON,
 		&score, &feedback, &rubricJSON, &qScoresJSON,
 		&gradeReleaseStatus,
 		&returnReason, &revisionCount,
@@ -1005,7 +1006,7 @@ func (s *AssignmentService) ListSubmissionVersions(ctx context.Context, user *au
 	rows, err := s.repo.Pool().Query(
 		ctx,
 		`SELECT id, submission_id, assignment_id, student_user_id, version_number,
-		        trigger_event, submission_status, content, attachment_key, answers_json,
+		        trigger_event, submission_status, content, attachment_key, COALESCE(attachment_keys_json, '[]'), answers_json,
 		        score, feedback, rubric_scores_json, question_scores_json,
 		        COALESCE(grade_release_status, 'released'), return_reason, revision_count,
 		        submitted_at, graded_at, returned_at, created_by, created_at
@@ -1023,15 +1024,16 @@ func (s *AssignmentService) ListSubmissionVersions(ctx context.Context, user *au
 	maxVer := 0
 	for rows.Next() {
 		var (
-			v                                         SubmissionVersionItem
-			ansJSON                                   string
-			rubJSON, qsJSON                           *string
-			subAt, gradAt, retAt                      *time.Time
-			ca                                        time.Time
+			v                    SubmissionVersionItem
+			verAttachKeysJSON    string
+			ansJSON              string
+			rubJSON, qsJSON      *string
+			subAt, gradAt, retAt *time.Time
+			ca                   time.Time
 		)
 		if rows.Scan(
 			&v.ID, &v.SubmissionID, &v.AssignmentID, &v.StudentUserID, &v.VersionNumber,
-			&v.TriggerEvent, &v.SubmissionStatus, &v.Content, &v.AttachmentKey, &ansJSON,
+			&v.TriggerEvent, &v.SubmissionStatus, &v.Content, &v.AttachmentKey, &verAttachKeysJSON, &ansJSON,
 			&v.Score, &v.Feedback, &rubJSON, &qsJSON,
 			&v.GradeReleaseStatus, &v.ReturnReason, &v.RevisionCount,
 			&subAt, &gradAt, &retAt, &v.CreatedBy, &ca,
@@ -1041,6 +1043,7 @@ func (s *AssignmentService) ListSubmissionVersions(ctx context.Context, user *au
 		if v.VersionNumber > maxVer {
 			maxVer = v.VersionNumber
 		}
+		v.AttachmentKeys = resolveSubmissionAttachmentKeys(v.AttachmentKey, &verAttachKeysJSON)
 		v.Answers = parseJSONArrayOrEmpty(ansJSON)
 		v.RubricScores = parseJSONAnyPtr(rubJSON)
 		v.QuestionScores = parseJSONAnyPtr(qsJSON)
@@ -1066,6 +1069,7 @@ func (s *AssignmentService) ListSubmissionVersions(ctx context.Context, user *au
 		SubmissionStatus:   status,
 		Content:            content,
 		AttachmentKey:      attachmentKey,
+		AttachmentKeys:     resolveSubmissionAttachmentKeys(attachmentKey, &attachmentKeysJSON),
 		Answers:            parseJSONArrayOrEmpty(answersJSON),
 		Score:              score,
 		Feedback:           feedback,

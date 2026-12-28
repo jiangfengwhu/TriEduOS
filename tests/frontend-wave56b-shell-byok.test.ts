@@ -92,21 +92,23 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       expect(shellSrc).not.toContain("useFeatureFlags");
       expect(shellSrc).not.toContain("getToggleableFeatureFlagKeysForRole");
       expect(shellSrc).not.toContain("<SidebarGroupLabel>书桌偏好</SidebarGroupLabel>");
-      // 主题与排版密度统一收口至账号下拉菜单与 ⌘K 面板
-      expect(shellSrc).toContain('data-testid="app-shell-theme-toggle"');
-      expect(shellSrc).toContain('data-testid={`app-shell-density-${opt.value}`}');
+      // 主题与排版密度统一收口至 UnifiedPreferencesDrawer 与 ⌘K 面板
+      const prefsSrc = readClient("features/shell/UnifiedPreferencesDrawer.tsx");
+      expect(shellSrc).toContain('data-testid="app-shell-open-preferences"');
       expect(shellSrc).toContain('data-testid="app-shell-account-ai-settings"');
+      expect(prefsSrc).toContain('data-testid="app-shell-theme-toggle"');
+      expect(prefsSrc).toContain('data-testid={`app-shell-density-${opt.value}`}');
     });
 
     it("notification-router.ts 仍保持对 enableParentTextbooksNav 的兼容跳转逻辑", () => {
-      // Wave 72D: 家长端只读教材默认开启
-      expect(isTabReachableForRole("parent", "textbooks")).toBe(true);
-      expect(resolveNotificationNavigation("parent", "textbooks").tab).toBe("textbooks");
-
-      // 显式关闭开关时仍安全降级回 overview
-      setFeatureFlagOverrides({ enableParentTextbooksNav: false });
+      // 默认收敛为 4 核心导航，textbooks 降级回 overview
       expect(isTabReachableForRole("parent", "textbooks")).toBe(false);
       expect(resolveNotificationNavigation("parent", "textbooks").tab).toBe("overview");
+
+      // 显式开启开关时支持直达 textbooks
+      setFeatureFlagOverrides({ enableParentTextbooksNav: true });
+      expect(isTabReachableForRole("parent", "textbooks")).toBe(true);
+      expect(resolveNotificationNavigation("parent", "textbooks").tab).toBe("textbooks");
     });
   });
 
@@ -221,8 +223,8 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       expect(agentBarSrc).not.toContain("saveClientAISettings");
       expect(agentBarSrc).toContain('openAISettingsModal("personal")');
 
-      // 教师系统设置页：个人 BYOK 改为只读摘要卡片 + 「管理个人 AI 配置」按钮，保留学校级 AI 配置不变
-      expect(teacherSysSrc).toContain('data-testid="teacher-personal-byok-summary"');
+      // 教师系统设置页：移除重复的只读个人 BYOK 卡片，保留顶栏轻量「管理个人 AI 配置」按钮，保留学校级 AI 配置不变
+      expect(teacherSysSrc).not.toContain('data-testid="teacher-personal-byok-summary"');
       expect(teacherSysSrc).toContain('data-testid="teacher-manage-personal-ai-btn"');
       expect(teacherSysSrc).toContain("管理个人 AI 配置");
       expect(teacherSysSrc).toContain('openAISettingsModal("personal")');

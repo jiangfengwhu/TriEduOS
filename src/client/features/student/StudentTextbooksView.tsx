@@ -14,6 +14,7 @@ import {
   ScanText,
   Sparkles,
   Trash2,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -24,6 +25,7 @@ import type {
   StudentChapterProgressItem,
   TextbookAnnotationItem,
   TextbookChapterNode,
+  TextbookProgressResponse,
   TextbookSummary,
   UserRole,
   WorkbenchTextbookItem,
@@ -53,6 +55,7 @@ import {
   type PageChunkCache,
 } from "@/lib/textbook-chunks-api";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import type { PendingEntityFocus } from "@/lib/agent-store";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
@@ -117,6 +120,8 @@ import {
 export interface StudentTextbooksViewProps {
   userRole?: UserRole;
   onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
 }
 
 const ANNOTATION_COLOR_MAP: Record<AnnotationColor, "yellow" | "green" | "blue" | "pink"> = {
@@ -127,11 +132,124 @@ const ANNOTATION_COLOR_MAP: Record<AnnotationColor, "yellow" | "green" | "blue" 
 };
 
 const HIGHLIGHT_MARK_CLASS_MAP: Record<"yellow" | "green" | "blue" | "pink", string> = {
-  yellow: "bg-amber-200/80 text-ink hover:bg-amber-300/85 ring-amber-400/70",
-  green: "bg-emerald-200/75 text-ink hover:bg-emerald-300/85 ring-emerald-400/70",
-  blue: "bg-sky-200/75 text-ink hover:bg-sky-300/85 ring-sky-400/70",
-  pink: "bg-rose-200/75 text-ink hover:bg-rose-300/85 ring-rose-400/70",
+  yellow:
+    "bg-amber-200/80 text-ink hover:bg-amber-300/85 ring-amber-400/70 dark:bg-amber-900/65 dark:hover:bg-amber-800/75 dark:ring-amber-500/60",
+  green:
+    "bg-emerald-200/75 text-ink hover:bg-emerald-300/85 ring-emerald-400/70 dark:bg-emerald-900/60 dark:hover:bg-emerald-800/70 dark:ring-emerald-500/60",
+  blue:
+    "bg-sky-200/75 text-ink hover:bg-sky-300/85 ring-sky-400/70 dark:bg-sky-900/60 dark:hover:bg-sky-800/70 dark:ring-sky-500/60",
+  pink:
+    "bg-rose-200/75 text-ink hover:bg-rose-300/85 ring-rose-400/70 dark:bg-rose-900/60 dark:hover:bg-rose-800/70 dark:ring-rose-500/60",
 };
+
+const HIGHLIGHT_SWATCH_OPTIONS: Array<{
+  color: AnnotationColor;
+  label: string;
+  swatchClass: string;
+}> = [
+  {
+    color: "yellow",
+    label: "暖黄高亮",
+    swatchClass: "bg-amber-300 border-amber-500 dark:bg-amber-500 dark:border-amber-300",
+  },
+  {
+    color: "green",
+    label: "青绿高亮",
+    swatchClass: "bg-emerald-300 border-emerald-500 dark:bg-emerald-500 dark:border-emerald-300",
+  },
+  {
+    color: "blue",
+    label: "天蓝高亮",
+    swatchClass: "bg-sky-300 border-sky-500 dark:bg-sky-500 dark:border-sky-300",
+  },
+  {
+    color: "pink",
+    label: "浅粉高亮",
+    swatchClass: "bg-rose-300 border-rose-500 dark:bg-rose-500 dark:border-rose-300",
+  },
+];
+
+export const TEXTBOOK_RESUME_STORAGE_KEY = "trieduos:student:textbook-resume:v1";
+
+export interface TextbookResumeState {
+  lastPage: number;
+  totalPages: number;
+  chapterTitle?: string;
+  updatedAt: string;
+}
+
+export function readTextbookResumeMap(): Record<string, TextbookResumeState> {
+  if (typeof window === "undefined" || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(TEXTBOOK_RESUME_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, TextbookResumeState>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveTextbookResumeState(bookId: string, state: TextbookResumeState): void {
+  if (typeof window === "undefined" || !window.localStorage || !bookId) return;
+  try {
+    const prev = readTextbookResumeMap();
+    prev[bookId] = state;
+    window.localStorage.setItem(TEXTBOOK_RESUME_STORAGE_KEY, JSON.stringify(prev));
+  } catch {
+    // Ignore quota or storage restriction errors
+  }
+}
+
+export interface ComputedTextbookShelfProgress {
+  started: boolean;
+  percent: number;
+  chapterLabel: string;
+  statusLabel: string;
+}
+
+export function computeTextbookShelfProgress(
+  book: TextbookSummary,
+  serverSummary?: TextbookProgressResponse["summary"] | null,
+  resumeState?: TextbookResumeState | null,
+): ComputedTextbookShelfProgress {
+  const realChapterCount = serverSummary?.totalChapters || book.chapterCount || 0;
+  const chapterLabel =
+    realChapterCount > 0 ? `共 ${realChapterCount} 个章节目录` : "章节目录待同步";
+
+  const masteredCount = serverSummary?.masteredCount ?? 0;
+  const inProgressCount = serverSummary?.inProgressCount ?? 0;
+  const serverPercent = Math.max(0, Math.min(100, Math.round(serverSummary?.completionPercent ?? 0)));
+  const hasServerProgress = masteredCount > 0 || inProgressCount > 0 || serverPercent > 0;
+
+  const lastPage = resumeState?.lastPage ?? 0;
+  const totalPages = Math.max(1, resumeState?.totalPages ?? 1);
+  const hasLocalResume = lastPage >= 1 && Boolean(resumeState?.updatedAt);
+  const pagePercent = hasLocalResume
+    ? Math.max(1, Math.min(100, Math.round((lastPage / totalPages) * 100)))
+    : 0;
+
+  if (!hasServerProgress && !hasLocalResume) {
+    return {
+      started: false,
+      percent: 0,
+      chapterLabel,
+      statusLabel: "尚未开始",
+    };
+  }
+
+  const percent = Math.max(serverPercent, pagePercent);
+  const statusLabel = hasLocalResume
+    ? `续读至第 ${lastPage} / ${totalPages} 页`
+    : `已学习 ${masteredCount + inProgressCount} / ${Math.max(1, realChapterCount)} 节`;
+
+  return {
+    started: true,
+    percent,
+    chapterLabel,
+    statusLabel,
+  };
+}
 
 function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
   const result: TextbookChapterNode[] = [];
@@ -146,10 +264,18 @@ function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
 
 export function StudentTextbooksView({
   onLaunchTutor,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: StudentTextbooksViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
   const [loading, setLoading] = useState(true);
   const [shelfItems, setShelfItems] = useState<WorkbenchTextbookItem[]>([]);
+  const [shelfProgressMap, setShelfProgressMap] = useState<
+    Record<string, TextbookProgressResponse["summary"]>
+  >({});
+  const [resumeMap, setResumeMap] = useState<Record<string, TextbookResumeState>>(() =>
+    readTextbookResumeMap(),
+  );
   const [subjectTab, setSubjectTab] = useState("all");
 
   // Add textbook Dialog
@@ -226,6 +352,14 @@ export function StudentTextbooksView({
   const [tocOpen, setTocOpen] = useState(false);
   const [notesTab, setNotesTab] = useState<"page" | "all">("page");
   const [selectedExcerpt, setSelectedExcerpt] = useState("");
+  const [selectionPopover, setSelectionPopover] = useState<{
+    text: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [popoverNoteOpen, setPopoverNoteOpen] = useState(false);
+  const [popoverNoteDraft, setPopoverNoteDraft] = useState("");
+  const pdfCanvasContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Add annotation form
   const [noteContent, setNoteContent] = useState("");
@@ -236,7 +370,27 @@ export function StudentTextbooksView({
     setLoading(true);
     try {
       const res = await fetchWorkbenchTextbooks();
-      setShelfItems(res.items ?? []);
+      const items = res.items ?? [];
+      setShelfItems(items);
+      setResumeMap(readTextbookResumeMap());
+
+      if (items.length > 0) {
+        const progressResults = await Promise.allSettled(
+          items.slice(0, 12).map(async (entry) => {
+            const prog = await fetchStudentTextbookProgress(entry.textbook.id);
+            return { bookId: entry.textbook.id, summary: prog?.summary };
+          }),
+        );
+        const nextMap: Record<string, TextbookProgressResponse["summary"]> = {};
+        for (const r of progressResults) {
+          if (r.status === "fulfilled" && r.value.summary) {
+            nextMap[r.value.bookId] = r.value.summary;
+          }
+        }
+        if (Object.keys(nextMap).length > 0) {
+          setShelfProgressMap((prev) => ({ ...prev, ...nextMap }));
+        }
+      }
     } catch {
       setShelfItems([]);
     } finally {
@@ -323,18 +477,32 @@ export function StudentTextbooksView({
     }
   };
 
-  const handleOpenReader = async (book: TextbookSummary) => {
+  const handleOpenReader = async (
+    book: TextbookSummary,
+    options?: { initialPage?: number },
+  ) => {
     abortAllReaderRequests();
     const controller = new AbortController();
     readerAbortRef.current = controller;
 
+    const savedResume = readTextbookResumeMap()[book.id];
+    const requestedPage =
+      typeof options?.initialPage === "number" && options.initialPage > 0
+        ? Math.floor(options.initialPage)
+        : null;
+    const initialPage =
+      requestedPage ?? (savedResume && savedResume.lastPage > 1 ? savedResume.lastPage : 1);
+
     setActiveBook(book);
     setReaderLoading(true);
-    setCurrentPage(1);
-    setPageInput("1");
+    setCurrentPage(initialPage);
+    setPageInput(String(initialPage));
     setZoom(100);
     setNotesTab("page");
     setSelectedExcerpt("");
+    setSelectionPopover(null);
+    setPopoverNoteOpen(false);
+    setPopoverNoteDraft("");
     setFocusedAnnotationId(null);
     setDocDetail(null);
     setAnnotations([]);
@@ -364,6 +532,9 @@ export function StudentTextbooksView({
       }
       if (progRes.status === "fulfilled") {
         setChapterProgress(progRes.value.chapters ?? {});
+        if (progRes.value.summary) {
+          setShelfProgressMap((prev) => ({ ...prev, [book.id]: progRes.value.summary }));
+        }
       }
 
       let readerDetail: LightweightDocumentDetailResponse | null = null;
@@ -483,6 +654,8 @@ export function StudentTextbooksView({
   useEffect(() => {
     abortPendingOcrFetch();
     setFocusedAnnotationId(null);
+    setSelectionPopover(null);
+    setPopoverNoteOpen(false);
   }, [currentPage, abortPendingOcrFetch]);
 
   const handleRunPageOcr = useCallback(async () => {
@@ -545,6 +718,108 @@ export function StudentTextbooksView({
     setPageInput(String(clamped));
   };
 
+  // 消费来自 Agent 教材引用的细粒度深链聚焦（textbookId / chapterId / pageNumber）
+  const lastConsumedFocusNonceRef = useRef<number | null>(null);
+  const pendingChapterIdRef = useRef<string | null>(null);
+  const handleOpenReaderRef = useRef(handleOpenReader);
+  handleOpenReaderRef.current = handleOpenReader;
+
+  useEffect(() => {
+    if (!pendingEntityFocus || pendingEntityFocus.tab !== "textbooks") return;
+    if (lastConsumedFocusNonceRef.current === pendingEntityFocus.nonce) return;
+
+    const targetTextbookId = pendingEntityFocus.textbookId;
+    const targetChapterId = pendingEntityFocus.chapterId;
+    const targetPage =
+      typeof pendingEntityFocus.pageNumber === "number" && pendingEntityFocus.pageNumber > 0
+        ? Math.floor(pendingEntityFocus.pageNumber)
+        : undefined;
+
+    if (!targetTextbookId) {
+      if (targetPage && activeBook) {
+        const clamped = Math.max(1, Math.min(totalPages, targetPage));
+        setCurrentPage(clamped);
+        setPageInput(String(clamped));
+      }
+      lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
+      onClearEntityFocus?.();
+      return;
+    }
+
+    if (loading && shelfItems.length === 0) return;
+
+    lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    pendingChapterIdRef.current = targetPage ? null : (targetChapterId ?? null);
+
+    if (activeBook?.id === targetTextbookId) {
+      if (targetPage) {
+        const clamped = Math.max(1, Math.min(totalPages, targetPage));
+        setCurrentPage(clamped);
+        setPageInput(String(clamped));
+      } else if (targetChapterId) {
+        const matched = flatChapters.find((c) => c.id === targetChapterId);
+        if (matched?.startPage && matched.startPage > 0) {
+          const clamped = Math.max(1, Math.min(totalPages, matched.startPage));
+          setCurrentPage(clamped);
+          setPageInput(String(clamped));
+          pendingChapterIdRef.current = null;
+        }
+      }
+      onClearEntityFocus?.();
+      return;
+    }
+
+    const shelfMatch = shelfItems.find((item) => item.textbook.id === targetTextbookId)?.textbook;
+    if (shelfMatch) {
+      void handleOpenReaderRef.current(shelfMatch, { initialPage: targetPage });
+      onClearEntityFocus?.();
+      return;
+    }
+
+    void fetchTextbookDetail(targetTextbookId)
+      .then((res) => {
+        if (res.textbook) {
+          void handleOpenReaderRef.current(res.textbook, { initialPage: targetPage });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        onClearEntityFocus?.();
+      });
+  }, [
+    pendingEntityFocus,
+    loading,
+    shelfItems,
+    activeBook,
+    flatChapters,
+    totalPages,
+    onClearEntityFocus,
+  ]);
+
+  useEffect(() => {
+    const pendingChapterId = pendingChapterIdRef.current;
+    if (!pendingChapterId || readerLoading || flatChapters.length === 0) return;
+    const matched = flatChapters.find((c) => c.id === pendingChapterId);
+    pendingChapterIdRef.current = null;
+    if (matched?.startPage && matched.startPage > 0) {
+      const clamped = Math.max(1, Math.min(totalPages, matched.startPage));
+      setCurrentPage(clamped);
+      setPageInput(String(clamped));
+    }
+  }, [flatChapters, readerLoading, totalPages]);
+
+  // Persist real reading resume page whenever the reader is active
+  useEffect(() => {
+    if (!activeBook || readerLoading) return;
+    const nextState: TextbookResumeState = {
+      lastPage: Math.max(1, Math.min(totalPages, currentPage)),
+      totalPages: Math.max(1, totalPages),
+      updatedAt: new Date().toISOString(),
+    };
+    saveTextbookResumeState(activeBook.id, nextState);
+    setResumeMap((prev) => ({ ...prev, [activeBook.id]: nextState }));
+  }, [activeBook, currentPage, readerLoading, totalPages]);
+
   const handleToggleChapterBookmark = async (chapter: TextbookChapterNode) => {
     if (!activeBook) return;
     if (!guardWrite("更新章节书签与阅读进度")) return;
@@ -563,22 +838,29 @@ export function StudentTextbooksView({
     }
   };
 
-  const handleCreateAnnotation = async (e: React.SyntheticEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!noteContent.trim()) {
-      toast.error("请写下你的批注笔记内容");
-      return;
+  const submitAnnotation = async (params: {
+    highlightText: string;
+    noteContent: string;
+    color: AnnotationColor;
+    clearSidebarDraft?: boolean;
+  }) => {
+    const trimmedHighlight = params.highlightText.trim();
+    const trimmedNote = params.noteContent.trim();
+    if (!trimmedHighlight && !trimmedNote) {
+      toast.error("请先划选正文或写下批注笔记内容");
+      return false;
     }
-    if (!guardWrite("添加教材便签批注")) return;
+    if (!guardWrite("添加教材高亮与批注")) return false;
     setSavingNote(true);
     try {
+      const finalHighlight = trimmedHighlight || `第 ${currentPage} 页重点摘录`;
       const docId = docDetail?.document?.id;
       if (docId) {
         const res = await createDocumentAnnotationApi(docId, {
           pageNumber: currentPage,
-          highlightText: selectedExcerpt.trim() || `第 ${currentPage} 页重点摘录`,
-          noteContent: noteContent.trim(),
-          color: noteColor,
+          highlightText: finalHighlight,
+          noteContent: trimmedNote,
+          color: params.color,
         });
         setAnnotations((prev) => [res.annotation, ...prev]);
       } else {
@@ -591,9 +873,9 @@ export function StudentTextbooksView({
             schoolId: "",
             userId: "",
             pageNumber: currentPage,
-            highlightText: selectedExcerpt.trim() || `第 ${currentPage} 页重点摘录`,
-            noteContent: noteContent.trim(),
-            color: noteColor,
+            highlightText: finalHighlight,
+            noteContent: trimmedNote,
+            color: params.color,
             rect: null,
             createdAt: now,
             updatedAt: now,
@@ -601,14 +883,94 @@ export function StudentTextbooksView({
           ...prev,
         ]);
       }
-      setNoteContent("");
+      if (params.clearSidebarDraft) {
+        setNoteContent("");
+      }
       setSelectedExcerpt("");
-      toast.success(`已在第 ${currentPage} 页贴上批注便签`);
+      setSelectionPopover(null);
+      setPopoverNoteOpen(false);
+      setPopoverNoteDraft("");
+      toast.success(
+        trimmedNote
+          ? `已在第 ${currentPage} 页贴上批注便签`
+          : `已在第 ${currentPage} 页完成荧光高亮`,
+      );
+      return true;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "保存批注失败");
+      return false;
     } finally {
       setSavingNote(false);
     }
+  };
+
+  const handleCreateAnnotation = async (e: React.SyntheticEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    await submitAnnotation({
+      highlightText: selectedExcerpt,
+      noteContent,
+      color: noteColor,
+      clearSidebarDraft: true,
+    });
+  };
+
+  const handleQuickHighlightFromSelection = async (color: AnnotationColor) => {
+    const targetText = selectionPopover?.text || selectedExcerpt;
+    if (!targetText.trim()) return;
+    setNoteColor(color);
+    await submitAnnotation({
+      highlightText: targetText,
+      noteContent: "",
+      color,
+    });
+  };
+
+  const handleSavePopoverNote = async () => {
+    const targetText = selectionPopover?.text || selectedExcerpt;
+    await submitAnnotation({
+      highlightText: targetText,
+      noteContent: popoverNoteDraft,
+      color: noteColor,
+    });
+  };
+
+  const handleCaptureTextSelection = () => {
+    if (typeof window === "undefined") return;
+    const selection = window.getSelection?.();
+    const sel = selection?.toString().trim() ?? "";
+    if (!sel) {
+      setSelectionPopover(null);
+      setPopoverNoteOpen(false);
+      return;
+    }
+    setSelectedExcerpt(sel);
+
+    let top = 12;
+    let left = 24;
+    try {
+      const containerEl = pdfCanvasContainerRef.current;
+      const range =
+        selection && typeof selection.rangeCount === "number" && selection.rangeCount > 0
+          ? selection.getRangeAt(0)
+          : null;
+      if (containerEl && range && typeof range.getBoundingClientRect === "function") {
+        const containerRect = containerEl.getBoundingClientRect();
+        const rangeRect = range.getBoundingClientRect();
+        if (rangeRect.width > 0 || rangeRect.height > 0) {
+          top = Math.max(8, rangeRect.top - containerRect.top - 52);
+          left = Math.max(
+            12,
+            Math.min(
+              Math.max(12, containerRect.width - 320),
+              rangeRect.left - containerRect.left,
+            ),
+          );
+        }
+      }
+    } catch {
+      // Fallback to default top-left placement inside canvas container
+    }
+    setSelectionPopover({ text: sel, top, left });
   };
 
   const handleDeleteAnnotation = async (ann: TextbookAnnotationItem) => {
@@ -881,24 +1243,127 @@ export function StudentTextbooksView({
           <StudentSectionSkeleton rows={2} />
         ) : (
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            {/* 中央 PDF 实体纸面渲染画布（保持 .pdf-page-surface 清晰白底） + 原位解析浮卡 */}
+            {/* 中央 PDF 实体纸面渲染画布（保持 .pdf-page-surface 清晰白底） + 原位选区浮标 */}
             <div className="space-y-4 lg:col-span-8">
-              <ScrollCueContainer
-                direction="horizontal"
-                showHorizontalHint
-                hintLabel="左右滑动浏览页面"
-                className="rounded-sm border border-line-soft bg-paper-shade/40"
-                viewportClassName="p-4 sm:p-6"
-              >
-                <article
-                  className="pdf-page-surface mx-auto min-h-[34rem] max-w-3xl rounded-sm border border-line-soft p-6 sm:p-10"
-                  style={{ fontSize: `${Math.round((zoom / 100) * 15)}px` }}
-                  onMouseUp={() => {
-                    if (typeof window === "undefined") return;
-                    const sel = window.getSelection()?.toString().trim();
-                    if (sel) setSelectedExcerpt(sel);
-                  }}
+              <div ref={pdfCanvasContainerRef} className="relative">
+                {selectionPopover ? (
+                  <div
+                    role="toolbar"
+                    aria-label="正文选区快捷操作浮标"
+                    data-testid="textbook-selection-popover"
+                    style={{ top: `${selectionPopover.top}px`, left: `${selectionPopover.left}px` }}
+                    className="absolute z-20 flex max-w-[92%] flex-col gap-2 rounded-sm border border-line bg-paper p-2 text-xs text-ink shadow-md"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-1 text-ink-muted">高亮</span>
+                      {HIGHLIGHT_SWATCH_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.color}
+                          type="button"
+                          disabled={savingNote}
+                          aria-label={opt.label}
+                          title={opt.label}
+                          data-testid={`selection-highlight-${opt.color}`}
+                          onClick={() => void handleQuickHighlightFromSelection(opt.color)}
+                          className={`size-5 rounded-full border transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none ${opt.swatchClass}`}
+                        />
+                      ))}
+                      <Separator orientation="vertical" className="mx-0.5 h-4" />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={popoverNoteOpen ? "secondary" : "ghost"}
+                        className="h-7 px-2 text-xs"
+                        data-testid="selection-add-note-btn"
+                        onClick={() => setPopoverNoteOpen((v) => !v)}
+                      >
+                        <MessageSquarePlus className="size-3.5 text-ink-you" />
+                        <span>写批注</span>
+                      </Button>
+                      {onLaunchTutor ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-xs"
+                          data-testid="selection-ask-tutor-btn"
+                          onClick={() => {
+                            onLaunchTutor({
+                              subject: activeBook.subjectZh || undefined,
+                              knowledgePoint: activeChapter?.titleZh || activeBook.titleZh,
+                              sourceTab: "textbooks",
+                              sourceLabel: `${activeBook.titleZh} · 第 ${currentPage} 页`,
+                              excerpt: selectionPopover.text,
+                              pageContext: pageTextForCompanion,
+                              prompt: `我在读《${activeBook.titleZh}》第 ${currentPage} 页时划选了这段内容，请用启发式提问帮我理解它。`,
+                            });
+                            setSelectionPopover(null);
+                          }}
+                        >
+                          <Sparkles className="size-3.5 text-marker" />
+                          <span>问助教</span>
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="size-6 text-ink-muted"
+                        aria-label="关闭选区浮标"
+                        onClick={() => {
+                          setSelectionPopover(null);
+                          setPopoverNoteOpen(false);
+                        }}
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    </div>
+
+                    {popoverNoteOpen ? (
+                      <div
+                        className="flex items-center gap-1.5 border-t border-line-soft pt-2"
+                        data-testid="selection-popover-note-row"
+                      >
+                        <Input
+                          value={popoverNoteDraft}
+                          onChange={(e) => setPopoverNoteDraft(e.target.value)}
+                          placeholder="写一句简短批注（可留空仅高亮）..."
+                          className="h-7 min-w-[180px] flex-1 text-xs"
+                          data-testid="selection-popover-note-input"
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.nativeEvent?.isComposing) {
+                              e.preventDefault();
+                              void handleSavePopoverNote();
+                            }
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={savingNote}
+                          className="h-7 px-2.5 text-xs"
+                          data-testid="selection-popover-note-save-btn"
+                          onClick={() => void handleSavePopoverNote()}
+                        >
+                          {savingNote ? "保存中..." : "保存"}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <ScrollCueContainer
+                  direction="horizontal"
+                  showHorizontalHint
+                  hintLabel="左右滑动浏览页面"
+                  className="rounded-sm border border-line-soft bg-paper-shade/40"
+                  viewportClassName="p-4 sm:p-6"
                 >
+                  <article
+                    className="pdf-page-surface mx-auto min-h-[34rem] max-w-3xl rounded-sm border border-line-soft p-6 sm:p-10"
+                    style={{ fontSize: `${Math.round((zoom / 100) * 15)}px` }}
+                    onMouseUp={handleCaptureTextSelection}
+                  >
                   <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b pb-3 text-xs opacity-75">
                     <span>
                       {activeBook.publisher} · {activeBook.editionName}
@@ -1003,8 +1468,9 @@ export function StudentTextbooksView({
                       </div>
                     )}
                   </div>
-                </article>
-              </ScrollCueContainer>
+                  </article>
+                </ScrollCueContainer>
+              </div>
 
               {/* 划词 / 选页原位解析浮卡：概念拆解 / 考点提炼 / 一键收错题 / 转至全局助手 */}
               <TextbookInlineAnalysisCard
@@ -1152,7 +1618,9 @@ export function StudentTextbooksView({
                               </Button>
                             </StickyNoteTitle>
                             <StickyNoteContent className="text-sm leading-relaxed">
-                              {ann.noteContent}
+                              {ann.noteContent || (
+                                <span className="text-xs italic text-ink-muted">荧光高亮重点</span>
+                              )}
                             </StickyNoteContent>
                             <StickyNoteFooter className="text-xs text-ink-muted">
                               第 {ann.pageNumber} 页批注
@@ -1340,6 +1808,11 @@ export function StudentTextbooksView({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {filteredShelf.map((item) => {
             const book = item.textbook;
+            const shelfProgress = computeTextbookShelfProgress(
+              book,
+              shelfProgressMap[book.id],
+              resumeMap[book.id],
+            );
             return (
               <IndexCard key={book.id} seed={`book-card-${book.id}`} hole>
                 <IndexCardHeader className="h-auto min-h-[49px] flex-row items-start justify-between gap-2 pt-2 pb-2.5">
@@ -1374,8 +1847,28 @@ export function StudentTextbooksView({
                   <p>
                     {book.publisher} · {book.editionName}
                   </p>
-                  <p>共 {book.chapterCount || 8} 个章节目录</p>
-                  <Progress value={35} />
+                  <p data-testid={`book-chapter-count-${book.id}`}>{shelfProgress.chapterLabel}</p>
+                  {shelfProgress.started ? (
+                    <div className="space-y-1" data-testid={`book-progress-bar-${book.id}`}>
+                      <div className="flex items-center justify-between text-xs text-ink-soft">
+                        <span data-testid={`book-progress-status-${book.id}`}>
+                          {shelfProgress.statusLabel}
+                        </span>
+                        <span className="font-semibold text-ink">{shelfProgress.percent}%</span>
+                      </div>
+                      <Progress value={shelfProgress.percent} />
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <Badge
+                        variant="outline"
+                        className="text-xs font-normal text-ink-muted"
+                        data-testid={`book-progress-status-${book.id}`}
+                      >
+                        尚未开始
+                      </Badge>
+                    </div>
+                  )}
                 </IndexCardContent>
 
                 <IndexCardFooter className="flex items-center justify-between gap-2">
@@ -1385,7 +1878,7 @@ export function StudentTextbooksView({
                     onClick={() => void handleOpenReader(book)}
                   >
                     <BookOpen className="size-4" />
-                    <span>打开批注阅读</span>
+                    <span>{shelfProgress.started ? "继续批注阅读" : "打开批注阅读"}</span>
                   </Button>
                   <Button
                     type="button"

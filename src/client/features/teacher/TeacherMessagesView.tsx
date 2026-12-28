@@ -6,6 +6,7 @@ import {
   Mail,
   Megaphone,
   MessageSquare,
+  MoreHorizontal,
   Pin,
   Plus,
   Search,
@@ -13,6 +14,7 @@ import {
   Trash2,
   Undo2,
   Users,
+  X,
 } from "lucide-react";
 import type {
   AnnouncementItem,
@@ -28,24 +30,25 @@ import {
   fetchAnnouncementReceipts,
   fetchTeacherMessageThreads,
   fetchTeacherThreadMessages,
+  getActiveProviderRequestConfig,
   listAnnouncements,
+  loadClientAISettings,
   remindAnnouncementUnread,
   sendTeacherBatchMessagesApi,
   sendTeacherThreadMessageApi,
   toggleAnnouncementPin,
+  translateMessageApi,
   updateAnnouncement,
 } from "@/api";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -65,16 +68,27 @@ import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
-import { MessageTimelineBubbleList } from "@/features/messaging/MessageTimelineBubbleList";
+import {
+  MessageTimelineBubbleList,
+  type MessageTranslationViewState,
+} from "@/features/messaging/MessageTimelineBubbleList";
 import { useHomeSchoolMessageActions } from "@/features/messaging/useHomeSchoolMessageActions";
 import { VoiceComposeBar } from "@/features/messaging/VoiceComposeBar";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import { resolveDefaultTranslationTargetLocale } from "@/lib/messaging-utils";
 import {
   formatShortDate,
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
+import {
+  useTeacherViewAssistantContext,
+  type TeacherViewAssistantContextInput,
+} from "./useTeacherViewAssistantContext";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
+
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
 export interface TeacherMessagesViewProps {
   classes: SchoolClassSummary[];
@@ -84,6 +98,12 @@ export interface TeacherMessagesViewProps {
   onSelectClassId: (classId: string) => void;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
+  initialStudentId?: string | null;
+  onClearInitialStudentId?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: (nonce?: number) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: (nonce?: number) => void;
 }
 
 export function TeacherMessagesView({
@@ -91,6 +111,12 @@ export function TeacherMessagesView({
   initialAnnouncements,
   currentUserId,
   selectedClassId,
+  initialStudentId,
+  onClearInitialStudentId,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: TeacherMessagesViewProps) {
   const { isSandbox, guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -115,6 +141,12 @@ export function TeacherMessagesView({
   const [threadMessages, setThreadMessages] = useState<HomeSchoolThreadMessage[]>([]);
   const [messageDraft, setMessageDraft] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [translationsByMessageId, setTranslationsByMessageId] = useState<
+    Record<string, MessageTranslationViewState>
+  >({});
+  const translationCacheRef = useRef<Map<string, { translatedText: string; targetLocale: "zh-CN" | "en" }>>(
+    new Map(),
+  );
 
   const activeThreadKey = activeContact
     ? `${activeContact.studentId}:${activeContact.parentId}`
@@ -163,15 +195,15 @@ export function TeacherMessagesView({
     recallSuccessMessage: "已撤回消息",
   });
 
-  // Batch Notify Dialog & Module Recycle Bin
-  const [batchOpen, setBatchOpen] = useState(false);
+  // Active sub-tab & unified inline compose card + Module Recycle Bin
+  const [activeSubTab, setActiveSubTab] = useState<"letters" | "announcements" | "class-qa">("letters");
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [composeMode, setComposeMode] = useState<"announcement" | "batch_dm">("announcement");
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
-  const [batchBody, setBatchBody] = useState("");
   const [sendingBatch, setSendingBatch] = useState(false);
 
   // Announcements State
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>(initialAnnouncements);
-  const [annDialogOpen, setAnnDialogOpen] = useState(false);
   const [editingAnn, setEditingAnn] = useState<AnnouncementItem | null>(null);
   const [annTitle, setAnnTitle] = useState("");
   const [annBody, setAnnBody] = useState("");
@@ -182,6 +214,51 @@ export function TeacherMessagesView({
   const [receiptsOpen, setReceiptsOpen] = useState(false);
   const [receiptsData, setReceiptsData] = useState<AnnouncementReceiptsResponse | null>(null);
   const [receiptsTitle, setReceiptsTitle] = useState("");
+
+  const messagesAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
+    const unreadContactCount = contacts.filter((c) => (c.unreadCount ?? 0) > 0).length;
+    return {
+      view: "messages",
+      activeClass: activeClass
+        ? {
+            id: activeClass.id,
+            className: activeClass.className,
+            subject: activeClass.subject,
+            studentCount: activeClass.studentCount,
+          }
+        : null,
+      contactCount: contacts.length,
+      unreadContactCount,
+      announcementCount: announcements.length,
+      activeContact: activeContact
+        ? {
+            studentId: activeContact.studentId,
+            studentName: activeContact.studentName,
+            parentId: activeContact.parentId,
+            parentName: activeContact.parentName,
+            unreadCount: activeContact.unreadCount,
+          }
+        : null,
+      activeReceipt:
+        receiptsOpen && receiptsData
+          ? {
+              announcementId: receiptsData.announcementId,
+              title: receiptsTitle || "班级公告",
+              readCount: receiptsData.acknowledgedCount,
+              unreadCount: receiptsData.unacknowledged?.length ?? 0,
+            }
+          : null,
+    };
+  }, [
+    activeClass,
+    activeContact,
+    announcements.length,
+    contacts,
+    receiptsData,
+    receiptsOpen,
+    receiptsTitle,
+  ]);
+  useTeacherViewAssistantContext(messagesAssistantInput);
 
   const loadData = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -237,6 +314,210 @@ export function TeacherMessagesView({
     }
   }, [activeContact, loadThread]);
 
+  const consumedPrefillNonceRef = useRef<number>(0);
+  const consumedFocusNonceRef = useRef<number>(0);
+  const pendingContactLookupRef = useRef<{ studentId?: string; parentId?: string } | null>(null);
+
+  useEffect(() => {
+    if (!initialStudentId || contacts.length === 0) return;
+    const matched = contacts.find((c) => c.studentId === initialStudentId);
+    if (matched) {
+      setActiveContactSync(matched);
+      setMobileShowDetail(true);
+    }
+    onClearInitialStudentId?.();
+  }, [contacts, initialStudentId, onClearInitialStudentId, setActiveContactSync]);
+
+  // 联系人列表到达后自动匹配预填或深链目标家长会话
+  useEffect(() => {
+    const lookup = pendingContactLookupRef.current;
+    if (!lookup || contacts.length === 0) return;
+    const matched =
+      (lookup.parentId && contacts.find((c) => c.parentId === lookup.parentId)) ||
+      (lookup.studentId && contacts.find((c) => c.studentId === lookup.studentId)) ||
+      null;
+    if (matched) {
+      setActiveContactSync(matched);
+      setMobileShowDetail(true);
+      pendingContactLookupRef.current = null;
+    }
+  }, [contacts, setActiveContactSync]);
+
+  // 消费公告与家校消息预填草稿
+  useEffect(() => {
+    if (
+      !pendingAgentPrefill ||
+      consumedPrefillNonceRef.current === pendingAgentPrefill.nonce
+    ) {
+      return;
+    }
+    const draft = pendingAgentPrefill.draftParams ?? {};
+    if (pendingAgentPrefill.formKey === "announcement") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      setActiveSubTab("announcements");
+      setComposeMode("announcement");
+      setEditingAnn(null);
+      const titleVal =
+        (typeof draft.titleZh === "string" && draft.titleZh) ||
+        (typeof draft.title === "string" && draft.title) ||
+        "";
+      const bodyVal =
+        (typeof draft.bodyZh === "string" && draft.bodyZh) ||
+        (typeof draft.content === "string" && draft.content) ||
+        (typeof draft.body === "string" && draft.body) ||
+        "";
+      setAnnTitle(titleVal);
+      setAnnBody(bodyVal);
+      if (typeof draft.allowComments === "boolean") {
+        setAnnAllowComments(draft.allowComments);
+      }
+      setComposeOpen(true);
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+      return;
+    }
+    if (pendingAgentPrefill.formKey === "home_school_message") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      setActiveSubTab("letters");
+      const msgVal =
+        (typeof draft.body === "string" && draft.body) ||
+        (typeof draft.content === "string" && draft.content) ||
+        (typeof draft.message === "string" && draft.message) ||
+        "";
+      if (msgVal) {
+        setMessageDraft(msgVal);
+      }
+      const targetStudentId =
+        typeof draft.studentId === "string" && draft.studentId.trim()
+          ? draft.studentId.trim()
+          : undefined;
+      const targetParentId =
+        typeof draft.parentId === "string" && draft.parentId.trim()
+          ? draft.parentId.trim()
+          : typeof draft.recipientUserId === "string" && draft.recipientUserId.trim()
+            ? draft.recipientUserId.trim()
+            : undefined;
+      if (targetStudentId || targetParentId) {
+        const matched =
+          (targetParentId && contacts.find((c) => c.parentId === targetParentId)) ||
+          (targetStudentId && contacts.find((c) => c.studentId === targetStudentId)) ||
+          null;
+        if (matched) {
+          setActiveContactSync(matched);
+          setMobileShowDetail(true);
+        } else {
+          pendingContactLookupRef.current = {
+            studentId: targetStudentId,
+            parentId: targetParentId,
+          };
+        }
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+    }
+  }, [contacts, onClearPendingPrefill, pendingAgentPrefill, setActiveContactSync]);
+
+  // 消费来源深链定位
+  useEffect(() => {
+    if (!pendingEntityFocus || consumedFocusNonceRef.current === pendingEntityFocus.nonce) {
+      return;
+    }
+    consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    if (
+      pendingEntityFocus.subtab === "announcements" ||
+      pendingEntityFocus.entityType === "announcement"
+    ) {
+      setActiveSubTab("announcements");
+    } else if (pendingEntityFocus.subtab === "class-qa") {
+      setActiveSubTab("class-qa");
+    } else if (pendingEntityFocus.subtab === "letters" || pendingEntityFocus.studentId) {
+      setActiveSubTab("letters");
+    }
+    if (pendingEntityFocus.studentId) {
+      const matched = contacts.find((c) => c.studentId === pendingEntityFocus.studentId);
+      if (matched) {
+        setActiveContactSync(matched);
+        setMobileShowDetail(true);
+      } else {
+        pendingContactLookupRef.current = { studentId: pendingEntityFocus.studentId };
+      }
+    }
+    onClearEntityFocus?.(pendingEntityFocus.nonce);
+  }, [contacts, onClearEntityFocus, pendingEntityFocus, setActiveContactSync]);
+
+  useAgentWorkspaceRefresh(["announcements", "messages", "notifications"], () => {
+    void loadData();
+    if (activeContactRef.current) {
+      void loadThread(activeContactRef.current);
+    }
+  });
+
+  const handleTranslateMessage = useCallback(
+    async (msg: HomeSchoolThreadMessage) => {
+      if (msg.isRecalled || !msg.body.trim()) return;
+      const targetLocale = resolveDefaultTranslationTargetLocale(msg.body, "zh-CN");
+      const cacheKey = `${msg.id}:${targetLocale}`;
+      const cached = translationCacheRef.current.get(cacheKey);
+
+      if (cached) {
+        setTranslationsByMessageId((prev) => {
+          const current = prev[msg.id];
+          const nextVisible = !(current?.visible && current.targetLocale === cached.targetLocale);
+          return {
+            ...prev,
+            [msg.id]: {
+              translatedText: cached.translatedText,
+              targetLocale: cached.targetLocale,
+              visible: nextVisible,
+              loading: false,
+            },
+          };
+        });
+        return;
+      }
+
+      setTranslationsByMessageId((prev) => ({
+        ...prev,
+        [msg.id]: {
+          translatedText: prev[msg.id]?.translatedText ?? "",
+          targetLocale,
+          visible: false,
+          loading: true,
+        },
+      }));
+
+      try {
+        const aiConfig = getActiveProviderRequestConfig(loadClientAISettings(currentUserId));
+        const res = await translateMessageApi(msg.id, {
+          targetLocale,
+          provider: aiConfig.provider,
+          model: aiConfig.model,
+          apiKey: aiConfig.apiKey,
+          baseUrl: aiConfig.baseUrl,
+        });
+        translationCacheRef.current.set(cacheKey, {
+          translatedText: res.translatedText,
+          targetLocale: res.targetLocale,
+        });
+        setTranslationsByMessageId((prev) => ({
+          ...prev,
+          [msg.id]: {
+            translatedText: res.translatedText,
+            targetLocale: res.targetLocale,
+            visible: true,
+            loading: false,
+          },
+        }));
+      } catch (err) {
+        setTranslationsByMessageId((prev) => {
+          const next = { ...prev };
+          delete next[msg.id];
+          return next;
+        });
+        toast.error(err instanceof Error ? err.message : "消息翻译失败，请稍后重试");
+      }
+    },
+    [currentUserId],
+  );
+
   const filteredContacts = useMemo(() => {
     const q = searchContact.trim().toLowerCase();
     if (!q) return contacts;
@@ -268,22 +549,22 @@ export function TeacherMessagesView({
   };
 
   const handleBatchSend = async () => {
-    if (!batchBody.trim() || contacts.length === 0) return;
+    if (!annBody.trim() || contacts.length === 0) return;
     if (!guardWrite("批量发送家校通知")) return;
     setSendingBatch(true);
     try {
       const res = await sendTeacherBatchMessagesApi({
         idempotencyKey: createBatchIdempotencyKey(),
         subjectTemplate: `${activeClass?.className ?? "班级"}家校通知`,
-        bodyTemplate: batchBody.trim(),
+        bodyTemplate: annBody.trim(),
         recipients: contacts.map((c) => ({
           studentId: c.studentId,
           parentId: c.parentId,
         })),
       });
       toast.success(`已向 ${res.sentCount ?? contacts.length} 位家长批量发送通知`);
-      setBatchBody("");
-      setBatchOpen(false);
+      setAnnBody("");
+      setComposeOpen(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "批量发送失败");
     } finally {
@@ -296,7 +577,9 @@ export function TeacherMessagesView({
     setAnnTitle("");
     setAnnBody("");
     setAnnAllowComments(true);
-    setAnnDialogOpen(true);
+    setComposeMode("announcement");
+    setComposeOpen(true);
+    setActiveSubTab("announcements");
   };
 
   const openEditAnnouncement = (ann: AnnouncementItem) => {
@@ -304,7 +587,9 @@ export function TeacherMessagesView({
     setAnnTitle(ann.titleZh);
     setAnnBody(ann.bodyZh);
     setAnnAllowComments(ann.allowComments ?? true);
-    setAnnDialogOpen(true);
+    setComposeMode("announcement");
+    setComposeOpen(true);
+    setActiveSubTab("announcements");
   };
 
   const handleSaveAnnouncement = async () => {
@@ -337,7 +622,10 @@ export function TeacherMessagesView({
         });
         toast.success("已发布班级公告");
       }
-      setAnnDialogOpen(false);
+      setEditingAnn(null);
+      setAnnTitle("");
+      setAnnBody("");
+      setComposeOpen(false);
       await loadData();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "保存公告失败");
@@ -370,29 +658,12 @@ export function TeacherMessagesView({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="messages-recycle-bin-btn"
-          onClick={() => setRecycleBinOpen(true)}
-        >
-          <Trash2 className="size-4" />
-          <span>公告回收站</span>
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={() => setBatchOpen(true)}>
-          <Users className="size-4" />
-          <span>批量通知家长</span>
-        </Button>
-        <Button type="button" size="sm" onClick={openCreateAnnouncement}>
-          <Plus className="size-4" />
-          <span>发布班级公告</span>
-        </Button>
-      </div>
-
-      <Tabs defaultValue="letters" className="w-full">
-        <TabsList>
+      <Tabs
+        value={activeSubTab}
+        onValueChange={(v) => setActiveSubTab(v as "letters" | "announcements" | "class-qa")}
+        className="w-full"
+      >
+        <TabsList layout="scroll" className="w-full max-w-full sm:w-fit">
           <TabsTrigger value="letters" className="gap-1.5">
             <Mail className="size-4" />
             <span>家校书信 ({contacts.length})</span>
@@ -531,6 +802,8 @@ export function TeacherMessagesView({
                       voiceTestIdPrefix="teacher-msg-voice"
                       formatDate={formatShortDate}
                       onRecall={handleRecallMessage}
+                      onTranslateMessage={handleTranslateMessage}
+                      translationsByMessageId={translationsByMessageId}
                       recalledText="（已撤回一条消息）"
                       recallIcon={<Undo2 className="size-3" />}
                       recallButtonClassName="h-auto gap-0.5 px-1 py-0 font-sans text-xs font-normal text-ink-muted hover:bg-transparent hover:text-red"
@@ -581,12 +854,227 @@ export function TeacherMessagesView({
         {/* 班级公告 */}
         <TabsContent value="announcements" className="mt-4">
           <Paper stock="paper" rules="ruled" seed="ann-board-paper" className="space-y-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-hand text-xl font-bold text-ink">
+                  {activeClass?.className ?? "班级"} · 班级公告与家校群发
+                </h2>
+                <p className="text-xs text-ink-muted">
+                  同屏切换「公开班级公告」与「全班家长私信通知」，支持已读回执统计与一键催读
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="messages-open-compose-btn"
+                  onClick={() => {
+                    if (composeOpen && !editingAnn) {
+                      setComposeOpen(false);
+                    } else {
+                      openCreateAnnouncement();
+                    }
+                  }}
+                >
+                  <Plus className="size-4" />
+                  <span>{composeOpen && !editingAnn ? "收起撰写框" : "撰写班级消息"}</span>
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="messages-more-menu-btn"
+                      aria-label="更多公告操作"
+                    >
+                      <MoreHorizontal className="size-4" />
+                      <span>更多</span>
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem
+                      data-testid="messages-recycle-bin-btn"
+                      onSelect={() => setRecycleBinOpen(true)}
+                    >
+                      <Trash2 className="size-4" />
+                      <span>公告回收站</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </div>
+
+            {composeOpen ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="messages-inline-compose"
+                data-testid="messages-inline-compose-card"
+                className="space-y-3 border border-line-soft p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={composeMode === "announcement" ? "default" : "outline"}
+                      data-testid="messages-compose-mode-announcement"
+                      onClick={() => setComposeMode("announcement")}
+                    >
+                      <Megaphone className="size-3.5" />
+                      <span>{editingAnn ? "编辑班级公告" : "公开班级公告"}</span>
+                    </Button>
+                    {!editingAnn ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={composeMode === "batch_dm" ? "default" : "outline"}
+                        data-testid="messages-compose-mode-batch"
+                        onClick={() => setComposeMode("batch_dm")}
+                      >
+                        <Users className="size-3.5" />
+                        <span>全班家长私信通知 ({contacts.length})</span>
+                      </Button>
+                    ) : null}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label="收起撰写框"
+                    onClick={() => {
+                      setComposeOpen(false);
+                      setEditingAnn(null);
+                    }}
+                  >
+                    <X className="size-4" />
+                  </Button>
+                </div>
+
+                <p className="text-xs text-ink-muted">
+                  {composeMode === "announcement"
+                    ? "公开班级公告：面向全班展示，支持置顶、家长已读回执统计与追问评论。"
+                    : `全班家长私信通知：将以独立一对一私信形式发送给当前班级 ${contacts.length} 位已绑定家长，彼此互不可见。`}
+                </p>
+
+                {composeMode === "announcement" ? (
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="ann-title" className="text-xs">
+                      公告标题
+                    </Label>
+                    <Input
+                      id="ann-title"
+                      value={annTitle}
+                      onChange={(e) => setAnnTitle(e.target.value)}
+                      placeholder="例如：本周五下午家长开放日流程安排"
+                    />
+                  </div>
+                ) : null}
+
+                <div className="grid gap-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor="ann-body" className="text-xs">
+                      {composeMode === "announcement" ? "公告正文" : "私信通知内容"}
+                    </Label>
+                    <InlineTextAssistTrigger
+                      role="teacher"
+                      scenario={composeMode === "announcement" ? "announcement" : "batch_message"}
+                      value={annBody}
+                      onChange={setAnnBody}
+                      contextHint={
+                        composeMode === "announcement"
+                          ? `${activeClass?.className ?? "班级"}公告${annTitle.trim() ? `，标题：${annTitle.trim()}` : ""}`
+                          : `向 ${activeClass?.className ?? "当前班级"} 共 ${contacts.length} 位家长批量发送家校通知`
+                      }
+                      testIdPrefix={
+                        composeMode === "announcement"
+                          ? "teacher-ann-body-assist"
+                          : "teacher-batch-msg-assist"
+                      }
+                    />
+                  </div>
+                  <Textarea
+                    id="ann-body"
+                    rows={4}
+                    value={annBody}
+                    onChange={(e) => setAnnBody(e.target.value)}
+                    placeholder={
+                      composeMode === "announcement"
+                        ? "请清晰写明时间、地点及需要家长配合的事项..."
+                        : "各位家长好，提醒孩子今晚带齐圆规和直尺，明天课堂进行几何作图探究..."
+                    }
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  {composeMode === "announcement" ? (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        id="ann-allow-comments"
+                        data-testid="ann-allow-comments-checkbox"
+                        checked={annAllowComments}
+                        onChange={(e) => setAnnAllowComments(e.target.checked)}
+                        className="h-4 w-4 cursor-pointer rounded border-border accent-accent"
+                      />
+                      <Label htmlFor="ann-allow-comments" className="cursor-pointer text-xs text-ink">
+                        允许班级成员在公告下方追问评论
+                      </Label>
+                    </div>
+                  ) : (
+                    <Badge variant="secondary" className="tabular-nums text-xs">
+                      预计触达 {contacts.length} 位已绑定家长
+                    </Badge>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setComposeOpen(false);
+                        setEditingAnn(null);
+                      }}
+                    >
+                      取消
+                    </Button>
+                    {composeMode === "announcement" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={savingAnn}
+                        data-testid="messages-submit-announcement-btn"
+                        onClick={() => void handleSaveAnnouncement()}
+                      >
+                        <Megaphone className="size-3.5" />
+                        <span>{savingAnn ? "发布中..." : editingAnn ? "保存修改" : "确认发布"}</span>
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={sendingBatch || !annBody.trim()}
+                        data-testid="messages-submit-batch-btn"
+                        onClick={() => void handleBatchSend()}
+                      >
+                        <Send className="size-3.5" />
+                        <span>{sendingBatch ? "发送中..." : "批量发送私信"}</span>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </Paper>
+            ) : null}
+
             {announcements.length === 0 ? (
               <Empty seed="ann-empty">
                 <EmptyHeader>
                   <EmptyMedia doodle="star" size={56} />
                   <EmptyTitle>暂无班级公告</EmptyTitle>
-                  <EmptyDescription>点击右上角「发布班级公告」，支持置顶、家长已读回执与一键催读。</EmptyDescription>
+                  <EmptyDescription>点击右上角「撰写班级消息」，支持置顶、家长已读回执与一键催读。</EmptyDescription>
                 </EmptyHeader>
               </Empty>
             ) : (
@@ -696,109 +1184,6 @@ export function TeacherMessagesView({
           )}
         </TabsContent>
       </Tabs>
-
-      {/* 发布 / 编辑公告 Dialog */}
-      <Dialog open={annDialogOpen} onOpenChange={setAnnDialogOpen}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{editingAnn ? "编辑班级公告" : "发布班级公告"}</DialogTitle>
-            <DialogDescription>公告发布后将自动开启家长已读回执统计。</DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 py-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="ann-title">公告标题</Label>
-              <Input
-                id="ann-title"
-                value={annTitle}
-                onChange={(e) => setAnnTitle(e.target.value)}
-                placeholder="例如：本周五下午家长开放日流程安排"
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label htmlFor="ann-body">公告正文</Label>
-                <InlineTextAssistTrigger
-                  role="teacher"
-                  scenario="announcement"
-                  value={annBody}
-                  onChange={setAnnBody}
-                  contextHint={`${activeClass?.className ?? "班级"}公告${annTitle.trim() ? `，标题：${annTitle.trim()}` : ""}`}
-                  testIdPrefix="teacher-ann-body-assist"
-                />
-              </div>
-              <Textarea
-                id="ann-body"
-                rows={5}
-                value={annBody}
-                onChange={(e) => setAnnBody(e.target.value)}
-                placeholder="请清晰写明时间、地点及需要家长配合的事项..."
-              />
-            </div>
-            <div className="flex items-center gap-2 pt-1">
-              <input
-                type="checkbox"
-                id="ann-allow-comments"
-                data-testid="ann-allow-comments-checkbox"
-                checked={annAllowComments}
-                onChange={(e) => setAnnAllowComments(e.target.checked)}
-                className="h-4 w-4 cursor-pointer rounded border-border accent-accent"
-              />
-              <Label htmlFor="ann-allow-comments" className="cursor-pointer text-sm text-ink">
-                允许班级成员在公告下方追问评论
-              </Label>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setAnnDialogOpen(false)}>
-              取消
-            </Button>
-            <Button type="button" disabled={savingAnn} onClick={() => void handleSaveAnnouncement()}>
-              {savingAnn ? "发布中..." : "确认发布"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* 批量通知家长 Dialog */}
-      <Dialog open={batchOpen} onOpenChange={setBatchOpen}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>批量发送家校通知 ({contacts.length} 位家长)</DialogTitle>
-            <DialogDescription>将以独立私信形式发送给当前班级的每位已绑定家长，彼此互不可见。</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Label htmlFor="batch-notify-body" className="text-xs text-ink-muted">
-                群发通知内容
-              </Label>
-              <InlineTextAssistTrigger
-                role="teacher"
-                scenario="batch_message"
-                value={batchBody}
-                onChange={setBatchBody}
-                contextHint={`向 ${activeClass?.className ?? "当前班级"} 共 ${contacts.length} 位家长批量发送家校通知`}
-                testIdPrefix="teacher-batch-msg-assist"
-              />
-            </div>
-            <Textarea
-              id="batch-notify-body"
-              rows={5}
-              value={batchBody}
-              onChange={(e) => setBatchBody(e.target.value)}
-              placeholder="各位家长好，提醒孩子今晚带齐圆规和直尺，明天课堂进行几何作图探究..."
-            />
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setBatchOpen(false)}>
-              取消
-            </Button>
-            <Button type="button" disabled={sendingBatch || !batchBody.trim()} onClick={() => void handleBatchSend()}>
-              <Send className="size-3.5" />
-              <span>{sendingBatch ? "发送中..." : "批量发送"}</span>
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* 公告已读回执统计 Sheet */}
       <Sheet open={receiptsOpen} onOpenChange={setReceiptsOpen}>

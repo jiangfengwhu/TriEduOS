@@ -324,9 +324,9 @@ function PromptInputTextarea({
       aria-haspopup={c.trigger ? "listbox" : undefined}
       aria-controls={optionsOpen ? c.listId : undefined}
       aria-activedescendant={optionsOpen && c.activeId ? c.activeId : undefined}
-      style={{ maxHeight: `calc(${maxRows} * 2rem + 1rem)` }}
+      style={{ maxHeight: `calc(${maxRows} * 1.5rem + 1rem)` }}
       className={cn(
-        "resize-none overflow-y-auto px-1 py-1.5 font-script text-[1.65rem] leading-8 text-ink-you caret-ink-you placeholder:text-pencil-text compact:text-[1.5rem] calm:text-[1.35rem] calm:leading-7",
+        "resize-none overflow-y-auto px-1 py-1.5 font-sans text-sm leading-6 text-ink-you caret-ink-you placeholder:text-pencil-text compact:text-sm compact:leading-6 calm:text-sm calm:leading-6",
         className
       )}
       onChange={(e) => {

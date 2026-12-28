@@ -253,6 +253,24 @@ type ToolExecutionContext struct {
 	RequestID         string
 	MaxListItems      int
 	AgentContext      *ai.AgentContextPayload
+	OnCardPreview     func(CardPreviewEvent)
+	OnCitationDelta   func([]CitationItem)
+}
+
+// EmitCardPreview publishes a progressive pre-persistence card preview when streaming is active.
+func (c *ToolExecutionContext) EmitCardPreview(preview CardPreviewEvent) {
+	if c == nil || c.OnCardPreview == nil {
+		return
+	}
+	c.OnCardPreview(preview)
+}
+
+// EmitCitationDelta publishes incremental verified citations discovered during tool execution.
+func (c *ToolExecutionContext) EmitCitationDelta(citations []CitationItem) {
+	if c == nil || c.OnCitationDelta == nil || len(citations) == 0 {
+		return
+	}
+	c.OnCitationDelta(citations)
 }
 
 // ToolPIIEntities declares real names and class names discovered during tool execution
@@ -361,6 +379,8 @@ type ToolExecuteOptions struct {
 	MaxListItems      int
 	AgentContext      *ai.AgentContextPayload
 	AuditSink         func(ToolAuditRecord)
+	OnCardPreview     func(CardPreviewEvent)
+	OnCitationDelta   func([]CitationItem)
 }
 
 type VisibleTool struct {

@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/table";
 import { Tally } from "@/components/ui/tally";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import type { PendingEntityFocus } from "@/lib/agent-store";
 import {
   ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
   evaluateTimetableSchedule,
@@ -53,6 +54,8 @@ export interface StudentScheduleNoticesViewProps {
   classId?: string | null;
   notificationFocus?: StudentNotificationFocus | null;
   onClearNotificationFocus?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
   onRefreshHub?: () => void;
 }
 
@@ -71,6 +74,8 @@ export function StudentScheduleNoticesView({
   classId,
   notificationFocus,
   onClearNotificationFocus,
+  pendingEntityFocus,
+  onClearEntityFocus,
   onRefreshHub,
 }: StudentScheduleNoticesViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
@@ -133,6 +138,26 @@ export function StudentScheduleNoticesView({
       clearTimeout(timer);
     };
   }, [notificationFocus, allHighlights, allRecentEncouragements, onClearNotificationFocus]);
+
+  useEffect(() => {
+    if (!pendingEntityFocus || pendingEntityFocus.tab !== "schedule") return;
+    if (
+      pendingEntityFocus.entityType === "encouragement" ||
+      pendingEntityFocus.subtab === "encouragements"
+    ) {
+      const resolved = resolveEncouragementFocusTarget(
+        pendingEntityFocus.entityId ?? null,
+        allHighlights,
+        allRecentEncouragements,
+      );
+      setHighlightedTarget(resolved);
+      const node = encouragementWallRef.current;
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+    onClearEntityFocus?.();
+  }, [pendingEntityFocus, allHighlights, allRecentEncouragements, onClearEntityFocus]);
 
   const periodLabels = useMemo(() => {
     const seen = new Map<string, string>();

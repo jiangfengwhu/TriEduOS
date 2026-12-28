@@ -28,9 +28,12 @@ import {
 } from "@/components/ui/sticky-note";
 import {
   CardActionsAndFollowUps,
+  CardActionStatesContext,
   CardMetricsGrid,
   CardSourcesFooter,
+  resolveNormalizedCardId,
   resolveRegisteredCardComponent,
+  type CardActionStatesMap,
 } from "./AgentCardRegistry";
 import {
   dispatchCitationNavigation,
@@ -41,9 +44,15 @@ import { AgentSourcesBar } from "./AgentSourcesBar";
 
 export interface AgentGenUICardsProps {
   cards: AgentResultCard[];
+  cardScopePrefix?: string;
   invokingActionId?: string | null;
+  cardActionStates?: CardActionStatesMap;
   onFollowUp?: (prompt: string) => void;
-  onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => void;
+  onCardAction?: (
+    card: AgentResultCard,
+    action: AgentResultCardAction,
+    resolvedCardId?: string,
+  ) => void;
   citations?: readonly AgentCitationItem[];
   sources?: readonly AgentSourcePillItem[];
   role?: WorkspaceRole;
@@ -136,7 +145,9 @@ function resolveCardKind(card: AgentResultCard): "praise" | "companion" | "teach
 
 export const AgentGenUICards = memo(function AgentGenUICards({
   cards,
+  cardScopePrefix,
   invokingActionId = null,
+  cardActionStates,
   onFollowUp,
   onCardAction,
   citations,
@@ -174,36 +185,39 @@ export const AgentGenUICards = memo(function AgentGenUICards({
   if ((!cards || cards.length === 0) && resolvedCitationSources.length === 0) return null;
 
   return (
-    <div className="flex flex-col gap-3" aria-live="polite" data-agent-genui-cards="true">
-      {cards.map((card, index) => {
-        const cardId = card.cardId ?? `genui-card-${index}`;
-        const title = card.title || card.name || "助教结构化便签";
-        const summary = card.summary || card.description;
-        const metrics = normalizeMetrics(card.metrics);
-        const items = normalizeItems(card.items);
-        const sources = extractSources(card);
-        const followUps = card.followUpChips ?? [];
-        const actions = card.actions ?? [];
+    <CardActionStatesContext.Provider value={cardActionStates}>
+      <div className="flex flex-col gap-3" aria-live="polite" data-agent-genui-cards="true">
+        {cards.map((card, index) => {
+          const cardId = resolveNormalizedCardId(card, index, cardScopePrefix);
+          const title = card.title || card.name || "助教结构化便签";
+          const summary = card.summary || card.description;
+          const metrics = normalizeMetrics(card.metrics);
+          const items = normalizeItems(card.items);
+          const sources = extractSources(card);
+          const followUps = card.followUpChips ?? [];
+          const actions = card.actions ?? [];
 
-        const RegisteredCard = resolveRegisteredCardComponent(card.uiComponent);
-        if (RegisteredCard) {
-          return (
-            <RegisteredCard
-              key={cardId}
-              card={card}
-              cardId={cardId}
-              title={title}
-              summary={summary}
-              metrics={metrics}
-              sources={sources}
-              actions={actions}
-              followUps={followUps}
-              invokingActionId={invokingActionId}
-              onFollowUp={onFollowUp}
-              onCardAction={onCardAction}
-            />
-          );
-        }
+          const RegisteredCard = resolveRegisteredCardComponent(card.uiComponent);
+          if (RegisteredCard) {
+            return (
+              <RegisteredCard
+                key={cardId}
+                card={card}
+                cardId={cardId}
+                title={title}
+                summary={summary}
+                metrics={metrics}
+                sources={sources}
+                actions={actions}
+                followUps={followUps}
+                invokingActionId={invokingActionId}
+                cardActionStates={cardActionStates}
+                role={role}
+                onFollowUp={onFollowUp}
+                onCardAction={onCardAction}
+              />
+            );
+          }
 
         const kind = resolveCardKind(card);
 
@@ -250,6 +264,7 @@ export const AgentGenUICards = memo(function AgentGenUICards({
                   actions={actions}
                   followUps={followUps}
                   invokingActionId={invokingActionId}
+                  cardActionStates={cardActionStates}
                   onCardAction={onCardAction}
                   onFollowUp={onFollowUp}
                 />
@@ -361,6 +376,7 @@ export const AgentGenUICards = memo(function AgentGenUICards({
               actions={actions}
               followUps={followUps}
               invokingActionId={invokingActionId}
+              cardActionStates={cardActionStates}
               onCardAction={onCardAction}
               onFollowUp={onFollowUp}
             />
@@ -375,6 +391,7 @@ export const AgentGenUICards = memo(function AgentGenUICards({
           onSelectSource={handleSelectSource}
         />
       ) : null}
-    </div>
+      </div>
+    </CardActionStatesContext.Provider>
   );
 });

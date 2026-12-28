@@ -552,19 +552,51 @@ type SubmissionGradeContext struct {
 	AssignmentDescriptionEn string
 	MaxScore                int
 	Rubric                  []ai.GeneratedAssignmentRubricItem
+	QuestionsJSON           string
 	StudentName             string
 	StudentNameEn           string
 	Content                 string
 	AttachmentKey           string
+	AttachmentKeys          []string
+	SubmissionSource        string
+}
+
+func parseSubmissionAttachmentKeys(singleKey string, keysJSON string) []string {
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	add := func(k string) {
+		trimmed := strings.TrimSpace(k)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if strings.TrimSpace(keysJSON) != "" && strings.TrimSpace(keysJSON) != "[]" {
+		var parsed []string
+		if json.Unmarshal([]byte(keysJSON), &parsed) == nil {
+			for _, k := range parsed {
+				add(k)
+			}
+		}
+	}
+	if len(out) == 0 && strings.TrimSpace(singleKey) != "" {
+		add(singleKey)
+	}
+	return out
 }
 
 func (r *AIRepository) GetSubmissionGradeContext(ctx context.Context, submissionID string) (*SubmissionGradeContext, error) {
 	var out SubmissionGradeContext
-	var rubricJSON string
+	var rubricJSON, attachmentKeysJSON string
 	err := r.pool.QueryRow(ctx,
 		`SELECT s.id, s.assignment_id, s.student_user_id, a.class_id, gc.school_id, a.title_zh, a.title_en,
-		        a.description_zh, a.description_en, a.max_score, a.rubric_json,
-		        u.display_name, u.display_name_en, s.content, COALESCE(s.attachment_key, '')
+		        a.description_zh, a.description_en, a.max_score, a.rubric_json, COALESCE(a.questions_json, '[]'),
+		        u.display_name, u.display_name_en, s.content, COALESCE(s.attachment_key, ''),
+		        COALESCE(s.attachment_keys_json, '[]'), COALESCE(s.submission_source, 'online')
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
 		 JOIN grades_classes gc ON gc.id = a.class_id
@@ -575,8 +607,9 @@ func (r *AIRepository) GetSubmissionGradeContext(ctx context.Context, submission
 		&out.SubmissionID, &out.AssignmentID, &out.StudentUserID, &out.ClassID, &out.SchoolID,
 		&out.AssignmentTitleZh, &out.AssignmentTitleEn,
 		&out.AssignmentDescriptionZh, &out.AssignmentDescriptionEn,
-		&out.MaxScore, &rubricJSON,
+		&out.MaxScore, &rubricJSON, &out.QuestionsJSON,
 		&out.StudentName, &out.StudentNameEn, &out.Content, &out.AttachmentKey,
+		&attachmentKeysJSON, &out.SubmissionSource,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apierror.NotFound("NOT_FOUND", "Submission not found")
@@ -585,6 +618,7 @@ func (r *AIRepository) GetSubmissionGradeContext(ctx context.Context, submission
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(rubricJSON), &out.Rubric)
+	out.AttachmentKeys = parseSubmissionAttachmentKeys(out.AttachmentKey, attachmentKeysJSON)
 	return &out, nil
 }
 

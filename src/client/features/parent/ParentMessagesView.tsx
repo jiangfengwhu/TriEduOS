@@ -1,11 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, Mail, RotateCcw, UserCheck } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { ArrowLeft, FileText, Mail, Paperclip, RotateCcw, Send, UserCheck, X } from "lucide-react";
 import type {
   HomeSchoolContactTeacher,
   HomeSchoolThreadMessage,
   LinkedChildSummary,
 } from "@shared/types";
-import { fetchParentThreadMessages, sendParentThreadMessageApi } from "@/api";
+import {
+  fetchParentThreadMessages,
+  sendParentThreadMessageApi,
+  translateMessageApi,
+  uploadStorageFile,
+} from "@/api";
+import { useI18n } from "@/core";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,16 +20,72 @@ import { Paper } from "@/components/ui/paper";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
-import { MessageTimelineBubbleList } from "@/features/messaging/MessageTimelineBubbleList";
+import {
+  formatAttachmentSize,
+  isImageAttachmentMime,
+  MessageTimelineBubbleList,
+  type MessageTranslationViewState,
+} from "@/features/messaging/MessageTimelineBubbleList";
 import { useHomeSchoolMessageActions } from "@/features/messaging/useHomeSchoolMessageActions";
 import { VoiceComposeBar } from "@/features/messaging/VoiceComposeBar";
+import {
+  MESSAGE_ATTACHMENT_ACCEPT,
+  resolveDefaultTranslationTargetLocale,
+  validateAttachmentFile,
+} from "@/lib/messaging-utils";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { formatParentDate, useParentSandboxWriteGuard } from "./shared";
+
+/**
+ * 规范化教师称谓，避免出现「林梅老师 老师」重复后缀。
+ */
+export function formatTeacherSalutation(displayName?: string | null): string {
+  const trimmed = (displayName ?? "").trim();
+  if (!trimmed) return "老师";
+  return trimmed.endsWith("老师") ? trimmed : `${trimmed}老师`;
+}
+
+const PARENT_QUICK_TEMPLATES: ReadonlyArray<{
+  id: string;
+  label: string;
+  buildText: (childName: string, teacherSalutation: string) => string;
+}> = [
+  {
+    id: "homework",
+    label: "询问作业进展",
+    buildText: (childName, teacherSalutation) =>
+      `${teacherSalutation}您好，想了解一下${childName}近期作业的完成情况，家里可以配合关注哪一块呢？`,
+  },
+  {
+    id: "routine",
+    label: "同步在家状态",
+    buildText: (childName, teacherSalutation) =>
+      `${teacherSalutation}您好，和您同步一下${childName}最近在家的作息与状态挺稳的，辛苦老师在校多照看。`,
+  },
+  {
+    id: "pickup",
+    label: "接送/请假说明",
+    buildText: (childName, teacherSalutation) =>
+      `${teacherSalutation}您好，提前跟您说明一下今天${childName}放学接送/请假安排，谢谢老师！`,
+  },
+  {
+    id: "thanks",
+    label: "感谢老师关怀",
+    buildText: (childName, teacherSalutation) =>
+      `${teacherSalutation}您好，${childName}回家提到您在课堂上的鼓励，特别开心，非常感谢您的用心陪伴！`,
+  },
+];
 
 export interface ParentMessagesViewProps {
   activeChild: LinkedChildSummary;
   currentUserId: string;
   teachers: HomeSchoolContactTeacher[];
   onRefreshThreads?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
 }
 
 export function ParentMessagesView({
@@ -31,7 +93,12 @@ export function ParentMessagesView({
   currentUserId,
   teachers,
   onRefreshThreads,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: ParentMessagesViewProps) {
+  const { locale } = useI18n();
   const { isSandbox, guardWrite } = useParentSandboxWriteGuard();
   const [selectedTeacherId, setSelectedTeacherId] = useState<string | null>(
     teachers[0]?.teacherId ?? null,
@@ -41,9 +108,37 @@ export function ParentMessagesView({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [translationsByMessageId, setTranslationsByMessageId] = useState<
+    Record<string, MessageTranslationViewState>
+  >({});
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    file: File;
+    previewUrl: string | null;
+  } | null>(null);
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const threadReqSeqRef = useRef<number>(0);
   const activeStudentIdRef = useRef<string>(activeChild.studentId);
+
+  const clearPendingAttachment = useCallback(() => {
+    setPendingAttachment((prev) => {
+      if (prev?.previewUrl) {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return null;
+    });
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pendingAttachment?.previewUrl) {
+        URL.revokeObjectURL(pendingAttachment.previewUrl);
+      }
+    };
+  }, [pendingAttachment]);
 
   // 切换子女时清空当前选中的教师会话与未发送草稿，确保发信对象始终归属当前子女
   useEffect(() => {
@@ -55,10 +150,16 @@ export function ParentMessagesView({
     setLoadingMessages(false);
     setDraft("");
     setSending(false);
-  }, [activeChild.studentId]);
+    setTranslationsByMessageId({});
+    clearPendingAttachment();
+  }, [activeChild.studentId, clearPendingAttachment]);
 
   const selectedTeacher =
     teachers.find((t) => t.teacherId === selectedTeacherId) ?? teachers[0] ?? null;
+
+  const selectedTeacherSalutation = selectedTeacher
+    ? formatTeacherSalutation(selectedTeacher.displayName)
+    : "老师";
 
   const activeThreadKey = selectedTeacher
     ? `${activeChild.studentId}:${selectedTeacher.teacherId}`
@@ -95,7 +196,7 @@ export function ParentMessagesView({
     }, [onRefreshThreads]),
     voiceGuardLabel: "发送家校语音消息",
     voiceSuccessMessage: selectedTeacher
-      ? `已向 ${selectedTeacher.displayName} 老师发送语音消息`
+      ? `已向${selectedTeacherSalutation}发送语音消息`
       : "已发送语音消息",
     recallGuardLabel: "撤回已发送消息",
     recallSuccessMessage: "已撤回该条留言",
@@ -125,6 +226,8 @@ export function ParentMessagesView({
   const activeTeacherId = selectedTeacher?.teacherId ?? null;
 
   useEffect(() => {
+    setTranslationsByMessageId({});
+    clearPendingAttachment();
     if (!activeTeacherId) {
       threadReqSeqRef.current += 1;
       setMessages([]);
@@ -132,36 +235,215 @@ export function ParentMessagesView({
       return;
     }
     void loadMessages(activeChild.studentId, activeTeacherId);
-  }, [activeChild.studentId, activeTeacherId, loadMessages]);
+  }, [activeChild.studentId, activeTeacherId, loadMessages, clearPendingAttachment]);
+
+  // 订阅家校留言域级刷新：Agent 发送家校留言后实时刷新当前对话时间线
+  useAgentWorkspaceRefresh(["messages"], () => {
+    if (activeTeacherId) {
+      void loadMessages(activeChild.studentId, activeTeacherId);
+    }
+  });
+
+  // 消费来自 Agent 的「家校留言」预填草稿（严格校验子女 ID，防止跨子女错发）
+  const lastConsumedPrefillNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingAgentPrefill || pendingAgentPrefill.formKey !== "home_school_message") return;
+    const params = pendingAgentPrefill.draftParams ?? {};
+    const targetStudentId = (
+      pendingAgentPrefill.studentId ||
+      (typeof params.studentId === "string" ? params.studentId : "") ||
+      (typeof params.childStudentId === "string" ? params.childStudentId : "")
+    ).trim();
+    if (targetStudentId && targetStudentId !== activeChild.studentId) {
+      return;
+    }
+    if (lastConsumedPrefillNonceRef.current === pendingAgentPrefill.nonce) return;
+    lastConsumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+
+    const readStr = (key: string): string => {
+      const val = params[key];
+      return typeof val === "string" ? val.trim() : "";
+    };
+    const nextDraft =
+      readStr("body") || readStr("content") || readStr("message") || readStr("draft");
+    const targetTeacherId = readStr("teacherId") || readStr("recipientUserId");
+    const targetTeacherName = readStr("teacherName") || readStr("recipientName");
+
+    if (targetTeacherId) {
+      const matched = teachers.find((t) => t.teacherId === targetTeacherId);
+      if (matched) {
+        setSelectedTeacherId(matched.teacherId);
+        setMobileShowDetail(true);
+      }
+    } else if (targetTeacherName) {
+      const matched = teachers.find((t) => t.displayName.includes(targetTeacherName));
+      if (matched) {
+        setSelectedTeacherId(matched.teacherId);
+        setMobileShowDetail(true);
+      }
+    } else if (teachers[0]) {
+      setMobileShowDetail(true);
+    }
+
+    if (nextDraft) {
+      setDraft(nextDraft);
+    }
+    onClearPendingPrefill?.();
+  }, [activeChild.studentId, onClearPendingPrefill, pendingAgentPrefill, teachers]);
+
+  // 消费来自 Agent 卡片的会话实体聚焦
+  const lastConsumedFocusNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pendingEntityFocus || pendingEntityFocus.tab !== "messages") return;
+    const targetStudentId = (
+      pendingEntityFocus.childStudentId ||
+      pendingEntityFocus.studentId ||
+      ""
+    ).trim();
+    if (targetStudentId && targetStudentId !== activeChild.studentId) {
+      return;
+    }
+    if (lastConsumedFocusNonceRef.current === pendingEntityFocus.nonce) return;
+    lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
+
+    const targetTeacherId = pendingEntityFocus.entityId?.trim();
+    if (targetTeacherId) {
+      const matched = teachers.find((t) => t.teacherId === targetTeacherId);
+      if (matched) {
+        setSelectedTeacherId(matched.teacherId);
+        setMobileShowDetail(true);
+      }
+    }
+    onClearEntityFocus?.();
+  }, [activeChild.studentId, onClearEntityFocus, pendingEntityFocus, teachers]);
 
   const handleSelectTeacher = (teacher: HomeSchoolContactTeacher) => {
     setSelectedTeacherId(teacher.teacherId);
     setMobileShowDetail(true);
   };
 
+  const handleFileSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const validation = validateAttachmentFile(file, "message");
+    if (!validation.valid) {
+      const msg =
+        validation.reason === "file_too_large"
+          ? "文件大小超出限制，请压缩后再试"
+          : validation.reason === "empty_file"
+            ? "文件内容为空，请选择有效文件"
+            : "暂不支持该文件格式，支持常见图片、PDF 与文档";
+      toast.error(msg);
+      e.target.value = "";
+      return;
+    }
+    const previewUrl = isImageAttachmentMime(file.type, file.name)
+      ? URL.createObjectURL(file)
+      : null;
+    setPendingAttachment((prev) => {
+      if (prev?.previewUrl) {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return { file, previewUrl };
+    });
+  };
+
+  const handleTranslateMessage = useCallback(
+    async (msg: HomeSchoolThreadMessage) => {
+      const existing = translationsByMessageId[msg.id];
+      if (existing && !existing.loading && existing.translatedText.trim().length > 0) {
+        setTranslationsByMessageId((prev) => ({
+          ...prev,
+          [msg.id]: { ...existing, visible: !existing.visible },
+        }));
+        return;
+      }
+
+      const targetLocale = resolveDefaultTranslationTargetLocale(msg.body, locale);
+      setTranslationsByMessageId((prev) => ({
+        ...prev,
+        [msg.id]: {
+          translatedText: existing?.translatedText ?? "",
+          targetLocale,
+          visible: true,
+          loading: true,
+        },
+      }));
+
+      try {
+        const res = await translateMessageApi(msg.id, { targetLocale });
+        setTranslationsByMessageId((prev) => ({
+          ...prev,
+          [msg.id]: {
+            translatedText: res.translatedText,
+            targetLocale: res.targetLocale,
+            visible: true,
+            loading: false,
+          },
+        }));
+      } catch (err) {
+        setTranslationsByMessageId((prev) => {
+          const next = { ...prev };
+          delete next[msg.id];
+          return next;
+        });
+        toast.error(err instanceof Error ? err.message : "翻译该条消息失败，请稍后重试");
+      }
+    },
+    [locale, translationsByMessageId],
+  );
+
   const handleSend = async (rawText: string) => {
     const body = rawText.trim();
-    if (!body || !selectedTeacher) return;
+    if ((!body && !pendingAttachment) || !selectedTeacher) return;
     if (!guardWrite("发送家校信笺")) return;
 
     const targetStudentId = activeChild.studentId;
     const targetTeacherId = selectedTeacher.teacherId;
+    const targetSalutation = formatTeacherSalutation(selectedTeacher.displayName);
 
     setSending(true);
     try {
+      let attachmentPayload:
+        | {
+            attachmentKey: string;
+            attachmentName: string;
+            attachmentMime: string;
+            attachmentSize: number;
+          }
+        | undefined;
+
+      if (pendingAttachment) {
+        const uploaded = await uploadStorageFile({
+          file: pendingAttachment.file,
+          category: "messages",
+          scopeId: currentUserId,
+        });
+        const uploadedObj = uploaded.object;
+        attachmentPayload = {
+          attachmentKey: uploadedObj.key,
+          attachmentName: uploadedObj.filename || pendingAttachment.file.name,
+          attachmentMime:
+            uploadedObj.contentType || pendingAttachment.file.type || "application/octet-stream",
+          attachmentSize: uploadedObj.size || pendingAttachment.file.size,
+        };
+      }
+
       const res = await sendParentThreadMessageApi(
         targetStudentId,
         targetTeacherId,
         {
           classId: selectedTeacher.classId,
           body,
+          ...attachmentPayload,
         },
       );
       if (activeStudentIdRef.current === targetStudentId) {
         setMessages((prev) => [...prev, res.message]);
         setDraft("");
+        clearPendingAttachment();
       }
-      toast.success(`已寄给 ${selectedTeacher.displayName} 老师`);
+      toast.success(`已寄给${targetSalutation}`);
       onRefreshThreads?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "发送信笺失败");
@@ -255,7 +537,7 @@ export function ParentMessagesView({
                       </div>
                       {teacher.unreadCount > 0 ? (
                         <Stamp
-                          text={`${teacher.unreadCount} UNREAD`}
+                          text={`${teacher.unreadCount} 条未读`}
                           shape="rect"
                           ink="red"
                           w={68}
@@ -301,7 +583,7 @@ export function ParentMessagesView({
                     </Button>
                     <div>
                       <h3 className="font-hand text-lg font-bold text-ink">
-                        致 {selectedTeacher.displayName} 老师的信笺
+                        致 {selectedTeacherSalutation}的信笺
                       </h3>
                       <p className="text-xs text-ink-muted">
                         {selectedTeacher.className} ·{" "}
@@ -318,6 +600,8 @@ export function ParentMessagesView({
                   voiceTestIdPrefix="parent-msg-voice"
                   formatDate={formatParentDate}
                   onRecall={handleRecallMessage}
+                  onTranslateMessage={handleTranslateMessage}
+                  translationsByMessageId={translationsByMessageId}
                   showSenderHeader
                   recalledText="（此条留言已撤回）"
                   recallIcon={<RotateCcw className="size-3" />}
@@ -329,6 +613,90 @@ export function ParentMessagesView({
                   contentClassName="flex flex-col gap-3"
                   bodyClassName="whitespace-pre-wrap text-sm text-ink"
                 />
+
+                {/* 低焦虑常用快捷沟通模板 */}
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-testid="parent-msg-quick-templates"
+                >
+                  <span className="text-xs text-ink-muted">快捷开场白：</span>
+                  {PARENT_QUICK_TEMPLATES.map((tpl) => (
+                    <Button
+                      key={tpl.id}
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={sending}
+                      data-testid={`parent-msg-template-${tpl.id}`}
+                      onClick={() =>
+                        setDraft(tpl.buildText(activeChild.displayName, selectedTeacherSalutation))
+                      }
+                      className="h-6 px-2 text-xs font-normal"
+                    >
+                      {tpl.label}
+                    </Button>
+                  ))}
+                </div>
+
+                {/* 待发送图片/文件附件预览条 */}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={MESSAGE_ATTACHMENT_ACCEPT}
+                  onChange={handleFileSelected}
+                  className="hidden"
+                  data-testid="parent-msg-file-input"
+                />
+                {pendingAttachment ? (
+                  <div
+                    data-testid="parent-msg-pending-attachment"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-soft/80 px-3 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      {pendingAttachment.previewUrl ? (
+                        <img
+                          src={pendingAttachment.previewUrl}
+                          alt={pendingAttachment.file.name}
+                          className="size-10 shrink-0 rounded-sm border border-line-soft object-cover"
+                        />
+                      ) : (
+                        <FileText className="size-4 shrink-0 text-ink-you" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-ink">
+                          {pendingAttachment.file.name}
+                        </p>
+                        <p className="text-xs text-ink-muted">
+                          {formatAttachmentSize(pendingAttachment.file.size)}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {draft.trim().length === 0 ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={sending || isSandbox}
+                          data-testid="parent-msg-send-attachment-only-btn"
+                          onClick={() => void handleSend("")}
+                        >
+                          <Send className="size-3" />
+                          <span>{sending ? "发送中..." : "仅发附件"}</span>
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        aria-label="移除待发送附件"
+                        disabled={sending}
+                        onClick={clearPendingAttachment}
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
 
                 <VoiceComposeBar
                   draft={draft}
@@ -348,17 +716,31 @@ export function ParentMessagesView({
                   voiceToggleTestId="parent-msg-voice-toggle-btn"
                   promptStock="paper"
                   promptSeed="parent-message-composer"
-                  placeholder={`给 ${selectedTeacher.displayName} 老师写一封简短温暖的信笺...`}
+                  placeholder={`给${selectedTeacherSalutation}写一封简短温暖的信笺...`}
                   textareaAriaLabel="输入家校信笺内容"
                   extraTools={
-                    <InlineTextAssistTrigger
-                      role="parent"
-                      scenario="parent_message"
-                      value={draft}
-                      onChange={setDraft}
-                      contextHint={`学生 ${activeChild.displayName} 的家长致 ${selectedTeacher.displayName} 老师（${selectedTeacher.className}）的家校私信`}
-                      testIdPrefix="parent-direct-msg-assist"
-                    />
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 gap-1 px-2 text-xs"
+                        disabled={isSandbox || sending}
+                        data-testid="parent-msg-attach-btn"
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <Paperclip className="size-3.5" />
+                        <span>图片/文件</span>
+                      </Button>
+                      <InlineTextAssistTrigger
+                        role="parent"
+                        scenario="parent_message"
+                        value={draft}
+                        onChange={setDraft}
+                        contextHint={`学生 ${activeChild.displayName} 的家长致${selectedTeacherSalutation}（${selectedTeacher.className}）的家校私信`}
+                        testIdPrefix="parent-direct-msg-assist"
+                      />
+                    </>
                   }
                   footerHint={`关于 ${activeChild.displayName} 的家校私信`}
                 />

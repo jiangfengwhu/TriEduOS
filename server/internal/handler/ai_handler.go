@@ -43,8 +43,9 @@ type AIHandler struct {
 	schoolSettingsSvc     *service.SchoolAISettingsService
 	customInstructionsSvc *service.AICustomInstructionsService
 	meteringStore         repository.AIMeteringStore
-	meteringSvc       *service.AIMeteringService
-	now               func() time.Time
+	meteringSvc           *service.AIMeteringService
+	billingSvc            *service.BillingService
+	now                   func() time.Time
 	testLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
 	chatLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
 	governor          *middleware.AIGovernor
@@ -78,6 +79,14 @@ func (h *AIHandler) SetMeteringService(svc *service.AIMeteringService) {
 		return
 	}
 	h.meteringSvc = svc
+}
+
+// SetBillingService 注入家庭 AI 加量包与合规增购服务。
+func (h *AIHandler) SetBillingService(svc *service.BillingService) {
+	if h == nil {
+		return
+	}
+	h.billingSvc = svc
 }
 
 // SetSchoolSettingsService 注入学校级加密 AI 配置服务。
@@ -372,6 +381,11 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/ai/quota/me", quotaRoles, h.getMyAIQuota)
 	api.POST("/ai/quota/requests", quotaRoles, h.submitQuotaExpansionRequest)
 	api.GET("/ai/quota/requests/me", quotaRoles, h.listMyQuotaExpansionRequests)
+	// 家庭 AI 加量包（透明定价展示、仅家长可购、学生仅可通知家长）
+	api.GET("/ai/family-packs/catalog", quotaRoles, h.getFamilyPackCatalog)
+	api.GET("/ai/family-packs/me", parentOnly, h.listMyFamilyAIPacks)
+	api.POST("/ai/family-packs/purchase", parentOnly, h.purchaseFamilyAIPack)
+	api.POST("/ai/family-packs/notify-parent", studentOnly, h.notifyParentFamilyPack)
 	api.GET("/ai/providers", requireAuth, h.listProviders)
 	api.GET("/school/ai-settings", adminOnly, h.getSchoolAISettings)
 	api.PUT("/school/ai-settings", adminOnly, h.upsertSchoolAISettings)
@@ -506,6 +520,8 @@ func beginSSEWithHeartbeatAndRecorder(c *gin.Context, interval time.Duration, re
 	return w
 }
 
+var sseIDSanitizer = strings.NewReplacer("\r", "", "\n", "")
+
 func (w *sseWriter) send(event string, payload any) {
 	if w == nil || w.reqCtx.Err() != nil {
 		return
@@ -524,6 +540,38 @@ func (w *sseWriter) send(event string, payload any) {
 	if w.flusher != nil {
 		w.flusher.Flush()
 	}
+}
+
+// sendWithID writes an SSE frame with an explicit id field (when non-empty).
+// When id is empty, the id: line is omitted so ephemeral events do not overwrite
+// the client's Last-Event-ID checkpoint.
+func (w *sseWriter) sendWithID(id string, event string, payload any) bool {
+	if w == nil || w.reqCtx.Err() != nil {
+		return false
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	safeID := sseIDSanitizer.Replace(strings.TrimSpace(id))
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.reqCtx.Err() != nil {
+		return false
+	}
+	if safeID != "" {
+		if _, err := fmt.Fprintf(w.c.Writer, "id: %s\nevent: %s\ndata: %s\n\n", safeID, event, string(raw)); err != nil {
+			return false
+		}
+	} else {
+		if _, err := fmt.Fprintf(w.c.Writer, "event: %s\ndata: %s\n\n", event, string(raw)); err != nil {
+			return false
+		}
+	}
+	if w.flusher != nil {
+		w.flusher.Flush()
+	}
+	return true
 }
 
 func (w *sseWriter) sendComment(comment string) bool {
@@ -608,9 +656,11 @@ type MyAIQuotaResponse struct {
 	MaxConcurrent           int                               `json:"maxConcurrent"`
 	ResetAt                 string                            `json:"resetAt"`
 	Degraded                bool                              `json:"degraded,omitempty"`
-	CanUsePersonalBYOK      bool                              `json:"canUsePersonalByok"`
-	SchoolPlan              *service.SchoolPlanSummary        `json:"schoolPlan,omitempty"`
-	PendingExpansionRequest *repository.QuotaExpansionRequest `json:"pendingExpansionRequest,omitempty"`
+	CanUsePersonalBYOK        bool                              `json:"canUsePersonalByok"`
+	SchoolPlan                *service.SchoolPlanSummary        `json:"schoolPlan,omitempty"`
+	PendingExpansionRequest   *repository.QuotaExpansionRequest `json:"pendingExpansionRequest,omitempty"`
+	FamilyPackRemainingTokens int64                             `json:"familyPackRemainingTokens,omitempty"`
+	FamilyPackActiveCount     int                               `json:"familyPackActiveCount,omitempty"`
 }
 
 func nextUTCMidnightRFC3339(now time.Time) string {
@@ -643,6 +693,12 @@ func (h *AIHandler) getMyAIQuota(c *gin.Context) {
 		planSummary, pendingReq := h.meteringSvc.GetMemberPlanAndPendingSummary(c.Request.Context(), user, now)
 		resp.SchoolPlan = planSummary
 		resp.PendingExpansionRequest = pendingReq
+	}
+	if h != nil && h.billingSvc != nil && user != nil && schoolID != "" && (role == "parent" || role == "student") {
+		if bonusTokens, activeCnt, bErr := h.billingSvc.GetUserActiveFamilyPackSummary(c.Request.Context(), schoolID, user.ID, role, now); bErr == nil {
+			resp.FamilyPackRemainingTokens = bonusTokens
+			resp.FamilyPackActiveCount = activeCnt
+		}
 	}
 
 	// 无有效 schoolId 或未注入 meteringStore 时优雅降级，不阻断客户端设置弹窗打开。
@@ -699,7 +755,7 @@ func (h *AIHandler) getMyAIQuota(c *gin.Context) {
 		resp.Unlimited = false
 		remaining := max(policy.DailyTokenLimit-usedTokens, 0)
 		resp.RemainingTokens = &remaining
-		resp.Exceeded = usedTokens >= policy.DailyTokenLimit
+		resp.Exceeded = usedTokens >= policy.DailyTokenLimit && resp.FamilyPackRemainingTokens <= 0
 	} else {
 		resp.Unlimited = true
 		resp.RemainingTokens = nil
@@ -737,6 +793,48 @@ func (h *AIHandler) listMyQuotaExpansionRequests(c *gin.Context) {
 	}
 	items, err := h.meteringSvc.ListMyQuotaExpansionRequests(c.Request.Context(), h.currentUser(c))
 	h.writeJSON(c, http.StatusOK, gin.H{"requests": items}, err)
+}
+
+func (h *AIHandler) getFamilyPackCatalog(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{
+		"packs":    service.DefaultFamilyAIPackCatalog(),
+		"currency": "CNY",
+	})
+}
+
+func (h *AIHandler) listMyFamilyAIPacks(c *gin.Context) {
+	if h == nil || h.billingSvc == nil {
+		c.JSON(http.StatusOK, gin.H{"packs": []repository.FamilyAIPack{}})
+		return
+	}
+	packs, err := h.billingSvc.ListMyFamilyAIPacks(c.Request.Context(), h.currentUser(c))
+	h.writeJSON(c, http.StatusOK, gin.H{"packs": packs}, err)
+}
+
+func (h *AIHandler) purchaseFamilyAIPack(c *gin.Context) {
+	if h == nil || h.billingSvc == nil {
+		h.writeError(c, apierror.ServiceUnavailable("BILLING_UNAVAILABLE", "家庭 AI 加量包服务暂未启用"))
+		return
+	}
+	var in service.PurchaseFamilyPackInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	pack, err := h.billingSvc.PurchaseFamilyAIPack(c.Request.Context(), h.currentUser(c), in)
+	h.writeJSON(c, http.StatusCreated, gin.H{"pack": pack}, err)
+}
+
+func (h *AIHandler) notifyParentFamilyPack(c *gin.Context) {
+	if h == nil || h.billingSvc == nil {
+		h.writeError(c, apierror.ServiceUnavailable("BILLING_UNAVAILABLE", "家长提醒服务暂未启用"))
+		return
+	}
+	var in service.NotifyParentFamilyPackInput
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	res, err := h.billingSvc.NotifyParentForFamilyPack(c.Request.Context(), h.currentUser(c), in)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AIHandler) getSchoolAISettings(c *gin.Context) {
@@ -1198,13 +1296,14 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	imageDataURLs, imgErr := ai.ResolveEffectiveImageDataURLs(in.ImageDataURL, in.Attachments)
+	sanitizedAttachments, imgErr := ai.ResolveEffectiveImageAttachments(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		h.writeError(c, imgErr)
 		return
 	}
-	if len(imageDataURLs) > 0 {
-		in.ImageDataURL = imageDataURLs[0]
+	in.Attachments = sanitizedAttachments
+	if len(sanitizedAttachments) > 0 {
+		in.ImageDataURL = sanitizedAttachments[0].DataURL
 	} else {
 		in.ImageDataURL = ""
 	}

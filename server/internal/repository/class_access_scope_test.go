@@ -16,6 +16,9 @@ import (
 func TestCanClassRolePerformMatrix(t *testing.T) {
 	allActions := []ClassAction{
 		ClassActionRead,
+		ClassActionAssignmentRead,
+		ClassActionAttendance,
+		ClassActionBehavior,
 		ClassActionCommunicate,
 		ClassActionNotify,
 		ClassActionAnnouncementManage,
@@ -23,7 +26,7 @@ func TestCanClassRolePerformMatrix(t *testing.T) {
 		ClassActionLifecycleManage,
 	}
 
-	// admin 与 homeroom 具备全部 6 类操作权限
+	// admin 与 homeroom 具备全部操作权限
 	for _, role := range []string{ClassRoleAdmin, ClassRoleHomeroom} {
 		for _, act := range allActions {
 			if !CanClassRolePerform(role, act) {
@@ -35,9 +38,12 @@ func TestCanClassRolePerformMatrix(t *testing.T) {
 		}
 	}
 
-	// subject_teacher：除班级生命周期管理外其余 5 类操作均放行
+	// subject_teacher：除班级生命周期管理外其余操作均放行
 	subjectExpected := map[ClassAction]bool{
 		ClassActionRead:               true,
+		ClassActionAssignmentRead:     true,
+		ClassActionAttendance:         true,
+		ClassActionBehavior:           true,
 		ClassActionCommunicate:        true,
 		ClassActionNotify:             true,
 		ClassActionAnnouncementManage: true,
@@ -50,9 +56,12 @@ func TestCanClassRolePerformMatrix(t *testing.T) {
 		}
 	}
 
-	// assistant：仅允许读取、家校沟通与通知接收，禁止公告管理、排课写入与生命周期管理
+	// assistant：仅允许读取、作业只读、考勤、行为、家校沟通与通知接收，禁止公告管理、排课写入与生命周期管理
 	assistantExpected := map[ClassAction]bool{
 		ClassActionRead:               true,
+		ClassActionAssignmentRead:     true,
+		ClassActionAttendance:         true,
+		ClassActionBehavior:           true,
 		ClassActionCommunicate:        true,
 		ClassActionNotify:             true,
 		ClassActionAnnouncementManage: false,
@@ -65,9 +74,10 @@ func TestCanClassRolePerformMatrix(t *testing.T) {
 		}
 	}
 
-	// substitute：当日最小必要权限（仅读取、考勤点名、课堂行为记分），严禁家校群发、公告管理、基础课表改写与班级生命周期管理
+	// substitute：当日最小必要权限（仅读取、已发布作业只读、考勤点名、课堂行为记分），严禁家校群发、公告管理、基础课表改写与班级生命周期管理
 	substituteExpected := map[ClassAction]bool{
 		ClassActionRead:               true,
+		ClassActionAssignmentRead:     true,
 		ClassActionAttendance:         true,
 		ClassActionBehavior:           true,
 		ClassActionCommunicate:        false,

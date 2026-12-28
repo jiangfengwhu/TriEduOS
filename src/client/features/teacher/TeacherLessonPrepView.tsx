@@ -3,38 +3,61 @@ import { flushSync } from "react-dom";
 import {
   BookOpen,
   BookPlus,
+  Calendar,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
+  Copy,
   Download,
   FileText,
   FolderOpen,
+  Globe,
   Layers,
   Link2,
   ListTree,
+  Lock,
+  MoreHorizontal,
   Plus,
+  Presentation,
   Printer,
   Save,
+  Share2,
   Sparkles,
   Trash2,
   Unlink,
   Users,
+  X,
 } from "lucide-react";
 import {
   buildLessonPlanPrintModel,
   hasRichDocMarker,
   type LessonPlanPrintSource,
 } from "@/lib/lesson-plan-document";
+import {
+  downloadLessonPlanDocx,
+  downloadLessonPlanPptx,
+  lessonPlanItemToExportSource,
+  type LessonPlanExportSource,
+} from "@/lib/lesson-plan-export";
 import type {
+  AssignmentQuestion,
   ClassMistakesAnalyticsResponse,
   ClassTextbookBindingItem,
   DocumentChunkItem,
   LessonPlanItem,
+  LessonPlanPacingChapterItem,
+  LessonPlanPacingStatus,
+  LessonPlanScope,
+  LessonPlanToAssignmentDraft,
+  LessonPlanVisibility,
+  RemediationLessonContext,
   SchoolClassSummary,
   TextbookChapterNode,
   TextbookSummary,
   WorkbenchTextbookItem,
 } from "@shared/types";
 import {
+  cloneLessonPlan,
   createLessonPlan,
   deleteLessonPlan,
   fetchClassMistakesAnalyticsApi,
@@ -53,15 +76,33 @@ import {
   upsertTextbookBindingApi,
 } from "@/lib/textbook-chunks-api";
 import {
-  useRegisterAssistantContext,
-  type AssistantContextPatch,
-} from "@/features/agent/GlobalAssistantContext";
+  TEACHER_VIEW_CONTEXT_DEBOUNCE_MS,
+  useTeacherViewAssistantContext,
+  type TeacherViewAssistantContextInput,
+} from "./useTeacherViewAssistantContext";
 import { CustomTextbookWizardDialog } from "@/features/shared/CustomTextbookWizardDialog";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
 import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
+import { formatRemediationAdditionalContext } from "@/lib/remediation-context";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -95,12 +136,15 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { LessonInlineEditor } from "./LessonInlineEditor";
+import { TeacherLessonPacingPanel } from "./TeacherLessonPacingPanel";
 import {
   formatShortDate,
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
 export interface TeacherLessonPrepViewProps {
   classes: SchoolClassSummary[];
@@ -108,9 +152,63 @@ export interface TeacherLessonPrepViewProps {
   onSelectClassId: (classId: string) => void;
   currentUserId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
+  onCreateAssignmentFromPlan?: (draft: LessonPlanToAssignmentDraft) => void;
+  pendingRemediationContext?: RemediationLessonContext | null;
+  onClearPendingRemediationContext?: () => void;
   onRefreshWorkspace?: () => void;
   initialLibraryTab?: "plans" | "textbook" | null;
   onClearInitialLibraryTab?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: (nonce?: number) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: (nonce?: number) => void;
+}
+
+export function buildLessonPlanToAssignmentDraft(input: {
+  activePlanId?: string | null;
+  topic: string;
+  subject: string;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  keyPointsText: string;
+  tierContent: { foundation: string; advanced: string; challenge: string };
+  targetClassId?: string;
+}): LessonPlanToAssignmentDraft {
+  const knowledgePoints = input.keyPointsText
+    .split(/[、,，\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const layers: Array<{ label: string; prompt: string; points: number }> = [
+    { label: "基础层", prompt: input.tierContent.foundation.trim(), points: 30 },
+    { label: "进阶层", prompt: input.tierContent.advanced.trim(), points: 35 },
+    { label: "挑战层", prompt: input.tierContent.challenge.trim(), points: 35 },
+  ];
+  const questions: AssignmentQuestion[] = layers
+    .filter((l) => l.prompt.length > 0)
+    .map((l, idx) => ({
+      id: `q_lp_${idx + 1}`,
+      type: "short-answer",
+      prompt: `【${l.label}】${l.prompt}`,
+      points: l.points,
+    }));
+
+  const safeTopic = input.topic.trim() || "课堂分层练习";
+  return {
+    sourceLessonPlanId: input.activePlanId || undefined,
+    titleZh: `${safeTopic} · 课后分层作业`,
+    titleEn: `${safeTopic} Practice`,
+    descriptionZh:
+      knowledgePoints.length > 0
+        ? `围绕本课重点（${knowledgePoints.join("、")}）布置的分层巩固作业，请按自身层级完成并写出关键推导步骤。`
+        : `围绕《${safeTopic}》教案生成的课后分层巩固作业。`,
+    subject: input.subject.trim() || undefined,
+    textbookId: input.textbookId || null,
+    chapterId: input.chapterId || null,
+    knowledgePoints,
+    questions,
+    layerFilter: "all",
+    targetClassId: input.targetClassId || undefined,
+  };
 }
 
 type TierKey = "general" | "foundation" | "advanced" | "challenge";
@@ -141,42 +239,34 @@ export function hasTextbookPdf(textbook: TextbookSummary | null | undefined): bo
   return Boolean(textbook.pdfUrl?.trim() || textbook.pdfFilename?.trim());
 }
 
-export const LESSON_PREP_CONTEXT_DEBOUNCE_MS = 280;
+export const LESSON_PREP_CONTEXT_DEBOUNCE_MS = TEACHER_VIEW_CONTEXT_DEBOUNCE_MS;
 
-function areLessonPrepAssistantContextsEqual(
-  prev: AssistantContextPatch,
-  next: AssistantContextPatch,
-): boolean {
-  if (prev === next) return true;
-  if (prev.sectionLabel !== next.sectionLabel || prev.contextSummary !== next.contextSummary) {
-    return false;
-  }
-  const prevEntities = prev.entities ?? [];
-  const nextEntities = next.entities ?? [];
-  if (prevEntities.length !== nextEntities.length) return false;
-  for (let i = 0; i < prevEntities.length; i += 1) {
-    if (
-      prevEntities[i].type !== nextEntities[i].type ||
-      prevEntities[i].id !== nextEntities[i].id ||
-      prevEntities[i].label !== nextEntities[i].label
-    ) {
-      return false;
-    }
-  }
-  const prevPrompts = prev.quickPrompts ?? [];
-  const nextPrompts = next.quickPrompts ?? [];
-  if (prevPrompts.length !== nextPrompts.length) return false;
-  for (let i = 0; i < prevPrompts.length; i += 1) {
-    if (prevPrompts[i] !== nextPrompts[i]) return false;
-  }
-  return true;
-}
+const VISIBILITY_META: Record<LessonPlanVisibility, { label: string; shortLabel: string }> = {
+  private: { label: "仅自己可见", shortLabel: "仅自己" },
+  class: { label: "同班协作者共享", shortLabel: "班级共享" },
+  school: { label: "校内教研组共享", shortLabel: "校内教研" },
+};
+
+const PACING_STATUS_META: Record<LessonPlanPacingStatus, string> = {
+  planned: "未开始",
+  ready: "已备课",
+  taught: "已授课",
+};
 
 export function TeacherLessonPrepView({
   classes,
   selectedClassId,
+  currentUserId,
+  onNavigateTab,
+  onCreateAssignmentFromPlan,
+  pendingRemediationContext,
+  onClearPendingRemediationContext,
   initialLibraryTab,
   onClearInitialLibraryTab,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: TeacherLessonPrepViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -235,6 +325,18 @@ export function TeacherLessonPrepView({
       "• 探究抛物线与一次函数交点围成的三角形面积最值问题\n• 尝试用数形结合思想构造生活应用建模题",
   });
   const [selectedTextbookId, setSelectedTextbookId] = useState<string>("");
+  const [visibility, setVisibility] = useState<LessonPlanVisibility>("private");
+  const [scheduledDate, setScheduledDate] = useState<string>("");
+  const [pacingWeek, setPacingWeek] = useState<string>("");
+  const [pacingStatus, setPacingStatus] = useState<LessonPlanPacingStatus>("planned");
+  const [workspaceView, setWorkspaceView] = useState<"editor" | "pacing">("editor");
+  const [libraryScope, setLibraryScope] = useState<LessonPlanScope>("mine");
+  const [sharedPlans, setSharedPlans] = useState<LessonPlanItem[]>([]);
+  const [loadingSharedPlans, setLoadingSharedPlans] = useState(false);
+  const [viewingSharedPlan, setViewingSharedPlan] = useState<LessonPlanItem | null>(null);
+  const [cloningPlanId, setCloningPlanId] = useState<string | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<"docx" | "pptx" | null>(null);
+  const [exportingCardKey, setExportingCardKey] = useState<string | null>(null);
   const [metaOpen, setMetaOpen] = useState(true);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryTab, setLibraryTab] = useState<"plans" | "textbook">("plans");
@@ -251,6 +353,14 @@ export function TeacherLessonPrepView({
   const [selectedChapterId, setSelectedChapterId] = useState<string>("");
   const [chapterChunks, setChapterChunks] = useState<DocumentChunkItem[]>([]);
   const [loadingChapterChunks, setLoadingChapterChunks] = useState(false);
+  const [focusedTextbookPage, setFocusedTextbookPage] = useState<number | null>(null);
+  const pendingTextbookFocusRef = useRef<{
+    textbookId?: string;
+    chapterId?: string;
+    pageNumber?: number;
+  } | null>(null);
+  const consumedPrefillNonceRef = useRef<number>(0);
+  const consumedFocusNonceRef = useRef<number>(0);
   const chapterDetailCacheRef = useRef<Map<string, TextbookChapterNode[]>>(new Map());
   const textbookDocIdCacheRef = useRef<Map<string, string | null>>(new Map());
 
@@ -258,45 +368,98 @@ export function TeacherLessonPrepView({
   const [generatingAI, setGeneratingAI] = useState(false);
   const [printTimestamp, setPrintTimestamp] = useState("");
   const [isPrintMounted, setIsPrintMounted] = useState(false);
+  const [remediationNotes, setRemediationNotes] = useState("");
+  const [remediationSourceLabel, setRemediationSourceLabel] = useState("");
+  const [pendingOverwriteRemediation, setPendingOverwriteRemediation] =
+    useState<RemediationLessonContext | null>(null);
+  const hasUserEditedRef = useRef(false);
 
-  const lessonPrepAssistantContext = useMemo<AssistantContextPatch>(
+  const applyRemediationContext = useCallback(
+    (ctx: RemediationLessonContext) => {
+      setActivePlanIdSync(null);
+      if (ctx.topic?.trim()) {
+        setTopic(ctx.topic.trim());
+      }
+      if (ctx.subject?.trim()) {
+        setSubject(ctx.subject.trim());
+      }
+      if (ctx.knowledgePoints && ctx.knowledgePoints.length > 0) {
+        setKeyPointsText(ctx.knowledgePoints.join("、"));
+      }
+      if (ctx.textbookId !== undefined) {
+        setSelectedTextbookId(ctx.textbookId || "");
+      }
+      if (ctx.chapterId !== undefined) {
+        setSelectedChapterId(ctx.chapterId || "");
+      }
+      const formatted = formatRemediationAdditionalContext(ctx, "zh-CN");
+      setRemediationNotes(formatted);
+      setRemediationSourceLabel(ctx.sourceLabel || ctx.topic || "学情补救上下文");
+      hasUserEditedRef.current = false;
+      toast.success(`已注入补救备课上下文：《${ctx.topic}》`);
+    },
+    [setActivePlanIdSync],
+  );
+
+  useEffect(() => {
+    if (!pendingRemediationContext) return;
+    if (hasUserEditedRef.current) {
+      setPendingOverwriteRemediation(pendingRemediationContext);
+    } else {
+      applyRemediationContext(pendingRemediationContext);
+    }
+    onClearPendingRemediationContext?.();
+  }, [applyRemediationContext, onClearPendingRemediationContext, pendingRemediationContext]);
+
+  const handleConvertPlanToAssignment = useCallback(() => {
+    const draft = buildLessonPlanToAssignmentDraft({
+      activePlanId,
+      topic,
+      subject,
+      textbookId: selectedTextbookId || null,
+      chapterId: selectedChapterId || null,
+      keyPointsText,
+      tierContent,
+      targetClassId: activeClass?.id,
+    });
+    if (onCreateAssignmentFromPlan) {
+      onCreateAssignmentFromPlan(draft);
+      toast.success("已携带教材章节与分层练习跳转至作业布置草稿");
+    } else {
+      onNavigateTab?.("assignments");
+    }
+  }, [
+    activeClass?.id,
+    activePlanId,
+    keyPointsText,
+    onCreateAssignmentFromPlan,
+    onNavigateTab,
+    selectedChapterId,
+    selectedTextbookId,
+    subject,
+    tierContent,
+    topic,
+  ]);
+
+  const lessonPrepAssistantInput = useMemo<TeacherViewAssistantContextInput>(
     () => ({
-      sectionLabel: "活页备课",
-      entities: [
-        ...(activeClass
-          ? [{ type: "class" as const, id: activeClass.id, label: activeClass.className }]
-          : []),
-        ...(activePlanId
-          ? [{ type: "lesson_plan" as const, id: activePlanId, label: topic || "当前教案" }]
-          : []),
-      ],
-      contextSummary: `正在备课：《${topic}》（${subject} · ${duration} 分钟）`,
-      quickPrompts: [
-        `帮我为《${topic}》设计 3 道由浅入深的随堂检测题`,
-        "把这份教案改写成 1 份简洁的课堂板书提纲",
-      ],
+      view: "lesson-prep",
+      activeClass: activeClass
+        ? {
+            id: activeClass.id,
+            className: activeClass.className,
+            subject: activeClass.subject,
+            studentCount: activeClass.studentCount,
+          }
+        : null,
+      activePlanId,
+      topic,
+      subject,
+      duration,
     }),
     [activeClass, activePlanId, duration, subject, topic],
   );
-
-  const [debouncedAssistantContext, setDebouncedAssistantContext] =
-    useState<AssistantContextPatch>(() => lessonPrepAssistantContext);
-
-  useEffect(() => {
-    if (areLessonPrepAssistantContextsEqual(debouncedAssistantContext, lessonPrepAssistantContext)) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      setDebouncedAssistantContext((prev) =>
-        areLessonPrepAssistantContextsEqual(prev, lessonPrepAssistantContext)
-          ? prev
-          : lessonPrepAssistantContext,
-      );
-    }, LESSON_PREP_CONTEXT_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [debouncedAssistantContext, lessonPrepAssistantContext]);
-
-  useRegisterAssistantContext(debouncedAssistantContext, "view");
+  useTeacherViewAssistantContext(lessonPrepAssistantInput, LESSON_PREP_CONTEXT_DEBOUNCE_MS);
 
   const loadData = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -316,6 +479,11 @@ export function TeacherLessonPrepView({
         setTopic(first.topic);
         setSubject(first.subject || activeClass?.subject || "数学");
         setDuration(String(first.durationMinutes || 45));
+        setVisibility(first.visibility ?? "private");
+        setScheduledDate(first.scheduledDate ?? "");
+        setPacingWeek(first.pacingWeek ? String(first.pacingWeek) : "");
+        setPacingStatus(first.pacingStatus ?? "planned");
+        setViewingSharedPlan(null);
         if (first.objectives?.length) setObjectivesText(first.objectives.join("\n"));
         if (first.keyPoints?.length) setKeyPointsText(first.keyPoints.join("、"));
         setTierContent((prev) => ({
@@ -364,11 +532,180 @@ export function TeacherLessonPrepView({
     };
   }, []);
 
+  // 消费教案预填草稿
+  useEffect(() => {
+    if (
+      !pendingAgentPrefill ||
+      pendingAgentPrefill.formKey !== "lesson_plan" ||
+      consumedPrefillNonceRef.current === pendingAgentPrefill.nonce
+    ) {
+      return;
+    }
+    consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+    const draft = pendingAgentPrefill.draftParams ?? {};
+    setWorkspaceView("editor");
+    setMetaOpen(true);
+    setActivePlanIdSync(null);
+    setViewingSharedPlan(null);
+    if (typeof draft.topic === "string" && draft.topic.trim()) {
+      setTopic(draft.topic.trim());
+    } else if (typeof draft.title === "string" && draft.title.trim()) {
+      setTopic(draft.title.trim());
+    }
+    if (typeof draft.subject === "string" && draft.subject.trim()) {
+      setSubject(draft.subject.trim());
+    }
+    const rawDuration = draft.durationMinutes ?? draft.duration;
+    if (typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0) {
+      setDuration(String(Math.floor(rawDuration)));
+    } else if (typeof rawDuration === "string" && rawDuration.trim()) {
+      setDuration(rawDuration.trim());
+    }
+    if (Array.isArray(draft.objectives)) {
+      const lines = draft.objectives
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim());
+      if (lines.length > 0) setObjectivesText(lines.join("\n"));
+    } else if (typeof draft.objectives === "string" && draft.objectives.trim()) {
+      setObjectivesText(draft.objectives.trim());
+    }
+    if (Array.isArray(draft.keyPoints)) {
+      const pts = draft.keyPoints
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim());
+      if (pts.length > 0) setKeyPointsText(pts.join("、"));
+    } else if (typeof draft.keyPoints === "string" && draft.keyPoints.trim()) {
+      setKeyPointsText(draft.keyPoints.trim());
+    }
+    const generalNotes =
+      (typeof draft.notes === "string" && draft.notes.trim()) ||
+      (typeof draft.content === "string" && draft.content.trim()) ||
+      (Array.isArray(draft.teachingFlow)
+        ? draft.teachingFlow
+            .map((step) => {
+              if (!step || typeof step !== "object") return "";
+              const s = step as Record<string, unknown>;
+              const phase = typeof s.phase === "string" ? s.phase : "课堂环节";
+              const mins = typeof s.durationMinutes === "number" ? `${s.durationMinutes}min` : "";
+              const act = typeof s.activity === "string" ? s.activity : "";
+              return act ? `【${phase}${mins ? ` ${mins}` : ""}】${act}` : "";
+            })
+            .filter(Boolean)
+            .join("\n")
+        : "");
+    if (generalNotes) {
+      setTierContent((prev) => ({ ...prev, general: generalNotes }));
+    }
+    if (
+      draft.visibility === "private" ||
+      draft.visibility === "class" ||
+      draft.visibility === "school"
+    ) {
+      setVisibility(draft.visibility);
+    }
+    if (typeof draft.scheduledDate === "string" && draft.scheduledDate.trim()) {
+      setScheduledDate(draft.scheduledDate.trim());
+    }
+    if (typeof draft.pacingWeek === "number" && Number.isFinite(draft.pacingWeek)) {
+      setPacingWeek(String(draft.pacingWeek));
+    } else if (typeof draft.pacingWeek === "string" && draft.pacingWeek.trim()) {
+      setPacingWeek(draft.pacingWeek.trim());
+    }
+    if (typeof draft.textbookId === "string" && draft.textbookId.trim()) {
+      setSelectedTextbookId(draft.textbookId.trim());
+    }
+    hasUserEditedRef.current = true;
+    onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+  }, [onClearPendingPrefill, pendingAgentPrefill, setActivePlanIdSync]);
+
+  // 消费教材/章节/页码深链聚焦
+  useEffect(() => {
+    if (
+      !pendingEntityFocus ||
+      consumedFocusNonceRef.current === pendingEntityFocus.nonce
+    ) {
+      return;
+    }
+    const hasTextbookTarget = Boolean(
+      pendingEntityFocus.textbookId ||
+        pendingEntityFocus.chapterId ||
+        pendingEntityFocus.pageNumber,
+    );
+    if (!hasTextbookTarget) {
+      if (pendingEntityFocus.subtab === "pacing") {
+        consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+        setWorkspaceView("pacing");
+        onClearEntityFocus?.(pendingEntityFocus.nonce);
+      }
+      return;
+    }
+    consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    pendingTextbookFocusRef.current = {
+      textbookId: pendingEntityFocus.textbookId,
+      chapterId: pendingEntityFocus.chapterId,
+      pageNumber: pendingEntityFocus.pageNumber,
+    };
+    if (pendingEntityFocus.textbookId) {
+      setSelectedTextbookId(pendingEntityFocus.textbookId);
+    }
+    if (pendingEntityFocus.chapterId) {
+      setSelectedChapterId(pendingEntityFocus.chapterId);
+    }
+    if (pendingEntityFocus.pageNumber) {
+      setFocusedTextbookPage(pendingEntityFocus.pageNumber);
+    }
+    setLibraryTab("textbook");
+    setLibraryOpen(true);
+    onClearEntityFocus?.(pendingEntityFocus.nonce);
+  }, [onClearEntityFocus, pendingEntityFocus]);
+
+  useAgentWorkspaceRefresh(["lesson_plans", "mistakes"], () => {
+    void loadData();
+  });
+
+  // 仅当打开教案库且切换至「班级共享」或「校内教研库」时按需加载共享教案
+  useEffect(() => {
+    if (!libraryOpen || libraryTab !== "plans" || libraryScope === "mine") return;
+    const controller = new AbortController();
+    setLoadingSharedPlans(true);
+    void listLessonPlans(
+      libraryScope === "class" ? activeClass?.id : undefined,
+      controller.signal,
+      libraryScope,
+    )
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setSharedPlans(res.lessonPlans ?? []);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setSharedPlans([]);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoadingSharedPlans(false);
+        }
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [activeClass?.id, libraryOpen, libraryScope, libraryTab]);
+
   const selectLessonPlan = (plan: LessonPlanItem) => {
+    const isOtherTeacherPlan = Boolean(
+      currentUserId && plan.teacherUserId && plan.teacherUserId !== currentUserId,
+    );
     setActivePlanIdSync(plan.id);
+    setViewingSharedPlan(isOtherTeacherPlan ? plan : null);
     setTopic(plan.topic);
     setSubject(plan.subject || "数学");
     setDuration(String(plan.durationMinutes || 45));
+    setVisibility(plan.visibility ?? "private");
+    setScheduledDate(plan.scheduledDate ?? "");
+    setPacingWeek(plan.pacingWeek ? String(plan.pacingWeek) : "");
+    setPacingStatus(plan.pacingStatus ?? "planned");
     setObjectivesText((plan.objectives ?? []).join("\n"));
     setKeyPointsText((plan.keyPoints ?? []).join("、"));
     setTierContent((prev) => ({
@@ -392,18 +729,50 @@ export function TeacherLessonPrepView({
         prev.challenge,
     }));
     setSelectedTextbookId(plan.textbookId || "");
+    setSelectedChapterId(plan.chapterId || "");
+    setWorkspaceView("editor");
+    hasUserEditedRef.current = false;
     setLibraryOpen(false);
-    toast.success(`已载入教案《${plan.topic}》`);
+    toast.success(
+      isOtherTeacherPlan
+        ? `已只读预览共享教案《${plan.topic}》，点击「克隆到我的教案」即可二次编辑`
+        : `已载入教案《${plan.topic}》`,
+    );
+  };
+
+  const handleClonePlan = async (plan: LessonPlanItem) => {
+    if (!guardWrite("克隆共享教案到我的备课室")) return;
+    setCloningPlanId(plan.id);
+    try {
+      const res = await cloneLessonPlan(plan.id, {
+        classId: activeClass?.id ?? null,
+      });
+      const cloned = res.lessonPlan;
+      setPlans((prev) => [cloned, ...prev.filter((item) => item.id !== cloned.id)]);
+      setLibraryScope("mine");
+      setViewingSharedPlan(null);
+      selectLessonPlan(cloned);
+      toast.success(`已克隆《${plan.topic}》到我的教案，可自由编辑`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "克隆教案失败");
+    } finally {
+      setCloningPlanId(null);
+    }
   };
 
   const handleSavePlan = async () => {
     if (!guardWrite("保存活页教案")) return;
+    if (viewingSharedPlan) {
+      toast.error("他人共享教案为只读预览，请先点击「克隆到我的教案」后再编辑保存");
+      return;
+    }
     if (!topic.trim()) {
       toast.error("请先填写课题名称");
       return;
     }
     setSaving(true);
     try {
+      const parsedWeek = pacingWeek.trim() ? Number(pacingWeek) : null;
       const payload = {
         classId: activeClass?.id ?? null,
         stage: activeClass?.stage ?? ("middle" as const),
@@ -434,16 +803,26 @@ export function TeacherLessonPrepView({
         ],
         notes: tierContent.general,
         textbookId: selectedTextbookId || null,
+        chapterId: selectedChapterId || null,
+        visibility,
+        scheduledDate: scheduledDate.trim() || "",
+        pacingWeek:
+          parsedWeek !== null && Number.isFinite(parsedWeek) && parsedWeek >= 1 && parsedWeek <= 52
+            ? parsedWeek
+            : 0,
+        pacingStatus,
       };
 
       if (activePlanId) {
         const res = await updateLessonPlan(activePlanId, payload);
         setPlans((prev) => prev.map((p) => (p.id === activePlanId ? res.lessonPlan : p)));
+        hasUserEditedRef.current = false;
         toast.success("已更新活页教案");
       } else {
         const res = await createLessonPlan(payload);
         setActivePlanIdSync(res.lessonPlan.id);
         setPlans((prev) => [res.lessonPlan, ...prev]);
+        hasUserEditedRef.current = false;
         toast.success("已新建并保存活页教案");
       }
     } catch (err) {
@@ -469,6 +848,8 @@ export function TeacherLessonPrepView({
         topic: topic.trim(),
         durationMinutes: Math.max(15, Number(duration) || 45),
         textbookId: selectedTextbookId || null,
+        chapterId: selectedChapterId || null,
+        ...(remediationNotes.trim() ? { additionalContext: remediationNotes.trim() } : {}),
       });
       const plan = res.draft;
       setObjectivesText((plan.objectives ?? []).join("\n"));
@@ -518,6 +899,156 @@ export function TeacherLessonPrepView({
     a.click();
     URL.revokeObjectURL(url);
     toast.success("已导出 Markdown 活页教案");
+  };
+
+  const buildCurrentExportSource = (): LessonPlanExportSource => {
+    const parsedWeek = pacingWeek.trim() ? Number(pacingWeek) : null;
+    const parsedObjectives = objectivesText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedKeyPoints = keyPointsText
+      .split(/[、,，\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedDifficultPoints =
+      weakPoints.length > 0
+        ? weakPoints.slice(0, 3).map((k) => k.knowledgePoint)
+        : (activePlan?.difficultPoints ?? []);
+    const useSavedFlow =
+      Boolean(activePlan?.teachingFlow && activePlan.teachingFlow.length > 1) &&
+      tierContent.general.trim() === (activePlan?.notes ?? "").trim();
+
+    return {
+      topic: topic.trim() || "未命名教案",
+      subject: subject.trim() || activeClass?.subject || "数学",
+      gradeLevel: activeClass?.gradeLevel ?? activePlan?.gradeLevel ?? 9,
+      className: activeClass?.className ?? "",
+      durationMinutes: Math.max(15, Number(duration) || 45),
+      scheduledDate: scheduledDate.trim() || null,
+      pacingWeek:
+        parsedWeek !== null && Number.isFinite(parsedWeek) && parsedWeek >= 1 && parsedWeek <= 52
+          ? parsedWeek
+          : null,
+      pacingStatus,
+      teacherName: viewingSharedPlan?.teacherName || activePlan?.teacherName || "",
+      objectives: parsedObjectives,
+      keyPoints: parsedKeyPoints,
+      difficultPoints: parsedDifficultPoints,
+      teachingFlow: useSavedFlow
+        ? (activePlan?.teachingFlow ?? [])
+        : [
+            {
+              phase: "主课堂教学推进",
+              durationMinutes: Math.max(15, Number(duration) || 45),
+              activity: tierContent.general,
+            },
+          ],
+      differentiatedExercises: [
+        { level: "foundation", prompt: tierContent.foundation, hint: "夯实核心概念" },
+        { level: "standard", prompt: tierContent.advanced, hint: "完成变式迁移" },
+        { level: "challenge", prompt: tierContent.challenge, hint: "综合思维拓展" },
+      ],
+      layeredPlan: {
+        basic: tierContent.foundation.trim()
+          ? { objectives: [], teachingFlowNotes: tierContent.foundation.trim() }
+          : null,
+        standard: tierContent.advanced.trim()
+          ? { objectives: [], teachingFlowNotes: tierContent.advanced.trim() }
+          : null,
+        challenge: tierContent.challenge.trim()
+          ? { objectives: [], teachingFlowNotes: tierContent.challenge.trim() }
+          : null,
+      },
+      notes: tierContent.general,
+    };
+  };
+
+  const handleExportWord = async (plan?: LessonPlanItem) => {
+    const key = plan ? `${plan.id}:docx` : null;
+    if (key) {
+      setExportingCardKey(key);
+    } else {
+      setExportingFormat("docx");
+    }
+    try {
+      const source = plan
+        ? lessonPlanItemToExportSource(plan, activeClass?.className)
+        : buildCurrentExportSource();
+      await downloadLessonPlanDocx(source);
+      toast.success(`已导出 Word 教案《${source.topic}.docx》`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "导出 Word 教案失败");
+    } finally {
+      if (key) {
+        setExportingCardKey(null);
+      } else {
+        setExportingFormat(null);
+      }
+    }
+  };
+
+  const handleExportPpt = async (plan?: LessonPlanItem) => {
+    const key = plan ? `${plan.id}:pptx` : null;
+    if (key) {
+      setExportingCardKey(key);
+    } else {
+      setExportingFormat("pptx");
+    }
+    try {
+      const source = plan
+        ? lessonPlanItemToExportSource(plan, activeClass?.className)
+        : buildCurrentExportSource();
+      await downloadLessonPlanPptx(source);
+      toast.success(`已导出 PPT 课件大纲《${source.topic}.pptx》`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "导出 PPT 课件失败");
+    } finally {
+      if (key) {
+        setExportingCardKey(null);
+      } else {
+        setExportingFormat(null);
+      }
+    }
+  };
+
+  const handlePrepFromPacingChapter = (
+    chapter: LessonPlanPacingChapterItem,
+    textbook: TextbookSummary | null,
+  ) => {
+    setActivePlanIdSync(null);
+    setViewingSharedPlan(null);
+    setTopic(`${chapter.code ? `${chapter.code} ` : ""}${chapter.titleZh}`);
+    if (textbook) {
+      setSelectedTextbookId(textbook.id);
+      if (textbook.subjectZh) setSubject(textbook.subjectZh);
+    }
+    setSelectedChapterId(chapter.chapterId);
+    setScheduledDate(chapter.scheduledDate ?? "");
+    setPacingWeek(chapter.pacingWeek ? String(chapter.pacingWeek) : "");
+    setPacingStatus(chapter.pacingStatus ?? "planned");
+    setWorkspaceView("editor");
+    toast.success(`已切换至《${chapter.titleZh}》备课画布`);
+  };
+
+  const handleOpenPlanFromPacing = (planId: string) => {
+    const found = plans.find((p) => p.id === planId) ?? sharedPlans.find((p) => p.id === planId);
+    if (found) {
+      selectLessonPlan(found);
+      return;
+    }
+    void listLessonPlans(activeClass?.id, undefined, "all")
+      .then((res) => {
+        const match = (res.lessonPlans ?? []).find((p) => p.id === planId);
+        if (match) {
+          selectLessonPlan(match);
+        } else {
+          setWorkspaceView("editor");
+        }
+      })
+      .catch(() => {
+        setWorkspaceView("editor");
+      });
   };
 
   const handleDeletePlan = async (planId: string) => {
@@ -757,12 +1288,39 @@ export function TeacherLessonPrepView({
     if (!selectedTextbookId) {
       setSelectedTextbookId(targetId);
     }
+    const resolvePreferredChapterId = (flat: TextbookChapterNode[], prevId: string): string => {
+      const pendingFocus = pendingTextbookFocusRef.current;
+      if (pendingFocus && (!pendingFocus.textbookId || pendingFocus.textbookId === targetId)) {
+        if (pendingFocus.chapterId && flat.some((c) => c.id === pendingFocus.chapterId)) {
+          pendingTextbookFocusRef.current = null;
+          return pendingFocus.chapterId;
+        }
+        if (typeof pendingFocus.pageNumber === "number" && pendingFocus.pageNumber > 0) {
+          const targetPage = pendingFocus.pageNumber;
+          const byPage =
+            flat.find(
+              (c) =>
+                typeof c.startPage === "number" &&
+                targetPage >= c.startPage &&
+                targetPage <= (c.endPage ?? c.startPage + 8),
+            ) ?? flat.find((c) => typeof c.startPage === "number" && c.startPage <= targetPage);
+          if (byPage) {
+            pendingTextbookFocusRef.current = null;
+            return byPage.id;
+          }
+        }
+        pendingTextbookFocusRef.current = null;
+      }
+      if (flat.some((c) => c.id === prevId)) return prevId;
+      const preferred = flat.find((c) => c.nodeType === "section") ?? flat[0];
+      return preferred?.id ?? "";
+    };
+
     const cached = chapterDetailCacheRef.current.get(targetId);
     if (cached) {
       setChapters(cached);
       const flat = flattenTextbookChapters(cached);
-      const preferred = flat.find((c) => c.nodeType === "section") ?? flat[0];
-      setSelectedChapterId((prev) => (flat.some((c) => c.id === prev) ? prev : (preferred?.id ?? "")));
+      setSelectedChapterId((prev) => resolvePreferredChapterId(flat, prev));
       return;
     }
     let cancelled = false;
@@ -774,8 +1332,7 @@ export function TeacherLessonPrepView({
         chapterDetailCacheRef.current.set(targetId, tree);
         setChapters(tree);
         const flat = flattenTextbookChapters(tree);
-        const preferred = flat.find((c) => c.nodeType === "section") ?? flat[0];
-        setSelectedChapterId(preferred?.id ?? "");
+        setSelectedChapterId((prev) => resolvePreferredChapterId(flat, prev));
       })
       .catch(() => {
         if (!cancelled) {
@@ -830,8 +1387,16 @@ export function TeacherLessonPrepView({
           if (active) setChapterChunks([]);
           return;
         }
-        const pageStart = activeChapter.startPage ?? 1;
-        const pageEnd = activeChapter.endPage ?? pageStart + 3;
+        const baseStart = activeChapter.startPage ?? 1;
+        const baseEnd = activeChapter.endPage ?? baseStart + 3;
+        const pageStart =
+          focusedTextbookPage && focusedTextbookPage > 0
+            ? Math.min(baseStart, focusedTextbookPage)
+            : baseStart;
+        const pageEnd =
+          focusedTextbookPage && focusedTextbookPage > 0
+            ? Math.max(baseEnd, focusedTextbookPage)
+            : baseEnd;
         const res = await fetchDocumentChunksApi(
           docId,
           { pageStart, pageEnd, limit: 12 },
@@ -853,7 +1418,7 @@ export function TeacherLessonPrepView({
       active = false;
       controller.abort();
     };
-  }, [activeChapter, activeTextbook, libraryOpen, libraryTab]);
+  }, [activeChapter, activeTextbook, focusedTextbookPage, libraryOpen, libraryTab]);
 
   const handleOpenTextbookReader = (textbookId?: string) => {
     if (textbookId) {
@@ -930,7 +1495,34 @@ export function TeacherLessonPrepView({
   return (
     <div className="flex flex-col gap-6">
       <div className="print-hidden flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="flex items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/40 p-1"
+          data-testid="lesson-prep-subview-switcher"
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant={workspaceView === "editor" ? "secondary" : "ghost"}
+            data-testid="lesson-prep-subview-editor"
+            onClick={() => setWorkspaceView("editor")}
+          >
+            <FileText className="size-3.5" />
+            <span>教案编辑与共享库</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={workspaceView === "pacing" ? "secondary" : "ghost"}
+            data-testid="lesson-prep-subview-pacing"
+            onClick={() => setWorkspaceView("pacing")}
+          >
+            <Calendar className="size-3.5" />
+            <span>教学进度表</span>
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
           type="button"
           size="sm"
@@ -947,42 +1539,161 @@ export function TeacherLessonPrepView({
         <Button
           type="button"
           size="sm"
-          variant="outline"
-          data-testid="lesson-prep-upload-textbook-btn"
-          onClick={() => setCustomWizardOpen(true)}
+          variant="secondary"
+          data-testid="lesson-prep-to-assignment-btn"
+          onClick={handleConvertPlanToAssignment}
         >
-          <BookPlus className="size-4" />
-          <span>上传校本 PDF</span>
+          <ClipboardCheck className="size-4" />
+          <span>一键转为结构化作业</span>
         </Button>
         <Button
           type="button"
           size="sm"
-          variant="outline"
-          data-testid="lesson-prep-recycle-bin-btn"
-          onClick={() => setRecycleBinOpen(true)}
+          disabled={saving || Boolean(viewingSharedPlan)}
+          onClick={() => void handleSavePlan()}
         >
-          <Trash2 className="size-4" />
-          <span>教案回收站</span>
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={handleExportMarkdown}>
-          <Download className="size-4" />
-          <span>导出教案</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="lesson-prep-print-btn"
-          onClick={handlePrintLessonPlan}
-        >
-          <Printer className="size-4" />
-          <span>打印讲义 / PDF</span>
-        </Button>
-        <Button type="button" size="sm" disabled={saving} onClick={() => void handleSavePlan()}>
           <Save className="size-4" />
           <span>{saving ? "保存中..." : "保存活页"}</span>
         </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="lesson-prep-more-menu-btn"
+              aria-label="更多备课操作"
+            >
+              <MoreHorizontal className="size-4" />
+              <span>更多</span>
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              disabled={exportingFormat !== null}
+              data-testid="lesson-prep-menu-export-word"
+              onClick={() => void handleExportWord()}
+            >
+              <FileText className="size-4" />
+              <span>{exportingFormat === "docx" ? "正在生成 Word..." : "导出 Word (.docx)"}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={exportingFormat !== null}
+              data-testid="lesson-prep-menu-export-ppt"
+              onClick={() => void handleExportPpt()}
+            >
+              <Presentation className="size-4" />
+              <span>{exportingFormat === "pptx" ? "正在生成 PPT..." : "导出 PPT (.pptx)"}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={handleExportMarkdown}>
+              <Download className="size-4" />
+              <span>导出 Markdown (.md)</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              data-testid="lesson-prep-print-btn"
+              onClick={handlePrintLessonPlan}
+            >
+              <Printer className="size-4" />
+              <span>打印讲义 / PDF</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              data-testid="lesson-prep-recycle-bin-btn"
+              onClick={() => setRecycleBinOpen(true)}
+            >
+              <Trash2 className="size-4" />
+              <span>教案回收站</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        </div>
       </div>
+
+      {remediationNotes.trim().length > 0 ? (
+        <Paper
+          stock="slip"
+          edge="cut"
+          tilt={false}
+          seed="lesson-prep-remediation-banner"
+          data-testid="lesson-prep-remediation-context"
+          className="space-y-2 border border-marker/40 bg-marker/10 p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="size-4 text-ink-you" />
+              <span className="font-hand text-sm font-bold text-ink">
+                已注入学情补救备课上下文：{remediationSourceLabel}
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2 text-xs text-ink-muted"
+              onClick={() => {
+                setRemediationNotes("");
+                setRemediationSourceLabel("");
+              }}
+            >
+              <X className="size-3.5" />
+              <span>清除上下文</span>
+            </Button>
+          </div>
+          <Textarea
+            rows={4}
+            value={remediationNotes}
+            onChange={(e) => setRemediationNotes(e.target.value)}
+            data-testid="lesson-prep-remediation-notes-input"
+            className="bg-paper/80 text-xs leading-relaxed"
+            placeholder="AI 备课补充上下文（将随「AI 生成教案」一并提交，保留完整题干与干扰项错因）"
+          />
+        </Paper>
+      ) : null}
+
+      {workspaceView === "pacing" ? (
+        <TeacherLessonPacingPanel
+          activeClass={activeClass}
+          availableTextbooks={availableTextbooks}
+          selectedTextbookId={selectedTextbookId}
+          onSelectTextbookId={setSelectedTextbookId}
+          guardWrite={guardWrite}
+          onPrepChapter={handlePrepFromPacingChapter}
+          onOpenExistingPlan={handleOpenPlanFromPacing}
+        />
+      ) : (
+      <>
+      {viewingSharedPlan ? (
+        <Paper
+          stock="slip"
+          edge="cut"
+          tilt={false}
+          seed="lesson-shared-readonly-banner"
+          data-testid="lesson-shared-readonly-banner"
+          className="flex flex-wrap items-center justify-between gap-3 border border-line-soft bg-paper-shade/50 p-3.5"
+        >
+          <div className="flex flex-wrap items-center gap-2 text-xs text-ink">
+            <Share2 className="size-4 text-ink-you" />
+            <span className="font-bold">正在只读预览教研共享教案</span>
+            {viewingSharedPlan.teacherName ? (
+              <Badge variant="outline">原作者：{viewingSharedPlan.teacherName}</Badge>
+            ) : null}
+            <Badge variant="secondary">
+              {VISIBILITY_META[viewingSharedPlan.visibility ?? "school"].label}
+            </Badge>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            disabled={cloningPlanId === viewingSharedPlan.id}
+            data-testid="lesson-shared-banner-clone-btn"
+            onClick={() => void handleClonePlan(viewingSharedPlan)}
+          >
+            <Copy className="size-3.5" />
+            <span>
+              {cloningPlanId === viewingSharedPlan.id ? "克隆中..." : "克隆到我的教案"}
+            </span>
+          </Button>
+        </Paper>
+      ) : null}
 
       {/* 主画布：左 8 栏 3 孔活页教案纸 + 右 4 栏暖黄学情依据便签 */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -995,14 +1706,14 @@ export function TeacherLessonPrepView({
             seed="lesson-prep-notebook"
             className="w-full"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="text-xs text-ink-muted">AI 活页备课工作室 · 三孔教案纸</p>
-                <NotebookTitle className="font-hand text-2xl font-bold text-ink">
+                <NotebookTitle className="font-hand text-xl font-bold leading-snug text-ink sm:text-2xl">
                   {topic || "未命名教案"}
                 </NotebookTitle>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   size="sm"
@@ -1044,7 +1755,10 @@ export function TeacherLessonPrepView({
                   <Input
                     id="lp-topic"
                     value={topic}
-                    onChange={(e) => setTopic(e.target.value)}
+                    onChange={(e) => {
+                      hasUserEditedRef.current = true;
+                      setTopic(e.target.value);
+                    }}
                     placeholder="输入本节课课题..."
                     className="mt-1"
                   />
@@ -1086,6 +1800,73 @@ export function TeacherLessonPrepView({
                     onChange={(e) => setKeyPointsText(e.target.value)}
                     className="mt-1"
                   />
+                </div>
+                <div className="sm:col-span-5">
+                  <Label className="text-xs">教研共享范围</Label>
+                  <div
+                    className="mt-1 flex items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/40 p-1"
+                    data-testid="lesson-visibility-select"
+                  >
+                    {(["private", "class", "school"] as LessonPlanVisibility[]).map((vis) => (
+                      <Button
+                        key={vis}
+                        type="button"
+                        size="sm"
+                        variant={visibility === vis ? "secondary" : "ghost"}
+                        disabled={Boolean(viewingSharedPlan)}
+                        className="h-7 flex-1 px-2 text-xs"
+                        onClick={() => setVisibility(vis)}
+                      >
+                        {VISIBILITY_META[vis].shortLabel}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+                <div className="sm:col-span-3">
+                  <Label htmlFor="lp-scheduled-date" className="text-xs">计划授课日期</Label>
+                  <Input
+                    id="lp-scheduled-date"
+                    type="date"
+                    value={scheduledDate}
+                    disabled={Boolean(viewingSharedPlan)}
+                    onChange={(e) => setScheduledDate(e.target.value)}
+                    className="mt-1 tabular-nums"
+                  />
+                </div>
+                <div className="sm:col-span-1">
+                  <Label htmlFor="lp-pacing-week" className="text-xs">周次</Label>
+                  <Input
+                    id="lp-pacing-week"
+                    type="number"
+                    min={1}
+                    max={52}
+                    placeholder="3"
+                    value={pacingWeek}
+                    disabled={Boolean(viewingSharedPlan)}
+                    onChange={(e) => setPacingWeek(e.target.value)}
+                    className="mt-1 px-2 tabular-nums"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <Label className="text-xs">授课进度状态</Label>
+                  <div
+                    className="mt-1 flex items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/40 p-1"
+                    data-testid="lesson-pacing-status-select"
+                  >
+                    {(["planned", "ready", "taught"] as LessonPlanPacingStatus[]).map((st) => (
+                      <Button
+                        key={st}
+                        type="button"
+                        size="sm"
+                        variant={pacingStatus === st ? "secondary" : "ghost"}
+                        disabled={Boolean(viewingSharedPlan)}
+                        className="h-7 flex-1 px-1.5 text-xs"
+                        onClick={() => setPacingStatus(st)}
+                      >
+                        {PACING_STATUS_META[st]}
+                      </Button>
+                    ))}
+                  </div>
                 </div>
               </CollapsibleContent>
             </Collapsible>
@@ -1134,6 +1915,51 @@ export function TeacherLessonPrepView({
                   </TabsContent>
                 ))}
               </Tabs>
+            </div>
+
+            <Separator className="my-4" />
+
+            {/* 编辑器底部导出工具栏：Word / PPT / Markdown / 打印 */}
+            <div
+              className="flex flex-wrap items-center justify-between gap-2"
+              data-testid="lesson-prep-export-toolbar"
+            >
+              <span className="text-xs text-ink-muted">
+                一键交付教案与课件（支持 Microsoft Office 与 WPS 打开）
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={exportingFormat !== null}
+                  data-testid="lesson-prep-export-word-btn"
+                  onClick={() => void handleExportWord()}
+                >
+                  <FileText className="size-3.5" />
+                  <span>{exportingFormat === "docx" ? "生成 Word 中..." : "导出 Word (.docx)"}</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={exportingFormat !== null}
+                  data-testid="lesson-prep-export-ppt-btn"
+                  onClick={() => void handleExportPpt()}
+                >
+                  <Presentation className="size-3.5" />
+                  <span>{exportingFormat === "pptx" ? "生成 PPT 中..." : "导出 PPT (.pptx)"}</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={handleExportMarkdown}
+                >
+                  <Download className="size-3.5" />
+                  <span>Markdown</span>
+                </Button>
+              </div>
             </div>
           </Notebook>
         </div>
@@ -1249,6 +2075,8 @@ export function TeacherLessonPrepView({
           </Paper>
         </div>
       </div>
+      </>
+      )}
 
       {/* 历史教案库与关联教材章节阅读 Sheet */}
       <PrintableWorksheetDialog
@@ -1296,66 +2124,209 @@ export function TeacherLessonPrepView({
             </TabsList>
 
             <TabsContent value="plans" className="mt-4 space-y-4">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="w-full"
-                onClick={() => {
-                  setActivePlanIdSync(null);
-                  setTopic("");
-                  setObjectivesText("");
-                  setKeyPointsText("");
-                  setLibraryOpen(false);
-                }}
+              {/* 教案库范围切换：我的教案 / 班级共享 / 校内教研库 */}
+              <div
+                className="flex items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/40 p-1"
+                data-testid="lesson-library-scope-switcher"
               >
-                <FileText className="size-4" />
-                <span>新建空白活页教案</span>
-              </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={libraryScope === "mine" ? "secondary" : "ghost"}
+                  className="flex-1 text-xs"
+                  data-testid="lesson-scope-mine-btn"
+                  onClick={() => setLibraryScope("mine")}
+                >
+                  <Lock className="size-3.5" />
+                  <span>我的教案 ({plans.length})</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={libraryScope === "class" ? "secondary" : "ghost"}
+                  className="flex-1 text-xs"
+                  data-testid="lesson-scope-class-btn"
+                  onClick={() => setLibraryScope("class")}
+                >
+                  <Users className="size-3.5" />
+                  <span>班级共享</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={libraryScope === "school" ? "secondary" : "ghost"}
+                  className="flex-1 text-xs"
+                  data-testid="lesson-scope-school-btn"
+                  onClick={() => setLibraryScope("school")}
+                >
+                  <Globe className="size-3.5" />
+                  <span>校内教研库</span>
+                </Button>
+              </div>
 
-              {plans.length === 0 ? (
-                <Empty seed="lesson-plans-empty">
-                  <EmptyHeader>
-                    <EmptyMedia doodle="pencil" size={56} />
-                    <EmptyTitle>教案库暂无历史记录</EmptyTitle>
-                    <EmptyDescription>保存当前活页后，教案会自动归档至此。</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              ) : (
-                <div className="space-y-2.5">
-                  {plans.map((p) => (
-                    <Paper
-                      key={p.id}
-                      stock="slip"
-                      edge="cut"
-                      tilt={false}
-                      seed={`lp-item-${p.id}`}
-                      className="flex items-start justify-between gap-2 p-3.5"
-                    >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        className="h-auto min-w-0 flex-1 flex-col items-start justify-start p-0 text-left font-normal whitespace-normal hover:bg-transparent"
-                        onClick={() => selectLessonPlan(p)}
-                      >
-                        <p className="w-full truncate font-hand text-sm font-bold text-ink">{p.topic}</p>
-                        <p className="mt-0.5 text-xs text-ink-muted">
-                          {p.subject} · {p.durationMinutes} 分钟 · 更新于 {formatShortDate(p.updatedAt)}
-                        </p>
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className="text-red"
-                        onClick={() => void handleDeletePlan(p.id)}
-                      >
-                        <Trash2 className="size-3.5" />
-                      </Button>
-                    </Paper>
-                  ))}
-                </div>
-              )}
+              {libraryScope === "mine" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => {
+                    setActivePlanIdSync(null);
+                    setViewingSharedPlan(null);
+                    setTopic("");
+                    setObjectivesText("");
+                    setKeyPointsText("");
+                    setVisibility("private");
+                    setScheduledDate("");
+                    setPacingWeek("");
+                    setPacingStatus("planned");
+                    setLibraryOpen(false);
+                  }}
+                >
+                  <FileText className="size-4" />
+                  <span>新建空白活页教案</span>
+                </Button>
+              ) : null}
+
+              {(() => {
+                const visiblePlans = libraryScope === "mine" ? plans : sharedPlans;
+                if (libraryScope !== "mine" && loadingSharedPlans) {
+                  return (
+                    <p className="py-6 text-center text-xs text-ink-muted">
+                      正在加载共享教研教案...
+                    </p>
+                  );
+                }
+                if (visiblePlans.length === 0) {
+                  return (
+                    <Empty seed={`lesson-plans-empty-${libraryScope}`}>
+                      <EmptyHeader>
+                        <EmptyMedia doodle="pencil" size={56} />
+                        <EmptyTitle>
+                          {libraryScope === "mine"
+                            ? "教案库暂无历史记录"
+                            : libraryScope === "class"
+                              ? "当前班级暂无共享教案"
+                              : "校内教研库暂无公开教案"}
+                        </EmptyTitle>
+                        <EmptyDescription>
+                          {libraryScope === "mine"
+                            ? "保存当前活页后，教案会自动归档至此。"
+                            : "教师将教案可见范围设为「同班协作者共享」或「校内教研组共享」后，将展示在此供一键克隆复用。"}
+                        </EmptyDescription>
+                      </EmptyHeader>
+                    </Empty>
+                  );
+                }
+                return (
+                  <div className="space-y-2.5">
+                    {visiblePlans.map((p) => {
+                      const vis = p.visibility ?? "private";
+                      const isOwn = !currentUserId || !p.teacherUserId || p.teacherUserId === currentUserId;
+                      return (
+                        <Paper
+                          key={p.id}
+                          stock="slip"
+                          edge="cut"
+                          tilt={false}
+                          seed={`lp-item-${p.id}`}
+                          className="space-y-2.5 p-3.5"
+                          data-testid={`lesson-plan-card-${p.id}`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              className="h-auto min-w-0 flex-1 flex-col items-start justify-start p-0 text-left font-normal whitespace-normal hover:bg-transparent"
+                              onClick={() => selectLessonPlan(p)}
+                            >
+                              <p className="w-full truncate font-hand text-sm font-bold text-ink">{p.topic}</p>
+                              <p className="mt-0.5 text-xs text-ink-muted">
+                                {p.subject} · {p.durationMinutes} 分钟 · 更新于 {formatShortDate(p.updatedAt)}
+                              </p>
+                            </Button>
+                            {isOwn && libraryScope === "mine" ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="text-red"
+                                aria-label="删除教案"
+                                onClick={() => void handleDeletePlan(p.id)}
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            ) : null}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="outline" className="text-xs">
+                              {VISIBILITY_META[vis].shortLabel}
+                            </Badge>
+                            {p.teacherName && libraryScope !== "mine" ? (
+                              <Badge variant="secondary" className="text-xs">
+                                作者：{p.teacherName}
+                              </Badge>
+                            ) : null}
+                            {p.sourcePlanId ? (
+                              <Badge variant="secondary" className="text-xs">
+                                克隆副本
+                              </Badge>
+                            ) : null}
+                            {p.pacingStatus ? (
+                              <Badge variant="outline" className="text-xs">
+                                {PACING_STATUS_META[p.pacingStatus]}
+                                {p.scheduledDate ? ` · ${p.scheduledDate}` : ""}
+                              </Badge>
+                            ) : null}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-line-soft/60 pt-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-xs"
+                              disabled={exportingCardKey === `${p.id}:docx`}
+                              data-testid={`lesson-card-export-word-${p.id}`}
+                              onClick={() => void handleExportWord(p)}
+                            >
+                              <FileText className="size-3.5" />
+                              <span>{exportingCardKey === `${p.id}:docx` ? "生成中..." : "Word"}</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-xs"
+                              disabled={exportingCardKey === `${p.id}:pptx`}
+                              data-testid={`lesson-card-export-ppt-${p.id}`}
+                              onClick={() => void handleExportPpt(p)}
+                            >
+                              <Presentation className="size-3.5" />
+                              <span>{exportingCardKey === `${p.id}:pptx` ? "生成中..." : "PPT"}</span>
+                            </Button>
+                            {libraryScope !== "mine" || !isOwn ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="h-7 px-2.5 text-xs"
+                                disabled={cloningPlanId === p.id}
+                                data-testid={`lesson-card-clone-${p.id}`}
+                                onClick={() => void handleClonePlan(p)}
+                              >
+                                <Copy className="size-3.5" />
+                                <span>{cloningPlanId === p.id ? "克隆中..." : "克隆到我的教案"}</span>
+                              </Button>
+                            ) : null}
+                          </div>
+                        </Paper>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </TabsContent>
 
             <TabsContent value="textbook" className="mt-4 space-y-4" data-testid="lesson-textbook-reader-panel">
@@ -1383,16 +2354,18 @@ export function TeacherLessonPrepView({
                       <span>班级绑定管理</span>
                     </Button>
                   ) : null}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="lesson-textbook-upload-btn"
-                    onClick={() => setCustomWizardOpen(true)}
-                  >
-                    <BookPlus className="size-3.5" />
-                    <span>上传校本 PDF 新建教材</span>
-                  </Button>
+                  {availableTextbooks.length > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="lesson-textbook-upload-btn"
+                      onClick={() => setCustomWizardOpen(true)}
+                    >
+                      <BookPlus className="size-3.5" />
+                      <span>上传校本 PDF 新建教材</span>
+                    </Button>
+                  ) : null}
                 </div>
               </div>
 
@@ -1588,16 +2561,34 @@ export function TeacherLessonPrepView({
                                 </p>
                               ) : null}
                             </div>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              data-testid="lesson-excerpt-chapter-btn"
-                              onClick={handleExcerptChapterToLesson}
-                            >
-                              <Plus className="size-3.5" />
-                              <span>摘录到当前教案</span>
-                            </Button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                data-testid="lesson-textbook-open-pacing-btn"
+                                onClick={() => {
+                                  if (activeTextbook) {
+                                    setSelectedTextbookId(activeTextbook.id);
+                                  }
+                                  setLibraryOpen(false);
+                                  setWorkspaceView("pacing");
+                                }}
+                              >
+                                <Calendar className="size-3.5" />
+                                <span>查看教学进度表</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                data-testid="lesson-excerpt-chapter-btn"
+                                onClick={handleExcerptChapterToLesson}
+                              >
+                                <Plus className="size-3.5" />
+                                <span>摘录到当前教案</span>
+                              </Button>
+                            </div>
                           </div>
 
                           {activeChapter.keyPoints?.length ? (
@@ -1690,6 +2681,38 @@ export function TeacherLessonPrepView({
         defaultClassId={activeClass?.id}
         onCreated={handleCustomTextbookCreated}
       />
+
+      {/* 补救备课上下文覆盖未保存编辑确认框 */}
+      <AlertDialog
+        open={Boolean(pendingOverwriteRemediation)}
+        onOpenChange={(open) => {
+          if (!open) setPendingOverwriteRemediation(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>覆盖当前未保存的备课内容？</AlertDialogTitle>
+            <AlertDialogDescription>
+              检测到当前活页教案有未保存的编辑内容。确认后将注入补救备课上下文
+              {pendingOverwriteRemediation?.topic ? `《${pendingOverwriteRemediation.topic}》` : ""}
+              并替换当前课题与教材章节。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>保留当前内容</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (pendingOverwriteRemediation) {
+                  applyRemediationContext(pendingOverwriteRemediation);
+                  setPendingOverwriteRemediation(null);
+                }
+              }}
+            >
+              确认注入补救上下文
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       </div>
 
       {/* 专属打印讲义视图：仅在打印按钮或 beforeprint 触发时按需挂载，afterprint 后释放 */}

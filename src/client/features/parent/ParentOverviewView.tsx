@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Award,
   Bell,
+  BookOpen,
   BookOpenCheck,
   CalendarClock,
   CalendarDays,
@@ -12,14 +13,16 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Clock,
   Flower2,
   HandHeart,
   Heart,
   MessageCircleHeart,
-  Pin,
+  Printer,
   RefreshCw,
   RotateCcw,
+  ShoppingBag,
   Sparkles,
 } from "lucide-react";
 import type {
@@ -33,14 +36,23 @@ import type {
   WorkspaceDashboardResponse,
 } from "@shared/types";
 import {
-  acknowledgeAnnouncement,
   buildStorageDownloadUrl,
+  fetchMyFamilyAIPacks,
   sendParentEncouragement,
 } from "@/api";
 import { useI18n } from "@/core";
+import { requestOpenFamilyAIPackDialog } from "@/features/agent/FamilyAIPackDialog";
 import { useGlobalAssistantActions } from "@/features/agent/GlobalAssistantContext";
+import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
+import { WorksheetBackfillDialog } from "@/features/shared/WorksheetBackfillDialog";
+import {
+  fetchParentChildMistakesApi,
+  mistakeItemToWorksheetSnapshot,
+  type PrintWorksheetBatchRecord,
+  type PrintWorksheetItemSnapshot,
+} from "@/lib/paper-scan-worksheet-api";
 import {
   buildHomeworkTutoringContext,
   buildTodayCompanionSummary,
@@ -77,7 +89,10 @@ import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
 import {
   formatParentDate,
+  ParentNoticeAckCardList,
+  ParentReadonlyTextbooksDrawer,
   relationshipLabel,
+  useParentNoticeAck,
   useParentSandboxWriteGuard,
   type ParentTabId,
 } from "./shared";
@@ -90,6 +105,8 @@ export interface ParentOverviewViewProps {
   onRetryHub?: () => void;
   onNavigateTab: (tab: ParentTabId) => void;
   onRefreshChildHub?: () => void;
+  sharedAckedNoticeIds?: Record<string, boolean>;
+  onMarkAckedNoticeIds?: (ids: string[]) => void;
   notificationFocus?: {
     targetEntityId: string | null;
     category?: string | null;
@@ -115,6 +132,8 @@ export function ParentOverviewView({
   onRetryHub,
   onNavigateTab,
   onRefreshChildHub,
+  sharedAckedNoticeIds,
+  onMarkAckedNoticeIds,
   notificationFocus,
   onClearNotificationFocus,
 }: ParentOverviewViewProps) {
@@ -127,13 +146,22 @@ export function ParentOverviewView({
   >({});
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
-  const [ackedNoticeIds, setAckedNoticeIds] = useState<Record<string, boolean>>({});
-  const [ackingNoticeId, setAckingNoticeId] = useState<string | null>(null);
-  const [batchAckingNotices, setBatchAckingNotices] = useState(false);
   const [highlightedAssignmentId, setHighlightedAssignmentId] = useState<string | null>(null);
   const [highlightedHighlightId, setHighlightedHighlightId] = useState<string | null>(null);
   const [selectedSubject, setSelectedSubject] = useState<string>("all");
   const [showCompletedAssignments, setShowCompletedAssignments] = useState(false);
+  const [textbooksDrawerOpen, setTextbooksDrawerOpen] = useState(false);
+  const [textbooksSubjectHint, setTextbooksSubjectHint] = useState<string | null>(null);
+  const [familyAIPackRemainingTokens, setFamilyAIPackRemainingTokens] = useState<number | null>(
+    null,
+  );
+  const [worksheetDialogOpen, setWorksheetDialogOpen] = useState(false);
+  const [loadingChildMistakes, setLoadingChildMistakes] = useState(false);
+  const [childMistakeItems, setChildMistakeItems] = useState<PrintWorksheetItemSnapshot[]>([]);
+  const [backfillDialogOpen, setBackfillDialogOpen] = useState(false);
+  const [activeBackfillBatch, setActiveBackfillBatch] = useState<PrintWorksheetBatchRecord | null>(
+    null,
+  );
   const assignmentRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const highlightRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -142,18 +170,39 @@ export function ParentOverviewView({
     setOptimisticReactions({});
     setEditingNoteId(null);
     setNoteDraft("");
-    setAckedNoticeIds({});
-    setAckingNoticeId(null);
-    setBatchAckingNotices(false);
     setHighlightedAssignmentId(null);
     setHighlightedHighlightId(null);
     setSelectedSubject("all");
     setShowCompletedAssignments(false);
+    setTextbooksDrawerOpen(false);
+    setTextbooksSubjectHint(null);
+    setWorksheetDialogOpen(false);
+    setChildMistakeItems([]);
+    setBackfillDialogOpen(false);
+    setActiveBackfillBatch(null);
     setViewContext(null);
     return () => {
       setViewContext(null);
     };
   }, [activeChild.studentId, setViewContext]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchMyFamilyAIPacks()
+      .then((res) => {
+        if (cancelled) return;
+        const remaining = (res.packs ?? [])
+          .filter((pack) => pack.status === "active")
+          .reduce((sum, pack) => sum + Math.max(0, pack.remainingTokens ?? 0), 0);
+        setFamilyAIPackRemainingTokens(remaining);
+      })
+      .catch(() => {
+        // 离线或未开通时保持轻量默认提示
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChild.studentId]);
 
   const scopedHub = useMemo(
     () => scopeParentHubForChild(hub, activeChild.studentId),
@@ -254,17 +303,25 @@ export function ParentOverviewView({
     return scopedHub?.classroomHighlights?.items ?? [];
   }, [scopedHub?.classroomHighlights?.items]);
 
-  const timeline: ParentTimelineEvent[] = useMemo(() => {
-    return (scopedHub?.timeline ?? []).slice(0, 6);
-  }, [scopedHub?.timeline]);
-
   const announcements: AnnouncementItem[] = useMemo(() => {
     return scopedHub?.announcements ?? [];
   }, [scopedHub?.announcements]);
 
-  const unreadAnnouncements = useMemo(() => {
-    return announcements.filter((ann) => !ann.acknowledgedByMe && !ackedNoticeIds[ann.id]);
-  }, [ackedNoticeIds, announcements]);
+  const {
+    ackingNoticeId,
+    batchAckingNotices,
+    unreadAnnouncements,
+    isAnnouncementAcked,
+    handleAckSingleNotice,
+    handleAckAllNotices,
+  } = useParentNoticeAck({
+    studentId: activeChild.studentId,
+    announcements,
+    guardWrite,
+    onRefreshChildHub,
+    sharedAckedIds: sharedAckedNoticeIds,
+    onMarkAckedIds: onMarkAckedNoticeIds,
+  });
 
   const gradedFeedbackAssignments = useMemo(() => {
     const allGraded = (scopedHub?.assignments ?? []).filter(
@@ -295,6 +352,37 @@ export function ParentOverviewView({
     }
     return sliced;
   }, [highlights, notificationFocus?.targetEntityId]);
+
+  // 近期伴学时间轴去重：过滤已在上方作业评语、表扬便签墙或待回执通知中呈现过的同源事件
+  const timeline: ParentTimelineEvent[] = useMemo(() => {
+    const shownIds = new Set<string>();
+    const shownTitles = new Set<string>();
+    const shownDetails = new Set<string>();
+    for (const asg of gradedFeedbackAssignments) {
+      shownIds.add(asg.id);
+      if (asg.titleZh) shownTitles.add(asg.titleZh.trim());
+    }
+    for (const h of visibleHighlights) {
+      shownIds.add(h.id);
+      if (h.labelZh) shownTitles.add(h.labelZh.trim());
+      if (h.comment) shownDetails.add(h.comment.trim());
+    }
+    for (const ann of unreadAnnouncements.slice(0, 3)) {
+      shownIds.add(ann.id);
+      if (ann.titleZh) shownTitles.add(ann.titleZh.trim());
+    }
+    const rawTimeline = scopedHub?.timeline ?? [];
+    const deduped = rawTimeline.filter((ev) => {
+      if (shownIds.has(ev.id)) return false;
+      for (const id of shownIds) {
+        if (ev.id.endsWith(`-${id}`) || ev.id.endsWith(`:${id}`)) return false;
+      }
+      if (ev.titleZh && shownTitles.has(ev.titleZh.trim())) return false;
+      if (ev.detailZh && shownDetails.has(ev.detailZh.trim())) return false;
+      return true;
+    });
+    return deduped.slice(0, 6);
+  }, [gradedFeedbackAssignments, scopedHub?.timeline, unreadAnnouncements, visibleHighlights]);
 
   // 深链与通知聚焦：等待新子女 scopedHub 加载完成后精准滚动并短暂高亮目标作业或课堂表扬
   useEffect(() => {
@@ -423,54 +511,24 @@ export function ParentOverviewView({
     }
   };
 
-  const handleAckSingleNotice = async (id: string) => {
-    if (!guardWrite("确认班级通知已读回执")) return;
-    setAckingNoticeId(id);
+  const handleOpenChildMistakeWorksheet = async () => {
+    setLoadingChildMistakes(true);
     try {
-      await acknowledgeAnnouncement(id);
-      setAckedNoticeIds((prev) => ({ ...prev, [id]: true }));
-      toast.success("已提交通知已读回执");
-      onRefreshChildHub?.();
+      const res = await fetchParentChildMistakesApi(activeChild.studentId, { limit: 30 });
+      const unmastered = (res.mistakes ?? []).filter((m) => m.masteryStatus !== "mastered");
+      const source = unmastered.length > 0 ? unmastered : res.mistakes ?? [];
+      setChildMistakeItems(source.map(mistakeItemToWorksheetSnapshot));
+      setWorksheetDialogOpen(true);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "提交回执失败");
+      toast.error(err instanceof Error ? err.message : "加载孩子近期错题失败，请稍后重试");
     } finally {
-      setAckingNoticeId(null);
+      setLoadingChildMistakes(false);
     }
   };
 
-  const handleAckAllNotices = async () => {
-    if (unreadAnnouncements.length === 0) return;
-    if (!guardWrite("一键确认全部通知已读回执")) return;
-    setBatchAckingNotices(true);
-    try {
-      const results = await Promise.allSettled(
-        unreadAnnouncements.map(async (ann) => {
-          await acknowledgeAnnouncement(ann.id);
-          return ann.id;
-        }),
-      );
-      const succeededIds = results
-        .filter((r): r is PromiseFulfilledResult<string> => r.status === "fulfilled")
-        .map((r) => r.value);
-      const failedCount = results.length - succeededIds.length;
-      if (succeededIds.length > 0) {
-        setAckedNoticeIds((prev) => {
-          const next = { ...prev };
-          for (const id of succeededIds) next[id] = true;
-          return next;
-        });
-        onRefreshChildHub?.();
-      }
-      if (failedCount === 0) {
-        toast.success(`已一次性确认 ${succeededIds.length} 条通知回执`);
-      } else if (succeededIds.length > 0) {
-        toast.warning(`已确认 ${succeededIds.length} 条通知，另有 ${failedCount} 条失败，请稍后重试`);
-      } else {
-        toast.error("批量提交回执失败，请稍后重试");
-      }
-    } finally {
-      setBatchAckingNotices(false);
-    }
+  const handleOpenTextbooksDrawer = (subjectHint?: string | null) => {
+    setTextbooksSubjectHint(subjectHint?.trim() || null);
+    setTextbooksDrawerOpen(true);
   };
 
   return (
@@ -527,7 +585,22 @@ export function ParentOverviewView({
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="parent-overview-ai-quota-badge"
+              className="h-8 gap-1.5 rounded-full border-line-soft bg-paper-shade/50 px-3 text-xs text-ink print:hidden"
+              onClick={() => requestOpenFamilyAIPackDialog({ studentId: activeChild.studentId })}
+            >
+              <ShoppingBag className="size-3.5 text-ink-you" />
+              <span className="ll-num tabular-nums">
+                {familyAIPackRemainingTokens !== null && familyAIPackRemainingTokens > 0
+                  ? `家庭 AI 余额 ${familyAIPackRemainingTokens.toLocaleString()}`
+                  : "家庭 AI 额度与加量包"}
+              </span>
+            </Button>
             <Seal
               variant="scallop"
               text="温暖"
@@ -661,8 +734,31 @@ export function ParentOverviewView({
               </div>
               <Progress value={mistakePercent ?? 0} aria-label="错题巩固率" />
             </IndexCardContent>
-            <IndexCardFooter className="text-xs text-ink-muted">
-              每一次错题复盘，都是在为下一次自信答题铺路
+            <IndexCardFooter
+              className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted print:hidden"
+              data-testid="parent-mistake-worksheet-card"
+            >
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={loadingChildMistakes}
+                data-testid="parent-print-mistakes-worksheet-btn"
+                onClick={() => void handleOpenChildMistakeWorksheet()}
+              >
+                <Printer className="size-3.5 text-marker" />
+                <span>{loadingChildMistakes ? "整理中..." : "打印错题巩固卷"}</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                data-testid="parent-backfill-worksheet-btn"
+                onClick={() => setBackfillDialogOpen(true)}
+              >
+                <ClipboardCheck className="size-3.5 text-green" />
+                <span>登记纸面重做</span>
+              </Button>
             </IndexCardFooter>
           </IndexCard>
         </div>
@@ -875,10 +971,23 @@ export function ParentOverviewView({
             {/* 右栏：作业伴学清单（学科筛选 + 待办逾期 / 退回待订正 / 已完成 + AI 伴学辅导） */}
             <div className="space-y-4 @[760px]:col-span-7" data-testid="parent-homework-companion-list">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
-                  <BookOpenCheck className="size-4 text-ink-you" />
-                  <span>作业伴学清单</span>
-                </h4>
+                <div className="flex items-center gap-2">
+                  <h4 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
+                    <BookOpenCheck className="size-4 text-ink-you" />
+                    <span>作业伴学清单</span>
+                  </h4>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    data-testid="parent-homework-open-textbook-drawer"
+                    className="h-6 px-2 text-xs text-ink-muted hover:text-ink print:hidden"
+                    onClick={() => handleOpenTextbooksDrawer(null)}
+                  >
+                    <BookOpen className="size-3.5 text-ink-you" />
+                    <span>核对课本</span>
+                  </Button>
+                </div>
 
                 {/* 学科筛选胶囊 */}
                 {groupedAssignments.subjects.length > 0 ? (
@@ -975,17 +1084,32 @@ export function ParentOverviewView({
                                   截止：{formatParentDate(asg.dueAt)}
                                 </p>
                               </div>
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                data-testid={`parent-homework-ai-tutor-${asg.id}`}
-                                className="shrink-0 whitespace-nowrap print:hidden"
-                                onClick={() => handleOpenHomeworkTutoring(asg)}
-                              >
-                                <Sparkles className="size-3.5 text-marker" />
-                                <span>AI 伴学辅导</span>
-                              </Button>
+                              <div className="flex shrink-0 items-center gap-1.5 print:hidden">
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  data-testid={`parent-homework-textbook-${asg.id}`}
+                                  className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
+                                  onClick={() =>
+                                    handleOpenTextbooksDrawer(asg.courseNameZh || asg.className)
+                                  }
+                                >
+                                  <BookOpen className="size-3.5 text-ink-you" />
+                                  <span>课本</span>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  data-testid={`parent-homework-ai-tutor-${asg.id}`}
+                                  className="shrink-0 whitespace-nowrap"
+                                  onClick={() => handleOpenHomeworkTutoring(asg)}
+                                >
+                                  <Sparkles className="size-3.5 text-marker" />
+                                  <span>AI 伴学辅导</span>
+                                </Button>
+                              </div>
                             </Paper>
                           );
                         })}
@@ -1432,48 +1556,15 @@ export function ParentOverviewView({
                   </IndexCardTitle>
                 </IndexCardHeader>
                 <IndexCardContent className="space-y-2.5">
-                  {unreadAnnouncements.slice(0, 3).map((ann) => (
-                    <Paper
-                      key={ann.id}
-                      stock="slip"
-                      seed={`ov-notice-${ann.id}`}
-                      className="space-y-1.5 p-3"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {ann.isPinned ? (
-                              <Badge variant="default" className="gap-0.5 px-1.5 py-0 text-xs">
-                                <Pin className="size-3" />
-                                <span>置顶</span>
-                              </Badge>
-                            ) : null}
-                            <p className="truncate font-hand text-sm font-bold text-ink">
-                              {ann.titleZh}
-                            </p>
-                          </div>
-                          <p className="line-clamp-2 text-xs leading-relaxed text-ink-soft">
-                            {ann.bodyZh}
-                          </p>
-                          <p className="text-xs text-ink-muted">
-                            {formatParentDate(ann.publishedAt)}
-                          </p>
-                        </div>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="h-7 shrink-0 px-2 text-xs print:hidden"
-                          data-testid={`parent-overview-ack-${ann.id}`}
-                          disabled={ackingNoticeId === ann.id || batchAckingNotices}
-                          onClick={() => void handleAckSingleNotice(ann.id)}
-                        >
-                          <CheckCircle2 className="size-3.5 text-green" />
-                          <span>{ackingNoticeId === ann.id ? "提交中" : "确认已读"}</span>
-                        </Button>
-                      </div>
-                    </Paper>
-                  ))}
+                  <ParentNoticeAckCardList
+                    items={unreadAnnouncements.slice(0, 3)}
+                    variant="compact"
+                    isAcked={isAnnouncementAcked}
+                    ackingNoticeId={ackingNoticeId}
+                    batchAckingNotices={batchAckingNotices}
+                    onAckSingle={handleAckSingleNotice}
+                    ackTestIdPrefix="parent-overview-ack"
+                  />
                   {unreadAnnouncements.length > 3 ? (
                     <p className="text-xs text-ink-muted">
                       还有 {unreadAnnouncements.length - 3} 条待回执通知，可点击下方查看全部。
@@ -1606,6 +1697,38 @@ export function ParentOverviewView({
           </Paper>
         </div>
       </div>
+      {/* 按需只读教材参考抽屉 */}
+      <ParentReadonlyTextbooksDrawer
+        open={textbooksDrawerOpen}
+        onOpenChange={setTextbooksDrawerOpen}
+        activeChild={activeChild}
+        subjectHint={textbooksSubjectHint}
+      />
+
+      {/* 纸面错题巩固卷与登记双弹窗（从成长周报迁移至伴学手账错题巩固区） */}
+      <PrintableWorksheetDialog
+        open={worksheetDialogOpen}
+        onOpenChange={setWorksheetDialogOpen}
+        role="parent"
+        scopeType="parent_child_mistakes"
+        defaultTitle={`${activeChild.displayName?.trim() || "孩子"} · 本周错题巩固卷`}
+        subtitle="题目页与家长答案解析页自动严格分页，避免孩子做题时提前看到答案。"
+        studentUserId={activeChild.studentId}
+        studentName={activeChild.displayName?.trim() || "孩子"}
+        items={childMistakeItems}
+        onOpenBackfill={(batch) => {
+          setActiveBackfillBatch(batch);
+          setBackfillDialogOpen(true);
+        }}
+      />
+      <WorksheetBackfillDialog
+        open={backfillDialogOpen}
+        onOpenChange={setBackfillDialogOpen}
+        role="parent"
+        studentId={activeChild.studentId}
+        studentName={activeChild.displayName}
+        initialBatch={activeBackfillBatch}
+      />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -19,6 +19,7 @@ import { Paper } from "@/components/ui/paper";
 import { toast } from "@/components/ui/sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -52,9 +53,79 @@ import {
   pickRecoverablePaperScanBatch,
   updatePaperScanBatchPagesApi,
   type PaperScanBatchDetail,
+  type PaperScanExistingSubmission,
   type PaperScanFilePayload,
   type PaperScanPageRecord,
 } from "@/lib/paper-scan-worksheet-api";
+
+export interface PaperScanOverwriteConflictItem {
+  studentId: string;
+  studentName: string;
+  studentNo?: string;
+  pageCount: number;
+  existing: PaperScanExistingSubmission;
+}
+
+export function computePaperScanOverwriteConflicts(
+  detail: PaperScanBatchDetail | null,
+  pendingOverrides: Record<string, { matchedStudentId: string | null; skipped: boolean }>,
+): PaperScanOverwriteConflictItem[] {
+  if (!detail || !detail.existingSubmissions) return [];
+  const rosterById = new Map(detail.roster.map((st) => [st.studentId, st]));
+  const pageCountByStudent = new Map<string, number>();
+
+  for (const page of detail.pages) {
+    const override = pendingOverrides[page.id];
+    let sid: string | null = null;
+    if (override) {
+      sid = override.skipped ? null : override.matchedStudentId;
+    } else if (page.matchStatus !== "skipped") {
+      sid = page.matchedStudentId;
+    }
+    if (!sid) continue;
+    pageCountByStudent.set(sid, (pageCountByStudent.get(sid) ?? 0) + 1);
+  }
+
+  const conflicts: PaperScanOverwriteConflictItem[] = [];
+  for (const [studentId, pageCount] of pageCountByStudent.entries()) {
+    const existing = detail.existingSubmissions[studentId];
+    if (!existing) continue;
+    const rosterStudent = rosterById.get(studentId);
+    conflicts.push({
+      studentId,
+      studentName: rosterStudent?.displayName || studentId,
+      studentNo: rosterStudent?.studentNo,
+      pageCount,
+      existing,
+    });
+  }
+  return conflicts;
+}
+
+function formatSubmissionSourceLabel(source?: string): string {
+  switch (source) {
+    case "paper_scan":
+      return "纸质扫卷";
+    case "online":
+    case "web":
+      return "在线提交";
+    default:
+      return source ? source : "历史提交";
+  }
+}
+
+function formatConflictSubmittedAt(iso: string | null): string {
+  if (!iso) return "时间未知";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
 
 export interface PaperScanArchiveDialogProps {
   open: boolean;
@@ -119,6 +190,8 @@ export function PaperScanArchiveDialog({
   const [recoveredBatchHint, setRecoveredBatchHint] = useState(false);
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
+  const [skipConflictIds, setSkipConflictIds] = useState<string[]>([]);
 
   const isProcessing = isPaperScanBatchProcessing(detail?.batch);
   const pollingBatchId = open && isProcessing ? detail?.batch.id ?? null : null;
@@ -139,6 +212,8 @@ export function PaperScanArchiveDialog({
     setRecoveredBatchHint(false);
     setFailedThumbIds({});
     setLightbox(null);
+    setConfirmOverwrite(false);
+    setSkipConflictIds([]);
   }, [assignmentId]);
 
   // 弹窗打开且当前无本地批次时，自动恢复该作业最近一个 processing 或 draft 批次
@@ -446,13 +521,18 @@ export function PaperScanArchiveDialog({
         setDetail(updated);
         setPendingOverrides({});
       }
-      const confirmed = await confirmPaperScanBatchApi(detail.batch.id);
+      const confirmed = await confirmPaperScanBatchApi(detail.batch.id, {
+        confirmOverwrite: activeConflicts.length > 0 ? confirmOverwrite : false,
+        skipConflictStudentIds: skipConflictIds,
+      });
       toast.success(
         `已归档 ${confirmed.submissions.length} 位学生的纸质答卷到批改队列${runBatchAiAfter ? "，即将启动批量 AI 预批" : ""}`,
       );
       batchAssignmentRef.current = null;
       setDetail(null);
       setRecoveredBatchHint(false);
+      setConfirmOverwrite(false);
+      setSkipConflictIds([]);
       onArchived?.(confirmed.submissions.length, runBatchAiAfter);
       onOpenChange(false);
     } catch (err) {
@@ -462,13 +542,25 @@ export function PaperScanArchiveDialog({
     }
   };
 
+  const allConflicts = useMemo(
+    () => computePaperScanOverwriteConflicts(detail, pendingOverrides),
+    [detail, pendingOverrides],
+  );
+  const skipConflictSet = useMemo(() => new Set(skipConflictIds), [skipConflictIds]);
+  const activeConflicts = useMemo(
+    () => allConflicts.filter((c) => !skipConflictSet.has(c.studentId)),
+    [allConflicts, skipConflictSet],
+  );
+
   const assignableCount = detail
     ? detail.pages.filter((p) => {
         const val = getEffectiveValue(p);
-        return val !== UNASSIGNED_VALUE && val !== SKIPPED_VALUE;
+        return val !== UNASSIGNED_VALUE && val !== SKIPPED_VALUE && !skipConflictSet.has(val);
       }).length
     : 0;
-  const canConfirm = canConfirmPaperScanBatch(detail, assignableCount, confirming);
+  const canConfirm =
+    canConfirmPaperScanBatch(detail, assignableCount, confirming) &&
+    (activeConflicts.length === 0 || confirmOverwrite);
 
   return (
     <>
@@ -639,6 +731,80 @@ export function PaperScanArchiveDialog({
 
               <Separator />
 
+              {!isProcessing && allConflicts.length > 0 ? (
+                <Paper
+                  stock="slip"
+                  edge="cut"
+                  tilt={false}
+                  seed="paper-scan-overwrite-conflict"
+                  data-testid="paper-scan-conflict-banner"
+                  className="space-y-2.5 border-amber-500/50 bg-amber-50/70 p-3 text-xs dark:bg-amber-950/20"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-orange-text" />
+                      <div className="space-y-1">
+                        <p className="font-bold text-ink">
+                          检测到 {allConflicts.length} 位学生已有历史提交，归档将保存历史版本快照并更新当前提交
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {allConflicts.map((c) => {
+                            const isSkipped = skipConflictSet.has(c.studentId);
+                            return (
+                              <Badge
+                                key={c.studentId}
+                                variant={isSkipped ? "outline" : "secondary"}
+                                className="text-xs"
+                              >
+                                {c.studentName}（{formatSubmissionSourceLabel(c.existing.submissionSource)} ·{" "}
+                                {formatConflictSubmittedAt(c.existing.submittedAt)}
+                                {c.existing.score !== null ? ` · 已批 ${c.existing.score}分` : ""}
+                                {isSkipped ? " · 已跳过" : ""}）
+                              </Badge>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="paper-scan-skip-conflicts-btn"
+                      onClick={() => {
+                        if (activeConflicts.length > 0) {
+                          setSkipConflictIds(allConflicts.map((c) => c.studentId));
+                          setConfirmOverwrite(false);
+                        } else {
+                          setSkipConflictIds([]);
+                        }
+                      }}
+                    >
+                      {activeConflicts.length > 0
+                        ? `跳过这 ${activeConflicts.length} 位冲突学生`
+                        : "恢复归档冲突学生"}
+                    </Button>
+                  </div>
+
+                  {activeConflicts.length > 0 ? (
+                    <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs font-medium text-ink">
+                      <Checkbox
+                        checked={confirmOverwrite}
+                        onCheckedChange={(checked) => setConfirmOverwrite(Boolean(checked))}
+                        data-testid="paper-scan-confirm-overwrite-checkbox"
+                      />
+                      <span>
+                        我确认覆盖上述 {activeConflicts.length} 位学生的当前提交（原提交将自动归档至「提交版本」快照，可随时回溯）
+                      </span>
+                    </label>
+                  ) : (
+                    <p className="text-xs text-ink-muted">
+                      已选择跳过所有冲突学生，本次仅归档无冲突的 {assignableCount} 页答卷。
+                    </p>
+                  )}
+                </Paper>
+              ) : null}
+
               <ScrollArea className="max-h-[42vh] min-h-[180px] pr-2">
                 <div className="space-y-2.5">
                   {detail.pages.map((page, idx) => {
@@ -673,7 +839,7 @@ export function PaperScanArchiveDialog({
                             >
                               <FileText className="size-5" />
                               <span className="text-xs font-bold">PDF</span>
-                              <span className="absolute right-0.5 bottom-0.5 flex size-4 items-center justify-center rounded-full bg-ink/75 text-white transition group-hover:bg-ink-you">
+                              <span className="absolute right-0.5 bottom-0.5 flex size-4 items-center justify-center rounded-full bg-ink/85 text-paper transition group-hover:bg-ink-you">
                                 <ExternalLink className="size-2.5" />
                               </span>
                             </a>
@@ -709,7 +875,7 @@ export function PaperScanArchiveDialog({
                                   className="size-full object-cover"
                                 />
                               )}
-                              <span className="absolute right-0.5 bottom-0.5 flex size-4 items-center justify-center rounded-full bg-ink/80 text-white transition group-hover:bg-ink-you">
+                              <span className="absolute right-0.5 bottom-0.5 flex size-4 items-center justify-center rounded-full bg-ink/85 text-paper transition group-hover:bg-ink-you">
                                 <ZoomIn className="size-2.5" />
                               </span>
                             </button>
@@ -722,6 +888,16 @@ export function PaperScanArchiveDialog({
                               <Badge variant={badge.variant} className="text-xs">
                                 {badge.text}
                               </Badge>
+                              {val !== UNASSIGNED_VALUE &&
+                              val !== SKIPPED_VALUE &&
+                              detail.existingSubmissions?.[val] ? (
+                                <Badge
+                                  variant="outline"
+                                  className="border-amber-500/60 bg-amber-50 text-xs text-amber-800 dark:border-amber-500/50 dark:bg-amber-950/40 dark:text-amber-200"
+                                >
+                                  {skipConflictSet.has(val) ? "冲突·已跳过" : "已有历史提交"}
+                                </Badge>
+                              ) : null}
                             </div>
                             <p className="text-xs text-ink-muted">
                               识别线索：

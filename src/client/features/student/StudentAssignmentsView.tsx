@@ -42,8 +42,14 @@ import {
   uploadStorageFile,
 } from "@/api";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import type { PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
+import {
+  StudentAnnotatedPhotoComparison,
+  resolveSubmissionAttachmentKeys,
+} from "@/components/assignments/PhotoAnnotationCanvas";
 import {
   stripSubjectToolBlocksForSpeech,
   SubjectToolContentRenderer,
@@ -232,6 +238,8 @@ export interface StudentAssignmentsViewProps {
   studentName?: string | null;
   initialAssignmentId?: string | null;
   onClearInitialAssignment?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
   onRefreshHub?: () => void;
   onNavigateTab?: (tab: StudentTabId) => void;
   onNavigateMistakes?: () => void;
@@ -239,7 +247,7 @@ export interface StudentAssignmentsViewProps {
   onExamLockChange?: (locked: boolean) => void;
 }
 
-type StatusFilter = "all" | "pending" | "submitted" | "graded" | "overdue";
+type StatusFilter = "pending" | "submitted" | "graded";
 
 const STEM_SYMBOLS = [
   "±",
@@ -407,6 +415,8 @@ export function StudentAssignmentsView({
   studentId,
   initialAssignmentId,
   onClearInitialAssignment,
+  pendingEntityFocus,
+  onClearEntityFocus,
   onRefreshHub,
   onNavigateMistakes,
   onLaunchTutor,
@@ -414,7 +424,23 @@ export function StudentAssignmentsView({
 }: StudentAssignmentsViewProps) {
   const effectiveUserId = userId ?? studentId ?? "anon";
   const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
-  const [filter, setFilter] = useState<StatusFilter>("all");
+  const [filter, setFilter] = useState<StatusFilter>(() => {
+    if (
+      assignments.some(
+        (a) => a.submissionStatus === "pending" || a.submissionStatus === "returned",
+      )
+    ) {
+      return "pending";
+    }
+    if (assignments.some((a) => a.submissionStatus === "graded")) {
+      return "graded";
+    }
+    if (assignments.some((a) => a.submissionStatus === "submitted")) {
+      return "submitted";
+    }
+    return "pending";
+  });
+  const [localImportedCountMap, setLocalImportedCountMap] = useState<Record<string, number>>({});
   const [query, setQuery] = useState("");
   const [activeId, setActiveId] = useState<string | null>(initialAssignmentId ?? null);
 
@@ -469,6 +495,19 @@ export function StudentAssignmentsView({
       onClearInitialAssignment?.();
     }
   }, [initialAssignmentId, onClearInitialAssignment]);
+
+  useEffect(() => {
+    if (!pendingEntityFocus || pendingEntityFocus.tab !== "assignments") return;
+    const targetId = pendingEntityFocus.assignmentId || pendingEntityFocus.entityId;
+    if (targetId) {
+      setActiveId(targetId);
+    }
+    onClearEntityFocus?.();
+  }, [pendingEntityFocus, onClearEntityFocus]);
+
+  useAgentWorkspaceRefresh(["assignments"], () => {
+    onRefreshHub?.();
+  });
 
   const activeAssignment = useMemo(
     () => assignments.find((a) => a.id === activeId) ?? null,
@@ -1239,6 +1278,15 @@ export function StudentAssignmentsView({
         submissionId: activeAssignment.submissionId,
         splitByQuestion: true,
       });
+      if (res.createdCount > 0) {
+        setLocalImportedCountMap((prev) => ({
+          ...prev,
+          [activeAssignment.id]: Math.max(
+            prev[activeAssignment.id] ?? 0,
+            (activeAssignment.importedMistakeCount ?? 0) + res.createdCount,
+          ),
+        }));
+      }
       toast.success(
         res.alreadyImported
           ? "该次答卷错题已在错题本中"
@@ -1253,21 +1301,49 @@ export function StudentAssignmentsView({
     }
   };
 
+  const tabCounts = useMemo(() => {
+    let pending = 0;
+    let overdue = 0;
+    let submitted = 0;
+    let graded = 0;
+    for (const a of assignments) {
+      if (a.submissionStatus === "pending" || a.submissionStatus === "returned") {
+        pending += 1;
+        if (a.isOverdue) overdue += 1;
+      } else if (a.submissionStatus === "submitted") {
+        submitted += 1;
+      } else if (a.submissionStatus === "graded") {
+        graded += 1;
+      }
+    }
+    return { pending, overdue, submitted, graded };
+  }, [assignments]);
+
   const filteredAssignments = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return assignments.filter((a) => {
+    const list = assignments.filter((a) => {
       if (filter === "pending" && a.submissionStatus !== "pending" && a.submissionStatus !== "returned") {
         return false;
       }
       if (filter === "submitted" && a.submissionStatus !== "submitted") return false;
       if (filter === "graded" && a.submissionStatus !== "graded") return false;
-      if (filter === "overdue" && !a.isOverdue) return false;
       if (q) {
         const hay = `${a.titleZh} ${a.className} ${a.descriptionZh}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
+
+    if (filter === "pending") {
+      return [...list].sort((a, b) => {
+        const overdueDiff = Number(Boolean(b.isOverdue)) - Number(Boolean(a.isOverdue));
+        if (overdueDiff !== 0) return overdueDiff;
+        const aTime = a.dueAt ? Date.parse(a.dueAt) : Number.MAX_SAFE_INTEGER;
+        const bTime = b.dueAt ? Date.parse(b.dueAt) : Number.MAX_SAFE_INTEGER;
+        return aTime - bTime;
+      });
+    }
+    return list;
   }, [assignments, filter, query]);
 
   // =================== 专注单栏活页答题纸态 ===================
@@ -1702,24 +1778,112 @@ export function StudentAssignmentsView({
                   </div>
                   {activeAssignment.submissionStatus === "graded" ? (
                     <div className="flex flex-col justify-between gap-3 md:col-span-5">
-                      <Paper stock="index-card" seed="graded-actions" className="space-y-3 p-4">
-                        <p className="font-hand text-base font-bold text-ink">考后复盘收录</p>
-                        <p className="text-xs leading-relaxed text-ink-muted">
-                          把本次答卷中的薄弱题一键收入活页错题本，系统将自动安排科学间隔复习。
-                        </p>
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => void handleImportMistakes()}
-                          disabled={importingMistakes || !activeAssignment.submissionId}
-                        >
-                          <BookMarked className="size-4" />
-                          <span>{importingMistakes ? "收录中..." : "一键收录错题到错题本"}</span>
-                        </Button>
-                      </Paper>
+                      {(() => {
+                        const autoImportedCount = Math.max(
+                          activeAssignment.importedMistakeCount ?? 0,
+                          localImportedCountMap[activeAssignment.id] ?? 0,
+                        );
+                        const isFullScore =
+                          activeAssignment.score !== null &&
+                          activeAssignment.maxScore > 0 &&
+                          activeAssignment.score >= activeAssignment.maxScore;
+
+                        if (autoImportedCount > 0) {
+                          return (
+                            <Paper
+                              stock="index-card"
+                              seed="graded-actions"
+                              className="space-y-3 p-4"
+                              data-testid="graded-auto-ingested-card"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="font-hand text-base font-bold text-ink">
+                                  已自动收录 {autoImportedCount} 道失分题
+                                </p>
+                                <Badge variant="secondary" className="text-xs">
+                                  自动入队
+                                </Badge>
+                              </div>
+                              <p className="text-xs leading-relaxed text-ink-muted">
+                                老师发布批改后，系统已将本次答卷中的 {autoImportedCount} 道失分题幂等加入活页错题本待复盘队列。
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  data-testid="go-review-mistakes-btn"
+                                  onClick={() => onNavigateMistakes?.()}
+                                >
+                                  <BookMarked className="size-4" />
+                                  <span>前往错题本复习</span>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  data-testid="manual-import-mistakes-btn"
+                                  onClick={() => void handleImportMistakes()}
+                                  disabled={importingMistakes || !activeAssignment.submissionId}
+                                >
+                                  <span>{importingMistakes ? "补录中..." : "手动补录"}</span>
+                                </Button>
+                              </div>
+                            </Paper>
+                          );
+                        }
+
+                        return (
+                          <Paper
+                            stock="index-card"
+                            seed="graded-actions"
+                            className="space-y-3 p-4"
+                            data-testid="graded-manual-ingest-card"
+                          >
+                            <p className="font-hand text-base font-bold text-ink">考后复盘收录</p>
+                            <p className="text-xs leading-relaxed text-ink-muted">
+                              {isFullScore
+                                ? "本次答卷已获满分，无需自动收录失分题；如需收藏典型好题，仍可手动收录。"
+                                : "把本次答卷中的薄弱题一键收入活页错题本，系统将自动安排科学间隔复习。"}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                data-testid="manual-import-mistakes-btn"
+                                onClick={() => void handleImportMistakes()}
+                                disabled={importingMistakes || !activeAssignment.submissionId}
+                              >
+                                <BookMarked className="size-4" />
+                                <span>{importingMistakes ? "收录中..." : "手动收录错题"}</span>
+                              </Button>
+                              {onNavigateMistakes ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => onNavigateMistakes()}
+                                >
+                                  <span>查看错题本</span>
+                                </Button>
+                              ) : null}
+                            </div>
+                          </Paper>
+                        );
+                      })()}
                     </div>
                   ) : null}
                 </div>
+              ) : null}
+
+              {!activeAssignment.gradePendingRelease && activeAssignment.annotatedAttachmentKey ? (
+                <StudentAnnotatedPhotoComparison
+                  annotatedAttachmentKey={activeAssignment.annotatedAttachmentKey}
+                  originalAttachmentKeys={resolveSubmissionAttachmentKeys(
+                    activeAssignment.submissionAttachmentKeys,
+                    activeAssignment.submissionAttachmentKey,
+                  )}
+                  gradePendingRelease={Boolean(activeAssignment.gradePendingRelease)}
+                />
               ) : null}
 
               {rubricScores.length > 0 ? (
@@ -2547,13 +2711,26 @@ export function StudentAssignmentsView({
                 </div>
               )}
 
-              {/* 交互式附件卡片（缩略图/灯箱预览、下载与删除） */}
-              {attachmentKey
-                ? renderAttachmentCard(attachmentKey, {
-                    editable: canEditAnswers,
-                    testIdPrefix: "student-attachment",
-                  })
-                : null}
+              {/* 交互式附件卡片（缩略图/灯箱预览、下载与删除）与多页原卷浏览 */}
+              {!canEditAnswers &&
+              resolveSubmissionAttachmentKeys(
+                activeAssignment.submissionAttachmentKeys,
+                attachmentKey,
+              ).length > 1 ? (
+                <StudentAnnotatedPhotoComparison
+                  annotatedAttachmentKey={null}
+                  originalAttachmentKeys={resolveSubmissionAttachmentKeys(
+                    activeAssignment.submissionAttachmentKeys,
+                    attachmentKey,
+                  )}
+                  gradePendingRelease={Boolean(activeAssignment.gradePendingRelease)}
+                />
+              ) : attachmentKey ? (
+                renderAttachmentCard(attachmentKey, {
+                  editable: canEditAnswers,
+                  testIdPrefix: "student-attachment",
+                })
+              ) : null}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -2725,25 +2902,16 @@ export function StudentAssignmentsView({
             className="min-w-0 max-w-full"
           >
             <ScrollCueContainer direction="horizontal" className="max-w-full">
-              <TabsList className="max-w-none overflow-x-visible">
-                <TabsTrigger value="all">全部 ({assignments.length})</TabsTrigger>
-                <TabsTrigger value="pending">
-                  待完成 (
-                  {
-                    assignments.filter(
-                      (a) => a.submissionStatus === "pending" || a.submissionStatus === "returned",
-                    ).length
-                  }
-                  )
+              <TabsList className="max-w-none overflow-x-visible" data-testid="assignments-status-tabs">
+                <TabsTrigger value="pending" data-testid="assignments-tab-pending">
+                  待完成 ({tabCounts.pending}
+                  {tabCounts.overdue > 0 ? ` · ${tabCounts.overdue} 逾期` : ""})
                 </TabsTrigger>
-                <TabsTrigger value="submitted">
-                  已提交 ({assignments.filter((a) => a.submissionStatus === "submitted").length})
+                <TabsTrigger value="submitted" data-testid="assignments-tab-submitted">
+                  已提交 ({tabCounts.submitted})
                 </TabsTrigger>
-                <TabsTrigger value="graded">
-                  已批改 ({assignments.filter((a) => a.submissionStatus === "graded").length})
-                </TabsTrigger>
-                <TabsTrigger value="overdue">
-                  已逾期 ({assignments.filter((a) => a.isOverdue).length})
+                <TabsTrigger value="graded" data-testid="assignments-tab-graded">
+                  已批改 ({tabCounts.graded})
                 </TabsTrigger>
               </TabsList>
             </ScrollCueContainer>
@@ -2784,6 +2952,14 @@ export function StudentAssignmentsView({
                       <Badge variant="secondary">
                         {asg.assignmentType === "quiz" ? "限时测验" : "日常作业"}
                       </Badge>
+                      {asg.isOverdue ? (
+                        <Badge
+                          variant="destructive"
+                          data-testid={`assignment-overdue-badge-${asg.id}`}
+                        >
+                          已逾期置顶
+                        </Badge>
+                      ) : null}
                       {asg.timeLimitMinutes ? (
                         <Badge variant="outline" className="gap-1">
                           <Lock className="size-3" />

@@ -3,10 +3,8 @@ import {
   Bell,
   CalendarDays,
   CheckCheck,
-  CheckCircle2,
   ClipboardPlus,
   Lock,
-  Pin,
   XCircle,
 } from "lucide-react";
 import type {
@@ -19,7 +17,6 @@ import type {
   StudentTimetableSlot,
 } from "@shared/types";
 import {
-  acknowledgeAnnouncement,
   cancelParentLeaveRequestApi,
   createParentLeaveRequestApi,
 } from "@/api";
@@ -56,6 +53,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
@@ -70,7 +74,12 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
-import { formatParentDate, useParentSandboxWriteGuard } from "./shared";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import {
+  ParentNoticeAckCardList,
+  useParentNoticeAck,
+  useParentSandboxWriteGuard,
+} from "./shared";
 
 export const LEAVE_TYPE_OPTIONS: Array<{ value: LeaveType; label: string }> = [
   { value: "sick", label: "病假" },
@@ -120,12 +129,18 @@ export interface ParentTimetableNoticesViewProps {
   leaveRequestsLoading?: boolean;
   onLeaveRequestsChanged?: (items: LeaveRequest[]) => void;
   onRefreshChildHub?: () => void;
+  sharedAckedNoticeIds?: Record<string, boolean>;
+  onMarkAckedNoticeIds?: (ids: string[]) => void;
   notificationFocus?: {
     targetEntityId: string | null;
     category?: string | null;
     nonce: number;
   } | null;
   onClearNotificationFocus?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
 }
 
 const FOCUS_HIGHLIGHT_DURATION_MS = 4500;
@@ -155,13 +170,23 @@ export function ParentTimetableNoticesView({
   leaveRequestsLoading = false,
   onLeaveRequestsChanged,
   onRefreshChildHub,
+  sharedAckedNoticeIds,
+  onMarkAckedNoticeIds,
   notificationFocus,
   onClearNotificationFocus,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: ParentTimetableNoticesViewProps) {
   const { isSandbox, guardWrite } = useParentSandboxWriteGuard();
   const scopedHub = useMemo(
     () => scopeParentHubForChild(hub, activeChild.studentId),
     [activeChild.studentId, hub],
+  );
+  const enrolledClasses = useMemo(
+    () => scopedHub?.enrolledClasses ?? [],
+    [scopedHub?.enrolledClasses],
   );
   const todayDateKey = useMemo(
     () => resolveParentTodayDateKey(scopedHub?.todayDateKey),
@@ -171,9 +196,10 @@ export function ParentTimetableNoticesView({
   const weekDateKeys = useMemo(() => getWeekDateKeys(todayDateKey), [todayDateKey]);
 
   const [noticeFilter, setNoticeFilter] = useState<"all" | "unread" | "pinned">("all");
-  const [ackedIds, setAckedIds] = useState<Record<string, boolean>>({});
-  const [batchAcking, setBatchAcking] = useState(false);
   const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
+  const [selectedClassId, setSelectedClassId] = useState<string>(
+    () => enrolledClasses[0]?.id ?? "",
+  );
   const [leaveType, setLeaveType] = useState<LeaveType>("sick");
   const [durationSlot, setDurationSlot] = useState<LeaveDurationSlot>("full_day");
   const [startDate, setStartDate] = useState(() => todayDateKey);
@@ -191,9 +217,8 @@ export function ParentTimetableNoticesView({
   // 切换子女时清空未提交请假弹窗、筛选与回执勾选状态，防止跨子女串台
   useEffect(() => {
     setNoticeFilter("all");
-    setAckedIds({});
-    setBatchAcking(false);
     setLeaveDialogOpen(false);
+    setSelectedClassId("");
     setLeaveType("sick");
     setDurationSlot("full_day");
     setStartDateDirty(false);
@@ -203,6 +228,16 @@ export function ParentTimetableNoticesView({
     setHighlightedNoticeId(null);
     setHighlightedLeaveId(null);
   }, [activeChild.studentId]);
+
+  useEffect(() => {
+    if (enrolledClasses.length === 0) {
+      setSelectedClassId("");
+      return;
+    }
+    if (!selectedClassId || !enrolledClasses.some((cls) => cls.id === selectedClassId)) {
+      setSelectedClassId(enrolledClasses[0].id);
+    }
+  }, [enrolledClasses, selectedClassId]);
 
   // hub.todayDateKey 异步到达且用户尚未手工编辑时，同步服务端时区默认起止日期
   useEffect(() => {
@@ -264,20 +299,159 @@ export function ParentTimetableNoticesView({
     return map;
   }, [effectiveSlotsByDay]);
 
-  const unreadAnnouncements = useMemo(() => {
-    return announcements.filter((ann) => !ann.acknowledgedByMe && !ackedIds[ann.id]);
-  }, [ackedIds, announcements]);
+  const {
+    ackingNoticeId,
+    batchAckingNotices: batchAcking,
+    unreadAnnouncements,
+    isAnnouncementAcked,
+    handleAckSingleNotice: handleAckAnnouncement,
+    handleAckAllNotices: handleAckAllAnnouncements,
+  } = useParentNoticeAck({
+    studentId: activeChild.studentId,
+    announcements,
+    guardWrite,
+    onRefreshChildHub,
+    sharedAckedIds: sharedAckedNoticeIds,
+    onMarkAckedIds: onMarkAckedNoticeIds,
+  });
 
   const filteredAnnouncements = useMemo(() => {
     return announcements.filter((ann) => {
-      const isAcked = Boolean(ann.acknowledgedByMe || ackedIds[ann.id]);
+      const isAcked = isAnnouncementAcked(ann);
       if (noticeFilter === "unread") return !isAcked;
       if (noticeFilter === "pinned") return Boolean(ann.isPinned);
       return true;
     });
-  }, [ackedIds, announcements, noticeFilter]);
+  }, [announcements, isAnnouncementAcked, noticeFilter]);
 
   // 深链与通知聚焦：等待当前子女切片数据就绪后精准滚动并短暂高亮目标公告或请假记录
+  const lastConsumedPrefillNonceRef = useRef<number | null>(null);
+  const lastConsumedFocusNonceRef = useRef<number | null>(null);
+
+  // 消费来自 Agent 的「请假申请」与「公告回执」预填草稿（严格校验目标子女 ID 防止跨子女串台）
+  useEffect(() => {
+    if (!pendingAgentPrefill) return;
+    if (
+      pendingAgentPrefill.formKey !== "leave_request" &&
+      pendingAgentPrefill.formKey !== "announcement_ack"
+    ) {
+      return;
+    }
+    const params = pendingAgentPrefill.draftParams ?? {};
+    const targetStudentId = (
+      pendingAgentPrefill.studentId ||
+      (typeof params.studentId === "string" ? params.studentId : "") ||
+      (typeof params.childStudentId === "string" ? params.childStudentId : "")
+    ).trim();
+    if (targetStudentId && targetStudentId !== activeChild.studentId) {
+      return;
+    }
+    if (lastConsumedPrefillNonceRef.current === pendingAgentPrefill.nonce) return;
+    lastConsumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+
+    const readStr = (key: string): string => {
+      const val = params[key];
+      return typeof val === "string" ? val.trim() : "";
+    };
+
+    if (pendingAgentPrefill.formKey === "leave_request") {
+      const rawType = readStr("leaveType") || readStr("type");
+      const nextLeaveType: LeaveType = rawType === "personal" ? "personal" : "sick";
+      const rawDuration = readStr("durationSlot") || readStr("duration");
+      const nextDuration: LeaveDurationSlot =
+        rawDuration === "morning" || rawDuration === "afternoon" || rawDuration === "full_day"
+          ? rawDuration
+          : "full_day";
+      const nextStartDate = readStr("startDate") || readStr("date");
+      const nextEndDate = readStr("endDate") || nextStartDate;
+      const nextReason = readStr("reason") || readStr("note") || readStr("body");
+      const targetClassId = (pendingAgentPrefill.classId || readStr("classId")).trim();
+
+      setLeaveType(nextLeaveType);
+      setDurationSlot(nextDuration);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(nextStartDate)) {
+        setStartDate(nextStartDate);
+        setStartDateDirty(true);
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(nextEndDate)) {
+        setEndDate(nextEndDate);
+        setEndDateDirty(true);
+      }
+      if (nextReason) {
+        setReason(nextReason);
+      }
+      if (targetClassId && enrolledClasses.some((cls) => cls.id === targetClassId)) {
+        setSelectedClassId(targetClassId);
+      }
+      setLeaveDialogOpen(true);
+      onClearPendingPrefill?.();
+      return;
+    }
+
+    // announcement_ack: 聚焦到待确认公告区并高亮目标公告
+    const targetAnnouncementId = readStr("announcementId") || readStr("entityId");
+    if (targetAnnouncementId) {
+      setNoticeFilter("all");
+      setHighlightedNoticeId(targetAnnouncementId);
+      if (typeof window !== "undefined") {
+        window.requestAnimationFrame(() => {
+          noticeRefs.current[targetAnnouncementId]?.scrollIntoView({
+            behavior: "smooth",
+            block: "center",
+          });
+        });
+      }
+    } else {
+      setNoticeFilter("unread");
+    }
+    onClearPendingPrefill?.();
+  }, [activeChild.studentId, enrolledClasses, onClearPendingPrefill, pendingAgentPrefill]);
+
+  // 消费来自 Agent 卡片/引用的实体聚焦（公告或请假记录）
+  useEffect(() => {
+    if (!pendingEntityFocus || pendingEntityFocus.tab !== "timetable") return;
+    const targetStudentId = (
+      pendingEntityFocus.childStudentId ||
+      pendingEntityFocus.studentId ||
+      ""
+    ).trim();
+    if (targetStudentId && targetStudentId !== activeChild.studentId) {
+      return;
+    }
+    if (lastConsumedFocusNonceRef.current === pendingEntityFocus.nonce) return;
+    lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
+
+    const targetId = pendingEntityFocus.entityId?.trim();
+    if (targetId) {
+      if (
+        pendingEntityFocus.entityType === "leave" ||
+        leaveRequests.some((item) => item.id === targetId)
+      ) {
+        setHighlightedLeaveId(targetId);
+        if (typeof window !== "undefined") {
+          window.requestAnimationFrame(() => {
+            leaveRefs.current[targetId]?.scrollIntoView({
+              behavior: "smooth",
+              block: "center",
+            });
+          });
+        }
+      } else {
+        setNoticeFilter("all");
+        setHighlightedNoticeId(targetId);
+        if (typeof window !== "undefined") {
+          window.requestAnimationFrame(() => {
+            noticeRefs.current[targetId]?.scrollIntoView({
+              behavior: "smooth",
+              block: "center",
+            });
+          });
+        }
+      }
+    }
+    onClearEntityFocus?.();
+  }, [activeChild.studentId, leaveRequests, onClearEntityFocus, pendingEntityFocus]);
+
   useEffect(() => {
     const targetId = notificationFocus?.targetEntityId?.trim();
     if (!targetId) return;
@@ -360,60 +534,22 @@ export function ParentTimetableNoticesView({
     scopedHub,
   ]);
 
-  const openLeaveDialogForDate = (dateKey: string, slot: LeaveDurationSlot) => {
+  const openLeaveDialogForDate = (
+    dateKey: string,
+    slot: LeaveDurationSlot,
+    targetClassId?: string | null,
+  ) => {
     setStartDate(dateKey);
     setEndDate(dateKey);
     setStartDateDirty(true);
     setEndDateDirty(true);
     setDurationSlot(slot);
+    if (targetClassId && enrolledClasses.some((cls) => cls.id === targetClassId)) {
+      setSelectedClassId(targetClassId);
+    } else if (!selectedClassId && enrolledClasses[0]?.id) {
+      setSelectedClassId(enrolledClasses[0].id);
+    }
     setLeaveDialogOpen(true);
-  };
-
-  const handleAckAnnouncement = async (id: string) => {
-    if (!guardWrite("确认班级通知已读回执")) return;
-    try {
-      await acknowledgeAnnouncement(id);
-      setAckedIds((prev) => ({ ...prev, [id]: true }));
-      toast.success("已提交通知已读回执");
-      onRefreshChildHub?.();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "提交回执失败");
-    }
-  };
-
-  const handleAckAllAnnouncements = async () => {
-    if (unreadAnnouncements.length === 0) return;
-    if (!guardWrite("一键确认全部通知已读回执")) return;
-    setBatchAcking(true);
-    try {
-      const results = await Promise.allSettled(
-        unreadAnnouncements.map(async (ann) => {
-          await acknowledgeAnnouncement(ann.id);
-          return ann.id;
-        }),
-      );
-      const succeededIds = results
-        .filter((r): r is PromiseFulfilledResult<string> => r.status === "fulfilled")
-        .map((r) => r.value);
-      const failedCount = results.length - succeededIds.length;
-      if (succeededIds.length > 0) {
-        setAckedIds((prev) => {
-          const next = { ...prev };
-          for (const id of succeededIds) next[id] = true;
-          return next;
-        });
-        onRefreshChildHub?.();
-      }
-      if (failedCount === 0) {
-        toast.success(`已一次性确认 ${succeededIds.length} 条通知回执`);
-      } else if (succeededIds.length > 0) {
-        toast.warning(`已确认 ${succeededIds.length} 条通知，另有 ${failedCount} 条失败，请稍后重试`);
-      } else {
-        toast.error("批量提交回执失败，请稍后重试");
-      }
-    } finally {
-      setBatchAcking(false);
-    }
   };
 
   const handleCreateLeave = async (e: React.SyntheticEvent<HTMLFormElement>) => {
@@ -425,8 +561,9 @@ export function ParentTimetableNoticesView({
     if (!guardWrite("提交请假申请")) return;
     setSubmittingLeave(true);
     try {
+      const targetClassId = selectedClassId || enrolledClasses[0]?.id;
       const res = await createParentLeaveRequestApi(activeChild.studentId, {
-        classId: scopedHub?.enrolledClasses?.[0]?.id,
+        classId: targetClassId,
         leaveType,
         durationSlot,
         startDate,
@@ -592,7 +729,9 @@ export function ParentTimetableNoticesView({
                           data-leave-slot={inferredDuration}
                           aria-label={`针对 ${day.label} ${slot.subject}（${durationLabel}）发起请假`}
                           title={`点击针对 ${day.label} ${durationLabel}（${slot.subject}）发起请假`}
-                          onClick={() => openLeaveDialogForDate(dateKey, inferredDuration)}
+                          onClick={() =>
+                            openLeaveDialogForDate(dateKey, inferredDuration, slot.classId)
+                          }
                           className="block h-auto w-full rounded-sm p-0 text-left font-normal whitespace-normal transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
                         >
                           <Paper
@@ -792,82 +931,34 @@ export function ParentTimetableNoticesView({
             当前筛选条件下暂无班级通知，一切井然有序。
           </p>
         ) : (
-          <div className="space-y-3">
-            {filteredAnnouncements.map((ann) => {
-              const isAcked = Boolean(ann.acknowledgedByMe || ackedIds[ann.id]);
-              const isHighlighted = highlightedNoticeId === ann.id;
-              return (
-                <div
-                  key={ann.id}
-                  ref={(el) => {
-                    noticeRefs.current[ann.id] = el;
-                  }}
-                  data-announcement-id={ann.id}
-                  data-highlighted={isHighlighted ? "true" : undefined}
-                  className={
-                    isHighlighted
-                      ? "rounded-sm ring-2 ring-marker ring-offset-2 ring-offset-paper"
-                      : undefined
-                  }
-                >
-                <Paper
-                  stock="slip"
-                  seed={`p-notice-${ann.id}`}
-                  className="space-y-2 p-4"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {ann.isPinned ? (
-                          <Badge variant="default" className="gap-1">
-                            <Pin className="size-3" />
-                            <span>置顶</span>
-                          </Badge>
-                        ) : null}
-                        <h4 className="font-hand text-base font-bold text-ink">{ann.titleZh}</h4>
-                      </div>
-                      <p className="text-sm leading-relaxed text-ink-soft">{ann.bodyZh}</p>
-                      <p className="text-xs text-ink-muted">
-                        发布时间：{formatParentDate(ann.publishedAt)}
-                      </p>
-                    </div>
-
-                    <div className="shrink-0">
-                      {isAcked ? (
-                        <Badge variant="secondary" className="gap-1">
-                          <CheckCircle2 className="size-3.5 text-green" />
-                          <span>已确认回执</span>
-                        </Badge>
-                      ) : (
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => void handleAckAnnouncement(ann.id)}
-                        >
-                          <CheckCircle2 className="size-3.5" />
-                          <span>确认已读回执</span>
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="pt-2 print:hidden">
-                    <ClassCommentThread
-                      targetType="announcement"
-                      targetId={ann.id}
-                      variant="parent"
-                      title="公告追问与老师回复"
-                      defaultExpanded={false}
-                      initialAllowComments={ann.allowComments ?? true}
-                      guardWrite={guardWrite}
-                      emptyHint="对通知时间或准备物品有疑问？可在这里温和追问老师。"
-                      testIdPrefix={`parent-ann-comments-${ann.id}`}
-                    />
-                  </div>
-                </Paper>
-                </div>
-              );
-            })}
-          </div>
+          <ParentNoticeAckCardList
+            items={filteredAnnouncements}
+            variant="full"
+            isAcked={isAnnouncementAcked}
+            ackingNoticeId={ackingNoticeId}
+            batchAckingNotices={batchAcking}
+            onAckSingle={handleAckAnnouncement}
+            ackTestIdPrefix="timetable-ack-notice"
+            highlightedNoticeId={highlightedNoticeId}
+            onItemRef={(id, el) => {
+              noticeRefs.current[id] = el;
+            }}
+            renderExtraFooter={(ann) => (
+              <div className="pt-2 print:hidden">
+                <ClassCommentThread
+                  targetType="announcement"
+                  targetId={ann.id}
+                  variant="parent"
+                  title="公告追问与老师回复"
+                  defaultExpanded={false}
+                  initialAllowComments={ann.allowComments ?? true}
+                  guardWrite={guardWrite}
+                  emptyHint="对通知时间或准备物品有疑问？可在这里温和追问老师。"
+                  testIdPrefix={`parent-ann-comments-${ann.id}`}
+                />
+              </div>
+            )}
+          />
         )}
       </Paper>
 
@@ -884,6 +975,24 @@ export function ParentTimetableNoticesView({
           </DialogHeader>
 
           <form onSubmit={(e) => void handleCreateLeave(e)} className="space-y-4">
+            {enrolledClasses.length > 1 ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="leave-class-select">请假班级</Label>
+                <Select value={selectedClassId} onValueChange={setSelectedClassId}>
+                  <SelectTrigger id="leave-class-select" data-testid="leave-class-select">
+                    <SelectValue placeholder="选择目标请假班级" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {enrolledClasses.map((cls) => (
+                      <SelectItem key={cls.id} value={cls.id}>
+                        {cls.className}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label id="leave-type-label">请假类型</Label>

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentRunItem, AgentRunStatus } from "@shared/types";
@@ -21,9 +21,18 @@ function readFeature(relPath: string): string {
   return readFileSync(resolve(FEATURES_DIR, relPath), "utf8");
 }
 
+function readFeatureDir(relDir: string): string {
+  const dirPath = resolve(FEATURES_DIR, relDir);
+  return readdirSync(dirPath)
+    .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+    .sort()
+    .map((name) => readFileSync(resolve(dirPath, name), "utf8"))
+    .join("\n");
+}
+
 describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入式 Agent 体系", () => {
   it("AuthScreen 覆盖登录、注册、演示账号与 30 秒只读沙盒的全部语义 data-testid", () => {
-    const src = readFeature("auth/AuthScreen.tsx");
+    const src = readFeatureDir("auth");
 
     const requiredTestIds = [
       'data-testid="auth-screen"',
@@ -53,29 +62,32 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
     expect(src).toContain("Notebook");
   });
 
-  it("AppShell 提供侧边活页导航、账号菜单密度与双主题切换、按角色隔离顶栏、⌘K 快捷命令与全局个人 AI 设置", () => {
+  it("AppShell 提供侧边活页导航、统一偏好设置中心（密度与双主题切换）、按角色隔离顶栏、⌘K 快捷命令与全局个人 AI 设置", () => {
     const src = readFeature("shell/AppShell.tsx");
+    const prefsSrc = readFeature("shell/UnifiedPreferencesDrawer.tsx");
 
     const requiredTestIds = [
       'data-testid="app-shell-sidebar"',
       'data-testid="app-shell-desktop-nav"',
       "data-testid={`nav-item-${role}-${item.id}`}",
       'data-testid="app-shell-account-menu"',
+      'data-testid="app-shell-open-preferences"',
       'data-testid="app-shell-header"',
       'data-testid="app-shell-assistant-trigger"',
       'data-testid="app-shell-command-trigger"',
-      'data-testid="app-shell-theme-toggle"',
       'data-testid="app-shell-main"',
     ];
     for (const id of requiredTestIds) {
       expect(src, `AppShell 缺少语义标识: ${id}`).toContain(id);
     }
 
-    // 排版密度、快捷键（⌘K / ⌘J）、只读沙盒横幅、全局个人助手、全局个人 AI 弹窗与事件监听
+    // 主题切换与排版密度统一收口至 UnifiedPreferencesDrawer，⌘K 保持命令对称
     const paletteSrc = readFeature("shell/ShellCommandPalette.tsx");
-    expect(src).toContain('value: "calm"');
-    expect(src).toContain('value: "default"');
-    expect(src).toContain('value: "compact"');
+    expect(prefsSrc).toContain('data-testid="app-shell-theme-toggle"');
+    expect(prefsSrc).toContain('value: "calm"');
+    expect(prefsSrc).toContain('value: "default"');
+    expect(prefsSrc).toContain('value: "compact"');
+    expect(src).toContain("UnifiedPreferencesDrawer");
     expect(src).toContain("ShellCommandPalette");
     expect(paletteSrc).toContain("CommandDialog");
     expect(src).toContain("GlobalAssistantProvider");

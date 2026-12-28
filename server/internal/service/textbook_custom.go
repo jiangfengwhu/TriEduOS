@@ -287,6 +287,24 @@ func (s *TextbookService) CreateCustomTextbook(
 	}, nil
 }
 
+type customChapterStore interface {
+	GetTextbookOwnership(ctx context.Context, textbookID string) (*string, *string, error)
+	ListTextbookChapterIDs(ctx context.Context, textbookID string) (map[string]struct{}, error)
+	ReplaceTextbookChaptersAndSyncKG(ctx context.Context, textbookID string, rows []repository.TextbookChapterUpsertRow) ([]repository.TextbookChapter, error)
+	RecomputeDocumentChunkChapters(ctx context.Context, schoolID, textbookID string, resolve func(pageNumber int) *string) (int, error)
+	GetTextbookDetailForSchool(ctx context.Context, schoolID, textbookID string) (*repository.TextbookItem, []repository.TextbookChapter, []repository.TextbookChapter, error)
+}
+
+func (s *TextbookService) effectiveCustomChapterStore() customChapterStore {
+	if s != nil && s.customChapterStore != nil {
+		return s.customChapterStore
+	}
+	if s != nil && s.repo != nil {
+		return s.repo
+	}
+	return nil
+}
+
 // UpdateTextbookChapters updates chapters for a school-owned custom textbook,
 // syncs knowledge_nodes (kn_<chapter_id>) + knowledge_edges, and recomputes chunk chapter_id assignments.
 func (s *TextbookService) UpdateTextbookChapters(
@@ -308,8 +326,12 @@ func (s *TextbookService) UpdateTextbookChapters(
 	if len(in.Chapters) == 0 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "At least one chapter is required")
 	}
+	store := s.effectiveCustomChapterStore()
+	if store == nil {
+		return nil, apierror.ServiceUnavailable("DB_UNAVAILABLE", "Database is not available")
+	}
 
-	ownerSchoolID, _, err := s.repo.GetTextbookOwnership(ctx, tid)
+	ownerSchoolID, _, err := store.GetTextbookOwnership(ctx, tid)
 	if err != nil {
 		return nil, err
 	}
@@ -320,17 +342,25 @@ func (s *TextbookService) UpdateTextbookChapters(
 		return nil, apierror.NotFound("NOT_FOUND", "Textbook not found")
 	}
 
-	rows := normalizeChapterDraftInputs(tid, in.Chapters)
-	if len(rows) == 0 {
-		return nil, apierror.BadRequest("VALIDATION_ERROR", "At least one chapter with a non-empty titleZh is required")
-	}
-
-	flat, err := s.repo.ReplaceTextbookChaptersAndSyncKG(ctx, tid, rows)
+	existingChapterIDs, err := store.ListTextbookChapterIDs(ctx, tid)
 	if err != nil {
 		return nil, err
 	}
 
-	reassignedChunks, err := s.repo.RecomputeDocumentChunkChapters(ctx, user.SchoolID, tid, func(pageNumber int) *string {
+	rows, err := normalizeChapterDraftInputs(tid, in.Chapters, existingChapterIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "At least one chapter with a non-empty titleZh is required")
+	}
+
+	flat, err := store.ReplaceTextbookChaptersAndSyncKG(ctx, tid, rows)
+	if err != nil {
+		return nil, err
+	}
+
+	reassignedChunks, err := store.RecomputeDocumentChunkChapters(ctx, user.SchoolID, tid, func(pageNumber int) *string {
 		ch := ResolveChapterForPage(flat, pageNumber)
 		if ch == nil {
 			return nil
@@ -342,7 +372,7 @@ func (s *TextbookService) UpdateTextbookChapters(
 		return nil, err
 	}
 
-	tb, tree, flatReloaded, err := s.repo.GetTextbookDetailForSchool(ctx, user.SchoolID, tid)
+	tb, tree, flatReloaded, err := store.GetTextbookDetailForSchool(ctx, user.SchoolID, tid)
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +397,11 @@ func (s *TextbookService) DeleteCustomTextbook(ctx context.Context, user *auth.A
 		return apierror.BadRequest("VALIDATION_ERROR", "textbookId is required")
 	}
 
-	ownerSchoolID, createdBy, err := s.repo.GetTextbookOwnership(ctx, tid)
+	store := s.effectiveCustomDeleteStore()
+	if store == nil {
+		return apierror.Internal("Textbook repository is not configured")
+	}
+	ownerSchoolID, createdBy, err := store.GetTextbookOwnership(ctx, tid)
 	if err != nil {
 		return err
 	}
@@ -380,15 +414,81 @@ func (s *TextbookService) DeleteCustomTextbook(ctx context.Context, user *auth.A
 	if user.Role != "admin" && createdBy != nil && strings.TrimSpace(*createdBy) != "" && strings.TrimSpace(*createdBy) != user.ID {
 		return apierror.Forbidden("FORBIDDEN", "Only the creator or school admin can delete this custom textbook")
 	}
-	return s.repo.DeleteCustomTextbook(ctx, user.SchoolID, tid)
+	var beforeSnap map[string]any
+	if s.auditSvc != nil {
+		if snap, snapErr := store.GetCustomTextbookAuditSnapshot(ctx, tid); snapErr == nil && len(snap) > 0 {
+			beforeSnap = snap
+		} else {
+			beforeSnap = map[string]any{
+				"textbookId": tid,
+				"schoolId":   strings.TrimSpace(*ownerSchoolID),
+			}
+			if createdBy != nil && strings.TrimSpace(*createdBy) != "" {
+				beforeSnap["createdByUserId"] = strings.TrimSpace(*createdBy)
+			}
+		}
+	}
+	if err := store.DeleteCustomTextbook(ctx, user.SchoolID, tid); err != nil {
+		return err
+	}
+	if s.auditSvc != nil {
+		if auditErr := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       user.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "textbook.custom.delete",
+			ResourceType:   "custom_textbook",
+			ResourceID:     tid,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot: map[string]any{
+				"deleted":    true,
+				"textbookId": tid,
+			},
+		}); auditErr != nil {
+			return auditErr
+		}
+	}
+	return nil
 }
 
-func normalizeChapterDraftInputs(textbookID string, drafts []ChapterDraftInput) []repository.TextbookChapterUpsertRow {
-	rows := make([]repository.TextbookChapterUpsertRow, 0, len(drafts))
-	validIDs := make(map[string]struct{}, len(drafts))
-	var currentUnitID string
+func normalizeChapterDraftInputs(
+	textbookID string,
+	drafts []ChapterDraftInput,
+	allowedExistingIDs map[string]struct{},
+) ([]repository.TextbookChapterUpsertRow, error) {
+	type preparedDraft struct {
+		draft    ChapterDraftInput
+		origIdx  int
+		id       string
+		titleZh  string
+		nodeType string
+		rawPID   string
+	}
 
+	prepared := make([]preparedDraft, 0, len(drafts))
+	seenClientIDs := make(map[string]struct{}, len(drafts))
+	batchUnitIDs := make(map[string]struct{}, len(drafts))
+	hasUnit := false
+
+	// Pass 1: validate client-supplied chapter IDs against the target textbook's whitelist,
+	// generate server-side IDs for new chapters, and collect all valid unit IDs in this batch.
 	for i, d := range drafts {
+		clientID := strings.TrimSpace(d.ID)
+		if clientID != "" {
+			if _, ok := allowedExistingIDs[clientID]; !ok {
+				return nil, apierror.Forbidden("FORBIDDEN", "Chapter does not belong to this textbook")
+			}
+			if _, dup := seenClientIDs[clientID]; dup {
+				return nil, apierror.BadRequest("VALIDATION_ERROR", "Duplicate chapter id in request")
+			}
+			seenClientIDs[clientID] = struct{}{}
+		}
+
+		rawPID := ""
+		if d.ParentID != nil {
+			rawPID = strings.TrimSpace(*d.ParentID)
+		}
+
 		titleZh := strings.TrimSpace(d.TitleZh)
 		if titleZh == "" {
 			continue
@@ -396,35 +496,66 @@ func normalizeChapterDraftInputs(textbookID string, drafts []ChapterDraftInput) 
 		if utf8.RuneCountInString(titleZh) > 120 {
 			titleZh = textutil.TruncateRunes(titleZh, 120)
 		}
-		id := strings.TrimSpace(d.ID)
+
+		id := clientID
 		if id == "" {
 			id = auth.NewID("ch", 10)
 		}
+
 		nodeType := strings.ToLower(strings.TrimSpace(d.NodeType))
 		if nodeType != "section" {
 			nodeType = "unit"
 		}
-
-		var parentID *string
-		if nodeType == "section" {
-			if d.ParentID != nil && strings.TrimSpace(*d.ParentID) != "" {
-				pid := strings.TrimSpace(*d.ParentID)
-				if _, ok := validIDs[pid]; ok {
-					parentID = &pid
-				}
-			}
-			if parentID == nil && currentUnitID != "" {
-				pid := currentUnitID
-				parentID = &pid
-			}
-			if parentID == nil {
-				nodeType = "unit"
-			}
+		if nodeType == "section" && rawPID == "" && !hasUnit {
+			nodeType = "unit"
 		}
 		if nodeType == "unit" {
-			currentUnitID = id
+			batchUnitIDs[id] = struct{}{}
+			hasUnit = true
 		}
-		validIDs[id] = struct{}{}
+
+		prepared = append(prepared, preparedDraft{
+			draft:    d,
+			origIdx:  i,
+			id:       id,
+			titleZh:  titleZh,
+			nodeType: nodeType,
+			rawPID:   rawPID,
+		})
+	}
+
+	// Pass 2: validate explicit ParentID references against current-batch unit IDs and build rows.
+	rows := make([]repository.TextbookChapterUpsertRow, 0, len(prepared))
+	var currentUnitID string
+
+	for _, item := range prepared {
+		d := item.draft
+		nodeType := item.nodeType
+
+		var parentID *string
+		if nodeType == "unit" {
+			if item.rawPID != "" {
+				return nil, apierror.Forbidden("FORBIDDEN", "Parent chapter does not belong to this textbook")
+			}
+			currentUnitID = item.id
+		} else {
+			if item.rawPID != "" {
+				if item.rawPID == item.id {
+					return nil, apierror.Forbidden("FORBIDDEN", "Parent chapter does not belong to this textbook")
+				}
+				if _, ok := batchUnitIDs[item.rawPID]; !ok {
+					return nil, apierror.Forbidden("FORBIDDEN", "Parent chapter does not belong to this textbook")
+				}
+				pid := item.rawPID
+				parentID = &pid
+			} else if currentUnitID != "" {
+				pid := currentUnitID
+				parentID = &pid
+			} else {
+				nodeType = "unit"
+				currentUnitID = item.id
+			}
+		}
 
 		var sp, ep *int
 		if d.StartPage != nil && *d.StartPage > 0 {
@@ -442,7 +573,7 @@ func normalizeChapterDraftInputs(textbookID string, drafts []ChapterDraftInput) 
 
 		titleEn := strings.TrimSpace(d.TitleEn)
 		if titleEn == "" {
-			titleEn = titleZh
+			titleEn = item.titleZh
 		}
 		kp := d.KeyPoints
 		if kp == nil {
@@ -450,12 +581,12 @@ func normalizeChapterDraftInputs(textbookID string, drafts []ChapterDraftInput) 
 		}
 
 		rows = append(rows, repository.TextbookChapterUpsertRow{
-			ID:                 id,
+			ID:                 item.id,
 			ParentID:           parentID,
-			SortOrder:          (i + 1) * 10,
+			SortOrder:          (item.origIdx + 1) * 10,
 			NodeType:           nodeType,
 			Code:               strings.TrimSpace(d.Code),
-			TitleZh:            titleZh,
+			TitleZh:            item.titleZh,
 			TitleEn:            titleEn,
 			LearningObjectives: strings.TrimSpace(d.LearningObjectives),
 			KeyPoints:          kp,
@@ -491,7 +622,7 @@ func normalizeChapterDraftInputs(textbookID string, drafts []ChapterDraftInput) 
 	}
 
 	_ = textbookID
-	return rows
+	return rows, nil
 }
 
 // ==================== Outline Extraction, Chapter Normalization & Chunk Chapter Alignment ====================

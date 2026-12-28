@@ -112,19 +112,25 @@ func listClassAssignmentsTool() *ToolDefinition {
 				if truncated {
 					suffix = fmt.Sprintf("（已展示前 %d 项）", len(items))
 				}
+				uiArt := BuildClassAssignmentListPayload(classID, sliceData, execCtx.User.Role, "list")
 				return ToolHandlerResult{
-					CardType: "assignment",
-					Title:    "我的作业列表",
-					Summary:  fmt.Sprintf("共找到 %d 项作业%s。", total, suffix),
+					SchemaVersion: uiArt.SchemaVersion,
+					CardType:      "assignment",
+					UIComponent:   uiArt.UIComponent,
+					UIPayload:     uiArt.UIPayload,
+					Title:         "我的作业列表",
+					Summary:       fmt.Sprintf("共找到 %d 项作业%s。", total, suffix),
 					Metrics: []ResultCardMetric{
 						{Label: "作业总数", Value: total},
 						{Label: "当前展示", Value: len(items)},
 					},
-					Items:      items,
-					TotalCount: &tCopy,
-					Truncated:  truncated,
-					Data:       map[string]any{"assignments": sliceData, "totalCount": total},
-					Citations:  citations,
+					Items:         items,
+					Actions:       uiArt.Actions,
+					FollowUpChips: uiArt.FollowUpChips,
+					TotalCount:    &tCopy,
+					Truncated:     truncated,
+					Data:          map[string]any{"assignments": sliceData, "totalCount": total},
+					Citations:     citations,
 				}, nil
 			}
 
@@ -178,19 +184,25 @@ func listClassAssignmentsTool() *ToolDefinition {
 			if truncated {
 				suffix = fmt.Sprintf("（已展示前 %d 项）", len(items))
 			}
+			uiArt := BuildClassAssignmentListPayload(classID, sliceData, execCtx.User.Role, "list")
 			return ToolHandlerResult{
-				CardType: "assignment",
-				Title:    "班级作业列表",
-				Summary:  fmt.Sprintf("班级 %s 共有 %d 项作业%s。", classID, total, suffix),
+				SchemaVersion: uiArt.SchemaVersion,
+				CardType:      "assignment",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         "班级作业列表",
+				Summary:       fmt.Sprintf("班级 %s 共有 %d 项作业%s。", classID, total, suffix),
 				Metrics: []ResultCardMetric{
 					{Label: "作业总数", Value: total},
 					{Label: "当前展示", Value: len(items)},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
-				Data:       map[string]any{"assignments": sliceData, "totalCount": total},
-				Citations:  citations,
+				Items:         items,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
+				Data:          map[string]any{"assignments": sliceData, "totalCount": total},
+				Citations:     citations,
 			}, nil
 		},
 	}
@@ -317,17 +329,23 @@ func createClassAssignmentTool() *ToolDefinition {
 			if len(all) > 0 && mapStr(all[0], "titleZh") != "" {
 				titleZh = mapStr(all[0], "titleZh")
 			}
+			uiArt := BuildClassAssignmentListPayload(classID, all, execCtx.User.Role, "created")
 			return ToolHandlerResult{
-				CardType: "assignment",
-				Title:    fmt.Sprintf("作业已布置：%s", titleZh),
-				Summary:  fmt.Sprintf("已为 %d 个班级创建作业，截止时间 %s。", len(all), strArg(args, "dueAt")),
+				SchemaVersion: uiArt.SchemaVersion,
+				CardType:      "assignment",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         fmt.Sprintf("作业已布置：%s", titleZh),
+				Summary:       fmt.Sprintf("已为 %d 个班级创建作业，截止时间 %s。", len(all), strArg(args, "dueAt")),
 				Metrics: []ResultCardMetric{
 					{Label: "覆盖班级数", Value: len(all), Tone: "success"},
 					{Label: "满分", Value: maxScore},
 					{Label: "状态", Value: status},
 				},
-				Items: items,
-				Data:  map[string]any{"assignments": all},
+				Items:         items,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				Data:          map[string]any{"assignments": all},
 			}, nil
 		},
 	}

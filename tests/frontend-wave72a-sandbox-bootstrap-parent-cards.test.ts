@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -123,7 +123,12 @@ describe("Wave 72A：生产隔离沙盒、强制建校令牌门禁与可打印�
     });
 
     it("AuthScreen 集成生产建校门禁锁定态、学生认领深链接与家长绑定码角色锁定", () => {
-      const authSrc = readClient("features/auth/AuthScreen.tsx");
+      const authDir = resolve(ROOT, "src/client/features/auth");
+      const authSrc = readdirSync(authDir)
+        .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+        .sort()
+        .map((name) => readFileSync(resolve(authDir, name), "utf8"))
+        .join("\n");
       expect(authSrc).toContain("sandboxTourEnabled");
       expect(authSrc).toContain("bootstrapEnabled");
       expect(authSrc).toContain('data-testid="auth-school-bootstrap-locked-banner"');
@@ -140,7 +145,9 @@ describe("Wave 72A：生产隔离沙盒、强制建校令牌门禁与可打印�
       const src = readClient("features/teacher/TeacherClassesView.tsx");
       expect(src).toContain("setParentLinksBatch");
       expect(src).toContain("setParentLinkMap");
-      expect(src).toContain('data-testid="batch-parent-links-dialog"');
+      expect(src).toContain('data-testid="class-credentials-center-panel"');
+      expect(src).toContain('data-testid="batch-parent-links-panel"');
+      expect(src).not.toContain('data-testid="open-cards-from-parent-links-btn"');
       expect(src).toContain('data-testid="copy-all-parent-links-btn"');
       expect(src).toContain('data-testid="export-parent-links-csv-btn"');
       expect(src).toContain("buildParentLinksCsv");

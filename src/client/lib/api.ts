@@ -28,6 +28,8 @@ import type {
   AnnouncementItem,
   AnnouncementReceiptsResponse,
   AssignmentItem,
+  AssignmentQuestion,
+  AssignmentQuestionAnalyticsResponse,
   AvailableTeachersResponse,
   ClassMistakesAnalyticsResponse,
   TimetableHandoverPackResponse,
@@ -90,6 +92,8 @@ import type {
   GradebookCsvImportPayload,
   GradebookCsvImportPreview,
   GradebookResponse,
+  GradebookWeightConfig,
+  GradebookWeightMissingPolicy,
   ReleaseAssignmentGradesResponse,
   SubmissionVersionItem,
   UpsertGradebookCellPayload,
@@ -100,7 +104,10 @@ import type {
   K12Stage,
   KnowledgeGraphResponse,
   LeaveRequest,
+  CloneLessonPlanRequest,
   LessonPlanItem,
+  LessonPlanPacingResponse,
+  LessonPlanScope,
   LinkedChildSummary,
   Locale,
   MistakeNotebookItem,
@@ -137,6 +144,7 @@ import type {
   StudentChapterProgressItem,
   StudentHubResponse,
   StudentPasswordResetTokenResponse,
+  StudentProfile360Response,
   ResetClassStudentPasswordResponse,
   StudentProgressResponse,
   StudentSubmitAssignmentRequest,
@@ -153,6 +161,7 @@ import type {
   TimetableBulkSaveRequest,
   TimetableBulkSaveResponse,
   TimetableSlot,
+  TranslateMessageResponse,
   TutorSessionDetail,
   TutorSessionItem,
   UpdateAnnouncementRequest,
@@ -776,6 +785,23 @@ export function getAuthRecoveryStatus(): Promise<AuthRecoveryStatusResponse> {
   return requestJson<AuthRecoveryStatusResponse>("/auth/recovery-status");
 }
 
+export function requestPasswordReset(email: string): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>("/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function resetPassword(payload: {
+  token: string;
+  newPassword: string;
+}): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>("/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function issueStudentPasswordResetToken(
   studentId: string,
 ): Promise<StudentPasswordResetTokenResponse> {
@@ -1091,6 +1117,30 @@ export function redeemParentLinkCode(payload: {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function updateParentChildRelationship(
+  studentId: string,
+  relationship: "mother" | "father" | "guardian",
+): Promise<{ studentId: string; relationship: string }> {
+  return requestJson<{ studentId: string; relationship: string }>(
+    `/parent/children/${encodeURIComponent(studentId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ relationship }),
+    },
+  );
+}
+
+export function unlinkParentChild(
+  studentId: string,
+): Promise<{ unlinked: boolean; studentId: string }> {
+  return requestJson<{ unlinked: boolean; studentId: string }>(
+    `/parent/children/${encodeURIComponent(studentId)}`,
+    {
+      method: "DELETE",
+    },
+  );
 }
 
 // -------------------- Announcements, Messages & Storage --------------------
@@ -1413,8 +1463,12 @@ export function generateLessonPlanAI(
 export function listLessonPlans(
   classId?: string,
   signal?: AbortSignal,
+  scope?: LessonPlanScope,
 ): Promise<{ lessonPlans: LessonPlanItem[] }> {
-  const qs = classId ? `?classId=${encodeURIComponent(classId)}` : "";
+  const params = new URLSearchParams();
+  if (classId) params.set("classId", classId);
+  if (scope) params.set("scope", scope);
+  const qs = params.toString() ? `?${params.toString()}` : "";
   return requestJson<{ lessonPlans: LessonPlanItem[] }>(`/teacher/lesson-plans${qs}`, { signal });
 }
 
@@ -1443,6 +1497,31 @@ export function updateLessonPlan(
 export function deleteLessonPlan(id: string): Promise<{ deleted: boolean }> {
   return requestJson<{ deleted: boolean }>(`/teacher/lesson-plans/${encodeURIComponent(id)}`, {
     method: "DELETE",
+  });
+}
+
+export function cloneLessonPlan(
+  id: string,
+  payload?: CloneLessonPlanRequest,
+): Promise<{ lessonPlan: LessonPlanItem }> {
+  return requestJson<{ lessonPlan: LessonPlanItem }>(
+    `/teacher/lesson-plans/${encodeURIComponent(id)}/clone`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
+export function getLessonPlanPacing(
+  params: { classId?: string; textbookId: string },
+  signal?: AbortSignal,
+): Promise<LessonPlanPacingResponse> {
+  const qs = new URLSearchParams();
+  if (params.classId) qs.set("classId", params.classId);
+  qs.set("textbookId", params.textbookId);
+  return requestJson<LessonPlanPacingResponse>(`/teacher/lesson-plans/pacing?${qs.toString()}`, {
+    signal,
   });
 }
 
@@ -1678,6 +1757,11 @@ export function gradeSubmission(
     voiceFeedbackMime?: string | null;
     voiceFeedbackDurationSec?: number | null;
     clearVoiceFeedback?: boolean;
+    annotatedAttachmentKey?: string | null;
+    annotationsJson?: string | null;
+    clearAnnotation?: boolean;
+    saveAnnotationOnly?: boolean;
+    wrongQuestionIds?: string[];
     rubricScores?: RubricScoreItem[];
     questionScores?: QuestionScoreItem[];
   },
@@ -3334,6 +3418,86 @@ export function listSchoolQuestionsApi(
   return requestJson<{ questions: SchoolQuestionItem[] }>(`/teacher/question-bank${suffix}`, {
     signal,
   });
+}
+
+export function collectQuestionsFromAssignmentApi(payload: {
+  assignmentId?: string;
+  subjectCode?: string;
+  difficulty?: string;
+  gradeLevel?: number | null;
+  knowledgePoints?: string[];
+  questions?: AssignmentQuestion[];
+}): Promise<{ questions: SchoolQuestionItem[]; count: number }> {
+  return requestJson<{ questions: SchoolQuestionItem[]; count: number }>(
+    "/teacher/question-bank/from-assignment",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function fetchClassGradebookWeightsApi(
+  classId: string,
+  signal?: AbortSignal,
+): Promise<GradebookWeightConfig> {
+  return requestJson<GradebookWeightConfig>(
+    `/classes/${encodeURIComponent(classId)}/gradebook/weights`,
+    { signal },
+  );
+}
+
+export function updateClassGradebookWeightsApi(
+  classId: string,
+  payload: {
+    weights: Record<string, number>;
+    missingCategoryPolicy: GradebookWeightMissingPolicy;
+    dropLowestRules?: Record<string, number>;
+  },
+): Promise<GradebookWeightConfig> {
+  return requestJson<GradebookWeightConfig>(
+    `/classes/${encodeURIComponent(classId)}/gradebook/weights`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function getAssignmentQuestionAnalyticsApi(
+  assignmentId: string,
+  signal?: AbortSignal,
+): Promise<AssignmentQuestionAnalyticsResponse> {
+  return requestJson<AssignmentQuestionAnalyticsResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/question-analytics`,
+    { signal },
+  );
+}
+
+export function fetchStudentProfile360Api(
+  classId: string,
+  studentId: string,
+  signal?: AbortSignal,
+): Promise<StudentProfile360Response> {
+  return requestJson<StudentProfile360Response>(
+    `/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}/profile360`,
+    { signal },
+  );
+}
+
+export function translateMessageApi(
+  messageId: string,
+  payload: {
+    targetLocale: Locale;
+  } & Partial<AIRequestProviderConfig>,
+): Promise<TranslateMessageResponse> {
+  return requestJson<TranslateMessageResponse>(
+    `/messages/${encodeURIComponent(messageId)}/translate`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export function listCommentTemplatesApi(

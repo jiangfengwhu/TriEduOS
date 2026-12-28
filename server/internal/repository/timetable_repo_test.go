@@ -306,3 +306,80 @@ func TestTimetableRepository_ListDateOverridesByClasses_PG(t *testing.T) {
 		t.Fatalf("expected third item to be 2026-04-12 override, got %s", rangeList[2].ID)
 	}
 }
+
+func TestTimetableRepository_LessonPlanValidationAndHandoverQueries(t *testing.T) {
+	t.Run("ValidateSchoolLessonPlan fails closed on empty required fields", func(t *testing.T) {
+		if _, _, ok := buildValidateSchoolLessonPlanQuery(LessonPlanOverrideValidationInput{
+			SchoolID: "sch_1", ClassID: "cls_1", LessonPlanID: "lp_1", ActorUserID: "", ActorRole: "teacher",
+		}); ok {
+			t.Fatalf("expected fail-closed when ActorUserID is empty")
+		}
+		if _, _, ok := buildValidateSchoolLessonPlanQuery(LessonPlanOverrideValidationInput{
+			SchoolID: "", ClassID: "cls_1", LessonPlanID: "lp_1", ActorUserID: "usr_1", ActorRole: "teacher",
+		}); ok {
+			t.Fatalf("expected fail-closed when SchoolID is empty")
+		}
+	})
+
+	t.Run("ValidateSchoolLessonPlan teacher SQL enforces teacher_user_id and class_id consistency", func(t *testing.T) {
+		sql, args, ok := buildValidateSchoolLessonPlanQuery(LessonPlanOverrideValidationInput{
+			SchoolID: "sch_1", ClassID: "cls_1", LessonPlanID: "lp_1", ActorUserID: "tch_1", ActorRole: "teacher",
+		})
+		if !ok || len(args) != 4 {
+			t.Fatalf("unexpected teacher query build: ok=%v args=%#v", ok, args)
+		}
+		for _, want := range []string{"deleted_at IS NULL", "teacher_user_id = $4", "class_id IS NULL OR BTRIM(class_id) = '' OR class_id = $3"} {
+			if !strings.Contains(sql, want) {
+				t.Fatalf("expected teacher SQL to contain %q, got:\n%s", want, sql)
+			}
+		}
+	})
+
+	t.Run("ValidateSchoolLessonPlan admin SQL enforces target class or base slot teacher", func(t *testing.T) {
+		sql, args, ok := buildValidateSchoolLessonPlanQuery(LessonPlanOverrideValidationInput{
+			SchoolID: "sch_1", ClassID: "cls_1", LessonPlanID: "lp_1", ActorUserID: "adm_1", ActorRole: "admin", BaseSlotTeacherID: "tch_orig",
+		})
+		if !ok || len(args) != 5 {
+			t.Fatalf("unexpected admin query build: ok=%v args=%#v", ok, args)
+		}
+		for _, want := range []string{"class_id = $3", "$5 <> '' AND teacher_user_id = $5", "deleted_at IS NULL"} {
+			if !strings.Contains(sql, want) {
+				t.Fatalf("expected admin SQL to contain %q, got:\n%s", want, sql)
+			}
+		}
+	})
+
+	t.Run("Handover explicit and fallback queries enforce creator ownership and fail closed", func(t *testing.T) {
+		lpID := "lp_1"
+		bsID := "slot_1"
+		if _, _, ok := buildHandoverExplicitLessonPlanQuery(HandoverLessonPlanQuery{
+			SchoolID: "sch_1", ClassID: "cls_1", ExplicitLessonPlanID: &lpID, CreatedBy: "",
+		}); ok {
+			t.Fatalf("expected explicit handover query to fail closed when CreatedBy is empty")
+		}
+
+		expSQL, expArgs, ok := buildHandoverExplicitLessonPlanQuery(HandoverLessonPlanQuery{
+			SchoolID: "sch_1", ClassID: "cls_1", ExplicitLessonPlanID: &lpID, BaseSlotID: &bsID, CreatedBy: "tch_1",
+		})
+		if !ok || len(expArgs) != 5 {
+			t.Fatalf("unexpected explicit handover query: ok=%v args=%#v", ok, expArgs)
+		}
+		for _, want := range []string{"lp.school_id = $2", "lp.deleted_at IS NULL", "lp.teacher_user_id = $5", "creator.role = 'admin'", "lp.class_id = $3"} {
+			if !strings.Contains(expSQL, want) {
+				t.Fatalf("expected explicit handover SQL to contain %q, got:\n%s", want, expSQL)
+			}
+		}
+
+		fbSQL, fbArgs, ok := buildHandoverFallbackLessonPlanQuery(HandoverLessonPlanQuery{
+			SchoolID: "sch_1", ClassID: "cls_1", Subject: "数学", BaseSlotID: &bsID, CreatedBy: "tch_1",
+		}, true)
+		if !ok || len(fbArgs) != 5 {
+			t.Fatalf("unexpected fallback handover query: ok=%v args=%#v", ok, fbArgs)
+		}
+		for _, want := range []string{"lp.class_id = $3", "LOWER(TRIM(lp.subject)) = LOWER($1)", "lp.teacher_user_id = $5", "creator.role = 'admin'"} {
+			if !strings.Contains(fbSQL, want) {
+				t.Fatalf("expected fallback handover SQL to contain %q, got:\n%s", want, fbSQL)
+			}
+		}
+	})
+}

@@ -2326,3 +2326,19 @@ func (r *AuthRepository) HasPasswordCredential(ctx context.Context, userID strin
 	).Scan(&exists)
 	return exists, err
 }
+
+// DeleteUserCredentials removes any local password credential for a user.
+func (r *AuthRepository) DeleteUserCredentials(ctx context.Context, userID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`DELETE FROM user_credentials WHERE user_id = $1`,
+		userID,
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}

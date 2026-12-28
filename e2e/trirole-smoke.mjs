@@ -30,14 +30,14 @@ export const CONTRAST_VIEWPORTS = [
 export const CONTRAST_THEMES = ["light", "dark"];
 
 export const MOBILE_CONTRAST_TABS_BY_ROLE = {
-  teacher: new Set(["overview", "lesson-prep"]),
-  student: new Set(["overview", "assignments", "mistakes"]),
+  teacher: new Set(["overview", "lesson-prep", "assignments"]),
+  student: new Set(["overview", "assignments", "mistakes", "tutor"]),
   parent: new Set(["overview", "weekly-report"]),
 };
 
 export const MOBILE_GUARDRAIL_TABS_BY_ROLE = {
-  teacher: new Set(["overview"]),
-  student: new Set(["overview", "textbooks"]),
+  teacher: new Set(["overview", "assignments"]),
+  student: new Set(["overview", "textbooks", "tutor"]),
   parent: new Set(["overview", "weekly-report"]),
 };
 
@@ -51,6 +51,52 @@ export const DETACHED_GLOBAL_AGENT_SELECTORS = [
 export const GLOBAL_ASSISTANT_TRIGGER_SELECTOR = "[data-testid='app-shell-assistant-trigger']";
 export const GLOBAL_ASSISTANT_PANEL_SELECTOR = "[data-testid='global-personal-assistant']";
 export const GLOBAL_ASSISTANT_CAPSULE_SELECTOR = "[data-testid='global-assistant-context-capsule']";
+
+export const DARK_DIALOG_PROBES_BY_ENTRY = {
+  "teacher/overview": [
+    {
+      id: "account-security",
+      openSteps: [
+        '[data-testid="app-shell-account-menu"]',
+        '[data-testid="app-shell-open-preferences"]',
+        '[data-testid="preferences-tab-security"]',
+      ],
+      waitSelector: '[role="dialog"]',
+    },
+    {
+      id: "global-assistant-drawer",
+      openSteps: [GLOBAL_ASSISTANT_TRIGGER_SELECTOR],
+      waitSelector: GLOBAL_ASSISTANT_PANEL_SELECTOR,
+    },
+  ],
+  "teacher/lesson-prep": [
+    {
+      id: "custom-textbook-wizard",
+      openSteps: [
+        '[data-testid="lesson-prep-library-btn"]',
+        '[data-testid="lesson-textbook-upload-btn"]',
+      ],
+      waitSelector: '[role="dialog"]',
+    },
+  ],
+  "teacher/assignments": [
+    {
+      id: "paper-scan-archive",
+      openSteps: [
+        '[data-testid="grading-more-tools-btn"]',
+        '[data-testid="open-paper-scan-archive-btn"]',
+      ],
+      waitSelector: '[role="dialog"]',
+    },
+  ],
+  "student/mistakes": [
+    {
+      id: "printable-worksheet",
+      openSteps: ['[data-testid="student-print-worksheet-btn"]'],
+      waitSelector: '[role="dialog"]',
+    },
+  ],
+};
 
 export const ERROR_BOUNDARY_SIGNATURES = [
   "页面渲染遇到一点小问题",
@@ -1200,6 +1246,66 @@ async function loginRole(page, baseUrl, roleSpec, roleAuth, timeoutMs, settleMs)
   await waitForSettle(page, settleMs);
 }
 
+async function runDarkDialogContrastProbes({ page, role, tabId, settleMs }) {
+  const probes = DARK_DIALOG_PROBES_BY_ENTRY[`${role}/${tabId}`] ?? [];
+  if (probes.length === 0) return [];
+
+  const results = [];
+  for (const probe of probes) {
+    let opened = false;
+    try {
+      const firstTrigger = page.locator(probe.openSteps[0]).first();
+      const firstVisible = await firstTrigger
+        .waitFor({ state: "visible", timeout: 1500 })
+        .then(() => true)
+        .catch(() => false);
+      if (!firstVisible) continue;
+
+      for (const selector of probe.openSteps) {
+        const el = page.locator(selector).first();
+        const visible = await el
+          .waitFor({ state: "visible", timeout: 2000 })
+          .then(() => true)
+          .catch(() => false);
+        if (!visible) {
+          opened = false;
+          break;
+        }
+        await el.click();
+        opened = true;
+      }
+
+      if (!opened) continue;
+
+      const targetVisible = await page
+        .locator(probe.waitSelector)
+        .first()
+        .waitFor({ state: "visible", timeout: 3000 })
+        .then(() => true)
+        .catch(() => false);
+      if (!targetVisible) continue;
+
+      await waitForSettle(page, Math.min(settleMs, 400));
+      results.push(await runContrastAuditOnPage(page, `desktop:dialog:${probe.id}`, "dark"));
+    } finally {
+      if (opened) {
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(200);
+        const stillOpen = await page
+          .locator(probe.waitSelector)
+          .first()
+          .isVisible()
+          .catch(() => false);
+        if (stillOpen) {
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(200);
+        }
+      }
+    }
+  }
+  return results;
+}
+
 async function inspectSingleEntry({
   page,
   baseUrl,
@@ -1305,6 +1411,14 @@ async function inspectSingleEntry({
         }
       }
       await page.setViewportSize(DESKTOP_VIEWPORT);
+      await applyPageTheme(page, "dark");
+      const dialogContrastChecks = await runDarkDialogContrastProbes({
+        page,
+        role: roleSpec.role,
+        tabId: item.id,
+        settleMs,
+      });
+      contrastChecks.push(...dialogContrastChecks);
       await applyPageTheme(page, "light");
     }
 

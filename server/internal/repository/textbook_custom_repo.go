@@ -125,6 +125,102 @@ func (r *TextbookRepository) GetTextbookOwnership(ctx context.Context, textbookI
 	return schoolID, createdBy, nil
 }
 
+// ListTextbookChapterIDs returns the set of existing chapter IDs belonging to textbookID.
+func (r *TextbookRepository) ListTextbookChapterIDs(ctx context.Context, textbookID string) (map[string]struct{}, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id FROM textbook_chapters WHERE textbook_id = $1`,
+		textbookID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load textbook chapter IDs")
+	}
+	defer rows.Close()
+
+	ids := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, apierror.Internal("Failed to scan textbook chapter ID")
+		}
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			ids[trimmed] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to iterate textbook chapter IDs")
+	}
+	return ids, nil
+}
+
+// GetCustomTextbookAuditSnapshot returns non-sensitive metadata for a custom textbook prior to deletion.
+func (r *TextbookRepository) GetCustomTextbookAuditSnapshot(ctx context.Context, textbookID string) (map[string]any, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var (
+		id, titleZh, titleEn, subjectCode, subjectZh string
+		stage, semester, editionName, publisher      string
+		pdfFilename                                  string
+		gradeLevel, revisionYear                     int
+		schoolID, createdBy                          *string
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, school_id, created_by_user_id,
+		        COALESCE(title_zh, ''), COALESCE(title_en, ''),
+		        COALESCE(subject_code, ''), COALESCE(subject_zh, ''),
+		        COALESCE(stage, ''), COALESCE(grade_level, 0), COALESCE(semester, ''),
+		        COALESCE(edition_name, ''), COALESCE(publisher, ''), COALESCE(revision_year, 0),
+		        COALESCE(pdf_filename, '')
+		 FROM textbooks
+		 WHERE id = $1
+		 LIMIT 1`,
+		textbookID,
+	).Scan(
+		&id, &schoolID, &createdBy,
+		&titleZh, &titleEn,
+		&subjectCode, &subjectZh,
+		&stage, &gradeLevel, &semester,
+		&editionName, &publisher, &revisionYear,
+		&pdfFilename,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, apierror.Internal("Failed to load custom textbook audit snapshot")
+	}
+	snap := map[string]any{
+		"textbookId":   id,
+		"titleZh":      strings.TrimSpace(titleZh),
+		"subjectCode":  strings.TrimSpace(subjectCode),
+		"subjectZh":    strings.TrimSpace(subjectZh),
+		"stage":        strings.TrimSpace(stage),
+		"gradeLevel":   gradeLevel,
+		"semester":     strings.TrimSpace(semester),
+		"editionName":  strings.TrimSpace(editionName),
+		"publisher":    strings.TrimSpace(publisher),
+		"revisionYear": revisionYear,
+	}
+	if strings.TrimSpace(titleEn) != "" {
+		snap["titleEn"] = strings.TrimSpace(titleEn)
+	}
+	if schoolID != nil && strings.TrimSpace(*schoolID) != "" {
+		snap["schoolId"] = strings.TrimSpace(*schoolID)
+	}
+	if createdBy != nil && strings.TrimSpace(*createdBy) != "" {
+		snap["createdByUserId"] = strings.TrimSpace(*createdBy)
+	}
+	if strings.TrimSpace(pdfFilename) != "" {
+		snap["pdfFilename"] = strings.TrimSpace(pdfFilename)
+	}
+	return snap, nil
+}
+
 // DeleteCustomTextbook removes a school-owned custom textbook (strictly scoped to school_id).
 func (r *TextbookRepository) DeleteCustomTextbook(ctx context.Context, schoolID, textbookID string) error {
 	if err := RequirePool(r.pool); err != nil {
@@ -180,6 +276,9 @@ func (r *TextbookRepository) ReplaceTextbookChaptersAndSyncKG(
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
+	if err := validateChapterBatchIntegrity(rows); err != nil {
+		return nil, err
+	}
 
 	if err := WithTxInternal(
 		ctx,
@@ -190,19 +289,23 @@ func (r *TextbookRepository) ReplaceTextbookChaptersAndSyncKG(
 			var (
 				subjCode, subjZh, subjEn, stage, tbTitleZh string
 				gradeLevel                                 int
+				schoolID                                   *string
 			)
 			if err := tx.QueryRow(
 				ctx,
-				`SELECT subject_code, subject_zh, subject_en, stage, grade_level, title_zh
+				`SELECT subject_code, subject_zh, subject_en, stage, grade_level, title_zh, school_id
 				 FROM textbooks
 				 WHERE id = $1
 				 LIMIT 1`,
 				textbookID,
-			).Scan(&subjCode, &subjZh, &subjEn, &stage, &gradeLevel, &tbTitleZh); err != nil {
+			).Scan(&subjCode, &subjZh, &subjEn, &stage, &gradeLevel, &tbTitleZh, &schoolID); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return apierror.NotFound("NOT_FOUND", "Textbook not found")
 				}
 				return apierror.Internal("Failed to load textbook metadata")
+			}
+			if schoolID == nil || strings.TrimSpace(*schoolID) == "" {
+				return apierror.Forbidden("FORBIDDEN", "Built-in textbook chapters cannot be modified")
 			}
 
 			keepIDs := make([]string, 0, len(rows))
@@ -317,6 +420,38 @@ func (r *TextbookRepository) ReplaceTextbookChaptersAndSyncKG(
 	return flat, nil
 }
 
+func validateChapterBatchIntegrity(rows []TextbookChapterUpsertRow) error {
+	seenIDs := make(map[string]struct{}, len(rows))
+	unitIDs := make(map[string]struct{}, len(rows))
+	for _, ch := range rows {
+		id := strings.TrimSpace(ch.ID)
+		if id == "" {
+			return apierror.BadRequest("VALIDATION_ERROR", "Chapter id is required")
+		}
+		if _, dup := seenIDs[id]; dup {
+			return apierror.BadRequest("VALIDATION_ERROR", "Duplicate chapter id in batch")
+		}
+		seenIDs[id] = struct{}{}
+		if ch.ParentID == nil || strings.TrimSpace(*ch.ParentID) == "" {
+			unitIDs[id] = struct{}{}
+		}
+	}
+	for _, ch := range rows {
+		if ch.ParentID == nil || strings.TrimSpace(*ch.ParentID) == "" {
+			continue
+		}
+		pid := strings.TrimSpace(*ch.ParentID)
+		id := strings.TrimSpace(ch.ID)
+		if pid == id {
+			return apierror.Forbidden("FORBIDDEN", "Parent chapter does not belong to this textbook")
+		}
+		if _, ok := unitIDs[pid]; !ok {
+			return apierror.Forbidden("FORBIDDEN", "Parent chapter does not belong to this textbook")
+		}
+	}
+	return nil
+}
+
 func upsertChapterRowTx(ctx context.Context, tx pgx.Tx, textbookID string, ch TextbookChapterUpsertRow) error {
 	kp := ch.KeyPoints
 	if kp == nil {
@@ -331,7 +466,7 @@ func upsertChapterRowTx(ctx context.Context, tx pgx.Tx, textbookID string, ch Te
 	if titleEn == "" {
 		titleEn = ch.TitleZh
 	}
-	_, err := tx.Exec(
+	tag, err := tx.Exec(
 		ctx,
 		`INSERT INTO textbook_chapters (
 		   id, textbook_id, parent_id, sort_order, node_type, code,
@@ -349,13 +484,17 @@ func upsertChapterRowTx(ctx context.Context, tx pgx.Tx, textbookID string, ch Te
 		   key_points_json     = EXCLUDED.key_points_json,
 		   curriculum_standard = EXCLUDED.curriculum_standard,
 		   start_page          = EXCLUDED.start_page,
-		   end_page            = EXCLUDED.end_page`,
+		   end_page            = EXCLUDED.end_page
+		 WHERE textbook_chapters.textbook_id = EXCLUDED.textbook_id`,
 		ch.ID, textbookID, ch.ParentID, ch.SortOrder, nodeType, ch.Code,
 		ch.TitleZh, titleEn, ch.LearningObjectives, string(kpJSON),
 		ch.CurriculumStandard, ch.StartPage, ch.EndPage,
 	)
 	if err != nil {
 		return apierror.Internal("Failed to save textbook chapter")
+	}
+	if tag.RowsAffected() == 0 {
+		return apierror.Forbidden("FORBIDDEN", "Chapter does not belong to this textbook")
 	}
 	return nil
 }

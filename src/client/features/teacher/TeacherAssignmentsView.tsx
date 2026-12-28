@@ -13,16 +13,22 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  BarChart3,
   BellRing,
+  BookMarked,
   BookOpenCheck,
   CheckCircle2,
   ChevronDown,
   ClipboardCheck,
   Copy,
+  Eye,
   FileScan,
   FileUp,
   History,
+  Loader2,
   MessageSquareQuote,
+  MoreHorizontal,
+  Pencil,
   Plus,
   Printer,
   RefreshCw,
@@ -36,11 +42,17 @@ import {
 } from "lucide-react";
 import type {
   AssignmentItem,
+  AssignmentQuestion,
+  AssignmentQuestionAnalyticsResponse,
   AssignmentRubricItem,
   ClassStudentSummary,
   ClassStudyGroup,
   CloneAssignmentRequest,
   GradeReleasePolicy,
+  LessonPlanToAssignmentDraft,
+  QuestionAnalyticsItem,
+  QuestionScoreItem,
+  RemediationLessonContext,
   SchoolClassSummary,
   SchoolQuestionItem,
   SubmissionItem,
@@ -52,6 +64,7 @@ import type {
 import {
   buildStorageDownloadUrl,
   cloneAssignment,
+  collectQuestionsFromAssignmentApi,
   createClassAssignment,
   deleteAssignment,
   fetchClassMistakesAnalyticsApi,
@@ -59,6 +72,7 @@ import {
   fetchTextbooks,
   generateAssignmentAI,
   getActiveProviderRequestConfig,
+  getAssignmentQuestionAnalyticsApi,
   gradeSubmission,
   listAssignmentSubmissions,
   listClassAssignments,
@@ -79,7 +93,9 @@ import {
 } from "@/api";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useTeacherDraftGuard } from "@/hooks/useTeacherDraftGuard";
+import { isSubstituteClassRole } from "@/lib/class-role-capabilities";
 import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
+import { buildQuestionAnalyticsRemediationContext } from "@/lib/remediation-context";
 import { listClassesByStatus, type ClassLifecycleSummary } from "@/lib/class-lifecycle-api";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
@@ -90,6 +106,11 @@ import {
   type RecordedVoicePayload,
 } from "@/features/shared/VoiceRecorderBar";
 import { PaperScanArchiveDialog } from "./PaperScanArchiveDialog";
+import {
+  PhotoAnnotationCanvas,
+  resolveSubmissionAttachmentKeys,
+  type PhotoAnnotationSavePayload,
+} from "@/components/assignments/PhotoAnnotationCanvas";
 import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
 import {
   buildPreGradeDraft,
@@ -117,7 +138,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogContent,
@@ -126,6 +147,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -192,7 +220,13 @@ import {
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
+import {
+  useTeacherViewAssistantContext,
+  type TeacherViewAssistantContextInput,
+} from "./useTeacherViewAssistantContext";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
 export interface TeacherAssignmentsViewProps {
   classes: SchoolClassSummary[];
@@ -210,10 +244,62 @@ export interface TeacherAssignmentsViewProps {
   onClearInitialGrading?: () => void;
   initialAction?: "create-assignment" | null;
   onClearInitialAction?: () => void;
+  pendingAssignmentDraft?: LessonPlanToAssignmentDraft | null;
+  onClearPendingAssignmentDraft?: () => void;
+  onStartRemediationLesson?: (ctx: RemediationLessonContext) => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: (nonce?: number) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: (nonce?: number) => void;
+}
+
+export function buildInitialQuestionScoresMap(
+  questions: AssignmentQuestion[] | undefined,
+  submission: SubmissionItem | null,
+): Record<string, number> {
+  const map: Record<string, number> = {};
+  if (!questions || questions.length === 0) return map;
+  const existing = new Map<string, QuestionScoreItem>();
+  for (const item of submission?.questionScores ?? []) {
+    if (item.questionId) existing.set(item.questionId, item);
+  }
+  for (const q of questions) {
+    const saved = existing.get(q.id);
+    if (saved && typeof saved.score === "number") {
+      map[q.id] = saved.score;
+    } else {
+      map[q.id] = 0;
+    }
+  }
+  return map;
+}
+
+export function computeQuestionScoresTotal(
+  questions: AssignmentQuestion[] | undefined,
+  scoresMap: Record<string, number>,
+): number {
+  if (!questions || questions.length === 0) return 0;
+  return questions.reduce((sum, q) => sum + (Number(scoresMap[q.id]) || 0), 0);
+}
+
+export function buildQuestionScoresPayload(
+  questions: AssignmentQuestion[] | undefined,
+  scoresMap: Record<string, number>,
+): QuestionScoreItem[] | undefined {
+  if (!questions || questions.length === 0) return undefined;
+  return questions.map((q) => {
+    const maxPoints = Number(q.points) > 0 ? Number(q.points) : 10;
+    const score = Math.max(0, Math.min(maxPoints, Number(scoresMap[q.id]) || 0));
+    return {
+      questionId: q.id,
+      score,
+      maxPoints,
+    };
+  });
 }
 
 type StatusFilter = "all" | "published" | "draft" | "closed";
-type AssignmentDrawerSlot = "none" | "bank" | "exam";
+type AssignmentDrawerSlot = "none" | "bank" | "exam" | "reuse";
 export type AssignmentTargetMode = "all" | "groups" | "students";
 
 export interface TeacherAssignmentDraftData {
@@ -252,6 +338,8 @@ export function formatGradingVersionTriggerLabel(triggerEvent: string): string {
       return "当前版本";
     case "regrade_snapshot":
       return "重评快照";
+    case "paper_scan_overwrite":
+      return "扫卷覆盖快照";
     default:
       return "历史版本";
   }
@@ -704,18 +792,25 @@ interface AssignmentEditorSession {
   nonce: number;
   editingAsg: AssignmentItem | null;
   initialSlot: AssignmentDrawerSlot;
+  prefillDraft?: LessonPlanToAssignmentDraft | null;
+  reuseSourceAssignment?: AssignmentItem | null;
+  initialBankSearchQuery?: string;
 }
 
-interface AssignmentCloneSession {
-  nonce: number;
-  mode: "clone" | "reuse";
-  sourceAssignment: AssignmentItem | null;
-}
+const RETURN_REVISION_QUICK_CHIPS = [
+  "解题步骤不完整",
+  "计算错误需订正",
+  "拍照模糊请重拍",
+  "漏题未作答",
+] as const;
 
 interface AssignmentCardProps {
   assignment: AssignmentItem;
+  readOnly?: boolean;
+  onViewReadOnly?: (asg: AssignmentItem) => void;
   onOpenGrading: (asg: AssignmentItem) => void;
   onRemindMissing: (asg: AssignmentItem) => void;
+  onCollectToBank?: (asg: AssignmentItem) => void;
   onClone: (asg: AssignmentItem) => void;
   onEdit: (asg: AssignmentItem) => void;
   onDelete: (asg: AssignmentItem) => void;
@@ -723,8 +818,11 @@ interface AssignmentCardProps {
 
 const AssignmentCard = memo(function AssignmentCard({
   assignment: asg,
+  readOnly = false,
+  onViewReadOnly,
   onOpenGrading,
   onRemindMissing,
+  onCollectToBank,
   onClone,
   onEdit,
   onDelete,
@@ -768,46 +866,80 @@ const AssignmentCard = memo(function AssignmentCard({
         </div>
       </IndexCardContent>
       <IndexCardFooter className="flex flex-wrap items-center justify-between gap-1.5 pt-2">
-        <Button type="button" size="sm" onClick={() => onOpenGrading(asg)}>
-          <ClipboardCheck className="size-3.5" />
-          <span>红笔批改</span>
-        </Button>
-        <div className="flex items-center gap-1">
+        {readOnly ? (
           <Button
             type="button"
             size="sm"
-            variant="ghost"
-            onClick={() => onRemindMissing(asg)}
-            aria-label="一键催交"
+            variant="secondary"
+            data-testid={`assignment-readonly-view-btn-${asg.id}`}
+            onClick={() => onViewReadOnly?.(asg)}
           >
-            <BellRing className="size-3.5" />
+            <Eye className="size-3.5" />
+            <span>查看作业详情</span>
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-testid={`assignment-clone-btn-${asg.id}`}
-            onClick={() => onClone(asg)}
-            aria-label="克隆到其他班"
-            title="克隆到其他班"
-          >
-            <Copy className="size-3.5" />
-            <span>克隆到其他班</span>
-          </Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => onEdit(asg)}>
-            编辑
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="text-red"
-            onClick={() => onDelete(asg)}
-            aria-label="删除作业"
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        </div>
+        ) : (
+          <>
+            <Button type="button" size="sm" onClick={() => onOpenGrading(asg)}>
+              <ClipboardCheck className="size-3.5" />
+              <span>红笔批改</span>
+            </Button>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onRemindMissing(asg)}
+                aria-label="一键催交"
+              >
+                <BellRing className="size-3.5" />
+                <span>一键催交</span>
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid={`assignment-card-more-btn-${asg.id}`}
+                    aria-label="更多作业操作"
+                  >
+                    <MoreHorizontal className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => onEdit(asg)}>
+                    <Pencil className="size-3.5" />
+                    <span>编辑</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    data-testid={`assignment-clone-btn-${asg.id}`}
+                    onClick={() => onClone(asg)}
+                  >
+                    <Copy className="size-3.5" />
+                    <span>克隆到其他班</span>
+                  </DropdownMenuItem>
+                  {onCollectToBank ? (
+                    <DropdownMenuItem
+                      data-testid={`assignment-collect-bank-btn-${asg.id}`}
+                      onClick={() => onCollectToBank(asg)}
+                    >
+                      <BookMarked className="size-3.5" />
+                      <span>一键收录至校本题库</span>
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    className="text-red focus:text-red"
+                    onClick={() => onDelete(asg)}
+                  >
+                    <Trash2 className="size-3.5" />
+                    <span>删除作业</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </>
+        )}
       </IndexCardFooter>
     </IndexCard>
   );
@@ -822,7 +954,7 @@ interface RedPenGradingPanelProps {
   guardWrite: (actionLabel: string) => boolean;
   gradingDraftCacheRef: RefObject<Map<string, GradingDraftSnapshot>>;
   saveGradeActionRef: RefObject<(() => Promise<void>) | null>;
-  onOpenReturnDialog: () => void;
+  onReturnForRevision: (reason: string) => Promise<boolean>;
   onOpenReleaseDialog: () => void;
   onSubmissionGraded: (
     submissionId: string,
@@ -862,11 +994,14 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   guardWrite,
   gradingDraftCacheRef,
   saveGradeActionRef,
-  onOpenReturnDialog,
+  onReturnForRevision,
   onOpenReleaseDialog,
   onSubmissionGraded,
   onAllowCommentsChanged,
 }: RedPenGradingPanelProps) {
+  const [returnPopoverOpen, setReturnPopoverOpen] = useState(false);
+  const [returnReasonDraft, setReturnReasonDraft] = useState("请补充关键推导步骤后重新提交。");
+  const [returningSubmission, setReturningSubmission] = useState(false);
   const maxScore = gradingAssignment.maxScore || 100;
   const subId = activeSubmission?.id ?? null;
 
@@ -892,6 +1027,14 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   const [feedbackUndoSnapshot, setFeedbackUndoSnapshot] = useState<string | null>(
     initial.feedbackUndoSnapshot,
   );
+  const [wrongQuestionIds, setWrongQuestionIds] = useState<string[]>([]);
+  const [aiSuggestedWrongQuestionIds, setAiSuggestedWrongQuestionIds] = useState<string[]>([]);
+  const [questionScoresMap, setQuestionScoresMap] = useState<Record<string, number>>(() =>
+    buildInitialQuestionScoresMap(gradingAssignment.questions, activeSubmission),
+  );
+  const [questionScoresTouched, setQuestionScoresTouched] = useState(
+    Boolean(activeSubmission?.questionScores && activeSubmission.questionScores.length > 0),
+  );
 
   // Sync local grading form when switching between submissions
   const prevSubIdRef = useRef<string | null>(subId);
@@ -908,7 +1051,15 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     setRubricScores(next.rubricScores);
     setPolishedDraft(next.polishedDraft);
     setFeedbackUndoSnapshot(next.feedbackUndoSnapshot);
-  }, [subId, activeSubmission, maxScore, gradingDraftCacheRef]);
+    setWrongQuestionIds([]);
+    setAiSuggestedWrongQuestionIds([]);
+    setQuestionScoresMap(
+      buildInitialQuestionScoresMap(gradingAssignment.questions, activeSubmission),
+    );
+    setQuestionScoresTouched(
+      Boolean(activeSubmission?.questionScores && activeSubmission.questionScores.length > 0),
+    );
+  }, [subId, activeSubmission, gradingAssignment.questions, maxScore, gradingDraftCacheRef]);
 
   // Keep lightweight ref cache in sync so crossing 1024px breakpoint never loses unsaved draft
   useEffect(() => {
@@ -965,6 +1116,13 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
         clearVoiceFeedback = true;
       }
 
+      const questionScoresPayload =
+        questionScoresTouched &&
+        gradingAssignment.questions &&
+        gradingAssignment.questions.length > 0
+          ? buildQuestionScoresPayload(gradingAssignment.questions, questionScoresMap)
+          : undefined;
+
       const gradedRes = await gradeSubmission(activeSubmission.id, {
         score: scoreInput,
         feedback: feedbackInput.trim(),
@@ -973,6 +1131,8 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
         voiceFeedbackDurationSec,
         clearVoiceFeedback,
         rubricScores: rubricPayload,
+        questionScores: questionScoresPayload,
+        wrongQuestionIds: wrongQuestionIds.length > 0 ? wrongQuestionIds : undefined,
       });
       const nextVoiceKey =
         gradedRes.submission?.voiceFeedbackKey !== undefined
@@ -1005,6 +1165,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
         voiceFeedbackKey: nextVoiceKey,
         voiceFeedbackMime: nextVoiceMime,
         voiceFeedbackDurationSec: nextVoiceDur,
+        ...(questionScoresPayload ? { questionScores: questionScoresPayload } : {}),
         status: "graded",
       });
       toast.success(`已用红笔批改「${activeSubmission.studentName}」：${scoreInput} 分`);
@@ -1022,9 +1183,12 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     gradingDraftCacheRef,
     guardWrite,
     onSubmissionGraded,
+    questionScoresMap,
+    questionScoresTouched,
     recordedVoice,
     rubricScores,
     scoreInput,
+    wrongQuestionIds,
   ]);
 
   useEffect(() => {
@@ -1064,6 +1228,9 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     if (draft.feedback.trim()) {
       setFeedbackUndoSnapshot(feedbackInput);
       setFeedbackInput(draft.feedback.trim());
+    }
+    if (draft.suggestedWrongQuestionIds && draft.suggestedWrongQuestionIds.length > 0) {
+      setAiSuggestedWrongQuestionIds(draft.suggestedWrongQuestionIds);
     }
     toast.success(`已落位 AI 预批草稿：${boundedScore} 分与红笔评语`);
   };
@@ -1236,9 +1403,16 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
               renderDraft={(draft, updateDraft) => (
                 <div className="space-y-2.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="pregrade-draft-score" className="text-xs font-bold text-ink">
-                      建议得分（满分 {draft.maxScore}）
-                    </Label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Label htmlFor="pregrade-draft-score" className="text-xs font-bold text-ink">
+                        建议得分（满分 {draft.maxScore}）
+                      </Label>
+                      {(draft.analyzedImageCount ?? 0) > 0 ? (
+                        <Badge variant="outline" className="text-xs">
+                          视觉识图 {draft.analyzedImageCount} 页
+                        </Badge>
+                      ) : null}
+                    </div>
                     <Input
                       id="pregrade-draft-score"
                       type="number"
@@ -1398,6 +1572,140 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
               onChange={(e) => setFeedbackInput(e.target.value)}
               placeholder="写下鼓励与订正要点（⌘/Ctrl+Enter 快速保存，J/K 切换下一份答卷）..."
             />
+            {/* 逐题打分与总分自动汇总（支持混合卷客观题保留 + 主观题逐题赋分） */}
+            {gradingAssignment.questions && gradingAssignment.questions.length > 0 ? (
+              <div
+                className="space-y-2 rounded-sm border border-line-soft bg-paper/70 p-2.5"
+                data-testid="grading-question-scores-section"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-ink">
+                    逐题打分（已汇总{" "}
+                    {computeQuestionScoresTotal(gradingAssignment.questions, questionScoresMap)} /{" "}
+                    {maxScore} 分）
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-xs text-ink-you"
+                    data-testid="grading-question-scores-sync-btn"
+                    onClick={() => {
+                      const total = Math.min(
+                        maxScore,
+                        computeQuestionScoresTotal(gradingAssignment.questions, questionScoresMap),
+                      );
+                      setQuestionScoresTouched(true);
+                      setScoreInput(total);
+                    }}
+                  >
+                    汇总至总分
+                  </Button>
+                </div>
+                <div className="space-y-1.5">
+                  {gradingAssignment.questions.map((q, qIdx) => {
+                    const qMax = Number(q.points) > 0 ? Number(q.points) : 10;
+                    const qVal = questionScoresMap[q.id] ?? 0;
+                    return (
+                      <div
+                        key={q.id}
+                        className="flex items-center justify-between gap-2 text-xs"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-ink-soft" title={q.prompt}>
+                          第 {qIdx + 1} 题 · {q.prompt}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Input
+                            type="number"
+                            min={0}
+                            max={qMax}
+                            step={0.5}
+                            data-testid={`grading-q-score-${q.id}`}
+                            value={qVal}
+                            onChange={(e) => {
+                              const nextVal = Math.max(
+                                0,
+                                Math.min(qMax, Number(e.target.value) || 0),
+                              );
+                              setQuestionScoresTouched(true);
+                              setQuestionScoresMap((prev) => {
+                                const updated = { ...prev, [q.id]: nextVal };
+                                const summed = Math.min(
+                                  maxScore,
+                                  computeQuestionScoresTotal(gradingAssignment.questions, updated),
+                                );
+                                setScoreInput(summed);
+                                return updated;
+                              });
+                            }}
+                            className="h-7 w-16 text-right font-mono text-xs tabular-nums"
+                          />
+                          <span className="w-10 text-right text-ink-muted tabular-nums">
+                            / {qMax}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {/* 标记错题入库（结构化题单时可用，供扫卷与主观题精准收录错题本） */}
+            {gradingAssignment.questions && gradingAssignment.questions.length > 0 ? (
+              <div
+                className="space-y-2 rounded-sm border border-line-soft bg-paper/70 p-2.5"
+                data-testid="grading-wrong-questions-section"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-xs font-bold text-ink">
+                    标记错题入库（已选 {wrongQuestionIds.length} 题）
+                  </span>
+                  {aiSuggestedWrongQuestionIds.length > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-xs text-ink-you"
+                      data-testid="grading-adopt-ai-wrong-questions-btn"
+                      onClick={() => setWrongQuestionIds(aiSuggestedWrongQuestionIds)}
+                    >
+                      <Sparkles className="size-3" />
+                      <span>采纳 AI 建议错题 ({aiSuggestedWrongQuestionIds.length})</span>
+                    </Button>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {gradingAssignment.questions.map((q, qIdx) => {
+                    const selected = wrongQuestionIds.includes(q.id);
+                    const aiSuggested = aiSuggestedWrongQuestionIds.includes(q.id);
+                    return (
+                      <Button
+                        key={q.id}
+                        type="button"
+                        size="sm"
+                        variant={selected ? "destructive" : "outline"}
+                        className="h-7 gap-1 px-2 text-xs"
+                        data-testid={`grading-wrong-question-chip-${q.id}`}
+                        onClick={() =>
+                          setWrongQuestionIds((prev) =>
+                            prev.includes(q.id)
+                              ? prev.filter((id) => id !== q.id)
+                              : [...prev, q.id],
+                          )
+                        }
+                      >
+                        <span>第 {qIdx + 1} 题</span>
+                        {aiSuggested && !selected ? (
+                          <span className="text-xs opacity-75">AI建议</span>
+                        ) : null}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
             {/* 语音批改评语录制与试听 */}
             <div
               className="space-y-1.5 rounded-sm border border-line-soft bg-paper/70 p-2.5"
@@ -1497,16 +1805,104 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
 
         <StickyNoteFooter className="flex flex-wrap items-center justify-between gap-2 pt-2">
           <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!activeSubmission}
-              onClick={onOpenReturnDialog}
+            <Popover
+              open={returnPopoverOpen}
+              onOpenChange={(nextOpen) => {
+                setReturnPopoverOpen(nextOpen);
+                if (nextOpen) {
+                  setReturnReasonDraft(
+                    feedbackInput.trim() || "请补充关键推导步骤后重新提交。",
+                  );
+                }
+              }}
             >
-              <RotateCcw className="size-3.5" />
-              <span>退回重做</span>
-            </Button>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!activeSubmission}
+                  data-testid="grading-return-revision-trigger"
+                >
+                  <RotateCcw className="size-3.5" />
+                  <span>退回重做</span>
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="start"
+                className="w-80 space-y-2.5 p-3"
+                data-testid="grading-return-revision-popover"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-hand text-sm font-bold text-ink">
+                    退回重做 · {activeSubmission?.studentName}
+                  </p>
+                  <p className="text-xs text-ink-muted">
+                    已自动带入当前红笔评语，点选下方标签可快速追加订正要求。
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {RETURN_REVISION_QUICK_CHIPS.map((chip) => (
+                    <Button
+                      key={chip}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-6 px-2 text-xs"
+                      onClick={() =>
+                        setReturnReasonDraft((prev) => {
+                          const trimmed = prev.trim();
+                          if (!trimmed) return chip;
+                          if (trimmed.includes(chip)) return trimmed;
+                          return `${trimmed}；${chip}`;
+                        })
+                      }
+                    >
+                      {chip}
+                    </Button>
+                  ))}
+                </div>
+                <Textarea
+                  rows={3}
+                  data-testid="grading-return-revision-input"
+                  value={returnReasonDraft}
+                  onChange={(e) => setReturnReasonDraft(e.target.value)}
+                  placeholder="填写退回重做的具体订正要求..."
+                  className="text-xs"
+                />
+                <div className="flex items-center justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={returningSubmission}
+                    onClick={() => setReturnPopoverOpen(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="grading-return-revision-confirm-btn"
+                    disabled={returningSubmission || !returnReasonDraft.trim()}
+                    onClick={() => {
+                      setReturningSubmission(true);
+                      void onReturnForRevision(returnReasonDraft.trim())
+                        .then((ok) => {
+                          if (ok) {
+                            setReturnPopoverOpen(false);
+                          }
+                        })
+                        .finally(() => {
+                          setReturningSubmission(false);
+                        });
+                    }}
+                  >
+                    {returningSubmission ? "退回中..." : "确认退回"}
+                  </Button>
+                </div>
+              </PopoverContent>
+            </Popover>
             <Button
               type="button"
               size="sm"
@@ -1576,6 +1972,13 @@ export function TeacherAssignmentsView({
   onClearInitialGrading,
   initialAction,
   onClearInitialAction,
+  pendingAssignmentDraft,
+  onClearPendingAssignmentDraft,
+  onStartRemediationLesson,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: TeacherAssignmentsViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const isDesktopSplit = useMediaQuery("(min-width: 1024px)");
@@ -1583,11 +1986,15 @@ export function TeacherAssignmentsView({
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId],
   );
+  const isSubstituteReadOnly = isSubstituteClassRole(activeClass?.myRole);
 
   // Directory state
   const [assignments, setAssignments] = useState<AssignmentItem[]>(initialAssignments);
   const [loadingList, setLoadingList] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [readOnlyPreviewAssignment, setReadOnlyPreviewAssignment] = useState<AssignmentItem | null>(
+    null,
+  );
 
   // Unified Create / Edit Assignment Sheet Drawer trigger state (form states isolated in AssignmentEditorDrawer)
   const [editorOpen, setEditorOpen] = useState(false);
@@ -1601,14 +2008,6 @@ export function TeacherAssignmentsView({
   const [deleteTarget, setDeleteTarget] = useState<AssignmentItem | null>(null);
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
 
-  // Cross-Class Clone & Reuse Assignment Dialog state
-  const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
-  const [cloneSession, setCloneSession] = useState<AssignmentCloneSession>({
-    nonce: 0,
-    mode: "clone",
-    sourceAssignment: null,
-  });
-
   // Split-Screen Red-Pen Grading State (high-frequency inputs isolated in RedPenGradingPanel)
   const [gradingAssignment, setGradingAssignment] = useState<AssignmentItem | null>(null);
   const [submissions, setSubmissions] = useState<SubmissionItem[]>([]);
@@ -1620,14 +2019,19 @@ export function TeacherAssignmentsView({
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [expandedVersionIds, setExpandedVersionIds] = useState<Record<string, boolean>>({});
   const [releaseDialogOpen, setReleaseDialogOpen] = useState(false);
-  const [returnDialogOpen, setReturnDialogOpen] = useState(false);
-  const [returnReason, setReturnReason] = useState("请补充关键推导步骤后重新提交。");
   const [paperScanOpen, setPaperScanOpen] = useState(false);
   const [batchPreGrading, setBatchPreGrading] = useState(false);
   const [batchPreGradeProgress, setBatchPreGradeProgress] = useState("");
   const [classWorksheetOpen, setClassWorksheetOpen] = useState(false);
   const [classWorksheetItems, setClassWorksheetItems] = useState<PrintWorksheetItemSnapshot[]>([]);
   const [loadingClassWorksheet, setLoadingClassWorksheet] = useState(false);
+  const [bankRefreshNonce, setBankRefreshNonce] = useState(0);
+  const [commentTemplateDraftOpen, setCommentTemplateDraftOpen] = useState(false);
+  const [commentTemplateDraftTitle, setCommentTemplateDraftTitle] = useState("");
+  const [commentTemplateDraftContent, setCommentTemplateDraftContent] = useState("");
+  const [commentTemplateDraftCategory, setCommentTemplateDraftCategory] = useState("鼓励肯定");
+  const consumedPrefillNonceRef = useRef<number>(0);
+  const consumedFocusNonceRef = useRef<number>(0);
 
   const gradingDraftCacheRef = useRef<Map<string, GradingDraftSnapshot>>(new Map());
   const saveGradeActionRef = useRef<(() => Promise<void>) | null>(null);
@@ -1659,8 +2063,23 @@ export function TeacherAssignmentsView({
     }
   }, [activeClass?.id, loadAssignments]);
 
+  useEffect(() => {
+    if (!isSubstituteReadOnly) return;
+    setGradingAssignment(null);
+    setEditorOpen(false);
+    setDeleteTarget(null);
+    setRecycleBinOpen(false);
+    if (statusFilter === "draft") {
+      setStatusFilter("all");
+    }
+  }, [isSubstituteReadOnly, statusFilter]);
+
   const openGradingWorkbench = useCallback(
     async (asg: AssignmentItem, targetStudentId?: string | null) => {
+      if (isSubstituteReadOnly) {
+        setReadOnlyPreviewAssignment(asg);
+        return;
+      }
       gradingDraftCacheRef.current.clear();
       setGradingAssignment(asg);
       setLoadingSubs(true);
@@ -1702,11 +2121,17 @@ export function TeacherAssignmentsView({
         setLoadingSubs(false);
       }
     },
-    [],
+    [isSubstituteReadOnly],
   );
 
   // Support deep link from Overview / Gradebook -> Grading (with optional studentId)
   useEffect(() => {
+    if (isSubstituteReadOnly) {
+      if (initialGradingAssignmentId) {
+        onClearInitialGrading?.();
+      }
+      return;
+    }
     if (initialGradingAssignmentId && assignments.length > 0) {
       const found = assignments.find((a) => a.id === initialGradingAssignmentId);
       if (found) {
@@ -1717,15 +2142,19 @@ export function TeacherAssignmentsView({
   }, [
     initialGradingAssignmentId,
     initialGradingStudentId,
+    isSubstituteReadOnly,
     assignments,
     openGradingWorkbench,
     onClearInitialGrading,
   ]);
 
   const filteredAssignments = useMemo(() => {
-    if (statusFilter === "all") return assignments;
-    return assignments.filter((a) => a.status === statusFilter);
-  }, [assignments, statusFilter]);
+    const base = isSubstituteReadOnly
+      ? assignments.filter((a) => a.status !== "draft")
+      : assignments;
+    if (statusFilter === "all") return base;
+    return base.filter((a) => a.status === statusFilter);
+  }, [assignments, isSubstituteReadOnly, statusFilter]);
 
   const filteredSubmissions = useMemo(() => {
     if (subFilter === "pending") return submissions.filter((s) => s.status !== "graded");
@@ -1737,6 +2166,51 @@ export function TeacherAssignmentsView({
     () => submissions.find((s) => s.id === activeSubId) ?? filteredSubmissions[0] ?? null,
     [submissions, activeSubId, filteredSubmissions],
   );
+
+  const assignmentsAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
+    const pendingSubmissionCount = submissions.filter((s) => s.status !== "graded").length;
+    return {
+      view: "assignments",
+      activeClass: activeClass
+        ? {
+            id: activeClass.id,
+            className: activeClass.className,
+            subject: activeClass.subject,
+            studentCount: activeClass.studentCount,
+          }
+        : null,
+      statusFilter,
+      assignmentCount: assignments.length,
+      gradingAssignment: gradingAssignment
+        ? {
+            id: gradingAssignment.id,
+            title: gradingAssignment.titleZh,
+            maxScore: gradingAssignment.maxScore,
+          }
+        : null,
+      activeSubmission: activeSubmission
+        ? {
+            id: activeSubmission.id,
+            studentId: activeSubmission.studentUserId,
+            studentName: activeSubmission.studentName,
+            status: activeSubmission.status,
+            score: activeSubmission.score,
+          }
+        : null,
+      submissionFilter: subFilter,
+      submissionCount: submissions.length,
+      pendingSubmissionCount,
+    };
+  }, [
+    activeClass,
+    activeSubmission,
+    assignments.length,
+    gradingAssignment,
+    statusFilter,
+    subFilter,
+    submissions,
+  ]);
+  useTeacherViewAssistantContext(assignmentsAssistantInput);
 
   const selectSubmission = useCallback((sub: SubmissionItem) => {
     setActiveSubId(sub.id);
@@ -1761,10 +2235,6 @@ export function TeacherAssignmentsView({
     setAssignments((prev) =>
       prev.map((a) => (a.id === assignmentId ? { ...a, allowComments: next } : a)),
     );
-  }, []);
-
-  const handleOpenReturnDialog = useCallback(() => {
-    setReturnDialogOpen(true);
   }, []);
 
   const handleOpenReleaseDialog = useCallback(() => {
@@ -1820,21 +2290,26 @@ export function TeacherAssignmentsView({
     }
   };
 
-  const handleReturnForRevision = async () => {
-    if (!activeSubmission || !guardWrite("退回学生重做")) return;
-    try {
-      await returnSubmissionForRevision(activeSubmission.id, returnReason.trim());
-      setSubmissions((prev) =>
-        prev.map((s) =>
-          s.id === activeSubmission.id ? { ...s, status: "returned", returnReason } : s,
-        ),
-      );
-      toast.success(`已退回「${activeSubmission.studentName}」重做`);
-      setReturnDialogOpen(false);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "退回失败");
-    }
-  };
+  const handleReturnForRevision = useCallback(
+    async (reason: string): Promise<boolean> => {
+      if (!activeSubmission || !guardWrite("退回学生重做")) return false;
+      const trimmed = reason.trim();
+      try {
+        await returnSubmissionForRevision(activeSubmission.id, trimmed);
+        setSubmissions((prev) =>
+          prev.map((s) =>
+            s.id === activeSubmission.id ? { ...s, status: "returned", returnReason: trimmed } : s,
+          ),
+        );
+        toast.success(`已退回「${activeSubmission.studentName}」重做`);
+        return true;
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "退回失败");
+        return false;
+      }
+    },
+    [activeSubmission, guardWrite],
+  );
 
   const openUnifiedCreateDrawer = useCallback((initialSlot: AssignmentDrawerSlot = "none") => {
     setEditorSession((prev) => ({
@@ -1848,11 +2323,232 @@ export function TeacherAssignmentsView({
   // Support deep action from ⌘K command center
   useEffect(() => {
     if (initialAction === "create-assignment") {
-      setGradingAssignment(null);
-      openUnifiedCreateDrawer("none");
+      if (!isSubstituteReadOnly) {
+        setGradingAssignment(null);
+        openUnifiedCreateDrawer("none");
+      }
       onClearInitialAction?.();
     }
-  }, [initialAction, onClearInitialAction, openUnifiedCreateDrawer]);
+  }, [initialAction, isSubstituteReadOnly, onClearInitialAction, openUnifiedCreateDrawer]);
+
+  // Consume cross-tab LessonPlanToAssignmentDraft from TeacherWorkbench bus
+  useEffect(() => {
+    if (!pendingAssignmentDraft) return;
+    if (!isSubstituteReadOnly) {
+      setGradingAssignment(null);
+      setEditorSession((prev) => ({
+        nonce: prev.nonce + 1,
+        editingAsg: null,
+        initialSlot: "none",
+        prefillDraft: pendingAssignmentDraft,
+      }));
+      setEditorOpen(true);
+    }
+    onClearPendingAssignmentDraft?.();
+  }, [isSubstituteReadOnly, onClearPendingAssignmentDraft, pendingAssignmentDraft]);
+
+  // 消费全局助手作业发布、校本题库收录与评语模板预填草稿
+  useEffect(() => {
+    if (
+      !pendingAgentPrefill ||
+      consumedPrefillNonceRef.current === pendingAgentPrefill.nonce
+    ) {
+      return;
+    }
+    const draft = pendingAgentPrefill.draftParams ?? {};
+    if (pendingAgentPrefill.formKey === "assignment") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      if (!isSubstituteReadOnly) {
+        const titleZh =
+          (typeof draft.titleZh === "string" && draft.titleZh.trim()) ||
+          (typeof draft.title === "string" && draft.title.trim()) ||
+          pendingAgentPrefill.entityLabel ||
+          "AI 作业草稿";
+        const descriptionZh =
+          (typeof draft.descriptionZh === "string" && draft.descriptionZh.trim()) ||
+          (typeof draft.description === "string" && draft.description.trim()) ||
+          "";
+        const knowledgePoints = Array.isArray(draft.knowledgePoints)
+          ? draft.knowledgePoints.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0,
+            )
+          : [];
+        const questions = Array.isArray(draft.questions)
+          ? (draft.questions as AssignmentQuestion[])
+          : [];
+        const prefillDraft: LessonPlanToAssignmentDraft = {
+          titleZh,
+          titleEn: typeof draft.titleEn === "string" ? draft.titleEn.trim() : undefined,
+          descriptionZh,
+          subject: typeof draft.subject === "string" ? draft.subject.trim() : undefined,
+          textbookId: typeof draft.textbookId === "string" ? draft.textbookId.trim() : null,
+          chapterId: typeof draft.chapterId === "string" ? draft.chapterId.trim() : null,
+          knowledgePoints,
+          questions,
+          layerFilter: "all",
+          targetClassId:
+            typeof draft.classId === "string" && draft.classId.trim()
+              ? draft.classId.trim()
+              : activeClass?.id,
+        };
+        setGradingAssignment(null);
+        setEditorSession((prev) => ({
+          nonce: prev.nonce + 1,
+          editingAsg: null,
+          initialSlot: "none",
+          prefillDraft,
+        }));
+        setEditorOpen(true);
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+      return;
+    }
+    if (pendingAgentPrefill.formKey === "question_bank_collect") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      if (!isSubstituteReadOnly) {
+        const kpList = Array.isArray(draft.knowledgePoints)
+          ? draft.knowledgePoints.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0,
+            )
+          : [];
+        const searchHint =
+          kpList[0] ||
+          (typeof draft.keyword === "string" && draft.keyword.trim()) ||
+          (typeof draft.subjectCode === "string" && draft.subjectCode.trim()) ||
+          "";
+        setGradingAssignment(null);
+        setEditorSession((prev) => ({
+          nonce: prev.nonce + 1,
+          editingAsg: null,
+          initialSlot: "bank",
+          initialBankSearchQuery: searchHint,
+        }));
+        setEditorOpen(true);
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+      return;
+    }
+    if (pendingAgentPrefill.formKey === "comment_template") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      if (!isSubstituteReadOnly) {
+        setCommentTemplateDraftTitle(
+          (typeof draft.title === "string" && draft.title.trim()) ||
+            pendingAgentPrefill.entityLabel ||
+            "高频红笔评语草稿",
+        );
+        setCommentTemplateDraftContent(
+          (typeof draft.content === "string" && draft.content.trim()) ||
+            (typeof draft.body === "string" && draft.body.trim()) ||
+            "",
+        );
+        setCommentTemplateDraftCategory(
+          (typeof draft.category === "string" && draft.category.trim()) || "鼓励肯定",
+        );
+        setCommentTemplateDraftOpen(true);
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+    }
+  }, [activeClass?.id, isSubstituteReadOnly, onClearPendingPrefill, pendingAgentPrefill]);
+
+  // 消费来源深链定位到具体作业与学生批改
+  useEffect(() => {
+    if (
+      !pendingEntityFocus ||
+      consumedFocusNonceRef.current === pendingEntityFocus.nonce
+    ) {
+      return;
+    }
+    const targetAsgId =
+      pendingEntityFocus.assignmentId ||
+      (pendingEntityFocus.entityType === "assignment" ? pendingEntityFocus.entityId : undefined);
+    if (!targetAsgId) {
+      consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+      onClearEntityFocus?.(pendingEntityFocus.nonce);
+      return;
+    }
+    if (assignments.length === 0) return;
+    const found = assignments.find((a) => a.id === targetAsgId);
+    consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    if (found) {
+      void openGradingWorkbench(found, pendingEntityFocus.studentId ?? null);
+    }
+    onClearEntityFocus?.(pendingEntityFocus.nonce);
+  }, [assignments, onClearEntityFocus, openGradingWorkbench, pendingEntityFocus]);
+
+  useAgentWorkspaceRefresh(["assignments", "question_bank", "comment_templates"], (detail) => {
+    const domains = new Set(detail.domains);
+    if (domains.has("assignments")) {
+      if (activeClass?.id) {
+        void loadAssignments(activeClass.id);
+      }
+      if (gradingAssignment?.id) {
+        void listAssignmentSubmissions(gradingAssignment.id)
+          .then((res) => setSubmissions(res.submissions ?? []))
+          .catch(() => {});
+      }
+    }
+    if (domains.has("comment_templates")) {
+      void listCommentTemplatesApi()
+        .then((res) => setCommentTemplates(res.templates ?? []))
+        .catch(() => {});
+    }
+    if (domains.has("question_bank")) {
+      setBankRefreshNonce((n) => n + 1);
+    }
+  });
+
+  // Question Analytics Sheet state & One-Click Collect to School Question Bank
+  const [questionAnalyticsOpen, setQuestionAnalyticsOpen] = useState(false);
+  const [loadingQuestionAnalytics, setLoadingQuestionAnalytics] = useState(false);
+  const [questionAnalyticsData, setQuestionAnalyticsData] =
+    useState<AssignmentQuestionAnalyticsResponse | null>(null);
+
+  const handleOpenQuestionAnalytics = useCallback(async (asg: AssignmentItem) => {
+    setQuestionAnalyticsOpen(true);
+    setLoadingQuestionAnalytics(true);
+    setQuestionAnalyticsData(null);
+    try {
+      const res = await getAssignmentQuestionAnalyticsApi(asg.id);
+      setQuestionAnalyticsData(res);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载逐题得分率分析失败");
+    } finally {
+      setLoadingQuestionAnalytics(false);
+    }
+  }, []);
+
+  const handleStartRemediationFromAnalytics = useCallback(
+    (targetQuestion?: QuestionAnalyticsItem) => {
+      if (!questionAnalyticsData || !onStartRemediationLesson) return;
+      const ctx = buildQuestionAnalyticsRemediationContext(
+        questionAnalyticsData,
+        targetQuestion,
+        activeClass?.id,
+      );
+      setQuestionAnalyticsOpen(false);
+      onStartRemediationLesson(ctx);
+    },
+    [activeClass?.id, onStartRemediationLesson, questionAnalyticsData],
+  );
+
+  const handleCollectToSchoolBank = useCallback(
+    async (asg: AssignmentItem) => {
+      if (!guardWrite("一键收录至校本题库")) return;
+      try {
+        const res = await collectQuestionsFromAssignmentApi({
+          assignmentId: asg.id,
+          subjectCode: activeClass?.subject || undefined,
+          gradeLevel: activeClass?.gradeLevel ?? null,
+          knowledgePoints: asg.knowledgePoints,
+          questions: asg.questions && asg.questions.length > 0 ? asg.questions : undefined,
+        });
+        toast.success(`已成功收录 ${res.count ?? res.questions?.length ?? 0} 道题目至校本题库`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "收录至校本题库失败");
+      }
+    },
+    [activeClass?.gradeLevel, activeClass?.subject, guardWrite],
+  );
 
   const openEditEditor = useCallback((asg: AssignmentItem) => {
     setEditorSession((prev) => ({
@@ -1888,21 +2584,13 @@ export function TeacherAssignmentsView({
   }, []);
 
   const openCloneDialogForCard = useCallback((asg: AssignmentItem) => {
-    setCloneSession((prev) => ({
+    setEditorSession((prev) => ({
       nonce: prev.nonce + 1,
-      mode: "clone",
-      sourceAssignment: asg,
+      editingAsg: null,
+      initialSlot: "reuse",
+      reuseSourceAssignment: asg,
     }));
-    setCloneDialogOpen(true);
-  }, []);
-
-  const openReuseDialog = useCallback(() => {
-    setCloneSession((prev) => ({
-      nonce: prev.nonce + 1,
-      mode: "reuse",
-      sourceAssignment: null,
-    }));
-    setCloneDialogOpen(true);
+    setEditorOpen(true);
   }, []);
 
   const handleDeleteAssignment = async () => {
@@ -2062,16 +2750,39 @@ export function TeacherAssignmentsView({
                   >
                     <span>{sub.studentName}</span>
                     {sub.submissionSource === "paper_scan" ? (
-                      <Badge variant="outline" className="text-xs">
+                      <Badge
+                        variant="outline"
+                        className={
+                          isSelected
+                            ? "border-paper/50 bg-paper/15 text-xs text-paper"
+                            : "text-xs"
+                        }
+                      >
                         纸质扫卷
                       </Badge>
                     ) : null}
                     {sub.status === "graded" ? (
-                      <Badge variant="secondary" className="tabular-nums text-xs">
+                      <Badge
+                        variant="secondary"
+                        className={
+                          isSelected
+                            ? "border-paper/45 bg-paper/20 tabular-nums text-xs text-paper"
+                            : "tabular-nums text-xs"
+                        }
+                      >
                         {sub.score}分
                       </Badge>
                     ) : (
-                      <Badge variant="outline" className="text-xs">待批</Badge>
+                      <Badge
+                        variant="outline"
+                        className={
+                          isSelected
+                            ? "border-paper/55 bg-paper/15 font-semibold text-xs text-paper"
+                            : "text-xs"
+                        }
+                      >
+                        待批
+                      </Badge>
                     )}
                   </Button>
                 );
@@ -2099,8 +2810,8 @@ export function TeacherAssignmentsView({
             seed={`student-paper-${activeSubmission.id}`}
             className="flex-1 space-y-4 p-5"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-3 pr-12 sm:pr-14">
+              <div className="min-w-0 flex-1">
                 <p className="text-xs text-ink-muted">学生答卷活页纸</p>
                 <h3 className="font-hand text-xl font-bold text-ink">
                   {activeSubmission.studentName} · 《{gradingAssignment.titleZh}》
@@ -2110,7 +2821,7 @@ export function TeacherAssignmentsView({
                   {activeSubmission.isLate ? " · 迟交" : ""}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {typeof activeSubmission.autoObjectiveScore === "number" ? (
                   <Badge variant="secondary" className="tabular-nums">
                     客观题自动判分：{activeSubmission.autoObjectiveScore} 分
@@ -2125,14 +2836,78 @@ export function TeacherAssignmentsView({
 
             <Separator />
 
-            <GradingSubmissionRichBody
-              content={activeSubmission.content}
-              subject={activeClass?.subject}
-              resetKey={`submission-${activeSubmission.id}-${activeSubmission.content ?? ""}`}
-              emptyText="（该生未填写文字作答，请查看客观题或附件）"
-              className="text-base leading-7 text-ink"
-              testId="grading-submission-rich-content"
-            />
+            {(() => {
+              const submissionAttachmentKeys = resolveSubmissionAttachmentKeys(
+                activeSubmission.attachmentKeys,
+                activeSubmission.attachmentKey,
+              );
+              const handleSavePhotoAnnotation = async (payload: PhotoAnnotationSavePayload) => {
+                if (!guardWrite("保存红笔圈画批注")) return;
+                const res = await gradeSubmission(activeSubmission.id, {
+                  saveAnnotationOnly: true,
+                  annotatedAttachmentKey: payload.annotatedAttachmentKey ?? undefined,
+                  annotationsJson: payload.annotationsJson,
+                  clearAnnotation: !payload.annotatedAttachmentKey,
+                });
+                handleSubmissionGraded(activeSubmission.id, {
+                  annotatedAttachmentKey:
+                    res.submission?.annotatedAttachmentKey ?? payload.annotatedAttachmentKey,
+                  annotationsJson: res.submission?.annotationsJson ?? payload.annotationsJson,
+                });
+              };
+              const isPaperScan = activeSubmission.submissionSource === "paper_scan";
+
+              return (
+                <>
+                  {submissionAttachmentKeys.length > 0 ? (
+                    <PhotoAnnotationCanvas
+                      submissionId={activeSubmission.id}
+                      scopeId={currentUserId || "teacher"}
+                      attachmentKeys={submissionAttachmentKeys}
+                      annotatedAttachmentKey={activeSubmission.annotatedAttachmentKey}
+                      annotationsJson={activeSubmission.annotationsJson}
+                      onSaveAnnotation={handleSavePhotoAnnotation}
+                    />
+                  ) : null}
+
+                  {isPaperScan && submissionAttachmentKeys.length > 0 ? (
+                    <Collapsible defaultOpen={false}>
+                      <CollapsibleTrigger asChild>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 gap-1 px-2 text-xs text-ink-muted"
+                          data-testid="paper-scan-archive-log-toggle"
+                        >
+                          <ChevronDown className="size-3.5" />
+                          <span>查看扫卷归档日志</span>
+                        </Button>
+                      </CollapsibleTrigger>
+                      <CollapsibleContent className="pt-2">
+                        <GradingSubmissionRichBody
+                          content={activeSubmission.content}
+                          subject={activeClass?.subject}
+                          resetKey={`submission-${activeSubmission.id}-${activeSubmission.content ?? ""}`}
+                          emptyText="（无扫卷归档日志）"
+                          className="rounded-sm border border-line-soft bg-paper-soft/50 p-3 text-xs leading-6 text-ink-muted"
+                          testId="grading-submission-rich-content"
+                        />
+                      </CollapsibleContent>
+                    </Collapsible>
+                  ) : (
+                    <GradingSubmissionRichBody
+                      content={activeSubmission.content}
+                      subject={activeClass?.subject}
+                      resetKey={`submission-${activeSubmission.id}-${activeSubmission.content ?? ""}`}
+                      emptyText="（该生未填写文字作答，请查看客观题或附件）"
+                      className="text-base leading-7 text-ink"
+                      testId="grading-submission-rich-content"
+                    />
+                  )}
+                </>
+              );
+            })()}
 
             <GradingQuizAnswersDetail
               answers={activeSubmission.quizAnswers}
@@ -2235,7 +3010,7 @@ export function TeacherAssignmentsView({
         guardWrite={guardWrite}
         gradingDraftCacheRef={gradingDraftCacheRef}
         saveGradeActionRef={saveGradeActionRef}
-        onOpenReturnDialog={handleOpenReturnDialog}
+        onReturnForRevision={handleReturnForRevision}
         onOpenReleaseDialog={handleOpenReleaseDialog}
         onSubmissionGraded={handleSubmissionGraded}
         onAllowCommentsChanged={handleAllowCommentsChanged}
@@ -2279,16 +3054,6 @@ export function TeacherAssignmentsView({
               type="button"
               size="sm"
               variant="outline"
-              data-testid="open-paper-scan-archive-btn"
-              onClick={() => setPaperScanOpen(true)}
-            >
-              <FileScan className="size-4 text-ink-you" />
-              <span>批量扫卷归档</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
               disabled={batchPreGrading}
               data-testid="batch-ai-pregrade-btn"
               onClick={() => void handleBatchAiPreGrade()}
@@ -2296,6 +3061,35 @@ export function TeacherAssignmentsView({
               <Sparkles className="size-4 text-marker" />
               <span>{batchPreGrading ? batchPreGradeProgress || "批量预批中..." : "批量 AI 预批"}</span>
             </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="grading-more-tools-btn"
+                >
+                  <MoreHorizontal className="size-4" />
+                  <span>更多工具</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  data-testid="assignment-question-analytics-btn"
+                  onClick={() => void handleOpenQuestionAnalytics(gradingAssignment)}
+                >
+                  <BarChart3 className="size-4 text-ink-you" />
+                  <span>逐题得分率分析</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="open-paper-scan-archive-btn"
+                  onClick={() => setPaperScanOpen(true)}
+                >
+                  <FileScan className="size-4 text-ink-you" />
+                  <span>批量扫卷归档</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Stamp
               text={`已批 ${submissions.length - pendingCount}/${submissions.length}`}
               shape="rect"
@@ -2343,29 +3137,6 @@ export function TeacherAssignmentsView({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-
-        {/* 退回重做 Dialog */}
-        <Dialog open={returnDialogOpen} onOpenChange={setReturnDialogOpen}>
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>退回重做 · {activeSubmission?.studentName}</DialogTitle>
-              <DialogDescription>填写订正要求，学生修改后可再次提交新版本。</DialogDescription>
-            </DialogHeader>
-            <Textarea
-              rows={3}
-              value={returnReason}
-              onChange={(e) => setReturnReason(e.target.value)}
-            />
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setReturnDialogOpen(false)}>
-                取消
-              </Button>
-              <Button type="button" onClick={() => void handleReturnForRevision()}>
-                确认退回
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
           <PaperScanArchiveDialog
             open={paperScanOpen}
             onOpenChange={setPaperScanOpen}
@@ -2381,6 +3152,155 @@ export function TeacherAssignmentsView({
               });
             }}
           />
+
+        {/* 单次作业逐题得分率分析与一键错题讲评抽屉 */}
+        <Sheet open={questionAnalyticsOpen} onOpenChange={setQuestionAnalyticsOpen}>
+          <SheetContent
+            side="right"
+            className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-xl"
+            data-testid="assignment-question-analytics-sheet"
+          >
+            <SheetHeader>
+              <SheetTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
+                <BarChart3 className="size-5 text-ink-you" />
+                <span>逐题得分率与干扰项分析</span>
+              </SheetTitle>
+              <SheetDescription>
+                {questionAnalyticsData?.titleZh ?? gradingAssignment.titleZh} · 已统计{" "}
+                {questionAnalyticsData?.totalSubmissions ?? submissions.length} 份答卷（按得分率从低到高排序）
+              </SheetDescription>
+            </SheetHeader>
+
+            {onStartRemediationLesson && questionAnalyticsData && questionAnalyticsData.questions.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-soft/70 p-3">
+                <span className="text-xs text-ink-soft">
+                  一键携带低得分率错题完整题干、最高干扰项与错因直达活页备课室
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="analytics-remediate-all-btn"
+                  onClick={() => handleStartRemediationFromAnalytics()}
+                >
+                  <Sparkles className="size-3.5" />
+                  <span>生成补救讲评教案</span>
+                </Button>
+              </div>
+            ) : null}
+
+            {loadingQuestionAnalytics ? (
+              <div className="flex items-center justify-center gap-2 py-12 text-sm text-ink-muted">
+                <Loader2 className="size-4 animate-spin" />
+                <span>正在汇总全班逐题得分率与选项分布...</span>
+              </div>
+            ) : !questionAnalyticsData || questionAnalyticsData.questions.length === 0 ? (
+              <Empty seed="question-analytics-empty">
+                <EmptyHeader>
+                  <EmptyTitle>暂无结构化逐题分析数据</EmptyTitle>
+                  <EmptyDescription>
+                    该作业尚未包含结构化题目或暂无已批改答卷，完成逐题打分后即可查看得分率与干扰项分布。
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="space-y-3 pb-6">
+                {questionAnalyticsData.questions.map((q) => (
+                  <Paper
+                    key={q.questionId}
+                    stock="paper"
+                    seed={`q-analytics-${q.questionId}`}
+                    className="space-y-2.5 p-3.5"
+                    data-testid={`question-analytics-item-${q.questionId}`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="outline" className="text-xs">
+                            第 {q.index} 题
+                          </Badge>
+                          <Badge
+                            variant={
+                              q.scoreRate !== null && q.scoreRate < 60
+                                ? "destructive"
+                                : "secondary"
+                            }
+                            className="tabular-nums text-xs"
+                          >
+                            得分率 {q.scoreRate !== null ? `${q.scoreRate.toFixed(1)}%` : "--"}
+                          </Badge>
+                          <span className="text-xs text-ink-muted tabular-nums">
+                            作答 {q.answeredCount}/{q.totalSubmissions} · 满分 {q.maxPoints}
+                          </span>
+                        </div>
+                        <p className="text-xs leading-relaxed text-ink">{q.prompt}</p>
+                      </div>
+                      {onStartRemediationLesson ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid={`analytics-remediate-q-${q.questionId}`}
+                          onClick={() => handleStartRemediationFromAnalytics(q)}
+                          className="h-7 shrink-0 px-2 text-xs"
+                        >
+                          单题讲评备课
+                        </Button>
+                      ) : null}
+                    </div>
+
+                    {q.optionDistribution && q.optionDistribution.length > 0 ? (
+                      <div className="space-y-1.5 border-t border-line-soft pt-2">
+                        <div className="flex items-center justify-between text-xs text-ink-muted">
+                          <span>选项分布</span>
+                          {q.mostConfusingDistractor ? (
+                            <Badge variant="destructive" className="text-xs">
+                              最高干扰项：{q.mostConfusingDistractor}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <div className="space-y-1">
+                          {q.optionDistribution.map((opt) => (
+                            <div
+                              key={opt.option}
+                              className="flex items-center gap-2 text-xs tabular-nums"
+                            >
+                              <span className="w-10 font-mono font-bold text-ink">
+                                {opt.option}
+                                {opt.isCorrect ? " ✓" : ""}
+                              </span>
+                              <div className="h-2 flex-1 overflow-hidden rounded-full bg-paper-shade">
+                                <div
+                                  className={`h-full ${
+                                    opt.isCorrect
+                                      ? "bg-green"
+                                      : opt.isDistractor
+                                        ? "bg-red"
+                                        : "bg-ink-you/60"
+                                  }`}
+                                  style={{ width: `${Math.max(2, Math.min(100, opt.percent))}%` }}
+                                />
+                              </div>
+                              <span className="w-20 text-right text-ink-muted">
+                                {opt.count}人 ({opt.percent.toFixed(0)}%)
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {q.subjectiveErrorSummary && q.subjectiveErrorSummary.length > 0 ? (
+                      <div className="border-t border-line-soft pt-2 text-xs text-ink-soft">
+                        <span className="font-bold text-ink">常见错因：</span>
+                        {q.subjectiveErrorSummary.join("；")}
+                      </div>
+                    ) : null}
+                  </Paper>
+                ))}
+              </div>
+            )}
+          </SheetContent>
+        </Sheet>
       </div>
     );
   }
@@ -2388,83 +3308,85 @@ export function TeacherAssignmentsView({
   // ==================== 作业目录态 ====================
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="assignments-recycle-bin-btn"
-          onClick={() => setRecycleBinOpen(true)}
+      {isSubstituteReadOnly ? (
+        <Paper
+          stock="slip"
+          edge="cut"
+          tilt={false}
+          seed="assignments-substitute-readonly"
+          data-testid="assignments-substitute-readonly-banner"
+          className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-ink-soft"
         >
-          <Trash2 className="size-4" />
-          <span>作业回收站</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={loadingClassWorksheet}
-          data-testid="open-class-mistakes-worksheet-btn"
-          onClick={() => void handleOpenClassMistakesWorksheet()}
-        >
-          <Printer className="size-4 text-ink-you" />
-          <span>{loadingClassWorksheet ? "加载错题中..." : "打印全班讲评卷"}</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="open-assignment-exam-slot-btn"
-          onClick={() => openUnifiedCreateDrawer("exam")}
-        >
-          <FileUp className="size-4" />
-          <span>AI 试卷解析导入</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="open-assignment-bank-slot-btn"
-          onClick={() => openUnifiedCreateDrawer("bank")}
-        >
-          <BookOpenCheck className="size-4" />
-          <span>校本题库选题</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="open-assignment-reuse-dialog-btn"
-          onClick={openReuseDialog}
-        >
-          <Copy className="size-4" />
-          <span>复用其他班作业</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          data-testid="open-assignment-create-drawer-btn"
-          onClick={() => openUnifiedCreateDrawer("none")}
-        >
-          <Plus className="size-4" />
-          <span>布置新作业</span>
-        </Button>
-      </div>
+          <div className="flex items-center gap-2">
+            <Eye className="size-4 shrink-0 text-ink-you" />
+            <span>
+              当前为<strong>今日代课只读模式</strong>：仅展示本班已发布作业的题目与截止时间，已自动隐藏未发布草稿、标准答案、学生提交明细及红笔批改入口。
+            </span>
+          </div>
+          <Badge variant="secondary">只读视图</Badge>
+        </Paper>
+      ) : (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="assignments-more-menu-btn"
+              >
+                <MoreHorizontal className="size-4" />
+                <span>更多</span>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                disabled={loadingClassWorksheet}
+                data-testid="open-class-mistakes-worksheet-btn"
+                onClick={() => void handleOpenClassMistakesWorksheet()}
+              >
+                <Printer className="size-4 text-ink-you" />
+                <span>{loadingClassWorksheet ? "加载错题中..." : "打印全班讲评卷"}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-testid="assignments-recycle-bin-btn"
+                onClick={() => setRecycleBinOpen(true)}
+              >
+                <Trash2 className="size-4" />
+                <span>作业回收站</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button
+            type="button"
+            size="sm"
+            data-testid="open-assignment-create-drawer-btn"
+            onClick={() => openUnifiedCreateDrawer("none")}
+          >
+            <Plus className="size-4" />
+            <span>新建作业</span>
+          </Button>
+        </div>
+      )}
 
       <Paper stock="paper" rules="ruled" seed="assignments-dir-paper" className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-hand text-2xl font-bold text-ink">作业目录与红笔批改入口</h2>
+            <h2 className="font-hand text-2xl font-bold text-ink">
+              {isSubstituteReadOnly ? "已发布作业目录（代课只读）" : "作业目录与红笔批改入口"}
+            </h2>
             <p className="text-xs text-ink-muted">
-              按状态筛选班级作业，点击「红笔批改」进入 12 栏双纸页分屏批改工作台
+              {isSubstituteReadOnly
+                ? "核对原任教师已发布的课堂作业与截止时间，点击「查看作业详情」阅览题干内容"
+                : "按状态筛选班级作业，点击「红笔批改」进入 12 栏双纸页分屏批改工作台"}
             </p>
           </div>
 
           <Tabs value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
             <TabsList>
-              <TabsTrigger value="all">全部 ({assignments.length})</TabsTrigger>
+              <TabsTrigger value="all">全部 ({filteredAssignments.length})</TabsTrigger>
               <TabsTrigger value="published">已发布</TabsTrigger>
-              <TabsTrigger value="draft">草稿</TabsTrigger>
+              {!isSubstituteReadOnly ? <TabsTrigger value="draft">草稿</TabsTrigger> : null}
               <TabsTrigger value="closed">已截止</TabsTrigger>
             </TabsList>
           </Tabs>
@@ -2478,12 +3400,20 @@ export function TeacherAssignmentsView({
           <Empty seed="asg-dir-empty">
             <EmptyHeader>
               <EmptyMedia doodle="book" size={56} />
-              <EmptyTitle>当前筛选下暂无作业</EmptyTitle>
-              <EmptyDescription>点击右上角「布置新作业」或「AI 试卷解析导入」快速发布。</EmptyDescription>
+              <EmptyTitle>
+                {isSubstituteReadOnly ? "当前班级暂无已发布作业" : "当前筛选下暂无作业"}
+              </EmptyTitle>
+              <EmptyDescription>
+                {isSubstituteReadOnly
+                  ? "原任教师尚未在该班发布作业，可前往课表视图查看今日教学交接包。"
+                  : "点击右上角「新建作业」，在统一抽屉内自由选择手写、校本题库、AI 试卷解析或复用历史作业。"}
+              </EmptyDescription>
             </EmptyHeader>
-            <Button type="button" size="sm" onClick={() => openUnifiedCreateDrawer("none")}>
-              布置第一份作业
-            </Button>
+            {!isSubstituteReadOnly ? (
+              <Button type="button" size="sm" onClick={() => openUnifiedCreateDrawer("none")}>
+                布置第一份作业
+              </Button>
+            ) : null}
           </Empty>
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -2491,8 +3421,11 @@ export function TeacherAssignmentsView({
               <AssignmentCard
                 key={asg.id}
                 assignment={asg}
+                readOnly={isSubstituteReadOnly}
+                onViewReadOnly={setReadOnlyPreviewAssignment}
                 onOpenGrading={handleOpenGradingCard}
                 onRemindMissing={handleRemindMissing}
+                onCollectToBank={handleCollectToSchoolBank}
                 onClone={openCloneDialogForCard}
                 onEdit={openEditEditor}
                 onDelete={handleRequestDeleteCard}
@@ -2502,30 +3435,172 @@ export function TeacherAssignmentsView({
         )}
       </Paper>
 
-      {/* 单一同屏作业发布抽屉（独立子组件隔离表单高频输入，不触发背景作业卡片重渲染） */}
-      <AssignmentEditorDrawer
-        open={editorOpen}
-        onOpenChange={setEditorOpen}
-        openSession={editorSession}
-        classes={classes}
-        activeClass={activeClass}
-        selectedClassId={selectedClassId}
-        currentUserId={currentUserId}
-        schoolId={schoolId}
-        guardWrite={guardWrite}
-        onSaved={loadAssignments}
-      />
+      {/* 代课只读作业详情弹窗（仅展示题干与截止信息，不请求提交明细且不渲染标准答案） */}
+      <Dialog
+        open={Boolean(readOnlyPreviewAssignment)}
+        onOpenChange={(open) => !open && setReadOnlyPreviewAssignment(null)}
+      >
+        <DialogContent className="max-w-2xl" data-testid="assignment-substitute-readonly-dialog">
+          <DialogHeader>
+            <DialogTitle>{readOnlyPreviewAssignment?.titleZh}</DialogTitle>
+            <DialogDescription>
+              截止时间：{formatShortDate(readOnlyPreviewAssignment?.dueAt)} · 满分{" "}
+              {readOnlyPreviewAssignment?.maxScore ?? 100} 分 · 代课只读预览
+            </DialogDescription>
+          </DialogHeader>
+          <ScrollArea className="max-h-[60vh] pr-2">
+            <div className="space-y-4 py-2 text-sm text-ink">
+              {readOnlyPreviewAssignment?.descriptionZh ? (
+                <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+                  <RichMarkdownMath content={readOnlyPreviewAssignment.descriptionZh} />
+                </div>
+              ) : null}
+              {readOnlyPreviewAssignment?.questions &&
+              readOnlyPreviewAssignment.questions.length > 0 ? (
+                <div className="space-y-3">
+                  <p className="text-xs font-bold text-ink-muted">
+                    题目清单（共 {readOnlyPreviewAssignment.questions.length} 题 · 已隐藏标准答案）
+                  </p>
+                  {readOnlyPreviewAssignment.questions.map((q, idx) => (
+                    <div
+                      key={q.id || idx}
+                      className="space-y-1.5 rounded-sm border border-line-soft p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
+                        <span>
+                          第 {idx + 1} 题 · {QUESTION_TYPE_LABELS[q.type as StructuredQuestionType] ?? q.type}
+                        </span>
+                        <span>{q.points} 分</span>
+                      </div>
+                      <div className="text-sm text-ink">
+                        <RichMarkdownMath content={q.prompt} />
+                      </div>
+                      {Array.isArray(q.options) && q.options.length > 0 ? (
+                        <ul className="list-disc space-y-1 pl-5 text-xs text-ink-soft">
+                          {q.options.map((opt, oIdx) => (
+                            <li key={oIdx}>{opt}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-ink-muted">该作业未附带结构化题目清单，请参考上方作业说明。</p>
+              )}
+            </div>
+          </ScrollArea>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setReadOnlyPreviewAssignment(null)}
+            >
+              关闭
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
-      {/* 跨班克隆与复用历史作业弹窗 */}
-      <AssignmentCloneReuseDialog
-        open={cloneDialogOpen}
-        onOpenChange={setCloneDialogOpen}
-        session={cloneSession}
-        classes={classes}
-        activeClass={activeClass}
-        guardWrite={guardWrite}
-        onCloned={loadAssignments}
-      />
+      {/* 单一同屏作业发布抽屉（独立子组件隔离表单高频输入，不触发背景作业卡片重渲染） */}
+      {!isSubstituteReadOnly ? (
+        <AssignmentEditorDrawer
+          open={editorOpen}
+          onOpenChange={setEditorOpen}
+          openSession={editorSession}
+          classes={classes}
+          activeClass={activeClass}
+          selectedClassId={selectedClassId}
+          currentUserId={currentUserId}
+          schoolId={schoolId}
+          guardWrite={guardWrite}
+          onSaved={loadAssignments}
+          bankRefreshNonce={bankRefreshNonce}
+        />
+      ) : null}
+
+      {/* 高频评语模板预填草稿弹窗 */}
+      <Dialog open={commentTemplateDraftOpen} onOpenChange={setCommentTemplateDraftOpen}>
+        <DialogContent className="sm:max-w-lg" data-testid="teacher-comment-template-prefill-dialog">
+          <DialogHeader>
+            <DialogTitle className="font-hand text-xl">评语模板草稿</DialogTitle>
+            <DialogDescription>
+              已从全局助手载入评语草稿，可微调后加入本场红笔批改评语库或复制使用。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="prefill-tpl-title">模板名称</Label>
+              <Input
+                id="prefill-tpl-title"
+                value={commentTemplateDraftTitle}
+                onChange={(e) => setCommentTemplateDraftTitle(e.target.value)}
+                placeholder="例如：解题步骤规范表扬"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="prefill-tpl-category">分类标签</Label>
+              <Input
+                id="prefill-tpl-category"
+                value={commentTemplateDraftCategory}
+                onChange={(e) => setCommentTemplateDraftCategory(e.target.value)}
+                placeholder="例如：鼓励肯定 / 错因提醒"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="prefill-tpl-content">评语正文</Label>
+              <Textarea
+                id="prefill-tpl-content"
+                rows={4}
+                value={commentTemplateDraftContent}
+                onChange={(e) => setCommentTemplateDraftContent(e.target.value)}
+                placeholder="输入可复用的红笔批改评语..."
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setCommentTemplateDraftOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                const content = commentTemplateDraftContent.trim();
+                if (!content) {
+                  toast.warning("请先填写评语正文");
+                  return;
+                }
+                const nowIso = new Date().toISOString();
+                const titlePrefix = commentTemplateDraftTitle.trim();
+                const finalContent =
+                  titlePrefix && !content.startsWith(titlePrefix)
+                    ? `【${titlePrefix}】${content}`
+                    : content;
+                const nextTpl: TeacherCommentTemplate = {
+                  id: `local-tpl-${Date.now()}`,
+                  schoolId: schoolId || "default",
+                  teacherUserId: currentUserId || "teacher-local",
+                  content: finalContent,
+                  category: commentTemplateDraftCategory.trim() || "鼓励肯定",
+                  isPinned: false,
+                  sortOrder: 0,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                };
+                setCommentTemplates((prev) => [nextTpl, ...prev]);
+                setCommentTemplateDraftOpen(false);
+                toast.success("已加入当前批改评语库");
+              }}
+            >
+              加入评语库
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* 删除作业确认 AlertDialog */}
       <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
@@ -2584,6 +3659,7 @@ interface AssignmentEditorDrawerProps {
   schoolId?: string;
   guardWrite: (actionLabel: string) => boolean;
   onSaved: (classId: string) => Promise<void>;
+  bankRefreshNonce?: number;
 }
 
 const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
@@ -2597,6 +3673,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   schoolId,
   guardWrite,
   onSaved,
+  bankRefreshNonce = 0,
 }: AssignmentEditorDrawerProps) {
   const [editingAsg, setEditingAsg] = useState<AssignmentItem | null>(null);
   const [drawerSlot, setDrawerSlot] = useState<AssignmentDrawerSlot>("none");
@@ -2627,6 +3704,26 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   );
   const [savingAsg, setSavingAsg] = useState(false);
   const [selectedTargetClassIds, setSelectedTargetClassIds] = useState<string[]>([]);
+  const [structuredQuestions, setStructuredQuestions] = useState<AssignmentQuestion[]>([]);
+  const [draftKnowledgePoints, setDraftKnowledgePoints] = useState<string[]>([]);
+  const [pendingOverwriteDraft, setPendingOverwriteDraft] =
+    useState<LessonPlanToAssignmentDraft | null>(null);
+
+  // Built-in Reuse / Cross-Class Clone slot state
+  const [reusePinnedAssignment, setReusePinnedAssignment] = useState<AssignmentItem | null>(null);
+  const [reuseAllSourceClasses, setReuseAllSourceClasses] = useState<
+    Array<SchoolClassSummary | ClassLifecycleSummary>
+  >(classes);
+  const [loadingReuseSourceClasses, setLoadingReuseSourceClasses] = useState(false);
+  const [reuseSourceClassId, setReuseSourceClassId] = useState("");
+  const [reuseSourceAssignments, setReuseSourceAssignments] = useState<AssignmentItem[]>([]);
+  const [loadingReuseSourceAssignments, setLoadingReuseSourceAssignments] = useState(false);
+  const [reuseSelectedAssignmentId, setReuseSelectedAssignmentId] = useState("");
+  const [reuseTargetClassIds, setReuseTargetClassIds] = useState<string[]>([]);
+  const [reuseDueAtInput, setReuseDueAtInput] = useState(() => buildDefaultAssignmentDueAt());
+  const [reusePublishAtInput, setReusePublishAtInput] = useState("");
+  const [reuseCloneStatus, setReuseCloneStatus] = useState<"published" | "draft">("published");
+  const [reuseSubmitting, setReuseSubmitting] = useState(false);
 
   const assignableClasses = useMemo(
     () => classes.filter((cls) => !cls.archivedAt),
@@ -2667,6 +3764,12 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       setLoadingBank(false);
     }
   }, [activeClass?.subject]);
+
+  useEffect(() => {
+    if (bankRefreshNonce > 0 && editorOpen && drawerSlot === "bank") {
+      void loadBankQuestions();
+    }
+  }, [bankRefreshNonce, drawerSlot, editorOpen, loadBankQuestions]);
 
   const assignmentDraftData = useMemo<TeacherAssignmentDraftData>(
     () => ({
@@ -2774,6 +3877,69 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     onRestore: handleRestoreAssignmentDraft,
   });
 
+  const applyPrefillDraftToForm = useCallback(
+    (draft: LessonPlanToAssignmentDraft) => {
+      const defaultDue = buildDefaultAssignmentDueAt();
+      const baseline = createEmptyAssignmentDraftBaseline(defaultDue);
+      const computedMaxScore =
+        draft.questions && draft.questions.length > 0
+          ? draft.questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0) || 100
+          : 100;
+      const resolvedTargetMode: AssignmentTargetMode =
+        draft.targetStudentIds && draft.targetStudentIds.length > 0
+          ? "students"
+          : draft.targetGroupIds && draft.targetGroupIds.length > 0
+            ? "groups"
+            : "all";
+      const nextSnapshot: TeacherAssignmentDraftData = {
+        ...baseline,
+        titleZh: draft.titleZh || "",
+        descriptionZh: draft.descriptionZh || "",
+        maxScore: String(computedMaxScore),
+        targetMode: resolvedTargetMode,
+        selectedTargetGroupIds: draft.targetGroupIds ?? [],
+        selectedTargetStudentIds: draft.targetStudentIds ?? [],
+        textbookId: draft.textbookId ?? "",
+        chapterId: draft.chapterId ?? "",
+      };
+      setEditingAsg(null);
+      setFormAllowComments(true);
+      setSelectedTargetClassIds(
+        draft.targetClassId
+          ? [draft.targetClassId]
+          : activeClass?.id
+            ? [activeClass.id]
+            : [],
+      );
+      applyDraftSnapshotToForm(nextSnapshot);
+      setDraftBaseline(baseline);
+      setStructuredQuestions(draft.questions ?? []);
+      setDraftKnowledgePoints(draft.knowledgePoints ?? []);
+      setRubricExpanded(false);
+      setAdvancedConfigExpanded(
+        Boolean(
+          resolvedTargetMode !== "all" ||
+            draft.textbookId ||
+            draft.chapterId,
+        ),
+      );
+      setSelectedBankIds([]);
+      setBankSearchQuery("");
+      setExamFile(null);
+      setExamPasteText("");
+      setExamParsedTitleHint("");
+      setDrawerSlot("none");
+      toast.success(
+        draft.lockedTargetStudent
+          ? `已为「${draft.lockedTargetStudent.name}」载入定向巩固作业草稿`
+          : draft.sourceLessonPlanId
+            ? `已从教案载入结构化作业草稿《${draft.titleZh}》`
+            : "已载入跨页作业草稿，请确认后发布",
+      );
+    },
+    [activeClass?.id, applyDraftSnapshotToForm],
+  );
+
   // Initialize form whenever a new create/edit drawer session is opened
   const lastAppliedNonceRef = useRef(0);
   useEffect(() => {
@@ -2787,6 +3953,8 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       setFormAllowComments(asg.allowComments ?? true);
       applyDraftSnapshotToForm(baseline);
       setDraftBaseline(baseline);
+      setStructuredQuestions(asg.questions ?? []);
+      setDraftKnowledgePoints(asg.knowledgePoints ?? []);
       setRubricExpanded(Boolean(asg.rubric && asg.rubric.length > 0));
       setAdvancedConfigExpanded(
         baseline.gradeReleasePolicy !== "immediate" ||
@@ -2798,6 +3966,12 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
           Boolean(baseline.attachmentKey),
       );
       setDrawerSlot("none");
+    } else if (openSession.prefillDraft) {
+      if (editorOpen && assignmentDraftDirty) {
+        setPendingOverwriteDraft(openSession.prefillDraft);
+      } else {
+        applyPrefillDraftToForm(openSession.prefillDraft);
+      }
     } else {
       const defaultDue = buildDefaultAssignmentDueAt();
       const baseline = createEmptyAssignmentDraftBaseline(defaultDue);
@@ -2806,10 +3980,12 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       setSelectedTargetClassIds(activeClass?.id ? [activeClass.id] : []);
       applyDraftSnapshotToForm(baseline);
       setDraftBaseline(baseline);
+      setStructuredQuestions([]);
+      setDraftKnowledgePoints([]);
       setRubricExpanded(false);
       setAdvancedConfigExpanded(false);
       setSelectedBankIds([]);
-      setBankSearchQuery("");
+      setBankSearchQuery(openSession.initialBankSearchQuery ?? "");
       setExamFile(null);
       setExamPasteText("");
       setExamParsedTitleHint("");
@@ -2817,8 +3993,38 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       if (openSession.initialSlot === "bank") {
         void loadBankQuestions();
       }
+      if (openSession.initialSlot === "reuse") {
+        setReuseDueAtInput(buildDefaultAssignmentDueAt());
+        setReusePublishAtInput("");
+        setReuseCloneStatus("published");
+        setReuseSubmitting(false);
+        if (openSession.reuseSourceAssignment) {
+          setReusePinnedAssignment(openSession.reuseSourceAssignment);
+          setReuseSelectedAssignmentId(openSession.reuseSourceAssignment.id);
+          setReuseSourceClassId(openSession.reuseSourceAssignment.classId || activeClass?.id || "");
+          setReuseTargetClassIds(assignableClasses.length === 1 ? [assignableClasses[0].id] : []);
+        } else {
+          setReusePinnedAssignment(null);
+          setReuseSelectedAssignmentId("");
+          setReuseSourceAssignments([]);
+          setReuseTargetClassIds(activeClass?.id ? [activeClass.id] : []);
+          const fallbackOther =
+            classes.find((cls) => cls.id !== activeClass?.id)?.id ?? activeClass?.id ?? "";
+          setReuseSourceClassId(fallbackOther);
+        }
+      }
     }
-  }, [openSession, activeClass?.id, applyDraftSnapshotToForm, loadBankQuestions]);
+  }, [
+    openSession,
+    activeClass?.id,
+    assignableClasses,
+    classes,
+    applyDraftSnapshotToForm,
+    applyPrefillDraftToForm,
+    assignmentDraftDirty,
+    editorOpen,
+    loadBankQuestions,
+  ]);
 
   // Reset clean form state when switching target class while creating a new assignment
   const prevCreateClassIdRef = useRef(selectedClassId);
@@ -2880,10 +4086,135 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     };
   }, [editorOpen, textbookId]);
 
+  // Load all accessible classes (including archived historical classes) when reuse slot is active
+  useEffect(() => {
+    if (!editorOpen || drawerSlot !== "reuse" || reusePinnedAssignment) return;
+    let cancelled = false;
+    setLoadingReuseSourceClasses(true);
+    void listClassesByStatus("all")
+      .then((res) => {
+        if (cancelled) return;
+        const fetched = res.classes ?? [];
+        const merged = fetched.length > 0 ? fetched : classes;
+        setReuseAllSourceClasses(merged);
+        setReuseSourceClassId((prev) => {
+          if (prev && merged.some((cls) => cls.id === prev)) return prev;
+          const preferOther = merged.find((cls) => cls.id !== activeClass?.id);
+          return preferOther?.id ?? merged[0]?.id ?? "";
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setReuseAllSourceClasses(classes);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingReuseSourceClasses(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editorOpen, drawerSlot, reusePinnedAssignment, classes, activeClass?.id]);
+
+  // Load assignments of the selected source class in reuse slot
+  useEffect(() => {
+    if (!editorOpen || drawerSlot !== "reuse" || reusePinnedAssignment || !reuseSourceClassId) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingReuseSourceAssignments(true);
+    setReuseSelectedAssignmentId("");
+    void listClassAssignments(reuseSourceClassId)
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.assignments ?? [];
+        setReuseSourceAssignments(list);
+        if (list.length > 0) {
+          setReuseSelectedAssignmentId(list[0].id);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setReuseSourceAssignments([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingReuseSourceAssignments(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editorOpen, drawerSlot, reusePinnedAssignment, reuseSourceClassId]);
+
+  const effectiveReuseSourceAssignment = useMemo(() => {
+    if (reusePinnedAssignment) return reusePinnedAssignment;
+    return reuseSourceAssignments.find((item) => item.id === reuseSelectedAssignmentId) ?? null;
+  }, [reusePinnedAssignment, reuseSourceAssignments, reuseSelectedAssignmentId]);
+
+  const reuseOtherParallelClassIds = useMemo(
+    () => assignableClasses.filter((cls) => cls.id !== activeClass?.id).map((cls) => cls.id),
+    [assignableClasses, activeClass?.id],
+  );
+
+  const handleToggleReuseTargetClass = (classId: string, checked: boolean) => {
+    setReuseTargetClassIds((prev) =>
+      checked
+        ? prev.includes(classId)
+          ? prev
+          : [...prev, classId]
+        : prev.filter((id) => id !== classId),
+    );
+  };
+
+  const handleSubmitReuseClone = async () => {
+    if (!guardWrite(reusePinnedAssignment ? "克隆作业到其他班" : "复用其他班作业")) return;
+    const sourceId = reusePinnedAssignment ? reusePinnedAssignment.id : reuseSelectedAssignmentId;
+    if (!sourceId) {
+      toast.error("请先选择要复用的源作业");
+      return;
+    }
+    const payload = buildCloneAssignmentPayload({
+      targetClassIds: reuseTargetClassIds,
+      dueAt: reuseDueAtInput,
+      publishAt: reusePublishAtInput || null,
+      status: reuseCloneStatus,
+    });
+    if (payload.targetClassIds.length === 0) {
+      toast.error("请至少选择 1 个目标班级");
+      return;
+    }
+    setReuseSubmitting(true);
+    try {
+      const res = await cloneAssignment(sourceId, payload);
+      const count = res.assignments?.length || payload.targetClassIds.length;
+      toast.success(
+        `已成功克隆至 ${count} 个班级${reuseCloneStatus === "draft" ? "（草稿）" : ""}`,
+      );
+      setEditorOpen(false);
+      if (activeClass?.id && payload.targetClassIds.includes(activeClass.id)) {
+        await onSaved(activeClass.id);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "克隆作业失败");
+    } finally {
+      setReuseSubmitting(false);
+    }
+  };
+
   const handleSwitchDrawerSlot = (nextSlot: AssignmentDrawerSlot) => {
     setDrawerSlot(nextSlot);
     if (nextSlot === "bank" && bankQuestions.length === 0 && !loadingBank) {
       void loadBankQuestions();
+    }
+    if (nextSlot === "reuse") {
+      if (!reusePinnedAssignment && reuseTargetClassIds.length === 0 && activeClass?.id) {
+        setReuseTargetClassIds([activeClass.id]);
+      }
+      if (!reuseSourceClassId) {
+        const fallbackOther =
+          classes.find((cls) => cls.id !== activeClass?.id)?.id ?? activeClass?.id ?? "";
+        setReuseSourceClassId(fallbackOther);
+      }
     }
   };
 
@@ -2949,6 +4280,8 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
           status: formStatus,
           allowComments: formAllowComments,
           rubric: formRubric,
+          ...(structuredQuestions.length > 0 ? { questions: structuredQuestions } : {}),
+          ...(draftKnowledgePoints.length > 0 ? { knowledgePoints: draftKnowledgePoints } : {}),
           ...(extraTargetClassIds.length > 0 ? { targetClassIds: extraTargetClassIds } : {}),
           ...advancedPayload,
         });
@@ -3135,6 +4468,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   };
 
   return (
+    <>
       <Sheet open={editorOpen} onOpenChange={setEditorOpen}>
         <SheetContent
           side="right"
@@ -3227,6 +4561,16 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
             >
               <FileUp className="size-3.5" />
               <span>AI 试卷解析</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={drawerSlot === "reuse" ? "default" : "outline"}
+              data-testid="assignment-slot-tab-reuse"
+              onClick={() => handleSwitchDrawerSlot("reuse")}
+            >
+              <Copy className="size-3.5" />
+              <span>复用/克隆历史作业</span>
             </Button>
           </div>
 
@@ -4148,18 +5492,25 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                       </div>
                     </div>
 
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="asg-attachment-key" className="text-xs">
-                        附件键（选填）
-                      </Label>
-                      <Input
-                        id="asg-attachment-key"
-                        value={attachmentKey}
-                        onChange={(e) => setAttachmentKey(e.target.value)}
-                        placeholder="已上传作业附件的对象键（选填）"
-                        className="h-8 text-xs"
-                      />
-                    </div>
+                    {attachmentKey ? (
+                      <div
+                        className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper/70 px-2.5 py-1.5 text-xs"
+                        data-testid="assignment-existing-attachment-bar"
+                      >
+                        <span className="truncate text-ink">
+                          已关联附件：{attachmentKey.split("/").pop() || attachmentKey}
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-2 text-xs text-red"
+                          onClick={() => setAttachmentKey("")}
+                        >
+                          移除附件
+                        </Button>
+                      </div>
+                    ) : null}
                   </CollapsibleContent>
                 </Collapsible>
               </div>
@@ -4339,420 +5690,286 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                 </Button>
               </Paper>
             ) : null}
+
+            {/* 右侧内置插槽：复用 / 跨班克隆历史作业 */}
+            {drawerSlot === "reuse" ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="asg-slot-reuse"
+                data-testid="assignment-slot-reuse-panel"
+                className="space-y-3 p-4 lg:col-span-5"
+              >
+                <div>
+                  <p className="font-hand text-base font-bold text-ink">
+                    {reusePinnedAssignment ? "克隆作业到其他班级" : "复用其他班 / 历史班作业"}
+                  </p>
+                  <p className="text-xs text-ink-muted">
+                    完整复制题目、评分量规、附件与迟交/放分策略；原班分层学生或小组定向将自动清空，面向目标班全班。
+                  </p>
+                </div>
+
+                {reusePinnedAssignment ? (
+                  <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/75 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-ink-muted">源作业</p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-2 text-xs"
+                        onClick={() => {
+                          setReusePinnedAssignment(null);
+                          setReuseTargetClassIds(activeClass?.id ? [activeClass.id] : []);
+                        }}
+                      >
+                        切换其他源作业
+                      </Button>
+                    </div>
+                    <p className="font-hand text-base font-bold text-ink">
+                      {reusePinnedAssignment.titleZh}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
+                      <span>所属班级：{activeClass?.className || "当前班级"}</span>
+                      <span>·</span>
+                      <span>满分 {reusePinnedAssignment.maxScore ?? 100} 分</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3 rounded-sm border border-line-soft bg-paper/75 p-3">
+                    <div className="grid gap-1.5">
+                      <Label className="text-xs">1. 选择源班级（含已归档历史班级）</Label>
+                      <Select
+                        value={reuseSourceClassId || "__none__"}
+                        disabled={loadingReuseSourceClasses}
+                        onValueChange={(v) => setReuseSourceClassId(v === "__none__" ? "" : v)}
+                      >
+                        <SelectTrigger data-testid="reuse-source-class-select">
+                          <SelectValue
+                            placeholder={loadingReuseSourceClasses ? "加载班级列表..." : "选择源班级"}
+                          />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {reuseAllSourceClasses.length === 0 ? (
+                            <SelectItem value="__none__">暂无可访问班级</SelectItem>
+                          ) : (
+                            reuseAllSourceClasses.map((cls) => (
+                              <SelectItem key={cls.id} value={cls.id}>
+                                {cls.className}
+                                {cls.archivedAt
+                                  ? "（已归档）"
+                                  : cls.id === activeClass?.id
+                                    ? "（当前班）"
+                                    : ""}
+                              </SelectItem>
+                            ))
+                          )}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="grid gap-1.5">
+                      <Label className="text-xs">2. 选择要复用的源作业</Label>
+                      {loadingReuseSourceAssignments ? (
+                        <p className="text-xs text-ink-muted">正在加载该班作业目录...</p>
+                      ) : reuseSourceAssignments.length === 0 ? (
+                        <p className="text-xs text-ink-muted">该班级暂无可复用的作业。</p>
+                      ) : (
+                        <Select
+                          value={reuseSelectedAssignmentId}
+                          onValueChange={setReuseSelectedAssignmentId}
+                        >
+                          <SelectTrigger data-testid="reuse-source-assignment-select">
+                            <SelectValue placeholder="选择一份历史作业" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {reuseSourceAssignments.map((asg) => (
+                              <SelectItem key={asg.id} value={asg.id}>
+                                {asg.titleZh}（满分 {asg.maxScore ?? 100}）
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Label className="text-xs font-medium text-ink">目标班级（可多选）</Label>
+                      <Badge variant="outline" className="tabular-nums text-xs">
+                        已选 {reuseTargetClassIds.length} 个班
+                      </Badge>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {reuseOtherParallelClassIds.length > 0 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          data-testid="clone-select-other-classes-btn"
+                          onClick={() => setReuseTargetClassIds(reuseOtherParallelClassIds)}
+                        >
+                          全选其他平行班
+                        </Button>
+                      ) : null}
+                      {reuseTargetClassIds.length > 0 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setReuseTargetClassIds([])}
+                        >
+                          清空
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {assignableClasses.length === 0 ? (
+                    <p className="text-xs text-ink-muted">暂无可用的目标班级。</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {assignableClasses.map((cls) => {
+                        const checked = reuseTargetClassIds.includes(cls.id);
+                        const isCurrent = cls.id === activeClass?.id;
+                        return (
+                          <label
+                            key={cls.id}
+                            className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-xs text-ink"
+                          >
+                            <Checkbox
+                              data-testid={`clone-target-class-${cls.id}`}
+                              checked={checked}
+                              onCheckedChange={(val) =>
+                                handleToggleReuseTargetClass(cls.id, val === true)
+                              }
+                            />
+                            <span>{cls.className}</span>
+                            {isCurrent ? (
+                              <Badge variant="secondary" className="text-xs">
+                                当前班
+                              </Badge>
+                            ) : null}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="clone-asg-due" className="text-xs">
+                      新截止时间
+                    </Label>
+                    <Input
+                      id="clone-asg-due"
+                      data-testid="clone-due-input"
+                      type="datetime-local"
+                      value={reuseDueAtInput}
+                      onChange={(e) => setReuseDueAtInput(e.target.value)}
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="clone-asg-publish-at" className="text-xs">
+                      定时发布时间（选填）
+                    </Label>
+                    <Input
+                      id="clone-asg-publish-at"
+                      data-testid="clone-publish-at-input"
+                      type="datetime-local"
+                      value={reusePublishAtInput}
+                      onChange={(e) => setReusePublishAtInput(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-1.5">
+                  <Label className="text-xs">克隆后的发布状态</Label>
+                  <Select
+                    value={reuseCloneStatus}
+                    onValueChange={(v) => setReuseCloneStatus(v as "published" | "draft")}
+                  >
+                    <SelectTrigger data-testid="clone-status-select">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="published">立即发布（学生可见）</SelectItem>
+                      <SelectItem value="draft">保存为草稿（暂不对学生公开）</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="clone-assignment-submit-btn"
+                    disabled={
+                      reuseSubmitting ||
+                      !effectiveReuseSourceAssignment ||
+                      reuseTargetClassIds.length === 0
+                    }
+                    onClick={() => void handleSubmitReuseClone()}
+                  >
+                    <Copy className="size-3.5" />
+                    <span>
+                      {reuseSubmitting
+                        ? "正在克隆..."
+                        : reuseCloneStatus === "draft"
+                          ? `克隆为草稿 (${reuseTargetClassIds.length} 班)`
+                          : `确认克隆并发布 (${reuseTargetClassIds.length} 班)`}
+                    </span>
+                  </Button>
+                </div>
+              </Paper>
+            ) : null}
           </div>
           </ScrollCueContainer>
         </SheetContent>
       </Sheet>
-  );
-});
 
-interface AssignmentCloneReuseDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  session: AssignmentCloneSession;
-  classes: SchoolClassSummary[];
-  activeClass: SchoolClassSummary | null;
-  guardWrite: (actionLabel: string) => boolean;
-  onCloned: (classId: string) => Promise<void>;
-}
-
-const AssignmentCloneReuseDialog = memo(function AssignmentCloneReuseDialog({
-  open,
-  onOpenChange,
-  session,
-  classes,
-  activeClass,
-  guardWrite,
-  onCloned,
-}: AssignmentCloneReuseDialogProps) {
-  const [allSourceClasses, setAllSourceClasses] = useState<
-    Array<SchoolClassSummary | ClassLifecycleSummary>
-  >(classes);
-  const [loadingSourceClasses, setLoadingSourceClasses] = useState(false);
-  const [sourceClassId, setSourceClassId] = useState("");
-  const [sourceAssignments, setSourceAssignments] = useState<AssignmentItem[]>([]);
-  const [loadingSourceAssignments, setLoadingSourceAssignments] = useState(false);
-  const [selectedSourceAssignmentId, setSelectedSourceAssignmentId] = useState("");
-  const [targetClassIds, setTargetClassIds] = useState<string[]>([]);
-  const [dueAtInput, setDueAtInput] = useState(() => buildDefaultAssignmentDueAt());
-  const [publishAtInput, setPublishAtInput] = useState("");
-  const [cloneStatus, setCloneStatus] = useState<"published" | "draft">("published");
-  const [submitting, setSubmitting] = useState(false);
-
-  const assignableClasses = useMemo(() => {
-    const activeOnly = classes.filter((cls) => !cls.archivedAt);
-    return activeOnly.length > 0 ? activeOnly : classes;
-  }, [classes]);
-
-  const lastSessionNonceRef = useRef(0);
-
-  // Initialize dialog form whenever a new clone/reuse session is triggered
-  useEffect(() => {
-    if (!open) return;
-    if (session.nonce === 0 || session.nonce === lastSessionNonceRef.current) return;
-    lastSessionNonceRef.current = session.nonce;
-
-    setDueAtInput(buildDefaultAssignmentDueAt());
-    setPublishAtInput("");
-    setCloneStatus("published");
-    setSubmitting(false);
-
-    if (session.mode === "clone" && session.sourceAssignment) {
-      setSelectedSourceAssignmentId(session.sourceAssignment.id);
-      setSourceClassId(session.sourceAssignment.classId || activeClass?.id || "");
-      // Single-class teachers can clone directly into the current class as a new copy;
-      // multi-class teachers pick target parallel classes.
-      if (assignableClasses.length === 1) {
-        setTargetClassIds([assignableClasses[0].id]);
-      } else {
-        setTargetClassIds([]);
-      }
-    } else {
-      setSelectedSourceAssignmentId("");
-      setSourceAssignments([]);
-      setTargetClassIds(activeClass?.id ? [activeClass.id] : []);
-      const fallbackOther = classes.find((cls) => cls.id !== activeClass?.id)?.id ?? activeClass?.id ?? "";
-      setSourceClassId(fallbackOther);
-    }
-  }, [open, session, activeClass?.id, assignableClasses, classes]);
-
-  // Load all accessible classes (including archived historical classes) in reuse mode
-  useEffect(() => {
-    if (!open || session.mode !== "reuse") return;
-    let cancelled = false;
-    setLoadingSourceClasses(true);
-    void listClassesByStatus("all")
-      .then((res) => {
-        if (cancelled) return;
-        const fetched = res.classes ?? [];
-        const merged = fetched.length > 0 ? fetched : classes;
-        setAllSourceClasses(merged);
-        setSourceClassId((prev) => {
-          if (prev && merged.some((cls) => cls.id === prev)) return prev;
-          const preferOther = merged.find((cls) => cls.id !== activeClass?.id);
-          return preferOther?.id ?? merged[0]?.id ?? "";
-        });
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setAllSourceClasses(classes);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingSourceClasses(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, session.mode, classes, activeClass?.id]);
-
-  // Load assignments of the selected source class in reuse mode
-  useEffect(() => {
-    if (!open || session.mode !== "reuse" || !sourceClassId) return;
-    let cancelled = false;
-    setLoadingSourceAssignments(true);
-    setSelectedSourceAssignmentId("");
-    void listClassAssignments(sourceClassId)
-      .then((res) => {
-        if (cancelled) return;
-        const list = res.assignments ?? [];
-        setSourceAssignments(list);
-        if (list.length > 0) {
-          setSelectedSourceAssignmentId(list[0].id);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setSourceAssignments([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingSourceAssignments(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, session.mode, sourceClassId]);
-
-  const effectiveSourceAssignment = useMemo(() => {
-    if (session.mode === "clone") return session.sourceAssignment;
-    return sourceAssignments.find((item) => item.id === selectedSourceAssignmentId) ?? null;
-  }, [session.mode, session.sourceAssignment, sourceAssignments, selectedSourceAssignmentId]);
-
-  const otherParallelClassIds = useMemo(
-    () => assignableClasses.filter((cls) => cls.id !== activeClass?.id).map((cls) => cls.id),
-    [assignableClasses, activeClass?.id],
-  );
-
-  const handleToggleTargetClass = (classId: string, checked: boolean) => {
-    setTargetClassIds((prev) =>
-      checked
-        ? prev.includes(classId)
-          ? prev
-          : [...prev, classId]
-        : prev.filter((id) => id !== classId),
-    );
-  };
-
-  const handleSubmitClone = async () => {
-    if (!guardWrite(session.mode === "clone" ? "克隆作业到其他班" : "复用其他班作业")) return;
-    const sourceId =
-      session.mode === "clone" ? session.sourceAssignment?.id ?? "" : selectedSourceAssignmentId;
-    if (!sourceId) {
-      toast.error("请先选择要复用的源作业");
-      return;
-    }
-    const payload = buildCloneAssignmentPayload({
-      targetClassIds,
-      dueAt: dueAtInput,
-      publishAt: publishAtInput || null,
-      status: cloneStatus,
-    });
-    if (payload.targetClassIds.length === 0) {
-      toast.error("请至少选择 1 个目标班级");
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const res = await cloneAssignment(sourceId, payload);
-      const count = res.assignments?.length || payload.targetClassIds.length;
-      toast.success(
-        `已成功克隆至 ${count} 个班级${cloneStatus === "draft" ? "（草稿）" : ""}`,
-      );
-      onOpenChange(false);
-      if (activeClass?.id && payload.targetClassIds.includes(activeClass.id)) {
-        await onCloned(activeClass.id);
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "克隆作业失败");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        data-testid="assignment-clone-reuse-dialog"
-        className="flex max-h-[85vh] flex-col sm:max-w-xl"
+      <AlertDialog
+        open={Boolean(pendingOverwriteDraft)}
+        onOpenChange={(open) => {
+          if (!open) setPendingOverwriteDraft(null);
+        }}
       >
-        <DialogHeader>
-          <DialogTitle>
-            {session.mode === "clone" ? "克隆作业到其他班级" : "复用其他班 / 历史班作业"}
-          </DialogTitle>
-          <DialogDescription>
-            完整复制题目、评分量规、附件与迟交/放分策略；原班分层学生或小组定向将自动清空，面向目标班全班。
-          </DialogDescription>
-        </DialogHeader>
-
-        <ScrollCueContainer direction="vertical" className="min-h-0 flex-1" viewportClassName="space-y-4 pr-1">
-          {session.mode === "clone" ? (
-            <div className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-              <p className="text-xs text-ink-muted">源作业</p>
-              <p className="font-hand text-base font-bold text-ink">
-                {session.sourceAssignment?.titleZh || "未选择作业"}
-              </p>
-              <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
-                <span>所属班级：{activeClass?.className || "当前班级"}</span>
-                <span>·</span>
-                <span>满分 {session.sourceAssignment?.maxScore ?? 100} 分</span>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-              <div className="grid gap-1.5">
-                <Label className="text-xs">1. 选择源班级（含已归档历史班级）</Label>
-                <Select
-                  value={sourceClassId || "__none__"}
-                  disabled={loadingSourceClasses}
-                  onValueChange={(v) => setSourceClassId(v === "__none__" ? "" : v)}
-                >
-                  <SelectTrigger data-testid="reuse-source-class-select">
-                    <SelectValue placeholder={loadingSourceClasses ? "加载班级列表..." : "选择源班级"} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {allSourceClasses.length === 0 ? (
-                      <SelectItem value="__none__">暂无可访问班级</SelectItem>
-                    ) : (
-                      allSourceClasses.map((cls) => (
-                        <SelectItem key={cls.id} value={cls.id}>
-                          {cls.className}
-                          {cls.archivedAt ? "（已归档）" : cls.id === activeClass?.id ? "（当前班）" : ""}
-                        </SelectItem>
-                      ))
-                    )}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="grid gap-1.5">
-                <Label className="text-xs">2. 选择要复用的源作业</Label>
-                {loadingSourceAssignments ? (
-                  <p className="text-xs text-ink-muted">正在加载该班作业目录...</p>
-                ) : sourceAssignments.length === 0 ? (
-                  <p className="text-xs text-ink-muted">该班级暂无可复用的作业。</p>
-                ) : (
-                  <Select
-                    value={selectedSourceAssignmentId}
-                    onValueChange={setSelectedSourceAssignmentId}
-                  >
-                    <SelectTrigger data-testid="reuse-source-assignment-select">
-                      <SelectValue placeholder="选择一份历史作业" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {sourceAssignments.map((asg) => (
-                        <SelectItem key={asg.id} value={asg.id}>
-                          {asg.titleZh}（满分 {asg.maxScore ?? 100}）
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* 目标班级多选 */}
-          <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Label className="text-xs font-medium text-ink">目标班级（可多选）</Label>
-                <Badge variant="outline" className="tabular-nums text-xs">
-                  已选 {targetClassIds.length} 个班
-                </Badge>
-              </div>
-              <div className="flex items-center gap-1">
-                {otherParallelClassIds.length > 0 ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    data-testid="clone-select-other-classes-btn"
-                    onClick={() => setTargetClassIds(otherParallelClassIds)}
-                  >
-                    全选其他平行班
-                  </Button>
-                ) : null}
-                {targetClassIds.length > 0 ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setTargetClassIds([])}
-                  >
-                    清空
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-
-            {assignableClasses.length === 0 ? (
-              <p className="text-xs text-ink-muted">暂无可用的目标班级。</p>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {assignableClasses.map((cls) => {
-                  const checked = targetClassIds.includes(cls.id);
-                  const isCurrent = cls.id === activeClass?.id;
-                  return (
-                    <label
-                      key={cls.id}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-xs text-ink"
-                    >
-                      <Checkbox
-                        data-testid={`clone-target-class-${cls.id}`}
-                        checked={checked}
-                        onCheckedChange={(val) => handleToggleTargetClass(cls.id, val === true)}
-                      />
-                      <span>{cls.className}</span>
-                      {isCurrent ? (
-                        <Badge variant="secondary" className="text-xs">
-                          当前班
-                        </Badge>
-                      ) : null}
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-            {assignableClasses.length === 1 ? (
-              <p className="text-xs text-ink-muted">
-                当前仅执教 1 个班级，可直接克隆至当前班作为新副本并重设截止时间。
-              </p>
-            ) : null}
-          </div>
-
-          {/* 截止时间、定时发布与状态配置 */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="clone-asg-due" className="text-xs">
-                新截止时间
-              </Label>
-              <Input
-                id="clone-asg-due"
-                data-testid="clone-due-input"
-                type="datetime-local"
-                value={dueAtInput}
-                onChange={(e) => setDueAtInput(e.target.value)}
-              />
-            </div>
-
-            <div className="grid gap-1.5">
-              <Label htmlFor="clone-asg-publish-at" className="text-xs">
-                定时发布时间（选填）
-              </Label>
-              <Input
-                id="clone-asg-publish-at"
-                data-testid="clone-publish-at-input"
-                type="datetime-local"
-                value={publishAtInput}
-                onChange={(e) => setPublishAtInput(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="grid gap-1.5">
-            <Label className="text-xs">克隆后的发布状态</Label>
-            <Select
-              value={cloneStatus}
-              onValueChange={(v) => setCloneStatus(v as "published" | "draft")}
+        <AlertDialogContent data-testid="assignment-prefill-overwrite-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>覆盖当前未保存的作业草稿？</AlertDialogTitle>
+            <AlertDialogDescription>
+              当前作业抽屉中仍有未发布的编辑内容。确认后将载入来自
+              {pendingOverwriteDraft?.lockedTargetStudent
+                ? `学生「${pendingOverwriteDraft.lockedTargetStudent.name}」360° 画像`
+                : pendingOverwriteDraft?.sourceLessonPlanId
+                  ? "备课教案"
+                  : "跨页工作流"}
+              的新作业草稿《{pendingOverwriteDraft?.titleZh}》。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setPendingOverwriteDraft(null)}>
+              保留当前编辑
+            </AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="assignment-prefill-overwrite-confirm"
+              onClick={() => {
+                if (pendingOverwriteDraft) {
+                  applyPrefillDraftToForm(pendingOverwriteDraft);
+                }
+                setPendingOverwriteDraft(null);
+              }}
             >
-              <SelectTrigger data-testid="clone-status-select">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="published">立即发布（学生可见）</SelectItem>
-                <SelectItem value="draft">保存为草稿（暂不对学生公开）</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </ScrollCueContainer>
-
-        <DialogFooter className="pt-2">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={submitting}
-            onClick={() => onOpenChange(false)}
-          >
-            取消
-          </Button>
-          <Button
-            type="button"
-            data-testid="clone-assignment-submit-btn"
-            disabled={submitting || !effectiveSourceAssignment || targetClassIds.length === 0}
-            onClick={() => void handleSubmitClone()}
-          >
-            <Copy className="size-3.5" />
-            <span>
-              {submitting
-                ? "正在克隆..."
-                : cloneStatus === "draft"
-                  ? `克隆为草稿 (${targetClassIds.length} 班)`
-                  : `确认克隆并发布 (${targetClassIds.length} 班)`}
-            </span>
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+              确认覆盖并载入
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 });

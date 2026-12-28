@@ -199,6 +199,28 @@ func (s *wave65AuthStore) HasPasswordCredential(_ context.Context, userID string
 	return s.hasPassword[userID], nil
 }
 
+func (s *wave65AuthStore) DeleteUserCredentials(_ context.Context, userID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	had := s.creds[userID] != nil || s.hasPassword[userID]
+	delete(s.creds, userID)
+	s.hasPassword[userID] = false
+	return had, nil
+}
+
+func (s *wave65AuthStore) RevokeUserSessions(_ context.Context, userID, exceptTokenHash string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ts := now.UTC()
+	for id, ses := range s.sessions {
+		if ses.userID == userID && ses.revokedAt == nil && (exceptTokenHash == "" || ses.row.TokenHash != exceptTokenHash) {
+			ses.revokedAt = &ts
+			s.sessions[id] = ses
+		}
+	}
+	return nil
+}
+
 func (s *wave65AuthStore) GetUserCredentials(_ context.Context, userID string) (*auth.PasswordHashResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -443,18 +465,22 @@ func TestOAuthService_VerifiedAutoLink_UnverifiedReject_AndAntiLockout(t *testin
 	currentEmailVerified = false
 	currentNonce = extractQueryParam(t, start1.AuthURL, "nonce")
 
-	_, err = oauthSvc.HandleCallback(context.Background(), "google", "code-unverified", start1.State)
+	_, err = oauthSvc.HandleCallback(context.Background(), "google", "code-unverified", start1.State, start1.BindingToken, nil)
 	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "OAUTH_ACCOUNT_NOT_LINKED" {
 		t.Fatalf("expected OAUTH_ACCOUNT_NOT_LINKED for unverified email, got %v", err)
 	}
 
 	// 2. Replaying consumed state MUST fail with OAUTH_STATE_INVALID
-	_, err = oauthSvc.HandleCallback(context.Background(), "google", "code-replay", start1.State)
+	_, err = oauthSvc.HandleCallback(context.Background(), "google", "code-replay", start1.State, start1.BindingToken, nil)
 	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "OAUTH_STATE_INVALID" {
 		t.Fatalf("expected OAUTH_STATE_INVALID on state replay, got %v", err)
 	}
 
-	// 3. Verified email auto-links and issues stateful PostgreSQL session with device metadata
+	// 3. Verified email auto-links, revokes prior sessions, invalidates unverified local password, and issues new stateful session
+	priorToken, err := authSvc.IssueSessionForUser(context.Background(), teacher.ID)
+	if err != nil {
+		t.Fatalf("IssueSessionForUser prior failed: %v", err)
+	}
 	start2, err := oauthSvc.StartAuth(context.Background(), "google", oauth.ModeLogin, nil, "/overview")
 	if err != nil {
 		t.Fatalf("StartAuth 2 failed: %v", err)
@@ -468,7 +494,7 @@ func TestOAuthService_VerifiedAutoLink_UnverifiedReject_AndAntiLockout(t *testin
 		IPAddress: "203.0.113.42",
 		UserAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0 Safari/537.36",
 	})
-	cbRes, err := oauthSvc.HandleCallback(cbCtx, "google", "code-verified", start2.State)
+	cbRes, err := oauthSvc.HandleCallback(cbCtx, "google", "code-verified", start2.State, start2.BindingToken, nil)
 	if err != nil {
 		t.Fatalf("HandleCallback verified failed: %v", err)
 	}
@@ -476,10 +502,29 @@ func TestOAuthService_VerifiedAutoLink_UnverifiedReject_AndAntiLockout(t *testin
 		t.Fatalf("unexpected callback result: %+v", cbRes)
 	}
 
-	// Verify session was persisted in stateful store with metadata
+	// Verify prior session was revoked and only the newly issued OAuth session remains active
 	sessRes, _ := authSvc.ListActiveSessions(context.Background(), teacher, cbRes.Token)
 	if len(sessRes.Sessions) != 1 || sessRes.Sessions[0].DeviceLabel != "Chrome · macOS" || !sessRes.Sessions[0].IsCurrent {
-		t.Fatalf("expected OAuth login to issue stateful session with metadata, got %+v", sessRes.Sessions)
+		t.Fatalf("expected only new OAuth session to remain active (prior token=%q revoked), got %+v", priorToken, sessRes.Sessions)
+	}
+	// Verify unverified local password was invalidated upon auto-link
+	hasPwd, _ := store.HasPasswordCredential(context.Background(), teacher.ID)
+	if hasPwd {
+		t.Fatalf("expected auto-link to invalidate unverified local password credential")
+	}
+	// Verify audit log recorded auto-link cleanup flags
+	auditStore.mu.Lock()
+	if len(auditStore.records) == 0 {
+		auditStore.mu.Unlock()
+		t.Fatalf("expected audit record for auto-link login")
+	}
+	lastAudit := auditStore.records[len(auditStore.records)-1]
+	auditStore.mu.Unlock()
+	if lastAudit.Action != "auth.oauth_auto_link_login" ||
+		lastAudit.AfterSnapshot["provider"] != "google" ||
+		lastAudit.AfterSnapshot["priorLoginsRevoked"] != true ||
+		lastAudit.AfterSnapshot["localAuthCleared"] != true {
+		t.Fatalf("unexpected auto-link audit snapshot: action=%q snapshot=%+v", lastAudit.Action, lastAudit.AfterSnapshot)
 	}
 
 	// 4. Demo account cannot bind or unbind
@@ -502,9 +547,131 @@ func TestOAuthService_VerifiedAutoLink_UnverifiedReject_AndAntiLockout(t *testin
 		t.Fatalf("expected CANNOT_UNBIND_LAST_LOGIN_METHOD, got %v", err)
 	}
 
-	// 6. Teacher WITH local password CAN unbind their Google identity
+	// 6. After auto-link invalidated local password, teacher cannot unbind until setting a new local password
+	err = oauthSvc.UnbindIdentity(context.Background(), teacher, "google")
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "CANNOT_UNBIND_LAST_LOGIN_METHOD" {
+		t.Fatalf("expected CANNOT_UNBIND_LAST_LOGIN_METHOD after auto-link password invalidation, got %v", err)
+	}
+	if err := authSvc.ChangePassword(context.Background(), teacher, "", "NewVerifiedPass!2026", cbRes.Token); err != nil {
+		t.Fatalf("expected teacher to set new local password after auto-link, got %v", err)
+	}
 	if err := oauthSvc.UnbindIdentity(context.Background(), teacher, "google"); err != nil {
-		t.Fatalf("expected teacher with local password to unbind google, got %v", err)
+		t.Fatalf("expected teacher with newly set local password to unbind google, got %v", err)
+	}
+}
+
+func TestOAuthService_CSRFBindingAndBindActorVerification(t *testing.T) {
+	store := newWave65AuthStore()
+	userA := &auth.AuthUser{
+		ID: "usr_bind_a", SchoolID: "sch_01", Email: "a@school.edu",
+		DisplayName: "用户A", Role: "student",
+	}
+	userB := &auth.AuthUser{
+		ID: "usr_bind_b", SchoolID: "sch_01", Email: "b@school.edu",
+		DisplayName: "用户B", Role: "student",
+	}
+	store.addUser(userA, true)
+	store.addUser(userB, true)
+
+	var currentNonce string
+	exchangeCalls := 0
+	mockIdP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			exchangeCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "mock-access",
+				"id_token": makeMockIDToken(map[string]any{
+					"sub":            "sub-bind-target",
+					"email":          "a@school.edu",
+					"email_verified": true,
+					"name":           "用户A",
+					"nonce":          currentNonce,
+				}),
+			})
+		case "/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sub":            "sub-bind-target",
+				"email":          "a@school.edu",
+				"email_verified": true,
+				"name":           "用户A",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockIdP.Close()
+
+	reg := oauth.NewRegistry(config.OAuthConfig{
+		CallbackBaseURL: "https://eduos.example.com",
+		Google: config.OAuthProviderConfig{
+			ClientID:     "g-id",
+			ClientSecret: "g-sec",
+			AuthURL:      mockIdP.URL + "/auth",
+			TokenURL:     mockIdP.URL + "/token",
+			UserInfoURL:  mockIdP.URL + "/userinfo",
+		},
+	}, mockIdP.Client())
+
+	authSvc := NewAuthServiceWithStores(store, nil)
+	oauthSvc := NewOAuthService(reg, oauth.NewStateStore(5*time.Minute), store, authSvc)
+
+	// 1. Missing or wrong binding token MUST fail before IdP token exchange
+	startLogin, err := oauthSvc.StartAuth(context.Background(), "google", oauth.ModeLogin, nil, "/")
+	if err != nil {
+		t.Fatalf("StartAuth login failed: %v", err)
+	}
+	_, err = oauthSvc.HandleCallback(context.Background(), "google", "code-1", startLogin.State, "", nil)
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "OAUTH_STATE_INVALID" {
+		t.Fatalf("expected OAUTH_STATE_INVALID on missing binding token, got %v", err)
+	}
+	if exchangeCalls != 0 {
+		t.Fatalf("expected IdP token exchange not to be called on CSRF mismatch, got %d calls", exchangeCalls)
+	}
+
+	// 2. Bind callback without authenticated user MUST fail and NOT create user_identities
+	startBind1, err := oauthSvc.StartAuth(context.Background(), "google", oauth.ModeBind, userA, "/settings")
+	if err != nil {
+		t.Fatalf("StartAuth bind1 failed: %v", err)
+	}
+	currentNonce = extractQueryParam(t, startBind1.AuthURL, "nonce")
+	_, err = oauthSvc.HandleCallback(context.Background(), "google", "code-2", startBind1.State, startBind1.BindingToken, nil)
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "OAUTH_BIND_SESSION_REQUIRED" {
+		t.Fatalf("expected OAUTH_BIND_SESSION_REQUIRED when unauthenticated, got %v", err)
+	}
+
+	// 3. Bind callback with mismatched logged-in user B MUST fail and NOT create user_identities
+	startBind2, err := oauthSvc.StartAuth(context.Background(), "google", oauth.ModeBind, userA, "/settings")
+	if err != nil {
+		t.Fatalf("StartAuth bind2 failed: %v", err)
+	}
+	currentNonce = extractQueryParam(t, startBind2.AuthURL, "nonce")
+	_, err = oauthSvc.HandleCallback(context.Background(), "google", "code-3", startBind2.State, startBind2.BindingToken, userB)
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "OAUTH_BIND_USER_MISMATCH" {
+		t.Fatalf("expected OAUTH_BIND_USER_MISMATCH when logged in as user B, got %v", err)
+	}
+	if exchangeCalls != 0 {
+		t.Fatalf("expected IdP token exchange not to be called when bind actor mismatches, got %d calls", exchangeCalls)
+	}
+	if idents, _ := store.ListUserIdentities(context.Background(), userA.ID); len(idents) != 0 {
+		t.Fatalf("expected no user_identities written for userA, got %+v", idents)
+	}
+
+	// 4. Bind callback with matching binding token AND matching current user A succeeds
+	startBind3, err := oauthSvc.StartAuth(context.Background(), "google", oauth.ModeBind, userA, "/settings")
+	if err != nil {
+		t.Fatalf("StartAuth bind3 failed: %v", err)
+	}
+	currentNonce = extractQueryParam(t, startBind3.AuthURL, "nonce")
+	res, err := oauthSvc.HandleCallback(context.Background(), "google", "code-4", startBind3.State, startBind3.BindingToken, userA)
+	if err != nil {
+		t.Fatalf("expected valid bind flow to succeed, got %v", err)
+	}
+	if !res.Bound || res.User == nil || res.User.ID != userA.ID {
+		t.Fatalf("unexpected bind callback result: %+v", res)
+	}
+	if idents, _ := store.ListUserIdentities(context.Background(), userA.ID); len(idents) != 1 {
+		t.Fatalf("expected 1 bound identity for userA, got %+v", idents)
 	}
 }
 

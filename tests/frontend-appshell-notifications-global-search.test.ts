@@ -109,12 +109,14 @@ describe("AppShell 顶栏统一通知收件箱、免打扰设置与 Cmd+K 全局
       expect(parent128).toContain('data-testid="app-shell-command-trigger"');
     });
 
-    it("AppShell 通过 React.lazy 懒加载通知抽屉与免打扰弹窗，账号菜单保留设置入口", () => {
+    it("AppShell 通过 React.lazy 懒加载通知抽屉与统一偏好设置抽屉，并贯通通知偏好入口", () => {
       const shellSrc = readClient("features/shell/AppShell.tsx");
+      const prefsSrc = readClient("features/shell/UnifiedPreferencesDrawer.tsx");
       expect(shellSrc).toMatch(/const\s+NotificationInboxDrawer\s*=\s*lazy\(/);
-      expect(shellSrc).toMatch(/const\s+NotificationPreferencesDialog\s*=\s*lazy\(/);
-      expect(shellSrc).toContain('data-testid="app-shell-account-notification-settings"');
-      expect(shellSrc).toContain("通知与免打扰设置");
+      expect(shellSrc).toMatch(/const\s+UnifiedPreferencesDrawer\s*=\s*lazy\(/);
+      expect(shellSrc).toContain('data-testid="app-shell-open-preferences"');
+      expect(shellSrc).toContain('openPreferencesCenter("notifications")');
+      expect(prefsSrc).toContain("NotificationPreferencesPanel");
     });
   });
 

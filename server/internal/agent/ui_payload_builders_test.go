@@ -9,6 +9,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 func TestSanitizeUIPayload_RedactsSecretsAndCapsSize(t *testing.T) {
@@ -969,3 +970,340 @@ func TestBuildNotificationAckActions_UnreadCapAndAllRead(t *testing.T) {
 		t.Fatalf("markAllRead args failed schema validation: %s", val.Message)
 	}
 }
+
+func TestBuildLessonPlanCardPayload(t *testing.T) {
+	cid := "cls_8a"
+	lp := &repository.LessonPlanItem{
+		ID:              "lp_01",
+		ClassID:         &cid,
+		Stage:           "middle",
+		GradeLevel:      8,
+		Subject:         "数学",
+		Topic:           "二元一次方程组消元法",
+		DurationMinutes: 45,
+		Objectives:      []string{"掌握代入消元法", "掌握加减消元法"},
+		KeyPoints:       []string{"消元转化思想"},
+		DifficultPoints: []string{"系数不相等时的最小公倍数变换"},
+		TeachingFlow: []map[string]any{
+			{"title": "情境导入", "durationMinutes": 5, "activity": "鸡兔同笼问题回顾"},
+			{"title": "新知探究", "durationMinutes": 20, "activity": "例题演练与小组讨论"},
+		},
+		DifferentiatedExercises: []map[string]any{
+			{"level": "基础", "prompt": "解方程组 x+y=5, x-y=1"},
+			{"level": "提高", "prompt": "含参方程组求解"},
+		},
+		Notes: "板书强调符号移项易错点",
+	}
+
+	art := BuildLessonPlanCardPayload(lp, "saved")
+	if art.UIComponent != UIComponentLessonPlanCard {
+		t.Fatalf("unexpected uiComponent: %q", art.UIComponent)
+	}
+	if art.SchemaVersion != DefaultResultCardSchemaVersion {
+		t.Fatalf("unexpected schemaVersion: %q", art.SchemaVersion)
+	}
+	if art.UIPayload["stageLabel"] != "初中" || art.UIPayload["topic"] != lp.Topic {
+		t.Fatalf("unexpected lesson plan payload: %+v", art.UIPayload)
+	}
+	if len(art.Actions) < 2 {
+		t.Fatalf("expected navigate and prompt actions, got %+v", art.Actions)
+	}
+	b, _ := json.Marshal(art.UIPayload)
+	if len(b) > MaxUIPayloadBytes {
+		t.Fatalf("payload exceeds 64KB cap: %d", len(b))
+	}
+}
+
+func TestBuildTextbookAndCoursewareSearchPayloads_RoleAware(t *testing.T) {
+	bindings := []repository.TextbookBinding{
+		{
+			ID:          "bind_1",
+			ClassID:     "cls_8a",
+			ClassName:   "八年级一班",
+			TextbookID:  "tb_math_8b",
+			TitleZh:     "义务教育教科书·数学（八年级下）",
+			SubjectZh:   "数学",
+			EditionName: "人教版",
+			GradeLevel:  8,
+			Semester:    "下册",
+		},
+	}
+	chCtx := map[string]any{
+		"titleZh":            "二次根式",
+		"editionName":        "人教版",
+		"curriculumStandard": "了解二次根式、最简二次根式的概念，会进行加减乘除运算。",
+		"chapters": []map[string]any{
+			{"id": "ch_1", "titleZh": "16.1 二次根式", "keyPoints": "非负性与化简"},
+		},
+	}
+
+	teacherArt := BuildTextbookCurriculumSearchPayload(bindings, chCtx, "teacher", "cls_8a", "tb_math_8b", "ch_1")
+	if teacherArt.UIComponent != UIComponentTextbookCoursewareSearch {
+		t.Fatalf("unexpected uiComponent: %q", teacherArt.UIComponent)
+	}
+	if teacherArt.UIPayload["mode"] != "textbook" {
+		t.Fatalf("expected mode=textbook, got %+v", teacherArt.UIPayload["mode"])
+	}
+	// Student should not get teacher prep actions
+	stuArt := BuildTextbookCurriculumSearchPayload(bindings, chCtx, "student", "cls_8a", "tb_math_8b", "ch_1")
+	for _, a := range stuArt.Actions {
+		if a.ID == "tb-prep-chapter" {
+			t.Fatalf("student must not receive teacher prep action: %+v", a)
+		}
+	}
+
+	tbID := "tb_math_8b"
+	docs := []repository.TextbookDocumentItem{
+		{
+			ID:          "doc_1",
+			Filename:    "二元一次方程组讲评课件.pdf",
+			SourceType:  "courseware",
+			ParseStatus: "ready",
+			WordCount:   3200,
+			PageCount:   18,
+			SummaryText: "包含消元法典型错题剖析与分层练习。",
+			TextbookID:  &tbID,
+		},
+	}
+	cwArt := BuildCoursewareDocumentsSearchPayload(docs, map[string]any{"includedDocs": []string{"doc_1"}, "contextText": "摘要"}, "teacher", tbID, "")
+	if cwArt.UIComponent != UIComponentTextbookCoursewareSearch || cwArt.UIPayload["mode"] != "courseware" {
+		t.Fatalf("unexpected courseware payload: %+v", cwArt)
+	}
+}
+
+func TestBuildClassAssignmentListPayload_RoleIsolationAndHITL(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	remindTool := reg.Get("remind_missing_submissions")
+	listSubTool := reg.Get("list_assignment_submissions")
+	if remindTool == nil || listSubTool == nil {
+		t.Fatalf("expected assignment tools registered")
+	}
+
+	asgs := []map[string]any{
+		{
+			"id":               "asg_01",
+			"classId":          "cls_8a",
+			"titleZh":          "第 5 周方程组巩固练习",
+			"assignmentType":   "homework",
+			"status":           "published",
+			"dueAt":            "2026-12-30T20:00:00Z",
+			"maxScore":         100,
+			"submittedCount":   30,
+			"gradedCount":      12,
+			"totalStudents":    42,
+			"submissionStatus": "pending",
+		},
+	}
+
+	teacherArt := BuildClassAssignmentListPayload("cls_8a", asgs, "teacher", "list")
+	if teacherArt.UIComponent != UIComponentClassAssignmentList {
+		t.Fatalf("unexpected uiComponent: %q", teacherArt.UIComponent)
+	}
+	items, _ := teacherArt.UIPayload["assignments"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 assignment item, got %d", len(items))
+	}
+	item0, _ := items[0].(map[string]any)
+	acts, _ := item0["actions"].([]any)
+	if len(acts) != 2 {
+		t.Fatalf("expected teacher to have view submissions + remind actions, got %+v", acts)
+	}
+	for _, rawAct := range acts {
+		am, _ := rawAct.(map[string]any)
+		p, _ := am["payload"].(map[string]any)
+		args, _ := p["args"].(map[string]any)
+		switch p["toolName"] {
+		case "list_assignment_submissions":
+			if val := ValidateJSONSchema(listSubTool.InputSchema, args); !val.OK {
+				t.Fatalf("list_assignment_submissions args invalid: %s", val.Message)
+			}
+		case "remind_missing_submissions":
+			if val := ValidateJSONSchema(remindTool.InputSchema, args); !val.OK {
+				t.Fatalf("remind_missing_submissions args invalid: %s", val.Message)
+			}
+			decision := EvaluateHitlPolicy(remindTool, args)
+			if !decision.RequiresConfirmation {
+				t.Fatalf("remind_missing_submissions must require HITL confirmation")
+			}
+		default:
+			t.Fatalf("unexpected toolName %v", p["toolName"])
+		}
+	}
+
+	// Student must NEVER receive teacher invoke_tool actions
+	stuArt := BuildClassAssignmentListPayload("cls_8a", asgs, "student", "list")
+	stuItems, _ := stuArt.UIPayload["assignments"].([]any)
+	stuItem0, _ := stuItems[0].(map[string]any)
+	stuActs, _ := stuItem0["actions"].([]any)
+	for _, rawAct := range stuActs {
+		am, _ := rawAct.(map[string]any)
+		if am["kind"] == "invoke_tool" {
+			t.Fatalf("student must not receive teacher invoke_tool action: %+v", am)
+		}
+	}
+}
+
+func TestBuildClassMistakesClusterPayload(t *testing.T) {
+	res := &service.ClassMistakesAnalyticsResult{
+		ClassID:                 "cls_8a",
+		ClassName:               "八年级一班",
+		ClassSubject:            "数学",
+		TotalStudents:           42,
+		TotalUnmasteredMistakes: 36,
+		AffectedStudents:        24,
+		KnowledgeGroups: []service.ClassMistakeKnowledgeGroup{
+			{
+				KnowledgePoint:  "二元一次方程组消元法",
+				Subject:         "数学",
+				MistakeCount:    18,
+				StudentCount:    18,
+				StudentRatio:    0.428,
+				TopErrorReasons: []string{"符号移项错误", "漏乘常数项"},
+			},
+		},
+		WeakNodes: []service.ClassWeakKnowledgeNode{
+			{NodeID: "n_1", NameZh: "二元一次方程组消元法", AvgPKnow: 0.38, StudentCount: 42, WeakStudentCount: 18, MasteryBand: "weak"},
+		},
+	}
+
+	art := BuildClassMistakesClusterPayload(res)
+	if art.UIComponent != UIComponentClassMistakesCluster {
+		t.Fatalf("unexpected uiComponent: %q", art.UIComponent)
+	}
+	groups, _ := art.UIPayload["knowledgeGroups"].([]any)
+	if len(groups) != 1 {
+		t.Fatalf("expected 1 knowledge group, got %+v", groups)
+	}
+	g0, _ := groups[0].(map[string]any)
+	if g0["avgPKnow"] != 0.38 {
+		t.Fatalf("expected avgPKnow matched from weakNodes=0.38, got %+v", g0["avgPKnow"])
+	}
+	if len(art.Actions) < 2 || len(art.FollowUpChips) < 2 {
+		t.Fatalf("expected actions and followUpChips, got actions=%+v chips=%+v", art.Actions, art.FollowUpChips)
+	}
+}
+
+func TestBuildStudentLearningHubPayload(t *testing.T) {
+	art := BuildStudentLearningHubPayload(
+		"张小明",
+		[]any{map[string]any{"id": "cls_8a"}},
+		[]map[string]any{{"id": "asg_1", "classId": "cls_8a", "titleZh": "数学周末练习", "dueAt": "2026-12-30", "submissionStatus": "pending"}},
+		[]any{map[string]any{"dayOfWeek": "Mon", "startTime": "08:00", "endTime": "08:45", "subject": "数学", "room": "201"}},
+		map[string]any{"total": 12, "dueCount": 4},
+		map[string]any{"averageScorePercent": 86.5},
+	)
+	if art.UIComponent != UIComponentStudentLearningHub {
+		t.Fatalf("unexpected uiComponent: %q", art.UIComponent)
+	}
+	if art.UIPayload["mistakesTotal"] != float64(12) || art.UIPayload["averageScorePercent"] != 86.5 {
+		t.Fatalf("unexpected student learning hub payload: %+v", art.UIPayload)
+	}
+	hasDueTool := false
+	for _, a := range art.Actions {
+		if a.Kind == "invoke_tool" && a.Payload["toolName"] == "list_due_mistakes" {
+			hasDueTool = true
+		}
+	}
+	if !hasDueTool {
+		t.Fatalf("expected list_due_mistakes action, got %+v", art.Actions)
+	}
+}
+
+func TestBuildSocraticMistakeTutorPayloads_RoleAndAntiSpoiler(t *testing.T) {
+	sessArt := BuildSocraticTutorSessionPayload("sess_1", "二元一次方程组辅导", "数学", "二元一次方程组", true)
+	if sessArt.UIComponent != UIComponentSocraticMistakeTutor || sessArt.UIPayload["mode"] != "session" {
+		t.Fatalf("unexpected session artifact: %+v", sessArt)
+	}
+
+	row := &repository.MistakeRow{
+		ID:             "m_01",
+		Subject:        "数学",
+		KnowledgePoint: "一元一次方程去分母",
+		QuestionText:   "解方程 (x-1)/2 - (x+2)/3 = 1",
+		StudentAnswer:  "3x-3-2x+4=1",
+		CorrectAnswer:  "x=13",
+		ErrorReason:    "去分母漏乘常数项且括号变号遗漏",
+		Difficulty:     "medium",
+		MasteryStatus:  "reviewing",
+		PracticeCount:  2,
+	}
+
+	// Student with unmastered mistake must NOT see correctAnswer, but gets student tools
+	stuArt := BuildMistakeDetailTutorPayload(row, "student")
+	if _, hasAns := stuArt.UIPayload["correctAnswer"]; hasAns {
+		t.Fatalf("unmastered mistake must not leak correctAnswer to student")
+	}
+	hasSocratic, hasVariant := false, false
+	for _, a := range stuArt.Actions {
+		if a.Kind == "invoke_tool" && a.Payload["toolName"] == "start_or_resume_socratic_tutor" {
+			hasSocratic = true
+		}
+		if a.Kind == "invoke_tool" && a.Payload["toolName"] == "generate_weak_point_practice" {
+			hasVariant = true
+		}
+	}
+	if !hasSocratic || !hasVariant {
+		t.Fatalf("expected student mistake detail to expose socratic & variant tools, got %+v", stuArt.Actions)
+	}
+
+	// Teacher/Parent sees correctAnswer, must NOT see student-only invoke_tool actions
+	for _, role := range []string{"teacher", "parent"} {
+		art := BuildMistakeDetailTutorPayload(row, role)
+		if art.UIPayload["correctAnswer"] != "x=13" {
+			t.Fatalf("expected %s to see correctAnswer, got %+v", role, art.UIPayload["correctAnswer"])
+		}
+		for _, a := range art.Actions {
+			if a.Kind == "invoke_tool" {
+				t.Fatalf("role %s must not receive student-only invoke_tool action: %+v", role, a)
+			}
+		}
+	}
+}
+
+func TestBuildRecycleBinManagerPayload_HITLRestoreAction(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	restoreTool := reg.Get("restore_recycle_bin_item")
+	if restoreTool == nil {
+		t.Fatalf("restore_recycle_bin_item not registered")
+	}
+
+	clsName := "八年级一班"
+	res := &repository.RecycleBinListResult{
+		RetentionDays: 30,
+		Counts: repository.RecycleBinCounts{
+			All:        2,
+			Assignment: 1,
+			LessonPlan: 1,
+		},
+		Items: []repository.RecycleBinItem{
+			{ID: "asg_del_1", EntityType: "assignment", TitleZh: "旧作业", ClassName: &clsName, DeletedAt: "2026-12-20", RemainingDays: 22},
+			{ID: "lp_del_1", EntityType: "lesson_plan", TitleZh: "旧教案", DeletedAt: "2026-12-25", RemainingDays: 27},
+		},
+	}
+
+	art := BuildRecycleBinManagerPayload("all", res)
+	if art.UIComponent != UIComponentRecycleBinManager {
+		t.Fatalf("unexpected uiComponent: %q", art.UIComponent)
+	}
+	groups, _ := art.UIPayload["groups"].([]any)
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 asset groups, got %+v", groups)
+	}
+	g0, _ := groups[0].(map[string]any)
+	g0Items, _ := g0["items"].([]any)
+	item0, _ := g0Items[0].(map[string]any)
+	restoreAct, _ := item0["restoreAction"].(map[string]any)
+	payload, _ := restoreAct["payload"].(map[string]any)
+	if payload["toolName"] != "restore_recycle_bin_item" {
+		t.Fatalf("expected restore_recycle_bin_item toolName, got %+v", payload)
+	}
+	args, _ := payload["args"].(map[string]any)
+	if val := ValidateJSONSchema(restoreTool.InputSchema, args); !val.OK {
+		t.Fatalf("restore_recycle_bin_item args invalid: %s", val.Message)
+	}
+	decision := EvaluateHitlPolicy(restoreTool, args)
+	if !decision.RequiresConfirmation {
+		t.Fatalf("restore_recycle_bin_item must require HITL confirmation")
+	}
+}
+

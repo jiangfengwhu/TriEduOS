@@ -127,14 +127,24 @@ func getStudentLearningHubTool() *ToolDefinition {
 				})
 			}
 
+			var progressOverviewMap map[string]any
+			if ov, ok := progressOverview.(map[string]any); ok {
+				progressOverviewMap = ov
+			}
+			uiArt := BuildStudentLearningHubPayload(execCtx.User.DisplayName, enrolled, pendingAsgs, timetable, mistakesSummary, progressOverviewMap)
 			return ToolHandlerResult{
-				CardType:   "learning_hub",
-				Title:      fmt.Sprintf("%s 的今日学习概览", execCtx.User.DisplayName),
-				Summary:    fmt.Sprintf("已加入 %d 个班级，待完成作业 %d 项，课表共 %d 节，错题本共 %d 道。", len(enrolled), len(pendingAsgs), len(timetable), mistakesTotal),
-				Metrics:    metrics,
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
+				SchemaVersion: uiArt.SchemaVersion,
+				CardType:      "learning_hub",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         fmt.Sprintf("%s 的今日学习概览", execCtx.User.DisplayName),
+				Summary:       fmt.Sprintf("已加入 %d 个班级，待完成作业 %d 项，课表共 %d 节，错题本共 %d 道。", len(enrolled), len(pendingAsgs), len(timetable), mistakesTotal),
+				Metrics:       metrics,
+				Items:         items,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"classes":            enrolled,
 					"pendingAssignments": pendingAsgs,
@@ -448,10 +458,14 @@ func buildSocraticSessionCard(sessionID, title, subject, kp string, resumed bool
 	if subtitle == "" {
 		subtitle = "苏格拉底启发式学伴"
 	}
+	uiArt := BuildSocraticTutorSessionPayload(sessionID, title, subject, kp, resumed)
 	return ToolHandlerResult{
-		CardType: "socratic_tutor",
-		Title:    fmt.Sprintf("%s：%s", actionLabel, title),
-		Summary:  fmt.Sprintf("%s（%s），请切换到「苏格拉底辅导」标签页或在专注模式中继续分步探究。", actionLabel, subtitle),
+		SchemaVersion: uiArt.SchemaVersion,
+		CardType:      "socratic_tutor",
+		UIComponent:   uiArt.UIComponent,
+		UIPayload:     uiArt.UIPayload,
+		Title:         fmt.Sprintf("%s：%s", actionLabel, title),
+		Summary:       fmt.Sprintf("%s（%s），请切换到「苏格拉底辅导」标签页或在专注模式中继续分步探究。", actionLabel, subtitle),
 		Metrics: []ResultCardMetric{
 			{Label: "会话状态", Value: actionLabel, Tone: "success"},
 			{Label: "学科", Value: fallbackText(subject, "学科探究")},
@@ -463,15 +477,8 @@ func buildSocraticSessionCard(sessionID, title, subject, kp string, resumed bool
 			Badge:    "苏格拉底辅导",
 			Meta:     map[string]any{"sessionId": sessionID, "resumed": resumed},
 		}},
-		Actions: []ResultCardAction{{
-			ID:    "open-socratic-session",
-			Label: "打开苏格拉底辅导",
-			Kind:  "navigate",
-			Payload: map[string]any{
-				"tab":       "ai-tutor",
-				"sessionId": sessionID,
-			},
-		}},
+		Actions:       uiArt.Actions,
+		FollowUpChips: uiArt.FollowUpChips,
 		Data: map[string]any{
 			"sessionId":      sessionID,
 			"title":          title,
@@ -758,18 +765,24 @@ func getMistakeDetailTool() *ToolDefinition {
 				data["correctAnswer"] = row.CorrectAnswer
 			}
 
+			uiArt := BuildMistakeDetailTutorPayload(row, execCtx.User.Role)
 			return ToolHandlerResult{
-				CardType: "mistake_detail",
-				Title:    fmt.Sprintf("错题详情：[%s] %s", row.Subject, lbl),
-				Summary:  fmt.Sprintf("学科 %s，知识点「%s」，当前掌握状态：%s，已复习 %d 次。", row.Subject, lbl, row.MasteryStatus, row.PracticeCount),
+				SchemaVersion: uiArt.SchemaVersion,
+				CardType:      "mistake_detail",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         fmt.Sprintf("错题详情：[%s] %s", row.Subject, lbl),
+				Summary:       fmt.Sprintf("学科 %s，知识点「%s」，当前掌握状态：%s，已复习 %d 次。", row.Subject, lbl, row.MasteryStatus, row.PracticeCount),
 				Metrics: []ResultCardMetric{
 					{Label: "学科", Value: row.Subject},
 					{Label: "掌握状态", Value: row.MasteryStatus},
 					{Label: "难度", Value: fallbackText(row.Difficulty, "medium")},
 					{Label: "复习次数", Value: row.PracticeCount, Unit: "次"},
 				},
-				Items: items,
-				Data:  data,
+				Items:         items,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				Data:          data,
 				Citations: []CitationItem{{
 					EntityType:   "mistake",
 					EntityID:     row.ID,

@@ -24,6 +24,8 @@ type ClassAction string
 const (
 	// ClassActionRead 班级与学生信息读取、公告查看、全局搜索、AI 班级与学生学情读取。
 	ClassActionRead ClassAction = "read"
+	// ClassActionAssignmentRead 班级作业目录只读查看（代课角色仅可见已发布作业且剥离标准答案）。
+	ClassActionAssignmentRead ClassAction = "assignment_read"
 	// ClassActionAttendance 当日课堂点名与考勤读取/提交。
 	ClassActionAttendance ClassAction = "attendance"
 	// ClassActionBehavior 课堂行为加减分规则读取与记分。
@@ -42,12 +44,13 @@ const (
 
 // CanClassRolePerform 按分级权限矩阵判定指定班级角色是否具备目标操作能力。
 // 采用 fail-closed 原则：未知或空角色一律返回 false。
-// ClassRoleSubstitute 仅授予当日最小必要权限（只读、考勤点名、课堂行为记分），严禁授予高敏管理与群发权限。
+// ClassRoleSubstitute 仅授予当日最小必要权限（只读、已发布作业只读、考勤点名、课堂行为记分），严禁授予高敏管理、批改与群发权限。
 func CanClassRolePerform(role string, action ClassAction) bool {
 	switch strings.TrimSpace(role) {
 	case ClassRoleAdmin, ClassRoleHomeroom:
 		switch action {
 		case ClassActionRead,
+			ClassActionAssignmentRead,
 			ClassActionAttendance,
 			ClassActionBehavior,
 			ClassActionCommunicate,
@@ -62,6 +65,7 @@ func CanClassRolePerform(role string, action ClassAction) bool {
 	case ClassRoleSubjectTeacher:
 		switch action {
 		case ClassActionRead,
+			ClassActionAssignmentRead,
 			ClassActionAttendance,
 			ClassActionBehavior,
 			ClassActionCommunicate,
@@ -75,6 +79,7 @@ func CanClassRolePerform(role string, action ClassAction) bool {
 	case ClassRoleAssistant:
 		switch action {
 		case ClassActionRead,
+			ClassActionAssignmentRead,
 			ClassActionAttendance,
 			ClassActionBehavior,
 			ClassActionCommunicate,
@@ -86,6 +91,7 @@ func CanClassRolePerform(role string, action ClassAction) bool {
 	case ClassRoleSubstitute:
 		switch action {
 		case ClassActionRead,
+			ClassActionAssignmentRead,
 			ClassActionAttendance,
 			ClassActionBehavior:
 			return true

@@ -765,10 +765,18 @@ export interface LessonPlanLayeredData {
   challenge?: LessonPlanLayerContent | null;
 }
 
+export type LessonPlanVisibility = "private" | "class" | "school";
+
+export type LessonPlanPacingStatus = "planned" | "ready" | "taught";
+
+export type LessonPlanScope = "mine" | "class" | "school" | "all";
+
 export interface LessonPlanItem {
   id: string;
   classId: string | null;
   teacherUserId: string;
+  teacherName?: string;
+  teacherNameEn?: string;
   stage: K12Stage;
   gradeLevel: number;
   subject: string;
@@ -790,6 +798,11 @@ export interface LessonPlanItem {
   textbookTitleEn?: string | null;
   chapterTitle?: string | null;
   chapterTitleEn?: string | null;
+  visibility?: LessonPlanVisibility;
+  sourcePlanId?: string | null;
+  scheduledDate?: string | null;
+  pacingWeek?: number | null;
+  pacingStatus?: LessonPlanPacingStatus;
   createdAt: string;
   updatedAt: string;
 }
@@ -845,9 +858,65 @@ export interface CreateLessonPlanRequest {
   aiModel?: string | null;
   textbookId?: string | null;
   chapterId?: string | null;
+  visibility?: LessonPlanVisibility;
+  scheduledDate?: string | null;
+  pacingWeek?: number | null;
+  pacingStatus?: LessonPlanPacingStatus;
 }
 
 export type UpdateLessonPlanRequest = Partial<CreateLessonPlanRequest>;
+
+export interface CloneLessonPlanRequest {
+  classId?: string | null;
+  topic?: string;
+  scheduledDate?: string | null;
+  pacingWeek?: number | null;
+}
+
+export interface LessonPlanPacingPlanSummary {
+  id: string;
+  topic: string;
+  teacherUserId: string;
+  teacherName: string;
+  visibility: LessonPlanVisibility;
+  scheduledDate?: string | null;
+  pacingWeek?: number | null;
+  pacingStatus: LessonPlanPacingStatus;
+  updatedAt: string;
+}
+
+export interface LessonPlanPacingChapterItem {
+  chapterId: string;
+  parentId: string | null;
+  nodeType: "unit" | "section";
+  sortOrder: number;
+  code: string;
+  titleZh: string;
+  titleEn: string;
+  lessonPlanCount: number;
+  assignmentCount: number;
+  primaryPlanId?: string | null;
+  scheduledDate?: string | null;
+  pacingWeek?: number | null;
+  pacingStatus: LessonPlanPacingStatus;
+  lessonPlans: LessonPlanPacingPlanSummary[];
+}
+
+export interface LessonPlanPacingSummary {
+  totalChapters: number;
+  plannedCount: number;
+  readyCount: number;
+  taughtCount: number;
+  totalLessonPlans: number;
+  totalAssignments: number;
+}
+
+export interface LessonPlanPacingResponse {
+  textbookId: string;
+  classId: string;
+  summary: LessonPlanPacingSummary;
+  chapters: LessonPlanPacingChapterItem[];
+}
 
 export type StudyGroupTier = "foundation" | "standard" | "challenge" | "custom";
 
@@ -1004,6 +1073,8 @@ export interface AIGradeSuggestion {
   knowledgeGaps: string[];
   feedback: string;
   rubricScores?: AIRubricScoreSuggestion[];
+  suggestedWrongQuestionIds?: string[];
+  analyzedImageCount?: number;
   provider: AIProviderId;
   model: string;
   usedFallback: boolean;
@@ -1054,6 +1125,9 @@ export interface SubmissionItem {
   autoObjectiveScore?: number | null;
   autoObjectiveSummary?: AutoObjectiveSummary | null;
   attachmentKey?: string | null;
+  attachmentKeys?: string[];
+  annotatedAttachmentKey?: string | null;
+  annotationsJson?: string | null;
   score: number | null;
   feedback: string | null;
   voiceFeedbackKey?: string | null;
@@ -1096,6 +1170,7 @@ export interface SubmissionVersionItem {
   submissionStatus?: string;
   content: string;
   attachmentKey?: string | null;
+  attachmentKeys?: string[];
   answers?: QuizAnswerItem[];
   score: number | null;
   feedback: string | null;
@@ -1150,6 +1225,7 @@ export interface GradebookAssignmentSummary {
   averageScore: number | null;
   gradedCount: number;
   submittedCount: number;
+  returnedCount?: number;
   excusedCount?: number;
   targetStudentCount?: number;
   completionRate: number;
@@ -1172,6 +1248,11 @@ export interface GradebookStudentRow {
       hasRubricScores?: boolean;
       gradeReleaseStatus?: GradeReleaseStatus;
       isDraftGrade?: boolean;
+      isLate?: boolean;
+      latePenaltyApplied?: number;
+      submittedAt?: string | null;
+      returnedAt?: string | null;
+      revisionCount?: number;
     }
   >;
   averageScore: number | null;
@@ -1181,6 +1262,8 @@ export interface GradebookStudentRow {
   effectiveWeights?: Record<string, number>;
   completionRate: number;
   gradedCount: number;
+  submittedCount?: number;
+  returnedCount?: number;
   excusedCount?: number;
   totalAssignments: number;
   masteryLevel: "excellent" | "proficient" | "developing" | "needs-support" | "no-data";
@@ -1329,6 +1412,151 @@ export interface GradebookResponse {
   statistics?: ScoreDistributionStats | null;
   scoreClusters?: number[][];
   weightConfig?: GradebookWeightConfig;
+}
+
+export type TermReportCardStatus = "draft" | "published" | "recalled";
+export type TermReportCardTermType = "midterm" | "final" | "monthly" | "custom";
+
+export interface TermReportCardAttendanceSnapshot {
+  present: number;
+  late: number;
+  absent: number;
+  excused: number;
+  total: number;
+  rate: number;
+}
+
+export interface TermReportCardBehaviorSnapshot {
+  positiveCount: number;
+  needsSupportCount: number;
+  totalPoints: number;
+}
+
+export interface TermReportCardScoreEntry {
+  assignmentId: string;
+  titleZh: string;
+  titleEn: string;
+  assignmentType: AssignmentCategory | string;
+  maxScore: number;
+  score: number | null;
+  percent: number | null;
+  status: string;
+  isLate?: boolean;
+  latePenaltyApplied?: number;
+}
+
+export interface TermReportCardSnapshot {
+  studentName: string;
+  studentNameEn: string;
+  className: string;
+  classNameEn: string;
+  subject: string;
+  schoolName: string;
+  weightedAverageScore: number | null;
+  equalAverageScore: number | null;
+  averagePercent: number | null;
+  masteryLevel: string;
+  categoryAverages: Record<string, number>;
+  effectiveWeights?: Record<string, number>;
+  completionRate: number;
+  totalAssignments: number;
+  submittedCount: number;
+  gradedCount: number;
+  excusedCount: number;
+  returnedCount: number;
+  attendanceSummary: TermReportCardAttendanceSnapshot;
+  behaviorSummary: TermReportCardBehaviorSnapshot;
+  weakKnowledgePoints: string[];
+  recentScores: TermReportCardScoreEntry[];
+  generatedAt: string;
+}
+
+export interface TermReportCardRecord {
+  id: string;
+  schoolId: string;
+  classId: string;
+  className: string;
+  classNameEn: string;
+  subject: string;
+  schoolName: string;
+  studentId: string;
+  studentName: string;
+  studentNameEn: string;
+  termName: string;
+  termType: TermReportCardTermType;
+  periodStart?: string | null;
+  periodEnd?: string | null;
+  status: TermReportCardStatus;
+  snapshot: TermReportCardSnapshot;
+  teacherCommentZh: string;
+  teacherCommentEn: string;
+  strengthsZh: string;
+  growthSuggestionsZh: string;
+  createdByUserId: string;
+  updatedByUserId?: string | null;
+  publishedByUserId?: string | null;
+  publishedByName?: string | null;
+  publishedAt?: string | null;
+  recalledAt?: string | null;
+  parentAcknowledgedAt?: string | null;
+  parentAcknowledgedByUserId?: string | null;
+  parentAcknowledgedByName?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TermReportCardProgressSummary {
+  total: number;
+  draft: number;
+  published: number;
+  recalled: number;
+  acknowledged: number;
+}
+
+export interface ClassTermReportCardsResponse {
+  classId: string;
+  termName: string;
+  reportCards: TermReportCardRecord[];
+  summary: TermReportCardProgressSummary;
+  updatedCount?: number;
+  skippedPublished?: number;
+}
+
+export interface GenerateTermReportCardsPayload {
+  termName: string;
+  termType?: TermReportCardTermType;
+  periodStart?: string | null;
+  periodEnd?: string | null;
+  studentId?: string;
+}
+
+export interface UpdateTermReportCardCommentPayload {
+  teacherCommentZh: string;
+  teacherCommentEn: string;
+  strengthsZh: string;
+  growthSuggestionsZh: string;
+}
+
+export interface DraftTermReportCardCommentResponse {
+  draft: {
+    teacherCommentZh: string;
+    teacherCommentEn: string;
+    strengthsZh: string;
+    growthSuggestionsZh: string;
+    source: "ai" | "template";
+  };
+}
+
+export interface PublishTermReportCardsPayload {
+  cardIds?: string[];
+  termName?: string;
+}
+
+export interface PublishTermReportCardsResponse {
+  publishedCount: number;
+  publishedCards: TermReportCardRecord[];
+  reportCards: TermReportCardRecord[];
+  summary: TermReportCardProgressSummary;
 }
 
 export type DayOfWeek = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
@@ -1855,6 +2083,10 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   quizAnswers: QuizAnswerItem[];
   rubricScores?: RubricScoreItem[];
   submissionAttachmentKey: string | null;
+  submissionAttachmentKeys?: string[];
+  submissionSource?: "online" | "paper_scan" | "teacher_proxy";
+  annotatedAttachmentKey?: string | null;
+  annotationsJson?: string | null;
   submissionStatus: SubmissionStatus;
   score: number | null;
   feedback: string | null;
@@ -3993,4 +4225,56 @@ export interface StudentProfile360HomeSchoolLoopback {
   weeklyChecklist: StudentProfile360WeeklyChecklistLoopback;
   recentEncouragements: StudentProfile360EncouragementsLoopback;
 }
+
+export interface StudentProfile360AttendanceRecord {
+  recordDate: string;
+  status: string;
+  noteZh?: string;
+  noteEn?: string;
+}
+
+export interface StudentProfile360Response {
+  classId: string;
+  className: string;
+  classNameEn?: string;
+  classSubject?: string;
+  student: {
+    studentId: string;
+    displayName: string;
+    displayNameEn?: string;
+    email?: string;
+  };
+  recentScores: StudentProfile360ScoreItem[];
+  attendance: {
+    summary: Record<string, number>;
+    recent: StudentProfile360AttendanceRecord[];
+  };
+  behavior?: StudentProfile360Behavior;
+  homeSchoolLoopback?: StudentProfile360HomeSchoolLoopback | null;
+  mistakes: StudentProfile360MistakeItem[];
+  knowledgeGraph?: {
+    summary?: Record<string, unknown> | null;
+    weakNodes: StudentProfile360WeakNode[];
+  };
+  linkedParents: Array<
+    Partial<StudentProfile360LinkedParent> & {
+      parentId?: string;
+      displayName: string;
+      displayNameEn?: string;
+      email?: string;
+      relationship?: string;
+      canMessage?: boolean;
+    }
+  >;
+  hasLinkedParent: boolean;
+}
+
+export interface TranslateMessageResponse {
+  messageId: string;
+  targetLocale: Locale;
+  translatedText: string;
+  cached: boolean;
+  provider?: string;
+}
+
 

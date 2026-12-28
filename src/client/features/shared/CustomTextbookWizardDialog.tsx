@@ -3,6 +3,8 @@ import {
   AlertCircle,
   BookPlus,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FileUp,
   ListTree,
   Loader2,
@@ -158,6 +160,115 @@ function outlineSourceLabel(source: OutlineDisplaySource): string {
   }
 }
 
+export interface InferredTextbookMetadata {
+  titleZh: string;
+  stage?: K12Stage;
+  gradeLevel?: number;
+  semester?: string;
+  subjectCode?: string;
+  editionName?: string;
+}
+
+export function inferTextbookMetadataFromFilename(filename: string): InferredTextbookMetadata {
+  const cleaned = filename
+    .replace(/\.pdf$/i, "")
+    .replace(/[_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  let stage: K12Stage | undefined;
+  let gradeLevel: number | undefined;
+  let semester: string | undefined;
+  let subjectCode: string | undefined;
+  let editionName: string | undefined;
+
+  const gradePatterns: Array<{ pattern: RegExp; stage: K12Stage; grade: number }> = [
+    { pattern: /一年级|1年级/, stage: "elementary", grade: 1 },
+    { pattern: /二年级|2年级/, stage: "elementary", grade: 2 },
+    { pattern: /三年级|3年级/, stage: "elementary", grade: 3 },
+    { pattern: /四年级|4年级/, stage: "elementary", grade: 4 },
+    { pattern: /五年级|5年级/, stage: "elementary", grade: 5 },
+    { pattern: /六年级|6年级/, stage: "elementary", grade: 6 },
+    { pattern: /七年级|初一|7年级/, stage: "middle", grade: 7 },
+    { pattern: /八年级|初二|8年级/, stage: "middle", grade: 8 },
+    { pattern: /九年级|初三|9年级/, stage: "middle", grade: 9 },
+    { pattern: /高一|10年级|十年级/, stage: "high", grade: 10 },
+    { pattern: /高二|11年级|十一年级/, stage: "high", grade: 11 },
+    { pattern: /高三|12年级|十二年级/, stage: "high", grade: 12 },
+  ];
+  for (const rule of gradePatterns) {
+    if (rule.pattern.test(cleaned)) {
+      stage = rule.stage;
+      gradeLevel = rule.grade;
+      break;
+    }
+  }
+  if (!stage) {
+    if (/小学/.test(cleaned)) stage = "elementary";
+    else if (/初中/.test(cleaned)) stage = "middle";
+    else if (/高中|必修|选择性必修/.test(cleaned)) stage = "high";
+  }
+
+  const semesterPatterns: Array<{
+    pattern: RegExp;
+    value: string;
+    impliedStage?: K12Stage;
+    impliedGrade?: number;
+  }> = [
+    { pattern: /选择性必修第?[一1]册?/, value: "选择性必修第一册", impliedStage: "high", impliedGrade: 11 },
+    { pattern: /选择性必修第?[二2]册?/, value: "选择性必修第二册", impliedStage: "high", impliedGrade: 11 },
+    { pattern: /选择性必修第?[三3]册?/, value: "选择性必修第三册", impliedStage: "high", impliedGrade: 12 },
+    { pattern: /必修第?[一1]册?|必修上/, value: "必修第一册", impliedStage: "high", impliedGrade: 10 },
+    { pattern: /必修第?[二2]册?|必修下/, value: "必修第二册", impliedStage: "high", impliedGrade: 10 },
+    { pattern: /上册/, value: "上册" },
+    { pattern: /下册/, value: "下册" },
+    { pattern: /全一册/, value: "全一册" },
+  ];
+  for (const rule of semesterPatterns) {
+    if (rule.pattern.test(cleaned)) {
+      semester = rule.value;
+      if (!stage && rule.impliedStage) stage = rule.impliedStage;
+      if (!gradeLevel && rule.impliedGrade) gradeLevel = rule.impliedGrade;
+      break;
+    }
+  }
+
+  const subjectPatterns: Array<{ pattern: RegExp; code: string }> = [
+    { pattern: /语文/, code: "chinese" },
+    { pattern: /数学|math/i, code: "math" },
+    { pattern: /英语|english/i, code: "english" },
+    { pattern: /物理|physics/i, code: "physics" },
+    { pattern: /化学|chem/i, code: "chemistry" },
+    { pattern: /生物|biology/i, code: "biology" },
+    { pattern: /历史|history/i, code: "history" },
+    { pattern: /地理|geo/i, code: "geography" },
+    { pattern: /道德与法治|政治|思政/, code: "morality_politics" },
+    { pattern: /科学|science/i, code: "science" },
+  ];
+  for (const rule of subjectPatterns) {
+    if (rule.pattern.test(cleaned)) {
+      subjectCode = rule.code;
+      break;
+    }
+  }
+
+  const editionMatch = cleaned.match(
+    /(人教[AB]?版|部编版|统编版|苏教版|北师大版|沪教版|浙教版|外研版|鲁科版|粤教版|校本版)/,
+  );
+  if (editionMatch) {
+    editionName = editionMatch[1];
+  }
+
+  return {
+    titleZh: cleaned || "校本自建教材",
+    stage,
+    gradeLevel,
+    semester,
+    subjectCode,
+    editionName,
+  };
+}
+
 function flattenChapterNodes(nodes: TextbookChapterNode[]): CustomTextbookChapterDraft[] {
   const out: CustomTextbookChapterDraft[] = [];
   for (const n of nodes) {
@@ -197,6 +308,10 @@ export function CustomTextbookWizardDialog({
   const [editionName, setEditionName] = useState<string>("校本版");
   const [publisher, setPublisher] = useState<string>("本校教研组");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [metadataExpanded, setMetadataExpanded] = useState(false);
+  const [advancedOcrExpanded, setAdvancedOcrExpanded] = useState(false);
+  const [autoPrefillNotice, setAutoPrefillNotice] = useState<string | null>(null);
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>(() =>
     defaultClassId && classes.some((c) => c.id === defaultClassId) ? [defaultClassId] : [],
   );
@@ -241,6 +356,10 @@ export function CustomTextbookWizardDialog({
     setStep(1);
     setTitleZh("");
     setSelectedFile(null);
+    setDragActive(false);
+    setMetadataExpanded(false);
+    setAdvancedOcrExpanded(false);
+    setAutoPrefillNotice(null);
     setCreatedBook(null);
     setChapterDrafts([]);
     setStepError(null);
@@ -291,12 +410,117 @@ export function CustomTextbookWizardDialog({
     setSemester(SEMESTER_OPTIONS_BY_STAGE[nextStage][0]);
   };
 
+  const applySelectedPdfFile = (file: File | null) => {
+    setSelectedFile(file);
+    if (!file) {
+      setAutoPrefillNotice(null);
+      return;
+    }
+    const inferred = inferTextbookMetadataFromFilename(file.name);
+    if (!titleZh.trim()) {
+      setTitleZh(inferred.titleZh);
+    }
+    if (inferred.stage) {
+      setStage(inferred.stage);
+      const validGrades = STAGE_GRADE_OPTIONS[inferred.stage];
+      if (inferred.gradeLevel && validGrades.some((g) => g.value === inferred.gradeLevel)) {
+        setGradeLevel(inferred.gradeLevel);
+      } else {
+        setGradeLevel(validGrades[0].value);
+      }
+      const validSems = SEMESTER_OPTIONS_BY_STAGE[inferred.stage];
+      if (inferred.semester && validSems.includes(inferred.semester)) {
+        setSemester(inferred.semester);
+      } else {
+        setSemester(validSems[0]);
+      }
+    } else {
+      if (inferred.gradeLevel) setGradeLevel(inferred.gradeLevel);
+      if (inferred.semester) setSemester(inferred.semester);
+    }
+    if (inferred.subjectCode) {
+      setSubjectCode(inferred.subjectCode);
+    }
+    if (inferred.editionName) {
+      setEditionName(inferred.editionName);
+    }
+
+    const subjLabel =
+      SUBJECT_OPTIONS.find((s) => s.code === (inferred.subjectCode ?? subjectCode))?.label ?? "学科";
+    setAutoPrefillNotice(`已根据文件名自动预填：${inferred.titleZh} · ${subjLabel}`);
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null;
-    setSelectedFile(file);
-    if (file && !titleZh.trim()) {
-      setTitleZh(file.name.replace(/\.pdf$/i, "").trim());
+    applySelectedPdfFile(file);
+  };
+
+  const handleFileDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    const file = e.dataTransfer?.files?.[0] ?? null;
+    if (!file) return;
+    if (file.type && file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+      toast.error("请拖入 PDF 格式的教材文件");
+      return;
     }
+    applySelectedPdfFile(file);
+  };
+
+  const handleStartBackgroundAsyncOcr = () => {
+    if (!createdBook) return;
+    const bookSnapshot = createdBook;
+    const docId = parseMeta.documentId;
+    const pdfUrl = parseMeta.pdfUrl;
+    const pageCount = Math.max(1, parseMeta.pageCount);
+    const tocPageLimit = Math.min(10, pageCount);
+    const targetPages = Array.from({ length: tocPageLimit }, (_, idx) => idx + 1);
+
+    completedRef.current = true;
+    onCreated?.(bookSnapshot);
+    resetWizard();
+    onOpenChange(false);
+
+    if (!docId || !pdfUrl) {
+      toast.success(`《${bookSnapshot.titleZh}》已入库，可随时在目录侧栏补充章节`);
+      return;
+    }
+
+    toast.info(
+      `《${bookSnapshot.titleZh}》已转入后台异步 OCR 与目录提取（前 ${tocPageLimit} 页），完成后自动同步目录`,
+    );
+
+    // Fire-and-forget background async OCR task decoupled from modal lifecycle
+    void (async () => {
+      try {
+        const result = await runBatchOcrPages({
+          pageNumbers: targetPages,
+          concurrency: 2,
+          pageTimeoutMs: 45_000,
+          renderPage: async (pageNumber) => renderPdfPageToImageDataUrl(pdfUrl, pageNumber, 1.4),
+          submitOcr: async (pageNumber, imageDataUrl, signal) =>
+            submitDocumentOcrPageLightApi(docId, { pageNumber, imageDataUrl }, signal),
+        });
+        if (result.visionNotConfigured) {
+          toast.warning(`《${bookSnapshot.titleZh}》未配置视觉模型，可直接在书架目录侧栏微调章节`);
+          return;
+        }
+        const extracted = extractOutlineDraftsFromOcrPages(result.pages, pageCount);
+        if (extracted.length > 0) {
+          await updateTextbookChaptersApi(bookSnapshot.id, { chapters: extracted });
+          toast.success(
+            `《${bookSnapshot.titleZh}》后台 OCR 完成，已自动同步 ${extracted.length} 个章节目录`,
+          );
+        } else if (result.succeeded > 0) {
+          toast.success(
+            `《${bookSnapshot.titleZh}》后台已完成 ${result.succeeded} 页正文 OCR 入库`,
+          );
+        }
+      } catch {
+        toast.warning(`《${bookSnapshot.titleZh}》后台 OCR 未完全完成，可稍后在阅读器按页补识`);
+      }
+    })();
   };
 
   const toggleClassSelection = (classId: string) => {
@@ -735,209 +959,277 @@ export function CustomTextbookWizardDialog({
         {/* 步骤指示条 */}
         <div className="flex items-center gap-2 text-xs">
           <Badge variant={step === 1 ? "default" : "secondary"}>
-            1. 学段信息、班级绑定与 PDF 上传
+            1. 拖入 PDF 并核对预填信息
           </Badge>
           <Separator className="flex-1" />
           <Badge variant={step === 2 ? "default" : "outline"}>
-            2. 章节目录预览、视觉识别与页码微调
+            2. 目录预览与异步识别
           </Badge>
         </div>
 
         {step === 1 ? (
           <form onSubmit={(e) => void handleCreateAndParse(e)} className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="custom-tb-stage">学段</Label>
-                <Select value={stage} onValueChange={(v) => handleStageChange(v as K12Stage)}>
-                  <SelectTrigger id="custom-tb-stage" aria-label="学段">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="elementary">小学（1-6年级）</SelectItem>
-                    <SelectItem value="middle">初中（7-9年级）</SelectItem>
-                    <SelectItem value="high">高中（高一至高三）</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="custom-tb-grade">年级</Label>
-                <Select
-                  value={String(gradeLevel)}
-                  onValueChange={(v) => setGradeLevel(Number.parseInt(v, 10))}
-                >
-                  <SelectTrigger id="custom-tb-grade" aria-label="年级">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {STAGE_GRADE_OPTIONS[stage].map((opt) => (
-                      <SelectItem key={opt.value} value={String(opt.value)}>
-                        {opt.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="custom-tb-semester">学期 / 册次</Label>
-                <Select value={semester} onValueChange={setSemester}>
-                  <SelectTrigger id="custom-tb-semester" aria-label="学期册次">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {SEMESTER_OPTIONS_BY_STAGE[stage].map((sem) => (
-                      <SelectItem key={sem} value={sem}>
-                        {sem}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="custom-tb-subject">学科</Label>
-                <Select value={subjectCode} onValueChange={setSubjectCode}>
-                  <SelectTrigger id="custom-tb-subject" aria-label="学科">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {SUBJECT_OPTIONS.map((subj) => (
-                      <SelectItem key={subj.code} value={subj.code}>
-                        {subj.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="custom-tb-title">教材书名</Label>
-              <Input
-                id="custom-tb-title"
-                value={titleZh}
-                onChange={(e) => setTitleZh(e.target.value)}
-                placeholder="例如：高二数学选修校本导学案（2026版）"
-                required
+            {/* 第一步核心：先拖入/选择 PDF 文件 */}
+            <div
+              role="region"
+              aria-label="PDF 拖拽上传区"
+              data-testid="custom-tb-dropzone"
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={handleFileDrop}
+              className={`rounded-sm border-2 border-dashed p-5 text-center transition-colors ${
+                dragActive
+                  ? "border-ink-you bg-paper-shade/60"
+                  : "border-line bg-paper-shade/30 hover:border-ink-you/70"
+              }`}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/pdf"
+                className="hidden"
+                onChange={handleFileChange}
               />
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="custom-tb-edition">版本名称</Label>
-                <Input
-                  id="custom-tb-edition"
-                  value={editionName}
-                  onChange={(e) => setEditionName(e.target.value)}
-                  placeholder="校本版 / 人教A版 / 苏教版"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="custom-tb-publisher">出版社 / 编写教研组</Label>
-                <Input
-                  id="custom-tb-publisher"
-                  value={publisher}
-                  onChange={(e) => setPublisher(e.target.value)}
-                  placeholder="本校教研组"
-                />
-              </div>
-            </div>
-
-            {/* 班级绑定多选器 */}
-            {classes.length > 0 ? (
-              <Paper
-                stock="slip"
-                seed="custom-tb-class-bindings"
-                className="space-y-2.5 p-3.5"
-                data-testid="custom-tb-class-binding-selector"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <Users className="size-4 text-ink-you" />
-                    <span className="font-bold text-ink">同步绑定至所管班级</span>
-                    <Badge variant="secondary">已选 {selectedClassIds.length} 个班</Badge>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 px-2 text-xs"
-                      onClick={() => setSelectedClassIds(classes.map((c) => c.id))}
-                    >
-                      全选
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 px-2 text-xs"
-                      onClick={() => setSelectedClassIds([])}
-                    >
-                      清空
-                    </Button>
-                  </div>
-                </div>
-                <p className="text-xs text-ink-muted">
-                  勾选后建书即自动绑定至对应班级，目标班级学生书架将立即展示该校本教材。
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {classes.map((cls) => {
-                    const checked = selectedClassIds.includes(cls.id);
-                    return (
-                      <Button
-                        key={cls.id}
-                        type="button"
-                        size="sm"
-                        variant={checked ? "default" : "outline"}
-                        aria-pressed={checked}
-                        data-testid={`custom-tb-class-option-${cls.id}`}
-                        onClick={() => toggleClassSelection(cls.id)}
-                        className="h-7 px-2.5 text-xs"
-                      >
-                        <span>{cls.className}</span>
-                        {cls.id === defaultClassId ? (
-                          <span className="opacity-80">（当前）</span>
-                        ) : null}
-                      </Button>
-                    );
-                  })}
-                </div>
-              </Paper>
-            ) : null}
-
-            <Paper stock="slip" seed="custom-tb-upload-box" className="space-y-2 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col items-center gap-2">
+                <FileUp className="size-7 text-ink-you" />
                 <div className="space-y-0.5 text-xs">
-                  <p className="font-bold text-ink">上传校本 PDF 教材文件（推荐）</p>
+                  <p className="font-hand text-base font-bold text-ink">
+                    {selectedFile ? selectedFile.name : "拖入校本 PDF 教材，或点击选择文件"}
+                  </p>
                   <p className="text-ink-muted">
-                    仅本校账号可见；文字版自动抽取章节目录，扫描版可进入视觉识别提取目录与分批 OCR。
+                    {selectedFile
+                      ? `文件大小约 ${Math.max(1, Math.round(selectedFile.size / 1024))} KB · 已自动解析文件名并预填下方信息`
+                      : "系统将自动解析书名、学段、年级、册次与学科，文字版自动提取书签目录，扫描版支持后台异步 OCR"}
                   </p>
                 </div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="application/pdf"
-                  className="hidden"
-                  onChange={handleFileChange}
-                />
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
+                  variant={selectedFile ? "outline" : "default"}
+                  data-testid="custom-tb-pick-pdf-btn"
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <FileUp className="size-4" />
-                  <span>{selectedFile ? "更换 PDF" : "选择 PDF 文件"}</span>
+                  <span>{selectedFile ? "更换 PDF 文件" : "选择 PDF 文件"}</span>
                 </Button>
               </div>
-              {selectedFile ? (
-                <p className="truncate text-xs font-medium text-ink-you">
-                  已选文件：{selectedFile.name}（{Math.max(1, Math.round(selectedFile.size / 1024))}{" "}
-                  KB）
-                </p>
-              ) : null}
+            </div>
+
+            {autoPrefillNotice ? (
+              <p
+                className="flex items-center gap-1.5 rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-1.5 text-xs text-ink-soft"
+                data-testid="custom-tb-auto-prefill-notice"
+              >
+                <Sparkles className="size-3.5 shrink-0 text-marker" />
+                <span>{autoPrefillNotice}</span>
+              </p>
+            ) : null}
+
+            {/* 折叠摘要核对区：默认仅展示书名与一行元数据摘要徽标 */}
+            <Paper
+              stock="slip"
+              seed="custom-tb-metadata-summary"
+              className="space-y-3 p-3.5"
+              data-testid="custom-tb-metadata-summary"
+            >
+              <div className="space-y-1.5">
+                <Label htmlFor="custom-tb-title">教材书名（自动预填，可轻改）</Label>
+                <Input
+                  id="custom-tb-title"
+                  value={titleZh}
+                  onChange={(e) => setTitleZh(e.target.value)}
+                  placeholder="拖入 PDF 自动预填，或手动输入书名..."
+                  required
+                />
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="outline">
+                      {stage === "elementary" ? "小学" : stage === "middle" ? "初中" : "高中"}
+                    </Badge>
+                    <Badge variant="outline">
+                      {STAGE_GRADE_OPTIONS[stage].find((g) => g.value === gradeLevel)?.label ??
+                        `${gradeLevel}年级`}
+                    </Badge>
+                    <Badge variant="outline">{semester}</Badge>
+                    <Badge variant="secondary">
+                      {SUBJECT_OPTIONS.find((s) => s.code === subjectCode)?.label ?? subjectCode}
+                    </Badge>
+                    {classes.length > 0 && selectedClassIds.length > 0 ? (
+                      <Badge variant="secondary">已绑 {selectedClassIds.length} 班</Badge>
+                    ) : null}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    aria-expanded={metadataExpanded}
+                    data-testid="custom-tb-toggle-metadata-btn"
+                    onClick={() => setMetadataExpanded((prev) => !prev)}
+                  >
+                    <span>{metadataExpanded ? "收起详细元数据" : "核对/修改学段与班级"}</span>
+                    {metadataExpanded ? (
+                      <ChevronUp className="size-3.5" />
+                    ) : (
+                      <ChevronDown className="size-3.5" />
+                    )}
+                  </Button>
+                </div>
+
+                {metadataExpanded ? (
+                  <div className="mt-3 space-y-3 border-t border-line-soft pt-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="custom-tb-stage">学段</Label>
+                      <Select value={stage} onValueChange={(v) => handleStageChange(v as K12Stage)}>
+                        <SelectTrigger id="custom-tb-stage" aria-label="学段">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="elementary">小学（1-6年级）</SelectItem>
+                          <SelectItem value="middle">初中（7-9年级）</SelectItem>
+                          <SelectItem value="high">高中（高一至高三）</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="custom-tb-grade">年级</Label>
+                      <Select
+                        value={String(gradeLevel)}
+                        onValueChange={(v) => setGradeLevel(Number.parseInt(v, 10))}
+                      >
+                        <SelectTrigger id="custom-tb-grade" aria-label="年级">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {STAGE_GRADE_OPTIONS[stage].map((opt) => (
+                            <SelectItem key={opt.value} value={String(opt.value)}>
+                              {opt.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="custom-tb-semester">学期 / 册次</Label>
+                      <Select value={semester} onValueChange={setSemester}>
+                        <SelectTrigger id="custom-tb-semester" aria-label="学期册次">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {SEMESTER_OPTIONS_BY_STAGE[stage].map((sem) => (
+                            <SelectItem key={sem} value={sem}>
+                              {sem}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="custom-tb-subject">学科</Label>
+                      <Select value={subjectCode} onValueChange={setSubjectCode}>
+                        <SelectTrigger id="custom-tb-subject" aria-label="学科">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {SUBJECT_OPTIONS.map((subj) => (
+                            <SelectItem key={subj.code} value={subj.code}>
+                              {subj.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="custom-tb-edition">版本名称</Label>
+                      <Input
+                        id="custom-tb-edition"
+                        value={editionName}
+                        onChange={(e) => setEditionName(e.target.value)}
+                        placeholder="校本版 / 人教A版 / 苏教版"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="custom-tb-publisher">出版社 / 编写教研组</Label>
+                      <Input
+                        id="custom-tb-publisher"
+                        value={publisher}
+                        onChange={(e) => setPublisher(e.target.value)}
+                        placeholder="本校教研组"
+                      />
+                    </div>
+                  </div>
+
+                  {/* 班级绑定多选器 */}
+                  {classes.length > 0 ? (
+                    <div
+                      className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/25 p-3"
+                      data-testid="custom-tb-class-binding-selector"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <Users className="size-4 text-ink-you" />
+                          <span className="font-bold text-ink">同步绑定至所管班级</span>
+                          <Badge variant="secondary">已选 {selectedClassIds.length} 个班</Badge>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => setSelectedClassIds(classes.map((c) => c.id))}
+                          >
+                            全选
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => setSelectedClassIds([])}
+                          >
+                            清空
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {classes.map((cls) => {
+                          const checked = selectedClassIds.includes(cls.id);
+                          return (
+                            <Button
+                              key={cls.id}
+                              type="button"
+                              size="sm"
+                              variant={checked ? "default" : "outline"}
+                              aria-pressed={checked}
+                              data-testid={`custom-tb-class-option-${cls.id}`}
+                              onClick={() => toggleClassSelection(cls.id)}
+                              className="h-7 px-2.5 text-xs"
+                            >
+                              <span>{cls.className}</span>
+                              {cls.id === defaultClassId ? (
+                                <span className="opacity-80">（当前）</span>
+                              ) : null}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+                  </div>
+                ) : null}
+              </div>
             </Paper>
 
             {stepError ? (
@@ -978,171 +1270,171 @@ export function CustomTextbookWizardDialog({
           </form>
         ) : (
           <div className="space-y-4">
-            {/* 扫描件 / 单章兜底状态与视觉识别闭环 */}
+            {/* 扫描件 / 无目录 PDF：默认支持后台异步 OCR 立即关闭弹窗，高级选项折叠 */}
             {showScannedPanel ? (
               <Paper
                 stock="slip"
                 seed="custom-tb-scanned-panel"
-                className="space-y-3 border-amber-400/70 p-3.5 text-xs"
+                className="space-y-3 border-amber-400/70 p-3.5 text-xs dark:border-amber-500/55"
                 data-testid="custom-tb-scanned-panel"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="space-y-1">
                     <p className="flex items-center gap-1.5 font-bold text-ink">
-                      <ScanText className="size-4 text-amber-700" />
-                      <span>已进入扫描版 / 无目录 PDF 识别模式</span>
+                      <ScanText className="size-4 text-orange-text" />
+                      <span>检测到扫描版 / 无目录 PDF（共 {parseMeta.pageCount} 页）</span>
                     </p>
                     <p className="text-ink-muted">
-                      共 {parseMeta.pageCount} 页
-                      {parseMeta.scannedPages.length > 0
-                        ? `（检测到 ${parseMeta.scannedPages.length} 页无文字层扫描页）`
-                        : "（未检测到内置书签或结构化目录）"}
-                      。不会静默按单章结束，可使用学校视觉模型识别目录与正文，或直接手动编目。
+                      推荐提交后台异步 OCR 与目录提取任务，立即关闭弹窗继续其他工作，识别完成后自动同步目录并支持原位微调。
                     </p>
                   </div>
                   <Badge variant="outline">
-                    {parseMeta.parseStatus === "needs_ocr" ? "待 OCR" : "单章兜底"}
+                    {parseMeta.parseStatus === "needs_ocr" ? "待后台 OCR" : "单章兜底"}
                   </Badge>
                 </div>
 
-                {/* 前部目录视觉提取 */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 p-2.5">
-                  <div className="space-y-0.5">
-                    <p className="font-medium text-ink">
-                      1. 视觉识别前部目录（前 {Math.min(10, parseMeta.pageCount)} 页）
-                    </p>
-                    <p className="text-ink-muted">
-                      限流并发 ≤ 2 页渲染并调用学校多模态视觉模型（消耗视觉模型配额），自动回填章节树。
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {ocrMode === "toc" ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        data-testid="custom-tb-cancel-ocr-btn"
-                        onClick={handleCancelOcr}
-                      >
-                        <Square className="size-3.5" />
-                        <span>取消识别</span>
-                      </Button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={ocrMode !== "idle"}
+                    data-testid="custom-tb-async-ocr-btn"
+                    onClick={handleStartBackgroundAsyncOcr}
+                  >
+                    <Sparkles className="size-3.5" />
+                    <span>提交后台异步 OCR 并关闭弹窗</span>
+                  </Button>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => setAdvancedOcrExpanded((v) => !v)}
+                  >
+                    <span>{advancedOcrExpanded ? "收起弹窗内识别选项" : "高级：在弹窗内立即识别"}</span>
+                    {advancedOcrExpanded ? (
+                      <ChevronUp className="size-3.5" />
                     ) : (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        disabled={ocrMode !== "idle" || !parseMeta.documentId}
-                        data-testid="custom-tb-visual-toc-btn"
-                        onClick={() => void handleVisualExtractToc()}
-                      >
-                        <Sparkles className="size-3.5" />
-                        <span>视觉识别目录</span>
-                      </Button>
+                      <ChevronDown className="size-3.5" />
                     )}
-                  </div>
+                  </Button>
                 </div>
 
-                {/* 按页码范围 / 整本分批 OCR 入库 */}
-                <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/30 p-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-medium text-ink">
-                      2. 分批 OCR 写入正文切片（用于备课抽屉按章节检索）
-                    </p>
-                    {ocrIngestedCount > 0 ? (
-                      <Badge variant="secondary">已入库 {ocrIngestedCount} 页</Badge>
-                    ) : null}
+                {advancedOcrExpanded ? (
+                  <div className="space-y-2.5 border-t border-line-soft pt-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 p-2.5">
+                      <div className="space-y-0.5">
+                        <p className="font-medium text-ink">
+                          1. 视觉识别前部目录（前 {Math.min(10, parseMeta.pageCount)} 页）
+                        </p>
+                        <p className="text-ink-muted">限流并发 ≤ 2 页渲染并回填章节列表。</p>
+                      </div>
+                      {ocrMode === "toc" ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="custom-tb-cancel-ocr-btn"
+                          onClick={handleCancelOcr}
+                        >
+                          <Square className="size-3.5" />
+                          <span>取消识别</span>
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled={ocrMode !== "idle" || !parseMeta.documentId}
+                          data-testid="custom-tb-visual-toc-btn"
+                          onClick={() => void handleVisualExtractToc()}
+                        >
+                          <Sparkles className="size-3.5" />
+                          <span>视觉识别目录</span>
+                        </Button>
+                      )}
+                    </div>
+
+                    <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/30 p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-medium text-ink">2. 分批 OCR 写入正文切片</p>
+                        {ocrIngestedCount > 0 ? (
+                          <Badge variant="secondary">已入库 {ocrIngestedCount} 页</Badge>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-ink-muted">页码：第</span>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={parseMeta.pageCount}
+                          className="h-7 w-16 px-1.5 text-center text-xs"
+                          value={ocrRangeStart}
+                          disabled={ocrMode !== "idle"}
+                          aria-label="分批 OCR 起始页"
+                          onChange={(e) =>
+                            setOcrRangeStart(
+                              Math.max(
+                                1,
+                                Math.min(
+                                  parseMeta.pageCount,
+                                  Number.parseInt(e.target.value, 10) || 1,
+                                ),
+                              ),
+                            )
+                          }
+                        />
+                        <span className="text-ink-muted">至</span>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={parseMeta.pageCount}
+                          className="h-7 w-16 px-1.5 text-center text-xs"
+                          value={ocrRangeEnd}
+                          disabled={ocrMode !== "idle"}
+                          aria-label="分批 OCR 结束页"
+                          onChange={(e) =>
+                            setOcrRangeEnd(
+                              Math.max(
+                                1,
+                                Math.min(
+                                  parseMeta.pageCount,
+                                  Number.parseInt(e.target.value, 10) || 1,
+                                ),
+                              ),
+                            )
+                          }
+                        />
+                        <span className="text-ink-muted">页（本次 {selectedRangePages} 页）</span>
+                        {ocrMode === "batch" ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="custom-tb-cancel-ocr-btn"
+                            onClick={handleCancelOcr}
+                          >
+                            <Square className="size-3.5" />
+                            <span>取消分批</span>
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={ocrMode !== "idle" || !parseMeta.documentId}
+                            data-testid="custom-tb-batch-ocr-btn"
+                            onClick={() => void handleBatchOcrIngest()}
+                          >
+                            <ScanText className="size-3.5" />
+                            <span>开始分批 OCR</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-ink-muted">页码区间：第</span>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={parseMeta.pageCount}
-                      className="h-7 w-16 px-1.5 text-center text-xs"
-                      value={ocrRangeStart}
-                      disabled={ocrMode !== "idle"}
-                      aria-label="分批 OCR 起始页"
-                      onChange={(e) =>
-                        setOcrRangeStart(
-                          Math.max(
-                            1,
-                            Math.min(
-                              parseMeta.pageCount,
-                              Number.parseInt(e.target.value, 10) || 1,
-                            ),
-                          ),
-                        )
-                      }
-                    />
-                    <span className="text-ink-muted">至</span>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={parseMeta.pageCount}
-                      className="h-7 w-16 px-1.5 text-center text-xs"
-                      value={ocrRangeEnd}
-                      disabled={ocrMode !== "idle"}
-                      aria-label="分批 OCR 结束页"
-                      onChange={(e) =>
-                        setOcrRangeEnd(
-                          Math.max(
-                            1,
-                            Math.min(
-                              parseMeta.pageCount,
-                              Number.parseInt(e.target.value, 10) || 1,
-                            ),
-                          ),
-                        )
-                      }
-                    />
-                    <span className="text-ink-muted">
-                      页（本次 {selectedRangePages} 页 / 共 {parseMeta.pageCount} 页）
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs"
-                      disabled={ocrMode !== "idle"}
-                      onClick={() => {
-                        setOcrRangeStart(1);
-                        setOcrRangeEnd(parseMeta.pageCount);
-                      }}
-                    >
-                      设为全书
-                    </Button>
-                    {ocrMode === "batch" ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        data-testid="custom-tb-cancel-ocr-btn"
-                        onClick={handleCancelOcr}
-                      >
-                        <Square className="size-3.5" />
-                        <span>取消分批</span>
-                      </Button>
-                    ) : (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={ocrMode !== "idle" || !parseMeta.documentId}
-                        data-testid="custom-tb-batch-ocr-btn"
-                        onClick={() => void handleBatchOcrIngest()}
-                      >
-                        <ScanText className="size-3.5" />
-                        <span>开始分批 OCR</span>
-                      </Button>
-                    )}
-                  </div>
-                  {selectedRangePages > 20 ? (
-                    <p className="text-amber-800">
-                      配额提示：本次选定 {selectedRangePages} 页将逐页调用学校视觉模型（并发上限 2），建议按教学单元分批识别并可随时取消。
-                    </p>
-                  ) : null}
-                </div>
+                ) : null}
 
                 {/* 实时进度条 */}
                 {ocrProgress && ocrMode !== "idle" ? (
@@ -1162,7 +1454,6 @@ export function CustomTextbookWizardDialog({
                   </div>
                 ) : null}
 
-                {/* 视觉模型未配置或失败时的平滑降级提示 */}
                 {visionFallbackMessage ? (
                   <Alert data-testid="custom-tb-vision-fallback-alert">
                     <AlertCircle className="size-4" />
@@ -1194,7 +1485,7 @@ export function CustomTextbookWizardDialog({
                   onClick={() => handleAddChapterRow("unit")}
                 >
                   <Plus className="size-3.5" />
-                  <span>新增章/单元</span>
+                  <span>加章</span>
                 </Button>
                 <Button
                   type="button"
@@ -1203,56 +1494,52 @@ export function CustomTextbookWizardDialog({
                   onClick={() => handleAddChapterRow("section")}
                 >
                   <Plus className="size-3.5" />
-                  <span>新增节</span>
+                  <span>加节</span>
                 </Button>
               </div>
             </Paper>
 
-            <ScrollCueContainer direction="vertical" viewportClassName="max-h-72 space-y-2 pr-1">
+            {/* 轻量目录列表原位编辑（取代 5 列手工章节表格） */}
+            <ScrollCueContainer
+              direction="vertical"
+              viewportClassName="max-h-72 space-y-1.5 pr-1"
+              data-testid="custom-tb-chapter-list"
+            >
               {chapterDrafts.map((ch, idx) => (
                 <div
                   key={ch.id ?? `draft-${idx}`}
-                  className="grid grid-cols-12 items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/30 p-2"
+                  className={`flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-2.5 py-1.5 ${
+                    ch.nodeType === "section" ? "ml-5" : ""
+                  }`}
                 >
-                  <div className="col-span-2">
-                    <Select
-                      value={ch.nodeType}
-                      onValueChange={(v) =>
-                        handleChapterFieldChange(idx, { nodeType: v as "unit" | "section" })
-                      }
-                    >
-                      <SelectTrigger className="h-8 text-xs" aria-label={`章节层级 ${idx + 1}`}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="unit">章/单元</SelectItem>
-                        <SelectItem value="section">节</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="col-span-2">
-                    <Input
-                      className="h-8 text-xs"
-                      value={ch.code}
-                      onChange={(e) => handleChapterFieldChange(idx, { code: e.target.value })}
-                      placeholder="编号"
-                      aria-label={`章节编号 ${idx + 1}`}
-                    />
-                  </div>
-                  <div className="col-span-4">
-                    <Input
-                      className="h-8 text-xs"
-                      value={ch.titleZh}
-                      onChange={(e) => handleChapterFieldChange(idx, { titleZh: e.target.value })}
-                      placeholder="章节标题"
-                      aria-label={`章节标题 ${idx + 1}`}
-                    />
-                  </div>
-                  <div className="col-span-3 flex items-center gap-1">
+                  <button
+                    type="button"
+                    title="点击切换章/节层级"
+                    aria-label={`切换章节层级 ${idx + 1}`}
+                    onClick={() =>
+                      handleChapterFieldChange(idx, {
+                        nodeType: ch.nodeType === "unit" ? "section" : "unit",
+                      })
+                    }
+                    className="shrink-0 rounded-sm focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
+                  >
+                    <Badge variant={ch.nodeType === "unit" ? "default" : "outline"} className="text-xs">
+                      {ch.nodeType === "unit" ? "章" : "节"}
+                    </Badge>
+                  </button>
+                  <Input
+                    className="h-8 min-w-0 flex-1 text-xs"
+                    value={ch.titleZh}
+                    onChange={(e) => handleChapterFieldChange(idx, { titleZh: e.target.value })}
+                    placeholder={ch.code ? `${ch.code} 章节标题` : "输入章节标题..."}
+                    aria-label={`章节标题 ${idx + 1}`}
+                  />
+                  <div className="flex shrink-0 items-center gap-1 text-xs text-ink-muted">
+                    <span>P.</span>
                     <Input
                       type="number"
                       min={1}
-                      className="h-8 px-1.5 text-center text-xs"
+                      className="h-7 w-14 px-1 text-center text-xs"
                       value={ch.startPage ?? 1}
                       onChange={(e) =>
                         handleChapterFieldChange(idx, {
@@ -1261,11 +1548,11 @@ export function CustomTextbookWizardDialog({
                       }
                       aria-label={`起始页 ${idx + 1}`}
                     />
-                    <span className="text-xs text-ink-muted">-</span>
+                    <span>-</span>
                     <Input
                       type="number"
                       min={1}
-                      className="h-8 px-1.5 text-center text-xs"
+                      className="h-7 w-14 px-1 text-center text-xs"
                       value={ch.endPage ?? ch.startPage ?? 1}
                       onChange={(e) =>
                         handleChapterFieldChange(idx, {
@@ -1275,18 +1562,16 @@ export function CustomTextbookWizardDialog({
                       aria-label={`结束页 ${idx + 1}`}
                     />
                   </div>
-                  <div className="col-span-1 flex justify-end">
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      className="size-7"
-                      aria-label={`删除章节 ${idx + 1}`}
-                      onClick={() => handleRemoveChapterRow(idx)}
-                    >
-                      <Trash2 className="size-3.5 text-red" />
-                    </Button>
-                  </div>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="size-7 shrink-0"
+                    aria-label={`删除章节 ${idx + 1}`}
+                    onClick={() => handleRemoveChapterRow(idx)}
+                  >
+                    <Trash2 className="size-3.5 text-red" />
+                  </Button>
                 </div>
               ))}
             </ScrollCueContainer>

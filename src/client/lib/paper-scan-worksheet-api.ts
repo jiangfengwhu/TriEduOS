@@ -85,11 +85,21 @@ export interface PaperScanMatchSummary {
   skipped: number;
 }
 
+export interface PaperScanExistingSubmission {
+  submissionId: string;
+  studentId: string;
+  status: string;
+  submissionSource: string;
+  submittedAt: string | null;
+  score: number | null;
+}
+
 export interface PaperScanBatchDetail {
   batch: PaperScanBatchRecord;
   pages: PaperScanPageRecord[];
   roster: PaperScanRosterStudent[];
   summary: PaperScanMatchSummary;
+  existingSubmissions?: Record<string, PaperScanExistingSubmission>;
 }
 
 export interface ArchivedPaperSubmission {
@@ -150,12 +160,16 @@ export function updatePaperScanBatchPagesApi(
 
 export function confirmPaperScanBatchApi(
   batchId: string,
+  options?: {
+    confirmOverwrite?: boolean;
+    skipConflictStudentIds?: string[];
+  },
 ): Promise<ConfirmPaperScanBatchResponse> {
   return requestJson<ConfirmPaperScanBatchResponse>(
     `/paper-scans/${encodeURIComponent(batchId)}/confirm`,
     {
       method: "POST",
-      body: JSON.stringify({}),
+      body: JSON.stringify(options ?? {}),
     },
   );
 }

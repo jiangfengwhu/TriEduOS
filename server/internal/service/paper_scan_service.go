@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -50,7 +52,22 @@ type paperScanBatchStore interface {
 	ApplyPaperScanOCRPageUpdates(ctx context.Context, batchID string, updates []repository.PaperScanOCRPageUpdate) error
 	FinalizePaperScanBatchOCR(ctx context.Context, batchID string, updates []repository.PaperScanOCRPageUpdate, finalStatus string, finalOCRMode string) error
 	RecoverStaleProcessingBatches(ctx context.Context, staleBefore time.Time) (int64, error)
-	ConfirmPaperScanBatchSubmissions(ctx context.Context, batchID string, assignmentID string, studentPages map[string][]repository.PaperScanPageRecord) ([]repository.ArchivedPaperSubmission, error)
+	ConfirmPaperScanBatchSubmissions(ctx context.Context, batchID string, assignmentID string, studentPages map[string][]repository.PaperScanPageRecord, actorID ...string) ([]repository.ArchivedPaperSubmission, error)
+}
+
+type paperScanBatchTxConfirmStore interface {
+	ConfirmPaperScanBatchSubmissionsWithTxHook(
+		ctx context.Context,
+		batchID string,
+		assignmentID string,
+		studentPages map[string][]repository.PaperScanPageRecord,
+		txHook func(ctx context.Context, tx pgx.Tx) error,
+		actorID ...string,
+	) ([]repository.ArchivedPaperSubmission, error)
+}
+
+type paperScanExistingSubmissionReader interface {
+	ListExistingAssignmentSubmissions(ctx context.Context, assignmentID string) (map[string]repository.PaperScanExistingSubmission, error)
 }
 
 type paperScanAssignmentReader interface {
@@ -72,11 +89,13 @@ type PaperScanOCRConfig struct {
 }
 
 type PaperScanService struct {
-	repo       paperScanBatchStore
-	asgRepo    paperScanAssignmentReader
-	classRepo  paperScanClassReader
-	aiRegistry *ai.Registry
-	store      storage.Store
+	repo             paperScanBatchStore
+	asgRepo          paperScanAssignmentReader
+	classRepo        paperScanClassReader
+	attachmentFinder attachmentBindingFinder
+	auditSvc         *AuditService
+	aiRegistry       *ai.Registry
+	store            storage.Store
 
 	cfgMu                  sync.RWMutex
 	ocrConcurrency         int
@@ -129,6 +148,29 @@ func NewPaperScanService(
 	}
 }
 
+func (s *PaperScanService) SetStorageAuthRepository(repo *repository.StorageAuthRepository) {
+	if s == nil {
+		return
+	}
+	if repo == nil {
+		s.attachmentFinder = nil
+		return
+	}
+	s.attachmentFinder = repo
+}
+
+func (s *PaperScanService) attachmentBindingFinder() attachmentBindingFinder {
+	if s != nil && s.attachmentFinder != nil {
+		return s.attachmentFinder
+	}
+	if s != nil {
+		if poolProvider, ok := s.repo.(interface{ Pool() *pgxpool.Pool }); ok && poolProvider != nil && poolProvider.Pool() != nil {
+			return repository.NewStorageAuthRepository(poolProvider.Pool())
+		}
+	}
+	return nil
+}
+
 func (s *PaperScanService) SetErrorRecorder(recorder observability.ErrorRecorder) {
 	if s == nil {
 		return
@@ -136,6 +178,14 @@ func (s *PaperScanService) SetErrorRecorder(recorder observability.ErrorRecorder
 	s.recorderMu.Lock()
 	s.errorRecorder = recorder
 	s.recorderMu.Unlock()
+}
+
+// SetAuditService attaches the school-scoped security audit service.
+func (s *PaperScanService) SetAuditService(auditSvc *AuditService) {
+	if s == nil {
+		return
+	}
+	s.auditSvc = auditSvc
 }
 
 func (s *PaperScanService) getErrorRecorder() observability.ErrorRecorder {
@@ -225,10 +275,20 @@ type CreatePaperScanBatchInput struct {
 }
 
 type PaperScanBatchDetail struct {
-	Batch   repository.PaperScanBatchRecord  `json:"batch"`
-	Pages   []repository.PaperScanPageRecord `json:"pages"`
-	Roster  []repository.ClassStudentSummary `json:"roster"`
-	Summary PaperScanMatchSummary            `json:"summary"`
+	Batch               repository.PaperScanBatchRecord                   `json:"batch"`
+	Pages               []repository.PaperScanPageRecord                  `json:"pages"`
+	Roster              []repository.ClassStudentSummary                  `json:"roster"`
+	Summary             PaperScanMatchSummary                             `json:"summary"`
+	ExistingSubmissions map[string]repository.PaperScanExistingSubmission `json:"existingSubmissions,omitempty"`
+}
+
+func (s *PaperScanService) listExistingSubmissions(ctx context.Context, assignmentID string) map[string]repository.PaperScanExistingSubmission {
+	if reader, ok := s.repo.(paperScanExistingSubmissionReader); ok && reader != nil {
+		if existing, err := reader.ListExistingAssignmentSubmissions(ctx, assignmentID); err == nil && len(existing) > 0 {
+			return existing
+		}
+	}
+	return nil
 }
 
 type PaperScanMatchSummary struct {
@@ -326,13 +386,14 @@ func (s *PaperScanService) CreatePaperScanBatchWithGovRelease(
 		rosterByID[st.StudentID] = st
 	}
 
-	schoolPrefix := "schools/" + user.SchoolID + "/"
 	batchID := auth.NewID("psb", 10)
 	visionCtx := enrichPaperScanAIContext(ctx, ctx, user)
 	visionAvailable := s.canRunVisionOCR(visionCtx)
+	finder := s.attachmentBindingFinder()
 
 	pages := make([]repository.PaperScanPageRecord, 0, len(in.Files))
 	ocrTargets := make([]repository.PaperScanPageRecord, 0, len(in.Files))
+	seenFileKeys := make(map[string]struct{}, len(in.Files))
 	matchedCount := 0
 
 	for idx, f := range in.Files {
@@ -340,10 +401,20 @@ func (s *PaperScanService) CreatePaperScanBatchWithGovRelease(
 		if fileKey == "" {
 			return nil, apierror.BadRequest("VALIDATION_ERROR", "fileKey is required for every scanned page")
 		}
-		// Enforce school-scoped storage key isolation to prevent cross-tenant file attachment.
-		if !strings.HasPrefix(fileKey, schoolPrefix) {
-			return nil, apierror.Forbidden("FORBIDDEN", "Scanned file key does not belong to your school")
+		if _, dup := seenFileKeys[fileKey]; dup {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "Duplicate fileKey in paper scan batch")
 		}
+		validatedKey, err := validateAttachmentKeyForWrite(ctx, fileKey, attachmentWritePolicy{
+			User:              user,
+			AllowedCategories: []storage.Category{storage.CategoryHomework},
+			EntityType:        repository.AttachmentEntityPaperScanPage,
+			Finder:            finder,
+		})
+		if err != nil {
+			return nil, err
+		}
+		fileKey = validatedKey
+		seenFileKeys[fileKey] = struct{}{}
 		filename := strings.TrimSpace(f.Filename)
 		if filename == "" {
 			filename = "scan_page_" + intToStr(idx+1)
@@ -431,10 +502,11 @@ func (s *PaperScanService) CreatePaperScanBatchWithGovRelease(
 	}
 
 	return &PaperScanBatchDetail{
-		Batch:   *savedBatch,
-		Pages:   savedPages,
-		Roster:  roster,
-		Summary: computePaperScanSummary(savedPages),
+		Batch:               *savedBatch,
+		Pages:               savedPages,
+		Roster:              roster,
+		Summary:             computePaperScanSummary(savedPages),
+		ExistingSubmissions: s.listExistingSubmissions(ctx, asg.ID),
 	}, nil
 }
 
@@ -462,10 +534,11 @@ func (s *PaperScanService) GetPaperScanBatch(ctx context.Context, user *auth.Aut
 		return nil, apierror.Internal("Failed to load class roster")
 	}
 	return &PaperScanBatchDetail{
-		Batch:   *batch,
-		Pages:   pages,
-		Roster:  roster,
-		Summary: computePaperScanSummary(pages),
+		Batch:               *batch,
+		Pages:               pages,
+		Roster:              roster,
+		Summary:             computePaperScanSummary(pages),
+		ExistingSubmissions: s.listExistingSubmissions(ctx, batch.AssignmentID),
 	}, nil
 }
 
@@ -547,6 +620,11 @@ func (s *PaperScanService) UpdatePaperScanBatchPages(
 	return s.GetPaperScanBatch(ctx, user, batch.ID)
 }
 
+type ConfirmPaperScanBatchInput struct {
+	ConfirmOverwrite       bool     `json:"confirmOverwrite"`
+	SkipConflictStudentIDs []string `json:"skipConflictStudentIds,omitempty"`
+}
+
 type ConfirmPaperScanBatchResult struct {
 	Batch       repository.PaperScanBatchRecord      `json:"batch"`
 	Pages       []repository.PaperScanPageRecord     `json:"pages"`
@@ -558,7 +636,13 @@ func (s *PaperScanService) ConfirmPaperScanBatch(
 	ctx context.Context,
 	user *auth.AuthUser,
 	batchID string,
+	opts ...ConfirmPaperScanBatchInput,
 ) (*ConfirmPaperScanBatchResult, error) {
+	var in ConfirmPaperScanBatchInput
+	if len(opts) > 0 {
+		in = opts[0]
+	}
+
 	batch, err := s.repo.GetPaperScanBatch(ctx, strings.TrimSpace(batchID))
 	if err != nil {
 		return nil, err
@@ -578,9 +662,16 @@ func (s *PaperScanService) ConfirmPaperScanBatch(
 	if err != nil {
 		return nil, apierror.Internal("Failed to load class roster")
 	}
-	validStudents := make(map[string]struct{}, len(roster))
+	validStudents := make(map[string]repository.ClassStudentSummary, len(roster))
 	for _, st := range roster {
-		validStudents[st.StudentID] = struct{}{}
+		validStudents[st.StudentID] = st
+	}
+
+	skipSet := make(map[string]struct{}, len(in.SkipConflictStudentIDs))
+	for _, sid := range in.SkipConflictStudentIDs {
+		if trimmed := strings.TrimSpace(sid); trimmed != "" {
+			skipSet[trimmed] = struct{}{}
+		}
 	}
 
 	studentPages := make(map[string][]repository.PaperScanPageRecord)
@@ -592,13 +683,161 @@ func (s *PaperScanService) ConfirmPaperScanBatch(
 		if _, ok := validStudents[sid]; !ok {
 			continue
 		}
+		if _, skipped := skipSet[sid]; skipped {
+			continue
+		}
 		studentPages[sid] = append(studentPages[sid], pg)
 	}
 	if len(studentPages) == 0 {
 		return nil, apierror.BadRequest("NO_ASSIGNED_PAGES", "No matched student pages to archive; assign at least one student first")
 	}
 
-	archived, err := s.repo.ConfirmPaperScanBatchSubmissions(ctx, batch.ID, batch.AssignmentID, studentPages)
+	// Defense-in-depth: re-verify every page's fileKey category, school, ownership, and occupancy
+	// before archiving into submissions, blocking dirty/unauthorized historical scan pages.
+	finder := s.attachmentBindingFinder()
+	for _, pgs := range studentPages {
+		for _, pg := range pgs {
+			if _, err := validateAttachmentKeyForWrite(ctx, pg.FileKey, attachmentWritePolicy{
+				User:                            user,
+				AllowedCategories:               []storage.Category{storage.CategoryHomework},
+				EntityType:                      repository.AttachmentEntitySubmission,
+				AllowCrossEntitySameOwner:       []repository.AttachmentEntityType{repository.AttachmentEntityPaperScanPage},
+				AllowAdminCrossEntitySameSchool: true,
+				Finder:                          finder,
+			}); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	// Overwrite protection: if any target student already has a non-pending submission
+	// on this assignment, require explicit overwrite confirmation (old submissions will
+	// be snapshotted into submission_versions inside the archive transaction).
+	existingSubs := s.listExistingSubmissions(ctx, batch.AssignmentID)
+	overwrittenStudentIDs := make([]string, 0)
+	for sid := range studentPages {
+		if _, exists := existingSubs[sid]; exists {
+			overwrittenStudentIDs = append(overwrittenStudentIDs, sid)
+		}
+	}
+	slices.Sort(overwrittenStudentIDs)
+	if len(overwrittenStudentIDs) > 0 && !in.ConfirmOverwrite {
+		conflictNames := make([]string, 0, len(overwrittenStudentIDs))
+		for _, sid := range overwrittenStudentIDs {
+			name := sid
+			if st, ok := validStudents[sid]; ok && strings.TrimSpace(st.DisplayName) != "" {
+				name = strings.TrimSpace(st.DisplayName)
+			}
+			conflictNames = append(conflictNames, name)
+		}
+		slices.Sort(conflictNames)
+		preview := strings.Join(conflictNames, "、")
+		if len(conflictNames) > 5 {
+			preview = strings.Join(conflictNames[:5], "、") + fmt.Sprintf(" 等 %d 位学生", len(conflictNames))
+		}
+		return nil, apierror.Conflict(
+			"PAPER_SCAN_OVERWRITE_CONFLICT",
+			fmt.Sprintf("检测到 %s 已有历史提交，请勾选确认覆盖（归档将自动保存历史版本快照）或跳过冲突学生后再归档。", preview),
+		)
+	}
+
+	var overwriteAuditInput *AuditRecordInput
+	if len(overwrittenStudentIDs) > 0 && s.auditSvc != nil {
+		const maxAuditOverwrittenStudents = 50
+		summaryCap := len(overwrittenStudentIDs)
+		truncated := false
+		if summaryCap > maxAuditOverwrittenStudents {
+			summaryCap = maxAuditOverwrittenStudents
+			truncated = true
+		}
+		overwrittenSummary := make([]map[string]any, 0, summaryCap)
+		for _, sid := range overwrittenStudentIDs[:summaryCap] {
+			prev := existingSubs[sid]
+			item := map[string]any{
+				"studentId":            sid,
+				"previousSubmissionId": prev.SubmissionID,
+				"previousStatus":       prev.Status,
+				"previousSource":       prev.SubmissionSource,
+				"newPageCount":         len(studentPages[sid]),
+			}
+			if st, ok := validStudents[sid]; ok && strings.TrimSpace(st.StudentNo) != "" {
+				item["studentNo"] = strings.TrimSpace(st.StudentNo)
+			}
+			if prev.Score != nil {
+				item["previousScore"] = *prev.Score
+			}
+			if prev.SubmittedAt != nil && strings.TrimSpace(*prev.SubmittedAt) != "" {
+				item["previousSubmittedAt"] = strings.TrimSpace(*prev.SubmittedAt)
+			}
+			overwrittenSummary = append(overwrittenSummary, item)
+		}
+		schoolID := strings.TrimSpace(batch.SchoolID)
+		actorRole := ""
+		actorUserID := ""
+		if user != nil {
+			if strings.TrimSpace(user.SchoolID) != "" {
+				schoolID = strings.TrimSpace(user.SchoolID)
+			}
+			actorUserID = user.ID
+			actorRole = user.Role
+		}
+		beforeSnap := map[string]any{
+			"batchId":             batch.ID,
+			"assignmentId":        batch.AssignmentID,
+			"classId":             batch.ClassID,
+			"batchStatus":         batch.Status,
+			"overwrittenCount":    len(overwrittenStudentIDs),
+			"overwrittenStudents": overwrittenSummary,
+		}
+		if truncated {
+			beforeSnap["overwrittenStudentsTruncated"] = true
+		}
+		overwriteAuditInput = &AuditRecordInput{
+			SchoolID:       schoolID,
+			ActorID:        actorUserID,
+			ActorRole:      actorRole,
+			Action:         "paper_scan.batch.overwrite_confirm",
+			ResourceType:   "paper_scan_batch",
+			ResourceID:     batch.ID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot: map[string]any{
+				"batchId":              batch.ID,
+				"assignmentId":         batch.AssignmentID,
+				"classId":              batch.ClassID,
+				"confirmOverwrite":     in.ConfirmOverwrite,
+				"archivedStudentCount": len(studentPages),
+				"overwrittenCount":     len(overwrittenStudentIDs),
+				"skippedConflictCount": len(skipSet),
+			},
+		}
+	}
+
+	actorID := ""
+	if user != nil {
+		actorID = user.ID
+	}
+	var archived []repository.ArchivedPaperSubmission
+	if overwriteAuditInput != nil {
+		if txStore, ok := s.repo.(paperScanBatchTxConfirmStore); ok {
+			archived, err = txStore.ConfirmPaperScanBatchSubmissionsWithTxHook(
+				ctx,
+				batch.ID,
+				batch.AssignmentID,
+				studentPages,
+				func(txCtx context.Context, tx pgx.Tx) error {
+					return s.auditSvc.RecordTx(txCtx, tx, *overwriteAuditInput)
+				},
+				actorID,
+			)
+		} else {
+			archived, err = s.repo.ConfirmPaperScanBatchSubmissions(ctx, batch.ID, batch.AssignmentID, studentPages, actorID)
+			if err == nil {
+				err = s.auditSvc.Record(ctx, *overwriteAuditInput)
+			}
+		}
+	} else {
+		archived, err = s.repo.ConfirmPaperScanBatchSubmissions(ctx, batch.ID, batch.AssignmentID, studentPages, actorID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -754,8 +993,6 @@ func (s *PaperScanService) runAsyncBatchOCR(
 		ocrFn = s.extractOCRFn
 	}
 
-	schoolPrefix := "schools/" + batch.SchoolID + "/"
-
 	var (
 		mu                  sync.Mutex
 		consecutiveFailures int
@@ -823,8 +1060,9 @@ func (s *PaperScanService) runAsyncBatchOCR(
 			if isTripped() || batchCtx.Err() != nil {
 				return nil
 			}
-			// Defense-in-depth multi-tenant isolation check inside background worker.
-			if !strings.HasPrefix(pg.FileKey, schoolPrefix) {
+			// Defense-in-depth multi-tenant & category isolation check inside background worker.
+			parsedKey, okKey := parseCanonicalStorageKey(strings.TrimSpace(pg.FileKey))
+			if !okKey || parsedKey.SchoolID != batch.SchoolID || parsedKey.Category != storage.CategoryHomework {
 				return nil
 			}
 
@@ -1250,6 +1488,22 @@ func encodeSanitizedImageDataURL(raw []byte, contentType string) (string, bool) 
 
 func (s *PaperScanService) extractHeaderWithVisionOCR(ctx context.Context, fileKey, contentType string) (rawText, studentNo, studentName string, ok bool) {
 	if s.store == nil || s.aiRegistry == nil {
+		return "", "", "", false
+	}
+	parsedKey, okKey := parseCanonicalStorageKey(strings.TrimSpace(fileKey))
+	if !okKey || parsedKey.Category != storage.CategoryHomework {
+		slog.WarnContext(ctx, "paper_scan_vision_ocr_key_rejected",
+			slog.String("file_key", fileKey),
+			slog.String("reason", "invalid_key_or_category"),
+		)
+		return "", "", "", false
+	}
+	if metaSchoolID := strings.TrimSpace(ai.CallMetaFromContext(ctx).SchoolID); metaSchoolID != "" && parsedKey.SchoolID != metaSchoolID {
+		slog.WarnContext(ctx, "paper_scan_vision_ocr_key_rejected",
+			slog.String("file_key", fileKey),
+			slog.String("expected_school_id", metaSchoolID),
+			slog.String("reason", "school_mismatch"),
+		)
 		return "", "", "", false
 	}
 	obj, err := storage.ReadBoundedValidated(ctx, s.store, fileKey, maxPaperScanHeaderImageBytes, paperScanHeaderAllowedMIMEs)

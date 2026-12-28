@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { API_ERROR_CODE_SET } from "../src/shared/error-codes";
@@ -60,7 +60,12 @@ describe("K12 免邮箱认领学生二次登录闭环与新版班级名册账号
 
   describe("2. 新版 Looseleaf AuthScreen 学号+班级码登录与认领冲突引导", () => {
     it("保留冒烟契约属性并支持学号+班级码登录、学生认领与 AMBIGUOUS_STUDENT_NO / STUDENT_ALREADY_CLAIMED 本地化引导", () => {
-      const src = readClient("features/auth/AuthScreen.tsx");
+      const authDir = resolve(ROOT, "src/client/features/auth");
+      const src = readdirSync(authDir)
+        .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+        .sort()
+        .map((name) => readFileSync(resolve(authDir, name), "utf8"))
+        .join("\n");
 
       // 保留冒烟契约
       expect(src).toContain('data-testid="auth-login-identifier-input"');
@@ -94,14 +99,15 @@ describe("K12 免邮箱认领学生二次登录闭环与新版班级名册账号
       expect(src).toContain('data-testid="roster-missing-student-no-alert"');
       expect(src).toContain('data-testid="roster-generate-temp-student-nos-btn"');
 
-      // 教师重置免邮箱学生登录密码
+      // 教师重置免邮箱学生登录密码（行内 Popover 原位重置）
       expect(src).toContain("resetClassStudentPassword");
-      expect(src).toContain('data-testid="student-password-reset-dialog"');
+      expect(src).toContain('data-testid="student-password-reset-popover"');
       expect(src).toContain('data-testid="confirm-direct-reset-password-btn"');
       expect(src).toContain('data-testid="direct-reset-result-card"');
 
-      // 可打印学生账号登录卡
-      expect(src).toContain('data-testid="teacher-print-account-cards-btn"');
+      // 可打印学生账号登录卡（统一入班与家校凭证中心内）
+      expect(src).toContain('data-testid="teacher-credentials-center-btn"');
+      expect(src).toContain('data-testid="class-credentials-center-panel"');
       expect(src).toContain('data-testid="student-account-cards-dialog"');
       expect(src).toContain('id="triedu-student-account-cards-print-sheet"');
       expect(src).toContain('data-testid="trigger-print-account-cards-btn"');

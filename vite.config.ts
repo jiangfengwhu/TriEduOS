@@ -121,9 +121,10 @@ export function resolveManualChunk(id: string): string | undefined {
   ) {
     return "markdown-vendor";
   }
-  if (id.includes("node_modules/@cortex-js/compute-engine")) return "vendor-compute-engine";
   if (id.includes("node_modules/pdfjs-dist")) return "vendor-pdfjs";
   if (id.includes("node_modules/mammoth")) return "vendor-mammoth";
+  if (id.includes("node_modules/docx")) return "vendor-docx";
+  if (id.includes("node_modules/pptxgenjs")) return "vendor-pptxgenjs";
   return undefined;
 }
 

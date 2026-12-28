@@ -41,8 +41,8 @@ describe("Phase 2A：两分法 AI 原位起草润色、备课原位生成、PDF 
       const teacherMsgSrc = readClient("features/teacher/TeacherMessagesView.tsx");
       expect(teacherMsgSrc).toContain("InlineTextAssistTrigger");
       expect(teacherMsgSrc).toContain('testIdPrefix="teacher-direct-msg-assist"');
-      expect(teacherMsgSrc).toContain('testIdPrefix="teacher-ann-body-assist"');
-      expect(teacherMsgSrc).toContain('testIdPrefix="teacher-batch-msg-assist"');
+      expect(teacherMsgSrc).toContain('"teacher-ann-body-assist"');
+      expect(teacherMsgSrc).toContain('"teacher-batch-msg-assist"');
 
       const parentMsgSrc = readClient("features/parent/ParentMessagesView.tsx");
       expect(parentMsgSrc).toContain("InlineTextAssistTrigger");

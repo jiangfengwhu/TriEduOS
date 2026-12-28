@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -101,14 +101,18 @@ describe("Wave 65：设备会话元数据、单设备精准下线与标准 OIDC/
     expect(html).toContain("登录工作台");
   });
 
-  it("AccountSecurityDialog 与 AppShell 完整接入设备元数据、单设备下线与第三方身份绑定", () => {
+  it("AccountSecurityPanel 与 UnifiedPreferencesDrawer/AppShell 完整接入设备元数据、单设备下线与第三方身份绑定", () => {
     const dialogSrc = readClient("features/shell/AccountSecurityDialog.tsx");
+    const prefsSrc = readClient("features/shell/UnifiedPreferencesDrawer.tsx");
     const shellSrc = readClient("features/shell/AppShell.tsx");
     const authSrc = readClient("features/auth/AuthScreen.tsx");
 
-    expect(shellSrc).toContain("AccountSecurityDialog");
-    expect(shellSrc).toContain("app-shell-account-security");
-    expect(shellSrc).toContain("账号安全与设备");
+    expect(shellSrc).toContain("UnifiedPreferencesDrawer");
+    expect(shellSrc).toContain('data-testid="app-shell-open-preferences"');
+    expect(prefsSrc).toContain("AccountSecurityPanel");
+    expect(prefsSrc).toContain('data-testid={`preferences-tab-${sec.id}`}');
+    expect(prefsSrc).toContain('id: "security"');
+    expect(prefsSrc).toContain("账号与安全");
 
     // 确认不再展示截断随机 ID，而是展示设备元数据与精准下线按钮
     expect(dialogSrc).not.toContain(".id.slice(");
@@ -131,7 +135,12 @@ describe("Wave 65：设备会话元数据、单设备精准下线与标准 OIDC/
 
   it("修复验证：TeacherOverviewView 移除硬编码 98%，AuthScreen 统一 8 位密码与沙盒按钮单行防裁切", () => {
     const teacherOverviewSrc = readClient("features/teacher/TeacherOverviewView.tsx");
-    const authSrc = readClient("features/auth/AuthScreen.tsx");
+    const authDir = resolve(ROOT, "src/client/features/auth");
+    const authSrc = readdirSync(authDir)
+      .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+      .sort()
+      .map((name) => readFileSync(resolve(authDir, name), "utf8"))
+      .join("\n");
 
     expect(teacherOverviewSrc).not.toContain('?? "98%"');
     expect(teacherOverviewSrc).toContain('stats?.tertiaryValue ?? "--"');

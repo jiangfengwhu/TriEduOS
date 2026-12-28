@@ -673,6 +673,70 @@ func (r *TextbookRepository) ExecDeleteBinding(ctx context.Context, bindingID st
 	return nil
 }
 
+// GetBindingAuditSnapshot returns non-sensitive metadata for a class-textbook binding prior to deletion.
+func (r *TextbookRepository) GetBindingAuditSnapshot(ctx context.Context, bindingID string) (map[string]any, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var (
+		id, schoolID, classID, className           string
+		subjectCode, subjectZh, textbookID         string
+		titleZh, titleEn, editionName              string
+		boundByUserID, note                        string
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT ct.id, ct.school_id, ct.class_id, COALESCE(gc.class_name, ''),
+		        COALESCE(ct.subject_code, ''), COALESCE(ct.subject_zh, ''),
+		        COALESCE(ct.textbook_id, ''), COALESCE(t.title_zh, ''), COALESCE(t.title_en, ''),
+		        COALESCE(t.edition_name, ''), COALESCE(ct.bound_by_user_id, ''), COALESCE(ct.note, '')
+		 FROM class_textbooks ct
+		 LEFT JOIN grades_classes gc ON gc.id = ct.class_id
+		 LEFT JOIN textbooks t ON t.id = ct.textbook_id
+		 WHERE ct.id = $1
+		 LIMIT 1`,
+		bindingID,
+	).Scan(
+		&id, &schoolID, &classID, &className,
+		&subjectCode, &subjectZh, &textbookID,
+		&titleZh, &titleEn, &editionName,
+		&boundByUserID, &note,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, apierror.Internal("Failed to load textbook binding audit snapshot")
+	}
+	snap := map[string]any{
+		"bindingId":   id,
+		"schoolId":    schoolID,
+		"classId":     classID,
+		"subjectCode": subjectCode,
+		"subjectZh":   subjectZh,
+		"textbookId":  textbookID,
+	}
+	if strings.TrimSpace(className) != "" {
+		snap["className"] = strings.TrimSpace(className)
+	}
+	if strings.TrimSpace(titleZh) != "" {
+		snap["textbookTitleZh"] = strings.TrimSpace(titleZh)
+	}
+	if strings.TrimSpace(titleEn) != "" {
+		snap["textbookTitleEn"] = strings.TrimSpace(titleEn)
+	}
+	if strings.TrimSpace(editionName) != "" {
+		snap["editionName"] = strings.TrimSpace(editionName)
+	}
+	if strings.TrimSpace(boundByUserID) != "" {
+		snap["boundByUserId"] = strings.TrimSpace(boundByUserID)
+	}
+	if strings.TrimSpace(note) != "" {
+		snap["note"] = strings.TrimSpace(note)
+	}
+	return snap, nil
+}
+
 // ==================== Student Chapter Progress & Bookmarks ====================
 
 type ChapterProgressItem struct {

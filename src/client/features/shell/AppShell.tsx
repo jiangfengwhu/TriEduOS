@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Bell,
-  BellRing,
   BookOpen,
   Bot,
   Check,
@@ -9,16 +8,13 @@ import {
   Command as CommandIcon,
   Eye,
   Focus,
-  Globe,
   GraduationCap,
   HeartHandshake,
   LogOut,
-  Moon,
   RefreshCw,
-  ShieldCheck,
-  SlidersHorizontal,
+  Settings,
+  ShoppingBag,
   Sparkles,
-  Sun,
   Trash2,
   Users,
 } from "lucide-react";
@@ -34,7 +30,6 @@ import {
   type GlobalSearchItem,
 } from "@/api";
 import {
-  useI18n,
   useIsSandbox,
   useSandbox,
   useTheme,
@@ -82,19 +77,24 @@ import {
   useGlobalAssistantState,
 } from "@/features/agent/GlobalAssistantContext";
 import {
+  OPEN_FAMILY_AI_PACK_EVENT,
+  type OpenFamilyAIPackEventDetail,
+} from "@/features/agent/FamilyAIPackDialog";
+import {
   OPEN_SUBJECT_TOOL_WORKBENCH_EVENT,
   type SubjectToolWorkbenchLaunchPayload,
 } from "@/features/subject-tools/workbench-bus";
 
 import type { ShellCommandGroup, ShellCommandItem, ShellNavItem } from "./types";
+import type { PreferenceCenterSection } from "./UnifiedPreferencesDrawer";
 
 export type { ShellCommandGroup, ShellCommandItem, ShellNavItem };
 
 const PersonalAISettingsDialog = lazy(() =>
   import("./PersonalAISettingsDialog").then((m) => ({ default: m.PersonalAISettingsDialog })),
 );
-const AccountSecurityDialog = lazy(() =>
-  import("./AccountSecurityDialog").then((m) => ({ default: m.AccountSecurityDialog })),
+const UnifiedPreferencesDrawer = lazy(() =>
+  import("./UnifiedPreferencesDrawer").then((m) => ({ default: m.UnifiedPreferencesDrawer })),
 );
 const GlobalPersonalAssistant = lazy(() =>
   import("@/features/agent/GlobalPersonalAssistant").then((m) => ({
@@ -113,9 +113,9 @@ const ShellCommandPalette = lazy(() =>
 const NotificationInboxDrawer = lazy(() =>
   import("./NotificationInboxDrawer").then((m) => ({ default: m.NotificationInboxDrawer })),
 );
-const NotificationPreferencesDialog = lazy(() =>
-  import("./NotificationPreferencesDialog").then((m) => ({
-    default: m.NotificationPreferencesDialog,
+const FamilyAIPackDialog = lazy(() =>
+  import("@/features/agent/FamilyAIPackDialog").then((m) => ({
+    default: m.FamilyAIPackDialog,
   })),
 );
 
@@ -289,6 +289,7 @@ function AppShellAssistantDrawer({
           userId={userId}
           locale={assistantContext.locale}
           quickPrompts={assistantContext.quickPrompts}
+          prioritySlashIntents={assistantContext.prioritySlashIntents}
           isExamLocked={assistantContext.isExamLocked}
           pendingPrompt={pendingPrompt}
           onConsumePendingPrompt={consumePendingPrompt}
@@ -316,6 +317,7 @@ function AppShellCommandPaletteSlot({
   density,
   onSetDensity,
   onOpenAISettings,
+  onOpenPreferences,
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
@@ -332,6 +334,7 @@ function AppShellCommandPaletteSlot({
   density: VisualDensity;
   onSetDensity: (next: VisualDensity) => void;
   onOpenAISettings: () => void;
+  onOpenPreferences: (section?: PreferenceCenterSection) => void;
 }) {
   const { open: assistantOpen } = useGlobalAssistantState();
   const { toggleOpen: toggleAssistantOpen, openWithPrompt } = useGlobalAssistantActions();
@@ -364,6 +367,7 @@ function AppShellCommandPaletteSlot({
           onSetDensity={onSetDensity}
           densityOptions={DENSITY_OPTIONS}
           onOpenAISettings={onOpenAISettings}
+          onOpenPreferences={onOpenPreferences}
         />
       </Suspense>
     </ErrorBoundary>
@@ -394,7 +398,6 @@ function AppShellInner({
   children,
 }: AppShellProps) {
   const { theme, setTheme, density, setDensity } = useTheme();
-  const { locale, setLocale } = useI18n();
   const isSandbox = useIsSandbox();
   const { onUpgradeToAuth } = useSandbox();
   const { isMobile, setOpenMobile } = useSidebar();
@@ -409,12 +412,23 @@ function AppShellInner({
   const [commandHasOpened, setCommandHasOpened] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notificationsHasOpened, setNotificationsHasOpened] = useState(false);
-  const [notificationPrefsOpen, setNotificationPrefsOpen] = useState(false);
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [preferencesSection, setPreferencesSection] =
+    useState<PreferenceCenterSection>("appearance");
+  const [preferencesRequestId, setPreferencesRequestId] = useState(0);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [aiSettingsTab, setAiSettingsTab] = useState<"quota" | "instructions">("quota");
   const [aiSettingsRequestId, setAiSettingsRequestId] = useState(0);
-  const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
+  const [familyPackOpen, setFamilyPackOpen] = useState(false);
+  const [familyPackStudentId, setFamilyPackStudentId] = useState<string | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
+  const canUseParentFamilyPack = role === "parent" && user.role !== "student";
+
+  const openPreferencesCenter = useCallback((section: PreferenceCenterSection = "appearance") => {
+    setPreferencesSection(section);
+    setPreferencesRequestId((prev) => prev + 1);
+    setPreferencesOpen(true);
+  }, []);
 
   const openPersonalAISettings = useCallback((tab: "quota" | "instructions" = "quota") => {
     setAiSettingsTab(tab);
@@ -433,6 +447,7 @@ function AppShellInner({
       const measured = Math.round(headerEl.getBoundingClientRect().height);
       if (measured > 0) {
         document.documentElement.style.setProperty("--app-shell-header-height", `${measured}px`);
+        document.documentElement.style.setProperty("--app-shell-top-offset", `${measured}px`);
       }
     };
 
@@ -475,6 +490,18 @@ function AppShellInner({
     window.addEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
     return () => window.removeEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
   }, [openPersonalAISettings]);
+
+  // Global OPEN_FAMILY_AI_PACK_EVENT listener (parent role only)
+  useEffect(() => {
+    if (!canUseParentFamilyPack) return;
+    function handleOpenFamilyPack(event: Event) {
+      const detail = (event as CustomEvent<OpenFamilyAIPackEventDetail>).detail;
+      setFamilyPackStudentId(detail?.studentId ?? null);
+      setFamilyPackOpen(true);
+    }
+    window.addEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
+    return () => window.removeEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
+  }, [canUseParentFamilyPack]);
 
   const handleSelectNavTab = useCallback(
     (tabId: string) => {
@@ -551,6 +578,17 @@ function AppShellInner({
 
   const primaryNavItems = navItems.filter((item) => item.group !== "admin");
   const adminNavItems = navItems.filter((item) => item.group === "admin");
+  const parentMobileBottomNavItems =
+    role === "parent"
+      ? primaryNavItems
+          .filter((item) =>
+            item.id === "overview" ||
+            item.id === "weekly-report" ||
+            item.id === "timetable" ||
+            item.id === "messages",
+          )
+          .slice(0, 4)
+      : [];
   const activeNav =
     navItems.find((item) => isShellNavItemActive(item, activeTab)) ?? navItems[0];
   const headerTitle = SECONDARY_TAB_LABELS[activeTab] ?? activeNav?.label ?? ROLE_LABELS[role];
@@ -596,13 +634,26 @@ function AppShellInner({
                       <SidebarMenuItem key={item.id}>
                         <SidebarMenuButton
                           isActive={isShellNavItemActive(item, activeTab)}
-                          tooltip={item.label}
+                          tooltip={item.statusTag ? `${item.label}（${item.statusTag}）` : item.label}
                           data-testid={`nav-item-${role}-${item.id}`}
                           data-nav-id={item.id}
+                          data-nav-status={item.statusTone ?? "full"}
                           onClick={() => handleSelectNavTab(item.id)}
                         >
                           {item.icon}
-                          <span>{item.label}</span>
+                          <span className="truncate">{item.label}</span>
+                          {item.statusTag ? (
+                            <span
+                              data-testid={`nav-status-${role}-${item.id}`}
+                              className={
+                                item.statusTone === "restricted"
+                                  ? "ml-auto shrink-0 rounded-sm border border-line-soft bg-paper-shade px-1.5 py-0.5 text-xs font-medium text-ink-muted group-data-[collapsible=icon]:hidden"
+                                  : "ml-auto shrink-0 rounded-sm border border-line-soft bg-paper px-1.5 py-0.5 text-xs font-medium text-ink-you group-data-[collapsible=icon]:hidden"
+                              }
+                            >
+                              {item.statusTag}
+                            </span>
+                          ) : null}
                         </SidebarMenuButton>
                         {!isFocusModeActive && item.badge && item.badge > 0 ? (
                           <SidebarMenuBadge>{item.badge}</SidebarMenuBadge>
@@ -722,30 +773,30 @@ function AppShellInner({
                 )}
 
                 <DropdownMenuSeparator />
-                <DropdownMenuLabel className="text-xs text-ink-muted">
-                  纸面与排版偏好
-                </DropdownMenuLabel>
                 <DropdownMenuItem
-                  data-testid="app-shell-theme-toggle"
-                  onSelect={() => setTheme(theme === "dark" ? "light" : "dark")}
+                  data-testid="app-shell-open-preferences"
+                  onSelect={() => openPreferencesCenter("appearance")}
                 >
-                  {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-                  <span>切换为{theme === "dark" ? "日间暖纸" : "夜间暖炭"}模式</span>
+                  <Settings className="size-4" />
+                  <div className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium text-ink">偏好设置</span>
+                    <span className="block truncate text-xs text-ink-muted">
+                      外观、语言、通知与账号安全
+                    </span>
+                  </div>
                 </DropdownMenuItem>
-                {DENSITY_OPTIONS.map((opt) => (
+                {canUseParentFamilyPack ? (
                   <DropdownMenuItem
-                    key={opt.value}
-                    data-testid={`app-shell-density-${opt.value}`}
-                    className="flex items-center justify-between gap-2"
-                    onSelect={() => setDensity(opt.value)}
+                    data-testid="app-shell-parent-family-ai-pack"
+                    onSelect={() => {
+                      setFamilyPackStudentId(null);
+                      setFamilyPackOpen(true);
+                    }}
                   >
-                    <div className="flex items-center gap-2">
-                      <SlidersHorizontal className="size-3.5 text-ink-muted" />
-                      <span>排版密度：{opt.label}</span>
-                    </div>
-                    {density === opt.value ? <Check className="size-4 text-green" /> : null}
+                    <ShoppingBag className="size-4 text-ink-you" />
+                    <span>家庭 AI 额度与加量包</span>
                   </DropdownMenuItem>
-                ))}
+                ) : null}
                 <DropdownMenuItem
                   data-testid="app-shell-account-ai-settings"
                   onSelect={() => openPersonalAISettings("quota")}
@@ -756,20 +807,6 @@ function AppShellInner({
                       ? "AI 额度与扩容申请"
                       : "个人 AI 配置与配额"}
                   </span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  data-testid="app-shell-account-notification-settings"
-                  onSelect={() => setNotificationPrefsOpen(true)}
-                >
-                  <BellRing className="size-4" />
-                  <span>通知与免打扰设置</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  data-testid="app-shell-account-security"
-                  onSelect={() => setAccountSecurityOpen(true)}
-                >
-                  <ShieldCheck className="size-4" />
-                  <span>账号安全与设备</span>
                 </DropdownMenuItem>
 
                 <DropdownMenuSeparator />
@@ -911,48 +948,6 @@ function AppShellInner({
                   </Tooltip>
                 ) : null}
 
-                {/* Topbar Language Switcher (All Roles) */}
-                {!isFocusModeActive ? (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        data-testid="app-shell-locale-trigger"
-                        aria-label={locale === "en" ? "Switch language" : "切换界面语言"}
-                      >
-                        <Globe className="size-4" />
-                        <span className="hidden lg:inline">
-                          {locale === "en" ? "EN (Beta)" : "中文"}
-                        </span>
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-56">
-                      <DropdownMenuLabel className="text-xs text-ink-muted">
-                        界面语言 / Language
-                      </DropdownMenuLabel>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        data-testid="app-shell-locale-zh"
-                        className="flex items-center justify-between gap-2 whitespace-nowrap"
-                        onSelect={() => setLocale("zh-CN")}
-                      >
-                        <span>简体中文（默认）</span>
-                        {locale === "zh-CN" ? <Check className="size-4 text-green" /> : null}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        data-testid="app-shell-locale-en"
-                        className="flex items-center justify-between gap-2 whitespace-nowrap"
-                        onSelect={() => setLocale("en")}
-                      >
-                        <span>English（Beta 实验版）</span>
-                        {locale === "en" ? <Check className="size-4 text-green" /> : null}
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : null}
-
                 {showTopbarStaffControls ? (
                   <>
                     {/* Topbar Personal AI Settings Trigger (Teacher / Admin only) */}
@@ -995,68 +990,118 @@ function AppShellInner({
               </div>
             </header>
 
-            {/* Read-Only Sandbox Banner */}
-            {isSandbox ? (
-              <div className="px-4 pt-4 sm:px-6">
-                <Alert>
-                  <Eye className="size-4" />
-                  <AlertTitle>30 秒只读体验模式</AlertTitle>
-                  <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-3">
-                    <span>
-                      您正在安全浏览真实演示数据结构，写操作与正式 AI 配额已锁定。
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {onSwitchSandboxRole ? (
-                        <>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={role === "teacher" ? "default" : "outline"}
-                            onClick={() => onSwitchSandboxRole("teacher")}
-                          >
-                            <GraduationCap className="size-3.5" />
-                            <span>看教师端</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={role === "student" ? "default" : "outline"}
-                            onClick={() => onSwitchSandboxRole("student")}
-                          >
-                            <BookOpen className="size-3.5" />
-                            <span>看学生端</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={role === "parent" ? "default" : "outline"}
-                            onClick={() => onSwitchSandboxRole("parent")}
-                          >
-                            <HeartHandshake className="size-3.5" />
-                            <span>看家长端</span>
-                          </Button>
-                        </>
-                      ) : null}
-                      <Button type="button" size="sm" onClick={onUpgradeToAuth}>
-                        登录正式账号
-                      </Button>
-                    </div>
-                  </AlertDescription>
-                </Alert>
-              </div>
-            ) : null}
-
             {/* Main Desk Content + Right-Docked Global Personal Assistant */}
             <div className="flex min-w-0 flex-1 items-start">
               <main
                 data-testid="app-shell-main"
-                className="mx-auto flex min-w-0 w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8"
+                className={
+                  role === "parent"
+                    ? "mx-auto flex min-w-0 w-full max-w-6xl flex-1 flex-col gap-6 px-4 pt-6 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pt-8 md:pb-8"
+                    : "mx-auto flex min-w-0 w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8"
+                }
               >
+                {/* Read-Only Sandbox Banner (inside main column so right-docked assistant stays flush with viewport) */}
+                {isSandbox ? (
+                  <Alert data-testid="app-shell-sandbox-banner">
+                    <Eye className="size-4" />
+                    <AlertTitle>30 秒只读体验模式</AlertTitle>
+                    <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-3">
+                      <span>
+                        您正在安全浏览真实演示数据结构，写操作与正式 AI 配额已锁定。
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {onSwitchSandboxRole ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={role === "teacher" ? "default" : "outline"}
+                              onClick={() => onSwitchSandboxRole("teacher")}
+                            >
+                              <GraduationCap className="size-3.5" />
+                              <span>看教师端</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={role === "student" ? "default" : "outline"}
+                              onClick={() => onSwitchSandboxRole("student")}
+                            >
+                              <BookOpen className="size-3.5" />
+                              <span>看学生端</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={role === "parent" ? "default" : "outline"}
+                              onClick={() => onSwitchSandboxRole("parent")}
+                            >
+                              <HeartHandshake className="size-3.5" />
+                              <span>看家长端</span>
+                            </Button>
+                          </>
+                        ) : null}
+                        <Button type="button" size="sm" onClick={onUpgradeToAuth}>
+                          登录正式账号
+                        </Button>
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+
                 {children}
               </main>
 
               <AppShellAssistantDrawer role={role} userRole={user.role} userId={user.id} />
             </div>
+
+            {/* 家长端移动端专属固定 4 宫格底部导航栏（仅 role === "parent" 且 < md 视口渲染） */}
+            {role === "parent" && parentMobileBottomNavItems.length > 0 ? (
+              <nav
+                aria-label="家长端移动底部导航"
+                data-testid="parent-mobile-bottom-nav"
+                data-role="parent"
+                className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-paper shadow-sm md:hidden print:hidden"
+                style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
+              >
+                <div className="mx-auto grid max-w-lg grid-cols-4">
+                  {parentMobileBottomNavItems.map((item) => {
+                    const active = isShellNavItemActive(item, activeTab);
+                    const badgeCount = item.badge && item.badge > 0 ? item.badge : 0;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`parent-mobile-nav-${item.id}`}
+                        data-active={active ? "true" : "false"}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => handleSelectNavTab(item.id)}
+                        className={`relative flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                          active
+                            ? "bg-paper-shade/60 font-hand font-bold text-ink"
+                            : "text-ink-muted hover:text-ink"
+                        }`}
+                      >
+                        <span className="relative inline-flex items-center justify-center">
+                          {item.icon}
+                          {badgeCount > 0 ? (
+                            <span
+                              data-testid={`parent-mobile-nav-badge-${item.id}`}
+                              className="ll-num absolute -top-1.5 -right-2.5 flex min-w-4 items-center justify-center rounded-full bg-red px-1 text-xs leading-4 font-bold text-paper tabular-nums"
+                            >
+                              {badgeCount > 99 ? "99+" : badgeCount}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="max-w-full truncate text-xs leading-tight">
+                          {item.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </nav>
+            ) : null}
           </Desk>
         </SidebarInset>
 
@@ -1078,6 +1123,7 @@ function AppShellInner({
             density={density}
             onSetDensity={setDensity}
             onOpenAISettings={() => openPersonalAISettings("quota")}
+            onOpenPreferences={(section) => openPreferencesCenter(section ?? "appearance")}
           />
         ) : null}
 
@@ -1099,26 +1145,39 @@ function AppShellInner({
                 onUnreadCountChange={onUnreadNotificationsChange}
                 onNotificationsMutated={onNotificationsMutated}
                 onSelectNotification={onSelectNotification}
-                onOpenPreferences={() => setNotificationPrefsOpen(true)}
+                onOpenPreferences={() => {
+                  setNotificationsOpen(false);
+                  openPreferencesCenter("notifications");
+                }}
               />
             </Suspense>
           </ErrorBoundary>
         ) : null}
 
-        {/* Notification Preferences & Quiet Hours Dialog (lazy-loaded on open) */}
-        {notificationPrefsOpen ? (
+        {/* Unified Preferences Center Drawer (Appearance & Language, Notifications, Account Security) */}
+        {preferencesOpen ? (
           <ErrorBoundary
-            scope="notification-preferences"
+            scope="unified-preferences"
             variant="section"
-            resetKeys={[user.id, role, notificationPrefsOpen]}
+            resetKeys={[user.id, role, preferencesOpen, preferencesSection, preferencesRequestId]}
             homeLabel="关闭设置"
-            onGoHome={() => setNotificationPrefsOpen(false)}
+            onGoHome={() => setPreferencesOpen(false)}
           >
             <Suspense fallback={null}>
-              <NotificationPreferencesDialog
-                open={notificationPrefsOpen}
-                onOpenChange={setNotificationPrefsOpen}
+              <UnifiedPreferencesDrawer
+                open={preferencesOpen}
+                onOpenChange={setPreferencesOpen}
+                initialSection={preferencesSection}
+                sectionRequestId={preferencesRequestId}
                 role={role}
+                user={user}
+                onOpenAISettings={() => openPersonalAISettings("quota")}
+                canUseParentFamilyPack={canUseParentFamilyPack}
+                onOpenParentFamilyPack={() => {
+                  setFamilyPackStudentId(null);
+                  setFamilyPackOpen(true);
+                }}
+                onLogout={onLogout}
               />
             </Suspense>
           </ErrorBoundary>
@@ -1146,21 +1205,22 @@ function AppShellInner({
           </ErrorBoundary>
         ) : null}
 
-        {/* Account Security, Active Sessions & Third-Party SSO Dialog */}
-        {accountSecurityOpen ? (
+        {/* Parent-Only Family AI Pack Dialog (K-12 compliant) */}
+        {canUseParentFamilyPack && familyPackOpen ? (
           <ErrorBoundary
-            scope="account-security"
+            scope="family-ai-pack"
             variant="section"
-            resetKeys={[user.id, user.role, accountSecurityOpen]}
+            resetKeys={[user.id, role, familyPackOpen, familyPackStudentId]}
             homeLabel="关闭窗口"
-            onGoHome={() => setAccountSecurityOpen(false)}
+            onGoHome={() => setFamilyPackOpen(false)}
           >
             <Suspense fallback={null}>
-              <AccountSecurityDialog
-                open={accountSecurityOpen}
-                onOpenChange={setAccountSecurityOpen}
-                user={user}
-                onLogout={onLogout}
+              <FamilyAIPackDialog
+                open={familyPackOpen}
+                onOpenChange={setFamilyPackOpen}
+                role={role}
+                studentId={familyPackStudentId}
+                isSandbox={isSandbox}
               />
             </Suspense>
           </ErrorBoundary>

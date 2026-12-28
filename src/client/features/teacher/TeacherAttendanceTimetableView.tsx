@@ -9,7 +9,6 @@ import {
   Clock,
   FileSpreadsheet,
   Pencil,
-  Plus,
   Repeat2,
   Trash2,
   Upload,
@@ -48,7 +47,7 @@ import {
   reviewClassLeaveRequestApi,
   updateTimetableSlot,
 } from "@/api";
-import { decodeTextBufferAuto, parseCsvMatrix } from "@/lib/roster-import";
+import { MAX_IMPORT_FILE_BYTES, decodeTextBufferAuto, parseCsvMatrix } from "@/lib/roster-import";
 import {
   isLegacyXlsFile,
   parseTimetableSheet,
@@ -88,13 +87,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -106,9 +98,15 @@ import {
   type TeacherTabId,
 } from "./shared";
 import {
+  useTeacherViewAssistantContext,
+  type TeacherViewAssistantContextInput,
+} from "./useTeacherViewAssistantContext";
+import {
   AvailableTeacherSelector,
   SubstituteHandoverPackSheet,
 } from "./SubstituteHandoverPackSheet";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
 export interface TeacherAttendanceTimetableViewProps {
   classes: SchoolClassSummary[];
@@ -117,11 +115,15 @@ export interface TeacherAttendanceTimetableViewProps {
   currentUserId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
-  initialAction?: "open-slot" | "view-leaves" | null;
+  initialAction?: "open-slot" | "view-leaves" | "open-attendance" | "open-handover" | null;
   onClearInitialAction?: () => void;
   initialHandoverOverrideId?: string | null;
   onClearInitialHandover?: () => void;
   onOpenClassroomToolkit?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: (nonce?: number) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: (nonce?: number) => void;
 }
 
 const WEEKDAYS: Array<{ key: DayOfWeek; label: string }> = [
@@ -1023,6 +1025,10 @@ export function TeacherAttendanceTimetableView({
   initialHandoverOverrideId,
   onClearInitialHandover,
   onOpenClassroomToolkit,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: TeacherAttendanceTimetableViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -1041,27 +1047,6 @@ export function TeacherAttendanceTimetableView({
   const [attendanceDraft, setAttendanceDraft] = useState<Record<string, AttendanceStatus>>({});
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [savingAttendance, setSavingAttendance] = useState(false);
-
-  // Timetable Sheet (fallback / full form)
-  const [slotSheetOpen, setSlotSheetOpen] = useState(false);
-  const [slotDay, setSlotDay] = useState<DayOfWeek>("Mon");
-  const [slotPeriod, setSlotPeriod] = useState("第1节");
-  const [slotSubject, setSlotSubject] = useState(activeClass?.subject || "数学");
-  const [slotRoom, setSlotRoom] = useState("教学楼 302");
-  const [slotNote, setSlotNote] = useState("");
-
-  // Explicit target slot for override (strictly bound to user selection)
-  const [overrideTargetSlotId, setOverrideTargetSlotId] = useState("");
-  const [overrideDate, setOverrideDate] = useState(() => formatDateOnly());
-  const [overrideType, setOverrideType] = useState<TimetableOverrideType>("substitute");
-  const [overrideSubject, setOverrideSubject] = useState("");
-  const [overrideRoom, setOverrideRoom] = useState("");
-  const [overrideReason, setOverrideReason] = useState("");
-  const [overrideTeacherUserId, setOverrideTeacherUserId] = useState("");
-  const [overrideLessonPlanId, setOverrideLessonPlanId] = useState("");
-  const [overrideHandoverNote, setOverrideHandoverNote] = useState("");
-  const [sheetAvailableTeachers, setSheetAvailableTeachers] = useState<AvailableTeacherItem[]>([]);
-  const [loadingSheetAvailableTeachers, setLoadingSheetAvailableTeachers] = useState(false);
   const [lessonPlans, setLessonPlans] = useState<LessonPlanItem[]>([]);
 
   // Substitute Handover Pack Sheet
@@ -1076,6 +1061,51 @@ export function TeacherAttendanceTimetableView({
   const [selectedLeaveIds, setSelectedLeaveIds] = useState<string[]>([]);
   const pendingLeaveBatchesRef = useRef<Map<string, PendingLeaveBatch>>(new Map());
   const mountedRef = useRef(true);
+  const consumedPrefillNonceRef = useRef<number>(0);
+  const consumedFocusNonceRef = useRef<number>(0);
+  const pendingAttendanceDraftRef = useRef<{
+    date?: string;
+    records: Record<string, AttendanceStatus>;
+  } | null>(null);
+
+  const timetableAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
+    const absentCount = Object.values(attendanceDraft).filter((s) => s === "absent").length;
+    const pendingLeaveCount = leaveRequests.filter((l) => l.status === "pending").length;
+    const activeHandover = handoverOverrideId
+      ? overrides.find((o) => o.id === handoverOverrideId) ?? null
+      : null;
+    return {
+      view: "timetable",
+      activeClass: activeClass
+        ? {
+            id: activeClass.id,
+            className: activeClass.className,
+            subject: activeClass.subject,
+            studentCount: activeClass.studentCount,
+          }
+        : null,
+      activeSubTab,
+      attendanceDate,
+      slotCount: slots.length,
+      overrideCount: overrides.length,
+      absentCount,
+      pendingLeaveCount,
+      selectedLeaveCount: selectedLeaveIds.length,
+      handoverOverrideId,
+      handoverSubject: activeHandover?.subject ?? null,
+    };
+  }, [
+    activeClass,
+    activeSubTab,
+    attendanceDate,
+    attendanceDraft,
+    handoverOverrideId,
+    leaveRequests,
+    overrides,
+    selectedLeaveIds.length,
+    slots.length,
+  ]);
+  useTeacherViewAssistantContext(timetableAssistantInput);
 
   // Batch Timetable Import Dialog (strict target class selection + subject-teacher mapping preview)
   const [importDialogOpen, setImportDialogOpen] = useState(false);
@@ -1091,22 +1121,31 @@ export function TeacherAttendanceTimetableView({
   >({});
   const [importingTimetable, setImportingTimetable] = useState(false);
 
-  const loadAll = useCallback(async (classId: string, date: string) => {
+  const [pendingAutoOpenTodayHandover, setPendingAutoOpenTodayHandover] = useState(false);
+
+  const loadAll = useCallback(async (classId: string, date: string, skipLeaves = false) => {
     if (!classId) return;
     const [slotRes, ovRes, attRes, leaveRes] = await Promise.allSettled([
       listClassTimetable(classId),
       listClassTimetableOverrides(classId),
       fetchClassAttendance(classId, date),
-      fetchClassLeaveRequests(classId),
+      skipLeaves ? Promise.resolve({ leaveRequests: [] }) : fetchClassLeaveRequests(classId),
     ]);
     if (!mountedRef.current) return;
     if (slotRes.status === "fulfilled") setSlots(slotRes.value.slots ?? []);
     if (ovRes.status === "fulfilled") setOverrides(ovRes.value.overrides ?? []);
     if (attRes.status === "fulfilled") {
       setAttendanceData(attRes.value);
-      setAttendanceDraft(
-        buildAttendanceDraftFromEntries(buildAttendanceRollCallEntries(attRes.value)),
+      const baseDraft = buildAttendanceDraftFromEntries(
+        buildAttendanceRollCallEntries(attRes.value),
       );
+      const pendingDraft = pendingAttendanceDraftRef.current;
+      if (pendingDraft && (!pendingDraft.date || pendingDraft.date === date)) {
+        setAttendanceDraft({ ...baseDraft, ...pendingDraft.records });
+        pendingAttendanceDraftRef.current = null;
+      } else {
+        setAttendanceDraft(baseDraft);
+      }
     }
     if (leaveRes.status === "fulfilled") setLeaveRequests(leaveRes.value.leaveRequests ?? []);
   }, []);
@@ -1213,37 +1252,143 @@ export function TeacherAttendanceTimetableView({
   useEffect(() => {
     flushAllPendingLeaveBatches();
     setSelectedLeaveIds([]);
-    setOverrideTargetSlotId("");
     setActivePopover(null);
-    if (activeClass?.subject) {
-      setSlotSubject(activeClass.subject);
-    }
-  }, [activeClass?.id, activeClass?.subject, flushAllPendingLeaveBatches]);
+  }, [activeClass?.id, flushAllPendingLeaveBatches]);
 
   useEffect(() => {
     if (activeClass?.id) {
-      void loadAll(activeClass.id, attendanceDate);
+      void loadAll(activeClass.id, attendanceDate, isSubstituteClass);
     }
-  }, [activeClass?.id, attendanceDate, loadAll]);
+  }, [activeClass?.id, attendanceDate, isSubstituteClass, loadAll]);
 
-  // Clear invalid overrideTargetSlotId if slots changed
+  // 消费考勤与请假审批预填草稿
   useEffect(() => {
-    if (overrideTargetSlotId && !slots.some((s) => s.id === overrideTargetSlotId)) {
-      setOverrideTargetSlotId("");
+    if (
+      !pendingAgentPrefill ||
+      consumedPrefillNonceRef.current === pendingAgentPrefill.nonce
+    ) {
+      return;
     }
-  }, [overrideTargetSlotId, slots]);
+    const draft = pendingAgentPrefill.draftParams ?? {};
+    if (pendingAgentPrefill.formKey === "attendance") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      setActiveSubTab("attendance");
+      const targetDate =
+        (typeof draft.recordDate === "string" && draft.recordDate.trim()) ||
+        (typeof draft.attendanceDate === "string" && draft.attendanceDate.trim()) ||
+        undefined;
+      if (targetDate) {
+        setAttendanceDate(formatDateOnly(targetDate));
+      }
+      const nextPatch: Record<string, AttendanceStatus> = {};
+      const validStatuses = new Set<AttendanceStatus>(["present", "late", "absent", "excused"]);
+      if (Array.isArray(draft.records)) {
+        for (const rec of draft.records) {
+          if (!rec || typeof rec !== "object") continue;
+          const r = rec as Record<string, unknown>;
+          const sid =
+            (typeof r.studentUserId === "string" && r.studentUserId.trim()) ||
+            (typeof r.studentId === "string" && r.studentId.trim()) ||
+            "";
+          const st = typeof r.status === "string" ? (r.status.trim() as AttendanceStatus) : null;
+          if (sid && st && validStatuses.has(st)) {
+            nextPatch[sid] = st;
+          }
+        }
+      } else if (typeof draft.studentId === "string" && typeof draft.status === "string") {
+        const st = draft.status.trim() as AttendanceStatus;
+        if (draft.studentId.trim() && validStatuses.has(st)) {
+          nextPatch[draft.studentId.trim()] = st;
+        }
+      }
+      if (Object.keys(nextPatch).length > 0) {
+        pendingAttendanceDraftRef.current = {
+          date: targetDate ? formatDateOnly(targetDate) : undefined,
+          records: nextPatch,
+        };
+        setAttendanceDraft((prev) => ({ ...prev, ...nextPatch }));
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+      return;
+    }
+    if (pendingAgentPrefill.formKey === "leave_review") {
+      consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
+      if (!isSubstituteClass) {
+        setActiveSubTab("leaves");
+        const leaveId =
+          (typeof draft.leaveRequestId === "string" && draft.leaveRequestId.trim()) ||
+          (typeof draft.requestId === "string" && draft.requestId.trim()) ||
+          "";
+        if (leaveId) {
+          setSelectedLeaveIds([leaveId]);
+        }
+      }
+      onClearPendingPrefill?.(pendingAgentPrefill.nonce);
+    }
+  }, [isSubstituteClass, onClearPendingPrefill, pendingAgentPrefill]);
 
-  // Handle ⌘K deep action triggers
+  // 消费课表/考勤/请假深链定位
+  useEffect(() => {
+    if (!pendingEntityFocus || consumedFocusNonceRef.current === pendingEntityFocus.nonce) {
+      return;
+    }
+    consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    if (pendingEntityFocus.subtab === "attendance") {
+      setActiveSubTab("attendance");
+    } else if (pendingEntityFocus.subtab === "leaves" && !isSubstituteClass) {
+      setActiveSubTab("leaves");
+    } else if (pendingEntityFocus.subtab === "timetable") {
+      setActiveSubTab("timetable");
+    }
+    onClearEntityFocus?.(pendingEntityFocus.nonce);
+  }, [isSubstituteClass, onClearEntityFocus, pendingEntityFocus]);
+
+  useAgentWorkspaceRefresh(
+    ["attendance", "leaves"],
+    () => {
+      if (activeClass?.id) {
+        void loadAll(activeClass.id, attendanceDate, isSubstituteClass);
+      }
+    },
+    { enabled: Boolean(activeClass?.id) },
+  );
+
+  // Handle ⌘K & substitute guard deep action triggers
   useEffect(() => {
     if (!initialAction) return;
     if (initialAction === "open-slot") {
-      setActiveSubTab("timetable");
-      setSlotSheetOpen(true);
+      if (!isSubstituteClass) {
+        setActiveSubTab("timetable");
+        toast.info("请点击周课表空白格原位快排，或点击已有节次进行编辑与调代课");
+      }
     } else if (initialAction === "view-leaves") {
-      setActiveSubTab("leaves");
+      if (!isSubstituteClass) {
+        setActiveSubTab("leaves");
+      }
+    } else if (initialAction === "open-attendance") {
+      setActiveSubTab("attendance");
+    } else if (initialAction === "open-handover") {
+      setActiveSubTab("timetable");
+      setPendingAutoOpenTodayHandover(true);
     }
     onClearInitialAction?.();
-  }, [initialAction, onClearInitialAction]);
+  }, [initialAction, isSubstituteClass, onClearInitialAction]);
+
+  // Auto-open today's substitute handover pack when requested from guard panel or ⌘K
+  useEffect(() => {
+    if (!pendingAutoOpenTodayHandover || overrides.length === 0) return;
+    const todayStr = formatDateOnly();
+    const matched =
+      overrides.find((ov) => ov.overrideType === "substitute" && ov.overrideDate === todayStr) ??
+      overrides.find((ov) => ov.overrideType === "substitute");
+    if (matched) {
+      setHandoverOverrideId(matched.id);
+      setHandoverSheetOpen(true);
+    } else {
+      toast.info("当前班级今日暂无关联的教学交接包记录");
+    }
+    setPendingAutoOpenTodayHandover(false);
+  }, [overrides, pendingAutoOpenTodayHandover]);
 
   // Handle notification deep-link directly opening a substitute handover pack drawer
   useEffect(() => {
@@ -1269,7 +1414,7 @@ export function TeacherAttendanceTimetableView({
   );
 
   const handleSaveSlot = useCallback(
-    async (overrideParams?: {
+    async (overrideParams: {
       dayOfWeek: DayOfWeek;
       periodLabel: string;
       subject: string;
@@ -1277,13 +1422,13 @@ export function TeacherAttendanceTimetableView({
       note: string;
     }): Promise<boolean> => {
       if (!activeClass || !guardWrite("保存课表排课")) return false;
-      const targetDay = overrideParams?.dayOfWeek ?? slotDay;
-      const rawTargetPeriod = overrideParams?.periodLabel ?? slotPeriod;
+      const targetDay = overrideParams.dayOfWeek;
+      const rawTargetPeriod = overrideParams.periodLabel;
       const normalizedTarget = normalizeTimetablePeriod(rawTargetPeriod);
       const targetPeriod = normalizedTarget.label || rawTargetPeriod;
-      const targetSubject = (overrideParams?.subject ?? slotSubject).trim() || "数学";
-      const targetRoom = (overrideParams?.room ?? slotRoom).trim() || "本班教室";
-      const targetNote = (overrideParams?.note ?? slotNote).trim();
+      const targetSubject = overrideParams.subject.trim() || "数学";
+      const targetRoom = overrideParams.room.trim() || "本班教室";
+      const targetNote = overrideParams.note.trim();
       const periodSpec =
         displayPeriods.find((p) => p.key === normalizedTarget.key) ??
         PERIODS.find((p) => normalizeTimetablePeriod(p.label).key === normalizedTarget.key) ??
@@ -1301,9 +1446,6 @@ export function TeacherAttendanceTimetableView({
           note: targetNote,
         });
         toast.success(`已排入 ${WEEKDAY_LABEL_MAP[targetDay]} ${targetPeriod}《${targetSubject}》`);
-        if (!overrideParams) {
-          setSlotNote("");
-        }
         await loadAll(activeClass.id, attendanceDate);
         return true;
       } catch (err) {
@@ -1311,18 +1453,7 @@ export function TeacherAttendanceTimetableView({
         return false;
       }
     },
-    [
-      activeClass,
-      attendanceDate,
-      displayPeriods,
-      guardWrite,
-      loadAll,
-      slotDay,
-      slotNote,
-      slotPeriod,
-      slotRoom,
-      slotSubject,
-    ],
+    [activeClass, attendanceDate, displayPeriods, guardWrite, loadAll],
   );
 
   const handleUpdateSlot = useCallback(
@@ -1364,7 +1495,6 @@ export function TeacherAttendanceTimetableView({
         await deleteTimetableSlot(slotId);
         setSlots((prev) => prev.filter((s) => s.id !== slotId));
         setActivePopover((prev) => (prev?.kind === "slot" && prev.slot.id === slotId ? null : prev));
-        setOverrideTargetSlotId((prev) => (prev === slotId ? "" : prev));
         toast.success("已移除该课表节次");
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "删除失败");
@@ -1375,8 +1505,8 @@ export function TeacherAttendanceTimetableView({
 
   const handleCreateOverride = useCallback(
     async (
-      explicitSlotId?: string,
-      explicitPayload?: {
+      explicitSlotId: string,
+      explicitPayload: {
         overrideDate: string;
         overrideType: TimetableOverrideType;
         subject: string;
@@ -1388,19 +1518,19 @@ export function TeacherAttendanceTimetableView({
       },
     ): Promise<boolean> => {
       if (!activeClass || !guardWrite("登记调代课或停课")) return false;
-      const targetSlot = resolveOverrideTargetSlot(slots, explicitSlotId ?? overrideTargetSlotId);
+      const targetSlot = resolveOverrideTargetSlot(slots, explicitSlotId);
       if (!targetSlot) {
-        toast.error("请先点击课表节次或选择要调代课的目标节次");
+        toast.error("请先点击课表节次再发起调代课");
         return false;
       }
-      const nextDate = explicitPayload?.overrideDate ?? overrideDate;
-      const nextType = explicitPayload?.overrideType ?? overrideType;
-      const nextSubject = (explicitPayload?.subject ?? overrideSubject).trim() || targetSlot.subject;
-      const nextRoom = (explicitPayload?.room ?? overrideRoom).trim() || targetSlot.room;
-      const nextReason = (explicitPayload?.reason ?? overrideReason).trim() || "教研活动临时调课";
-      const nextTeacherId = (explicitPayload?.teacherUserId ?? overrideTeacherUserId).trim();
-      const nextLessonPlanId = (explicitPayload?.lessonPlanId ?? overrideLessonPlanId).trim();
-      const nextHandoverNote = (explicitPayload?.handoverNote ?? overrideHandoverNote).trim();
+      const nextDate = explicitPayload.overrideDate;
+      const nextType = explicitPayload.overrideType;
+      const nextSubject = explicitPayload.subject.trim() || targetSlot.subject;
+      const nextRoom = explicitPayload.room.trim() || targetSlot.room;
+      const nextReason = explicitPayload.reason.trim() || "教研活动临时调课";
+      const nextTeacherId = (explicitPayload.teacherUserId ?? "").trim();
+      const nextLessonPlanId = (explicitPayload.lessonPlanId ?? "").trim();
+      const nextHandoverNote = (explicitPayload.handoverNote ?? "").trim();
       try {
         await createTimetableOverride(activeClass.id, {
           baseSlotId: targetSlot.id,
@@ -1419,12 +1549,6 @@ export function TeacherAttendanceTimetableView({
         toast.success(
           `已为 ${WEEKDAY_LABEL_MAP[targetSlot.dayOfWeek]} ${targetSlot.periodLabel}《${targetSlot.subject}》登记调代课`,
         );
-        if (!explicitPayload) {
-          setOverrideReason("");
-          setOverrideTeacherUserId("");
-          setOverrideLessonPlanId("");
-          setOverrideHandoverNote("");
-        }
         await loadAll(activeClass.id, attendanceDate);
         return true;
       } catch (err) {
@@ -1432,22 +1556,7 @@ export function TeacherAttendanceTimetableView({
         return false;
       }
     },
-    [
-      activeClass,
-      attendanceDate,
-      guardWrite,
-      loadAll,
-      overrideDate,
-      overrideHandoverNote,
-      overrideLessonPlanId,
-      overrideReason,
-      overrideRoom,
-      overrideSubject,
-      overrideTargetSlotId,
-      overrideTeacherUserId,
-      overrideType,
-      slots,
-    ],
+    [activeClass, attendanceDate, guardWrite, loadAll, slots],
   );
 
   const handleClosePopover = useCallback(() => {
@@ -1681,6 +1790,12 @@ export function TeacherAttendanceTimetableView({
       toast.error("暂不支持旧版 .xls 二进制格式，请先另存为 .xlsx 或 .csv 后上传");
       return;
     }
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      toast.error(
+        `导入文件超过 ${Math.round(MAX_IMPORT_FILE_BYTES / (1024 * 1024))} MB 上限，请拆分或精简后上传`,
+      );
+      return;
+    }
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
       if (file.name.toLowerCase().endsWith(".xlsx")) {
@@ -1766,16 +1881,11 @@ export function TeacherAttendanceTimetableView({
     return map;
   }, [overrides]);
 
-  const selectedSheetOverrideSlot = useMemo(
-    () => resolveOverrideTargetSlot(slots, overrideTargetSlotId),
-    [slots, overrideTargetSlotId],
-  );
-
-  // Load school teachers & class lesson plans when override sheet or slot popover opens
+  // Load school teachers & class lesson plans when slot popover opens
   const schoolTeachersLoadedRef = useRef(false);
   useEffect(() => {
     if (isSubstituteClass) return;
-    const needMeta = slotSheetOpen || activePopover?.kind === "slot";
+    const needMeta = activePopover?.kind === "slot";
     if (!needMeta || !activeClass?.id) return;
     let cancelled = false;
     const fetchTeachersPromise = schoolTeachersLoadedRef.current
@@ -1796,96 +1906,16 @@ export function TeacherAttendanceTimetableView({
     return () => {
       cancelled = true;
     };
-  }, [activeClass?.id, activePopover?.kind, isSubstituteClass, slotSheetOpen]);
-
-  // Fetch smart ranked available teachers for Sheet substitute override
-  useEffect(() => {
-    if (
-      !slotSheetOpen ||
-      overrideType !== "substitute" ||
-      !selectedSheetOverrideSlot ||
-      !overrideDate
-    ) {
-      return;
-    }
-    let cancelled = false;
-    setLoadingSheetAvailableTeachers(true);
-    void fetchAvailableTeachers({
-      date: overrideDate,
-      startTime: selectedSheetOverrideSlot.startTime,
-      endTime: selectedSheetOverrideSlot.endTime,
-      subject: overrideSubject || selectedSheetOverrideSlot.subject,
-      baseSlotId: selectedSheetOverrideSlot.id,
-      classId: activeClass?.id,
-    })
-      .then((res) => {
-        if (!cancelled) {
-          setSheetAvailableTeachers(res.teachers ?? []);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setSheetAvailableTeachers([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoadingSheetAvailableTeachers(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    activeClass?.id,
-    overrideDate,
-    overrideSubject,
-    overrideType,
-    selectedSheetOverrideSlot,
-    slotSheetOpen,
-  ]);
+  }, [activeClass?.id, activePopover?.kind, isSubstituteClass]);
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          {isSubstituteClass ? (
-            <Badge variant="secondary" data-testid="substitute-class-badge">
-              临时授信代课班 · 仅今日课表/点名/课堂表扬与交接包权限
-            </Badge>
-          ) : null}
-        </div>
-        {!isSubstituteClass ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="timetable-open-import-btn"
-              onClick={openTimetableImportDialog}
-            >
-              <Upload className="size-4" />
-              <span>批量导入课表</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              data-testid="timetable-open-sheet-btn"
-              onClick={() => setSlotSheetOpen(true)}
-            >
-              <Plus className="size-4" />
-              <span>排课与调代课</span>
-            </Button>
-          </div>
-        ) : null}
-      </div>
-
       <Tabs
         value={activeSubTab}
         onValueChange={(v) => setActiveSubTab(v as "timetable" | "attendance" | "leaves")}
         className="w-full"
       >
-        <TabsList className="w-full flex-wrap sm:w-auto">
+        <TabsList layout="wrap" className="w-full sm:w-auto">
           <TabsTrigger value="timetable" className="gap-1.5" data-testid="timetable-tab-grid">
             <CalendarDays className="size-4" />
             <span>五日周课表方格纸</span>
@@ -1912,10 +1942,38 @@ export function TeacherAttendanceTimetableView({
                   点击空白格原位快排，点击已有节次可直接编辑或发起定向调代课
                 </p>
               </div>
-              {overrides.length > 0 ? (
-                <Badge variant="secondary">本周调代课记录 {overrides.length} 条</Badge>
-              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                {overrides.length > 0 ? (
+                  <Badge variant="secondary">本周调代课记录 {overrides.length} 条</Badge>
+                ) : null}
+                {!isSubstituteClass ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="timetable-open-import-btn"
+                    onClick={openTimetableImportDialog}
+                  >
+                    <Upload className="size-4" />
+                    <span>批量导入课表</span>
+                  </Button>
+                ) : null}
+              </div>
             </div>
+            {slots.length === 0 && !isSubstituteClass ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="timetable-empty-guide"
+                data-testid="timetable-empty-inline-guide"
+                className="mb-4 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs text-ink-soft"
+              >
+                <span>
+                  当前班级尚未排课：直接点击下方网格中的任意空白格即可原位快排，或点击右上角「批量导入课表」一键导入全周课表。
+                </span>
+              </Paper>
+            ) : null}
 
             <ScrollCueContainer
               direction="horizontal"
@@ -2354,212 +2412,6 @@ export function TeacherAttendanceTimetableView({
           </Paper>
         </TabsContent>
       </Tabs>
-
-      {/* 排课与调代课编辑 Sheet（显式选择目标节次，禁止默认回退首节） */}
-      <Sheet open={slotSheetOpen} onOpenChange={setSlotSheetOpen}>
-        <SheetContent side="right" className="flex w-full flex-col sm:max-w-md">
-          <SheetHeader>
-            <SheetTitle>排课与调代课管理</SheetTitle>
-            <SheetDescription>新增常规周课表节次，或为指定节次加盖调代课/停课印章。</SheetDescription>
-          </SheetHeader>
-
-          <ScrollCueContainer direction="vertical" className="mt-5 flex-1 min-h-0" viewportClassName="h-full space-y-5">
-            <Paper stock="slip" seed="add-slot-form" className="space-y-3 p-4">
-              <p className="font-hand text-sm font-bold text-ink">新增常规课表节次</p>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <Label className="text-xs">星期</Label>
-                  <Select value={slotDay} onValueChange={(v) => setSlotDay(v as DayOfWeek)}>
-                    <SelectTrigger className="mt-1">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {WEEKDAYS.map((d) => (
-                        <SelectItem key={d.key} value={d.key}>
-                          {d.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div>
-                  <Label className="text-xs">节次</Label>
-                  <Select value={slotPeriod} onValueChange={setSlotPeriod}>
-                    <SelectTrigger className="mt-1">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {PERIODS.map((p) => (
-                        <SelectItem key={p.label} value={p.label}>
-                          {p.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <Label className="text-xs">学科</Label>
-                  <Input
-                    value={slotSubject}
-                    onChange={(e) => setSlotSubject(e.target.value)}
-                    className="mt-1"
-                  />
-                </div>
-                <div>
-                  <Label className="text-xs">教室</Label>
-                  <Input
-                    value={slotRoom}
-                    onChange={(e) => setSlotRoom(e.target.value)}
-                    className="mt-1"
-                  />
-                </div>
-              </div>
-              <Input
-                value={slotNote}
-                onChange={(e) => setSlotNote(e.target.value)}
-                placeholder="备注（如：实验课 / 公开课）"
-              />
-              <Button type="button" size="sm" className="w-full" onClick={() => void handleSaveSlot()}>
-                保存课表节次
-              </Button>
-            </Paper>
-
-            <Separator />
-
-            <Paper stock="slip" seed="add-override-form" className="space-y-3 p-4">
-              <p className="font-hand text-sm font-bold text-ink">临时调代课 / 停课登记</p>
-              <div>
-                <Label className="text-xs">目标节次（必选）</Label>
-                <Select
-                  value={overrideTargetSlotId}
-                  onValueChange={(val) => {
-                    setOverrideTargetSlotId(val);
-                    const matched = slots.find((s) => s.id === val);
-                    if (matched) {
-                      setOverrideSubject(matched.subject);
-                      setOverrideRoom(matched.room || "本班教室");
-                    }
-                  }}
-                >
-                  <SelectTrigger className="mt-1" data-testid="override-target-slot-select">
-                    <SelectValue placeholder="请选择要调代课的课表节次..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {slots.length === 0 ? (
-                      <SelectItem value="__none__" disabled>
-                        暂无常规课表节次
-                      </SelectItem>
-                    ) : (
-                      slots.map((s) => (
-                        <SelectItem key={s.id} value={s.id}>
-                          {WEEKDAY_LABEL_MAP[s.dayOfWeek]} {s.periodLabel} · {s.subject}（
-                          {s.room || "本班教室"}）
-                        </SelectItem>
-                      ))
-                    )}
-                  </SelectContent>
-                </Select>
-                {selectedSheetOverrideSlot ? (
-                  <p className="mt-1 text-xs text-ink-muted">
-                    已绑定：{WEEKDAY_LABEL_MAP[selectedSheetOverrideSlot.dayOfWeek]}{" "}
-                    {selectedSheetOverrideSlot.periodLabel}（{selectedSheetOverrideSlot.startTime}-
-                    {selectedSheetOverrideSlot.endTime}）
-                  </p>
-                ) : null}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <Label className="text-xs">日期</Label>
-                  <Input
-                    type="date"
-                    value={overrideDate}
-                    onChange={(e) => setOverrideDate(e.target.value)}
-                    className="mt-1"
-                  />
-                </div>
-                <div>
-                  <Label className="text-xs">类型</Label>
-                  <Select
-                    value={overrideType}
-                    onValueChange={(v) => setOverrideType(v as TimetableOverrideType)}
-                  >
-                    <SelectTrigger className="mt-1">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="substitute">代课</SelectItem>
-                      <SelectItem value="reschedule">调课</SelectItem>
-                      <SelectItem value="cancelled">停课</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-              {overrideType === "substitute" ? (
-                <div className="space-y-2.5">
-                  <AvailableTeacherSelector
-                    value={overrideTeacherUserId}
-                    onChange={setOverrideTeacherUserId}
-                    availableTeachers={sheetAvailableTeachers}
-                    fallbackTeachers={schoolTeachers}
-                    loading={loadingSheetAvailableTeachers}
-                    subjectLabel={overrideSubject || selectedSheetOverrideSlot?.subject}
-                    testId="sheet-substitute-teacher-select"
-                  />
-                  <div>
-                    <Label className="text-xs">关联本节教案（选填）</Label>
-                    <Select
-                      value={overrideLessonPlanId || "__auto__"}
-                      onValueChange={(v) => setOverrideLessonPlanId(v === "__auto__" ? "" : v)}
-                    >
-                      <SelectTrigger
-                        className="mt-1"
-                        data-testid="sheet-substitute-lesson-plan-select"
-                      >
-                        <SelectValue placeholder="不指定则自动匹配最新教案" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__auto__">不指定（自动匹配本班同科最新教案）</SelectItem>
-                        {lessonPlans.map((lp) => (
-                          <SelectItem key={lp.id} value={lp.id}>
-                            {lp.topic}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div>
-                    <Label className="text-xs">原任教师交接叮嘱（选填）</Label>
-                    <Textarea
-                      rows={2}
-                      value={overrideHandoverNote}
-                      onChange={(e) => setOverrideHandoverNote(e.target.value)}
-                      placeholder="例如：本节请重点讲解二次函数图像平移例题 3-5，课前收齐昨天练习册。"
-                      className="mt-1 text-xs"
-                      data-testid="sheet-substitute-handover-note"
-                    />
-                  </div>
-                </div>
-              ) : null}
-              <Input
-                value={overrideReason}
-                onChange={(e) => setOverrideReason(e.target.value)}
-                placeholder="原因说明（如：全区教研会）"
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="w-full"
-                onClick={() => void handleCreateOverride()}
-              >
-                登记调代课印章
-              </Button>
-            </Paper>
-          </ScrollCueContainer>
-        </SheetContent>
-      </Sheet>
 
       {/* 二维矩阵 / 长表批量导入课表弹窗（强制显式选班 + 超 10 节外推核对 + 学科任课教师映射） */}
       <Dialog open={importDialogOpen} onOpenChange={setImportDialogOpen}>

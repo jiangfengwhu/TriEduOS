@@ -5,6 +5,7 @@ import {
   BookOpenCheck,
   CalendarHeart,
   RefreshCw,
+  Settings2,
   ShieldCheck,
   UserPlus,
   Users,
@@ -42,10 +43,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { ParentOverviewView } from "@/features/parent/ParentOverviewView";
 import {
   handleParentAgentCardAction,
   LinkChildDialog,
+  ManageChildRelationshipDialog,
   normalizeParentTab,
   PARENT_COLD_START_QUICK_PROMPTS,
   ParentUnlinkedGuide,
@@ -157,6 +161,10 @@ export interface ParentWorkbenchProps {
   } | null;
   onClearNotificationFocus?: () => void;
   onRefreshBadges?: () => void;
+  pendingAgentPrefill?: PendingAgentPrefill | null;
+  onClearPendingPrefill?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
 }
 
 export function ParentWorkbench({
@@ -168,6 +176,10 @@ export function ParentWorkbench({
   notificationFocus,
   onClearNotificationFocus,
   onRefreshBadges,
+  pendingAgentPrefill,
+  onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: ParentWorkbenchProps) {
   const childrenList = useMemo<LinkedChildSummary[]>(() => {
     if (workspace?.linkedChildren && workspace.linkedChildren.length > 0) {
@@ -196,6 +208,10 @@ export function ParentWorkbench({
     childrenList[0]?.studentId ?? "",
   );
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const [manageChildTarget, setManageChildTarget] = useState<LinkedChildSummary | null>(null);
+  const [ackedNoticeIdsByChild, setAckedNoticeIdsByChild] = useState<
+    Record<string, Record<string, boolean>>
+  >({});
   const [unreadByChild, setUnreadByChild] = useState<Record<string, number>>({});
   const [dataStudentId, setDataStudentId] = useState<string>("");
   const [loadingSlices, setLoadingSlices] = useState<SliceLoadingState>(INITIAL_SLICE_LOADING);
@@ -553,6 +569,72 @@ export function ParentWorkbench({
     }
   }, [childrenList, focusedChildStudentId, handleSelectChild]);
 
+  // 来自 Agent 预填或实体聚焦的子女上下文校验与切换（绝不切向未关联子女）
+  useEffect(() => {
+    if (!pendingAgentPrefill && !pendingEntityFocus) return;
+    const rawDraftStudentId =
+      typeof pendingAgentPrefill?.draftParams?.studentId === "string"
+        ? pendingAgentPrefill.draftParams.studentId
+        : typeof pendingAgentPrefill?.draftParams?.childStudentId === "string"
+          ? pendingAgentPrefill.draftParams.childStudentId
+          : undefined;
+    const targetChildId = (
+      pendingEntityFocus?.childStudentId ||
+      pendingEntityFocus?.studentId ||
+      pendingAgentPrefill?.studentId ||
+      rawDraftStudentId ||
+      ""
+    ).trim();
+
+    if (targetChildId) {
+      if (childrenList.some((c) => c.studentId === targetChildId)) {
+        if (selectedChildId !== targetChildId) {
+          handleSelectChild(targetChildId);
+        }
+      }
+      return;
+    }
+
+    if (isAllChildrenView && childrenList[0]?.studentId) {
+      handleSelectChild(childrenList[0].studentId);
+    }
+  }, [
+    childrenList,
+    handleSelectChild,
+    isAllChildrenView,
+    pendingAgentPrefill,
+    pendingEntityFocus,
+    selectedChildId,
+  ]);
+
+  // 订阅 Agent 域级刷新事件，仅按变更域静默刷新当前子女受影响的切片
+  useAgentWorkspaceRefresh(
+    ["attendance", "leaves", "announcements", "assignments", "messages", "notifications"],
+    (detail) => {
+      const domains = detail.domains;
+      if (activeStudentId) {
+        if (
+          domains.includes("attendance") ||
+          domains.includes("announcements") ||
+          domains.includes("assignments") ||
+          domains.includes("leaves")
+        ) {
+          void loadHub(activeStudentId, { background: true });
+        }
+        if (domains.includes("leaves")) {
+          void loadLeaveRequests(activeStudentId, { background: true });
+        }
+        if (domains.includes("messages")) {
+          void loadThreads(activeStudentId, { background: true });
+        }
+      }
+      if (domains.includes("messages") || domains.includes("notifications")) {
+        void loadUnreadSummary();
+        onRefreshBadges?.();
+      }
+    },
+  );
+
   const handleReportsChanged = useCallback(
     (nextReports: ParentWeeklyReportWithChecklist[]) => {
       if (activeStudentId && activeStudentIdRef.current === activeStudentId) {
@@ -614,6 +696,35 @@ export function ParentWorkbench({
     }
     onRefreshWorkspace?.();
   }, [activeStudentId, ensureTabSlicesLoaded, onRefreshWorkspace, safeTab]);
+
+  const activeSharedAckedNoticeIds = useMemo(
+    () => (activeStudentId ? ackedNoticeIdsByChild[activeStudentId] ?? {} : {}),
+    [ackedNoticeIdsByChild, activeStudentId],
+  );
+
+  const handleMarkAckedNoticeIds = useCallback(
+    (ids: string[]) => {
+      if (!activeStudentId || ids.length === 0) return;
+      setAckedNoticeIdsByChild((prev) => {
+        const current = prev[activeStudentId] ?? {};
+        const nextChildMap = { ...current };
+        for (const id of ids) nextChildMap[id] = true;
+        return { ...prev, [activeStudentId]: nextChildMap };
+      });
+    },
+    [activeStudentId],
+  );
+
+  const handleChildUnlinked = useCallback(
+    (unlinkedStudentId: string) => {
+      const remaining = childrenList.filter((c) => c.studentId !== unlinkedStudentId);
+      setSelectedChildId(remaining[0]?.studentId ?? "");
+      setManageChildTarget(null);
+      loadedSlicesRef.current.clear();
+      onRefreshWorkspace?.();
+    },
+    [childrenList, onRefreshWorkspace],
+  );
 
   const isActiveTabLoading = useMemo(() => {
     if (safeTab === "weekly-report") {
@@ -805,17 +916,32 @@ export function ParentWorkbench({
                 </ScrollCueContainer>
               </div>
 
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="shrink-0 whitespace-nowrap"
-                data-testid="parent-link-child-button"
-                onClick={() => setLinkDialogOpen(true)}
-              >
-                <UserPlus className="size-4" />
-                <span>关联孩子</span>
-              </Button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {activeChild ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
+                    data-testid="parent-manage-child-button"
+                    onClick={() => setManageChildTarget(activeChild)}
+                  >
+                    <Settings2 className="size-3.5" />
+                    <span>管理关系</span>
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0 whitespace-nowrap"
+                  data-testid="parent-link-child-button"
+                  onClick={() => setLinkDialogOpen(true)}
+                >
+                  <UserPlus className="size-4" />
+                  <span>关联孩子</span>
+                </Button>
+              </div>
             </Paper>
           ) : activeChild ? (
             <div
@@ -844,17 +970,30 @@ export function ParentWorkbench({
                 ) : null}
               </div>
 
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-xs text-ink-muted hover:text-ink"
-                data-testid="parent-link-child-button"
-                onClick={() => setLinkDialogOpen(true)}
-              >
-                <UserPlus className="size-3.5" />
-                <span>关联孩子</span>
-              </Button>
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-ink-muted hover:text-ink"
+                  data-testid="parent-manage-child-button"
+                  onClick={() => setManageChildTarget(activeChild)}
+                >
+                  <Settings2 className="size-3.5" />
+                  <span>管理关系</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs text-ink-muted hover:text-ink"
+                  data-testid="parent-link-child-button"
+                  onClick={() => setLinkDialogOpen(true)}
+                >
+                  <UserPlus className="size-3.5" />
+                  <span>关联孩子</span>
+                </Button>
+              </div>
             </div>
           ) : null}
 
@@ -1040,8 +1179,14 @@ export function ParentWorkbench({
                         leaveRequestsLoading={loadingSlices.leaveRequests}
                         onLeaveRequestsChanged={handleLeaveRequestsChanged}
                         onRefreshChildHub={handleRefreshHub}
+                        sharedAckedNoticeIds={activeSharedAckedNoticeIds}
+                        onMarkAckedNoticeIds={handleMarkAckedNoticeIds}
                         notificationFocus={notificationFocus}
                         onClearNotificationFocus={onClearNotificationFocus}
+                        pendingAgentPrefill={pendingAgentPrefill}
+                        onClearPendingPrefill={onClearPendingPrefill}
+                        pendingEntityFocus={pendingEntityFocus}
+                        onClearEntityFocus={onClearEntityFocus}
                       />
                     </div>
                   ) : safeTab === "textbooks" ? (
@@ -1050,6 +1195,8 @@ export function ParentWorkbench({
                       activeChild={activeChild}
                       notificationFocus={notificationFocus}
                       onClearNotificationFocus={onClearNotificationFocus}
+                      pendingEntityFocus={pendingEntityFocus}
+                      onClearEntityFocus={onClearEntityFocus}
                     />
                   ) : safeTab === "messages" ? (
                     <div className="flex flex-col gap-4">
@@ -1083,6 +1230,10 @@ export function ParentWorkbench({
                         currentUserId={workspace?.currentUser.id ?? ""}
                         teachers={scopedTeachers}
                         onRefreshThreads={handleRefreshThreads}
+                        pendingAgentPrefill={pendingAgentPrefill}
+                        onClearPendingPrefill={onClearPendingPrefill}
+                        pendingEntityFocus={pendingEntityFocus}
+                        onClearEntityFocus={onClearEntityFocus}
                       />
                     </div>
                   ) : (
@@ -1095,6 +1246,8 @@ export function ParentWorkbench({
                       onRetryHub={handleRetryHub}
                       onNavigateTab={handleNavigateTab}
                       onRefreshChildHub={handleRefreshHub}
+                      sharedAckedNoticeIds={activeSharedAckedNoticeIds}
+                      onMarkAckedNoticeIds={handleMarkAckedNoticeIds}
                       notificationFocus={notificationFocus}
                       onClearNotificationFocus={onClearNotificationFocus}
                     />
@@ -1111,6 +1264,17 @@ export function ParentWorkbench({
         open={linkDialogOpen}
         onOpenChange={setLinkDialogOpen}
         onLinked={handleRefreshAll}
+      />
+
+      {/* 管理亲子关系与解绑弹窗 */}
+      <ManageChildRelationshipDialog
+        open={Boolean(manageChildTarget)}
+        onOpenChange={(open) => {
+          if (!open) setManageChildTarget(null);
+        }}
+        child={manageChildTarget}
+        onUpdated={handleRefreshAll}
+        onUnlinked={handleChildUnlinked}
       />
     </div>
   );

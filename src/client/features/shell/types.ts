@@ -4,6 +4,8 @@ export interface ShellNavItem {
   id: string;
   label: string;
   badge?: number;
+  statusTag?: string;
+  statusTone?: "readonly" | "restricted";
   icon: ReactNode;
   group?: "primary" | "admin";
   matchTabs?: string[];

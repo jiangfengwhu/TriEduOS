@@ -378,6 +378,7 @@ describe("Wave 56D: Looseleaf 教师端定时工作流面板与跨页预填路�
     ).toEqual({
       tab: "gradebook",
       classId: "cls_mid_8a",
+      gradebookAction: "open-weights",
       formKey: "gradebook_weights",
     });
 

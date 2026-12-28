@@ -99,12 +99,19 @@ function formatDateTime(iso?: string): string {
   });
 }
 
-export function AccountSecurityDialog({
-  open,
-  onOpenChange,
+export interface AccountSecurityPanelProps {
+  active: boolean;
+  user: AuthUser;
+  onClose?: () => void;
+  onLogout: () => void;
+}
+
+export function AccountSecurityPanel({
+  active,
   user,
+  onClose,
   onLogout,
-}: AccountSecurityDialogProps) {
+}: AccountSecurityPanelProps) {
   const { t } = useI18n();
   const isSandbox = useIsSandbox();
   const [activeTab, setActiveTab] = useState<"devices" | "password">("devices");
@@ -155,9 +162,9 @@ export function AccountSecurityDialog({
   }, [isSandbox, t, user.isDemo]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!active) return;
     void loadSecurityData();
-  }, [open, loadSecurityData]);
+  }, [active, loadSecurityData]);
 
   async function handleRevokeSingle(session: UserSessionSummary) {
     if (isReadOnly) return;
@@ -167,7 +174,7 @@ export function AccountSecurityDialog({
       setSessions((prev) => prev.filter((item) => item.id !== session.id));
       toast.success(`已下线设备「${session.deviceLabel || "未知设备"}」`);
       if (res.isCurrent) {
-        onOpenChange(false);
+        onClose?.();
         onLogout();
       }
     } catch (err) {
@@ -188,7 +195,7 @@ export function AccountSecurityDialog({
         toast.success("已注销其他所有设备的登录态");
       } else {
         toast.success("已注销全部设备，即将返回登录页");
-        onOpenChange(false);
+        onClose?.();
         onLogout();
       }
     } catch (err) {
@@ -296,21 +303,7 @@ export function AccountSecurityDialog({
   const otherSessionsCount = sessions.filter((s) => !s.isCurrent).length;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
-        data-testid="account-security-dialog"
-      >
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 font-hand text-xl">
-            <ShieldCheck className="size-5 text-green" />
-            <span>账号安全与登录设备</span>
-          </DialogTitle>
-          <DialogDescription>
-            管理当前账号的活跃登录设备、一键下线教室公用电脑，以及绑定第三方免登账号与修改密码。
-          </DialogDescription>
-        </DialogHeader>
-
+    <div className="space-y-4" data-testid="account-security-panel">
         {isReadOnly ? (
           <Alert data-testid="account-security-readonly-alert">
             <ShieldAlert className="size-4" />
@@ -396,8 +389,8 @@ export function AccountSecurityDialog({
                               </Badge>
                               {session.isCurrent ? (
                                 <Badge
-                                  variant="default"
-                                  className="bg-green text-xs text-white"
+                                  variant="outline"
+                                  className="border-green/40 bg-sticky-green text-xs text-ink"
                                   data-testid="current-device-badge"
                                 >
                                   当前设备
@@ -682,13 +675,6 @@ export function AccountSecurityDialog({
           </TabsContent>
         </Tabs>
 
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-            关闭
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-
       <AlertDialog open={confirmRevokeAllOpen} onOpenChange={setConfirmRevokeAllOpen}>
         <AlertDialogContent tone="danger" data-testid="revoke-all-confirm-dialog">
           <AlertDialogHeader>
@@ -712,6 +698,43 @@ export function AccountSecurityDialog({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+    </div>
+  );
+}
+
+export function AccountSecurityDialog({
+  open,
+  onOpenChange,
+  user,
+  onLogout,
+}: AccountSecurityDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
+        data-testid="account-security-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 font-hand text-xl">
+            <ShieldCheck className="size-5 text-green" />
+            <span>账号安全与登录设备</span>
+          </DialogTitle>
+          <DialogDescription>
+            管理当前账号的活跃登录设备、一键下线教室公用电脑，以及绑定第三方免登账号与修改密码。
+          </DialogDescription>
+        </DialogHeader>
+        <AccountSecurityPanel
+          active={open}
+          user={user}
+          onClose={() => onOpenChange(false)}
+          onLogout={onLogout}
+        />
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            关闭
+          </Button>
+        </DialogFooter>
+      </DialogContent>
     </Dialog>
   );
 }

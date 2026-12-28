@@ -1,16 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   BookOpenCheck,
   CalendarClock,
   CalendarHeart,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  ClipboardCheck,
+  Pencil,
   Plus,
   Printer,
   RefreshCw,
+  Settings2,
   Share2,
   Sparkles,
   Trash2,
@@ -60,14 +59,6 @@ import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
-import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
-import { WorksheetBackfillDialog } from "@/features/shared/WorksheetBackfillDialog";
-import {
-  fetchParentChildMistakesApi,
-  mistakeItemToWorksheetSnapshot,
-  type PrintWorksheetBatchRecord,
-  type PrintWorksheetItemSnapshot,
-} from "@/lib/paper-scan-worksheet-api";
 import {
   formatWeeklyReportDraftShareText,
   parseParentWeeklyReportDraft,
@@ -75,6 +66,7 @@ import {
   type ParentWeeklyReportDraft,
 } from "@/features/agent/structuredDraftParsers";
 import { formatShortDay, useParentSandboxWriteGuard } from "./shared";
+import { ParentTermReportCardSection } from "./ParentTermReportCardSection";
 
 export interface ParentWeeklyReportViewProps {
   activeChild: LinkedChildSummary;
@@ -82,6 +74,7 @@ export interface ParentWeeklyReportViewProps {
   reportsError?: string | null;
   onRetryReports?: () => void;
   onReportsChanged?: (reports: ParentWeeklyReportWithChecklist[]) => void;
+  defaultAutoSettingsOpen?: boolean;
 }
 
 const GROWTH_CHART_CONFIG = {
@@ -213,6 +206,7 @@ export function ParentWeeklyReportView({
   reportsError,
   onRetryReports,
   onReportsChanged,
+  defaultAutoSettingsOpen = false,
 }: ParentWeeklyReportViewProps) {
   const { locale } = useI18n();
   const autoCopy = locale === "en" ? AUTO_REPORT_COPY.en : AUTO_REPORT_COPY["zh-CN"];
@@ -225,19 +219,40 @@ export function ParentWeeklyReportView({
   const [autoWorkflowRetryNonce, setAutoWorkflowRetryNonce] = useState(0);
   const [savingAutoMode, setSavingAutoMode] = useState(false);
   const [weeklyDraftNonce, setWeeklyDraftNonce] = useState(0);
-  const [childMistakeItems, setChildMistakeItems] = useState<PrintWorksheetItemSnapshot[]>([]);
-  const [loadingChildMistakes, setLoadingChildMistakes] = useState(false);
-  const [worksheetDialogOpen, setWorksheetDialogOpen] = useState(false);
-  const [backfillDialogOpen, setBackfillDialogOpen] = useState(false);
-  const [activeBackfillBatch, setActiveBackfillBatch] = useState<PrintWorksheetBatchRecord | null>(null);
-  const [mobileAutoExpanded, setMobileAutoExpanded] = useState(false);
+  const [autoSettingsOpen, setAutoSettingsOpen] = useState(defaultAutoSettingsOpen);
+  const autoSettingsRef = useRef<HTMLDivElement | null>(null);
+  const prevStudentIdRef = useRef(activeChild.studentId);
 
   useEffect(() => {
     setSelectedReportId(null);
     setChecklistOverrides({});
     setWeeklyDraftNonce(0);
-    setMobileAutoExpanded(false);
+    if (prevStudentIdRef.current !== activeChild.studentId) {
+      prevStudentIdRef.current = activeChild.studentId;
+      setAutoSettingsOpen(false);
+    }
   }, [activeChild.studentId]);
+
+  useEffect(() => {
+    if (!autoSettingsOpen || typeof document === "undefined") return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (autoSettingsRef.current && target && !autoSettingsRef.current.contains(target)) {
+        setAutoSettingsOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setAutoSettingsOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [autoSettingsOpen]);
 
   useEffect(() => {
     let active = true;
@@ -335,7 +350,7 @@ export function ParentWeeklyReportView({
             ? autoCopy.descSunday
             : autoCopy.descOff;
 
-  const mobileAutoShortStatus =
+  const autoShortStatus =
     autoWorkflowStatus === "loading"
       ? "读取中"
       : autoWorkflowStatus === "error"
@@ -346,19 +361,18 @@ export function ParentWeeklyReportView({
             ? "每周日 19:00"
             : "已关闭";
 
-  const mobileUtilityStrip = (
-    <Paper
-      stock="slip"
-      seed={`weekly-report-mobile-strip-${activeChild.studentId}`}
-      className="flex items-center justify-between gap-2 px-3 py-2 sm:hidden print:hidden"
-      data-testid="weekly-report-mobile-utility-strip"
-    >
-      <button
+  const autoSchedulePopover = (
+    <div ref={autoSettingsRef} className="relative inline-block print:hidden">
+      <Button
         type="button"
-        aria-expanded={mobileAutoExpanded}
-        data-testid="weekly-report-mobile-auto-toggle"
-        onClick={() => setMobileAutoExpanded((prev) => !prev)}
-        className="flex min-w-0 items-center gap-1.5 text-left text-xs font-medium text-ink"
+        size="sm"
+        variant="outline"
+        aria-expanded={autoSettingsOpen}
+        aria-haspopup="dialog"
+        data-testid="weekly-report-auto-settings-trigger"
+        data-auto-workflow-status={autoWorkflowStatus}
+        onClick={() => setAutoSettingsOpen((prev) => !prev)}
+        className="gap-1.5"
       >
         <span
           aria-hidden="true"
@@ -370,117 +384,95 @@ export function ParentWeeklyReportView({
                 : "bg-ink-muted/60"
           }`}
         />
-        <span className="truncate">
-          自动周报：{mobileAutoShortStatus} ·{" "}
-          <span className="font-bold text-marker underline underline-offset-2">
-            {mobileAutoExpanded ? "收起" : "设置"}
-          </span>
-        </span>
-        {mobileAutoExpanded ? (
-          <ChevronUp className="size-3.5 shrink-0 text-ink-muted" />
-        ) : (
-          <ChevronDown className="size-3.5 shrink-0 text-ink-muted" />
-        )}
-      </button>
-
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        disabled={loadingChildMistakes}
-        data-testid="weekly-report-mobile-worksheet-btn"
-        onClick={() => void handleOpenChildMistakeWorksheet()}
-        className="shrink-0 whitespace-nowrap"
-      >
-        <Printer className="size-3.5 text-marker" />
-        <span>错题巩固卷</span>
+        <Settings2 className="size-3.5 text-ink-muted" />
+        <span className="whitespace-nowrap">自动周报：{autoShortStatus}</span>
       </Button>
-    </Paper>
-  );
 
-  const autoScheduleBar = (
-    <Paper
-      stock="slip"
-      seed={`weekly-report-auto-bar-${activeChild.studentId}`}
-      className={`${
-        mobileAutoExpanded ? "flex" : "hidden sm:flex"
-      } flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between print:hidden`}
-      data-testid="weekly-report-auto-schedule-bar"
-      data-auto-workflow-status={autoWorkflowStatus}
-    >
-      <div className="min-w-0 space-y-1 sm:flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <CalendarClock className="size-4 shrink-0 text-green" />
-          <span className="font-hand text-sm font-bold text-ink">{autoCopy.title}</span>
-          <Badge
-            variant={
-              autoWorkflowStatus === "error"
-                ? "destructive"
-                : autoWorkflowStatus === "loading" || autoMode === "off"
-                  ? "outline"
-                  : "secondary"
-            }
-            className="text-xs"
-            data-testid="weekly-report-auto-status-badge"
-          >
-            {autoBadgeLabel}
-          </Badge>
-        </div>
-        <p className="text-xs leading-relaxed text-ink-soft">{autoDescription}</p>
-      </div>
+      {autoSettingsOpen ? (
+        <Paper
+          stock="slip"
+          seed={`weekly-report-auto-bar-${activeChild.studentId}`}
+          role="dialog"
+          aria-label={autoCopy.title}
+          className="absolute right-0 top-full z-30 mt-2 w-80 space-y-3 border border-line bg-paper p-4 shadow-md sm:w-96"
+          data-testid="weekly-report-auto-schedule-bar"
+          data-auto-workflow-status={autoWorkflowStatus}
+        >
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <CalendarClock className="size-4 shrink-0 text-green" />
+              <span className="font-hand text-sm font-bold text-ink">{autoCopy.title}</span>
+              <Badge
+                variant={
+                  autoWorkflowStatus === "error"
+                    ? "destructive"
+                    : autoWorkflowStatus === "loading" || autoMode === "off"
+                      ? "outline"
+                      : "secondary"
+                }
+                className="text-xs"
+                data-testid="weekly-report-auto-status-badge"
+              >
+                {autoBadgeLabel}
+              </Badge>
+            </div>
+            <p className="text-xs leading-relaxed text-ink-soft">{autoDescription}</p>
+          </div>
 
-      <div
-        className="flex flex-wrap items-center gap-1.5"
-        role="group"
-        aria-label={autoCopy.title}
-      >
-        {autoWorkflowStatus === "error" ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="weekly-report-auto-retry"
-            onClick={() => setAutoWorkflowRetryNonce((n) => n + 1)}
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label={autoCopy.title}
           >
-            <RefreshCw className="size-3.5" />
-            <span>{autoCopy.retry}</span>
-          </Button>
-        ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant={autoMode === "friday" ? "default" : "outline"}
-          disabled={isAutoControlsDisabled}
-          aria-pressed={autoMode === "friday"}
-          data-testid="weekly-report-auto-friday"
-          onClick={() => void handleSelectAutoMode("friday")}
-        >
-          {autoCopy.optionFriday}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant={autoMode === "sunday" ? "default" : "outline"}
-          disabled={isAutoControlsDisabled}
-          aria-pressed={autoMode === "sunday"}
-          data-testid="weekly-report-auto-sunday"
-          onClick={() => void handleSelectAutoMode("sunday")}
-        >
-          {autoCopy.optionSunday}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant={autoMode === "off" ? "default" : "outline"}
-          disabled={isAutoControlsDisabled}
-          aria-pressed={autoMode === "off"}
-          data-testid="weekly-report-auto-off"
-          onClick={() => void handleSelectAutoMode("off")}
-        >
-          {savingAutoMode ? autoCopy.saving : autoCopy.optionOff}
-        </Button>
-      </div>
-    </Paper>
+            {autoWorkflowStatus === "error" ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="weekly-report-auto-retry"
+                onClick={() => setAutoWorkflowRetryNonce((n) => n + 1)}
+              >
+                <RefreshCw className="size-3.5" />
+                <span>{autoCopy.retry}</span>
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="sm"
+              variant={autoMode === "friday" ? "default" : "outline"}
+              disabled={isAutoControlsDisabled}
+              aria-pressed={autoMode === "friday"}
+              data-testid="weekly-report-auto-friday"
+              onClick={() => void handleSelectAutoMode("friday")}
+            >
+              {autoCopy.optionFriday}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={autoMode === "sunday" ? "default" : "outline"}
+              disabled={isAutoControlsDisabled}
+              aria-pressed={autoMode === "sunday"}
+              data-testid="weekly-report-auto-sunday"
+              onClick={() => void handleSelectAutoMode("sunday")}
+            >
+              {autoCopy.optionSunday}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={autoMode === "off" ? "default" : "outline"}
+              disabled={isAutoControlsDisabled}
+              aria-pressed={autoMode === "off"}
+              data-testid="weekly-report-auto-off"
+              onClick={() => void handleSelectAutoMode("off")}
+            >
+              {savingAutoMode ? autoCopy.saving : autoCopy.optionOff}
+            </Button>
+          </div>
+        </Paper>
+      ) : null}
+    </div>
   );
 
   const activeReport = useMemo(() => {
@@ -602,91 +594,6 @@ export function ParentWeeklyReportView({
       window.print();
     }
   };
-
-  const handleOpenChildMistakeWorksheet = async () => {
-    setLoadingChildMistakes(true);
-    try {
-      const res = await fetchParentChildMistakesApi(activeChild.studentId, { limit: 30 });
-      const unmastered = (res.mistakes ?? []).filter((m) => m.masteryStatus !== "mastered");
-      const source = unmastered.length > 0 ? unmastered : res.mistakes ?? [];
-      setChildMistakeItems(source.map(mistakeItemToWorksheetSnapshot));
-      setWorksheetDialogOpen(true);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "加载孩子近期错题失败，请稍后重试");
-    } finally {
-      setLoadingChildMistakes(false);
-    }
-  };
-
-  const parentWorksheetCard = (
-    <Paper
-      stock="slip"
-      edge="cut"
-      tilt={false}
-      seed={`parent-worksheet-card-${activeChild.studentId}`}
-      className="order-last flex flex-wrap items-center justify-between gap-3 p-4 sm:order-none print:hidden"
-      data-testid="parent-mistake-worksheet-card"
-    >
-      <div className="space-y-1">
-        <p className="font-hand text-base font-bold text-ink">
-          纸面错题巩固卷 · 远离屏幕安心陪练
-        </p>
-        <p className="text-xs text-ink-muted">
-          一键打印 {activeChild.displayName} 近期未掌握错题，自动附带独立分页的家长核对答案解析页，练完后可快速登记掌握情况。
-        </p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          size="sm"
-          disabled={loadingChildMistakes}
-          data-testid="parent-print-mistakes-worksheet-btn"
-          onClick={() => void handleOpenChildMistakeWorksheet()}
-        >
-          <Printer className="size-4" />
-          <span>{loadingChildMistakes ? "正在整理错题..." : "打印本周错题巩固卷"}</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="parent-backfill-worksheet-btn"
-          onClick={() => setBackfillDialogOpen(true)}
-        >
-          <ClipboardCheck className="size-4 text-green" />
-          <span>登记纸面重做</span>
-        </Button>
-      </div>
-    </Paper>
-  );
-
-  const parentWorksheetDialogs = (
-    <>
-      <PrintableWorksheetDialog
-        open={worksheetDialogOpen}
-        onOpenChange={setWorksheetDialogOpen}
-        role="parent"
-        scopeType="parent_child_mistakes"
-        defaultTitle={`${activeChild.displayName?.trim() || "孩子"} · 本周错题巩固卷`}
-        subtitle="题目页与家长答案解析页自动严格分页，避免孩子做题时提前看到答案。"
-        studentUserId={activeChild.studentId}
-        studentName={activeChild.displayName?.trim() || "孩子"}
-        items={childMistakeItems}
-        onOpenBackfill={(batch) => {
-          setActiveBackfillBatch(batch);
-          setBackfillDialogOpen(true);
-        }}
-      />
-      <WorksheetBackfillDialog
-        open={backfillDialogOpen}
-        onOpenChange={setBackfillDialogOpen}
-        role="parent"
-        studentId={activeChild.studentId}
-        studentName={activeChild.displayName}
-        initialBatch={activeBackfillBatch}
-      />
-    </>
-  );
 
   const handleGenerateWeeklyDraft = async ({
     signal,
@@ -1011,9 +918,13 @@ export function ParentWeeklyReportView({
     return (
       <div className="flex flex-col gap-4 sm:gap-6" data-parent-view="weekly-report">
         {reportsErrorBanner}
-        {mobileUtilityStrip}
-        {autoScheduleBar}
-        {parentWorksheetCard}
+        <ParentTermReportCardSection
+          studentId={activeChild.studentId}
+          studentName={activeChild.displayName}
+        />
+        <div className="flex flex-wrap items-center justify-end gap-2 print:hidden">
+          {autoSchedulePopover}
+        </div>
         {weeklyReportDraftShell}
         {!reportsError ? (
           <Paper stock="paper" rules="ruled" seed="parent-report-empty-sheet" className="p-6 sm:p-8">
@@ -1028,22 +939,17 @@ export function ParentWeeklyReportView({
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button
                   type="button"
-                  variant="outline"
-                  data-testid="parent-ai-weekly-draft-btn"
-                  onClick={() => setWeeklyDraftNonce((n) => n + 1)}
+                  disabled={generating}
+                  data-testid="weekly-report-generate-btn"
+                  onClick={() => void handleGenerateReport()}
                 >
-                  <Sparkles className="size-4 text-marker" />
-                  <span>AI 生成本周学习周报</span>
-                </Button>
-                <Button type="button" disabled={generating} onClick={() => void handleGenerateReport()}>
                   <Sparkles className="size-4" />
-                  <span>{generating ? "正在印制周报..." : "生成本周成长周报"}</span>
+                  <span>{generating ? "正在印制周报..." : "生成本周周报"}</span>
                 </Button>
               </div>
             </Empty>
           </Paper>
         ) : null}
-        {parentWorksheetDialogs}
       </div>
     );
   }
@@ -1063,10 +969,7 @@ export function ParentWeeklyReportView({
   return (
     <div className="flex flex-col gap-4 sm:gap-6" data-parent-view="weekly-report">
       {reportsErrorBanner}
-      {mobileUtilityStrip}
-      {autoScheduleBar}
-      {parentWorksheetCard}
-      {/* 历史周报切换与操作栏 */}
+      {/* 历史周报切换与极简操作栏 */}
       <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 print:hidden">
         {reports.length > 1 ? (
           <ScrollCueContainer
@@ -1103,17 +1006,7 @@ export function ParentWeeklyReportView({
         )}
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="hidden sm:inline-flex"
-            data-testid="parent-ai-weekly-draft-btn"
-            onClick={() => setWeeklyDraftNonce((n) => n + 1)}
-          >
-            <Sparkles className="size-4 text-marker" />
-            <span>AI 生成本周学习周报</span>
-          </Button>
+          {autoSchedulePopover}
           <Button
             type="button"
             size="sm"
@@ -1128,13 +1021,20 @@ export function ParentWeeklyReportView({
             type="button"
             size="sm"
             disabled={generating}
+            data-testid="weekly-report-generate-btn"
             onClick={() => void handleGenerateReport()}
           >
             <Sparkles className="size-4" />
-            <span>{generating ? "印制中..." : "生成新一期周报"}</span>
+            <span>{generating ? "印制中..." : "生成本周周报"}</span>
           </Button>
         </div>
       </div>
+
+      {/* 正式学期成绩评语报告单归档 */}
+      <ParentTermReportCardSection
+        studentId={activeChild.studentId}
+        studentName={activeChild.displayName}
+      />
 
       {/* 原位 AI 结构化周报草稿区（无聊天气泡） */}
       {weeklyReportDraftShell}
@@ -1164,7 +1064,18 @@ export function ParentWeeklyReportView({
             </h2>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="parent-ai-weekly-draft-btn"
+              onClick={() => setWeeklyDraftNonce((n) => n + 1)}
+              className="print:hidden"
+            >
+              <Pencil className="size-3.5 text-marker" />
+              <span>微调编辑</span>
+            </Button>
             <Seal
               variant="scallop"
               text="WEEK"
@@ -1471,7 +1382,6 @@ export function ParentWeeklyReportView({
           </div>
         </div>
       </Paper>
-      {parentWorksheetDialogs}
     </div>
   );
 }

@@ -302,7 +302,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 		return finalize("pending_confirmation", card, tool.Category, tool.RiskLevel, "", "", nil, nil, nil)
 	}
 
-	// 6. Domain service execution
+	// 6. Domain service execution (streaming emitters attached only after RBAC, guard, and confirmation gates pass)
+	execCtx.OnCardPreview = opts.OnCardPreview
+	execCtx.OnCitationDelta = opts.OnCitationDelta
 	res, execErr := tool.Execute(ctx, validation.Value, execCtx)
 	if execErr != nil {
 		_, code, msg := ExtractErrorInfo(execErr)

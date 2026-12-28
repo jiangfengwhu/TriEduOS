@@ -181,6 +181,14 @@ vi.mock("@/components/ui/sonner", () => ({
   },
 }));
 
+vi.mock("@/components/ui/dropdown-menu", () => ({
+  DropdownMenu: passthrough("div"),
+  DropdownMenuTrigger: passthrough("div"),
+  DropdownMenuContent: passthrough("div"),
+  DropdownMenuItem: passthrough("button"),
+  DropdownMenuSeparator: passthrough("hr"),
+}));
+
 vi.mock("@/features/agent/GlobalAssistantContext", () => ({
   useRegisterAssistantContext: mockRegisterAssistantContext,
 }));

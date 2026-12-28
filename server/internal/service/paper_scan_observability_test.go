@@ -79,7 +79,7 @@ func (r *spyPaperScanRepo) FinalizePaperScanBatchOCR(ctx context.Context, _ stri
 func (r *spyPaperScanRepo) RecoverStaleProcessingBatches(_ context.Context, _ time.Time) (int64, error) {
 	return 0, nil
 }
-func (r *spyPaperScanRepo) ConfirmPaperScanBatchSubmissions(_ context.Context, _ string, _ string, _ map[string][]repository.PaperScanPageRecord) ([]repository.ArchivedPaperSubmission, error) {
+func (r *spyPaperScanRepo) ConfirmPaperScanBatchSubmissions(_ context.Context, _ string, _ string, _ map[string][]repository.PaperScanPageRecord, _ ...string) ([]repository.ArchivedPaperSubmission, error) {
 	return nil, nil
 }
 
@@ -162,7 +162,7 @@ func TestPaperScanAsyncOCR_RecoversWriteStagePanicViaSafeGroup(t *testing.T) {
 	user := &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: "sch_1"}
 	batch := repository.PaperScanBatchRecord{ID: "batch_panic_1", SchoolID: "sch_1"}
 	targets := []repository.PaperScanPageRecord{
-		{ID: "pg_1", FileKey: "schools/sch_1/homework/p1.jpg", ContentType: "image/jpeg", Filename: "p1.jpg"},
+		{ID: "pg_1", FileKey: "schools/sch_1/homework/tch_1/p1.jpg", ContentType: "image/jpeg", Filename: "p1.jpg"},
 	}
 
 	svc.launchAsyncBatchOCR(reqCtx, user, batch, targets, nil, nil)
@@ -233,9 +233,9 @@ func TestPaperScanAsyncOCR_RequestIDCircuitBreakerAndFinalizeErrors(t *testing.T
 	user := &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: "sch_1"}
 	batch := repository.PaperScanBatchRecord{ID: "batch_breaker_1", SchoolID: "sch_1"}
 	targets := []repository.PaperScanPageRecord{
-		{ID: "pg_1", FileKey: "schools/sch_1/homework/p1.jpg", ContentType: "image/jpeg"},
-		{ID: "pg_2", FileKey: "schools/sch_1/homework/p2.jpg", ContentType: "image/jpeg"},
-		{ID: "pg_3", FileKey: "schools/sch_1/homework/p3.jpg", ContentType: "image/jpeg"},
+		{ID: "pg_1", FileKey: "schools/sch_1/homework/tch_1/p1.jpg", ContentType: "image/jpeg"},
+		{ID: "pg_2", FileKey: "schools/sch_1/homework/tch_1/p2.jpg", ContentType: "image/jpeg"},
+		{ID: "pg_3", FileKey: "schools/sch_1/homework/tch_1/p3.jpg", ContentType: "image/jpeg"},
 	}
 
 	svc.launchAsyncBatchOCR(reqCtx, user, batch, targets, nil, nil)
@@ -243,11 +243,11 @@ func TestPaperScanAsyncOCR_RequestIDCircuitBreakerAndFinalizeErrors(t *testing.T
 	select {
 	case <-repo.finalizeDoneCh:
 	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for async batch OCR finalize")
+		t.Fatal("timed out waiting for async batch OCR to finish")
 	}
 	svc.wg.Wait()
 
-	if v, ok := ocrSeenReqIDs.Load("schools/sch_1/homework/p1.jpg"); !ok || v != "req-scan-breaker-1" {
+	if v, ok := ocrSeenReqIDs.Load("schools/sch_1/homework/tch_1/p1.jpg"); !ok || v != "req-scan-breaker-1" {
 		t.Fatalf("expected OCR worker ctx to carry request_id req-scan-breaker-1, got %v", v)
 	}
 
@@ -330,12 +330,12 @@ func TestPaperScanExtractHeaderWithVisionOCR_LogsFailuresWithRequestID(t *testin
 		t.Fatalf("NewLocalStorage: %v", err)
 	}
 	svc := &PaperScanService{aiRegistry: reg, store: localStore}
-	if _, _, _, ok := svc.extractHeaderWithVisionOCR(ctx, "schools/sch_1/homework/missing.jpg", "image/jpeg"); ok {
+	if _, _, _, ok := svc.extractHeaderWithVisionOCR(ctx, "schools/sch_1/homework/tch_1/missing.jpg", "image/jpeg"); ok {
 		t.Fatal("expected missing object to fail OCR")
 	}
 
 	// 2. Invalid image payload (valid JPEG magic header prefix but corrupt body)
-	corruptKey := "schools/sch_1/homework/corrupt.jpg"
+	corruptKey := "schools/sch_1/homework/tch_1/corrupt.jpg"
 	if _, err := localStore.Put(ctx, corruptKey, []byte{0xFF, 0xD8, 0xFF, 0x00, 0x01, 0x02}, "image/jpeg", "corrupt.jpg"); err != nil {
 		t.Fatalf("Put corrupt jpg: %v", err)
 	}
@@ -350,7 +350,7 @@ func TestPaperScanExtractHeaderWithVisionOCR_LogsFailuresWithRequestID(t *testin
 	if err := png.Encode(&pngBuf, img); err != nil {
 		t.Fatalf("png.Encode: %v", err)
 	}
-	validKey := "schools/sch_1/homework/valid.png"
+	validKey := "schools/sch_1/homework/tch_1/valid.png"
 	if _, err := localStore.Put(ctx, validKey, pngBuf.Bytes(), "image/png", "valid.png"); err != nil {
 		t.Fatalf("Put valid png: %v", err)
 	}

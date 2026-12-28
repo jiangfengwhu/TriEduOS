@@ -136,6 +136,14 @@ vi.mock("@/lib/textbook-chunks-api", () => ({
   openBuiltinTextbookReaderLightApi: vi.fn(async () => ({ documentId: null })),
 }));
 
+vi.mock("@/components/ui/dropdown-menu", () => ({
+  DropdownMenu: passthrough("div"),
+  DropdownMenuTrigger: passthrough("div"),
+  DropdownMenuContent: passthrough("div"),
+  DropdownMenuItem: passthrough("button"),
+  DropdownMenuSeparator: passthrough("hr"),
+}));
+
 vi.mock("@/lib/lesson-plan-document", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/lesson-plan-document")>();
   return {

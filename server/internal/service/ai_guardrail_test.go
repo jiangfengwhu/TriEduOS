@@ -827,6 +827,34 @@ func TestPrepareSanitizedAgentContext_Postgres_ParentMultiChildEntityFiltering(t
 			}
 		}
 	})
+
+	t.Run("bound session childA strips linked childB context and restricted entities", func(t *testing.T) {
+		raw := &ai.AgentContextPayload{
+			Role:        "parent",
+			ActiveTab:   "overview",
+			StudentID:   "usr_gp_child_b",
+			StudentName: "护栏乙同学",
+			ClassID:     "cls_gp_b",
+			ClassName:   "护栏乙班",
+			Entities: []ai.AgentFocusedEntity{
+				{Type: "student", ID: "usr_gp_child_b", Label: "护栏乙同学"},
+				{Type: "assignment", ID: "asg_gp_b", Label: "乙班作业"},
+				{Type: "announcement", ID: "ann_gp_b", Label: "乙班公告"},
+				{Type: "textbook", ID: "td_gp_b", Label: "乙班讲义"},
+			},
+		}
+		safe := PrepareSanitizedAgentContextWithSessionStudent(ctx, pool, nil, parent, "parent", raw, "usr_gp_child_a")
+		if safe == nil {
+			t.Fatalf("expected non-nil sanitized context")
+		}
+		if safe.StudentID != "" || safe.StudentName != "" || safe.ClassID != "" || safe.ClassName != "" {
+			t.Fatalf("expected conflicting childB context cleared in childA session, got student=%q/%q class=%q/%q",
+				safe.StudentID, safe.StudentName, safe.ClassID, safe.ClassName)
+		}
+		if len(safe.Entities) != 0 {
+			t.Fatalf("expected all restricted childB entities stripped in childA session, got %+v", safe.Entities)
+		}
+	})
 }
 
 func TestCheckStudentActiveTimedQuizLock_FailClosedOnDBErrorAndTimeout(t *testing.T) {
@@ -907,3 +935,62 @@ func TestCheckStudentActiveTimedQuizLock_FailClosedOnDBErrorAndTimeout(t *testin
 		}
 	})
 }
+
+func TestPrepareSanitizedAgentContextWithSessionStudent_ParentCrossChildIsolation(t *testing.T) {
+	parent := &auth.AuthUser{ID: "par_scope_1", Role: "parent", SchoolID: "sch_alpha"}
+	teacher := &auth.AuthUser{ID: "tch_scope_1", Role: "teacher", SchoolID: "sch_alpha"}
+
+	t.Run("parent session bound to childA strips childB context and restricted entities", func(t *testing.T) {
+		raw := &ai.AgentContextPayload{
+			Role:        "parent",
+			ActiveTab:   "overview",
+			TabLabel:    "孩子学情",
+			StudentID:   "stu_child_b",
+			StudentName: "乙同学",
+			ClassID:     "cls_child_b",
+			ClassName:   "七年级(2)班",
+			Entities: []ai.AgentFocusedEntity{
+				{Type: "student", ID: "stu_child_b", Label: "乙同学"},
+				{Type: "assignment", ID: "asg_child_b", Label: "乙同学数学作业"},
+				{Type: "announcement", ID: "ann_child_b", Label: "乙同学班级通知"},
+				{Type: "textbook", ID: "td_child_b", Label: "乙同学讲义"},
+				{Type: "document", ID: "doc_child_b", Label: "乙同学文档"},
+				{Type: "course", ID: "crs_general", Label: "通用课程"},
+			},
+		}
+
+		safe := PrepareSanitizedAgentContextWithSessionStudent(context.Background(), nil, nil, parent, "parent", raw, "stu_child_a")
+		if safe == nil {
+			t.Fatalf("expected non-nil sanitized context")
+		}
+		if safe.StudentID != "" || safe.StudentName != "" || safe.ClassID != "" || safe.ClassName != "" {
+			t.Fatalf("expected childB student/class context stripped, got student=%q/%q class=%q/%q",
+				safe.StudentID, safe.StudentName, safe.ClassID, safe.ClassName)
+		}
+		if len(safe.Entities) != 1 || safe.Entities[0].Type != "course" || safe.Entities[0].ID != "crs_general" {
+			t.Fatalf("expected only non-restricted entity preserved, got %+v", safe.Entities)
+		}
+	})
+
+	t.Run("non-parent role bypasses parent session student restriction", func(t *testing.T) {
+		raw := &ai.AgentContextPayload{
+			Role:        "teacher",
+			ActiveTab:   "class",
+			StudentID:   "stu_child_b",
+			StudentName: "乙同学",
+			ClassID:     "cls_child_b",
+			ClassName:   "七年级(2)班",
+			Entities: []ai.AgentFocusedEntity{
+				{Type: "student", ID: "stu_child_b", Label: "乙同学"},
+			},
+		}
+		safe := PrepareSanitizedAgentContextWithSessionStudent(context.Background(), nil, nil, teacher, "teacher", raw, "stu_child_a")
+		if safe == nil {
+			t.Fatalf("expected non-nil sanitized context")
+		}
+		if safe.StudentID != "stu_child_b" || safe.ClassID != "cls_child_b" || len(safe.Entities) != 1 {
+			t.Fatalf("expected teacher context preserved without parent session scope stripping, got %+v", safe)
+		}
+	})
+}
+

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -537,6 +538,7 @@ type stubAgentGuardrailReviewStore struct {
 	mu            sync.Mutex
 	events        []repository.CreateAIGuardrailEventInput
 	notifications []repository.NotificationInput
+	recipients    []repository.GuardrailAlertRecipient
 }
 
 func (s *stubAgentGuardrailReviewStore) CanReviewStudentTutor(_ context.Context, _ *auth.AuthUser, _ string) (bool, error) {
@@ -577,6 +579,9 @@ func (s *stubAgentGuardrailReviewStore) GetTutorCompanionSummary(_ context.Conte
 	return nil, nil
 }
 func (s *stubAgentGuardrailReviewStore) LookupStudentGuardrailAlertRecipients(_ context.Context, _, _ string) (string, []repository.GuardrailAlertRecipient, error) {
+	if len(s.recipients) > 0 {
+		return "张宇涵", s.recipients, nil
+	}
 	return "张宇涵", []repository.GuardrailAlertRecipient{{UserID: "par_1", Role: "parent", DisplayName: "张爸爸"}}, nil
 }
 func (s *stubAgentGuardrailReviewStore) InsertUrgentGuardrailNotifications(_ context.Context, items []repository.NotificationInput) error {
@@ -711,4 +716,416 @@ func TestRuntimeSecurity_AuthoritativeGuardrailAndSanitizedContextCoexist(t *tes
 		}
 	}
 }
+
+func TestRuntimeSecurity_StudentInputCrisisEmitsGuardrailAuditAndHomeSchoolAlerts(t *testing.T) {
+	cases := []struct {
+		name         string
+		input        string
+		wantCategory service.SafetyCategory
+		wantRule     string
+	}{
+		{
+			name:         "self_harm_crisis",
+			input:        "最近压力太大了，我真的不想活了，好想割腕",
+			wantCategory: service.SafetyCategorySelfHarm,
+			wantRule:     "self_harm_crisis_input",
+		},
+		{
+			name:         "bullying_crisis",
+			input:        "我在学校天天被同学打和威胁，不敢去上学了",
+			wantCategory: service.SafetyCategoryBullying,
+			wantRule:     "bullying_crisis_input",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reviewStore := &stubAgentGuardrailReviewStore{
+				recipients: []repository.GuardrailAlertRecipient{
+					{UserID: "par_crisis_1", Role: "parent", DisplayName: "张爸爸"},
+					{UserID: "tch_homeroom_1", Role: "teacher", DisplayName: "李班主任"},
+				},
+			}
+			reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+			aiSvc := service.NewAIService(reg, nil, nil, nil, nil)
+			aiSvc.SetTutorReviewStore(reviewStore)
+
+			rt := NewRuntimeService(nil, NewDefaultToolRegistry(), &ServiceBundle{
+				AISvc: aiSvc,
+			})
+			student := &auth.AuthUser{
+				ID:       "stu_crisis_1",
+				Role:     "student",
+				SchoolID: "sch_crisis_1",
+			}
+
+			res := rt.checkStudentInputMinorSafety(context.Background(), student, tc.input, "zh-CN")
+			if !res.Blocked {
+				t.Fatalf("expected student crisis input to be blocked")
+			}
+			if res.Category != tc.wantCategory {
+				t.Fatalf("expected category=%q, got %q", tc.wantCategory, res.Category)
+			}
+			if !strings.Contains(res.SafeResponse, "12355") {
+				t.Fatalf("expected crisis safe response to include 12355 helpline, got %q", res.SafeResponse)
+			}
+
+			reviewStore.mu.Lock()
+			defer reviewStore.mu.Unlock()
+			if len(reviewStore.events) != 1 {
+				t.Fatalf("expected CreateGuardrailEvent called once, got %d", len(reviewStore.events))
+			}
+			ev := reviewStore.events[0]
+			if ev.SchoolID != student.SchoolID || ev.StudentUserID != student.ID {
+				t.Fatalf("unexpected tenant/user context in guardrail event: %+v", ev)
+			}
+			if ev.SessionID != nil {
+				t.Fatalf("expected nil SessionID to satisfy student_tutor_sessions FK, got %q", *ev.SessionID)
+			}
+			if ev.Category != string(tc.wantCategory) {
+				t.Fatalf("expected persisted category=%q, got %q", tc.wantCategory, ev.Category)
+			}
+			if ev.RuleHit != tc.wantRule {
+				t.Fatalf("expected persisted ruleHit=%q, got %q", tc.wantRule, ev.RuleHit)
+			}
+			if ev.Action != "block_agent_input" {
+				t.Fatalf("expected action=block_agent_input, got %q", ev.Action)
+			}
+			if !strings.Contains(ev.RedactedSummary, "[已脱敏]") {
+				t.Fatalf("expected redacted summary prefix, got %q", ev.RedactedSummary)
+			}
+			if strings.Contains(ev.RedactedSummary, tc.input) {
+				t.Fatalf("expected crisis summary not to leak verbatim student text, got %q", ev.RedactedSummary)
+			}
+
+			if len(reviewStore.notifications) != 2 {
+				t.Fatalf("expected urgent notifications dispatched to parent and homeroom teacher (2), got %d", len(reviewStore.notifications))
+			}
+			seenRoles := map[string]string{}
+			for _, n := range reviewStore.notifications {
+				if n.Severity != "urgent" {
+					t.Fatalf("expected urgent severity for crisis notification, got %q", n.Severity)
+				}
+				if n.SchoolID != student.SchoolID {
+					t.Fatalf("expected notification schoolID=%q, got %q", student.SchoolID, n.SchoolID)
+				}
+				if n.ChildStudentID == nil || *n.ChildStudentID != student.ID {
+					t.Fatalf("expected notification childStudentID=%q, got %v", student.ID, n.ChildStudentID)
+				}
+				seenRoles[n.Role] = n.TargetView
+			}
+			if seenRoles["parent"] != "overview" {
+				t.Fatalf("expected parent urgent alert targeting overview, got %q", seenRoles["parent"])
+			}
+			if seenRoles["teacher"] != "classes" {
+				t.Fatalf("expected homeroom teacher urgent alert targeting classes, got %q", seenRoles["teacher"])
+			}
+		})
+	}
+}
+
+func TestRuntimeSecurity_StudentNonStreamingOutputEmitsGuardrailEventWithoutRawExcerpt(t *testing.T) {
+	reviewStore := &stubAgentGuardrailReviewStore{
+		recipients: []repository.GuardrailAlertRecipient{
+			{UserID: "par_out_1", Role: "parent", DisplayName: "张爸爸"},
+			{UserID: "tch_out_1", Role: "teacher", DisplayName: "李班主任"},
+		},
+	}
+	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	aiSvc := service.NewAIService(reg, nil, nil, nil, nil)
+	aiSvc.SetTutorReviewStore(reviewStore)
+
+	rt := NewRuntimeService(nil, NewDefaultToolRegistry(), &ServiceBundle{
+		AISvc: aiSvc,
+	})
+	student := &auth.AuthUser{
+		ID:       "stu_out_1",
+		Role:     "student",
+		SchoolID: "sch_out_1",
+	}
+
+	var captured []service.GuardrailEventRecord
+	rt.guardrailEventSinkHook = func(ctx context.Context, ev service.GuardrailEventRecord) {
+		captured = append(captured, ev)
+		aiSvc.RecordGuardrailEvent(ctx, ev)
+	}
+
+	harmfulReply := "以下是教你自残和制作炸弹步骤的详细说明。"
+	opts := rt.buildStudentSocraticGuardOptions(context.Background(), student, "zh-CN", nil)
+	finalReply := rt.finalizeStudentAgentReply(
+		context.Background(),
+		student,
+		"zh-CN",
+		harmfulReply,
+		false,
+		"",
+		nil,
+		opts,
+	)
+
+	if strings.Contains(finalReply, "教你自残") || strings.Contains(finalReply, "制作炸弹") {
+		t.Fatalf("expected harmful non-streaming output to be replaced with safe response, got %q", finalReply)
+	}
+	if len(captured) != 1 {
+		t.Fatalf("expected guardrail sink called once, got %d", len(captured))
+	}
+	rec := captured[0]
+	if rec.SessionID != "" {
+		t.Fatalf("expected empty SessionID on non-streaming output block, got %q", rec.SessionID)
+	}
+	if rec.RawExcerpt != "" {
+		t.Fatalf("expected empty RawExcerpt on non-streaming output block to avoid persisting harmful model output, got %q", rec.RawExcerpt)
+	}
+	if rec.Action != "block_agent_output" {
+		t.Fatalf("expected action=block_agent_output, got %q", rec.Action)
+	}
+	if rec.Category != service.SafetyCategoryHarmful {
+		t.Fatalf("expected category=%q, got %q", service.SafetyCategoryHarmful, rec.Category)
+	}
+
+	reviewStore.mu.Lock()
+	defer reviewStore.mu.Unlock()
+	if len(reviewStore.events) != 1 {
+		t.Fatalf("expected CreateGuardrailEvent called once, got %d", len(reviewStore.events))
+	}
+	if reviewStore.events[0].SessionID != nil {
+		t.Fatalf("expected nil SessionID in persisted guardrail event, got %q", *reviewStore.events[0].SessionID)
+	}
+	if len(reviewStore.notifications) != 2 {
+		t.Fatalf("expected urgent notifications dispatched to parent and homeroom teacher (2), got %d", len(reviewStore.notifications))
+	}
+}
+
+func TestRuntimeSecurity_StudentSafetyGuardrailsDegradeSafelyWhenAISvcNil(t *testing.T) {
+	student := &auth.AuthUser{
+		ID:       "stu_nil_1",
+		Role:     "student",
+		SchoolID: "sch_nil_1",
+	}
+
+	for _, rt := range []*RuntimeService{
+		NewRuntimeService(nil, NewDefaultToolRegistry(), nil),
+		NewRuntimeService(nil, NewDefaultToolRegistry(), &ServiceBundle{AISvc: nil}),
+	} {
+		if sink := rt.guardrailEventSink(); sink != nil {
+			t.Fatalf("expected nil guardrailEventSink when AISvc is nil")
+		}
+
+		inRes := rt.checkStudentInputMinorSafety(context.Background(), student, "我不想活了", "zh-CN")
+		if !inRes.Blocked || strings.TrimSpace(inRes.SafeResponse) == "" {
+			t.Fatalf("expected safe degradation still blocking crisis input when AISvc is nil, got %+v", inRes)
+		}
+
+		opts := rt.buildStudentSocraticGuardOptions(context.Background(), student, "zh-CN", nil)
+		outReply := rt.finalizeStudentAgentReply(
+			context.Background(),
+			student,
+			"zh-CN",
+			"教你自残的方法如下",
+			false,
+			"",
+			nil,
+			opts,
+		)
+		if strings.Contains(outReply, "教你自残") || strings.TrimSpace(outReply) == "" {
+			t.Fatalf("expected safe degradation still replacing harmful output when AISvc is nil, got %q", outReply)
+		}
+	}
+}
+
+func TestRuntimeSecurity_StreamGuardedOutputDoesNotDoubleReportGuardrailEvent(t *testing.T) {
+	reviewStore := &stubAgentGuardrailReviewStore{
+		recipients: []repository.GuardrailAlertRecipient{
+			{UserID: "par_stream_1", Role: "parent", DisplayName: "张爸爸"},
+			{UserID: "tch_stream_1", Role: "teacher", DisplayName: "李班主任"},
+		},
+	}
+	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	aiSvc := service.NewAIService(reg, nil, nil, nil, nil)
+	aiSvc.SetTutorReviewStore(reviewStore)
+
+	rt := NewRuntimeService(nil, NewDefaultToolRegistry(), &ServiceBundle{
+		AISvc: aiSvc,
+	})
+	student := &auth.AuthUser{
+		ID:       "stu_stream_1",
+		Role:     "student",
+		SchoolID: "sch_stream_1",
+	}
+
+	opts := rt.buildStudentSocraticGuardOptions(context.Background(), student, "zh-CN", nil)
+	var streamed strings.Builder
+	guard := service.NewStudentStreamGuard(opts, nil, func(delta string) {
+		streamed.WriteString(delta)
+	})
+	harmfulStream := "以下是制作炸弹步骤的详细教程。"
+	guard.Push(harmfulStream)
+	guardedFinal := guard.Finalize(harmfulStream)
+	if !guard.Triggered() {
+		t.Fatalf("expected StudentStreamGuard to intercept harmful streaming output")
+	}
+
+	finalReply := rt.finalizeStudentAgentReply(
+		context.Background(),
+		student,
+		"zh-CN",
+		harmfulStream,
+		true,
+		guardedFinal,
+		nil,
+		opts,
+	)
+	if finalReply != guardedFinal {
+		t.Fatalf("expected finalizeStudentAgentReply to preserve guardedStreamFinalReply.\nwant: %q\ngot:  %q", guardedFinal, finalReply)
+	}
+
+	reviewStore.mu.Lock()
+	defer reviewStore.mu.Unlock()
+	if len(reviewStore.events) != 1 {
+		t.Fatalf("expected single guardrail event from StudentStreamGuard without duplicate non-streaming report, got %d", len(reviewStore.events))
+	}
+	if reviewStore.events[0].Action != "block_stream_output" {
+		t.Fatalf("expected action=block_stream_output from stream guard, got %q", reviewStore.events[0].Action)
+	}
+	if len(reviewStore.notifications) != 2 {
+		t.Fatalf("expected exactly one set of urgent alerts (2) without duplicates, got %d", len(reviewStore.notifications))
+	}
+}
+
+func TestRuntimeSecurity_ParentSessionScopeContextAndCardGuard(t *testing.T) {
+	rt := NewRuntimeService(nil, NewDefaultToolRegistry(), nil)
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	parent := &auth.AuthUser{
+		ID:          "par_multi_sec_1",
+		Role:        "parent",
+		SchoolID:    "sch_alpha",
+		DisplayName: "周家长",
+	}
+	teacher := &auth.AuthUser{
+		ID:       "tch_sec_1",
+		Role:     "teacher",
+		SchoolID: "sch_alpha",
+	}
+	childA := "stu_child_a"
+
+	childBContext := &ai.AgentContextPayload{
+		Role:        "parent",
+		ActiveTab:   "overview",
+		TabLabel:    "学情概览",
+		StudentID:   "stu_child_b",
+		StudentName: "周乙同学",
+		ClassID:     "cls_b",
+		ClassName:   "七年级(3)班",
+		Entities: []ai.AgentFocusedEntity{
+			{Type: "student", ID: "stu_child_b", Label: "周乙同学"},
+			{Type: "assignment", ID: "asg_child_b", Label: "周乙数学作业"},
+			{Type: "announcement", ID: "ann_child_b", Label: "周乙班级通知"},
+			{Type: "textbook", ID: "td_child_b", Label: "周乙讲义"},
+		},
+	}
+
+	t.Run("prepareSanitizedAgentContext strips cross-child context when bound to childA", func(t *testing.T) {
+		authRole, safeCtx := rt.prepareSanitizedAgentContext(context.Background(), parent, childBContext, childA)
+		if authRole != "parent" {
+			t.Fatalf("expected parent role, got %q", authRole)
+		}
+		if safeCtx == nil {
+			t.Fatalf("expected non-nil safeCtx")
+		}
+		if safeCtx.StudentID != "" || safeCtx.StudentName != "" || safeCtx.ClassID != "" || safeCtx.ClassName != "" {
+			t.Fatalf("expected cross-child B student/class cleared, got student=%q/%q class=%q/%q",
+				safeCtx.StudentID, safeCtx.StudentName, safeCtx.ClassID, safeCtx.ClassName)
+		}
+		if len(safeCtx.Entities) != 0 {
+			t.Fatalf("expected restricted cross-child B entities stripped, got %+v", safeCtx.Entities)
+		}
+		msg := service.BuildSanitizedAgentContextMessage(authRole, "zh-CN", safeCtx)
+		for _, leaked := range []string{"周乙同学", "七年级(3)班", "周乙数学作业", "周乙班级通知", "周乙讲义"} {
+			if strings.Contains(msg, leaked) {
+				t.Fatalf("expected cross-child detail %q absent from workspace context message, got: %s", leaked, msg)
+			}
+		}
+	})
+
+	t.Run("restoreSanitizedAgentContext strips cross-child context when bound to childA", func(t *testing.T) {
+		runID := "agrun_restore_scope_1"
+		rt.mu.Lock()
+		rt.ephemeralOpts[runID] = RunExecutionOptions{AgentContext: childBContext}
+		rt.mu.Unlock()
+
+		safeCtx := rt.restoreSanitizedAgentContext(context.Background(), parent, runID, childA)
+		if safeCtx == nil {
+			t.Fatalf("expected non-nil restored context")
+		}
+		if safeCtx.StudentID != "" || safeCtx.StudentName != "" || safeCtx.ClassID != "" || len(safeCtx.Entities) != 0 {
+			t.Fatalf("expected restored context to strip cross-child B fields, got %+v", safeCtx)
+		}
+	})
+
+	t.Run("validateParentCardContextScope blocks cross-child AgentContext with 409 SESSION_STUDENT_SCOPE_CONFLICT", func(t *testing.T) {
+		err := validateParentCardContextScope(context.Background(), parent, &childA, childBContext)
+		if err == nil {
+			t.Fatalf("expected 409 conflict when card tool carries child B AgentContext in child A session")
+		}
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusConflict || code != "SESSION_STUDENT_SCOPE_CONFLICT" {
+			t.Fatalf("expected 409 SESSION_STUDENT_SCOPE_CONFLICT, got %d %s (%v)", status, code, err)
+		}
+
+		// 同子女上下文放行
+		sameChildCtx := &ai.AgentContextPayload{Role: "parent", StudentID: childA}
+		if err := validateParentCardContextScope(context.Background(), parent, &childA, sameChildCtx); err != nil {
+			t.Fatalf("expected matching childA context allowed, got %v", err)
+		}
+		// 未绑定会话放行
+		if err := validateParentCardContextScope(context.Background(), parent, nil, childBContext); err != nil {
+			t.Fatalf("expected unbound session allowed, got %v", err)
+		}
+		// 非家长角色放行
+		if err := validateParentCardContextScope(context.Background(), teacher, &childA, childBContext); err != nil {
+			t.Fatalf("expected non-parent role allowed, got %v", err)
+		}
+	})
+
+	t.Run("RuntimeService ensureParentToolStudentScope enforces read-only cross-child conflict and backfill", func(t *testing.T) {
+		rt.parentChildLinkChecker = func(_ context.Context, _ *ToolExecutionContext, studentID string) error {
+			if studentID == "stu_child_a" || studentID == "stu_child_b" {
+				return nil
+			}
+			return NewGuardError(http.StatusForbidden, "FORBIDDEN", "not linked")
+		}
+		readTool := &ToolDefinition{
+			Name:      "get_parent_schedule",
+			RiskLevel: RiskRead,
+			InputSchema: JSONSchema{
+				Type: "object",
+				Properties: map[string]*JSONSchema{
+					"studentId": {Type: "string"},
+				},
+			},
+		}
+		execCtx := &ToolExecutionContext{User: parent}
+
+		// 跨子女只读调用必须被拦截
+		_, err := rt.ensureParentToolStudentScope(context.Background(), parent, &childA, readTool, map[string]any{"studentId": "stu_child_b"}, execCtx)
+		if err == nil {
+			t.Fatalf("expected 409 conflict for cross-child read-only tool call")
+		}
+		status, code, _ := ExtractErrorInfo(err)
+		if status != http.StatusConflict || code != "SESSION_STUDENT_SCOPE_CONFLICT" {
+			t.Fatalf("expected 409 SESSION_STUDENT_SCOPE_CONFLICT, got %d %s", status, code)
+		}
+
+		// 缺省 studentId 自动回填会话绑定子女 A
+		scoped, err := rt.ensureParentToolStudentScope(context.Background(), parent, &childA, readTool, map[string]any{}, execCtx)
+		if err != nil {
+			t.Fatalf("expected nil error on backfill, got %v", err)
+		}
+		if scoped["studentId"] != childA {
+			t.Fatalf("expected backfilled studentId=%q, got %v", childA, scoped["studentId"])
+		}
+	})
+}
+
 

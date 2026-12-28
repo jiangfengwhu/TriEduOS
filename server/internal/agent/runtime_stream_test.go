@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -163,4 +166,121 @@ func TestStudentStreamGuard_FlushBoundaryOnToolTransition(t *testing.T) {
 			t.Fatalf("被拦截的答案不应透出到客户端: %v", emitted)
 		}
 	})
+}
+
+func TestToolRegistry_ProgressiveCitationDeltaAndCardPreviewBeforeReturn(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	const runID = "agrun_slow_tool_stream"
+	streamCh, unsub := rt.SubscribeRunDeltaStream(runID)
+	defer unsub()
+
+	releaseTool := make(chan struct{})
+	reg := NewToolRegistry()
+	reg.Register(&ToolDefinition{
+		Name:         "slow_analytics_tool",
+		Description:  "模拟耗时教务分析工具",
+		Category:     CategoryAssignmentGrading,
+		AllowedRoles: []string{"teacher"},
+		RiskLevel:    RiskRead,
+		InputSchema:  JSONSchema{Type: "object"},
+		Execute: func(_ context.Context, _ map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			execCtx.EmitCitationDelta([]CitationItem{
+				{CitationID: "cit_slow_1", EntityType: "assignment", EntityID: "asg_1", Label: "高二数学期中测验"},
+			})
+			execCtx.EmitCardPreview(CardPreviewEvent{
+				PreviewID: "preview_tc_slow",
+				Title:     "学情分析骨架预览",
+				Summary:   "已检索到 1 份测验数据，正在计算分位数...",
+				Status:    "streaming",
+				UIPayload: map[string]any{"progress": 50},
+			})
+			<-releaseTool
+			return ToolHandlerResult{
+				CardType: "analytics_card",
+				Title:    "学情分析完成",
+				Summary:  "已完成全班分位数统计",
+				Citations: []CitationItem{
+					{CitationID: "cit_slow_1", EntityType: "assignment", EntityID: "asg_1", Label: "高二数学期中测验"},
+				},
+			}, nil
+		},
+	})
+
+	doneCh := make(chan ToolExecutionResult, 1)
+	go func() {
+		doneCh <- reg.Execute(context.Background(), "slow_analytics_tool", map[string]any{}, ToolExecuteOptions{
+			User: &auth.AuthUser{ID: "usr_t1", Role: "teacher", SchoolID: "sch_1"},
+			OnCardPreview: func(preview CardPreviewEvent) {
+				preview.ToolCallID = "tc_slow"
+				preview.ToolName = "slow_analytics_tool"
+				rt.publishRunCardPreview(runID, preview)
+			},
+			OnCitationDelta: func(citations []CitationItem) {
+				rt.publishRunCitationDelta(runID, "tc_slow", "slow_analytics_tool", citations)
+			},
+		})
+	}()
+
+	// Client must receive citation_delta and card_preview BEFORE the slow tool unblocks/persists.
+	var received []RunDeltaStreamEvent
+	deadline := time.After(1 * time.Second)
+	for len(received) < 2 {
+		select {
+		case ev := <-streamCh:
+			received = append(received, ev)
+		case <-deadline:
+			t.Fatalf("expected citation_delta and card_preview before tool completion, got %d events", len(received))
+		}
+	}
+	select {
+	case <-doneCh:
+		t.Fatal("tool should still be blocked when progressive events arrived")
+	default:
+	}
+
+	if received[0].NormalizedEventType() != StreamEventTypeCitationDelta || len(received[0].Citations) != 1 {
+		t.Fatalf("expected first progressive event to be citation_delta, got %+v", received[0])
+	}
+	if received[1].NormalizedEventType() != StreamEventTypeCardPreview || received[1].CardPreview == nil || received[1].CardPreview.PreviewID != "preview_tc_slow" {
+		t.Fatalf("expected second progressive event to be card_preview, got %+v", received[1])
+	}
+
+	close(releaseTool)
+	finalRes := <-doneCh
+	if !finalRes.OK || finalRes.Card.Title != "学情分析完成" {
+		t.Fatalf("expected final tool execution to succeed, got %+v", finalRes)
+	}
+}
+
+func TestToolRegistry_GuardFailureBlocksProgressiveStreaming(t *testing.T) {
+	reg := NewToolRegistry()
+	called := false
+	reg.Register(&ToolDefinition{
+		Name:         "guarded_tool",
+		Description:  "带数据隔离守卫的工具",
+		Category:     CategoryStudentLearning,
+		AllowedRoles: []string{"parent"},
+		RiskLevel:    RiskRead,
+		InputSchema:  JSONSchema{Type: "object"},
+		Guard: func(_ context.Context, _ map[string]any, _ *ToolExecutionContext) error {
+			return apierror.Forbidden("CROSS_STUDENT_DENIED", "禁止跨子女访问")
+		},
+		Execute: func(_ context.Context, _ map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			execCtx.EmitCardPreview(CardPreviewEvent{Title: "不应透出"})
+			return ToolHandlerResult{Title: "不应执行"}, nil
+		},
+	})
+
+	res := reg.Execute(context.Background(), "guarded_tool", map[string]any{}, ToolExecuteOptions{
+		User: &auth.AuthUser{ID: "usr_p1", Role: "parent", SchoolID: "sch_1"},
+		OnCardPreview: func(_ CardPreviewEvent) {
+			called = true
+		},
+	})
+	if res.OK || res.Card.ErrorCode != "CROSS_STUDENT_DENIED" {
+		t.Fatalf("expected guard rejection CROSS_STUDENT_DENIED, got %+v", res)
+	}
+	if called {
+		t.Fatal("OnCardPreview must never be called when tool.Guard rejects execution")
+	}
 }
