@@ -11,14 +11,18 @@ import {
 import {
   AlertTriangle,
   AtSign,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
   Copy,
   Download,
   History,
+  ImagePlus,
   KeyRound,
   Lock,
+  Mic,
+  MicOff,
   PanelRightClose,
   Pencil,
   Pin,
@@ -28,6 +32,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   X,
+  ZoomIn,
 } from "lucide-react";
 import type {
   AgentCitationItem,
@@ -38,6 +43,7 @@ import type {
   AgentResultCardAction,
   AgentRunStepItem,
   AgentSessionItem,
+  ChatImageAttachmentPayload,
   Locale,
   UserRole,
   WorkspaceRole,
@@ -97,6 +103,13 @@ import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   MessageScroller,
   MessageScrollerButton,
   MessageScrollerContent,
@@ -105,6 +118,7 @@ import {
   MessageScrollerViewport,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
+import * as PromptInputPrimitive from "@/components/ui/prompt-input";
 import {
   PromptInput,
   PromptInputBody,
@@ -125,6 +139,22 @@ import {
 } from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
+import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
+import { useSpeechRecognition } from "@/hooks/useSpeechRecognition";
+import {
+  appendTranscriptText,
+  buildMultimodalRequestFields,
+  CHAT_IMAGE_ACCEPT_ATTR,
+  DEFAULT_MAX_CHAT_IMAGE_COUNT,
+  extractImageFilesFromDataTransfer,
+  formatAttachmentSize,
+  getDefaultImagePrompt,
+  isVisionModelUnsupportedError,
+  prepareChatImageAttachment,
+  requestStopReadAloud,
+  toAttachmentPayloads,
+  type ChatImageAttachment,
+} from "@/lib/chat-attachments";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentGenUICards } from "./AgentGenUICards";
 import { AgentHitlActionCard, type AgentHitlActionOutcome } from "./AgentHitlActionCard";
@@ -178,6 +208,7 @@ export interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
+  attachments?: ChatImageAttachmentPayload[];
   runId?: string;
   inputMessage?: string;
   createdAt?: string;
@@ -305,6 +336,15 @@ export function shouldBlockPersistentAgentFallback(err: unknown, hasPartialOutpu
   if (extracted.status === 500) {
     return true;
   }
+  const code = (extracted.code ?? "").toUpperCase();
+  if (
+    isVisionModelUnsupportedError(extracted) ||
+    code === "INVALID_IMAGE_FORMAT" ||
+    code === "IMAGE_TOO_LARGE" ||
+    code === "TOO_MANY_IMAGES"
+  ) {
+    return true;
+  }
   const kind = classifyInlineAIError(extracted);
   return kind === "exam-locked" || kind === "quota-byok" || kind === "scope-conflict";
 }
@@ -369,6 +409,8 @@ export const ROLE_QUICK_PROMPTS: Record<WorkspaceRole, string[]> = {
 
 export interface AssistantComposerHandle {
   setDraft: (nextDraft: string) => void;
+  setAttachments?: (nextAttachments: ChatImageAttachment[]) => void;
+  clearAttachments?: () => void;
   focus: (moveCaretToEnd?: boolean) => void;
   resetMentionState?: () => void;
 }
@@ -386,7 +428,8 @@ export interface AssistantComposerProps {
   manualEntities?: readonly AgentFocusedEntity[];
   onAttachEntity?: (entity: AgentFocusedEntity) => void;
   onRemoveEntity?: (entityKey: string) => void;
-  onSubmitPrompt: (rawText: string) => void;
+  onPreviewImage?: (img: { dataUrl: string; name?: string }) => void;
+  onSubmitPrompt: (rawText: string, attachments?: ChatImageAttachment[]) => void;
   onStop: () => void;
   onOpenInstructionsManager: () => void;
 }
@@ -406,6 +449,7 @@ export const AssistantComposer = memo(
       manualEntities = [],
       onAttachEntity,
       onRemoveEntity,
+      onPreviewImage,
       onSubmitPrompt,
       onStop,
       onOpenInstructionsManager,
@@ -413,6 +457,12 @@ export const AssistantComposer = memo(
     ref,
   ) {
     const [draft, setDraft] = useState("");
+    const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
+    const attachmentsRef = useRef<ChatImageAttachment[]>(attachments);
+    attachmentsRef.current = attachments;
+    const [isDraggingImage, setIsDraggingImage] = useState(false);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const cameraInputRef = useRef<HTMLInputElement | null>(null);
     const [slashTrigger, setSlashTrigger] = useState<PromptInputActiveTrigger | null>(null);
     const [mentionTrigger, setMentionTrigger] = useState<PromptInputActiveTrigger | null>(null);
     const [mentionGroups, setMentionGroups] = useState<GlobalSearchGroup[]>([]);
@@ -423,6 +473,61 @@ export const AssistantComposer = memo(
     draftRef.current = draft;
     const mentionAbortRef = useRef<AbortController | null>(null);
     const mentionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const speech = useSpeechRecognition({
+      locale,
+      disabled: isExamLocked || status === "streaming",
+      onStart: () => {
+        requestStopReadAloud();
+      },
+      onFinalTranscript: (transcript) => {
+        setDraft((prev) => appendTranscriptText(prev, transcript));
+      },
+    });
+
+    const handleIncomingImageFiles = useCallback(
+      async (files: File[]) => {
+        if (isExamLocked) {
+          toast.warning(
+            locale === "en"
+              ? "Image upload is disabled while a timed exam is in progress."
+              : "限时测验进行中，暂不可上传图片。",
+          );
+          return;
+        }
+        if (!files || files.length === 0) return;
+        if (files.length > DEFAULT_MAX_CHAT_IMAGE_COUNT) {
+          toast.info(
+            locale === "en"
+              ? "Only 1 image can be attached per message. Kept the first image."
+              : "单轮提问最多附带 1 张图片，已为你保留第 1 张。",
+          );
+        }
+        const prepared = await prepareChatImageAttachment(files[0], { locale });
+        if (!prepared.ok || !prepared.attachment) {
+          toast.error(
+            prepared.errorMessage ||
+              (locale === "en"
+                ? "Unsupported image format or size."
+                : "图片格式或体积不符合要求，请重新选择。"),
+          );
+          return;
+        }
+        setAttachments([prepared.attachment]);
+        if (prepared.compressed) {
+          toast.info(
+            locale === "en"
+              ? "High-resolution photo was automatically compressed for faster upload."
+              : "已自动压缩高清照片，方便快速识别。",
+          );
+        }
+      },
+      [isExamLocked, locale],
+    );
+
+    const handleRemoveAttachment = useCallback((id: string) => {
+      setAttachments((prev) => prev.filter((item) => item.id !== id));
+    }, []);
 
     const abortMentionSearch = useCallback(() => {
       if (mentionTimerRef.current !== null) {
@@ -479,6 +584,12 @@ export const AssistantComposer = memo(
             setSlashTrigger(null);
             resetMentionState();
           }
+        },
+        setAttachments: (nextAttachments: ChatImageAttachment[]) => {
+          setAttachments(nextAttachments);
+        },
+        clearAttachments: () => {
+          setAttachments([]);
         },
         focus: (moveCaretToEnd = false) => {
           const applyFocus = () => {
@@ -718,12 +829,77 @@ export const AssistantComposer = memo(
           </div>
         ) : null}
 
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={CHAT_IMAGE_ACCEPT_ATTR}
+          className="hidden"
+          data-testid="assistant-image-file-input"
+          disabled={isExamLocked}
+          onChange={(e) => {
+            const picked = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = "";
+            void handleIncomingImageFiles(picked);
+          }}
+        />
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept={CHAT_IMAGE_ACCEPT_ATTR}
+          capture="environment"
+          className="hidden"
+          data-testid="assistant-camera-file-input"
+          disabled={isExamLocked}
+          onChange={(e) => {
+            const picked = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = "";
+            void handleIncomingImageFiles(picked);
+          }}
+        />
+
+        <div
+          className={
+            isDraggingImage && !isExamLocked
+              ? "rounded-sm ring-2 ring-ink-you ring-offset-2 ring-offset-paper"
+              : undefined
+          }
+          onDragOver={(e) => {
+            if (isExamLocked) return;
+            if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+              e.preventDefault();
+              setIsDraggingImage(true);
+            }
+          }}
+          onDragLeave={() => setIsDraggingImage(false)}
+          onDrop={(e) => {
+            setIsDraggingImage(false);
+            if (isExamLocked) {
+              e.preventDefault();
+              toast.warning(
+                locale === "en"
+                  ? "Image drag-and-drop is disabled during a timed exam."
+                  : "限时测验进行中，暂不可拖入图片。",
+              );
+              return;
+            }
+            const dropped = extractImageFilesFromDataTransfer(e.dataTransfer);
+            if (dropped.length > 0) {
+              e.preventDefault();
+              void handleIncomingImageFiles(dropped);
+            }
+          }}
+        >
         <PromptInput
           value={draft}
           onValueChange={setDraft}
           status={status}
+          allowEmpty={attachments.length > 0}
           onStop={onStop}
-          onSubmit={onSubmitPrompt}
+          onSubmit={(val) => {
+            speech.stop();
+            const currentAtts = attachmentsRef.current;
+            onSubmitPrompt(val, currentAtts.length > 0 ? currentAtts : undefined);
+          }}
           triggers={["/", "@"]}
           onTriggerChange={handleTriggerChange}
           stock="paper"
@@ -999,6 +1175,106 @@ export const AssistantComposer = memo(
             </div>
           </PromptInputSuggestions>
 
+          {attachments.length > 0
+            ? (() => {
+                const AttachmentsSlot = PromptInputPrimitive.PromptInputAttachments;
+                const attachmentNodes = attachments.map((att) => (
+                  <div
+                    key={att.id}
+                    data-testid="assistant-pending-attachment"
+                    className="inline-flex max-w-full items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-2 py-1 text-xs text-ink"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onPreviewImage?.({ dataUrl: att.dataUrl, name: att.name })}
+                      aria-label={locale === "en" ? `Preview ${att.name}` : `预览图片 ${att.name}`}
+                      className="shrink-0 overflow-hidden rounded-sm border border-line-soft"
+                    >
+                      <img src={att.dataUrl} alt={att.name} className="size-9 object-cover" />
+                    </button>
+                    <div className="min-w-0">
+                      <p className="max-w-[140px] truncate font-medium text-ink">{att.name}</p>
+                      <p className="text-xs text-ink-muted">
+                        {formatAttachmentSize(att.sizeBytes)}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="size-6 shrink-0 text-ink-muted hover:text-red"
+                      data-testid="assistant-remove-attachment-btn"
+                      aria-label={locale === "en" ? `Remove ${att.name}` : `移除图片 ${att.name}`}
+                      onClick={() => handleRemoveAttachment(att.id)}
+                    >
+                      <X className="size-3.5" />
+                    </Button>
+                  </div>
+                ));
+                return AttachmentsSlot ? (
+                  <AttachmentsSlot className="pt-1">{attachmentNodes}</AttachmentsSlot>
+                ) : (
+                  <div
+                    data-slot="prompt-input-attachments"
+                    className="flex flex-wrap gap-2 px-1 pt-1"
+                  >
+                    {attachmentNodes}
+                  </div>
+                );
+              })()
+            : null}
+
+          {speech.isListening ? (
+            <div
+              data-testid="assistant-voice-listening-bar"
+              className="mx-1 mt-1 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-ink-you/40 bg-paper-shade/70 px-2.5 py-1.5 text-xs text-ink"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  /* motion-allow: pulse */
+                  className="size-2 shrink-0 animate-pulse rounded-full bg-red"
+                />
+                <span className="truncate">
+                  {speech.interimTranscript
+                    ? locale === "en"
+                      ? `Listening: ${speech.interimTranscript}`
+                      : `正在识别：${speech.interimTranscript}`
+                    : locale === "en"
+                      ? "Listening... speak your question"
+                      : "正在聆听，请说出你的问题..."}
+                </span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-xs text-ink-you"
+                onClick={speech.stop}
+              >
+                {locale === "en" ? "Stop" : "结束口述"}
+              </Button>
+            </div>
+          ) : null}
+
+          {speech.error ? (
+            <div
+              data-testid="assistant-voice-error-bar"
+              className="mx-1 mt-1 flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/60 px-2.5 py-1.5 text-xs text-ink-muted"
+            >
+              <span>{speech.error}</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 px-1.5 text-xs"
+                onClick={speech.clearError}
+              >
+                {locale === "en" ? "Got it" : "知道了"}
+              </Button>
+            </div>
+          ) : null}
+
           <PromptInputBody>
             <PromptInputTextarea
               ref={textareaRef}
@@ -1006,15 +1282,101 @@ export const AssistantComposer = memo(
               placeholder={
                 isExamLocked
                   ? "限时测验进行中，交卷后恢复提问..."
-                  : locale === "en"
-                    ? "Ask assistant, type / for templates..."
-                    : "向助教提问，输入 / 调用模板..."
+                  : attachments.length > 0
+                    ? locale === "en"
+                      ? "Add a question or send the image directly..."
+                      : "补充你想问的内容，或直接发送让助手看图解答..."
+                    : locale === "en"
+                      ? "Ask assistant, type / for templates..."
+                      : "向助教提问，输入 / 调用模板..."
               }
               aria-label="向全局个人助手提问"
+              onPaste={(e) => {
+                const pastedImages = extractImageFilesFromDataTransfer(e.clipboardData);
+                if (pastedImages.length === 0) return;
+                e.preventDefault();
+                if (isExamLocked) {
+                  toast.warning(
+                    locale === "en"
+                      ? "Pasting images is disabled during a timed exam."
+                      : "限时测验进行中，暂不可粘贴图片。",
+                  );
+                  return;
+                }
+                void handleIncomingImageFiles(pastedImages);
+              }}
             />
           </PromptInputBody>
-          <PromptInputFooter>
-            <PromptInputTools>
+          <PromptInputFooter className="flex-wrap">
+            <PromptInputTools className="flex-wrap">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isExamLocked || status === "streaming"}
+                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                data-testid="assistant-upload-image-btn"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <ImagePlus className="size-3 text-ink-you" />
+                <span>{locale === "en" ? "Image" : "传图"}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isExamLocked || status === "streaming"}
+                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                data-testid="assistant-camera-image-btn"
+                onClick={() => cameraInputRef.current?.click()}
+              >
+                <Camera className="size-3 text-ink-you" />
+                <span>{locale === "en" ? "Camera" : "拍照"}</span>
+              </Button>
+              <Button
+                type="button"
+                variant={speech.isListening ? "secondary" : "ghost"}
+                size="sm"
+                disabled={isExamLocked || status === "streaming" || !speech.isSupported}
+                title={
+                  speech.unsupportedMessage ??
+                  (locale === "en" ? "Voice dictation" : "点击语音口述提问")
+                }
+                aria-label={
+                  speech.isListening
+                    ? locale === "en"
+                      ? "Stop voice input"
+                      : "停止语音输入"
+                    : locale === "en"
+                      ? "Voice input"
+                      : "语音提问"
+                }
+                aria-pressed={speech.isListening}
+                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                data-testid="assistant-voice-input-btn"
+                onClick={speech.toggle}
+              >
+                {speech.isListening ? (
+                  <>
+                    {/* motion-allow: pulse */}
+                    <MicOff className="size-3 animate-pulse text-red" />
+                    <span className="text-red">{locale === "en" ? "Stop" : "停止"}</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="size-3 text-ink-you" />
+                    <span>
+                      {speech.isSupported
+                        ? locale === "en"
+                          ? "Voice"
+                          : "语音"
+                        : locale === "en"
+                          ? "No Voice"
+                          : "暂不支持语音"}
+                    </span>
+                  </>
+                )}
+              </Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -1052,6 +1414,7 @@ export const AssistantComposer = memo(
             <PromptInputSubmit disabled={isExamLocked} />
           </PromptInputFooter>
         </PromptInput>
+        </div>
       </div>
     );
   }),
@@ -1065,6 +1428,7 @@ export interface AssistantTurnItemProps {
   isHighlightedRun: boolean;
   isExamLocked: boolean;
   role: WorkspaceRole;
+  locale?: Locale;
   latestRunCitations?: readonly AgentCitationItem[];
   latestTraceSteps?: readonly AgentRunStepItem[];
   latestResultCards?: readonly AgentResultCard[];
@@ -1072,6 +1436,7 @@ export interface AssistantTurnItemProps {
   onSelectSource: (source: AgentSourcePillItem) => void;
   onCopyReply: (content: string) => void;
   onEditAndResend: (promptText: string) => void;
+  onPreviewImage?: (img: { dataUrl: string; name?: string }) => void;
   onFollowUp?: (prompt: string) => void;
   onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => void;
 }
@@ -1084,6 +1449,7 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   isHighlightedRun,
   isExamLocked,
   role,
+  locale = "zh-CN",
   latestRunCitations,
   latestTraceSteps,
   latestResultCards,
@@ -1091,6 +1457,7 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   onSelectSource,
   onCopyReply,
   onEditAndResend,
+  onPreviewImage,
   onFollowUp,
   onCardAction,
 }: AssistantTurnItemProps) {
@@ -1141,6 +1508,44 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
           shape={turn.role === "user" ? "cloud" : "note"}
         >
           <BubbleContent>
+            {turn.role === "user" && turn.attachments && turn.attachments.length > 0 ? (
+              <div
+                className="mb-2 flex flex-wrap gap-2"
+                data-testid={`assistant-turn-attachments-${turn.id}`}
+              >
+                {turn.attachments.map((att, attIdx) => (
+                  <button
+                    key={`${turn.id}-att-${attIdx}`}
+                    type="button"
+                    data-testid="assistant-message-image-thumb"
+                    aria-label={
+                      locale === "en"
+                        ? `Preview image: ${att.name || "attachment"}`
+                        : `查看大图：${att.name || "题目图片"}`
+                    }
+                    onClick={() =>
+                      onPreviewImage?.({
+                        dataUrl: att.dataUrl,
+                        name: att.name || (locale === "en" ? "Image attachment" : "题目图片"),
+                      })
+                    }
+                    className="group overflow-hidden rounded-sm border border-line-soft bg-paper p-1 text-left transition-colors hover:border-ink-you"
+                  >
+                    <img
+                      src={att.dataUrl}
+                      alt={att.name || (locale === "en" ? "Image attachment" : "题目图片")}
+                      className="max-h-36 max-w-[200px] rounded-sm object-contain"
+                    />
+                    <span className="mt-1 flex items-center justify-between gap-1 text-xs text-ink-muted">
+                      <span className="max-w-[150px] truncate">
+                        {att.name || (locale === "en" ? "Image" : "题目图片")}
+                      </span>
+                      <ZoomIn className="size-3 shrink-0 text-ink-you" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
             {turn.role === "assistant" && turn.content.trim().length > 0 ? (
               <RichMarkdownMath content={turn.content} />
             ) : (
@@ -1169,6 +1574,12 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                 className="mt-2 flex flex-wrap items-center gap-1 border-t border-line-soft/70 pt-1.5"
                 data-testid="assistant-reply-actions"
               >
+                <ReadAloudButton
+                  text={turn.content}
+                  locale={locale}
+                  size="xs"
+                  testId={`assistant-read-aloud-${turn.id}`}
+                />
                 <Button
                   type="button"
                   variant="ghost"
@@ -1291,6 +1702,8 @@ export function GlobalPersonalAssistant({
   const [customTemplates, setCustomTemplates] = useState<AIPromptTemplateItem[]>([]);
   const [manualEntities, setManualEntities] = useState<AgentFocusedEntity[]>([]);
   const [isMobileViewport, setIsMobileViewport] = useState(false);
+  const [previewImage, setPreviewImage] = useState<{ dataUrl: string; name?: string } | null>(null);
+  const lastAttachmentsRef = useRef<ChatImageAttachment[]>([]);
   const manualEntitiesRef = useRef<AgentFocusedEntity[]>(manualEntities);
   manualEntitiesRef.current = manualEntities;
 
@@ -1362,6 +1775,7 @@ export function GlobalPersonalAssistant({
       prevStudentIdRef.current = studentId;
       prevScopeIdentityRef.current = nextScopeIdentity;
       pausedRunIdOnCloseRef.current = null;
+      requestStopReadAloud();
       handleStop();
       setSessionId(undefined);
       setSessionTitle(null);
@@ -1374,7 +1788,9 @@ export function GlobalPersonalAssistant({
       setPendingActions([]);
       setErrorState(null);
       setManualEntities([]);
+      lastAttachmentsRef.current = [];
       composerRef.current?.setDraft("");
+      composerRef.current?.clearAttachments?.();
       composerRef.current?.resetMentionState?.();
       setLastPrompt("");
       setInvokingActionId(null);
@@ -1398,9 +1814,10 @@ export function GlobalPersonalAssistant({
     });
   }, [pendingActions, reportLocalRunState, sessionId, status]);
 
-  // 组件卸载时中止可能仍在进行的 SSE 流、取消未提交帧缓冲并在持久化模式下触发后端取消
+  // 组件卸载时中止可能仍在进行的 SSE 流、停止朗读、取消未提交帧缓冲并在持久化模式下触发后端取消
   useEffect(() => {
     return () => {
+      requestStopReadAloud();
       deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
       abortRef.current = null;
@@ -1522,9 +1939,12 @@ export function GlobalPersonalAssistant({
   ]);
 
   const handleSend = useCallback(
-    async (rawText: string) => {
-      const prompt = rawText.trim();
-      if (!prompt) return;
+    async (rawText: string, attachedImages?: ChatImageAttachment[]) => {
+      const activeAttachments = attachedImages ?? [];
+      const rawTrimmed = rawText.trim();
+      if (!rawTrimmed && activeAttachments.length === 0) return;
+
+      const prompt = rawTrimmed || getDefaultImagePrompt("agent", locale);
 
       if (isExamLocked) {
         setErrorState({
@@ -1546,17 +1966,23 @@ export function GlobalPersonalAssistant({
         return;
       }
 
+      requestStopReadAloud();
       deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
       cancelActiveBackendRun();
       const controller = new AbortController();
       abortRef.current = controller;
 
+      const multimodalFields = buildMultimodalRequestFields(activeAttachments);
+      const optimisticAttachments =
+        activeAttachments.length > 0 ? toAttachmentPayloads(activeAttachments) : undefined;
+
       const nowIso = new Date().toISOString();
       const userTurn: ChatTurn = {
         id: `u-${Date.now()}`,
         role: "user",
         content: prompt,
+        attachments: optimisticAttachments,
         createdAt: nowIso,
       };
       const assistantId = `a-${Date.now() + 1}`;
@@ -1571,6 +1997,7 @@ export function GlobalPersonalAssistant({
       ];
 
       setLastPrompt(prompt);
+      lastAttachmentsRef.current = activeAttachments;
       setTraceSteps([]);
       setResultCards([]);
       setRunCitations([]);
@@ -1581,6 +2008,7 @@ export function GlobalPersonalAssistant({
         { id: assistantId, role: "assistant", content: "", inputMessage: prompt, createdAt: nowIso },
       ]);
       composerRef.current?.setDraft("");
+      composerRef.current?.clearAttachments?.();
       setErrorState(null);
       setStatus("streaming");
 
@@ -1672,6 +2100,7 @@ export function GlobalPersonalAssistant({
               allowFallback: true,
               agentContext,
               ...byokPayload,
+              ...multimodalFields,
             });
             setSessionId(created.session.id);
             if (created.session.title) {
@@ -2014,6 +2443,7 @@ export function GlobalPersonalAssistant({
       focus?: { runId?: string; actionId?: string },
     ) => {
       if (isSandbox) return;
+      requestStopReadAloud();
       deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
       abortRef.current = null;
@@ -2032,11 +2462,12 @@ export function GlobalPersonalAssistant({
 
         const nextTurns: ChatTurn[] = [];
         for (const run of orderedRuns) {
-          if (run.inputMessage) {
+          if (run.inputMessage || (run.attachments && run.attachments.length > 0)) {
             nextTurns.push({
               id: `u-${run.id}`,
               role: "user",
-              content: run.inputMessage,
+              content: run.inputMessage || "",
+              attachments: run.attachments,
               runId: run.id,
               createdAt: run.createdAt,
             });
@@ -2115,6 +2546,7 @@ export function GlobalPersonalAssistant({
     prevOpenRef.current = open;
 
     if (wasOpen && !open) {
+      requestStopReadAloud();
       const runningId = activeRunIdRef.current;
       if (runningId && abortRef.current) {
         pausedRunIdOnCloseRef.current = runningId;
@@ -2614,8 +3046,8 @@ export function GlobalPersonalAssistant({
   );
 
   const handleComposerSubmit = useCallback(
-    (val: string) => {
-      void handleSend(val);
+    (val: string, attachedImages?: ChatImageAttachment[]) => {
+      void handleSend(val, attachedImages);
     },
     [handleSend],
   );
@@ -2738,6 +3170,7 @@ export function GlobalPersonalAssistant({
                 data-testid="global-assistant-clear"
                 onClick={() => {
                   pausedRunIdOnCloseRef.current = null;
+                  requestStopReadAloud();
                   handleStop();
                   setSessionId(undefined);
                   setSessionTitle(null);
@@ -2748,6 +3181,8 @@ export function GlobalPersonalAssistant({
                   setPendingActions([]);
                   setErrorState(null);
                   setManualEntities([]);
+                  lastAttachmentsRef.current = [];
+                  composerRef.current?.clearAttachments?.();
                   composerRef.current?.resetMentionState?.();
                   setInvokingActionId(null);
                   setHighlightedRunId(null);
@@ -2973,6 +3408,7 @@ export function GlobalPersonalAssistant({
                     isHighlightedRun={isHighlightedRun}
                     isExamLocked={isExamLocked}
                     role={role}
+                    locale={locale}
                     latestRunCitations={isLatestAssistant ? runCitations : undefined}
                     latestTraceSteps={isLatestAssistant ? traceSteps : undefined}
                     latestResultCards={isLatestAssistant ? resultCards : undefined}
@@ -2980,6 +3416,7 @@ export function GlobalPersonalAssistant({
                     onSelectSource={handleSelectSource}
                     onCopyReply={handleCopyReply}
                     onEditAndResend={handleEditAndResend}
+                    onPreviewImage={setPreviewImage}
                     onFollowUp={handleFollowUp}
                     onCardAction={handleGenUICardAction}
                   />
@@ -3075,6 +3512,14 @@ export function GlobalPersonalAssistant({
                           >
                             <CheckCircle2 className="size-3.5 shrink-0 text-marker" />
                             <span>{expansionSubmittedMsg}</span>
+                          </p>
+                        ) : null}
+                        {isVisionModelUnsupportedError(errorState) ? (
+                          <p
+                            data-testid="assistant-vision-fallback-hint"
+                            className="text-xs leading-relaxed text-ink"
+                          >
+                            当前模型暂不支持识图，你可以移除图片继续纯文本提问，或在 AI 设置中切换支持视觉的模型。
                           </p>
                         ) : null}
                         {errorState.code || errorState.requestId ? (
@@ -3176,12 +3621,29 @@ export function GlobalPersonalAssistant({
                       </>
                     ) : (
                       <>
+                        {isVisionModelUnsupportedError(errorState) &&
+                        lastAttachmentsRef.current.length > 0 &&
+                        lastPrompt ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            data-testid="assistant-remove-image-retry-btn"
+                            onClick={() => {
+                              lastAttachmentsRef.current = [];
+                              void handleSend(lastPrompt, []);
+                            }}
+                          >
+                            <X className="size-3.5" />
+                            <span>移除图片并纯文本重发</span>
+                          </Button>
+                        ) : null}
                         {lastPrompt ? (
                           <Button
                             type="button"
                             size="sm"
                             variant="outline"
-                            onClick={() => void handleSend(lastPrompt)}
+                            onClick={() => void handleSend(lastPrompt, lastAttachmentsRef.current)}
                           >
                             <RefreshCw className="size-3.5" />
                             <span>重试</span>
@@ -3228,10 +3690,41 @@ export function GlobalPersonalAssistant({
         manualEntities={manualEntities}
         onAttachEntity={handleAttachManualEntity}
         onRemoveEntity={handleRemoveManualEntity}
+        onPreviewImage={setPreviewImage}
         onSubmitPrompt={handleComposerSubmit}
         onStop={handleStop}
         onOpenInstructionsManager={openInstructionsManager}
       />
+
+      {previewImage ? (
+        <Dialog
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setPreviewImage(null);
+          }}
+        >
+          <DialogContent
+            data-testid="assistant-image-lightbox"
+            className="max-w-3xl p-4 sm:p-5"
+          >
+            <DialogHeader>
+              <DialogTitle className="truncate font-hand text-base text-ink">
+                {previewImage.name || (locale === "en" ? "Image preview" : "题目图片预览")}
+              </DialogTitle>
+              <DialogDescription className="sr-only">
+                {locale === "en" ? "Full-size image attachment preview" : "查看已上传图片的高清大图"}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex justify-center pt-1">
+              <img
+                src={previewImage.dataUrl}
+                alt={previewImage.name || (locale === "en" ? "Image preview" : "题目图片大图预览")}
+                className="max-h-[75vh] max-w-full rounded-sm object-contain"
+              />
+            </div>
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </>
   );
 
