@@ -1906,23 +1906,34 @@ func (r *AuthRepository) EnsureDefaultParentWeeklyWorkflowsBackfill(ctx context.
 	nowUTC := now.UTC()
 	baseFriUTC := baseFriday1900AsiaShanghai(nowUTC)
 
-	// 幂等停用历史上已为演示家长或演示学生自动回填的默认成长周报定时任务，避免持续触发真实模型调用。
-	_, _ = r.pool.Exec(
+	demoUserIDs := make([]string, 0, len(auth.DemoUserIDs))
+	for id := range auth.DemoUserIDs {
+		demoUserIDs = append(demoUserIDs, id)
+	}
+
+	// 幂等停用历史上已为演示学校或演示账号自动回填的默认成长周报定时任务，避免持续触发真实模型调用。
+	if _, err := r.pool.Exec(
 		ctx,
 		`UPDATE agent_workflows aw
 		 SET enabled = FALSE,
 		     disabled_reason = COALESCE(NULLIF(aw.disabled_reason, ''), 'demo_account_excluded'),
 		     disabled_at = COALESCE(aw.disabled_at, $2),
 		     updated_at = $2
-		 FROM users p
-		 LEFT JOIN users s ON s.id = aw.student_id
-		 WHERE aw.user_id = p.id
+		 FROM schools sch
+		 WHERE aw.school_id = sch.id
 		   AND aw.template_type = $1
 		   AND aw.enabled = TRUE
-		   AND (COALESCE(p.is_demo, FALSE) = TRUE OR COALESCE(s.is_demo, FALSE) = TRUE)`,
+		   AND (
+		     COALESCE(sch.is_demo, FALSE) = TRUE
+		     OR aw.user_id = ANY($3::text[])
+		     OR COALESCE(aw.student_id, '') = ANY($3::text[])
+		   )`,
 		DefaultParentWeeklyReportTemplate,
 		nowUTC,
-	)
+		demoUserIDs,
+	); err != nil {
+		return 0, err
+	}
 
 	tag, err := r.pool.Exec(
 		ctx,
@@ -1936,11 +1947,13 @@ func (r *AuthRepository) EnsureDefaultParentWeeklyWorkflowsBackfill(ctx context.
 			FROM parent_student_links psl
 			JOIN users p ON p.id = psl.parent_user_id
 			JOIN users s ON s.id = psl.student_user_id
+			JOIN schools sch ON sch.id = p.school_id
 			WHERE p.role = 'parent'
 			  AND p.status = 'active'
 			  AND s.status = 'active'
-			  AND COALESCE(p.is_demo, FALSE) = FALSE
-			  AND COALESCE(s.is_demo, FALSE) = FALSE
+			  AND COALESCE(sch.is_demo, FALSE) = FALSE
+			  AND NOT (p.id = ANY($6::text[]))
+			  AND NOT (s.id = ANY($6::text[]))
 			  AND COALESCE(p.school_id, '') <> ''
 			  AND p.school_id = s.school_id
 			  AND NOT EXISTS (
@@ -1982,6 +1995,7 @@ func (r *AuthRepository) EnsureDefaultParentWeeklyWorkflowsBackfill(ctx context.
 		DefaultParentWeeklyReportTimezone,
 		baseFriUTC,
 		nowUTC,
+		demoUserIDs,
 	)
 	if err != nil {
 		return 0, err
