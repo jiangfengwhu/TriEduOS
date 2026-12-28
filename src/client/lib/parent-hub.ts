@@ -47,6 +47,44 @@ export function resolveParentNotificationTab(
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
+/**
+ * Normalizes a backend 0–100 percentage value by rounding and clamping into [0, 100].
+ * Returns the clamped fallback (default `null`) when the input is missing or non-finite.
+ */
+export function normalizePercentage0To100(
+  value: number | null | undefined,
+  fallback: number | null = null,
+): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.min(100, Math.max(0, Math.round(value)));
+  }
+  if (typeof fallback === "number" && Number.isFinite(fallback)) {
+    return Math.min(100, Math.max(0, Math.round(fallback)));
+  }
+  return null;
+}
+
+/**
+ * Normalizes a percentage rate that may arrive either as a fractional ratio in (0, 1)
+ * or as a 0–100 percentage, rounding and clamping the result into [0, 100].
+ * For backend fields known to use the 0–100 scale, prefer `normalizePercentage0To100`
+ * to avoid ambiguity around `1`.
+ */
+export function normalizePercentRate(
+  value: number | null | undefined,
+  fallback: number | null = null,
+): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const scaled = value > 0 && value < 1 ? value * 100 : value;
+    return Math.min(100, Math.max(0, Math.round(scaled)));
+  }
+  if (typeof fallback === "number" && Number.isFinite(fallback)) {
+    const scaled = fallback > 0 && fallback < 1 ? fallback * 100 : fallback;
+    return Math.min(100, Math.max(0, Math.round(scaled)));
+  }
+  return null;
+}
+
 export function normalizeDateKey(raw: string | null | undefined): string | null {
   const trimmed = raw?.trim() ?? "";
   if (!DATE_KEY_PATTERN.test(trimmed)) return null;
