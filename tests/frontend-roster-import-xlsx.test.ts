@@ -3,7 +3,14 @@ import { resolve } from "node:path";
 import { zipSync, strToU8 } from "fflate";
 import { describe, expect, it } from "vitest";
 import {
+  MAX_IMPORT_FILE_BYTES,
   MAX_TEACHER_CSV_IMPORT_ROWS,
+  MAX_XLSX_COLS_PER_SHEET,
+  MAX_XLSX_ROWS_PER_SHEET,
+  MAX_XLSX_SHEETS,
+  MAX_XLSX_SINGLE_ENTRY_UNCOMPRESSED_BYTES,
+  MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES,
+  MAX_XLSX_ZIP_ENTRIES,
   buildStudentImportErrorsCsv,
   buildStudentRosterCsvTemplate,
   buildTeacherCsvFromSheet,
@@ -18,6 +25,8 @@ import {
   parseRosterSheet,
   parseWorkbookFromXlsxBuffer,
 } from "../src/client/lib/roster-import";
+import { buildParentLinksCsv } from "../src/client/lib/invite-codes";
+import { parseTimetableXlsxWorkbook } from "../src/client/lib/timetable-import";
 
 const ROOT = resolve(process.cwd());
 
@@ -385,9 +394,242 @@ describe("师生批量导入 Excel 解析、模板下载与异常行导出", () 
       expect(src).toContain("buildTeacherCsvFromSheet");
       expect(src).toContain("buildTeacherImportErrorsCsv");
       expect(src).toContain("MAX_TEACHER_CSV_IMPORT_ROWS");
+      expect(src).toContain("MAX_IMPORT_FILE_BYTES");
       expect(src).toContain('data-testid="staff-import-file-input"');
       expect(src).toContain('data-testid="staff-import-row-limit-alert"');
       expect(src).toContain('data-testid="staff-export-errors-btn"');
+    });
+
+    it("三个前端文件上传入口均在读取 arrayBuffer 前校验 file.size <= MAX_IMPORT_FILE_BYTES", () => {
+      const targets = [
+        "features/teacher/TeacherClassesView.tsx",
+        "features/teacher/SchoolStaffManagementPanel.tsx",
+        "features/teacher/TeacherAttendanceTimetableView.tsx",
+      ];
+      for (const relPath of targets) {
+        const src = readClient(relPath);
+        const sizeCheckIdx = src.indexOf("file.size > MAX_IMPORT_FILE_BYTES");
+        const arrayBufIdx = src.indexOf("file.arrayBuffer()");
+        expect(sizeCheckIdx).toBeGreaterThan(-1);
+        expect(arrayBufIdx).toBeGreaterThan(sizeCheckIdx);
+      }
+    });
+  });
+
+  describe("7. CSV 公式注入中和与 +86 手机号二次导入兼容性", () => {
+    it("escapeCsvCell 中和 = + - @ \\t \\r 及前导空白+公式符号并保留 RFC 4180 转义", () => {
+      expect(escapeCsvCell("=SUM(A1:A2)")).toBe("'=SUM(A1:A2)");
+      expect(escapeCsvCell("+8613800138001")).toBe("'+8613800138001");
+      expect(escapeCsvCell("-2+3")).toBe("'-2+3");
+      expect(escapeCsvCell("@SUM(1,2)")).toBe("\"'@SUM(1,2)\"");
+      expect(escapeCsvCell("\t=1+1")).toBe("'\t=1+1");
+      expect(escapeCsvCell("\r=1+1")).toBe("\"'\\r=1+1\"".replace("\\r", "\r"));
+      expect(escapeCsvCell("   =CMD|' /C calc'!A0")).toBe("'   =CMD|' /C calc'!A0");
+      expect(escapeCsvCell("  +1+1")).toBe("'  +1+1");
+      expect(escapeCsvCell("  -10")).toBe("'  -10");
+      expect(escapeCsvCell("  @IMPORTXML(\"http://x\")")).toBe("\"'  @IMPORTXML(\"\"http://x\"\")\"");
+    });
+
+    it("学生与教职工异常行 CSV 以及家长绑定码 CSV 均中和前导空白公式载荷", () => {
+      const studentCsv = buildStudentImportErrorsCsv([
+        {
+          row: 2,
+          displayName: "  =HYPERLINK(\"http://evil\",\"click\")",
+          email: "+1+1@bad",
+          reason: "INVALID_EMAIL",
+        },
+      ]);
+      const studentLine = studentCsv.replace(/^\uFEFF/, "").split("\n")[1];
+      expect(studentLine).toContain("\"'  =HYPERLINK(\"\"http://evil\"\",\"\"click\"\")\"");
+      expect(studentLine).toContain("'+1+1@bad");
+
+      const teacherCsv = buildTeacherImportErrorsCsv([
+        {
+          rowNumber: 3,
+          displayName: " =1+1",
+          email: "@bad-email",
+          employeeNo: "-T001",
+          status: "invalid",
+          reason: "\t恶意原因",
+        },
+      ]);
+      const teacherLine = teacherCsv.replace(/^\uFEFF/, "").split("\n")[1];
+      expect(teacherLine).toBe("3,' =1+1,'@bad-email,'-T001,格式异常,'\t恶意原因");
+
+      const parentCsv = buildParentLinksCsv(
+        [
+          {
+            studentId: "stu_formula",
+            displayName: "   =CMD|' /C calc'!A0",
+            displayNameEn: "Test",
+            code: "FAM1234",
+            maxUses: 2,
+            useCount: 0,
+            remainingUses: 2,
+            expiresAt: "2027-01-01T00:00:00Z",
+            reused: false,
+          },
+        ],
+        { stu_formula: "-2026001" },
+        "https://eduos.example.com",
+      );
+      expect(parentCsv).toContain("'   =CMD|' /C calc'!A0,'-2026001,FAM1234");
+    });
+
+    it("带 +86 前缀手机号经 escapeCsvCell 中和导出后可兼容二次导入", () => {
+      const neutralizedPhone = escapeCsvCell("+8613800138001");
+      expect(neutralizedPhone).toBe("'+8613800138001");
+      const neutralizedStudentNo = escapeCsvCell("-202601");
+      expect(neutralizedStudentNo).toBe("'-202601");
+
+      const reuploadCsv = [
+        "姓名,学号,家长手机号",
+        `林星辰,${neutralizedStudentNo},${neutralizedPhone}`,
+        "周子墨,202602,+86 139-0013-9002",
+      ].join("\n");
+
+      const parsed = parseCsvRosterText(reuploadCsv);
+      expect(parsed.invalidRows).toHaveLength(0);
+      expect(parsed.items).toHaveLength(2);
+      expect(parsed.items[0]).toMatchObject({
+        displayName: "林星辰",
+        studentNo: "-202601",
+        parentPhone: "+8613800138001",
+      });
+      expect(parsed.items[1]).toMatchObject({
+        displayName: "周子墨",
+        studentNo: "202602",
+        parentPhone: "+86 139-0013-9002",
+      });
+
+      // 教职工 .xlsx -> 后端 CSV 转换不破坏合法 +86 手机号
+      const teacherCsv = buildTeacherCsvFromSheet(
+        [
+          ["姓名", "邮箱", "手机号"],
+          ["张敏", "zhang@school.edu.cn", "+8613900139001"],
+        ],
+        {
+          headerRowIndex: 0,
+          mapping: {
+            nameCol: 0,
+            emailCol: 1,
+            employeeNoCol: -1,
+            subjectsCol: -1,
+            phoneCol: 2,
+            nameEnCol: -1,
+          },
+        },
+      );
+      expect(teacherCsv.csvText.split("\n")[1]).toBe("张敏,zhang@school.edu.cn,,,+8613900139001,");
+    });
+  });
+
+  describe("8. .xlsx 解压白名单、ZIP 炸弹与稀疏行列坐标边界保护", () => {
+    it("拒绝超过单文件体积上限的 .xlsx 缓冲区", () => {
+      const oversized = new Uint8Array(MAX_IMPORT_FILE_BYTES + 1);
+      expect(() => parseWorkbookFromXlsxBuffer(oversized)).toThrow(/超过大小上限/);
+    });
+
+    it("拒绝超过 ZIP 条目数上限的工作簿压缩包", () => {
+      const entries: Record<string, Uint8Array> = {};
+      for (let i = 1; i <= MAX_XLSX_ZIP_ENTRIES + 1; i++) {
+        entries[`xl/worksheets/sheet${i}.xml`] = strToU8("<worksheet><sheetData/></worksheet>");
+      }
+      const buf = zipSync(entries);
+      expect(() => parseWorkbookFromXlsxBuffer(buf)).toThrow(/压缩条目/);
+    });
+
+    it("拦截高压缩比单条目与累计解压超限的 ZIP 炸弹（含课表透传）", () => {
+      const singleBombPayload = " ".repeat(MAX_XLSX_SINGLE_ENTRY_UNCOMPRESSED_BYTES + 1024);
+      const singleBombZip = zipSync(
+        {
+          "xl/worksheets/sheet1.xml": strToU8(
+            `<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><!--${singleBombPayload}--></worksheet>`,
+          ),
+        },
+        { level: 9 },
+      );
+      expect(singleBombZip.byteLength).toBeLessThan(MAX_IMPORT_FILE_BYTES);
+      expect(() => parseWorkbookFromXlsxBuffer(singleBombZip)).toThrow(/单个条目解压体积超限/);
+      expect(() => parseTimetableXlsxWorkbook(singleBombZip)).toThrow(/单个条目解压体积超限/);
+
+      // 累计解压超限：3 个各 8 MB 的白名单工作表（单个 <= 10 MB，累计 24 MB > 20 MB）
+      const eightMb = " ".repeat(8 * 1024 * 1024);
+      const totalBombZip = zipSync(
+        {
+          "xl/worksheets/sheet1.xml": strToU8(`<worksheet><sheetData/><!--${eightMb}--></worksheet>`),
+          "xl/worksheets/sheet2.xml": strToU8(`<worksheet><sheetData/><!--${eightMb}--></worksheet>`),
+          "xl/worksheets/sheet3.xml": strToU8(`<worksheet><sheetData/><!--${eightMb}--></worksheet>`),
+        },
+        { level: 9 },
+      );
+      expect(totalBombZip.byteLength).toBeLessThan(MAX_IMPORT_FILE_BYTES);
+      expect(3 * 8 * 1024 * 1024).toBeGreaterThan(MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES);
+      expect(() => parseWorkbookFromXlsxBuffer(totalBombZip)).toThrow(/解压后总体积超限/);
+    });
+
+    it("白名单过滤器忽略无关大体积媒体条目并保留无 workbook.xml 的最小 .xlsx 兜底", () => {
+      const hugeNonWhitelist = new Uint8Array(12 * 1024 * 1024); // 全 0，高压缩比
+      const minimalSheet = `<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>姓名</t></is></c></row>
+    <row r="2"><c r="A2" t="inlineStr"><is><t>林星辰</t></is></c></row>
+  </sheetData>
+</worksheet>`;
+      const zip = zipSync(
+        {
+          "xl/media/unused-big-image.bin": hugeNonWhitelist,
+          "xl/worksheets/sheet1.xml": strToU8(minimalSheet),
+        },
+        { level: 9 },
+      );
+      const wb = parseWorkbookFromXlsxBuffer(zip);
+      expect(wb.sheets).toHaveLength(1);
+      expect(wb.sheets[0].name).toBe("Sheet1");
+      expect(wb.sheets[0].rows).toEqual([["姓名"], ["林星辰"]]);
+    });
+
+    it("拒绝超过工作表数量上限的工作簿", () => {
+      const entries: Record<string, Uint8Array> = {};
+      for (let i = 1; i <= MAX_XLSX_SHEETS + 1; i++) {
+        entries[`xl/worksheets/sheet${i}.xml`] = strToU8("<worksheet><sheetData/></worksheet>");
+      }
+      const zip = zipSync(entries);
+      expect(() => parseWorkbookFromXlsxBuffer(zip)).toThrow(/工作表数量超过上限/);
+    });
+
+    it("拦截 XFD1048576 与超界行/列稀疏坐标防止无界数组扩容", () => {
+      const buildSparseSheetZip = (rowXml: string) =>
+        zipSync({
+          "xl/worksheets/sheet1.xml": strToU8(
+            `<?xml version="1.0" encoding="UTF-8"?><worksheet><sheetData>${rowXml}</sheetData></worksheet>`,
+          ),
+        });
+
+      // XFD1048576 经典稀疏坐标攻击
+      const xfdZip = buildSparseSheetZip(
+        `<row r="1048576"><c r="XFD1048576"><v>boom</v></c></row>`,
+      );
+      expect(() => parseWorkbookFromXlsxBuffer(xfdZip)).toThrow(/行数超过上限/);
+      expect(() => parseTimetableXlsxWorkbook(xfdZip)).toThrow(/行数超过上限/);
+
+      // 超过最大行上限（20001 行）
+      const overRowZip = buildSparseSheetZip(
+        `<row r="${MAX_XLSX_ROWS_PER_SHEET + 1}"><c r="A${MAX_XLSX_ROWS_PER_SHEET + 1}"><v>1</v></c></row>`,
+      );
+      expect(() => parseWorkbookFromXlsxBuffer(overRowZip)).toThrow(/行数超过上限/);
+
+      // 单元格坐标行号超界（无 row r 属性）
+      const overCellRowZip = buildSparseSheetZip(
+        `<row><c r="A${MAX_XLSX_ROWS_PER_SHEET + 1}"><v>1</v></c></row>`,
+      );
+      expect(() => parseWorkbookFromXlsxBuffer(overCellRowZip)).toThrow(/行坐标超过上限/);
+
+      // 超过最大列上限（第 201 列 GS1，0-based = 200 === MAX_XLSX_COLS_PER_SHEET）
+      expect(MAX_XLSX_COLS_PER_SHEET).toBe(200);
+      const overColZip = buildSparseSheetZip(`<row r="1"><c r="GS1"><v>1</v></c></row>`);
+      expect(() => parseWorkbookFromXlsxBuffer(overColZip)).toThrow(/列数超过上限/);
     });
   });
 });

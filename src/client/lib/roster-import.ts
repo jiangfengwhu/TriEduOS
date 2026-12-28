@@ -15,6 +15,25 @@ export {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^[+\d][\d\s\-()]{5,24}$/;
+const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+
+/** Unified client-side safety limits for roster & timetable file imports. */
+export const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_XLSX_ZIP_ENTRIES = 64;
+export const MAX_XLSX_SINGLE_ENTRY_UNCOMPRESSED_BYTES = 10 * 1024 * 1024;
+export const MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES = 20 * 1024 * 1024;
+export const MAX_XLSX_SHEETS = 20;
+export const MAX_XLSX_ROWS_PER_SHEET = 20_000;
+export const MAX_XLSX_COLS_PER_SHEET = 200;
+export const MAX_XLSX_CELLS_PER_SHEET = 200_000;
+
+function normalizeImportedPhone(raw: string): string {
+  return raw.trim().replace(/^'\s*(?=[+\d])/, "");
+}
+
+function normalizeImportedStudentNo(raw: string): string {
+  return raw.trim().replace(/^'(?=[+-])/, "");
+}
 
 export interface MergeRange {
   startRow: number;
@@ -336,8 +355,10 @@ export function parseRosterSheet(
 
     if (hasAnyMapped) {
       displayName = mapping.nameCol >= 0 ? (cols[mapping.nameCol] ?? "") : "";
-      studentNo = mapping.studentNoCol >= 0 ? (cols[mapping.studentNoCol] ?? "") : "";
-      parentPhone = mapping.parentPhoneCol >= 0 ? (cols[mapping.parentPhoneCol] ?? "") : "";
+      studentNo =
+        mapping.studentNoCol >= 0 ? normalizeImportedStudentNo(cols[mapping.studentNoCol] ?? "") : "";
+      parentPhone =
+        mapping.parentPhoneCol >= 0 ? normalizeImportedPhone(cols[mapping.parentPhoneCol] ?? "") : "";
       rawEmail = mapping.emailCol >= 0 ? (cols[mapping.emailCol] ?? "") : "";
     } else {
       // Fallback heuristic for headerless pasted lists
@@ -349,16 +370,21 @@ export function parseRosterSheet(
       } else if (cols.length >= 2) {
         displayName = cols[0] ?? "";
         const second = cols[1] ?? "";
+        const normalizedSecondPhone = normalizeImportedPhone(second);
         if (second.includes("@")) {
           rawEmail = second;
-        } else if (PHONE_RE.test(second) && second.replace(/\D/g, "").length >= 11) {
-          parentPhone = second;
+        } else if (
+          PHONE_RE.test(normalizedSecondPhone) &&
+          normalizedSecondPhone.replace(/\D/g, "").length >= 11
+        ) {
+          parentPhone = normalizedSecondPhone;
         } else {
-          studentNo = second;
+          studentNo = normalizeImportedStudentNo(second);
         }
         if (cols[2]) {
+          const normalizedThirdPhone = normalizeImportedPhone(cols[2]);
           if (cols[2].includes("@")) rawEmail = cols[2];
-          else if (PHONE_RE.test(cols[2])) parentPhone = cols[2];
+          else if (PHONE_RE.test(normalizedThirdPhone)) parentPhone = normalizedThirdPhone;
         }
       } else {
         // Single column: if it looks like an email treat as email, otherwise name
@@ -633,6 +659,18 @@ function normalizeZipTargetPath(target: string): string {
   return `xl/${cleaned}`;
 }
 
+function isAllowedXlsxZipEntry(entryName: string): boolean {
+  if (!entryName || entryName.startsWith("/") || entryName.includes("\\") || entryName.includes("..")) {
+    return false;
+  }
+  return (
+    entryName === "xl/workbook.xml" ||
+    entryName === "xl/_rels/workbook.xml.rels" ||
+    entryName === "xl/sharedStrings.xml" ||
+    /^xl\/worksheets\/[^/]+\.xml$/i.test(entryName)
+  );
+}
+
 function parseWorksheetXml(
   sheetXml: string,
   sharedStrings: string[],
@@ -664,12 +702,18 @@ function parseWorksheetXml(
   const rowsByIndex = new Map<number, string[]>();
   let maxRowIdx = -1;
   let seqRow = 0;
+  let nonEmptyCellCount = 0;
 
   for (const r of rowArray) {
     if (!r || typeof r !== "object") continue;
     const rowObj = r as Record<string, unknown>;
     const rowAttr = Number(rowObj["@_r"]);
     const rowIdx = Number.isInteger(rowAttr) && rowAttr > 0 ? rowAttr - 1 : seqRow;
+    if (rowIdx >= MAX_XLSX_ROWS_PER_SHEET) {
+      throw new Error(
+        `Excel 工作表行数超过上限（最多支持 ${MAX_XLSX_ROWS_PER_SHEET} 行），请拆分后重试`,
+      );
+    }
     seqRow = rowIdx + 1;
     if (rowIdx > maxRowIdx) maxRowIdx = rowIdx;
 
@@ -680,7 +724,18 @@ function parseWorksheetXml(
       if (!c || typeof c !== "object") continue;
       const cell = c as Record<string, unknown>;
       const ref = typeof cell["@_r"] === "string" ? cell["@_r"] : "";
-      const colIdx = ref ? columnRefToIndex(ref) : rowValues.length;
+      const cellPos = ref ? parseCellRef(ref) : null;
+      if (cellPos && cellPos.row >= MAX_XLSX_ROWS_PER_SHEET) {
+        throw new Error(
+          `Excel 工作表行坐标超过上限（最多支持 ${MAX_XLSX_ROWS_PER_SHEET} 行），请拆分后重试`,
+        );
+      }
+      const colIdx = cellPos ? cellPos.col : ref ? columnRefToIndex(ref) : rowValues.length;
+      if (colIdx >= MAX_XLSX_COLS_PER_SHEET) {
+        throw new Error(
+          `Excel 工作表列数超过上限（最多支持 ${MAX_XLSX_COLS_PER_SHEET} 列），请精简后重试`,
+        );
+      }
       const cellType = typeof cell["@_t"] === "string" ? cell["@_t"] : "";
       let value = "";
       if (cellType === "s") {
@@ -693,8 +748,17 @@ function parseWorksheetXml(
       } else if (cell.v !== undefined && cell.v !== null) {
         value = String(cell.v);
       }
+      const trimmed = value.trim();
+      if (trimmed !== "") {
+        nonEmptyCellCount += 1;
+        if (nonEmptyCellCount > MAX_XLSX_CELLS_PER_SHEET) {
+          throw new Error(
+            `Excel 工作表非空单元格数量超过上限（最多支持 ${MAX_XLSX_CELLS_PER_SHEET} 个），请拆分后重试`,
+          );
+        }
+      }
       while (rowValues.length <= colIdx) rowValues.push("");
-      rowValues[colIdx] = value.trim();
+      rowValues[colIdx] = trimmed;
     }
     rowsByIndex.set(rowIdx, rowValues);
   }
@@ -716,7 +780,57 @@ function parseWorksheetXml(
  * Reads xl/workbook.xml + xl/_rels/workbook.xml.rels + xl/sharedStrings.xml + mergeCells.
  */
 export function parseWorkbookFromXlsxBuffer(buffer: Uint8Array): ParsedWorkbook {
-  const files = unzipSync(buffer);
+  const maxFileMb = Math.round(MAX_IMPORT_FILE_BYTES / (1024 * 1024));
+  const maxSingleEntryMb = Math.round(MAX_XLSX_SINGLE_ENTRY_UNCOMPRESSED_BYTES / (1024 * 1024));
+  const maxTotalUncompressedMb = Math.round(MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES / (1024 * 1024));
+
+  if (buffer.byteLength > MAX_IMPORT_FILE_BYTES) {
+    throw new Error(`导入文件超过大小上限（最大 ${maxFileMb} MB），请拆分或精简后重试`);
+  }
+
+  let zipEntries = 0;
+  let declaredUncompressedBytes = 0;
+  const files = unzipSync(buffer, {
+    filter(entry) {
+      zipEntries += 1;
+      if (zipEntries > MAX_XLSX_ZIP_ENTRIES) {
+        throw new Error(
+          `Excel 文件包含过多压缩条目（超过 ${MAX_XLSX_ZIP_ENTRIES} 个上限），已拒绝解析`,
+        );
+      }
+      if (!isAllowedXlsxZipEntry(entry.name)) {
+        return false;
+      }
+      const entrySize = entry.originalSize ?? 0;
+      if (entrySize > MAX_XLSX_SINGLE_ENTRY_UNCOMPRESSED_BYTES) {
+        throw new Error(
+          `Excel 文件单个条目解压体积超限（最大 ${maxSingleEntryMb} MB），已拒绝解析`,
+        );
+      }
+      declaredUncompressedBytes += entrySize;
+      if (declaredUncompressedBytes > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
+        throw new Error(
+          `Excel 文件解压后总体积超限（最大 ${maxTotalUncompressedMb} MB），已拒绝解析`,
+        );
+      }
+      return true;
+    },
+  });
+
+  let actualUncompressedBytes = 0;
+  for (const data of Object.values(files)) {
+    if (data.byteLength > MAX_XLSX_SINGLE_ENTRY_UNCOMPRESSED_BYTES) {
+      throw new Error(
+        `Excel 文件单个条目实际解压体积超限（最大 ${maxSingleEntryMb} MB），已拒绝解析`,
+      );
+    }
+    actualUncompressedBytes += data.byteLength;
+    if (actualUncompressedBytes > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new Error(
+        `Excel 文件实际解压总体积超限（最大 ${maxTotalUncompressedMb} MB），已拒绝解析`,
+      );
+    }
+  }
   const decoder = new TextDecoder("utf-8");
   const parser = new XMLParser({
     ignoreAttributes: false,
@@ -795,6 +909,10 @@ export function parseWorkbookFromXlsxBuffer(buffer: Uint8Array): ParsedWorkbook 
     });
   }
 
+  if (sheetDefs.length > MAX_XLSX_SHEETS) {
+    throw new Error(`Excel 工作表数量超过上限（最多支持 ${MAX_XLSX_SHEETS} 个工作表），请精简后重试`);
+  }
+
   const sheets: ParsedWorkbookSheet[] = sheetDefs.map((def) => {
     const { rows, mergeRanges } = parseWorksheetXml(decoder.decode(files[def.path]), sharedStrings, parser);
     return {
@@ -839,16 +957,26 @@ export function parseXlsxRosterBuffer(
 
 export const MAX_TEACHER_CSV_IMPORT_ROWS = 200;
 
-/**
- * Escapes a single CSV cell following RFC 4180 (quotes cells containing commas,
- * double quotes, or line breaks, doubling internal quotes).
- */
-export function escapeCsvCell(value: string | number | null | undefined): string {
+function escapeRfc4180CsvCell(value: string | number | null | undefined): string {
   const str = value === null || value === undefined ? "" : String(value);
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
+}
+
+/**
+ * Escapes a single CSV cell for spreadsheet export: neutralizes leading formula
+ * triggers (=, +, -, @, \t, \r — including after leading whitespace) with a
+ * single quote prefix, then applies RFC 4180 quoting.
+ */
+export function escapeCsvCell(value: string | number | null | undefined): string {
+  const str = value === null || value === undefined ? "" : String(value);
+  const neutralized =
+    CSV_FORMULA_PREFIX_RE.test(str) || CSV_FORMULA_PREFIX_RE.test(str.trimStart())
+      ? `'${str}`
+      : str;
+  return escapeRfc4180CsvCell(neutralized);
 }
 
 /**
@@ -1070,12 +1198,12 @@ export function buildTeacherCsvFromSheet(
 
     lines.push(
       [
-        escapeCsvCell(name),
-        escapeCsvCell(email),
-        escapeCsvCell(employeeNo),
-        escapeCsvCell(subjects),
-        escapeCsvCell(phone),
-        escapeCsvCell(nameEn),
+        escapeRfc4180CsvCell(name),
+        escapeRfc4180CsvCell(email),
+        escapeRfc4180CsvCell(employeeNo),
+        escapeRfc4180CsvCell(subjects),
+        escapeRfc4180CsvCell(phone),
+        escapeRfc4180CsvCell(nameEn),
       ].join(","),
     );
     dataRowCount += 1;

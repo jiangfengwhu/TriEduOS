@@ -38,6 +38,7 @@ import {
   type TeacherHandoverPreview,
 } from "@/api";
 import {
+  MAX_IMPORT_FILE_BYTES,
   MAX_TEACHER_CSV_IMPORT_ROWS,
   buildTeacherCsvFromSheet,
   buildTeacherImportErrorsCsv,
@@ -348,6 +349,12 @@ export function SchoolStaffManagementPanel({
     if (!file) return;
     if (isLegacyXlsFile(file.name)) {
       toast.error("暂不支持旧版 .xls 二进制格式，请先在 Excel 中另存为 .xlsx 或 .csv 后上传");
+      return;
+    }
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      toast.error(
+        `导入文件超过 ${Math.round(MAX_IMPORT_FILE_BYTES / (1024 * 1024))} MB 上限，请拆分或精简后上传`,
+      );
       return;
     }
     try {
