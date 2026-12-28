@@ -1,4 +1,5 @@
 import type { BatchParentLinkItem, WorkspaceRole } from "../../shared/types";
+import { escapeCsvCell } from "./roster-import";
 
 export const PENDING_JOIN_CODE_KEY = "triedu:pendingJoinCode";
 export const PENDING_LINK_CODE_KEY = "triedu:pendingLinkCode";
@@ -68,15 +69,6 @@ export function parseStudentClaimDeepLink(search: string): StudentClaimDeepLink 
   };
 }
 
-function escapeCsvCell(value: string): string {
-  const normalized = value.replace(/\r?\n/g, " ");
-  const safe = /^[=+\-@\t\r]/.test(normalized) ? `'${normalized}` : normalized;
-  if (/[",]/.test(safe)) {
-    return `"${safe.replace(/"/g, '""')}"`;
-  }
-  return safe;
-}
-
 /**
  * Builds a UTF-8 BOM CSV string for batch-generated class parent bind codes.
  */
@@ -86,17 +78,18 @@ export function buildParentLinksCsv(
   origin: string,
 ): string {
   const header = ["学生姓名", "学号", "家长绑定码", "剩余可用次数", "总可用次数", "过期时间", "家长直达绑定链接"];
+  const normalizeCell = (value: string) => escapeCsvCell(value.replace(/\r?\n/g, " "));
   const rows = items.map((item) => {
     const studentNo = studentNoMap[item.studentId] ?? "";
     const directUrl = item.code ? buildParentBindUrl(origin, item.code) : "";
     return [
-      escapeCsvCell(item.displayName || ""),
-      escapeCsvCell(studentNo),
-      escapeCsvCell(item.code || ""),
-      escapeCsvCell(String(item.remainingUses ?? 0)),
-      escapeCsvCell(String(item.maxUses ?? 0)),
-      escapeCsvCell(item.expiresAt || ""),
-      escapeCsvCell(directUrl),
+      normalizeCell(item.displayName || ""),
+      normalizeCell(studentNo),
+      normalizeCell(item.code || ""),
+      normalizeCell(String(item.remainingUses ?? 0)),
+      normalizeCell(String(item.maxUses ?? 0)),
+      normalizeCell(item.expiresAt || ""),
+      normalizeCell(directUrl),
     ].join(",");
   });
   return `\uFEFF${header.join(",")}\n${rows.join("\n")}`;
