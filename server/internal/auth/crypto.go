@@ -373,6 +373,63 @@ func BuildClearSessionCookie(cookieName string, r *http.Request) string {
 	return strings.Join(parts, "; ")
 }
 
+const (
+	DefaultOAuthStateCookieName = "trieduos_oauth_state"
+	OAuthCallbackCookiePath     = "/api/auth/oauth"
+)
+
+// BuildOAuthStateCookie constructs a short-lived HttpOnly SameSite=Lax cookie scoped to the OAuth callback path.
+func BuildOAuthStateCookie(token string, maxAgeSeconds int, r *http.Request) string {
+	if maxAgeSeconds <= 0 {
+		maxAgeSeconds = 600
+	}
+	parts := []string{
+		fmt.Sprintf("%s=%s", DefaultOAuthStateCookieName, url.QueryEscape(token)),
+		"Path=" + OAuthCallbackCookiePath,
+		"HttpOnly",
+		"SameSite=Lax",
+		fmt.Sprintf("Max-Age=%d", maxAgeSeconds),
+	}
+	if isHTTPSRequest(r) {
+		parts = append(parts, "Secure")
+	}
+	return strings.Join(parts, "; ")
+}
+
+// BuildClearOAuthStateCookie constructs the Set-Cookie header value that immediately clears the OAuth state cookie.
+func BuildClearOAuthStateCookie(r *http.Request) string {
+	parts := []string{
+		fmt.Sprintf("%s=", DefaultOAuthStateCookieName),
+		"Path=" + OAuthCallbackCookiePath,
+		"HttpOnly",
+		"SameSite=Lax",
+		"Max-Age=0",
+	}
+	if isHTTPSRequest(r) {
+		parts = append(parts, "Secure")
+	}
+	return strings.Join(parts, "; ")
+}
+
+// ReadOAuthStateCookie extracts the browser-bound OAuth anti-CSRF cookie value from an HTTP request.
+func ReadOAuthStateCookie(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	cookie, err := r.Cookie(DefaultOAuthStateCookieName)
+	if err != nil {
+		return ""
+	}
+	raw := strings.TrimSpace(cookie.Value)
+	if raw == "" {
+		return ""
+	}
+	if decoded, decErr := url.QueryUnescape(raw); decErr == nil {
+		return strings.TrimSpace(decoded)
+	}
+	return raw
+}
+
 func isHTTPSRequest(r *http.Request) bool {
 	if r == nil {
 		return false

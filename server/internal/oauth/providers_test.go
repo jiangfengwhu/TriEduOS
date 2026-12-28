@@ -34,6 +34,12 @@ func TestStateStore_OneTimeAndTTLAndSanitize(t *testing.T) {
 	if issued.Entry.State == "" || issued.Entry.Nonce == "" || issued.Entry.CodeVerifier == "" || issued.CodeChallenge == "" {
 		t.Fatalf("expected non-empty state, nonce, code_verifier, and code_challenge")
 	}
+	if issued.BindingToken == "" || issued.Entry.BindingTokenHash == "" || issued.MaxAgeSeconds != 300 {
+		t.Fatalf("expected non-empty binding token, hash, and 300s max age, got tokenLen=%d hashLen=%d maxAge=%d", len(issued.BindingToken), len(issued.Entry.BindingTokenHash), issued.MaxAgeSeconds)
+	}
+	if issued.Entry.BindingTokenHash == issued.BindingToken {
+		t.Fatalf("expected binding token to be stored as digest, not plaintext")
+	}
 	if ComputePKCEChallenge(issued.Entry.CodeVerifier) != issued.CodeChallenge {
 		t.Fatalf("PKCE S256 challenge mismatch")
 	}
@@ -43,26 +49,44 @@ func TestStateStore_OneTimeAndTTLAndSanitize(t *testing.T) {
 	if issued2.Entry.ReturnTo != "/" {
 		t.Fatalf("expected protocol-relative returnTo sanitized to '/', got %q", issued2.Entry.ReturnTo)
 	}
-	if _, err := store.Consume(issued2.Entry.State, "microsoft"); !errors.Is(err, ErrStateMismatch) {
+	if _, err := store.Consume(issued2.Entry.State, "microsoft", issued2.BindingToken); !errors.Is(err, ErrStateMismatch) {
 		t.Fatalf("expected ErrStateMismatch, got %v", err)
 	}
 
+	// Missing browser binding token must fail and consume state
+	issuedMissingCookie, _ := store.Issue("google", ModeLogin, "", "/dashboard")
+	if _, err := store.Consume(issuedMissingCookie.Entry.State, "google", ""); !errors.Is(err, ErrStateBindingMismatch) {
+		t.Fatalf("expected ErrStateBindingMismatch on empty binding token, got %v", err)
+	}
+	if _, err := store.Consume(issuedMissingCookie.Entry.State, "google", issuedMissingCookie.BindingToken); !errors.Is(err, ErrStateInvalid) {
+		t.Fatalf("expected state to be consumed after failed binding check, got %v", err)
+	}
+
+	// Wrong browser binding token must fail and consume state
+	issuedWrongCookie, _ := store.Issue("google", ModeBind, "usr_a", "/settings")
+	if _, err := store.Consume(issuedWrongCookie.Entry.State, "google", "forged-browser-token"); !errors.Is(err, ErrStateBindingMismatch) {
+		t.Fatalf("expected ErrStateBindingMismatch on wrong binding token, got %v", err)
+	}
+	if _, err := store.Consume(issuedWrongCookie.Entry.State, "google", issuedWrongCookie.BindingToken); !errors.Is(err, ErrStateInvalid) {
+		t.Fatalf("expected state to be consumed after wrong binding token, got %v", err)
+	}
+
 	// Valid consume succeeds once, replay fails
-	entry, err := store.Consume(issued.Entry.State, "google")
+	entry, err := store.Consume(issued.Entry.State, "google", issued.BindingToken)
 	if err != nil {
 		t.Fatalf("Consume failed: %v", err)
 	}
 	if entry.ReturnTo != "/dashboard" {
 		t.Fatalf("unexpected ReturnTo %q", entry.ReturnTo)
 	}
-	if _, err := store.Consume(issued.Entry.State, "google"); !errors.Is(err, ErrStateInvalid) {
+	if _, err := store.Consume(issued.Entry.State, "google", issued.BindingToken); !errors.Is(err, ErrStateInvalid) {
 		t.Fatalf("expected replay to fail with ErrStateInvalid, got %v", err)
 	}
 
 	// Expired state fails
 	issued3, _ := store.Issue("wechat", ModeBind, "usr_teacher_01", "/")
 	now = now.Add(6 * time.Minute)
-	if _, err := store.Consume(issued3.Entry.State, "wechat"); !errors.Is(err, ErrStateExpired) {
+	if _, err := store.Consume(issued3.Entry.State, "wechat", issued3.BindingToken); !errors.Is(err, ErrStateExpired) {
 		t.Fatalf("expected ErrStateExpired, got %v", err)
 	}
 }

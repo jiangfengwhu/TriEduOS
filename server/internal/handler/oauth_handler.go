@@ -35,6 +35,7 @@ func (h *AuthHandler) StartOAuth(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
+	c.Writer.Header().Add("Set-Cookie", auth.BuildOAuthStateCookie(res.BindingToken, res.StateMaxAgeSeconds, c.Request))
 	if strings.EqualFold(strings.TrimSpace(c.Query("format")), "json") {
 		c.JSON(http.StatusOK, res)
 		return
@@ -56,6 +57,7 @@ func (h *AuthHandler) StartOAuthBind(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
+	c.Writer.Header().Add("Set-Cookie", auth.BuildOAuthStateCookie(res.BindingToken, res.StateMaxAgeSeconds, c.Request))
 	c.JSON(http.StatusOK, res)
 }
 
@@ -63,6 +65,9 @@ func (h *AuthHandler) HandleOAuthCallback(c *gin.Context) {
 	provider := strings.ToLower(strings.TrimSpace(c.Param("provider")))
 	wantJSON := strings.EqualFold(strings.TrimSpace(c.Query("format")), "json") ||
 		strings.Contains(strings.ToLower(c.GetHeader("Accept")), "application/json")
+
+	bindingToken := auth.ReadOAuthStateCookie(c.Request)
+	c.Writer.Header().Add("Set-Cookie", auth.BuildClearOAuthStateCookie(c.Request))
 
 	if errParam := strings.TrimSpace(c.Query("error")); errParam != "" {
 		appErr := apierror.Unauthorized("OAUTH_ACCESS_DENIED", "您已取消第三方授权或提供商拒绝了登录请求")
@@ -86,7 +91,8 @@ func (h *AuthHandler) HandleOAuthCallback(c *gin.Context) {
 
 	code := c.Query("code")
 	state := c.Query("state")
-	res, err := h.oauthSvc.HandleCallback(c.Request.Context(), provider, code, state)
+	currentUser := h.resolveCurrentSessionUser(c)
+	res, err := h.oauthSvc.HandleCallback(c.Request.Context(), provider, code, state, bindingToken, currentUser)
 	if err != nil {
 		if wantJSON {
 			h.writeError(c, err)
@@ -152,6 +158,24 @@ func (h *AuthHandler) UnbindUserIdentity(c *gin.Context) {
 		"ok":       true,
 		"provider": strings.ToLower(strings.TrimSpace(provider)),
 	})
+}
+
+func (h *AuthHandler) resolveCurrentSessionUser(c *gin.Context) *auth.AuthUser {
+	if user := h.currentUser(c); user != nil {
+		return user
+	}
+	if h.authenticator == nil {
+		return nil
+	}
+	token := h.authenticator.ExtractToken(c.Request)
+	if token == "" {
+		return nil
+	}
+	user, err := h.authenticator.AuthenticateToken(c.Request.Context(), token)
+	if err != nil {
+		return nil
+	}
+	return user
 }
 
 func buildOAuthErrorRedirect(basePath, provider, code string) string {
