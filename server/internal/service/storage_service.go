@@ -156,6 +156,10 @@ type multiAssignmentStorageAuthReader interface {
 	FindAssignmentsByAttachmentKey(ctx context.Context, key string) ([]repository.AssignmentAttachmentAuthRecord, error)
 }
 
+type substituteLessonPlanStorageAuthReader interface {
+	IsSubstituteTeacherForLessonPlanToday(ctx context.Context, schoolID, teacherID, lessonPlanID string) (bool, error)
+}
+
 type classAuthChecker interface {
 	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
 	IsTeacherOfStudent(ctx context.Context, user *auth.AuthUser, studentID string) (bool, error)
@@ -984,7 +988,15 @@ func (s *StorageService) canUserAccessLessonMaterial(ctx context.Context, user *
 				return true, nil
 			}
 			if lp.ClassID != nil && *lp.ClassID != "" && s.classRepo != nil {
-				return s.classRepo.CanReadClass(ctx, user, *lp.ClassID)
+				allowed, readErr := s.classRepo.CanReadClass(ctx, user, *lp.ClassID)
+				if readErr != nil || allowed {
+					return allowed, readErr
+				}
+			}
+			if user.Role == "teacher" && lp.ID != "" {
+				if subReader, ok := s.storageAuthRepo.(substituteLessonPlanStorageAuthReader); ok {
+					return subReader.IsSubstituteTeacherForLessonPlanToday(ctx, user.SchoolID, user.ID, lp.ID)
+				}
 			}
 			return false, nil
 		}

@@ -75,6 +75,7 @@ type AttachmentBinding struct {
 }
 
 type LessonPlanAttachmentAuthRecord struct {
+	ID            string
 	SchoolID      string
 	ClassID       *string
 	TeacherUserID string
@@ -254,7 +255,7 @@ func (r *StorageAuthRepository) FindLessonPlanByAttachmentKey(ctx context.Contex
 	var rec LessonPlanAttachmentAuthRecord
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT school_id, class_id, teacher_user_id
+		`SELECT id, school_id, class_id, teacher_user_id
 		 FROM lesson_plans
 		 WHERE deleted_at IS NULL
 		   AND attachment_keys_json LIKE '%' || $1 || '%'
@@ -268,7 +269,7 @@ func (r *StorageAuthRepository) FindLessonPlanByAttachmentKey(ctx context.Contex
 		 ORDER BY created_at ASC, id ASC
 		 LIMIT 1`,
 		key,
-	).Scan(&rec.SchoolID, &rec.ClassID, &rec.TeacherUserID)
+	).Scan(&rec.ID, &rec.SchoolID, &rec.ClassID, &rec.TeacherUserID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -276,6 +277,31 @@ func (r *StorageAuthRepository) FindLessonPlanByAttachmentKey(ctx context.Contex
 		return nil, err
 	}
 	return &rec, nil
+}
+
+// IsSubstituteTeacherForLessonPlanToday 判定教师在当日（或尚未过期的代课交接中）是否被指派为关联该教案的代课教师。
+func (r *StorageAuthRepository) IsSubstituteTeacherForLessonPlanToday(ctx context.Context, schoolID, teacherID, lessonPlanID string) (bool, error) {
+	if r == nil || r.pool == nil || schoolID == "" || teacherID == "" || lessonPlanID == "" {
+		return false, nil
+	}
+	var allowed bool
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT EXISTS(
+			SELECT 1
+			FROM timetable_date_overrides tdo
+			WHERE tdo.school_id = $1
+			  AND tdo.teacher_user_id = $2
+			  AND tdo.override_type = 'substitute'
+			  AND tdo.lesson_plan_id = $3
+			  AND tdo.override_date = `+SchoolTodayDateSQL("$1")+`
+		)`,
+		schoolID, teacherID, lessonPlanID,
+	).Scan(&allowed)
+	if err != nil {
+		return false, err
+	}
+	return allowed, nil
 }
 
 func (r *StorageAuthRepository) FindAnnouncementByAttachmentKey(ctx context.Context, key string) (*AnnouncementAttachmentAuthRecord, error) {

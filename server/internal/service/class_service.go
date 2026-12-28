@@ -418,10 +418,32 @@ func (s *ClassService) JoinClassByCode(ctx context.Context, student *auth.AuthUs
 }
 
 func (s *ClassService) ListClassStudents(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.ClassStudentSummary, error) {
-	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+	role, err := s.classRepo.GetUserClassRole(ctx, user, classID)
+	if err != nil {
 		return nil, err
 	}
-	return s.classRepo.ListClassStudents(ctx, classID)
+	if !repository.CanClassRolePerform(role, repository.ClassActionRead) {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	students, err := s.classRepo.ListClassStudents(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if role == repository.ClassRoleSubstitute {
+		sanitized := make([]repository.ClassStudentSummary, len(students))
+		for i, st := range students {
+			sanitized[i] = repository.ClassStudentSummary{
+				StudentID:     st.StudentID,
+				DisplayName:   st.DisplayName,
+				DisplayNameEn: st.DisplayNameEn,
+				StudentNo:     st.StudentNo,
+				Status:        st.Status,
+				EnrolledAt:    st.EnrolledAt,
+			}
+		}
+		return sanitized, nil
+	}
+	return students, nil
 }
 
 func (s *ClassService) RemoveStudentFromClass(ctx context.Context, user *auth.AuthUser, classID, studentID string) error {

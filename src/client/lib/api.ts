@@ -28,7 +28,9 @@ import type {
   AnnouncementItem,
   AnnouncementReceiptsResponse,
   AssignmentItem,
+  AvailableTeachersResponse,
   ClassMistakesAnalyticsResponse,
+  TimetableHandoverPackResponse,
   AuthRecoveryStatusResponse,
   AuthSessionResponse,
   LogoutAccountResponse,
@@ -1804,6 +1806,34 @@ export function deleteTimetableOverride(overrideId: string): Promise<{ deleted: 
   return requestJson<{ deleted: boolean }>(
     `/timetable/overrides/${encodeURIComponent(overrideId)}`,
     { method: "DELETE" },
+  );
+}
+
+export function fetchAvailableTeachers(params: {
+  date: string;
+  startTime?: string;
+  endTime?: string;
+  subject?: string;
+  baseSlotId?: string;
+  classId?: string;
+}): Promise<AvailableTeachersResponse> {
+  const qs = new URLSearchParams();
+  qs.set("date", params.date);
+  if (params.startTime) qs.set("startTime", params.startTime);
+  if (params.endTime) qs.set("endTime", params.endTime);
+  if (params.subject) qs.set("subject", params.subject);
+  if (params.baseSlotId) qs.set("baseSlotId", params.baseSlotId);
+  if (params.classId) qs.set("classId", params.classId);
+  return requestJson<AvailableTeachersResponse>(
+    `/school/timetable/available-teachers?${qs.toString()}`,
+  );
+}
+
+export function fetchTimetableHandoverPack(
+  overrideId: string,
+): Promise<TimetableHandoverPackResponse> {
+  return requestJson<TimetableHandoverPackResponse>(
+    `/timetable/overrides/${encodeURIComponent(overrideId)}/handover-pack`,
   );
 }
 

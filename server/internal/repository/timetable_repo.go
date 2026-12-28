@@ -584,6 +584,8 @@ type TimetableDateOverride struct {
 	Subject       string  `json:"subject"`
 	Room          string  `json:"room"`
 	Reason        string  `json:"reason"`
+	LessonPlanID  *string `json:"lessonPlanId,omitempty"`
+	HandoverNote  string  `json:"handoverNote,omitempty"`
 	CreatedBy     string  `json:"createdBy"`
 	CreatedAt     string  `json:"createdAt"`
 	UpdatedAt     string  `json:"updatedAt"`
@@ -603,6 +605,8 @@ type TimetableDateOverrideInsert struct {
 	Subject       string
 	Room          string
 	Reason        string
+	LessonPlanID  *string
+	HandoverNote  string
 	CreatedBy     string
 }
 
@@ -612,6 +616,7 @@ SELECT o.id, o.school_id, o.class_id,
        o.base_slot_id, o.override_date, o.override_type,
        COALESCE(o.teacher_user_id, ''), COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
        o.period_label, o.start_time, o.end_time, o.subject, o.room, o.reason,
+       o.lesson_plan_id, COALESCE(o.handover_note, ''),
        o.created_by, o.created_at, o.updated_at
 FROM timetable_date_overrides o
 LEFT JOIN grades_classes gc ON gc.id = o.class_id
@@ -629,6 +634,7 @@ func scanTimetableDateOverride(row pgx.Row) (*TimetableDateOverride, error) {
 		&ov.BaseSlotID, &ov.OverrideDate, &ov.OverrideType,
 		&ov.TeacherUserID, &ov.TeacherName, &ov.TeacherNameEn,
 		&ov.PeriodLabel, &ov.StartTime, &ov.EndTime, &ov.Subject, &ov.Room, &ov.Reason,
+		&ov.LessonPlanID, &ov.HandoverNote,
 		&ov.CreatedBy, &createdAt, &updatedAt,
 	)
 	if err != nil {
@@ -783,11 +789,11 @@ func (r *TimetableRepository) CreateDateOverride(ctx context.Context, in Timetab
 		`INSERT INTO timetable_date_overrides (
 			id, school_id, class_id, base_slot_id, override_date, override_type,
 			teacher_user_id, period_label, start_time, end_time, subject, room, reason,
-			created_by, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+			lesson_plan_id, handover_note, created_by, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
 		in.ID, in.SchoolID, in.ClassID, in.BaseSlotID, in.OverrideDate, in.OverrideType,
 		in.TeacherUserID, in.PeriodLabel, in.StartTime, in.EndTime, in.Subject, in.Room, in.Reason,
-		in.CreatedBy, now.UTC(), now.UTC(),
+		in.LessonPlanID, in.HandoverNote, in.CreatedBy, now.UTC(), now.UTC(),
 	)
 	if err != nil {
 		return nil, err
@@ -801,4 +807,250 @@ func (r *TimetableRepository) DeleteDateOverride(ctx context.Context, overrideID
 	}
 	_, err := r.pool.Exec(ctx, `DELETE FROM timetable_date_overrides WHERE id = $1`, overrideID)
 	return err
+}
+
+// ValidateSchoolLessonPlan 校验指定教案是否属于当前学校且未被删除。
+func (r *TimetableRepository) ValidateSchoolLessonPlan(ctx context.Context, schoolID, lessonPlanID string) (bool, error) {
+	if strings.TrimSpace(schoolID) == "" || strings.TrimSpace(lessonPlanID) == "" {
+		return false, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var exists bool
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT EXISTS(
+			SELECT 1 FROM lesson_plans
+			WHERE id = $1 AND school_id = $2 AND deleted_at IS NULL
+		)`,
+		lessonPlanID, schoolID,
+	).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+// ListSchoolTeacherSubjects 汇总全校每位教师执教过的学科标签（来自周课表、课程表与班级协作者标签）。
+func (r *TimetableRepository) ListSchoolTeacherSubjects(ctx context.Context, schoolID string) (map[string][]string, error) {
+	out := make(map[string][]string)
+	if strings.TrimSpace(schoolID) == "" {
+		return out, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT DISTINCT teacher_id, subject_label FROM (
+			SELECT ts.teacher_user_id AS teacher_id, TRIM(ts.subject) AS subject_label
+			FROM class_timetable_slots ts
+			WHERE ts.school_id = $1 AND TRIM(COALESCE(ts.subject, '')) <> ''
+			UNION
+			SELECT sc.teacher_user_id AS teacher_id, TRIM(sc.subject) AS subject_label
+			FROM subjects_courses sc
+			WHERE sc.school_id = $1 AND TRIM(COALESCE(sc.subject, '')) <> ''
+			UNION
+			SELECT ct.teacher_user_id AS teacher_id, TRIM(ct.subject_label) AS subject_label
+			FROM class_teachers ct
+			JOIN grades_classes gc ON gc.id = ct.class_id
+			WHERE gc.school_id = $1 AND TRIM(COALESCE(ct.subject_label, '')) <> ''
+		) t
+		WHERE teacher_id IS NOT NULL AND teacher_id <> '' AND subject_label <> ''
+		ORDER BY teacher_id ASC, subject_label ASC`,
+		schoolID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var tid, subj string
+		if err := rows.Scan(&tid, &subj); err != nil {
+			return nil, err
+		}
+		out[tid] = append(out[tid], subj)
+	}
+	return out, rows.Err()
+}
+
+// FindLessonPlanForHandover 按优先顺序加载交接包教案：显式关联教案 > 同班同学科最新教案 > 同班最新教案。
+// 返回值第二个 bool 表示是否为自动回退匹配（isFallback）。
+func (r *TimetableRepository) FindLessonPlanForHandover(
+	ctx context.Context,
+	schoolID, classID, subject string,
+	explicitLessonPlanID *string,
+) (*LessonPlanItem, bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, false, err
+	}
+	const baseSelect = `
+		SELECT id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
+		       duration_minutes, objectives_json, key_points_json, difficult_points_json,
+		       teaching_flow_json, differentiated_exercises_json, layered_plan_json, attachment_keys_json,
+		       notes, textbook_id, chapter_id, ai_provider, ai_model, created_at, updated_at
+		FROM lesson_plans`
+
+	if explicitLessonPlanID != nil && strings.TrimSpace(*explicitLessonPlanID) != "" {
+		lp, err := scanLessonPlan(r.pool.QueryRow(
+			ctx,
+			baseSelect+` WHERE id = $1 AND school_id = $2 AND deleted_at IS NULL LIMIT 1`,
+			strings.TrimSpace(*explicitLessonPlanID), schoolID,
+		))
+		if err == nil && lp != nil {
+			return lp, false, nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, err
+		}
+	}
+
+	trimmedSubject := strings.TrimSpace(subject)
+	if trimmedSubject != "" {
+		lp, err := scanLessonPlan(r.pool.QueryRow(
+			ctx,
+			baseSelect+` WHERE school_id = $1 AND class_id = $2 AND LOWER(TRIM(subject)) = LOWER($3) AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1`,
+			schoolID, classID, trimmedSubject,
+		))
+		if err == nil && lp != nil {
+			return lp, true, nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, err
+		}
+	}
+
+	lp, err := scanLessonPlan(r.pool.QueryRow(
+		ctx,
+		baseSelect+` WHERE school_id = $1 AND class_id = $2 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1`,
+		schoolID, classID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return lp, true, nil
+}
+
+// HandoverStudentLeaveInfo 记录学生在代课当日的请假摘要（脱敏无隐私字段）。
+type HandoverStudentLeaveInfo struct {
+	Status       string
+	LeaveType    string
+	DurationSlot string
+	Reason       string
+}
+
+// ListClassDateLeavesForHandover 查询目标班级在指定日期内已批准或待审批的请假记录映射（studentID -> leaveInfo）。
+func (r *TimetableRepository) ListClassDateLeavesForHandover(
+	ctx context.Context,
+	classID, dateStr string,
+) (map[string]HandoverStudentLeaveInfo, error) {
+	out := make(map[string]HandoverStudentLeaveInfo)
+	if strings.TrimSpace(classID) == "" || strings.TrimSpace(dateStr) == "" {
+		return out, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT student_id, status, leave_type, COALESCE(duration_slot, 'full_day'), COALESCE(reason, '')
+		 FROM leave_requests
+		 WHERE class_id = $1
+		   AND start_date <= $2
+		   AND end_date >= $2
+		   AND status IN ('approved', 'pending')
+		 ORDER BY CASE WHEN status = 'approved' THEN 0 ELSE 1 END ASC, created_at DESC`,
+		classID, dateStr,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			sid  string
+			info HandoverStudentLeaveInfo
+		)
+		if err := rows.Scan(&sid, &info.Status, &info.LeaveType, &info.DurationSlot, &info.Reason); err != nil {
+			return nil, err
+		}
+		if _, exists := out[sid]; !exists {
+			out[sid] = info
+		}
+	}
+	return out, rows.Err()
+}
+
+// HandoverAssignmentRow 表示交接包中展示的近期作业与未交统计行。
+type HandoverAssignmentRow struct {
+	ID               string `json:"id"`
+	TitleZh          string `json:"titleZh"`
+	TitleEn          string `json:"titleEn"`
+	DueAt            string `json:"dueAt"`
+	Status           string `json:"status"`
+	SubmittedCount   int    `json:"submittedCount"`
+	UnsubmittedCount int    `json:"unsubmittedCount"`
+	TotalStudents    int    `json:"totalStudents"`
+}
+
+// ListClassRecentAssignmentsForHandover 查询班级近期已发布作业及提交/未交统计。
+func (r *TimetableRepository) ListClassRecentAssignmentsForHandover(
+	ctx context.Context,
+	schoolID, classID string,
+	totalStudents, limit int,
+) ([]HandoverAssignmentRow, error) {
+	if strings.TrimSpace(classID) == "" {
+		return make([]HandoverAssignmentRow, 0), nil
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT a.id, a.title_zh, COALESCE(a.title_en, ''), a.due_at, a.status,
+		        COALESCE((
+		          SELECT COUNT(DISTINCT sub.student_user_id)::int
+		          FROM submissions sub
+		          WHERE sub.assignment_id = a.id
+		            AND sub.status IN ('submitted', 'graded', 'returned')
+		        ), 0) AS submitted_count
+		 FROM assignments a
+		 JOIN subjects_courses sc ON sc.id = a.course_id
+		 WHERE a.class_id = $1
+		   AND sc.school_id = $2
+		   AND a.deleted_at IS NULL
+		   AND a.status IN ('published', 'active')
+		 ORDER BY a.due_at DESC
+		 LIMIT $3`,
+		classID, schoolID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]HandoverAssignmentRow, 0)
+	for rows.Next() {
+		var (
+			item  HandoverAssignmentRow
+			dueAt time.Time
+		)
+		if err := rows.Scan(&item.ID, &item.TitleZh, &item.TitleEn, &dueAt, &item.Status, &item.SubmittedCount); err != nil {
+			return nil, err
+		}
+		item.DueAt = FormatISO(dueAt)
+		item.TotalStudents = totalStudents
+		item.UnsubmittedCount = max(0, totalStudents-item.SubmittedCount)
+		list = append(list, item)
+	}
+	return list, rows.Err()
 }

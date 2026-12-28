@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BookOpen,
   CalendarCheck,
   CalendarDays,
   Check,
@@ -16,9 +17,11 @@ import {
 } from "lucide-react";
 import type {
   AttendanceItem,
+  AvailableTeacherItem,
   ClassAttendanceResponse,
   DayOfWeek,
   LeaveRequest,
+  LessonPlanItem,
   SchoolClassSummary,
   SchoolTeacherOption,
   TimetableDateOverride,
@@ -34,10 +37,12 @@ import {
   createTimetableSlot,
   deleteTimetableOverride,
   deleteTimetableSlot,
+  fetchAvailableTeachers,
   fetchClassAttendance,
   fetchClassLeaveRequests,
   listClassTimetable,
   listClassTimetableOverrides,
+  listLessonPlans,
   listSchoolTeachers,
   listSchoolTimetable,
   reviewClassLeaveRequestApi,
@@ -100,6 +105,10 @@ import {
   useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
+import {
+  AvailableTeacherSelector,
+  SubstituteHandoverPackSheet,
+} from "./SubstituteHandoverPackSheet";
 
 export interface TeacherAttendanceTimetableViewProps {
   classes: SchoolClassSummary[];
@@ -110,6 +119,9 @@ export interface TeacherAttendanceTimetableViewProps {
   onRefreshWorkspace?: () => void;
   initialAction?: "open-slot" | "view-leaves" | null;
   onClearInitialAction?: () => void;
+  initialHandoverOverrideId?: string | null;
+  onClearInitialHandover?: () => void;
+  onOpenClassroomToolkit?: () => void;
 }
 
 const WEEKDAYS: Array<{ key: DayOfWeek; label: string }> = [
@@ -333,6 +345,10 @@ type ActiveTimetablePopover =
 interface TimetableCellPopoverFormProps {
   target: ActiveTimetablePopover;
   defaultSubject: string;
+  schoolTeachers: SchoolTeacherOption[];
+  lessonPlans: LessonPlanItem[];
+  existingOverride?: TimetableDateOverride;
+  onOpenHandoverPack?: (overrideId: string) => void;
   onSaveQuickSlot: (params: {
     dayOfWeek: DayOfWeek;
     periodLabel: string;
@@ -353,6 +369,9 @@ interface TimetableCellPopoverFormProps {
       subject: string;
       room: string;
       reason: string;
+      teacherUserId?: string;
+      lessonPlanId?: string;
+      handoverNote?: string;
     },
   ) => Promise<boolean>;
   onClose: () => void;
@@ -361,6 +380,10 @@ interface TimetableCellPopoverFormProps {
 const TimetableCellPopoverForm = memo(function TimetableCellPopoverForm({
   target,
   defaultSubject,
+  schoolTeachers,
+  lessonPlans,
+  existingOverride,
+  onOpenHandoverPack,
   onSaveQuickSlot,
   onUpdateSlot,
   onDeleteSlot,
@@ -387,11 +410,55 @@ const TimetableCellPopoverForm = memo(function TimetableCellPopoverForm({
     target.kind === "slot" ? target.slot.room || "本班教室" : "本班教室",
   );
   const [overrideReason, setOverrideReason] = useState("");
+  const [overrideTeacherUserId, setOverrideTeacherUserId] = useState("");
+  const [overrideLessonPlanId, setOverrideLessonPlanId] = useState("");
+  const [overrideHandoverNote, setOverrideHandoverNote] = useState("");
+  const [availableTeachers, setAvailableTeachers] = useState<AvailableTeacherItem[]>([]);
+  const [loadingAvailableTeachers, setLoadingAvailableTeachers] = useState(false);
 
   const [quickSubject, setQuickSubject] = useState(defaultSubject);
   const [quickRoom, setQuickRoom] = useState("本班教室");
   const [quickNote, setQuickNote] = useState("");
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (
+      target.kind !== "slot" ||
+      slotPopoverMode !== "override" ||
+      overrideType !== "substitute" ||
+      !overrideDate
+    ) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingAvailableTeachers(true);
+    void fetchAvailableTeachers({
+      date: overrideDate,
+      startTime: target.slot.startTime,
+      endTime: target.slot.endTime,
+      subject: overrideSubject || target.slot.subject,
+      baseSlotId: target.slot.id,
+      classId: target.slot.classId,
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setAvailableTeachers(res.teachers ?? []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAvailableTeachers([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingAvailableTeachers(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [target, slotPopoverMode, overrideType, overrideDate, overrideSubject]);
 
   if (target.kind === "slot") {
     const { slot } = target;
@@ -455,6 +522,21 @@ const TimetableCellPopoverForm = memo(function TimetableCellPopoverForm({
               placeholder="备注（如：实验课 / 公开课）"
               className="h-8 text-xs"
             />
+            {existingOverride?.overrideType === "substitute" && onOpenHandoverPack ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 w-full text-xs"
+                onClick={() => {
+                  onOpenHandoverPack(existingOverride.id);
+                  onClose();
+                }}
+              >
+                <BookOpen className="size-3.5" />
+                <span>查看本次代课教学交接包</span>
+              </Button>
+            ) : null}
             <div className="flex items-center justify-between gap-2 pt-1">
               <Button
                 type="button"
@@ -540,6 +622,45 @@ const TimetableCellPopoverForm = memo(function TimetableCellPopoverForm({
                 />
               </div>
             </div>
+            {overrideType === "substitute" ? (
+              <div className="space-y-2">
+                <AvailableTeacherSelector
+                  compact
+                  value={overrideTeacherUserId}
+                  onChange={setOverrideTeacherUserId}
+                  availableTeachers={availableTeachers}
+                  fallbackTeachers={schoolTeachers}
+                  loading={loadingAvailableTeachers}
+                  subjectLabel={overrideSubject || slot.subject}
+                  testId={`popover-substitute-teacher-select-${slot.id}`}
+                />
+                <div>
+                  <Label className="text-xs">关联教案（选填）</Label>
+                  <Select
+                    value={overrideLessonPlanId || "__auto__"}
+                    onValueChange={(v) => setOverrideLessonPlanId(v === "__auto__" ? "" : v)}
+                  >
+                    <SelectTrigger className="mt-1 h-8 text-xs">
+                      <SelectValue placeholder="不指定则自动匹配最新教案" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__auto__">不指定（自动匹配本班最新教案）</SelectItem>
+                      {lessonPlans.map((lp) => (
+                        <SelectItem key={lp.id} value={lp.id}>
+                          {lp.topic}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Input
+                  value={overrideHandoverNote}
+                  onChange={(e) => setOverrideHandoverNote(e.target.value)}
+                  placeholder="交接叮嘱（如：本节重点讲解例题 3-5）"
+                  className="h-8 text-xs"
+                />
+              </div>
+            ) : null}
             <Input
               value={overrideReason}
               onChange={(e) => setOverrideReason(e.target.value)}
@@ -561,6 +682,9 @@ const TimetableCellPopoverForm = memo(function TimetableCellPopoverForm({
                     subject: overrideSubject,
                     room: overrideRoom,
                     reason: overrideReason,
+                    teacherUserId: overrideType === "substitute" ? overrideTeacherUserId : undefined,
+                    lessonPlanId: overrideType === "substitute" ? overrideLessonPlanId : undefined,
+                    handoverNote: overrideType === "substitute" ? overrideHandoverNote : undefined,
                   });
                   if (ok) onClose();
                 } finally {
@@ -695,12 +819,16 @@ export function TeacherAttendanceTimetableView({
   selectedClassId,
   initialAction,
   onClearInitialAction,
+  initialHandoverOverrideId,
+  onClearInitialHandover,
+  onOpenClassroomToolkit,
 }: TeacherAttendanceTimetableViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId],
   );
+  const isSubstituteClass = activeClass?.myRole === "substitute";
 
   const [activeSubTab, setActiveSubTab] = useState<"timetable" | "attendance" | "leaves">(
     "timetable",
@@ -728,6 +856,16 @@ export function TeacherAttendanceTimetableView({
   const [overrideSubject, setOverrideSubject] = useState("");
   const [overrideRoom, setOverrideRoom] = useState("");
   const [overrideReason, setOverrideReason] = useState("");
+  const [overrideTeacherUserId, setOverrideTeacherUserId] = useState("");
+  const [overrideLessonPlanId, setOverrideLessonPlanId] = useState("");
+  const [overrideHandoverNote, setOverrideHandoverNote] = useState("");
+  const [sheetAvailableTeachers, setSheetAvailableTeachers] = useState<AvailableTeacherItem[]>([]);
+  const [loadingSheetAvailableTeachers, setLoadingSheetAvailableTeachers] = useState(false);
+  const [lessonPlans, setLessonPlans] = useState<LessonPlanItem[]>([]);
+
+  // Substitute Handover Pack Sheet
+  const [handoverOverrideId, setHandoverOverrideId] = useState<string | null>(null);
+  const [handoverSheetOpen, setHandoverSheetOpen] = useState(false);
 
   // Singleton controlled Popover state + virtual anchor ref for timetable cells
   const [activePopover, setActivePopover] = useState<ActiveTimetablePopover | null>(null);
@@ -910,6 +1048,20 @@ export function TeacherAttendanceTimetableView({
     onClearInitialAction?.();
   }, [initialAction, onClearInitialAction]);
 
+  // Handle notification deep-link directly opening a substitute handover pack drawer
+  useEffect(() => {
+    if (!initialHandoverOverrideId) return;
+    setActiveSubTab("timetable");
+    setHandoverOverrideId(initialHandoverOverrideId);
+    setHandoverSheetOpen(true);
+    onClearInitialHandover?.();
+  }, [initialHandoverOverrideId, onClearInitialHandover]);
+
+  const handleOpenHandoverPack = useCallback((overrideId: string) => {
+    setHandoverOverrideId(overrideId);
+    setHandoverSheetOpen(true);
+  }, []);
+
   const handleSaveSlot = useCallback(
     async (overrideParams?: {
       dayOfWeek: DayOfWeek;
@@ -1007,6 +1159,9 @@ export function TeacherAttendanceTimetableView({
         subject: string;
         room: string;
         reason: string;
+        teacherUserId?: string;
+        lessonPlanId?: string;
+        handoverNote?: string;
       },
     ): Promise<boolean> => {
       if (!activeClass || !guardWrite("登记调代课或停课")) return false;
@@ -1020,6 +1175,9 @@ export function TeacherAttendanceTimetableView({
       const nextSubject = (explicitPayload?.subject ?? overrideSubject).trim() || targetSlot.subject;
       const nextRoom = (explicitPayload?.room ?? overrideRoom).trim() || targetSlot.room;
       const nextReason = (explicitPayload?.reason ?? overrideReason).trim() || "教研活动临时调课";
+      const nextTeacherId = (explicitPayload?.teacherUserId ?? overrideTeacherUserId).trim();
+      const nextLessonPlanId = (explicitPayload?.lessonPlanId ?? overrideLessonPlanId).trim();
+      const nextHandoverNote = (explicitPayload?.handoverNote ?? overrideHandoverNote).trim();
       try {
         await createTimetableOverride(activeClass.id, {
           baseSlotId: targetSlot.id,
@@ -1031,12 +1189,18 @@ export function TeacherAttendanceTimetableView({
           subject: nextSubject,
           room: nextRoom,
           reason: nextReason,
+          teacherUserId: nextType === "substitute" && nextTeacherId ? nextTeacherId : undefined,
+          lessonPlanId: nextType === "substitute" && nextLessonPlanId ? nextLessonPlanId : undefined,
+          handoverNote: nextType === "substitute" && nextHandoverNote ? nextHandoverNote : undefined,
         });
         toast.success(
           `已为 ${WEEKDAY_LABEL_MAP[targetSlot.dayOfWeek]} ${targetSlot.periodLabel}《${targetSlot.subject}》登记调代课`,
         );
         if (!explicitPayload) {
           setOverrideReason("");
+          setOverrideTeacherUserId("");
+          setOverrideLessonPlanId("");
+          setOverrideHandoverNote("");
         }
         await loadAll(activeClass.id, attendanceDate);
         return true;
@@ -1051,10 +1215,13 @@ export function TeacherAttendanceTimetableView({
       guardWrite,
       loadAll,
       overrideDate,
+      overrideHandoverNote,
+      overrideLessonPlanId,
       overrideReason,
       overrideRoom,
       overrideSubject,
       overrideTargetSlotId,
+      overrideTeacherUserId,
       overrideType,
       slots,
     ],
@@ -1402,23 +1569,113 @@ export function TeacherAttendanceTimetableView({
     [slots, overrideTargetSlotId],
   );
 
+  // Load school teachers & class lesson plans when override sheet or slot popover opens
+  const schoolTeachersLoadedRef = useRef(false);
+  useEffect(() => {
+    if (isSubstituteClass) return;
+    const needMeta = slotSheetOpen || activePopover?.kind === "slot";
+    if (!needMeta || !activeClass?.id) return;
+    let cancelled = false;
+    const fetchTeachersPromise = schoolTeachersLoadedRef.current
+      ? Promise.resolve(null)
+      : listSchoolTeachers();
+    void Promise.allSettled([fetchTeachersPromise, listLessonPlans(activeClass.id)]).then(
+      ([teachersRes, plansRes]) => {
+        if (cancelled) return;
+        if (teachersRes.status === "fulfilled" && teachersRes.value) {
+          schoolTeachersLoadedRef.current = true;
+          setSchoolTeachers(teachersRes.value.teachers ?? []);
+        }
+        if (plansRes.status === "fulfilled") {
+          setLessonPlans(plansRes.value.lessonPlans ?? []);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activeClass?.id, activePopover?.kind, isSubstituteClass, slotSheetOpen]);
+
+  // Fetch smart ranked available teachers for Sheet substitute override
+  useEffect(() => {
+    if (
+      !slotSheetOpen ||
+      overrideType !== "substitute" ||
+      !selectedSheetOverrideSlot ||
+      !overrideDate
+    ) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingSheetAvailableTeachers(true);
+    void fetchAvailableTeachers({
+      date: overrideDate,
+      startTime: selectedSheetOverrideSlot.startTime,
+      endTime: selectedSheetOverrideSlot.endTime,
+      subject: overrideSubject || selectedSheetOverrideSlot.subject,
+      baseSlotId: selectedSheetOverrideSlot.id,
+      classId: activeClass?.id,
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setSheetAvailableTeachers(res.teachers ?? []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSheetAvailableTeachers([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingSheetAvailableTeachers(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeClass?.id,
+    overrideDate,
+    overrideSubject,
+    overrideType,
+    selectedSheetOverrideSlot,
+    slotSheetOpen,
+  ]);
+
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="timetable-open-import-btn"
-          onClick={openTimetableImportDialog}
-        >
-          <Upload className="size-4" />
-          <span>批量导入课表</span>
-        </Button>
-        <Button type="button" size="sm" onClick={() => setSlotSheetOpen(true)}>
-          <Plus className="size-4" />
-          <span>排课与调代课</span>
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          {isSubstituteClass ? (
+            <Badge variant="secondary" data-testid="substitute-class-badge">
+              临时授信代课班 · 仅今日课表/点名/课堂表扬与交接包权限
+            </Badge>
+          ) : null}
+        </div>
+        {!isSubstituteClass ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="timetable-open-import-btn"
+              onClick={openTimetableImportDialog}
+            >
+              <Upload className="size-4" />
+              <span>批量导入课表</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              data-testid="timetable-open-sheet-btn"
+              onClick={() => setSlotSheetOpen(true)}
+            >
+              <Plus className="size-4" />
+              <span>排课与调代课</span>
+            </Button>
+          </div>
+        ) : null}
       </div>
 
       <Tabs
@@ -1502,6 +1759,12 @@ export function TeacherAttendanceTimetableView({
                                 activePopover?.kind === "slot" && activePopover.slot.id === slot.id
                               }
                               onClick={(e) => {
+                                if (isSubstituteClass) {
+                                  if (ov?.overrideType === "substitute") {
+                                    handleOpenHandoverPack(ov.id);
+                                  }
+                                  return;
+                                }
                                 popoverAnchorRef.current = e.currentTarget;
                                 setActivePopover((prev) =>
                                   prev?.kind === "slot" && prev.slot.id === slot.id
@@ -1536,7 +1799,7 @@ export function TeacherAttendanceTimetableView({
                                 />
                               ) : null}
                             </Button>
-                          ) : (
+                          ) : !isSubstituteClass ? (
                             <Button
                               type="button"
                               variant="ghost"
@@ -1567,6 +1830,10 @@ export function TeacherAttendanceTimetableView({
                             >
                               + 原位排课
                             </Button>
+                          ) : (
+                            <div className="flex size-full items-center justify-center text-xs text-ink-muted">
+                              —
+                            </div>
                           )}
                         </div>
                       );
@@ -1606,6 +1873,14 @@ export function TeacherAttendanceTimetableView({
                     }
                     target={activePopover}
                     defaultSubject={activeClass?.subject || "数学"}
+                    schoolTeachers={schoolTeachers}
+                    lessonPlans={lessonPlans}
+                    existingOverride={
+                      activePopover.kind === "slot"
+                        ? overrideBySlotId.get(activePopover.slot.id)
+                        : undefined
+                    }
+                    onOpenHandoverPack={handleOpenHandoverPack}
                     onSaveQuickSlot={handleSaveSlot}
                     onUpdateSlot={handleUpdateSlot}
                     onDeleteSlot={handleDeleteSlot}
@@ -1621,27 +1896,48 @@ export function TeacherAttendanceTimetableView({
                 <p className="font-hand text-xs font-bold text-ink">近期调代课 / 停课批注</p>
                 <div className="flex flex-wrap gap-2">
                   {overrides.map((ov) => (
-                    <Badge key={ov.id} variant="outline" className="gap-1.5">
+                    <Badge key={ov.id} variant="outline" className="gap-1.5 py-1">
                       <span>
-                        {ov.overrideDate} · {ov.periodLabel} {ov.subject} ·{" "}
-                        {ov.overrideType === "cancelled" ? "停课" : "调代课"}：{ov.reason}
+                        {ov.overrideDate} · {ov.periodLabel} {ov.subject}
+                        {ov.teacherName ? `（代课：${ov.teacherName}）` : ""} ·{" "}
+                        {ov.overrideType === "cancelled"
+                          ? "停课"
+                          : ov.overrideType === "substitute"
+                            ? "代课"
+                            : "调课"}
+                        ：{ov.reason}
                       </span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        className="size-4 p-0"
-                        aria-label="撤销调课记录"
-                        onClick={() => {
-                          if (!guardWrite("撤销调课记录")) return;
-                          void deleteTimetableOverride(ov.id).then(() => {
-                            setOverrides((prev) => prev.filter((item) => item.id !== ov.id));
-                            toast.success("已撤销调课记录");
-                          });
-                        }}
-                      >
-                        <X className="size-3" />
-                      </Button>
+                      {ov.overrideType === "substitute" ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="h-5 px-1.5 text-xs"
+                          data-testid={`open-handover-pack-${ov.id}`}
+                          onClick={() => handleOpenHandoverPack(ov.id)}
+                        >
+                          <BookOpen className="size-3" />
+                          <span>交接包</span>
+                        </Button>
+                      ) : null}
+                      {!isSubstituteClass ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          className="size-4 p-0"
+                          aria-label="撤销调课记录"
+                          onClick={() => {
+                            if (!guardWrite("撤销调课记录")) return;
+                            void deleteTimetableOverride(ov.id).then(() => {
+                              setOverrides((prev) => prev.filter((item) => item.id !== ov.id));
+                              toast.success("已撤销调课记录");
+                            });
+                          }}
+                        >
+                          <X className="size-3" />
+                        </Button>
+                      ) : null}
                     </Badge>
                   ))}
                 </div>
@@ -1998,6 +2294,52 @@ export function TeacherAttendanceTimetableView({
                   </Select>
                 </div>
               </div>
+              {overrideType === "substitute" ? (
+                <div className="space-y-2.5">
+                  <AvailableTeacherSelector
+                    value={overrideTeacherUserId}
+                    onChange={setOverrideTeacherUserId}
+                    availableTeachers={sheetAvailableTeachers}
+                    fallbackTeachers={schoolTeachers}
+                    loading={loadingSheetAvailableTeachers}
+                    subjectLabel={overrideSubject || selectedSheetOverrideSlot?.subject}
+                    testId="sheet-substitute-teacher-select"
+                  />
+                  <div>
+                    <Label className="text-xs">关联本节教案（选填）</Label>
+                    <Select
+                      value={overrideLessonPlanId || "__auto__"}
+                      onValueChange={(v) => setOverrideLessonPlanId(v === "__auto__" ? "" : v)}
+                    >
+                      <SelectTrigger
+                        className="mt-1"
+                        data-testid="sheet-substitute-lesson-plan-select"
+                      >
+                        <SelectValue placeholder="不指定则自动匹配最新教案" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__auto__">不指定（自动匹配本班同科最新教案）</SelectItem>
+                        {lessonPlans.map((lp) => (
+                          <SelectItem key={lp.id} value={lp.id}>
+                            {lp.topic}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label className="text-xs">原任教师交接叮嘱（选填）</Label>
+                    <Textarea
+                      rows={2}
+                      value={overrideHandoverNote}
+                      onChange={(e) => setOverrideHandoverNote(e.target.value)}
+                      placeholder="例如：本节请重点讲解二次函数图像平移例题 3-5，课前收齐昨天练习册。"
+                      className="mt-1 text-xs"
+                      data-testid="sheet-substitute-handover-note"
+                    />
+                  </div>
+                </div>
+              ) : null}
               <Input
                 value={overrideReason}
                 onChange={(e) => setOverrideReason(e.target.value)}
@@ -2297,6 +2639,20 @@ export function TeacherAttendanceTimetableView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* 代课教学交接包抽屉 */}
+      <SubstituteHandoverPackSheet
+        overrideId={handoverOverrideId}
+        open={handoverSheetOpen}
+        onOpenChange={setHandoverSheetOpen}
+        onStartRollcall={(date) => {
+          if (date) {
+            setAttendanceDate(date);
+          }
+          setActiveSubTab("attendance");
+        }}
+        onOpenBehaviorToolkit={onOpenClassroomToolkit}
+      />
     </div>
   );
 }

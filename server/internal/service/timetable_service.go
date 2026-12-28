@@ -592,6 +592,8 @@ type CreateTimetableDateOverrideInput struct {
 	Subject       string `json:"subject"`
 	Room          string `json:"room"`
 	Reason        string `json:"reason"`
+	LessonPlanID  string `json:"lessonPlanId"`
+	HandoverNote  string `json:"handoverNote"`
 }
 
 func isoDateToDayOfWeek(dateStr string) (string, bool) {
@@ -794,6 +796,22 @@ func (s *TimetableService) CreateTimetableDateOverride(
 		}
 	}
 
+	var lessonPlanPtr *string
+	if trimmedLP := strings.TrimSpace(input.LessonPlanID); trimmedLP != "" {
+		validLP, err := s.ttRepo.ValidateSchoolLessonPlan(ctx, user.SchoolID, trimmedLP)
+		if err != nil {
+			return nil, err
+		}
+		if !validLP {
+			return nil, apierror.BadRequest("INVALID_LESSON_PLAN", "Selected lesson plan does not exist in your school")
+		}
+		lessonPlanPtr = &trimmedLP
+	}
+	handoverNote := strings.TrimSpace(input.HandoverNote)
+	if len([]rune(handoverNote)) > 500 {
+		handoverNote = string([]rune(handoverNote)[:500])
+	}
+
 	var teacherPtr *string
 	if teacherUserID != "" {
 		teacherPtr = &teacherUserID
@@ -813,6 +831,8 @@ func (s *TimetableService) CreateTimetableDateOverride(
 		Subject:       subject,
 		Room:          room,
 		Reason:        strings.TrimSpace(input.Reason),
+		LessonPlanID:  lessonPlanPtr,
+		HandoverNote:  handoverNote,
 		CreatedBy:     user.ID,
 	}, s.now())
 	if err != nil {
@@ -1021,6 +1041,19 @@ func BuildTimetableOverrideNotificationsWithActors(
 			tTitleEn = fmt.Sprintf("Substitute Assignment (%s): %s", datePeriodEn, subject)
 		}
 		tBodyZh, tBodyEn := buildDetail(classPrefixZh, classPrefixEn)
+		entityID := cid
+		if tc.isSubstitute && !in.IsReverted {
+			if note := strings.TrimSpace(ov.HandoverNote); note != "" {
+				tBodyZh += fmt.Sprintf(" 交接备注：%s。", note)
+				tBodyEn += fmt.Sprintf(" Handover note: %s.", note)
+			}
+			tBodyZh += " 点击可直达教学交接包（教案、花名册与近14天班级高频错题）。"
+			tBodyEn += " Tap to open the teaching handover pack (lesson plan, roster, and 14-day frequent mistakes)."
+			if strings.TrimSpace(ov.ID) != "" {
+				entityID = fmt.Sprintf("handover:%s:%s", strings.TrimSpace(ov.ID), cid)
+			}
+		}
+		targetEntity := entityID
 		notifs = append(notifs, repository.NotificationInput{
 			SchoolID:       in.SchoolID,
 			UserID:         tc.userID,
@@ -1032,7 +1065,7 @@ func BuildTimetableOverrideNotificationsWithActors(
 			Body:           tBodyZh,
 			BodyEn:         tBodyEn,
 			TargetView:     "classes:timetable",
-			TargetEntityID: &cid,
+			TargetEntityID: &targetEntity,
 		})
 	}
 
