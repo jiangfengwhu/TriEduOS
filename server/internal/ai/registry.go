@@ -958,6 +958,342 @@ func (r *Registry) buildFailoverCandidates(ctx context.Context, prep preparedReq
 	return candidates
 }
 
+type partialUsageState struct {
+	resp      ChatResponse
+	apiKey    string
+	hasAPIKey bool
+	keySource string
+}
+
+type failoverAttemptResult struct {
+	res                InvocationResult
+	err                error
+	emitted            bool
+	emittedText        string
+	firstDeltaTTFTMs   int64
+	usedReact          bool
+	reactNote          string
+	enablePartialUsage bool
+	bypassFailover     bool
+}
+
+type failoverExecutionResult struct {
+	resp            ChatResponse
+	effectiveAPIKey string
+	keySource       string
+	usedReact       bool
+	emittedLive     bool
+	partialUsage    partialUsageState
+}
+
+type failoverConfig struct {
+	prep               preparedRequest
+	origReq            ChatRequest
+	emptyFailureFormat string
+	onMockFallback     func(resp ChatResponse)
+	invokeCandidate    func(cand failoverCandidate) failoverAttemptResult
+}
+
+func (r *Registry) recordCircuitOutcome(
+	ctx context.Context,
+	cand failoverCandidate,
+	useBreaker bool,
+	isProbe bool,
+	callErr error,
+	safeReason string,
+) {
+	if !useBreaker || r.breakers == nil {
+		return
+	}
+	if callErr == nil {
+		r.breakers.RecordSuccessScoped(cand.adapter.ID(), cand.breakerKey)
+		return
+	}
+	if shouldRecordCircuitFailure(ctx, callErr) {
+		r.breakers.RecordFailureScoped(cand.adapter.ID(), cand.breakerKey, safeReason)
+	} else if isProbe {
+		r.breakers.CancelProbeScoped(cand.adapter.ID(), cand.breakerKey)
+	}
+}
+
+func tryCompactContextRetry(
+	ctx context.Context,
+	adapter ProviderAdapter,
+	req ChatRequest,
+	res InvocationResult,
+	callErr error,
+	canRetry bool,
+	invoke func(ChatRequest) (InvocationResult, error),
+) (InvocationResult, error) {
+	if callErr == nil || !canRetry || adapter.ID() == ProviderMock || ctx.Err() != nil || !IsContextLengthExceededError(callErr) {
+		return res, callErr
+	}
+	compressedReq := req
+	compressedReq.Messages, _ = TrimMessagesToBudget(req.Messages, adapter.Capabilities().MaxContextTokens, req.MaxTokens, true)
+	return invoke(compressedReq)
+}
+
+func (r *Registry) invokeStreamWithPreOutputRetry(
+	ctx context.Context,
+	cand failoverCandidate,
+	hasEmitted func() bool,
+	emitChunk func(string),
+) (InvocationResult, error) {
+	var res InvocationResult
+	var streamErr error
+	maxStreamRetries := 0
+	if cand.adapter.ID() != ProviderMock {
+		maxStreamRetries = r.retryPolicy.MaxRetries
+	}
+	for streamAttempt := 0; streamAttempt <= maxStreamRetries; streamAttempt++ {
+		res, streamErr = cand.adapter.ChatStream(ctx, cand.req, emitChunk)
+		res, streamErr = tryCompactContextRetry(
+			ctx,
+			cand.adapter,
+			cand.req,
+			res,
+			streamErr,
+			!hasEmitted(),
+			func(compressedReq ChatRequest) (InvocationResult, error) {
+				return cand.adapter.ChatStream(ctx, compressedReq, emitChunk)
+			},
+		)
+		// 仅在尚未向客户端输出任何有效文本前允许对流式超时执行自动重试；一旦已输出部分文本，禁止静默整段重试。
+		if streamErr != nil && !hasEmitted() && streamAttempt < maxStreamRetries && ctx.Err() == nil && isPreOutputRetryableStreamTimeout(streamErr) {
+			delay := computeRetryDelay(streamAttempt, r.retryPolicy, 0, false)
+			if waitErr := sleepWithContext(ctx, delay); waitErr != nil {
+				streamErr = waitErr
+				break
+			}
+			continue
+		}
+		break
+	}
+	return res, streamErr
+}
+
+func normalizeStreamTTFT(res InvocationResult, firstDeltaTTFTMs int64) InvocationResult {
+	if res.ClientTTFTMs <= 0 && firstDeltaTTFTMs > 0 {
+		res.ClientTTFTMs = firstDeltaTTFTMs
+	}
+	if res.UpstreamTTFTMs <= 0 && res.TTFTMs > 0 {
+		res.UpstreamTTFTMs = res.TTFTMs
+	}
+	if res.TTFTMs <= 0 {
+		if res.ClientTTFTMs > 0 {
+			res.TTFTMs = res.ClientTTFTMs
+		} else {
+			res.TTFTMs = res.UpstreamTTFTMs
+		}
+	}
+	return res
+}
+
+func capturePartialUsage(
+	state *partialUsageState,
+	prep preparedRequest,
+	cand failoverCandidate,
+	emitted bool,
+	emittedText string,
+	res InvocationResult,
+	firstDeltaTTFTMs int64,
+) {
+	if state == nil || !hasPartialInvocationUsage(emitted, res) {
+		return
+	}
+	finalRes := finalizePartialInvocationResult(res, emittedText, cand, firstDeltaTTFTMs)
+	state.resp = buildChatResponse(
+		prep.sessionID,
+		cand.adapter.ID(),
+		prep.requestedProvider,
+		finalRes,
+		!cand.isPrimary,
+		"",
+		prep.startedAt,
+		nil,
+	)
+	state.apiKey = strings.TrimSpace(cand.req.APIKey)
+	state.hasAPIKey = true
+	state.keySource = ResolveKeySource(cand.adapter.ID(), cand.req.APIKey)
+}
+
+func logSchoolBYOKPlatformFallback(ctx context.Context, prep preparedRequest, cand failoverCandidate, reason string) {
+	if !cand.isPlatformFallback {
+		return
+	}
+	slog.WarnContext(ctx, "school_byok_platform_fallback",
+		slog.String("school_id", prep.schoolID),
+		slog.String("from_provider", string(prep.requestedProvider)),
+		slog.String("to_provider", string(cand.adapter.ID())),
+		slog.String("reason", reason),
+	)
+}
+
+func (r *Registry) executeMockFallback(
+	ctx context.Context,
+	prep preparedRequest,
+	origAPIKey string,
+	candidates []failoverCandidate,
+	failureReasons []string,
+	anyConfiguredReal bool,
+	emptyFailureFormat string,
+) (ChatResponse, error) {
+	// Never silently fall back to MockAIProvider when at least one real provider was configured and failed.
+	if anyConfiguredReal {
+		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), origAPIKey, prep.appliedSchoolAPIKey)
+		if reason == "" {
+			reason = fmt.Sprintf(emptyFailureFormat, prep.requestedProvider)
+		}
+		return ChatResponse{}, fmt.Errorf("%s", reason)
+	}
+
+	fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
+	if fbErr != nil {
+		return ChatResponse{}, fbErr
+	}
+	var mockReason string
+	if !prep.isConfigured && len(candidates) == 1 {
+		mockReason = fmt.Sprintf(`Provider "%s" is not configured; using safe local fallback.`, prep.requestedProvider)
+	} else {
+		mockReason = r.sanitizeErrorText(
+			fmt.Sprintf("%s; switched to safe local fallback.", strings.Join(failureReasons, "; ")),
+			origAPIKey,
+			prep.appliedSchoolAPIKey,
+		)
+	}
+	return buildChatResponse(
+		prep.sessionID,
+		ProviderMock,
+		prep.requestedProvider,
+		fallbackRes,
+		true,
+		mockReason,
+		prep.startedAt,
+		nil,
+	), nil
+}
+
+func (r *Registry) executeWithFailover(ctx context.Context, cfg failoverConfig) (failoverExecutionResult, error) {
+	candidates := r.buildFailoverCandidates(ctx, cfg.prep, cfg.origReq)
+	schoolSecret := cfg.prep.appliedSchoolAPIKey
+	origAPIKey := cfg.origReq.APIKey
+	var failureReasons []string
+	anyConfiguredReal := false
+	var partial partialUsageState
+
+	for _, cand := range candidates {
+		candKeySource := ResolveKeySource(cand.adapter.ID(), cand.req.APIKey)
+		if !cand.isConfigured {
+			if !cfg.prep.allowFallback {
+				return failoverExecutionResult{keySource: candKeySource}, fmt.Errorf(`AI provider "%s" is not configured`, cfg.prep.requestedProvider)
+			}
+			failureReasons = append(failureReasons, fmt.Sprintf(`Provider "%s" is not configured`, cand.adapter.ID()))
+			continue
+		}
+		if cand.adapter.ID() != ProviderMock {
+			anyConfiguredReal = true
+		}
+
+		useBreaker := (!cand.hasOverride || cand.breakerKey != "") && cand.adapter.ID() != ProviderMock && r.breakers != nil
+		var isProbe bool
+		if useBreaker {
+			var allowed bool
+			allowed, isProbe = r.breakers.AllowScoped(cand.adapter.ID(), cand.breakerKey)
+			if !allowed {
+				reason := fmt.Sprintf(`Provider "%s" skipped (circuit breaker open)`, cand.adapter.ID())
+				if !cfg.prep.allowFallback {
+					return failoverExecutionResult{keySource: candKeySource}, fmt.Errorf("%s", reason)
+				}
+				failureReasons = append(failureReasons, reason)
+				continue
+			}
+		}
+
+		attempt := cfg.invokeCandidate(cand)
+		if attempt.err == nil {
+			r.recordCircuitOutcome(ctx, cand, useBreaker, isProbe, nil, "")
+			usedFallback := !cand.isPrimary || (cand.adapter.ID() == ProviderMock && cfg.prep.requestedProvider != ProviderMock)
+			var reasonParts []string
+			if !cand.isPrimary && len(failureReasons) > 0 {
+				reasonParts = append(reasonParts, fmt.Sprintf("%s; failed over to %s.", strings.Join(failureReasons, "; "), cand.adapter.ID()))
+			}
+			if attempt.reactNote != "" {
+				reasonParts = append(reasonParts, attempt.reactNote)
+			}
+			fallbackReason := ""
+			if len(reasonParts) > 0 {
+				fallbackReason = r.sanitizeErrorText(strings.Join(reasonParts, " "), origAPIKey, schoolSecret)
+			}
+			logSchoolBYOKPlatformFallback(ctx, cfg.prep, cand, fallbackReason)
+			return failoverExecutionResult{
+				resp: buildChatResponse(
+					cfg.prep.sessionID,
+					cand.adapter.ID(),
+					cfg.prep.requestedProvider,
+					attempt.res,
+					usedFallback,
+					fallbackReason,
+					cfg.prep.startedAt,
+					nil,
+				),
+				effectiveAPIKey: strings.TrimSpace(cand.req.APIKey),
+				keySource:       candKeySource,
+				usedReact:       attempt.usedReact,
+				emittedLive:     attempt.emitted,
+			}, nil
+		}
+
+		if attempt.bypassFailover {
+			return failoverExecutionResult{keySource: candKeySource}, attempt.err
+		}
+
+		safeReason := r.sanitizeErrorText(attempt.err.Error(), origAPIKey, schoolSecret)
+		r.recordCircuitOutcome(ctx, cand, useBreaker, isProbe, attempt.err, safeReason)
+		if attempt.enablePartialUsage {
+			capturePartialUsage(&partial, cfg.prep, cand, attempt.emitted, attempt.emittedText, attempt.res, attempt.firstDeltaTTFTMs)
+		}
+		// Once any non-empty delta has been emitted, forbid same-provider retry or cross-provider failover.
+		if attempt.emitted || !cfg.prep.allowFallback || cand.adapter.ID() == ProviderMock || ctx.Err() != nil {
+			out := failoverExecutionResult{
+				keySource:    candKeySource,
+				emittedLive:  attempt.emitted,
+				partialUsage: partial,
+			}
+			if hasUsageMetrics(partial.resp.Usage) {
+				out.resp = partial.resp
+				out.keySource = partial.keySource
+			}
+			return out, fmt.Errorf("%s", safeReason)
+		}
+		failureReasons = append(failureReasons, safeReason)
+	}
+
+	resp, fbErr := r.executeMockFallback(ctx, cfg.prep, origAPIKey, candidates, failureReasons, anyConfiguredReal, cfg.emptyFailureFormat)
+	if fbErr != nil {
+		out := failoverExecutionResult{
+			keySource:    KeySourceMock,
+			partialUsage: partial,
+		}
+		if anyConfiguredReal {
+			out.keySource = ResolveKeySource(cfg.prep.requestedProvider, cfg.prep.effectiveAPIKey)
+			if hasUsageMetrics(partial.resp.Usage) {
+				out.resp = partial.resp
+				out.keySource = partial.keySource
+			}
+		}
+		return out, fbErr
+	}
+	if cfg.onMockFallback != nil {
+		cfg.onMockFallback(resp)
+	}
+	return failoverExecutionResult{
+		resp:            resp,
+		effectiveAPIKey: "",
+		keySource:       KeySourceMock,
+		usedReact:       true,
+	}, nil
+}
+
 func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse, err error) {
 	startedAt := time.Now()
 	var (
@@ -981,125 +1317,31 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse
 	effectiveKey = prep.effectiveAPIKey
 	effectiveRequested = prep.requestedProvider
 
-	candidates := r.buildFailoverCandidates(ctx, prep, req)
-	var failureReasons []string
-	anyConfiguredReal := false
-
-	for _, cand := range candidates {
-		if !cand.isConfigured {
-			if !prep.allowFallback {
-				return ChatResponse{}, fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
-			}
-			failureReasons = append(failureReasons, fmt.Sprintf(`Provider "%s" is not configured`, cand.adapter.ID()))
-			continue
-		}
-		if cand.adapter.ID() != ProviderMock {
-			anyConfiguredReal = true
-		}
-
-		useBreaker := (!cand.hasOverride || cand.breakerKey != "") && cand.adapter.ID() != ProviderMock && r.breakers != nil
-		var isProbe bool
-		if useBreaker {
-			var allowed bool
-			allowed, isProbe = r.breakers.AllowScoped(cand.adapter.ID(), cand.breakerKey)
-			if !allowed {
-				reason := fmt.Sprintf(`Provider "%s" skipped (circuit breaker open)`, cand.adapter.ID())
-				if !prep.allowFallback {
-					return ChatResponse{}, fmt.Errorf("%s", reason)
-				}
-				failureReasons = append(failureReasons, reason)
-				continue
-			}
-		}
-
-		res, callErr := cand.adapter.Chat(ctx, cand.req)
-		if callErr != nil && cand.adapter.ID() != ProviderMock && ctx.Err() == nil && IsContextLengthExceededError(callErr) {
-			compressedReq := cand.req
-			compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
-			res, callErr = cand.adapter.Chat(ctx, compressedReq)
-		}
-		if callErr == nil {
-			if useBreaker {
-				r.breakers.RecordSuccessScoped(cand.adapter.ID(), cand.breakerKey)
-			}
-			usedFallback := !cand.isPrimary || (cand.adapter.ID() == ProviderMock && prep.requestedProvider != ProviderMock)
-			fallbackReason := ""
-			if !cand.isPrimary && len(failureReasons) > 0 {
-				fallbackReason = r.sanitizeErrorText(
-					fmt.Sprintf("%s; failed over to %s.", strings.Join(failureReasons, "; "), cand.adapter.ID()),
-					req.APIKey,
-					schoolSecret,
-				)
-			}
-			if cand.isPlatformFallback {
-				slog.WarnContext(ctx, "school_byok_platform_fallback",
-					slog.String("school_id", prep.schoolID),
-					slog.String("from_provider", string(prep.requestedProvider)),
-					slog.String("to_provider", string(cand.adapter.ID())),
-					slog.String("reason", fallbackReason),
-				)
-			}
-			effectiveKey = strings.TrimSpace(cand.req.APIKey)
-			return buildChatResponse(
-				prep.sessionID,
-				cand.adapter.ID(),
-				prep.requestedProvider,
+	execRes, err := r.executeWithFailover(ctx, failoverConfig{
+		prep:               prep,
+		origReq:            req,
+		emptyFailureFormat: `AI provider "%s" request failed`,
+		invokeCandidate: func(cand failoverCandidate) failoverAttemptResult {
+			res, callErr := cand.adapter.Chat(ctx, cand.req)
+			res, callErr = tryCompactContextRetry(
+				ctx,
+				cand.adapter,
+				cand.req,
 				res,
-				usedFallback,
-				fallbackReason,
-				prep.startedAt,
-				nil,
-			), nil
-		}
-
-		safeReason := r.sanitizeErrorText(callErr.Error(), req.APIKey, schoolSecret)
-		if useBreaker {
-			if shouldRecordCircuitFailure(ctx, callErr) {
-				r.breakers.RecordFailureScoped(cand.adapter.ID(), cand.breakerKey, safeReason)
-			} else if isProbe {
-				r.breakers.CancelProbeScoped(cand.adapter.ID(), cand.breakerKey)
-			}
-		}
-		if !prep.allowFallback || cand.adapter.ID() == ProviderMock || ctx.Err() != nil {
-			return ChatResponse{}, fmt.Errorf("%s", safeReason)
-		}
-		failureReasons = append(failureReasons, safeReason)
+				callErr,
+				true,
+				func(compressedReq ChatRequest) (InvocationResult, error) {
+					return cand.adapter.Chat(ctx, compressedReq)
+				},
+			)
+			return failoverAttemptResult{res: res, err: callErr}
+		},
+	})
+	if err != nil {
+		return ChatResponse{}, err
 	}
-
-	// Never silently fall back to MockAIProvider when at least one real provider was configured and failed.
-	if anyConfiguredReal {
-		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey, schoolSecret)
-		if reason == "" {
-			reason = fmt.Sprintf(`AI provider "%s" request failed`, prep.requestedProvider)
-		}
-		return ChatResponse{}, fmt.Errorf("%s", reason)
-	}
-
-	fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
-	if fbErr != nil {
-		return ChatResponse{}, fbErr
-	}
-	effectiveKey = ""
-	var mockReason string
-	if !prep.isConfigured && len(candidates) == 1 {
-		mockReason = fmt.Sprintf(`Provider "%s" is not configured; using safe local fallback.`, prep.requestedProvider)
-	} else {
-		mockReason = r.sanitizeErrorText(
-			fmt.Sprintf("%s; switched to safe local fallback.", strings.Join(failureReasons, "; ")),
-			req.APIKey,
-			schoolSecret,
-		)
-	}
-	return buildChatResponse(
-		prep.sessionID,
-		ProviderMock,
-		prep.requestedProvider,
-		fallbackRes,
-		true,
-		mockReason,
-		prep.startedAt,
-		nil,
-	), nil
+	effectiveKey = execRes.effectiveAPIKey
+	return execRes.resp, nil
 }
 
 // ChatStream streams text deltas from the selected provider (or fails over to healthy backup external
@@ -1123,17 +1365,15 @@ func (r *Registry) chatStreamWithKeySource(
 		schoolSecret       string
 		effectiveKey       = strings.TrimSpace(req.APIKey)
 		effectiveRequested = req.Provider
-		partialUsageResp   ChatResponse
-		partialUsageKey    string
-		hasPartialUsageKey bool
+		partialUsage       partialUsageState
 	)
 	defer func() {
 		respForEvent := resp
 		keyForEvent := effectiveKey
-		if err != nil && partialUsageResp.Provider != "" {
-			respForEvent = partialUsageResp
-			if hasPartialUsageKey {
-				keyForEvent = partialUsageKey
+		if err != nil && partialUsage.resp.Provider != "" {
+			respForEvent = partialUsage.resp
+			if partialUsage.hasAPIKey {
+				keyForEvent = partialUsage.apiKey
 			}
 		}
 		ev := r.buildChatUsageEvent(ctx, "ai.chat.stream", req, respForEvent, err, startedAt, effectiveRequested, keyForEvent)
@@ -1152,213 +1392,68 @@ func (r *Registry) chatStreamWithKeySource(
 	effectiveKey = prep.effectiveAPIKey
 	effectiveRequested = prep.requestedProvider
 
-	candidates := r.buildFailoverCandidates(ctx, prep, req)
-	var failureReasons []string
-	anyConfiguredReal := false
-
-	for _, cand := range candidates {
-		if !cand.isConfigured {
-			if !prep.allowFallback {
-				return ChatResponse{}, "", fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
-			}
-			failureReasons = append(failureReasons, fmt.Sprintf(`Provider "%s" is not configured`, cand.adapter.ID()))
-			continue
-		}
-		if cand.adapter.ID() != ProviderMock {
-			anyConfiguredReal = true
-		}
-
-		useBreaker := (!cand.hasOverride || cand.breakerKey != "") && cand.adapter.ID() != ProviderMock && r.breakers != nil
-		var isProbe bool
-		if useBreaker {
-			var allowed bool
-			allowed, isProbe = r.breakers.AllowScoped(cand.adapter.ID(), cand.breakerKey)
-			if !allowed {
-				reason := fmt.Sprintf(`Provider "%s" skipped (circuit breaker open)`, cand.adapter.ID())
-				if !prep.allowFallback {
-					return ChatResponse{}, "", fmt.Errorf("%s", reason)
-				}
-				failureReasons = append(failureReasons, reason)
-				continue
-			}
-		}
-
-		emitted := false
-		var emittedText strings.Builder
-		var firstDeltaTTFTMs int64
-		candStartedAt := time.Now()
-		emitChunk := func(chunk string) {
-			if chunk != "" {
-				emitted = true
-				if firstDeltaTTFTMs == 0 {
-					firstDeltaTTFTMs = elapsedTTFTMs(candStartedAt)
-				}
-				emittedText.WriteString(chunk)
-				if onDelta != nil {
-					onDelta(chunk, StreamDeltaMeta{
-						Provider: cand.adapter.ID(),
-						Stage:    StreamStageContent,
-					})
-				}
-			}
-		}
-		var res InvocationResult
-		var streamErr error
-		maxStreamRetries := 0
-		if cand.adapter.ID() != ProviderMock {
-			maxStreamRetries = r.retryPolicy.MaxRetries
-		}
-		for streamAttempt := 0; streamAttempt <= maxStreamRetries; streamAttempt++ {
-			res, streamErr = cand.adapter.ChatStream(ctx, cand.req, emitChunk)
-			if streamErr != nil && !emitted && cand.adapter.ID() != ProviderMock && ctx.Err() == nil && IsContextLengthExceededError(streamErr) {
-				compressedReq := cand.req
-				compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
-				res, streamErr = cand.adapter.ChatStream(ctx, compressedReq, emitChunk)
-			}
-			// 仅在尚未向客户端输出任何有效文本前允许对流式超时执行自动重试。
-			if streamErr != nil && !emitted && streamAttempt < maxStreamRetries && ctx.Err() == nil && isPreOutputRetryableStreamTimeout(streamErr) {
-				delay := computeRetryDelay(streamAttempt, r.retryPolicy, 0, false)
-				if waitErr := sleepWithContext(ctx, delay); waitErr != nil {
-					streamErr = waitErr
-					break
-				}
-				continue
-			}
-			break
-		}
-		if streamErr == nil {
-			if useBreaker {
-				r.breakers.RecordSuccessScoped(cand.adapter.ID(), cand.breakerKey)
-			}
-			if !emitted && res.Reply != "" && onDelta != nil {
-				if firstDeltaTTFTMs == 0 {
-					firstDeltaTTFTMs = elapsedTTFTMs(candStartedAt)
-				}
-				EmitTextInChunks(ctx, res.Reply, 24, func(chunk string) {
-					onDelta(chunk, StreamDeltaMeta{
-						Provider: cand.adapter.ID(),
-						Stage:    StreamStageContent,
-					})
+	execRes, err := r.executeWithFailover(ctx, failoverConfig{
+		prep:               prep,
+		origReq:            req,
+		emptyFailureFormat: `AI provider "%s" stream request failed`,
+		onMockFallback: func(fallbackResp ChatResponse) {
+			if onDelta != nil {
+				EmitTextInChunks(ctx, fallbackResp.Reply, 24, func(chunk string) {
+					onDelta(chunk, StreamDeltaMeta{Provider: ProviderMock})
 				})
 			}
-			if res.ClientTTFTMs <= 0 && firstDeltaTTFTMs > 0 {
-				res.ClientTTFTMs = firstDeltaTTFTMs
-			}
-			if res.UpstreamTTFTMs <= 0 && res.TTFTMs > 0 {
-				res.UpstreamTTFTMs = res.TTFTMs
-			}
-			if res.TTFTMs <= 0 {
-				if res.ClientTTFTMs > 0 {
-					res.TTFTMs = res.ClientTTFTMs
-				} else {
-					res.TTFTMs = res.UpstreamTTFTMs
+		},
+		invokeCandidate: func(cand failoverCandidate) failoverAttemptResult {
+			emitted := false
+			var emittedText strings.Builder
+			var firstDeltaTTFTMs int64
+			candStartedAt := time.Now()
+			emitChunk := func(chunk string) {
+				if chunk != "" {
+					emitted = true
+					if firstDeltaTTFTMs == 0 {
+						firstDeltaTTFTMs = elapsedTTFTMs(candStartedAt)
+					}
+					emittedText.WriteString(chunk)
+					if onDelta != nil {
+						onDelta(chunk, StreamDeltaMeta{
+							Provider: cand.adapter.ID(),
+							Stage:    StreamStageContent,
+						})
+					}
 				}
 			}
-			usedFallback := !cand.isPrimary || (cand.adapter.ID() == ProviderMock && prep.requestedProvider != ProviderMock)
-			fallbackReason := ""
-			if !cand.isPrimary && len(failureReasons) > 0 {
-				fallbackReason = r.sanitizeErrorText(
-					fmt.Sprintf("%s; failed over to %s.", strings.Join(failureReasons, "; "), cand.adapter.ID()),
-					req.APIKey,
-					schoolSecret,
-				)
+			res, streamErr := r.invokeStreamWithPreOutputRetry(ctx, cand, func() bool { return emitted }, emitChunk)
+			if streamErr == nil {
+				if !emitted && res.Reply != "" && onDelta != nil {
+					if firstDeltaTTFTMs == 0 {
+						firstDeltaTTFTMs = elapsedTTFTMs(candStartedAt)
+					}
+					EmitTextInChunks(ctx, res.Reply, 24, func(chunk string) {
+						onDelta(chunk, StreamDeltaMeta{
+							Provider: cand.adapter.ID(),
+							Stage:    StreamStageContent,
+						})
+					})
+				}
+				res = normalizeStreamTTFT(res, firstDeltaTTFTMs)
 			}
-			if cand.isPlatformFallback {
-				slog.WarnContext(ctx, "school_byok_platform_fallback",
-					slog.String("school_id", prep.schoolID),
-					slog.String("from_provider", string(prep.requestedProvider)),
-					slog.String("to_provider", string(cand.adapter.ID())),
-					slog.String("reason", fallbackReason),
-				)
+			return failoverAttemptResult{
+				res:                res,
+				err:                streamErr,
+				emitted:            emitted,
+				emittedText:        emittedText.String(),
+				firstDeltaTTFTMs:   firstDeltaTTFTMs,
+				enablePartialUsage: true,
 			}
-			effectiveKey = strings.TrimSpace(cand.req.APIKey)
-			return buildChatResponse(
-				prep.sessionID,
-				cand.adapter.ID(),
-				prep.requestedProvider,
-				res,
-				usedFallback,
-				fallbackReason,
-				prep.startedAt,
-				nil,
-			), "", nil
-		}
-
-		safeReason := r.sanitizeErrorText(streamErr.Error(), req.APIKey, schoolSecret)
-		if useBreaker {
-			if shouldRecordCircuitFailure(ctx, streamErr) {
-				r.breakers.RecordFailureScoped(cand.adapter.ID(), cand.breakerKey, safeReason)
-			} else if isProbe {
-				r.breakers.CancelProbeScoped(cand.adapter.ID(), cand.breakerKey)
-			}
-		}
-		if hasPartialInvocationUsage(emitted, res) {
-			res = finalizePartialInvocationResult(res, emittedText.String(), cand, firstDeltaTTFTMs)
-			partialUsageResp = buildChatResponse(
-				prep.sessionID,
-				cand.adapter.ID(),
-				prep.requestedProvider,
-				res,
-				!cand.isPrimary,
-				"",
-				prep.startedAt,
-				nil,
-			)
-			partialUsageKey = strings.TrimSpace(cand.req.APIKey)
-			hasPartialUsageKey = true
-		}
-		// Once any non-empty delta has been emitted, forbid same-provider retry or cross-provider failover.
-		if emitted || !prep.allowFallback || cand.adapter.ID() == ProviderMock || ctx.Err() != nil {
-			if hasUsageMetrics(partialUsageResp.Usage) {
-				return partialUsageResp, "", fmt.Errorf("%s", safeReason)
-			}
-			return ChatResponse{}, "", fmt.Errorf("%s", safeReason)
-		}
-		failureReasons = append(failureReasons, safeReason)
+		},
+	})
+	if err != nil {
+		partialUsage = execRes.partialUsage
+		return execRes.resp, "", err
 	}
-
-	// Never silently fall back to MockAIProvider when at least one real provider was configured and failed.
-	if anyConfiguredReal {
-		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey, schoolSecret)
-		if reason == "" {
-			reason = fmt.Sprintf(`AI provider "%s" stream request failed`, prep.requestedProvider)
-		}
-		if hasUsageMetrics(partialUsageResp.Usage) {
-			return partialUsageResp, "", fmt.Errorf("%s", reason)
-		}
-		return ChatResponse{}, "", fmt.Errorf("%s", reason)
-	}
-
-	fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
-	if fbErr != nil {
-		return ChatResponse{}, "", fbErr
-	}
-	effectiveKey = ""
-	if onDelta != nil {
-		EmitTextInChunks(ctx, fallbackRes.Reply, 24, func(chunk string) {
-			onDelta(chunk, StreamDeltaMeta{Provider: ProviderMock})
-		})
-	}
-	var mockReason string
-	if !prep.isConfigured && len(candidates) == 1 {
-		mockReason = fmt.Sprintf(`Provider "%s" is not configured; using safe local fallback.`, prep.requestedProvider)
-	} else {
-		mockReason = r.sanitizeErrorText(
-			fmt.Sprintf("%s; switched to safe local fallback.", strings.Join(failureReasons, "; ")),
-			req.APIKey,
-			schoolSecret,
-		)
-	}
-	return buildChatResponse(
-		prep.sessionID,
-		ProviderMock,
-		prep.requestedProvider,
-		fallbackRes,
-		true,
-		mockReason,
-		prep.startedAt,
-		nil,
-	), "", nil
+	effectiveKey = execRes.effectiveAPIKey
+	return execRes.resp, "", nil
 }
 
 // TestConnection verifies live connectivity to a specific AI provider.
@@ -1545,296 +1640,124 @@ func (r *Registry) chatToolStep(
 	if err != nil {
 		return ChatResponse{}, false, false, "", err
 	}
-	schoolSecret := prep.appliedSchoolAPIKey
 
-	candidates := r.buildFailoverCandidates(ctx, prep, req)
-	var failureReasons []string
-	anyConfiguredReal := false
-	var lastPartialResp ChatResponse
-	var lastPartialKeySource string
-	hasLastPartial := false
-
-	for _, cand := range candidates {
-		candKeySource := ResolveKeySource(cand.adapter.ID(), cand.req.APIKey)
-		if !cand.isConfigured {
-			if !prep.allowFallback {
-				return ChatResponse{}, false, false, candKeySource, fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
-			}
-			failureReasons = append(failureReasons, fmt.Sprintf(`Provider "%s" is not configured`, cand.adapter.ID()))
-			continue
-		}
-
-		// Mock provider handles ReAct directly in Chat()
-		if cand.adapter.ID() == ProviderMock {
-			res, chatErr := cand.adapter.Chat(ctx, cand.req)
-			if chatErr != nil {
-				return ChatResponse{}, false, false, KeySourceMock, chatErr
-			}
-			return buildChatResponse(
-				prep.sessionID,
-				ProviderMock,
-				prep.requestedProvider,
-				res,
-				prep.requestedProvider != ProviderMock,
-				"",
-				prep.startedAt,
-				nil,
-			), res.UsedReactFallback, false, KeySourceMock, nil
-		}
-		anyConfiguredReal = true
-
-		useBreaker := (!cand.hasOverride || cand.breakerKey != "") && r.breakers != nil
-		var isProbe bool
-		if useBreaker {
-			var allowed bool
-			allowed, isProbe = r.breakers.AllowScoped(cand.adapter.ID(), cand.breakerKey)
-			if !allowed {
-				reason := fmt.Sprintf(`Provider "%s" skipped (circuit breaker open)`, cand.adapter.ID())
-				if !prep.allowFallback {
-					return ChatResponse{}, false, false, candKeySource, fmt.Errorf("%s", reason)
-				}
-				failureReasons = append(failureReasons, reason)
-				continue
-			}
-		}
-
-		buildReason := func(reactNote string) string {
-			var parts []string
-			if !cand.isPrimary && len(failureReasons) > 0 {
-				parts = append(parts, fmt.Sprintf("%s; failed over to %s.", strings.Join(failureReasons, "; "), cand.adapter.ID()))
-			}
-			if reactNote != "" {
-				parts = append(parts, reactNote)
-			}
-			return r.sanitizeErrorText(strings.Join(parts, " "), req.APIKey, schoolSecret)
-		}
-
-		invokeReact := func(reactNote string) (ChatResponse, bool, error, bool) {
-			reactReq := cand.req
-			reactReq.Tools = nil
-			reactReq.ToolChoice = nil
-			reactReq.Messages = BuildReactPromptMessages(cand.req.Messages, cand.req.Tools, cand.req.ToolChoice)
-			res, reactErr := cand.adapter.Chat(ctx, reactReq)
-			if reactErr != nil && ctx.Err() == nil && IsContextLengthExceededError(reactErr) {
-				reactReq.Messages, _ = TrimMessagesToBudget(reactReq.Messages, cand.adapter.Capabilities().MaxContextTokens, reactReq.MaxTokens, true)
-				res, reactErr = cand.adapter.Chat(ctx, reactReq)
-			}
-			if reactErr != nil {
-				safeReason := r.sanitizeErrorText(reactErr.Error(), req.APIKey, schoolSecret)
-				if useBreaker {
-					if shouldRecordCircuitFailure(ctx, reactErr) {
-						r.breakers.RecordFailureScoped(cand.adapter.ID(), cand.breakerKey, safeReason)
-					} else if isProbe {
-						r.breakers.CancelProbeScoped(cand.adapter.ID(), cand.breakerKey)
-					}
-				}
-				if !prep.allowFallback || ctx.Err() != nil {
-					return ChatResponse{}, false, fmt.Errorf("%s", safeReason), false
-				}
-				failureReasons = append(failureReasons, safeReason)
-				return ChatResponse{}, false, nil, true
-			}
-			if useBreaker {
-				r.breakers.RecordSuccessScoped(cand.adapter.ID(), cand.breakerKey)
-			}
-			parsed := ParseReactResponse(res.Reply)
-			res.Reply = parsed.Reply
-			res.ToolCalls = parsed.ToolCalls
-			res.FinishReason = parsed.FinishReason
-			res.UsedReactFallback = true
-			reason := buildReason(reactNote)
-			if cand.isPlatformFallback {
-				slog.WarnContext(ctx, "school_byok_platform_fallback",
-					slog.String("school_id", prep.schoolID),
-					slog.String("from_provider", string(prep.requestedProvider)),
-					slog.String("to_provider", string(cand.adapter.ID())),
-					slog.String("reason", reason),
-				)
-			}
-			return buildChatResponse(
-				prep.sessionID,
-				cand.adapter.ID(),
-				prep.requestedProvider,
-				res,
-				!cand.isPrimary,
-				reason,
-				prep.startedAt,
-				nil,
-			), true, nil, false
-		}
-
-		if !cand.adapter.Capabilities().ToolCalling || forceReactByProvider[cand.adapter.ID()] {
-			resp, usedReact, callErr, tryNext := invokeReact("")
-			if tryNext {
-				continue
-			}
-			return resp, usedReact, false, candKeySource, callErr
-		}
-
-		var res InvocationResult
-		var chatErr error
-		emittedLive := false
-		var emittedText strings.Builder
-		var firstDeltaTTFTMs int64
-		canStreamTools := onDelta != nil && cand.adapter.Capabilities().Streaming &&
-			(cand.adapter.ID() == ProviderOpenAI ||
-				cand.adapter.ID() == ProviderCustom ||
-				cand.adapter.ID() == ProviderAnthropic ||
-				cand.adapter.ID() == ProviderGemini)
-
-		if canStreamTools {
-			candStartedAt := time.Now()
-			emitChunk := func(chunk string) {
-				if chunk != "" {
-					emittedLive = true
-					emittedText.WriteString(chunk)
-					if firstDeltaTTFTMs == 0 {
-						firstDeltaTTFTMs = elapsedTTFTMs(candStartedAt)
-					}
-					onDelta(chunk, StreamDeltaMeta{
-						Provider: cand.adapter.ID(),
-						Stage:    StreamStageContent,
-						Step:     step,
-					})
+	execRes, err := r.executeWithFailover(ctx, failoverConfig{
+		prep:               prep,
+		origReq:            req,
+		emptyFailureFormat: `AI provider "%s" tool request failed`,
+		invokeCandidate: func(cand failoverCandidate) failoverAttemptResult {
+			// Mock provider handles ReAct directly in Chat()
+			if cand.adapter.ID() == ProviderMock {
+				res, chatErr := cand.adapter.Chat(ctx, cand.req)
+				return failoverAttemptResult{
+					res:            res,
+					err:            chatErr,
+					usedReact:      res.UsedReactFallback,
+					bypassFailover: true,
 				}
 			}
-			maxStreamRetries := r.retryPolicy.MaxRetries
-			for streamAttempt := 0; streamAttempt <= maxStreamRetries; streamAttempt++ {
-				res, chatErr = cand.adapter.ChatStream(ctx, cand.req, emitChunk)
-				if chatErr != nil && !emittedLive && ctx.Err() == nil && IsContextLengthExceededError(chatErr) {
-					compressedReq := cand.req
-					compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
-					res, chatErr = cand.adapter.ChatStream(ctx, compressedReq, emitChunk)
-				}
-				// 仅在尚未输出有效文本前允许对流式超时执行自动重试；一旦已输出部分文本，禁止静默整段重试。
-				if chatErr != nil && !emittedLive && streamAttempt < maxStreamRetries && ctx.Err() == nil && isPreOutputRetryableStreamTimeout(chatErr) {
-					delay := computeRetryDelay(streamAttempt, r.retryPolicy, 0, false)
-					if waitErr := sleepWithContext(ctx, delay); waitErr != nil {
-						chatErr = waitErr
-						break
-					}
-					continue
-				}
-				break
-			}
-			if chatErr == nil {
-				if res.ClientTTFTMs <= 0 && firstDeltaTTFTMs > 0 {
-					res.ClientTTFTMs = firstDeltaTTFTMs
-				}
-				if res.UpstreamTTFTMs <= 0 && res.TTFTMs > 0 {
-					res.UpstreamTTFTMs = res.TTFTMs
-				}
-			}
-		} else {
-			res, chatErr = cand.adapter.Chat(ctx, cand.req)
-			if chatErr != nil && ctx.Err() == nil && IsContextLengthExceededError(chatErr) {
-				compressedReq := cand.req
-				compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
-				res, chatErr = cand.adapter.Chat(ctx, compressedReq)
-			}
-		}
 
-		if chatErr != nil {
-			if !emittedLive && IsToolProtocolUnsupportedError(chatErr) {
-				resp, usedReact, reactErr, tryNext := invokeReact("Native tool calling unsupported by upstream; automatically switched to ReAct JSON fallback.")
-				if tryNext {
-					continue
-				}
-				return resp, usedReact, false, candKeySource, reactErr
-			}
-			safeReason := r.sanitizeErrorText(chatErr.Error(), req.APIKey, schoolSecret)
-			if useBreaker {
-				if shouldRecordCircuitFailure(ctx, chatErr) {
-					r.breakers.RecordFailureScoped(cand.adapter.ID(), cand.breakerKey, safeReason)
-				} else if isProbe {
-					r.breakers.CancelProbeScoped(cand.adapter.ID(), cand.breakerKey)
-				}
-			}
-			if hasPartialInvocationUsage(emittedLive, res) {
-				res = finalizePartialInvocationResult(res, emittedText.String(), cand, firstDeltaTTFTMs)
-				lastPartialResp = buildChatResponse(
-					prep.sessionID,
-					cand.adapter.ID(),
-					prep.requestedProvider,
+			invokeReact := func(reactNote string) failoverAttemptResult {
+				reactReq := cand.req
+				reactReq.Tools = nil
+				reactReq.ToolChoice = nil
+				reactReq.Messages = BuildReactPromptMessages(cand.req.Messages, cand.req.Tools, cand.req.ToolChoice)
+				res, reactErr := cand.adapter.Chat(ctx, reactReq)
+				res, reactErr = tryCompactContextRetry(
+					ctx,
+					cand.adapter,
+					reactReq,
 					res,
-					!cand.isPrimary,
-					"",
-					prep.startedAt,
-					nil,
+					reactErr,
+					true,
+					func(compressedReq ChatRequest) (InvocationResult, error) {
+						return cand.adapter.Chat(ctx, compressedReq)
+					},
 				)
-				lastPartialKeySource = candKeySource
-				hasLastPartial = true
-			}
-			if emittedLive || !prep.allowFallback || ctx.Err() != nil {
-				if hasLastPartial {
-					return lastPartialResp, false, emittedLive, lastPartialKeySource, fmt.Errorf("%s", safeReason)
+				if reactErr != nil {
+					return failoverAttemptResult{err: reactErr}
 				}
-				return ChatResponse{}, false, emittedLive, candKeySource, fmt.Errorf("%s", safeReason)
+				parsed := ParseReactResponse(res.Reply)
+				res.Reply = parsed.Reply
+				res.ToolCalls = parsed.ToolCalls
+				res.FinishReason = parsed.FinishReason
+				res.UsedReactFallback = true
+				return failoverAttemptResult{
+					res:       res,
+					usedReact: true,
+					reactNote: reactNote,
+				}
 			}
-			failureReasons = append(failureReasons, safeReason)
-			continue
-		}
 
-		if useBreaker {
-			r.breakers.RecordSuccessScoped(cand.adapter.ID(), cand.breakerKey)
-		}
-		reason := buildReason("")
-		if cand.isPlatformFallback {
-			slog.WarnContext(ctx, "school_byok_platform_fallback",
-				slog.String("school_id", prep.schoolID),
-				slog.String("from_provider", string(prep.requestedProvider)),
-				slog.String("to_provider", string(cand.adapter.ID())),
-				slog.String("reason", reason),
-			)
-		}
-		return buildChatResponse(
-			prep.sessionID,
-			cand.adapter.ID(),
-			prep.requestedProvider,
-			res,
-			!cand.isPrimary,
-			reason,
-			prep.startedAt,
-			nil,
-		), res.UsedReactFallback, emittedLive, candKeySource, nil
-	}
+			if !cand.adapter.Capabilities().ToolCalling || forceReactByProvider[cand.adapter.ID()] {
+				return invokeReact("")
+			}
 
-	// Never silently fall back to MockAIProvider when at least one real provider was configured and failed.
-	if anyConfiguredReal {
-		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey, schoolSecret)
-		if reason == "" {
-			reason = fmt.Sprintf(`AI provider "%s" tool request failed`, prep.requestedProvider)
-		}
-		if hasLastPartial {
-			return lastPartialResp, false, false, lastPartialKeySource, fmt.Errorf("%s", reason)
-		}
-		return ChatResponse{}, false, false, ResolveKeySource(prep.requestedProvider, prep.effectiveAPIKey), fmt.Errorf("%s", reason)
-	}
+			var res InvocationResult
+			var chatErr error
+			emittedLive := false
+			var emittedText strings.Builder
+			var firstDeltaTTFTMs int64
+			canStreamTools := onDelta != nil && cand.adapter.Capabilities().Streaming &&
+				(cand.adapter.ID() == ProviderOpenAI ||
+					cand.adapter.ID() == ProviderCustom ||
+					cand.adapter.ID() == ProviderAnthropic ||
+					cand.adapter.ID() == ProviderGemini)
 
-	fbRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
-	if fbErr != nil {
-		return ChatResponse{}, false, false, KeySourceMock, fbErr
+			if canStreamTools {
+				candStartedAt := time.Now()
+				emitChunk := func(chunk string) {
+					if chunk != "" {
+						emittedLive = true
+						emittedText.WriteString(chunk)
+						if firstDeltaTTFTMs == 0 {
+							firstDeltaTTFTMs = elapsedTTFTMs(candStartedAt)
+						}
+						onDelta(chunk, StreamDeltaMeta{
+							Provider: cand.adapter.ID(),
+							Stage:    StreamStageContent,
+							Step:     step,
+						})
+					}
+				}
+				res, chatErr = r.invokeStreamWithPreOutputRetry(ctx, cand, func() bool { return emittedLive }, emitChunk)
+				if chatErr == nil {
+					res = normalizeStreamTTFT(res, firstDeltaTTFTMs)
+				}
+			} else {
+				res, chatErr = cand.adapter.Chat(ctx, cand.req)
+				res, chatErr = tryCompactContextRetry(
+					ctx,
+					cand.adapter,
+					cand.req,
+					res,
+					chatErr,
+					true,
+					func(compressedReq ChatRequest) (InvocationResult, error) {
+						return cand.adapter.Chat(ctx, compressedReq)
+					},
+				)
+			}
+
+			if chatErr != nil && !emittedLive && IsToolProtocolUnsupportedError(chatErr) {
+				return invokeReact("Native tool calling unsupported by upstream; automatically switched to ReAct JSON fallback.")
+			}
+
+			return failoverAttemptResult{
+				res:                res,
+				err:                chatErr,
+				emitted:            emittedLive,
+				emittedText:        emittedText.String(),
+				firstDeltaTTFTMs:   firstDeltaTTFTMs,
+				usedReact:          res.UsedReactFallback,
+				enablePartialUsage: true,
+			}
+		},
+	})
+	if err != nil {
+		return execRes.resp, false, execRes.emittedLive, execRes.keySource, err
 	}
-	var mockReason string
-	if !prep.isConfigured && len(candidates) == 1 {
-		mockReason = fmt.Sprintf(`Provider "%s" is not configured; using safe local fallback.`, prep.requestedProvider)
-	} else {
-		mockReason = r.sanitizeErrorText(
-			fmt.Sprintf("%s; switched to safe local fallback.", strings.Join(failureReasons, "; ")),
-			req.APIKey,
-			schoolSecret,
-		)
-	}
-	return buildChatResponse(
-		prep.sessionID,
-		ProviderMock,
-		prep.requestedProvider,
-		fbRes,
-		true,
-		mockReason,
-		prep.startedAt,
-		nil,
-	), true, false, KeySourceMock, nil
+	return execRes.resp, execRes.usedReact, execRes.emittedLive, execRes.keySource, nil
 }
 
 // ChatWithToolsStream runs the multi-step tool-calling loop while streaming incremental text deltas
