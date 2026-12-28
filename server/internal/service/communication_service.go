@@ -1620,6 +1620,117 @@ func (s *CommunicationService) UpdateWeeklyReportChecklist(
 	return s.repo.UpdateWeeklyReportChecklist(ctx, parent.SchoolID, parent.ID, studentID, reportID, normalized)
 }
 
+const (
+	MaxWeeklyReportTitleLen   = 200
+	MaxWeeklyReportSummaryLen = 2000
+	MaxWeeklyReportListItems  = 20
+	MaxWeeklyReportItemLen    = 300
+)
+
+type UpdateWeeklyReportInput struct {
+	Title      string   `json:"title"`
+	Summary    string   `json:"summary"`
+	Highlights []string `json:"highlights"`
+	WeakPoints []string `json:"weakPoints"`
+	ParentTips []string `json:"parentTips"`
+}
+
+func normalizeWeeklyReportStringList(raw []string, fieldName string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if utf8.RuneCountInString(trimmed) > MaxWeeklyReportItemLen {
+			return nil, apierror.BadRequest(
+				"VALIDATION_ERROR",
+				fmt.Sprintf("%s item must be at most %d characters", fieldName, MaxWeeklyReportItemLen),
+			)
+		}
+		out = append(out, trimmed)
+		if len(out) > MaxWeeklyReportListItems {
+			return nil, apierror.BadRequest(
+				"VALIDATION_ERROR",
+				fmt.Sprintf("%s can contain at most %d items", fieldName, MaxWeeklyReportListItems),
+			)
+		}
+	}
+	return out, nil
+}
+
+func NormalizeWeeklyReportContent(in UpdateWeeklyReportInput) (UpdateWeeklyReportInput, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return UpdateWeeklyReportInput{}, apierror.BadRequest("VALIDATION_ERROR", "Weekly report title is required")
+	}
+	if utf8.RuneCountInString(title) > MaxWeeklyReportTitleLen {
+		return UpdateWeeklyReportInput{}, apierror.BadRequest(
+			"VALIDATION_ERROR",
+			fmt.Sprintf("Weekly report title must be at most %d characters", MaxWeeklyReportTitleLen),
+		)
+	}
+
+	summary := strings.TrimSpace(in.Summary)
+	if summary == "" {
+		return UpdateWeeklyReportInput{}, apierror.BadRequest("VALIDATION_ERROR", "Weekly report summary is required")
+	}
+	if utf8.RuneCountInString(summary) > MaxWeeklyReportSummaryLen {
+		return UpdateWeeklyReportInput{}, apierror.BadRequest(
+			"VALIDATION_ERROR",
+			fmt.Sprintf("Weekly report summary must be at most %d characters", MaxWeeklyReportSummaryLen),
+		)
+	}
+
+	highlights, err := normalizeWeeklyReportStringList(in.Highlights, "highlights")
+	if err != nil {
+		return UpdateWeeklyReportInput{}, err
+	}
+	weakPoints, err := normalizeWeeklyReportStringList(in.WeakPoints, "weakPoints")
+	if err != nil {
+		return UpdateWeeklyReportInput{}, err
+	}
+	parentTips, err := normalizeWeeklyReportStringList(in.ParentTips, "parentTips")
+	if err != nil {
+		return UpdateWeeklyReportInput{}, err
+	}
+
+	return UpdateWeeklyReportInput{
+		Title:      title,
+		Summary:    summary,
+		Highlights: highlights,
+		WeakPoints: weakPoints,
+		ParentTips: parentTips,
+	}, nil
+}
+
+func (s *CommunicationService) UpdateWeeklyReport(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID, reportID string,
+	in UpdateWeeklyReportInput,
+) (*repository.ParentWeeklyReportItem, error) {
+	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
+		return nil, err
+	}
+	normalized, err := NormalizeWeeklyReportContent(in)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.UpdateWeeklyReportContent(
+		ctx,
+		parent.SchoolID,
+		parent.ID,
+		studentID,
+		reportID,
+		normalized.Title,
+		normalized.Summary,
+		normalized.Highlights,
+		normalized.WeakPoints,
+		normalized.ParentTips,
+	)
+}
+
 // isBelowGradeThreshold 判断原始得分折合百分制后是否低于家长配置的成绩预警阈值（安全防除零）。
 func isBelowGradeThreshold(score float64, maxScore int, threshold int) bool {
 	if threshold <= 0 || maxScore <= 0 {

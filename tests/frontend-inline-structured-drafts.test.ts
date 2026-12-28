@@ -266,7 +266,7 @@ describe("二期 B：业务表单与卡片的结构化数据原位生成", () =>
       expect(src).toContain("考试锁定期间已暂停 AI 错因诊断");
     });
 
-    it("家长端周报接入原位结构化周报草稿（亮点、薄弱项、3 条陪伴建议）与保存/分享", () => {
+    it("家长端周报接入原位结构化周报草稿（亮点、薄弱项、3 条陪伴建议）与真持久化保存/分享", () => {
       const src = readClient("features/parent/ParentWeeklyReportView.tsx");
       expect(src).toContain("InlineStructuredDraftShell");
       expect(src).toContain('data-testid="parent-ai-weekly-draft-btn"');
@@ -274,6 +274,11 @@ describe("二期 B：业务表单与卡片的结构化数据原位生成", () =>
       expect(src).toContain('data-testid="parent-weekly-draft-share-btn"');
       expect(src).toContain("下周家庭陪伴建议（3 条）");
       expect(src).toContain("formatWeeklyReportDraftShareText");
+      expect(src).toContain("updateParentWeeklyReportApi");
+      expect(src).not.toContain("id: `weekly-draft-");
+      expect(src).not.toContain('aiProvider: "inline-draft"');
+      expect(src).toContain("getBrowserTimezone()");
+      expect(src).not.toContain('timezone: "Asia/Shanghai"');
     });
 
     it("所有新增与修改文件严格遵守 Looseleaf 零红线与无聊天气泡约束", () => {

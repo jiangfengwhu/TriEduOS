@@ -741,7 +741,7 @@ func (s *RuntimeService) TriggerWorkflowNow(
 		if insErr != nil {
 			return TriggerWorkflowResponse{}, insErr
 		}
-		report, genErr := s.executeParentWeeklyReportPersistence(ctx, user, studentID)
+		report, genErr := s.executeParentWeeklyReportPersistence(ctx, user, studentID, existing.Timezone)
 		completedAt := time.Now().UTC()
 		if genErr != nil {
 			_, errCode, errMsg := ExtractErrorInfo(genErr)

@@ -117,7 +117,7 @@
 - **角标与通知**：`GET /api/badges/summary`（支持 `?skipMessages=1`）、`GET /api/notifications`、`POST /api/notifications/{read-all,:id/read}`、`GET/PUT /api/notification-preferences`。
 - **公告**：`GET/POST /api/announcements`、`PATCH/DELETE /api/announcements/:id`、`POST .../remind`、`PATCH .../pin`、`POST .../acknowledge`、`GET .../receipts`。
 - **家校私信**：`POST /api/messages`、`DELETE /api/messages/:messageId/recall`、`GET /api/parent/unread-summary`、`GET/POST /api/parent/children/:studentId/threads*`、`GET/POST /api/teacher/messages/threads*`、`POST /api/teacher/messages/batch`。
-- **家长统一流与周报**：`GET /api/parent/feed`、`GET /api/parent/children/:studentId/{overview,hub,reports,reports/:reportId}`、`PATCH /api/parent/children/:studentId/reports/:reportId/checklist`。
+- **家长统一流与周报**：`GET /api/parent/feed`、`GET /api/parent/children/:studentId/{overview,hub,reports,reports/:reportId}`、`PATCH /api/parent/children/:studentId/reports/:reportId`、`PATCH /api/parent/children/:studentId/reports/:reportId/checklist`。
 
 ### 5.5 教材、PDF 阅读器、文档解析、知识图谱与错题本（`textbook_handler.go`, `mistake_handler.go`, `teacher_workflow_handler.go`）
 - **教材与工作台**：`GET /api/textbooks/{regions,workbench,bindings}`、`POST/DELETE /api/textbooks/workbench*`、`POST/DELETE /api/textbooks/bindings*`、`GET /api/textbooks`、`GET /api/textbooks/:id`、`GET /api/textbooks/:id/pdf`、`POST /api/textbooks/:id/open-reader`。

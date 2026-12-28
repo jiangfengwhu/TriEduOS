@@ -80,6 +80,7 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/parent/children/:studentId/hub", parentOnly, h.getChildHub)
 	api.GET("/parent/children/:studentId/reports", parentOnly, h.listWeeklyReports)
 	api.GET("/parent/children/:studentId/reports/:reportId", parentOnly, h.getWeeklyReport)
+	api.PATCH("/parent/children/:studentId/reports/:reportId", parentOnly, h.updateWeeklyReport)
 	api.PATCH("/parent/children/:studentId/reports/:reportId/checklist", parentOnly, h.updateWeeklyReportChecklist)
 }
 
@@ -428,6 +429,22 @@ func (h *CommunicationHandler) listWeeklyReports(c *gin.Context) {
 func (h *CommunicationHandler) getWeeklyReport(c *gin.Context) {
 	user := h.currentUser(c)
 	rep, err := h.svc.GetWeeklyReport(c.Request.Context(), user, c.Param("studentId"), c.Param("reportId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"report": rep}, err)
+}
+
+func (h *CommunicationHandler) updateWeeklyReport(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.UpdateWeeklyReportInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	rep, err := h.svc.UpdateWeeklyReport(
+		c.Request.Context(),
+		user,
+		c.Param("studentId"),
+		c.Param("reportId"),
+		in,
+	)
 	h.writeJSON(c, http.StatusOK, gin.H{"report": rep}, err)
 }
 

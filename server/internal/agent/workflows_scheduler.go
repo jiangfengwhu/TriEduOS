@@ -531,7 +531,7 @@ func (s *RuntimeService) scheduleParentWeeklyReportWorkflow(
 			runCtx = ai.WithForceMock(runCtx)
 		}
 
-		report, err := s.executeParentWeeklyReportPersistence(runCtx, owner, studentID)
+		report, err := s.executeParentWeeklyReportPersistence(runCtx, owner, studentID, wf.Timezone)
 		completedAt := time.Now().UTC()
 		if err != nil {
 			_, errCode, errMsg := ExtractErrorInfo(err)
@@ -559,6 +559,7 @@ func (s *RuntimeService) executeParentWeeklyReportPersistence(
 	ctx context.Context,
 	parent *auth.AuthUser,
 	studentID string,
+	timezone string,
 ) (repository.ParentWeeklyReportItem, error) {
 	locale := "zh-CN"
 	if parent != nil && strings.EqualFold(strings.TrimSpace(parent.PreferredLocale), "en") {
@@ -568,6 +569,7 @@ func (s *RuntimeService) executeParentWeeklyReportPersistence(
 		RequestProviderConfig: ai.RequestProviderConfig{
 			Locale: locale,
 		},
+		Timezone: strings.TrimSpace(timezone),
 	})
 }
 

@@ -2093,4 +2093,171 @@ describe("家长端百分制归一化、错题掌握率边界与多子女自动�
     expect(findChildAutoWeeklyReportWorkflow([wfA], "stu_b")).toBeNull();
     expect(findChildAutoWeeklyReportWorkflow([wfA], "")).toBeNull();
   });
+
+  it("Wave 72E：无分科数据时展示诚实空态而非假学科图表，错题巩固率正确展示较上周环比，且定时周报使用浏览器时区", () => {
+    const child = createMockChild("stu_72e", "林小满", "初二(1)班");
+    const baseReport: ParentWeeklyReportWithChecklist = {
+      id: "rep_72e",
+      studentUserId: "stu_72e",
+      parentUserId: "u_parent",
+      locale: "zh-CN",
+      weekStart: "2026-12-21",
+      weekEnd: "2026-12-27",
+      title: "林小满成长周报",
+      summary: "本周节奏稳定，错题巩固有进步。",
+      highlights: ["数学课主动上台讲解"],
+      weakPoints: ["英语听力细节需加强"],
+      studyHabits: [],
+      parentTips: ["家长自定义陪伴备注：周末一起复盘错题"],
+      metricsSnapshot: {
+        attendanceRate: 100,
+        presentCount: 5,
+        lateCount: 0,
+        absentCount: 0,
+        excusedCount: 0,
+        averageScore: 91,
+        completedAssignments: 5,
+        totalAssignments: 5,
+        gradedAssignments: 5,
+        totalMistakes: 4,
+        masteredMistakes: 3, // 75%
+        reviewingMistakes: 1,
+        unmasteredMistakes: 0,
+        previousPeriod: {
+          weekStart: "2026-12-14",
+          weekEnd: "2026-12-20",
+          attendanceRate: 100,
+          attendanceRecordsCount: 5,
+          completedAssignments: 4,
+          totalAssignments: 5,
+          averageScore: 88,
+          totalMistakes: 4,
+          masteredMistakes: 2, // 50% -> +25%
+        },
+        parentActionItems: [
+          {
+            id: "act_1",
+            title: "轻松聊一聊本周收获",
+            durationMinutes: 10,
+            openingScript: "这周哪道题最有成就感？",
+          },
+        ],
+      },
+      aiProvider: null,
+      aiModel: null,
+      usedFallback: false,
+      createdAt: "2026-12-27",
+      checklistState: [],
+    };
+
+    // 1. 无 subjectBreakdown：渲染诚实空态，不含硬编码假数据；展示正环比 +25%；同时可见 parentTips
+    const emptySubjectHtml = renderToStaticMarkup(
+      createElement(SandboxProvider, {
+        isSandbox: false,
+        onUpgradeToAuth: () => {},
+        children: createElement(ParentWeeklyReportView, {
+          activeChild: child,
+          reports: [baseReport],
+        }),
+      }),
+    );
+    expect(emptySubjectHtml).toContain('data-testid="weekly-report-subject-empty"');
+    expect(emptySubjectHtml).toContain("本周暂无分科作业统计");
+    expect(emptySubjectHtml).not.toContain(">92<");
+    expect(emptySubjectHtml).not.toContain(">96<");
+    expect(emptySubjectHtml).toContain('data-testid="weekly-report-mistake-wow"');
+    expect(emptySubjectHtml).toContain("较上周 +25%");
+    expect(emptySubjectHtml).toContain('data-testid="weekly-report-parent-tips"');
+    expect(emptySubjectHtml).toContain("家长自定义陪伴备注：周末一起复盘错题");
+
+    // 2. 负环比与持平场景
+    const downReport: ParentWeeklyReportWithChecklist = {
+      ...baseReport,
+      id: "rep_72e_down",
+      metricsSnapshot: {
+        ...baseReport.metricsSnapshot,
+        totalMistakes: 4,
+        masteredMistakes: 1, // 25% vs prev 50% -> -25%
+      },
+    };
+    const downHtml = renderToStaticMarkup(
+      createElement(SandboxProvider, {
+        isSandbox: false,
+        onUpgradeToAuth: () => {},
+        children: createElement(ParentWeeklyReportView, {
+          activeChild: child,
+          reports: [downReport],
+        }),
+      }),
+    );
+    expect(downHtml).toContain("较上周 -25%");
+
+    const flatReport: ParentWeeklyReportWithChecklist = {
+      ...baseReport,
+      id: "rep_72e_flat",
+      metricsSnapshot: {
+        ...baseReport.metricsSnapshot,
+        totalMistakes: 4,
+        masteredMistakes: 2, // 50% vs prev 50% -> 持平
+      },
+    };
+    const flatHtml = renderToStaticMarkup(
+      createElement(SandboxProvider, {
+        isSandbox: false,
+        onUpgradeToAuth: () => {},
+        children: createElement(ParentWeeklyReportView, {
+          activeChild: child,
+          reports: [flatReport],
+        }),
+      }),
+    );
+    expect(flatHtml).toContain("与上周持平");
+
+    // 3. 上周期无错题时不展示误导性环比；有真实 subjectBreakdown 时展示图表而非空态
+    const noPrevMistakesReport: ParentWeeklyReportWithChecklist = {
+      ...baseReport,
+      id: "rep_72e_real_subj",
+      metricsSnapshot: {
+        ...baseReport.metricsSnapshot,
+        subjectBreakdown: [
+          {
+            subjectZh: "物理",
+            subjectEn: "Physics",
+            totalAssignments: 4,
+            completedAssignments: 3,
+            gradedAssignments: 3,
+            averageScore: 86,
+            totalMistakes: 1,
+            masteredMistakes: 1,
+          },
+        ],
+        previousPeriod: {
+          ...baseReport.metricsSnapshot.previousPeriod!,
+          totalMistakes: 0,
+          masteredMistakes: 0,
+        },
+      },
+    };
+    const realSubjHtml = renderToStaticMarkup(
+      createElement(SandboxProvider, {
+        isSandbox: false,
+        onUpgradeToAuth: () => {},
+        children: createElement(ParentWeeklyReportView, {
+          activeChild: child,
+          reports: [noPrevMistakesReport],
+        }),
+      }),
+    );
+    expect(realSubjHtml).not.toContain('data-testid="weekly-report-subject-empty"');
+    expect(realSubjHtml).toContain("物理");
+    expect(realSubjHtml).not.toContain('data-testid="weekly-report-mistake-wow"');
+
+    // 4. 静态源码护栏：草稿真持久化 + 零假兜底 + 浏览器时区
+    const weeklySrc = readClient("features/parent/ParentWeeklyReportView.tsx");
+    expect(weeklySrc).toContain("updateParentWeeklyReportApi");
+    expect(weeklySrc).not.toContain("id: `weekly-draft-");
+    expect(weeklySrc).not.toContain('aiProvider: "inline-draft"');
+    expect(weeklySrc).toContain("getBrowserTimezone()");
+    expect(weeklySrc).not.toContain('timezone: "Asia/Shanghai"');
+  });
 });
