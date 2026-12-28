@@ -165,6 +165,12 @@ import {
   type ChatImageAttachment,
 } from "@/lib/chat-attachments";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
+import {
+  buildCardActionKey,
+  resolveNormalizedCardId,
+  shouldPersistCardActionLock,
+  type CardActionStatesMap,
+} from "./AgentCardRegistry";
 import { AgentGenUICards } from "./AgentGenUICards";
 import { AgentHitlActionCard, type AgentHitlActionOutcome } from "./AgentHitlActionCard";
 import { AgentSourcesBar } from "./AgentSourcesBar";
@@ -223,7 +229,61 @@ export interface ChatTurn {
   inputMessage?: string;
   createdAt?: string;
   resultCards?: AgentResultCard[];
+  executionSteps?: AgentRunStepItem[];
   citations?: AgentCitationItem[];
+}
+
+export const ASSISTANT_ESCAPE_POPUP_SELECTORS = [
+  '[role="dialog"][data-state="open"]',
+  '[role="alertdialog"][data-state="open"]',
+  "[data-radix-popper-content-wrapper]",
+  '[data-testid="assistant-mention-popover"]',
+  '[data-testid="assistant-slash-popover"]',
+] as const;
+
+export interface ShouldCloseAssistantOnEscapeParams {
+  open: boolean;
+  isMobileViewport: boolean;
+  key: string;
+  keyCode?: number;
+  isComposing?: boolean;
+  defaultPrevented?: boolean;
+  previewImageOpen?: boolean;
+  hasOpenPopup?: boolean;
+  targetInsideAside?: boolean;
+  targetIsBody?: boolean;
+}
+
+export function shouldCloseAssistantOnEscape({
+  open,
+  isMobileViewport,
+  key,
+  keyCode,
+  isComposing = false,
+  defaultPrevented = false,
+  previewImageOpen = false,
+  hasOpenPopup = false,
+  targetInsideAside = false,
+  targetIsBody = false,
+}: ShouldCloseAssistantOnEscapeParams): boolean {
+  if (!open || isMobileViewport) return false;
+  if (key !== "Escape") return false;
+  if (defaultPrevented || isComposing || keyCode === 229) return false;
+  if (previewImageOpen || hasOpenPopup) return false;
+  return targetInsideAside || targetIsBody;
+}
+
+export function resolveAssistantRestoreFocusTarget(
+  previousEl: HTMLElement | null,
+  fallbackSelector = '[data-testid="app-shell-assistant-trigger"]',
+): HTMLElement | null {
+  if (previousEl && previousEl.isConnected) {
+    return previousEl;
+  }
+  if (typeof document !== "undefined") {
+    return document.querySelector<HTMLElement>(fallbackSelector);
+  }
+  return null;
 }
 
 export interface InlineAIErrorState {
@@ -926,8 +986,11 @@ export const AssistantComposer = memo(
           triggers={["/", "@"]}
           onTriggerChange={handleTriggerChange}
           stock="paper"
+          edge="cut"
+          shadow="none"
+          tilt={false}
           seed={`global-prompt-input-${role}`}
-          className="w-full"
+          className="w-full rounded-xl border border-line-soft bg-paper-shade/35 px-3 py-2.5 dark:bg-card"
         >
           <PromptInputSuggestions trigger="@" data-testid="assistant-mention-popover">
             {isSandbox ? (
@@ -1330,18 +1393,18 @@ export const AssistantComposer = memo(
               }}
             />
           </PromptInputBody>
-          <PromptInputFooter className="flex-wrap">
-            <PromptInputTools className="flex-wrap">
+          <PromptInputFooter className="flex-nowrap items-center justify-between gap-2 pt-1.5">
+            <PromptInputTools className="min-w-0 flex-1 flex-wrap gap-1">
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 disabled={isExamLocked || status === "streaming"}
-                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
                 data-testid="assistant-upload-image-btn"
                 onClick={() => fileInputRef.current?.click()}
               >
-                <ImagePlus className="size-3 text-ink-you" />
+                <ImagePlus className="size-3.5 text-ink-you" />
                 <span>{locale === "en" ? "Image" : "传图"}</span>
               </Button>
               <Button
@@ -1349,11 +1412,11 @@ export const AssistantComposer = memo(
                 variant="ghost"
                 size="sm"
                 disabled={isExamLocked || status === "streaming"}
-                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
                 data-testid="assistant-camera-image-btn"
                 onClick={() => cameraInputRef.current?.click()}
               >
-                <Camera className="size-3 text-ink-you" />
+                <Camera className="size-3.5 text-ink-you" />
                 <span>{locale === "en" ? "Camera" : "拍照"}</span>
               </Button>
               <Button
@@ -1375,19 +1438,19 @@ export const AssistantComposer = memo(
                       : "语音提问"
                 }
                 aria-pressed={speech.isListening}
-                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
                 data-testid="assistant-voice-input-btn"
                 onClick={speech.toggle}
               >
                 {speech.isListening ? (
                   <>
                     {/* motion-allow: pulse */}
-                    <MicOff className="size-3 animate-pulse text-red" />
+                    <MicOff className="size-3.5 animate-pulse text-red" />
                     <span className="text-red">{locale === "en" ? "Stop" : "停止"}</span>
                   </>
                 ) : (
                   <>
-                    <Mic className="size-3 text-ink-you" />
+                    <Mic className="size-3.5 text-ink-you" />
                     <span>
                       {speech.isSupported
                         ? locale === "en"
@@ -1405,38 +1468,41 @@ export const AssistantComposer = memo(
                 variant="ghost"
                 size="sm"
                 disabled={isExamLocked}
-                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
                 data-testid="assistant-mention-trigger-btn"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={handleInsertMentionTrigger}
               >
-                <AtSign className="size-3" />
+                <AtSign className="size-3.5" />
                 <span>{locale === "en" ? "Mention" : "引用"}</span>
               </Button>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                className="min-h-9 h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink"
                 data-testid="assistant-manage-instructions-btn"
                 onClick={onOpenInstructionsManager}
               >
-                <SlidersHorizontal className="size-3" />
+                <SlidersHorizontal className="size-3.5" />
                 <span>{locale === "en" ? "Instructions" : "指令与模板"}</span>
               </Button>
-              <span className="text-xs text-ink-muted">
-                {locale === "en"
-                  ? role === "student"
-                    ? "Cross-page · @ Mention · / Templates"
-                    : "Cross-page · @ Mention · / Templates · ⌘J"
-                  : role === "student"
-                    ? "跨页助手 · @ 引用 · / 模板"
-                    : "跨页连续会话 · @ 引用 · / 模板 · ⌘J"}
-              </span>
             </PromptInputTools>
-            <PromptInputSubmit disabled={isExamLocked} />
+            <PromptInputSubmit disabled={isExamLocked} className="shrink-0" />
           </PromptInputFooter>
         </PromptInput>
+        <p
+          data-testid="assistant-composer-hint"
+          className="mt-1.5 hidden text-center text-xs text-ink-muted sm:block"
+        >
+          {locale === "en"
+            ? role === "student"
+              ? "Cross-page · @ Mention · / Templates"
+              : "Cross-page · @ Mention · / Templates · ⌘J"
+            : role === "student"
+              ? "跨页助手 · @ 引用 · / 模板"
+              : "跨页连续会话 · @ 引用 · / 模板 · ⌘J"}
+        </p>
         </div>
       </div>
     );
@@ -1452,6 +1518,8 @@ export interface AssistantTurnItemProps {
   isExamLocked: boolean;
   role: WorkspaceRole;
   locale?: Locale;
+  invokingActionId?: string | null;
+  cardActionStates?: CardActionStatesMap;
   latestRunCitations?: readonly AgentCitationItem[];
   latestTraceSteps?: readonly AgentRunStepItem[];
   latestResultCards?: readonly AgentResultCard[];
@@ -1461,7 +1529,11 @@ export interface AssistantTurnItemProps {
   onEditAndResend: (promptText: string) => void;
   onPreviewImage?: (img: { dataUrl: string; name?: string }) => void;
   onFollowUp?: (prompt: string) => void;
-  onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => void;
+  onCardAction?: (
+    card: AgentResultCard,
+    action: AgentResultCardAction,
+    resolvedCardId?: string,
+  ) => void;
 }
 
 export const AssistantTurnItem = memo(function AssistantTurnItem({
@@ -1473,6 +1545,8 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   isExamLocked,
   role,
   locale = "zh-CN",
+  invokingActionId = null,
+  cardActionStates,
   latestRunCitations,
   latestTraceSteps,
   latestResultCards,
@@ -1487,6 +1561,20 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   const showReplyActions =
     turn.role === "assistant" && Boolean(turn.content.trim()) && !isStreaming;
 
+  const effectiveSteps =
+    turn.executionSteps && turn.executionSteps.length > 0
+      ? turn.executionSteps
+      : isLatestAssistant && latestTraceSteps && latestTraceSteps.length > 0
+        ? latestTraceSteps
+        : undefined;
+
+  const effectiveCards =
+    turn.resultCards && turn.resultCards.length > 0
+      ? turn.resultCards
+      : isLatestAssistant && latestResultCards && latestResultCards.length > 0
+        ? latestResultCards
+        : undefined;
+
   const turnSources = useMemo(
     () =>
       turn.role === "assistant"
@@ -1497,18 +1585,18 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                 : isLatestAssistant
                   ? latestRunCitations
                   : undefined,
-            steps: isLatestAssistant ? latestTraceSteps : undefined,
-            resultCards: isLatestAssistant ? latestResultCards : undefined,
+            steps: effectiveSteps,
+            resultCards: effectiveCards,
             agentContext: isLatestAssistant ? (latestAgentContext ?? null) : null,
             role,
           })
         : [],
     [
+      effectiveCards,
+      effectiveSteps,
       isLatestAssistant,
       latestAgentContext,
-      latestResultCards,
       latestRunCitations,
-      latestTraceSteps,
       role,
       turn.citations,
       turn.role,
@@ -1524,6 +1612,11 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
           : undefined
       }
     >
+      {turn.role === "assistant" && effectiveSteps && effectiveSteps.length > 0 ? (
+        <div className="mb-2" data-testid="assistant-turn-execution-trace">
+          <AgentExecutionTrace steps={[...effectiveSteps]} isRunning={isStreaming} />
+        </div>
+      ) : null}
       <BubbleGroup>
         <Bubble
           align={turn.role === "user" ? "end" : "start"}
@@ -1580,12 +1673,39 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
               <AgentSourcesBar sources={turnSources} onSelectSource={onSelectSource} />
             ) : null}
             {turn.role === "assistant" &&
-            !isLatestAssistant &&
             turn.resultCards &&
             turn.resultCards.length > 0 ? (
-              <div className="mt-2.5" data-testid="assistant-turn-history-cards">
+              <div
+                className="mt-2.5"
+                data-testid={
+                  isLatestAssistant
+                    ? "assistant-turn-result-cards"
+                    : "assistant-turn-history-cards"
+                }
+              >
                 <AgentGenUICards
                   cards={turn.resultCards}
+                  cardScopePrefix={turn.runId ?? turn.id}
+                  invokingActionId={invokingActionId}
+                  cardActionStates={cardActionStates}
+                  role={role}
+                  onFollowUp={onFollowUp}
+                  onCardAction={onCardAction}
+                />
+              </div>
+            ) : turn.role === "assistant" &&
+              isLatestAssistant &&
+              latestResultCards &&
+              latestResultCards.length > 0 ? (
+              <div
+                className="mt-2.5"
+                data-testid="assistant-turn-result-cards"
+              >
+                <AgentGenUICards
+                  cards={[...latestResultCards]}
+                  cardScopePrefix={turn.runId ?? turn.id}
+                  invokingActionId={invokingActionId}
+                  cardActionStates={cardActionStates}
                   role={role}
                   onFollowUp={onFollowUp}
                   onCardAction={onCardAction}
@@ -1723,6 +1843,7 @@ export function GlobalPersonalAssistant({
   const [pendingActions, setPendingActions] =
     useState<AgentPendingActionItem[]>(initialPendingActions);
   const [invokingActionId, setInvokingActionId] = useState<string | null>(null);
+  const [cardActionStates, setCardActionStates] = useState<CardActionStatesMap>({});
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historySessions, setHistorySessions] = useState<AgentSessionItem[]>([]);
@@ -1748,6 +1869,10 @@ export function GlobalPersonalAssistant({
 
   const abortRef = useRef<AbortController | null>(null);
   const composerRef = useRef<AssistantComposerHandle | null>(null);
+  const desktopAsideRef = useRef<HTMLElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasDesktopOpenRef = useRef<boolean>(false);
   const turnsRef = useRef<ChatTurn[]>(turns);
   turnsRef.current = turns;
   const deltaBatcherRef = useRef<KeyedDeltaBatcher | null>(null);
@@ -1824,6 +1949,7 @@ export function GlobalPersonalAssistant({
       composerRef.current?.resetMentionState?.();
       setLastPrompt("");
       setInvokingActionId(null);
+      setCardActionStates({});
       setHistoryOpen(false);
       setHistorySessions([]);
       setHighlightedRunId(null);
@@ -2112,7 +2238,15 @@ export function GlobalPersonalAssistant({
       setTurns((prev) => [
         ...prev,
         userTurn,
-        { id: assistantId, role: "assistant", content: "", inputMessage: prompt, createdAt: nowIso },
+        {
+          id: assistantId,
+          role: "assistant",
+          content: "",
+          inputMessage: prompt,
+          createdAt: nowIso,
+          executionSteps: [],
+          resultCards: [],
+        },
       ]);
       composerRef.current?.setDraft("");
       composerRef.current?.clearAttachments?.();
@@ -2152,7 +2286,13 @@ export function GlobalPersonalAssistant({
         }
         let produced = false;
         if (run.resultCards && run.resultCards.length > 0) {
-          setResultCards(run.resultCards);
+          const nextCards = run.resultCards;
+          setResultCards(nextCards);
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === assistantId ? { ...item, resultCards: nextCards } : item,
+            ),
+          );
           produced = true;
         }
         if (run.citations && run.citations.length > 0) {
@@ -2254,6 +2394,14 @@ export function GlobalPersonalAssistant({
                 setTraceSteps((prev) =>
                   prev.some((s) => s.id === step.id) ? prev : [...prev, step],
                 );
+                setTurns((prev) =>
+                  prev.map((item) => {
+                    if (item.id !== assistantId) return item;
+                    const existing = item.executionSteps ?? [];
+                    if (existing.some((s) => s.id === step.id)) return item;
+                    return { ...item, executionSteps: [...existing, step] };
+                  }),
+                );
                 const stepCitations = extractCitationsFromSteps([step]);
                 if (stepCitations.length > 0) {
                   setRunCitations((prev) => [...prev, ...stepCitations]);
@@ -2306,6 +2454,7 @@ export function GlobalPersonalAssistant({
             if (isSessionStudentScopeConflictError(extractedAgentErr)) {
               // 作用域冲突（HTTP 409 / SESSION_STUDENT_SCOPE_CONFLICT）：严禁静默降级至无状态聊天
               setSessionId(undefined);
+              setCardActionStates({});
               setManualEntities([]);
               composerRef.current?.resetMentionState?.();
               setErrorState({
@@ -2444,7 +2593,13 @@ export function GlobalPersonalAssistant({
           activeLastSeqRef.current = Math.max(activeLastSeqRef.current, run.lastSeq);
         }
         if (run.resultCards && run.resultCards.length > 0) {
-          setResultCards(run.resultCards);
+          const nextCards = run.resultCards;
+          setResultCards(nextCards);
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === resumeAssistantId ? { ...item, resultCards: nextCards } : item,
+            ),
+          );
         }
         if (run.citations && run.citations.length > 0) {
           const nextCitations = run.citations;
@@ -2501,6 +2656,14 @@ export function GlobalPersonalAssistant({
             }
             setTraceSteps((prev) =>
               prev.some((s) => s.id === step.id) ? prev : [...prev, step],
+            );
+            setTurns((prev) =>
+              prev.map((item) => {
+                if (item.id !== resumeAssistantId) return item;
+                const existing = item.executionSteps ?? [];
+                if (existing.some((s) => s.id === step.id)) return item;
+                return { ...item, executionSteps: [...existing, step] };
+              }),
             );
           },
           onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
@@ -2567,6 +2730,18 @@ export function GlobalPersonalAssistant({
           return ta - tb;
         });
 
+        const stepsByRunId = new Map<string, AgentRunStepItem[]>();
+        for (const step of detail.steps ?? []) {
+          const rId = step.runId;
+          if (!rId) continue;
+          const list = stepsByRunId.get(rId);
+          if (list) {
+            list.push(step);
+          } else {
+            stepsByRunId.set(rId, [step]);
+          }
+        }
+
         const nextTurns: ChatTurn[] = [];
         for (const run of orderedRuns) {
           if (run.inputMessage || (run.attachments && run.attachments.length > 0)) {
@@ -2587,6 +2762,7 @@ export function GlobalPersonalAssistant({
             inputMessage: run.inputMessage,
             createdAt: run.completedAt || run.updatedAt || run.createdAt,
             resultCards: run.resultCards,
+            executionSteps: stepsByRunId.get(run.id) ?? [],
             citations: run.citations,
           });
         }
@@ -2597,6 +2773,8 @@ export function GlobalPersonalAssistant({
           : latestRun;
 
         setTurns(nextTurns);
+        setCardActionStates({});
+        setInvokingActionId(null);
         setTraceSteps(detail.steps ?? []);
         setResultCards(focusedRun?.resultCards ?? []);
         setRunCitations(focusedRun?.citations ?? []);
@@ -2692,16 +2870,31 @@ export function GlobalPersonalAssistant({
             if (detail.pendingActions && detail.pendingActions.length > 0) {
               setPendingActions(detail.pendingActions);
             }
-            if (detail.run.finalOutput) {
-              const targetAssistantId = activeAssistantIdRef.current;
-              setTurns((prev) =>
-                prev.map((item) =>
-                  item.id === targetAssistantId || item.runId === pausedRunId
-                    ? { ...item, content: detail.run.finalOutput || item.content }
-                    : item,
-                ),
-              );
-            }
+            const targetAssistantId = activeAssistantIdRef.current;
+            setTurns((prev) =>
+              prev.map((item) => {
+                if (item.id !== targetAssistantId && item.runId !== pausedRunId) return item;
+                const existingSteps = item.executionSteps ?? [];
+                const seenSteps = new Set(existingSteps.map((s) => s.id));
+                const mergedSteps =
+                  detail.steps && detail.steps.length > 0
+                    ? [...existingSteps, ...detail.steps.filter((s) => !seenSteps.has(s.id))]
+                    : existingSteps;
+                return {
+                  ...item,
+                  content: detail.run.finalOutput || item.content,
+                  resultCards:
+                    detail.run.resultCards && detail.run.resultCards.length > 0
+                      ? detail.run.resultCards
+                      : item.resultCards,
+                  citations:
+                    detail.run.citations && detail.run.citations.length > 0
+                      ? detail.run.citations
+                      : item.citations,
+                  executionSteps: mergedSteps,
+                };
+              }),
+            );
             activeLastSeqRef.current = Math.max(
               activeLastSeqRef.current,
               detail.lastSeq ?? detail.run.lastSeq ?? 0,
@@ -2734,6 +2927,93 @@ export function GlobalPersonalAssistant({
     resumeRunEventStream,
     sessionId,
   ]);
+
+  // 桌面端焦点管理：首开与重开自动聚焦输入框（禁输时回退关闭按钮或抽屉容器），关闭时归还焦点至触发入口
+  useEffect(() => {
+    if (typeof document === "undefined" || isMobileViewport) return;
+
+    if (open) {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const asideEl = desktopAsideRef.current;
+      if (activeEl && activeEl !== document.body && (!asideEl || !asideEl.contains(activeEl))) {
+        previousFocusRef.current = activeEl;
+      }
+      wasDesktopOpenRef.current = true;
+
+      const rafId =
+        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame(() => {
+              if (!isExamLocked) {
+                composerRef.current?.focus();
+              } else if (closeButtonRef.current) {
+                closeButtonRef.current.focus();
+              } else {
+                desktopAsideRef.current?.focus();
+              }
+            })
+          : null;
+
+      return () => {
+        if (rafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(rafId);
+        }
+      };
+    }
+
+    if (wasDesktopOpenRef.current) {
+      wasDesktopOpenRef.current = false;
+      const asideEl = desktopAsideRef.current;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const focusInsideOrBody =
+        !activeEl || activeEl === document.body || (asideEl ? asideEl.contains(activeEl) : false);
+      if (focusInsideOrBody) {
+        const restoreTarget = resolveAssistantRestoreFocusTarget(previousFocusRef.current);
+        restoreTarget?.focus?.();
+      }
+    }
+  }, [isExamLocked, isMobileViewport, open]);
+
+  // 桌面端受保护的 Escape 关闭监听（兼容 IME 组合态、弹出层、图片预览与主工作区隔离）
+  useEffect(() => {
+    if (!open || isMobileViewport || typeof window === "undefined" || typeof document === "undefined") {
+      return;
+    }
+
+    const handleDesktopEscape = (event: KeyboardEvent) => {
+      const asideEl = desktopAsideRef.current;
+      const targetNode = event.target as Node | null;
+      const targetInsideAside = Boolean(asideEl && targetNode && asideEl.contains(targetNode));
+      const targetIsBody = targetNode === document.body || targetNode === document.documentElement;
+      const hasOpenPopup = ASSISTANT_ESCAPE_POPUP_SELECTORS.some(
+        (selector) => document.querySelector(selector) !== null,
+      );
+
+      const legacyKeyCode = Number(
+        (event as unknown as { keyCode?: number }).keyCode ?? 0,
+      );
+
+      if (
+        shouldCloseAssistantOnEscape({
+          open,
+          isMobileViewport,
+          key: event.key,
+          keyCode: legacyKeyCode,
+          isComposing: event.isComposing,
+          defaultPrevented: event.defaultPrevented,
+          previewImageOpen: previewImage !== null,
+          hasOpenPopup,
+          targetInsideAside,
+          targetIsBody,
+        })
+      ) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+
+    window.addEventListener("keydown", handleDesktopEscape);
+    return () => window.removeEventListener("keydown", handleDesktopEscape);
+  }, [isMobileViewport, onClose, open, previewImage]);
 
   // 响应后台完成/审批提醒 Toast 点击：一键定位至目标会话、运行记录或 HITL 审批卡片
   useEffect(() => {
@@ -2928,6 +3208,35 @@ export function GlobalPersonalAssistant({
       setPendingActions((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item)),
       );
+      if (
+        updated.status === "rejected" ||
+        updated.status === "failed" ||
+        updated.status === "expired"
+      ) {
+        setCardActionStates((prev) => {
+          let changed = false;
+          const next: CardActionStatesMap = { ...prev };
+          for (const [key, state] of Object.entries(prev)) {
+            if (state.pendingActionId === updated.id) {
+              delete next[key];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      } else if (updated.status === "executed" || updated.status === "confirmed") {
+        setCardActionStates((prev) => {
+          let changed = false;
+          const next: CardActionStatesMap = { ...prev };
+          for (const [key, state] of Object.entries(prev)) {
+            if (state.pendingActionId === updated.id) {
+              next[key] = { ...state, status: "completed" };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
       onActionUpdated?.(updated);
       if (outcome?.shouldResumeRun && outcome.run?.id) {
         void resumeRunEventStream(
@@ -2940,7 +3249,7 @@ export function GlobalPersonalAssistant({
   );
 
   const handleCardActionDispatch = useCallback(
-    async (card: AgentResultCard, action: AgentResultCardAction) => {
+    async (card: AgentResultCard, action: AgentResultCardAction, resolvedCardId?: string) => {
       if (onCardAction) {
         const handled = onCardAction(card, action);
         if (handled === true) {
@@ -2970,7 +3279,7 @@ export function GlobalPersonalAssistant({
               detail: {
                 kind: action.kind,
                 role,
-                cardId: card.cardId,
+                cardId: resolvedCardId ?? card.cardId,
                 actionId: action.id,
                 label: action.label,
                 payload,
@@ -2992,7 +3301,17 @@ export function GlobalPersonalAssistant({
           return;
         }
 
-        const cardKey = `${card.cardId ?? "card"}::${action.id}`;
+        const effectiveCardId = resolvedCardId ?? resolveNormalizedCardId(card, 0);
+        const cardKey = buildCardActionKey(effectiveCardId, action.id);
+        const existingLock = cardActionStates[cardKey];
+        if (
+          existingLock &&
+          (existingLock.status === "invoking" ||
+            existingLock.status === "completed" ||
+            existingLock.status === "awaiting_confirmation")
+        ) {
+          return;
+        }
         if (invokingActionId) return;
 
         const toolName =
@@ -3011,7 +3330,12 @@ export function GlobalPersonalAssistant({
             ? (payload.args as Record<string, unknown>)
             : {};
 
+        const shouldLock = shouldPersistCardActionLock(action);
         setInvokingActionId(cardKey);
+        setCardActionStates((prev) => ({
+          ...prev,
+          [cardKey]: { status: "invoking" },
+        }));
         setErrorState(null);
 
         try {
@@ -3028,7 +3352,7 @@ export function GlobalPersonalAssistant({
           const res = await invokeAgentCardToolApi(activeSessionId, {
             toolName,
             args,
-            cardId: card.cardId,
+            cardId: card.cardId ?? effectiveCardId,
             actionId: action.id,
             label: action.label,
             locale,
@@ -3047,6 +3371,20 @@ export function GlobalPersonalAssistant({
           }
 
           if (res.status === "completed") {
+            if (shouldLock) {
+              const decision =
+                typeof args.decision === "string" ? args.decision.trim() : undefined;
+              setCardActionStates((prev) => ({
+                ...prev,
+                [cardKey]: { status: "completed", decision },
+              }));
+            } else {
+              setCardActionStates((prev) => {
+                const next = { ...prev };
+                delete next[cardKey];
+                return next;
+              });
+            }
             if (res.resultCard) {
               const newCard = res.resultCard;
               setResultCards((prev) => {
@@ -3055,9 +3393,32 @@ export function GlobalPersonalAssistant({
                 }
                 return [...prev, newCard];
               });
+              setTurns((prev) => {
+                const lastAssistantIdx = [...prev]
+                  .reverse()
+                  .findIndex((t) => t.role === "assistant");
+                if (lastAssistantIdx === -1) return prev;
+                const actualIdx = prev.length - 1 - lastAssistantIdx;
+                return prev.map((t, idx) => {
+                  if (idx !== actualIdx) return t;
+                  const existingCards = t.resultCards ?? [];
+                  const updatedCards =
+                    newCard.cardId && existingCards.some((c) => c.cardId === newCard.cardId)
+                      ? existingCards.map((c) => (c.cardId === newCard.cardId ? newCard : c))
+                      : [...existingCards, newCard];
+                  return { ...t, resultCards: updatedCards };
+                });
+              });
             }
             setStatus("ready");
           } else if (res.status === "awaiting_confirmation") {
+            setCardActionStates((prev) => ({
+              ...prev,
+              [cardKey]: {
+                status: "awaiting_confirmation",
+                pendingActionId: res.pendingAction?.id,
+              },
+            }));
             if (res.pendingAction) {
               const nextAction = res.pendingAction;
               setPendingActions((prev) =>
@@ -3068,6 +3429,11 @@ export function GlobalPersonalAssistant({
             }
             setStatus("ready");
           } else {
+            setCardActionStates((prev) => {
+              const next = { ...prev };
+              delete next[cardKey];
+              return next;
+            });
             setErrorState({
               code: res.errorCode || "CARD_ACTION_FAILED",
               message: res.errorMessage || `卡片操作「${action.label}」执行失败，请稍后重试。`,
@@ -3075,9 +3441,15 @@ export function GlobalPersonalAssistant({
             setStatus("error");
           }
         } catch (err) {
+          setCardActionStates((prev) => {
+            const next = { ...prev };
+            delete next[cardKey];
+            return next;
+          });
           const extracted = extractInlineAIErrorState(err);
           if (isSessionStudentScopeConflictError(extracted)) {
             setSessionId(undefined);
+            setCardActionStates({});
             setManualEntities([]);
             composerRef.current?.resetMentionState?.();
             setErrorState({
@@ -3099,6 +3471,7 @@ export function GlobalPersonalAssistant({
     },
     [
       buildAgentContextPayload,
+      cardActionStates,
       handleSend,
       invokingActionId,
       isSandbox,
@@ -3146,8 +3519,8 @@ export function GlobalPersonalAssistant({
   );
 
   const handleGenUICardAction = useCallback(
-    (card: AgentResultCard, action: AgentResultCardAction) => {
-      void handleCardActionDispatch(card, action);
+    (card: AgentResultCard, action: AgentResultCardAction, resolvedCardId?: string) => {
+      void handleCardActionDispatch(card, action, resolvedCardId);
     },
     [handleCardActionDispatch],
   );
@@ -3292,6 +3665,7 @@ export function GlobalPersonalAssistant({
                   composerRef.current?.clearAttachments?.();
                   composerRef.current?.resetMentionState?.();
                   setInvokingActionId(null);
+                  setCardActionStates({});
                   setHighlightedRunId(null);
                   setHighlightedActionId(null);
                 }}
@@ -3303,6 +3677,7 @@ export function GlobalPersonalAssistant({
             </>
           ) : null}
           <Button
+            ref={closeButtonRef}
             type="button"
             variant="ghost"
             size="sm"
@@ -3466,7 +3841,7 @@ export function GlobalPersonalAssistant({
                   <p className="text-xs text-ink-muted">
                     跨页切换不中断会话，已自动感知当前「{sectionLabel}」上下文。试试直接提问：
                   </p>
-                  <div className="flex flex-wrap gap-1.5" aria-label="快捷上下文提问">
+                  <div className="flex flex-col gap-2" aria-label="快捷上下文提问">
                     {quickPrompts.map((q) => (
                       <Button
                         key={q}
@@ -3474,7 +3849,7 @@ export function GlobalPersonalAssistant({
                         variant="outline"
                         size="sm"
                         disabled={isExamLocked}
-                        className="h-auto whitespace-normal py-1.5 text-left text-xs"
+                        className="min-h-9 h-auto w-full justify-start whitespace-normal px-3 py-2 text-left text-xs"
                         onClick={() => {
                           composerRef.current?.setDraft(q);
                           void handleSend(q);
@@ -3487,7 +3862,7 @@ export function GlobalPersonalAssistant({
                 </div>
               ) : null}
 
-              {traceSteps.length > 0 ? (
+              {turns.length === 0 && traceSteps.length > 0 ? (
                 <AgentExecutionTrace steps={traceSteps} isRunning={status === "streaming"} />
               ) : null}
 
@@ -3516,6 +3891,8 @@ export function GlobalPersonalAssistant({
                     isExamLocked={isExamLocked}
                     role={role}
                     locale={locale}
+                    invokingActionId={invokingActionId}
+                    cardActionStates={cardActionStates}
                     latestRunCitations={isLatestAssistant ? runCitations : undefined}
                     latestTraceSteps={isLatestAssistant ? traceSteps : undefined}
                     latestResultCards={isLatestAssistant ? resultCards : undefined}
@@ -3534,10 +3911,11 @@ export function GlobalPersonalAssistant({
                 <AgentSourcesBar sources={standaloneSources} onSelectSource={handleSelectSource} />
               ) : null}
 
-              {resultCards.length > 0 ? (
+              {turns.length === 0 && resultCards.length > 0 ? (
                 <AgentGenUICards
                   cards={resultCards}
                   invokingActionId={invokingActionId}
+                  cardActionStates={cardActionStates}
                   onFollowUp={handleFollowUp}
                   onCardAction={handleGenUICardAction}
                 />
@@ -3990,6 +4368,9 @@ export function GlobalPersonalAssistant({
 
   return (
     <aside
+      ref={desktopAsideRef}
+      tabIndex={-1}
+      inert={!open}
       aria-label="全局个人 AI 助手"
       aria-hidden={!open}
       data-testid="global-personal-assistant"
@@ -3998,8 +4379,8 @@ export function GlobalPersonalAssistant({
       data-active-tab={activeTab ?? sectionLabel}
       className={
         open
-          ? "sticky top-[var(--app-shell-header-height,53px)] z-10 flex h-[calc(100svh-var(--app-shell-header-height,53px))] w-[400px] max-w-[400px] shrink-0 flex-col border-l border-line-soft bg-paper text-ink transition-[width,opacity] duration-200 xl:w-[420px] xl:max-w-[420px] print:hidden"
-          : "hidden"
+          ? "sticky top-[var(--app-shell-top-offset,var(--app-shell-header-height,53px))] z-10 flex h-[calc(100svh-var(--app-shell-top-offset,var(--app-shell-header-height,53px)))] w-[400px] max-w-[400px] shrink-0 flex-col border-l border-line-soft bg-paper text-ink opacity-100 outline-none transition-[width,opacity] duration-200 motion-reduce:transition-none xl:w-[420px] xl:max-w-[420px] print:hidden"
+          : "sticky top-[var(--app-shell-top-offset,var(--app-shell-header-height,53px))] z-10 flex h-[calc(100svh-var(--app-shell-top-offset,var(--app-shell-header-height,53px)))] w-0 max-w-0 shrink-0 flex-col overflow-hidden border-l-0 bg-paper text-ink opacity-0 pointer-events-none outline-none transition-[width,opacity] duration-200 motion-reduce:transition-none print:hidden"
       }
     >
       {panelBody}

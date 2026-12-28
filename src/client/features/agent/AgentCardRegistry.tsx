@@ -1,4 +1,4 @@
-import { useState, type ComponentType } from "react";
+import { createContext, useContext, useState, type ComponentType } from "react";
 import {
   AlertTriangle,
   Award,
@@ -9,6 +9,7 @@ import {
   CalendarDays,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   ExternalLink,
   GitBranch,
   GraduationCap,
@@ -76,6 +77,58 @@ export const REGISTERED_UI_COMPONENTS = [
 
 export type RegisteredUIComponentName = (typeof REGISTERED_UI_COMPONENTS)[number];
 
+export type CardActionLockStatus = "invoking" | "completed" | "awaiting_confirmation";
+
+export interface CardActionLockState {
+  status: CardActionLockStatus;
+  pendingActionId?: string;
+  decision?: string;
+}
+
+export type CardActionStatesMap = Record<string, CardActionLockState>;
+
+const READ_ONLY_CARD_TOOL_PREFIXES = [
+  "query_",
+  "get_",
+  "list_",
+  "fetch_",
+  "search_",
+  "preview_",
+  "analyze_",
+  "read_",
+  "inspect_",
+];
+
+export function resolveNormalizedCardId(
+  card: Pick<AgentResultCard, "cardId">,
+  index: number,
+  scopePrefix?: string,
+): string {
+  const explicit = typeof card.cardId === "string" ? card.cardId.trim() : "";
+  if (explicit) return explicit;
+  const cleanPrefix = typeof scopePrefix === "string" ? scopePrefix.trim() : "";
+  return cleanPrefix ? `${cleanPrefix}-genui-card-${index}` : `genui-card-${index}`;
+}
+
+export function buildCardActionKey(cardId: string, actionId: string): string {
+  return `${cardId}::${actionId}`;
+}
+
+export function shouldPersistCardActionLock(action: AgentResultCardAction): boolean {
+  if (action.kind !== "invoke_tool") return false;
+  const payload =
+    action.payload && typeof action.payload === "object" ? action.payload : {};
+  const toolName =
+    typeof payload.toolName === "string" ? payload.toolName.trim().toLowerCase() : "";
+  if (!toolName) return true;
+  if (READ_ONLY_CARD_TOOL_PREFIXES.some((prefix) => toolName.startsWith(prefix))) {
+    return false;
+  }
+  return true;
+}
+
+export const CardActionStatesContext = createContext<CardActionStatesMap | undefined>(undefined);
+
 export interface AgentCardRendererProps {
   card: AgentResultCard;
   cardId: string;
@@ -86,8 +139,13 @@ export interface AgentCardRendererProps {
   actions: AgentResultCardAction[];
   followUps: AgentResultCardFollowUpChip[];
   invokingActionId?: string | null;
+  cardActionStates?: CardActionStatesMap;
   onFollowUp?: (prompt: string) => void;
-  onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => void;
+  onCardAction?: (
+    card: AgentResultCard,
+    action: AgentResultCardAction,
+    resolvedCardId?: string,
+  ) => void;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -159,15 +217,12 @@ function parseSingleEmbeddedAction(raw: unknown): AgentResultCardAction | null {
   };
 }
 
-function actionKey(cardId: string, actionId: string): string {
-  return `${cardId}::${actionId}`;
-}
-
 export function CardActionButton({
   card,
   cardId,
   action,
   invokingActionId,
+  cardActionStates,
   onCardAction,
   compact = false,
 }: {
@@ -175,16 +230,43 @@ export function CardActionButton({
   cardId: string;
   action: AgentResultCardAction;
   invokingActionId?: string | null;
-  onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => void;
+  cardActionStates?: CardActionStatesMap;
+  onCardAction?: (
+    card: AgentResultCard,
+    action: AgentResultCardAction,
+    resolvedCardId?: string,
+  ) => void;
   compact?: boolean;
 }) {
-  const isInvoking = invokingActionId === actionKey(cardId, action.id);
+  const ctxStates = useContext(CardActionStatesContext);
+  const resolvedStates = cardActionStates ?? ctxStates;
+  const key = buildCardActionKey(cardId, action.id);
+  const lockState = resolvedStates?.[key];
+  const isInvoking = invokingActionId === key || lockState?.status === "invoking";
+  const isCompleted = lockState?.status === "completed";
+  const isAwaitingConfirmation = lockState?.status === "awaiting_confirmation";
+  const isBusyOther =
+    Boolean(invokingActionId) &&
+    invokingActionId !== key &&
+    action.kind === "invoke_tool" &&
+    !isCompleted &&
+    !isAwaitingConfirmation;
   const variant =
-    action.variant === "primary"
-      ? "default"
-      : action.variant === "danger"
-        ? "destructive"
-        : "outline";
+    isCompleted || isAwaitingConfirmation
+      ? "secondary"
+      : action.variant === "primary"
+        ? "default"
+        : action.variant === "danger"
+          ? "destructive"
+          : "outline";
+
+  const labelText = isInvoking
+    ? "执行中..."
+    : isCompleted
+      ? "已执行"
+      : isAwaitingConfirmation
+        ? "待确认"
+        : action.label;
 
   return (
     <Button
@@ -192,17 +274,40 @@ export function CardActionButton({
       size="sm"
       variant={variant}
       className={compact ? "h-7 px-2 text-xs" : undefined}
-      disabled={Boolean(action.disabled) || isInvoking}
+      disabled={
+        Boolean(action.disabled) ||
+        isInvoking ||
+        isCompleted ||
+        isAwaitingConfirmation ||
+        isBusyOther
+      }
+      title={isBusyOther ? "当前有其他操作执行中，请稍候" : undefined}
       data-card-action-id={action.id}
       data-card-action-kind={action.kind}
-      onClick={() => onCardAction?.(card, action)}
+      data-card-action-key={key}
+      data-card-action-state={
+        isInvoking
+          ? "invoking"
+          : isCompleted
+            ? "completed"
+            : isAwaitingConfirmation
+              ? "awaiting_confirmation"
+              : isBusyOther
+                ? "busy_other"
+                : "idle"
+      }
+      onClick={() => onCardAction?.(card, action, cardId)}
     >
       {isInvoking ? (
         <Loader2 className="size-3.5 animate-spin" />
+      ) : isCompleted ? (
+        <CheckCircle2 className="size-3.5 text-green" />
+      ) : isAwaitingConfirmation ? (
+        <Clock className="size-3.5 text-marker" />
       ) : (
         <ExternalLink className="size-3.5" />
       )}
-      <span>{isInvoking ? "执行中..." : action.label}</span>
+      <span>{labelText}</span>
     </Button>
   );
 }
@@ -237,6 +342,7 @@ export function CardActionsAndFollowUps({
   actions,
   followUps,
   invokingActionId,
+  cardActionStates,
   onCardAction,
   onFollowUp,
 }: {
@@ -245,7 +351,12 @@ export function CardActionsAndFollowUps({
   actions: AgentResultCardAction[];
   followUps: AgentResultCardFollowUpChip[];
   invokingActionId?: string | null;
-  onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => void;
+  cardActionStates?: CardActionStatesMap;
+  onCardAction?: (
+    card: AgentResultCard,
+    action: AgentResultCardAction,
+    resolvedCardId?: string,
+  ) => void;
   onFollowUp?: (prompt: string) => void;
 }) {
   if (actions.length === 0 && followUps.length === 0) return null;
@@ -258,6 +369,7 @@ export function CardActionsAndFollowUps({
           cardId={cardId}
           action={action}
           invokingActionId={invokingActionId}
+          cardActionStates={cardActionStates}
           onCardAction={onCardAction}
         />
       ))}
@@ -506,10 +618,44 @@ function KnowledgeGraphMiniCard(props: AgentCardRendererProps) {
   );
 }
 
+const LEAVE_STATUS_LABELS: Record<
+  string,
+  { label: string; variant: "destructive" | "secondary" | "outline" }
+> = {
+  pending: { label: "待审批", variant: "destructive" },
+  awaiting_confirmation: { label: "待确认", variant: "outline" },
+  approved: { label: "已批准", variant: "secondary" },
+  rejected: { label: "已驳回", variant: "outline" },
+  cancelled: { label: "已取消", variant: "outline" },
+  canceled: { label: "已取消", variant: "outline" },
+  completed: { label: "已处理", variant: "secondary" },
+};
+
+export function resolveLeaveStatusDisplay(status: string): {
+  label: string;
+  variant: "destructive" | "secondary" | "outline";
+} {
+  const normalized = status.trim().toLowerCase();
+  return LEAVE_STATUS_LABELS[normalized] ?? { label: status, variant: "secondary" };
+}
+
 // 3. approval_and_reminder_list
 function ApprovalAndReminderListCard(props: AgentCardRendererProps) {
-  const { card, cardId, title, summary, sources, actions, followUps, invokingActionId, onCardAction, onFollowUp } =
-    props;
+  const {
+    card,
+    cardId,
+    title,
+    summary,
+    sources,
+    actions,
+    followUps,
+    invokingActionId,
+    cardActionStates,
+    onCardAction,
+    onFollowUp,
+  } = props;
+  const ctxStates = useContext(CardActionStatesContext);
+  const resolvedStates = cardActionStates ?? ctxStates;
   const payload = asRecord(card.uiPayload);
   const leaves = asArray(payload.leaves);
   const announcements = asArray(payload.announcements);
@@ -539,7 +685,19 @@ function ApprovalAndReminderListCard(props: AgentCardRendererProps) {
           <p className="text-xs font-medium text-ink-muted">请假审批清单（{leaves.length}）</p>
           {leaves.map((lv, idx) => {
             const itemActions = parseEmbeddedActions(lv.actions);
-            const st = strVal(lv, "status", "pending");
+            const rawStatus = strVal(lv, "status", "pending");
+            let effectiveStatus = rawStatus;
+            for (const act of itemActions) {
+              const stLock = resolvedStates?.[buildCardActionKey(cardId, act.id)];
+              if (stLock?.status === "completed") {
+                effectiveStatus = stLock.decision || "completed";
+                break;
+              }
+              if (stLock?.status === "awaiting_confirmation") {
+                effectiveStatus = "awaiting_confirmation";
+              }
+            }
+            const statusDisplay = resolveLeaveStatusDisplay(effectiveStatus);
             return (
               <div
                 key={strVal(lv, "requestId", `lv-${idx}`)}
@@ -549,7 +707,9 @@ function ApprovalAndReminderListCard(props: AgentCardRendererProps) {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-medium text-ink">{strVal(lv, "studentName", "学生")}</span>
                     <Badge variant="outline">{strVal(lv, "leaveType", "请假")}</Badge>
-                    <Badge variant={st === "pending" ? "destructive" : "secondary"}>{st}</Badge>
+                    <Badge variant={statusDisplay.variant} data-leave-status={effectiveStatus}>
+                      {statusDisplay.label}
+                    </Badge>
                   </div>
                   <p className="text-xs text-ink-muted">
                     {strVal(lv, "startDate")} ~ {strVal(lv, "endDate")} · {strVal(lv, "reason", "无事由说明")}
@@ -564,6 +724,7 @@ function ApprovalAndReminderListCard(props: AgentCardRendererProps) {
                         cardId={cardId}
                         action={act}
                         invokingActionId={invokingActionId}
+                        cardActionStates={resolvedStates}
                         onCardAction={onCardAction}
                         compact
                       />
@@ -603,6 +764,7 @@ function ApprovalAndReminderListCard(props: AgentCardRendererProps) {
                         cardId={cardId}
                         action={act}
                         invokingActionId={invokingActionId}
+                        cardActionStates={resolvedStates}
                         onCardAction={onCardAction}
                         compact
                       />
@@ -622,6 +784,7 @@ function ApprovalAndReminderListCard(props: AgentCardRendererProps) {
         actions={actions}
         followUps={followUps}
         invokingActionId={invokingActionId}
+        cardActionStates={resolvedStates}
         onCardAction={onCardAction}
         onFollowUp={onFollowUp}
       />

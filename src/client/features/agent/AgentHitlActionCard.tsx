@@ -578,13 +578,14 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
 
     if (widget === "segmented" && Array.isArray(field.enum) && field.enum.length > 0) {
       const current = String(rawVal ?? "");
+      const labelId = `${fieldId}-label`;
       return (
         <div key={field.name} data-hitl-field={field.name} data-hitl-widget="segmented" className="space-y-1.5">
-          <Label className="text-xs font-medium text-ink">
+          <Label id={labelId} className="text-xs font-medium text-ink">
             {fieldLabel}
             {field.required ? <span className="ml-0.5 text-red">*</span> : null}
           </Label>
-          <div className="flex flex-wrap gap-1.5">
+          <div role="radiogroup" aria-labelledby={labelId} className="flex flex-wrap gap-1.5">
             {field.enum.map((opt) => {
               const optStr = String(opt);
               const selected = current === optStr;
@@ -592,6 +593,8 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
                 <Button
                   key={optStr}
                   type="button"
+                  role="radio"
+                  aria-checked={selected}
                   size="sm"
                   variant={selected ? "default" : "outline"}
                   disabled={disabled}
@@ -691,7 +694,14 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
                 }
               }}
             />
-            <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={addTag}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled}
+              aria-label={locale === "en" ? `Add ${fieldLabel}` : `添加 ${fieldLabel}`}
+              onClick={addTag}
+            >
               <Plus className="size-3.5" />
             </Button>
           </div>
@@ -702,15 +712,18 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
 
     if (widget === "attendance_records") {
       const rows = Array.isArray(rawVal) ? (rawVal as HitlAttendanceRecordDraft[]) : [];
+      const labelId = `${fieldId}-label`;
       return (
         <div
           key={field.name}
+          role="group"
+          aria-labelledby={labelId}
           data-hitl-field={field.name}
           data-hitl-widget="attendance_records"
           className="space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
-            <Label className="text-xs font-medium text-ink">
+            <Label id={labelId} className="text-xs font-medium text-ink">
               {fieldLabel}
               {field.required ? <span className="ml-0.5 text-red">*</span> : null}
             </Label>
@@ -741,6 +754,7 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
                   value={row.studentUserId}
                   disabled={disabled}
                   placeholder="学生 ID"
+                  aria-label={locale === "en" ? `Row ${idx + 1} student ID` : `第 ${idx + 1} 行学生 ID`}
                   className="h-8 text-xs"
                   onChange={(e) => {
                     const next = rows.map((r, i) =>
@@ -761,7 +775,10 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
                     updateFieldDraft(field.name, next);
                   }}
                 >
-                  <SelectTrigger className="h-8 w-24 text-xs">
+                  <SelectTrigger
+                    aria-label={locale === "en" ? `Row ${idx + 1} attendance status` : `第 ${idx + 1} 行考勤状态`}
+                    className="h-8 w-24 text-xs"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -776,6 +793,7 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
                   value={row.noteZh ?? ""}
                   disabled={disabled}
                   placeholder="备注（可选）"
+                  aria-label={locale === "en" ? `Row ${idx + 1} attendance note` : `第 ${idx + 1} 行考勤备注`}
                   className="h-8 text-xs"
                   onChange={(e) => {
                     const next = rows.map((r, i) =>
@@ -806,16 +824,19 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
       const rows = Array.isArray(rawVal) ? (rawVal as HitlGradebookWeightRow[]) : [];
       const sum = computeGradebookWeightsSum(rows);
       const isBalanced = Math.abs(sum - 100) <= 0.01;
+      const labelId = `${fieldId}-label`;
       return (
         <div
           key={field.name}
+          role="group"
+          aria-labelledby={labelId}
           data-hitl-field={field.name}
           data-hitl-widget="gradebook_weights"
           className="space-y-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Label className="text-xs font-medium text-ink">
+              <Label id={labelId} className="text-xs font-medium text-ink">
                 {fieldLabel}
                 {field.required ? <span className="ml-0.5 text-red">*</span> : null}
               </Label>
@@ -849,6 +870,7 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
                   value={row.category}
                   disabled={disabled}
                   placeholder="权重分类（如 homework）"
+                  aria-label={locale === "en" ? `Row ${idx + 1} weight category` : `第 ${idx + 1} 行权重分类`}
                   className="h-8 text-xs"
                   onChange={(e) => {
                     const next = rows.map((r, i) =>
@@ -865,6 +887,7 @@ export const AgentHitlActionCard = memo(function AgentHitlActionCard({
                   value={row.weight}
                   disabled={disabled}
                   placeholder="%"
+                  aria-label={locale === "en" ? `Row ${idx + 1} weight percentage` : `第 ${idx + 1} 行权重百分比`}
                   className="h-8 text-xs"
                   onChange={(e) => {
                     const next = rows.map((r, i) =>

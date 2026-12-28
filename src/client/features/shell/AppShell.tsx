@@ -397,6 +397,7 @@ function AppShellInner({
       const measured = Math.round(headerEl.getBoundingClientRect().height);
       if (measured > 0) {
         document.documentElement.style.setProperty("--app-shell-header-height", `${measured}px`);
+        document.documentElement.style.setProperty("--app-shell-top-offset", `${measured}px`);
       }
     };
 
@@ -887,63 +888,61 @@ function AppShellInner({
               </div>
             </header>
 
-            {/* Read-Only Sandbox Banner */}
-            {isSandbox ? (
-              <div className="px-4 pt-4 sm:px-6">
-                <Alert>
-                  <Eye className="size-4" />
-                  <AlertTitle>30 秒只读体验模式</AlertTitle>
-                  <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-3">
-                    <span>
-                      您正在安全浏览真实演示数据结构，写操作与正式 AI 配额已锁定。
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {onSwitchSandboxRole ? (
-                        <>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={role === "teacher" ? "default" : "outline"}
-                            onClick={() => onSwitchSandboxRole("teacher")}
-                          >
-                            <GraduationCap className="size-3.5" />
-                            <span>看教师端</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={role === "student" ? "default" : "outline"}
-                            onClick={() => onSwitchSandboxRole("student")}
-                          >
-                            <BookOpen className="size-3.5" />
-                            <span>看学生端</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={role === "parent" ? "default" : "outline"}
-                            onClick={() => onSwitchSandboxRole("parent")}
-                          >
-                            <HeartHandshake className="size-3.5" />
-                            <span>看家长端</span>
-                          </Button>
-                        </>
-                      ) : null}
-                      <Button type="button" size="sm" onClick={onUpgradeToAuth}>
-                        登录正式账号
-                      </Button>
-                    </div>
-                  </AlertDescription>
-                </Alert>
-              </div>
-            ) : null}
-
             {/* Main Desk Content + Right-Docked Global Personal Assistant */}
             <div className="flex min-w-0 flex-1 items-start">
               <main
                 data-testid="app-shell-main"
                 className="mx-auto flex min-w-0 w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8"
               >
+                {/* Read-Only Sandbox Banner (inside main column so right-docked assistant stays flush with viewport) */}
+                {isSandbox ? (
+                  <Alert data-testid="app-shell-sandbox-banner">
+                    <Eye className="size-4" />
+                    <AlertTitle>30 秒只读体验模式</AlertTitle>
+                    <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-3">
+                      <span>
+                        您正在安全浏览真实演示数据结构，写操作与正式 AI 配额已锁定。
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {onSwitchSandboxRole ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={role === "teacher" ? "default" : "outline"}
+                              onClick={() => onSwitchSandboxRole("teacher")}
+                            >
+                              <GraduationCap className="size-3.5" />
+                              <span>看教师端</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={role === "student" ? "default" : "outline"}
+                              onClick={() => onSwitchSandboxRole("student")}
+                            >
+                              <BookOpen className="size-3.5" />
+                              <span>看学生端</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={role === "parent" ? "default" : "outline"}
+                              onClick={() => onSwitchSandboxRole("parent")}
+                            >
+                              <HeartHandshake className="size-3.5" />
+                              <span>看家长端</span>
+                            </Button>
+                          </>
+                        ) : null}
+                        <Button type="button" size="sm" onClick={onUpgradeToAuth}>
+                          登录正式账号
+                        </Button>
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+
                 {children}
               </main>
 
