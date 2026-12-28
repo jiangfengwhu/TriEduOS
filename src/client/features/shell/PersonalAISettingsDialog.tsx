@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import type { AIProviderId, UserRole } from "@shared/types";
 import {
-  consumePendingAISettingsTab,
   fetchMyAIQuota,
   loadClientAISettings,
   saveClientAISettings,
@@ -24,6 +23,16 @@ import {
 } from "@/api";
 import { AIInstructionsAndPromptsTab } from "./AIInstructionsAndPromptsTab";
 import { useIsSandbox } from "@/core";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -91,6 +100,8 @@ export interface PersonalAISettingsDialogProps {
   onOpenChange: (open: boolean) => void;
   userId: string;
   userRole?: UserRole;
+  initialTab?: "quota" | "instructions";
+  tabRequestId?: number;
 }
 
 export function PersonalAISettingsDialog({
@@ -98,6 +109,8 @@ export function PersonalAISettingsDialog({
   onOpenChange,
   userId,
   userRole = "teacher",
+  initialTab = "quota",
+  tabRequestId = 0,
 }: PersonalAISettingsDialogProps) {
   const isSandbox = useIsSandbox();
   const canUseByok = canRoleConfigurePersonalByok(userRole);
@@ -110,17 +123,27 @@ export function PersonalAISettingsDialog({
   const [testing, setTesting] = useState(false);
   const [quota, setQuota] = useState<MyAIQuotaResponse | null>(null);
   const [showTeacherByok, setShowTeacherByok] = useState(userRole === "admin");
-  const [activeTab, setActiveTab] = useState<"quota" | "instructions">("quota");
+  const [activeTab, setActiveTab] = useState<"quota" | "instructions">(initialTab);
+  const [instructionsDirty, setInstructionsDirty] = useState(false);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
 
   // 扩容申请状态
   const [expansionReason, setExpansionReason] = useState("");
   const [submittingExpansion, setSubmittingExpansion] = useState(false);
   const [pendingRequest, setPendingRequest] = useState<QuotaExpansionRequestItem | null>(null);
 
+  // 由外部目标页签与递增请求序号直接驱动页签切换（包括弹窗已打开时的即时切换）
   useEffect(() => {
     if (!open) return;
-    const requestedTab = consumePendingAISettingsTab();
-    setActiveTab(requestedTab === "instructions" ? "instructions" : "quota");
+    setActiveTab(initialTab === "instructions" ? "instructions" : "quota");
+  }, [open, initialTab, tabRequestId]);
+
+  useEffect(() => {
+    if (!open) {
+      setCloseConfirmOpen(false);
+      setInstructionsDirty(false);
+      return;
+    }
     setShowTeacherByok(userRole === "admin");
     setExpansionReason("");
 
@@ -144,6 +167,20 @@ export function PersonalAISettingsDialog({
         // optional quota endpoint
       });
   }, [open, userId, userRole, canUseByok]);
+
+  const handleRequestOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && instructionsDirty) {
+      setCloseConfirmOpen(true);
+      return;
+    }
+    onOpenChange(nextOpen);
+  };
+
+  const handleConfirmDiscardAndClose = () => {
+    setCloseConfirmOpen(false);
+    setInstructionsDirty(false);
+    onOpenChange(false);
+  };
 
   const handleProviderChange = (next: ExternalBYOKProvider) => {
     setProvider(next);
@@ -243,7 +280,8 @@ export function PersonalAISettingsDialog({
   const schoolPlanName = quota?.schoolPlan?.planName || "校园试用版";
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <>
+      <Dialog open={open} onOpenChange={handleRequestOpenChange}>
       <DialogContent
         className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
         data-testid="personal-ai-settings-dialog"
@@ -304,10 +342,26 @@ export function PersonalAISettingsDialog({
           </Button>
         </div>
 
-        {activeTab === "instructions" ? (
-          <AIInstructionsAndPromptsTab userRole={userRole} isSandbox={isSandbox} />
-        ) : (
-        <div className="space-y-4">
+        {/* 页签内容保活：通过 CSS hidden 切换显隐，避免切页卸载导致未保存指令丢失 */}
+        <div
+          className={activeTab === "instructions" ? "block" : "hidden"}
+          aria-hidden={activeTab !== "instructions"}
+          data-testid="ai-dialog-panel-instructions"
+        >
+          {open ? (
+            <AIInstructionsAndPromptsTab
+              userRole={userRole}
+              isSandbox={isSandbox}
+              onDirtyChange={setInstructionsDirty}
+            />
+          ) : null}
+        </div>
+
+        <div
+          className={activeTab === "quota" ? "space-y-4" : "hidden"}
+          aria-hidden={activeTab !== "quota"}
+          data-testid="ai-dialog-panel-quota"
+        >
           {/* 全角色透明额度进度条与所属学校套餐 */}
           <div
             className="space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/40 px-3.5 py-3 text-xs"
@@ -525,10 +579,9 @@ export function PersonalAISettingsDialog({
             </div>
           ) : null}
         </div>
-        )}
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={() => handleRequestOpenChange(false)}>
             {activeTab === "instructions" ? "关闭" : isStudentOrParent ? "返回继续学习" : "取消"}
           </Button>
           {activeTab === "quota" && canUseByok && showTeacherByok ? (
@@ -540,5 +593,28 @@ export function PersonalAISettingsDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    <AlertDialog open={closeConfirmOpen} onOpenChange={setCloseConfirmOpen}>
+      <AlertDialogContent data-testid="ai-settings-dirty-close-dialog">
+        <AlertDialogHeader>
+          <AlertDialogTitle>放弃未保存的指令修改？</AlertDialogTitle>
+          <AlertDialogDescription>
+            您在「指令与提示词」页签中仍有未保存的编辑内容。关闭弹窗后这些更改将会丢失。
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel data-testid="ai-settings-dirty-close-cancel">
+            继续编辑
+          </AlertDialogCancel>
+          <AlertDialogAction
+            data-testid="ai-settings-dirty-close-confirm"
+            onClick={handleConfirmDiscardAndClose}
+          >
+            放弃并关闭
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    </>
   );
 }

@@ -268,6 +268,11 @@ vi.mock("@/components/ui/message-scroller", () => ({
   MessageScrollerItem: passthrough("div"),
   MessageScrollerProvider: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   MessageScrollerViewport: passthrough("div"),
+  useMessageScroller: () => ({
+    scrollToEnd: vi.fn(),
+    isAtEnd: true,
+    scrollToTop: vi.fn(),
+  }),
 }));
 vi.mock("@/components/ui/prompt-input", () => ({
   PromptInput: ({

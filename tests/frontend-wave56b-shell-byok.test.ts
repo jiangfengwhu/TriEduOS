@@ -149,7 +149,7 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       expect(shellSrc).toContain("OPEN_AI_SETTINGS_EVENT");
       expect(shellSrc).toContain("window.addEventListener(OPEN_AI_SETTINGS_EVENT");
       expect(shellSrc).toContain("window.removeEventListener(OPEN_AI_SETTINGS_EVENT");
-      expect(shellSrc).toContain('if (tab === "personal")');
+      expect(shellSrc).toContain('if (tab === "personal" || tab === "instructions")');
       expect(shellSrc).toContain("setAiSettingsOpen(true)");
 
       // 验证 openAISettingsModal("personal") 正确派发 trieduos:open-ai-settings 自定义事件

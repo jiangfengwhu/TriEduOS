@@ -29,6 +29,16 @@ import {
   type AICustomInstructionItem,
   type AIPromptTemplateItem,
 } from "@/api";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -47,6 +57,7 @@ import { Textarea } from "@/components/ui/textarea";
 export interface AIInstructionsAndPromptsTabProps {
   userRole: UserRole;
   isSandbox: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 interface TemplateFormState {
@@ -72,6 +83,7 @@ const EMPTY_TEMPLATE_FORM: TemplateFormState = {
 export function AIInstructionsAndPromptsTab({
   userRole,
   isSandbox,
+  onDirtyChange,
 }: AIInstructionsAndPromptsTabProps) {
   const canManageClassInstructions = userRole === "teacher" || userRole === "admin";
   const isStudent = userRole === "student";
@@ -79,6 +91,10 @@ export function AIInstructionsAndPromptsTab({
   const [loading, setLoading] = useState(true);
   const [personalContent, setPersonalContent] = useState("");
   const [personalEnabled, setPersonalEnabled] = useState(true);
+  const [savedPersonalBaseline, setSavedPersonalBaseline] = useState({
+    content: "",
+    isEnabled: true,
+  });
   const [savingPersonal, setSavingPersonal] = useState(false);
 
   const [accessibleClasses, setAccessibleClasses] = useState<AccessibleClassOption[]>([]);
@@ -89,11 +105,39 @@ export function AIInstructionsAndPromptsTab({
   const [classContent, setClassContent] = useState("");
   const [classEnabled, setClassEnabled] = useState(true);
   const [savingClass, setSavingClass] = useState(false);
+  const [pendingClassSwitchId, setPendingClassSwitchId] = useState<string | null>(null);
 
   const [templates, setTemplates] = useState<AIPromptTemplateItem[]>([]);
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<TemplateFormState>(EMPTY_TEMPLATE_FORM);
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [deletingTemplate, setDeletingTemplate] = useState<AIPromptTemplateItem | null>(null);
+  const [deletingTemplateBusy, setDeletingTemplateBusy] = useState(false);
+
+  const isPersonalDirty =
+    !loading &&
+    (personalContent !== savedPersonalBaseline.content ||
+      personalEnabled !== savedPersonalBaseline.isEnabled);
+
+  const currentClassBaseline = selectedClassId ? classInstructionsMap[selectedClassId] : undefined;
+  const isClassDirty =
+    !loading &&
+    canManageClassInstructions &&
+    Boolean(selectedClassId) &&
+    (classContent !== (currentClassBaseline?.content ?? "") ||
+      classEnabled !== (currentClassBaseline ? currentClassBaseline.isEnabled : true));
+
+  const isDirty = isPersonalDirty || isClassDirty;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const loadAll = useCallback(async () => {
     if (isSandbox) {
@@ -107,8 +151,14 @@ export function AIInstructionsAndPromptsTab({
         fetchAIPromptTemplates(),
       ]);
 
-      setPersonalContent(instrRes.personal?.content ?? "");
-      setPersonalEnabled(instrRes.personal ? instrRes.personal.isEnabled : true);
+      const loadedPersonalContent = instrRes.personal?.content ?? "";
+      const loadedPersonalEnabled = instrRes.personal ? instrRes.personal.isEnabled : true;
+      setPersonalContent(loadedPersonalContent);
+      setPersonalEnabled(loadedPersonalEnabled);
+      setSavedPersonalBaseline({
+        content: loadedPersonalContent,
+        isEnabled: loadedPersonalEnabled,
+      });
 
       const classes = instrRes.accessibleClasses ?? [];
       setAccessibleClasses(classes);
@@ -145,11 +195,27 @@ export function AIInstructionsAndPromptsTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSandbox]);
 
-  const handleClassChange = (nextId: string) => {
+  const applyClassSelection = (nextId: string) => {
     setSelectedClassId(nextId);
     const existing = classInstructionsMap[nextId];
     setClassContent(existing?.content ?? "");
     setClassEnabled(existing ? existing.isEnabled : true);
+  };
+
+  const handleClassChange = (nextId: string) => {
+    if (nextId === selectedClassId) return;
+    if (isClassDirty) {
+      setPendingClassSwitchId(nextId);
+      return;
+    }
+    applyClassSelection(nextId);
+  };
+
+  const handleConfirmClassSwitch = () => {
+    if (!pendingClassSwitchId) return;
+    const nextId = pendingClassSwitchId;
+    setPendingClassSwitchId(null);
+    applyClassSelection(nextId);
   };
 
   const handleSavePersonal = async () => {
@@ -165,6 +231,10 @@ export function AIInstructionsAndPromptsTab({
       });
       setPersonalContent(res.instruction.content);
       setPersonalEnabled(res.instruction.isEnabled);
+      setSavedPersonalBaseline({
+        content: res.instruction.content,
+        isEnabled: res.instruction.isEnabled,
+      });
       toast.success("已保存个人默认指令");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "保存个人指令失败");
@@ -183,6 +253,7 @@ export function AIInstructionsAndPromptsTab({
       await deletePersonalAIInstruction();
       setPersonalContent("");
       setPersonalEnabled(true);
+      setSavedPersonalBaseline({ content: "", isEnabled: true });
       toast.success("已清空个人默认指令");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "清空个人指令失败");
@@ -339,13 +410,17 @@ export function AIInstructionsAndPromptsTab({
       toast.warning("只读沙盒模式暂不支持删除模板。");
       return;
     }
+    setDeletingTemplateBusy(true);
     try {
       await deleteAIPromptTemplate(tpl.id);
       setTemplates((prev) => prev.filter((item) => item.id !== tpl.id));
       toast.success(`已删除 /${tpl.command} 模板`);
       dispatchCustomPromptsUpdated();
+      setDeletingTemplate(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "删除模板失败");
+    } finally {
+      setDeletingTemplateBusy(false);
     }
   };
 
@@ -804,7 +879,8 @@ export function AIInstructionsAndPromptsTab({
                     size="icon"
                     className="size-7 text-red hover:text-red"
                     title="删除模板"
-                    onClick={() => void handleDeleteTemplate(tpl)}
+                    data-testid={`ai-prompt-template-delete-${tpl.id}`}
+                    onClick={() => setDeletingTemplate(tpl)}
                   >
                     <Trash2 className="size-3.5" />
                   </Button>
@@ -814,6 +890,73 @@ export function AIInstructionsAndPromptsTab({
           </div>
         )}
       </section>
+
+      {/* 切换班级前未保存修改二次确认 */}
+      <AlertDialog
+        open={pendingClassSwitchId !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPendingClassSwitchId(null);
+        }}
+      >
+        <AlertDialogContent data-testid="ai-class-switch-dirty-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>放弃当前班级未保存的修改？</AlertDialogTitle>
+            <AlertDialogDescription>
+              您对「{selectedClassName || "当前班级"}」的教学人设仍有未保存的编辑内容。切换班级后，未保存修改将被丢弃。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="ai-class-switch-cancel-btn">
+              留在当前班级
+            </AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="ai-class-switch-confirm-btn"
+              onClick={handleConfirmClassSwitch}
+            >
+              放弃并切换
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* 删除自定义提示词模板二次确认 */}
+      <AlertDialog
+        open={deletingTemplate !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !deletingTemplateBusy) setDeletingTemplate(null);
+        }}
+      >
+        <AlertDialogContent tone="danger" data-testid="ai-delete-template-confirm-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认删除该提示词模板？</AlertDialogTitle>
+            <AlertDialogDescription>
+              即将永久删除模板「{deletingTemplate?.title}」（斜杠指令{" "}
+              <span className="font-mono">/{deletingTemplate?.command}</span>
+              ），删除后无法恢复。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={deletingTemplateBusy}
+              data-testid="ai-delete-template-cancel-btn"
+            >
+              取消
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deletingTemplateBusy}
+              data-testid="ai-delete-template-confirm-btn"
+              onClick={(e) => {
+                e.preventDefault();
+                if (deletingTemplate) {
+                  void handleDeleteTemplate(deletingTemplate);
+                }
+              }}
+            >
+              {deletingTemplateBusy ? "删除中..." : "确认删除"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

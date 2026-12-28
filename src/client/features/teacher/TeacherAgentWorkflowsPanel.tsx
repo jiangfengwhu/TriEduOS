@@ -451,6 +451,22 @@ export function buildTeacherWorkflowSummaryText(
   return `最近执行于 ${timeText}（${scopeLabel} · ${statusMeta.label}）。`;
 }
 
+/**
+ * 严格按模板类型与当前所选班级作用域匹配工作流，绝不跨班级回退误触发其他班级任务。
+ */
+export function matchTeacherWorkflowForScope(
+  workflows: readonly AgentWorkflowItem[],
+  templateType: AgentWorkflowTemplateType,
+  scopeClassId: string,
+): AgentWorkflowItem | null {
+  const targetClass = scopeClassId === ALL_CLASSES_SCOPE ? null : scopeClassId;
+  return (
+    workflows.find(
+      (wf) => wf.templateType === templateType && (wf.classId ?? null) === targetClass,
+    ) ?? null
+  );
+}
+
 export interface TeacherAgentWorkflowsPanelProps {
   classes: SchoolClassSummary[];
   selectedClassId: string;
@@ -539,16 +555,8 @@ export function TeacherAgentWorkflowsPanel({
   }, [initialWorkflows, loadWorkflows]);
 
   const findWorkflowForTemplate = useCallback(
-    (templateType: AgentWorkflowTemplateType): AgentWorkflowItem | null => {
-      const targetClass = scopeClassId === ALL_CLASSES_SCOPE ? null : scopeClassId;
-      return (
-        workflows.find(
-          (wf) => wf.templateType === templateType && (wf.classId ?? null) === targetClass,
-        ) ??
-        workflows.find((wf) => wf.templateType === templateType) ??
-        null
-      );
-    },
+    (templateType: AgentWorkflowTemplateType): AgentWorkflowItem | null =>
+      matchTeacherWorkflowForScope(workflows, templateType, scopeClassId),
     [scopeClassId, workflows],
   );
 
@@ -795,6 +803,23 @@ export function TeacherAgentWorkflowsPanel({
     }
   };
 
+  const fetchWorkflowRuns = useCallback(async (workflowId: string, showErrorToast = true) => {
+    setLoadingRunsId(workflowId);
+    try {
+      const res = await listAgentWorkflowRunsApi(workflowId, 6);
+      setRunsByWorkflowId((prev) => ({
+        ...prev,
+        [workflowId]: res.runs ?? [],
+      }));
+    } catch {
+      if (showErrorToast) {
+        toast.error("加载最近执行记录失败");
+      }
+    } finally {
+      setLoadingRunsId((current) => (current === workflowId ? null : current));
+    }
+  }, []);
+
   const handleToggleHistory = async (
     tpl: AgentWorkflowTemplateInfo,
     workflow: AgentWorkflowItem | null,
@@ -805,19 +830,7 @@ export function TeacherAgentWorkflowsPanel({
       return;
     }
     setExpandedRunsType(tpl.templateType);
-    if (runsByWorkflowId[workflow.id]) return;
-    setLoadingRunsId(workflow.id);
-    try {
-      const res = await listAgentWorkflowRunsApi(workflow.id, 6);
-      setRunsByWorkflowId((prev) => ({
-        ...prev,
-        [workflow.id]: res.runs ?? [],
-      }));
-    } catch {
-      toast.error("加载最近执行记录失败");
-    } finally {
-      setLoadingRunsId(null);
-    }
+    await fetchWorkflowRuns(workflow.id, true);
   };
 
   const enabledCount = useMemo(
@@ -1154,8 +1167,35 @@ export function TeacherAgentWorkflowsPanel({
                   {isHistoryOpen && workflow ? (
                     <div className="space-y-2 pt-1">
                       <Separator />
-                      <div className="text-xs font-semibold text-ink">最近执行记录</div>
-                      {loadingRunsId === workflow.id ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                          <span>最近执行记录</span>
+                          {loadingRunsId === workflow.id && recentRuns.length > 0 ? (
+                            <span
+                              className="inline-flex items-center gap-1 font-normal text-ink-muted"
+                              data-testid={`teacher-workflow-history-refreshing-${tpl.templateType}`}
+                            >
+                              <Loader2 className="size-3 animate-spin" />
+                              <span>刷新中…</span>
+                            </span>
+                          ) : null}
+                        </div>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                          disabled={loadingRunsId === workflow.id}
+                          data-testid={`teacher-workflow-history-refresh-${tpl.templateType}`}
+                          onClick={() => void fetchWorkflowRuns(workflow.id, true)}
+                        >
+                          <RefreshCw
+                            className={`size-3 ${loadingRunsId === workflow.id ? "animate-spin" : ""}`}
+                          />
+                          <span>刷新记录</span>
+                        </Button>
+                      </div>
+                      {loadingRunsId === workflow.id && recentRuns.length === 0 ? (
                         <div className="space-y-2">
                           <Skeleton className="h-7 w-full" />
                           <Skeleton className="h-7 w-full" />

@@ -7,6 +7,7 @@ import {
   Lightbulb,
   Loader2,
   Sparkles,
+  Square,
   Target,
   X,
 } from "lucide-react";
@@ -14,18 +15,21 @@ import {
   createStudentMistake,
   getActiveProviderRequestConfig,
   loadClientAISettings,
-  openAISettingsModal,
   streamAIStructuredDraft,
 } from "@/api";
-import { openGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
+import {
+  openGlobalAssistant,
+  useGlobalAssistantState,
+} from "@/features/agent/GlobalAssistantContext";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
-import { classifyLessonAIError } from "@/lib/lesson-plan-ai";
+import { classifyAIError } from "@/lib/ai-error-presenter";
 import { useStudentSandboxWriteGuard } from "./shared";
 
 export type TextbookAnalysisMode = "concept" | "exam";
@@ -157,12 +161,14 @@ export interface TextbookInlineAnalysisCardProps {
   currentPage: number;
   selectedExcerpt: string;
   pageContent: string;
+  userId?: string | null;
   onClearExcerpt?: () => void;
 }
 
 /**
  * 教材 PDF 划词 / 选页原位解析浮卡（无多轮聊天气泡）：
  * - 提供「概念拆解」「考点提炼」「一键收错题」三大结构化快捷动作；
+ * - 流式解析期间仅展示结构化骨架屏、分阶段中文状态文案与「停止」按钮，绝不向学生暴露原始 JSON；
  * - 解析结果以结构化知识卡片（核心定义、易错点、例题/考点标签）原位展示；
  * - 若需深度追问，仅提供一个轻量「转至全局助手继续追问」按钮唤起 openGlobalAssistant。
  */
@@ -175,11 +181,14 @@ export function TextbookInlineAnalysisCard({
   currentPage,
   selectedExcerpt,
   pageContent,
+  userId,
   onClearExcerpt,
 }: TextbookInlineAnalysisCardProps) {
   const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
+  const { context: assistantContext } = useGlobalAssistantState();
+  const effectiveUserId = userId ?? assistantContext.userId ?? null;
   const [analyzingMode, setAnalyzingMode] = useState<TextbookAnalysisMode | null>(null);
-  const [rawStream, setRawStream] = useState("");
+  const [streamCharCount, setStreamCharCount] = useState(0);
   const [analysis, setAnalysis] = useState<TextbookStructuredAnalysis | null>(null);
   const [savingMistake, setSavingMistake] = useState(false);
   const [mistakeSaved, setMistakeSaved] = useState(false);
@@ -197,10 +206,17 @@ export function TextbookInlineAnalysisCard({
     abortRef.current?.abort();
     abortRef.current = null;
     setAnalyzingMode(null);
-    setRawStream("");
+    setStreamCharCount(0);
     setAnalysis(null);
     setMistakeSaved(false);
   }, [textbookId, currentPage]);
+
+  const handleStopAnalysis = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setAnalyzingMode(null);
+    setStreamCharCount(0);
+  }, []);
 
   const targetSnippet = selectedExcerpt.trim() || pageContent.trim();
   const scopeLabel = selectedExcerpt.trim()
@@ -218,7 +234,7 @@ export function TextbookInlineAnalysisCard({
       abortRef.current = controller;
 
       setAnalyzingMode(mode);
-      setRawStream("");
+      setStreamCharCount(0);
       setAnalysis(null);
 
       const structuredInput = [
@@ -239,7 +255,7 @@ export function TextbookInlineAnalysisCard({
         .join(" · ")
         .slice(0, 190);
 
-      const aiCfg = getActiveProviderRequestConfig(loadClientAISettings());
+      const aiCfg = getActiveProviderRequestConfig(loadClientAISettings(effectiveUserId));
       let accumulated = "";
 
       try {
@@ -260,7 +276,7 @@ export function TextbookInlineAnalysisCard({
             signal: controller.signal,
             onDelta: (delta) => {
               accumulated += delta;
-              setRawStream(accumulated);
+              setStreamCharCount(accumulated.length);
             },
           },
         );
@@ -277,22 +293,24 @@ export function TextbookInlineAnalysisCard({
         );
         setAnalysis(parsed);
       } catch (err) {
-        if (err instanceof Error && err.name === "AbortError") {
+        if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
           return;
         }
-        const presented = classifyLessonAIError(err, "zh-CN");
+        const presented = classifyAIError(err, {
+          role: "student",
+          scenario: "textbook_analysis",
+          locale: "zh-CN",
+        });
         toast.error(presented.message);
-        if (presented.offerPersonalKey) {
-          openAISettingsModal("personal");
-        }
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
         }
         setAnalyzingMode(null);
+        setStreamCharCount(0);
       }
     },
-    [chapterTitle, currentPage, isSandbox, subject, targetSnippet, textbookTitle],
+    [chapterTitle, currentPage, effectiveUserId, isSandbox, subject, targetSnippet, textbookTitle],
   );
 
   const handleSaveToMistakes = async () => {
@@ -435,21 +453,53 @@ export function TextbookInlineAnalysisCard({
         </p>
       ) : null}
 
-      {/* 流式加载中状态 */}
+      {/* 流式加载中状态：结构化骨架屏 + 分阶段中文提示 + 停止按钮（绝不暴露原始 JSON） */}
       {analyzingMode !== null ? (
         <div
-          className="space-y-1.5 rounded-sm border border-line-soft bg-paper/70 p-3 text-xs text-ink-soft"
+          className="space-y-3 rounded-sm border border-line-soft bg-paper/70 p-3.5 text-xs text-ink-soft"
           data-testid="textbook-analysis-streaming"
         >
-          <div className="flex items-center gap-1.5 font-medium text-ink">
-            <Loader2 className="size-3.5 animate-spin text-marker" />
-            <span>
-              正在进行{analyzingMode === "concept" ? "概念拆解" : "考点提炼"}，即将生成结构化知识卡片...
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-medium text-ink">
+              <Loader2 className="size-3.5 animate-spin text-marker" />
+              <span data-testid="textbook-analysis-stage-label">
+                {streamCharCount === 0
+                  ? `正在连接解析引擎，准备${analyzingMode === "concept" ? "拆解本页概念" : "提炼高频考点"}...`
+                  : streamCharCount < 120
+                    ? analyzingMode === "concept"
+                      ? "正在提炼核心定义与知识脉络..."
+                      : "正在识别高频考点与命题规律..."
+                    : "正在整理高频易错点与思维提示，即将呈现知识卡片..."}
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-testid="textbook-analysis-stop"
+              onClick={handleStopAnalysis}
+              className="h-7 gap-1 px-2 text-xs text-red hover:text-red"
+            >
+              <Square className="size-3" />
+              <span>停止</span>
+            </Button>
           </div>
-          {rawStream ? (
-            <p className="line-clamp-3 font-mono text-xs text-ink-muted">{rawStream}</p>
-          ) : null}
+          <div className="space-y-2.5" aria-hidden="true">
+            <div className="flex items-center justify-between gap-2">
+              <Skeleton className="h-4 w-40" />
+              <div className="flex items-center gap-1.5">
+                <Skeleton className="h-5 w-14 rounded-full" />
+                <Skeleton className="h-5 w-16 rounded-full" />
+              </div>
+            </div>
+            <Skeleton className="h-12 w-full" />
+            <Separator />
+            <div className="space-y-1.5">
+              <Skeleton className="h-3.5 w-24" />
+              <Skeleton className="h-3.5 w-11/12" />
+              <Skeleton className="h-3.5 w-4/5" />
+            </div>
+          </div>
         </div>
       ) : null}
 

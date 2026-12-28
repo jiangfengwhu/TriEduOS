@@ -82,7 +82,15 @@ export function loadClientAISettings(userId?: string | null): ClientAISettings {
   const defaults = createDefaultAISettings();
   if (typeof window === "undefined") return defaults;
 
-  const scopedKey = buildAISettingsStorageKey(userId);
+  const normalizedUserId = userId?.trim();
+  if (!normalizedUserId) {
+    // Never fall back to reading a shared un-scoped storage key so multi-account
+    // sessions on the same browser cannot leak BYOK secrets across users.
+    cleanupLegacyLocalStorageAISettings(STORAGE_KEY);
+    return defaults;
+  }
+
+  const scopedKey = buildAISettingsStorageKey(normalizedUserId);
   // Always purge legacy plaintext BYOK API keys from localStorage so secrets never linger on disk.
   cleanupLegacyLocalStorageAISettings(scopedKey);
 

@@ -1,6 +1,5 @@
 import type { AIMessage, Locale } from "../../shared/types";
-import { ApiError } from "./api";
-import { isAIDailyQuotaExceededError } from "./errors";
+import { classifyAIError } from "./ai-error-presenter";
 
 export type LessonSelectionAIActionId =
   | "polish"
@@ -254,55 +253,16 @@ export interface LessonAIErrorPresentation {
 
 /**
  * 统一分类 AI 辅助编辑异常（未配置、限流/每日配额、鉴权失败、网络异常），确保绝不破坏已有教案内容。
+ * 兼容封装：委托至共享角色感知报错呈现层 `classifyAIError`。
  */
 export function classifyLessonAIError(err: unknown, locale: Locale): LessonAIErrorPresentation {
-  const isEn = locale === "en";
-
-  if (isAIDailyQuotaExceededError(err)) {
-    return {
-      message: isEn
-        ? "Daily school AI quota reached. Configure your personal AI Key to continue editing."
-        : "今日学校 AI 公共额度已用尽，可配置个人 AI Key 继续使用；已有教案内容未受影响。",
-      offerPersonalKey: true,
-    };
-  }
-
-  const status =
-    err instanceof ApiError
-      ? err.status
-      : typeof err === "object" && err !== null && "status" in err
-        ? Number((err as { status?: unknown }).status)
-        : 0;
-  const code =
-    err instanceof ApiError
-      ? err.code
-      : typeof err === "object" && err !== null && "code" in err
-        ? String((err as { code?: unknown }).code ?? "")
-        : "";
-
-  if (status === 401 || status === 403 || code === "UNAUTHORIZED" || code === "FORBIDDEN") {
-    return {
-      message: isEn
-        ? "AI provider is not configured or API key is invalid. Configure your AI Key to continue."
-        : "AI 服务未配置或密钥校验失败，请检查个人 AI Key 配置；已有教案内容已完整保留。",
-      offerPersonalKey: true,
-    };
-  }
-
-  if (status === 429 || code === "RATE_LIMITED") {
-    return {
-      message: isEn
-        ? "AI requests are temporarily rate-limited. Please wait a moment and retry."
-        : "当前 AI 请求触发限流保护，请稍后重试；已有教案内容已完整保留。",
-      offerPersonalKey: false,
-    };
-  }
-
-  const rawMsg = err instanceof Error ? err.message : "";
+  const presented = classifyAIError(err, {
+    role: "teacher",
+    scenario: "lesson_plan",
+    locale,
+  });
   return {
-    message: isEn
-      ? `AI assistant request failed${rawMsg ? ` (${rawMsg})` : ""}. Your existing lesson plan was not modified.`
-      : `AI 辅助编辑请求失败${rawMsg ? `（${rawMsg}）` : ""}，已完整保留您当前的教案内容。`,
-    offerPersonalKey: false,
+    message: presented.message,
+    offerPersonalKey: presented.offerPersonalKey,
   };
 }
