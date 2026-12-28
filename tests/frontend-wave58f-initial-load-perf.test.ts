@@ -1,10 +1,14 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { API_ERROR_CODE_SET } from "@shared/error-codes";
 import type { AuthUser } from "@shared/types";
+import { zhCN } from "@/i18n/dictionaries/zh-CN";
+import { en } from "@/i18n/dictionaries/en";
 import { SandboxProvider } from "@/context/SandboxContext";
 import { ThemeProvider } from "@/theme/context";
 import { InkDefs, InkProvider, InkTiles } from "@/lib/ink/react";
@@ -283,6 +287,100 @@ describe("Wave 58F: 首屏纹理静态化空闲异步加载与 AppShell / 命令
       expect(resolveManualChunk("/app/node_modules/@radix-ui/react-compose-refs/dist/index.mjs")).toBe("react-vendor");
       expect(resolveManualChunk("/app/node_modules/@radix-ui/utils/dist/index.mjs")).toBe("react-vendor");
       expect(resolveManualChunk("/app/node_modules/@radix-ui/react-dialog/dist/index.mjs")).toBe("vendor-radix");
+      expect(resolveManualChunk("/app/src/client/i18n/dictionaries/zh-CN.ts")).toBe("i18n-zh");
+    });
+  });
+
+  describe("5. 国际化词典零死键守卫与双语键集一致性（Wave 66D）", () => {
+    function collectLeafKeys(obj: Record<string, unknown>, prefix = ""): string[] {
+      const keys: string[] = [];
+      for (const [k, v] of Object.entries(obj)) {
+        const nextPath = prefix ? `${prefix}.${k}` : k;
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          keys.push(...collectLeafKeys(v as Record<string, unknown>, nextPath));
+        } else {
+          expect(typeof v, `i18n key ${nextPath} should be a string`).toBe("string");
+          expect((v as string).trim().length, `i18n key ${nextPath} should be non-empty`).toBeGreaterThan(0);
+          keys.push(nextPath);
+        }
+      }
+      return keys.sort();
+    }
+
+    function walkClientSourceFiles(dir: string, acc: string[] = []): string[] {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walkClientSourceFiles(fullPath, acc);
+        } else if (/\.(ts|tsx)$/.test(entry.name)) {
+          acc.push(fullPath);
+        }
+      }
+      return acc;
+    }
+
+    it("zh-CN 与 en 词典键集完全一致，且 src/client 中不存在零引用死键（白名单保护 API_ERROR_CODE_SET）", () => {
+      const zhLeafKeys = collectLeafKeys(zhCN as unknown as Record<string, unknown>);
+      const enLeafKeys = collectLeafKeys(en as unknown as Record<string, unknown>);
+      expect(enLeafKeys).toEqual(zhLeafKeys);
+
+      const leafKeySet = new Set(zhLeafKeys);
+      const referencedKeys = new Set<string>();
+
+      // 白名单保护由 src/client/lib/errors.ts 通过 t.errors[error.code] 动态索引的错误码键
+      for (const code of API_ERROR_CODE_SET) {
+        const errorKey = `errors.${code}`;
+        expect(leafKeySet.has(errorKey), `缺少受保护错误码键: ${errorKey}`).toBe(true);
+        referencedKeys.add(errorKey);
+      }
+
+      const dictionariesDir = resolve(CLIENT_DIR, "i18n/dictionaries");
+      const typesFile = resolve(CLIENT_DIR, "i18n/types.ts");
+      const sourceFiles = walkClientSourceFiles(CLIENT_DIR).filter(
+        (file) => !file.startsWith(dictionariesDir) && file !== typesFile,
+      );
+
+      for (const file of sourceFiles) {
+        const sourceText = readFileSync(file, "utf8");
+        const sf = ts.createSourceFile(file, sourceText, ts.ScriptTarget.Latest, true);
+        const visit = (node: ts.Node) => {
+          if (
+            (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+            !ts.isPropertyAccessExpression(node.parent) &&
+            !ts.isElementAccessExpression(node.parent)
+          ) {
+            const parts: string[] = [];
+            let cur: ts.Expression = node;
+            let hasDynamic = false;
+            while (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
+              if (ts.isPropertyAccessExpression(cur)) {
+                parts.unshift(cur.name.text);
+              } else if (ts.isStringLiteral(cur.argumentExpression)) {
+                parts.unshift(cur.argumentExpression.text);
+              } else {
+                hasDynamic = true;
+                break;
+              }
+              cur = cur.expression;
+            }
+            if (
+              !hasDynamic &&
+              ts.isIdentifier(cur) &&
+              (cur.text === "t" || cur.text === "dictionary" || cur.text === "zhCN" || cur.text === "en")
+            ) {
+              const candidate = parts.join(".");
+              if (leafKeySet.has(candidate)) {
+                referencedKeys.add(candidate);
+              }
+            }
+          }
+          ts.forEachChild(node, visit);
+        };
+        visit(sf);
+      }
+
+      const deadKeys = zhLeafKeys.filter((key) => !referencedKeys.has(key));
+      expect(deadKeys, `检测到零引用国际化死键: ${deadKeys.join(", ")}`).toEqual([]);
     });
   });
 });

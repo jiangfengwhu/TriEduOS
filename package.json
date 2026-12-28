@@ -11,6 +11,7 @@
     "dev": "npm run dev:client",
     "build:client": "npm run sync:assets && vite build",
     "build": "npm run build:client",
+    "check:i18n-budget": "node scripts/check-i18n-budget.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p tsconfig.test.json",
     "lint": "eslint src tests",

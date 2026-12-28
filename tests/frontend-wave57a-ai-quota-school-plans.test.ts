@@ -170,10 +170,6 @@ describe("Wave 57A：按角色差异化 AI 额度引导与学校套餐/扩容申
         "quotaExceededParent",
         "quotaExceededTeacher",
         "quotaExceededAdmin",
-        "quotaRequestExpansionCta",
-        "quotaRequestSubmittedHint",
-        "quotaSchoolPlanLabel",
-        "quotaAdminManagePlanCta",
       ] as const;
       for (const key of requiredAiKeys) {
         expect(zhCN.ai[key]).toBeTruthy();

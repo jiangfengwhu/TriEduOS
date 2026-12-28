@@ -50,6 +50,9 @@ jobs:
           VITE_APP_RELEASE: ${{ steps.release.outputs.version }}
         run: npm run build
 
+      - name: Verify i18n-zh Bundle Budget (<10 KB gzip)
+        run: npm run check:i18n-budget
+
   backend-verify:
     name: Go Vet, Race Tests & Contract Checks (PostgreSQL 16)
     runs-on: ubuntu-latest
