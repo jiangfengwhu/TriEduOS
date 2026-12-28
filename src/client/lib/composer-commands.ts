@@ -9,6 +9,7 @@ import type { AIPromptTemplateItem } from "./ai-custom-instructions-api";
 import type { GlobalSearchEntityType, GlobalSearchItem } from "./search-api";
 
 export const MENTION_SEARCH_DEBOUNCE_MS = 250;
+export const MAX_MANUAL_ATTACHED_ENTITIES = 8;
 
 export type ComposerTriggerKind = "mention" | "slash";
 
@@ -235,6 +236,36 @@ export function mergeUniqueAgentEntities(
  */
 export function isManuallyAttachedEntity(entity: AgentFocusedEntity): boolean {
   return entity.metadata?.manualAttached === true;
+}
+
+/**
+ * 为实体补充 `metadata.manualAttached = true` 标记（用于手动快捷挂载当前页实体或搜索结果）。
+ */
+export function markEntityManuallyAttached(entity: AgentFocusedEntity): AgentFocusedEntity {
+  return {
+    ...entity,
+    metadata: {
+      ...(entity.metadata ?? {}),
+      manualAttached: true,
+    },
+  };
+}
+
+/**
+ * 合并页面自动感知实体与用户手动挂载实体，基于 `type:id` 幂等去重并保留 `manualAttached: true`。
+ */
+export function mergeContextEntities(
+  pageEntities: readonly AgentFocusedEntity[] | undefined,
+  manualEntities: readonly AgentFocusedEntity[],
+): AgentFocusedEntity[] {
+  let merged: AgentFocusedEntity[] = [];
+  for (const ent of pageEntities ?? []) {
+    merged = mergeUniqueAgentEntities(merged, ent);
+  }
+  for (const ent of manualEntities) {
+    merged = mergeUniqueAgentEntities(merged, markEntityManuallyAttached(ent));
+  }
+  return merged;
 }
 
 /**
