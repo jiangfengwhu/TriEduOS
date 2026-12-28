@@ -45,6 +45,10 @@ import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantCon
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
 import {
+  StudentAnnotatedPhotoComparison,
+  resolveSubmissionAttachmentKeys,
+} from "@/components/assignments/PhotoAnnotationCanvas";
+import {
   stripSubjectToolBlocksForSpeech,
   SubjectToolContentRenderer,
 } from "@/features/subject-tools";
@@ -1722,6 +1726,17 @@ export function StudentAssignmentsView({
                 </div>
               ) : null}
 
+              {!activeAssignment.gradePendingRelease && activeAssignment.annotatedAttachmentKey ? (
+                <StudentAnnotatedPhotoComparison
+                  annotatedAttachmentKey={activeAssignment.annotatedAttachmentKey}
+                  originalAttachmentKeys={resolveSubmissionAttachmentKeys(
+                    activeAssignment.submissionAttachmentKeys,
+                    activeAssignment.submissionAttachmentKey,
+                  )}
+                  gradePendingRelease={Boolean(activeAssignment.gradePendingRelease)}
+                />
+              ) : null}
+
               {rubricScores.length > 0 ? (
                 <div className="space-y-2" data-testid="teacher-rubric-scores-table">
                   <h3 className="font-hand text-base font-bold text-ink">评分量规逐项得分</h3>
@@ -2547,13 +2562,26 @@ export function StudentAssignmentsView({
                 </div>
               )}
 
-              {/* 交互式附件卡片（缩略图/灯箱预览、下载与删除） */}
-              {attachmentKey
-                ? renderAttachmentCard(attachmentKey, {
-                    editable: canEditAnswers,
-                    testIdPrefix: "student-attachment",
-                  })
-                : null}
+              {/* 交互式附件卡片（缩略图/灯箱预览、下载与删除）与多页原卷浏览 */}
+              {!canEditAnswers &&
+              resolveSubmissionAttachmentKeys(
+                activeAssignment.submissionAttachmentKeys,
+                attachmentKey,
+              ).length > 1 ? (
+                <StudentAnnotatedPhotoComparison
+                  annotatedAttachmentKey={null}
+                  originalAttachmentKeys={resolveSubmissionAttachmentKeys(
+                    activeAssignment.submissionAttachmentKeys,
+                    attachmentKey,
+                  )}
+                  gradePendingRelease={Boolean(activeAssignment.gradePendingRelease)}
+                />
+              ) : attachmentKey ? (
+                renderAttachmentCard(attachmentKey, {
+                  editable: canEditAnswers,
+                  testIdPrefix: "student-attachment",
+                })
+              ) : null}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex flex-wrap items-center gap-2">

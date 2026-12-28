@@ -1678,6 +1678,11 @@ export function gradeSubmission(
     voiceFeedbackMime?: string | null;
     voiceFeedbackDurationSec?: number | null;
     clearVoiceFeedback?: boolean;
+    annotatedAttachmentKey?: string | null;
+    annotationsJson?: string | null;
+    clearAnnotation?: boolean;
+    saveAnnotationOnly?: boolean;
+    wrongQuestionIds?: string[];
     rubricScores?: RubricScoreItem[];
     questionScores?: QuestionScoreItem[];
   },

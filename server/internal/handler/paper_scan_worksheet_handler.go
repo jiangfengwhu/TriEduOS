@@ -131,7 +131,11 @@ func (h *PaperScanWorksheetHandler) updatePaperScanBatchPages(c *gin.Context) {
 
 func (h *PaperScanWorksheetHandler) confirmPaperScanBatch(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.paperScanSvc.ConfirmPaperScanBatch(c.Request.Context(), user, c.Param("batchId"))
+	var in service.ConfirmPaperScanBatchInput
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	res, err := h.paperScanSvc.ConfirmPaperScanBatch(c.Request.Context(), user, c.Param("batchId"), in)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 

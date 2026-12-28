@@ -51,6 +51,8 @@ export interface PreGradeDraft {
   strengths: string[];
   weaknesses: string[];
   rubricScores: AIRubricScoreSuggestion[];
+  suggestedWrongQuestionIds?: string[];
+  analyzedImageCount?: number;
 }
 
 export const QUESTION_TYPE_LABELS: Record<StructuredQuestionType, string> = {
@@ -319,6 +321,8 @@ export function buildPreGradeDraft(
       maxPoints: item.maxPoints,
       comment: item.comment,
     })),
+    suggestedWrongQuestionIds: (suggestion.suggestedWrongQuestionIds ?? []).filter(Boolean),
+    analyzedImageCount: suggestion.analyzedImageCount ?? 0,
   };
 }
 

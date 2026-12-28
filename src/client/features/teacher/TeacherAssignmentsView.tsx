@@ -90,6 +90,11 @@ import {
   type RecordedVoicePayload,
 } from "@/features/shared/VoiceRecorderBar";
 import { PaperScanArchiveDialog } from "./PaperScanArchiveDialog";
+import {
+  PhotoAnnotationCanvas,
+  resolveSubmissionAttachmentKeys,
+  type PhotoAnnotationSavePayload,
+} from "@/components/assignments/PhotoAnnotationCanvas";
 import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
 import {
   buildPreGradeDraft,
@@ -117,7 +122,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogContent,
@@ -252,6 +257,8 @@ export function formatGradingVersionTriggerLabel(triggerEvent: string): string {
       return "当前版本";
     case "regrade_snapshot":
       return "重评快照";
+    case "paper_scan_overwrite":
+      return "扫卷覆盖快照";
     default:
       return "历史版本";
   }
@@ -892,6 +899,8 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   const [feedbackUndoSnapshot, setFeedbackUndoSnapshot] = useState<string | null>(
     initial.feedbackUndoSnapshot,
   );
+  const [wrongQuestionIds, setWrongQuestionIds] = useState<string[]>([]);
+  const [aiSuggestedWrongQuestionIds, setAiSuggestedWrongQuestionIds] = useState<string[]>([]);
 
   // Sync local grading form when switching between submissions
   const prevSubIdRef = useRef<string | null>(subId);
@@ -908,6 +917,8 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     setRubricScores(next.rubricScores);
     setPolishedDraft(next.polishedDraft);
     setFeedbackUndoSnapshot(next.feedbackUndoSnapshot);
+    setWrongQuestionIds([]);
+    setAiSuggestedWrongQuestionIds([]);
   }, [subId, activeSubmission, maxScore, gradingDraftCacheRef]);
 
   // Keep lightweight ref cache in sync so crossing 1024px breakpoint never loses unsaved draft
@@ -973,6 +984,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
         voiceFeedbackDurationSec,
         clearVoiceFeedback,
         rubricScores: rubricPayload,
+        wrongQuestionIds: wrongQuestionIds.length > 0 ? wrongQuestionIds : undefined,
       });
       const nextVoiceKey =
         gradedRes.submission?.voiceFeedbackKey !== undefined
@@ -1025,6 +1037,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     recordedVoice,
     rubricScores,
     scoreInput,
+    wrongQuestionIds,
   ]);
 
   useEffect(() => {
@@ -1064,6 +1077,9 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     if (draft.feedback.trim()) {
       setFeedbackUndoSnapshot(feedbackInput);
       setFeedbackInput(draft.feedback.trim());
+    }
+    if (draft.suggestedWrongQuestionIds && draft.suggestedWrongQuestionIds.length > 0) {
+      setAiSuggestedWrongQuestionIds(draft.suggestedWrongQuestionIds);
     }
     toast.success(`已落位 AI 预批草稿：${boundedScore} 分与红笔评语`);
   };
@@ -1236,9 +1252,16 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
               renderDraft={(draft, updateDraft) => (
                 <div className="space-y-2.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="pregrade-draft-score" className="text-xs font-bold text-ink">
-                      建议得分（满分 {draft.maxScore}）
-                    </Label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Label htmlFor="pregrade-draft-score" className="text-xs font-bold text-ink">
+                        建议得分（满分 {draft.maxScore}）
+                      </Label>
+                      {(draft.analyzedImageCount ?? 0) > 0 ? (
+                        <Badge variant="outline" className="text-xs">
+                          视觉识图 {draft.analyzedImageCount} 页
+                        </Badge>
+                      ) : null}
+                    </div>
                     <Input
                       id="pregrade-draft-score"
                       type="number"
@@ -1398,6 +1421,61 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
               onChange={(e) => setFeedbackInput(e.target.value)}
               placeholder="写下鼓励与订正要点（⌘/Ctrl+Enter 快速保存，J/K 切换下一份答卷）..."
             />
+            {/* 标记错题入库（结构化题单时可用，供扫卷与主观题精准收录错题本） */}
+            {gradingAssignment.questions && gradingAssignment.questions.length > 0 ? (
+              <div
+                className="space-y-2 rounded-sm border border-line-soft bg-paper/70 p-2.5"
+                data-testid="grading-wrong-questions-section"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-xs font-bold text-ink">
+                    标记错题入库（已选 {wrongQuestionIds.length} 题）
+                  </span>
+                  {aiSuggestedWrongQuestionIds.length > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-xs text-ink-you"
+                      data-testid="grading-adopt-ai-wrong-questions-btn"
+                      onClick={() => setWrongQuestionIds(aiSuggestedWrongQuestionIds)}
+                    >
+                      <Sparkles className="size-3" />
+                      <span>采纳 AI 建议错题 ({aiSuggestedWrongQuestionIds.length})</span>
+                    </Button>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {gradingAssignment.questions.map((q, qIdx) => {
+                    const selected = wrongQuestionIds.includes(q.id);
+                    const aiSuggested = aiSuggestedWrongQuestionIds.includes(q.id);
+                    return (
+                      <Button
+                        key={q.id}
+                        type="button"
+                        size="sm"
+                        variant={selected ? "destructive" : "outline"}
+                        className="h-7 gap-1 px-2 text-xs"
+                        data-testid={`grading-wrong-question-chip-${q.id}`}
+                        onClick={() =>
+                          setWrongQuestionIds((prev) =>
+                            prev.includes(q.id)
+                              ? prev.filter((id) => id !== q.id)
+                              : [...prev, q.id],
+                          )
+                        }
+                      >
+                        <span>第 {qIdx + 1} 题</span>
+                        {aiSuggested && !selected ? (
+                          <span className="text-xs opacity-75">AI建议</span>
+                        ) : null}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
             {/* 语音批改评语录制与试听 */}
             <div
               className="space-y-1.5 rounded-sm border border-line-soft bg-paper/70 p-2.5"
@@ -2125,14 +2203,78 @@ export function TeacherAssignmentsView({
 
             <Separator />
 
-            <GradingSubmissionRichBody
-              content={activeSubmission.content}
-              subject={activeClass?.subject}
-              resetKey={`submission-${activeSubmission.id}-${activeSubmission.content ?? ""}`}
-              emptyText="（该生未填写文字作答，请查看客观题或附件）"
-              className="text-base leading-7 text-ink"
-              testId="grading-submission-rich-content"
-            />
+            {(() => {
+              const submissionAttachmentKeys = resolveSubmissionAttachmentKeys(
+                activeSubmission.attachmentKeys,
+                activeSubmission.attachmentKey,
+              );
+              const handleSavePhotoAnnotation = async (payload: PhotoAnnotationSavePayload) => {
+                if (!guardWrite("保存红笔圈画批注")) return;
+                const res = await gradeSubmission(activeSubmission.id, {
+                  saveAnnotationOnly: true,
+                  annotatedAttachmentKey: payload.annotatedAttachmentKey ?? undefined,
+                  annotationsJson: payload.annotationsJson,
+                  clearAnnotation: !payload.annotatedAttachmentKey,
+                });
+                handleSubmissionGraded(activeSubmission.id, {
+                  annotatedAttachmentKey:
+                    res.submission?.annotatedAttachmentKey ?? payload.annotatedAttachmentKey,
+                  annotationsJson: res.submission?.annotationsJson ?? payload.annotationsJson,
+                });
+              };
+              const isPaperScan = activeSubmission.submissionSource === "paper_scan";
+
+              return (
+                <>
+                  {submissionAttachmentKeys.length > 0 ? (
+                    <PhotoAnnotationCanvas
+                      submissionId={activeSubmission.id}
+                      scopeId={currentUserId || "teacher"}
+                      attachmentKeys={submissionAttachmentKeys}
+                      annotatedAttachmentKey={activeSubmission.annotatedAttachmentKey}
+                      annotationsJson={activeSubmission.annotationsJson}
+                      onSaveAnnotation={handleSavePhotoAnnotation}
+                    />
+                  ) : null}
+
+                  {isPaperScan && submissionAttachmentKeys.length > 0 ? (
+                    <Collapsible defaultOpen={false}>
+                      <CollapsibleTrigger asChild>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 gap-1 px-2 text-xs text-ink-muted"
+                          data-testid="paper-scan-archive-log-toggle"
+                        >
+                          <ChevronDown className="size-3.5" />
+                          <span>查看扫卷归档日志</span>
+                        </Button>
+                      </CollapsibleTrigger>
+                      <CollapsibleContent className="pt-2">
+                        <GradingSubmissionRichBody
+                          content={activeSubmission.content}
+                          subject={activeClass?.subject}
+                          resetKey={`submission-${activeSubmission.id}-${activeSubmission.content ?? ""}`}
+                          emptyText="（无扫卷归档日志）"
+                          className="rounded-sm border border-line-soft bg-paper-soft/50 p-3 text-xs leading-6 text-ink-muted"
+                          testId="grading-submission-rich-content"
+                        />
+                      </CollapsibleContent>
+                    </Collapsible>
+                  ) : (
+                    <GradingSubmissionRichBody
+                      content={activeSubmission.content}
+                      subject={activeClass?.subject}
+                      resetKey={`submission-${activeSubmission.id}-${activeSubmission.content ?? ""}`}
+                      emptyText="（该生未填写文字作答，请查看客观题或附件）"
+                      className="text-base leading-7 text-ink"
+                      testId="grading-submission-rich-content"
+                    />
+                  )}
+                </>
+              );
+            })()}
 
             <GradingQuizAnswersDetail
               answers={activeSubmission.quizAnswers}

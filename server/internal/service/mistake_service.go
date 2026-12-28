@@ -1523,6 +1523,104 @@ type MistakeImportCandidate struct {
 //   - When importing a whole paper with structured questions, skips correctly answered objective questions
 //     and skips subjective questions where teacher-recorded score >= maxPoints.
 //   - Only falls back to whole-submission import when the assignment has no structured questions.
+// IsPaperScanArchiveLogContent returns true when content is a system-generated bulk paper scan
+// archive log rather than actual typed student answer text, preventing mistake notebook pollution.
+func IsPaperScanArchiveLogContent(content string) bool {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return false
+	}
+	return strings.HasPrefix(trimmed, "【教师批量扫卷归档】")
+}
+
+// MistakeImportSelectOptions configures source-aware guardrails when selecting mistake candidates.
+type MistakeImportSelectOptions struct {
+	SubmissionSource         string
+	ExplicitWrongQuestionIDs []string
+}
+
+// SelectMistakeImportCandidatesWithOptions enforces source and evidence guardrails so paper scan
+// archive logs or unscored whole-paper question sets are never erroneously ingested into student_mistakes.
+func SelectMistakeImportCandidatesWithOptions(
+	questions []AssignmentQuestion,
+	ansByQ map[string]string,
+	questionID string,
+	titleZh string,
+	content string,
+	questionScores []QuestionScoreItem,
+	opts MistakeImportSelectOptions,
+) (cands []MistakeImportCandidate, skippedCorrect int) {
+	isPaperScan := strings.EqualFold(strings.TrimSpace(opts.SubmissionSource), "paper_scan") || IsPaperScanArchiveLogContent(content)
+
+	// Guardrail 1: If teacher explicitly marked wrong question IDs, only ingest those whitelisted questions.
+	if len(opts.ExplicitWrongQuestionIDs) > 0 && len(questions) > 0 {
+		wanted := make(map[string]struct{}, len(opts.ExplicitWrongQuestionIDs))
+		for _, id := range opts.ExplicitWrongQuestionIDs {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				wanted[trimmed] = struct{}{}
+			}
+		}
+		if len(wanted) > 0 {
+			cands = make([]MistakeImportCandidate, 0, len(wanted))
+			for _, q := range questions {
+				if _, ok := wanted[q.ID]; !ok {
+					continue
+				}
+				cands = append(cands, MistakeImportCandidate{
+					QuestionID:    q.ID,
+					QuestionText:  q.Prompt,
+					StudentAnswer: ansByQ[q.ID],
+					CorrectAnswer: q.AnswerKey,
+				})
+			}
+			return cands, 0
+		}
+	}
+
+	// Guardrail 2: For paper_scan submissions, never pollute mistake notebook with archive logs
+	// and never treat missing online answers_json as whole-paper wrong answers.
+	if isPaperScan {
+		if len(questions) == 0 {
+			// Pure paper scan without structured questions: never ingest archive log text as a mistake.
+			return nil, 0
+		}
+		// Only ingest structured questions that have explicit non-full per-question scores.
+		scoreByQID := make(map[string]QuestionScoreItem, len(questionScores))
+		for _, item := range questionScores {
+			if id := strings.TrimSpace(item.QuestionID); id != "" {
+				scoreByQID[id] = item
+			}
+		}
+		if len(scoreByQID) == 0 {
+			return nil, 0
+		}
+		cands = make([]MistakeImportCandidate, 0, len(scoreByQID))
+		for _, q := range questions {
+			recorded, ok := scoreByQID[q.ID]
+			if !ok {
+				continue
+			}
+			maxPts := recorded.MaxPoints
+			if maxPts <= 0 {
+				maxPts = float64(q.Points)
+			}
+			if maxPts > 0 && recorded.Score >= maxPts {
+				skippedCorrect++
+				continue
+			}
+			cands = append(cands, MistakeImportCandidate{
+				QuestionID:    q.ID,
+				QuestionText:  q.Prompt,
+				StudentAnswer: ansByQ[q.ID],
+				CorrectAnswer: q.AnswerKey,
+			})
+		}
+		return cands, skippedCorrect
+	}
+
+	return SelectMistakeImportCandidates(questions, ansByQ, questionID, titleZh, content, questionScores)
+}
+
 func SelectMistakeImportCandidates(
 	questions []AssignmentQuestion,
 	ansByQ map[string]string,
@@ -1584,6 +1682,10 @@ func SelectMistakeImportCandidates(
 			})
 		}
 		return cands, skippedCorrect
+	}
+
+	if IsPaperScanArchiveLogContent(content) {
+		return nil, 0
 	}
 
 	return []MistakeImportCandidate{{

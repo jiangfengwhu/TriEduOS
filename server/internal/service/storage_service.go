@@ -945,9 +945,10 @@ func (s *StorageService) canUserAccessHomework(ctx context.Context, user *auth.A
 			if sub.SchoolID != user.SchoolID {
 				return false, nil
 			}
-			// Manual grade release isolation: voice feedback audio must not be downloadable
-			// by students or parents while the submission's grade_release_status is draft.
-			if sub.MatchedVoiceFeedback && (user.Role == "student" || user.Role == "parent") {
+			// Manual grade release isolation: voice feedback audio and teacher red-pen
+			// annotated images must not be downloadable by students or parents while
+			// the submission's grade_release_status is draft.
+			if (sub.MatchedVoiceFeedback || sub.MatchedAnnotatedAttachment) && (user.Role == "student" || user.Role == "parent") {
 				if !IsSubmissionGradeReleased(sub.GradeReleaseStatus) {
 					return false, nil
 				}
