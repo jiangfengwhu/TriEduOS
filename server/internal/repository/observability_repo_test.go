@@ -69,12 +69,15 @@ func TestObservabilityRepository_RecordErrorBatch_Postgres(t *testing.T) {
 		},
 	}
 
-	groupIDs, err := repo.RecordErrorBatch(ctx, inputs)
+	batchRes, err := repo.RecordErrorBatch(ctx, inputs)
 	if err != nil {
 		t.Fatalf("RecordErrorBatch failed: %v", err)
 	}
-	if len(groupIDs) != 3 || groupIDs[0] == "" || groupIDs[0] != groupIDs[1] || groupIDs[2] == "" || groupIDs[2] == groupIDs[0] {
-		t.Fatalf("unexpected returned groupIDs: %+v", groupIDs)
+	if len(batchRes) != 3 || batchRes[0].GroupID == "" || batchRes[0].GroupID != batchRes[1].GroupID || batchRes[2].GroupID == "" || batchRes[2].GroupID == batchRes[0].GroupID {
+		t.Fatalf("unexpected returned batch results: %+v", batchRes)
+	}
+	if !batchRes[0].IsNew || batchRes[0].Reopened || batchRes[1].IsNew || !batchRes[2].IsNew || batchRes[2].Reopened {
+		t.Fatalf("expected IsNew=true on first occurrence of each new fingerprint, got %+v", batchRes)
 	}
 
 	groups, total, err := repo.ListErrorGroups(ctx, ErrorGroupFilter{SchoolID: schoolID})
@@ -107,7 +110,7 @@ func TestObservabilityRepository_RecordErrorBatch_Postgres(t *testing.T) {
 	}
 
 	// Second batch hitting the same fingerprint should increment occurrence_count to 3 and append parent role
-	if _, err := repo.RecordErrorBatch(ctx, []RecordErrorInput{
+	secondRes, err := repo.RecordErrorBatch(ctx, []RecordErrorInput{
 		{
 			SchoolID: schoolID, Fingerprint: "fp_dup_001", Source: "frontend",
 			ErrorType: "TypeError", NormalizedMessage: "cannot read x", Message: "cannot read x #3",
@@ -118,8 +121,14 @@ func TestObservabilityRepository_RecordErrorBatch_Postgres(t *testing.T) {
 			ErrorType: "NetworkError", NormalizedMessage: "timeout", Message: "timeout #2",
 			Route: "/teacher/classes", Role: "teacher", EventID: "e5", RequestID: "req_batch_2", SampleEvent: false, OccurredAt: t2.Add(time.Second),
 		},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("second RecordErrorBatch failed: %v", err)
+	}
+	for i, r := range secondRes {
+		if r.IsNew || r.Reopened {
+			t.Fatalf("expected existing open group batch item %d to have IsNew=false Reopened=false, got %+v", i, r)
+		}
 	}
 
 	updated, err := repo.GetErrorGroupByID(ctx, dupGroup.ID)
@@ -165,24 +174,25 @@ func TestObservabilityRepository_ScopeTriageAutoReopenAndSummary_Postgres(t *tes
 	now := time.Now().UTC()
 
 	// 1. Seed system (""), schoolA, schoolB errors
-	sysGID, err := repo.RecordError(ctx, RecordErrorInput{
+	sysRes, err := repo.RecordError(ctx, RecordErrorInput{
 		SchoolID: "", Fingerprint: sysFP, Source: "frontend", ErrorType: "LoginCrash",
 		NormalizedMessage: "login failed", Message: "login failed", Route: "/login",
 		ReleaseVersion: "rel_2026_1", Role: "anonymous", EventID: "evt_triage_" + suffix + "_sys",
 		SampleEvent: true, OccurredAt: now,
 	})
-	if err != nil || sysGID == "" {
-		t.Fatalf("RecordError(system): gid=%q err=%v", sysGID, err)
+	if err != nil || sysRes.GroupID == "" || !sysRes.IsNew || sysRes.Reopened {
+		t.Fatalf("RecordError(system): res=%+v err=%v", sysRes, err)
 	}
-	aGID, err := repo.RecordError(ctx, RecordErrorInput{
+	aRes, err := repo.RecordError(ctx, RecordErrorInput{
 		SchoolID: schoolA, Fingerprint: aFP, Source: "backend", ErrorType: "TimeoutError",
 		NormalizedMessage: "timeout", Message: "timeout", Route: "/api/classes",
 		ReleaseVersion: "rel_2026_1", Role: "teacher", EventID: "evt_triage_" + suffix + "_a",
 		RequestID: "req_" + suffix + "_a", SampleEvent: true, OccurredAt: now.Add(time.Second),
 	})
-	if err != nil || aGID == "" {
-		t.Fatalf("RecordError(schoolA): gid=%q err=%v", aGID, err)
+	if err != nil || aRes.GroupID == "" || !aRes.IsNew || aRes.Reopened {
+		t.Fatalf("RecordError(schoolA): res=%+v err=%v", aRes, err)
 	}
+	aGID := aRes.GroupID
 	if _, err := repo.RecordError(ctx, RecordErrorInput{
 		SchoolID: schoolB, Fingerprint: bFP, Source: "backend", ErrorType: "OtherSchoolErr",
 		NormalizedMessage: "other", Message: "other", Route: "/api/classes",
@@ -231,26 +241,28 @@ func TestObservabilityRepository_ScopeTriageAutoReopenAndSummary_Postgres(t *tes
 		t.Fatalf("UpdateErrorGroupStatus(resolved) failed: grp=%+v err=%v", resolvedGrp, err)
 	}
 
-	// Same release: must remain resolved
-	if _, err := repo.RecordError(ctx, RecordErrorInput{
+	// Same release: must remain resolved and report IsNew=false, Reopened=false
+	sameRelRes, err := repo.RecordError(ctx, RecordErrorInput{
 		SchoolID: schoolA, Fingerprint: aFP, Source: "backend", ErrorType: "TimeoutError",
 		NormalizedMessage: "timeout", Message: "timeout same release", Route: "/api/classes",
 		ReleaseVersion: "rel_2026_1", Role: "teacher", SampleEvent: false, OccurredAt: now.Add(4 * time.Second),
-	}); err != nil {
-		t.Fatalf("RecordError(same release): %v", err)
+	})
+	if err != nil || sameRelRes.IsNew || sameRelRes.Reopened {
+		t.Fatalf("RecordError(same release): res=%+v err=%v", sameRelRes, err)
 	}
 	sameRelGrp, err := repo.GetErrorGroupByID(ctx, aGID)
 	if err != nil || sameRelGrp == nil || sameRelGrp.Status != ErrorGroupStatusResolved {
 		t.Fatalf("expected group to stay resolved on same release, got %+v err=%v", sameRelGrp, err)
 	}
 
-	// New release: must auto-reopen to open and clear resolved metadata
-	if _, err := repo.RecordError(ctx, RecordErrorInput{
+	// New release: must auto-reopen to open, clear resolved metadata, and report IsNew=false, Reopened=true
+	reopenRes, err := repo.RecordError(ctx, RecordErrorInput{
 		SchoolID: schoolA, Fingerprint: aFP, Source: "backend", ErrorType: "TimeoutError",
 		NormalizedMessage: "timeout", Message: "timeout new release", Route: "/api/classes",
 		ReleaseVersion: "rel_2026_2", Role: "teacher", SampleEvent: false, OccurredAt: now.Add(5 * time.Second),
-	}); err != nil {
-		t.Fatalf("RecordError(new release): %v", err)
+	})
+	if err != nil || reopenRes.IsNew || !reopenRes.Reopened {
+		t.Fatalf("RecordError(new release): expected IsNew=false Reopened=true, got res=%+v err=%v", reopenRes, err)
 	}
 	reopenedGrp, err := repo.GetErrorGroupByID(ctx, aGID)
 	if err != nil || reopenedGrp == nil || reopenedGrp.Status != ErrorGroupStatusOpen || reopenedGrp.ResolvedAt != "" || reopenedGrp.ResolvedInRelease != "" {
@@ -471,15 +483,16 @@ func TestObservabilityRepository_RecordErrorBatch_TransactionRollback_Postgres(t
 	}
 
 	// Seed an initial group with occurrence_count = 1
-	seedGID, err := repo.RecordError(ctx, RecordErrorInput{
+	seedRes, err := repo.RecordError(ctx, RecordErrorInput{
 		SchoolID: "sch_tx", Fingerprint: "fp_tx_existing", Source: "frontend",
 		ErrorType: "TypeError", NormalizedMessage: "existing", Message: "existing",
 		Route: "/student/hub", Role: "student", EventID: "evt_seed_ok", SampleEvent: true,
 		OccurredAt: time.Now().UTC(),
 	})
-	if err != nil || seedGID == "" {
-		t.Fatalf("seed initial group failed: gid=%q err=%v", seedGID, err)
+	if err != nil || seedRes.GroupID == "" {
+		t.Fatalf("seed initial group failed: res=%+v err=%v", seedRes, err)
 	}
+	seedGID := seedRes.GroupID
 
 	// Batch updates existing group AND creates a brand-new group, then fails in Step 2 (event insert)
 	_, err = repo.RecordErrorBatch(ctx, []RecordErrorInput{

@@ -1,6 +1,11 @@
 package config
 
 import (
+	"bytes"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -305,4 +310,116 @@ func TestValidateProductionSecurityAndFlags(t *testing.T) {
 		t.Fatalf("unexpected TrustedProxies: %#v", prodValidCfg.TrustedProxies)
 	}
 }
+
+func TestLoadObservabilityAlertConfigAndEnvTemplate(t *testing.T) {
+	// 1. Defaults
+	for _, k := range []string{
+		"OBS_ALERT_WEBHOOK_URL",
+		"OBS_ALERT_WEBHOOK_SECRET",
+		"OBS_ALERT_COOLDOWN",
+		"OBS_ALERT_5XX_WINDOW",
+		"OBS_ALERT_5XX_THRESHOLD",
+		"OBS_ALERT_CLIENT_WINDOW",
+		"OBS_ALERT_CLIENT_THRESHOLD",
+		"OBS_ALERT_DROP_THRESHOLD",
+	} {
+		t.Setenv(k, "")
+	}
+	defCfg := Load()
+	if defCfg.ObsAlert.WebhookURL != "" || defCfg.ObsAlert.WebhookSecret != "" {
+		t.Fatalf("expected empty default webhook url/secret, got %+v", defCfg.ObsAlert)
+	}
+	if defCfg.ObsAlert.Cooldown != DefaultObsAlertCooldown ||
+		defCfg.ObsAlert.ServerErrorWindow != DefaultObsAlert5xxWindow ||
+		defCfg.ObsAlert.ServerErrorThreshold != DefaultObsAlert5xxThreshold ||
+		defCfg.ObsAlert.ClientErrorWindow != DefaultObsAlertClientWindow ||
+		defCfg.ObsAlert.ClientErrorThreshold != DefaultObsAlertClientThreshold ||
+		defCfg.ObsAlert.DropThreshold != DefaultObsAlertDropThreshold ||
+		defCfg.ObsAlert.HTTPTimeout != DefaultObsAlertHTTPTimeout {
+		t.Fatalf("unexpected default ObsAlert config: %+v", defCfg.ObsAlert)
+	}
+
+	// 2. Valid overrides
+	t.Setenv("OBS_ALERT_WEBHOOK_URL", "https://hooks.example.com/alerts")
+	t.Setenv("OBS_ALERT_WEBHOOK_SECRET", "s3cr3t-key")
+	t.Setenv("OBS_ALERT_COOLDOWN", "20m")
+	t.Setenv("OBS_ALERT_5XX_WINDOW", "10m")
+	t.Setenv("OBS_ALERT_5XX_THRESHOLD", "35")
+	t.Setenv("OBS_ALERT_CLIENT_WINDOW", "8m")
+	t.Setenv("OBS_ALERT_CLIENT_THRESHOLD", "18")
+	t.Setenv("OBS_ALERT_DROP_THRESHOLD", "25")
+
+	ovCfg := Load()
+	if ovCfg.ObsAlert.WebhookURL != "https://hooks.example.com/alerts" ||
+		ovCfg.ObsAlert.WebhookSecret != "s3cr3t-key" ||
+		ovCfg.ObsAlert.Cooldown != 20*time.Minute ||
+		ovCfg.ObsAlert.ServerErrorWindow != 10*time.Minute ||
+		ovCfg.ObsAlert.ServerErrorThreshold != 35 ||
+		ovCfg.ObsAlert.ClientErrorWindow != 8*time.Minute ||
+		ovCfg.ObsAlert.ClientErrorThreshold != 18 ||
+		ovCfg.ObsAlert.DropThreshold != 25 {
+		t.Fatalf("unexpected overridden ObsAlert config: %+v", ovCfg.ObsAlert)
+	}
+
+	// 3. Invalid duration/integer values must fall back to defaults and emit structured WARN logs
+	var logBuf bytes.Buffer
+	origLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(origLogger) })
+
+	t.Setenv("OBS_ALERT_COOLDOWN", "not-a-duration")
+	t.Setenv("OBS_ALERT_5XX_WINDOW", "-5m")
+	t.Setenv("OBS_ALERT_5XX_THRESHOLD", "zero")
+	t.Setenv("OBS_ALERT_CLIENT_WINDOW", "0s")
+	t.Setenv("OBS_ALERT_CLIENT_THRESHOLD", "-3")
+	t.Setenv("OBS_ALERT_DROP_THRESHOLD", "invalid")
+
+	badCfg := Load()
+	if badCfg.ObsAlert.Cooldown != DefaultObsAlertCooldown ||
+		badCfg.ObsAlert.ServerErrorWindow != DefaultObsAlert5xxWindow ||
+		badCfg.ObsAlert.ServerErrorThreshold != DefaultObsAlert5xxThreshold ||
+		badCfg.ObsAlert.ClientErrorWindow != DefaultObsAlertClientWindow ||
+		badCfg.ObsAlert.ClientErrorThreshold != DefaultObsAlertClientThreshold ||
+		badCfg.ObsAlert.DropThreshold != DefaultObsAlertDropThreshold {
+		t.Fatalf("expected invalid ObsAlert values to fall back to defaults, got %+v", badCfg.ObsAlert)
+	}
+	logs := logBuf.String()
+	for _, envKey := range []string{
+		"OBS_ALERT_COOLDOWN",
+		"OBS_ALERT_5XX_WINDOW",
+		"OBS_ALERT_5XX_THRESHOLD",
+		"OBS_ALERT_CLIENT_WINDOW",
+		"OBS_ALERT_CLIENT_THRESHOLD",
+		"OBS_ALERT_DROP_THRESHOLD",
+	} {
+		if !strings.Contains(logs, envKey) {
+			t.Fatalf("expected structured WARN log mentioning %s, got logs:\n%s", envKey, logs)
+		}
+	}
+
+	// 4. Verify deploy/baremetal/trieduos.env.example documents all 10 observability keys
+	envExamplePath := filepath.Join("..", "..", "..", "deploy", "baremetal", "trieduos.env.example")
+	rawEnv, err := os.ReadFile(envExamplePath)
+	if err != nil {
+		t.Fatalf("read trieduos.env.example: %v", err)
+	}
+	envContent := string(rawEnv)
+	for _, key := range []string{
+		"OBS_CLEANUP_BATCH_SIZE=",
+		"OBS_CLEANUP_BUDGET=",
+		"OBS_ALERT_WEBHOOK_URL=",
+		"OBS_ALERT_WEBHOOK_SECRET=",
+		"OBS_ALERT_COOLDOWN=",
+		"OBS_ALERT_5XX_WINDOW=",
+		"OBS_ALERT_5XX_THRESHOLD=",
+		"OBS_ALERT_CLIENT_WINDOW=",
+		"OBS_ALERT_CLIENT_THRESHOLD=",
+		"OBS_ALERT_DROP_THRESHOLD=",
+	} {
+		if !strings.Contains(envContent, key) {
+			t.Fatalf("expected deploy/baremetal/trieduos.env.example to contain %s", key)
+		}
+	}
+}
+
 

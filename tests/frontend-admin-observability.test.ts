@@ -9,7 +9,10 @@ import {
   formatObservabilitySourceLabel,
   formatObservabilityStatusLabel,
   getPaginationMeta,
+  isSchoolScopeRequiredError,
   OBSERVABILITY_PAGE_SIZE,
+  OBSERVABILITY_SEARCH_DEBOUNCE_MS,
+  resolveObservabilityDisplayScope,
 } from "../src/client/features/teacher/TeacherSystemSettingsView";
 
 interface SymbolicateModule {
@@ -21,6 +24,7 @@ interface SymbolicateModule {
     line: number;
     column: number;
   } | null;
+  resolveSafeSourcePath: (repoRoot: string, sourcePath: string) => string | null;
   symbolicateStack: (opts: {
     stack: string;
     mapsDir: string;
@@ -33,6 +37,7 @@ interface SymbolicateModule {
     frames: Array<{
       raw: string;
       symbolicated: boolean;
+      reason?: string;
       original?: { source: string; line: number; column: number; name: string | null };
       context?: Array<{ line: number; text: string; isTarget: boolean }> | null;
     }>;
@@ -89,8 +94,61 @@ describe("管理员可观测性处置工作台（TeacherSystemSettingsView）", 
     expect(src).toContain("requestId");
     expect(src).toContain("eventId");
 
+    // 事件反查 300ms 防抖与 403 SCHOOL_SCOPE_REQUIRED 自动回退至 system
+    expect(src).toContain("debouncedEventFilters");
+    expect(src).toContain("OBSERVABILITY_SEARCH_DEBOUNCE_MS");
+    expect(src).toContain("isSchoolScopeRequiredError");
+    expect(src).toContain("resolveObservabilityDisplayScope");
+
     // 全局隐藏滚动条规范
     expect(src).not.toMatch(/scrollbar-width:\s*(?:thin|auto)/i);
+  });
+
+  it("纯平台超管首屏默认展示 system 视图，且可准确识别 403 SCHOOL_SCOPE_REQUIRED", () => {
+    expect(OBSERVABILITY_SEARCH_DEBOUNCE_MS).toBe(300);
+
+    // 显式选择 scope 时直接采用用户选择
+    expect(resolveObservabilityDisplayScope("all", "system", [], false)).toBe("all");
+
+    // 纯平台超管（无绑定学校）首屏未显式选择时默认展示 system
+    expect(resolveObservabilityDisplayScope(undefined, undefined, [], false)).toBe("system");
+
+    // 后端返回生效 scope 时优先同步后端 scope
+    expect(resolveObservabilityDisplayScope(undefined, "system", [], true)).toBe("system");
+
+    // 后端未返回 scope 但全部错误组均无 schoolId 时推断为 system
+    expect(
+      resolveObservabilityDisplayScope(
+        undefined,
+        undefined,
+        [
+          {
+            id: "g1",
+            fingerprint: "fp1",
+            source: "backend",
+            errorType: "AuthError",
+            normalizedMessage: "pre-auth",
+            sampleMessage: "pre-auth",
+            route: "/api/auth/login",
+            releaseVersion: "v1.0.0",
+            affectedRoles: ["anonymous"],
+            status: "open",
+            occurrenceCount: 1,
+            firstSeenAt: "2026-12-27T00:00:00Z",
+            lastSeenAt: "2026-12-27T00:00:00Z",
+          },
+        ],
+        true,
+      ),
+    ).toBe("system");
+
+    // 有绑定学校的管理员默认展示 school
+    expect(resolveObservabilityDisplayScope(undefined, undefined, [], true)).toBe("school");
+
+    // 403 SCHOOL_SCOPE_REQUIRED 判定
+    expect(isSchoolScopeRequiredError(new Error("SCHOOL_SCOPE_REQUIRED"))).toBe(true);
+    expect(isSchoolScopeRequiredError(new Error("当前账号未绑定所属学校"))).toBe(true);
+    expect(isSchoolScopeRequiredError(new Error("network timeout"))).toBe(false);
   });
 
   it("buildObservabilityGroupsQuery 正确组装筛选参数与分页偏移量", () => {
@@ -308,6 +366,127 @@ describe("离线 SourceMap 堆栈还原脚本（scripts/symbolicate-stack.mjs）
         "at DemoView (src/client/features/teacher/DemoView.tsx:4:5)",
       );
       expect(formatted).toContain(">     4 |     throw new Error('broken demo');");
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("拦截恶意 sources 路径遍历（../ 与绝对路径），绝不读取 repoRoot 外文件", async () => {
+    const mod = (await import(
+      pathToFileURL(resolve(ROOT, "scripts/symbolicate-stack.mjs")).href
+    )) as SymbolicateModule;
+    const { resolveSafeSourcePath, symbolicateStack } = mod;
+
+    const tmpRoot = mkdtempSync(path.join(tmpdir(), "trieduos-sym-traversal-"));
+    try {
+      const repoRoot = path.join(tmpRoot, "repo");
+      const release = "rel_sec_1";
+      const mapsDir = path.join(repoRoot, "dist", "sourcemaps");
+      const assetsMapDir = path.join(mapsDir, release, "assets");
+      mkdirSync(assetsMapDir, { recursive: true });
+
+      // 在 repoRoot 外部创建敏感文件，验证无法通过 ../ 或绝对路径读取
+      const outsideSecret = path.join(tmpRoot, "outside-secret.txt");
+      writeFileSync(outsideSecret, "TOP_SECRET_LINE_1\nTOP_SECRET_LINE_2\n", "utf8");
+
+      expect(resolveSafeSourcePath(repoRoot, "src/../../../../etc/passwd")).toBeNull();
+      expect(resolveSafeSourcePath(repoRoot, "/etc/passwd")).toBeNull();
+      expect(resolveSafeSourcePath(repoRoot, "../outside-secret.txt")).toBeNull();
+      expect(resolveSafeSourcePath(repoRoot, outsideSecret)).toBeNull();
+
+      const maliciousMap = {
+        version: 3,
+        file: "evil-1.js",
+        sources: ["src/../../../../etc/passwd", "/etc/passwd", "../outside-secret.txt"],
+        names: ["leak"],
+        // line 1 col 0 -> source 0, origLine 0, origCol 0, name 0 (AAAAA)
+        // line 2 col 0 -> source +1 (1), origLine 0, origCol 0, name 0 (ACAAA)
+        // line 3 col 0 -> source +1 (2), origLine 0, origCol 0, name 0 (ACAAA)
+        mappings: "AAAAA;ACAAA;ACAAA",
+      };
+      writeFileSync(
+        path.join(assetsMapDir, "evil-1.js.map"),
+        JSON.stringify(maliciousMap),
+        "utf8",
+      );
+
+      const result = symbolicateStack({
+        stack: [
+          "Error: traversal probe",
+          "    at a (https://trieduos.example.com/assets/evil-1.js:1:1)",
+          "    at b (https://trieduos.example.com/assets/evil-1.js:2:1)",
+          "    at c (https://trieduos.example.com/assets/evil-1.js:3:1)",
+        ].join("\n"),
+        mapsDir,
+        release,
+        repoRoot,
+        contextLines: 2,
+      });
+
+      expect(result.frames).toHaveLength(4);
+      for (const frame of result.frames.slice(1)) {
+        expect(frame.symbolicated).toBe(true);
+        expect(frame.context).toBeNull();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("单个损坏 .map 文件触发单帧优雅降级，不阻断同一堆栈中其余有效帧的还原", async () => {
+    const mod = (await import(
+      pathToFileURL(resolve(ROOT, "scripts/symbolicate-stack.mjs")).href
+    )) as SymbolicateModule;
+    const { symbolicateStack } = mod;
+
+    const tmpRoot = mkdtempSync(path.join(tmpdir(), "trieduos-sym-corrupt-"));
+    try {
+      const release = "rel_corrupt_1";
+      const mapsDir = path.join(tmpRoot, "dist", "sourcemaps");
+      const assetsMapDir = path.join(mapsDir, release, "assets");
+      const srcDir = path.join(tmpRoot, "src", "client");
+      mkdirSync(assetsMapDir, { recursive: true });
+      mkdirSync(srcDir, { recursive: true });
+
+      writeFileSync(path.join(srcDir, "Healthy.tsx"), "export const ok = true;\n", "utf8");
+
+      // 写入损坏 JSON 的 .map 文件
+      writeFileSync(path.join(assetsMapDir, "broken-1.js.map"), "{not-valid-json", "utf8");
+      // 写入合法的 .map 文件
+      writeFileSync(
+        path.join(assetsMapDir, "healthy-2.js.map"),
+        JSON.stringify({
+          version: 3,
+          file: "healthy-2.js",
+          sources: ["../../../src/client/Healthy.tsx"],
+          names: ["ok"],
+          mappings: "AAAAA",
+        }),
+        "utf8",
+      );
+
+      const result = symbolicateStack({
+        stack: [
+          "Error: mixed stack",
+          "    at x (https://trieduos.example.com/assets/broken-1.js:1:1)",
+          "    at y (https://trieduos.example.com/assets/healthy-2.js:1:1)",
+        ].join("\n"),
+        mapsDir,
+        release,
+        repoRoot: tmpRoot,
+        contextLines: 1,
+      });
+
+      expect(result.frames).toHaveLength(3);
+      expect(result.frames[1].symbolicated).toBe(false);
+      expect(result.frames[1].reason).toBe("sourcemap_parse_error");
+      expect(result.frames[2].symbolicated).toBe(true);
+      expect(result.frames[2].original).toEqual({
+        source: "src/client/Healthy.tsx",
+        line: 1,
+        column: 1,
+        name: "ok",
+      });
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

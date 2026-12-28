@@ -88,6 +88,9 @@ func (h *ObservabilityHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 	clientIP := strings.TrimSpace(c.ClientIP())
+	if clientIP == "" {
+		clientIP = "unknown-ip"
+	}
 	role := "anonymous"
 	schoolID := ""
 	userID := ""
@@ -328,6 +331,7 @@ func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
 		"offset":               filter.Offset,
 		"summary":              summary,
 		"canAccessSystemScope": canSystem,
+		"scope":                scope,
 	}, nil)
 }
 
@@ -449,6 +453,7 @@ func (h *ObservabilityHandler) listErrorEvents(c *gin.Context) {
 		"total":  total,
 		"limit":  filter.Limit,
 		"offset": filter.Offset,
+		"scope":  scope,
 	}, err)
 }
 

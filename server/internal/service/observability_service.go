@@ -15,15 +15,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -54,7 +53,6 @@ const (
 	defaultObsClientAlertQueueSize  = 32
 	defaultObsAlertHTTPTimeout      = 5 * time.Second
 	defaultObsAlertMaxKeys          = 2048
-	defaultObsAlertMaxSeenGroups    = 10000
 	defaultObsAlertLazyEvicts       = 4
 	defaultObsAnonIPPerMinute       = 20
 	defaultObsUserPerMinute         = 60
@@ -253,6 +251,7 @@ type ObservabilityAlertConfig struct {
 	DropThreshold        int64
 	HTTPTimeout          time.Duration
 	Environment          string
+	AllowLoopbackForTest bool
 }
 
 // ObservabilityAlertPayload is the redacted JSON webhook payload emitted for active alerts.
@@ -275,50 +274,36 @@ type ObservabilityAlertPayload struct {
 	Timestamp      string `json:"timestamp"`
 }
 
-func loadObservabilityAlertConfigFromEnv() ObservabilityAlertConfig {
-	cfg := ObservabilityAlertConfig{
-		WebhookURL:           strings.TrimSpace(os.Getenv("OBS_ALERT_WEBHOOK_URL")),
-		WebhookSecret:        strings.TrimSpace(os.Getenv("OBS_ALERT_WEBHOOK_SECRET")),
-		Cooldown:             defaultObsAlertCooldown,
-		ServerErrorWindow:    defaultObsAlert5xxWindow,
-		ServerErrorThreshold: defaultObsAlert5xxThreshold,
-		ClientErrorWindow:    defaultObsAlertClientWindow,
-		ClientErrorThreshold: defaultObsAlertClientThreshold,
-		DropThreshold:        defaultObsAlertDropThreshold,
-		HTTPTimeout:          defaultObsAlertHTTPTimeout,
-		Environment:          strings.TrimSpace(os.Getenv("APP_ENV")),
+func isProductionAlertEnv(env string) bool {
+	return strings.EqualFold(strings.TrimSpace(env), "production")
+}
+
+func validateAlertWebhookURL(cfg ObservabilityAlertConfig) (string, error) {
+	isProd := isProductionAlertEnv(cfg.Environment)
+	if cfg.AllowLoopbackForTest && !isProd {
+		return ai.ValidateBaseURLWithOptions(cfg.WebhookURL, ai.BaseURLValidationOptions{
+			IsProd:               false,
+			AllowLoopbackForTest: true,
+		})
 	}
-	if raw := strings.TrimSpace(os.Getenv("OBS_ALERT_COOLDOWN")); raw != "" {
-		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
-			cfg.Cooldown = d
-		}
+	return ai.ValidateBaseURL(cfg.WebhookURL, isProd)
+}
+
+func newSafeAlertHTTPClient(base *http.Client, timeout time.Duration) *http.Client {
+	var c http.Client
+	if base != nil {
+		c = *base
+	} else {
+		c = *ai.NewSafeHTTPClient()
 	}
-	if raw := strings.TrimSpace(os.Getenv("OBS_ALERT_5XX_WINDOW")); raw != "" {
-		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
-			cfg.ServerErrorWindow = d
-		}
+	if timeout > 0 {
+		c.Timeout = timeout
 	}
-	if raw := strings.TrimSpace(os.Getenv("OBS_ALERT_5XX_THRESHOLD")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			cfg.ServerErrorThreshold = n
-		}
+	// Strictly block 30x redirects so X-TriEduOS-Signature is never forwarded to a redirect target.
+	c.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
-	if raw := strings.TrimSpace(os.Getenv("OBS_ALERT_CLIENT_WINDOW")); raw != "" {
-		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
-			cfg.ClientErrorWindow = d
-		}
-	}
-	if raw := strings.TrimSpace(os.Getenv("OBS_ALERT_CLIENT_THRESHOLD")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			cfg.ClientErrorThreshold = n
-		}
-	}
-	if raw := strings.TrimSpace(os.Getenv("OBS_ALERT_DROP_THRESHOLD")); raw != "" {
-		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
-			cfg.DropThreshold = n
-		}
-	}
-	return cfg
+	return &c
 }
 
 func normalizeObservabilityAlertConfig(cfg ObservabilityAlertConfig) ObservabilityAlertConfig {
@@ -568,42 +553,61 @@ type observabilityAlerter struct {
 	backendAlertCh         chan ObservabilityAlertPayload
 	clientAlertCh          chan ObservabilityAlertPayload
 	stopCh                 chan struct{}
+	stopOnce               sync.Once
+	wg                     sync.WaitGroup
+	baseCtx                context.Context
+	baseCancel             context.CancelFunc
+	drainCtxMu             sync.Mutex
+	drainCtx               context.Context
 	droppedAlerts          atomic.Int64
 	lastDropWarnUnix       atomic.Int64
 	droppedClientAlerts    atomic.Int64
 	lastClientDropWarnUnix atomic.Int64
 
-	mu                    sync.Mutex
-	backendCooldowns      *boundedLRU[time.Time]
-	backendSeenGroups     *boundedLRU[struct{}]
-	backendResolvedGroups *boundedLRU[string]
-	serverErrTimes        *boundedLRU[[]time.Time]
-	clientCooldowns       *boundedLRU[time.Time]
-	clientErrWindows      *boundedLRU[[]time.Time]
-	lastAlertedDropCount  int64
+	mu                   sync.Mutex
+	backendCooldowns     *boundedLRU[time.Time]
+	serverErrTimes       *boundedLRU[[]time.Time]
+	clientCooldowns      *boundedLRU[time.Time]
+	clientErrWindows     *boundedLRU[[]time.Time]
+	lastAlertedDropCount int64
 }
 
 func newObservabilityAlerter(cfg ObservabilityAlertConfig, client *http.Client, now func() time.Time, stopCh chan struct{}) *observabilityAlerter {
 	norm := normalizeObservabilityAlertConfig(cfg)
-	if client == nil {
-		client = &http.Client{Timeout: norm.HTTPTimeout}
+	if norm.WebhookURL != "" {
+		validatedURL, err := validateAlertWebhookURL(norm)
+		if err != nil {
+			slog.Default().LogAttrs(context.Background(), slog.LevelWarn, "observability_alert_webhook_rejected",
+				slog.String("webhook_url", observability.RedactURL(norm.WebhookURL, 256)),
+				slog.String("environment", norm.Environment),
+				slog.String("error", observability.RedactString(err.Error(), 256)),
+			)
+			norm.WebhookURL = ""
+		} else {
+			norm.WebhookURL = validatedURL
+		}
 	}
+	safeClient := newSafeAlertHTTPClient(client, norm.HTTPTimeout)
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
+	if stopCh == nil {
+		stopCh = make(chan struct{})
+	}
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &observabilityAlerter{
-		cfg:                   norm,
-		client:                client,
-		now:                   now,
-		backendAlertCh:        make(chan ObservabilityAlertPayload, defaultObsAlertQueueSize),
-		clientAlertCh:         make(chan ObservabilityAlertPayload, defaultObsClientAlertQueueSize),
-		stopCh:                stopCh,
-		backendCooldowns:      newBoundedLRU[time.Time](defaultObsAlertMaxKeys),
-		backendSeenGroups:     newBoundedLRU[struct{}](defaultObsAlertMaxSeenGroups),
-		backendResolvedGroups: newBoundedLRU[string](defaultObsAlertMaxKeys),
-		serverErrTimes:        newBoundedLRU[[]time.Time](defaultObsAlertMaxKeys),
-		clientCooldowns:       newBoundedLRU[time.Time](defaultObsAlertMaxKeys),
-		clientErrWindows:      newBoundedLRU[[]time.Time](defaultObsAlertMaxKeys),
+		cfg:              norm,
+		client:           safeClient,
+		now:              now,
+		backendAlertCh:   make(chan ObservabilityAlertPayload, defaultObsAlertQueueSize),
+		clientAlertCh:    make(chan ObservabilityAlertPayload, defaultObsClientAlertQueueSize),
+		stopCh:           stopCh,
+		baseCtx:          baseCtx,
+		baseCancel:       baseCancel,
+		backendCooldowns: newBoundedLRU[time.Time](defaultObsAlertMaxKeys),
+		serverErrTimes:   newBoundedLRU[[]time.Time](defaultObsAlertMaxKeys),
+		clientCooldowns:  newBoundedLRU[time.Time](defaultObsAlertMaxKeys),
+		clientErrWindows: newBoundedLRU[[]time.Time](defaultObsAlertMaxKeys),
 	}
 }
 
@@ -744,7 +748,7 @@ func (a *observabilityAlerter) observeClientError(in repository.RecordErrorInput
 	}
 }
 
-func (a *observabilityAlerter) observeError(in repository.RecordErrorInput) {
+func (a *observabilityAlerter) observeError(in repository.RecordErrorInput, dbResult repository.RecordErrorResult) {
 	if !a.enabled() {
 		return
 	}
@@ -757,37 +761,31 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput) {
 	var toSend []ObservabilityAlertPayload
 
 	a.mu.Lock()
-	groupKey := in.SchoolID + "|" + in.Fingerprint
-	if resolvedRel, wasResolved := a.backendResolvedGroups.get(groupKey); wasResolved {
-		if resolvedRel == "" || in.ReleaseVersion == "" || in.ReleaseVersion != resolvedRel {
-			a.backendResolvedGroups.delete(groupKey)
-			a.backendSeenGroups.set(groupKey, struct{}{})
-			cdKey := "reopened_error_group|" + in.SchoolID + "|" + in.Fingerprint
-			if a.allowCooldownLocked(a.backendCooldowns, cdKey, now) {
-				status := 0
-				if in.HTTPStatus != nil {
-					status = *in.HTTPStatus
-				}
-				toSend = append(toSend, ObservabilityAlertPayload{
-					AlertType:      "reopened_error_group",
-					Severity:       "warning",
-					Title:          fmt.Sprintf("[TriEduOS] 已解决异常重新触发: %s", in.ErrorType),
-					Summary:        in.Message,
-					Environment:    a.cfg.Environment,
-					SchoolID:       in.SchoolID,
-					Fingerprint:    in.Fingerprint,
-					Source:         "backend",
-					ErrorType:      in.ErrorType,
-					Route:          in.Route,
-					ReleaseVersion: in.ReleaseVersion,
-					HTTPStatus:     status,
-					Guidance:       "请前往管理后台「AI 配额与系统诊断」排查已重开的错误分组并核对发布版本。",
-					Timestamp:      now.Format(time.RFC3339),
-				})
+	if dbResult.Reopened {
+		cdKey := "reopened_error_group|" + in.SchoolID + "|" + in.Fingerprint
+		if a.allowCooldownLocked(a.backendCooldowns, cdKey, now) {
+			status := 0
+			if in.HTTPStatus != nil {
+				status = *in.HTTPStatus
 			}
+			toSend = append(toSend, ObservabilityAlertPayload{
+				AlertType:      "reopened_error_group",
+				Severity:       "warning",
+				Title:          fmt.Sprintf("[TriEduOS] 已解决异常重新触发: %s", in.ErrorType),
+				Summary:        in.Message,
+				Environment:    a.cfg.Environment,
+				SchoolID:       in.SchoolID,
+				Fingerprint:    in.Fingerprint,
+				Source:         "backend",
+				ErrorType:      in.ErrorType,
+				Route:          in.Route,
+				ReleaseVersion: in.ReleaseVersion,
+				HTTPStatus:     status,
+				Guidance:       "请前往管理后台「AI 配额与系统诊断」排查已重开的错误分组并核对发布版本。",
+				Timestamp:      now.Format(time.RFC3339),
+			})
 		}
-	} else if _, seen := a.backendSeenGroups.get(groupKey); !seen {
-		a.backendSeenGroups.set(groupKey, struct{}{})
+	} else if dbResult.IsNew {
 		cdKey := "new_error_group|" + in.SchoolID + "|" + in.Fingerprint
 		if a.allowCooldownLocked(a.backendCooldowns, cdKey, now) {
 			status := 0
@@ -860,15 +858,6 @@ func (a *observabilityAlerter) observeError(in repository.RecordErrorInput) {
 	}
 }
 
-func (a *observabilityAlerter) observeGroupResolved(schoolID, fingerprint, resolvedInRelease string) {
-	if !a.enabled() || strings.TrimSpace(fingerprint) == "" {
-		return
-	}
-	a.mu.Lock()
-	a.backendResolvedGroups.set(schoolID+"|"+fingerprint, strings.TrimSpace(resolvedInRelease))
-	a.mu.Unlock()
-}
-
 func (a *observabilityAlerter) observeQueueDrop(droppedTotal int64, queueCap int) {
 	if !a.enabled() {
 		return
@@ -903,17 +892,82 @@ func (a *observabilityAlerter) observeQueueDrop(droppedTotal int64, queueCap int
 	}
 }
 
-func (a *observabilityAlerter) drainOnStop() {
+func (a *observabilityAlerter) getDrainCtx() context.Context {
+	a.drainCtxMu.Lock()
+	ctx := a.drainCtx
+	a.drainCtxMu.Unlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+func (a *observabilityAlerter) start() {
+	if !a.enabled() {
+		return
+	}
+	a.wg.Add(1)
+	observability.SafeGo(context.Background(), "observability_alert_worker", nil, func() {
+		a.worker(&a.wg)
+	})
+}
+
+func (a *observabilityAlerter) stopAndDrain(ctx context.Context) error {
+	if a == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.drainCtxMu.Lock()
+	a.drainCtx = ctx
+	a.drainCtxMu.Unlock()
+
+	stopCancelBridge := context.AfterFunc(ctx, a.baseCancel)
+	defer stopCancelBridge()
+
+	a.stopOnce.Do(func() {
+		close(a.stopCh)
+	})
+
+	done := make(chan struct{})
+	go func() {
+		a.wg.Wait()
+		close(done)
+	}()
+
+	var retErr error
+	select {
+	case <-done:
+	case <-ctx.Done():
+		a.baseCancel()
+		retErr = ctx.Err()
+	}
+	a.baseCancel()
+	return retErr
+}
+
+func (a *observabilityAlerter) drainOnStop(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		select {
+		case <-ctx.Done():
+			return
 		case payload := <-a.backendAlertCh:
-			a.send(payload)
+			a.send(ctx, payload)
 		default:
 			select {
+			case <-ctx.Done():
+				return
 			case payload := <-a.backendAlertCh:
-				a.send(payload)
+				a.send(ctx, payload)
 			case payload := <-a.clientAlertCh:
-				a.send(payload)
+				a.send(ctx, payload)
 			default:
 				return
 			}
@@ -927,34 +981,48 @@ func (a *observabilityAlerter) worker(wg *sync.WaitGroup) {
 		// Priority pass: always drain backendAlertCh before considering clientAlertCh.
 		select {
 		case payload := <-a.backendAlertCh:
-			a.send(payload)
+			a.send(a.baseCtx, payload)
 			continue
 		default:
 		}
 
 		select {
 		case payload := <-a.backendAlertCh:
-			a.send(payload)
+			a.send(a.baseCtx, payload)
 		case payload := <-a.clientAlertCh:
-			a.send(payload)
+			a.send(a.baseCtx, payload)
 		case <-a.stopCh:
-			a.drainOnStop()
+			a.drainOnStop(a.getDrainCtx())
 			return
 		}
 	}
 }
 
-func (a *observabilityAlerter) send(payload ObservabilityAlertPayload) {
+func (a *observabilityAlerter) send(ctx context.Context, payload ObservabilityAlertPayload) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if _, err := validateAlertWebhookURL(a.cfg); err != nil {
+		slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_alert_webhook_rejected",
+			slog.String("alert_type", payload.AlertType),
+			slog.String("error", observability.RedactString(err.Error(), 256)),
+		)
+		return
+	}
+
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), a.cfg.HTTPTimeout)
+	reqCtx, cancel := context.WithTimeout(ctx, a.cfg.HTTPTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.WebhookURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.cfg.WebhookURL, bytes.NewReader(body))
 	if err != nil {
-		slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_alert_request_build_failed",
+		slog.Default().LogAttrs(reqCtx, slog.LevelWarn, "observability_alert_request_build_failed",
 			slog.String("alert_type", payload.AlertType),
 			slog.String("error", observability.RedactString(err.Error(), 256)),
 		)
@@ -970,7 +1038,7 @@ func (a *observabilityAlerter) send(payload ObservabilityAlertPayload) {
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_alert_webhook_failed",
+		slog.Default().LogAttrs(reqCtx, slog.LevelWarn, "observability_alert_webhook_failed",
 			slog.String("alert_type", payload.AlertType),
 			slog.String("error", observability.RedactString(err.Error(), 256)),
 		)
@@ -978,8 +1046,15 @@ func (a *observabilityAlerter) send(payload ObservabilityAlertPayload) {
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+		slog.Default().LogAttrs(reqCtx, slog.LevelWarn, "observability_alert_webhook_redirect_blocked",
+			slog.String("alert_type", payload.AlertType),
+			slog.Int("status_code", resp.StatusCode),
+		)
+		return
+	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_alert_webhook_http_error",
+		slog.Default().LogAttrs(reqCtx, slog.LevelWarn, "observability_alert_webhook_http_error",
 			slog.String("alert_type", payload.AlertType),
 			slog.Int("status_code", resp.StatusCode),
 		)
@@ -1010,6 +1085,7 @@ type ObservabilityService struct {
 	stopCh              chan struct{}
 	stopOnce            sync.Once
 	lifecycleMu         sync.Mutex
+	shutdownCtx         context.Context
 	stopped             bool
 	wg                  sync.WaitGroup
 	droppedBackendCount atomic.Int64
@@ -1100,11 +1176,11 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 
 	stopCh := make(chan struct{})
 	nowFn := func() time.Time { return time.Now().UTC() }
-	alertCfg := loadObservabilityAlertConfigFromEnv()
+	var alertCfg ObservabilityAlertConfig
 	if opts.AlertConfig != nil {
 		alertCfg = *opts.AlertConfig
 	}
-	alerter := newObservabilityAlerter(alertCfg, opts.AlertHTTPClient, nowFn, stopCh)
+	alerter := newObservabilityAlerter(alertCfg, opts.AlertHTTPClient, nowFn, nil)
 
 	svc := &ObservabilityService{
 		store:              store,
@@ -1132,38 +1208,65 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 		// Pass recorder=nil to prevent recursive error recording if backendWorker itself panics.
 		observability.SafeGo(context.Background(), "observability_backend_worker", nil, svc.backendWorker)
 	}
-	if alerter.enabled() {
-		svc.wg.Add(1)
-		observability.SafeGo(context.Background(), "observability_alert_worker", nil, func() {
-			alerter.worker(&svc.wg)
-		})
-	}
+	alerter.start()
 	return svc
 }
 
-func (s *ObservabilityService) flushBackendBatch(batch []repository.RecordErrorInput, timeout time.Duration) {
+func (s *ObservabilityService) flushBackendBatch(parentCtx context.Context, batch []repository.RecordErrorInput, timeout time.Duration) {
 	if len(batch) == 0 || s.store == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if parentCtx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	if batchStore, ok := s.store.(repository.ObservabilityBatchStore); ok && len(batch) > 1 {
-		if _, err := batchStore.RecordErrorBatch(ctx, batch); err != nil {
+		results, err := batchStore.RecordErrorBatch(ctx, batch)
+		if err != nil {
 			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_backend_batch_record_failed",
 				slog.Int("batch_size", len(batch)),
 				slog.String("error", observability.RedactString(err.Error(), 256)),
 			)
+			return
+		}
+		if s.alerter != nil {
+			for i, item := range batch {
+				var res repository.RecordErrorResult
+				if i < len(results) {
+					res = results[i]
+				}
+				s.alerter.observeError(item, res)
+			}
 		}
 		return
 	}
 	for _, item := range batch {
-		if _, err := s.store.RecordError(ctx, item); err != nil {
+		res, err := s.store.RecordError(ctx, item)
+		if err != nil {
 			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_backend_record_failed",
 				slog.String("fingerprint", item.Fingerprint),
 				slog.String("error", observability.RedactString(err.Error(), 256)),
 			)
+			continue
+		}
+		if s.alerter != nil {
+			s.alerter.observeError(item, res)
 		}
 	}
+}
+
+func (s *ObservabilityService) getShutdownCtx() context.Context {
+	s.lifecycleMu.Lock()
+	ctx := s.shutdownCtx
+	s.lifecycleMu.Unlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }
 
 func (s *ObservabilityService) backendWorker() {
@@ -1183,10 +1286,14 @@ func (s *ObservabilityService) backendWorker() {
 				}
 			}
 		flushNow:
-			s.flushBackendBatch(batch, defaultObsWriteTimeout)
+			s.flushBackendBatch(context.Background(), batch, defaultObsWriteTimeout)
 		case <-s.stopCh:
-			// Drain remaining queued items best-effort in batches within a tight budget.
+			drainCtx := s.getShutdownCtx()
+			// Drain remaining queued items best-effort in batches within the shutdown context budget.
 			for {
+				if drainCtx.Err() != nil {
+					return
+				}
 				batch = batch[:0]
 				for len(batch) < defaultObsBackendBatchSize {
 					select {
@@ -1200,7 +1307,7 @@ func (s *ObservabilityService) backendWorker() {
 				if len(batch) == 0 {
 					return
 				}
-				s.flushBackendBatch(batch, time.Second)
+				s.flushBackendBatch(drainCtx, batch, time.Second)
 			}
 		}
 	}
@@ -1215,28 +1322,42 @@ func (s *ObservabilityService) DroppedBackendErrors() int64 {
 	return s.droppedBackendCount.Load()
 }
 
-// Shutdown flushes and stops the async backend error worker and any tracked cleanup loop.
+// Shutdown flushes and stops the async backend error worker, tracked cleanup loop,
+// and alert webhook worker strictly within ctx's deadline.
 func (s *ObservabilityService) Shutdown(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.lifecycleMu.Lock()
 	s.stopped = true
+	s.shutdownCtx = ctx
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
 	})
 	s.lifecycleMu.Unlock()
+
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
 		close(done)
 	}()
+
+	var firstErr error
 	select {
 	case <-done:
-		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		firstErr = ctx.Err()
 	}
+
+	if s.alerter != nil {
+		if alertErr := s.alerter.stopAndDrain(ctx); alertErr != nil && firstErr == nil {
+			firstErr = alertErr
+		}
+	}
+	return firstErr
 }
 
 func hasDigit(s string) bool {
@@ -1550,9 +1671,6 @@ func (s *ObservabilityService) RecordBackendError(ctx context.Context, rec obser
 
 	select {
 	case s.backendCh <- input:
-		if s.alerter != nil {
-			s.alerter.observeError(input)
-		}
 	default:
 		// Queue full: drop non-blockingly to protect business latency and DB connection pool,
 		// while tracking dropped count and emitting a rate-limited WARN log for self-observability.
@@ -1795,7 +1913,8 @@ func (s *ObservabilityService) IngestClientErrorsWithActor(
 	defer cancel()
 
 	if batchStore, ok := s.store.(repository.ObservabilityBatchStore); ok {
-		if _, err := batchStore.RecordErrorBatch(writeCtx, batch); err != nil {
+		results, err := batchStore.RecordErrorBatch(writeCtx, batch)
+		if err != nil {
 			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_client_ingest_batch_failed",
 				slog.String("request_id", requestID),
 				slog.Int("batch_size", len(batch)),
@@ -1805,8 +1924,12 @@ func (s *ObservabilityService) IngestClientErrorsWithActor(
 			return res, classifyObservabilityStoreError(err)
 		}
 		if s.alerter != nil && safeUserID != "" {
-			for _, item := range batch {
-				s.alerter.observeError(item)
+			for i, item := range batch {
+				var dbRes repository.RecordErrorResult
+				if i < len(results) {
+					dbRes = results[i]
+				}
+				s.alerter.observeError(item, dbRes)
 			}
 		}
 		res.Accepted += len(batch)
@@ -1815,7 +1938,8 @@ func (s *ObservabilityService) IngestClientErrorsWithActor(
 
 	var firstStoreErr error
 	for _, item := range batch {
-		if _, err := s.store.RecordError(writeCtx, item); err != nil {
+		dbRes, err := s.store.RecordError(writeCtx, item)
+		if err != nil {
 			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_client_ingest_failed",
 				slog.String("request_id", requestID),
 				slog.String("fingerprint", item.Fingerprint),
@@ -1828,7 +1952,7 @@ func (s *ObservabilityService) IngestClientErrorsWithActor(
 			continue
 		}
 		if s.alerter != nil && safeUserID != "" {
-			s.alerter.observeError(item)
+			s.alerter.observeError(item, dbRes)
 		}
 		res.Accepted++
 	}
@@ -1995,9 +2119,6 @@ func (s *ObservabilityService) UpdateErrorGroupStatus(
 	}
 	if updated == nil {
 		return nil, nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
-	}
-	if status == repository.ErrorGroupStatusResolved && s.alerter != nil && strings.EqualFold(updated.Source, "backend") {
-		s.alerter.observeGroupResolved(updated.SchoolID, updated.Fingerprint, updated.ResolvedInRelease)
 	}
 	return group, updated, nil
 }

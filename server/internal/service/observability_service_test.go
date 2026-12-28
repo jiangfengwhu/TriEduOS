@@ -40,7 +40,7 @@ func newMemObservabilityStore() *memObservabilityStore {
 	}
 }
 
-func (m *memObservabilityStore) RecordError(_ context.Context, in repository.RecordErrorInput) (string, error) {
+func (m *memObservabilityStore) RecordError(_ context.Context, in repository.RecordErrorInput) (repository.RecordErrorResult, error) {
 	if m.panicOnRecord {
 		panic("simulated store panic with sk-1234567890abcdef")
 	}
@@ -48,6 +48,8 @@ func (m *memObservabilityStore) RecordError(_ context.Context, in repository.Rec
 	defer m.mu.Unlock()
 	key := in.SchoolID + "|" + in.Fingerprint
 	g, ok := m.groups[key]
+	isNew := !ok
+	reopened := false
 	if !ok {
 		g = &repository.ObservabilityErrorGroup{
 			ID:                "egrp_" + in.SchoolID + "_" + in.Fingerprint[:8],
@@ -71,6 +73,17 @@ func (m *memObservabilityStore) RecordError(_ context.Context, in repository.Rec
 	} else {
 		g.OccurrenceCount++
 		g.LastSeenAt = repository.FormatISO(in.OccurredAt)
+		if in.ReleaseVersion != "" {
+			g.ReleaseVersion = in.ReleaseVersion
+		}
+		if g.Status == repository.ErrorGroupStatusResolved &&
+			(g.ResolvedInRelease == "" || in.ReleaseVersion == "" || in.ReleaseVersion != g.ResolvedInRelease) {
+			g.Status = repository.ErrorGroupStatusOpen
+			g.ResolvedAt = ""
+			g.ResolvedBy = ""
+			g.ResolvedInRelease = ""
+			reopened = true
+		}
 	}
 	if in.SampleEvent {
 		m.events = append(m.events, repository.ObservabilityErrorEvent{
@@ -91,7 +104,7 @@ func (m *memObservabilityStore) RecordError(_ context.Context, in repository.Rec
 			CreatedAt:      repository.FormatISO(in.OccurredAt),
 		})
 	}
-	return g.ID, nil
+	return repository.RecordErrorResult{GroupID: g.ID, IsNew: isNew, Reopened: reopened}, nil
 }
 
 func (m *memObservabilityStore) ListErrorGroups(_ context.Context, filter repository.ErrorGroupFilter) ([]repository.ObservabilityErrorGroup, int64, error) {
@@ -399,22 +412,22 @@ type batchCountingObsStore struct {
 	batchCalls  atomic.Int32
 }
 
-func (b *batchCountingObsStore) RecordError(ctx context.Context, in repository.RecordErrorInput) (string, error) {
+func (b *batchCountingObsStore) RecordError(ctx context.Context, in repository.RecordErrorInput) (repository.RecordErrorResult, error) {
 	b.singleCalls.Add(1)
 	return b.memObservabilityStore.RecordError(ctx, in)
 }
 
-func (b *batchCountingObsStore) RecordErrorBatch(ctx context.Context, inputs []repository.RecordErrorInput) ([]string, error) {
+func (b *batchCountingObsStore) RecordErrorBatch(ctx context.Context, inputs []repository.RecordErrorInput) ([]repository.RecordErrorResult, error) {
 	b.batchCalls.Add(1)
-	ids := make([]string, len(inputs))
+	results := make([]repository.RecordErrorResult, len(inputs))
 	for i, in := range inputs {
-		gid, err := b.memObservabilityStore.RecordError(ctx, in)
+		res, err := b.memObservabilityStore.RecordError(ctx, in)
 		if err != nil {
-			return ids, err
+			return results, err
 		}
-		ids[i] = gid
+		results[i] = res
 	}
-	return ids, nil
+	return results, nil
 }
 
 func TestObservabilityServiceIngestClientErrorsUsesBatchStore(t *testing.T) {
@@ -492,11 +505,11 @@ type blockingObservabilityStore struct {
 	cleanupDone  atomic.Int32
 }
 
-func (b *blockingObservabilityStore) RecordError(ctx context.Context, in repository.RecordErrorInput) (string, error) {
+func (b *blockingObservabilityStore) RecordError(ctx context.Context, in repository.RecordErrorInput) (repository.RecordErrorResult, error) {
 	select {
 	case <-b.blockCh:
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return repository.RecordErrorResult{}, ctx.Err()
 	}
 	return b.memObservabilityStore.RecordError(ctx, in)
 }
@@ -852,7 +865,7 @@ type failingBatchObsStore struct {
 	batchErr error
 }
 
-func (f *failingBatchObsStore) RecordErrorBatch(_ context.Context, _ []repository.RecordErrorInput) ([]string, error) {
+func (f *failingBatchObsStore) RecordErrorBatch(_ context.Context, _ []repository.RecordErrorInput) ([]repository.RecordErrorResult, error) {
 	return nil, f.batchErr
 }
 
@@ -914,7 +927,7 @@ func TestObservabilityServiceFailClosedTenantIsolation(t *testing.T) {
 	svc := NewObservabilityService(store, ObservabilityOptions{IPPerMinute: 100, FPPerMinute: 100})
 	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
 
-	sch1GID, err := store.RecordError(context.Background(), repository.RecordErrorInput{
+	sch1Res, err := store.RecordError(context.Background(), repository.RecordErrorInput{
 		SchoolID: "sch_1", Fingerprint: "fp_tenant_iso_1", Source: "backend", ErrorType: "DBError",
 		NormalizedMessage: "db error", Message: "db error", Route: "/api/classes",
 		ReleaseVersion: "v1.0.0", Role: "teacher", SampleEvent: true, OccurredAt: time.Now().UTC(),
@@ -922,7 +935,8 @@ func TestObservabilityServiceFailClosedTenantIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed sch_1 group: %v", err)
 	}
-	sysGID, err := store.RecordError(context.Background(), repository.RecordErrorInput{
+	sch1GID := sch1Res.GroupID
+	sysRes, err := store.RecordError(context.Background(), repository.RecordErrorInput{
 		SchoolID: "", Fingerprint: "fp_sys_iso_1", Source: "frontend", ErrorType: "LoginError",
 		NormalizedMessage: "login error", Message: "login error", Route: "/login",
 		ReleaseVersion: "v1.0.0", Role: "anonymous", SampleEvent: true, OccurredAt: time.Now().UTC(),
@@ -930,6 +944,7 @@ func TestObservabilityServiceFailClosedTenantIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed system group: %v", err)
 	}
+	sysGID := sysRes.GroupID
 
 	// Empty schoolID under school/default scope must fail-closed (return empty, never full table)
 	groups, total, err := svc.ListErrorGroups(context.Background(), repository.ErrorGroupFilter{Scope: repository.ErrorScopeSchool, SchoolID: ""})
@@ -962,6 +977,9 @@ func TestObservabilityServiceFailClosedTenantIsolation(t *testing.T) {
 }
 
 func TestObservabilityServiceWebhookAlerting(t *testing.T) {
+	restoreLoopback := ai.EnableLoopbackForTest()
+	defer restoreLoopback()
+
 	t.Run("unconfigured webhook is graceful no-op", func(t *testing.T) {
 		store := newMemObservabilityStore()
 		svc := NewObservabilityService(store, ObservabilityOptions{
@@ -1111,6 +1129,7 @@ func TestObservabilityServiceWebhookAlerting(t *testing.T) {
 			AlertConfig: &ObservabilityAlertConfig{
 				WebhookURL:  srv.URL,
 				HTTPTimeout: 1 * time.Second,
+				Environment: "test",
 			},
 			AlertHTTPClient: srv.Client(),
 		})
@@ -1131,6 +1150,9 @@ func TestObservabilityServiceWebhookAlerting(t *testing.T) {
 }
 
 func TestObservabilityAlerterFrontendIsolationAndNoCriticalEscalation(t *testing.T) {
+	restoreLoopback := ai.EnableLoopbackForTest()
+	defer restoreLoopback()
+
 	t.Run("anonymous frontend events with forged httpStatus 500 persist to store without firing webhook alerts", func(t *testing.T) {
 		var mu sync.Mutex
 		var received []ObservabilityAlertPayload
@@ -1193,7 +1215,7 @@ func TestObservabilityAlerterFrontendIsolationAndNoCriticalEscalation(t *testing
 			Role:        "anonymous",
 			HTTPStatus:  &status500,
 			OccurredAt:  time.Now().UTC(),
-		})
+		}, repository.RecordErrorResult{IsNew: true})
 
 		if err := svc.Shutdown(context.Background()); err != nil {
 			t.Fatalf("Shutdown: %v", err)
@@ -1284,6 +1306,9 @@ func TestObservabilityAlerterFrontendIsolationAndNoCriticalEscalation(t *testing
 }
 
 func TestObservabilityAlerterPriorityIsolationUnderFrontendFlood(t *testing.T) {
+	restoreLoopback := ai.EnableLoopbackForTest()
+	defer restoreLoopback()
+
 	gate := make(chan struct{})
 	firstEntered := make(chan struct{}, 1)
 
@@ -1332,7 +1357,7 @@ func TestObservabilityAlerterPriorityIsolationUnderFrontendFlood(t *testing.T) {
 		Role:        "student",
 		HTTPStatus:  &status500,
 		OccurredAt:  time.Now().UTC(),
-	})
+	}, repository.RecordErrorResult{IsNew: true})
 	<-firstEntered
 
 	// Flood far more unique frontend fingerprints than clientAlertCh capacity (32).
@@ -1346,7 +1371,7 @@ func TestObservabilityAlerterPriorityIsolationUnderFrontendFlood(t *testing.T) {
 			Role:        "student",
 			HTTPStatus:  &status500,
 			OccurredAt:  time.Now().UTC(),
-		})
+		}, repository.RecordErrorResult{IsNew: true})
 	}
 
 	// Now enqueue 10 genuine backend 5xx/panic alerts while clientAlertCh is completely saturated.
@@ -1361,7 +1386,7 @@ func TestObservabilityAlerterPriorityIsolationUnderFrontendFlood(t *testing.T) {
 			Role:        "teacher",
 			HTTPStatus:  &status500,
 			OccurredAt:  time.Now().UTC(),
-		})
+		}, repository.RecordErrorResult{IsNew: true})
 	}
 
 	// Unblock webhook and drain cleanly.
@@ -1400,6 +1425,9 @@ func TestObservabilityAlerterPriorityIsolationUnderFrontendFlood(t *testing.T) {
 }
 
 func TestObservabilityAlerterBoundedLRUEvictionAndDomainIsolation(t *testing.T) {
+	restoreLoopback := ai.EnableLoopbackForTest()
+	defer restoreLoopback()
+
 	baseNow := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	stopCh := make(chan struct{})
 	alerter := newObservabilityAlerter(ObservabilityAlertConfig{
@@ -1407,12 +1435,11 @@ func TestObservabilityAlerterBoundedLRUEvictionAndDomainIsolation(t *testing.T) 
 		Cooldown:             15 * time.Minute,
 		ClientErrorWindow:    5 * time.Minute,
 		ClientErrorThreshold: 1,
+		Environment:          "test",
 	}, nil, func() time.Time { return baseNow }, stopCh)
 
 	// Shrink backend caches to small capacity to verify strict single-oldest LRU eviction (no clear()).
 	alerter.backendCooldowns = newBoundedLRU[time.Time](3)
-	alerter.backendSeenGroups = newBoundedLRU[struct{}](3)
-	alerter.backendResolvedGroups = newBoundedLRU[string](3)
 	alerter.clientCooldowns = newBoundedLRU[time.Time](3)
 	alerter.clientErrWindows = newBoundedLRU[[]time.Time](3)
 
@@ -1448,9 +1475,8 @@ func TestObservabilityAlerterBoundedLRUEvictionAndDomainIsolation(t *testing.T) 
 	}
 	alerter.mu.Unlock()
 
-	// 2. High-cardinality frontend errors must never evict backend cooldown/seen/resolved entries.
+	// 2. High-cardinality frontend errors must never evict backend cooldown entries.
 	status500 := 500
-	alerter.observeGroupResolved("sch_1", "fp_be_resolved", "rel_1")
 	alerter.observeError(repository.RecordErrorInput{
 		SchoolID:    "sch_1",
 		Fingerprint: "fp_be_keep",
@@ -1458,7 +1484,7 @@ func TestObservabilityAlerterBoundedLRUEvictionAndDomainIsolation(t *testing.T) 
 		ErrorType:   "DBError",
 		Message:     "backend error",
 		HTTPStatus:  &status500,
-	})
+	}, repository.RecordErrorResult{IsNew: true})
 	// Drain initial backend alert
 	<-alerter.backendAlertCh
 
@@ -1472,10 +1498,10 @@ func TestObservabilityAlerterBoundedLRUEvictionAndDomainIsolation(t *testing.T) 
 			Message:     "noise",
 			Role:        "student",
 			HTTPStatus:  &status500,
-		})
+		}, repository.RecordErrorResult{IsNew: true})
 	}
 
-	// Re-observing fp_be_keep must still be deduplicated (neither seen nor cooldown was evicted by frontend flood).
+	// Re-observing fp_be_keep (even with IsNew=true) must still be deduplicated by backendCooldowns.
 	alerter.observeError(repository.RecordErrorInput{
 		SchoolID:    "sch_1",
 		Fingerprint: "fp_be_keep",
@@ -1483,18 +1509,11 @@ func TestObservabilityAlerterBoundedLRUEvictionAndDomainIsolation(t *testing.T) 
 		ErrorType:   "DBError",
 		Message:     "backend error",
 		HTTPStatus:  &status500,
-	})
+	}, repository.RecordErrorResult{IsNew: true})
 	select {
 	case unexpected := <-alerter.backendAlertCh:
-		t.Fatalf("expected backend cooldown/seen state preserved across frontend flood, got alert: %+v", unexpected)
+		t.Fatalf("expected backend cooldown preserved across frontend flood, got alert: %+v", unexpected)
 	default:
-	}
-
-	alerter.mu.Lock()
-	_, resolvedStillPresent := alerter.backendResolvedGroups.peek("sch_1|fp_be_resolved")
-	alerter.mu.Unlock()
-	if !resolvedStillPresent {
-		t.Fatal("expected backendResolvedGroups entry preserved across frontend flood")
 	}
 }
 
@@ -1546,6 +1565,278 @@ func TestObservabilityServiceAnonymousAndSessionEventQuotaRateLimiting(t *testin
 	// Distinct authenticated user usr_2 behind the same NAT IP is unaffected
 	if res, err := svc.IngestClientErrorsWithActor(context.Background(), natIP, "usr_2", "teacher", "sch_1", "req-u2-1", bigAnon); err != nil || res.Accepted != 5 {
 		t.Fatalf("expected distinct authenticated usr_2 unaffected behind same NAT IP, got res=%+v err=%v", res, err)
+	}
+}
+
+func TestObservabilityAlerterWebhookSSRFAndRedirectBlocking(t *testing.T) {
+	t.Run("rejects unsafe webhook URLs at initialization and send", func(t *testing.T) {
+		cases := []struct {
+			name string
+			url  string
+			env  string
+		}{
+			{name: "http in production", url: "http://alerts.example.com/hook", env: "production"},
+			{name: "loopback in production", url: "https://127.0.0.1/hook", env: "production"},
+			{name: "loopback without test opt-in", url: "http://127.0.0.1:8080/hook", env: "development"},
+			{name: "private RFC1918 IP", url: "https://10.0.0.1/hook", env: "development"},
+			{name: "cloud metadata IP", url: "http://169.254.169.254/latest/meta-data", env: "development"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				alerter := newObservabilityAlerter(ObservabilityAlertConfig{
+					WebhookURL:  tc.url,
+					Environment: tc.env,
+				}, nil, nil, nil)
+				if alerter.enabled() {
+					t.Fatalf("expected webhook %q (env=%s) to be rejected at init", tc.url, tc.env)
+				}
+				// Even if cfg.WebhookURL were mutated directly, send() must re-validate and refuse.
+				alerter.cfg.WebhookURL = tc.url
+				alerter.send(context.Background(), ObservabilityAlertPayload{
+					AlertType: "new_error_group",
+					Severity:  "critical",
+					Summary:   "ssrf probe",
+				})
+			})
+		}
+	})
+
+	t.Run("blocks 302 redirect and never leaks HMAC signature to redirect target", func(t *testing.T) {
+		restoreLoopback := ai.EnableLoopbackForTest()
+		defer restoreLoopback()
+
+		var redirectTargetHits atomic.Int32
+		var leakedSignature atomic.Bool
+		targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			redirectTargetHits.Add(1)
+			if r.Header.Get("X-TriEduOS-Signature") != "" {
+				leakedSignature.Store(true)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer targetSrv.Close()
+
+		var webhookHits atomic.Int32
+		redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			webhookHits.Add(1)
+			http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusFound)
+		}))
+		defer redirectSrv.Close()
+
+		store := newMemObservabilityStore()
+		svc := NewObservabilityService(store, ObservabilityOptions{
+			AlertConfig: &ObservabilityAlertConfig{
+				WebhookURL:           redirectSrv.URL,
+				WebhookSecret:        "top-secret-hmac-key",
+				Cooldown:             time.Minute,
+				ServerErrorWindow:    time.Minute,
+				ServerErrorThreshold: 50,
+				HTTPTimeout:          3 * time.Second,
+				Environment:          "test",
+			},
+			AlertHTTPClient: redirectSrv.Client(),
+		})
+
+		svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+			SchoolID:   "sch_1",
+			ErrorType:  "RecoveredPanic",
+			Message:    "panic triggering webhook",
+			HTTPStatus: 500,
+		})
+		if err := svc.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		if webhookHits.Load() == 0 {
+			t.Fatalf("expected initial webhook server to be hit")
+		}
+		if redirectTargetHits.Load() != 0 {
+			t.Fatalf("expected 302 redirect target to NEVER be requested, got %d hits", redirectTargetHits.Load())
+		}
+		if leakedSignature.Load() {
+			t.Fatalf("X-TriEduOS-Signature must never leak to redirect target")
+		}
+	})
+}
+
+func TestObservabilityServiceDBAnchoredRestartAndReopenAlerts(t *testing.T) {
+	restoreLoopback := ai.EnableLoopbackForTest()
+	defer restoreLoopback()
+
+	var mu sync.Mutex
+	var received []ObservabilityAlertPayload
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var p ObservabilityAlertPayload
+		_ = json.Unmarshal(body, &p)
+		mu.Lock()
+		received = append(received, p)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	sharedStore := newMemObservabilityStore()
+	newSvc := func() *ObservabilityService {
+		return NewObservabilityService(sharedStore, ObservabilityOptions{
+			AlertConfig: &ObservabilityAlertConfig{
+				WebhookURL:           srv.URL,
+				Cooldown:             15 * time.Minute,
+				ServerErrorWindow:    5 * time.Minute,
+				ServerErrorThreshold: 50,
+				HTTPTimeout:          3 * time.Second,
+				Environment:          "test",
+			},
+			AlertHTTPClient: srv.Client(),
+		})
+	}
+
+	// Instance 1: first occurrence creates group (DB IsNew=true) -> triggers new_error_group.
+	svc1 := newSvc()
+	svc1.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+		SchoolID:       "sch_restart",
+		ErrorType:      "DatabaseError",
+		Message:        "connection reset",
+		Route:          "/api/lessons",
+		ReleaseVersion: "rel_1",
+		HTTPStatus:     500,
+	})
+	if err := svc1.Shutdown(context.Background()); err != nil {
+		t.Fatalf("svc1 Shutdown: %v", err)
+	}
+
+	mu.Lock()
+	if len(received) != 1 || received[0].AlertType != "new_error_group" {
+		t.Fatalf("expected 1 new_error_group from svc1, got %+v", received)
+	}
+	received = nil
+	mu.Unlock()
+
+	// Instance 2 (simulating process restart with empty memory):
+	// Same open error group occurs again -> DB returns IsNew=false, Reopened=false -> NO alert storm!
+	svc2 := newSvc()
+	svc2.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+		SchoolID:       "sch_restart",
+		ErrorType:      "DatabaseError",
+		Message:        "connection reset",
+		Route:          "/api/lessons",
+		ReleaseVersion: "rel_1",
+		HTTPStatus:     500,
+	})
+	if err := svc2.Shutdown(context.Background()); err != nil {
+		t.Fatalf("svc2 Shutdown: %v", err)
+	}
+
+	mu.Lock()
+	if len(received) != 0 {
+		t.Fatalf("expected 0 alerts after restart for existing open group, got %+v", received)
+	}
+	mu.Unlock()
+
+	// Resolve the group in DB, then start Instance 3 (another restart) and trigger error in rel_2 ->
+	// DB returns Reopened=true -> triggers reopened_error_group without relying on in-memory cache!
+	sharedStore.mu.Lock()
+	var groupID string
+	for _, g := range sharedStore.groups {
+		groupID = g.ID
+	}
+	sharedStore.mu.Unlock()
+	if groupID == "" {
+		t.Fatal("expected group to exist in sharedStore")
+	}
+
+	svc3 := newSvc()
+	if _, _, err := svc3.UpdateErrorGroupStatus(context.Background(), "sch_restart", true, groupID, "resolved", "admin_1", "rel_1"); err != nil {
+		t.Fatalf("UpdateErrorGroupStatus: %v", err)
+	}
+	svc3.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+		SchoolID:       "sch_restart",
+		ErrorType:      "DatabaseError",
+		Message:        "connection reset",
+		Route:          "/api/lessons",
+		ReleaseVersion: "rel_2",
+		HTTPStatus:     500,
+	})
+	if err := svc3.Shutdown(context.Background()); err != nil {
+		t.Fatalf("svc3 Shutdown: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 1 || received[0].AlertType != "reopened_error_group" {
+		t.Fatalf("expected 1 reopened_error_group from svc3 after DB reopen, got %+v", received)
+	}
+}
+
+func TestObservabilityServiceShutdownBoundedTimeoutNoGoroutineLeak(t *testing.T) {
+	restoreLoopback := ai.EnableLoopbackForTest()
+	defer restoreLoopback()
+
+	reqStarted := make(chan struct{}, 1)
+	reqCanceled := make(chan struct{}, 1)
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case reqStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			select {
+			case reqCanceled <- struct{}{}:
+			default:
+			}
+		case <-time.After(5 * time.Second):
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowSrv.Close()
+
+	store := newMemObservabilityStore()
+	svc := NewObservabilityService(store, ObservabilityOptions{
+		AlertConfig: &ObservabilityAlertConfig{
+			WebhookURL:           slowSrv.URL,
+			Cooldown:             time.Minute,
+			ServerErrorWindow:    time.Minute,
+			ServerErrorThreshold: 50,
+			HTTPTimeout:          5 * time.Second,
+			Environment:          "test",
+		},
+		AlertHTTPClient: slowSrv.Client(),
+	})
+
+	svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+		SchoolID:   "sch_slow",
+		ErrorType:  "RecoveredPanic",
+		Message:    "slow webhook test",
+		HTTPStatus: 500,
+	})
+
+	// Wait until the slow webhook request is in-flight.
+	select {
+	case <-reqStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow webhook request to start")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := svc.Shutdown(shutdownCtx)
+	elapsed := time.Since(start)
+
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected nil or context.DeadlineExceeded, got %v", err)
+	}
+	if elapsed > 800*time.Millisecond {
+		t.Fatalf("Shutdown did not respect context timeout: elapsed=%v", elapsed)
+	}
+
+	// Verify the in-flight HTTP request was canceled so the alerter worker goroutine exits cleanly.
+	select {
+	case <-reqCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("expected in-flight webhook request context to be canceled on shutdown timeout")
 	}
 }
 
