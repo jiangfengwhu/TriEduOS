@@ -21,6 +21,7 @@ function Stamp({
   tilt,
   ghost,
   dashed,
+  grain,
   seed,
   label,
   className,
@@ -39,6 +40,7 @@ function Stamp({
   tilt?: number
   ghost?: boolean
   dashed?: boolean
+  grain?: boolean
   seed?: string | number
   label?: string
 }) {
@@ -57,6 +59,7 @@ function Stamp({
     tilt: tilt ?? p?.tilt,
     ghost: ghost ?? p?.ghost,
     dashed: dashed ?? p?.dashed,
+    grain,
     stars: p?.stars,
     wear: p?.wear,
     seed: seed ?? name ?? t,

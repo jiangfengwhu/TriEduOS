@@ -983,13 +983,13 @@ export function CustomTextbookWizardDialog({
               <Paper
                 stock="slip"
                 seed="custom-tb-scanned-panel"
-                className="space-y-3 border-amber-400/70 p-3.5 text-xs"
+                className="space-y-3 border-amber-400/70 p-3.5 text-xs dark:border-amber-500/55"
                 data-testid="custom-tb-scanned-panel"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="space-y-1">
                     <p className="flex items-center gap-1.5 font-bold text-ink">
-                      <ScanText className="size-4 text-amber-700" />
+                      <ScanText className="size-4 text-orange-text" />
                       <span>已进入扫描版 / 无目录 PDF 识别模式</span>
                     </p>
                     <p className="text-ink-muted">
@@ -1138,7 +1138,7 @@ export function CustomTextbookWizardDialog({
                     )}
                   </div>
                   {selectedRangePages > 20 ? (
-                    <p className="text-amber-800">
+                    <p className="text-orange-text">
                       配额提示：本次选定 {selectedRangePages} 页将逐页调用学校视觉模型（并发上限 2），建议按教学单元分批识别并可随时取消。
                     </p>
                   ) : null}

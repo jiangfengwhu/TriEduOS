@@ -14,7 +14,8 @@ const alertVariants = cva(
     variants: {
       variant: {
         default: "text-card-foreground",
-        destructive: "text-destructive *:data-[slot=alert-description]:text-destructive [&>svg:not(.absolute)]:text-current",
+        destructive:
+          "text-destructive *:data-[slot=alert-description]:text-destructive [&>svg:not(.absolute)]:text-destructive [&_button[data-slot=button][data-variant=outline]]:text-ink [&_button[data-slot=button][data-variant=ghost]]:text-ink [&_button[data-slot=button][data-variant=secondary]]:text-secondary-foreground",
         info: "text-card-foreground [&>svg:not(.absolute)]:text-ink-you",
         success: "text-card-foreground [&>svg:not(.absolute)]:text-green",
         warning: "text-card-foreground",

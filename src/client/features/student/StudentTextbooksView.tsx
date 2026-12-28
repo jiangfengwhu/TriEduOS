@@ -127,10 +127,14 @@ const ANNOTATION_COLOR_MAP: Record<AnnotationColor, "yellow" | "green" | "blue" 
 };
 
 const HIGHLIGHT_MARK_CLASS_MAP: Record<"yellow" | "green" | "blue" | "pink", string> = {
-  yellow: "bg-amber-200/80 text-ink hover:bg-amber-300/85 ring-amber-400/70",
-  green: "bg-emerald-200/75 text-ink hover:bg-emerald-300/85 ring-emerald-400/70",
-  blue: "bg-sky-200/75 text-ink hover:bg-sky-300/85 ring-sky-400/70",
-  pink: "bg-rose-200/75 text-ink hover:bg-rose-300/85 ring-rose-400/70",
+  yellow:
+    "bg-amber-200/80 text-ink hover:bg-amber-300/85 ring-amber-400/70 dark:bg-amber-900/65 dark:hover:bg-amber-800/75 dark:ring-amber-500/60",
+  green:
+    "bg-emerald-200/75 text-ink hover:bg-emerald-300/85 ring-emerald-400/70 dark:bg-emerald-900/60 dark:hover:bg-emerald-800/70 dark:ring-emerald-500/60",
+  blue:
+    "bg-sky-200/75 text-ink hover:bg-sky-300/85 ring-sky-400/70 dark:bg-sky-900/60 dark:hover:bg-sky-800/70 dark:ring-sky-500/60",
+  pink:
+    "bg-rose-200/75 text-ink hover:bg-rose-300/85 ring-rose-400/70 dark:bg-rose-900/60 dark:hover:bg-rose-800/70 dark:ring-rose-500/60",
 };
 
 function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {

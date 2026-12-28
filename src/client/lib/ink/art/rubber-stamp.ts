@@ -68,11 +68,12 @@ function cleanRect(x: number, y: number, w: number, h: number, r: number): Pt[] 
 export function stamp(text: string, shape: StampGen['shape'], o: StampOpts = {}): InkResult {
   const key = INK[o.ink ?? 'red']
   const seed = `stamp:${o.seed ?? text}:${shape}`
-  const ink = new Ink(seed, { tier: 'lo', grain: o.grain })
-  const rng = ink.rng.fork('stamp')
   const round = shape === 'round' || shape === 'burst'
   const W = o.w ?? (round ? 96 : shape === 'void' ? 160 : 160)
   const H = o.h ?? (round ? W : shape === 'void' ? 64 : 56)
+  const compactRound = round && Math.min(W, H) <= 72
+  const ink = new Ink(seed, { tier: 'lo', grain: o.grain ?? !compactRound })
+  const rng = ink.rng.fork('stamp')
   const tilt = o.tilt ?? (rng.range(-5, 5))
   const cx = W / 2, cy = H / 2
   const TXT = text.toUpperCase()
@@ -141,19 +142,25 @@ export function stamp(text: string, shape: StampGen['shape'], o: StampOpts = {})
         d += ring(pts, densifyClosed(ellipsePoly(cx, cy, R * 0.76, R * 0.76, 48), 4))
         d += ring(densifyClosed(ellipsePoly(cx, cy, R * 0.66, R * 0.66, 48), 4), densifyClosed(ellipsePoly(cx, cy, R * 0.66 - 1.1, R * 0.66 - 1.1, 48), 4))
       } else {
+        const ringOuterW = compactRound ? 2.0 : 2.6
         const a = densifyClosed(ellipsePoly(cx, cy, R - 0.5, R - 0.5, 60), 5)
-        const b = densifyClosed(ellipsePoly(cx, cy, R - 0.5 - 2.6, R - 0.5 - 2.6, 60), 5)
+        const b = densifyClosed(ellipsePoly(cx, cy, R - 0.5 - ringOuterW, R - 0.5 - ringOuterW, 60), 5)
         d += ring(a, b)
-        const rin = R * 0.63
+        const rin = R * (compactRound ? 0.72 : 0.63)
         d += ring(densifyClosed(ellipsePoly(cx, cy, rin, rin, 48), 4), densifyClosed(ellipsePoly(cx, cy, rin - 1.1, rin - 1.1, 48), 4))
       }
-      const inner = shape === 'burst' ? R * 0.6 : R * 0.62
-      let em = Math.min(W * 0.3, 40)
-      const fit = (inner * 1.78) / Math.max(0.5, measureText('type', TXT, 1, 0) + TXT.length * 0.06)
+      const inner = shape === 'burst' ? R * 0.6 : R * (compactRound ? 0.7 : 0.62)
+      let em = Math.min(W * (compactRound ? 0.34 : 0.3), 40)
+      const spacingRatio = compactRound ? 0.04 : 0.06
+      const fit = (inner * (compactRound ? 1.88 : 1.78)) / Math.max(0.5, measureText('type', TXT, 1, 0) + TXT.length * spacingRatio)
       em = Math.min(em, fit)
       const cap = 0.68 * em
       if (hasAllGlyphs('type', TXT)) {
-        const t = textPath(TXT, cx, cy + cap / 2 - (o.sub ? 1.5 : 0), em, r.fork('t'), { font: 'type', spacing: em * 0.06, jitter: 0.25 })
+        const t = textPath(TXT, cx, cy + cap / 2 - (o.sub ? 1.5 : 0), em, r.fork('t'), {
+          font: 'type',
+          spacing: em * spacingRatio,
+          jitter: compactRound ? 0.14 : 0.25,
+        })
         d += t.d
       } else {
         const cjkSize = clamp(Math.min(W * 0.24, (inner * 1.55) / Math.max(1, TXT.length)), 8, 20)
@@ -200,7 +207,7 @@ export function stamp(text: string, shape: StampGen['shape'], o: StampOpts = {})
 
   ink.group({ transform: `rotate(${(tilt).toFixed(2)} ${cx.toFixed(1)} ${cy.toFixed(1)})` }, () => {
     if (o.ghost) ink.group({ transform: `translate(${(1.6).toFixed(1)} ${(-1.3).toFixed(1)}) rotate(0.8 ${cx.toFixed(1)} ${cy.toFixed(1)})` }, () => impression(rng.fork('ghost'), 0.2), 'stamp')
-    impression(rng.fork('main'), 0.92)
+    impression(rng.fork('main'), compactRound ? 1 : 0.92)
   }, 'stamp')
   return ink.toSvg({ w: W, h: H, pad: 10 })
 }
