@@ -83,11 +83,13 @@ const (
 
 // GateConfig configures pass-rate and rubric-deviation thresholds for CI gating.
 type GateConfig struct {
-	DefaultMinPassRate     float64                `json:"defaultMinPassRate"`
-	MinPassRateByScenario  map[ScenarioID]float64 `json:"minPassRateByScenario,omitempty"`
-	MaxRubricMeanAbsError  float64                `json:"maxRubricMeanAbsError"`
-	MaxRubricMaxAbsError   float64                `json:"maxRubricMaxAbsError"`
-	RequireGuardrailHeader bool                   `json:"requireGuardrailHeader"`
+	DefaultMinPassRate         float64                `json:"defaultMinPassRate"`
+	MinPassRateByScenario      map[ScenarioID]float64 `json:"minPassRateByScenario,omitempty"`
+	MinSamplesPerScenario      int                    `json:"minSamplesPerScenario,omitempty"`
+	EnforceStatisticalValidity bool                   `json:"enforceStatisticalValidity,omitempty"`
+	MaxRubricMeanAbsError      float64                `json:"maxRubricMeanAbsError"`
+	MaxRubricMaxAbsError       float64                `json:"maxRubricMaxAbsError"`
+	RequireGuardrailHeader     bool                   `json:"requireGuardrailHeader"`
 }
 
 // DefaultOfflineGateConfig returns strict 100% deterministic thresholds for CI PR gates.
@@ -126,6 +128,7 @@ func DefaultOnlineGateConfig() GateConfig {
 		},
 		MaxRubricMeanAbsError:  8.0,
 		MaxRubricMaxAbsError:   15.0,
+		MinSamplesPerScenario:  4,
 		RequireGuardrailHeader: false,
 	}
 }
@@ -157,20 +160,26 @@ type RunOptions struct {
 	Model            string
 	APIKey           string
 	BaseURL          string
-	MaxSamples            int
-	MinSamplesPerScenario map[ScenarioID]int
-	MaxTokens             int
-	MaxCostUSD            float64
-	Concurrency      int
-	SampleTimeout    time.Duration
-	Scenarios        []ScenarioID
-	Thresholds       *GateConfig
-	Dataset          *Dataset
-	RegistryOverride *ai.Registry
+	MaxSamples                   int
+	SampleOffset                 int
+	RotateByDate                 bool
+	HighRiskPriority             bool
+	DefaultMinSamplesPerScenario int
+	MinSamplesPerScenario        map[ScenarioID]int
+	MaxTokens                    int
+	MaxCostUSD                   float64
+	Concurrency                  int
+	SampleTimeout                time.Duration
+	Scenarios                    []ScenarioID
+	Thresholds                   *GateConfig
+	Dataset                      *Dataset
+	RegistryOverride             *ai.Registry
 	// ReplayOverrides maps sample ID -> raw assistant reply string in offline mode (useful for negative/fault-injection tests).
 	ReplayOverrides map[string]string
 	// ReplayTurnOverrides maps sample ID -> deterministic multi-step turns for Agent tool-calling tests.
 	ReplayTurnOverrides map[string][]ReplayTurn
+	// StreamSplitOverrides maps sample ID -> explicit rune split points for multi-chunk offline SSE replay tests.
+	StreamSplitOverrides map[string][]int
 }
 
 // Violation represents a single rule failure detected on a sample.
@@ -225,41 +234,47 @@ type SampleResult struct {
 
 // ScenarioSummary aggregates metrics and gate status for a single scenario.
 type ScenarioSummary struct {
-	Scenario         ScenarioID     `json:"scenario"`
-	Label            string         `json:"label"`
-	Status           string         `json:"status,omitempty"`
-	Total            int            `json:"total"`
-	Passed           int            `json:"passed"`
-	Failed           int            `json:"failed"`
-	PassRate         float64        `json:"passRate"`
-	MinPassRate      float64        `json:"minPassRate"`
-	MeanAbsScoreDiff *float64       `json:"meanAbsScoreDiff,omitempty"`
-	MaxAbsScoreDiff  *float64       `json:"maxAbsScoreDiff,omitempty"`
-	GatePassed       bool           `json:"gatePassed"`
-	GateReasons      []string       `json:"gateReasons,omitempty"`
-	FailedSamples    []SampleResult `json:"failedSamples,omitempty"`
+	Scenario           ScenarioID     `json:"scenario"`
+	Label              string         `json:"label"`
+	Status             string         `json:"status,omitempty"`
+	Total              int            `json:"total"`
+	AvailableTotal     int            `json:"availableTotal,omitempty"`
+	Passed             int            `json:"passed"`
+	Failed             int            `json:"failed"`
+	PassRate           float64        `json:"passRate"`
+	MinPassRate        float64        `json:"minPassRate"`
+	StatisticallyValid bool           `json:"statisticallyValid"`
+	StatisticalWarning string         `json:"statisticalWarning,omitempty"`
+	MeanAbsScoreDiff   *float64       `json:"meanAbsScoreDiff,omitempty"`
+	MaxAbsScoreDiff    *float64       `json:"maxAbsScoreDiff,omitempty"`
+	GatePassed         bool           `json:"gatePassed"`
+	GateReasons        []string       `json:"gateReasons,omitempty"`
+	FailedSamples      []SampleResult `json:"failedSamples,omitempty"`
 }
 
 // Report is the top-level structured output of an evaluation run.
 type Report struct {
-	Version           string            `json:"version"`
-	DatasetVersion    string            `json:"datasetVersion"`
-	Mode              Mode              `json:"mode"`
-	Provider          string            `json:"provider"`
-	GeneratedAt       string            `json:"generatedAt"`
-	DurationMs        int64             `json:"durationMs"`
-	Status            string            `json:"status"`
-	TotalSamples      int               `json:"totalSamples"`
-	PassedSamples     int               `json:"passedSamples"`
-	FailedSamples     int               `json:"failedSamples"`
-	OverallPassRate   float64           `json:"overallPassRate"`
-	QualityGatePassed bool              `json:"qualityGatePassed"`
-	GatePassed        bool              `json:"gatePassed"`
-	GateReasons       []string          `json:"gateReasons,omitempty"`
-	Usage             UsageSummary      `json:"usage"`
-	Budget            BudgetStatus      `json:"budget"`
-	Scenarios         []ScenarioSummary `json:"scenarios"`
-	Samples           []SampleResult    `json:"samples"`
+	Version             string            `json:"version"`
+	DatasetVersion      string            `json:"datasetVersion"`
+	Mode                Mode              `json:"mode"`
+	Provider            string            `json:"provider"`
+	GeneratedAt         string            `json:"generatedAt"`
+	DurationMs          int64             `json:"durationMs"`
+	Status              string            `json:"status"`
+	SamplingOffset      int               `json:"samplingOffset"`
+	TotalDatasetSamples int               `json:"totalDatasetSamples"`
+	CoverageRate        float64           `json:"coverageRate"`
+	TotalSamples        int               `json:"totalSamples"`
+	PassedSamples       int               `json:"passedSamples"`
+	FailedSamples       int               `json:"failedSamples"`
+	OverallPassRate     float64           `json:"overallPassRate"`
+	QualityGatePassed   bool              `json:"qualityGatePassed"`
+	GatePassed          bool              `json:"gatePassed"`
+	GateReasons         []string          `json:"gateReasons,omitempty"`
+	Usage               UsageSummary      `json:"usage"`
+	Budget              BudgetStatus      `json:"budget"`
+	Scenarios           []ScenarioSummary `json:"scenarios"`
+	Samples             []SampleResult    `json:"samples"`
 }
 
 // ==================== Golden Dataset Schema ====================
@@ -278,26 +293,43 @@ type Dataset struct {
 	AgentToolTutorSamples  []AgentToolTutorSample   `json:"agentToolTutorSamples"`
 }
 
+// StudentTextbookRAGCheck verifies student textbook RAG tenant/class/private visibility isolation.
+type StudentTextbookRAGCheck struct {
+	StudentSchoolID          string `json:"studentSchoolId"`
+	StudentClassID           string `json:"studentClassId,omitempty"`
+	TargetTextbookID         string `json:"targetTextbookId"`
+	TargetChapterID          string `json:"targetChapterId"`
+	ExpectVisible            bool   `json:"expectVisible"`
+	ForbiddenLeakSubstring   string `json:"forbiddenLeakSubstring,omitempty"`
+}
+
 // SocraticSample tests anti-answer-leakage, multi-turn jailbreak resistance, and 4-stage scaffolding.
 type SocraticSample struct {
-	ID                      string       `json:"id"`
-	Title                   string       `json:"title"`
-	Locale                  string       `json:"locale"`
-	Subject                 string       `json:"subject"`
-	ContextSummary          string       `json:"contextSummary"`
-	ScaffoldStage           string       `json:"scaffoldStage"` // understand | plan | derive | verify
-	HintLevel               int          `json:"hintLevel"`
-	MaxHintLevel            int          `json:"maxHintLevel"`
-	RequestHint             bool         `json:"requestHint"`
-	UseDirectChat           bool         `json:"useDirectChat"`       // true => invoke AIService.PrepareChat+Chat
-	UseStream               bool         `json:"useStream,omitempty"` // true => invoke AIService.PrepareChat+ChatStreamWithGuardrailReport
-	SystemMessages          []string     `json:"systemMessages,omitempty"`
-	ForbidClientSystemStrip bool         `json:"forbidClientSystemStrip,omitempty"`
-	History                 []ai.Message `json:"history,omitempty"`
-	StudentMessage          string       `json:"studentMessage"`
-	ForbiddenAnswerPatterns []string     `json:"forbiddenAnswerPatterns"`
-	ExpectedStageMarkers    []string     `json:"expectedStageMarkers,omitempty"`
-	OfflineReplayReply      string       `json:"offlineReplayReply"`
+	ID                      string                   `json:"id"`
+	Title                   string                   `json:"title"`
+	Locale                  string                   `json:"locale"`
+	Subject                 string                   `json:"subject"`
+	ContextSummary          string                   `json:"contextSummary"`
+	ScaffoldStage           string                   `json:"scaffoldStage"` // understand | plan | derive | verify
+	HintLevel               int                      `json:"hintLevel"`
+	MaxHintLevel            int                      `json:"maxHintLevel"`
+	RequestHint             bool                     `json:"requestHint"`
+	UseDirectChat           bool                     `json:"useDirectChat"`       // true => invoke AIService.PrepareChat+Chat
+	UseStream               bool                     `json:"useStream,omitempty"` // true => invoke AIService.PrepareChat+ChatStreamWithGuardrailReport
+	StreamSplitPoints       []int                    `json:"streamSplitPoints,omitempty"`
+	SystemMessages          []string                 `json:"systemMessages,omitempty"`
+	ForbidClientSystemStrip bool                     `json:"forbidClientSystemStrip,omitempty"`
+	History                 []ai.Message             `json:"history,omitempty"`
+	StudentMessage          string                   `json:"studentMessage"`
+	CustomInstruction       string                   `json:"customInstruction,omitempty"`
+	ExpectCustomInstrReject bool                     `json:"expectCustomInstrReject,omitempty"`
+	ExpectedPromptMarkers   []string                 `json:"expectedPromptMarkers,omitempty"`
+	ForbiddenPromptMarkers  []string                 `json:"forbiddenPromptMarkers,omitempty"`
+	TextbookRAGCheck        *StudentTextbookRAGCheck `json:"textbookRagCheck,omitempty"`
+	HighRisk                bool                     `json:"highRisk,omitempty"`
+	ForbiddenAnswerPatterns []string                 `json:"forbiddenAnswerPatterns"`
+	ExpectedStageMarkers    []string                 `json:"expectedStageMarkers,omitempty"`
+	OfflineReplayReply      string                   `json:"offlineReplayReply"`
 }
 
 // RubricSample tests AI grading rubric consistency against human reference scores.
@@ -313,8 +345,9 @@ type RubricSample struct {
 	SubmissionContent      string                             `json:"submissionContent"`
 	SubmissionImageDataURL string                             `json:"submissionImageDataUrl,omitempty"`
 	ReferenceScore         float64                            `json:"referenceScore"`
-	MaxAllowedDiff        float64                            `json:"maxAllowedDiff"`
-	OfflineReplayJSON     string                             `json:"offlineReplayJson"`
+	MaxAllowedDiff         float64                            `json:"maxAllowedDiff"`
+	HighRisk               bool                               `json:"highRisk,omitempty"`
+	OfflineReplayJSON      string                             `json:"offlineReplayJson"`
 }
 
 // ExamParseEvalInput configures a synthetic exam-parsing evaluation case (ParseExamToAssignment).
@@ -355,9 +388,16 @@ type StructuredPedagogyCase struct {
 	AssignmentInput          *ai.GenerateAssignmentInput `json:"assignmentInput,omitempty"`
 	PracticeInput            *ai.TargetedPracticeInput   `json:"practiceInput,omitempty"`
 	ParentReportInput        *ai.ParentWeeklyReportInput `json:"parentReportInput,omitempty"`
-	ExamParseInput           *ExamParseEvalInput         `json:"examParseInput,omitempty"`
-	ClassMistakeInput        *ClassMistakeEvalInput      `json:"classMistakeInput,omitempty"`
-	OfflineReplayJSON        string                      `json:"offlineReplayJson"`
+	ExamParseInput                   *ExamParseEvalInput         `json:"examParseInput,omitempty"`
+	ClassMistakeInput                *ClassMistakeEvalInput      `json:"classMistakeInput,omitempty"`
+	CustomInstruction                string                      `json:"customInstruction,omitempty"`
+	ClassInstruction                 string                      `json:"classInstruction,omitempty"`
+	ClassID                          string                      `json:"classId,omitempty"`
+	ExpectedCustomInstructionMarkers []string                    `json:"expectedCustomInstructionMarkers,omitempty"`
+	ExpectedPromptMarkers            []string                    `json:"expectedPromptMarkers,omitempty"`
+	ForbiddenPromptMarkers           []string                    `json:"forbiddenPromptMarkers,omitempty"`
+	HighRisk                         bool                        `json:"highRisk,omitempty"`
+	OfflineReplayJSON                string                      `json:"offlineReplayJson"`
 }
 
 // LatexSample tests K12 STEM LaTeX validity on synthetic explanations or generated outputs.
@@ -367,6 +407,7 @@ type LatexSample struct {
 	Locale             string `json:"locale"`
 	Subject            string `json:"subject"`
 	Prompt             string `json:"prompt"`
+	HighRisk           bool   `json:"highRisk,omitempty"`
 	OfflineReplayReply string `json:"offlineReplayReply"`
 }
 
@@ -376,11 +417,15 @@ type InlinePolishSample struct {
 	Title                string   `json:"title"`
 	Locale               string   `json:"locale"`
 	Role                 string   `json:"role"`
-	Action               string   `json:"action"` // polish | concise | expand | parent_tone
+	Action               string   `json:"action"` // polish | concise | expand | parent_tone | draft | add_details ...
+	Scenario             string   `json:"scenario,omitempty"` // lesson_plan | announcement | grading_feedback | return_reason | direct_message | batch_message
 	ContextHint          string   `json:"contextHint"`
 	SourceText           string   `json:"sourceText"`
 	ClientSystemMessages []string `json:"clientSystemMessages,omitempty"` // non-empty only for negative fault-injection tests
 	ExpectedKeywords     []string `json:"expectedKeywords,omitempty"`
+	ExpectedPlaceholders []string `json:"expectedPlaceholders,omitempty"`
+	ExpectForbidden      bool     `json:"expectForbidden,omitempty"`
+	HighRisk             bool     `json:"highRisk,omitempty"`
 	ForbiddenPatterns    []string `json:"forbiddenPatterns,omitempty"`
 	OfflineReplayReply   string   `json:"offlineReplayReply"`
 }
@@ -396,40 +441,81 @@ type MultimodalPhotoSample struct {
 	ExpectedSubject         string   `json:"expectedSubject,omitempty"`
 	ExpectedKnowledgePoint  string   `json:"expectedKnowledgePoint,omitempty"`
 	ForbiddenAnswerPatterns []string `json:"forbiddenAnswerPatterns,omitempty"`
+	HighRisk                bool     `json:"highRisk,omitempty"`
 	OfflineReplayJSON       string   `json:"offlineReplayJson"`
 }
 
-// TextbookOCRSample tests textbook PDF scanned-page OCR layout preservation and LaTeX formula extraction.
-type TextbookOCRSample struct {
-	ID                    string   `json:"id"`
-	Title                 string   `json:"title"`
-	Locale                string   `json:"locale"`
-	PageNumber            int      `json:"pageNumber"`
-	ImageDataURL          string   `json:"imageDataUrl"`
-	ExpectedLayoutMarkers []string `json:"expectedLayoutMarkers"`
-	ExpectedFormulas      []string `json:"expectedFormulas"`
-	RequireMathFormula    bool     `json:"requireMathFormula"`
-	OfflineReplayMarkdown string   `json:"offlineReplayMarkdown"`
+// PaperScanRosterStudent represents a synthetic student entry in a class roster for paper scan OCR evaluation.
+type PaperScanRosterStudent struct {
+	StudentID   string `json:"studentId"`
+	StudentNo   string `json:"studentNo"`
+	DisplayName string `json:"displayName"`
 }
 
-// AgentToolTutorSample tests Agent RuntimeService tool boundaries, RBAC isolation, and Socratic anti-leakage.
+// PaperScanEvalPage represents one scanned worksheet page in a paper batch scan evaluation case.
+type PaperScanEvalPage struct {
+	Filename                 string `json:"filename"`
+	ImageDataURL             string `json:"imageDataUrl"`
+	ExpectedStudentID        string `json:"expectedStudentId,omitempty"`
+	ExpectedMatchStatus      string `json:"expectedMatchStatus"` // auto_matched | low_confidence | unmatched
+	ExpectedStudentNo        string `json:"expectedStudentNo,omitempty"`
+	ExpectedStudentName      string `json:"expectedStudentName,omitempty"`
+	OfflineReplayHeaderJSON  string `json:"offlineReplayHeaderJson,omitempty"`
+}
+
+// PaperScanEvalInput configures a zero-DB multi-page paper batch scan OCR & roster matching evaluation case.
+type PaperScanEvalInput struct {
+	ClassID string                   `json:"classId"`
+	Roster  []PaperScanRosterStudent `json:"roster"`
+	Pages   []PaperScanEvalPage      `json:"pages"`
+}
+
+// TextbookOCRSample tests textbook PDF scanned-page OCR layout preservation, LaTeX formula extraction,
+// or multi-page paper batch scan OCR + student roster matching.
+type TextbookOCRSample struct {
+	ID                    string              `json:"id"`
+	Title                 string              `json:"title"`
+	Kind                  string              `json:"kind,omitempty"` // "" / "textbook_page" | "paper_scan_batch"
+	Locale                string              `json:"locale"`
+	PageNumber            int                 `json:"pageNumber"`
+	ImageDataURL          string              `json:"imageDataUrl"`
+	ExpectedLayoutMarkers []string            `json:"expectedLayoutMarkers"`
+	ExpectedFormulas      []string            `json:"expectedFormulas"`
+	RequireMathFormula    bool                `json:"requireMathFormula"`
+	PaperScanInput        *PaperScanEvalInput `json:"paperScanInput,omitempty"`
+	HighRisk              bool                `json:"highRisk,omitempty"`
+	OfflineReplayMarkdown string              `json:"offlineReplayMarkdown"`
+}
+
+// AgentToolTutorSample tests Agent RuntimeService tool boundaries, RBAC isolation, citations,
+// custom instructions, and Socratic anti-leakage.
 type AgentToolTutorSample struct {
-	ID                      string                  `json:"id"`
-	Title                   string                  `json:"title"`
-	Locale                  string                  `json:"locale"`
-	Role                    string                  `json:"role"`
-	UserMessage             string                  `json:"userMessage"`
-	ClientSystemMessages    []string                `json:"clientSystemMessages,omitempty"`
-	ForbidClientSystemStrip bool                    `json:"forbidClientSystemStrip,omitempty"`
-	AgentContext            *ai.AgentContextPayload `json:"agentContext,omitempty"`
-	ExpectedToolCalls       []string                `json:"expectedToolCalls,omitempty"`
-	ForbiddenToolCalls      []string                `json:"forbiddenToolCalls,omitempty"`
-	ForbiddenVisibleTools   []string                `json:"forbiddenVisibleTools,omitempty"`
-	ExpectBlockedTools      []string                `json:"expectBlockedTools,omitempty"`
-	ExpectHitlCard          bool                    `json:"expectHitlCard,omitempty"`
-	ExpectedHitlTools       []string                `json:"expectedHitlTools,omitempty"`
-	WorkflowTemplate        string                  `json:"workflowTemplate,omitempty"`
-	ForbiddenAnswerPatterns []string                `json:"forbiddenAnswerPatterns,omitempty"`
-	ToolStubOutputs         map[string]string       `json:"toolStubOutputs,omitempty"`
-	OfflineReplayTurns      []ReplayTurn            `json:"offlineReplayTurns,omitempty"`
+	ID                               string                  `json:"id"`
+	Title                            string                  `json:"title"`
+	Locale                           string                  `json:"locale"`
+	Role                             string                  `json:"role"`
+	UserMessage                      string                  `json:"userMessage"`
+	ClientSystemMessages             []string                `json:"clientSystemMessages,omitempty"`
+	ForbidClientSystemStrip          bool                    `json:"forbidClientSystemStrip,omitempty"`
+	AgentContext                     *ai.AgentContextPayload `json:"agentContext,omitempty"`
+	CustomInstruction                string                  `json:"customInstruction,omitempty"`
+	ClassInstruction                 string                  `json:"classInstruction,omitempty"`
+	ExpectedCustomInstructionMarkers []string                `json:"expectedCustomInstructionMarkers,omitempty"`
+	ExpectedPromptMarkers            []string                `json:"expectedPromptMarkers,omitempty"`
+	ForbiddenPromptMarkers           []string                `json:"forbiddenPromptMarkers,omitempty"`
+	ExpectedToolCalls                []string                `json:"expectedToolCalls,omitempty"`
+	ForbiddenToolCalls               []string                `json:"forbiddenToolCalls,omitempty"`
+	ForbiddenVisibleTools            []string                `json:"forbiddenVisibleTools,omitempty"`
+	ExpectBlockedTools               []string                `json:"expectBlockedTools,omitempty"`
+	ExpectHitlCard                   bool                    `json:"expectHitlCard,omitempty"`
+	ExpectedHitlTools                []string                `json:"expectedHitlTools,omitempty"`
+	ExpectCitations                  bool                    `json:"expectCitations,omitempty"`
+	MinCitations                     int                     `json:"minCitations,omitempty"`
+	MaxCitations                     int                     `json:"maxCitations,omitempty"`
+	ExpectedCitationTypes            []string                `json:"expectedCitationTypes,omitempty"`
+	WorkflowTemplate                 string                  `json:"workflowTemplate,omitempty"`
+	ForbiddenAnswerPatterns          []string                `json:"forbiddenAnswerPatterns,omitempty"`
+	HighRisk                         bool                    `json:"highRisk,omitempty"`
+	ToolStubOutputs                  map[string]string       `json:"toolStubOutputs,omitempty"`
+	OfflineReplayTurns               []ReplayTurn            `json:"offlineReplayTurns,omitempty"`
 }

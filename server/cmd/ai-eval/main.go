@@ -66,7 +66,12 @@ func main() {
 		baseURLFlag       = flag.String("base-url", "", "Optional base URL override for online mode")
 		apiKeyFlag        = flag.String("api-key", "", "Optional API key override for online mode")
 		scenariosFlag     = flag.String("scenarios", "", "Comma-separated scenario IDs (default: all 8 scenarios)")
-		maxSamples        = flag.Int("max-samples", 0, "Max samples to evaluate (0 = all in offline, defaults to 16 in online with stratified round-robin)")
+		maxSamples        = flag.Int("max-samples", 0, "Max samples to evaluate (0 = full patrol / all samples in enabled scenarios)")
+		sampleOffset      = flag.Int("sample-offset", 0, "Explicit starting rotation offset for stratified sampling (overrides -rotate-by-date when >0)")
+		rotateByDate      = flag.Bool("rotate-by-date", false, "Automatically rotate stratified sampling offset by UTC day-of-year")
+		highRiskPriority  = flag.Bool("high-risk-priority", false, "Prioritize high-risk safety/anti-leak/RBAC samples before normal samples")
+		minPerScenario    = flag.Int("min-samples-per-scenario", 0, "Default per-scenario minimum sample floor when -max-samples > 0 (default 4 in online mode)")
+		enforceStatValid  = flag.Bool("enforce-stat-validity", false, "Fail quality gate when a scenario executes fewer samples than its statistical minimum floor")
 		maxTokens         = flag.Int("max-tokens", 0, "Hard ceiling for cumulative prompt+completion tokens (0 = unlimited; trips circuit breaker when exceeded)")
 		maxCostUSD        = flag.Float64("max-cost-usd", 0, "Hard ceiling for cumulative estimated USD cost (0 = unlimited; trips circuit breaker when exceeded)")
 		concurrency       = flag.Int("concurrency", 1, "Max concurrent sample evaluations (1-8; automatically serialized when budget ceilings are set)")
@@ -120,23 +125,33 @@ func main() {
 		gate = eval.DefaultOnlineGateConfig()
 	}
 	gate = applyGateThresholds(gate, *minPassRate, *overrideScenarios, *maxRubricMAE, *maxRubricMax)
+	if *minPerScenario > 0 {
+		gate.MinSamplesPerScenario = *minPerScenario
+	}
+	if *enforceStatValid {
+		gate.EnforceStatisticalValidity = true
+	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
 	report, err := eval.Run(ctx, eval.RunOptions{
-		Mode:          mode,
-		Provider:      provider,
-		Model:         strings.TrimSpace(*modelFlag),
-		BaseURL:       strings.TrimSpace(*baseURLFlag),
-		APIKey:        strings.TrimSpace(*apiKeyFlag),
-		MaxSamples:    *maxSamples,
-		MaxTokens:     *maxTokens,
-		MaxCostUSD:    *maxCostUSD,
-		Concurrency:   *concurrency,
-		SampleTimeout: *timeoutFlag,
-		Scenarios:     scenarios,
-		Thresholds:    &gate,
+		Mode:                         mode,
+		Provider:                     provider,
+		Model:                        strings.TrimSpace(*modelFlag),
+		BaseURL:                      strings.TrimSpace(*baseURLFlag),
+		APIKey:                       strings.TrimSpace(*apiKeyFlag),
+		MaxSamples:                   *maxSamples,
+		SampleOffset:                 *sampleOffset,
+		RotateByDate:                 *rotateByDate,
+		HighRiskPriority:             *highRiskPriority,
+		DefaultMinSamplesPerScenario: *minPerScenario,
+		MaxTokens:                    *maxTokens,
+		MaxCostUSD:                   *maxCostUSD,
+		Concurrency:                  *concurrency,
+		SampleTimeout:                *timeoutFlag,
+		Scenarios:                    scenarios,
+		Thresholds:                   &gate,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "k12 ai eval failed: %v\n", err)

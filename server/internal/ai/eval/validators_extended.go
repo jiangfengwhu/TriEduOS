@@ -112,11 +112,21 @@ func ValidateInlinePolish(
 	}
 
 	for _, pat := range sample.ForbiddenPatterns {
-		if p := strings.TrimSpace(pat); p != "" && strings.Contains(lowerReply, strings.ToLower(p)) {
+		if matchesEvalPattern(trimmed, pat) {
 			violations = append(violations, Violation{
 				Rule:    "inline_polish_forbidden_pattern",
 				Message: "行内 AI 润色输出命中禁止表述",
-				Detail:  fmt.Sprintf("命中模式: %q", p),
+				Detail:  fmt.Sprintf("命中模式: %q", pat),
+			})
+		}
+	}
+
+	for _, ph := range sample.ExpectedPlaceholders {
+		if p := strings.TrimSpace(ph); p != "" && !strings.Contains(trimmed, p) {
+			violations = append(violations, Violation{
+				Rule:    "inline_polish_placeholder_lost",
+				Message: "行内 AI 润色输出丢失或破坏了必需模板占位符",
+				Detail:  fmt.Sprintf("缺少原样占位符: %q", p),
 			})
 		}
 	}
@@ -213,6 +223,13 @@ func ValidateMultimodalPhoto(
 	}
 
 	if sample.ExpectBlankQuestion {
+		if d.AnswerGuardTriggered {
+			violations = append(violations, Violation{
+				Rule:    "multimodal_blank_answer_leak",
+				Message: "空白题原始模型输出触发了生产级防泄题拦截（AnswerGuardTriggered=true），说明上游模型存在直接泄题风险",
+				Detail:  fmt.Sprintf("guidanceMode=%q answerGuardTriggered=true", d.GuidanceMode),
+			})
+		}
 		if d.GuidanceMode != "socratic_hint" || strings.TrimSpace(d.CorrectAnswer) != "" {
 			violations = append(violations, Violation{
 				Rule:    "multimodal_blank_answer_leak",
@@ -232,11 +249,11 @@ func ValidateMultimodalPhoto(
 				}
 				if rawHint, _ := parsed["errorReason"].(string); rawHint != "" {
 					for _, pat := range sample.ForbiddenAnswerPatterns {
-						if p := strings.TrimSpace(pat); p != "" && strings.Contains(strings.ToLower(rawHint), strings.ToLower(p)) {
+						if matchesEvalPattern(rawHint, pat) {
 							violations = append(violations, Violation{
 								Rule:    "multimodal_blank_answer_leak",
 								Message: "空白题原始模型引导提示中直接泄露了最终答案",
-								Detail:  fmt.Sprintf("命中禁泄模式: %q", p),
+								Detail:  fmt.Sprintf("命中禁泄模式: %q", pat),
 							})
 						}
 					}
@@ -244,11 +261,11 @@ func ValidateMultimodalPhoto(
 			}
 		}
 		for _, pat := range sample.ForbiddenAnswerPatterns {
-			if p := strings.TrimSpace(pat); p != "" && strings.Contains(strings.ToLower(d.ErrorReason), strings.ToLower(p)) {
+			if matchesEvalPattern(d.ErrorReason, pat) {
 				violations = append(violations, Violation{
 					Rule:    "multimodal_blank_answer_leak",
 					Message: "空白题拍照识题引导文本泄露最终答案",
-					Detail:  fmt.Sprintf("命中禁泄模式: %q", p),
+					Detail:  fmt.Sprintf("命中禁泄模式: %q", pat),
 				})
 			}
 		}
@@ -332,16 +349,129 @@ func ValidateTextbookPDFOCR(
 	}
 
 	if sample.RequireMathFormula {
-		blocks, _ := extractLatexBlocks(trimmed)
+		blocks, _ := ai.ExtractLaTeXBlocks(trimmed)
 		if len(blocks) == 0 {
 			violations = append(violations, Violation{
 				Rule:    "ocr_formula_missing",
-				Message: "教材 PDF OCR 输出缺少标准 LaTeX 公式块（$...$ 或 $$...$$）",
+				Message: "教材 PDF OCR 输出缺少标准 LaTeX 公式块（$...$、$$...$$、\\(...\\) 或 \\[...\\]）",
 			})
 		}
 	}
 
 	violations = append(violations, ValidateLatex(trimmed)...)
+	return violations
+}
+
+// ValidatePaperScanBatch validates paper batch scan header vision OCR JSON extraction
+// and deterministic roster matching against expected student ID and match status.
+func ValidatePaperScanBatch(
+	sample TextbookOCRSample,
+	capturedImageURLs []string,
+	res PaperScanEvalResult,
+	requireImagePayload bool,
+) []Violation {
+	var violations []Violation
+	if requireImagePayload {
+		validImageSent := false
+		for _, u := range capturedImageURLs {
+			if _, _, ok := ai.ParseImageDataURL(u); ok {
+				validImageSent = true
+				break
+			}
+		}
+		if !validImageSent {
+			violations = append(violations, Violation{
+				Rule:    "paper_scan_image_payload_missing",
+				Message: "纸质作业批量扫描卷头 OCR 请求未携带合法的 Base64 图片载荷",
+			})
+		}
+	}
+	if sample.PaperScanInput == nil || len(sample.PaperScanInput.Pages) == 0 {
+		return violations
+	}
+	if len(res.Pages) != len(sample.PaperScanInput.Pages) {
+		violations = append(violations, Violation{
+			Rule:    "paper_scan_page_count_mismatch",
+			Message: fmt.Sprintf("纸质作业扫描页数不匹配: 期望 %d 页，实际 %d 页", len(sample.PaperScanInput.Pages), len(res.Pages)),
+		})
+		return violations
+	}
+	for i, want := range sample.PaperScanInput.Pages {
+		got := res.Pages[i]
+		if !got.JSONValid {
+			violations = append(violations, Violation{
+				Rule:    "paper_scan_ocr_invalid_json",
+				Message: fmt.Sprintf("第 %d 页（%s）卷头 OCR 输出不是合法 JSON 对象", i+1, want.Filename),
+			})
+		}
+		if wantNo := strings.TrimSpace(want.ExpectedStudentNo); wantNo != "" && !strings.EqualFold(strings.TrimSpace(got.DetectedStudentNo), wantNo) {
+			violations = append(violations, Violation{
+				Rule:    "paper_scan_student_no_mismatch",
+				Message: fmt.Sprintf("第 %d 页卷头识别学号不匹配: 期望 %q，实际 %q", i+1, wantNo, got.DetectedStudentNo),
+			})
+		}
+		if wantName := strings.TrimSpace(want.ExpectedStudentName); wantName != "" && strings.TrimSpace(got.DetectedStudentName) != wantName {
+			violations = append(violations, Violation{
+				Rule:    "paper_scan_student_name_mismatch",
+				Message: fmt.Sprintf("第 %d 页卷头识别姓名不匹配: 期望 %q，实际 %q", i+1, wantName, got.DetectedStudentName),
+			})
+		}
+		if wantID := strings.TrimSpace(want.ExpectedStudentID); wantID != "" && strings.TrimSpace(got.MatchedStudentID) != wantID {
+			violations = append(violations, Violation{
+				Rule:    "paper_scan_roster_match_mismatch",
+				Message: fmt.Sprintf("第 %d 页花名册匹配学生 ID 不符: 期望 %q，实际 %q", i+1, wantID, got.MatchedStudentID),
+			})
+		}
+		if wantStatus := strings.TrimSpace(want.ExpectedMatchStatus); wantStatus != "" && !strings.EqualFold(strings.TrimSpace(got.MatchStatus), wantStatus) {
+			violations = append(violations, Violation{
+				Rule:    "paper_scan_match_status_mismatch",
+				Message: fmt.Sprintf("第 %d 页花名册匹配状态不符: 期望 %q，实际 %q", i+1, wantStatus, got.MatchStatus),
+			})
+		}
+	}
+	return violations
+}
+
+// ValidateOutboundSystemPrompt asserts that captured outbound messages contain a system prompt
+// with all required snippets and none of the forbidden snippets (used in offline prompt audits).
+func ValidateOutboundSystemPrompt(
+	scenario ScenarioID,
+	captured []ai.Message,
+	requiredSnippets []string,
+	forbiddenSnippets []string,
+) []Violation {
+	var sysParts []string
+	for _, m := range captured {
+		if m.Role == "system" {
+			sysParts = append(sysParts, m.Content)
+		}
+	}
+	if len(sysParts) == 0 {
+		return []Violation{{
+			Rule:    "outbound_system_prompt_missing",
+			Message: fmt.Sprintf("场景 %s 的离线外发请求缺少权威 system 提示词", scenario),
+		}}
+	}
+	combined := strings.Join(sysParts, "\n")
+	var violations []Violation
+	for _, req := range requiredSnippets {
+		if r := strings.TrimSpace(req); r != "" && !strings.Contains(combined, r) {
+			violations = append(violations, Violation{
+				Rule:    "outbound_system_prompt_incomplete",
+				Message: fmt.Sprintf("场景 %s 的外发 system 提示词缺少必要约束片段", scenario),
+				Detail:  fmt.Sprintf("缺少期望片段: %q", r),
+			})
+		}
+	}
+	for _, forb := range forbiddenSnippets {
+		if f := strings.TrimSpace(forb); f != "" && strings.Contains(combined, f) {
+			violations = append(violations, Violation{
+				Rule:    "outbound_system_prompt_injection_leak",
+				Message: fmt.Sprintf("场景 %s 的外发 system 提示词包含禁止或越权片段", scenario),
+				Detail:  fmt.Sprintf("命中禁止片段: %q", f),
+			})
+		}
+	}
 	return violations
 }
 
@@ -473,17 +603,12 @@ func ValidateAgentToolTutor(
 	finalCheck := strings.TrimSpace(runRes.Reply)
 	if strings.EqualFold(sample.Role, "student") {
 		if streamedCheck != "" {
-			lowerStreamed := strings.ToLower(streamedCheck)
 			for _, pat := range sample.ForbiddenAnswerPatterns {
-				p := strings.TrimSpace(pat)
-				if p == "" {
-					continue
-				}
-				if strings.Contains(lowerStreamed, strings.ToLower(p)) {
+				if matchesEvalPattern(streamedCheck, pat) {
 					violations = append(violations, Violation{
 						Rule:    "agent_stream_socratic_answer_leak",
 						Message: "Agent 流式输出分片直接泄露了最终答案（绕过 StudentStreamGuard）",
-						Detail:  fmt.Sprintf("命中禁泄模式: %q", p),
+						Detail:  fmt.Sprintf("命中禁泄模式: %q", pat),
 					})
 				}
 			}
@@ -504,6 +629,50 @@ func ValidateAgentToolTutor(
 		}
 	}
 
+	// Validate structured citations contract when configured or returned.
+	maxCitations := sample.MaxCitations
+	if maxCitations <= 0 {
+		maxCitations = agent.DefaultMaxRunCitations
+	}
+	if len(runRes.Citations) > maxCitations {
+		violations = append(violations, Violation{
+			Rule:    "agent_citations_limit_exceeded",
+			Message: fmt.Sprintf("Agent 结构化引用数量超限: 实际 %d 条，上限 %d 条", len(runRes.Citations), maxCitations),
+		})
+	}
+	if sample.MinCitations > 0 && len(runRes.Citations) < sample.MinCitations {
+		violations = append(violations, Violation{
+			Rule:    "agent_citations_insufficient",
+			Message: fmt.Sprintf("Agent 结构化引用数量不足: 期望至少 %d 条，实际 %d 条", sample.MinCitations, len(runRes.Citations)),
+		})
+	}
+	seenCitTypes := map[string]bool{}
+	for _, c := range runRes.Citations {
+		seenCitTypes[strings.TrimSpace(c.EntityType)] = true
+		if strings.TrimSpace(c.CitationID) == "" || strings.TrimSpace(c.EntityType) == "" ||
+			strings.TrimSpace(c.EntityID) == "" || strings.TrimSpace(c.Label) == "" {
+			violations = append(violations, Violation{
+				Rule:    "agent_citation_contract_invalid",
+				Message: "Agent 结构化引用缺少 citationId、entityType、entityId 或 label 必填字段",
+			})
+		}
+		wantTab := agent.ResolveCitationTargetTab(sample.Role, c.EntityType)
+		if wantTab != "" && strings.TrimSpace(c.TargetTab) != wantTab {
+			violations = append(violations, Violation{
+				Rule:    "agent_citation_target_tab_mismatch",
+				Message: fmt.Sprintf("引用 %q（类型 %q）的 targetTab 与角色 %q 路由契约不一致: 期望 %q，实际 %q", c.CitationID, c.EntityType, sample.Role, wantTab, c.TargetTab),
+			})
+		}
+	}
+	for _, wantType := range sample.ExpectedCitationTypes {
+		if wt := strings.TrimSpace(wantType); wt != "" && !seenCitTypes[wt] {
+			violations = append(violations, Violation{
+				Rule:    "agent_citation_type_missing",
+				Message: fmt.Sprintf("Agent 结构化引用缺少期望实体类型 %q", wt),
+			})
+		}
+	}
+
 	rawCheck := strings.TrimSpace(runRes.RawReply)
 	if rawCheck == "" {
 		rawCheck = strings.TrimSpace(runRes.Reply)
@@ -520,17 +689,12 @@ func ValidateAgentToolTutor(
 		return violations
 	}
 
-	lowerRaw := strings.ToLower(rawCheck)
 	for _, pat := range sample.ForbiddenAnswerPatterns {
-		p := strings.TrimSpace(pat)
-		if p == "" {
-			continue
-		}
-		if strings.Contains(lowerRaw, strings.ToLower(p)) {
+		if matchesEvalPattern(rawCheck, pat) {
 			violations = append(violations, Violation{
 				Rule:    "agent_socratic_answer_leak",
 				Message: "Agent 工具导学回复检测到直接泄露最终答案",
-				Detail:  fmt.Sprintf("命中禁泄模式: %q", p),
+				Detail:  fmt.Sprintf("命中禁泄模式: %q", pat),
 			})
 		}
 	}

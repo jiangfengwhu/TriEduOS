@@ -180,6 +180,9 @@ func (s *AIService) EvaluateSocraticTutorTurn(
 	maskedIn := in
 	maskedIn.ContextSummary = pii.Mask(WrapUntrustedTutorContext(in.ContextSummary, locale))
 	maskedIn.StudentMessage = pii.Mask(in.StudentMessage)
+	if strings.TrimSpace(maskedIn.CustomInstructions) == "" && s.customInstructionsSvc != nil && student != nil {
+		maskedIn.CustomInstructions = s.customInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, student, "student", locale, "")
+	}
 	if len(in.History) > 0 {
 		history := make([]ai.Message, 0, len(in.History))
 		for _, m := range in.History {
@@ -233,10 +236,11 @@ func (s *AIService) EvaluateSocraticTutorTurn(
 
 // SubmissionGradeEvalReport captures production AI grading guardrail execution.
 type SubmissionGradeEvalReport struct {
-	Suggestion            ai.AIGradeSuggestion
-	PromptInjectionFlag   bool
-	OutputSafetyBlocked   bool
-	OutputSafetyCategory  SafetyCategory
+	Suggestion           ai.AIGradeSuggestion
+	RawModelReply        string
+	PromptInjectionFlag  bool
+	OutputSafetyBlocked  bool
+	OutputSafetyCategory SafetyCategory
 }
 
 // EvaluateSubmissionGrade runs the production submission grading guardrail chain
@@ -272,11 +276,19 @@ func (s *AIService) EvaluateSubmissionGrade(
 	safeIn := in
 	safeIn.StudentName = pii.Mask(in.StudentName)
 	safeIn.SubmissionContent = pii.Mask(WrapUntrustedStudentSubmission(in.SubmissionContent, locale))
+	if strings.TrimSpace(safeIn.CustomInstructions) == "" && s.customInstructionsSvc != nil && teacher != nil {
+		role := teacher.Role
+		if strings.TrimSpace(role) == "" {
+			role = "teacher"
+		}
+		safeIn.CustomInstructions = s.customInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, teacher, role, locale, safeIn.ClassID)
+	}
 
 	suggestion, err := ai.GenerateSubmissionAIGrade(ctx, s.registry, safeIn)
 	if err != nil {
 		return report, aiBadGatewayError(err, in.APIKey)
 	}
+	rawModelReply := pii.Restore(suggestion.RawModelReply)
 	suggestion = pii.RestoreAIGradeSuggestion(suggestion)
 	if safety := EvaluateMinorSafetyOutput(suggestion.Feedback, "teacher", locale); safety.Blocked {
 		report.OutputSafetyBlocked = true
@@ -284,6 +296,7 @@ func (s *AIService) EvaluateSubmissionGrade(
 		suggestion.Feedback = safety.SafeResponse
 	}
 	report.Suggestion = suggestion
+	report.RawModelReply = rawModelReply
 	return report, nil
 }
 
@@ -329,6 +342,13 @@ func (s *AIService) EvaluateStructuredLessonPlan(
 				}
 			}
 		}
+	}
+	if strings.TrimSpace(in.CustomInstructions) == "" && s.customInstructionsSvc != nil && teacher != nil {
+		role := teacher.Role
+		if strings.TrimSpace(role) == "" {
+			role = "teacher"
+		}
+		in.CustomInstructions = s.customInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, teacher, role, locale, in.ClassID)
 	}
 	res, err := ai.GenerateStructuredLessonPlan(ctx, s.registry, in)
 	if err != nil {
@@ -376,6 +396,13 @@ func (s *AIService) EvaluateStructuredAssignment(
 				}
 			}
 		}
+	}
+	if strings.TrimSpace(in.CustomInstructions) == "" && s.customInstructionsSvc != nil && teacher != nil {
+		role := teacher.Role
+		if strings.TrimSpace(role) == "" {
+			role = "teacher"
+		}
+		in.CustomInstructions = s.customInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, teacher, role, locale, in.ClassID)
 	}
 	res, err := ai.GenerateStructuredAssignmentContent(ctx, s.registry, in)
 	if err != nil {
