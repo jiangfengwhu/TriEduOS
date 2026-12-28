@@ -1,11 +1,29 @@
-import { useCallback, useState } from "react";
-import { HeartHandshake, Link2, Lock, Sparkles, UserPlus } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  BookOpen,
+  CheckCircle2,
+  HeartHandshake,
+  Link2,
+  Lock,
+  Pin,
+  Settings2,
+  Sparkles,
+  Unlink2,
+  UserPlus,
+} from "lucide-react";
 import type {
   AgentPendingActionItem,
   AgentResultCard,
   AgentResultCardAction,
+  AnnouncementItem,
+  LinkedChildSummary,
 } from "@shared/types";
-import { redeemParentLinkCode } from "@/api";
+import {
+  acknowledgeAnnouncement,
+  redeemParentLinkCode,
+  unlinkParentChild,
+  updateParentChildRelationship,
+} from "@/api";
 import { useIsSandbox } from "@/core";
 import { normalizeDateKey } from "@/lib/parent-hub";
 import {
@@ -13,6 +31,16 @@ import {
   normalizeTabAliasForRole,
   type TabReachabilityOptions,
 } from "@/lib/notification-router";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -42,9 +70,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
+
+const LazyParentTextbooksView = lazy(() =>
+  import("./ParentTextbooksView").then((m) => ({ default: m.ParentTextbooksView })),
+);
 
 export type ParentTabId = "overview" | "weekly-report" | "timetable" | "messages" | "textbooks";
 
@@ -78,7 +117,7 @@ export interface NormalizedParentTabResult {
 /**
  * 家长端路由规范化与 textbooks 深链动态开关守卫：
  * - 统一复用 `normalizeTabAliasForRole("parent", ...)` 对齐旧别名（weekly-reports/reports/attendance/schedule/notices/communication）；
- * - `textbooks` 页签受 `enableParentTextbooksNav` 功能开关控制，默认开启只读教材视图；显式关闭时安全降级回伴学手账总览（overview），绝不落入空白页。
+ * - `textbooks` 页签受 `enableParentTextbooksNav` 功能开关控制，默认关闭并安全降级回伴学手账总览（overview），绝不落入空白页。
  */
 export function normalizeParentTab(
   tab: string | null | undefined,
@@ -386,5 +425,489 @@ export function ParentUnlinkedGuide({
         </IndexCard>
       </div>
     </div>
+  );
+}
+
+// -------------------- 共享班级通知回执 Hook 与确认组件 --------------------
+
+export interface UseParentNoticeAckOptions {
+  studentId: string;
+  announcements: AnnouncementItem[];
+  guardWrite: (actionLabel?: string) => boolean;
+  onRefreshChildHub?: () => void;
+  sharedAckedIds?: Record<string, boolean>;
+  onMarkAckedIds?: (ids: string[]) => void;
+}
+
+export interface UseParentNoticeAckResult {
+  ackedNoticeIds: Record<string, boolean>;
+  ackingNoticeId: string | null;
+  batchAckingNotices: boolean;
+  unreadAnnouncements: AnnouncementItem[];
+  isAnnouncementAcked: (ann: AnnouncementItem) => boolean;
+  handleAckSingleNotice: (id: string) => Promise<void>;
+  handleAckAllNotices: () => Promise<void>;
+}
+
+export function useParentNoticeAck({
+  studentId,
+  announcements,
+  guardWrite,
+  onRefreshChildHub,
+  sharedAckedIds,
+  onMarkAckedIds,
+}: UseParentNoticeAckOptions): UseParentNoticeAckResult {
+  const [localAckedIds, setLocalAckedIds] = useState<Record<string, boolean>>({});
+  const [ackingNoticeId, setAckingNoticeId] = useState<string | null>(null);
+  const [batchAckingNotices, setBatchAckingNotices] = useState(false);
+
+  useEffect(() => {
+    setLocalAckedIds({});
+    setAckingNoticeId(null);
+    setBatchAckingNotices(false);
+  }, [studentId]);
+
+  const ackedNoticeIds = useMemo(
+    () => (sharedAckedIds ? { ...localAckedIds, ...sharedAckedIds } : localAckedIds),
+    [localAckedIds, sharedAckedIds],
+  );
+
+  const isAnnouncementAcked = useCallback(
+    (ann: AnnouncementItem) => Boolean(ann.acknowledgedByMe || ackedNoticeIds[ann.id]),
+    [ackedNoticeIds],
+  );
+
+  const unreadAnnouncements = useMemo(
+    () => announcements.filter((ann) => !isAnnouncementAcked(ann)),
+    [announcements, isAnnouncementAcked],
+  );
+
+  const markIdsAcked = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      setLocalAckedIds((prev) => {
+        const next = { ...prev };
+        for (const id of ids) next[id] = true;
+        return next;
+      });
+      onMarkAckedIds?.(ids);
+    },
+    [onMarkAckedIds],
+  );
+
+  const handleAckSingleNotice = useCallback(
+    async (id: string) => {
+      if (!guardWrite("确认班级通知已读回执")) return;
+      setAckingNoticeId(id);
+      try {
+        await acknowledgeAnnouncement(id);
+        markIdsAcked([id]);
+        toast.success("已提交通知已读回执");
+        onRefreshChildHub?.();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "提交回执失败");
+      } finally {
+        setAckingNoticeId(null);
+      }
+    },
+    [guardWrite, markIdsAcked, onRefreshChildHub],
+  );
+
+  const handleAckAllNotices = useCallback(async () => {
+    if (unreadAnnouncements.length === 0) return;
+    if (!guardWrite("一键确认全部通知已读回执")) return;
+    setBatchAckingNotices(true);
+    try {
+      const results = await Promise.allSettled(
+        unreadAnnouncements.map(async (ann) => {
+          await acknowledgeAnnouncement(ann.id);
+          return ann.id;
+        }),
+      );
+      const succeededIds = results
+        .filter((r): r is PromiseFulfilledResult<string> => r.status === "fulfilled")
+        .map((r) => r.value);
+      const failedCount = results.length - succeededIds.length;
+      if (succeededIds.length > 0) {
+        markIdsAcked(succeededIds);
+        onRefreshChildHub?.();
+      }
+      if (failedCount === 0) {
+        toast.success(`已一次性确认 ${succeededIds.length} 条通知回执`);
+      } else if (succeededIds.length > 0) {
+        toast.warning(`已确认 ${succeededIds.length} 条通知，另有 ${failedCount} 条失败，请稍后重试`);
+      } else {
+        toast.error("批量提交回执失败，请稍后重试");
+      }
+    } finally {
+      setBatchAckingNotices(false);
+    }
+  }, [guardWrite, markIdsAcked, onRefreshChildHub, unreadAnnouncements]);
+
+  return {
+    ackedNoticeIds,
+    ackingNoticeId,
+    batchAckingNotices,
+    unreadAnnouncements,
+    isAnnouncementAcked,
+    handleAckSingleNotice,
+    handleAckAllNotices,
+  };
+}
+
+export interface ParentNoticeAckCardListProps {
+  items: AnnouncementItem[];
+  variant: "compact" | "full";
+  isAcked: (ann: AnnouncementItem) => boolean;
+  ackingNoticeId: string | null;
+  batchAckingNotices: boolean;
+  onAckSingle: (id: string) => void | Promise<void>;
+  ackTestIdPrefix?: string;
+  highlightedNoticeId?: string | null;
+  onItemRef?: (id: string, el: HTMLDivElement | null) => void;
+  renderExtraFooter?: (ann: AnnouncementItem) => ReactNode;
+}
+
+export function ParentNoticeAckCardList({
+  items,
+  variant,
+  isAcked,
+  ackingNoticeId,
+  batchAckingNotices,
+  onAckSingle,
+  ackTestIdPrefix = "parent-notice-ack",
+  highlightedNoticeId,
+  onItemRef,
+  renderExtraFooter,
+}: ParentNoticeAckCardListProps) {
+  const isCompact = variant === "compact";
+
+  return (
+    <div className={isCompact ? "space-y-2.5" : "space-y-3"}>
+      {items.map((ann) => {
+        const acked = isAcked(ann);
+        const isHighlighted = highlightedNoticeId === ann.id;
+        const isSubmittingThis = ackingNoticeId === ann.id;
+
+        return (
+          <div
+            key={ann.id}
+            ref={(el) => onItemRef?.(ann.id, el)}
+            data-announcement-id={ann.id}
+            data-highlighted={isHighlighted ? "true" : undefined}
+            className={
+              isHighlighted
+                ? "rounded-sm ring-2 ring-marker ring-offset-2 ring-offset-paper"
+                : undefined
+            }
+          >
+            <Paper
+              stock="slip"
+              seed={`${variant}-notice-${ann.id}`}
+              className={isCompact ? "space-y-1.5 p-3" : "space-y-2 p-4"}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {ann.isPinned ? (
+                      <Badge
+                        variant="default"
+                        className={isCompact ? "gap-0.5 px-1.5 py-0 text-xs" : "gap-1"}
+                      >
+                        <Pin className="size-3" />
+                        <span>置顶</span>
+                      </Badge>
+                    ) : null}
+                    <h4
+                      className={
+                        isCompact
+                          ? "truncate font-hand text-sm font-bold text-ink"
+                          : "font-hand text-base font-bold text-ink"
+                      }
+                    >
+                      {ann.titleZh}
+                    </h4>
+                  </div>
+                  <p
+                    className={
+                      isCompact
+                        ? "line-clamp-2 text-xs leading-relaxed text-ink-soft"
+                        : "text-sm leading-relaxed text-ink-soft"
+                    }
+                  >
+                    {ann.bodyZh}
+                  </p>
+                  <p className="text-xs text-ink-muted">
+                    {isCompact
+                      ? formatParentDate(ann.publishedAt)
+                      : `发布时间：${formatParentDate(ann.publishedAt)}`}
+                  </p>
+                </div>
+
+                <div className="shrink-0 print:hidden">
+                  {acked ? (
+                    <Badge variant="secondary" className="gap-1">
+                      <CheckCircle2 className="size-3.5 text-green" />
+                      <span>已确认回执</span>
+                    </Badge>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isCompact ? "outline" : "default"}
+                      className={isCompact ? "h-7 shrink-0 px-2 text-xs" : undefined}
+                      data-testid={`${ackTestIdPrefix}-${ann.id}`}
+                      disabled={isSubmittingThis || batchAckingNotices}
+                      onClick={() => void onAckSingle(ann.id)}
+                    >
+                      <CheckCircle2 className={isCompact ? "size-3.5 text-green" : "size-3.5"} />
+                      <span>
+                        {isSubmittingThis
+                          ? "提交中"
+                          : isCompact
+                            ? "确认已读"
+                            : "确认已读回执"}
+                      </span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {renderExtraFooter ? renderExtraFooter(ann) : null}
+            </Paper>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// -------------------- 亲子关系编辑与解绑弹窗 --------------------
+
+export interface ManageChildRelationshipDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  child: LinkedChildSummary | null;
+  onUpdated?: (studentId: string, relationship: "mother" | "father" | "guardian") => void;
+  onUnlinked?: (studentId: string) => void;
+}
+
+export function ManageChildRelationshipDialog({
+  open,
+  onOpenChange,
+  child,
+  onUpdated,
+  onUnlinked,
+}: ManageChildRelationshipDialogProps) {
+  const { isSandbox, guardWrite } = useParentSandboxWriteGuard();
+  const [relationship, setRelationship] = useState<"mother" | "father" | "guardian">("guardian");
+  const [saving, setSaving] = useState(false);
+  const [unlinkConfirmOpen, setUnlinkConfirmOpen] = useState(false);
+  const [unlinking, setUnlinking] = useState(false);
+
+  useEffect(() => {
+    if (!child) return;
+    const normalized =
+      child.relationship === "mother" || child.relationship === "father"
+        ? child.relationship
+        : "guardian";
+    setRelationship(normalized);
+  }, [child, open]);
+
+  if (!child) return null;
+
+  const handleSave = async (e: React.SyntheticEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!guardWrite("修改亲子关系")) return;
+    setSaving(true);
+    try {
+      await updateParentChildRelationship(child.studentId, relationship);
+      toast.success(`已将与「${child.displayName}」的亲子关系更新为「${relationshipLabel(relationship)}」`);
+      onOpenChange(false);
+      onUpdated?.(child.studentId, relationship);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "修改亲子关系失败，请稍后重试");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmUnlink = async () => {
+    if (!guardWrite("解绑子女账号")) {
+      setUnlinkConfirmOpen(false);
+      return;
+    }
+    setUnlinking(true);
+    try {
+      await unlinkParentChild(child.studentId);
+      toast.success(`已解除与「${child.displayName}」的账号绑定`);
+      setUnlinkConfirmOpen(false);
+      onOpenChange(false);
+      onUnlinked?.(child.studentId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "解绑失败，请稍后重试");
+    } finally {
+      setUnlinking(false);
+    }
+  };
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
+          className="sm:max-w-md"
+          data-testid="parent-manage-child-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 font-hand text-xl">
+              <Settings2 className="size-5 text-ink-you" />
+              <span>管理亲子关系 · {child.displayName}</span>
+            </DialogTitle>
+            <DialogDescription>
+              可更新您与 {child.displayName}（{child.className || "已关联学生"}）的称谓关系，或在误绑/毕业后安全解除关联。
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={(e) => void handleSave(e)} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="manage-child-relationship-select">您与孩子的关系</Label>
+              <Select
+                value={relationship}
+                onValueChange={(v) => setRelationship(v as "mother" | "father" | "guardian")}
+              >
+                <SelectTrigger
+                  id="manage-child-relationship-select"
+                  data-testid="manage-child-relationship-select"
+                >
+                  <SelectValue placeholder="选择亲子关系" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="mother">妈妈</SelectItem>
+                  <SelectItem value="father">爸爸</SelectItem>
+                  <SelectItem value="guardian">监护人</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {isSandbox ? (
+              <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-muted">
+                <Lock className="size-3.5 shrink-0" />
+                <span>当前处于只读沙盒模式，修改关系与解绑写操作将被安全拦截。</span>
+              </div>
+            ) : null}
+
+            <div className="rounded-sm border border-line-soft bg-paper-shade/30 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-ink">解除亲子绑定</p>
+                  <p className="text-xs text-ink-muted">
+                    解绑后将不再显示该子女的伴学记录，可随时凭新关联码重新绑定。
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="border-red/40 text-red hover:bg-red/10"
+                  data-testid="manage-child-unlink-trigger"
+                  disabled={saving || unlinking}
+                  onClick={() => {
+                    if (!guardWrite("解绑子女账号")) return;
+                    setUnlinkConfirmOpen(true);
+                  }}
+                >
+                  <Unlink2 className="size-3.5" />
+                  <span>解绑子女</span>
+                </Button>
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                取消
+              </Button>
+              <Button
+                type="submit"
+                disabled={saving || unlinking}
+                data-testid="manage-child-save-btn"
+              >
+                <span>{saving ? "保存中..." : "保存关系"}</span>
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={unlinkConfirmOpen} onOpenChange={setUnlinkConfirmOpen}>
+        <AlertDialogContent data-testid="parent-unlink-confirm-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-hand text-xl">
+              确认解除与「{child.displayName}」的绑定？
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              解绑后您将无法继续查看 {child.displayName} 的课表、周报与家校消息；孩子的学校学习数据不受任何影响，日后可通过新关联码重新关联。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={unlinking}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="parent-unlink-confirm-btn"
+              disabled={unlinking}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleConfirmUnlink();
+              }}
+            >
+              {unlinking ? "正在解绑..." : "确认解绑"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
+// -------------------- 按需只读教材参考抽屉 --------------------
+
+export interface ParentReadonlyTextbooksDrawerProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  activeChild: LinkedChildSummary;
+  subjectHint?: string | null;
+}
+
+export function ParentReadonlyTextbooksDrawer({
+  open,
+  onOpenChange,
+  activeChild,
+  subjectHint,
+}: ParentReadonlyTextbooksDrawerProps) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="right"
+        data-testid="parent-readonly-textbooks-drawer"
+        className="flex h-svh w-full flex-col gap-0 overflow-hidden bg-paper p-0 sm:max-w-3xl"
+      >
+        <SheetHeader className="border-b border-line-soft px-5 py-4">
+          <SheetTitle className="flex items-center gap-2 font-hand text-xl text-ink">
+            <BookOpen className="size-5 text-ink-you" />
+            <span>
+              课本原文只读参考 · {activeChild.displayName}
+              {subjectHint ? `（${subjectHint}）` : ""}
+            </span>
+          </SheetTitle>
+          <SheetDescription className="text-xs text-ink-muted">
+            按需核对孩子当前学科教材目录与课本原文，看完关闭即回到伴学手账。
+          </SheetDescription>
+        </SheetHeader>
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+          {open ? (
+            <Suspense fallback={<ParentSectionSkeleton rows={2} />}>
+              <LazyParentTextbooksView activeChild={activeChild} />
+            </Suspense>
+          ) : null}
+        </div>
+      </SheetContent>
+    </Sheet>
   );
 }

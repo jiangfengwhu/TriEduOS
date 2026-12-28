@@ -1099,6 +1099,30 @@ export function redeemParentLinkCode(payload: {
   });
 }
 
+export function updateParentChildRelationship(
+  studentId: string,
+  relationship: "mother" | "father" | "guardian",
+): Promise<{ studentId: string; relationship: string }> {
+  return requestJson<{ studentId: string; relationship: string }>(
+    `/parent/children/${encodeURIComponent(studentId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ relationship }),
+    },
+  );
+}
+
+export function unlinkParentChild(
+  studentId: string,
+): Promise<{ unlinked: boolean; studentId: string }> {
+  return requestJson<{ unlinked: boolean; studentId: string }>(
+    `/parent/children/${encodeURIComponent(studentId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
 // -------------------- Announcements, Messages & Storage --------------------
 
 export function createAnnouncement(payload: {

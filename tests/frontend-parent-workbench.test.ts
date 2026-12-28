@@ -197,14 +197,14 @@ describe("家长端工作台（ParentWorkbench）4 大核心场景与冷启动�
     expect(wbSrc).toContain("ParentMessagesView");
 
     expect(normalizeParentTab("textbooks")).toEqual({
-      tab: "textbooks",
-      degradedFromTextbooks: false,
-    });
-    expect(
-      normalizeParentTab("textbooks", { featureFlags: { enableParentTextbooksNav: false } }),
-    ).toEqual({
       tab: "overview",
       degradedFromTextbooks: true,
+    });
+    expect(
+      normalizeParentTab("textbooks", { featureFlags: { enableParentTextbooksNav: true } }),
+    ).toEqual({
+      tab: "textbooks",
+      degradedFromTextbooks: false,
     });
     expect(normalizeParentTab("weekly-report")).toEqual({
       tab: "weekly-report",
@@ -742,7 +742,7 @@ describe("Wave 50C：周报趋势空态引导、同日结束日期去重与跨�
     );
 
     expect(html).toContain('data-testid="weekly-report-trend-empty"');
-    expect(html).toContain("生成新一期周报");
+    expect(html).toContain("生成本周周报");
     expect(html).not.toContain("点击上方「上周」");
     expect(html).toContain("2026-12-17 ~ 2026-12-23");
     expect(html).not.toContain("2026-12-23 · 2026-12-23");
@@ -758,10 +758,10 @@ describe("Wave 50C：周报趋势空态引导、同日结束日期去重与跨�
     expect(messagesSrc).toContain("threadReqSeqRef");
     expect(messagesSrc).toContain("setSelectedTeacherId(null)");
     expect(messagesSrc).toContain('setDraft("")');
-    expect(messagesSrc).toContain("[activeChild.studentId]");
+    expect(messagesSrc).toContain("activeChild.studentId");
   });
 
-  it("Wave 53D：ParentWeeklyReportView 展示自动成长周报状态条（周五/周日/关闭）并保留手动生成入口", () => {
+  it("Wave 53D：ParentWeeklyReportView 折叠自动成长周报设置至顶部 Popover 并保留统一手动生成入口", () => {
     expect(resolveAutoWeeklyReportMode(null, false)).toBeNull();
     expect(resolveAutoWeeklyReportMode(null, "loading")).toBeNull();
     expect(resolveAutoWeeklyReportMode(null, "error")).toBeNull();
@@ -783,13 +783,10 @@ describe("Wave 50C：周报趋势空态引导、同日结束日期去重与跨�
       }),
     );
 
-    expect(emptyHtml).toContain('data-testid="weekly-report-auto-schedule-bar"');
-    expect(emptyHtml).toContain('data-testid="weekly-report-auto-friday"');
-    expect(emptyHtml).toContain('data-testid="weekly-report-auto-sunday"');
-    expect(emptyHtml).toContain('data-testid="weekly-report-auto-off"');
-    expect(emptyHtml).toContain("每周五 19:00");
-    expect(emptyHtml).toContain("每周日 19:00");
-    expect(emptyHtml).toContain("生成本周成长周报");
+    expect(emptyHtml).toContain('data-testid="weekly-report-auto-settings-trigger"');
+    expect(emptyHtml).toContain("自动周报：");
+    expect(emptyHtml).toContain('data-testid="weekly-report-generate-btn"');
+    expect(emptyHtml).toContain("生成本周周报");
   });
 });
 
@@ -1856,6 +1853,7 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
           children: createElement(ParentWeeklyReportView, {
             activeChild: childB,
             reports: [],
+            defaultAutoSettingsOpen: true,
           }),
         }),
       );
@@ -1864,10 +1862,11 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
       await Promise.resolve();
     });
 
-    const bar = container.findByAttr("data-testid", "weekly-report-auto-schedule-bar");
+    const searchRoot = container.ownerDocument.body;
+    const bar = searchRoot.findByAttr("data-testid", "weekly-report-auto-schedule-bar");
     expect(bar?.getAttribute("data-auto-workflow-status")).toBe("error");
-    expect(container.textContent).toContain("配置加载失败");
-    const offBtn = container.findByAttr("data-testid", "weekly-report-auto-off");
+    expect(searchRoot.textContent).toContain("配置加载失败");
+    const offBtn = searchRoot.findByAttr("data-testid", "weekly-report-auto-off");
     expect(offBtn?.hasAttribute("disabled") || Boolean(getMiniReactProps(offBtn).disabled)).toBe(true);
 
     // 即使强行触发关闭按钮 onClick，也严禁弹出伪成功提示或调用接口
@@ -1878,7 +1877,7 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
     expect(mockToggleAgentWorkflowApi).not.toHaveBeenCalled();
 
     // 2. 点击重试加载配置：服务端误返回子女 A 的工作流，子女 B 必须严格忽略并显示「已关闭」
-    const retryBtn = container.findByAttr("data-testid", "weekly-report-auto-retry");
+    const retryBtn = searchRoot.findByAttr("data-testid", "weekly-report-auto-retry");
     expect(retryBtn).toBeTruthy();
     await act(async () => {
       getMiniReactProps(retryBtn).onClick?.();
@@ -1889,17 +1888,17 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
     });
 
     expect(
-      container
+      searchRoot
         .findByAttr("data-testid", "weekly-report-auto-schedule-bar")
         ?.getAttribute("data-auto-workflow-status"),
     ).toBe("loaded");
-    expect(container.textContent).toContain("自动周报已关闭");
+    expect(searchRoot.textContent).toContain("自动周报已关闭");
 
     // 为子女 B 开启周五周报时，必须调用 createAgentWorkflowApi（studentId: stu_b），绝不改动 wf_child_a
     mockCreateAgentWorkflowApi.mockResolvedValueOnce({
       workflow: { ...wfA, id: "wf_child_b", studentId: "stu_b" },
     });
-    const fridayBtn = container.findByAttr("data-testid", "weekly-report-auto-friday");
+    const fridayBtn = searchRoot.findByAttr("data-testid", "weekly-report-auto-friday");
     expect(fridayBtn?.hasAttribute("disabled") || Boolean(getMiniReactProps(fridayBtn).disabled)).toBe(false);
     await act(async () => {
       await getMiniReactProps(fridayBtn).onClick?.();

@@ -246,7 +246,7 @@ export const DEFAULT_FEATURE_FLAGS_BY_ROLE: Record<FeatureFlagRole, FeatureFlags
   },
   parent: {
     ...BASE_DISABLED_FLAGS,
-    enableParentTextbooksNav: true,
+    enableParentTextbooksNav: false,
   },
 };
 
