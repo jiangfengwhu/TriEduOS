@@ -1,10 +1,13 @@
 import type {
+  ClassTextbookBindingItem,
+  CustomTextbookChapterDraft,
   DocumentChunkItem,
   SubmitOcrPageRequest,
   TextbookDocumentDetailResponse,
   TextbookDocumentItem,
 } from "@shared/types";
-import { requestJson } from "./api";
+import { ApiError, requestJson } from "./api";
+import { isAbortError } from "./abort";
 
 export interface DocumentChunksQueryParams {
   page?: number;
@@ -170,7 +173,367 @@ export function submitDocumentOcrPageLightApi(
   );
 }
 
-export { isAbortError } from "./abort";
+export { isAbortError };
+
+// ==================== Class Textbook Bindings API (GET/POST/DELETE /api/textbooks/bindings) ====================
+
+export interface TextbookBindingsListResponse {
+  bindings: ClassTextbookBindingItem[];
+}
+
+export interface UpsertTextbookBindingRequest {
+  classId: string;
+  textbookId: string;
+  subjectCode?: string;
+  note?: string;
+}
+
+export interface UpsertTextbookBindingResponse {
+  binding: ClassTextbookBindingItem;
+}
+
+export interface DeleteTextbookBindingResponse {
+  deleted: boolean;
+}
+
+/**
+ * 查询班级教材绑定列表（GET /api/textbooks/bindings）。
+ */
+export function fetchTextbookBindingsApi(
+  params?: { classId?: string; studentId?: string },
+  signal?: AbortSignal,
+): Promise<TextbookBindingsListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.classId?.trim()) qs.set("classId", params.classId.trim());
+  if (params?.studentId?.trim()) qs.set("studentId", params.studentId.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<TextbookBindingsListResponse>(`/textbooks/bindings${suffix}`, { signal });
+}
+
+/**
+ * 新增或更新班级教材绑定（POST /api/textbooks/bindings）。
+ */
+export function upsertTextbookBindingApi(
+  payload: UpsertTextbookBindingRequest,
+): Promise<UpsertTextbookBindingResponse> {
+  return requestJson<UpsertTextbookBindingResponse>("/textbooks/bindings", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+/**
+ * 删除指定班级教材绑定（DELETE /api/textbooks/bindings/:id）。
+ */
+export function deleteTextbookBindingApi(
+  bindingId: string,
+): Promise<DeleteTextbookBindingResponse> {
+  return requestJson<DeleteTextbookBindingResponse>(
+    `/textbooks/bindings/${encodeURIComponent(bindingId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+// ==================== Scanned PDF Visual TOC Extraction & Rate-Limited Batch OCR ====================
+
+export interface OcrPageTextResult {
+  pageNumber: number;
+  text: string;
+}
+
+export interface BatchOcrProgress {
+  completed: number;
+  total: number;
+  succeeded: number;
+  failed: number;
+  currentPage: number;
+  lastError?: string;
+}
+
+export interface BatchOcrResult {
+  pages: OcrPageTextResult[];
+  succeeded: number;
+  failed: number;
+  cancelled: boolean;
+  visionNotConfigured: boolean;
+  lastError?: string;
+}
+
+export interface BatchOcrOptions {
+  pageNumbers: number[];
+  renderPage: (pageNumber: number, signal: AbortSignal) => Promise<string>;
+  submitOcr: (
+    pageNumber: number,
+    imageDataUrl: string,
+    signal: AbortSignal,
+  ) => Promise<DocumentOcrPageLightResponse>;
+  concurrency?: number;
+  pageTimeoutMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (progress: BatchOcrProgress) => void;
+}
+
+export function isVisionNotConfiguredError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    if (err.code === "VISION_NOT_CONFIGURED" || err.status === 503) {
+      return true;
+    }
+  }
+  if (err instanceof Error) {
+    const msg = err.message.toLowerCase();
+    if (
+      msg.includes("vision_not_configured") ||
+      msg.includes("vision ocr service is not configured") ||
+      msg.includes("vision ocr service is unavailable") ||
+      msg.includes("未配置视觉模型")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const RE_ZH_UNIT = /^(第[一二三四五六七八九十百千万0-9]+[章单元篇部分][\s：:·._-]*.*)$/;
+const RE_ZH_SECTION = /^(第[一二三四五六七八九十百千万0-9]+[节课讲][\s：:·._-]*.*)$/;
+const RE_EN_UNIT = /^((?:Unit|Chapter|Module|Part)\s+\d+[\s:.-]*.*)$/i;
+const RE_NUM_SECTION = /^(\d+\.\d+(?:\.\d+)?\s+.+)$/;
+const RE_TRAILING_PAGE = /[\s.·…\-—]+(\d{1,4})\s*$/;
+const RE_LEADING_CODE =
+  /^((?:第[一二三四五六七八九十百千万0-9]+[章单元节课讲篇部分])|(?:(?:Unit|Chapter|Module|Lesson)\s+\d+)|(?:\d+(?:\.\d+)+))[\s：:·._-]*(.*)$/i;
+
+/**
+ * 从扫描版 PDF 前部页面 OCR 识别得到的 Markdown 文本中提取结构化章节目录草案。
+ */
+export function extractOutlineDraftsFromOcrPages(
+  pages: OcrPageTextResult[],
+  totalPages: number,
+): CustomTextbookChapterDraft[] {
+  const safeTotal = Math.max(1, totalPages || 1);
+  const rawEntries: Array<{
+    nodeType: "unit" | "section";
+    code: string;
+    titleZh: string;
+    startPage: number;
+  }> = [];
+  const seen = new Set<string>();
+
+  const sortedPages = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
+  for (const pg of sortedPages) {
+    const lines = pg.text.replace(/\r\n/g, "\n").split("\n");
+    for (const rawLine of lines) {
+      const cleaned = rawLine
+        .replace(/^#+\s*/, "")
+        .replace(/^[-*•]\s+/, "")
+        .replace(/\*\*/g, "")
+        .trim();
+      if (!cleaned || cleaned.length < 3 || cleaned.length > 80) continue;
+
+      let nodeType: "unit" | "section" | null = null;
+      if (RE_ZH_UNIT.test(cleaned) || RE_EN_UNIT.test(cleaned)) {
+        nodeType = "unit";
+      } else if (RE_ZH_SECTION.test(cleaned) || RE_NUM_SECTION.test(cleaned)) {
+        nodeType = "section";
+      }
+      if (!nodeType) continue;
+
+      let startPage = Math.max(1, pg.pageNumber);
+      let titleText = cleaned;
+      const pageMatch = RE_TRAILING_PAGE.exec(cleaned);
+      if (pageMatch) {
+        const parsed = Number.parseInt(pageMatch[1], 10);
+        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= Math.max(safeTotal, 2000)) {
+          startPage = parsed;
+          titleText = cleaned.replace(RE_TRAILING_PAGE, "").trim();
+        }
+      }
+      titleText = titleText.replace(/[.·…\-—]+$/, "").trim();
+      if (titleText.length < 2) continue;
+
+      const normKey = titleText.toLowerCase().replace(/\s+/g, "");
+      if (seen.has(normKey)) continue;
+      seen.add(normKey);
+
+      let code = "";
+      let titleZh = titleText;
+      const codeMatch = RE_LEADING_CODE.exec(titleText);
+      if (codeMatch) {
+        code = codeMatch[1].trim();
+        const rest = codeMatch[2].trim();
+        titleZh = rest || code;
+      }
+
+      rawEntries.push({
+        nodeType,
+        code,
+        titleZh: titleZh.slice(0, 100),
+        startPage,
+      });
+      if (rawEntries.length >= 60) break;
+    }
+    if (rawEntries.length >= 60) break;
+  }
+
+  if (rawEntries.length === 0) return [];
+
+  // Infer endPage from the next sibling/unit startPage - 1
+  return rawEntries.map((entry, idx) => {
+    let nextStart = safeTotal + 1;
+    for (let j = idx + 1; j < rawEntries.length; j += 1) {
+      const candidate = rawEntries[j];
+      if (candidate.startPage <= entry.startPage) continue;
+      if (entry.nodeType === "unit" ? candidate.nodeType === "unit" : true) {
+        nextStart = candidate.startPage;
+        break;
+      }
+    }
+    const endPage = Math.max(entry.startPage, Math.min(safeTotal, nextStart - 1));
+    return {
+      nodeType: entry.nodeType,
+      code: entry.code,
+      titleZh: entry.titleZh,
+      startPage: entry.startPage,
+      endPage,
+    };
+  });
+}
+
+/**
+ * 限流分批执行扫描页渲染与视觉 OCR（并发严格 ≤ 2、支持单页超时、可取消与未配置视觉模型提前降级）。
+ */
+export async function runBatchOcrPages(options: BatchOcrOptions): Promise<BatchOcrResult> {
+  const uniquePages = Array.from(
+    new Set(options.pageNumbers.filter((p) => Number.isInteger(p) && p > 0)),
+  ).sort((a, b) => a - b);
+
+  const total = uniquePages.length;
+  if (total === 0) {
+    return {
+      pages: [],
+      succeeded: 0,
+      failed: 0,
+      cancelled: false,
+      visionNotConfigured: false,
+    };
+  }
+
+  const maxConcurrency = Math.min(2, Math.max(1, Math.floor(options.concurrency ?? 2)));
+  const pageTimeoutMs = Math.max(1000, Math.floor(options.pageTimeoutMs ?? 45_000));
+  const internalAbort = new AbortController();
+
+  const onExternalAbort = () => {
+    internalAbort.abort();
+  };
+  if (options.signal) {
+    if (options.signal.aborted) {
+      return {
+        pages: [],
+        succeeded: 0,
+        failed: 0,
+        cancelled: true,
+        visionNotConfigured: false,
+      };
+    }
+    options.signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+
+  let cursor = 0;
+  let completed = 0;
+  let succeeded = 0;
+  let failed = 0;
+  let visionNotConfigured = false;
+  let lastError: string | undefined;
+  const pages: OcrPageTextResult[] = [];
+
+  const runWorker = async () => {
+    while (true) {
+      if (internalAbort.signal.aborted || options.signal?.aborted || visionNotConfigured) {
+        return;
+      }
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= total) return;
+
+      const pageNumber = uniquePages[idx];
+      const pageController = new AbortController();
+      const abortPage = () => pageController.abort();
+      internalAbort.signal.addEventListener("abort", abortPage, { once: true });
+      const timer = setTimeout(() => pageController.abort(), pageTimeoutMs);
+
+      try {
+        const imageDataUrl = await options.renderPage(pageNumber, pageController.signal);
+        if (pageController.signal.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        const resp = await options.submitOcr(pageNumber, imageDataUrl, pageController.signal);
+        const text = (
+          resp.ocrText ??
+          resp.chunk?.content ??
+          resp.chunks?.[0]?.content ??
+          ""
+        ).trim();
+        if (text) {
+          pages.push({ pageNumber, text });
+        }
+        succeeded += 1;
+        completed += 1;
+        options.onProgress?.({
+          completed,
+          total,
+          succeeded,
+          failed,
+          currentPage: pageNumber,
+        });
+      } catch (err) {
+        if (options.signal?.aborted || internalAbort.signal.aborted) {
+          return;
+        }
+        if (isVisionNotConfiguredError(err)) {
+          visionNotConfigured = true;
+          lastError = err instanceof Error ? err.message : "当前环境未配置多模态视觉模型";
+          internalAbort.abort();
+          return;
+        }
+        failed += 1;
+        completed += 1;
+        lastError = isAbortError(err)
+          ? `第 ${pageNumber} 页识别超时`
+          : err instanceof Error
+            ? err.message
+            : `第 ${pageNumber} 页识别失败`;
+        options.onProgress?.({
+          completed,
+          total,
+          succeeded,
+          failed,
+          currentPage: pageNumber,
+          lastError,
+        });
+      } finally {
+        clearTimeout(timer);
+        internalAbort.signal.removeEventListener("abort", abortPage);
+      }
+    }
+  };
+
+  try {
+    const workerCount = Math.min(maxConcurrency, total);
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  } finally {
+    options.signal?.removeEventListener("abort", onExternalAbort);
+  }
+
+  pages.sort((a, b) => a.pageNumber - b.pageNumber);
+  return {
+    pages,
+    succeeded,
+    failed,
+    cancelled: Boolean(options.signal?.aborted) && !visionNotConfigured,
+    visionNotConfigured,
+    lastError,
+  };
+}
 
 /**
  * 将按页查询返回的分块合并进页码缓存；若同一页含多条分块则合并正文，若请求页无分块则记录为 null 防止重复请求。

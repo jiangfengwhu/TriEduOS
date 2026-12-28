@@ -509,6 +509,13 @@ var (
 // When no structured headings can be detected (e.g. scanned PDF without bookmarks), it degrades gracefully
 // to a single default chapter covering the full document so upload and reader opening are never blocked.
 func ExtractOutlineHeuristicFromChunks(chunks []PreparsedChunkInput, fallbackTitle string, totalPages int) []DocumentOutlineItem {
+	outline, _ := ExtractOutlineHeuristicWithFallback(chunks, fallbackTitle, totalPages)
+	return outline
+}
+
+// ExtractOutlineHeuristicWithFallback returns both the extracted outline and whether it fell back
+// to a single default chapter (e.g. for scanned PDFs without extractable text or TOC headings).
+func ExtractOutlineHeuristicWithFallback(chunks []PreparsedChunkInput, fallbackTitle string, totalPages int) ([]DocumentOutlineItem, bool) {
 	if totalPages <= 0 {
 		totalPages = max(len(chunks), 1)
 	}
@@ -588,8 +595,27 @@ func ExtractOutlineHeuristicFromChunks(chunks []PreparsedChunkInput, fallbackTit
 			PageNumber: 1,
 			Level:      0,
 		})
+		return outline, true
 	}
-	return outline
+	return outline, false
+}
+
+// ResolveTextbookParseOutline distinguishes bookmark outlines, heuristic TOC outlines,
+// and single-chapter fallback outlines (common on image-only scanned PDFs).
+func ResolveTextbookParseOutline(
+	parsedOutline []DocumentOutlineItem,
+	chunks []PreparsedChunkInput,
+	fallbackTitle string,
+	totalPages int,
+) (outline []DocumentOutlineItem, outlineSource string, outlineFallback bool) {
+	if len(parsedOutline) > 0 {
+		return parsedOutline, "bookmark", false
+	}
+	heuristic, usedFallback := ExtractOutlineHeuristicWithFallback(chunks, fallbackTitle, totalPages)
+	if usedFallback {
+		return heuristic, "fallback", true
+	}
+	return heuristic, "heuristic", false
 }
 
 var reLeadingCodeSplit = regexp.MustCompile(`^((?:第[一二三四五六七八九十百千万0-9]+[章单元节课讲篇部分])|(?:(?:Unit|Chapter|Module|Lesson)\s+\d+)|(?:\d+(?:\.\d+)+))[\s：:·._-]*(.*)$`)

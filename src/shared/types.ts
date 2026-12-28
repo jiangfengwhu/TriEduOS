@@ -3265,11 +3265,19 @@ export interface TextbookDocumentItem {
   updatedAt: string;
 }
 
+export type DocumentOutlineSource = "bookmark" | "heuristic" | "fallback";
+
 export interface TextbookDocumentDetailResponse {
   document: TextbookDocumentItem;
   chunks: DocumentChunkItem[];
   annotations: TextbookAnnotationItem[];
   pdfUrl?: string;
+  parseStatus?: DocumentParseStatus;
+  isScanned?: boolean;
+  scannedPages?: number[];
+  outlineFallback?: boolean;
+  outlineSource?: DocumentOutlineSource;
+  materializedChapters?: TextbookChapterNode[];
 }
 
 export interface PreparsedChunkInput {

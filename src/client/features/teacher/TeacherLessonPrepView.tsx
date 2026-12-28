@@ -2,18 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   BookOpen,
+  BookPlus,
   ChevronDown,
   ChevronUp,
   Download,
   FileText,
   FolderOpen,
   Layers,
+  Link2,
   ListTree,
   Plus,
   Printer,
   Save,
   Sparkles,
   Trash2,
+  Unlink,
+  Users,
 } from "lucide-react";
 import {
   buildLessonPlanPrintModel,
@@ -22,6 +26,7 @@ import {
 } from "@/lib/lesson-plan-document";
 import type {
   ClassMistakesAnalyticsResponse,
+  ClassTextbookBindingItem,
   DocumentChunkItem,
   LessonPlanItem,
   SchoolClassSummary,
@@ -41,13 +46,17 @@ import {
   updateLessonPlan,
 } from "@/api";
 import {
+  deleteTextbookBindingApi,
   fetchDocumentChunksApi,
+  fetchTextbookBindingsApi,
   openBuiltinTextbookReaderLightApi,
+  upsertTextbookBindingApi,
 } from "@/lib/textbook-chunks-api";
 import {
   useRegisterAssistantContext,
   type AssistantContextPatch,
 } from "@/features/agent/GlobalAssistantContext";
+import { CustomTextbookWizardDialog } from "@/features/shared/CustomTextbookWizardDialog";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
 import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
 import { Badge } from "@/components/ui/badge";
@@ -100,6 +109,8 @@ export interface TeacherLessonPrepViewProps {
   currentUserId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
+  initialLibraryTab?: "plans" | "textbook" | null;
+  onClearInitialLibraryTab?: () => void;
 }
 
 type TierKey = "general" | "foundation" | "advanced" | "challenge";
@@ -164,6 +175,8 @@ function areLessonPrepAssistantContextsEqual(
 export function TeacherLessonPrepView({
   classes,
   selectedClassId,
+  initialLibraryTab,
+  onClearInitialLibraryTab,
 }: TeacherLessonPrepViewProps) {
   const { guardWrite } = useSandboxWriteGuard();
   const activeClass = useMemo(
@@ -226,6 +239,11 @@ export function TeacherLessonPrepView({
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryTab, setLibraryTab] = useState<"plans" | "textbook">("plans");
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
+  const [customWizardOpen, setCustomWizardOpen] = useState(false);
+  const [textbookBindings, setTextbookBindings] = useState<ClassTextbookBindingItem[]>([]);
+  const [loadingBindings, setLoadingBindings] = useState(false);
+  const [bindingBusyClassId, setBindingBusyClassId] = useState<string | null>(null);
+  const [bindingsPanelOpen, setBindingsPanelOpen] = useState(false);
 
   // Embedded textbook chapter reader state
   const [chapters, setChapters] = useState<TextbookChapterNode[]>([]);
@@ -621,23 +639,111 @@ export function TeacherLessonPrepView({
     [flatChapters, selectedChapterId],
   );
 
-  // Lazily load full textbook catalog when textbook reader tab is opened
+  // Support external deep-link / shortcut opening the textbook management panel directly
   useEffect(() => {
-    if (!libraryOpen || libraryTab !== "textbook" || catalogTextbooks.length > 0) return;
-    let cancelled = false;
-    void fetchTextbooks()
-      .then((res) => {
-        if (!cancelled) {
-          setCatalogTextbooks(res.textbooks ?? []);
-        }
-      })
-      .catch(() => {
-        // Keep workbench textbooks fallback if catalog request fails
-      });
+    if (!initialLibraryTab) return;
+    setLibraryTab(initialLibraryTab);
+    setLibraryOpen(true);
+    onClearInitialLibraryTab?.();
+  }, [initialLibraryTab, onClearInitialLibraryTab]);
+
+  const loadTextbookBindings = useCallback(async (signal?: AbortSignal) => {
+    setLoadingBindings(true);
+    try {
+      const res = await fetchTextbookBindingsApi(undefined, signal);
+      if (!signal?.aborted) {
+        setTextbookBindings(res.bindings ?? []);
+      }
+    } catch {
+      // Keep previous bindings snapshot if request fails or is aborted
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingBindings(false);
+      }
+    }
+  }, []);
+
+  // Lazily load full textbook catalog & class bindings when textbook reader tab is opened
+  useEffect(() => {
+    if (!libraryOpen || libraryTab !== "textbook") return;
+    const controller = new AbortController();
+    void loadTextbookBindings(controller.signal);
+
+    if (catalogTextbooks.length === 0) {
+      void fetchTextbooks()
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setCatalogTextbooks(res.textbooks ?? []);
+          }
+        })
+        .catch(() => {
+          // Keep workbench textbooks fallback if catalog request fails
+        });
+    }
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [libraryOpen, libraryTab, catalogTextbooks.length]);
+  }, [libraryOpen, libraryTab, catalogTextbooks.length, loadTextbookBindings]);
+
+  const activeTextbookBindings = useMemo(() => {
+    if (!activeTextbook) return [];
+    return textbookBindings.filter((b) => b.textbookId === activeTextbook.id);
+  }, [activeTextbook, textbookBindings]);
+
+  const handleBindClassToActiveTextbook = async (classId: string) => {
+    if (!activeTextbook) return;
+    if (!guardWrite("绑定班级电子教材")) return;
+    setBindingBusyClassId(classId);
+    try {
+      await upsertTextbookBindingApi({
+        classId,
+        textbookId: activeTextbook.id,
+        subjectCode: activeTextbook.subjectCode,
+        note: "教师端备课教材面板绑定",
+      });
+      toast.success("已绑定至该班级，学生端书架立即同步可见");
+      await loadTextbookBindings();
+      const tbRes = await fetchWorkbenchTextbooks().catch(() => null);
+      if (tbRes?.items) {
+        setTextbooks(tbRes.items);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "绑定班级失败");
+    } finally {
+      setBindingBusyClassId(null);
+    }
+  };
+
+  const handleUnbindClassFromActiveTextbook = async (classId: string, bindingId: string) => {
+    if (!guardWrite("解除班级教材绑定")) return;
+    setBindingBusyClassId(classId);
+    try {
+      await deleteTextbookBindingApi(bindingId);
+      toast.success("已解除该班级的教材绑定");
+      setTextbookBindings((prev) => prev.filter((b) => b.id !== bindingId));
+      const tbRes = await fetchWorkbenchTextbooks().catch(() => null);
+      if (tbRes?.items) {
+        setTextbooks(tbRes.items);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "解除绑定失败");
+    } finally {
+      setBindingBusyClassId(null);
+    }
+  };
+
+  const handleCustomTextbookCreated = (created: TextbookSummary) => {
+    chapterDetailCacheRef.current.delete(created.id);
+    textbookDocIdCacheRef.current.delete(created.id);
+    setSelectedTextbookId(created.id);
+    setLibraryTab("textbook");
+    setLibraryOpen(true);
+    void Promise.allSettled([
+      fetchWorkbenchTextbooks().then((res) => setTextbooks(res.items ?? [])),
+      fetchTextbooks().then((res) => setCatalogTextbooks(res.textbooks ?? [])),
+      loadTextbookBindings(),
+    ]);
+  };
 
   // Load textbook chapter outline when textbook reader tab is open
   useEffect(() => {
@@ -837,6 +943,16 @@ export function TeacherLessonPrepView({
         >
           <FolderOpen className="size-4" />
           <span>教案库与教材 ({plans.length})</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="lesson-prep-upload-textbook-btn"
+          onClick={() => setCustomWizardOpen(true)}
+        >
+          <BookPlus className="size-4" />
+          <span>上传校本 PDF</span>
         </Button>
         <Button
           type="button"
@@ -1243,15 +1359,61 @@ export function TeacherLessonPrepView({
             </TabsContent>
 
             <TabsContent value="textbook" className="mt-4 space-y-4" data-testid="lesson-textbook-reader-panel">
+              {/* 教材面板顶栏：上传校本 PDF 与班级绑定管理 */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
+                  <BookOpen className="size-3.5 text-ink-you" />
+                  <span>共 {availableTextbooks.length} 本可用教材</span>
+                  {activeTextbook ? (
+                    <Badge variant="secondary">
+                      已绑定 {activeTextbookBindings.length} 个班
+                    </Badge>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {activeTextbook && classes.length > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={bindingsPanelOpen ? "secondary" : "outline"}
+                      data-testid="lesson-textbook-toggle-bindings-btn"
+                      onClick={() => setBindingsPanelOpen((prev) => !prev)}
+                    >
+                      <Users className="size-3.5" />
+                      <span>班级绑定管理</span>
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="lesson-textbook-upload-btn"
+                    onClick={() => setCustomWizardOpen(true)}
+                  >
+                    <BookPlus className="size-3.5" />
+                    <span>上传校本 PDF 新建教材</span>
+                  </Button>
+                </div>
+              </div>
+
               {availableTextbooks.length === 0 ? (
                 <Empty seed="lesson-textbooks-empty">
                   <EmptyHeader>
                     <EmptyMedia doodle="book" size={56} />
                     <EmptyTitle>暂无可阅读的电子教材</EmptyTitle>
                     <EmptyDescription>
-                      请先为班级绑定电子教材，绑定后即可在备课抽屉内直接对照章节目录与正文。
+                      上传本校校本 PDF 讲义或为班级绑定电子教材后，即可在备课抽屉内直接对照章节目录与正文。
                     </EmptyDescription>
                   </EmptyHeader>
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="lesson-textbook-empty-upload-btn"
+                    onClick={() => setCustomWizardOpen(true)}
+                  >
+                    <BookPlus className="size-4" />
+                    <span>上传校本 PDF 新建教材</span>
+                  </Button>
                 </Empty>
               ) : (
                 <>
@@ -1268,12 +1430,93 @@ export function TeacherLessonPrepView({
                         {availableTextbooks.map((tb) => (
                           <SelectItem key={tb.id} value={tb.id}>
                             {tb.titleZh}
+                            {tb.isCustom ? "（校本）" : ""}
                             {tb.publisher ? ` · ${tb.publisher}` : ""}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                   </div>
+
+                  {/* 当前教材班级绑定管理卡片 */}
+                  {activeTextbook && classes.length > 0 && bindingsPanelOpen ? (
+                    <Paper
+                      stock="slip"
+                      edge="cut"
+                      tilt={false}
+                      seed={`lesson-tb-bindings-${activeTextbook.id}`}
+                      className="space-y-2.5 p-3.5 text-xs"
+                      data-testid="lesson-textbook-bindings-panel"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-bold text-ink">
+                          <Users className="size-3.5 text-ink-you" />
+                          <span>《{activeTextbook.titleZh}》班级绑定</span>
+                        </div>
+                        {loadingBindings ? (
+                          <span className="text-ink-muted">同步绑定状态中...</span>
+                        ) : (
+                          <Badge variant="outline">
+                            {activeTextbookBindings.length} / {classes.length} 个班已绑定
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="space-y-1.5">
+                        {classes.map((cls) => {
+                          const existing = activeTextbookBindings.find(
+                            (b) => b.classId === cls.id,
+                          );
+                          const busy = bindingBusyClassId === cls.id;
+                          return (
+                            <div
+                              key={cls.id}
+                              className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-2.5 py-1.5"
+                              data-testid={`lesson-textbook-binding-row-${cls.id}`}
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate font-medium text-ink">
+                                  {cls.className}
+                                  {cls.id === activeClass?.id ? "（当前班级）" : ""}
+                                </p>
+                                <p className="text-ink-muted">
+                                  {existing ? "已绑定 · 学生书架可见" : "未绑定"}
+                                </p>
+                              </div>
+                              {existing ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busy}
+                                  data-testid={`lesson-textbook-unbind-btn-${cls.id}`}
+                                  className="h-7 text-red"
+                                  onClick={() =>
+                                    void handleUnbindClassFromActiveTextbook(cls.id, existing.id)
+                                  }
+                                >
+                                  <Unlink className="size-3.5" />
+                                  <span>{busy ? "处理中..." : "解绑"}</span>
+                                </Button>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={busy}
+                                  data-testid={`lesson-textbook-bind-btn-${cls.id}`}
+                                  className="h-7"
+                                  onClick={() => void handleBindClassToActiveTextbook(cls.id)}
+                                >
+                                  <Link2 className="size-3.5" />
+                                  <span>{busy ? "处理中..." : "绑定"}</span>
+                                </Button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </Paper>
+                  ) : null}
 
                   {loadingChapters ? (
                     <p className="py-6 text-center text-xs text-ink-muted">正在加载教材章节目录...</p>
@@ -1436,6 +1679,16 @@ export function TeacherLessonPrepView({
         onRestored={() => {
           void loadData();
         }}
+      />
+
+      {/* 校本 PDF 建书与多班绑定向导 */}
+      <CustomTextbookWizardDialog
+        open={customWizardOpen}
+        onOpenChange={setCustomWizardOpen}
+        guardWrite={guardWrite}
+        classes={classes}
+        defaultClassId={activeClass?.id}
+        onCreated={handleCustomTextbookCreated}
       />
       </div>
 

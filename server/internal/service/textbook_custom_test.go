@@ -198,3 +198,47 @@ func TestCreateCustomTextbook_RoleAndInputValidation(t *testing.T) {
 		t.Fatalf("expected out-of-range gradeLevel to fail validation")
 	}
 }
+
+func TestResolveTextbookParseOutline_BookmarkHeuristicAndFallback(t *testing.T) {
+	t.Run("bookmark outline preserved without fallback", func(t *testing.T) {
+		bookmarks := []DocumentOutlineItem{
+			{Title: "第一章 函数概念", PageNumber: 1, Level: 0},
+			{Title: "第二章 导数应用", PageNumber: 20, Level: 0},
+		}
+		outline, source, fallback := ResolveTextbookParseOutline(bookmarks, nil, "高二校本数学", 40)
+		if source != "bookmark" || fallback {
+			t.Fatalf("expected bookmark/false, got source=%q fallback=%v", source, fallback)
+		}
+		if len(outline) != 2 || outline[0].Title != "第一章 函数概念" {
+			t.Fatalf("unexpected bookmark outline: %+v", outline)
+		}
+	})
+
+	t.Run("heuristic outline extracted from TOC chunks without fallback", func(t *testing.T) {
+		chunks := []PreparsedChunkInput{
+			{
+				PageNumber: 1,
+				Heading:    "目录",
+				Content:    "第1单元 认识图形 ...... 2\n1.1 长方形与正方形 ...... 3\n第2单元 表内除法 ...... 15\n",
+			},
+		}
+		outline, source, fallback := ResolveTextbookParseOutline(nil, chunks, "小学数学讲义", 30)
+		if source != "heuristic" || fallback {
+			t.Fatalf("expected heuristic/false, got source=%q fallback=%v", source, fallback)
+		}
+		if len(outline) != 3 || outline[0].PageNumber != 2 || outline[1].Level != 1 {
+			t.Fatalf("unexpected heuristic outline: %+v", outline)
+		}
+	})
+
+	t.Run("scanned PDF with empty chunks triggers single-chapter fallback flag", func(t *testing.T) {
+		outline, source, fallback := ResolveTextbookParseOutline(nil, nil, "扫描版校本读本", 18)
+		if source != "fallback" || !fallback {
+			t.Fatalf("expected fallback/true, got source=%q fallback=%v", source, fallback)
+		}
+		if len(outline) != 1 || outline[0].Title != "扫描版校本读本" || outline[0].PageNumber != 1 {
+			t.Fatalf("unexpected fallback outline: %+v", outline)
+		}
+	})
+}
+

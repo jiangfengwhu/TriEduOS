@@ -353,7 +353,7 @@ vi.mock("@/components/ui/textarea", () => ({ Textarea: passthrough("textarea") }
 import { StudentAssignmentsView } from "@/features/student/StudentAssignmentsView";
 import { StudentKnowledgeGraphView } from "@/features/student/StudentKnowledgeGraphView";
 import { StudentTextbooksView } from "@/features/student/StudentTextbooksView";
-import { CustomTextbookWizardDialog } from "@/features/student/CustomTextbookWizardDialog";
+import { CustomTextbookWizardDialog } from "@/features/shared/CustomTextbookWizardDialog";
 import { normalizeTutorSubject, StudentTutorView } from "@/features/student/StudentTutorView";
 
 // 轻量级内存 DOM 垫片（与现有 countdown 测试一致）
@@ -842,7 +842,7 @@ describe("Wave 70A：学生端 4 项核心体验与数据一致性修复回归�
   });
 
   describe("3. 课本管理角色入口裁剪与建书向导失败复用/取消清理", () => {
-    it("学生角色隐藏「上传校本 PDF 新建教材」按钮且主按钮文案为「添加教材」，教师角色可见", async () => {
+    it("学生端书架不再残留无效的教师校本建书按钮，主按钮文案为「添加教材」", async () => {
       await act(async () => {
         root?.render(createElement(StudentTextbooksView, { userRole: "student" }));
         await Promise.resolve();
@@ -862,13 +862,6 @@ describe("Wave 70A：学生端 4 项核心体验与数据一致性修复回归�
         await Promise.resolve();
       });
       expect(container.findByAttr("data-testid", "dialog-open-custom-textbook-wizard-btn")).toBeNull();
-
-      // 切换为教师角色：展示校本建书入口
-      await act(async () => {
-        root?.render(createElement(StudentTextbooksView, { userRole: "teacher" }));
-        await Promise.resolve();
-      });
-      expect(container.findByAttr("data-testid", "open-custom-textbook-wizard-btn")).not.toBeNull();
     });
 
     it("CustomTextbookWizardDialog 上传失败后重试复用已建 book.id 不重复建书，取消时调用 deleteCustomTextbookApi 清理空书", async () => {

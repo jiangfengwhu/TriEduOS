@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookPlus,
   CalendarClock,
   CalendarPlus,
   ClipboardCheck,
@@ -91,6 +92,7 @@ export interface TeacherPrefillRouteResolution {
   assignmentId?: string;
   assignmentsAction?: "create-assignment";
   timetableAction?: "open-slot" | "view-leaves";
+  lessonPrepAction?: "open-textbooks";
   handoverOverrideId?: string;
   formKey?: string;
 }
@@ -196,6 +198,7 @@ export function resolveTeacherPrefillRoute(
       tab: normalizedTab as TeacherTabId,
       classId,
       assignmentId,
+      lessonPrepAction: rawTab === "textbooks" ? "open-textbooks" : undefined,
       formKey: rawFormKey || undefined,
     };
   }
@@ -247,6 +250,9 @@ export function TeacherWorkbench({
   const [pendingTimetableAction, setPendingTimetableAction] = useState<
     "open-slot" | "view-leaves" | null
   >(null);
+  const [pendingLessonPrepAction, setPendingLessonPrepAction] = useState<"open-textbooks" | null>(
+    null,
+  );
   const [pendingHandoverOverrideId, setPendingHandoverOverrideId] = useState<string | null>(null);
   const [pendingClassesAction, setPendingClassesAction] = useState<"create-study-group" | null>(null);
   const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
@@ -261,11 +267,14 @@ export function TeacherWorkbench({
     }
   }, [openToolkitNonce]);
 
-  // Smooth fallback if activeTab directly receives legacy "toolkit" or non-admin "system"
+  // Smooth fallback if activeTab directly receives legacy "toolkit", "textbooks", or non-admin "system"
   useEffect(() => {
     if (activeTab === "toolkit") {
       setToolkitSheetOpen(true);
       onSelectTab("overview");
+    } else if (activeTab === "textbooks") {
+      setPendingLessonPrepAction("open-textbooks");
+      onSelectTab("lesson-prep");
     } else if (activeTab === "system" && !isAdmin && workspace) {
       onSelectTab("overview");
     }
@@ -378,6 +387,9 @@ export function TeacherWorkbench({
       if (resolved.timetableAction) {
         setPendingTimetableAction(resolved.timetableAction);
       }
+      if (resolved.lessonPrepAction) {
+        setPendingLessonPrepAction(resolved.lessonPrepAction);
+      }
       if (resolved.handoverOverrideId) {
         setPendingHandoverOverrideId(resolved.handoverOverrideId);
       }
@@ -403,6 +415,18 @@ export function TeacherWorkbench({
       id: "teacher-actions",
       heading: "高频教务快捷动作",
       items: [
+        {
+          id: "action-upload-textbook",
+          label: "上传校本 PDF / 管理班级教材",
+          description: "直达备课教材管理面板，上传校本 PDF 建书、识别扫描件并绑定班级",
+          keywords: ["textbook", "pdf", "ocr", "校本", "教材", "上传", "绑定", "扫描"],
+          icon: <BookPlus className="size-4" />,
+          shortcut: "教材",
+          onSelect: () => {
+            setPendingLessonPrepAction("open-textbooks");
+            onSelectTab("lesson-prep");
+          },
+        },
         {
           id: "action-create-assignment",
           label: "新建作业 / 发布作业",
@@ -685,6 +709,8 @@ export function TeacherWorkbench({
             currentUserId={currentUserId}
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
+            initialLibraryTab={pendingLessonPrepAction === "open-textbooks" ? "textbook" : null}
+            onClearInitialLibraryTab={() => setPendingLessonPrepAction(null)}
           />
         ) : activeTab === "assignments" ? (
           <TeacherAssignmentsView

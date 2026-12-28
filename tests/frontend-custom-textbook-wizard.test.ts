@@ -2,11 +2,19 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ApiError,
   createCustomTextbookApi,
   deleteCustomTextbookApi,
   fetchTextbooks,
   updateTextbookChaptersApi,
 } from "../src/client/lib/api";
+import {
+  deleteTextbookBindingApi,
+  extractOutlineDraftsFromOcrPages,
+  fetchTextbookBindingsApi,
+  runBatchOcrPages,
+  upsertTextbookBindingApi,
+} from "../src/client/lib/textbook-chunks-api";
 
 const ROOT = resolve(process.cwd());
 
@@ -146,27 +154,192 @@ describe("校本自传教材建书与 K12 目录 API 客户端契约", () => {
   });
 });
 
+describe("班级教材绑定 API 与扫描版 PDF 视觉目录/分批 OCR 工具", () => {
+  it("fetchTextbookBindingsApi / upsertTextbookBindingApi / deleteTextbookBindingApi 命中既有绑定端点", async () => {
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push({
+        url,
+        method: init?.method ?? "GET",
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+
+      if (init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            binding: {
+              id: "bind_1",
+              classId: "cls_1",
+              textbookId: "tb_custom_1",
+              subjectCode: "math",
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (init?.method === "DELETE") {
+        return new Response(JSON.stringify({ deleted: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ bindings: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    await fetchTextbookBindingsApi({ classId: "cls_1" });
+    const bound = await upsertTextbookBindingApi({
+      classId: "cls_1",
+      textbookId: "tb_custom_1",
+      subjectCode: "math",
+      note: "校本自建教材绑定",
+    });
+    expect(bound.binding.id).toBe("bind_1");
+    const removed = await deleteTextbookBindingApi("bind_1");
+    expect(removed.deleted).toBe(true);
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET /api/textbooks/bindings?classId=cls_1",
+      "POST /api/textbooks/bindings",
+      "DELETE /api/textbooks/bindings/bind_1",
+    ]);
+  });
+
+  it("extractOutlineDraftsFromOcrPages 能从 OCR Markdown 文本中提取中英文章节目录并推导起止页", () => {
+    const drafts = extractOutlineDraftsFromOcrPages(
+      [
+        {
+          pageNumber: 2,
+          text: [
+            "# 目录",
+            "- 第1章 集合与常用逻辑用语 ...... 3",
+            "- 1.1 集合的概念 ...... 4",
+            "- 1.2 集合间的基本关系 ...... 9",
+            "- 第2章 一元二次函数 ...... 18",
+          ].join("\n"),
+        },
+      ],
+      40,
+    );
+
+    expect(drafts).toHaveLength(4);
+    expect(drafts[0]).toMatchObject({
+      nodeType: "unit",
+      code: "第1章",
+      titleZh: "集合与常用逻辑用语",
+      startPage: 3,
+      endPage: 17,
+    });
+    expect(drafts[1]).toMatchObject({
+      nodeType: "section",
+      code: "1.1",
+      titleZh: "集合的概念",
+      startPage: 4,
+      endPage: 8,
+    });
+    expect(drafts[3]).toMatchObject({
+      nodeType: "unit",
+      code: "第2章",
+      titleZh: "一元二次函数",
+      startPage: 18,
+      endPage: 40,
+    });
+  });
+
+  it("runBatchOcrPages 严格限制并发 ≤ 2，支持取消与进度上报", async () => {
+    let active = 0;
+    let maxActive = 0;
+    const progressSnapshots: number[] = [];
+
+    const result = await runBatchOcrPages({
+      pageNumbers: [1, 2, 3, 4, 5],
+      concurrency: 5, // 故意传入超过上限的值，验证内部钳制 ≤ 2
+      renderPage: async (page) => `data:image/jpeg;base64,page-${page}`,
+      submitOcr: async (page) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 10));
+        active -= 1;
+        return {
+          document: { id: "doc_1" } as never,
+          pageNumber: page,
+          ocrText: `第${page}章 示例章节 ...... ${page * 5}`,
+        };
+      },
+      onProgress: (p) => progressSnapshots.push(p.completed),
+    });
+
+    expect(maxActive).toBeLessThanOrEqual(2);
+    expect(result.succeeded).toBe(5);
+    expect(result.failed).toBe(0);
+    expect(result.cancelled).toBe(false);
+    expect(result.visionNotConfigured).toBe(false);
+    expect(progressSnapshots[progressSnapshots.length - 1]).toBe(5);
+  });
+
+  it("runBatchOcrPages 遇到 VISION_NOT_CONFIGURED (503) 时提前停止并标记平滑降级", async () => {
+    let calls = 0;
+    const result = await runBatchOcrPages({
+      pageNumbers: [1, 2, 3, 4],
+      concurrency: 1,
+      renderPage: async (page) => `data:image/jpeg;base64,page-${page}`,
+      submitOcr: async () => {
+        calls += 1;
+        throw new ApiError(503, "Vision OCR service is not configured", "VISION_NOT_CONFIGURED");
+      },
+    });
+
+    expect(result.visionNotConfigured).toBe(true);
+    expect(calls).toBe(1);
+    expect(result.succeeded).toBe(0);
+  });
+});
+
 describe("校本教材建书向导 UI 集成与 Looseleaf 纸本设计守卫", () => {
   const wizardSource = readFileSync(
-    resolve(ROOT, "src/client/features/student/CustomTextbookWizardDialog.tsx"),
+    resolve(ROOT, "src/client/features/shared/CustomTextbookWizardDialog.tsx"),
     "utf8",
   );
-  const viewSource = readFileSync(
+  const studentViewSource = readFileSync(
     resolve(ROOT, "src/client/features/student/StudentTextbooksView.tsx"),
     "utf8",
   );
+  const teacherLessonPrepSource = readFileSync(
+    resolve(ROOT, "src/client/features/teacher/TeacherLessonPrepView.tsx"),
+    "utf8",
+  );
+  const teacherWorkbenchSource = readFileSync(
+    resolve(ROOT, "src/client/features/workspaces/TeacherWorkbench.tsx"),
+    "utf8",
+  );
 
-  it("StudentTextbooksView 集成上传校本 PDF 新建教材入口与全学段筛选", () => {
-    expect(viewSource).toContain("CustomTextbookWizardDialog");
-    expect(viewSource).toContain("上传校本 PDF 新建教材");
-    expect(viewSource).toContain("catalogSemester");
-    expect(viewSource).toContain("isCustom");
+  it("教师端挂载共享校本建书向导、班级绑定管理与 textbooks 直达入口，学生端移除无效教师门控", () => {
+    expect(teacherLessonPrepSource).toContain("CustomTextbookWizardDialog");
+    expect(teacherLessonPrepSource).toContain("lesson-textbook-upload-btn");
+    expect(teacherLessonPrepSource).toContain("lesson-textbook-empty-upload-btn");
+    expect(teacherLessonPrepSource).toContain("fetchTextbookBindingsApi");
+    expect(teacherLessonPrepSource).toContain("upsertTextbookBindingApi");
+    expect(teacherLessonPrepSource).toContain("deleteTextbookBindingApi");
+    expect(teacherWorkbenchSource).toContain("open-textbooks");
+
+    expect(studentViewSource).not.toContain("CustomTextbookWizardDialog");
+    expect(studentViewSource).not.toContain("canCreateCustomTextbook");
+    expect(studentViewSource).toContain("catalogSemester");
+    expect(studentViewSource).toContain("isCustom");
   });
 
-  it("CustomTextbookWizardDialog 支持创建校本教材、上传 PDF 解析与章节微调确认", () => {
+  it("共享 CustomTextbookWizardDialog 支持多班绑定、扫描版视觉目录提取与限流分批 OCR", () => {
     expect(wizardSource).toContain("createCustomTextbookApi");
+    expect(wizardSource).toContain("upsertTextbookBindingApi");
     expect(wizardSource).toContain("uploadStorageFile");
     expect(wizardSource).toContain("registerAndParseDocumentApi");
+    expect(wizardSource).toContain("renderPdfPageToImageDataUrl");
+    expect(wizardSource).toContain("submitDocumentOcrPageLightApi");
+    expect(wizardSource).toContain("runBatchOcrPages");
     expect(wizardSource).toContain("updateTextbookChaptersApi");
     expect(wizardSource).toContain("fetchTextbookDetail");
     expect(wizardSource).toContain("确认章节并同步知识节点");
