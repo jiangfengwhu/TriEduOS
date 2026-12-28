@@ -57,12 +57,21 @@ type teacherBatchStore interface {
 }
 
 type CommunicationService struct {
-	repo             *repository.CommunicationRepository
-	classRepo        *repository.ClassRepository
-	authRepo         *repository.AuthRepository
-	ttRepo           *repository.TimetableRepository
-	batchStore       teacherBatchStore
-	attachmentFinder attachmentBindingFinder
+	repo                  *repository.CommunicationRepository
+	classRepo             *repository.ClassRepository
+	authRepo              *repository.AuthRepository
+	ttRepo                *repository.TimetableRepository
+	voiceTranscriptionSvc *VoiceTranscriptionService
+	batchStore            teacherBatchStore
+	attachmentFinder      attachmentBindingFinder
+}
+
+// SetVoiceTranscriptionService attaches an optional asynchronous voice transcription service.
+func (s *CommunicationService) SetVoiceTranscriptionService(svc *VoiceTranscriptionService) {
+	if s == nil {
+		return
+	}
+	s.voiceTranscriptionSvc = svc
 }
 
 // SetTimetableRepository attaches an optional TimetableRepository for timetable override lookups.
@@ -847,6 +856,10 @@ func (s *CommunicationService) SendParentThreadMessage(
 	if err != nil {
 		return repository.HomeSchoolThreadMessage{}, err
 	}
+	if s.voiceTranscriptionSvc != nil && attachKey != nil && in.AttachmentMime != nil &&
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(*in.AttachmentMime)), "audio/") {
+		s.voiceTranscriptionSvc.EnqueueHomeSchoolAudioMessage(ctx, parent, msg.ID, parent.SchoolID, cid, studentID, *attachKey, *in.AttachmentMime)
+	}
 
 	notifBody := body
 	notifBodyEn := body
@@ -939,6 +952,10 @@ func (s *CommunicationService) SendTeacherThreadMessage(
 	msg, err := s.repo.InsertMessage(ctx, teacher, cidPtr, &sid, parentID, subject, body, attachKey, in.AttachmentName, in.AttachmentMime, in.AttachmentSize)
 	if err != nil {
 		return repository.HomeSchoolThreadMessage{}, err
+	}
+	if s.voiceTranscriptionSvc != nil && attachKey != nil && in.AttachmentMime != nil &&
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(*in.AttachmentMime)), "audio/") {
+		s.voiceTranscriptionSvc.EnqueueHomeSchoolAudioMessage(ctx, teacher, msg.ID, teacher.SchoolID, cid, studentID, *attachKey, *in.AttachmentMime)
 	}
 
 	notifBody := body

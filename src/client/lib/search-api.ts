@@ -11,7 +11,8 @@ export type GlobalSearchEntityType =
   | "textbook"
   | "lesson_plan"
   | "mistake"
-  | "course";
+  | "course"
+  | "class_qa";
 
 /**
  * 单条全局搜索命中项及跳转上下文元数据。

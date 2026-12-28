@@ -41,8 +41,9 @@ type Dependencies struct {
 	OnAIMeteringReady      func(*service.AIMeteringService)        // Optional hook to capture AIMeteringService for graceful shutdown.
 	OnGovernanceStoreReady func(*middleware.PostgresGovernanceStore) // Optional hook to capture PostgresGovernanceStore for background TTL cleanup & graceful shutdown.
 	OnAssignmentReady     func(*service.AssignmentService)  // Optional hook to capture AssignmentService for background auto-reminders & graceful shutdown.
-	OnRecycleBinReady     func(*service.RecycleBinService)  // Optional hook to capture RecycleBinService for 30-day TTL cleanup & graceful shutdown.
-	OnPaperScanReady      func(*service.PaperScanService)   // Optional hook to capture PaperScanService for stale batch recovery & graceful shutdown.
+	OnRecycleBinReady         func(*service.RecycleBinService)         // Optional hook to capture RecycleBinService for 30-day TTL cleanup & graceful shutdown.
+	OnPaperScanReady          func(*service.PaperScanService)          // Optional hook to capture PaperScanService for stale batch recovery & graceful shutdown.
+	OnVoiceTranscriptionReady func(*service.VoiceTranscriptionService) // Optional hook to capture VoiceTranscriptionService for graceful shutdown.
 	SchoolAISettingsStore repository.SchoolAISettingsStore  // Optional override for school AI settings testing.
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
@@ -191,8 +192,14 @@ func New(deps Dependencies) *gin.Engine {
 	storageSvc := service.NewStorageService(deps.Storage, storageAuthRepo, classRepo)
 
 	// Phase 2B services
+	voiceTranscriptionSvc := service.NewVoiceTranscriptionService(deps.Config.VoiceTranscription, deps.DB, deps.Storage)
+	voiceTranscriptionSvc.SetErrorRecorder(obsSvc)
+	if deps.OnVoiceTranscriptionReady != nil {
+		deps.OnVoiceTranscriptionReady(voiceTranscriptionSvc)
+	}
 	commSvc := service.NewCommunicationService(commRepo, classRepo, authRepo)
 	commSvc.SetTimetableRepository(ttRepo)
+	commSvc.SetVoiceTranscriptionService(voiceTranscriptionSvc)
 	classCommentSvc := service.NewClassCommentService(classCommentRepo)
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
 	paperScanSvc := service.NewPaperScanService(paperScanWorksheetRepo, asgRepo, classRepo, aiRegistry, deps.Storage)
@@ -209,6 +216,7 @@ func New(deps Dependencies) *gin.Engine {
 	asgSvc.SetErrorRecorder(obsSvc)
 	asgSvc.SetMistakeIngestor(mistakeSvc)
 	asgSvc.SetTimetableRepository(ttRepo)
+	asgSvc.SetVoiceTranscriptionService(voiceTranscriptionSvc)
 	if deps.OnAssignmentReady != nil {
 		deps.OnAssignmentReady(asgSvc)
 	}

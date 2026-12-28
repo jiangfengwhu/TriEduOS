@@ -292,11 +292,12 @@ describe("AppShell 顶栏统一通知收件箱、免打扰设置与 Cmd+K 全局
   });
 
   describe("4. Cmd+K 全局跨实体异步搜索与三端深链联动", () => {
-    it("覆盖全部 8 类搜索实体中文映射与三端差异化引导文案", () => {
+    it("覆盖全部 9 类搜索实体中文映射与三端差异化引导文案", () => {
       expect(Object.keys(SEARCH_ENTITY_META).sort()).toEqual([
         "announcement",
         "assignment",
         "class",
+        "class_qa",
         "course",
         "lesson_plan",
         "mistake",

@@ -110,7 +110,8 @@ export type AgentEntityType =
   | "message_thread"
   | "lesson_plan"
   | "knowledge_node"
-  | "document";
+  | "document"
+  | "class_qa";
 
 export interface AgentFocusedEntity {
   type: AgentEntityType;

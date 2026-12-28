@@ -62,10 +62,14 @@ func TestNewDefaultToolRegistry_HasAll43Tools(t *testing.T) {
 		"list_recycle_bin_items",
 		"restore_recycle_bin_item",
 		"render_subject_tool",
+		"get_lesson_plan_detail",
+		"get_mistake_detail",
+		"get_announcement_detail",
+		"get_class_qa_detail",
 	}
 
-	if len(all) != 50 {
-		t.Fatalf("expected 50 registered tools, got %d", len(all))
+	if len(all) != 54 {
+		t.Fatalf("expected 54 registered tools, got %d", len(all))
 	}
 	for _, name := range expected {
 		if reg.Get(name) == nil {
@@ -79,14 +83,14 @@ func TestNewDefaultToolRegistry_HasAll43Tools(t *testing.T) {
 	student := &auth.AuthUser{ID: "s-1", Role: "student", SchoolID: "sch-1"}
 	admin := &auth.AuthUser{ID: "a-1", Role: "admin", SchoolID: "sch-1"}
 
-	// Verify parent role now has exactly 12 tools (8 baseline + 3 Wave #122 tools + render_subject_tool)
+	// Verify parent role now has exactly 15 tools (8 baseline + 3 Wave #122 tools + render_subject_tool + 3 Wave 73E read-only tools)
 	parentTools := reg.ListToolsForUser(parent)
-	if len(parentTools) != 12 {
+	if len(parentTools) != 15 {
 		names := make([]string, 0, len(parentTools))
 		for _, pt := range parentTools {
 			names = append(names, pt.Name)
 		}
-		t.Fatalf("expected parent role to have 12 tools, got %d: %v", len(parentTools), names)
+		t.Fatalf("expected parent role to have 15 tools, got %d: %v", len(parentTools), names)
 	}
 	wave122ParentOnly := map[string]bool{
 		"get_child_behavior_praise":       true,
@@ -462,3 +466,164 @@ func TestToolRegistry_ExecuteConfirmationGate(t *testing.T) {
 		t.Fatalf("expected confirmed execution to succeed, got %+v executed=%v", okRes, executed)
 	}
 }
+
+func TestWave73E_EnrichToolArgsFromContext_CrossClassGuardAndPriority(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	teacher := &auth.AuthUser{ID: "t-1", Role: "teacher", SchoolID: "sch-1"}
+
+	// Case 1a: Teacher is currently viewing Class A, and @-references a student from Class B with metadata.classId=cls_B.
+	// classId must NEVER be cls_A; it should take cls_B from the @-referenced entity's own metadata.
+	profileTool := reg.Get("get_student_profile_360")
+	if profileTool == nil {
+		t.Fatalf("expected get_student_profile_360 to exist")
+	}
+	crossClassCtx := &ai.AgentContextPayload{
+		ClassID: "cls_A",
+		Entities: []ai.AgentFocusedEntity{
+			{
+				Type:     "student",
+				ID:       "stu_B1",
+				Label:    "林同学",
+				Metadata: map[string]any{"manualAttached": true, "classId": "cls_B", "className": "三年级2班"},
+			},
+		},
+	}
+	enriched := enrichToolArgsFromContext(profileTool, map[string]any{}, crossClassCtx, teacher).(map[string]any)
+	if enriched["studentId"] != "stu_B1" {
+		t.Fatalf("expected studentId=stu_B1 from @-reference, got %v", enriched["studentId"])
+	}
+	if enriched["classId"] == "cls_A" {
+		t.Fatalf("current page classId cls_A must NEVER leak when @-entity belongs to cls_B")
+	}
+	if enriched["classId"] != "cls_B" {
+		t.Fatalf("expected classId=cls_B from @-entity metadata, got %v", enriched["classId"])
+	}
+
+	// Case 1b: Teacher is on Class A and @-references a student without metadata.classId.
+	// Current page cls_A must NOT be silently injected because a cross-page @-entity is attached.
+	crossNoMetaCtx := &ai.AgentContextPayload{
+		ClassID: "cls_A",
+		Entities: []ai.AgentFocusedEntity{
+			{
+				Type:     "student",
+				ID:       "stu_B2",
+				Label:    "陈同学",
+				Metadata: map[string]any{"manualAttached": true},
+			},
+		},
+	}
+	enrichedNoMeta := enrichToolArgsFromContext(profileTool, map[string]any{}, crossNoMetaCtx, teacher).(map[string]any)
+	if enrichedNoMeta["studentId"] != "stu_B2" {
+		t.Fatalf("expected studentId=stu_B2, got %v", enrichedNoMeta["studentId"])
+	}
+	if _, hasClass := enrichedNoMeta["classId"]; hasClass {
+		t.Fatalf("expected current page cls_A NOT to be silently injected for @-referenced student without classId metadata, got %v", enrichedNoMeta["classId"])
+	}
+
+	// Case 2: Teacher is on Class A and @-references a class_qa comment from Class B.
+	// get_class_qa_detail should fill commentId from @-reference and NEVER inject cls_A.
+	qaTool := reg.Get("get_class_qa_detail")
+	if qaTool == nil {
+		t.Fatalf("expected get_class_qa_detail to exist")
+	}
+	qaCtx := &ai.AgentContextPayload{
+		ClassID: "cls_A",
+		Entities: []ai.AgentFocusedEntity{
+			{
+				Type:     "class_qa",
+				ID:       "cmt_B9",
+				Label:    "二次函数配方法为什么总错？",
+				Metadata: map[string]any{"manualAttached": true, "classId": "cls_B"},
+			},
+		},
+	}
+	qaEnriched := enrichToolArgsFromContext(qaTool, map[string]any{}, qaCtx, teacher).(map[string]any)
+	if qaEnriched["commentId"] != "cmt_B9" {
+		t.Fatalf("expected commentId=cmt_B9 from @-reference, got %v", qaEnriched["commentId"])
+	}
+	if qaEnriched["classId"] == "cls_A" {
+		t.Fatalf("current page cls_A must NEVER be injected for cross-class class_qa entity")
+	}
+
+	// Case 3: Priority — explicit model args > @-referenced entity > page fallback.
+	lpTool := reg.Get("get_lesson_plan_detail")
+	if lpTool == nil {
+		t.Fatalf("expected get_lesson_plan_detail to exist")
+	}
+	lpCtx := &ai.AgentContextPayload{
+		ClassID: "cls_A",
+		Entities: []ai.AgentFocusedEntity{
+			{Type: "lesson_plan", ID: "lp_page", Label: "页面教案"},
+			{Type: "lesson_plan", ID: "lp_at_ref", Label: "@引用教案", Metadata: map[string]any{"manualAttached": true}},
+		},
+	}
+	// Explicit wins over @-ref
+	explicitRes := enrichToolArgsFromContext(lpTool, map[string]any{"lessonPlanId": "lp_explicit"}, lpCtx, teacher).(map[string]any)
+	if explicitRes["lessonPlanId"] != "lp_explicit" {
+		t.Fatalf("expected explicit lessonPlanId to win, got %v", explicitRes["lessonPlanId"])
+	}
+	// @-ref wins over non-manual focused entity
+	atRefRes := enrichToolArgsFromContext(lpTool, map[string]any{}, lpCtx, teacher).(map[string]any)
+	if atRefRes["lessonPlanId"] != "lp_at_ref" {
+		t.Fatalf("expected @-referenced lessonPlanId=lp_at_ref to win over passive page entity, got %v", atRefRes["lessonPlanId"])
+	}
+
+	// Case 4: Same-class @-reference or class entity allows classId backfill.
+	sameClassCtx := &ai.AgentContextPayload{
+		ClassID: "cls_A",
+		Entities: []ai.AgentFocusedEntity{
+			{Type: "class", ID: "cls_B", Label: "三年级2班", Metadata: map[string]any{"manualAttached": true}},
+		},
+	}
+	sameClassRes := enrichToolArgsFromContext(qaTool, map[string]any{}, sameClassCtx, teacher).(map[string]any)
+	if sameClassRes["classId"] != "cls_B" {
+		t.Fatalf("expected @-referenced class entity to fill classId=cls_B, got %v", sameClassRes["classId"])
+	}
+}
+
+func TestWave73E_NewReadOnlyToolsRoleIsolationAndPolicy(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	teacher := &auth.AuthUser{ID: "t-1", Role: "teacher", SchoolID: "sch-1"}
+	admin := &auth.AuthUser{ID: "a-1", Role: "admin", SchoolID: "sch-1"}
+	student := &auth.AuthUser{ID: "s-1", Role: "student", SchoolID: "sch-1"}
+	parent := &auth.AuthUser{ID: "p-1", Role: "parent", SchoolID: "sch-1"}
+
+	isVisible := func(u *auth.AuthUser, name string) bool {
+		for _, td := range reg.ListToolsForUser(u) {
+			if td.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+
+	// get_lesson_plan_detail: teacher/admin ONLY
+	if !isVisible(teacher, "get_lesson_plan_detail") || !isVisible(admin, "get_lesson_plan_detail") {
+		t.Fatalf("expected teacher/admin to see get_lesson_plan_detail")
+	}
+	if isVisible(student, "get_lesson_plan_detail") || isVisible(parent, "get_lesson_plan_detail") {
+		t.Fatalf("student/parent must NOT see get_lesson_plan_detail")
+	}
+
+	// get_mistake_detail, get_announcement_detail, get_class_qa_detail: all 4 roles (data-level RBAC enforced in handler)
+	for _, name := range []string{"get_mistake_detail", "get_announcement_detail", "get_class_qa_detail"} {
+		for _, u := range []*auth.AuthUser{teacher, admin, student, parent} {
+			if !isVisible(u, name) {
+				t.Fatalf("expected role %s to see %s", u.Role, name)
+			}
+		}
+	}
+
+	// All 4 new tools must be read-only without HITL confirmation.
+	for _, name := range []string{"get_lesson_plan_detail", "get_mistake_detail", "get_announcement_detail", "get_class_qa_detail"} {
+		td := reg.Get(name)
+		if td == nil {
+			t.Fatalf("missing tool %s", name)
+		}
+		policy := EvaluateHitlPolicy(td, map[string]any{})
+		if policy.RequiresConfirmation || policy.EffectiveRiskLevel != RiskRead {
+			t.Fatalf("expected %s to be RiskRead without confirmation, got %+v", name, policy)
+		}
+	}
+}
+

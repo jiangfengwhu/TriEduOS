@@ -5,9 +5,12 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/textutil"
 )
@@ -17,6 +20,8 @@ func KnowledgeCoursewareTools() []*ToolDefinition {
 		queryStudentKnowledgeGraphTool(),
 		searchTextbookCurriculumTool(),
 		searchCoursewareDocumentsTool(),
+		getLessonPlanDetailTool(),
+		getClassQADetailTool(),
 		createAndSaveLessonPlanTool(),
 	}
 }
@@ -597,6 +602,342 @@ func createAndSaveLessonPlanTool() *ToolDefinition {
 					Meta:     map[string]any{"lessonPlanId": saved.ID, "classId": saved.ClassID},
 				}},
 				Data: map[string]any{"lessonPlan": saved},
+			}, nil
+		},
+	}
+}
+
+func getLessonPlanDetailTool() *ToolDefinition {
+	loadAuthorizedLessonPlan := func(ctx context.Context, execCtx *ToolExecutionContext, lessonPlanID string) (*repository.LessonPlanItem, error) {
+		if execCtx == nil || execCtx.Services == nil || execCtx.Services.Pool == nil {
+			return nil, NewGuardError(http.StatusServiceUnavailable, "DB_UNAVAILABLE", "Database pool is not available")
+		}
+		asgRepo := repository.NewAssignmentRepository(execCtx.Services.Pool)
+		lp, err := asgRepo.GetLessonPlanByID(ctx, lessonPlanID)
+		if err != nil {
+			return nil, err
+		}
+		if err := AssertSameSchool(execCtx.User, lp.SchoolID, fmt.Sprintf("lesson_plan %q", lessonPlanID)); err != nil {
+			return nil, err
+		}
+		if execCtx.User.Role == "admin" || lp.TeacherUserID == execCtx.User.ID {
+			return lp, nil
+		}
+		if lp.ClassID != nil && strings.TrimSpace(*lp.ClassID) != "" {
+			if err := AssertCanReadClass(ctx, execCtx, strings.TrimSpace(*lp.ClassID)); err == nil {
+				return lp, nil
+			}
+		}
+		return nil, NewGuardError(http.StatusForbidden, "FORBIDDEN", "您无权查看该教案详情", map[string]any{"lessonPlanId": lessonPlanID})
+	}
+
+	return &ToolDefinition{
+		Name:         "get_lesson_plan_detail",
+		Description:  "按教案 ID 读取教案完整详情（教学目标、重难点、教学环节、分层练习与备注），严格校验学校隔离与教师权限。",
+		Category:     CategoryKnowledgeCourseware,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Required:             []string{"lessonPlanId"},
+			Properties: map[string]*JSONSchema{
+				"lessonPlanId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "目标教案 ID"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			_, err := loadAuthorizedLessonPlan(ctx, execCtx, strArg(args, "lessonPlanId"))
+			return err
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			lpID := strArg(args, "lessonPlanId")
+			lp, err := loadAuthorizedLessonPlan(ctx, execCtx, lpID)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			items := make([]ResultCardItem, 0, 4)
+			if len(lp.Objectives) > 0 {
+				items = append(items, ResultCardItem{
+					ID:       lp.ID + "_obj",
+					Title:    "教学目标",
+					Subtitle: textutil.TruncateRunes(strings.Join(lp.Objectives, "；"), 180),
+					Badge:    fmt.Sprintf("%d 项", len(lp.Objectives)),
+				})
+			}
+			if len(lp.KeyPoints) > 0 {
+				items = append(items, ResultCardItem{
+					ID:       lp.ID + "_kp",
+					Title:    "教学重点",
+					Subtitle: textutil.TruncateRunes(strings.Join(lp.KeyPoints, "；"), 180),
+					Badge:    fmt.Sprintf("%d 项", len(lp.KeyPoints)),
+				})
+			}
+			if len(lp.DifficultPoints) > 0 {
+				items = append(items, ResultCardItem{
+					ID:       lp.ID + "_dp",
+					Title:    "教学难点",
+					Subtitle: textutil.TruncateRunes(strings.Join(lp.DifficultPoints, "；"), 180),
+					Badge:    fmt.Sprintf("%d 项", len(lp.DifficultPoints)),
+				})
+			}
+			if strings.TrimSpace(lp.Notes) != "" {
+				items = append(items, ResultCardItem{
+					ID:       lp.ID + "_notes",
+					Title:    "板书与反思备注",
+					Subtitle: textutil.TruncateRunes(strings.TrimSpace(lp.Notes), 180),
+				})
+			}
+
+			classIDStr := ""
+			if lp.ClassID != nil {
+				classIDStr = strings.TrimSpace(*lp.ClassID)
+			}
+			tbIDStr := ""
+			if lp.TextbookID != nil {
+				tbIDStr = strings.TrimSpace(*lp.TextbookID)
+			}
+			chIDStr := ""
+			if lp.ChapterID != nil {
+				chIDStr = strings.TrimSpace(*lp.ChapterID)
+			}
+
+			summary := fmt.Sprintf("教案《%s》（%s · %d 年级 · %d 分钟），包含 %d 项教学目标、%d 个教学环节与 %d 道分层练习。",
+				lp.Topic, lp.Subject, lp.GradeLevel, lp.DurationMinutes,
+				len(lp.Objectives), len(lp.TeachingFlow), len(lp.DifferentiatedExercises))
+
+			return ToolHandlerResult{
+				CardType: "lesson_plan",
+				Title:    fmt.Sprintf("教案详情：《%s》", lp.Topic),
+				Summary:  summary,
+				Metrics: []ResultCardMetric{
+					{Label: "学科", Value: lp.Subject},
+					{Label: "课时时长", Value: lp.DurationMinutes, Unit: "分钟"},
+					{Label: "教学目标", Value: len(lp.Objectives), Unit: "项"},
+					{Label: "教学环节", Value: len(lp.TeachingFlow), Unit: "步"},
+				},
+				Items: items,
+				Data:  map[string]any{"lessonPlan": lp},
+				Citations: []CitationItem{{
+					EntityType: "lesson_plan",
+					EntityID:   lp.ID,
+					Label:      lp.Topic,
+					Sublabel:   fmt.Sprintf("%s · %d 年级", lp.Subject, lp.GradeLevel),
+					Snippet:    textutil.TruncateRunes(strings.Join(lp.Objectives, "；"), 120),
+					TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "lesson_plan"),
+					ClassID:    classIDStr,
+					TextbookID: tbIDStr,
+					ChapterID:  chIDStr,
+					ToolName:   "get_lesson_plan_detail",
+				}},
+			}, nil
+		},
+	}
+}
+
+func getClassQADetailTool() *ToolDefinition {
+	loadAuthorizedComment := func(ctx context.Context, execCtx *ToolExecutionContext, commentID string) (*repository.ClassCommentRecord, string, error) {
+		if execCtx == nil || execCtx.Services == nil || execCtx.Services.Pool == nil {
+			return nil, "", NewGuardError(http.StatusServiceUnavailable, "DB_UNAVAILABLE", "Database pool is not available")
+		}
+		commentRepo := repository.NewClassCommentRepository(execCtx.Services.Pool)
+		rec, err := commentRepo.GetCommentByID(ctx, commentID)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := AssertSameSchool(execCtx.User, rec.SchoolID, fmt.Sprintf("class_qa %q", commentID)); err != nil {
+			return nil, "", err
+		}
+		if rec.Visibility != repository.CommentVisibilityPublic ||
+			(rec.TargetType != repository.CommentTargetClassQA && rec.TargetType != repository.CommentTargetAssignment) {
+			return nil, "", NewGuardError(http.StatusForbidden, "FORBIDDEN", "仅支持读取公开的班级答疑或作业答疑条目")
+		}
+		classID := ""
+		if rec.ClassID != nil {
+			classID = strings.TrimSpace(*rec.ClassID)
+		}
+		if classID == "" && rec.TargetType == repository.CommentTargetClassQA {
+			classID = strings.TrimSpace(rec.TargetID)
+		}
+		if classID == "" {
+			return nil, "", NewGuardError(http.StatusForbidden, "FORBIDDEN", "无法校验该答疑条目的班级归属")
+		}
+		if err := AssertCanReadClass(ctx, execCtx, classID); err != nil {
+			return nil, "", err
+		}
+		return rec, classID, nil
+	}
+
+	return &ToolDefinition{
+		Name:         "get_class_qa_detail",
+		Description:  "读取班级答疑单条主题详情及回复（按 commentId），或汇总指定班级近期高频提问与教师置顶精华解答（按 classId）。严格执行学校与班级权限隔离。",
+		Category:     CategoryKnowledgeCourseware,
+		AllowedRoles: []string{"teacher", "student", "parent", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Properties: map[string]*JSONSchema{
+				"commentId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，目标班级答疑评论 ID（传入时返回该条目详情与回复线程）"},
+				"classId":   {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，目标班级 ID（传入时汇总该班近期高频提问与教师置顶精华）"},
+				"days":      {Type: "integer", Minimum: new(1.0), Maximum: new(180.0), Description: "按班级汇总时的回溯天数，默认 30 天"},
+				"limit":     {Type: "integer", Minimum: new(1.0), Maximum: new(20.0), Description: "返回条目上限，默认 8 条"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			commentID := strArg(args, "commentId")
+			classID := strArg(args, "classId")
+			if commentID == "" && classID == "" {
+				return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "请提供 commentId 或 classId 以查询班级答疑")
+			}
+			if commentID != "" {
+				if _, _, err := loadAuthorizedComment(ctx, execCtx, commentID); err != nil {
+					return err
+				}
+			}
+			if classID != "" {
+				if err := AssertCanReadClass(ctx, execCtx, classID); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			commentID := strArg(args, "commentId")
+			classID := strArg(args, "classId")
+			limit := intArg(args, "limit", 8)
+			commentRepo := repository.NewClassCommentRepository(execCtx.Services.Pool)
+
+			// 模式一：按 commentId 读取单条答疑主题与回复线程
+			if commentID != "" {
+				rec, resolvedClassID, err := loadAuthorizedComment(ctx, execCtx, commentID)
+				if err != nil {
+					return ToolHandlerResult{}, err
+				}
+				replies, _ := commentRepo.ListCommentThreadReplies(ctx, execCtx.User.SchoolID, rec.ID, limit)
+				items := make([]ResultCardItem, 0, 1+len(replies))
+				badge := rec.AuthorRole
+				if rec.IsPinned {
+					badge = "置顶精华"
+				} else if rec.IsResolved {
+					badge = "已解答"
+				}
+				items = append(items, ResultCardItem{
+					ID:       rec.ID,
+					Title:    textutil.TruncateRunes(strings.TrimSpace(rec.Body), 120),
+					Subtitle: fmt.Sprintf("类型：%s · 角色：%s · 回复 %d 条", rec.TargetType, rec.AuthorRole, len(replies)),
+					Badge:    badge,
+					Meta:     map[string]any{"classId": resolvedClassID, "isPinned": rec.IsPinned, "isResolved": rec.IsResolved},
+				})
+				for _, rep := range replies {
+					items = append(items, ResultCardItem{
+						ID:       rep.ID,
+						Title:    textutil.TruncateRunes(strings.TrimSpace(rep.Body), 120),
+						Subtitle: fmt.Sprintf("回复 · 角色：%s", rep.AuthorRole),
+						Badge:    rep.AuthorRole,
+					})
+				}
+				return ToolHandlerResult{
+					CardType: "class_qa",
+					Title:    "班级答疑详情",
+					Summary:  fmt.Sprintf("已读取班级答疑主题（共 %d 条回复，置顶=%v，已解答=%v）。", len(replies), rec.IsPinned, rec.IsResolved),
+					Metrics: []ResultCardMetric{
+						{Label: "回复数", Value: len(replies)},
+						{Label: "置顶精华", Value: rec.IsPinned},
+						{Label: "已解答", Value: rec.IsResolved},
+					},
+					Items: items,
+					Data: map[string]any{
+						"comment": rec,
+						"replies": replies,
+						"classId": resolvedClassID,
+					},
+					Citations: []CitationItem{{
+						EntityType: "class_qa",
+						EntityID:   rec.ID,
+						Label:      textutil.TruncateRunes(strings.TrimSpace(rec.Body), 40),
+						Sublabel:   badge,
+						Snippet:    textutil.TruncateRunes(strings.TrimSpace(rec.Body), 120),
+						TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "class_qa"),
+						ClassID:    resolvedClassID,
+						ToolName:   "get_class_qa_detail",
+					}},
+				}, nil
+			}
+
+			// 模式二：按 classId 汇总班级近期高频答疑与教师置顶精华
+			days := intArg(args, "days", 30)
+			since := time.Now().UTC().AddDate(0, 0, -days)
+			hotspots, err := commentRepo.ListClassQAHotspots(ctx, execCtx.User.SchoolID, classID, &since, limit)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			items := make([]ResultCardItem, 0, len(hotspots.PinnedAnswers)+len(hotspots.FrequentQuestions))
+			citations := make([]CitationItem, 0, 6)
+			for _, p := range hotspots.PinnedAnswers {
+				items = append(items, ResultCardItem{
+					ID:       p.ID,
+					Title:    textutil.TruncateRunes(p.Body, 120),
+					Subtitle: fmt.Sprintf("教师置顶精华 · 回复 %d 条", p.ReplyCount),
+					Badge:    "置顶精华",
+					Meta:     map[string]any{"classId": classID, "targetType": p.TargetType, "isPinned": true},
+				})
+				if len(citations) < 6 {
+					citations = append(citations, CitationItem{
+						EntityType: "class_qa",
+						EntityID:   p.ID,
+						Label:      textutil.TruncateRunes(p.Body, 40),
+						Sublabel:   "置顶精华",
+						Snippet:    textutil.TruncateRunes(p.Body, 120),
+						TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "class_qa"),
+						ClassID:    classID,
+						ToolName:   "get_class_qa_detail",
+					})
+				}
+			}
+			for _, q := range hotspots.FrequentQuestions {
+				statusBadge := "高频提问"
+				if q.IsResolved {
+					statusBadge = "已解答"
+				}
+				items = append(items, ResultCardItem{
+					ID:       q.ID,
+					Title:    textutil.TruncateRunes(q.Body, 120),
+					Subtitle: fmt.Sprintf("%s · 回复 %d 条", q.TargetType, q.ReplyCount),
+					Badge:    statusBadge,
+					Meta:     map[string]any{"classId": classID, "targetType": q.TargetType, "replyCount": q.ReplyCount},
+				})
+				if len(citations) < 6 {
+					citations = append(citations, CitationItem{
+						EntityType: "class_qa",
+						EntityID:   q.ID,
+						Label:      textutil.TruncateRunes(q.Body, 40),
+						Sublabel:   statusBadge,
+						Snippet:    textutil.TruncateRunes(q.Body, 120),
+						TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "class_qa"),
+						ClassID:    classID,
+						ToolName:   "get_class_qa_detail",
+					})
+				}
+			}
+
+			truncatedItems, total, truncated := TruncateItems(items, limit)
+			tCopy := total
+			return ToolHandlerResult{
+				CardType: "class_qa",
+				Title:    "班级答疑热点与精华摘要",
+				Summary:  fmt.Sprintf("近 %d 天共收集 %d 条公开答疑，其中置顶精华 %d 条、待解答提问 %d 条。", days, hotspots.TotalComments, hotspots.PinnedCount, hotspots.UnresolvedCount),
+				Metrics: []ResultCardMetric{
+					{Label: "答疑总数", Value: hotspots.TotalComments},
+					{Label: "置顶精华", Value: hotspots.PinnedCount, Tone: "success"},
+					{Label: "待解答", Value: hotspots.UnresolvedCount},
+				},
+				Items:      truncatedItems,
+				TotalCount: &tCopy,
+				Truncated:  truncated,
+				Data:       hotspots,
+				Citations:  citations,
 			}, nil
 		},
 	}

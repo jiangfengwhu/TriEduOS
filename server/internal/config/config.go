@@ -48,7 +48,23 @@ const (
 	DefaultAIDemoRPMLimit               = 10
 	DefaultAIDemoTPMLimit               = int64(8000)
 	DefaultAIDemoMaxConcurrent          = 2
+	DefaultVoiceTranscriptionModel      = "whisper-1"
+	DefaultVoiceTranscriptionTimeout    = 25 * time.Second
 )
+
+// VoiceTranscriptionConfig holds optional async speech-to-text transcription settings.
+type VoiceTranscriptionConfig struct {
+	Enabled  bool
+	Endpoint string
+	APIKey   string
+	Model    string
+	Timeout  time.Duration
+}
+
+// IsConfigured reports whether async voice transcription is enabled and has an endpoint and API key.
+func (v VoiceTranscriptionConfig) IsConfigured() bool {
+	return v.Enabled && strings.TrimSpace(v.Endpoint) != "" && strings.TrimSpace(v.APIKey) != ""
+}
 
 // MailConfig holds pluggable outbound email gateway configuration (SMTP or Resend).
 type MailConfig struct {
@@ -165,8 +181,9 @@ type Config struct {
 	AssignmentAutoRemindInterval time.Duration
 	AgentWorkflowScanInterval    time.Duration
 	AI                           AIConfig
-	Mail                  MailConfig
-	OAuth                 OAuthConfig
+	VoiceTranscription           VoiceTranscriptionConfig
+	Mail                         MailConfig
+	OAuth                        OAuthConfig
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -298,6 +315,19 @@ func Load() Config {
 	assignmentAutoRemindInterval := parsePositiveDuration(os.Getenv("ASSIGNMENT_AUTO_REMIND_INTERVAL"), DefaultAssignmentAutoRemindInterval)
 	agentWorkflowScanInterval := parsePositiveDuration(os.Getenv("AGENT_WORKFLOW_SCAN_INTERVAL"), DefaultAgentWorkflowScanInterval)
 
+	voiceEndpoint := strings.TrimSpace(os.Getenv("VOICE_TRANSCRIPTION_ENDPOINT"))
+	voiceAPIKey := firstNonEmpty(os.Getenv("VOICE_TRANSCRIPTION_API_KEY"), aiCfg.OpenAIAPIKey)
+	if voiceEndpoint == "" && voiceAPIKey != "" {
+		voiceEndpoint = strings.TrimRight(aiCfg.OpenAIBaseURL, "/") + "/audio/transcriptions"
+	}
+	voiceCfg := VoiceTranscriptionConfig{
+		Enabled:  parseBool(os.Getenv("VOICE_TRANSCRIPTION_ENABLED"), false),
+		Endpoint: voiceEndpoint,
+		APIKey:   voiceAPIKey,
+		Model:    firstNonEmpty(os.Getenv("VOICE_TRANSCRIPTION_MODEL"), DefaultVoiceTranscriptionModel),
+		Timeout:  parsePositiveDuration(os.Getenv("VOICE_TRANSCRIPTION_TIMEOUT"), DefaultVoiceTranscriptionTimeout),
+	}
+
 	return Config{
 		ListenAddr:            listenAddr,
 		AppEnv:                appEnv,
@@ -331,8 +361,9 @@ func Load() Config {
 		AssignmentAutoRemindInterval: assignmentAutoRemindInterval,
 		AgentWorkflowScanInterval:    agentWorkflowScanInterval,
 		AI:                           aiCfg,
-		Mail:                  mailCfg,
-		OAuth:                 oauthCfg,
+		VoiceTranscription:           voiceCfg,
+		Mail:                         mailCfg,
+		OAuth:                        oauthCfg,
 	}
 }
 

@@ -38,6 +38,7 @@ const (
 	SearchEntityLessonPlan   SearchEntityType = "lesson_plan"
 	SearchEntityMistake      SearchEntityType = "mistake"
 	SearchEntityCourse       SearchEntityType = "course"
+	SearchEntityClassQA      SearchEntityType = "class_qa"
 )
 
 // ValidSearchEntityTypes 所有合法实体类型集合，用于白名单校验。
@@ -50,6 +51,7 @@ var ValidSearchEntityTypes = map[SearchEntityType]struct{}{
 	SearchEntityLessonPlan:   {},
 	SearchEntityMistake:      {},
 	SearchEntityCourse:       {},
+	SearchEntityClassQA:      {},
 }
 
 // SearchParams 封装全局搜索请求参数。
@@ -141,6 +143,7 @@ func AllowedEntityTypesForRole(role string) []SearchEntityType {
 			SearchEntityStudent,
 			SearchEntityTextbook,
 			SearchEntityLessonPlan,
+			SearchEntityClassQA,
 		}
 	case "student":
 		return []SearchEntityType{
@@ -150,6 +153,7 @@ func AllowedEntityTypesForRole(role string) []SearchEntityType {
 			SearchEntityTextbook,
 			SearchEntityCourse,
 			SearchEntityClass,
+			SearchEntityClassQA,
 		}
 	case "parent":
 		return []SearchEntityType{
@@ -157,6 +161,7 @@ func AllowedEntityTypesForRole(role string) []SearchEntityType {
 			SearchEntityAssignment,
 			SearchEntityAnnouncement,
 			SearchEntityTextbook,
+			SearchEntityClassQA,
 		}
 	default:
 		return nil
@@ -319,6 +324,8 @@ func (r *SearchRepository) searchByType(
 		return r.searchMistakes(ctx, user, pattern, limit)
 	case SearchEntityCourse:
 		return r.searchCourses(ctx, user, pattern, limit)
+	case SearchEntityClassQA:
+		return r.searchClassQA(ctx, user, pattern, limit, studentID)
 	default:
 		return nil, nil
 	}
@@ -1143,6 +1150,176 @@ func (r *SearchRepository) searchCourses(
 			SubtitleEn: classNameEn + " · " + code,
 			TargetTab:  "overview",
 			ClassID:    classID,
+		})
+	}
+	return items, rows.Err()
+}
+
+func (r *SearchRepository) searchClassQA(
+	ctx context.Context,
+	user *auth.AuthUser,
+	pattern string,
+	limit int,
+	scopedStudentID string,
+) ([]SearchResultItem, error) {
+	var (
+		sqlQuery  string
+		args      []any
+		targetTab = "overview"
+	)
+	switch user.Role {
+	case "admin":
+		targetTab = "classes"
+		sqlQuery = `
+			SELECT c.id, COALESCE(c.class_id, CASE WHEN c.target_type = 'class_qa' THEN c.target_id ELSE '' END),
+			       c.target_type, c.body, c.is_pinned, c.is_resolved, c.author_role,
+			       COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, '')
+			FROM class_comments c
+			LEFT JOIN grades_classes gc ON gc.id = COALESCE(c.class_id, CASE WHEN c.target_type = 'class_qa' THEN c.target_id ELSE NULL END)
+			WHERE c.school_id = $1
+			  AND c.deleted_at IS NULL
+			  AND c.visibility = 'public'
+			  AND c.target_type IN ('class_qa', 'assignment')
+			  AND c.body ILIKE $2 ESCAPE '\'
+			ORDER BY c.is_pinned DESC, c.is_resolved DESC, c.created_at DESC
+			LIMIT $3`
+		args = []any{user.SchoolID, pattern, limit}
+	case "teacher":
+		targetTab = "classes"
+		sqlQuery = `
+			SELECT DISTINCT c.id, gc.id,
+			       c.target_type, c.body, c.is_pinned, c.is_resolved, c.author_role,
+			       gc.class_name, gc.class_name_en, c.created_at
+			FROM class_comments c
+			JOIN grades_classes gc ON gc.id = COALESCE(c.class_id, CASE WHEN c.target_type = 'class_qa' THEN c.target_id ELSE NULL END)
+			WHERE c.school_id = $1
+			  AND c.deleted_at IS NULL
+			  AND c.visibility = 'public'
+			  AND c.target_type IN ('class_qa', 'assignment')
+			  AND ` + TeacherClassAccessPredicate("gc", "$2", "$1", false) + `
+			  AND c.body ILIKE $3 ESCAPE '\'
+			ORDER BY c.is_pinned DESC, c.is_resolved DESC, c.created_at DESC
+			LIMIT $4`
+		args = []any{user.SchoolID, user.ID, pattern, limit}
+	case "student":
+		targetTab = "overview"
+		sqlQuery = `
+			SELECT DISTINCT c.id, gc.id,
+			       c.target_type, c.body, c.is_pinned, c.is_resolved, c.author_role,
+			       gc.class_name, gc.class_name_en, c.created_at
+			FROM class_comments c
+			JOIN grades_classes gc ON gc.id = COALESCE(c.class_id, CASE WHEN c.target_type = 'class_qa' THEN c.target_id ELSE NULL END)
+			JOIN class_enrollments ce ON ce.class_id = gc.id AND ce.student_user_id = $2
+			WHERE c.school_id = $1
+			  AND gc.school_id = $1
+			  AND c.deleted_at IS NULL
+			  AND c.visibility = 'public'
+			  AND c.target_type IN ('class_qa', 'assignment')
+			  AND c.body ILIKE $3 ESCAPE '\'
+			ORDER BY c.is_pinned DESC, c.is_resolved DESC, c.created_at DESC
+			LIMIT $4`
+		args = []any{user.SchoolID, user.ID, pattern, limit}
+	case "parent":
+		targetTab = "overview"
+		if scopedStudentID != "" {
+			sqlQuery = `
+				SELECT DISTINCT c.id, gc.id,
+				       c.target_type, c.body, c.is_pinned, c.is_resolved, c.author_role,
+				       gc.class_name, gc.class_name_en, c.created_at
+				FROM class_comments c
+				JOIN grades_classes gc ON gc.id = COALESCE(c.class_id, CASE WHEN c.target_type = 'class_qa' THEN c.target_id ELSE NULL END)
+				JOIN class_enrollments ce ON ce.class_id = gc.id AND ce.student_user_id = $3
+				JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id AND psl.parent_user_id = $2
+				WHERE c.school_id = $1
+				  AND gc.school_id = $1
+				  AND c.deleted_at IS NULL
+				  AND c.visibility = 'public'
+				  AND c.target_type IN ('class_qa', 'assignment')
+				  AND c.body ILIKE $4 ESCAPE '\'
+				ORDER BY c.is_pinned DESC, c.is_resolved DESC, c.created_at DESC
+				LIMIT $5`
+			args = []any{user.SchoolID, user.ID, scopedStudentID, pattern, limit}
+		} else {
+			sqlQuery = `
+				SELECT DISTINCT c.id, gc.id,
+				       c.target_type, c.body, c.is_pinned, c.is_resolved, c.author_role,
+				       gc.class_name, gc.class_name_en, c.created_at
+				FROM class_comments c
+				JOIN grades_classes gc ON gc.id = COALESCE(c.class_id, CASE WHEN c.target_type = 'class_qa' THEN c.target_id ELSE NULL END)
+				JOIN class_enrollments ce ON ce.class_id = gc.id
+				JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id AND psl.parent_user_id = $2
+				WHERE c.school_id = $1
+				  AND gc.school_id = $1
+				  AND c.deleted_at IS NULL
+				  AND c.visibility = 'public'
+				  AND c.target_type IN ('class_qa', 'assignment')
+				  AND c.body ILIKE $3 ESCAPE '\'
+				ORDER BY c.is_pinned DESC, c.is_resolved DESC, c.created_at DESC
+				LIMIT $4`
+			args = []any{user.SchoolID, user.ID, pattern, limit}
+		}
+	default:
+		return nil, nil
+	}
+
+	rows, err := r.pool.Query(ctx, sqlQuery, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search class_qa: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]SearchResultItem, 0)
+	for rows.Next() {
+		var (
+			id, classID, targetType, body, authorRole, className, classNameEn string
+			isPinned, isResolved                                              bool
+			createdAt                                                         time.Time
+		)
+		if user.Role == "admin" {
+			if err := rows.Scan(&id, &classID, &targetType, &body, &isPinned, &isResolved, &authorRole, &className, &classNameEn); err != nil {
+				return nil, fmt.Errorf("scan class_qa search row: %w", err)
+			}
+		} else {
+			if err := rows.Scan(&id, &classID, &targetType, &body, &isPinned, &isResolved, &authorRole, &className, &classNameEn, &createdAt); err != nil {
+				return nil, fmt.Errorf("scan class_qa search row: %w", err)
+			}
+		}
+		cleanBody := strings.Join(strings.Fields(strings.TrimSpace(body)), " ")
+		title := textutil.TruncateRunesAppendEllipsis(cleanBody, 48)
+		subZh := className
+		subEn := classNameEn
+		if isPinned {
+			subZh = strings.TrimSpace(subZh + " · 置顶精华")
+			subEn = strings.TrimSpace(subEn + " · Pinned Essence")
+		} else if isResolved {
+			subZh = strings.TrimSpace(subZh + " · 已解答")
+			subEn = strings.TrimSpace(subEn + " · Resolved")
+		} else {
+			subZh = strings.TrimSpace(subZh + " · 班级答疑")
+			subEn = strings.TrimSpace(subEn + " · Class Q&A")
+		}
+		meta := map[string]string{
+			"targetType": targetType,
+			"authorRole": authorRole,
+		}
+		if isPinned {
+			meta["isPinned"] = "true"
+		}
+		if isResolved {
+			meta["isResolved"] = "true"
+		}
+		items = append(items, SearchResultItem{
+			EntityType:     SearchEntityClassQA,
+			ID:             id,
+			Title:          title,
+			TitleEn:        title,
+			Subtitle:       subZh,
+			SubtitleEn:     subEn,
+			Snippet:        textutil.TruncateRunesAppendEllipsis(cleanBody, 80),
+			TargetTab:      targetTab,
+			ClassID:        classID,
+			ChildStudentID: scopedStudentID,
+			Meta:           meta,
 		})
 	}
 	return items, rows.Err()

@@ -1566,6 +1566,49 @@ func finalizeSubjectBreakdown(order []string, byKey map[string]*subjectMetricAcc
 	return out
 }
 
+func combineTextAndVoiceFeedback(textFeedback, voiceTranscript, locale string) string {
+	fb := strings.TrimSpace(textFeedback)
+	vt := strings.TrimSpace(voiceTranscript)
+	if vt == "" {
+		return fb
+	}
+	// Truncate overly long voice transcripts to keep weekly report prompts concise.
+	if utf8.RuneCountInString(vt) > 220 {
+		vt = string([]rune(vt)[:220]) + "…"
+	}
+	if fb == "" {
+		if locale == "en" {
+			return "[Voice Feedback] " + vt
+		}
+		return "[语音评语] " + vt
+	}
+	if locale == "en" {
+		return fb + " | [Voice Feedback] " + vt
+	}
+	return fb + " ｜ [语音评语] " + vt
+}
+
+func formatHomeSchoolVoiceNote(subject, transcript, locale string) string {
+	tr := strings.TrimSpace(transcript)
+	if tr == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(tr) > 220 {
+		tr = string([]rune(tr)[:220]) + "…"
+	}
+	subj := strings.TrimSpace(subject)
+	if locale == "en" {
+		if subj != "" {
+			return fmt.Sprintf("[Teacher Voice Note - %s] %s", subj, tr)
+		}
+		return "[Teacher Voice Note] " + tr
+	}
+	if subj != "" {
+		return fmt.Sprintf("[教师家校语音·%s] %s", subj, tr)
+	}
+	return "[教师家校语音] " + tr
+}
+
 func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID string, classIDs []string, startDate, endDate, locale string) (PeriodAggregation, error) {
 	var agg PeriodAggregation
 	startTS := startDate + "T00:00:00Z"
@@ -1632,7 +1675,7 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 		}
 	}
 
-	// Assignments (with course subject & bilingual titles)
+	// Assignments (with course subject, bilingual titles, and completed voice feedback transcripts)
 	if len(classIDs) > 0 {
 		aRows, err := r.pool.Query(ctx,
 			`SELECT COALESCE(a.title_zh, ''), COALESCE(a.title_en, ''),
@@ -1640,7 +1683,9 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 			        COALESCE(s.status, 'pending'),
 			        CASE WHEN `+parentReleasedSubmissionGradePredicateSQL+` THEN s.score ELSE NULL END,
 			        a.max_score,
-			        CASE WHEN s.status = 'returned' OR `+parentReleasedSubmissionGradePredicateSQL+` THEN COALESCE(s.feedback, '') ELSE '' END
+			        CASE WHEN s.status = 'returned' OR `+parentReleasedSubmissionGradePredicateSQL+` THEN COALESCE(s.feedback, '') ELSE '' END,
+			        CASE WHEN (s.status = 'returned' OR `+parentReleasedSubmissionGradePredicateSQL+`) AND s.voice_feedback_transcript_status = 'completed'
+			             THEN COALESCE(s.voice_feedback_transcript, '') ELSE '' END
 			 FROM assignments a
 			 LEFT JOIN subjects_courses c ON c.id = a.course_id
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
@@ -1654,10 +1699,10 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 		if err == nil {
 			var pctSum float64
 			for aRows.Next() {
-				var titleZh, titleEn, courseZh, courseEn, st, fb string
+				var titleZh, titleEn, courseZh, courseEn, st, fb, voiceTranscript string
 				var sc *float64
 				var maxScore int
-				if err := aRows.Scan(&titleZh, &titleEn, &courseZh, &courseEn, &st, &sc, &maxScore, &fb); err == nil {
+				if err := aRows.Scan(&titleZh, &titleEn, &courseZh, &courseEn, &st, &sc, &maxScore, &fb, &voiceTranscript); err == nil {
 					title := ResolveLocalizedTitle(locale, titleZh, titleEn)
 					subAcc := getSubjectAcc(courseZh, courseEn)
 					agg.TotalAssignments++
@@ -1666,8 +1711,9 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 						agg.CompletedAssignments++
 						subAcc.completedAssignments++
 					}
+					combinedFeedback := combineTextAndVoiceFeedback(fb, voiceTranscript, locale)
 					if st == "returned" {
-						note := strings.TrimSpace(fb)
+						note := combinedFeedback
 						if note == "" {
 							if locale == "en" {
 								note = "Returned for revision; review together at home and resubmit."
@@ -1691,8 +1737,8 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 						pct := (*sc / denom) * 100.0
 						pctSum += pct
 						subAcc.pctSum += pct
-						if st != "returned" && strings.TrimSpace(fb) != "" {
-							agg.RecentGradedNotes = append(agg.RecentGradedNotes, fmt.Sprintf("%s: %s", title, strings.TrimSpace(fb)))
+						if st != "returned" && combinedFeedback != "" {
+							agg.RecentGradedNotes = append(agg.RecentGradedNotes, fmt.Sprintf("%s: %s", title, combinedFeedback))
 						}
 					}
 				}
@@ -1703,6 +1749,32 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 				agg.AverageScore = &avg
 			}
 		}
+	}
+
+	// Home-school teacher voice messages with completed transcripts in period (best-effort graceful degradation)
+	if vRows, vErr := r.pool.Query(ctx,
+		`SELECT COALESCE(m.subject, ''), COALESCE(m.audio_transcript, '')
+		 FROM home_school_messages m
+		 JOIN users su ON su.id = m.sender_user_id
+		 WHERE m.student_user_id = $1
+		   AND m.recalled_at IS NULL
+		   AND su.role IN ('teacher', 'admin')
+		   AND m.audio_transcript_status = 'completed'
+		   AND NULLIF(BTRIM(m.audio_transcript), '') IS NOT NULL
+		   AND m.created_at >= $2::timestamptz AND m.created_at <= $3::timestamptz
+		 ORDER BY m.created_at DESC
+		 LIMIT 5`,
+		studentID, startTS, endTS,
+	); vErr == nil {
+		for vRows.Next() {
+			var subj, tr string
+			if vRows.Scan(&subj, &tr) == nil {
+				if note := formatHomeSchoolVoiceNote(subj, tr, locale); note != "" {
+					agg.RecentGradedNotes = append(agg.RecentGradedNotes, note)
+				}
+			}
+		}
+		vRows.Close()
 	}
 
 	// Mistakes in period
