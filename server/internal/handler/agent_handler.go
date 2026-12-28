@@ -476,7 +476,7 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 			if c.Request.Context().Err() != nil {
 				return
 			}
-			_, code, msg := agent.ExtractErrorInfo(fetchErr)
+			status, code, msg := agent.ExtractErrorInfo(fetchErr)
 			if code == "" {
 				code = "STREAM_ERROR"
 			}
@@ -510,6 +510,7 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 				slog.String("school_id", schoolID),
 				slog.String("run_id", runID),
 				slog.Bool("force_sync", forceSync),
+				slog.Int("error_status", status),
 				slog.String("error_code", code),
 				slog.String("error", safeMsg),
 			)
@@ -528,15 +529,20 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 						"method":       method,
 						"run_id":       runID,
 						"force_sync":   forceSync,
+						"error_status": status,
 						"error_code":   code,
 					},
 				})
 			}
 
+			clientMsg := safeMsg
+			if h.isProduction && (status == 0 || status >= http.StatusInternalServerError) {
+				clientMsg = "服务暂时不可用，请稍后重试。"
+			}
 			sse.send("error", gin.H{
 				"error": gin.H{
 					"code":      code,
-					"message":   safeMsg,
+					"message":   clientMsg,
 					"requestId": reqID,
 				},
 			})

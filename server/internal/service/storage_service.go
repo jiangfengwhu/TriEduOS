@@ -491,7 +491,12 @@ func mapStorageUploadError(err error) error {
 	if errors.Is(err, storage.ErrFileTooLarge) {
 		return apierror.PayloadTooLarge("FILE_TOO_LARGE", err.Error())
 	}
-	return apierror.BadRequest("UPLOAD_ERROR", err.Error())
+	if errors.Is(err, storage.ErrEmptyFile) ||
+		errors.Is(err, storage.ErrInvalidKey) ||
+		errors.Is(err, storage.ErrPathTraversal) {
+		return apierror.BadRequest("UPLOAD_ERROR", err.Error())
+	}
+	return err
 }
 
 // validateUploadPolicy enforces unified category RBAC and server-side scopeID owner binding

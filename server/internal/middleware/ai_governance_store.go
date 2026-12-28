@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 )
 
 const (
@@ -763,6 +764,12 @@ func computeRateRetryAfter(earliest *time.Time, window time.Duration, now time.T
 type PostgresGovernanceStore struct {
 	pool *pgxpool.Pool
 
+	recorderMu    sync.RWMutex
+	errorRecorder observability.ErrorRecorder
+
+	// cleanupFn is an optional test hook overriding CleanupExpired inside StartCleanupLoop.
+	cleanupFn func(ctx context.Context, now time.Time, batchSize int) (int64, int64, int64, error)
+
 	cleanupMu     sync.Mutex
 	cleanupCancel context.CancelFunc
 	cleanupDone   chan struct{}
@@ -773,6 +780,28 @@ func NewPostgresGovernanceStore(pool *pgxpool.Pool) *PostgresGovernanceStore {
 		return nil
 	}
 	return &PostgresGovernanceStore{pool: pool}
+}
+
+// SetErrorRecorder attaches an optional observability.ErrorRecorder for cleanup loop panic persistence.
+func (p *PostgresGovernanceStore) SetErrorRecorder(recorder observability.ErrorRecorder) {
+	if p == nil {
+		return
+	}
+	p.recorderMu.Lock()
+	p.errorRecorder = recorder
+	p.recorderMu.Unlock()
+}
+
+func (p *PostgresGovernanceStore) getErrorRecorder() observability.ErrorRecorder {
+	if p != nil {
+		p.recorderMu.RLock()
+		rec := p.errorRecorder
+		p.recorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 // CleanupExpired 按行数上限批量清理已过期的并发租约、速率计数桶与跨日配额预留行，避免长事务锁表。
@@ -810,7 +839,7 @@ func (p *PostgresGovernanceStore) CleanupExpired(ctx context.Context, now time.T
 // StartCleanupLoop 启动绑定服务生命周期 context 的低频后台过期行清理协程。
 // 默认每 30 秒按 batchSize 上限（默认 500 行）清理过期并发租约与速率计数桶，支持优雅退出。
 func (p *PostgresGovernanceStore) StartCleanupLoop(parent context.Context, interval time.Duration, batchSize int) {
-	if p == nil || p.pool == nil {
+	if p == nil || (p.pool == nil && p.cleanupFn == nil) {
 		return
 	}
 	if parent == nil {
@@ -834,31 +863,49 @@ func (p *PostgresGovernanceStore) StartCleanupLoop(parent context.Context, inter
 	p.cleanupCancel = cancel
 	p.cleanupDone = done
 
-	go func() {
+	cleanupOnce := p.CleanupExpired
+	if p.cleanupFn != nil {
+		cleanupOnce = p.cleanupFn
+	}
+
+	observability.SafeGo(ctx, "ai_governance_cleanup", observability.ErrorRecorderFunc(func(recCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := p.getErrorRecorder(); r != nil {
+			r.RecordBackendError(recCtx, rec)
+		}
+	}), func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+
+		runTick := func() {
+			defer func() {
+				if r := recover(); r != nil {
+					observability.RecordRecoveredPanic(ctx, "ai_governance_cleanup_tick", p.getErrorRecorder(), r)
+				}
+			}()
+			leasesDeleted, ratesDeleted, reservationsDeleted, err := cleanupOnce(ctx, time.Now().UTC(), batchSize)
+			if err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "ai_governance_expired_cleanup_failed",
+					slog.String("error", err.Error()),
+				)
+			} else if leasesDeleted > 0 || ratesDeleted > 0 || reservationsDeleted > 0 {
+				slog.DebugContext(ctx, "ai_governance_expired_cleanup_completed",
+					slog.Int64("leases_deleted", leasesDeleted),
+					slog.Int64("rate_counters_deleted", ratesDeleted),
+					slog.Int64("daily_reservations_deleted", reservationsDeleted),
+				)
+			}
+		}
 
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				leasesDeleted, ratesDeleted, reservationsDeleted, err := p.CleanupExpired(ctx, time.Now().UTC(), batchSize)
-				if err != nil && ctx.Err() == nil {
-					slog.WarnContext(ctx, "ai_governance_expired_cleanup_failed",
-						slog.String("error", err.Error()),
-					)
-				} else if leasesDeleted > 0 || ratesDeleted > 0 || reservationsDeleted > 0 {
-					slog.DebugContext(ctx, "ai_governance_expired_cleanup_completed",
-						slog.Int64("leases_deleted", leasesDeleted),
-						slog.Int64("rate_counters_deleted", ratesDeleted),
-						slog.Int64("daily_reservations_deleted", reservationsDeleted),
-					)
-				}
+				runTick()
 			}
 		}
-	}()
+	})
 }
 
 // Shutdown 停止后台过期清理协程并等待其在 ctx 超时前优雅退出。

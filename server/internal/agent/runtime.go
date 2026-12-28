@@ -520,11 +520,51 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 			defer releaseSlot()
 		}
 
-		sem := s.getRunSem()
 		baseCtx := s.baseCtx
 		if baseCtx == nil {
 			baseCtx = context.Background()
 		}
+		panicCtx := baseCtx
+		if opts.RequestID != "" {
+			panicCtx = observability.WithRequestID(panicCtx, opts.RequestID)
+		}
+
+		defer func() {
+			if r := recover(); r != nil {
+				redactedPanic := observability.RedactString(fmt.Sprintf("%v", r), observability.DefaultMaxMsgBytes)
+				redactedStack := observability.RedactStack(debug.Stack(), observability.DefaultMaxStackByte)
+				slog.Default().LogAttrs(panicCtx, slog.LevelError, "agent_background_run_panic",
+					slog.String("request_id", opts.RequestID),
+					slog.String("trace_id", opts.RequestID),
+					slog.String("run_id", runID),
+					slog.String("user_role", userCopy.Role),
+					slog.String("school_id", userCopy.SchoolID),
+					slog.String("provider", string(opts.Provider)),
+					slog.String("panic", redactedPanic),
+					slog.String("stack", redactedStack),
+				)
+				if recorder := s.getErrorRecorder(); recorder != nil {
+					recorder.RecordBackendError(panicCtx, observability.ServerErrorRecord{
+						SchoolID:       userCopy.SchoolID,
+						RequestID:      opts.RequestID,
+						ErrorType:      "AgentBackgroundPanic",
+						Message:        redactedPanic,
+						Stack:          redactedStack,
+						Route:          "/api/agent/runs",
+						Role:           userCopy.Role,
+						ReleaseVersion: observability.CurrentReleaseVersion(),
+						Metadata: map[string]any{
+							"run_id":    runID,
+							"school_id": userCopy.SchoolID,
+							"provider":  string(opts.Provider),
+						},
+					})
+				}
+				s.failRunAfterPanic(runID, &userCopy, fmt.Sprintf("后台任务发生内部异常：%s", redactedPanic))
+			}
+		}()
+
+		sem := s.getRunSem()
 		select {
 		case sem <- struct{}{}:
 		default:
@@ -575,6 +615,7 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 		if opts.ForceMock || s.isRunForceMockPersisted(runCtx, runID) {
 			runCtx = ai.WithForceMock(runCtx)
 		}
+		panicCtx = runCtx
 
 		s.mu.Lock()
 		if prev, exists := s.runCancels[runID]; exists {
@@ -592,41 +633,6 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 				delete(s.runCancels, runID)
 			}
 			s.mu.Unlock()
-		}()
-
-		defer func() {
-			if r := recover(); r != nil {
-				redactedPanic := observability.RedactString(fmt.Sprintf("%v", r), observability.DefaultMaxMsgBytes)
-				redactedStack := observability.RedactStack(debug.Stack(), observability.DefaultMaxStackByte)
-				slog.Default().LogAttrs(runCtx, slog.LevelError, "agent_background_run_panic",
-					slog.String("request_id", opts.RequestID),
-					slog.String("trace_id", opts.RequestID),
-					slog.String("run_id", runID),
-					slog.String("user_role", userCopy.Role),
-					slog.String("school_id", userCopy.SchoolID),
-					slog.String("provider", string(opts.Provider)),
-					slog.String("panic", redactedPanic),
-					slog.String("stack", redactedStack),
-				)
-				if recorder := s.getErrorRecorder(); recorder != nil {
-					recorder.RecordBackendError(runCtx, observability.ServerErrorRecord{
-						SchoolID:       userCopy.SchoolID,
-						RequestID:      opts.RequestID,
-						ErrorType:      "AgentBackgroundPanic",
-						Message:        redactedPanic,
-						Stack:          redactedStack,
-						Route:          "/api/agent/runs",
-						Role:           userCopy.Role,
-						ReleaseVersion: observability.CurrentReleaseVersion(),
-						Metadata: map[string]any{
-							"run_id":    runID,
-							"school_id": userCopy.SchoolID,
-							"provider":  string(opts.Provider),
-						},
-					})
-				}
-				s.failRunAfterPanic(runID, &userCopy, fmt.Sprintf("后台任务发生内部异常：%s", redactedPanic))
-			}
 		}()
 
 		execRun := s.ExecuteRun

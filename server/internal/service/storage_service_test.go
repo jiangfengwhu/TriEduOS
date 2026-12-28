@@ -3,12 +3,19 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -791,4 +798,62 @@ func TestStorageService_Download_AssignmentPrecedenceAndDifferentiatedTargeting(
 	// 3. Multi-class shared assignment attachment: students in both cls_1 and cls_2 can download
 	mustDownloadOK(t, svc, stuTarget, sharedMultiClassKey)
 	mustDownloadOK(t, svc, stuCls2, sharedMultiClassKey)
+}
+
+func TestMapStorageUploadError_400_413_And_500ENOSPC(t *testing.T) {
+	t.Run("ErrFileTooLarge maps to 413", func(t *testing.T) {
+		mapped := mapStorageUploadError(fmt.Errorf("wrap: %w", storage.ErrFileTooLarge))
+		assertAPIStatus(t, mapped, http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE")
+	})
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "ErrEmptyFile", err: storage.ErrEmptyFile},
+		{name: "ErrInvalidKey", err: storage.ErrInvalidKey},
+		{name: "ErrPathTraversal", err: storage.ErrPathTraversal},
+	} {
+		t.Run(tc.name+" maps to 400", func(t *testing.T) {
+			mapped := mapStorageUploadError(fmt.Errorf("wrap: %w", tc.err))
+			assertAPIStatus(t, mapped, http.StatusBadRequest, "UPLOAD_ERROR")
+		})
+	}
+
+	t.Run("ENOSPC disk full remains non-4xx internal error and hides absolute path in prod", func(t *testing.T) {
+		diskFullErr := &os.PathError{
+			Op:   "write",
+			Path: "/var/lib/trieduos/storage/schools/sch_1/homework/secret.bin",
+			Err:  syscall.ENOSPC,
+		}
+		mapped := mapStorageUploadError(diskFullErr)
+		if appErr, ok := errors.AsType[*apierror.AppError](mapped); ok && appErr != nil && appErr.Status < http.StatusInternalServerError {
+			t.Fatalf("expected ENOSPC not to be downgraded to 4xx AppError, got %+v", appErr)
+		}
+
+		gin.SetMode(gin.TestMode)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/storage/upload", nil)
+		apierror.WriteError(c, mapped, true)
+
+		if w.Code != http.StatusInternalServerError {
+			t.Fatalf("expected HTTP 500 for ENOSPC, got %d body=%s", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "/var/lib/trieduos") {
+			t.Fatalf("prod 500 response leaked absolute filesystem path: %s", w.Body.String())
+		}
+		var resp struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("invalid JSON response: %v", err)
+		}
+		if resp.Error.Code != "INTERNAL_ERROR" || resp.Error.Message != "Internal server error" {
+			t.Fatalf("unexpected prod 500 payload: %+v", resp)
+		}
+	})
 }

@@ -102,6 +102,7 @@ func main() {
 	var recycleBinService *service.RecycleBinService
 	var paperScanService *service.PaperScanService
 	var voiceTranscriptionService *service.VoiceTranscriptionService
+	var staffService *service.StaffService
 	var governanceStore *middleware.PostgresGovernanceStore
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
@@ -132,6 +133,9 @@ func main() {
 		},
 		OnVoiceTranscriptionReady: func(vt *service.VoiceTranscriptionService) {
 			voiceTranscriptionService = vt
+		},
+		OnStaffReady: func(st *service.StaffService) {
+			staffService = st
 		},
 	})
 
@@ -223,7 +227,7 @@ func main() {
 		}
 		rbCancel()
 	}
-	runGracefulShutdown(logger, 10*time.Second, 3*time.Second, srv, agentRuntime, aiMeteringService, assignmentService, obsService)
+	runGracefulShutdown(logger, 10*time.Second, 3*time.Second, srv, agentRuntime, aiMeteringService, assignmentService, staffService, obsService)
 }
 
 type shutdownable interface {
@@ -246,6 +250,7 @@ func runGracefulShutdown(
 	agentRuntime shutdownable,
 	aiMeteringService shutdownable,
 	assignmentService shutdownable,
+	staffService shutdownable,
 	obsService shutdownable,
 ) {
 	if logger == nil {
@@ -269,6 +274,7 @@ func runGracefulShutdown(
 		{name: "agent runtime", svc: agentRuntime},
 		{name: "ai metering service", svc: aiMeteringService},
 		{name: "assignment service", svc: assignmentService},
+		{name: "staff service", svc: staffService},
 	}
 	for _, step := range steps {
 		if isNilShutdownable(step.svc) {
