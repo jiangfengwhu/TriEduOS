@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ClipboardCheck,
+  Copy,
   FileScan,
   FileUp,
   History,
@@ -25,6 +26,7 @@ import type {
   AssignmentRubricItem,
   ClassStudentSummary,
   ClassStudyGroup,
+  CloneAssignmentRequest,
   GradeReleasePolicy,
   SchoolClassSummary,
   SchoolQuestionItem,
@@ -36,6 +38,7 @@ import type {
 } from "@shared/types";
 import {
   buildStorageDownloadUrl,
+  cloneAssignment,
   createClassAssignment,
   deleteAssignment,
   fetchClassMistakesAnalyticsApi,
@@ -64,6 +67,7 @@ import {
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useTeacherDraftGuard } from "@/hooks/useTeacherDraftGuard";
 import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
+import { listClassesByStatus, type ClassLifecycleSummary } from "@/lib/class-lifecycle-api";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
@@ -222,6 +226,66 @@ export function buildAssignmentDraftEntityId(
   if (trimmedEditing) return trimmedEditing;
   const trimmedClass = selectedClassId?.trim();
   return `new:${trimmedClass || "unassigned"}`;
+}
+
+export function buildCloneAssignmentPayload(input: {
+  targetClassIds: string[];
+  dueAt?: string;
+  publishAt?: string | null;
+  status?: "draft" | "published" | "closed";
+}): CloneAssignmentRequest {
+  const seen = new Set<string>();
+  const targetClassIds: string[] = [];
+  for (const rawId of input.targetClassIds) {
+    const id = rawId.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    targetClassIds.push(id);
+  }
+
+  const payload: CloneAssignmentRequest = {
+    targetClassIds,
+    status:
+      input.status === "draft" || input.status === "published" || input.status === "closed"
+        ? input.status
+        : "published",
+  };
+
+  const trimmedDue = input.dueAt?.trim() ?? "";
+  if (trimmedDue) {
+    const parsedDue = new Date(trimmedDue);
+    if (!Number.isNaN(parsedDue.getTime())) {
+      payload.dueAt = parsedDue.toISOString();
+    }
+  }
+
+  const trimmedPublish = input.publishAt?.trim() ?? "";
+  if (trimmedPublish) {
+    const parsedPublish = new Date(trimmedPublish);
+    if (!Number.isNaN(parsedPublish.getTime())) {
+      payload.publishAt = parsedPublish.toISOString();
+    }
+  } else {
+    payload.publishAt = null;
+  }
+
+  return payload;
+}
+
+export function buildCreateTargetClassIds(
+  primaryClassId: string,
+  selectedClassIds: string[],
+): string[] {
+  const primary = primaryClassId.trim();
+  const seen = new Set<string>(primary ? [primary] : []);
+  const extra: string[] = [];
+  for (const rawId of selectedClassIds) {
+    const id = rawId.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    extra.push(id);
+  }
+  return extra;
 }
 
 function createEmptyAssignmentDraftBaseline(dueAt: string): TeacherAssignmentDraftData {
@@ -397,10 +461,17 @@ interface AssignmentEditorSession {
   initialSlot: AssignmentDrawerSlot;
 }
 
+interface AssignmentCloneSession {
+  nonce: number;
+  mode: "clone" | "reuse";
+  sourceAssignment: AssignmentItem | null;
+}
+
 interface AssignmentCardProps {
   assignment: AssignmentItem;
   onOpenGrading: (asg: AssignmentItem) => void;
   onRemindMissing: (asg: AssignmentItem) => void;
+  onClone: (asg: AssignmentItem) => void;
   onEdit: (asg: AssignmentItem) => void;
   onDelete: (asg: AssignmentItem) => void;
 }
@@ -409,6 +480,7 @@ const AssignmentCard = memo(function AssignmentCard({
   assignment: asg,
   onOpenGrading,
   onRemindMissing,
+  onClone,
   onEdit,
   onDelete,
 }: AssignmentCardProps) {
@@ -462,6 +534,18 @@ const AssignmentCard = memo(function AssignmentCard({
             aria-label="一键催交"
           >
             <BellRing className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid={`assignment-clone-btn-${asg.id}`}
+            onClick={() => onClone(asg)}
+            aria-label="克隆到其他班"
+            title="克隆到其他班"
+          >
+            <Copy className="size-3.5" />
+            <span>克隆到其他班</span>
           </Button>
           <Button type="button" size="sm" variant="ghost" onClick={() => onEdit(asg)}>
             编辑
@@ -1270,6 +1354,14 @@ export function TeacherAssignmentsView({
   const [deleteTarget, setDeleteTarget] = useState<AssignmentItem | null>(null);
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
 
+  // Cross-Class Clone & Reuse Assignment Dialog state
+  const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
+  const [cloneSession, setCloneSession] = useState<AssignmentCloneSession>({
+    nonce: 0,
+    mode: "clone",
+    sourceAssignment: null,
+  });
+
   // Split-Screen Red-Pen Grading State (high-frequency inputs isolated in RedPenGradingPanel)
   const [gradingAssignment, setGradingAssignment] = useState<AssignmentItem | null>(null);
   const [submissions, setSubmissions] = useState<SubmissionItem[]>([]);
@@ -1543,6 +1635,24 @@ export function TeacherAssignmentsView({
 
   const handleRequestDeleteCard = useCallback((asg: AssignmentItem) => {
     setDeleteTarget(asg);
+  }, []);
+
+  const openCloneDialogForCard = useCallback((asg: AssignmentItem) => {
+    setCloneSession((prev) => ({
+      nonce: prev.nonce + 1,
+      mode: "clone",
+      sourceAssignment: asg,
+    }));
+    setCloneDialogOpen(true);
+  }, []);
+
+  const openReuseDialog = useCallback(() => {
+    setCloneSession((prev) => ({
+      nonce: prev.nonce + 1,
+      mode: "reuse",
+      sourceAssignment: null,
+    }));
+    setCloneDialogOpen(true);
   }, []);
 
   const handleDeleteAssignment = async () => {
@@ -2009,6 +2119,16 @@ export function TeacherAssignmentsView({
         <Button
           type="button"
           size="sm"
+          variant="outline"
+          data-testid="open-assignment-reuse-dialog-btn"
+          onClick={openReuseDialog}
+        >
+          <Copy className="size-4" />
+          <span>复用其他班作业</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
           data-testid="open-assignment-create-drawer-btn"
           onClick={() => openUnifiedCreateDrawer("none")}
         >
@@ -2059,6 +2179,7 @@ export function TeacherAssignmentsView({
                 assignment={asg}
                 onOpenGrading={handleOpenGradingCard}
                 onRemindMissing={handleRemindMissing}
+                onClone={openCloneDialogForCard}
                 onEdit={openEditEditor}
                 onDelete={handleRequestDeleteCard}
               />
@@ -2072,12 +2193,24 @@ export function TeacherAssignmentsView({
         open={editorOpen}
         onOpenChange={setEditorOpen}
         openSession={editorSession}
+        classes={classes}
         activeClass={activeClass}
         selectedClassId={selectedClassId}
         currentUserId={currentUserId}
         schoolId={schoolId}
         guardWrite={guardWrite}
         onSaved={loadAssignments}
+      />
+
+      {/* 跨班克隆与复用历史作业弹窗 */}
+      <AssignmentCloneReuseDialog
+        open={cloneDialogOpen}
+        onOpenChange={setCloneDialogOpen}
+        session={cloneSession}
+        classes={classes}
+        activeClass={activeClass}
+        guardWrite={guardWrite}
+        onCloned={loadAssignments}
       />
 
       {/* 删除作业确认 AlertDialog */}
@@ -2130,6 +2263,7 @@ interface AssignmentEditorDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   openSession: AssignmentEditorSession;
+  classes: SchoolClassSummary[];
   activeClass: SchoolClassSummary | null;
   selectedClassId: string;
   currentUserId?: string;
@@ -2142,6 +2276,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   open: editorOpen,
   onOpenChange: setEditorOpen,
   openSession,
+  classes,
   activeClass,
   selectedClassId,
   currentUserId,
@@ -2174,6 +2309,16 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     createEmptyAssignmentDraftBaseline(buildDefaultAssignmentDueAt()),
   );
   const [savingAsg, setSavingAsg] = useState(false);
+  const [selectedTargetClassIds, setSelectedTargetClassIds] = useState<string[]>([]);
+
+  const assignableClasses = useMemo(
+    () => classes.filter((cls) => !cls.archivedAt),
+    [classes],
+  );
+  const extraTargetClassIds = useMemo(
+    () => buildCreateTargetClassIds(activeClass?.id ?? "", selectedTargetClassIds),
+    [activeClass?.id, selectedTargetClassIds],
+  );
 
   // Contextual options for targeting & textbook binding
   const [classStudyGroups, setClassStudyGroups] = useState<ClassStudyGroup[]>([]);
@@ -2341,6 +2486,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       const baseline = createEmptyAssignmentDraftBaseline(defaultDue);
       setEditingAsg(null);
       setFormAllowComments(true);
+      setSelectedTargetClassIds(activeClass?.id ? [activeClass.id] : []);
       applyDraftSnapshotToForm(baseline);
       setDraftBaseline(baseline);
       setRubricExpanded(false);
@@ -2355,7 +2501,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
         void loadBankQuestions();
       }
     }
-  }, [openSession, applyDraftSnapshotToForm, loadBankQuestions]);
+  }, [openSession, activeClass?.id, applyDraftSnapshotToForm, loadBankQuestions]);
 
   // Reset clean form state when switching target class while creating a new assignment
   const prevCreateClassIdRef = useRef(selectedClassId);
@@ -2366,6 +2512,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
         const baseline = createEmptyAssignmentDraftBaseline(buildDefaultAssignmentDueAt());
         applyDraftSnapshotToForm(baseline);
         setDraftBaseline(baseline);
+        setSelectedTargetClassIds(selectedClassId ? [selectedClassId] : []);
       }
     }
   }, [selectedClassId, editorOpen, editingAsg, applyDraftSnapshotToForm]);
@@ -2485,9 +2632,14 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
           status: formStatus,
           allowComments: formAllowComments,
           rubric: formRubric,
+          ...(extraTargetClassIds.length > 0 ? { targetClassIds: extraTargetClassIds } : {}),
           ...advancedPayload,
         });
-        toast.success("已发布新作业");
+        toast.success(
+          extraTargetClassIds.length > 0
+            ? `已同步发布至 ${extraTargetClassIds.length + 1} 个班级`
+            : "已发布新作业",
+        );
       }
       clearAssignmentDraft();
       setEditorOpen(false);
@@ -2990,6 +3142,89 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   </Select>
                 </div>
               </div>
+
+              {/* 仅新建模式且任教多个班级时展示：同步发布至其他平行班 */}
+              {!editingAsg && assignableClasses.length > 1 ? (
+                <div
+                  data-testid="assignment-multi-class-selector"
+                  className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-hand text-sm font-bold text-ink">
+                        同步发布至其他平行班
+                      </span>
+                      <Badge variant="outline" className="tabular-nums text-xs">
+                        共 {extraTargetClassIds.length + 1} 个班
+                      </Badge>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="assignment-multi-class-toggle-all-btn"
+                      onClick={() => {
+                        const allIds = assignableClasses.map((cls) => cls.id);
+                        const allSelected =
+                          extraTargetClassIds.length === Math.max(0, assignableClasses.length - 1);
+                        setSelectedTargetClassIds(
+                          allSelected
+                            ? activeClass?.id
+                              ? [activeClass.id]
+                              : []
+                            : allIds,
+                        );
+                      }}
+                    >
+                      {extraTargetClassIds.length === Math.max(0, assignableClasses.length - 1)
+                        ? "仅当前班"
+                        : "全选平行班"}
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {assignableClasses.map((cls) => {
+                      const isPrimary = cls.id === activeClass?.id;
+                      const checked = isPrimary || selectedTargetClassIds.includes(cls.id);
+                      return (
+                        <label
+                          key={cls.id}
+                          className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-xs text-ink"
+                        >
+                          <Checkbox
+                            data-testid={`assignment-target-class-${cls.id}`}
+                            checked={checked}
+                            disabled={isPrimary}
+                            onCheckedChange={(val) => {
+                              if (isPrimary) return;
+                              setSelectedTargetClassIds((prev) =>
+                                val === true
+                                  ? prev.includes(cls.id)
+                                    ? prev
+                                    : [...prev, cls.id]
+                                  : prev.filter((id) => id !== cls.id),
+                              );
+                            }}
+                          />
+                          <span>{cls.className}</span>
+                          {isPrimary ? (
+                            <Badge variant="secondary" className="text-xs">
+                              当前主班
+                            </Badge>
+                          ) : null}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {extraTargetClassIds.length > 0 ? (
+                    <p
+                      data-testid="assignment-multi-class-targeting-note"
+                      className="text-xs text-ink-muted"
+                    >
+                      提示：分层学习小组或指定学生定向仅应用于当前主班（{activeClass?.className}），其余同步目标班将默认面向全班学生发布。
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
 
               {/* 作业公开答疑评论开关 */}
               <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2">
@@ -3670,5 +3905,416 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
           </ScrollCueContainer>
         </SheetContent>
       </Sheet>
+  );
+});
+
+interface AssignmentCloneReuseDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  session: AssignmentCloneSession;
+  classes: SchoolClassSummary[];
+  activeClass: SchoolClassSummary | null;
+  guardWrite: (actionLabel: string) => boolean;
+  onCloned: (classId: string) => Promise<void>;
+}
+
+const AssignmentCloneReuseDialog = memo(function AssignmentCloneReuseDialog({
+  open,
+  onOpenChange,
+  session,
+  classes,
+  activeClass,
+  guardWrite,
+  onCloned,
+}: AssignmentCloneReuseDialogProps) {
+  const [allSourceClasses, setAllSourceClasses] = useState<
+    Array<SchoolClassSummary | ClassLifecycleSummary>
+  >(classes);
+  const [loadingSourceClasses, setLoadingSourceClasses] = useState(false);
+  const [sourceClassId, setSourceClassId] = useState("");
+  const [sourceAssignments, setSourceAssignments] = useState<AssignmentItem[]>([]);
+  const [loadingSourceAssignments, setLoadingSourceAssignments] = useState(false);
+  const [selectedSourceAssignmentId, setSelectedSourceAssignmentId] = useState("");
+  const [targetClassIds, setTargetClassIds] = useState<string[]>([]);
+  const [dueAtInput, setDueAtInput] = useState(() => buildDefaultAssignmentDueAt());
+  const [publishAtInput, setPublishAtInput] = useState("");
+  const [cloneStatus, setCloneStatus] = useState<"published" | "draft">("published");
+  const [submitting, setSubmitting] = useState(false);
+
+  const assignableClasses = useMemo(() => {
+    const activeOnly = classes.filter((cls) => !cls.archivedAt);
+    return activeOnly.length > 0 ? activeOnly : classes;
+  }, [classes]);
+
+  const lastSessionNonceRef = useRef(0);
+
+  // Initialize dialog form whenever a new clone/reuse session is triggered
+  useEffect(() => {
+    if (!open) return;
+    if (session.nonce === 0 || session.nonce === lastSessionNonceRef.current) return;
+    lastSessionNonceRef.current = session.nonce;
+
+    setDueAtInput(buildDefaultAssignmentDueAt());
+    setPublishAtInput("");
+    setCloneStatus("published");
+    setSubmitting(false);
+
+    if (session.mode === "clone" && session.sourceAssignment) {
+      setSelectedSourceAssignmentId(session.sourceAssignment.id);
+      setSourceClassId(session.sourceAssignment.classId || activeClass?.id || "");
+      // Single-class teachers can clone directly into the current class as a new copy;
+      // multi-class teachers pick target parallel classes.
+      if (assignableClasses.length === 1) {
+        setTargetClassIds([assignableClasses[0].id]);
+      } else {
+        setTargetClassIds([]);
+      }
+    } else {
+      setSelectedSourceAssignmentId("");
+      setSourceAssignments([]);
+      setTargetClassIds(activeClass?.id ? [activeClass.id] : []);
+      const fallbackOther = classes.find((cls) => cls.id !== activeClass?.id)?.id ?? activeClass?.id ?? "";
+      setSourceClassId(fallbackOther);
+    }
+  }, [open, session, activeClass?.id, assignableClasses, classes]);
+
+  // Load all accessible classes (including archived historical classes) in reuse mode
+  useEffect(() => {
+    if (!open || session.mode !== "reuse") return;
+    let cancelled = false;
+    setLoadingSourceClasses(true);
+    void listClassesByStatus("all")
+      .then((res) => {
+        if (cancelled) return;
+        const fetched = res.classes ?? [];
+        const merged = fetched.length > 0 ? fetched : classes;
+        setAllSourceClasses(merged);
+        setSourceClassId((prev) => {
+          if (prev && merged.some((cls) => cls.id === prev)) return prev;
+          const preferOther = merged.find((cls) => cls.id !== activeClass?.id);
+          return preferOther?.id ?? merged[0]?.id ?? "";
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAllSourceClasses(classes);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSourceClasses(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, session.mode, classes, activeClass?.id]);
+
+  // Load assignments of the selected source class in reuse mode
+  useEffect(() => {
+    if (!open || session.mode !== "reuse" || !sourceClassId) return;
+    let cancelled = false;
+    setLoadingSourceAssignments(true);
+    setSelectedSourceAssignmentId("");
+    void listClassAssignments(sourceClassId)
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.assignments ?? [];
+        setSourceAssignments(list);
+        if (list.length > 0) {
+          setSelectedSourceAssignmentId(list[0].id);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSourceAssignments([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSourceAssignments(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, session.mode, sourceClassId]);
+
+  const effectiveSourceAssignment = useMemo(() => {
+    if (session.mode === "clone") return session.sourceAssignment;
+    return sourceAssignments.find((item) => item.id === selectedSourceAssignmentId) ?? null;
+  }, [session.mode, session.sourceAssignment, sourceAssignments, selectedSourceAssignmentId]);
+
+  const otherParallelClassIds = useMemo(
+    () => assignableClasses.filter((cls) => cls.id !== activeClass?.id).map((cls) => cls.id),
+    [assignableClasses, activeClass?.id],
+  );
+
+  const handleToggleTargetClass = (classId: string, checked: boolean) => {
+    setTargetClassIds((prev) =>
+      checked
+        ? prev.includes(classId)
+          ? prev
+          : [...prev, classId]
+        : prev.filter((id) => id !== classId),
+    );
+  };
+
+  const handleSubmitClone = async () => {
+    if (!guardWrite(session.mode === "clone" ? "克隆作业到其他班" : "复用其他班作业")) return;
+    const sourceId =
+      session.mode === "clone" ? session.sourceAssignment?.id ?? "" : selectedSourceAssignmentId;
+    if (!sourceId) {
+      toast.error("请先选择要复用的源作业");
+      return;
+    }
+    const payload = buildCloneAssignmentPayload({
+      targetClassIds,
+      dueAt: dueAtInput,
+      publishAt: publishAtInput || null,
+      status: cloneStatus,
+    });
+    if (payload.targetClassIds.length === 0) {
+      toast.error("请至少选择 1 个目标班级");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await cloneAssignment(sourceId, payload);
+      const count = res.assignments?.length || payload.targetClassIds.length;
+      toast.success(
+        `已成功克隆至 ${count} 个班级${cloneStatus === "draft" ? "（草稿）" : ""}`,
+      );
+      onOpenChange(false);
+      if (activeClass?.id && payload.targetClassIds.includes(activeClass.id)) {
+        await onCloned(activeClass.id);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "克隆作业失败");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        data-testid="assignment-clone-reuse-dialog"
+        className="flex max-h-[85vh] flex-col sm:max-w-xl"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {session.mode === "clone" ? "克隆作业到其他班级" : "复用其他班 / 历史班作业"}
+          </DialogTitle>
+          <DialogDescription>
+            完整复制题目、评分量规、附件与迟交/放分策略；原班分层学生或小组定向将自动清空，面向目标班全班。
+          </DialogDescription>
+        </DialogHeader>
+
+        <ScrollCueContainer direction="vertical" className="min-h-0 flex-1" viewportClassName="space-y-4 pr-1">
+          {session.mode === "clone" ? (
+            <div className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+              <p className="text-xs text-ink-muted">源作业</p>
+              <p className="font-hand text-base font-bold text-ink">
+                {session.sourceAssignment?.titleZh || "未选择作业"}
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
+                <span>所属班级：{activeClass?.className || "当前班级"}</span>
+                <span>·</span>
+                <span>满分 {session.sourceAssignment?.maxScore ?? 100} 分</span>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+              <div className="grid gap-1.5">
+                <Label className="text-xs">1. 选择源班级（含已归档历史班级）</Label>
+                <Select
+                  value={sourceClassId || "__none__"}
+                  disabled={loadingSourceClasses}
+                  onValueChange={(v) => setSourceClassId(v === "__none__" ? "" : v)}
+                >
+                  <SelectTrigger data-testid="reuse-source-class-select">
+                    <SelectValue placeholder={loadingSourceClasses ? "加载班级列表..." : "选择源班级"} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {allSourceClasses.length === 0 ? (
+                      <SelectItem value="__none__">暂无可访问班级</SelectItem>
+                    ) : (
+                      allSourceClasses.map((cls) => (
+                        <SelectItem key={cls.id} value={cls.id}>
+                          {cls.className}
+                          {cls.archivedAt ? "（已归档）" : cls.id === activeClass?.id ? "（当前班）" : ""}
+                        </SelectItem>
+                      ))
+                    )}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid gap-1.5">
+                <Label className="text-xs">2. 选择要复用的源作业</Label>
+                {loadingSourceAssignments ? (
+                  <p className="text-xs text-ink-muted">正在加载该班作业目录...</p>
+                ) : sourceAssignments.length === 0 ? (
+                  <p className="text-xs text-ink-muted">该班级暂无可复用的作业。</p>
+                ) : (
+                  <Select
+                    value={selectedSourceAssignmentId}
+                    onValueChange={setSelectedSourceAssignmentId}
+                  >
+                    <SelectTrigger data-testid="reuse-source-assignment-select">
+                      <SelectValue placeholder="选择一份历史作业" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {sourceAssignments.map((asg) => (
+                        <SelectItem key={asg.id} value={asg.id}>
+                          {asg.titleZh}（满分 {asg.maxScore ?? 100}）
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 目标班级多选 */}
+          <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Label className="text-xs font-medium text-ink">目标班级（可多选）</Label>
+                <Badge variant="outline" className="tabular-nums text-xs">
+                  已选 {targetClassIds.length} 个班
+                </Badge>
+              </div>
+              <div className="flex items-center gap-1">
+                {otherParallelClassIds.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="clone-select-other-classes-btn"
+                    onClick={() => setTargetClassIds(otherParallelClassIds)}
+                  >
+                    全选其他平行班
+                  </Button>
+                ) : null}
+                {targetClassIds.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setTargetClassIds([])}
+                  >
+                    清空
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+
+            {assignableClasses.length === 0 ? (
+              <p className="text-xs text-ink-muted">暂无可用的目标班级。</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {assignableClasses.map((cls) => {
+                  const checked = targetClassIds.includes(cls.id);
+                  const isCurrent = cls.id === activeClass?.id;
+                  return (
+                    <label
+                      key={cls.id}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-xs text-ink"
+                    >
+                      <Checkbox
+                        data-testid={`clone-target-class-${cls.id}`}
+                        checked={checked}
+                        onCheckedChange={(val) => handleToggleTargetClass(cls.id, val === true)}
+                      />
+                      <span>{cls.className}</span>
+                      {isCurrent ? (
+                        <Badge variant="secondary" className="text-xs">
+                          当前班
+                        </Badge>
+                      ) : null}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+            {assignableClasses.length === 1 ? (
+              <p className="text-xs text-ink-muted">
+                当前仅执教 1 个班级，可直接克隆至当前班作为新副本并重设截止时间。
+              </p>
+            ) : null}
+          </div>
+
+          {/* 截止时间、定时发布与状态配置 */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid gap-1.5">
+              <Label htmlFor="clone-asg-due" className="text-xs">
+                新截止时间
+              </Label>
+              <Input
+                id="clone-asg-due"
+                data-testid="clone-due-input"
+                type="datetime-local"
+                value={dueAtInput}
+                onChange={(e) => setDueAtInput(e.target.value)}
+              />
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="clone-asg-publish-at" className="text-xs">
+                定时发布时间（选填）
+              </Label>
+              <Input
+                id="clone-asg-publish-at"
+                data-testid="clone-publish-at-input"
+                type="datetime-local"
+                value={publishAtInput}
+                onChange={(e) => setPublishAtInput(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-1.5">
+            <Label className="text-xs">克隆后的发布状态</Label>
+            <Select
+              value={cloneStatus}
+              onValueChange={(v) => setCloneStatus(v as "published" | "draft")}
+            >
+              <SelectTrigger data-testid="clone-status-select">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="published">立即发布（学生可见）</SelectItem>
+                <SelectItem value="draft">保存为草稿（暂不对学生公开）</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </ScrollCueContainer>
+
+        <DialogFooter className="pt-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={submitting}
+            onClick={() => onOpenChange(false)}
+          >
+            取消
+          </Button>
+          <Button
+            type="button"
+            data-testid="clone-assignment-submit-btn"
+            disabled={submitting || !effectiveSourceAssignment || targetClassIds.length === 0}
+            onClick={() => void handleSubmitClone()}
+          >
+            <Copy className="size-3.5" />
+            <span>
+              {submitting
+                ? "正在克隆..."
+                : cloneStatus === "draft"
+                  ? `克隆为草稿 (${targetClassIds.length} 班)`
+                  : `确认克隆并发布 (${targetClassIds.length} 班)`}
+            </span>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 });
