@@ -130,6 +130,33 @@ const PROVIDERS: Array<{ id: ExternalProvider; label: string; defaultModel: stri
 
 export const OBSERVABILITY_PAGE_SIZE = 20;
 export const OBSERVABILITY_DETAIL_EVENTS_LIMIT = 10;
+export const OBSERVABILITY_SEARCH_DEBOUNCE_MS = 300;
+
+export function isSchoolScopeRequiredError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /SCHOOL_SCOPE_REQUIRED|school scope|未绑定所属学校/i.test(msg);
+}
+
+export function resolveObservabilityDisplayScope(
+  explicitScope: ObservabilityErrorScope | undefined,
+  responseScope: ObservabilityErrorScope | undefined,
+  groups: ObservabilityErrorGroup[] = [],
+  hasBoundSchool?: boolean,
+): ObservabilityErrorScope {
+  if (explicitScope === "school" || explicitScope === "system" || explicitScope === "all") {
+    return explicitScope;
+  }
+  if (responseScope === "school" || responseScope === "system" || responseScope === "all") {
+    return responseScope;
+  }
+  if (hasBoundSchool === false) {
+    return "system";
+  }
+  if (groups.length > 0 && groups.every((g) => !g.schoolId)) {
+    return "system";
+  }
+  return "school";
+}
 
 export interface ObservabilityWorkbenchFilters {
   scope?: ObservabilityErrorScope;
@@ -256,6 +283,7 @@ function AdminObservabilityWorkbench({
   const [groupsTotal, setGroupsTotal] = useState(0);
   const [summary, setSummary] = useState<ObservabilityErrorGroupsSummary | null>(null);
   const [canAccessSystemScope, setCanAccessSystemScope] = useState(false);
+  const [resolvedScope, setResolvedScope] = useState<ObservabilityErrorScope>("school");
   const [loadingGroups, setLoadingGroups] = useState(false);
   const [groupsError, setGroupsError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -272,11 +300,16 @@ function AdminObservabilityWorkbench({
   const [resolvedInReleaseInput, setResolvedInReleaseInput] = useState("");
   const [mutatingGroupId, setMutatingGroupId] = useState<string | null>(null);
 
-  // Event lookup state
+  // Event lookup state (text inputs debounced by 300ms)
   const [eventRequestId, setEventRequestId] = useState("");
   const [eventIdQuery, setEventIdQuery] = useState("");
   const [eventSourceFilter, setEventSourceFilter] = useState<"all" | "frontend" | "backend">("all");
   const [eventReleaseFilter, setEventReleaseFilter] = useState("");
+  const [debouncedEventFilters, setDebouncedEventFilters] = useState({
+    requestId: "",
+    eventId: "",
+    releaseVersion: "",
+  });
   const [eventsPage, setEventsPage] = useState(1);
   const [eventsList, setEventsList] = useState<ObservabilityErrorEvent[]>([]);
   const [eventsTotal, setEventsTotal] = useState(0);
@@ -309,9 +342,31 @@ function AdminObservabilityWorkbench({
         };
       });
       setPage(1);
-    }, 300);
+    }, OBSERVABILITY_SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [routeInput, releaseInput, fromInput, toInput]);
+
+  // 300ms debounce for event lookup text inputs
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedEventFilters((prev) => {
+        if (
+          prev.requestId === eventRequestId &&
+          prev.eventId === eventIdQuery &&
+          prev.releaseVersion === eventReleaseFilter
+        ) {
+          return prev;
+        }
+        return {
+          requestId: eventRequestId,
+          eventId: eventIdQuery,
+          releaseVersion: eventReleaseFilter,
+        };
+      });
+      setEventsPage(1);
+    }, OBSERVABILITY_SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [eventRequestId, eventIdQuery, eventReleaseFilter]);
 
   // Fetch paginated error groups
   useEffect(() => {
@@ -322,10 +377,15 @@ function AdminObservabilityWorkbench({
     const query = buildObservabilityGroupsQuery(filters, page, OBSERVABILITY_PAGE_SIZE);
     fetchObservabilityErrorGroupsApi(query, controller.signal)
       .then((res) => {
-        setGroups(res.groups ?? []);
+        const nextGroups = res.groups ?? [];
+        setGroups(nextGroups);
         setGroupsTotal(res.total ?? 0);
         setSummary(res.summary ?? null);
         setCanAccessSystemScope(Boolean(res.canAccessSystemScope));
+        const responseScope = (res as { scope?: ObservabilityErrorScope }).scope;
+        setResolvedScope(
+          resolveObservabilityDisplayScope(filters.scope, responseScope, nextGroups),
+        );
 
         const isDefaultOpenOverview =
           filters.status === "open" &&
@@ -343,7 +403,8 @@ function AdminObservabilityWorkbench({
         if (controller.signal.aborted) return;
         const msg = err instanceof Error ? err.message : "加载运行异常分组失败";
         // Pure platform super-admin without a bound school: gracefully switch to system scope
-        if (filters.scope === "school" && /school scope|未绑定所属学校/i.test(msg)) {
+        if (filters.scope !== "system" && isSchoolScopeRequiredError(err)) {
+          setResolvedScope("system");
           setFilters((prev) => ({ ...prev, scope: "system" }));
           return;
         }
@@ -399,10 +460,10 @@ function AdminObservabilityWorkbench({
     fetchObservabilityErrorEventsApi(
       {
         scope: filters.scope,
-        eventId: eventIdQuery.trim() || undefined,
-        requestId: eventRequestId.trim() || undefined,
+        eventId: debouncedEventFilters.eventId.trim() || undefined,
+        requestId: debouncedEventFilters.requestId.trim() || undefined,
         source: eventSourceFilter === "all" ? undefined : eventSourceFilter,
-        releaseVersion: eventReleaseFilter.trim() || undefined,
+        releaseVersion: debouncedEventFilters.releaseVersion.trim() || undefined,
         limit: OBSERVABILITY_PAGE_SIZE,
         offset,
       },
@@ -412,9 +473,18 @@ function AdminObservabilityWorkbench({
         setEventsList(res.events ?? []);
         setEventsTotal(res.total ?? 0);
         setEventsSearched(true);
+        const responseScope = (res as { scope?: ObservabilityErrorScope }).scope;
+        if (responseScope === "school" || responseScope === "system" || responseScope === "all") {
+          setResolvedScope(responseScope);
+        }
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
+        if (filters.scope !== "system" && isSchoolScopeRequiredError(err)) {
+          setResolvedScope("system");
+          setFilters((prev) => ({ ...prev, scope: "system" }));
+          return;
+        }
         setEventsError(err instanceof Error ? err.message : "检索原始错误事件失败");
       })
       .finally(() => {
@@ -425,10 +495,8 @@ function AdminObservabilityWorkbench({
   }, [
     subView,
     filters.scope,
-    eventIdQuery,
-    eventRequestId,
+    debouncedEventFilters,
     eventSourceFilter,
-    eventReleaseFilter,
     eventsPage,
     eventsReloadNonce,
   ]);
@@ -584,11 +652,13 @@ function AdminObservabilityWorkbench({
           <div className="flex flex-wrap items-center gap-2">
             {canAccessSystemScope ? (
               <Select
-                value={filters.scope ?? "school"}
+                value={filters.scope ?? resolvedScope}
                 onValueChange={(v) => {
+                  const nextScope = v as ObservabilityErrorScope;
+                  setResolvedScope(nextScope);
                   setFilters((prev) => ({
                     ...prev,
-                    scope: v as ObservabilityErrorScope,
+                    scope: nextScope,
                   }));
                   setPage(1);
                   setEventsPage(1);
@@ -952,6 +1022,11 @@ function AdminObservabilityWorkbench({
               className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5"
               onSubmit={(e) => {
                 e.preventDefault();
+                setDebouncedEventFilters({
+                  requestId: eventRequestId,
+                  eventId: eventIdQuery,
+                  releaseVersion: eventReleaseFilter,
+                });
                 setEventsPage(1);
                 setEventsReloadNonce((n) => n + 1);
               }}

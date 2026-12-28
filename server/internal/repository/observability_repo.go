@@ -133,9 +133,16 @@ type CleanupResult struct {
 	DeletedGroups int64
 }
 
+// RecordErrorResult reports the persisted group ID and PostgreSQL-anchored state transitions.
+type RecordErrorResult struct {
+	GroupID  string
+	IsNew    bool
+	Reopened bool
+}
+
 // ObservabilityStore defines persistence operations for error aggregation and diagnostics.
 type ObservabilityStore interface {
-	RecordError(ctx context.Context, in RecordErrorInput) (groupID string, err error)
+	RecordError(ctx context.Context, in RecordErrorInput) (RecordErrorResult, error)
 	ListErrorGroups(ctx context.Context, filter ErrorGroupFilter) ([]ObservabilityErrorGroup, int64, error)
 	SummarizeErrorGroups(ctx context.Context, filter ErrorGroupFilter) (ErrorGroupSummary, error)
 	GetErrorGroupByID(ctx context.Context, groupID string) (*ObservabilityErrorGroup, error)
@@ -145,9 +152,9 @@ type ObservabilityStore interface {
 }
 
 // ObservabilityBatchStore is an optional batch-write extension implemented by ObservabilityRepository
-// to collapse per-event SQL round-trips into at most 2 batch statements (groups upsert + sampled events insert).
+// to collapse per-event SQL round-trips into batched statements (groups upsert + sampled events insert).
 type ObservabilityBatchStore interface {
-	RecordErrorBatch(ctx context.Context, inputs []RecordErrorInput) ([]string, error)
+	RecordErrorBatch(ctx context.Context, inputs []RecordErrorInput) ([]RecordErrorResult, error)
 }
 
 var _ ObservabilityBatchStore = (*ObservabilityRepository)(nil)
@@ -165,9 +172,9 @@ func NewObservabilityRepository(pool *pgxpool.Pool) *ObservabilityRepository {
 	}
 }
 
-func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErrorInput) (string, error) {
+func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErrorInput) (RecordErrorResult, error) {
 	if r == nil || r.pool == nil {
-		return "", nil
+		return RecordErrorResult{}, nil
 	}
 	now := in.OccurredAt
 	if now.IsZero() {
@@ -181,12 +188,24 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return "", err
+		return RecordErrorResult{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var prevStatus string
+	if err := tx.QueryRow(ctx, `
+		SELECT status
+		FROM observability_error_groups
+		WHERE school_id = $1 AND fingerprint = $2
+		FOR UPDATE
+	`, schoolID, in.Fingerprint).Scan(&prevStatus); err != nil && err != pgx.ErrNoRows {
+		return RecordErrorResult{}, err
+	}
+
 	groupID := auth.NewID("egrp", 12)
 	var resolvedGroupID string
+	var isNew bool
+	var postStatus string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO observability_error_groups (
 			id, school_id, fingerprint, source, error_type, normalized_message,
@@ -249,7 +268,7 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 				THEN ''
 				ELSE observability_error_groups.resolved_in_release
 			END
-		RETURNING id
+		RETURNING id, (xmax = 0) AS is_new, status
 	`,
 		groupID,
 		schoolID,
@@ -264,9 +283,9 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 		in.HTTPStatus,
 		role,
 		now,
-	).Scan(&resolvedGroupID)
+	).Scan(&resolvedGroupID, &isNew, &postStatus)
 	if err != nil {
-		return "", err
+		return RecordErrorResult{}, err
 	}
 
 	if in.SampleEvent {
@@ -303,15 +322,20 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 			now,
 		)
 		if err != nil {
-			return "", err
+			return RecordErrorResult{}, err
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return "", err
+		return RecordErrorResult{}, err
 	}
 
-	return resolvedGroupID, nil
+	reopened := !isNew && prevStatus == ErrorGroupStatusResolved && postStatus == ErrorGroupStatusOpen
+	return RecordErrorResult{
+		GroupID:  resolvedGroupID,
+		IsNew:    isNew,
+		Reopened: reopened,
+	}, nil
 }
 
 type aggregatedErrorGroup struct {
@@ -333,19 +357,20 @@ type aggregatedErrorGroup struct {
 	lastSeenAt        time.Time
 }
 
-// RecordErrorBatch persists a batch of error events using at most 2 SQL statements:
-// 1) a pre-aggregated, deterministically ordered batch UPSERT into observability_error_groups;
-// 2) a single multi-row INSERT into observability_error_events for sampled occurrences.
-func (r *ObservabilityRepository) RecordErrorBatch(ctx context.Context, inputs []RecordErrorInput) ([]string, error) {
+// RecordErrorBatch persists a batch of error events using batched SQL statements:
+// 1) deterministic FOR UPDATE lookup of existing group statuses for reopen detection;
+// 2) a pre-aggregated, deterministically ordered batch UPSERT into observability_error_groups;
+// 3) a single multi-row INSERT into observability_error_events for sampled occurrences.
+func (r *ObservabilityRepository) RecordErrorBatch(ctx context.Context, inputs []RecordErrorInput) ([]RecordErrorResult, error) {
 	if r == nil || r.pool == nil || len(inputs) == 0 {
 		return nil, nil
 	}
 	if len(inputs) == 1 {
-		gid, err := r.RecordError(ctx, inputs[0])
+		res, err := r.RecordError(ctx, inputs[0])
 		if err != nil {
 			return nil, err
 		}
-		return []string{gid}, nil
+		return []RecordErrorResult{res}, nil
 	}
 
 	fallbackNow := time.Now().UTC()
@@ -518,7 +543,7 @@ func (r *ObservabilityRepository) RecordErrorBatch(ctx context.Context, inputs [
 				THEN ''
 				ELSE observability_error_groups.resolved_in_release
 			END
-		RETURNING school_id, fingerprint, id`
+		RETURNING school_id, fingerprint, id, (xmax = 0) AS is_new, status`
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -526,18 +551,62 @@ func (r *ObservabilityRepository) RecordErrorBatch(ctx context.Context, inputs [
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Lock and read existing group statuses in deterministic (school_id, fingerprint) order
+	// so reopened transitions (resolved -> open) are accurately anchored in PostgreSQL.
+	var prevPairs strings.Builder
+	prevArgs := make([]any, 0, len(groups)*2)
+	for i, g := range groups {
+		if i > 0 {
+			prevPairs.WriteString(", ")
+		}
+		base := i*2 + 1
+		fmt.Fprintf(&prevPairs, "($%d, $%d)", base, base+1)
+		prevArgs = append(prevArgs, g.schoolID, g.fingerprint)
+	}
+	prevRows, err := tx.Query(ctx, `
+		SELECT school_id, fingerprint, status
+		FROM observability_error_groups
+		WHERE (school_id, fingerprint) IN (`+prevPairs.String()+`)
+		ORDER BY school_id, fingerprint
+		FOR UPDATE
+	`, prevArgs...)
+	if err != nil {
+		return nil, err
+	}
+	prevStatuses := make(map[string]string, len(groups))
+	for prevRows.Next() {
+		var sid, fp, st string
+		if scanErr := prevRows.Scan(&sid, &fp, &st); scanErr != nil {
+			prevRows.Close()
+			return nil, scanErr
+		}
+		prevStatuses[sid+"\x00"+fp] = st
+	}
+	if err := prevRows.Err(); err != nil {
+		prevRows.Close()
+		return nil, err
+	}
+	prevRows.Close()
+
 	rows, err := tx.Query(ctx, groupQuery, groupArgs...)
 	if err != nil {
 		return nil, err
 	}
-	resolvedIDs := make(map[string]string, len(groups))
+	resolvedByKey := make(map[string]RecordErrorResult, len(groups))
 	for rows.Next() {
-		var sid, fp, gid string
-		if scanErr := rows.Scan(&sid, &fp, &gid); scanErr != nil {
+		var sid, fp, gid, postStatus string
+		var isNew bool
+		if scanErr := rows.Scan(&sid, &fp, &gid, &isNew, &postStatus); scanErr != nil {
 			rows.Close()
 			return nil, scanErr
 		}
-		resolvedIDs[sid+"\x00"+fp] = gid
+		key := sid + "\x00" + fp
+		reopened := !isNew && prevStatuses[key] == ErrorGroupStatusResolved && postStatus == ErrorGroupStatusOpen
+		resolvedByKey[key] = RecordErrorResult{
+			GroupID:  gid,
+			IsNew:    isNew,
+			Reopened: reopened,
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -545,14 +614,23 @@ func (r *ObservabilityRepository) RecordErrorBatch(ctx context.Context, inputs [
 	}
 	rows.Close()
 
-	outGroupIDs := make([]string, len(normalizedInputs))
+	outResults := make([]RecordErrorResult, len(normalizedInputs))
+	emittedTransition := make(map[string]bool, len(groups))
 	var eventValues strings.Builder
 	eventArgs := make([]any, 0, len(normalizedInputs)*15)
 	sampledCount := 0
 
 	for i, in := range normalizedInputs {
-		gid := resolvedIDs[in.SchoolID+"\x00"+in.Fingerprint]
-		outGroupIDs[i] = gid
+		key := in.SchoolID + "\x00" + in.Fingerprint
+		res := resolvedByKey[key]
+		if emittedTransition[key] {
+			res.IsNew = false
+			res.Reopened = false
+		} else {
+			emittedTransition[key] = true
+		}
+		outResults[i] = res
+		gid := res.GroupID
 		if !in.SampleEvent || gid == "" {
 			continue
 		}
@@ -607,7 +685,7 @@ func (r *ObservabilityRepository) RecordErrorBatch(ctx context.Context, inputs [
 		return nil, err
 	}
 
-	return outGroupIDs, nil
+	return outResults, nil
 }
 
 func buildErrorGroupWhere(filter ErrorGroupFilter) (string, []any) {

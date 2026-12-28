@@ -10,7 +10,7 @@
  *   node scripts/symbolicate-stack.mjs --maps dist/sourcemaps --release v1.0.0 --repo-root . < stack.txt
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -114,10 +114,17 @@ export function parseMappings(mappingsStr) {
  */
 export function normalizeSourcePath(sourcePath, sourceRoot = "") {
   let combined = sourcePath || "";
+  if (combined.includes("\0") || String(sourceRoot || "").includes("\0")) {
+    return "";
+  }
   if (sourceRoot) {
     combined = `${sourceRoot.replace(/\/+$/, "")}/${combined.replace(/^\/+/, "")}`;
   }
   combined = combined.replace(/\\/g, "/");
+  // Preserve absolute paths as-is so resolveSafeSourcePath explicitly rejects them.
+  if (path.posix.isAbsolute(combined) || /^[a-zA-Z]:\//.test(combined)) {
+    return path.posix.normalize(combined);
+  }
   // Strip leading ../ segments typical of Vite dist/client/assets -> src/client/...
   while (combined.startsWith("../")) {
     combined = combined.slice(3);
@@ -125,7 +132,54 @@ export function normalizeSourcePath(sourcePath, sourceRoot = "") {
   if (combined.startsWith("./")) {
     combined = combined.slice(2);
   }
-  return combined;
+  return path.posix.normalize(combined);
+}
+
+/**
+ * Resolve sourcePath inside repoRoot and reject any path traversal or absolute path escaping repoRoot.
+ * @param {string} repoRoot
+ * @param {string} sourcePath
+ * @returns {string | null}
+ */
+export function resolveSafeSourcePath(repoRoot, sourcePath) {
+  if (!repoRoot || !sourcePath || String(sourcePath).includes("\0")) {
+    return null;
+  }
+  const normalized = String(sourcePath).replace(/\\/g, "/");
+  if (path.posix.isAbsolute(normalized) || /^[a-zA-Z]:\//.test(normalized)) {
+    return null;
+  }
+  const resolvedRoot = path.resolve(repoRoot);
+  const candidate = path.resolve(resolvedRoot, sourcePath);
+  const rel = path.relative(resolvedRoot, candidate);
+  if (
+    !rel ||
+    rel === ".." ||
+    rel.startsWith(`..${path.sep}`) ||
+    rel.startsWith("../") ||
+    path.isAbsolute(rel)
+  ) {
+    return null;
+  }
+  if (existsSync(candidate)) {
+    try {
+      const realRoot = realpathSync(resolvedRoot);
+      const realCandidate = realpathSync(candidate);
+      const realRel = path.relative(realRoot, realCandidate);
+      if (
+        !realRel ||
+        realRel === ".." ||
+        realRel.startsWith(`..${path.sep}`) ||
+        realRel.startsWith("../") ||
+        path.isAbsolute(realRel)
+      ) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return candidate;
 }
 
 /**
@@ -277,8 +331,8 @@ function readSourceContext({ sourcePath, line, repoRoot, sourceContent, contextL
   if (contextLines <= 0) return null;
   let content = sourceContent;
   if (!content && repoRoot) {
-    const candidate = path.resolve(repoRoot, sourcePath);
-    if (existsSync(candidate) && statSync(candidate).isFile()) {
+    const candidate = resolveSafeSourcePath(repoRoot, sourcePath);
+    if (candidate && existsSync(candidate) && statSync(candidate).isFile()) {
       content = readFileSync(candidate, "utf8");
     }
   }
@@ -323,12 +377,27 @@ export function symbolicateStack({
   const cache = new Map();
 
   function loadMap(mapFilePath) {
-    if (cache.has(mapFilePath)) return cache.get(mapFilePath);
-    const rawMap = JSON.parse(readFileSync(mapFilePath, "utf8"));
-    const parsedLines = parseMappings(rawMap.mappings || "");
-    const entry = { rawMap, parsedLines };
-    cache.set(mapFilePath, entry);
-    return entry;
+    if (cache.has(mapFilePath)) {
+      const cached = cache.get(mapFilePath);
+      if (!cached.ok) {
+        throw cached.error;
+      }
+      return cached;
+    }
+    try {
+      const rawMap = JSON.parse(readFileSync(mapFilePath, "utf8"));
+      if (!rawMap || typeof rawMap !== "object") {
+        throw new Error("Invalid SourceMap JSON object");
+      }
+      const parsedLines = parseMappings(typeof rawMap.mappings === "string" ? rawMap.mappings : "");
+      const entry = { ok: true, rawMap, parsedLines };
+      cache.set(mapFilePath, entry);
+      return entry;
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      cache.set(mapFilePath, { ok: false, error });
+      throw error;
+    }
   }
 
   function resolveMapFile(fileSpec) {
@@ -363,38 +432,50 @@ export function symbolicateStack({
       continue;
     }
 
-    const { rawMap, parsedLines } = loadMap(mapFilePath);
-    const orig = lookupOriginalPosition(rawMap, parsedLines, parsed.line, parsed.column);
-    if (!orig) {
+    try {
+      const { rawMap, parsedLines } = loadMap(mapFilePath);
+      const orig = lookupOriginalPosition(rawMap, parsedLines, parsed.line, parsed.column);
+      if (!orig) {
+        frames.push({
+          raw: rawLine,
+          symbolicated: false,
+          generated: parsed,
+          reason: "mapping_not_found",
+        });
+        continue;
+      }
+
+      const context = readSourceContext({
+        sourcePath: orig.source,
+        line: orig.line,
+        repoRoot,
+        sourceContent: orig.sourceContent,
+        contextLines,
+      });
+
+      frames.push({
+        raw: rawLine,
+        symbolicated: true,
+        generated: parsed,
+        original: {
+          source: orig.source,
+          line: orig.line,
+          column: orig.column,
+          name: orig.name || parsed.fn || null,
+        },
+        context,
+      });
+    } catch (err) {
+      const warning = err instanceof Error ? err.message : String(err);
+      console.warn(`[symbolicate-stack] failed to symbolicate frame "${rawLine.trim()}": ${warning}`);
       frames.push({
         raw: rawLine,
         symbolicated: false,
         generated: parsed,
-        reason: "mapping_not_found",
+        reason: "sourcemap_parse_error",
+        warning,
       });
-      continue;
     }
-
-    const context = readSourceContext({
-      sourcePath: orig.source,
-      line: orig.line,
-      repoRoot,
-      sourceContent: orig.sourceContent,
-      contextLines,
-    });
-
-    frames.push({
-      raw: rawLine,
-      symbolicated: true,
-      generated: parsed,
-      original: {
-        source: orig.source,
-        line: orig.line,
-        column: orig.column,
-        name: orig.name || parsed.fn || null,
-      },
-      context,
-    });
   }
 
   return {

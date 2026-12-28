@@ -101,6 +101,18 @@ func New(deps Dependencies) *gin.Engine {
 		GroupRetentionDays: deps.Config.ObsGroupRetentionDays,
 		CleanupBatchSize:   deps.Config.ObsCleanupBatchSize,
 		CleanupBudget:      deps.Config.ObsCleanupBudget,
+		AlertConfig: &service.ObservabilityAlertConfig{
+			WebhookURL:           deps.Config.ObsAlert.WebhookURL,
+			WebhookSecret:        deps.Config.ObsAlert.WebhookSecret,
+			Cooldown:             deps.Config.ObsAlert.Cooldown,
+			ServerErrorWindow:    deps.Config.ObsAlert.ServerErrorWindow,
+			ServerErrorThreshold: deps.Config.ObsAlert.ServerErrorThreshold,
+			ClientErrorWindow:    deps.Config.ObsAlert.ClientErrorWindow,
+			ClientErrorThreshold: deps.Config.ObsAlert.ClientErrorThreshold,
+			DropThreshold:        deps.Config.ObsAlert.DropThreshold,
+			HTTPTimeout:          deps.Config.ObsAlert.HTTPTimeout,
+			Environment:          deps.Config.AppEnv,
+		},
 	})
 	observability.SetDefaultErrorRecorder(obsSvc)
 	if deps.OnObservabilityReady != nil {

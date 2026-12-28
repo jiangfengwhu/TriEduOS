@@ -23,12 +23,14 @@ type stubObsStore struct {
 	events []repository.ObservabilityErrorEvent
 }
 
-func (s *stubObsStore) RecordError(_ context.Context, in repository.RecordErrorInput) (string, error) {
+func (s *stubObsStore) RecordError(_ context.Context, in repository.RecordErrorInput) (repository.RecordErrorResult, error) {
 	if s.groups == nil {
 		s.groups = make(map[string]repository.ObservabilityErrorGroup)
 	}
 	gid := "egrp_" + in.SchoolID + "_" + in.Fingerprint[:6]
 	g, ok := s.groups[gid]
+	isNew := !ok
+	reopened := false
 	if !ok {
 		g = repository.ObservabilityErrorGroup{
 			ID:              gid,
@@ -54,6 +56,7 @@ func (s *stubObsStore) RecordError(_ context.Context, in repository.RecordErrorI
 			g.ResolvedAt = ""
 			g.ResolvedBy = ""
 			g.ResolvedInRelease = ""
+			reopened = true
 		}
 	}
 	s.groups[gid] = g
@@ -72,7 +75,7 @@ func (s *stubObsStore) RecordError(_ context.Context, in repository.RecordErrorI
 		Metadata:       in.Metadata,
 		CreatedAt:      repository.FormatISO(in.OccurredAt),
 	})
-	return gid, nil
+	return repository.RecordErrorResult{GroupID: gid, IsNew: isNew, Reopened: reopened}, nil
 }
 
 func matchesStubScope(recordSchoolID, filterSchoolID, scope string) bool {
@@ -395,21 +398,24 @@ func TestObservabilityHandlerSystemScopeAuthorizationAndTriageLifecycle(t *testi
 	h.RegisterRoutes(r.Group("/api"))
 
 	// Seed 3 groups: system (school_id=""), sch_1, sch_2
-	sysGroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+	sysRes, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
 		SchoolID: "", Fingerprint: "fp_sys_login_001", Source: "frontend", ErrorType: "LoginRenderError",
 		Message: "login crash", Route: "/login", ReleaseVersion: "rel_100", Role: "anonymous",
 		EventID: "evt_login_crash", SampleEvent: true, OccurredAt: time.Now().UTC(),
 	})
-	sch1GroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+	sysGroupID := sysRes.GroupID
+	sch1Res, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
 		SchoolID: "sch_1", Fingerprint: "fp_sch1_001", Source: "backend", ErrorType: "DBError",
 		Message: "db error", Route: "/api/classes", ReleaseVersion: "rel_100", Role: "teacher",
 		RequestID: "req_sch1_500", SampleEvent: true, OccurredAt: time.Now().UTC(),
 	})
-	sch2GroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+	sch1GroupID := sch1Res.GroupID
+	sch2Res, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
 		SchoolID: "sch_2", Fingerprint: "fp_sch2_001", Source: "backend", ErrorType: "OtherSchoolError",
 		Message: "other school error", Route: "/api/classes", ReleaseVersion: "rel_100", Role: "teacher",
 		RequestID: "req_sch2_500", SampleEvent: true, OccurredAt: time.Now().UTC(),
 	})
+	sch2GroupID := sch2Res.GroupID
 
 	// 1. Unauthorized admin requesting scope=system or scope=all -> 403
 	for _, scope := range []string{"system", "all"} {
@@ -588,7 +594,7 @@ type failingBatchHandlerObsStore struct {
 	batchErr error
 }
 
-func (f *failingBatchHandlerObsStore) RecordErrorBatch(_ context.Context, _ []repository.RecordErrorInput) ([]string, error) {
+func (f *failingBatchHandlerObsStore) RecordErrorBatch(_ context.Context, _ []repository.RecordErrorInput) ([]repository.RecordErrorResult, error) {
 	return nil, f.batchErr
 }
 
@@ -744,16 +750,18 @@ func TestObservabilityHandlerPurePlatformSuperAdminSystemScope(t *testing.T) {
 	r.Use(observability.RequestIDMiddleware())
 	h.RegisterRoutes(r.Group("/api"))
 
-	sysGroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+	sysRes, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
 		SchoolID: "", Fingerprint: "fp_sys_preauth_001", Source: "frontend", ErrorType: "PreAuthError",
 		Message: "login page crash", Route: "/login", ReleaseVersion: "rel_200", Role: "anonymous",
 		EventID: "evt_sys_preauth", SampleEvent: true, OccurredAt: time.Now().UTC(),
 	})
-	sch1GroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+	sysGroupID := sysRes.GroupID
+	sch1Res, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
 		SchoolID: "sch_1", Fingerprint: "fp_sch1_tenant_001", Source: "backend", ErrorType: "TenantError",
 		Message: "school 1 error", Route: "/api/classes", ReleaseVersion: "rel_200", Role: "teacher",
 		RequestID: "req_sch1_tenant", SampleEvent: true, OccurredAt: time.Now().UTC(),
 	})
+	sch1GroupID := sch1Res.GroupID
 
 	// 1. Whitelisted school-less platform admin omitting scope defaults to scope=system -> 200 (only system group)
 	reqDefault := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups", nil)
@@ -987,6 +995,41 @@ func TestObservabilityHandlerAnonymousTightenedRateLimitAndBatchQuota(t *testing
 		r.ServeHTTP(wNATAuth, reqNATAuth)
 		if wNATAuth.Code != http.StatusAccepted {
 			t.Fatalf("expected 202 for authenticated user behind exhausted anonymous NAT IP, got %d body=%s", wNATAuth.Code, wNATAuth.Body.String())
+		}
+	})
+
+	t.Run("empty ClientIP falls back to unknown-ip rate limit key", func(t *testing.T) {
+		store := &stubObsStore{}
+		svc := service.NewObservabilityService(store, service.ObservabilityOptions{
+			IPPerMinute: 1,
+			FPPerMinute: 10,
+		})
+		t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+		authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &handlerTestSessionStore{users: map[string]*auth.AuthUser{}})
+		h := NewObservabilityHandler(svc, authenticator, false)
+		r := gin.New()
+		r.Use(observability.RequestIDMiddleware())
+		h.RegisterRoutes(r.Group("/api"))
+
+		// First request with empty RemoteAddr (ClientIP() == "") succeeds
+		req1 := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(`{"errorType":"EmptyIPErr","message":"first"}`))
+		req1.RemoteAddr = ""
+		req1.Header.Set("Content-Type", "application/json")
+		w1 := httptest.NewRecorder()
+		r.ServeHTTP(w1, req1)
+		if w1.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 on first empty-IP request, got %d body=%s", w1.Code, w1.Body.String())
+		}
+
+		// Second request with empty RemoteAddr must hit IP rate limit via "unknown-ip" fallback
+		req2 := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(`{"errorType":"EmptyIPErr","message":"second"}`))
+		req2.RemoteAddr = ""
+		req2.Header.Set("Content-Type", "application/json")
+		w2 := httptest.NewRecorder()
+		r.ServeHTTP(w2, req2)
+		if w2.Code != http.StatusTooManyRequests || !strings.Contains(w2.Body.String(), "TELEMETRY_RATE_LIMITED") {
+			t.Fatalf("expected 429 TELEMETRY_RATE_LIMITED on second empty-IP request, got %d body=%s", w2.Code, w2.Body.String())
 		}
 	})
 }

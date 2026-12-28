@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -42,6 +43,13 @@ const (
 	DefaultObsCleanupInterval    = 6 * time.Hour
 	DefaultObsCleanupBatchSize          = 500
 	DefaultObsCleanupBudget             = 30 * time.Second
+	DefaultObsAlertCooldown             = 15 * time.Minute
+	DefaultObsAlert5xxWindow            = 5 * time.Minute
+	DefaultObsAlert5xxThreshold         = 20
+	DefaultObsAlertClientWindow         = 5 * time.Minute
+	DefaultObsAlertClientThreshold      = 10
+	DefaultObsAlertDropThreshold        = int64(10)
+	DefaultObsAlertHTTPTimeout          = 5 * time.Second
 	DefaultAssignmentAutoRemindInterval = 1 * time.Minute
 	DefaultAgentWorkflowScanInterval    = 30 * time.Second
 	DefaultAIDemoDailyTokenLimit        = int64(20000)
@@ -147,6 +155,19 @@ type OAuthConfig struct {
 	DingTalk        OAuthProviderConfig
 }
 
+// ObservabilityAlertConfig holds active Webhook alerting configuration for observability.
+type ObservabilityAlertConfig struct {
+	WebhookURL           string
+	WebhookSecret        string
+	Cooldown             time.Duration
+	ServerErrorWindow    time.Duration
+	ServerErrorThreshold int
+	ClientErrorWindow    time.Duration
+	ClientErrorThreshold int
+	DropThreshold        int64
+	HTTPTimeout          time.Duration
+}
+
 // Config holds runtime configuration for the Go + Gin TriEduOS server.
 type Config struct {
 	ListenAddr            string
@@ -178,6 +199,7 @@ type Config struct {
 	ObsAllowSystemScope          bool
 	ObsSystemAdminEmails         []string
 	ObsSystemAdminUserIDs        []string
+	ObsAlert                     ObservabilityAlertConfig
 	AssignmentAutoRemindInterval time.Duration
 	AgentWorkflowScanInterval    time.Duration
 	AI                           AIConfig
@@ -312,6 +334,17 @@ func Load() Config {
 	obsAllowSystemScope := parseBool(os.Getenv("OBS_ALLOW_SYSTEM_SCOPE"), false)
 	obsSystemAdminEmails := parseCSV(os.Getenv("OBS_SYSTEM_ADMIN_EMAILS"))
 	obsSystemAdminUserIDs := parseCSV(os.Getenv("OBS_SYSTEM_ADMIN_USER_IDS"))
+	obsAlertCfg := ObservabilityAlertConfig{
+		WebhookURL:           strings.TrimSpace(os.Getenv("OBS_ALERT_WEBHOOK_URL")),
+		WebhookSecret:        strings.TrimSpace(os.Getenv("OBS_ALERT_WEBHOOK_SECRET")),
+		Cooldown:             parsePositiveDurationWithWarn("OBS_ALERT_COOLDOWN", os.Getenv("OBS_ALERT_COOLDOWN"), DefaultObsAlertCooldown),
+		ServerErrorWindow:    parsePositiveDurationWithWarn("OBS_ALERT_5XX_WINDOW", os.Getenv("OBS_ALERT_5XX_WINDOW"), DefaultObsAlert5xxWindow),
+		ServerErrorThreshold: parsePositiveIntWithWarn("OBS_ALERT_5XX_THRESHOLD", os.Getenv("OBS_ALERT_5XX_THRESHOLD"), DefaultObsAlert5xxThreshold),
+		ClientErrorWindow:    parsePositiveDurationWithWarn("OBS_ALERT_CLIENT_WINDOW", os.Getenv("OBS_ALERT_CLIENT_WINDOW"), DefaultObsAlertClientWindow),
+		ClientErrorThreshold: parsePositiveIntWithWarn("OBS_ALERT_CLIENT_THRESHOLD", os.Getenv("OBS_ALERT_CLIENT_THRESHOLD"), DefaultObsAlertClientThreshold),
+		DropThreshold:        parsePositiveInt64WithWarn("OBS_ALERT_DROP_THRESHOLD", os.Getenv("OBS_ALERT_DROP_THRESHOLD"), DefaultObsAlertDropThreshold),
+		HTTPTimeout:          DefaultObsAlertHTTPTimeout,
+	}
 	assignmentAutoRemindInterval := parsePositiveDuration(os.Getenv("ASSIGNMENT_AUTO_REMIND_INTERVAL"), DefaultAssignmentAutoRemindInterval)
 	agentWorkflowScanInterval := parsePositiveDuration(os.Getenv("AGENT_WORKFLOW_SCAN_INTERVAL"), DefaultAgentWorkflowScanInterval)
 
@@ -358,6 +391,7 @@ func Load() Config {
 		ObsAllowSystemScope:          obsAllowSystemScope,
 		ObsSystemAdminEmails:         obsSystemAdminEmails,
 		ObsSystemAdminUserIDs:        obsSystemAdminUserIDs,
+		ObsAlert:                     obsAlertCfg,
 		AssignmentAutoRemindInterval: assignmentAutoRemindInterval,
 		AgentWorkflowScanInterval:    agentWorkflowScanInterval,
 		AI:                           aiCfg,
@@ -488,6 +522,57 @@ func parsePositiveDuration(raw string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	return d
+}
+
+func parsePositiveDurationWithWarn(envKey, raw string, fallback time.Duration) time.Duration {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil || d <= 0 {
+		slog.Warn("invalid duration environment variable; falling back to default",
+			slog.String("env", envKey),
+			slog.String("value", trimmed),
+			slog.String("fallback", fallback.String()),
+		)
+		return fallback
+	}
+	return d
+}
+
+func parsePositiveIntWithWarn(envKey, raw string, fallback int) int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(trimmed)
+	if err != nil || v <= 0 {
+		slog.Warn("invalid integer environment variable; falling back to default",
+			slog.String("env", envKey),
+			slog.String("value", trimmed),
+			slog.Int("fallback", fallback),
+		)
+		return fallback
+	}
+	return v
+}
+
+func parsePositiveInt64WithWarn(envKey, raw string, fallback int64) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback
+	}
+	v, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || v <= 0 {
+		slog.Warn("invalid int64 environment variable; falling back to default",
+			slog.String("env", envKey),
+			slog.String("value", trimmed),
+			slog.Int64("fallback", fallback),
+		)
+		return fallback
+	}
+	return v
 }
 
 func parseCSV(raw string) []string {
