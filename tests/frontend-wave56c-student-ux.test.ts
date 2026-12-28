@@ -772,6 +772,7 @@ function makeTextbookFixture(overrides: Partial<TextbookSummary> = {}): Textbook
     curriculumStandardZh: "义务教育数学课程标准（2022年版）",
     curriculumStandardEn: "Compulsory Math Standard",
     chapterCount: 5,
+    hasPdf: true,
     ...overrides,
   };
 }

@@ -14,6 +14,12 @@ import {
   submitDocumentOcrPageLightApi,
   type PageChunkCache,
 } from "../src/client/lib/textbook-chunks-api";
+import {
+  buildHighlightedTextSegments,
+  buildTextbookAssistantContext,
+  canTriggerTextbookPageOcr,
+  shouldOpenTextbookPdfReader,
+} from "../src/client/features/student/textbook-reader-utils";
 
 const ROOT = resolve(process.cwd());
 
@@ -207,5 +213,187 @@ describe("教材分块按页懒加载与轻量 OCR 客户端模块（textbook-ch
     expect(viewSrc).toContain("AbortController");
     expect(viewSrc).toContain("mergeOcrResponseIntoPageCache");
     expect(viewSrc).toContain("pageChunkCache");
+    // Wave 72C: 严格门控 hasPdf、消除死代码、行内高亮、逐页 OCR 与全局助手上下文
+    expect(viewSrc).toContain("shouldOpenTextbookPdfReader");
+    expect(viewSrc).toContain("章节精读模式");
+    expect(viewSrc).toContain("buildHighlightedTextSegments");
+    expect(viewSrc).toContain("<mark");
+    expect(viewSrc).not.toContain("dangerouslySetInnerHTML");
+    expect(viewSrc).not.toContain("void applyOcrPageResponse");
+    expect(viewSrc).toContain("submitDocumentOcrPageLightApi");
+    expect(viewSrc).toContain("OCR 补识本页");
+    expect(viewSrc).toContain("useRegisterAssistantContext");
+
+    const inlineCardSrc = readFileSync(
+      resolve(ROOT, "src/client/features/student/TextbookInlineAnalysisCard.tsx"),
+      "utf8",
+    );
+    expect(inlineCardSrc).toContain("useGlobalAssistantExamLocked");
+    expect(inlineCardSrc).toContain("textbook-inline-exam-lock-notice");
+  });
+
+  it("严格按 hasPdf 门控 PDF 阅读器初始化，无 PDF 教材不发起 open-reader", () => {
+    expect(shouldOpenTextbookPdfReader(true, undefined)).toBe(true);
+    expect(shouldOpenTextbookPdfReader(false, undefined)).toBe(false);
+    expect(shouldOpenTextbookPdfReader(undefined, undefined)).toBe(false);
+    expect(shouldOpenTextbookPdfReader(undefined, true)).toBe(true);
+    expect(shouldOpenTextbookPdfReader(undefined, false)).toBe(false);
+    // 详情接口明确返回 false 时覆盖列表态
+    expect(shouldOpenTextbookPdfReader(true, false)).toBe(false);
+  });
+
+  it("安全切分正文行内批注高亮片段，支持多颜色、长片段优先防重叠且不做 HTML 拼接", () => {
+    const content = "直角三角形中，勾股定理表达式为 a²+b²=c²，其中勾股定理适用于所有平面直角三角形。";
+    const segments = buildHighlightedTextSegments(content, [
+      { id: "ann_short", highlightText: "勾股", color: "blue" },
+      { id: "ann_long", highlightText: "勾股定理", color: "yellow" },
+      { id: "ann_formula", highlightText: "a²+b²=c²", color: "green" },
+      { id: "ann_missing", highlightText: "不存在的摘录", color: "pink" },
+    ]);
+
+    const highlighted = segments.filter((s) => s.annotationId);
+    expect(highlighted).toEqual([
+      { text: "勾股定理", annotationId: "ann_long", color: "yellow" },
+      { text: "a²+b²=c²", annotationId: "ann_formula", color: "green" },
+      { text: "勾股定理", annotationId: "ann_long", color: "yellow" },
+    ]);
+    // 拼接所有分段必须完整还原原文
+    expect(segments.map((s) => s.text).join("")).toBe(content);
+
+    // 无批注或空正文回退安全
+    expect(buildHighlightedTextSegments("", [])).toEqual([]);
+    expect(buildHighlightedTextSegments("<script>alert(1)</script>", [])).toEqual([
+      { text: "<script>alert(1)</script>" },
+    ]);
+  });
+
+  it("准确判断单页 OCR 补识按钮的展示时机", () => {
+    const baseDetail = {
+      document: makeDoc({ scannedPages: [3, 5] }),
+      chunks: [],
+      annotations: [],
+    };
+    // 无文档时不显示
+    expect(
+      canTriggerTextbookPageOcr({
+        docDetail: null,
+        currentPage: 3,
+        activeChunk: null,
+        chunkLoadingPage: null,
+      }),
+    ).toBe(false);
+    // 位于 scannedPages 时显示（即使已有文本也可重新补识）
+    expect(
+      canTriggerTextbookPageOcr({
+        docDetail: baseDetail,
+        currentPage: 3,
+        activeChunk: makeChunk(3, "已有粗略文本"),
+        chunkLoadingPage: null,
+      }),
+    ).toBe(true);
+    // 非扫描页但正文分块缺失且非加载态时显示
+    expect(
+      canTriggerTextbookPageOcr({
+        docDetail: baseDetail,
+        currentPage: 4,
+        activeChunk: null,
+        chunkLoadingPage: null,
+      }),
+    ).toBe(true);
+    // 正在加载当前页分块时不闪烁显示
+    expect(
+      canTriggerTextbookPageOcr({
+        docDetail: baseDetail,
+        currentPage: 4,
+        activeChunk: null,
+        chunkLoadingPage: 4,
+      }),
+    ).toBe(false);
+    // 非扫描页且已有正文时不显示
+    expect(
+      canTriggerTextbookPageOcr({
+        docDetail: baseDetail,
+        currentPage: 4,
+        activeChunk: makeChunk(4, "完整正文内容"),
+        chunkLoadingPage: null,
+      }),
+    ).toBe(false);
+  });
+
+  it("正确构造教材阅读态与书架概览态的全局助手上下文", () => {
+    const shelfCtx = buildTextbookAssistantContext({
+      activeBook: null,
+      currentPage: 1,
+      totalPages: 12,
+      selectedExcerpt: "",
+      shelfCount: 4,
+      subjectTab: "数学",
+    });
+    expect(shelfCtx.sectionLabel).toBe("电子教材书架");
+    expect(shelfCtx.entities).toEqual([]);
+    expect(shelfCtx.contextSummary).toContain("4 本教材");
+    expect(shelfCtx.contextSummary).toContain("数学");
+
+    const readingCtx = buildTextbookAssistantContext({
+      activeBook: {
+        id: "tb_bj_mid_8_math_1",
+        regionCode: "bj",
+        regionNameZh: "北京",
+        regionNameEn: "Beijing",
+        stage: "middle",
+        schoolSystem: "6-3",
+        gradeLevel: 8,
+        semester: "上册",
+        semesterEn: "Term 1",
+        subjectCode: "math",
+        subjectZh: "数学",
+        subjectEn: "Math",
+        titleZh: "八年级数学上册",
+        titleEn: "Grade 8 Math",
+        editionName: "人教版",
+        publisher: "人民教育出版社",
+        revisionYear: 2024,
+        curriculumStandardZh: "义务教育数学课程标准",
+        curriculumStandardEn: "Math Standard",
+        chapterCount: 5,
+        hasPdf: false,
+      },
+      activeChapter: {
+        id: "ch_11_1",
+        textbookId: "tb_bj_mid_8_math_1",
+        parentId: null,
+        sortOrder: 1,
+        nodeType: "section",
+        code: "11.1",
+        titleZh: "与三角形有关的线段",
+        titleEn: "Segments in Triangles",
+        learningObjectives: "掌握三角形三边关系",
+        keyPoints: ["两边之和大于第三边"],
+        curriculumStandard: "",
+        startPage: 1,
+        endPage: 6,
+        children: [],
+      },
+      currentPage: 2,
+      totalPages: 24,
+      selectedExcerpt: "三角形任意两边之和大于第三边",
+      shelfCount: 4,
+      subjectTab: "all",
+    });
+
+    expect(readingCtx.sectionLabel).toContain("八年级数学上册");
+    expect(readingCtx.entities).toHaveLength(2);
+    expect(readingCtx.entities?.[0]).toMatchObject({
+      type: "textbook",
+      id: "tb_bj_mid_8_math_1",
+      label: "八年级数学上册",
+    });
+    expect(readingCtx.entities?.[1]).toMatchObject({
+      type: "chapter",
+      id: "ch_11_1",
+      sublabel: "第 2 页",
+    });
+    expect(readingCtx.contextSummary).toContain("第 2/24 页");
+    expect(readingCtx.contextSummary).toContain("三角形任意两边之和大于第三边");
   });
 });

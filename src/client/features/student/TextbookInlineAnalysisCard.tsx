@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Lightbulb,
   Loader2,
+  Lock,
   Sparkles,
   Square,
   Target,
@@ -19,6 +20,7 @@ import {
 } from "@/api";
 import {
   openGlobalAssistant,
+  useGlobalAssistantExamLocked,
   useGlobalAssistantState,
 } from "@/features/agent/GlobalAssistantContext";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
@@ -186,6 +188,7 @@ export function TextbookInlineAnalysisCard({
 }: TextbookInlineAnalysisCardProps) {
   const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
   const { context: assistantContext } = useGlobalAssistantState();
+  const isExamLocked = useGlobalAssistantExamLocked();
   const effectiveUserId = userId ?? assistantContext.userId ?? null;
   const [analyzingMode, setAnalyzingMode] = useState<TextbookAnalysisMode | null>(null);
   const [streamCharCount, setStreamCharCount] = useState(0);
@@ -218,6 +221,13 @@ export function TextbookInlineAnalysisCard({
     setStreamCharCount(0);
   }, []);
 
+  // 进入测验锁定态时立即中止在途流式解析
+  useEffect(() => {
+    if (isExamLocked) {
+      handleStopAnalysis();
+    }
+  }, [isExamLocked, handleStopAnalysis]);
+
   const targetSnippet = selectedExcerpt.trim() || pageContent.trim();
   const scopeLabel = selectedExcerpt.trim()
     ? `划词片段（第 ${currentPage} 页）`
@@ -225,6 +235,10 @@ export function TextbookInlineAnalysisCard({
 
   const runAnalysis = useCallback(
     async (mode: TextbookAnalysisMode) => {
+      if (isExamLocked) {
+        toast.info("当前处于限时测验锁定状态，已暂禁教材 AI 原位精讲");
+        return;
+      }
       if (isSandbox) {
         toast.info("只读沙盒模式下已禁用 AI 原位解析，请先登录学生账号");
         return;
@@ -310,7 +324,16 @@ export function TextbookInlineAnalysisCard({
         setStreamCharCount(0);
       }
     },
-    [chapterTitle, currentPage, effectiveUserId, isSandbox, subject, targetSnippet, textbookTitle],
+    [
+      chapterTitle,
+      currentPage,
+      effectiveUserId,
+      isExamLocked,
+      isSandbox,
+      subject,
+      targetSnippet,
+      textbookTitle,
+    ],
   );
 
   const handleSaveToMistakes = async () => {
@@ -352,6 +375,10 @@ export function TextbookInlineAnalysisCard({
   };
 
   const handleHandoffToGlobalAssistant = () => {
+    if (isExamLocked) {
+      toast.info("当前处于限时测验锁定状态，已暂禁唤起全局 AI 助手");
+      return;
+    }
     const prompt = selectedExcerpt.trim()
       ? `我在阅读《${textbookTitle}》第 ${currentPage} 页时划选了以下内容，想继续深入追问：\n「${selectedExcerpt.trim().slice(0, 260)}」`
       : `我在阅读《${textbookTitle}》第 ${currentPage} 页（${chapterTitle || "本节"}），想结合当前页核心概念继续追问。`;
@@ -399,7 +426,7 @@ export function TextbookInlineAnalysisCard({
             type="button"
             size="sm"
             variant="outline"
-            disabled={analyzingMode !== null}
+            disabled={analyzingMode !== null || isExamLocked}
             data-testid="textbook-action-concept"
             onClick={() => void runAnalysis("concept")}
             className="h-8 gap-1 text-xs"
@@ -415,7 +442,7 @@ export function TextbookInlineAnalysisCard({
             type="button"
             size="sm"
             variant="outline"
-            disabled={analyzingMode !== null}
+            disabled={analyzingMode !== null || isExamLocked}
             data-testid="textbook-action-exam"
             onClick={() => void runAnalysis("exam")}
             className="h-8 gap-1 text-xs"
@@ -445,6 +472,16 @@ export function TextbookInlineAnalysisCard({
           </Button>
         </div>
       </div>
+
+      {isExamLocked ? (
+        <div
+          data-testid="textbook-inline-exam-lock-notice"
+          className="flex items-center gap-2 rounded-sm border border-amber-300/80 bg-amber-50/80 px-3 py-2 text-xs text-amber-900"
+        >
+          <Lock className="size-3.5 shrink-0" />
+          <span>当前处于限时测验锁定状态，AI 概念拆解、考点提炼与全局助手追问已暂时禁用。</span>
+        </div>
+      ) : null}
 
       {selectedExcerpt.trim() ? (
         <p className="rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-1.5 text-xs text-ink-soft">
@@ -579,6 +616,7 @@ export function TextbookInlineAnalysisCard({
           type="button"
           size="sm"
           variant="ghost"
+          disabled={isExamLocked}
           data-testid="textbook-handoff-global-assistant-btn"
           onClick={handleHandoffToGlobalAssistant}
           className="h-7 gap-1 px-2 text-xs text-ink-you"
