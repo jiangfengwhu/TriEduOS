@@ -67,6 +67,7 @@ import {
 } from "@/features/agent/structuredDraftParsers";
 import { formatShortDay, useParentSandboxWriteGuard } from "./shared";
 import { ParentTermReportCardSection } from "./ParentTermReportCardSection";
+import { ShareLinkDialog, type ShareLinkDialogTarget } from "@/features/share/ShareLinkDialog";
 
 export interface ParentWeeklyReportViewProps {
   activeChild: LinkedChildSummary;
@@ -213,6 +214,7 @@ export function ParentWeeklyReportView({
   const { guardWrite } = useParentSandboxWriteGuard();
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [shareTarget, setShareTarget] = useState<ShareLinkDialogTarget | null>(null);
   const [checklistOverrides, setChecklistOverrides] = useState<Record<string, string[]>>({});
   const [autoWorkflow, setAutoWorkflow] = useState<AgentWorkflowItem | null>(null);
   const [autoWorkflowStatus, setAutoWorkflowStatus] = useState<AutoWorkflowLoadStatus>("loading");
@@ -1015,6 +1017,25 @@ export function ParentWeeklyReportView({
             type="button"
             size="sm"
             variant="outline"
+            data-testid="weekly-report-wechat-share-btn"
+            onClick={() =>
+              setShareTarget({
+                resourceType: "weekly_report",
+                resourceId: activeReport.id,
+                title: activeReport.title || `${activeChild.displayName}的成长周报`,
+                body: activeReport.summary,
+                studentName: activeChild.displayName,
+                periodLabel: `${formatShortDay(activeReport.weekStart)} ~ ${formatShortDay(activeReport.weekEnd)}`,
+              })
+            }
+          >
+            <Share2 className="size-4" />
+            <span>转发微信群</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
             className="hidden sm:inline-flex"
             onClick={handlePrint}
           >
@@ -1387,6 +1408,14 @@ export function ParentWeeklyReportView({
           </div>
         </div>
       </Paper>
+
+      <ShareLinkDialog
+        open={Boolean(shareTarget)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setShareTarget(null);
+        }}
+        target={shareTarget}
+      />
     </div>
   );
 }

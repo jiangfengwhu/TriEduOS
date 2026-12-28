@@ -47,6 +47,7 @@ type Dependencies struct {
 	OnPaperScanReady          func(*service.PaperScanService)          // Optional hook to capture PaperScanService for stale batch recovery & graceful shutdown.
 	OnVoiceTranscriptionReady func(*service.VoiceTranscriptionService) // Optional hook to capture VoiceTranscriptionService for graceful shutdown.
 	OnStaffReady              func(*service.StaffService)              // Optional hook to capture StaffService for batch mail graceful shutdown.
+	OnWeeklyReportSchedulerReady func(*service.WeeklyReportSchedulerService) // Optional hook to capture WeeklyReportSchedulerService for background loop & graceful shutdown.
 	SchoolAISettingsStore repository.SchoolAISettingsStore  // Optional override for school AI settings testing.
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
@@ -207,6 +208,7 @@ func New(deps Dependencies) *gin.Engine {
 	classSvc.SetClaimCodeCipher(claimCodeCipher)
 	attSvc := service.NewAttendanceService(attRepo, classRepo, authRepo)
 	attSvc.SetTimetableRepository(ttRepo)
+	attSvc.SetAuditService(auditSvc)
 	ttSvc := service.NewTimetableService(ttRepo, classRepo)
 	ttSvc.SetAuditService(auditSvc)
 	ttSvc.SetAttendanceRepository(attRepo)
@@ -222,6 +224,10 @@ func New(deps Dependencies) *gin.Engine {
 	commSvc := service.NewCommunicationService(commRepo, classRepo, authRepo)
 	commSvc.SetTimetableRepository(ttRepo)
 	commSvc.SetVoiceTranscriptionService(voiceTranscriptionSvc)
+	commSvc.SetAuditService(auditSvc)
+	publicShareRepo := repository.NewPublicShareRepository(deps.DB)
+	publicShareSvc := service.NewPublicShareService(publicShareRepo, classRepo, authRepo)
+	publicShareSvc.SetAuditService(auditSvc)
 	parentConferenceSvc := service.NewParentConferenceService(parentConferenceRepo, classRepo, ttRepo)
 	parentConferenceSvc.SetErrorRecorder(obsSvc)
 	if deps.OnParentConferenceReady != nil {
@@ -380,6 +386,7 @@ func New(deps Dependencies) *gin.Engine {
 	if deps.BatchSendRateLimiter != nil {
 		commHandler.SetBatchSendRateLimiter(deps.BatchSendRateLimiter)
 	}
+	publicShareHandler := handler.NewPublicShareHandler(publicShareSvc, deps.Authenticator, isProd)
 	parentConferenceHandler := handler.NewParentConferenceHandler(parentConferenceSvc, deps.Authenticator, isProd)
 	if deps.BatchSendRateLimiter != nil {
 		parentConferenceHandler.SetRemindRateLimiter(deps.BatchSendRateLimiter)
@@ -445,6 +452,17 @@ func New(deps Dependencies) *gin.Engine {
 	if deps.OnAgentRuntimeReady != nil {
 		deps.OnAgentRuntimeReady(agentRuntime)
 	}
+	weeklyReportScheduler := service.NewWeeklyReportSchedulerService(deps.DB, aiSvc)
+	weeklyReportScheduler.SetErrorRecorder(obsSvc)
+	weeklyReportScheduler.SetQuotaChecker(func(ctx context.Context, user *auth.AuthUser, _ string) error {
+		if user == nil {
+			return nil
+		}
+		return aiGovernor.CheckBackgroundQuota(ctx, user.SchoolID, user.Role)
+	})
+	if deps.OnWeeklyReportSchedulerReady != nil {
+		deps.OnWeeklyReportSchedulerReady(weeklyReportScheduler)
+	}
 	agentHandler := handler.NewAgentHandler(agentRuntime, deps.Authenticator, isProd)
 	agentHandler.SetGovernor(aiGovernor)
 	agentHandler.SetErrorRecorder(obsSvc)
@@ -477,6 +495,7 @@ func New(deps Dependencies) *gin.Engine {
 		ttHandler.RegisterRoutes(api)
 		behaviorHandler.RegisterRoutes(api)
 		commHandler.RegisterRoutes(api)
+		publicShareHandler.RegisterRoutes(api)
 		parentConferenceHandler.RegisterRoutes(api)
 		classCommentHandler.RegisterRoutes(api)
 		textbookHandler.RegisterRoutes(api)

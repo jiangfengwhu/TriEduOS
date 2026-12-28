@@ -525,16 +525,20 @@ type AnnouncementReceiptItem struct {
 	StudentNames   []string `json:"studentNames"`
 	Acknowledged   bool     `json:"acknowledged"`
 	AcknowledgedAt *string  `json:"acknowledgedAt"`
+	Source         string   `json:"source,omitempty"`
 }
 
 type AnnouncementReceiptsResponse struct {
-	AnnouncementID    string                    `json:"announcementId"`
-	TotalParents      int                       `json:"totalParents"`
-	TargetParentCount int                       `json:"targetParentCount"`
-	AcknowledgedCount int                       `json:"acknowledgedCount"`
-	UnacknowledgedCnt int                       `json:"unacknowledgedCount"`
-	Acknowledged      []AnnouncementReceiptItem `json:"acknowledged"`
-	Unacknowledged    []AnnouncementReceiptItem `json:"unacknowledged"`
+	AnnouncementID        string                          `json:"announcementId"`
+	TotalParents          int                             `json:"totalParents"`
+	TargetParentCount     int                             `json:"targetParentCount"`
+	AcknowledgedCount     int                             `json:"acknowledgedCount"`
+	UnacknowledgedCnt     int                             `json:"unacknowledgedCount"`
+	PublicReceiptCount    int                             `json:"publicReceiptCount"`
+	TotalAcknowledgedCnt  int                             `json:"totalAcknowledgedCount"`
+	Acknowledged          []AnnouncementReceiptItem       `json:"acknowledged"`
+	Unacknowledged        []AnnouncementReceiptItem       `json:"unacknowledged"`
+	PublicReceipts        []PublicAnnouncementReceiptItem `json:"publicReceipts"`
 }
 
 type AnnouncementRecord struct {
@@ -981,20 +985,48 @@ func (r *CommunicationRepository) GetAnnouncementReceipts(ctx context.Context, a
 	for _, pid := range order {
 		it := *parentMap[pid]
 		if it.Acknowledged {
+			it.Source = "in_app"
 			ackList = append(ackList, it)
 		} else {
 			unackList = append(unackList, it)
 		}
 	}
 
+	publicReceipts := make([]PublicAnnouncementReceiptItem, 0)
+	if pubRows, pubErr := r.pool.Query(
+		ctx,
+		`SELECT id, share_link_id, student_name, signer_note, confirmed_at
+		 FROM public_announcement_receipts
+		 WHERE announcement_id = $1
+		 ORDER BY confirmed_at DESC`,
+		ann.ID,
+	); pubErr == nil {
+		defer pubRows.Close()
+		for pubRows.Next() {
+			var (
+				pr          PublicAnnouncementReceiptItem
+				confirmedAt time.Time
+			)
+			if scanErr := pubRows.Scan(&pr.ID, &pr.ShareLinkID, &pr.StudentName, &pr.SignerNote, &confirmedAt); scanErr != nil {
+				continue
+			}
+			pr.Source = "wechat_share"
+			pr.ConfirmedAt = FormatISO(confirmedAt)
+			publicReceipts = append(publicReceipts, pr)
+		}
+	}
+
 	return AnnouncementReceiptsResponse{
-		AnnouncementID:    ann.ID,
-		TotalParents:      len(order),
-		TargetParentCount: len(order),
-		AcknowledgedCount: len(ackList),
-		UnacknowledgedCnt: len(unackList),
-		Acknowledged:      ackList,
-		Unacknowledged:    unackList,
+		AnnouncementID:       ann.ID,
+		TotalParents:         len(order),
+		TargetParentCount:    len(order),
+		AcknowledgedCount:    len(ackList),
+		UnacknowledgedCnt:    len(unackList),
+		PublicReceiptCount:   len(publicReceipts),
+		TotalAcknowledgedCnt: len(ackList) + len(publicReceipts),
+		Acknowledged:         ackList,
+		Unacknowledged:       unackList,
+		PublicReceipts:       publicReceipts,
 	}, nil
 }
 

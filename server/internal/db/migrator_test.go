@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	expectedMigrationCount = 84
-	latestMigrationFile    = "0084_parent_conference_booking.sql"
+	expectedMigrationCount = 85
+	latestMigrationFile    = "0085_public_share_and_wechat_bridge.sql"
 )
 
 var forbiddenSQLitePatterns = []struct {
@@ -212,6 +212,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"print_worksheet_batches",
 		"user_identities",
 		"term_report_cards",
+		"public_share_links",
+		"public_announcement_receipts",
 		"schema_migrations",
 	}
 	for _, table := range requiredTables {
@@ -377,6 +379,12 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"idx_school_billing_vouchers_school_order",
 		"idx_family_ai_packs_school_parent_status",
 		"idx_family_ai_packs_school_student_status",
+		"idx_public_share_links_school_resource",
+		"idx_public_share_links_creator",
+		"idx_public_share_links_active_expires",
+		"uq_public_announcement_receipts_ann_student",
+		"idx_public_announcement_receipts_ann_confirmed",
+		"idx_public_announcement_receipts_share_link",
 	}
 	for _, idxName := range requiredIndexes {
 		var exists bool

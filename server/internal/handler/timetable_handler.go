@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -24,6 +26,7 @@ func NewTimetableHandler(ttSvc *service.TimetableService, authenticator *auth.Au
 
 func (h *TimetableHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/classes/:classId/timetable", h.authenticator.RequireAuth(), h.ListClassTimetable)
+	api.GET("/classes/:classId/timetable/export", h.authenticator.RequireAuth("teacher", "admin"), h.ExportClassTimetableCSV)
 	api.POST("/classes/:classId/timetable", h.authenticator.RequireAuth("teacher", "admin"), h.CreateTimetableSlot)
 	api.GET("/classes/:classId/timetable/overrides", h.authenticator.RequireAuth(), h.ListClassTimetableOverrides)
 	api.POST("/classes/:classId/timetable/overrides", h.authenticator.RequireAuth("teacher", "admin"), h.CreateTimetableDateOverride)
@@ -58,6 +61,19 @@ func (h *TimetableHandler) ListClassTimetable(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"slots": slots})
+}
+
+func (h *TimetableHandler) ExportClassTimetableCSV(c *gin.Context) {
+	user := h.currentUser(c)
+	filename, data, err := h.ttSvc.ExportClassTimetableCSV(c.Request.Context(), user, c.Param("classId"))
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="class-timetable.csv"; filename*=UTF-8''%s`, url.PathEscape(filename)))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, "text/csv; charset=utf-8", data)
 }
 
 func (h *TimetableHandler) ListSchoolTeachers(c *gin.Context) {

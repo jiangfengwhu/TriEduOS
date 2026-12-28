@@ -66,6 +66,7 @@ import {
 } from "@/lib/notification-router";
 import { useFeatureFlags } from "@/lib/featureFlags";
 import { normalizeTabForRole, parseWorkspaceUrl } from "@/lib/url-routing";
+import { extractPublicShareToken } from "@/lib/wechat-share";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
   openGlobalAssistant,
@@ -88,6 +89,9 @@ const StudentWorkbench = lazy(() =>
 );
 const ParentWorkbench = lazy(() =>
   import("@/features/workspaces/ParentWorkbench").then((m) => ({ default: m.ParentWorkbench })),
+);
+const PublicSharePage = lazy(() =>
+  import("@/features/share/PublicSharePage").then((m) => ({ default: m.PublicSharePage })),
 );
 
 function ShellFallback() {
@@ -1441,11 +1445,43 @@ function AppContent() {
 }
 
 export function App() {
+  const [publicShareToken, setPublicShareToken] = useState<string | null>(() =>
+    typeof window !== "undefined" ? extractPublicShareToken(window.location.pathname) : null,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handlePopState = () => {
+      setPublicShareToken(extractPublicShareToken(window.location.pathname));
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const handleLeavePublicShare = useCallback(() => {
+    if (typeof window !== "undefined") {
+      window.history.pushState(null, "", "/");
+    }
+    setPublicShareToken(null);
+  }, []);
+
   return (
     <ThemeProvider>
       <I18nProvider>
         <ErrorBoundary scope="app-root" variant="page">
-          <AppContent />
+          {publicShareToken ? (
+            <InkProvider defs textures deferTextures>
+              <Suspense fallback={<ShellFallback />}>
+                <PublicSharePage
+                  token={publicShareToken}
+                  onBackToLogin={handleLeavePublicShare}
+                />
+              </Suspense>
+              <Toaster position="bottom-right" />
+            </InkProvider>
+          ) : (
+            <AppContent />
+          )}
         </ErrorBoundary>
       </I18nProvider>
     </ThemeProvider>

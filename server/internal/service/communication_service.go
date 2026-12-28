@@ -61,6 +61,7 @@ type CommunicationService struct {
 	classRepo             *repository.ClassRepository
 	authRepo              *repository.AuthRepository
 	ttRepo                *repository.TimetableRepository
+	auditSvc              *AuditService
 	voiceTranscriptionSvc *VoiceTranscriptionService
 	batchStore            teacherBatchStore
 	attachmentFinder      attachmentBindingFinder
