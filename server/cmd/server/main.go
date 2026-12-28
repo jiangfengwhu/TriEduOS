@@ -100,6 +100,7 @@ func main() {
 	var aiMeteringService *service.AIMeteringService
 	var assignmentService *service.AssignmentService
 	var recycleBinService *service.RecycleBinService
+	var paperScanService *service.PaperScanService
 	var governanceStore *middleware.PostgresGovernanceStore
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
@@ -124,6 +125,9 @@ func main() {
 		},
 		OnRecycleBinReady: func(rb *service.RecycleBinService) {
 			recycleBinService = rb
+		},
+		OnPaperScanReady: func(ps *service.PaperScanService) {
+			paperScanService = ps
 		},
 	})
 
@@ -155,6 +159,10 @@ func main() {
 		logger.Info("recycle bin 30-day TTL cleanup scheduler started",
 			slog.Int("retention_days", recycleBinService.RetentionDays()),
 		)
+	}
+	if paperScanService != nil {
+		paperScanService.StartRecoveryLoop(ctx, 2*time.Minute, 10*time.Minute)
+		logger.Info("paper scan stale processing batch recovery scheduler started")
 	}
 	if agentRuntime != nil {
 		agentRuntime.StartWorkflowSchedulerLoop(ctx, cfg.AgentWorkflowScanInterval)
@@ -189,6 +197,13 @@ func main() {
 			logger.Error("ai governance store graceful shutdown failed", slog.String("error", err.Error()))
 		}
 		govCancel()
+	}
+	if paperScanService != nil {
+		psCtx, psCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := paperScanService.Shutdown(psCtx); err != nil {
+			logger.Error("paper scan service graceful shutdown failed", slog.String("error", err.Error()))
+		}
+		psCancel()
 	}
 	if recycleBinService != nil {
 		rbCtx, rbCancel := context.WithTimeout(context.Background(), 3*time.Second)

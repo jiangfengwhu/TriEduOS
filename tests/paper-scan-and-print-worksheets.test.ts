@@ -3,9 +3,13 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { MistakeNotebookItem } from "../src/shared/types";
 import {
+  PAPER_SCAN_POLL_INTERVAL_MS,
   WORKSHEET_BACKFILL_RATING_OPTIONS,
+  canConfirmPaperScanBatch,
   filterMistakesForWorksheetPreset,
+  isPaperScanBatchProcessing,
   mistakeItemToWorksheetSnapshot,
+  type PaperScanBatchRecord,
 } from "../src/client/lib/paper-scan-worksheet-api";
 
 const ROOT = resolve(process.cwd());
@@ -125,5 +129,33 @@ describe("纸质作业批量扫卷归档与跨角色可打印错题巩固卷闭�
     expect(teacherAssignmentsSrc).toContain("setEditingAsg(null);\n      setFormAllowComments(true);");
     expect(teacherAssignmentsSrc).toContain("PaperScanArchiveDialog");
     expect(teacherAssignmentsSrc).toContain("PrintableWorksheetDialog");
+  });
+
+  it("扫卷批次支持 processing 异步状态：处理中禁用归档确认按钮并自动轮询进度", () => {
+    const processingBatch: Pick<PaperScanBatchRecord, "status"> = { status: "processing" };
+    const draftBatch: Pick<PaperScanBatchRecord, "status"> = { status: "draft" };
+
+    expect(PAPER_SCAN_POLL_INTERVAL_MS).toBeGreaterThanOrEqual(500);
+    expect(isPaperScanBatchProcessing(processingBatch)).toBe(true);
+    expect(isPaperScanBatchProcessing(draftBatch)).toBe(false);
+    expect(isPaperScanBatchProcessing(null)).toBe(false);
+
+    // processing 状态下即使已有预匹配页，也必须禁用确认归档按钮
+    expect(canConfirmPaperScanBatch({ batch: processingBatch }, 10, false)).toBe(false);
+    // 识别完成转为 draft 且存在可归属页时允许确认归档
+    expect(canConfirmPaperScanBatch({ batch: draftBatch }, 10, false)).toBe(true);
+    // 无可归属页或正在归档中均禁用
+    expect(canConfirmPaperScanBatch({ batch: draftBatch }, 0, false)).toBe(false);
+    expect(canConfirmPaperScanBatch({ batch: draftBatch }, 10, true)).toBe(false);
+
+    const dialogSrc = readFileSync(
+      resolve(ROOT, "src/client/features/teacher/PaperScanArchiveDialog.tsx"),
+      "utf8",
+    );
+    expect(dialogSrc).toContain("getPaperScanBatchApi");
+    expect(dialogSrc).toContain("paper-scan-processing-banner");
+    expect(dialogSrc).toContain("canConfirmPaperScanBatch");
+    expect(dialogSrc).toContain("isPaperScanBatchProcessing");
+    expect(dialogSrc).not.toContain("animate-pulse");
   });
 });

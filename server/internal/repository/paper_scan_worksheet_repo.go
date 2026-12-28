@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -93,24 +94,70 @@ func (r *PaperScanWorksheetRepository) CreatePaperScanBatchWithPages(
 			return apierror.Internal("Failed to insert paper scan batch")
 		}
 
-		for _, p := range pages {
+		if len(pages) == 0 {
+			return nil
+		}
+
+		ids := make([]string, len(pages))
+		pageIndexes := make([]int32, len(pages))
+		fileKeys := make([]string, len(pages))
+		filenames := make([]string, len(pages))
+		contentTypes := make([]string, len(pages))
+		ocrRawTexts := make([]string, len(pages))
+		detectedNos := make([]string, len(pages))
+		detectedNames := make([]string, len(pages))
+		matchedStudentIDs := make([]*string, len(pages))
+		matchStatuses := make([]string, len(pages))
+		matchConfidences := make([]float64, len(pages))
+		candidatesJSONs := make([]string, len(pages))
+		submissionIDs := make([]*string, len(pages))
+
+		for i, p := range pages {
 			candBytes, _ := json.Marshal(p.Candidates)
 			if len(candBytes) == 0 {
 				candBytes = []byte("[]")
 			}
-			if _, err := tx.Exec(
-				ctx,
-				`INSERT INTO paper_scan_pages (
-				   id, batch_id, school_id, page_index, file_key, filename, content_type,
-				   ocr_raw_text, detected_student_no, detected_student_name,
-				   matched_student_id, match_status, match_confidence, candidates_json, submission_id
-				 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-				p.ID, batch.ID, batch.SchoolID, p.PageIndex, p.FileKey, p.Filename, p.ContentType,
-				p.OCRRawText, p.DetectedStudentNo, p.DetectedStudentName,
-				p.MatchedStudentID, p.MatchStatus, p.MatchConfidence, string(candBytes), p.SubmissionID,
-			); err != nil {
-				return apierror.Internal("Failed to insert paper scan page")
-			}
+			ids[i] = p.ID
+			pageIndexes[i] = int32(p.PageIndex)
+			fileKeys[i] = p.FileKey
+			filenames[i] = p.Filename
+			contentTypes[i] = p.ContentType
+			ocrRawTexts[i] = p.OCRRawText
+			detectedNos[i] = p.DetectedStudentNo
+			detectedNames[i] = p.DetectedStudentName
+			matchedStudentIDs[i] = p.MatchedStudentID
+			matchStatuses[i] = p.MatchStatus
+			matchConfidences[i] = p.MatchConfidence
+			candidatesJSONs[i] = string(candBytes)
+			submissionIDs[i] = p.SubmissionID
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO paper_scan_pages (
+			   id, batch_id, school_id, page_index, file_key, filename, content_type,
+			   ocr_raw_text, detected_student_no, detected_student_name,
+			   matched_student_id, match_status, match_confidence, candidates_json, submission_id
+			 )
+			 SELECT
+			   t.id, $1::text, $2::text, t.page_index, t.file_key, t.filename, t.content_type,
+			   t.ocr_raw_text, t.detected_student_no, t.detected_student_name,
+			   t.matched_student_id, t.match_status, t.match_confidence, t.candidates_json, t.submission_id
+			 FROM UNNEST(
+			   $3::text[], $4::integer[], $5::text[], $6::text[], $7::text[],
+			   $8::text[], $9::text[], $10::text[],
+			   $11::text[], $12::text[], $13::double precision[], $14::text[], $15::text[]
+			 ) AS t(
+			   id, page_index, file_key, filename, content_type,
+			   ocr_raw_text, detected_student_no, detected_student_name,
+			   matched_student_id, match_status, match_confidence, candidates_json, submission_id
+			 )`,
+			batch.ID, batch.SchoolID,
+			ids, pageIndexes, fileKeys, filenames, contentTypes,
+			ocrRawTexts, detectedNos, detectedNames,
+			matchedStudentIDs, matchStatuses, matchConfidences, candidatesJSONs, submissionIDs,
+		); err != nil {
+			return apierror.Internal("Failed to insert paper scan pages")
 		}
 		return nil
 	})
@@ -241,49 +288,241 @@ type PaperScanPageUpdate struct {
 	MatchStatus      string
 }
 
+type PaperScanOCRPageUpdate struct {
+	PageID              string
+	OCRRawText          string
+	DetectedStudentNo   string
+	DetectedStudentName string
+	MatchedStudentID    *string
+	MatchStatus         string
+	MatchConfidence     float64
+	Candidates          []PaperScanCandidate
+}
+
 func (r *PaperScanWorksheetRepository) UpdatePaperScanPages(ctx context.Context, batchID string, updates []PaperScanPageUpdate) error {
 	if err := RequirePool(r.pool); err != nil {
 		return err
 	}
+	// Deduplicate by pageID (last write wins) for deterministic UNNEST join updates.
+	dedupIdx := make(map[string]int, len(updates))
+	dedup := make([]PaperScanPageUpdate, 0, len(updates))
+	for _, u := range updates {
+		if idx, exists := dedupIdx[u.PageID]; exists {
+			dedup[idx] = u
+		} else {
+			dedupIdx[u.PageID] = len(dedup)
+			dedup = append(dedup, u)
+		}
+	}
+
 	return WithTxInternal(ctx, r.pool, "Failed to start page update tx", "Failed to commit page updates", func(tx pgx.Tx) error {
-		for _, u := range updates {
+		if len(dedup) > 0 {
+			pageIDs := make([]string, len(dedup))
+			matchedIDs := make([]*string, len(dedup))
+			statuses := make([]string, len(dedup))
+			for i, u := range dedup {
+				pageIDs[i] = u.PageID
+				matchedIDs[i] = u.MatchedStudentID
+				statuses[i] = u.MatchStatus
+			}
 			if _, err := tx.Exec(
 				ctx,
-				`UPDATE paper_scan_pages
-				 SET matched_student_id = $1,
-				     match_status = $2,
+				`UPDATE paper_scan_pages AS p
+				 SET matched_student_id = u.matched_student_id,
+				     match_status = u.match_status,
 				     updated_at = NOW()
-				 WHERE id = $3 AND batch_id = $4`,
-				u.MatchedStudentID, u.MatchStatus, u.PageID, batchID,
+				 FROM UNNEST($1::text[], $2::text[], $3::text[]) AS u(id, matched_student_id, match_status)
+				 WHERE p.id = u.id AND p.batch_id = $4`,
+				pageIDs, matchedIDs, statuses, batchID,
 			); err != nil {
-				return apierror.Internal("Failed to update paper scan page")
+				return apierror.Internal("Failed to update paper scan pages")
 			}
-		}
-
-		var matchedCount int
-		if err := tx.QueryRow(
-			ctx,
-			`SELECT COUNT(*)::int
-			 FROM paper_scan_pages
-			 WHERE batch_id = $1
-			   AND matched_student_id IS NOT NULL
-			   AND match_status <> 'skipped'`,
-			batchID,
-		).Scan(&matchedCount); err != nil {
-			return apierror.Internal("Failed to recount matched pages")
 		}
 
 		if _, err := tx.Exec(
 			ctx,
 			`UPDATE paper_scan_batches
-			 SET matched_count = $1, updated_at = NOW()
-			 WHERE id = $2`,
-			matchedCount, batchID,
+			 SET matched_count = (
+			       SELECT COUNT(*)::int
+			       FROM paper_scan_pages
+			       WHERE batch_id = $1
+			         AND matched_student_id IS NOT NULL
+			         AND match_status <> 'skipped'
+			     ),
+			     updated_at = NOW()
+			 WHERE id = $1`,
+			batchID,
 		); err != nil {
 			return apierror.Internal("Failed to update batch matched count")
 		}
 		return nil
 	})
+}
+
+func bulkUpdatePaperScanPagesOCR(ctx context.Context, tx pgx.Tx, batchID string, updates []PaperScanOCRPageUpdate) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	dedupIdx := make(map[string]int, len(updates))
+	dedup := make([]PaperScanOCRPageUpdate, 0, len(updates))
+	for _, u := range updates {
+		if idx, exists := dedupIdx[u.PageID]; exists {
+			dedup[idx] = u
+		} else {
+			dedupIdx[u.PageID] = len(dedup)
+			dedup = append(dedup, u)
+		}
+	}
+
+	pageIDs := make([]string, len(dedup))
+	ocrTexts := make([]string, len(dedup))
+	detectedNos := make([]string, len(dedup))
+	detectedNames := make([]string, len(dedup))
+	matchedIDs := make([]*string, len(dedup))
+	statuses := make([]string, len(dedup))
+	confidences := make([]float64, len(dedup))
+	candidatesJSONs := make([]string, len(dedup))
+
+	for i, u := range dedup {
+		candBytes, _ := json.Marshal(u.Candidates)
+		if len(candBytes) == 0 {
+			candBytes = []byte("[]")
+		}
+		pageIDs[i] = u.PageID
+		ocrTexts[i] = u.OCRRawText
+		detectedNos[i] = u.DetectedStudentNo
+		detectedNames[i] = u.DetectedStudentName
+		matchedIDs[i] = u.MatchedStudentID
+		statuses[i] = u.MatchStatus
+		confidences[i] = u.MatchConfidence
+		candidatesJSONs[i] = string(candBytes)
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`UPDATE paper_scan_pages AS p
+		 SET ocr_raw_text = u.ocr_raw_text,
+		     detected_student_no = u.detected_student_no,
+		     detected_student_name = u.detected_student_name,
+		     matched_student_id = u.matched_student_id,
+		     match_status = u.match_status,
+		     match_confidence = u.match_confidence,
+		     candidates_json = u.candidates_json,
+		     updated_at = NOW()
+		 FROM UNNEST(
+		   $1::text[], $2::text[], $3::text[], $4::text[],
+		   $5::text[], $6::text[], $7::double precision[], $8::text[]
+		 ) AS u(
+		   id, ocr_raw_text, detected_student_no, detected_student_name,
+		   matched_student_id, match_status, match_confidence, candidates_json
+		 )
+		 WHERE p.id = u.id
+		   AND p.batch_id = $9
+		   AND p.match_status NOT IN ('manual_assigned', 'skipped')`,
+		pageIDs, ocrTexts, detectedNos, detectedNames,
+		matchedIDs, statuses, confidences, candidatesJSONs,
+		batchID,
+	); err != nil {
+		return apierror.Internal("Failed to persist OCR page updates")
+	}
+	return nil
+}
+
+// ApplyPaperScanOCRPageUpdates flushes intermediate OCR progress in a single UNNEST batch
+// and refreshes batch matched_count + updated_at heartbeat.
+func (r *PaperScanWorksheetRepository) ApplyPaperScanOCRPageUpdates(
+	ctx context.Context,
+	batchID string,
+	updates []PaperScanOCRPageUpdate,
+) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	return WithTxInternal(ctx, r.pool, "Failed to start OCR progress tx", "Failed to commit OCR progress", func(tx pgx.Tx) error {
+		if err := bulkUpdatePaperScanPagesOCR(ctx, tx, batchID, updates); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE paper_scan_batches
+			 SET matched_count = (
+			       SELECT COUNT(*)::int
+			       FROM paper_scan_pages
+			       WHERE batch_id = $1
+			         AND matched_student_id IS NOT NULL
+			         AND match_status <> 'skipped'
+			     ),
+			     updated_at = NOW()
+			 WHERE id = $1`,
+			batchID,
+		); err != nil {
+			return apierror.Internal("Failed to refresh batch OCR progress")
+		}
+		return nil
+	})
+}
+
+// FinalizePaperScanBatchOCR applies any remaining OCR updates via UNNEST, recalculates matched_count,
+// and transitions a 'processing' batch to finalStatus (typically 'draft') with finalOCRMode.
+func (r *PaperScanWorksheetRepository) FinalizePaperScanBatchOCR(
+	ctx context.Context,
+	batchID string,
+	updates []PaperScanOCRPageUpdate,
+	finalStatus string,
+	finalOCRMode string,
+) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	return WithTxInternal(ctx, r.pool, "Failed to start OCR finalize tx", "Failed to commit OCR finalize", func(tx pgx.Tx) error {
+		if err := bulkUpdatePaperScanPagesOCR(ctx, tx, batchID, updates); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE paper_scan_batches
+			 SET matched_count = (
+			       SELECT COUNT(*)::int
+			       FROM paper_scan_pages
+			       WHERE batch_id = $1
+			         AND matched_student_id IS NOT NULL
+			         AND match_status <> 'skipped'
+			     ),
+			     status = CASE WHEN status = 'processing' THEN $2 ELSE status END,
+			     ocr_mode = $3,
+			     updated_at = NOW()
+			 WHERE id = $1`,
+			batchID, finalStatus, finalOCRMode,
+		); err != nil {
+			return apierror.Internal("Failed to finalize paper scan batch OCR")
+		}
+		return nil
+	})
+}
+
+// RecoverStaleProcessingBatches transitions batches stuck in 'processing' older than staleBefore
+// back to 'draft' with ocr_mode='fallback_manual' so they never remain permanently wedged.
+func (r *PaperScanWorksheetRepository) RecoverStaleProcessingBatches(ctx context.Context, staleBefore time.Time) (int64, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return 0, err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE paper_scan_batches
+		 SET status = 'draft',
+		     ocr_mode = 'fallback_manual',
+		     updated_at = NOW()
+		 WHERE status = 'processing'
+		   AND updated_at < $1`,
+		staleBefore.UTC(),
+	)
+	if err != nil {
+		return 0, apierror.Internal("Failed to recover stale processing paper scan batches")
+	}
+	return tag.RowsAffected(), nil
 }
 
 type ArchivedPaperSubmission struct {
@@ -303,99 +542,136 @@ func (r *PaperScanWorksheetRepository) ConfirmPaperScanBatchSubmissions(
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	archived := make([]ArchivedPaperSubmission, 0, len(studentPages))
+
+	studentIDs := make([]string, 0, len(studentPages))
+	for sid, pages := range studentPages {
+		if len(pages) > 0 {
+			studentIDs = append(studentIDs, sid)
+		}
+	}
+	sort.Strings(studentIDs)
+
+	candidateSubIDs := make([]string, 0, len(studentIDs))
+	contents := make([]string, 0, len(studentIDs))
+	attachmentKeys := make([]string, 0, len(studentIDs))
+	studentPageIDs := make(map[string][]string, len(studentIDs))
+	studentFileKeys := make(map[string][]string, len(studentIDs))
+	totalAssignedPages := 0
+
+	for _, studentID := range studentIDs {
+		pages := studentPages[studentID]
+		firstKey := pages[0].FileKey
+		pageIDs := make([]string, 0, len(pages))
+		fileKeys := make([]string, 0, len(pages))
+		contentLines := make([]string, 0, len(pages)+1)
+		contentLines = append(contentLines, "【教师批量扫卷归档】纸质答卷已由任课教师扫描并归档，共 "+intToString(len(pages))+" 页。")
+		for idx, pg := range pages {
+			pageIDs = append(pageIDs, pg.ID)
+			fileKeys = append(fileKeys, pg.FileKey)
+			line := "第 " + intToString(idx+1) + " 页：" + pg.Filename + " (" + pg.FileKey + ")"
+			if strings.TrimSpace(pg.OCRRawText) != "" {
+				snippet := strings.TrimSpace(pg.OCRRawText)
+				if len([]rune(snippet)) > 240 {
+					snippet = string([]rune(snippet)[:240]) + "..."
+				}
+				line += "\n识别摘录：" + snippet
+			}
+			contentLines = append(contentLines, line)
+		}
+		candidateSubIDs = append(candidateSubIDs, auth.NewID("sub", 10))
+		contents = append(contents, strings.Join(contentLines, "\n"))
+		attachmentKeys = append(attachmentKeys, firstKey)
+		studentPageIDs[studentID] = pageIDs
+		studentFileKeys[studentID] = fileKeys
+		totalAssignedPages += len(pages)
+	}
+
+	archived := make([]ArchivedPaperSubmission, 0, len(studentIDs))
 	err := WithTxInternal(ctx, r.pool, "Failed to begin archive tx", "Failed to commit archived submissions", func(tx pgx.Tx) error {
 		now := time.Now().UTC()
-		for studentID, pages := range studentPages {
-			if len(pages) == 0 {
-				continue
-			}
-			firstKey := pages[0].FileKey
-			pageIDs := make([]string, 0, len(pages))
-			fileKeys := make([]string, 0, len(pages))
-			contentLines := make([]string, 0, len(pages)+1)
-			contentLines = append(contentLines, "【教师批量扫卷归档】纸质答卷已由任课教师扫描并归档，共 "+intToString(len(pages))+" 页。")
-			for idx, pg := range pages {
-				pageIDs = append(pageIDs, pg.ID)
-				fileKeys = append(fileKeys, pg.FileKey)
-				line := "第 " + intToString(idx+1) + " 页：" + pg.Filename + " (" + pg.FileKey + ")"
-				if strings.TrimSpace(pg.OCRRawText) != "" {
-					snippet := strings.TrimSpace(pg.OCRRawText)
-					if len([]rune(snippet)) > 240 {
-						snippet = string([]rune(snippet)[:240]) + "..."
-					}
-					line += "\n识别摘录：" + snippet
-				}
-				contentLines = append(contentLines, line)
-			}
-			content := strings.Join(contentLines, "\n")
-
-			var existingID string
-			var existingStatus string
-			err := tx.QueryRow(
+		if len(studentIDs) > 0 {
+			rows, err := tx.Query(
 				ctx,
-				`SELECT id, status FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
-				assignmentID, studentID,
-			).Scan(&existingID, &existingStatus)
-
-			var subID string
-			created := false
-			if errors.Is(err, pgx.ErrNoRows) {
-				subID = auth.NewID("sub", 10)
-				created = true
-				if _, err := tx.Exec(
-					ctx,
-					`INSERT INTO submissions (
-					   id, assignment_id, student_user_id, content, attachment_key,
-					   status, submitted_at, submission_source, paper_scan_batch_id
-					 ) VALUES ($1, $2, $3, $4, $5, 'submitted', $6, 'paper_scan', $7)`,
-					subID, assignmentID, studentID, content, firstKey, now, batchID,
-				); err != nil {
-					return apierror.Internal("Failed to create paper scan submission")
-				}
-			} else if err != nil {
-				return apierror.Internal("Failed to query existing submission")
-			} else {
-				subID = existingID
-				nextStatus := existingStatus
-				if nextStatus == "" || nextStatus == "pending" || nextStatus == "returned" {
-					nextStatus = "submitted"
-				}
-				if _, err := tx.Exec(
-					ctx,
-					`UPDATE submissions
-					 SET content = $1,
-					     attachment_key = $2,
-					     status = $3,
-					     submitted_at = COALESCE(submitted_at, $4),
-					     submission_source = 'paper_scan',
-					     paper_scan_batch_id = $5
-					 WHERE id = $6`,
-					content, firstKey, nextStatus, now, batchID, subID,
-				); err != nil {
-					return apierror.Internal("Failed to update paper scan submission")
-				}
+				`INSERT INTO submissions (
+				   id, assignment_id, student_user_id, content, attachment_key,
+				   status, submitted_at, submission_source, paper_scan_batch_id
+				 )
+				 SELECT
+				   u.id, $1::text, u.student_user_id, u.content, u.attachment_key,
+				   'submitted', $2::timestamptz, 'paper_scan', $3::text
+				 FROM UNNEST($4::text[], $5::text[], $6::text[], $7::text[])
+				   AS u(id, student_user_id, content, attachment_key)
+				 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
+				   content = EXCLUDED.content,
+				   attachment_key = EXCLUDED.attachment_key,
+				   status = CASE
+				     WHEN submissions.status IS NULL OR submissions.status IN ('', 'pending', 'returned') THEN 'submitted'
+				     ELSE submissions.status
+				   END,
+				   submitted_at = COALESCE(submissions.submitted_at, EXCLUDED.submitted_at),
+				   submission_source = 'paper_scan',
+				   paper_scan_batch_id = EXCLUDED.paper_scan_batch_id
+				 RETURNING student_user_id, id, (xmax = 0) AS created`,
+				assignmentID, now, batchID,
+				candidateSubIDs, studentIDs, contents, attachmentKeys,
+			)
+			if err != nil {
+				return apierror.Internal("Failed to upsert paper scan submissions")
 			}
 
-			for _, pg := range pages {
-				if _, err := tx.Exec(
-					ctx,
-					`UPDATE paper_scan_pages
-					 SET submission_id = $1, updated_at = NOW()
-					 WHERE id = $2 AND batch_id = $3`,
-					subID, pg.ID, batchID,
-				); err != nil {
-					return apierror.Internal("Failed to link page to submission")
+			type subOutcome struct {
+				subID   string
+				created bool
+			}
+			outcomes := make(map[string]subOutcome, len(studentIDs))
+			for rows.Next() {
+				var stuID, subID string
+				var created bool
+				if err := rows.Scan(&stuID, &subID, &created); err != nil {
+					rows.Close()
+					return apierror.Internal("Failed to read upserted paper scan submission")
 				}
+				outcomes[stuID] = subOutcome{subID: subID, created: created}
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return apierror.Internal("Failed to finalize paper scan submissions upsert")
 			}
 
-			archived = append(archived, ArchivedPaperSubmission{
-				SubmissionID: subID,
-				StudentID:    studentID,
-				PageIDs:      pageIDs,
-				FileKeys:     fileKeys,
-				Created:      created,
-			})
+			allPageIDs := make([]string, 0, totalAssignedPages)
+			allPageSubIDs := make([]string, 0, totalAssignedPages)
+			for _, studentID := range studentIDs {
+				out, ok := outcomes[studentID]
+				if !ok {
+					return apierror.Internal("Missing upserted paper scan submission")
+				}
+				pIDs := studentPageIDs[studentID]
+				for _, pid := range pIDs {
+					allPageIDs = append(allPageIDs, pid)
+					allPageSubIDs = append(allPageSubIDs, out.subID)
+				}
+				archived = append(archived, ArchivedPaperSubmission{
+					SubmissionID: out.subID,
+					StudentID:    studentID,
+					PageIDs:      pIDs,
+					FileKeys:     studentFileKeys[studentID],
+					Created:      out.created,
+				})
+			}
+
+			if len(allPageIDs) > 0 {
+				if _, err := tx.Exec(
+					ctx,
+					`UPDATE paper_scan_pages AS p
+					 SET submission_id = u.submission_id,
+					     updated_at = NOW()
+					 FROM UNNEST($1::text[], $2::text[]) AS u(id, submission_id)
+					 WHERE p.id = u.id AND p.batch_id = $3`,
+					allPageIDs, allPageSubIDs, batchID,
+				); err != nil {
+					return apierror.Internal("Failed to link pages to submissions")
+				}
+			}
 		}
 
 		if _, err := tx.Exec(

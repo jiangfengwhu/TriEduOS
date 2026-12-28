@@ -42,6 +42,7 @@ type Dependencies struct {
 	OnGovernanceStoreReady func(*middleware.PostgresGovernanceStore) // Optional hook to capture PostgresGovernanceStore for background TTL cleanup & graceful shutdown.
 	OnAssignmentReady     func(*service.AssignmentService)  // Optional hook to capture AssignmentService for background auto-reminders & graceful shutdown.
 	OnRecycleBinReady     func(*service.RecycleBinService)  // Optional hook to capture RecycleBinService for 30-day TTL cleanup & graceful shutdown.
+	OnPaperScanReady      func(*service.PaperScanService)   // Optional hook to capture PaperScanService for stale batch recovery & graceful shutdown.
 	SchoolAISettingsStore repository.SchoolAISettingsStore  // Optional override for school AI settings testing.
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
@@ -194,6 +195,10 @@ func New(deps Dependencies) *gin.Engine {
 	classCommentSvc := service.NewClassCommentService(classCommentRepo)
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
 	paperScanSvc := service.NewPaperScanService(paperScanWorksheetRepo, asgRepo, classRepo, aiRegistry, deps.Storage)
+	paperScanSvc.SetErrorRecorder(obsSvc)
+	if deps.OnPaperScanReady != nil {
+		deps.OnPaperScanReady(paperScanSvc)
+	}
 	printWorksheetSvc := service.NewPrintWorksheetService(paperScanWorksheetRepo, classRepo, mistakeSvc)
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
 	textbookSvc.SetErrorRecorder(obsSvc)
