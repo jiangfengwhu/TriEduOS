@@ -25,11 +25,22 @@ function readClient(relPath: string): string {
 
 describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作用域硬隔离", () => {
   describe("1. 12 类 uiComponent 声明式卡片注册表完整覆盖与 uiPayload 消费验证", () => {
-    it("注册表精确覆盖后端定义的全部 13 类 uiComponent，未知类型返回 null 并降级渲染", () => {
-      expect(REGISTERED_UI_COMPONENTS).toHaveLength(13);
+    it("注册表精确覆盖后端定义的全部 20 类 uiComponent，前后端常量列表完全一致，未知类型返回 null 并降级渲染", () => {
+      expect(REGISTERED_UI_COMPONENTS).toHaveLength(20);
       expect(Object.keys(AGENT_CARD_REGISTRY).sort()).toEqual(
         [...REGISTERED_UI_COMPONENTS].sort(),
       );
+
+      // 前后端 UIComponent 常量一致性校验
+      const backendSource = readFileSync(
+        resolve(ROOT, "server/internal/agent/ui_payload_builders.go"),
+        "utf8",
+      );
+      const backendComponents = Array.from(
+        backendSource.matchAll(/UIComponent[A-Za-z0-9_]+\s*=\s*"([^"]+)"/g),
+      ).map((m) => m[1]);
+      expect(backendComponents.sort()).toEqual([...REGISTERED_UI_COMPONENTS].sort());
+
       for (const name of REGISTERED_UI_COMPONENTS) {
         expect(resolveRegisteredCardComponent(name), `缺少注册组件: ${name}`).toBeTruthy();
       }
@@ -402,6 +413,215 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
             "原教师教研",
           ],
         },
+        {
+          card: {
+            cardId: "c-lp",
+            uiComponent: "lesson_plan_card",
+            title: "教案已保存：《二元一次方程组》",
+            uiPayload: {
+              stageLabel: "初中",
+              gradeLevel: 8,
+              subject: "数学",
+              topic: "二元一次方程组",
+              durationMinutes: 45,
+              objectives: ["掌握代入消元法"],
+              keyPoints: ["消元转化思想"],
+              difficultPoints: ["系数变换"],
+              teachingFlow: [{ index: 1, title: "情境导入", durationMinutes: 5, activity: "鸡兔同笼" }],
+              differentiatedExercises: [{ index: 1, level: "基础", prompt: "解方程组 x+y=5, x-y=1" }],
+              notes: "强调移项变号",
+            },
+          },
+          expectedSnippets: [
+            'data-genui-component="lesson_plan_card"',
+            "掌握代入消元法",
+            "消元转化思想",
+            "情境导入",
+            "强调移项变号",
+          ],
+        },
+        {
+          card: {
+            cardId: "c-tb",
+            uiComponent: "textbook_courseware_search",
+            title: "教材与课程标准检索",
+            uiPayload: {
+              mode: "textbook",
+              bindings: [
+                {
+                  id: "b1",
+                  titleZh: "义务教育教科书·数学（八年级下）",
+                  subjectZh: "数学",
+                  className: "八年级一班",
+                  editionName: "人教版",
+                  semester: "下册",
+                },
+              ],
+              chapterContext: {
+                titleZh: "二次根式",
+                editionName: "人教版",
+                curriculumStandard: "了解二次根式与最简二次根式的概念。",
+              },
+            },
+          },
+          expectedSnippets: [
+            'data-genui-component="textbook_courseware_search"',
+            "义务教育教科书·数学（八年级下）",
+            "了解二次根式与最简二次根式的概念",
+          ],
+        },
+        {
+          card: {
+            cardId: "c-asgl",
+            uiComponent: "class_assignment_list",
+            title: "班级作业列表",
+            uiPayload: {
+              userRole: "teacher",
+              assignments: [
+                {
+                  id: "asg_1",
+                  titleZh: "方程组周末巩固",
+                  assignmentType: "homework",
+                  status: "published",
+                  dueAt: "2026-12-30",
+                  maxScore: 100,
+                  submittedCount: 30,
+                  gradedCount: 15,
+                  totalStudents: 42,
+                  actions: [
+                    {
+                      id: "remind-asg_1",
+                      label: "催交 (12人)",
+                      kind: "invoke_tool",
+                      payload: { toolName: "remind_missing_submissions", args: { assignmentId: "asg_1" } },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          expectedSnippets: [
+            'data-genui-component="class_assignment_list"',
+            "方程组周末巩固",
+            "已提交 30/42",
+            "催交 (12人)",
+          ],
+        },
+        {
+          card: {
+            cardId: "c-cmc",
+            uiComponent: "class_mistakes_cluster",
+            title: "八年级一班 · 全班错题聚合分析",
+            uiPayload: {
+              totalStudents: 42,
+              totalUnmasteredMistakes: 36,
+              affectedStudents: 24,
+              affectedRatio: 0.57,
+              knowledgeGroups: [
+                {
+                  knowledgePoint: "二元一次方程组消元法",
+                  subject: "数学",
+                  mistakeCount: 18,
+                  studentCount: 18,
+                  totalStudents: 42,
+                  studentRatio: 0.43,
+                  avgPKnow: 0.38,
+                  topErrorReasons: ["符号移项错误", "漏乘常数项"],
+                },
+              ],
+            },
+          },
+          expectedSnippets: [
+            'data-genui-component="class_mistakes_cluster"',
+            "二元一次方程组消元法",
+            "掌握度 38%",
+            "符号移项错误",
+          ],
+        },
+        {
+          card: {
+            cardId: "c-slh",
+            uiComponent: "student_learning_hub",
+            title: "张小明的今日学习概览",
+            uiPayload: {
+              studentName: "张小明",
+              pendingAssignmentCount: 1,
+              timetableCount: 1,
+              mistakesTotal: 8,
+              dueMistakesCount: 3,
+              averageScorePercent: 86.5,
+              pendingAssignments: [
+                { id: "a1", titleZh: "二次根式基础练习", dueAt: "今晚 20:00", submissionStatus: "pending" },
+              ],
+              todayTimetable: [
+                { dayOfWeek: "Mon", startTime: "08:00", endTime: "08:45", subject: "数学", room: "201" },
+              ],
+            },
+          },
+          expectedSnippets: [
+            'data-genui-component="student_learning_hub"',
+            "二次根式基础练习",
+            "到期错题 3",
+            "08:00-08:45",
+          ],
+        },
+        {
+          card: {
+            cardId: "c-smt",
+            uiComponent: "socratic_mistake_tutor",
+            title: "错题详情：[数学] 一元一次方程去分母",
+            uiPayload: {
+              mode: "mistake_detail",
+              subject: "数学",
+              knowledgePoint: "一元一次方程去分母",
+              questionText: "解方程 (x-1)/2 - (x+2)/3 = 1",
+              errorReason: "去分母漏乘常数项",
+              masteryStatus: "reviewing",
+            },
+          },
+          expectedSnippets: [
+            'data-genui-component="socratic_mistake_tutor"',
+            "解方程 (x-1)/2 - (x+2)/3 = 1",
+            "去分母漏乘常数项",
+          ],
+        },
+        {
+          card: {
+            cardId: "c-rb",
+            uiComponent: "recycle_bin_manager",
+            title: "教学资产回收站",
+            uiPayload: {
+              retentionDays: 30,
+              groups: [
+                {
+                  entityType: "lesson_plan",
+                  label: "教案",
+                  count: 1,
+                  items: [
+                    {
+                      id: "lp_del_1",
+                      entityType: "lesson_plan",
+                      titleZh: "函数图像复习教案",
+                      remainingDays: 4,
+                      restoreAction: {
+                        id: "restore-lesson_plan-lp_del_1",
+                        label: "一键恢复",
+                        kind: "invoke_tool",
+                        payload: { toolName: "restore_recycle_bin_item", args: { entityType: "lesson_plan", id: "lp_del_1" } },
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          expectedSnippets: [
+            'data-genui-component="recycle_bin_manager"',
+            "函数图像复习教案",
+            "剩余 4 天",
+            "一键恢复",
+          ],
+        },
       ];
 
       for (const item of cards) {
@@ -437,6 +657,56 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
       expect(html).toContain("查看详情");
       expect(html).toContain("继续夸夸");
       expect(html).toContain("审计记录 #aud_prai");
+    });
+
+    it("KnowledgeGraphMiniCard 渲染先修依赖拓扑与节点下钻抽屉，并严格执行角色隔离", () => {
+      const baseCard: AgentResultCard = {
+        cardId: "kg-interactive-1",
+        uiComponent: "knowledge_graph_mini",
+        title: "知识点掌握与先修依赖迷你图谱",
+        uiPayload: {
+          studentName: "张明",
+          subjectCode: "数学",
+          summary: { totalNodes: 3, masteredCount: 0, developingCount: 1, weakCount: 2, avgPKnow: 0.45 },
+          nodes: [
+            { id: "n_sys", nameZh: "二元一次方程组", subjectZh: "数学", pKnow: 0.38, masteryBand: "weak", mistakeCount: 4 },
+            { id: "n_lin", nameZh: "一元一次方程", subjectZh: "数学", pKnow: 0.45, masteryBand: "weak", mistakeCount: 2 },
+            { id: "n_rat", nameZh: "有理数运算", subjectZh: "数学", pKnow: 0.52, masteryBand: "developing", mistakeCount: 1 },
+          ],
+          edges: [
+            { sourceNodeId: "n_rat", targetNodeId: "n_lin", relationType: "prerequisite" },
+            { sourceNodeId: "n_lin", targetNodeId: "n_sys", relationType: "prerequisite" },
+          ],
+          weakPrerequisites: {
+            n_sys: ["n_rat", "n_lin"],
+          },
+        },
+      };
+
+      // 学生视角：可见一键练题与苏格拉底辅导下钻按钮，以及前置薄弱依赖溯源
+      const stuHtml = renderToStaticMarkup(
+        createElement(AgentGenUICards, { cards: [baseCard], role: "student" }),
+      );
+      expect(stuHtml).toContain('data-kg-dependency-chain="true"');
+      expect(stuHtml).toContain('data-kg-drilldown="true"');
+      expect(stuHtml).toContain('data-kg-prereq-highlight="true"');
+      expect(stuHtml).toContain("当前选中：二元一次方程组");
+      expect(stuHtml).toContain("关联错题 4 道");
+      expect(stuHtml).toContain("前置薄弱依赖：有理数运算 (52%)、一元一次方程 (45%)");
+      expect(stuHtml).toContain("一键练题：二元一次方程组");
+      expect(stuHtml).toContain("苏格拉底辅导");
+
+      // 教师与家长视角：严格隐藏学生专属写操作工具按钮，仅可见只读补弱建议追问
+      for (const role of ["teacher", "parent"] as const) {
+        const html = renderToStaticMarkup(
+          createElement(AgentGenUICards, { cards: [baseCard], role }),
+        );
+        expect(html).toContain('data-kg-dependency-chain="true"');
+        expect(html).toContain('data-kg-drilldown="true"');
+        expect(html).toContain("获取补弱建议：二元一次方程组");
+        expect(html).not.toContain("一键练题：二元一次方程组");
+        expect(html).not.toContain("苏格拉底辅导");
+      }
     });
   });
 

@@ -31,6 +31,13 @@ const (
 	UIComponentBehaviorPraise           = "behavior_praise"
 	UIComponentTimetableOverrides       = "timetable_overrides"
 	UIComponentSubjectTool              = "subject_tool"
+	UIComponentLessonPlanCard           = "lesson_plan_card"
+	UIComponentTextbookCoursewareSearch = "textbook_courseware_search"
+	UIComponentClassAssignmentList      = "class_assignment_list"
+	UIComponentClassMistakesCluster     = "class_mistakes_cluster"
+	UIComponentStudentLearningHub       = "student_learning_hub"
+	UIComponentSocraticMistakeTutor     = "socratic_mistake_tutor"
+	UIComponentRecycleBinManager        = "recycle_bin_manager"
 
 	maxPayloadTimetableSlots     = 40
 	maxPayloadTimetableConflicts = 24
@@ -49,6 +56,15 @@ const (
 	maxPayloadQuestionBankItems  = 20
 	maxPayloadBehaviorLogs       = 20
 	maxPayloadTimetableOverrides = 20
+	maxPayloadLessonPlanSteps    = 15
+	maxPayloadTextbookBindings   = 15
+	maxPayloadCoursewareDocs     = 15
+	maxPayloadClassAssignments   = 20
+	maxPayloadMistakeClusters    = 10
+	maxPayloadFrequentMistakes   = 8
+	maxPayloadHubAssignments     = 10
+	maxPayloadHubTimetable       = 12
+	maxPayloadRecycleBinItems    = 20
 )
 
 // GenerativeUIArtifact encapsulates the structured UI contract produced by a payload builder.
@@ -614,6 +630,7 @@ func BuildKnowledgeGraphMiniPayload(
 			"studentId":   studentID,
 			"studentName": studentName,
 			"subjectCode": subjectCode,
+			"userRole":    userRole,
 			"summary": map[string]any{
 				"totalNodes":      len(parsedNodes),
 				"masteredCount":   masteredCount,
@@ -2184,6 +2201,1172 @@ func BuildSubjectToolCardPayload(payload subjecttool.SanitizedPayload, userRole 
 	return GenerativeUIArtifact{
 		SchemaVersion: DefaultResultCardSchemaVersion,
 		UIComponent:   UIComponentSubjectTool,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		FollowUpChips: chips,
+	}
+}
+
+func formatEducationStageLabel(stage string) string {
+	switch strings.ToLower(strings.TrimSpace(stage)) {
+	case "elementary":
+		return "小学"
+	case "middle":
+		return "初中"
+	case "high":
+		return "高中"
+	default:
+		if strings.TrimSpace(stage) != "" {
+			return stage
+		}
+		return "初中"
+	}
+}
+
+func truncateStringList(items []string, limit int, maxRune int) ([]string, bool) {
+	if len(items) == 0 {
+		return []string{}, false
+	}
+	truncated := len(items) > limit
+	n := min(len(items), limit)
+	out := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		s := strings.TrimSpace(items[i])
+		if s == "" {
+			continue
+		}
+		out = append(out, textutil.TruncateRunes(s, maxRune))
+	}
+	return out, truncated
+}
+
+// BuildLessonPlanCardPayload 构建教案预览与保存卡片载荷（uiComponent = "lesson_plan_card"），
+// 接入 create_and_save_lesson_plan 与 get_lesson_plan_detail。
+func BuildLessonPlanCardPayload(lp *repository.LessonPlanItem, mode string) GenerativeUIArtifact {
+	if lp == nil {
+		return GenerativeUIArtifact{
+			SchemaVersion: DefaultResultCardSchemaVersion,
+			UIComponent:   UIComponentLessonPlanCard,
+			UIPayload:     SanitizeUIPayload(map[string]any{"mode": mode}),
+		}
+	}
+	if mode == "" {
+		mode = "detail"
+	}
+
+	classID := ""
+	if lp.ClassID != nil {
+		classID = strings.TrimSpace(*lp.ClassID)
+	}
+	textbookID := ""
+	if lp.TextbookID != nil {
+		textbookID = strings.TrimSpace(*lp.TextbookID)
+	}
+	chapterID := ""
+	if lp.ChapterID != nil {
+		chapterID = strings.TrimSpace(*lp.ChapterID)
+	}
+
+	objectives, objTrunc := truncateStringList(lp.Objectives, maxPayloadLessonPlanSteps, 180)
+	keyPoints, kpTrunc := truncateStringList(lp.KeyPoints, maxPayloadLessonPlanSteps, 180)
+	difficultPoints, dpTrunc := truncateStringList(lp.DifficultPoints, maxPayloadLessonPlanSteps, 180)
+
+	flowTrunc := len(lp.TeachingFlow) > maxPayloadLessonPlanSteps
+	flowLimit := min(len(lp.TeachingFlow), maxPayloadLessonPlanSteps)
+	flowItems := make([]map[string]any, 0, flowLimit)
+	for i := 0; i < flowLimit; i++ {
+		step := lp.TeachingFlow[i]
+		stepTitle := fallbackText(mapStr(step, "title"), fallbackText(mapStr(step, "phase"), fallbackText(mapStr(step, "step"), fmt.Sprintf("环节 %d", i+1))))
+		stepDur := mapInt(step, "durationMinutes")
+		if stepDur == 0 {
+			stepDur = mapInt(step, "minutes")
+		}
+		stepActivity := fallbackText(mapStr(step, "activity"), fallbackText(mapStr(step, "description"), mapStr(step, "content")))
+		flowItems = append(flowItems, map[string]any{
+			"index":           i + 1,
+			"title":           textutil.TruncateRunes(stepTitle, 80),
+			"durationMinutes": stepDur,
+			"activity":        textutil.TruncateRunes(stepActivity, 200),
+		})
+	}
+
+	exTrunc := len(lp.DifferentiatedExercises) > maxPayloadLessonPlanSteps
+	exLimit := min(len(lp.DifferentiatedExercises), maxPayloadLessonPlanSteps)
+	exerciseItems := make([]map[string]any, 0, exLimit)
+	for i := 0; i < exLimit; i++ {
+		ex := lp.DifferentiatedExercises[i]
+		level := fallbackText(mapStr(ex, "level"), fallbackText(mapStr(ex, "tier"), "分层练习"))
+		prompt := fallbackText(mapStr(ex, "prompt"), fallbackText(mapStr(ex, "question"), fallbackText(mapStr(ex, "title"), mapStr(ex, "content"))))
+		exerciseItems = append(exerciseItems, map[string]any{
+			"index":  i + 1,
+			"level":  textutil.TruncateRunes(level, 32),
+			"prompt": textutil.TruncateRunes(prompt, 220),
+		})
+	}
+
+	navPayload := map[string]any{
+		"tab":          "lesson-prep",
+		"lessonPlanId": lp.ID,
+	}
+	if classID != "" {
+		navPayload["classId"] = classID
+	}
+
+	actions := []ResultCardAction{
+		{
+			ID:      "open-lesson-prep-" + lp.ID,
+			Label:   "前往备课室查看",
+			Kind:    "navigate",
+			Variant: "primary",
+			Payload: navPayload,
+		},
+		{
+			ID:      "gen-homework-" + lp.ID,
+			Label:   "生成配套作业",
+			Kind:    "prompt",
+			Variant: "secondary",
+			Payload: map[string]any{
+				"prompt": fmt.Sprintf("请基于教案《%s》（%s · %d 年级）的教学目标与重难点，设计一份包含基础题与提升题的配套课后作业。", lp.Topic, lp.Subject, lp.GradeLevel),
+			},
+		},
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{
+			ID:     "lp-chip-exercises",
+			Label:  "细化分层练习题",
+			Prompt: fmt.Sprintf("请为教案《%s》补充基础、提高、拓展三个层次的课堂巩固练习题。", lp.Topic),
+		},
+		{
+			ID:     "lp-chip-board",
+			Label:  "优化板书与课堂提问",
+			Prompt: fmt.Sprintf("请结合教案《%s》的重难点，优化板书结构并设计 3 个递进式课堂提问。", lp.Topic),
+		},
+	}
+
+	rawPayload := map[string]any{
+		"mode":                    mode,
+		"lessonPlanId":            lp.ID,
+		"classId":                 classID,
+		"textbookId":              textbookID,
+		"chapterId":               chapterID,
+		"stage":                   lp.Stage,
+		"stageLabel":              formatEducationStageLabel(lp.Stage),
+		"gradeLevel":              lp.GradeLevel,
+		"subject":                 lp.Subject,
+		"topic":                   lp.Topic,
+		"durationMinutes":         lp.DurationMinutes,
+		"objectives":              objectives,
+		"keyPoints":               keyPoints,
+		"difficultPoints":         difficultPoints,
+		"teachingFlow":            flowItems,
+		"differentiatedExercises": exerciseItems,
+		"notes":                   textutil.TruncateRunes(strings.TrimSpace(lp.Notes), 600),
+		"truncated":               objTrunc || kpTrunc || dpTrunc || flowTrunc || exTrunc,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentLessonPlanCard,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildTextbookCurriculumSearchPayload 构建教材课标检索卡片载荷（uiComponent = "textbook_courseware_search"）。
+func BuildTextbookCurriculumSearchPayload(
+	bindings []repository.TextbookBinding,
+	chapterContext map[string]any,
+	userRole, classID, textbookID, chapterID string,
+) GenerativeUIArtifact {
+	isTeacherOrAdmin := userRole == "teacher" || userRole == "admin"
+	targetTab := resolveCitationTargetTab(userRole, "textbook")
+
+	truncated := len(bindings) > maxPayloadTextbookBindings
+	displayBindings := bindings
+	if truncated {
+		displayBindings = bindings[:maxPayloadTextbookBindings]
+	}
+
+	payloadBindings := make([]map[string]any, 0, len(displayBindings))
+	for _, b := range displayBindings {
+		tbTitle := fallbackText(b.TitleZh, b.TextbookID)
+		entry := map[string]any{
+			"id":          b.ID,
+			"textbookId":  b.TextbookID,
+			"classId":     b.ClassID,
+			"className":   b.ClassName,
+			"titleZh":     tbTitle,
+			"subjectZh":   b.SubjectZh,
+			"editionName": b.EditionName,
+			"gradeLevel":  b.GradeLevel,
+			"semester":    b.Semester,
+		}
+		if b.TextbookID != "" {
+			entry["locateAction"] = ResultCardAction{
+				ID:      "locate-tb-" + b.ID,
+				Label:   "定位教材",
+				Kind:    "navigate",
+				Variant: "secondary",
+				Payload: map[string]any{
+					"tab":        targetTab,
+					"classId":    b.ClassID,
+					"textbookId": b.TextbookID,
+				},
+			}
+			if isTeacherOrAdmin {
+				entry["prepAction"] = ResultCardAction{
+					ID:      "prep-tb-" + b.ID,
+					Label:   "基于教材备课",
+					Kind:    "prompt",
+					Variant: "primary",
+					Payload: map[string]any{
+						"prompt": fmt.Sprintf("请结合教材《%s》（%s · %s）的课标要求，为 %s 设计下一课时的教案大纲。", tbTitle, b.SubjectZh, b.EditionName, fallbackText(b.ClassName, "当前班级")),
+					},
+				}
+			}
+		}
+		payloadBindings = append(payloadBindings, entry)
+	}
+
+	var ctxPayload map[string]any
+	if chapterContext != nil {
+		rawChapters, _ := toAnySlice(chapterContext["chapters"])
+		chapters := make([]map[string]any, 0, min(len(rawChapters), 10))
+		for i, rc := range rawChapters {
+			if i >= 10 {
+				truncated = true
+				break
+			}
+			cm, ok := convertStructOrMap(rc)
+			if !ok {
+				continue
+			}
+			chapters = append(chapters, map[string]any{
+				"id":        mapStr(cm, "id"),
+				"titleZh":   fallbackText(mapStr(cm, "titleZh"), mapStr(cm, "title")),
+				"keyPoints": textutil.TruncateRunes(mapStr(cm, "keyPoints"), 160),
+			})
+		}
+		ctxPayload = map[string]any{
+			"textbookId":         fallbackText(textbookID, mapStr(chapterContext, "id")),
+			"requestedChapterId": fallbackText(chapterID, mapStr(chapterContext, "requestedChapterId")),
+			"titleZh":            mapStr(chapterContext, "titleZh"),
+			"editionName":        mapStr(chapterContext, "editionName"),
+			"curriculumStandard": textutil.TruncateRunes(mapStr(chapterContext, "curriculumStandard"), 320),
+			"chapters":           chapters,
+		}
+	}
+
+	actions := make([]ResultCardAction, 0, 2)
+	if isTeacherOrAdmin {
+		navPayload := map[string]any{"tab": "lesson-prep"}
+		if classID != "" {
+			navPayload["classId"] = classID
+		}
+		if textbookID != "" {
+			navPayload["textbookId"] = textbookID
+		}
+		if chapterID != "" {
+			navPayload["chapterId"] = chapterID
+		}
+		actions = append(actions,
+			ResultCardAction{
+				ID:      "tb-open-lesson-prep",
+				Label:   "前往备课室教材库",
+				Kind:    "navigate",
+				Variant: "secondary",
+				Payload: navPayload,
+			},
+			ResultCardAction{
+				ID:      "tb-prep-chapter",
+				Label:   "基于章节一键备课",
+				Kind:    "prompt",
+				Variant: "primary",
+				Payload: map[string]any{
+					"prompt": "请根据以上命中的教材版本与课标要点，帮我生成一份完整的 45 分钟结构化教案。",
+				},
+			},
+		)
+	} else {
+		actions = append(actions, ResultCardAction{
+			ID:      "tb-extract-key-points",
+			Label:   "提炼章节核心考点",
+			Kind:    "prompt",
+			Variant: "secondary",
+			Payload: map[string]any{
+				"prompt": "请结合当前绑定的教材版本，帮我梳理本单元的核心概念、易错点与复习提纲。",
+			},
+		})
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{ID: "tb-chip-docs", Label: "检索配套课件文档", Prompt: "请帮我检索与这本教材配套的课件和讲义文档。"},
+	}
+	if isTeacherOrAdmin {
+		chips = append(chips, ResultCardFollowUpChip{
+			ID:     "tb-chip-quiz",
+			Label:  "按课标生成随堂小测",
+			Prompt: "请依据上述教材章节课标要求，设计 5 道课堂诊断练习题。",
+		})
+	}
+
+	rawPayload := map[string]any{
+		"mode":           "textbook",
+		"userRole":       userRole,
+		"totalCount":     len(bindings),
+		"bindings":       payloadBindings,
+		"chapterContext": ctxPayload,
+		"truncated":      truncated,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentTextbookCoursewareSearch,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildCoursewareDocumentsSearchPayload 构建课件与教材文档检索卡片载荷（uiComponent = "textbook_courseware_search"）。
+func BuildCoursewareDocumentsSearchPayload(
+	docs []repository.TextbookDocumentItem,
+	aiContext map[string]any,
+	userRole, textbookID, chapterID string,
+) GenerativeUIArtifact {
+	isTeacherOrAdmin := userRole == "teacher" || userRole == "admin"
+	targetTab := resolveCitationTargetTab(userRole, "courseware")
+
+	truncated := len(docs) > maxPayloadCoursewareDocs
+	displayDocs := docs
+	if truncated {
+		displayDocs = docs[:maxPayloadCoursewareDocs]
+	}
+
+	payloadDocs := make([]map[string]any, 0, len(displayDocs))
+	for _, d := range displayDocs {
+		tbVal := textbookID
+		if d.TextbookID != nil && strings.TrimSpace(*d.TextbookID) != "" {
+			tbVal = strings.TrimSpace(*d.TextbookID)
+		}
+		chVal := chapterID
+		if d.ChapterID != nil && strings.TrimSpace(*d.ChapterID) != "" {
+			chVal = strings.TrimSpace(*d.ChapterID)
+		}
+		entry := map[string]any{
+			"id":          d.ID,
+			"filename":    d.Filename,
+			"sourceType":  d.SourceType,
+			"parseStatus": d.ParseStatus,
+			"wordCount":   d.WordCount,
+			"pageCount":   d.PageCount,
+			"summaryText": textutil.TruncateRunes(strings.TrimSpace(d.SummaryText), 180),
+			"textbookId":  tbVal,
+			"chapterId":   chVal,
+			"locateAction": ResultCardAction{
+				ID:      "locate-doc-" + d.ID,
+				Label:   "定位来源",
+				Kind:    "navigate",
+				Variant: "secondary",
+				Payload: map[string]any{
+					"tab":        targetTab,
+					"documentId": d.ID,
+					"textbookId": tbVal,
+					"chapterId":  chVal,
+				},
+			},
+		}
+		if isTeacherOrAdmin {
+			entry["prepAction"] = ResultCardAction{
+				ID:      "prep-doc-" + d.ID,
+				Label:   "基于课件备课",
+				Kind:    "prompt",
+				Variant: "primary",
+				Payload: map[string]any{
+					"prompt": fmt.Sprintf("请结合课件《%s》的核心内容与结构，帮我起草一份 45 分钟教学设计与课堂例题。", d.Filename),
+				},
+			}
+		}
+		payloadDocs = append(payloadDocs, entry)
+	}
+
+	aiIncludedCount := 0
+	aiExcerpt := ""
+	if aiContext != nil {
+		if inc, ok := toAnySlice(aiContext["includedDocs"]); ok {
+			aiIncludedCount = len(inc)
+		}
+		aiExcerpt = textutil.TruncateRunes(mapStr(aiContext, "contextText"), 320)
+	}
+
+	actions := make([]ResultCardAction, 0, 2)
+	if isTeacherOrAdmin {
+		actions = append(actions,
+			ResultCardAction{
+				ID:      "cw-open-library",
+				Label:   "前往课件资料库",
+				Kind:    "navigate",
+				Variant: "secondary",
+				Payload: map[string]any{"tab": "lesson-prep", "textbookId": textbookID, "chapterId": chapterID},
+			},
+			ResultCardAction{
+				ID:      "cw-generate-plan",
+				Label:   "整合命中课件备课",
+				Kind:    "prompt",
+				Variant: "primary",
+				Payload: map[string]any{
+					"prompt": "请整合上述检索命中的课件文档要点，生成一份结构化备课教案并标注教学重难点。",
+				},
+			},
+		)
+	} else {
+		actions = append(actions, ResultCardAction{
+			ID:      "cw-study-outline",
+			Label:   "整理复习提纲",
+			Kind:    "prompt",
+			Variant: "secondary",
+			Payload: map[string]any{
+				"prompt": "请根据上述检索到的课件内容，帮我整理一份简明复习笔记与自测问题。",
+			},
+		})
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{ID: "cw-chip-summary", Label: "提炼核心知识点", Prompt: "请把这些课件文档中的核心定义、公式和例题方法提炼成清单。"},
+	}
+
+	rawPayload := map[string]any{
+		"mode":            "courseware",
+		"userRole":        userRole,
+		"totalCount":      len(docs),
+		"documents":       payloadDocs,
+		"aiIncludedCount": aiIncludedCount,
+		"aiExcerpt":       aiExcerpt,
+		"truncated":       truncated,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentTextbookCoursewareSearch,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildClassAssignmentListPayload 构建班级作业列表卡片载荷（uiComponent = "class_assignment_list"），
+// 接入 list_class_assignments 与 create_class_assignment，严格区分教师/学生角色视图与动作权限。
+func BuildClassAssignmentListPayload(
+	classID string,
+	assignments []map[string]any,
+	userRole, mode string,
+) GenerativeUIArtifact {
+	isTeacherOrAdmin := userRole == "teacher" || userRole == "admin"
+	if mode == "" {
+		mode = "list"
+	}
+
+	truncated := len(assignments) > maxPayloadClassAssignments
+	display := assignments
+	if truncated {
+		display = assignments[:maxPayloadClassAssignments]
+	}
+
+	publishedCount, draftCount, closedCount, pendingCount := 0, 0, 0, 0
+	payloadItems := make([]map[string]any, 0, len(display))
+	for _, a := range display {
+		id := mapStr(a, "id")
+		cid := fallbackText(mapStr(a, "classId"), classID)
+		title := fallbackText(mapStr(a, "titleZh"), fallbackText(mapStr(a, "titleEn"), "未命名作业"))
+		status := fallbackText(mapStr(a, "status"), "published")
+		switch status {
+		case "published":
+			publishedCount++
+		case "draft":
+			draftCount++
+		case "closed":
+			closedCount++
+		}
+		subStatus := mapStr(a, "submissionStatus")
+		if subStatus == "pending" || subStatus == "returned" {
+			pendingCount++
+		}
+
+		submittedCount := mapInt(a, "submittedCount")
+		gradedCount := mapInt(a, "gradedCount")
+		totalStudents := mapInt(a, "totalStudents")
+		missingCount := max(totalStudents-submittedCount, 0)
+
+		entry := map[string]any{
+			"id":               id,
+			"classId":          cid,
+			"titleZh":          title,
+			"assignmentType":   fallbackText(mapStr(a, "assignmentType"), "homework"),
+			"status":           status,
+			"dueAt":            mapStr(a, "dueAt"),
+			"maxScore":         mapInt(a, "maxScore"),
+			"submittedCount":   submittedCount,
+			"gradedCount":      gradedCount,
+			"totalStudents":    totalStudents,
+			"submissionStatus": subStatus,
+			"score":            a["score"],
+		}
+
+		if isTeacherOrAdmin && id != "" {
+			itemActions := []ResultCardAction{
+				{
+					ID:      "view-subs-" + id,
+					Label:   "查看提交",
+					Kind:    "invoke_tool",
+					Variant: "secondary",
+					Payload: map[string]any{
+						"toolName": "list_assignment_submissions",
+						"args":     map[string]any{"assignmentId": id},
+					},
+				},
+			}
+			if status == "published" && (missingCount > 0 || totalStudents == 0) {
+				remindLabel := "催交未交"
+				if missingCount > 0 {
+					remindLabel = fmt.Sprintf("催交 (%d人)", missingCount)
+				}
+				itemActions = append(itemActions, ResultCardAction{
+					ID:      "remind-asg-" + id,
+					Label:   remindLabel,
+					Kind:    "invoke_tool",
+					Variant: "primary",
+					Payload: map[string]any{
+						"toolName": "remind_missing_submissions",
+						"args":     map[string]any{"assignmentId": id},
+					},
+				})
+			}
+			entry["actions"] = itemActions
+		} else if userRole == "student" && id != "" {
+			actionLabel := "查看详情"
+			actionVariant := "secondary"
+			if subStatus == "pending" || subStatus == "returned" {
+				actionLabel = "去作答"
+				actionVariant = "primary"
+			}
+			entry["actions"] = []ResultCardAction{
+				{
+					ID:      "open-stu-asg-" + id,
+					Label:   actionLabel,
+					Kind:    "navigate",
+					Variant: actionVariant,
+					Payload: map[string]any{
+						"tab":          "homework",
+						"assignmentId": id,
+						"classId":      cid,
+					},
+				},
+			}
+		}
+
+		payloadItems = append(payloadItems, entry)
+	}
+
+	actions := make([]ResultCardAction, 0, 2)
+	var chips []ResultCardFollowUpChip
+	if isTeacherOrAdmin {
+		navPayload := map[string]any{"tab": "assignments"}
+		if classID != "" {
+			navPayload["classId"] = classID
+		}
+		actions = append(actions, ResultCardAction{
+			ID:      "open-assignments-workbench",
+			Label:   "打开作业批改中心",
+			Kind:    "navigate",
+			Variant: "secondary",
+			Payload: navPayload,
+		})
+		chips = []ResultCardFollowUpChip{
+			{ID: "asg-chip-analytics", Label: "分析班级错题热点", Prompt: fmt.Sprintf("请分析班级 %s 近期作业的共性错题与薄弱知识点。", classID)},
+			{ID: "asg-chip-new", Label: "分层布置巩固作业", Prompt: fmt.Sprintf("请帮我为班级 %s 设计一份分层巩固作业。", classID)},
+		}
+	} else {
+		actions = append(actions, ResultCardAction{
+			ID:      "open-student-homework",
+			Label:   "前往我的作业本",
+			Kind:    "navigate",
+			Variant: "primary",
+			Payload: map[string]any{"tab": "homework"},
+		})
+		chips = []ResultCardFollowUpChip{
+			{ID: "asg-stu-plan", Label: "排定作业完成顺序", Prompt: "请按截止时间和难度帮我排定这些待完成作业的先后顺序。"},
+		}
+	}
+
+	rawPayload := map[string]any{
+		"mode":       mode,
+		"userRole":   userRole,
+		"classId":    classID,
+		"totalCount": len(assignments),
+		"summary": map[string]any{
+			"total":     len(assignments),
+			"published": publishedCount,
+			"draft":     draftCount,
+			"closed":    closedCount,
+			"pending":   pendingCount,
+		},
+		"assignments": payloadItems,
+		"truncated":   truncated,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentClassAssignmentList,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildClassMistakesClusterPayload 构建班级错题聚类分析卡片载荷（uiComponent = "class_mistakes_cluster"），
+// 接入 get_class_mistakes_analytics。
+func BuildClassMistakesClusterPayload(res *service.ClassMistakesAnalyticsResult) GenerativeUIArtifact {
+	if res == nil {
+		return GenerativeUIArtifact{
+			SchemaVersion: DefaultResultCardSchemaVersion,
+			UIComponent:   UIComponentClassMistakesCluster,
+			UIPayload:     SanitizeUIPayload(map[string]any{}),
+		}
+	}
+
+	className := fallbackText(res.ClassName, res.ClassID)
+	affectedRatio := 0.0
+	if res.TotalStudents > 0 {
+		affectedRatio = math.Round((float64(res.AffectedStudents)/float64(res.TotalStudents))*1000) / 1000
+	}
+
+	// Build weakNode lookup by NameZh so knowledge groups can show mastery% when available.
+	weakNodePKnow := make(map[string]float64, len(res.WeakNodes))
+	for _, wn := range res.WeakNodes {
+		weakNodePKnow[strings.ToLower(strings.TrimSpace(wn.NameZh))] = wn.AvgPKnow
+	}
+
+	groupsTrunc := len(res.KnowledgeGroups) > maxPayloadMistakeClusters
+	groupLimit := min(len(res.KnowledgeGroups), maxPayloadMistakeClusters)
+	payloadGroups := make([]map[string]any, 0, groupLimit)
+	topKPs := make([]string, 0, 3)
+	for i := 0; i < groupLimit; i++ {
+		g := res.KnowledgeGroups[i]
+		if len(topKPs) < 3 && strings.TrimSpace(g.KnowledgePoint) != "" {
+			topKPs = append(topKPs, g.KnowledgePoint)
+		}
+		reasons, _ := truncateStringList(g.TopErrorReasons, 5, 48)
+		chapterTitle := ""
+		if g.ChapterTitleZh != nil {
+			chapterTitle = strings.TrimSpace(*g.ChapterTitleZh)
+		}
+		entry := map[string]any{
+			"knowledgePoint":  g.KnowledgePoint,
+			"subject":         fallbackText(g.Subject, res.ClassSubject),
+			"mistakeCount":    g.MistakeCount,
+			"studentCount":    g.StudentCount,
+			"totalStudents":   res.TotalStudents,
+			"studentRatio":    math.Round(g.StudentRatio*1000) / 1000,
+			"topErrorReasons": reasons,
+			"sampleQuestion":  textutil.TruncateRunes(g.SampleQuestion, 140),
+			"chapterTitleZh":  chapterTitle,
+		}
+		if pk, ok := weakNodePKnow[strings.ToLower(strings.TrimSpace(g.KnowledgePoint))]; ok {
+			entry["avgPKnow"] = math.Round(pk*1000) / 1000
+		}
+		payloadGroups = append(payloadGroups, entry)
+	}
+
+	freqTrunc := len(res.FrequentMistakes) > maxPayloadFrequentMistakes
+	freqLimit := min(len(res.FrequentMistakes), maxPayloadFrequentMistakes)
+	payloadFreq := make([]map[string]any, 0, freqLimit)
+	for i := 0; i < freqLimit; i++ {
+		fm := res.FrequentMistakes[i]
+		reasons, _ := truncateStringList(fm.ErrorReasons, 4, 48)
+		payloadFreq = append(payloadFreq, map[string]any{
+			"id":             fm.ID,
+			"knowledgePoint": fm.KnowledgePoint,
+			"subject":        fallbackText(fm.Subject, res.ClassSubject),
+			"questionText":   textutil.TruncateRunes(fm.QuestionText, 160),
+			"errorReasons":   reasons,
+			"mistakeCount":   fm.MistakeCount,
+			"studentCount":   fm.StudentCount,
+			"studentRatio":   math.Round(fm.StudentRatio*1000) / 1000,
+			"difficulty":     fm.Difficulty,
+		})
+	}
+
+	weakLimit := min(len(res.WeakNodes), maxPayloadMistakeClusters)
+	payloadWeakNodes := make([]map[string]any, 0, weakLimit)
+	for i := 0; i < weakLimit; i++ {
+		wn := res.WeakNodes[i]
+		payloadWeakNodes = append(payloadWeakNodes, map[string]any{
+			"nodeId":           wn.NodeID,
+			"nameZh":           wn.NameZh,
+			"avgPKnow":         math.Round(wn.AvgPKnow*1000) / 1000,
+			"studentCount":     wn.StudentCount,
+			"weakStudentCount": wn.WeakStudentCount,
+			"masteryBand":      wn.MasteryBand,
+		})
+	}
+
+	kpSummary := "全班高频薄弱知识点"
+	if len(topKPs) > 0 {
+		kpSummary = strings.Join(topKPs, "、")
+	}
+
+	actions := []ResultCardAction{
+		{
+			ID:      "cluster-gen-review-plan",
+			Label:   "生成讲评教案",
+			Kind:    "prompt",
+			Variant: "primary",
+			Payload: map[string]any{
+				"prompt": fmt.Sprintf("请针对 %s 的高频薄弱知识点（%s）及典型错因，生成一份 45 分钟错题讲评教案并保存到备课室。", className, kpSummary),
+			},
+		},
+		{
+			ID:      "cluster-push-practice",
+			Label:   "推送巩固练习",
+			Kind:    "prompt",
+			Variant: "secondary",
+			Payload: map[string]any{
+				"prompt": fmt.Sprintf("请围绕 %s 的薄弱知识点（%s）设计一份变式巩固练习，并准备布置给班级学生。", className, kpSummary),
+			},
+		},
+		{
+			ID:      "open-lesson-prep",
+			Label:   "前往备课室",
+			Kind:    "navigate",
+			Variant: "secondary",
+			Payload: map[string]any{"tab": "lesson-prep", "classId": res.ClassID},
+		},
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{ID: "cmc-chip-questions", Label: "查看典型错题原题", Prompt: fmt.Sprintf("请列出 %s 错题率最高的 3 道典型错题原题及错因拆解。", className)},
+		{ID: "cmc-chip-brief", Label: "导出班级学情简报", Prompt: fmt.Sprintf("请汇总 %s 本阶段错题聚类情况，输出一份可直接用于教研汇报的学情简报。", className)},
+		{ID: "cmc-chip-layered", Label: "针对薄弱生分层布置", Prompt: fmt.Sprintf("请结合 %s 的薄弱知识点，给出面向薄弱生与中等生的分层巩固作业方案。", className)},
+	}
+
+	rawPayload := map[string]any{
+		"classId":                 res.ClassID,
+		"className":               className,
+		"classSubject":            res.ClassSubject,
+		"totalStudents":           res.TotalStudents,
+		"totalUnmasteredMistakes": res.TotalUnmasteredMistakes,
+		"affectedStudents":        res.AffectedStudents,
+		"affectedRatio":           affectedRatio,
+		"knowledgeGroups":         payloadGroups,
+		"frequentMistakes":        payloadFreq,
+		"weakNodes":               payloadWeakNodes,
+		"truncated":               groupsTrunc || freqTrunc,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentClassMistakesCluster,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildStudentLearningHubPayload 构建学生学习中心卡片载荷（uiComponent = "student_learning_hub"），
+// 接入 get_student_learning_hub（仅学生角色可见）。
+func BuildStudentLearningHubPayload(
+	studentName string,
+	enrolled []any,
+	pendingAsgs []map[string]any,
+	timetable []any,
+	mistakesSummary map[string]any,
+	progressOverview map[string]any,
+) GenerativeUIArtifact {
+	asgTrunc := len(pendingAsgs) > maxPayloadHubAssignments
+	asgLimit := min(len(pendingAsgs), maxPayloadHubAssignments)
+	payloadAsgs := make([]map[string]any, 0, asgLimit)
+	for i := 0; i < asgLimit; i++ {
+		a := pendingAsgs[i]
+		id := mapStr(a, "id")
+		cid := mapStr(a, "classId")
+		entry := map[string]any{
+			"id":               id,
+			"classId":          cid,
+			"titleZh":          fallbackText(mapStr(a, "titleZh"), "待完成作业"),
+			"dueAt":            mapStr(a, "dueAt"),
+			"submissionStatus": fallbackText(mapStr(a, "submissionStatus"), "pending"),
+			"assignmentType":   fallbackText(mapStr(a, "assignmentType"), "homework"),
+			"maxScore":         mapInt(a, "maxScore"),
+		}
+		if id != "" {
+			entry["action"] = ResultCardAction{
+				ID:      "hub-do-asg-" + id,
+				Label:   "去作答",
+				Kind:    "navigate",
+				Variant: "primary",
+				Payload: map[string]any{"tab": "homework", "assignmentId": id, "classId": cid},
+			}
+		}
+		payloadAsgs = append(payloadAsgs, entry)
+	}
+
+	ttTrunc := len(timetable) > maxPayloadHubTimetable
+	ttLimit := min(len(timetable), maxPayloadHubTimetable)
+	payloadTimetable := make([]map[string]any, 0, ttLimit)
+	for i := 0; i < ttLimit; i++ {
+		m, ok := convertStructOrMap(timetable[i])
+		if !ok {
+			continue
+		}
+		payloadTimetable = append(payloadTimetable, map[string]any{
+			"dayOfWeek":   mapStr(m, "dayOfWeek"),
+			"startTime":   mapStr(m, "startTime"),
+			"endTime":     mapStr(m, "endTime"),
+			"subject":     fallbackText(mapStr(m, "subject"), "课程"),
+			"room":        mapStr(m, "room"),
+			"teacherName": mapStr(m, "teacherName"),
+		})
+	}
+
+	mistakesTotal := mapInt(mistakesSummary, "total")
+	dueMistakesCount := mapInt(mistakesSummary, "dueCount")
+	if dueMistakesCount == 0 {
+		dueMistakesCount = mapInt(mistakesSummary, "due")
+	}
+
+	var avgScore any
+	if progressOverview != nil && progressOverview["averageScorePercent"] != nil {
+		avgScore = progressOverview["averageScorePercent"]
+	}
+
+	actions := []ResultCardAction{
+		{
+			ID:      "hub-open-homework",
+			Label:   "去作答待办作业",
+			Kind:    "navigate",
+			Variant: "primary",
+			Payload: map[string]any{"tab": "homework"},
+		},
+		{
+			ID:      "hub-review-due-mistakes",
+			Label:   "复习到期错题",
+			Kind:    "invoke_tool",
+			Variant: "secondary",
+			Payload: map[string]any{
+				"toolName": "list_due_mistakes",
+				"args":     map[string]any{"limit": 10},
+			},
+		},
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{ID: "hub-chip-plan", Label: "规划今日学习顺序", Prompt: "请结合我的待完成作业、今日课表和错题情况，帮我排一份今晚 90 分钟的高效学习计划。"},
+		{ID: "hub-chip-kg", Label: "查看知识图谱薄弱项", Prompt: "请查看我当前的知识图谱掌握情况，告诉我最需要先补哪个前置知识点。"},
+	}
+
+	rawPayload := map[string]any{
+		"studentName":            studentName,
+		"enrolledCount":          len(enrolled),
+		"pendingAssignmentCount": len(pendingAsgs),
+		"timetableCount":         len(timetable),
+		"mistakesTotal":          mistakesTotal,
+		"dueMistakesCount":       dueMistakesCount,
+		"averageScorePercent":    avgScore,
+		"pendingAssignments":     payloadAsgs,
+		"todayTimetable":         payloadTimetable,
+		"mistakesSummary":        mistakesSummary,
+		"progressOverview":       progressOverview,
+		"truncated":              asgTrunc || ttTrunc,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentStudentLearningHub,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildSocraticTutorSessionPayload 构建苏格拉底导学会话卡片载荷（uiComponent = "socratic_mistake_tutor"），
+// 接入 start_or_resume_socratic_tutor（仅学生角色调用）。
+func BuildSocraticTutorSessionPayload(sessionID, title, subject, kp string, resumed bool) GenerativeUIArtifact {
+	statusLabel := "已创建新会话"
+	if resumed {
+		statusLabel = "已续接会话"
+	}
+
+	actions := []ResultCardAction{
+		{
+			ID:      "open-socratic-session",
+			Label:   "继续苏格拉底导学",
+			Kind:    "navigate",
+			Variant: "primary",
+			Payload: map[string]any{
+				"tab":       "ai-tutor",
+				"sessionId": sessionID,
+			},
+		},
+	}
+	if strings.TrimSpace(kp) != "" {
+		actions = append(actions, ResultCardAction{
+			ID:      "socratic-gen-variant-" + sessionID,
+			Label:   "生成变式巩固题",
+			Kind:    "invoke_tool",
+			Variant: "secondary",
+			Payload: map[string]any{
+				"toolName": "generate_weak_point_practice",
+				"args": map[string]any{
+					"subject":        fallbackText(subject, "综合"),
+					"knowledgePoint": kp,
+					"questionCount":  3,
+				},
+			},
+		})
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{
+			ID:     "soc-chip-step1",
+			Label:  "从第一步引导我思考",
+			Prompt: fmt.Sprintf("请围绕「%s」不要直接给答案，先用一个简单的启发问题引导我理清第一步思路。", fallbackText(kp, title)),
+		},
+		{
+			ID:     "soc-chip-check",
+			Label:  "排查我的易错点",
+			Prompt: fmt.Sprintf("在学习「%s」时最容易踩哪些坑？请用反问帮我自查。", fallbackText(kp, title)),
+		},
+	}
+
+	rawPayload := map[string]any{
+		"mode":           "session",
+		"userRole":       "student",
+		"sessionId":      sessionID,
+		"sessionTitle":   title,
+		"sessionStatus":  statusLabel,
+		"resumed":        resumed,
+		"subject":        subject,
+		"knowledgePoint": kp,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentSocraticMistakeTutor,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildMistakeDetailTutorPayload 构建错题详情与导学卡片载荷（uiComponent = "socratic_mistake_tutor"），
+// 接入 get_mistake_detail，严格执行学生防泄题边界与角色动作隔离。
+func BuildMistakeDetailTutorPayload(row *repository.MistakeRow, userRole string) GenerativeUIArtifact {
+	if row == nil {
+		return GenerativeUIArtifact{
+			SchemaVersion: DefaultResultCardSchemaVersion,
+			UIComponent:   UIComponentSocraticMistakeTutor,
+			UIPayload:     SanitizeUIPayload(map[string]any{"mode": "mistake_detail", "userRole": userRole}),
+		}
+	}
+
+	classID := ""
+	if row.ClassID != nil {
+		classID = strings.TrimSpace(*row.ClassID)
+	}
+	textbookID := ""
+	if row.TextbookID != nil {
+		textbookID = strings.TrimSpace(*row.TextbookID)
+	}
+	chapterID := ""
+	if row.ChapterID != nil {
+		chapterID = strings.TrimSpace(*row.ChapterID)
+	}
+
+	kp := fallbackText(row.KnowledgePoint, textutil.TruncateRunes(row.QuestionText, 30))
+	rawPayload := map[string]any{
+		"mode":           "mistake_detail",
+		"userRole":       userRole,
+		"mistakeId":      row.ID,
+		"subject":        row.Subject,
+		"knowledgePoint": kp,
+		"questionText":   textutil.TruncateRunes(row.QuestionText, 1200),
+		"studentAnswer":  textutil.TruncateRunes(row.StudentAnswer, 600),
+		"errorReason":    textutil.TruncateRunes(row.ErrorReason, 400),
+		"difficulty":     fallbackText(row.Difficulty, "medium"),
+		"masteryStatus":  row.MasteryStatus,
+		"practiceCount":  row.PracticeCount,
+		"notes":          textutil.TruncateRunes(row.Notes, 400),
+		"classId":        classID,
+		"textbookId":     textbookID,
+		"chapterId":      chapterID,
+	}
+	// 严格保留防泄题边界：学生且未掌握状态不下发参考答案。
+	if userRole != "student" || row.MasteryStatus == "mastered" {
+		rawPayload["correctAnswer"] = textutil.TruncateRunes(row.CorrectAnswer, 600)
+	}
+
+	actions := make([]ResultCardAction, 0, 2)
+	var chips []ResultCardFollowUpChip
+	if userRole == "student" {
+		actions = append(actions,
+			ResultCardAction{
+				ID:      "mistake-socratic-" + row.ID,
+				Label:   "继续苏格拉底追问",
+				Kind:    "invoke_tool",
+				Variant: "primary",
+				Payload: map[string]any{
+					"toolName": "start_or_resume_socratic_tutor",
+					"args": map[string]any{
+						"mistakeId":      row.ID,
+						"subject":        row.Subject,
+						"knowledgePoint": kp,
+					},
+				},
+			},
+			ResultCardAction{
+				ID:      "mistake-variant-" + row.ID,
+				Label:   "生成变式题",
+				Kind:    "invoke_tool",
+				Variant: "secondary",
+				Payload: map[string]any{
+					"toolName": "generate_weak_point_practice",
+					"args": map[string]any{
+						"subject":        row.Subject,
+						"knowledgePoint": kp,
+						"questionCount":  3,
+					},
+				},
+			},
+		)
+		chips = []ResultCardFollowUpChip{
+			{ID: "md-chip-hint", Label: "只给思路提示不给答案", Prompt: fmt.Sprintf("请针对我这道「%s」错题，先给我一个关键思路提示，不要直接告诉我最终答案。", kp)},
+		}
+	} else {
+		// 教师/家长/管理员严格不暴露学生专属工具调用，仅提供只读追问建议。
+		actions = append(actions, ResultCardAction{
+			ID:      "mistake-guidance-" + row.ID,
+			Label:   "生成针对性辅导建议",
+			Kind:    "prompt",
+			Variant: "secondary",
+			Payload: map[string]any{
+				"prompt": fmt.Sprintf("请结合这道「%s · %s」错题的错因分析，给出分步骤的讲解引导话术与巩固建议。", row.Subject, kp),
+			},
+		})
+		chips = []ResultCardFollowUpChip{
+			{ID: "md-chip-similar", Label: "分析同类易错点", Prompt: fmt.Sprintf("围绕「%s」，学生在同类题型中还有哪些常见思维误区？", kp)},
+		}
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentSocraticMistakeTutor,
+		UIPayload:     SanitizeUIPayload(rawPayload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildRecycleBinManagerPayload 构建教学资产回收站卡片载荷（uiComponent = "recycle_bin_manager"），
+// 接入 list_recycle_bin_items，每条内置受 HITL 确认流保护的 restore_recycle_bin_item 动作。
+func BuildRecycleBinManagerPayload(entityType string, res *repository.RecycleBinListResult) GenerativeUIArtifact {
+	if res == nil {
+		return GenerativeUIArtifact{
+			SchemaVersion: DefaultResultCardSchemaVersion,
+			UIComponent:   UIComponentRecycleBinManager,
+			UIPayload:     SanitizeUIPayload(map[string]any{"entityType": entityType}),
+		}
+	}
+
+	truncated := len(res.Items) > maxPayloadRecycleBinItems
+	display := res.Items
+	if truncated {
+		display = res.Items[:maxPayloadRecycleBinItems]
+	}
+
+	groupOrder := []string{"assignment", "lesson_plan", "announcement", "textbook_document"}
+	groupMap := make(map[string][]map[string]any)
+	for _, it := range display {
+		title := fallbackText(it.TitleZh, it.TitleEn)
+		etLabel := formatRecycleEntityTypeLabel(it.EntityType)
+		if title == "" {
+			title = etLabel
+		}
+		className := ""
+		if it.ClassName != nil {
+			className = strings.TrimSpace(*it.ClassName)
+		}
+		entry := map[string]any{
+			"id":              it.ID,
+			"entityType":      it.EntityType,
+			"entityTypeLabel": etLabel,
+			"titleZh":         title,
+			"className":       className,
+			"deletedAt":       it.DeletedAt,
+			"remainingDays":   it.RemainingDays,
+			"restoreAction": ResultCardAction{
+				ID:      fmt.Sprintf("restore-%s-%s", it.EntityType, it.ID),
+				Label:   "一键恢复",
+				Kind:    "invoke_tool",
+				Variant: "primary",
+				Payload: map[string]any{
+					"toolName": "restore_recycle_bin_item",
+					"args": map[string]any{
+						"entityType": it.EntityType,
+						"id":         it.ID,
+					},
+				},
+			},
+		}
+		groupMap[it.EntityType] = append(groupMap[it.EntityType], entry)
+	}
+
+	seenTypes := make(map[string]bool)
+	groups := make([]map[string]any, 0, len(groupMap))
+	for _, gt := range groupOrder {
+		if list, ok := groupMap[gt]; ok && len(list) > 0 {
+			seenTypes[gt] = true
+			groups = append(groups, map[string]any{
+				"entityType": gt,
+				"label":      formatRecycleEntityTypeLabel(gt),
+				"count":      len(list),
+				"items":      list,
+			})
+		}
+	}
+	for gt, list := range groupMap {
+		if seenTypes[gt] || len(list) == 0 {
+			continue
+		}
+		groups = append(groups, map[string]any{
+			"entityType": gt,
+			"label":      formatRecycleEntityTypeLabel(gt),
+			"count":      len(list),
+			"items":      list,
+		})
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{ID: "rb-chip-expiring", Label: "优先排查即将过期资产", Prompt: "请帮我检查回收站中剩余保留天数最少的教学资产，提示哪些值得优先恢复。"},
+	}
+
+	rawPayload := map[string]any{
+		"entityType":    fallbackText(entityType, "all"),
+		"retentionDays": res.RetentionDays,
+		"counts": map[string]any{
+			"all":               res.Counts.All,
+			"assignment":        res.Counts.Assignment,
+			"lesson_plan":       res.Counts.LessonPlan,
+			"announcement":      res.Counts.Announcement,
+			"textbook_document": res.Counts.TextbookDocument,
+		},
+		"groups":    groups,
+		"truncated": truncated,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentRecycleBinManager,
 		UIPayload:     SanitizeUIPayload(rawPayload),
 		FollowUpChips: chips,
 	}
