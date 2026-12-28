@@ -12,7 +12,8 @@ import (
 
 type AssignmentHandler struct {
 	baseHandler
-	svc *service.AssignmentService
+	svc           *service.AssignmentService
+	idempotencyMW gin.HandlerFunc
 }
 
 func NewAssignmentHandler(svc *service.AssignmentService, authenticator *auth.Authenticator, isProd bool) *AssignmentHandler {
@@ -20,6 +21,17 @@ func NewAssignmentHandler(svc *service.AssignmentService, authenticator *auth.Au
 		baseHandler: newBaseHandler(authenticator, isProd),
 		svc:         svc,
 	}
+}
+
+func (h *AssignmentHandler) SetIdempotencyMiddleware(mw gin.HandlerFunc) {
+	h.idempotencyMW = mw
+}
+
+func (h *AssignmentHandler) withIdempotency(authMW gin.HandlerFunc, target gin.HandlerFunc) []gin.HandlerFunc {
+	if h.idempotencyMW != nil {
+		return []gin.HandlerFunc{authMW, h.idempotencyMW, target}
+	}
+	return []gin.HandlerFunc{authMW, target}
 }
 
 func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
@@ -55,14 +67,14 @@ func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/assignments/:assignmentId/submissions", teacherOrAdmin, h.listSubmissions)
 	api.POST("/assignments/:assignmentId/start", studentOnly, h.startAttempt)
 	api.PUT("/assignments/:assignmentId/draft", studentOnly, h.saveDraft)
-	api.POST("/assignments/:assignmentId/submit", studentOnly, h.submitAssignment)
+	api.POST("/assignments/:assignmentId/submit", h.withIdempotency(studentOnly, h.submitAssignment)...)
 	api.POST("/student/assignments/:assignmentId/unsubmit", studentOnly, h.unsubmitAssignment)
-	api.PUT("/submissions/:submissionId/grade", teacherOrAdmin, h.gradeSubmission)
+	api.PUT("/submissions/:submissionId/grade", h.withIdempotency(teacherOrAdmin, h.gradeSubmission)...)
 	api.PUT("/submissions/:submissionId/release", teacherOrAdmin, h.setSubmissionGradeRelease)
 	api.GET("/submissions/:submissionId/versions", anyAuth, h.listSubmissionVersions)
 	api.POST("/submissions/:submissionId/return", teacherOrAdmin, h.returnSubmission)
 	api.GET("/classes/:classId/gradebook", teacherOrAdmin, h.getClassGradebook)
-	api.PUT("/classes/:classId/assignments/:assignmentId/students/:studentId/grade", teacherOrAdmin, h.upsertGradebookCell)
+	api.PUT("/classes/:classId/assignments/:assignmentId/students/:studentId/grade", h.withIdempotency(teacherOrAdmin, h.upsertGradebookCell)...)
 	api.POST("/classes/:classId/assignments/:assignmentId/batch-grade", teacherOrAdmin, h.batchGradeAssignmentColumn)
 	api.POST("/classes/:classId/gradebook/import/preview", teacherOrAdmin, h.previewGradebookCSVImport)
 	api.POST("/classes/:classId/gradebook/import/commit", teacherOrAdmin, h.commitGradebookCSVImport)

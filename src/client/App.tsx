@@ -23,6 +23,7 @@ import type {
 } from "@shared/types";
 import { getTeacherTabAccessForClassRole } from "@/lib/class-role-capabilities";
 import {
+  clearAllOfflineQueues,
   fetchBadgeSummary,
   fetchOptionalSession,
   fetchSavedAccounts,
@@ -613,6 +614,7 @@ function AppContent() {
       // proceed with client cleanup
     }
     clearSensitiveClientStorage();
+    void clearAllOfflineQueues();
     activeUserIdRef.current = null;
     setSavedAccounts([]);
     setUser(null);

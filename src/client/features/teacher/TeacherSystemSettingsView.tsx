@@ -24,6 +24,7 @@ import {
   fetchObservabilityErrorEventsApi,
   fetchObservabilityErrorGroupDetailApi,
   fetchObservabilityErrorGroupsApi,
+  fetchObservabilityFeedbackApi,
   fetchSchoolAISettings,
   listRecycleBin,
   openAISettingsModal,
@@ -33,6 +34,7 @@ import {
   saveSchoolAISettings,
   testSchoolAISettings,
   updateObservabilityErrorGroupStatusApi,
+  updateObservabilityFeedbackStatusApi,
   type AIQuotaPolicy,
   type AIUsageReport,
   type MyAIQuotaResponse,
@@ -43,8 +45,12 @@ import {
   type ObservabilityErrorGroupsQuery,
   type ObservabilityErrorGroupsSummary,
   type ObservabilityErrorScope,
+  type ObservabilityFeedbackSummary,
   type RecycleBinItem,
   type SchoolAISettingsView,
+  type UserFeedbackCategory,
+  type UserFeedbackStatus,
+  type UserFeedbackTicket,
 } from "@/api";
 import {
   AlertDialog,
@@ -259,12 +265,57 @@ interface AdminObservabilityWorkbenchProps {
   onOpenErrorsTotalChange: (total: number) => void;
 }
 
+function formatFeedbackCategoryLabel(category: UserFeedbackCategory): string {
+  switch (category) {
+    case "bug":
+      return "功能异常";
+    case "suggestion":
+      return "体验建议";
+    case "network_sync":
+      return "网络与离线同步";
+    default:
+      return category;
+  }
+}
+
+function formatFeedbackStatusLabel(status: UserFeedbackStatus): string {
+  switch (status) {
+    case "open":
+      return "待处理";
+    case "in_progress":
+      return "处理中";
+    case "resolved":
+      return "已解决";
+    case "closed":
+      return "已关闭";
+    default:
+      return status;
+  }
+}
+
 function AdminObservabilityWorkbench({
   quotasCount,
   guardWrite,
   onOpenErrorsTotalChange,
 }: AdminObservabilityWorkbenchProps) {
-  const [subView, setSubView] = useState<"groups" | "events">("groups");
+  const [subView, setSubView] = useState<"groups" | "events" | "feedback">("groups");
+
+  // User feedback triage state
+  const [feedbackStatusFilter, setFeedbackStatusFilter] = useState<"all" | UserFeedbackStatus>("open");
+  const [feedbackCategoryFilter, setFeedbackCategoryFilter] = useState<"all" | UserFeedbackCategory>("all");
+  const [feedbackRoleFilter, setFeedbackRoleFilter] = useState<"all" | "admin" | "teacher" | "student" | "parent">("all");
+  const [feedbackQueryInput, setFeedbackQueryInput] = useState("");
+  const [feedbackQuery, setFeedbackQuery] = useState("");
+  const [feedbackPage, setFeedbackPage] = useState(1);
+  const [feedbackItems, setFeedbackItems] = useState<UserFeedbackTicket[]>([]);
+  const [feedbackTotal, setFeedbackTotal] = useState(0);
+  const [feedbackSummary, setFeedbackSummary] = useState<ObservabilityFeedbackSummary | null>(null);
+  const [loadingFeedback, setLoadingFeedback] = useState(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [feedbackReloadNonce, setFeedbackReloadNonce] = useState(0);
+  const [selectedFeedback, setSelectedFeedback] = useState<UserFeedbackTicket | null>(null);
+  const [feedbackNoteInput, setFeedbackNoteInput] = useState("");
+  const [mutatingFeedbackId, setMutatingFeedbackId] = useState<string | null>(null);
 
   // Filter state (text inputs debounced by 300ms)
   const [filters, setFilters] = useState<ObservabilityWorkbenchFilters>(DEFAULT_FILTERS);
@@ -497,6 +548,79 @@ function AdminObservabilityWorkbench({
     eventsReloadNonce,
   ]);
 
+  // 300ms debounce for feedback search
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setFeedbackQuery((prev) => (prev === feedbackQueryInput ? prev : feedbackQueryInput));
+      setFeedbackPage(1);
+    }, OBSERVABILITY_SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [feedbackQueryInput]);
+
+  // Fetch paginated school-isolated user feedback tickets
+  useEffect(() => {
+    if (subView !== "feedback") return;
+    const controller = new AbortController();
+    setLoadingFeedback(true);
+    setFeedbackError(null);
+
+    fetchObservabilityFeedbackApi(
+      {
+        status: feedbackStatusFilter,
+        category: feedbackCategoryFilter,
+        role: feedbackRoleFilter,
+        q: feedbackQuery.trim() || undefined,
+        limit: OBSERVABILITY_PAGE_SIZE,
+        offset: (feedbackPage - 1) * OBSERVABILITY_PAGE_SIZE,
+      },
+      controller.signal,
+    )
+      .then((res) => {
+        setFeedbackItems(res.items ?? []);
+        setFeedbackTotal(res.total ?? 0);
+        setFeedbackSummary(res.summary ?? null);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setFeedbackError(err instanceof Error ? err.message : "加载用户反馈工单失败");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingFeedback(false);
+      });
+
+    return () => controller.abort();
+  }, [
+    subView,
+    feedbackStatusFilter,
+    feedbackCategoryFilter,
+    feedbackRoleFilter,
+    feedbackQuery,
+    feedbackPage,
+    feedbackReloadNonce,
+  ]);
+
+  const handleFeedbackStatusUpdate = useCallback(
+    async (ticket: UserFeedbackTicket, nextStatus: UserFeedbackStatus, resolutionNote?: string) => {
+      const label = formatFeedbackStatusLabel(nextStatus);
+      if (!guardWrite(`将反馈工单 ${ticket.receiptCode} 标记为「${label}」`)) return;
+      setMutatingFeedbackId(ticket.id);
+      try {
+        const res = await updateObservabilityFeedbackStatusApi(ticket.id, {
+          status: nextStatus,
+          resolutionNote: resolutionNote?.trim() || undefined,
+        });
+        toast.success(`工单 ${ticket.receiptCode} 已更新为「${label}」`);
+        setSelectedFeedback((prev) => (prev?.id === ticket.id ? res.feedback : prev));
+        setFeedbackReloadNonce((n) => n + 1);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "更新反馈工单状态失败");
+      } finally {
+        setMutatingFeedbackId(null);
+      }
+    },
+    [guardWrite],
+  );
+
   const openGroupDetail = useCallback((groupId: string) => {
     setActiveGroupId(groupId);
     setDetailEventsPage(1);
@@ -687,6 +811,19 @@ function AdminObservabilityWorkbench({
                 onClick={() => setSubView("events")}
               >
                 事件追踪检索
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={subView === "feedback" ? "secondary" : "ghost"}
+                onClick={() => setSubView("feedback")}
+              >
+                用户反馈工单
+                {feedbackSummary && feedbackSummary.open > 0 ? (
+                  <Badge variant="outline" className="ml-1.5 font-mono text-xs tabular-nums">
+                    {feedbackSummary.open}
+                  </Badge>
+                ) : null}
               </Button>
             </div>
           </div>
@@ -1011,7 +1148,7 @@ function AdminObservabilityWorkbench({
               </div>
             ) : null}
           </div>
-        ) : (
+        ) : subView === "events" ? (
           /* 事件追踪检索子视图（按 requestId / eventId 反查全链路日志） */
           <div className="space-y-4" data-testid="admin-observability-events-view">
             <form
@@ -1174,8 +1311,328 @@ function AdminObservabilityWorkbench({
               </div>
             ) : null}
           </div>
+        ) : (
+          <div className="space-y-4">
+            {/* 反馈工单汇总指标 */}
+            {feedbackSummary ? (
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-md border border-dashed border-line bg-paper/60 px-3 py-2">
+                  <div className="text-xs text-ink-muted">待处理</div>
+                  <div className="font-mono text-lg font-semibold tabular-nums text-red">
+                    {feedbackSummary.open}
+                  </div>
+                </div>
+                <div className="rounded-md border border-dashed border-line bg-paper/60 px-3 py-2">
+                  <div className="text-xs text-ink-muted">处理中</div>
+                  <div className="font-mono text-lg font-semibold tabular-nums text-blue">
+                    {feedbackSummary.inProgress}
+                  </div>
+                </div>
+                <div className="rounded-md border border-dashed border-line bg-paper/60 px-3 py-2">
+                  <div className="text-xs text-ink-muted">已解决</div>
+                  <div className="font-mono text-lg font-semibold tabular-nums text-green">
+                    {feedbackSummary.resolved}
+                  </div>
+                </div>
+                <div className="rounded-md border border-dashed border-line bg-paper/60 px-3 py-2">
+                  <div className="text-xs text-ink-muted">本校工单总数</div>
+                  <div className="font-mono text-lg font-semibold tabular-nums text-ink">
+                    {feedbackSummary.total}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {/* 反馈筛选栏 */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+              <Select
+                value={feedbackStatusFilter}
+                onValueChange={(v) => {
+                  setFeedbackStatusFilter(v as "all" | UserFeedbackStatus);
+                  setFeedbackPage(1);
+                }}
+              >
+                <SelectTrigger aria-label="按反馈状态筛选">
+                  <SelectValue placeholder="状态" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="open">待处理 (open)</SelectItem>
+                  <SelectItem value="in_progress">处理中 (in_progress)</SelectItem>
+                  <SelectItem value="resolved">已解决 (resolved)</SelectItem>
+                  <SelectItem value="closed">已关闭 (closed)</SelectItem>
+                  <SelectItem value="all">全部状态</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select
+                value={feedbackCategoryFilter}
+                onValueChange={(v) => {
+                  setFeedbackCategoryFilter(v as "all" | UserFeedbackCategory);
+                  setFeedbackPage(1);
+                }}
+              >
+                <SelectTrigger aria-label="按反馈分类筛选">
+                  <SelectValue placeholder="分类" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部分类</SelectItem>
+                  <SelectItem value="bug">功能异常</SelectItem>
+                  <SelectItem value="network_sync">网络与离线同步</SelectItem>
+                  <SelectItem value="suggestion">体验建议</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select
+                value={feedbackRoleFilter}
+                onValueChange={(v) => {
+                  setFeedbackRoleFilter(v as "all" | "admin" | "teacher" | "student" | "parent");
+                  setFeedbackPage(1);
+                }}
+              >
+                <SelectTrigger aria-label="按提交角色筛选">
+                  <SelectValue placeholder="角色" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部角色</SelectItem>
+                  <SelectItem value="teacher">教师</SelectItem>
+                  <SelectItem value="student">学生</SelectItem>
+                  <SelectItem value="parent">家长</SelectItem>
+                  <SelectItem value="admin">管理员</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Input
+                value={feedbackQueryInput}
+                onChange={(e) => setFeedbackQueryInput(e.target.value)}
+                placeholder="搜索回执号或问题描述..."
+                aria-label="搜索反馈工单"
+              />
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loadingFeedback}
+                onClick={() => setFeedbackReloadNonce((n) => n + 1)}
+              >
+                <RefreshCw className={`size-3.5 ${loadingFeedback ? "animate-spin" : ""}`} />
+                <span>{loadingFeedback ? "刷新中..." : "刷新工单"}</span>
+              </Button>
+            </div>
+
+            {feedbackError ? (
+              <Paper stock="slip" edge="cut" tilt={false} seed="obs-feedback-error" className="p-4 text-sm text-red">
+                加载反馈工单失败：{feedbackError}
+              </Paper>
+            ) : feedbackItems.length === 0 && !loadingFeedback ? (
+              <Empty seed="obs-feedback-empty">
+                <EmptyHeader>
+                  <EmptyMedia doodle="light-bulb" size={56} />
+                  <EmptyTitle>当前筛选条件下暂无用户反馈工单</EmptyTitle>
+                  <EmptyDescription>
+                    师生与家长通过右上角「帮助与反馈」提交的问题会自动汇总于此，并严格按学校隔离。
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <ScrollCueContainer direction="horizontal">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>回执编号</TableHead>
+                      <TableHead>分类 / 状态</TableHead>
+                      <TableHead>反馈人</TableHead>
+                      <TableHead>问题描述</TableHead>
+                      <TableHead>提交时间</TableHead>
+                      <TableHead className="text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {feedbackItems.map((ticket) => (
+                      <TableRow key={ticket.id}>
+                        <TableCell className="font-mono text-xs font-medium text-ink">
+                          {ticket.receiptCode}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <Badge variant="outline">{formatFeedbackCategoryLabel(ticket.category)}</Badge>
+                            <Badge
+                              variant={ticket.status === "open" ? "destructive" : "secondary"}
+                              className="text-xs"
+                            >
+                              {formatFeedbackStatusLabel(ticket.status)}
+                            </Badge>
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-xs text-ink">
+                          <div>{ticket.userDisplayName || ticket.userId}</div>
+                          <div className="text-ink-muted">{ticket.userRole}</div>
+                        </TableCell>
+                        <TableCell className="max-w-md">
+                          <p className="line-clamp-2 text-xs text-ink">{ticket.description}</p>
+                          {ticket.requestId ? (
+                            <p className="mt-0.5 font-mono text-xs text-ink-muted">
+                              req: {ticket.requestId}
+                            </p>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-xs text-ink-muted">
+                          {formatShortDate(ticket.createdAt)}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setSelectedFeedback(ticket);
+                              setFeedbackNoteInput(ticket.resolutionNote ?? "");
+                            }}
+                          >
+                            <ExternalLink className="size-3.5" />
+                            <span>查看与处置</span>
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </ScrollCueContainer>
+            )}
+
+            {feedbackTotal > OBSERVABILITY_PAGE_SIZE ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <span className="text-xs text-ink-muted tabular-nums">
+                  共 {feedbackTotal} 条 · 第 {feedbackPage} /{" "}
+                  {Math.max(1, Math.ceil(feedbackTotal / OBSERVABILITY_PAGE_SIZE))} 页
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={feedbackPage <= 1}
+                    onClick={() => setFeedbackPage((p) => Math.max(1, p - 1))}
+                  >
+                    上一页
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={feedbackPage * OBSERVABILITY_PAGE_SIZE >= feedbackTotal}
+                    onClick={() => setFeedbackPage((p) => p + 1)}
+                  >
+                    下一页
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
         )}
       </Paper>
+
+      {/* 用户反馈工单详情与处置抽屉 */}
+      <Sheet
+        open={Boolean(selectedFeedback)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedFeedback(null);
+        }}
+      >
+        <SheetContent side="right" seed="obs-feedback-detail-sheet" className="w-full p-0 sm:max-w-xl">
+          <ScrollArea className="h-full">
+            {selectedFeedback ? (
+              <div className="space-y-4 p-5">
+                <SheetHeader className="p-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SheetTitle className="font-mono text-lg">{selectedFeedback.receiptCode}</SheetTitle>
+                    <Badge variant="outline">{formatFeedbackCategoryLabel(selectedFeedback.category)}</Badge>
+                    <Badge variant={selectedFeedback.status === "open" ? "destructive" : "secondary"}>
+                      {formatFeedbackStatusLabel(selectedFeedback.status)}
+                    </Badge>
+                  </div>
+                  <SheetDescription>
+                    提交人：{selectedFeedback.userDisplayName || selectedFeedback.userId}（{selectedFeedback.userRole}）
+                    · {formatShortDate(selectedFeedback.createdAt)}
+                  </SheetDescription>
+                </SheetHeader>
+
+                <Separator />
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs text-ink-muted">问题描述</Label>
+                  <div className="whitespace-pre-wrap rounded-md border border-dashed border-line bg-paper/70 p-3 text-sm text-ink">
+                    {selectedFeedback.description}
+                  </div>
+                </div>
+
+                {selectedFeedback.requestId ? (
+                  <div className="flex items-center justify-between rounded-md border border-dashed border-line px-3 py-2 text-xs">
+                    <span className="text-ink-muted">关联 Request ID</span>
+                    <span className="font-mono text-ink">{selectedFeedback.requestId}</span>
+                  </div>
+                ) : null}
+
+                {selectedFeedback.diagnostics && Object.keys(selectedFeedback.diagnostics).length > 0 ? (
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-ink-muted">脱敏诊断上下文</Label>
+                    <CodeBlock code={JSON.stringify(selectedFeedback.diagnostics, null, 2)} language="json" />
+                  </div>
+                ) : null}
+
+                <Separator />
+
+                <div className="space-y-2">
+                  <Label htmlFor="feedback-resolution-note" className="text-xs text-ink-muted">
+                    处置备注（可选）
+                  </Label>
+                  <Input
+                    id="feedback-resolution-note"
+                    value={feedbackNoteInput}
+                    onChange={(e) => setFeedbackNoteInput(e.target.value)}
+                    placeholder="记录排查结论或修复版本..."
+                  />
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={mutatingFeedbackId === selectedFeedback.id || selectedFeedback.status === "in_progress"}
+                      onClick={() =>
+                        void handleFeedbackStatusUpdate(selectedFeedback, "in_progress", feedbackNoteInput)
+                      }
+                    >
+                      标记处理中
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={mutatingFeedbackId === selectedFeedback.id || selectedFeedback.status === "resolved"}
+                      onClick={() =>
+                        void handleFeedbackStatusUpdate(selectedFeedback, "resolved", feedbackNoteInput)
+                      }
+                    >
+                      <CheckCircle2 className="size-3.5" />
+                      <span>标记已解决</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={mutatingFeedbackId === selectedFeedback.id || selectedFeedback.status === "closed"}
+                      onClick={() =>
+                        void handleFeedbackStatusUpdate(selectedFeedback, "closed", feedbackNoteInput)
+                      }
+                    >
+                      关闭工单
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </ScrollArea>
+        </SheetContent>
+      </Sheet>
 
       {/* 错误分组详情与堆栈样本抽屉 (Looseleaf Sheet) */}
       <Sheet

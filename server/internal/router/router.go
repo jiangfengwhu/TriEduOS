@@ -54,6 +54,8 @@ type Dependencies struct {
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
 	BatchSendRateLimiter  *middleware.BoundedRateLimiter    // Optional override for teacher batch messaging rate limiter.
 	SearchStore           repository.SearchStore            // Optional override for global search testing.
+	FeedbackStore         repository.FeedbackStore          // Optional override for feedback store testing.
+	IdempotencyStore      repository.IdempotencyStore       // Optional override for HTTP idempotency store testing.
 }
 
 func newServerErrorObserver(obsSvc *service.ObservabilityService) func(c *gin.Context, ev apierror.ServerErrorEvent) {
@@ -385,8 +387,19 @@ func New(deps Dependencies) *gin.Engine {
 	behaviorHandler := handler.NewBehaviorHandler(behaviorSvc, deps.Authenticator, isProd)
 
 	// Phase 2B handlers
+	var idempotencyStore repository.IdempotencyStore = deps.IdempotencyStore
+	if idempotencyStore == nil {
+		if deps.DB != nil {
+			idempotencyStore = repository.NewPostgresIdempotencyStore(deps.DB)
+		} else {
+			idempotencyStore = repository.NewMemoryIdempotencyStore()
+		}
+	}
+	idempotencyMW := middleware.IdempotencyMiddleware(idempotencyStore, middleware.DefaultIdempotencyTTL)
+
 	commHandler := handler.NewCommunicationHandler(commSvc, deps.Authenticator, isProd)
 	commHandler.SetAuditService(auditSvc)
+	commHandler.SetIdempotencyMiddleware(idempotencyMW)
 	if deps.BatchSendRateLimiter != nil {
 		commHandler.SetBatchSendRateLimiter(deps.BatchSendRateLimiter)
 	}
@@ -397,6 +410,7 @@ func New(deps Dependencies) *gin.Engine {
 	}
 	textbookHandler := handler.NewTextbookHandler(textbookSvc, deps.Authenticator, isProd)
 	asgHandler := handler.NewAssignmentHandler(asgSvc, deps.Authenticator, isProd)
+	asgHandler.SetIdempotencyMiddleware(idempotencyMW)
 	mistakeHandler := handler.NewMistakeHandler(mistakeSvc, deps.Authenticator, isProd)
 	mistakeHandler.SetGovernor(aiGovernor)
 	paperScanWorksheetHandler := handler.NewPaperScanWorksheetHandler(paperScanSvc, printWorksheetSvc, deps.Authenticator, isProd)
@@ -477,6 +491,18 @@ func New(deps Dependencies) *gin.Engine {
 		deps.Config.ObsSystemAdminUserIDs,
 	)
 	obsHandler.SetAuditService(auditSvc)
+	var feedbackStore repository.FeedbackStore = deps.FeedbackStore
+	if feedbackStore == nil {
+		if deps.DB != nil {
+			feedbackStore = repository.NewFeedbackRepository(deps.DB)
+		} else {
+			feedbackStore = repository.NewMemoryFeedbackStore()
+		}
+	}
+	feedbackSvc := service.NewFeedbackService(feedbackStore)
+	feedbackHandler := handler.NewFeedbackHandler(feedbackSvc, deps.Authenticator, isProd)
+	feedbackHandler.SetAuditService(auditSvc)
+	feedbackHandler.SetIdempotencyMiddleware(idempotencyMW)
 	auditHandler := handler.NewAuditHandler(auditSvc, deps.Authenticator, isProd)
 
 	var searchStore repository.SearchStore = deps.SearchStore
@@ -513,6 +539,7 @@ func New(deps Dependencies) *gin.Engine {
 		aiAdminHandler.RegisterRoutes(api)
 		agentHandler.RegisterRoutes(api)
 		obsHandler.RegisterRoutes(api)
+		feedbackHandler.RegisterRoutes(api)
 		auditHandler.RegisterRoutes(api)
 		searchHandler.RegisterRoutes(api)
 	}
@@ -611,14 +638,14 @@ func corsMiddleware(allowedOrigins []string, isProd bool) gin.HandlerFunc {
 				c.Header("Vary", "Origin")
 				c.Header("Access-Control-Allow-Credentials", "true")
 				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Requested-With, X-Request-ID")
-				c.Header("Access-Control-Expose-Headers", "X-Request-ID")
+				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Requested-With, X-Request-ID, Idempotency-Key")
+				c.Header("Access-Control-Expose-Headers", "X-Request-ID, X-Idempotent-Replayed")
 			} else if allowAll {
 				// Never reflect arbitrary Origin or emit Access-Control-Allow-Credentials: true with wildcard '*'.
 				c.Header("Access-Control-Allow-Origin", "*")
 				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Requested-With, X-Request-ID")
-				c.Header("Access-Control-Expose-Headers", "X-Request-ID")
+				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Requested-With, X-Request-ID, Idempotency-Key")
+				c.Header("Access-Control-Expose-Headers", "X-Request-ID, X-Idempotent-Replayed")
 			}
 		}
 

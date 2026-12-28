@@ -7,6 +7,7 @@ import type {
 } from "@shared/types";
 import {
   fetchParentThreadMessages,
+  isOfflineQueuedError,
   sendParentThreadMessageApi,
   translateMessageApi,
   uploadStorageFile,
@@ -437,6 +438,7 @@ export function ParentMessagesView({
           body,
           ...attachmentPayload,
         },
+        { offlineLabel: `给${targetSalutation}发送家校留言` },
       );
       if (activeStudentIdRef.current === targetStudentId) {
         setMessages((prev) => [...prev, res.message]);
@@ -446,6 +448,13 @@ export function ParentMessagesView({
       toast.success(`已寄给${targetSalutation}`);
       onRefreshThreads?.();
     } catch (err) {
+      if (isOfflineQueuedError(err)) {
+        if (activeStudentIdRef.current === targetStudentId) {
+          setDraft("");
+        }
+        toast.info(err.message);
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "发送信笺失败");
     } finally {
       if (activeStudentIdRef.current === targetStudentId) {

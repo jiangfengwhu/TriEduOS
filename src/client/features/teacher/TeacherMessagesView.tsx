@@ -40,6 +40,7 @@ import {
   fetchTeacherMessageThreads,
   fetchTeacherThreadMessages,
   getActiveProviderRequestConfig,
+  isOfflineQueuedError,
   listAnnouncements,
   loadClientAISettings,
   remindAnnouncementUnread,
@@ -562,13 +563,23 @@ export function TeacherMessagesView({
     if (!guardWrite("发送家校书信")) return;
     setSendingMsg(true);
     try {
-      const res = await sendTeacherThreadMessageApi(activeContact.studentId, activeContact.parentId, {
-        body,
-        classId: activeContact.classId || activeClass?.id,
-      });
+      const res = await sendTeacherThreadMessageApi(
+        activeContact.studentId,
+        activeContact.parentId,
+        {
+          body,
+          classId: activeContact.classId || activeClass?.id,
+        },
+        { offlineLabel: `给「${activeContact.parentName}」发送家校书信` },
+      );
       setThreadMessages((prev) => [...prev, res.message]);
       setMessageDraft("");
     } catch (err) {
+      if (isOfflineQueuedError(err)) {
+        setMessageDraft("");
+        toast.info(err.message);
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "发送书信失败");
     } finally {
       setSendingMsg(false);

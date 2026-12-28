@@ -28,6 +28,7 @@ import {
   commitGradebookCsvImportApi,
   fetchClassGradebook,
   fetchClassGradebookWeightsApi,
+  isOfflineQueuedError,
   previewGradebookCsvImportApi,
   releaseAssignmentGrades,
   updateClassGradebookWeightsApi,
@@ -441,6 +442,14 @@ export async function executeOptimisticGradebookCellCommit(
     }
     return "committed";
   } catch (err) {
+    if (isOfflineQueuedError(err)) {
+      onSuccessMessage(
+        isExcused
+          ? "当前离线，已将免考 (EX) 暂存至本地同步队列，联网后自动同步"
+          : `当前离线，已将成绩 ${numScore} 分暂存至本地同步队列，联网后自动同步`,
+      );
+      return "committed";
+    }
     onPendingOptimisticSet?.(cellKey, null);
     applyGradebookUpdate((prev) => {
       if (!prev || prev.classId !== classId) return prev;
