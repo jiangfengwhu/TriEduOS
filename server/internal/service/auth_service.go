@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
@@ -30,6 +31,10 @@ const (
 	claimRateMaxRequests        = 5
 	resetConfirmRateWindow      = 15 * time.Minute
 	resetConfirmRateMaxRequests = 5
+	studentClaimCodeTTL         = 30 * 24 * time.Hour
+	studentClaimCodeMaxAttempts = 5
+	claimVerificationFailedCode = "CLAIM_VERIFICATION_FAILED"
+	claimVerificationFailedMsg  = "Unable to claim student account. Please check your class/school code, name, student number, and personal claim code, or ask your teacher to reset it."
 )
 
 var (
@@ -58,6 +63,8 @@ type AuthStore interface {
 	UpdatePasswordAndRevokeOthers(ctx context.Context, userID string, cred auth.PasswordHashResult, keepTokenHash string, now time.Time) error
 	CreateParentLinkCode(ctx context.Context, id, studentUserID, code, createdBy string, maxUses int, expiresAt time.Time) (*repository.ParentLinkCodeInfo, error)
 	FindReusableParentLinkCode(ctx context.Context, studentUserID string, maxUses int, now time.Time) (*repository.ParentLinkCodeInfo, error)
+	FindReusableParentLinkCodesByStudents(ctx context.Context, studentUserIDs []string, maxUses int, now time.Time) (map[string]*repository.ParentLinkCodeInfo, error)
+	BatchCreateParentLinkCodes(ctx context.Context, items []repository.ParentLinkCodeCreateItem, createdBy string, maxUses int, expiresAt time.Time) ([]repository.ParentLinkCodeInfo, error)
 	ListActiveParentLinkCodes(ctx context.Context, studentUserID string, now time.Time) ([]repository.ParentLinkCodeInfo, error)
 	FindParentLinkCodeByCode(ctx context.Context, upperCode string) (*repository.ParentLinkCodeRecord, error)
 	RedeemParentLinkCode(ctx context.Context, linkID, codeID, parentUserID, studentUserID, relationship string, now time.Time) error
@@ -79,6 +86,11 @@ type VaultSessionStore interface {
 	ResolveVaultSessionsByHashes(ctx context.Context, tokenHashes []string) ([]repository.VaultSessionRow, error)
 }
 
+type sessionMetadataStore interface {
+	CreateSessionWithMeta(ctx context.Context, id, userID, tokenHash string, expiresAt time.Time, meta auth.SessionMetadata, now time.Time) error
+	RevokeSessionByID(ctx context.Context, userID, sessionID string, now time.Time) (*repository.SessionRow, error)
+}
+
 type classRosterLookupStore interface {
 	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
 	ListClassStudents(ctx context.Context, classID string) ([]repository.ClassStudentSummary, error)
@@ -89,6 +101,83 @@ type phoneAndClaimAuthStore interface {
 	PhoneExists(ctx context.Context, normalizedPhone string) (bool, error)
 	FindUserWithCredentialsByPhone(ctx context.Context, normalizedPhone string) (*repository.UserWithCredentials, error)
 	ClaimUnclaimedStudentAccount(ctx context.Context, userID, optionalEmail, preferredLocale string, cred auth.PasswordHashResult, now time.Time) (*auth.AuthUser, error)
+}
+
+type studentClaimCodeAuthStore interface {
+	ClaimUnclaimedStudentAccountWithCode(
+		ctx context.Context,
+		userID, rawClaimCode, optionalEmail, preferredLocale string,
+		cred auth.PasswordHashResult,
+		now time.Time,
+	) (*auth.AuthUser, bool, error)
+	ListActiveClaimCodesByStudents(
+		ctx context.Context,
+		studentUserIDs []string,
+		now time.Time,
+	) (map[string]*repository.StudentClaimCodeRecord, error)
+	BatchUpsertStudentClaimCodes(
+		ctx context.Context,
+		schoolID, createdBy string,
+		items []repository.StudentClaimCodeCreateItem,
+		now time.Time,
+	) error
+	RotateStudentClaimCode(
+		ctx context.Context,
+		schoolID, classID, studentUserID, createdBy string,
+		item repository.StudentClaimCodeCreateItem,
+		now time.Time,
+	) (*repository.UnclaimedStudentRecord, error)
+}
+
+type ClassStudentClaimCodeItem struct {
+	StudentID      string `json:"studentId"`
+	DisplayName    string `json:"displayName"`
+	DisplayNameEn  string `json:"displayNameEn"`
+	StudentNo      string `json:"studentNo,omitempty"`
+	AccountStatus  string `json:"accountStatus"`
+	ClaimCode      string `json:"claimCode"`
+	ExpiresAt      string `json:"expiresAt"`
+	FailedAttempts int    `json:"failedAttempts"`
+	MaxAttempts    int    `json:"maxAttempts"`
+	Status         string `json:"status"`
+	Reused         bool   `json:"reused"`
+}
+
+type BatchClassClaimCodesResult struct {
+	ClassID     string                      `json:"classId"`
+	ClassName   string                      `json:"className"`
+	ClassNameEn string                      `json:"classNameEn"`
+	Items       []ClassStudentClaimCodeItem `json:"items"`
+	IssuedCount int                         `json:"issuedCount"`
+	ReusedCount int                         `json:"reusedCount"`
+}
+
+type RotatedStudentClaimCodeResult struct {
+	StudentID     string `json:"studentId"`
+	DisplayName   string `json:"displayName"`
+	DisplayNameEn string `json:"displayNameEn"`
+	StudentNo     string `json:"studentNo,omitempty"`
+	ClaimCode     string `json:"claimCode"`
+	ExpiresAt     string `json:"expiresAt"`
+	MaxAttempts   int    `json:"maxAttempts"`
+	Status        string `json:"status"`
+}
+
+type atomicParentPhoneRegisterStore interface {
+	CreateParentUserAndRedeemLinkCode(
+		ctx context.Context,
+		user auth.AuthUser,
+		profileID string,
+		cred auth.PasswordHashResult,
+		linkID, codeID, studentUserID, relationship string,
+		now time.Time,
+	) error
+}
+
+type studentNoLoginAuthStore interface {
+	FindStudentWithCredentialsByStudentNoInClass(ctx context.Context, upperClassCode, studentNo string) (*repository.UserWithCredentials, error)
+	FindStudentWithCredentialsByStudentNoInSchool(ctx context.Context, upperSchoolCode, studentNo string) (*repository.UserWithCredentials, error)
+	FindStudentsWithCredentialsByStudentNo(ctx context.Context, studentNo string, limit int) ([]repository.UserWithCredentials, error)
 }
 
 type studentClaimClassStore interface {
@@ -132,9 +221,10 @@ type StudentPasswordResetAuditEntry struct {
 // AuthService implements authentication, session lifecycle, profile management,
 // password reset/change, and parent-child link management.
 type AuthService struct {
-	authRepo  AuthStore
-	classRepo ClassAuthzStore
-	auditSvc  *AuditService
+	authRepo    AuthStore
+	classRepo   ClassAuthzStore
+	auditSvc    *AuditService
+	claimCipher *auth.ClaimCodeCipher
 
 	resetRateLimiter        *middleware.BoundedRateLimiter
 	loginRateLimiter        *middleware.BoundedRateLimiter
@@ -147,6 +237,10 @@ type AuthService struct {
 
 func (s *AuthService) SetAuditService(auditSvc *AuditService) {
 	s.auditSvc = auditSvc
+}
+
+func (s *AuthService) SetClaimCodeCipher(cipher *auth.ClaimCodeCipher) {
+	s.claimCipher = cipher
 }
 
 // SetClock overrides the time source for AuthService and all internal rate limiters.
@@ -203,6 +297,10 @@ type LoginInput struct {
 	Email      string `json:"email"`
 	Phone      string `json:"phone,omitempty"`
 	Identifier string `json:"identifier,omitempty"`
+	StudentNo  string `json:"studentNo,omitempty"`
+	ClassCode  string `json:"classCode,omitempty"`
+	JoinCode   string `json:"joinCode,omitempty"`
+	SchoolCode string `json:"schoolCode,omitempty"`
 	Password   string `json:"password"`
 }
 
@@ -211,6 +309,7 @@ type ClaimStudentAccountInput struct {
 	SchoolCode      string `json:"schoolCode,omitempty"`
 	DisplayName     string `json:"displayName"`
 	StudentNo       string `json:"studentNo"`
+	ClaimCode       string `json:"claimCode"`
 	Password        string `json:"password"`
 	Email           string `json:"email,omitempty"`
 	PreferredLocale string `json:"preferredLocale,omitempty"`
@@ -234,9 +333,21 @@ type UpdateProfileInput struct {
 }
 
 type UserSessionSummary struct {
-	ID        string `json:"id"`
-	CreatedAt string `json:"createdAt"`
-	ExpiresAt string `json:"expiresAt"`
+	ID               string `json:"id"`
+	DeviceType       string `json:"deviceType"`
+	BrowserName      string `json:"browserName"`
+	OSName           string `json:"osName"`
+	DeviceLabel      string `json:"deviceLabel"`
+	MaskedIP         string `json:"maskedIp"`
+	UserAgentSummary string `json:"userAgentSummary,omitempty"`
+	LastActiveAt     string `json:"lastActiveAt"`
+	CreatedAt        string `json:"createdAt"`
+	ExpiresAt        string `json:"expiresAt"`
+	IsCurrent        bool   `json:"isCurrent"`
+}
+
+type RevokeSessionResult struct {
+	SessionID string `json:"sessionId"`
 	IsCurrent bool   `json:"isCurrent"`
 }
 
@@ -294,11 +405,26 @@ func (s *AuthService) createSession(ctx context.Context, userID string) (string,
 	}
 	tokenHash := auth.HashSessionToken(token)
 	id := auth.NewID("ses", 12)
-	expiresAt := s.now().Add(sessionTTL)
+	now := s.now()
+	expiresAt := now.Add(sessionTTL)
+	if metaStore, ok := s.authRepo.(sessionMetadataStore); ok {
+		reqMeta := AuditRequestMetaFromContext(ctx)
+		sessionMeta := auth.ParseSessionMetadata(reqMeta.UserAgent, reqMeta.IPAddress)
+		if err := metaStore.CreateSessionWithMeta(ctx, id, userID, tokenHash, expiresAt, sessionMeta, now); err != nil {
+			return "", err
+		}
+		return token, nil
+	}
 	if err := s.authRepo.CreateSession(ctx, id, userID, tokenHash, expiresAt); err != nil {
 		return "", err
 	}
 	return token, nil
+}
+
+// IssueSessionForUser issues a new stateful PostgreSQL session with parsed device metadata
+// for an already-authenticated user (e.g., OIDC/OAuth2 callback).
+func (s *AuthService) IssueSessionForUser(ctx context.Context, userID string) (string, error) {
+	return s.createSession(ctx, userID)
 }
 
 func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.AuthUser, string, error) {
@@ -386,7 +512,102 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.
 	return &user, token, nil
 }
 
+// MaskStudentNoForLog masks a student number for safe structured logging without exposing plaintext PII.
+func MaskStudentNoForLog(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= 2 {
+		return "**"
+	}
+	if len(runes) <= 4 {
+		return string(runes[0]) + "***"
+	}
+	return string(runes[:2]) + "****" + string(runes[len(runes)-2:])
+}
+
+func (s *AuthService) lookupStudentCredentialsByStudentNo(
+	ctx context.Context,
+	studentNo, classCode, schoolCode string,
+) (*repository.UserWithCredentials, error) {
+	store, ok := s.authRepo.(studentNoLoginAuthStore)
+	if !ok {
+		return nil, nil
+	}
+	normalizedStudentNo := strings.TrimSpace(studentNo)
+	if normalizedStudentNo == "" {
+		return nil, nil
+	}
+	upperClassCode := strings.ToUpper(strings.TrimSpace(classCode))
+	upperSchoolCode := strings.ToUpper(strings.TrimSpace(schoolCode))
+
+	scope := "global"
+	if upperClassCode != "" {
+		scope = "class:" + upperClassCode
+	} else if upperSchoolCode != "" {
+		scope = "school:" + upperSchoolCode
+	}
+	if s.loginRateLimiter != nil {
+		rateKey := "login:student_no:" + strings.ToLower(normalizedStudentNo)
+		if allowed, _ := s.loginRateLimiter.Allow(rateKey); !allowed {
+			slog.Default().WarnContext(ctx, "student_no_login_rate_limited",
+				slog.String("scope", scope),
+				slog.String("student_no_masked", MaskStudentNoForLog(normalizedStudentNo)),
+			)
+			return nil, apierror.TooManyRequests("RATE_LIMITED", "Too many login attempts. Please try again later.")
+		}
+	}
+
+	if upperClassCode != "" {
+		rec, err := store.FindStudentWithCredentialsByStudentNoInClass(ctx, upperClassCode, normalizedStudentNo)
+		if err != nil {
+			return nil, err
+		}
+		if rec != nil {
+			return rec, nil
+		}
+		// Allow entering a school code into the optional class/school code box when schoolCode wasn't explicitly set.
+		if upperSchoolCode == "" {
+			return store.FindStudentWithCredentialsByStudentNoInSchool(ctx, upperClassCode, normalizedStudentNo)
+		}
+		return nil, nil
+	}
+
+	if upperSchoolCode != "" {
+		return store.FindStudentWithCredentialsByStudentNoInSchool(ctx, upperSchoolCode, normalizedStudentNo)
+	}
+
+	matches, err := store.FindStudentsWithCredentialsByStudentNo(ctx, normalizedStudentNo, 2)
+	if err != nil {
+		return nil, err
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	if len(matches) > 1 {
+		slog.Default().WarnContext(ctx, "student_no_login_ambiguous",
+			slog.String("student_no_masked", MaskStudentNoForLog(normalizedStudentNo)),
+			slog.Int("match_count", len(matches)),
+		)
+		return nil, apierror.Conflict(
+			"AMBIGUOUS_STUDENT_NO",
+			"Multiple schools share this student number. Please provide your class code or use schoolCode:studentNo format.",
+		)
+	}
+	rec := matches[0]
+	return &rec, nil
+}
+
 func (s *AuthService) Login(ctx context.Context, input LoginInput) (*auth.AuthUser, string, error) {
+	classCode := strings.ToUpper(strings.TrimSpace(input.ClassCode))
+	if classCode == "" {
+		classCode = strings.ToUpper(strings.TrimSpace(input.JoinCode))
+	}
+	schoolCode := strings.ToUpper(strings.TrimSpace(input.SchoolCode))
+	explicitStudentNo := strings.TrimSpace(input.StudentNo)
+
 	rawIdentifier := strings.TrimSpace(input.Email)
 	if rawIdentifier == "" {
 		rawIdentifier = strings.TrimSpace(input.Phone)
@@ -394,35 +615,76 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*auth.AuthUs
 	if rawIdentifier == "" {
 		rawIdentifier = strings.TrimSpace(input.Identifier)
 	}
+	if rawIdentifier == "" {
+		rawIdentifier = explicitStudentNo
+	}
 	if rawIdentifier == "" || input.Password == "" {
-		return nil, "", apierror.BadRequest("MISSING_CREDENTIALS", "Email/phone and password are required")
-	}
-
-	isPhoneLogin := !strings.Contains(rawIdentifier, "@") && phoneRegex.MatchString(rawIdentifier)
-	rateKey := "login:email:" + strings.ToLower(rawIdentifier)
-	if isPhoneLogin {
-		rateKey = "login:phone:" + rawIdentifier
-	}
-	if s.loginRateLimiter != nil {
-		if allowed, _ := s.loginRateLimiter.Allow(rateKey); !allowed {
-			return nil, "", apierror.TooManyRequests("RATE_LIMITED", "Too many login attempts. Please try again later.")
-		}
+		return nil, "", apierror.BadRequest("MISSING_CREDENTIALS", "Email/phone/student number and password are required")
 	}
 
 	var (
 		rec *repository.UserWithCredentials
 		err error
 	)
-	if isPhoneLogin {
+
+	// Path 1: Explicit student number login (studentNo / classCode / schoolCode provided, or schoolCode:studentNo format).
+	isSchoolPrefixedStudentNo := !strings.Contains(rawIdentifier, "@") && strings.Contains(rawIdentifier, ":")
+	if explicitStudentNo != "" || classCode != "" || schoolCode != "" || isSchoolPrefixedStudentNo {
+		studentNo := explicitStudentNo
+		if studentNo == "" {
+			studentNo = rawIdentifier
+		}
+		if isSchoolPrefixedStudentNo && schoolCode == "" {
+			parts := strings.SplitN(studentNo, ":", 2)
+			schoolCode = strings.ToUpper(strings.TrimSpace(parts[0]))
+			studentNo = strings.TrimSpace(parts[1])
+			if schoolCode == "" || studentNo == "" {
+				return nil, "", apierror.Unauthorized("INVALID_CREDENTIALS", "Invalid student number or password")
+			}
+		}
+		rec, err = s.lookupStudentCredentialsByStudentNo(ctx, studentNo, classCode, schoolCode)
+		if err != nil {
+			return nil, "", err
+		}
+	} else if strings.Contains(rawIdentifier, "@") {
+		// Path 2: Standard email login.
+		if s.loginRateLimiter != nil {
+			if allowed, _ := s.loginRateLimiter.Allow("login:email:" + strings.ToLower(rawIdentifier)); !allowed {
+				return nil, "", apierror.TooManyRequests("RATE_LIMITED", "Too many login attempts. Please try again later.")
+			}
+		}
+		rec, err = s.authRepo.FindUserWithCredentialsByEmail(ctx, strings.ToLower(rawIdentifier))
+		if err != nil {
+			return nil, "", err
+		}
+	} else if phoneRegex.MatchString(rawIdentifier) {
+		// Path 3: Phone login (11-digit mobile or general phone) with fallback to unique student number
+		// so pure-numeric student numbers (e.g. 20250901) can also log in directly.
+		if s.loginRateLimiter != nil {
+			if allowed, _ := s.loginRateLimiter.Allow("login:phone:" + rawIdentifier); !allowed {
+				return nil, "", apierror.TooManyRequests("RATE_LIMITED", "Too many login attempts. Please try again later.")
+			}
+		}
 		if store, ok := s.authRepo.(phoneAndClaimAuthStore); ok {
 			rec, err = store.FindUserWithCredentialsByPhone(ctx, rawIdentifier)
+			if err != nil {
+				return nil, "", err
+			}
+		}
+		if rec == nil {
+			rec, err = s.lookupStudentCredentialsByStudentNo(ctx, rawIdentifier, "", "")
+			if err != nil {
+				return nil, "", err
+			}
 		}
 	} else {
-		rec, err = s.authRepo.FindUserWithCredentialsByEmail(ctx, strings.ToLower(rawIdentifier))
+		// Path 4: Non-email, non-phone identifier (e.g. alphanumeric student number like S20250901).
+		rec, err = s.lookupStudentCredentialsByStudentNo(ctx, rawIdentifier, "", "")
+		if err != nil {
+			return nil, "", err
+		}
 	}
-	if err != nil {
-		return nil, "", err
-	}
+
 	if rec == nil || rec.Status != "active" {
 		return nil, "", apierror.Unauthorized("INVALID_CREDENTIALS", "Invalid email or password")
 	}
@@ -438,29 +700,28 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*auth.AuthUs
 	return &rec.User, token, nil
 }
 
+func claimVerificationFailedError() error {
+	return apierror.Unauthorized(claimVerificationFailedCode, claimVerificationFailedMsg)
+}
+
 // ClaimStudentAccount lets a student claim an unclaimed placeholder account using
-// (joinCode OR schoolCode) + displayName + studentNo and set a login password.
+// (joinCode OR schoolCode) + displayName + studentNo + per-student one-time claimCode
+// and set a login password.
 // Existing class enrollments and parent_student_links are preserved because users.id does not change.
+// All identity/code verification failures return a uniform 401 CLAIM_VERIFICATION_FAILED response
+// with constant-work PBKDF2 hashing to prevent account status enumeration and timing side channels.
 func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStudentAccountInput) (*auth.AuthUser, string, error) {
 	joinCode := strings.ToUpper(strings.TrimSpace(input.JoinCode))
 	schoolCode := strings.ToUpper(strings.TrimSpace(input.SchoolCode))
 	displayName := strings.TrimSpace(input.DisplayName)
 	studentNo := strings.TrimSpace(input.StudentNo)
+	claimCode := auth.NormalizeStudentClaimCode(input.ClaimCode)
 	optionalEmail := strings.ToLower(strings.TrimSpace(input.Email))
 	locale := "zh-CN"
 	if input.PreferredLocale == "en" {
 		locale = "en"
 	}
 
-	if joinCode == "" && schoolCode == "" {
-		return nil, "", apierror.BadRequest("INVALID_CODE", "Class join code or school code is required")
-	}
-	if displayName == "" {
-		return nil, "", apierror.BadRequest("INVALID_NAME", "Display name is required")
-	}
-	if studentNo == "" {
-		return nil, "", apierror.BadRequest("VALIDATION_ERROR", "Student number is required")
-	}
 	if len(input.Password) < 8 {
 		return nil, "", apierror.BadRequest("WEAK_PASSWORD", "Password must be at least 8 characters long")
 	}
@@ -478,13 +739,24 @@ func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStuden
 		}
 	}
 
+	// Precompute PBKDF2 password hash before any lookup so invalid class/school/student/code
+	// paths exhibit uniform latency and do not leak student existence via timing.
+	cred, err := auth.HashPassword(input.Password)
+	if err != nil {
+		return nil, "", err
+	}
+
+	if (joinCode == "" && schoolCode == "") || displayName == "" || studentNo == "" || claimCode == "" {
+		return nil, "", claimVerificationFailedError()
+	}
+
 	claimClassStore, ok := s.classRepo.(studentClaimClassStore)
 	if !ok {
 		return nil, "", apierror.Internal("Student claim class lookup unavailable")
 	}
-	claimAuthStore, ok := s.authRepo.(phoneAndClaimAuthStore)
+	claimCodeStore, ok := s.authRepo.(studentClaimCodeAuthStore)
 	if !ok {
-		return nil, "", apierror.Internal("Student claim auth store unavailable")
+		return nil, "", apierror.Internal("Student claim verification store unavailable")
 	}
 
 	var (
@@ -497,7 +769,7 @@ func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStuden
 			return nil, "", err
 		}
 		if inv == nil || inv.ClassArchived {
-			return nil, "", apierror.NotFound("INVALID_INVITE_CODE", "Class invite code is invalid or inactive")
+			return nil, "", claimVerificationFailedError()
 		}
 		schoolID = inv.SchoolID
 		classID = inv.ClassID
@@ -508,7 +780,7 @@ func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStuden
 			return nil, "", err
 		}
 		if schoolID == "" {
-			return nil, "", apierror.NotFound("SCHOOL_NOT_FOUND", "School code not found")
+			return nil, "", claimVerificationFailedError()
 		}
 	}
 
@@ -516,32 +788,40 @@ func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStuden
 	if err != nil {
 		return nil, "", err
 	}
-	if target == nil {
-		return nil, "", apierror.NotFound("UNCLAIMED_STUDENT_NOT_FOUND", "No matching unclaimed student account was found")
-	}
-	if target.Status != "unclaimed" {
-		return nil, "", apierror.Conflict("STUDENT_ALREADY_CLAIMED", "This student account has already been claimed")
+	if target == nil || target.Status != "unclaimed" {
+		return nil, "", claimVerificationFailedError()
 	}
 
-	if optionalEmail != "" {
-		exists, err := s.authRepo.EmailExists(ctx, optionalEmail)
-		if err != nil {
-			return nil, "", err
-		}
-		if exists {
+	claimedUser, lockedNow, err := claimCodeStore.ClaimUnclaimedStudentAccountWithCode(
+		ctx,
+		target.UserID,
+		claimCode,
+		optionalEmail,
+		locale,
+		cred,
+		s.now(),
+	)
+	if lockedNow && s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     target.SchoolID,
+			ActorID:      target.UserID,
+			ActorRole:    "student",
+			Action:       "auth.student_claim_code_locked",
+			ResourceType: "student_claim_code",
+			ResourceID:   target.UserID,
+			AfterSnapshot: map[string]any{
+				"studentNoMasked": MaskStudentNoForLog(studentNo),
+				"classId":         classID,
+				"maxAttempts":     studentClaimCodeMaxAttempts,
+			},
+		})
+	}
+	if err != nil {
+		if errors.Is(err, repository.ErrClaimEmailAlreadyExists) {
 			return nil, "", apierror.Conflict("EMAIL_EXISTS", "An account with this email already exists")
 		}
-	}
-
-	cred, err := auth.HashPassword(input.Password)
-	if err != nil {
-		return nil, "", err
-	}
-
-	claimedUser, err := claimAuthStore.ClaimUnclaimedStudentAccount(ctx, target.UserID, optionalEmail, locale, cred, s.now())
-	if err != nil {
-		if errors.Is(err, repository.ErrStudentAlreadyClaimed) {
-			return nil, "", apierror.Conflict("STUDENT_ALREADY_CLAIMED", "This student account has already been claimed")
+		if errors.Is(err, repository.ErrClaimVerificationFailed) || errors.Is(err, repository.ErrStudentAlreadyClaimed) {
+			return nil, "", claimVerificationFailedError()
 		}
 		return nil, "", err
 	}
@@ -559,12 +839,285 @@ func (s *AuthService) ClaimStudentAccount(ctx context.Context, input ClaimStuden
 			ResourceType: "user_account",
 			ResourceID:   claimedUser.ID,
 			AfterSnapshot: map[string]any{
-				"studentNo": studentNo,
-				"classId":   classID,
+				"studentNoMasked": MaskStudentNoForLog(studentNo),
+				"classId":         classID,
 			},
 		})
 	}
 	return claimedUser, token, nil
+}
+
+// BatchIssueClassClaimCodes returns (and issues/backfills) per-student one-time claim codes
+// for all unclaimed students in a class managed by the teacher or same-school admin.
+// Already-active students are skipped. Plaintext codes are never written to audit logs.
+func (s *AuthService) BatchIssueClassClaimCodes(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	classID string,
+	regenerate bool,
+) (*BatchClassClaimCodesResult, error) {
+	if actor == nil || (actor.Role != "teacher" && actor.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and school administrators can manage student claim codes")
+	}
+	rosterStore, ok := s.classRepo.(classRosterLookupStore)
+	if !ok {
+		return nil, apierror.Internal("Class roster lookup unavailable")
+	}
+	claimCodeStore, ok := s.authRepo.(studentClaimCodeAuthStore)
+	if !ok {
+		return nil, apierror.Internal("Student claim code store unavailable")
+	}
+	allowed, err := rosterStore.IsTeacherOfClass(ctx, actor, classID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	cls, err := rosterStore.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if cls == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	students, err := rosterStore.ListClassStudents(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+
+	unclaimed := make([]repository.ClassStudentSummary, 0, len(students))
+	unclaimedIDs := make([]string, 0, len(students))
+	for _, stu := range students {
+		if stu.Status != "unclaimed" {
+			continue
+		}
+		unclaimed = append(unclaimed, stu)
+		unclaimedIDs = append(unclaimedIDs, stu.StudentID)
+	}
+
+	now := s.now()
+	expiresAt := now.Add(studentClaimCodeTTL)
+	expiresAtISO := expiresAt.UTC().Format(time.RFC3339)
+
+	existingByStudent := make(map[string]*repository.StudentClaimCodeRecord)
+	if !regenerate && len(unclaimedIDs) > 0 {
+		existingByStudent, err = claimCodeStore.ListActiveClaimCodesByStudents(ctx, unclaimedIDs, now)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	reusedPlaintext := make(map[string]string, len(unclaimed))
+	toCreate := make([]repository.StudentClaimCodeCreateItem, 0, len(unclaimed))
+	createdPlaintext := make(map[string]string, len(unclaimed))
+
+	for _, stu := range unclaimed {
+		if !regenerate {
+			if rec := existingByStudent[stu.StudentID]; rec != nil && rec.Status == "active" && now.Before(rec.ExpiresAt) && rec.CodeCiphertext != "" && s.claimCipher != nil {
+				if plain, decErr := s.claimCipher.Decrypt(rec.CodeCiphertext); decErr == nil && plain != "" {
+					reusedPlaintext[stu.StudentID] = plain
+					continue
+				}
+			}
+		}
+
+		plainCode, genErr := auth.GenerateStudentClaimCode()
+		if genErr != nil {
+			return nil, genErr
+		}
+		var ciphertext string
+		if s.claimCipher != nil {
+			ct, encErr := s.claimCipher.Encrypt(plainCode)
+			if encErr != nil {
+				return nil, encErr
+			}
+			ciphertext = ct
+		}
+		toCreate = append(toCreate, repository.StudentClaimCodeCreateItem{
+			ID:             auth.NewID("scc", 10),
+			StudentUserID:  stu.StudentID,
+			CodeHash:       auth.HashStudentClaimCode(plainCode),
+			CodeCiphertext: ciphertext,
+			MaxAttempts:    studentClaimCodeMaxAttempts,
+			ExpiresAt:      expiresAt,
+		})
+		createdPlaintext[stu.StudentID] = plainCode
+	}
+
+	if len(toCreate) > 0 {
+		if err := claimCodeStore.BatchUpsertStudentClaimCodes(ctx, actor.SchoolID, actor.ID, toCreate, now); err != nil {
+			return nil, err
+		}
+	}
+
+	items := make([]ClassStudentClaimCodeItem, 0, len(unclaimed))
+	reusedCount := 0
+	issuedCount := 0
+	for _, stu := range unclaimed {
+		if plain, ok := reusedPlaintext[stu.StudentID]; ok {
+			rec := existingByStudent[stu.StudentID]
+			reusedCount++
+			items = append(items, ClassStudentClaimCodeItem{
+				StudentID:      stu.StudentID,
+				DisplayName:    stu.DisplayName,
+				DisplayNameEn:  stu.DisplayNameEn,
+				StudentNo:      stu.StudentNo,
+				AccountStatus:  stu.Status,
+				ClaimCode:      plain,
+				ExpiresAt:      rec.ExpiresAt.UTC().Format(time.RFC3339),
+				FailedAttempts: rec.FailedAttempts,
+				MaxAttempts:    rec.MaxAttempts,
+				Status:         rec.Status,
+				Reused:         true,
+			})
+			continue
+		}
+		if plain, ok := createdPlaintext[stu.StudentID]; ok {
+			issuedCount++
+			items = append(items, ClassStudentClaimCodeItem{
+				StudentID:      stu.StudentID,
+				DisplayName:    stu.DisplayName,
+				DisplayNameEn:  stu.DisplayNameEn,
+				StudentNo:      stu.StudentNo,
+				AccountStatus:  stu.Status,
+				ClaimCode:      plain,
+				ExpiresAt:      expiresAtISO,
+				FailedAttempts: 0,
+				MaxAttempts:    studentClaimCodeMaxAttempts,
+				Status:         "active",
+				Reused:         false,
+			})
+		}
+	}
+
+	if s.auditSvc != nil && issuedCount > 0 {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     actor.SchoolID,
+			ActorID:      actor.ID,
+			ActorRole:    actor.Role,
+			Action:       "auth.student_claim_codes_batch_issued",
+			ResourceType: "class_claim_codes",
+			ResourceID:   classID,
+			AfterSnapshot: map[string]any{
+				"classId":     classID,
+				"issuedCount": issuedCount,
+				"reusedCount": reusedCount,
+				"regenerate":  regenerate,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	return &BatchClassClaimCodesResult{
+		ClassID:     cls.ID,
+		ClassName:   cls.ClassName,
+		ClassNameEn: cls.ClassNameEn,
+		Items:       items,
+		IssuedCount: issuedCount,
+		ReusedCount: reusedCount,
+	}, nil
+}
+
+// RotateStudentClaimCode revokes any active claim code for a single unclaimed student in the class
+// and issues a fresh high-entropy one-time claim code. Already-active students are rejected with 409.
+func (s *AuthService) RotateStudentClaimCode(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	classID, studentID string,
+) (*RotatedStudentClaimCodeResult, error) {
+	if actor == nil || (actor.Role != "teacher" && actor.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and school administrators can rotate student claim codes")
+	}
+	rosterStore, ok := s.classRepo.(classRosterLookupStore)
+	if !ok {
+		return nil, apierror.Internal("Class roster lookup unavailable")
+	}
+	claimCodeStore, ok := s.authRepo.(studentClaimCodeAuthStore)
+	if !ok {
+		return nil, apierror.Internal("Student claim code store unavailable")
+	}
+	allowed, err := rosterStore.IsTeacherOfClass(ctx, actor, classID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	cls, err := rosterStore.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if cls == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	plainCode, err := auth.GenerateStudentClaimCode()
+	if err != nil {
+		return nil, err
+	}
+	var ciphertext string
+	if s.claimCipher != nil {
+		ct, encErr := s.claimCipher.Encrypt(plainCode)
+		if encErr != nil {
+			return nil, encErr
+		}
+		ciphertext = ct
+	}
+	now := s.now()
+	expiresAt := now.Add(studentClaimCodeTTL)
+	item := repository.StudentClaimCodeCreateItem{
+		ID:             auth.NewID("scc", 10),
+		StudentUserID:  studentID,
+		CodeHash:       auth.HashStudentClaimCode(plainCode),
+		CodeCiphertext: ciphertext,
+		MaxAttempts:    studentClaimCodeMaxAttempts,
+		ExpiresAt:      expiresAt,
+	}
+
+	target, err := claimCodeStore.RotateStudentClaimCode(ctx, actor.SchoolID, classID, studentID, actor.ID, item, now)
+	if err != nil {
+		if errors.Is(err, repository.ErrStudentNotInClass) {
+			return nil, apierror.NotFound("STUDENT_NOT_FOUND", "Student not found in this class")
+		}
+		if errors.Is(err, repository.ErrStudentAlreadyClaimed) {
+			return nil, apierror.Conflict("STUDENT_ALREADY_CLAIMED", "Cannot issue a claim code for an already activated student account")
+		}
+		return nil, err
+	}
+
+	expiresAtISO := expiresAt.UTC().Format(time.RFC3339)
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     actor.SchoolID,
+			ActorID:      actor.ID,
+			ActorRole:    actor.Role,
+			Action:       "auth.student_claim_code_rotated",
+			ResourceType: "student_claim_code",
+			ResourceID:   studentID,
+			AfterSnapshot: map[string]any{
+				"classId":         classID,
+				"studentId":       studentID,
+				"studentNoMasked": MaskStudentNoForLog(target.StudentNo),
+				"expiresAt":       expiresAtISO,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	return &RotatedStudentClaimCodeResult{
+		StudentID:     target.UserID,
+		DisplayName:   target.DisplayName,
+		DisplayNameEn: target.DisplayNameEn,
+		StudentNo:     target.StudentNo,
+		ClaimCode:     plainCode,
+		ExpiresAt:     expiresAtISO,
+		MaxAttempts:   studentClaimCodeMaxAttempts,
+		Status:        "active",
+	}, nil
 }
 
 // RegisterParentWithPhone lets a parent register using phone + password + displayName + linkCode
@@ -647,14 +1200,90 @@ func (s *AuthService) RegisterParentWithPhone(ctx context.Context, input Registe
 		PreferredLocale: locale,
 		IsDemo:          false,
 	}
-	profileID := auth.NewID("prf", 10)
-	if err := s.authRepo.CreateUserWithCredentials(ctx, user, profileID, cred); err != nil {
-		return nil, "", nil, err
+	validRel := "guardian"
+	if input.Relationship == "mother" || input.Relationship == "father" || input.Relationship == "guardian" {
+		validRel = input.Relationship
 	}
 
-	linkedChild, err := s.RedeemParentLinkCode(ctx, &user, code, input.Relationship)
-	if err != nil {
-		return nil, "", nil, err
+	profileID := auth.NewID("prf", 10)
+	var linkedChild *repository.LinkedChildSummary
+	if atomicStore, ok := s.authRepo.(atomicParentPhoneRegisterStore); ok {
+		if err := atomicStore.CreateParentUserAndRedeemLinkCode(
+			ctx,
+			user,
+			profileID,
+			cred,
+			auth.NewID("psl", 10),
+			rec.ID,
+			rec.StudentUserID,
+			validRel,
+			now,
+		); err != nil {
+			if isPgUniqueViolation(err) {
+				return nil, "", nil, apierror.Conflict("PHONE_EXISTS", "An account with this phone number already exists")
+			}
+			if errors.Is(err, repository.ErrParentLinkCrossSchool) {
+				return nil, "", nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
+			}
+			if errors.Is(err, repository.ErrParentLinkCodeLimitReached) {
+				return nil, "", nil, apierror.BadRequest("LINK_CODE_LIMIT_REACHED", "Parent link code usage limit has been reached")
+			}
+			if errors.Is(err, repository.ErrParentLinkCodeAlreadyUsedOrExpired) {
+				return nil, "", nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
+			}
+			return nil, "", nil, err
+		}
+
+		if s.auditSvc != nil {
+			if err := s.auditSvc.Record(ctx, AuditRecordInput{
+				SchoolID:     user.SchoolID,
+				ActorID:      user.ID,
+				ActorRole:    user.Role,
+				Action:       "parent_link.bind",
+				ResourceType: "parent_student_link",
+				ResourceID:   user.ID + ":" + rec.StudentUserID,
+				BeforeSnapshot: map[string]any{
+					"parentUserId":  user.ID,
+					"studentUserId": rec.StudentUserID,
+					"linked":        false,
+				},
+				AfterSnapshot: map[string]any{
+					"parentUserId":  user.ID,
+					"studentUserId": rec.StudentUserID,
+					"relationship":  validRel,
+					"linked":        true,
+					"linkedAt":      repository.FormatISO(now),
+				},
+			}); err != nil {
+				return nil, "", nil, err
+			}
+		}
+
+		children, err := s.authRepo.ListLinkedChildren(ctx, user.ID)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		for i := range children {
+			if children[i].StudentID == rec.StudentUserID {
+				linkedChild = &children[i]
+				break
+			}
+		}
+		if linkedChild == nil {
+			return nil, "", nil, apierror.NotFound("STUDENT_NOT_FOUND", "Linked student not found")
+		}
+	} else {
+		if err := s.authRepo.CreateUserWithCredentials(ctx, user, profileID, cred); err != nil {
+			if isPgUniqueViolation(err) {
+				return nil, "", nil, apierror.Conflict("PHONE_EXISTS", "An account with this phone number already exists")
+			}
+			return nil, "", nil, err
+		}
+
+		linkedChild, err = s.RedeemParentLinkCode(ctx, &user, code, validRel)
+		if err != nil {
+			return nil, "", nil, err
+		}
 	}
 
 	token, err := s.createSession(ctx, user.ID)
@@ -997,16 +1626,81 @@ func (s *AuthService) ListActiveSessions(ctx context.Context, user *auth.AuthUse
 	}
 	sessions := make([]UserSessionSummary, 0, len(rows))
 	for _, r := range rows {
+		lastActive := r.CreatedAt
+		if r.LastActiveAt != nil && !r.LastActiveAt.IsZero() {
+			lastActive = *r.LastActiveAt
+		}
 		sessions = append(sessions, UserSessionSummary{
-			ID:        r.ID,
-			CreatedAt: repository.FormatISO(r.CreatedAt),
-			ExpiresAt: repository.FormatISO(r.ExpiresAt),
-			IsCurrent: currentHash != "" && r.TokenHash == currentHash,
+			ID:               r.ID,
+			DeviceType:       auth.NormalizeDeviceType(r.DeviceType),
+			BrowserName:      strings.TrimSpace(r.BrowserName),
+			OSName:           strings.TrimSpace(r.OSName),
+			DeviceLabel:      auth.FormatDeviceLabel(r.BrowserName, r.OSName),
+			MaskedIP:         auth.MaskClientIP(r.ClientIP),
+			UserAgentSummary: strings.TrimSpace(r.UserAgentSummary),
+			LastActiveAt:     repository.FormatISO(lastActive),
+			CreatedAt:        repository.FormatISO(r.CreatedAt),
+			ExpiresAt:        repository.FormatISO(r.ExpiresAt),
+			IsCurrent:        currentHash != "" && r.TokenHash == currentHash,
 		})
 	}
 	return &ActiveSessionsResponse{
 		Sessions: sessions,
 		IsDemo:   user.IsDemo || auth.IsDemoUserID(user.ID),
+	}, nil
+}
+
+func (s *AuthService) RevokeSessionByID(ctx context.Context, user *auth.AuthUser, sessionID, currentToken string) (*RevokeSessionResult, error) {
+	if user == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	if user.IsDemo || auth.IsDemoUserID(user.ID) || user.IsSandbox {
+		return nil, apierror.Forbidden("DEMO_ACCOUNT_READONLY", "Demo accounts are read-only and cannot revoke shared demo sessions")
+	}
+	trimmedID := strings.TrimSpace(sessionID)
+	if trimmedID == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "sessionId is required")
+	}
+	metaStore, ok := s.authRepo.(sessionMetadataStore)
+	if !ok {
+		return nil, apierror.Internal("Session revocation store is not available")
+	}
+	now := s.now()
+	revoked, err := metaStore.RevokeSessionByID(ctx, user.ID, trimmedID, now)
+	if err != nil {
+		return nil, err
+	}
+	if revoked == nil {
+		return nil, apierror.NotFound("SESSION_NOT_FOUND", "Session not found or already revoked")
+	}
+	isCurrent := currentToken != "" && revoked.TokenHash == auth.HashSessionToken(currentToken)
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "auth.revoke_session",
+			ResourceType: "user_session",
+			ResourceID:   revoked.ID,
+			BeforeSnapshot: map[string]any{
+				"sessionId":   revoked.ID,
+				"deviceType":  auth.NormalizeDeviceType(revoked.DeviceType),
+				"browserName": revoked.BrowserName,
+				"osName":      revoked.OSName,
+				"maskedIp":    auth.MaskClientIP(revoked.ClientIP),
+			},
+			AfterSnapshot: map[string]any{
+				"sessionId": revoked.ID,
+				"isCurrent": isCurrent,
+				"revokedAt": repository.FormatISO(now),
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return &RevokeSessionResult{
+		SessionID: revoked.ID,
+		IsCurrent: isCurrent,
 	}, nil
 }
 
@@ -1515,49 +2209,107 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 	createdCount := 0
 	reusedCount := 0
 
-	for _, stu := range students {
-		existing, err := s.authRepo.FindReusableParentLinkCode(ctx, stu.StudentID, maxUses, now)
+	if len(students) > 0 {
+		studentIDs := make([]string, 0, len(students))
+		for _, stu := range students {
+			studentIDs = append(studentIDs, stu.StudentID)
+		}
+
+		reusableByStudent, err := s.authRepo.FindReusableParentLinkCodesByStudents(ctx, studentIDs, maxUses, now)
 		if err != nil {
 			return nil, err
 		}
-		if existing != nil {
-			reusedCount++
+
+		missingStudentIDs := make([]string, 0, len(students))
+		queuedMissing := make(map[string]struct{}, len(students))
+		for _, stu := range students {
+			if existing := reusableByStudent[stu.StudentID]; existing != nil {
+				continue
+			}
+			if _, ok := queuedMissing[stu.StudentID]; !ok {
+				queuedMissing[stu.StudentID] = struct{}{}
+				missingStudentIDs = append(missingStudentIDs, stu.StudentID)
+			}
+		}
+
+		createdByStudent := make(map[string]*repository.ParentLinkCodeInfo, len(missingStudentIDs))
+		if len(missingStudentIDs) > 0 {
+			const maxUniqueCollisionRetries = 2
+			var createdRows []repository.ParentLinkCodeInfo
+			for attempt := 0; attempt <= maxUniqueCollisionRetries; attempt++ {
+				toCreate := make([]repository.ParentLinkCodeCreateItem, 0, len(missingStudentIDs))
+				usedCodes := make(map[string]struct{}, len(missingStudentIDs))
+				for _, sid := range missingStudentIDs {
+					var code string
+					for {
+						c, genErr := auth.GenerateShareCode("LNK", 6)
+						if genErr != nil {
+							return nil, genErr
+						}
+						if _, dup := usedCodes[c]; !dup {
+							usedCodes[c] = struct{}{}
+							code = c
+							break
+						}
+					}
+					toCreate = append(toCreate, repository.ParentLinkCodeCreateItem{
+						ID:            auth.NewID("plc", 10),
+						StudentUserID: sid,
+						Code:          code,
+					})
+				}
+
+				createdRows, err = s.authRepo.BatchCreateParentLinkCodes(ctx, toCreate, actor.ID, maxUses, expiresAt)
+				if err == nil {
+					break
+				}
+				if isPgUniqueViolation(err) && attempt < maxUniqueCollisionRetries {
+					continue
+				}
+				return nil, err
+			}
+			for i := range createdRows {
+				row := createdRows[i]
+				createdByStudent[row.StudentUserID] = &row
+			}
+		}
+
+		for _, stu := range students {
+			if existing := reusableByStudent[stu.StudentID]; existing != nil {
+				reusedCount++
+				items = append(items, BatchParentLinkItem{
+					StudentID:     stu.StudentID,
+					DisplayName:   stu.DisplayName,
+					DisplayNameEn: stu.DisplayNameEn,
+					AccountStatus: stu.Status,
+					Code:          existing.Code,
+					MaxUses:       existing.MaxUses,
+					UseCount:      existing.UseCount,
+					RemainingUses: existing.RemainingUses,
+					ExpiresAt:     existing.ExpiresAt,
+					Reused:        true,
+				})
+				continue
+			}
+
+			created := createdByStudent[stu.StudentID]
+			if created == nil {
+				return nil, apierror.Internal("Failed to create parent link code for student")
+			}
+			createdCount++
 			items = append(items, BatchParentLinkItem{
 				StudentID:     stu.StudentID,
 				DisplayName:   stu.DisplayName,
 				DisplayNameEn: stu.DisplayNameEn,
 				AccountStatus: stu.Status,
-				Code:          existing.Code,
-				MaxUses:       existing.MaxUses,
-				UseCount:      existing.UseCount,
-				RemainingUses: existing.RemainingUses,
-				ExpiresAt:     existing.ExpiresAt,
-				Reused:        true,
+				Code:          created.Code,
+				MaxUses:       created.MaxUses,
+				UseCount:      created.UseCount,
+				RemainingUses: created.RemainingUses,
+				ExpiresAt:     created.ExpiresAt,
+				Reused:        false,
 			})
-			continue
 		}
-
-		code, err := auth.GenerateShareCode("LNK", 6)
-		if err != nil {
-			return nil, err
-		}
-		created, err := s.authRepo.CreateParentLinkCode(ctx, auth.NewID("plc", 10), stu.StudentID, code, actor.ID, maxUses, expiresAt)
-		if err != nil {
-			return nil, err
-		}
-		createdCount++
-		items = append(items, BatchParentLinkItem{
-			StudentID:     stu.StudentID,
-			DisplayName:   stu.DisplayName,
-			DisplayNameEn: stu.DisplayNameEn,
-			AccountStatus: stu.Status,
-			Code:          created.Code,
-			MaxUses:       created.MaxUses,
-			UseCount:      created.UseCount,
-			RemainingUses: created.RemainingUses,
-			ExpiresAt:     created.ExpiresAt,
-			Reused:        false,
-		})
 	}
 
 	if s.auditSvc != nil && actor != nil {
@@ -1588,6 +2340,11 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 		MaxUses:     maxUses,
 		Items:       items,
 	}, nil
+}
+
+func isPgUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 func (s *AuthService) ListParentLinkCodes(ctx context.Context, actor *auth.AuthUser, requestedStudentID string) ([]repository.ParentLinkCodeInfo, error) {

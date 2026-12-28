@@ -38,11 +38,13 @@ type TextbookDocumentAuthRecord struct {
 }
 
 type HomeworkSubmissionAuthRecord struct {
-	SchoolID      string
-	ClassID       string
-	AssignmentID  string
-	StudentUserID string
-	TeacherUserID string
+	SchoolID             string
+	ClassID              string
+	AssignmentID         string
+	StudentUserID        string
+	TeacherUserID        string
+	GradeReleaseStatus   string
+	MatchedVoiceFeedback bool
 }
 
 type AssignmentAttachmentAuthRecord struct {
@@ -161,15 +163,25 @@ func (r *StorageAuthRepository) FindHomeworkSubmissionByAttachmentKey(ctx contex
 	var rec HomeworkSubmissionAuthRecord
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT sc.school_id, a.class_id, sub.assignment_id, sub.student_user_id, a.teacher_user_id
+		`SELECT sc.school_id, a.class_id, sub.assignment_id, sub.student_user_id, a.teacher_user_id,
+		        COALESCE(sub.grade_release_status, 'released'),
+		        COALESCE(sub.voice_feedback_key = $1, FALSE)
 		 FROM submissions sub
 		 JOIN assignments a ON a.id = sub.assignment_id
 		 JOIN subjects_courses sc ON sc.id = a.course_id
-		 WHERE sub.attachment_key = $1 AND a.deleted_at IS NULL
+		 WHERE (sub.attachment_key = $1 OR sub.voice_feedback_key = $1) AND a.deleted_at IS NULL
 		 ORDER BY sub.submitted_at ASC NULLS LAST, sub.id ASC
 		 LIMIT 1`,
 		key,
-	).Scan(&rec.SchoolID, &rec.ClassID, &rec.AssignmentID, &rec.StudentUserID, &rec.TeacherUserID)
+	).Scan(
+		&rec.SchoolID,
+		&rec.ClassID,
+		&rec.AssignmentID,
+		&rec.StudentUserID,
+		&rec.TeacherUserID,
+		&rec.GradeReleaseStatus,
+		&rec.MatchedVoiceFeedback,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -306,6 +318,12 @@ func (r *StorageAuthRepository) FindAttachmentBindingsByKey(ctx context.Context,
 		   JOIN assignments a ON a.id = sub.assignment_id
 		   JOIN subjects_courses sc ON sc.id = a.course_id
 		   WHERE sub.attachment_key = $1
+		   UNION ALL
+		   SELECT 'submission' AS entity_type, sub.id AS entity_id, a.teacher_user_id AS owner_user_id, sc.school_id, sub.graded_at AS sort_ts
+		   FROM submissions sub
+		   JOIN assignments a ON a.id = sub.assignment_id
+		   JOIN subjects_courses sc ON sc.id = a.course_id
+		   WHERE sub.voice_feedback_key = $1
 		   UNION ALL
 		   SELECT 'leave_request' AS entity_type, lr.id AS entity_id, lr.parent_id AS owner_user_id, lr.school_id, lr.created_at AS sort_ts
 		   FROM leave_requests lr

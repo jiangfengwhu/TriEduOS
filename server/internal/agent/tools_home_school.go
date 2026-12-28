@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -567,6 +567,47 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 	}
 }
 
+func checkParentCanMessageTeacher(
+	ctx context.Context,
+	studentID, teacherID string,
+	getEligibleTeachers func(ctx context.Context, studentID string) ([]repository.HomeSchoolContactTeacher, error),
+) error {
+	eligible, err := getEligibleTeachers(ctx, studentID)
+	if err != nil {
+		return err
+	}
+	for _, t := range eligible {
+		if t.TeacherID == teacherID {
+			return nil
+		}
+	}
+	return NewGuardError(http.StatusForbidden, "FORBIDDEN", "You can only message teachers of classes your bound child is enrolled in")
+}
+
+func checkTeacherCanMessageParent(
+	ctx context.Context,
+	_ any,
+	studentID, parentID string,
+	isParentLinked func(ctx context.Context, parentID, studentID string) (bool, error),
+	isTeacherOfStudent func(ctx context.Context, studentID string) (bool, error),
+) error {
+	linked, err := isParentLinked(ctx, parentID, studentID)
+	if err != nil {
+		return err
+	}
+	if !linked {
+		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Parent is not linked to this student")
+	}
+	teaches, err := isTeacherOfStudent(ctx, studentID)
+	if err != nil {
+		return err
+	}
+	if !teaches {
+		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "You do not teach any class containing this student")
+	}
+	return nil
+}
+
 func sendHomeSchoolMessageTool() *ToolDefinition {
 	return &ToolDefinition{
 		Name:         "send_home_school_message",
@@ -588,16 +629,58 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			studentID := strArg(args, "studentId")
 			if execCtx.User.Role == "parent" {
-				if strArg(args, "teacherId") == "" {
+				teacherID := strArg(args, "teacherId")
+				if teacherID == "" {
 					return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "teacherId is required when sending a home-school message as a parent")
 				}
-				return AssertParentLinkedToChild(ctx, execCtx, strArg(args, "studentId"))
+				if err := AssertParentLinkedToChild(ctx, execCtx, studentID); err != nil {
+					return err
+				}
+				if execCtx.Services == nil || (execCtx.Services.CommRepo == nil && execCtx.Services.Pool == nil) {
+					return nil
+				}
+				commRepo := execCtx.Services.CommRepo
+				if commRepo == nil {
+					commRepo = repository.NewCommunicationRepository(execCtx.Services.Pool)
+				}
+				return checkParentCanMessageTeacher(ctx, studentID, teacherID, commRepo.GetEligibleTeachersForStudent)
 			}
 			if execCtx.User.Role == "teacher" {
-				if strArg(args, "parentId") == "" {
+				parentID := strArg(args, "parentId")
+				if parentID == "" {
 					return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "parentId is required when sending a home-school message as a teacher")
 				}
+				if execCtx.Services == nil || (execCtx.Services.Pool == nil && execCtx.Services.AuthRepo == nil && execCtx.Services.ClassRepo == nil) {
+					return nil
+				}
+				authRepo := execCtx.Services.AuthRepo
+				if authRepo == nil && execCtx.Services.Pool != nil {
+					authRepo = repository.NewAuthRepository(execCtx.Services.Pool)
+				}
+				classRepo := execCtx.Services.ClassRepo
+				if classRepo == nil && execCtx.Services.Pool != nil {
+					classRepo = repository.NewClassRepository(execCtx.Services.Pool)
+				}
+				return checkTeacherCanMessageParent(
+					ctx,
+					execCtx.User,
+					studentID,
+					parentID,
+					func(c context.Context, pID, sID string) (bool, error) {
+						if authRepo == nil {
+							return true, nil
+						}
+						return authRepo.IsParentLinkedToStudent(c, pID, sID)
+					},
+					func(c context.Context, sID string) (bool, error) {
+						if classRepo == nil {
+							return true, nil
+						}
+						return classRepo.IsTeacherOfStudent(c, execCtx.User, sID)
+					},
+				)
 			}
 			return nil
 		},
@@ -666,6 +749,53 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 			}, nil
 		},
 	}
+}
+
+const maxNotificationAckActions = 5
+
+func buildNotificationAckActions(notifications []repository.NotificationItem, unreadCount int) []ResultCardAction {
+	if unreadCount <= 0 {
+		return nil
+	}
+	actions := make([]ResultCardAction, 0, maxNotificationAckActions+1)
+	for _, n := range notifications {
+		if n.IsRead || strings.TrimSpace(n.ID) == "" {
+			continue
+		}
+		if len(actions) >= maxNotificationAckActions {
+			break
+		}
+		title := truncateRunes(strings.TrimSpace(n.Title), 18)
+		label := "标记已读"
+		if title != "" {
+			label = fmt.Sprintf("标记已读：%s", title)
+		}
+		actions = append(actions, ResultCardAction{
+			ID:      "ack-notification-" + n.ID,
+			Label:   label,
+			Kind:    "invoke_tool",
+			Variant: "secondary",
+			Payload: map[string]any{
+				"toolName": "list_and_ack_notifications",
+				"args": map[string]any{
+					"ackNotificationId": n.ID,
+				},
+			},
+		})
+	}
+	actions = append(actions, ResultCardAction{
+		ID:      "ack-all-notifications",
+		Label:   "全部标为已读",
+		Kind:    "invoke_tool",
+		Variant: "primary",
+		Payload: map[string]any{
+			"toolName": "list_and_ack_notifications",
+			"args": map[string]any{
+				"markAllRead": true,
+			},
+		},
+	})
+	return actions
 }
 
 func listAndAckNotificationsTool() *ToolDefinition {
@@ -766,6 +896,7 @@ func listAndAckNotificationsTool() *ToolDefinition {
 					{Label: "通知总数", Value: list.Total},
 				},
 				Items:      items,
+				Actions:    buildNotificationAckActions(list.Notifications, list.UnreadCount),
 				TotalCount: &total,
 				Truncated:  truncated || list.Total > len(items),
 				Data: map[string]any{
@@ -1104,7 +1235,7 @@ func buildBatchMessageIdempotencyKey(
 	for _, r := range recipients {
 		pairs = append(pairs, r.StudentID+":"+r.ParentID)
 	}
-	sort.Strings(pairs)
+	slices.Sort(pairs)
 	raw := strings.Join([]string{userID, classID, strings.Join(pairs, ","), subjectTemplate, bodyTemplate}, "|")
 	sum := sha256.Sum256([]byte(raw))
 	return "agent_batch_" + hex.EncodeToString(sum[:24])
@@ -1202,8 +1333,13 @@ func sendBatchParentMessagesTool() *ToolDefinition {
 
 			items := make([]ResultCardItem, 0, min(recipientCount, 5)+2)
 			items = append(items, ResultCardItem{
-				ID:       "batch_template",
-				Title:    fmt.Sprintf("模板正文%s", func() string { if subjectTpl != "" { return " · " + subjectTpl }; return "" }()),
+				ID: "batch_template",
+				Title: fmt.Sprintf("模板正文%s", func() string {
+					if subjectTpl != "" {
+						return " · " + subjectTpl
+					}
+					return ""
+				}()),
 				Subtitle: truncateRunes(bodyTpl, 160),
 				Badge:    "模板",
 			})
@@ -1214,7 +1350,7 @@ func sendBatchParentMessagesTool() *ToolDefinition {
 				Badge:    "样例",
 			})
 			repLimit := min(recipientCount, 5)
-			for i := 0; i < repLimit; i++ {
+			for i := range repLimit {
 				r := resolved[i]
 				items = append(items, ResultCardItem{
 					ID:       r.StudentID + ":" + r.ParentID,

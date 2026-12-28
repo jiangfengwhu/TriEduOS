@@ -65,6 +65,9 @@ export function resolveBuildSourcemap(
 }
 
 export function resolveManualChunk(id: string): string | undefined {
+  if (id.includes("/src/client/i18n/dictionaries/zh-CN")) {
+    return "i18n-zh";
+  }
   if (!id.includes("node_modules")) return undefined;
   if (
     id.includes("node_modules/react/") ||
@@ -73,15 +76,30 @@ export function resolveManualChunk(id: string): string | undefined {
     id.includes("node_modules/tiny-invariant/") ||
     id.includes("node_modules/clsx/") ||
     id.includes("node_modules/tailwind-merge/") ||
-    id.includes("node_modules/class-variance-authority/")
+    id.includes("node_modules/class-variance-authority/") ||
+    id.includes("node_modules/@radix-ui/react-slot/") ||
+    id.includes("node_modules/@radix-ui/react-compose-refs/") ||
+    id.includes("node_modules/@radix-ui/utils/")
   ) {
     return "react-vendor";
   }
+  if (
+    id.includes("node_modules/@radix-ui/") ||
+    id.includes("node_modules/@floating-ui/")
+  ) {
+    return "vendor-radix";
+  }
+  if (id.includes("node_modules/cmdk/")) {
+    return "vendor-cmdk";
+  }
+  if (id.includes("node_modules/sonner/")) {
+    return "vendor-sonner";
+  }
+  if (id.includes("node_modules/vaul/")) {
+    return "vendor-vaul";
+  }
   if (id.includes("node_modules/lucide-react/")) {
     return "icons-vendor";
-  }
-  if (id.includes("node_modules/echarts/") || id.includes("node_modules/zrender/")) {
-    return "vendor-echarts";
   }
   if (
     id.includes("node_modules/katex/") ||
@@ -104,17 +122,8 @@ export function resolveManualChunk(id: string): string | undefined {
     return "markdown-vendor";
   }
   if (id.includes("node_modules/@cortex-js/compute-engine")) return "vendor-compute-engine";
-  if (id.includes("node_modules/mathlive")) return "vendor-mathlive";
-  if (id.includes("node_modules/pdfjs-dist") || id.includes("node_modules/react-pdf")) {
-    return "vendor-pdfjs";
-  }
-  if (id.includes("node_modules/jsxgraph")) return "vendor-jsxgraph";
-  if (id.includes("node_modules/mafs")) return "vendor-mafs";
-  if (id.includes("node_modules/matter-js")) return "vendor-matter";
+  if (id.includes("node_modules/pdfjs-dist")) return "vendor-pdfjs";
   if (id.includes("node_modules/mammoth")) return "vendor-mammoth";
-  if (id.includes("node_modules/@tiptap/") || id.includes("node_modules/prosemirror-")) {
-    return "vendor-tiptap";
-  }
   return undefined;
 }
 
@@ -128,6 +137,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      "@": path.resolve(__dirname, "src/client"),
       "@shared": path.resolve(__dirname, "src/shared"),
       "@client": path.resolve(__dirname, "src/client"),
     },

@@ -1,11 +1,6 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { hashSeed } from '@client/lib/ink/rng'
-import { measureText } from '@client/lib/ink/art/glyph-text'
-import type { ArtColour, ArtDef, BadgeGen, Part } from '@client/lib/ink/art/types'
+import { hashSeed } from '@/lib/ink/rng'
+import { measureText } from '@/lib/ink/art/glyph-text'
+import type { ArtColour, ArtDef, BadgeGen, Part } from '@/lib/ink/art/types'
 
 export type BadgeOpts = Partial<Omit<BadgeGen, 'gen' | 'text' | 'kind'>> & { fill?: ArtColour }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -860,26 +861,6 @@ type TimetableOverrideNotificationInput struct {
 	IsReverted        bool
 }
 
-// BuildTimetableOverrideNotifications 构建单日调代课创建或撤销时的学生与家长双语站内通知（保留向后兼容签名）。
-func BuildTimetableOverrideNotifications(
-	schoolID string,
-	ov *repository.TimetableDateOverride,
-	students []repository.ClassStudentSummary,
-	parentsByStudent map[string][]string,
-	isReverted bool,
-) []repository.NotificationInput {
-	if ov == nil || len(students) == 0 {
-		return nil
-	}
-	return BuildTimetableOverrideNotificationsWithActors(TimetableOverrideNotificationInput{
-		SchoolID:         schoolID,
-		Override:         ov,
-		Students:         students,
-		ParentsByStudent: parentsByStudent,
-		IsReverted:       isReverted,
-	})
-}
-
 // BuildTimetableOverrideNotificationsWithActors 构建覆盖代课教师、原任课教师、本班学生与已绑定家长的
 // 中英双语站内通知，自动按接收人 UserID 去重并跳过操作人本人。
 func BuildTimetableOverrideNotificationsWithActors(
@@ -1139,9 +1120,12 @@ func (s *TimetableService) dispatchTimetableOverrideNotifications(
 	run := func(runCtx context.Context) {
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Default().LogAttrs(runCtx, slog.LevelWarn, "timetable_override_notifications_panic_recovered",
+				observability.RecordRecoveredPanic(
+					runCtx,
+					"timetable_override_notifications",
+					observability.DefaultErrorRecorder(),
+					r,
 					slog.String("override_id", ovCopy.ID),
-					slog.Any("panic", r),
 				)
 			}
 		}()
@@ -1233,8 +1217,12 @@ func (s *TimetableService) dispatchTimetableOverrideNotifications(
 	}
 
 	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	go func() {
+	observability.SafeGo(bgCtx, "timetable_override_notifications", observability.ErrorRecorderFunc(func(recCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := observability.DefaultErrorRecorder(); r != nil {
+			r.RecordBackendError(recCtx, rec)
+		}
+	}), func() {
 		defer cancel()
 		run(bgCtx)
-	}()
+	})
 }

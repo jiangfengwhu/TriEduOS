@@ -1,5 +1,7 @@
 import type {
   ActiveSessionsResponse,
+  OAuthProvidersResponse,
+  UserIdentitiesResponse,
   AgentAuditLogItem,
   AgentContextPayload,
   AgentPendingActionItem,
@@ -74,7 +76,11 @@ import type {
   CreateAgentRunRequest,
   CreateAgentRunResponse,
   CreateAssignmentRequest,
+  CreateCustomTextbookRequest,
+  CreateCustomTextbookResponse,
   CreateDocumentAnnotationRequest,
+  UpdateTextbookChaptersRequest,
+  UpdateTextbookChaptersResponse,
   CreateLeaveRequestInput,
   CreateLessonPlanRequest,
   CreateMistakeRequest,
@@ -158,6 +164,7 @@ import type {
   StudentChapterProgressItem,
   StudentHubResponse,
   StudentPasswordResetTokenResponse,
+  ResetClassStudentPasswordResponse,
   StudentPracticeSession,
   StudentProfile360Response,
   StudentProgressResponse,
@@ -751,10 +758,18 @@ export function fetchCurrentUser(): Promise<AuthSessionResponse> {
 export function fetchOptionalSession(): Promise<{
   authenticated: boolean;
   user: AuthSessionResponse["user"] | null;
+  capabilities?: {
+    demoLoginEnabled?: boolean;
+    sandboxTourEnabled?: boolean;
+  };
 }> {
   return requestJson<{
     authenticated: boolean;
     user: AuthSessionResponse["user"] | null;
+    capabilities?: {
+      demoLoginEnabled?: boolean;
+      sandboxTourEnabled?: boolean;
+    };
   }>("/auth/session");
 }
 
@@ -791,6 +806,7 @@ export function claimStudentAccount(payload: {
   schoolCode?: string;
   displayName: string;
   studentNo: string;
+  claimCode: string;
   password: string;
   email?: string;
   preferredLocale?: Locale;
@@ -802,9 +818,13 @@ export function claimStudentAccount(payload: {
 }
 
 export function loginAccount(payload: {
-  email: string;
+  email?: string;
   phone?: string;
   identifier?: string;
+  studentNo?: string;
+  classCode?: string;
+  joinCode?: string;
+  schoolCode?: string;
   password: string;
 }): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/auth/login", {
@@ -882,6 +902,20 @@ export function issueStudentPasswordResetToken(
   );
 }
 
+export function resetClassStudentPassword(
+  classId: string,
+  studentId: string,
+  payload?: { newPassword?: string },
+): Promise<ResetClassStudentPasswordResponse> {
+  return requestJson<ResetClassStudentPasswordResponse>(
+    `/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}/reset-password`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
 export function resetPasswordApi(payload: {
   token: string;
   newPassword: string;
@@ -922,11 +956,77 @@ export function streamAIChat(
   return streamSSEPost<AIChatResponse>("/ai/chat", { ...payload, stream: true }, options);
 }
 
+export type AIInlinePolishExtendedActionId =
+  | AIInlinePolishRequest["action"]
+  | "draft"
+  | "add_details"
+  | "quiz"
+  | "layered_objectives"
+  | "board_points"
+  | "full_outline"
+  | "lead_in"
+  | "key_difficult_breakthrough"
+  | "summary_board"
+  | "layered_homework";
+
+export type AIInlinePolishExtendedScenarioId =
+  | AIInlinePolishRequest["scenario"]
+  | "parent_message"
+  | "leave_reason";
+
+export type AIInlinePolishPayload = Omit<AIInlinePolishRequest, "action" | "scenario"> & {
+  action: AIInlinePolishExtendedActionId;
+  scenario: AIInlinePolishExtendedScenarioId;
+};
+
+export type AIStructuredDraftScenarioId =
+  | "student_mistake_diagnosis"
+  | "student_textbook_analysis"
+  | "teacher_exam_split"
+  | "teacher_rubric_draft"
+  | "parent_weekly_report";
+
+export interface AIStructuredDraftRequest {
+  scenario: AIStructuredDraftScenarioId;
+  mode?: string;
+  input: string;
+  contextHint?: string;
+  language?: "zh" | "en";
+  locale?: AIChatRequest["locale"];
+  studentId?: string;
+  classId?: string;
+  agentContext?: AIChatRequest["agentContext"];
+  provider?: AIChatRequest["provider"];
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  temperature?: number;
+  maxTokens?: number;
+  allowFallback?: boolean;
+  stream?: boolean;
+}
+
 export function streamAIInlinePolish(
-  payload: AIInlinePolishRequest,
+  payload: AIInlinePolishPayload,
   options?: { signal?: AbortSignal; onDelta?: (delta: string) => void },
 ): Promise<AIChatResponse> {
   return streamSSEPost<AIChatResponse>("/ai/inline-polish", { ...payload, stream: true }, options);
+}
+
+export function sendAIStructuredDraft(
+  payload: AIStructuredDraftRequest,
+): Promise<AIChatResponse> {
+  return requestJson<AIChatResponse>("/ai/structured-draft", {
+    method: "POST",
+    body: JSON.stringify({ ...payload, stream: false }),
+  });
+}
+
+export function streamAIStructuredDraft(
+  payload: AIStructuredDraftRequest,
+  options?: { signal?: AbortSignal; onDelta?: (delta: string) => void },
+): Promise<AIChatResponse> {
+  return streamSSEPost<AIChatResponse>("/ai/structured-draft", { ...payload, stream: true }, options);
 }
 
 export async function testAIConnection(
@@ -1066,6 +1166,65 @@ export function batchGenerateClassParentLinks(
   );
 }
 
+export interface ClassStudentClaimCodeItem {
+  studentId: string;
+  displayName: string;
+  displayNameEn: string;
+  studentNo?: string;
+  accountStatus: string;
+  claimCode: string;
+  expiresAt: string;
+  failedAttempts: number;
+  maxAttempts: number;
+  status: string;
+  reused: boolean;
+}
+
+export interface BatchClassClaimCodesResponse {
+  classId: string;
+  className: string;
+  classNameEn: string;
+  items: ClassStudentClaimCodeItem[];
+  issuedCount: number;
+  reusedCount: number;
+}
+
+export interface RotatedStudentClaimCodeResponse {
+  studentId: string;
+  displayName: string;
+  displayNameEn: string;
+  studentNo?: string;
+  claimCode: string;
+  expiresAt: string;
+  maxAttempts: number;
+  status: string;
+}
+
+export function batchIssueClassClaimCodes(
+  classId: string,
+  options?: { regenerate?: boolean },
+): Promise<BatchClassClaimCodesResponse> {
+  return requestJson<BatchClassClaimCodesResponse>(
+    `/classes/${encodeURIComponent(classId)}/claim-codes/batch`,
+    {
+      method: "POST",
+      body: JSON.stringify({ regenerate: Boolean(options?.regenerate) }),
+    },
+  );
+}
+
+export function rotateStudentClaimCode(
+  classId: string,
+  studentId: string,
+): Promise<RotatedStudentClaimCodeResponse> {
+  return requestJson<RotatedStudentClaimCodeResponse>(
+    `/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}/claim-code/rotate`,
+    {
+      method: "POST",
+    },
+  );
+}
+
 export function joinClassByCode(
   code: string,
 ): Promise<{ class: SchoolClassSummary; enrolled: boolean; alreadyEnrolled: boolean }> {
@@ -1120,6 +1279,7 @@ export function createAnnouncement(payload: {
   bodyEn?: string;
   audience: "all" | "teachers" | "students" | "parents";
   priority: "normal" | "important" | "urgent";
+  allowComments?: boolean;
   attachmentKey?: string | null;
   attachmentName?: string | null;
   attachmentMime?: string | null;
@@ -1625,10 +1785,11 @@ export function releaseAssignmentAnswers(
 
 export function releaseAssignmentGrades(
   assignmentId: string,
+  signal?: AbortSignal,
 ): Promise<ReleaseAssignmentGradesResponse> {
   return requestJson<ReleaseAssignmentGradesResponse>(
     `/assignments/${encodeURIComponent(assignmentId)}/release-grades`,
-    { method: "POST" },
+    { method: "POST", signal },
   );
 }
 
@@ -1749,12 +1910,14 @@ export function listAssignmentSubmissions(
 export function requestAIGradeSuggestion(
   submissionId: string,
   payload: AIRequestProviderConfig,
+  signal?: AbortSignal,
 ): Promise<{ suggestion: AIGradeSuggestion }> {
   return requestJson<{ suggestion: AIGradeSuggestion }>(
     `/submissions/${encodeURIComponent(submissionId)}/ai-grade`,
     {
       method: "POST",
       body: JSON.stringify(payload),
+      signal,
     },
   );
 }
@@ -1764,6 +1927,10 @@ export function gradeSubmission(
   payload: {
     score?: number;
     feedback?: string;
+    voiceFeedbackKey?: string | null;
+    voiceFeedbackMime?: string | null;
+    voiceFeedbackDurationSec?: number | null;
+    clearVoiceFeedback?: boolean;
     rubricScores?: RubricScoreItem[];
     questionScores?: QuestionScoreItem[];
   },
@@ -2558,6 +2725,7 @@ export function fetchTextbooks(
     stage?: K12Stage;
     schoolSystem?: SchoolSystem;
     grade?: number;
+    semester?: string;
     subject?: string;
     publisher?: string;
     q?: string;
@@ -2570,6 +2738,7 @@ export function fetchTextbooks(
   if (params?.stage) qs.set("stage", params.stage);
   if (params?.schoolSystem) qs.set("school_system", params.schoolSystem);
   if (params?.grade) qs.set("grade", String(params.grade));
+  if (params?.semester) qs.set("semester", params.semester);
   if (params?.subject) qs.set("subject", params.subject);
   if (params?.publisher) qs.set("publisher", params.publisher);
   if (params?.q) qs.set("q", params.q);
@@ -2578,6 +2747,39 @@ export function fetchTextbooks(
   return requestJson<{ textbooks: TextbookSummary[]; facets?: TextbookCatalogFacets }>(
     `/textbooks${suffix}`,
     { signal },
+  );
+}
+
+export function createCustomTextbookApi(
+  payload: CreateCustomTextbookRequest,
+): Promise<CreateCustomTextbookResponse> {
+  return requestJson<CreateCustomTextbookResponse>("/textbooks/custom", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateTextbookChaptersApi(
+  textbookId: string,
+  payload: UpdateTextbookChaptersRequest,
+): Promise<UpdateTextbookChaptersResponse> {
+  return requestJson<UpdateTextbookChaptersResponse>(
+    `/textbooks/${encodeURIComponent(textbookId)}/chapters`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteCustomTextbookApi(
+  textbookId: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return requestJson<{ deleted: boolean; id: string }>(
+    `/textbooks/custom/${encodeURIComponent(textbookId)}`,
+    {
+      method: "DELETE",
+    },
   );
 }
 
@@ -2818,12 +3020,14 @@ export function reviewClassLeaveRequestApi(
   classId: string,
   requestId: string,
   payload: ReviewLeaveRequestInput,
+  signal?: AbortSignal,
 ): Promise<ReviewLeaveRequestResponse> {
   return requestJson<ReviewLeaveRequestResponse>(
     `/classes/${encodeURIComponent(classId)}/leave-requests/${encodeURIComponent(requestId)}/review`,
     {
       method: "PATCH",
       body: JSON.stringify(payload),
+      signal,
     },
   );
 }
@@ -2887,6 +3091,15 @@ export function fetchActiveSessionsApi(
   return requestJson<ActiveSessionsResponse>("/auth/sessions", { signal });
 }
 
+export function revokeSessionApi(
+  sessionId: string,
+): Promise<{ ok: boolean; sessionId: string; isCurrent: boolean }> {
+  return requestJson<{ ok: boolean; sessionId: string; isCurrent: boolean }>(
+    `/auth/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export function revokeAllSessionsApi(
   keepCurrent: boolean,
 ): Promise<{ ok: boolean; keepCurrent: boolean }> {
@@ -2894,6 +3107,90 @@ export function revokeAllSessionsApi(
     method: "POST",
     body: JSON.stringify({ keepCurrent }),
   });
+}
+
+export function fetchOAuthProvidersApi(
+  signal?: AbortSignal,
+): Promise<OAuthProvidersResponse> {
+  return requestJson<OAuthProvidersResponse>("/auth/oauth/providers", { signal });
+}
+
+export function buildOAuthStartUrl(provider: string, returnTo = "/"): string {
+  const qs = new URLSearchParams({ mode: "login" });
+  if (returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//")) {
+    qs.set("returnTo", returnTo);
+  }
+  return `${API_BASE}/auth/oauth/${encodeURIComponent(provider)}/start?${qs.toString()}`;
+}
+
+export function fetchUserIdentitiesApi(
+  signal?: AbortSignal,
+): Promise<UserIdentitiesResponse> {
+  return requestJson<UserIdentitiesResponse>("/auth/identities", { signal });
+}
+
+export function startOAuthBindApi(
+  provider: string,
+  returnTo = "/",
+): Promise<{ provider: string; authUrl: string }> {
+  const qs = new URLSearchParams();
+  if (returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//")) {
+    qs.set("returnTo", returnTo);
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ provider: string; authUrl: string }>(
+    `/auth/identities/${encodeURIComponent(provider)}/bind/start${suffix}`,
+    { method: "POST" },
+  );
+}
+
+export function unbindUserIdentityApi(
+  provider: string,
+): Promise<{ ok: boolean; provider: string }> {
+  return requestJson<{ ok: boolean; provider: string }>(
+    `/auth/identities/${encodeURIComponent(provider)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function getOAuthProviderDisplayName(provider?: string | null): string {
+  switch ((provider ?? "").trim().toLowerCase()) {
+    case "google":
+      return "Google";
+    case "microsoft":
+      return "Microsoft";
+    case "wechat":
+      return "微信";
+    case "dingtalk":
+      return "钉钉";
+    default:
+      return provider?.trim() || "第三方账号";
+  }
+}
+
+export function formatOAuthErrorMessage(
+  code?: string | null,
+  provider?: string | null,
+): string {
+  const name = getOAuthProviderDisplayName(provider);
+  switch ((code ?? "").trim().toUpperCase()) {
+    case "OAUTH_ACCOUNT_NOT_LINKED":
+      return `该 ${name} 账号尚未绑定站内账号（或邮箱未通过验证）。请先使用账号密码或学号登录，并在「账号安全与设备」中手动绑定。`;
+    case "OAUTH_STATE_INVALID":
+      return `${name} 登录状态已失效或已被使用，请重新点击免登按钮发起授权。`;
+    case "OAUTH_NONCE_MISMATCH":
+      return `${name} 身份令牌安全校验失败，请重新发起登录。`;
+    case "OAUTH_ACCESS_DENIED":
+      return `您已取消 ${name} 授权登录，可随时重新尝试或使用密码登录。`;
+    case "OAUTH_PROVIDER_DISABLED":
+      return `${name} 免登服务当前未启用，请使用账号密码或学号登录。`;
+    case "OAUTH_IDENTITY_ALREADY_BOUND":
+      return `该 ${name} 账号已绑定到其他站内用户，请先解绑或切换对应账号。`;
+    case "OAUTH_PROVIDER_ALREADY_BOUND":
+      return `当前账号已绑定 ${name}，如需更换请先解绑原账号。`;
+    default:
+      return `${name} 免登回调失败，请重新尝试或改用账号密码登录。`;
+  }
 }
 
 export function fetchNotificationsApi(
@@ -2918,8 +3215,11 @@ export function markNotificationReadApi(
   );
 }
 
-export function markAllNotificationsReadApi(): Promise<{ markedCount: number }> {
-  return requestJson<{ markedCount: number }>("/notifications/read-all", {
+export function markAllNotificationsReadApi(): Promise<{
+  markedReadCount: number;
+  unreadCount: number;
+}> {
+  return requestJson<{ markedReadCount: number; unreadCount: number }>("/notifications/read-all", {
     method: "POST",
   });
 }
@@ -3129,8 +3429,13 @@ export function archiveAgentSessionApi(
 export function createAgentRunApi(
   payload: CreateAgentRunRequest,
 ): Promise<CreateAgentRunResponse> {
+  const headers: Record<string, string> = {};
+  if (payload.apiKey && payload.apiKey.trim()) {
+    headers["X-AI-BYOK"] = "1";
+  }
   return requestJson<CreateAgentRunResponse>("/agent/runs", {
     method: "POST",
+    headers,
     body: JSON.stringify(payload),
   });
 }

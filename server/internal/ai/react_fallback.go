@@ -152,10 +152,15 @@ func BuildReactPromptMessages(messages []Message, tools []ToolDefinition, toolCh
 		if msg.Role == "assistant" {
 			role = "assistant"
 		}
+		var imgURLs []string
+		if len(msg.ImageDataURLs) > 0 {
+			imgURLs = append([]string(nil), msg.ImageDataURLs...)
+		}
 		converted = append(converted, Message{
-			Role:         role,
-			Content:      msg.Content,
-			ImageDataURL: msg.ImageDataURL,
+			Role:          role,
+			Content:       msg.Content,
+			ImageDataURL:  msg.ImageDataURL,
+			ImageDataURLs: imgURLs,
 		})
 	}
 
@@ -288,6 +293,14 @@ func extractContextIDs(messages []Message, agentCtx *AgentContextPayload) (class
 	if agentCtx != nil {
 		classID = strings.TrimSpace(agentCtx.ClassID)
 		studentID = strings.TrimSpace(agentCtx.StudentID)
+		if studentID == "" {
+			for _, ent := range agentCtx.Entities {
+				if strings.EqualFold(strings.TrimSpace(ent.Type), "student") && strings.TrimSpace(ent.ID) != "" {
+					studentID = strings.TrimSpace(ent.ID)
+					break
+				}
+			}
+		}
 	}
 	if classID != "" && studentID != "" {
 		return classID, studentID
@@ -308,6 +321,122 @@ func extractContextIDs(messages []Message, agentCtx *AgentContextPayload) (class
 		}
 	}
 	return classID, studentID
+}
+
+type parentIntentKeyword struct {
+	term   string
+	weight int
+}
+
+type parentIntentRoute struct {
+	toolName string
+	keywords []parentIntentKeyword
+}
+
+// parentIntentRoutes maps high-frequency parent colloquial prompts and official quick prompts
+// to parent-scoped tools. Read-only tools are ordered ahead of write tools so ties never favor
+// a write action; write tools (e.g. send_home_school_message) still strictly go through HITL
+// confirmation in the agent registry/runner.
+var parentIntentRoutes = []parentIntentRoute{
+	{
+		toolName: "get_child_companion_overview",
+		keywords: []parentIntentKeyword{
+			{term: "动态", weight: 2},
+			{term: "开场白", weight: 2},
+			{term: "错题", weight: 2},
+			{term: "复盘", weight: 2},
+			{term: "焦虑", weight: 2},
+			{term: "测验", weight: 2},
+			{term: "周报", weight: 2},
+			{term: "伴学", weight: 2},
+			{term: "薄弱", weight: 2},
+			{term: "概览", weight: 2},
+			{term: "学情", weight: 2},
+			{term: "作业", weight: 2},
+			{term: "考勤", weight: 2},
+			{term: "卡点", weight: 2},
+			{term: "学习", weight: 1},
+			{term: "话题", weight: 1},
+			{term: "复习", weight: 1},
+			{term: "成绩", weight: 1},
+			{term: "状态", weight: 1},
+			{term: "近期", weight: 1},
+			{term: "本周", weight: 1},
+			{term: "今晚", weight: 1},
+		},
+	},
+	{
+		toolName: "get_child_behavior_praise",
+		keywords: []parentIntentKeyword{
+			{term: "表扬", weight: 2},
+			{term: "闪光点", weight: 2},
+			{term: "小红花", weight: 2},
+			{term: "夸奖", weight: 2},
+			{term: "奖励", weight: 2},
+			{term: "积分", weight: 2},
+			{term: "课堂表现", weight: 2},
+			{term: "亮点", weight: 2},
+			{term: "待改进", weight: 2},
+			{term: "鼓励", weight: 1},
+			{term: "正向", weight: 1},
+			{term: "点赞", weight: 1},
+			{term: "课堂", weight: 1},
+		},
+	},
+	{
+		toolName: "send_home_school_message",
+		keywords: []parentIntentKeyword{
+			{term: "起草", weight: 2},
+			{term: "留言", weight: 2},
+			{term: "私信", weight: 2},
+			{term: "沟通", weight: 2},
+			{term: "发消息", weight: 2},
+			{term: "发信", weight: 2},
+			{term: "联系老师", weight: 2},
+			{term: "联系班主任", weight: 2},
+			{term: "老师", weight: 1},
+			{term: "班主任", weight: 1},
+			{term: "任课", weight: 1},
+		},
+	},
+}
+
+func findToolByName(tools []ToolDefinition, name string) *ToolDefinition {
+	for i := range tools {
+		if tools[i].Name == name {
+			return &tools[i]
+		}
+	}
+	return nil
+}
+
+func isParentRole(agentCtx *AgentContextPayload) bool {
+	return agentCtx != nil && strings.EqualFold(strings.TrimSpace(agentCtx.Role), "parent")
+}
+
+func matchParentIntentRoute(lowerPrompt string, tools []ToolDefinition) (*ToolDefinition, int) {
+	if lowerPrompt == "" || len(tools) == 0 {
+		return nil, 0
+	}
+	var bestTool *ToolDefinition
+	bestScore := 0
+	for _, route := range parentIntentRoutes {
+		candidate := findToolByName(tools, route.toolName)
+		if candidate == nil {
+			continue
+		}
+		score := 0
+		for _, kw := range route.keywords {
+			if strings.Contains(lowerPrompt, kw.term) {
+				score += kw.weight
+			}
+		}
+		if score > bestScore {
+			bestScore = score
+			bestTool = candidate
+		}
+	}
+	return bestTool, bestScore
 }
 
 // BuildMockReactPlanWithContext provides a deterministic ReAct planner for MockAIProvider so local dev
@@ -363,6 +492,8 @@ func BuildMockReactPlanWithContext(
 		}
 	}
 
+	ctxClassID, ctxStudentID := extractContextIDs(messages, agentCtx)
+
 	var selectedTool *ToolDefinition
 	if tcMap, ok := toolChoice.(map[string]any); ok {
 		if tcType, _ := tcMap["type"].(string); tcType == "function" {
@@ -417,6 +548,19 @@ func BuildMockReactPlanWithContext(
 			}
 			if bestScore < 2 {
 				selectedTool = nil
+				bestScore = 0
+			}
+
+			// For parent role, apply colloquial & official quick-prompt routing, and fall back
+			// to read-only get_child_companion_overview when a bound child context is present.
+			if isParentRole(agentCtx) && lowerPrompt != "" {
+				parentTool, parentScore := matchParentIntentRoute(lowerPrompt, tools)
+				if parentTool != nil && (selectedTool == nil || parentScore > bestScore) {
+					selectedTool = parentTool
+				}
+				if selectedTool == nil && ctxStudentID != "" {
+					selectedTool = findToolByName(tools, "get_child_companion_overview")
+				}
 			}
 		}
 	}
@@ -431,8 +575,6 @@ func BuildMockReactPlanWithContext(
 			FinishReason: "stop",
 		}
 	}
-
-	ctxClassID, ctxStudentID := extractContextIDs(messages, agentCtx)
 
 	args := map[string]any{}
 	requiredSet := make(map[string]bool, len(selectedTool.Parameters.Required))

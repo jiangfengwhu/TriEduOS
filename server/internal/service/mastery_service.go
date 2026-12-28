@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"sort"
 	"strconv"
@@ -230,13 +231,17 @@ func matchKnowledgeNodeCandidateWithName(candidates []knowledgeNodeCandidate, kn
 
 // MasteryUpdateResult holds the updated BKT mastery state after recording an observation.
 type MasteryUpdateResult struct {
-	NodeID       string  `json:"nodeId"`
-	NodeName     string  `json:"nodeName,omitempty"`
-	PKnowBefore  float64 `json:"pKnowBefore,omitempty"`
-	PKnow        float64 `json:"pKnow"`
-	MasteryBand  string  `json:"masteryBand"`
-	Attempts     int     `json:"attempts"`
-	CorrectCount int     `json:"correctCount"`
+	NodeID         string  `json:"nodeId"`
+	NodeName       string  `json:"nodeName,omitempty"`
+	PKnowBefore    float64 `json:"pKnowBefore,omitempty"`
+	PKnow          float64 `json:"pKnow"`
+	MasteryBand    string  `json:"masteryBand"`
+	Attempts       int     `json:"attempts"`
+	CorrectCount   int     `json:"correctCount"`
+	AttemptsBefore int     `json:"-"`
+	CorrectBefore  int     `json:"-"`
+	DedupKey       string  `json:"-"`
+	Deduplicated   bool    `json:"-"`
 }
 
 // NormalizeKnowledgePointName normalizes a knowledge point label for fallback matching.
@@ -457,7 +462,7 @@ func resolveKnowledgeNodeWithContext(ctx context.Context, pool *pgxpool.Pool, lo
 		// 4) Idempotent chapter-level auto-create from textbook_chapters + textbooks metadata
 		var (
 			tbID, subjCode, subjZh, subjEn, stage, chTitleZh, chTitleEn, chObjectives, tbTitleZh string
-			gradeLevel                                                                            int
+			gradeLevel                                                                           int
 		)
 		metaErr := pool.QueryRow(
 			ctx,
@@ -784,7 +789,7 @@ func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups
 				for metaRows.Next() {
 					var (
 						chID, tbID, subjCode, subjZh, subjEn, stage, chTitleZh, chTitleEn, chObjectives, tbTitleZh string
-						gradeLevel                                                                                  int
+						gradeLevel                                                                                 int
 					)
 					if metaRows.Scan(&chID, &tbID, &subjCode, &subjZh, &subjEn, &stage, &gradeLevel, &chTitleZh, &chTitleEn, &chObjectives, &tbTitleZh) != nil || tbID == "" {
 						continue
@@ -826,9 +831,7 @@ func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups
 						insIDs, insSubjCodes, insSubjZhs, insSubjEns, insNameZhs, insNameEns,
 						insStages, insGrades, insTbIDs, insChIDs, insDescs,
 					); insErr == nil {
-						for chID, r := range createdByCh {
-							byChapter[chID] = r
-						}
+						maps.Copy(byChapter, createdByCh)
 					}
 				}
 			}
@@ -952,13 +955,17 @@ func RecordKnowledgeObservation(ctx context.Context, pool *pgxpool.Pool, in Know
 					return nil
 				}
 				result = &MasteryUpdateResult{
-					NodeID:       nodeID,
-					NodeName:     nodeName,
-					PKnowBefore:  existing.PKnow,
-					PKnow:        existing.PKnow,
-					MasteryBand:  ClassifyMasteryBand(existing.PKnow),
-					Attempts:     existing.Attempts,
-					CorrectCount: existing.CorrectCount,
+					NodeID:         nodeID,
+					NodeName:       nodeName,
+					PKnowBefore:    existing.PKnow,
+					PKnow:          existing.PKnow,
+					MasteryBand:    ClassifyMasteryBand(existing.PKnow),
+					Attempts:       existing.Attempts,
+					CorrectCount:   existing.CorrectCount,
+					AttemptsBefore: existing.Attempts,
+					CorrectBefore:  existing.CorrectCount,
+					DedupKey:       dedupKey,
+					Deduplicated:   true,
 				}
 				return nil
 			}
@@ -974,6 +981,8 @@ func RecordKnowledgeObservation(ctx context.Context, pool *pgxpool.Pool, in Know
 			).Scan(&state.PKnow, &state.PInit, &state.PTransit, &state.PGuess, &state.PSlip, &state.Attempts, &state.CorrectCount)
 
 			pKnowBefore := state.PKnow
+			attemptsBefore := state.Attempts
+			correctBefore := state.CorrectCount
 			next := UpdateBKTMastery(state, in.IsCorrect)
 			now := time.Now().UTC()
 			if _, err := tx.Exec(
@@ -995,13 +1004,17 @@ func RecordKnowledgeObservation(ctx context.Context, pool *pgxpool.Pool, in Know
 				return err
 			}
 			result = &MasteryUpdateResult{
-				NodeID:       nodeID,
-				NodeName:     nodeName,
-				PKnowBefore:  pKnowBefore,
-				PKnow:        next.PKnow,
-				MasteryBand:  ClassifyMasteryBand(next.PKnow),
-				Attempts:     next.Attempts,
-				CorrectCount: next.CorrectCount,
+				NodeID:         nodeID,
+				NodeName:       nodeName,
+				PKnowBefore:    pKnowBefore,
+				PKnow:          next.PKnow,
+				MasteryBand:    ClassifyMasteryBand(next.PKnow),
+				Attempts:       next.Attempts,
+				CorrectCount:   next.CorrectCount,
+				AttemptsBefore: attemptsBefore,
+				CorrectBefore:  correctBefore,
+				DedupKey:       dedupKey,
+				Deduplicated:   false,
 			}
 			return nil
 		}); err != nil {
@@ -1197,10 +1210,7 @@ func recordKnowledgeObservationsBatchWithChunkSize(ctx context.Context, pool *pg
 	}
 
 	for start := 0; start < len(prepared); start += chunkSize {
-		end := start + chunkSize
-		if end > len(prepared) {
-			end = len(prepared)
-		}
+		end := min(start+chunkSize, len(prepared))
 		chunk := prepared[start:end]
 		if err := recordKnowledgeObservationsChunk(ctx, pool, chunk, results); err != nil {
 			return nil, err

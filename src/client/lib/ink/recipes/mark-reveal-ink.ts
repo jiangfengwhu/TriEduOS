@@ -1,12 +1,7 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { Ink } from '@client/lib/ink/builder'
-import { paint } from '@client/lib/ink/paint'
-import { hashSeed } from '@client/lib/ink/rng'
-import type { Line, PenName, PenSpec, Pt, StrokeOpts } from '@client/lib/ink/types'
+import type { Ink } from '@/lib/ink/builder'
+import { paint } from '@/lib/ink/paint'
+import { hashSeed } from '@/lib/ink/rng'
+import type { Line, PenName, PenSpec, Pt, StrokeOpts } from '@/lib/ink/types'
 
 export interface MarkRevealOpts {
   id: string

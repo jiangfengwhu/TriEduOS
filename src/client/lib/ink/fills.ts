@@ -1,15 +1,10 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { Line, Material, PenName, PenSpec, Pt, StrokeOpts } from '@client/lib/ink/types'
-import type { Ink } from '@client/lib/ink/builder'
-import type { PaintKey } from '@client/lib/ink/paint'
-import { clamp, type Rng } from '@client/lib/ink/rng'
-import { noise1 } from '@client/lib/ink/noise'
-import { TAU, area, bboxOf, centroid, densifyClosed, offsetPoly, scanSpans, seg, wobblePoly, xform } from '@client/lib/ink/geom'
-import { pen as resolvePen } from '@client/lib/ink/pens'
+import type { Line, Material, PenName, PenSpec, Pt, StrokeOpts } from '@/lib/ink/types'
+import type { Ink } from '@/lib/ink/builder'
+import type { PaintKey } from '@/lib/ink/paint'
+import { clamp, type Rng } from '@/lib/ink/rng'
+import { noise1 } from '@/lib/ink/noise'
+import { TAU, area, bboxOf, centroid, densifyClosed, offsetPoly, scanSpans, seg, wobblePoly, xform } from '@/lib/ink/geom'
+import { pen as resolvePen } from '@/lib/ink/pens'
 
 export function misreg(poly: Pt[], rng: Rng, amt = 3, o: { bias?: number; tilt?: number; grow?: number } = {}): Pt[] {
   const ang = (o.bias ?? 0.75) + rng.gauss(0, 0.5)

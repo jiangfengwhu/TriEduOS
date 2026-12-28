@@ -1,1640 +1,1022 @@
-import { AlertTriangle, CheckCircle2, Wifi, WifiOff, X } from "lucide-react";
-import { MotionConfig } from "motion/react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { toast } from "sonner";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  BookMarked,
+  BookOpen,
+  CalendarDays,
+  ClipboardCheck,
+  FileSpreadsheet,
+  HeartHandshake,
+  LayoutGrid,
+  Mail,
+  MessageSquare,
+  NotebookPen,
+  ShieldAlert,
+  Sparkles,
+  Users,
+} from "lucide-react";
 import type {
-  AIProvidersResponse,
   AuthUser,
-  ClientAISettings,
   NotificationItem,
   SavedAccountItem,
   WorkspaceDashboardResponse,
   WorkspaceRole,
-} from "../shared/types";
-import { ConfirmProvider, useConfirm } from "./components/ui/ConfirmDialog";
-import { ErrorBoundary } from "./components/ui/ErrorBoundary";
-import { InlineErrorAlert } from "./components/ui/InlineErrorAlert";
-import { ContentFadeIn, WorkspaceSkeleton } from "./components/ui/Skeleton";
-import { SonnerToaster } from "./components/ui/SonnerToaster";
-import { SandboxProvider } from "./context/SandboxContext";
-import { useNetworkStatus } from "./hooks/useNetworkStatus";
-import { I18nProvider, useI18n } from "./i18n/context";
+} from "@shared/types";
 import {
-  createDefaultAISettings,
-  loadClientAISettings,
-  saveClientAISettings,
-} from "./lib/ai-settings";
-import {
-  broadcastAccountSyncEvent,
-  subscribeAccountSync,
-} from "./lib/account-sync";
-import {
-  clearSensitiveClientStorage,
-  clearSensitiveClientStorageForUser,
-} from "./lib/logout-cleanup";
-import { cancelPendingChatDraftWrites } from "./lib/chat-draft-storage";
-import { clearAllStoredTeacherClassIds } from "./components/teacher/useSelectedClassId";
-import {
-  ApiError,
-  fetchAIProviders,
   fetchBadgeSummary,
   fetchOptionalSession,
   fetchSavedAccounts,
   fetchWorkspace,
-  loginDemoAccount,
+  getOAuthProviderDisplayName,
   logoutAccount,
   logoutAllAccounts,
   removeSavedAccount,
   setUnauthorizedHandler,
   startSandboxTour,
   switchSavedAccount,
-} from "./lib/api";
+  type GlobalSearchItem,
+} from "@/api";
 import {
-  getLocalizedErrorInfo,
-  OPEN_AI_SETTINGS_EVENT,
-  type AISettingsModalTab,
-  type LocalizedErrorInfo,
-} from "./lib/errors";
-import { setErrorReporterContext } from "./lib/errorReporter";
-import { setActiveFeatureFlagUserId } from "./lib/featureFlags";
+  broadcastAccountSyncEvent,
+  clearSensitiveClientStorage,
+  clearSensitiveClientStorageForUser,
+  I18nProvider,
+  SandboxProvider,
+  setActiveFeatureFlagUserId,
+  subscribeAccountSync,
+  ThemeProvider,
+  useI18n,
+  useTheme,
+} from "@/core";
+import { InkProvider } from "@/lib/ink/react";
+import { setErrorReporterContext } from "@/lib/errorReporter";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { Desk } from "@/components/ui/desk";
+import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Toaster, toast } from "@/components/ui/sonner";
+import type { ShellCommandGroup, ShellNavItem } from "@/features/shell/types";
+import { parseWorkspaceUrl } from "@/lib/url-routing";
 import {
-  clearInFlightRequests,
-  isMessagingTabActiveForRole,
-  mergeChildUnreadCounts,
-  runInFlightDedup,
-  shouldSkipDuplicateChildWorkspaceFetch,
-  subscribeWindowResume,
-} from "./lib/polling";
-import {
-  resolveNotificationNavigation,
-  type NotificationNavigationTarget,
-} from "./lib/notification-router";
-import {
-  clearPendingCodeFromBrowser,
-  PENDING_JOIN_CODE_KEY,
-  PENDING_LINK_CODE_KEY,
-  readPendingLinkCodeFromStorage,
-} from "./lib/invite-codes";
-import type { GlobalSearchItem } from "./lib/search-api";
-import {
-  normalizeTabForRole,
-  readCurrentWorkspaceUrl,
-  syncWorkspaceUrl,
-} from "./lib/url-routing";
-import { isAbortError } from "./lib/useAsyncResource";
-import {
-  clearWorkspacePrefetch,
-  invalidateParentChildHubPrefetch,
-  invalidateStudentHubPrefetch,
-  prefetchParentChildHub,
-  prefetchStudentHub,
-} from "./lib/workspace-prefetch";
-import { InkProvider } from "./lib/ink";
-import { ThemeProvider, useTheme } from "./theme/context";
+  AGENT_WORKSPACE_ACTION_EVENT,
+  type AgentWorkspaceActionEventDetail,
+} from "@/features/agent/GlobalAssistantContext";
 
-export interface BadgeSummaryPollCallbacks {
-  setUnreadNotificationCount: (count: number) => void;
-  setUnreadAttendanceCount: (count: number) => void;
-  setUnreadMessageCount: (count: number) => void;
-  setUnreadByChild: (next: Record<string, number>) => void;
-}
-
-export function buildBadgeSummaryDedupKey(
-  targetRole: WorkspaceRole,
-  skipMessages: boolean,
-): string {
-  return `badge-summary:${targetRole}:${skipMessages ? "no-msg" : "all"}`;
-}
-
-export async function runBadgeSummarySync(params: {
-  targetRole: WorkspaceRole;
-  skipMessages: boolean;
-  signal: AbortSignal;
-  isCurrent: () => boolean;
-  fetcher?: typeof fetchBadgeSummary;
-  callbacks: BadgeSummaryPollCallbacks;
-}): Promise<void> {
-  const { targetRole, skipMessages, signal, isCurrent, callbacks } = params;
-  const fetcher = params.fetcher ?? fetchBadgeSummary;
-  const dedupKey = buildBadgeSummaryDedupKey(targetRole, skipMessages);
-
-  const res = await runInFlightDedup(dedupKey, () => fetcher({ skipMessages }, signal));
-  if (signal.aborted || !isCurrent()) return;
-
-  callbacks.setUnreadNotificationCount(res.unreadNotifications ?? 0);
-
-  if (targetRole === "parent") {
-    callbacks.setUnreadAttendanceCount(res.unreadAnnouncements ?? 0);
-    if (!skipMessages) {
-      callbacks.setUnreadMessageCount(res.unreadMessages ?? 0);
-      callbacks.setUnreadByChild(res.unreadByChild ?? {});
-    }
-  } else if (targetRole === "teacher") {
-    callbacks.setUnreadAttendanceCount(0);
-    if (!skipMessages) {
-      callbacks.setUnreadMessageCount(res.unreadMessages ?? 0);
-    }
-  } else {
-    callbacks.setUnreadMessageCount(0);
-    callbacks.setUnreadAttendanceCount(0);
-    callbacks.setUnreadByChild({});
-  }
-}
-
-export function startBadgeSummaryPolling(params: {
-  role: WorkspaceRole;
-  skipMessages: boolean;
-  refresh: (
-    targetRole: WorkspaceRole,
-    options?: { skipMessages?: boolean },
-  ) => Promise<void> | void;
-  abortCurrent: () => void;
-  intervalMs?: number;
-  resumeDebounceMs?: number;
-}): () => void {
-  const {
-    role,
-    skipMessages,
-    refresh,
-    abortCurrent,
-    intervalMs = 30000,
-    resumeDebounceMs = 1500,
-  } = params;
-  const pollOptions = { skipMessages };
-  void refresh(role, pollOptions);
-
-  const intervalId = window.setInterval(() => {
-    if (document.hidden) return;
-    void refresh(role, pollOptions);
-  }, intervalMs);
-
-  const unsubscribeResume = subscribeWindowResume(() => {
-    void refresh(role, pollOptions);
-  }, resumeDebounceMs);
-
-  return () => {
-    abortCurrent();
-    clearInFlightRequests("badge-summary:");
-    window.clearInterval(intervalId);
-    unsubscribeResume();
-  };
-}
-
-const LazyAuthScreen = lazy(() =>
-  import("./components/AuthScreen").then((m) => ({ default: m.AuthScreen })),
+const AppShell = lazy(() =>
+  import("@/features/shell/AppShell").then((m) => ({ default: m.AppShell })),
+);
+const AuthScreen = lazy(() =>
+  import("@/features/auth/AuthScreen").then((m) => ({ default: m.AuthScreen })),
+);
+const TeacherWorkbench = lazy(() =>
+  import("@/features/workspaces/TeacherWorkbench").then((m) => ({ default: m.TeacherWorkbench })),
+);
+const StudentWorkbench = lazy(() =>
+  import("@/features/workspaces/StudentWorkbench").then((m) => ({ default: m.StudentWorkbench })),
+);
+const ParentWorkbench = lazy(() =>
+  import("@/features/workspaces/ParentWorkbench").then((m) => ({ default: m.ParentWorkbench })),
 );
 
-export const loadGlobalAgentProviderChunk = () =>
-  import("./agent/GlobalAgentProvider").then((m) => ({ default: m.GlobalAgentProvider }));
-export const loadAppShellChunk = () =>
-  import("./components/AppShell").then((m) => ({ default: m.AppShell }));
-export const loadParentWorkbenchShellChunk = () =>
-  import("./components/parent/ParentWorkbenchShell").then((m) => ({
-    default: m.ParentWorkbenchShell,
-  }));
-
-export function preloadAuthenticatedShellChunks(): Promise<unknown> {
-  return Promise.all([loadGlobalAgentProviderChunk(), loadAppShellChunk()]);
+function ShellFallback() {
+  return (
+    <Desk as="main" seed="shell-boot-desk" className="flex min-h-svh items-center justify-center p-6">
+      <Paper stock="paper" seed="shell-boot-paper" className="w-full max-w-md space-y-4 p-6">
+        <Skeleton className="h-7 w-48" />
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-3/4" />
+      </Paper>
+    </Desk>
+  );
 }
 
-const LazyGlobalAgentProvider = lazy(loadGlobalAgentProviderChunk);
-const LazyAppShell = lazy(loadAppShellChunk);
-const LazyParentWorkbenchShell = lazy(loadParentWorkbenchShellChunk);
-
-export const loadTeacherWorkspaceChunk = () =>
-  import("./views/TeacherWorkspace").then((m) => ({ default: m.TeacherWorkspace }));
-export const loadStudentWorkspaceChunk = () =>
-  import("./views/StudentWorkspace").then((m) => ({ default: m.StudentWorkspace }));
-export const loadParentWorkspaceChunk = () =>
-  import("./views/ParentWorkspace").then((m) => ({ default: m.ParentWorkspace }));
-
-export function preloadWorkspaceChunk(role: WorkspaceRole): Promise<unknown> {
-  if (role === "student") return loadStudentWorkspaceChunk();
-  if (role === "parent") return loadParentWorkspaceChunk();
-  return loadTeacherWorkspaceChunk();
+function WorkbenchFallback() {
+  return (
+    <Paper stock="paper" seed="workbench-loading" className="w-full space-y-4 p-6">
+      <Skeleton className="h-7 w-48" />
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-3/4" />
+    </Paper>
+  );
 }
-
-const LazyTeacherWorkspace = lazy(loadTeacherWorkspaceChunk);
-const LazyStudentWorkspace = lazy(loadStudentWorkspaceChunk);
-const LazyParentWorkspace = lazy(loadParentWorkspaceChunk);
-const LazyAIProviderModal = lazy(() =>
-  import("./components/AIProviderModal").then((m) => ({ default: m.AIProviderModal })),
-);
-const LazyChangePasswordModal = lazy(() =>
-  import("./components/ChangePasswordModal").then((m) => ({ default: m.ChangePasswordModal })),
-);
-const LazyReAuthModal = lazy(() =>
-  import("./components/ReAuthModal").then((m) => ({ default: m.ReAuthModal })),
-);
-const LazyAddAccountModal = lazy(() =>
-  import("./components/AddAccountModal").then((m) => ({ default: m.AddAccountModal })),
-);
-const LazyParentLinkChildCard = lazy(() =>
-  import("./components/parent/ParentLinkChildCard").then((m) => ({
-    default: m.ParentLinkChildCard,
-  })),
-);
 
 function toWorkspaceRole(role: AuthUser["role"]): WorkspaceRole {
   if (role === "student" || role === "parent") return role;
   return "teacher";
 }
 
-function TriEduOSAppInner() {
-  const { locale, t, pick } = useI18n();
-  const confirm = useConfirm();
-  const tRef = useRef(t);
-  tRef.current = t;
-  const pickRef = useRef(pick);
-  pickRef.current = pick;
+export function buildNavItems(
+  role: WorkspaceRole,
+  unreadMessages: number,
+  userRole?: AuthUser["role"],
+): ShellNavItem[] {
+  if (role === "student") {
+    return [
+      { id: "overview", label: "学习书桌", icon: <LayoutGrid className="size-4" /> },
+      { id: "assignments", label: "活页作业", icon: <NotebookPen className="size-4" /> },
+      { id: "mistakes", label: "错题与学情", icon: <BookMarked className="size-4" /> },
+      { id: "tutor", label: "苏格拉底助教", icon: <Sparkles className="size-4" /> },
+      { id: "textbooks", label: "教材阅读台", icon: <BookOpen className="size-4" /> },
+      { id: "schedule", label: "课表与公告", icon: <CalendarDays className="size-4" /> },
+    ];
+  }
+  if (role === "parent") {
+    return [
+      { id: "overview", label: "伴学手账", icon: <HeartHandshake className="size-4" /> },
+      { id: "weekly-report", label: "成长周报", icon: <FileSpreadsheet className="size-4" /> },
+      { id: "timetable", label: "课表与通知", icon: <CalendarDays className="size-4" /> },
+      {
+        id: "messages",
+        label: "家校信箱",
+        icon: <Mail className="size-4" />,
+        badge: unreadMessages > 0 ? unreadMessages : undefined,
+      },
+    ];
+  }
+  const teacherItems: ShellNavItem[] = [
+    { id: "overview", label: "教学书桌", icon: <LayoutGrid className="size-4" /> },
+    { id: "classes", label: "班级花名册", icon: <Users className="size-4" /> },
+    { id: "lesson-prep", label: "活页备课", icon: <NotebookPen className="size-4" /> },
+    {
+      id: "assignments",
+      label: "作业与成绩",
+      icon: <ClipboardCheck className="size-4" />,
+      matchTabs: ["assignments", "gradebook"],
+    },
+    { id: "timetable", label: "课表与考勤", icon: <CalendarDays className="size-4" /> },
+    {
+      id: "messages",
+      label: "家校书信",
+      icon: <MessageSquare className="size-4" />,
+      badge: unreadMessages > 0 ? unreadMessages : undefined,
+    },
+  ];
+  if (userRole === "admin") {
+    teacherItems.push({
+      id: "system",
+      label: "校级运维与AI治理",
+      icon: <ShieldAlert className="size-4" />,
+      group: "admin",
+    });
+  }
+  return teacherItems;
+}
 
-  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+export interface LegacyTeacherTabResolution {
+  tab: string;
+  openToolkitSheet?: boolean;
+  notice?: string;
+}
+
+/**
+ * 兼容旧书签与深链接（toolkit / system / grading）：
+ * - toolkit 平滑回退至当前页或教学书桌，并自动打开全局课堂工具抽屉；
+ * - 非管理员访问 system 时平滑回退至教学书桌并提示个人 AI 与模块内回收站入口；
+ * - 管理员访问 system 正常放行至独立管理员运维台。
+ */
+export function resolveTeacherTabWithFallback(
+  rawTab: string,
+  userRole: AuthUser["role"] | undefined,
+  fallbackTab = "overview",
+): LegacyTeacherTabResolution {
+  const trimmed = rawTab.trim();
+  if (!trimmed) return { tab: "overview" };
+  if (trimmed === "grading") return { tab: "assignments" };
+  if (trimmed === "toolkit") {
+    const safeFallback =
+      fallbackTab && fallbackTab !== "toolkit" && fallbackTab !== "system"
+        ? fallbackTab
+        : "overview";
+    return {
+      tab: safeFallback,
+      openToolkitSheet: true,
+      notice: "课堂工具箱已升级为顶部常驻抽屉，已为您自动打开。",
+    };
+  }
+  if (trimmed === "system" && userRole !== "admin") {
+    return {
+      tab: "overview",
+      notice: "个人 AI 设置请点击顶栏「个人 AI」，回收站已收纳至教案、作业与家校书信模块内。",
+    };
+  }
+  return { tab: trimmed };
+}
+
+function AppContent() {
+  const { density } = useTheme();
+  const { locale } = useI18n();
+  const [booting, setBooting] = useState(true);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [demoLoginEnabled, setDemoLoginEnabled] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [savedAccounts, setSavedAccounts] = useState<SavedAccountItem[]>([]);
-  const [switchingUserId, setSwitchingUserId] = useState<string | null>(null);
-  const [addAccountOpen, setAddAccountOpen] = useState<boolean>(false);
-  const [reauthTargetAccount, setReauthTargetAccount] = useState<SavedAccountItem | null>(null);
-  const [authChecking, setAuthChecking] = useState<boolean>(true);
-  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
-  const [reauthRequired, setReauthRequired] = useState<boolean>(false);
-  const [sessionRestoredNotice, setSessionRestoredNotice] = useState<boolean>(false);
-  const { isOnline, justReconnected } = useNetworkStatus();
-  const initialUrlStateRef = useRef(readCurrentWorkspaceUrl());
-  const [activeTab, setActiveTab] = useState<string>(
-    () => initialUrlStateRef.current.tab || "overview",
-  );
-  const [selectedChildId, setSelectedChildId] = useState<string | undefined>(
-    () => initialUrlStateRef.current.childId,
-  );
-  const [parentDrawerAction, setParentDrawerAction] = useState<{
-    type: "bind" | "manage";
-    seq: number;
+  const [workspace, setWorkspace] = useState<WorkspaceDashboardResponse | null>(null);
+  const [loadingWorkspace, setLoadingWorkspace] = useState(false);
+  const [activeTab, setActiveTab] = useState("overview");
+  const [toolkitTriggerNonce, setToolkitTriggerNonce] = useState(0);
+  const [unreadMessages, setUnreadMessages] = useState(0);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [notificationSyncNonce, setNotificationSyncNonce] = useState(0);
+  const [teacherCommandGroups, setTeacherCommandGroups] = useState<ShellCommandGroup[]>([]);
+  const [notificationFocus, setNotificationFocus] = useState<{
+    targetEntityId: string | null;
+    category?: string | null;
+    nonce: number;
   } | null>(null);
-  const [activeEntityContext, setActiveEntityContext] = useState<{
-    entityType?: string;
-    entityId?: string;
-    classId?: string;
-    label?: string;
-  } | null>(() => {
-    const init = initialUrlStateRef.current;
-    if (init.entityId || init.classId) {
-      return {
-        entityType: init.entityType,
-        entityId: init.entityId,
-        classId: init.classId,
-      };
-    }
-    return null;
-  });
-  const skipNextUrlPushRef = useRef<boolean>(true);
-  const [dashboard, setDashboard] = useState<WorkspaceDashboardResponse | null>(null);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<LocalizedErrorInfo | null>(null);
+  const [parentFocusedChild, setParentFocusedChild] = useState<{
+    studentId: string;
+    nonce: number;
+  } | null>(null);
+  const mountedRef = useRef(true);
+  const activeUserIdRef = useRef<string | null>(null);
 
-  const [providersData, setProvidersData] = useState<AIProvidersResponse | null>(null);
-  const [aiSettings, setAISettings] = useState<ClientAISettings>(() => createDefaultAISettings());
-  const [aiModalOpen, setAIModalOpen] = useState(false);
-  const [aiModalInitialTab, setAIModalInitialTab] = useState<AISettingsModalTab>("school");
-  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const role: WorkspaceRole = user ? toWorkspaceRole(user.role) : "teacher";
+  const isSandbox = Boolean(user?.isSandbox);
 
-  const handleOpenAIModal = useCallback((tab: AISettingsModalTab = "school") => {
-    setAIModalInitialTab(tab);
-    setAIModalOpen(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const onOpenAISettings = (event: Event) => {
-      const customEvent = event as CustomEvent<{ tab?: AISettingsModalTab }>;
-      const requestedTab = customEvent.detail?.tab === "personal" ? "personal" : "school";
-      handleOpenAIModal(requestedTab);
-    };
-    window.addEventListener(OPEN_AI_SETTINGS_EVENT, onOpenAISettings);
-    return () => window.removeEventListener(OPEN_AI_SETTINGS_EVENT, onOpenAISettings);
-  }, [handleOpenAIModal]);
-  const [unreadMessageCount, setUnreadMessageCount] = useState<number>(0);
-  const [unreadAttendanceCount, setUnreadAttendanceCount] = useState<number>(0);
-  const [unreadNotificationCount, setUnreadNotificationCount] = useState<number>(0);
-  const [unreadByChild, setUnreadByChild] = useState<Record<string, number>>({});
-  const [notificationFocus, setNotificationFocus] = useState<
-    (NotificationNavigationTarget & { seq: number }) | null
-  >(null);
-  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const fromUrl = params.get("joinCode")?.trim();
-      if (fromUrl) {
-        window.sessionStorage.setItem(PENDING_JOIN_CODE_KEY, fromUrl);
-        return fromUrl;
-      }
-      return window.sessionStorage.getItem(PENDING_JOIN_CODE_KEY);
-    } catch {
-      return null;
-    }
-  });
-  const [pendingLinkCode, setPendingLinkCode] = useState<string | null>(() =>
-    readPendingLinkCodeFromStorage(),
-  );
-
-  const clearPendingJoinCode = useCallback(() => {
-    setPendingJoinCode(null);
-    clearPendingCodeFromBrowser("join");
+    const params = new URLSearchParams(window.location.search);
+    const boundProvider = params.get("oauth_bound");
+    if (!boundProvider) return;
+    params.delete("oauth_bound");
+    const nextSearch = params.toString();
+    const cleaned = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState(null, "", cleaned);
+    toast.success(`已成功绑定 ${getOAuthProviderDisplayName(boundProvider)} 账号`);
   }, []);
 
-  const clearPendingLinkCode = useCallback(() => {
-    setPendingLinkCode(null);
-    clearPendingCodeFromBrowser("link");
-  }, []);
-
-  const workspaceAbortRef = useRef<AbortController | null>(null);
-  const unreadAbortRef = useRef<AbortController | null>(null);
-  const workspaceSeqRef = useRef(0);
-  const unreadSeqRef = useRef(0);
-  const syncedChildIdRef = useRef<string | null>(null);
-  const unreadByChildRef = useRef<Record<string, number>>({});
-  unreadByChildRef.current = unreadByChild;
-  const authUserRef = useRef<AuthUser | null>(null);
-  authUserRef.current = authUser;
-
-  const role: WorkspaceRole = authUser ? toWorkspaceRole(authUser.role) : "teacher";
-  const isMessagingTabActive = isMessagingTabActiveForRole(role, activeTab);
-
-  // Sync semantic role theme on document root
   useEffect(() => {
-    if (typeof document !== "undefined") {
-      document.documentElement.dataset.role = role;
-    }
-  }, [role]);
-
-  // Sync active user ID to per-user feature flag store
-  useEffect(() => {
-    setActiveFeatureFlagUserId(authUser?.id ?? null);
-  }, [authUser?.id]);
-
-  // Sync non-sensitive observability context (role, activeTab, route, locale — never PII/tokens)
-  useEffect(() => {
+    const route =
+      typeof window !== "undefined"
+        ? `${window.location.pathname}${window.location.search}`
+        : "/";
     setErrorReporterContext({
-      role: authUser ? authUser.role : "anonymous",
+      role: user ? role : "anonymous",
+      route,
       activeTab,
-      route: typeof window !== "undefined" ? window.location.pathname : "/",
       locale,
-      authenticated: Boolean(authUser),
+      authenticated: Boolean(user),
     });
-  }, [authUser, activeTab, locale]);
-
-  // 双向同步工作台状态至浏览器 URL（仅在已登录状态下写入，未登录时保留原始深链待登录后恢复）
-  useEffect(() => {
-    if (!authUser) return;
-    const safeTab = normalizeTabForRole(role, activeTab);
-    if (safeTab !== activeTab) {
-      setActiveTab(safeTab);
-      return;
-    }
-    const mode = skipNextUrlPushRef.current ? "replace" : "push";
-    skipNextUrlPushRef.current = false;
-    syncWorkspaceUrl(
-      {
-        role,
-        tab: safeTab,
-        childId: role === "parent" ? selectedChildId : undefined,
-        classId: activeEntityContext?.classId,
-        entityType: activeEntityContext?.entityType,
-        entityId: activeEntityContext?.entityId,
-      },
-      mode,
-    );
-  }, [authUser, role, activeTab, selectedChildId, activeEntityContext]);
-
-  // 监听浏览器前进/后退（popstate），准确还原视图页签、孩子与实体深链上下文
-  useEffect(() => {
-    if (!authUser || typeof window === "undefined") return;
-    function handlePopState() {
-      const parsed = readCurrentWorkspaceUrl();
-      skipNextUrlPushRef.current = true;
-      const nextTab = normalizeTabForRole(role, parsed.tab);
-      setActiveTab(nextTab);
-      if (role === "parent") {
-        setSelectedChildId(parsed.childId);
-      }
-      if (parsed.entityId || parsed.classId) {
-        setActiveEntityContext({
-          entityType: parsed.entityType,
-          entityId: parsed.entityId,
-          classId: parsed.classId,
-        });
-        if (parsed.entityId) {
-          setNotificationFocus({
-            tab: nextTab,
-            targetEntityId: parsed.entityId,
-            childStudentId: role === "parent" ? (parsed.childId ?? null) : null,
-            category: null,
-            seq: Date.now(),
-          });
-        }
-      } else {
-        setActiveEntityContext(null);
-      }
-    }
-    window.addEventListener("popstate", handlePopState);
-    return () => {
-      window.removeEventListener("popstate", handlePopState);
-    };
-  }, [authUser, role]);
-
-  // Global 401 handler -> open in-place ReAuthModal preserving mounted workspace & drafts
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      workspaceAbortRef.current?.abort();
-      unreadAbortRef.current?.abort();
-      clearInFlightRequests();
-      clearWorkspacePrefetch();
-      if (authUserRef.current) {
-        setReauthRequired(true);
-      } else {
-        setSessionExpired(true);
-      }
-    });
-    return () => {
-      setUnauthorizedHandler(null);
-    };
-  }, []);
-
-  const loadWorkspace = useCallback(async (targetRole: WorkspaceRole, studentId?: string) => {
-    workspaceAbortRef.current?.abort();
-    const controller = new AbortController();
-    workspaceAbortRef.current = controller;
-    const seq = ++workspaceSeqRef.current;
-
-    void preloadWorkspaceChunk(targetRole);
-    const activeUserId = authUserRef.current?.id;
-    if (activeUserId) {
-      if (targetRole === "student") {
-        void prefetchStudentHub(activeUserId).catch(() => {
-          // Handled when StudentWorkspace consumes or retries loadHub
-        });
-      } else if (targetRole === "parent" && studentId) {
-        void prefetchParentChildHub(activeUserId, studentId).catch(() => {
-          // Handled when ParentWorkspace consumes or retries loadChildHub
-        });
-      }
-    }
-
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchWorkspace(targetRole, studentId, controller.signal);
-      if (seq !== workspaceSeqRef.current || controller.signal.aborted) return;
-      if (targetRole === "parent") {
-        const resolvedChildId =
-          studentId ?? data.childSummary?.studentId ?? data.linkedChildren?.[0]?.studentId ?? null;
-        if (activeUserId && resolvedChildId && resolvedChildId !== studentId) {
-          void prefetchParentChildHub(activeUserId, resolvedChildId).catch(() => {
-            // Handled when ParentWorkspace consumes or retries loadChildHub
-          });
-        }
-        syncedChildIdRef.current = resolvedChildId;
-        if (data.childSummary && !studentId) {
-          setSelectedChildId(data.childSummary.studentId);
-        }
-      }
-      setDashboard(data);
-    } catch (err) {
-      if (isAbortError(err) || seq !== workspaceSeqRef.current) return;
-      setError(getLocalizedErrorInfo(err, tRef.current, tRef.current.common.loadFailed));
-    } finally {
-      if (seq === workspaceSeqRef.current && !controller.signal.aborted) {
-        setLoading(false);
-      }
-    }
-  }, []);
+  }, [user, role, activeTab, locale]);
 
   const refreshSavedAccounts = useCallback(async () => {
     try {
       const res = await fetchSavedAccounts();
-      setSavedAccounts(res.accounts ?? []);
+      if (mountedRef.current) {
+        setSavedAccounts(res.accounts ?? []);
+      }
     } catch {
-      // Non-fatal: fallback renders current authUser
+      // ignore if vault endpoint is unavailable
     }
   }, []);
 
-  // Bootstrap session on initial load without triggering 401 console errors when unauthenticated
-  useEffect(() => {
-    void fetchOptionalSession()
-      .then((res) => {
-        if (res.authenticated && res.user) {
-          const targetRole = toWorkspaceRole(res.user.role);
-          const parsedUrl = readCurrentWorkspaceUrl();
-          const roleMatchesUrl = !parsedUrl.roleHint || parsedUrl.roleHint === targetRole;
-          const restoredTab = roleMatchesUrl
-            ? normalizeTabForRole(targetRole, parsedUrl.tab)
-            : "overview";
-          skipNextUrlPushRef.current = true;
-          setActiveTab(restoredTab);
-          if (targetRole === "parent" && roleMatchesUrl && parsedUrl.childId) {
-            setSelectedChildId(parsedUrl.childId);
-          } else {
-            setSelectedChildId(undefined);
-          }
-          if (roleMatchesUrl && (parsedUrl.entityId || parsedUrl.classId)) {
-            setActiveEntityContext({
-              entityType: parsedUrl.entityType,
-              entityId: parsedUrl.entityId,
-              classId: parsedUrl.classId,
-            });
-            if (parsedUrl.entityId) {
-              setNotificationFocus({
-                tab: restoredTab,
-                targetEntityId: parsedUrl.entityId,
-                childStudentId: targetRole === "parent" ? (parsedUrl.childId ?? null) : null,
-                category: null,
-                seq: Date.now(),
-              });
-            }
-          } else {
-            setActiveEntityContext(null);
-          }
-          void preloadAuthenticatedShellChunks();
-          void preloadWorkspaceChunk(targetRole);
-          if (targetRole === "student") {
-            void prefetchStudentHub(res.user.id).catch(() => {
-              // Handled when StudentWorkspace consumes or retries loadHub
-            });
-          }
-          setAISettings(loadClientAISettings(res.user.id));
-          setAuthUser(res.user);
-          void refreshSavedAccounts();
-        } else {
-          setAuthUser(null);
-          setSavedAccounts([]);
-        }
-      })
-      .catch(() => {
-        setAuthUser(null);
-        setSavedAccounts([]);
-      })
-      .finally(() => {
-        setAuthChecking(false);
-      });
-  }, [refreshSavedAccounts]);
-
-  // Load workspace whenever authenticated user ID or selected child changes
-  const authUserId = authUser?.id ?? null;
-  const authUserRole = authUser?.role ?? null;
-  useEffect(() => {
-    if (!authUserId || !authUserRole) {
-      workspaceAbortRef.current?.abort();
-      syncedChildIdRef.current = null;
-      setDashboard(null);
-      return;
-    }
-    const targetRole = toWorkspaceRole(authUserRole);
-    if (
-      shouldSkipDuplicateChildWorkspaceFetch(
-        targetRole,
-        selectedChildId,
-        syncedChildIdRef.current,
-      )
-    ) {
-      return;
-    }
-    void loadWorkspace(targetRole, targetRole === "parent" ? selectedChildId : undefined);
-    return () => {
-      workspaceAbortRef.current?.abort();
-    };
-  }, [authUserId, authUserRole, selectedChildId, loadWorkspace]);
-
-  // Load & sync unread notifications (all roles), parent unacknowledged announcements,
-  // and home-school message badge (parent & teacher) via a single lightweight endpoint.
-  const refreshUnreadCount = useCallback(
-    async (targetRole: WorkspaceRole, options?: { skipMessages?: boolean }) => {
-      if (unreadAbortRef.current && !unreadAbortRef.current.signal.aborted) {
-        unreadAbortRef.current.abort();
-        clearInFlightRequests("badge-summary:");
+  const refreshWorkspace = useCallback(async (targetRole: WorkspaceRole) => {
+    setLoadingWorkspace(true);
+    try {
+      const [ws, badges] = await Promise.allSettled([
+        fetchWorkspace(targetRole),
+        fetchBadgeSummary({ skipMessages: false }),
+      ]);
+      if (!mountedRef.current) return;
+      if (ws.status === "fulfilled") {
+        setWorkspace(ws.value);
       }
-      const controller = new AbortController();
-      unreadAbortRef.current = controller;
-      const seq = ++unreadSeqRef.current;
-      const skipMessages = options?.skipMessages ?? false;
-
-      try {
-        await runBadgeSummarySync({
-          targetRole,
-          skipMessages,
-          signal: controller.signal,
-          isCurrent: () => seq === unreadSeqRef.current,
-          callbacks: {
-            setUnreadNotificationCount,
-            setUnreadAttendanceCount,
-            setUnreadMessageCount,
-            setUnreadByChild: (nextByChild) => {
-              unreadByChildRef.current = nextByChild;
-              setUnreadByChild(nextByChild);
-            },
-          },
-        });
-      } catch {
-        // Ignore transient unread polling errors
-      } finally {
-        if (unreadAbortRef.current === controller) {
-          unreadAbortRef.current = null;
-        }
+      if (badges.status === "fulfilled") {
+        setUnreadMessages(badges.value.unreadMessages ?? 0);
+        setUnreadNotifications(badges.value.unreadNotifications ?? 0);
       }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (!authUser || reauthRequired) {
-      unreadAbortRef.current?.abort();
-      clearInFlightRequests();
-      if (!authUser) {
-        setUnreadMessageCount(0);
-        setUnreadAttendanceCount(0);
-        setUnreadNotificationCount(0);
-        unreadByChildRef.current = {};
-        setUnreadByChild({});
+    } finally {
+      if (mountedRef.current) {
+        setLoadingWorkspace(false);
       }
-      return;
     }
+  }, []);
 
-    // Keep notification bell & parent unacknowledged announcement polling active even on
-    // messaging tabs; only skip message-thread counting when the messaging panel syncs live.
-    return startBadgeSummaryPolling({
-      role,
-      skipMessages: isMessagingTabActive,
-      refresh: refreshUnreadCount,
-      abortCurrent: () => {
-        unreadAbortRef.current?.abort();
-      },
+  // Bootstrap session on mount
+  useEffect(() => {
+    let active = true;
+    setUnauthorizedHandler(() => {
+      if (!active) return;
+      clearSensitiveClientStorage();
+      activeUserIdRef.current = null;
+      setUser(null);
+      setWorkspace(null);
+      setUnreadMessages(0);
+      setUnreadNotifications(0);
+      setActiveFeatureFlagUserId(null);
+      setAuthNotice("登录状态已过期，请重新登录。");
     });
-  }, [authUser, reauthRequired, role, isMessagingTabActive, refreshUnreadCount]);
 
-  // Load server-side AI provider health only when authenticated as teacher
-  useEffect(() => {
-    if (!authUser || reauthRequired || role !== "teacher") {
-      if (!authUser || role !== "teacher") {
-        setProvidersData(null);
+    (async () => {
+      try {
+        const session = await fetchOptionalSession();
+        if (!active) return;
+        setDemoLoginEnabled(session?.capabilities?.demoLoginEnabled === true);
+        if (session?.authenticated && session.user) {
+          activeUserIdRef.current = session.user.id;
+          setUser(session.user);
+          setActiveFeatureFlagUserId(session.user.id);
+          void refreshSavedAccounts();
+          void refreshWorkspace(toWorkspaceRole(session.user.role));
+        } else {
+          activeUserIdRef.current = null;
+          setUser(null);
+          setActiveFeatureFlagUserId(null);
+        }
+      } catch {
+        if (active) {
+          activeUserIdRef.current = null;
+          setUser(null);
+        }
+      } finally {
+        if (active) setBooting(false);
       }
-      return;
-    }
-    let cancelled = false;
-    void fetchAIProviders()
-      .then((data) => {
-        if (!cancelled) setProvidersData(data);
-      })
-      .catch(() => {
-        // Keep local settings if offline
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [authUser, reauthRequired, role]);
+    })();
 
-  const handleParentChildUnreadChange = useCallback((studentId: string, childUnread: number) => {
-    const merged = mergeChildUnreadCounts(unreadByChildRef.current, studentId, childUnread);
-    unreadByChildRef.current = merged.unreadByChild;
-    setUnreadByChild(merged.unreadByChild);
-    setUnreadMessageCount(merged.totalUnread);
-  }, []);
-
-  function handleSaveAISettings(next: ClientAISettings) {
-    setAISettings(next);
-    saveClientAISettings(next, authUser?.id);
-  }
-
-  const resetLocalSignOutState = useCallback(
-    (options?: {
-      preserveInviteCodes?: boolean;
-      savedJoinCode?: string | null;
-      savedLinkCode?: string | null;
-      clearStorage?: boolean;
-    }) => {
-      workspaceAbortRef.current?.abort();
-      unreadAbortRef.current?.abort();
-      clearInFlightRequests();
-      clearWorkspacePrefetch();
-      syncedChildIdRef.current = null;
-      if (options?.clearStorage !== false) {
+    const unsubscribeSync = subscribeAccountSync((message) => {
+      if (message.type === "ACCOUNT_REMOVED" && message.removedUserId) {
+        clearSensitiveClientStorageForUser(message.removedUserId);
+      } else if (message.type === "SIGNED_OUT") {
         clearSensitiveClientStorage();
-        clearAllStoredTeacherClassIds();
-      }
-      setAISettings(createDefaultAISettings());
-      if (options?.preserveInviteCodes) {
-        try {
-          if (options.savedJoinCode) {
-            window.sessionStorage.setItem(PENDING_JOIN_CODE_KEY, options.savedJoinCode);
-          }
-          if (options.savedLinkCode) {
-            window.sessionStorage.setItem(PENDING_LINK_CODE_KEY, options.savedLinkCode);
-          }
-        } catch {
-          // ignore storage errors
-        }
-        setPendingJoinCode(options.savedJoinCode ?? null);
-        setPendingLinkCode(options.savedLinkCode ?? null);
-      } else {
-        clearPendingJoinCode();
-        clearPendingLinkCode();
-      }
-      setAuthUser(null);
-      setSavedAccounts([]);
-      setDashboard(null);
-      setProvidersData(null);
-      setSelectedChildId(undefined);
-      setActiveTab("overview");
-      setActiveEntityContext(null);
-      setSessionExpired(false);
-      setReauthRequired(false);
-      setSessionRestoredNotice(false);
-      setAIModalOpen(false);
-      setChangePasswordOpen(false);
-      setAddAccountOpen(false);
-      setReauthTargetAccount(null);
-      setUnreadMessageCount(0);
-      setUnreadAttendanceCount(0);
-      setUnreadNotificationCount(0);
-      setNotificationFocus(null);
-      unreadByChildRef.current = {};
-      setUnreadByChild({});
-      setError(null);
-    },
-    [clearPendingJoinCode, clearPendingLinkCode],
-  );
-
-  const handleAuthenticated = useCallback(
-    (
-      user: AuthUser,
-      options?: {
-        resetUrl?: boolean;
-        fromSync?: boolean;
-        accounts?: SavedAccountItem[];
-        broadcastType?: "ACCOUNT_SWITCHED" | "ACCOUNT_ADDED";
-      },
-    ) => {
-      workspaceAbortRef.current?.abort();
-      unreadAbortRef.current?.abort();
-      clearInFlightRequests();
-      clearWorkspacePrefetch();
-      syncedChildIdRef.current = null;
-      if (authUserRef.current && authUserRef.current.id !== user.id) {
-        clearAllStoredTeacherClassIds();
-      }
-      const targetRole = toWorkspaceRole(user.role);
-      void preloadAuthenticatedShellChunks();
-      void preloadWorkspaceChunk(targetRole);
-      if (targetRole === "student") {
-        void prefetchStudentHub(user.id).catch(() => {
-          // Handled when StudentWorkspace consumes or retries loadHub
-        });
-      }
-      setAISettings(loadClientAISettings(user.id));
-      setSessionExpired(false);
-      setReauthRequired(false);
-      setSessionRestoredNotice(false);
-      setAIModalOpen(false);
-      setChangePasswordOpen(false);
-      setAddAccountOpen(false);
-      setReauthTargetAccount(null);
-      setProvidersData(null);
-      setUnreadMessageCount(0);
-      setUnreadAttendanceCount(0);
-      setUnreadNotificationCount(0);
-      unreadByChildRef.current = {};
-      setUnreadByChild({});
-      setError(null);
-      setAuthUser(user);
-
-      if (options?.accounts) {
-        setSavedAccounts(options.accounts);
-      } else {
-        void refreshSavedAccounts();
       }
 
-      if (!options?.fromSync) {
-        broadcastAccountSyncEvent({
-          type: options?.broadcastType ?? "ACCOUNT_SWITCHED",
-          activeUserId: user.id,
-        });
-      }
-
-      // 登录后恢复未登录拦截前的深链（若角色匹配）；切换账号/演示角色时重置回目标角色默认总览
-      const parsedUrl = options?.resetUrl ? {} : readCurrentWorkspaceUrl();
-      const roleMatchesUrl =
-        !options?.resetUrl && (!parsedUrl.roleHint || parsedUrl.roleHint === targetRole);
-      const nextTab = roleMatchesUrl
-        ? normalizeTabForRole(targetRole, parsedUrl.tab)
-        : "overview";
-      skipNextUrlPushRef.current = true;
-      setActiveTab(nextTab);
-      setSelectedChildId(
-        targetRole === "parent" && roleMatchesUrl ? parsedUrl.childId : undefined,
-      );
-      if (roleMatchesUrl && (parsedUrl.entityId || parsedUrl.classId)) {
-        setActiveEntityContext({
-          entityType: parsedUrl.entityType,
-          entityId: parsedUrl.entityId,
-          classId: parsedUrl.classId,
-        });
-        if (parsedUrl.entityId) {
-          setNotificationFocus({
-            tab: nextTab,
-            targetEntityId: parsedUrl.entityId,
-            childStudentId: targetRole === "parent" ? (parsedUrl.childId ?? null) : null,
-            category: null,
-            seq: Date.now(),
-          });
-        }
-      } else {
-        setActiveEntityContext(null);
-        setNotificationFocus(null);
-      }
-      setDashboard(null);
-    },
-    [refreshSavedAccounts],
-  );
-
-  // Cross-tab account synchronization: keep all same-origin tabs aligned on switch/add/remove/logout
-  useEffect(() => {
-    return subscribeAccountSync((msg) => {
-      if (msg.type === "ACCOUNT_REMOVED" && msg.removedUserId) {
-        clearSensitiveClientStorageForUser(msg.removedUserId);
-      } else if (msg.type === "SIGNED_OUT") {
-        cancelPendingChatDraftWrites();
-        clearSensitiveClientStorage({ localStorage: null });
-      }
       void fetchOptionalSession()
-        .then((sessionRes) => {
-          if (!sessionRes.authenticated || !sessionRes.user) {
-            if (authUserRef.current) {
-              resetLocalSignOutState({ clearStorage: false });
-              toast.info(tRef.current.auth.signedOutFromOtherTabToast);
-            } else {
-              setSavedAccounts([]);
+        .then((s) => {
+          if (!active) return;
+          if (s?.authenticated && s.user) {
+            const userChanged = activeUserIdRef.current !== s.user.id;
+            activeUserIdRef.current = s.user.id;
+            if (userChanged) {
+              setWorkspace(null);
+              setUnreadMessages(0);
+              setUnreadNotifications(0);
+              setActiveTab("overview");
             }
-            return;
-          }
-          const serverUser = sessionRes.user;
-          if (!authUserRef.current || authUserRef.current.id !== serverUser.id) {
-            handleAuthenticated(serverUser, { resetUrl: true, fromSync: true });
-            const nextName =
-              pickRef.current(serverUser.displayName, serverUser.displayNameEn) ||
-              serverUser.email;
-            toast.info(
-              tRef.current.auth.switchedFromOtherTabToast.replace("{name}", nextName),
-            );
-            return;
-          }
-          if (msg.type === "ACCOUNT_REMOVED" || msg.type === "ACCOUNT_ADDED") {
+            setUser(s.user);
+            setActiveFeatureFlagUserId(s.user.id);
             void refreshSavedAccounts();
+            void refreshWorkspace(toWorkspaceRole(s.user.role));
+          } else {
+            clearSensitiveClientStorage();
+            activeUserIdRef.current = null;
+            setUser(null);
+            setWorkspace(null);
+            setUnreadMessages(0);
+            setUnreadNotifications(0);
+            setActiveFeatureFlagUserId(null);
           }
         })
         .catch(() => {
-          // Ignore transient network errors during background tab sync
+          // ignore transient sync session check failures
         });
     });
-  }, [handleAuthenticated, refreshSavedAccounts, resetLocalSignOutState]);
 
-  function handleReauthenticated(user: AuthUser) {
-    clearInFlightRequests();
-    setReauthRequired(false);
-    setSessionExpired(false);
-    setError(null);
-    void refreshSavedAccounts();
-    // Keep same-account workspace mounted without clearing dashboard or activeTab
-    if (authUser && user.id === authUser.id) {
-      setSessionRestoredNotice(true);
-      return;
-    }
-    setSessionRestoredNotice(false);
-    handleAuthenticated(user, { resetUrl: true });
-  }
+    return () => {
+      active = false;
+      setUnauthorizedHandler(null);
+      unsubscribeSync();
+    };
+  }, [refreshSavedAccounts, refreshWorkspace]);
 
-  useEffect(() => {
-    if (!sessionRestoredNotice) return;
-    const timer = window.setTimeout(() => {
-      setSessionRestoredNotice(false);
-    }, 6000);
-    return () => window.clearTimeout(timer);
-  }, [sessionRestoredNotice]);
+  const handleAuthenticated = useCallback(
+    (nextUser: AuthUser) => {
+      activeUserIdRef.current = nextUser.id;
+      setWorkspace(null);
+      setUnreadMessages(0);
+      setUnreadNotifications(0);
+      setUser(nextUser);
+      setAuthNotice(null);
+      setActiveTab("overview");
+      setActiveFeatureFlagUserId(nextUser.id);
+      broadcastAccountSyncEvent({ type: "ACCOUNT_SWITCHED", activeUserId: nextUser.id });
+      void refreshSavedAccounts();
+      void refreshWorkspace(toWorkspaceRole(nextUser.role));
+      toast.success(`欢迎回到书桌，${nextUser.displayName}`);
+    },
+    [refreshSavedAccounts, refreshWorkspace],
+  );
 
-  async function handleSwitchDemoRole(nextRole: WorkspaceRole) {
-    setError(null);
-    try {
-      const res = authUser?.isSandbox
-        ? await startSandboxTour(nextRole)
-        : await loginDemoAccount(nextRole);
-      handleAuthenticated(res.user, { resetUrl: true });
-    } catch (err) {
-      setError(getLocalizedErrorInfo(err, t, t.common.actionFailed));
-    }
-  }
-
-  async function handleSwitchSavedAccount(account: SavedAccountItem) {
-    if (account.isCurrent || switchingUserId) return;
-    if (account.status === "expired") {
-      setReauthTargetAccount(account);
-      setAddAccountOpen(true);
-      return;
-    }
-    setSwitchingUserId(account.userId);
-    setError(null);
-    try {
-      const res = await switchSavedAccount(account.userId);
-      handleAuthenticated(res.user, {
-        resetUrl: true,
-        accounts: res.accounts,
-        broadcastType: "ACCOUNT_SWITCHED",
-      });
-      const nextName = pick(res.user.displayName, res.user.displayNameEn) || res.user.email;
-      toast.success(t.auth.switchedAccountToast.replace("{name}", nextName));
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "ACCOUNT_SESSION_EXPIRED") {
-        void refreshSavedAccounts();
-        const details = err.details ?? {};
-        setReauthTargetAccount({
-          ...account,
-          email: typeof details.email === "string" ? details.email : account.email,
-          displayName:
-            typeof details.displayName === "string"
-              ? details.displayName
-              : account.displayName,
-          displayNameEn:
-            typeof details.displayNameEn === "string"
-              ? details.displayNameEn
-              : account.displayNameEn,
-          status: "expired",
-        });
-        setAddAccountOpen(true);
-      } else {
-        setError(getLocalizedErrorInfo(err, t, t.common.actionFailed));
+  const handleSwitchAccount = useCallback(
+    async (userId: string) => {
+      try {
+        const res = await switchSavedAccount(userId);
+        handleAuthenticated(res.user);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "切换账号失败");
       }
-    } finally {
-      setSwitchingUserId(null);
-    }
-  }
+    },
+    [handleAuthenticated],
+  );
 
-  async function handleRemoveSavedAccount(account: SavedAccountItem) {
-    if (switchingUserId) return;
-    setSwitchingUserId(account.userId);
-    const departingStudentIds = account.isCurrent
-      ? dashboard?.linkedChildren?.map((c) => c.studentId)
-      : undefined;
-    try {
-      const res = await removeSavedAccount(account.userId);
-      const removedName = pick(account.displayName, account.displayNameEn) || account.email;
-      if (account.isCurrent) {
-        if (res.switchedToUser) {
-          clearSensitiveClientStorageForUser(account.userId, {
-            studentIds: departingStudentIds,
-          });
-          handleAuthenticated(res.switchedToUser, {
-            resetUrl: true,
-            fromSync: true,
-            accounts: res.accounts,
-          });
+  const handleRemoveSavedAccount = useCallback(
+    async (userId: string) => {
+      try {
+        const res = await removeSavedAccount(userId);
+        clearSensitiveClientStorageForUser(userId);
+        if (res?.switchedToUser) {
+          const nextUser = res.switchedToUser;
+          activeUserIdRef.current = nextUser.id;
+          setWorkspace(null);
+          setUnreadMessages(0);
+          setUnreadNotifications(0);
+          setUser(nextUser);
+          setAuthNotice(null);
+          setActiveTab("overview");
+          setActiveFeatureFlagUserId(nextUser.id);
           broadcastAccountSyncEvent({
             type: "ACCOUNT_REMOVED",
-            activeUserId: res.switchedToUser.id,
-            removedUserId: account.userId,
+            activeUserId: nextUser.id,
+            removedUserId: userId,
           });
-        } else {
-          resetLocalSignOutState();
-          broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
-        }
-      } else {
-        clearSensitiveClientStorageForUser(account.userId);
-        if (res.accounts) {
-          setSavedAccounts(res.accounts);
-        } else {
           void refreshSavedAccounts();
-        }
-        broadcastAccountSyncEvent({
-          type: "ACCOUNT_REMOVED",
-          activeUserId: authUserRef.current?.id ?? null,
-          removedUserId: account.userId,
-        });
-      }
-      toast.success(t.auth.removedAccountToast.replace("{name}", removedName));
-    } catch (err) {
-      setError(getLocalizedErrorInfo(err, t, t.common.actionFailed));
-    } finally {
-      setSwitchingUserId(null);
-    }
-  }
-
-  function handleOpenAddAccount() {
-    setReauthTargetAccount(null);
-    setAddAccountOpen(true);
-  }
-
-  function handleAccountAdded(user: AuthUser) {
-    handleAuthenticated(user, { resetUrl: true, broadcastType: "ACCOUNT_ADDED" });
-    const nextName = pick(user.displayName, user.displayNameEn) || user.email;
-    toast.success(t.auth.switchedAccountToast.replace("{name}", nextName));
-  }
-
-  async function handleSignOut(options?: { preserveInviteCodes?: boolean }) {
-    const preserveInviteCodes = Boolean(options?.preserveInviteCodes);
-    const savedJoinCode = preserveInviteCodes ? pendingJoinCode : null;
-    const savedLinkCode = preserveInviteCodes ? pendingLinkCode : null;
-    const shouldAutoSwitch = !preserveInviteCodes && savedAccounts.length > 1;
-    const departingUserId = authUserRef.current?.id;
-    const departingStudentIds = dashboard?.linkedChildren?.map((c) => c.studentId);
-
-    workspaceAbortRef.current?.abort();
-    unreadAbortRef.current?.abort();
-    clearInFlightRequests();
-    clearWorkspacePrefetch();
-    syncedChildIdRef.current = null;
-    try {
-      const res = await logoutAccount({ autoSwitch: shouldAutoSwitch });
-      if (shouldAutoSwitch && res.nextUser) {
-        if (departingUserId) {
-          clearSensitiveClientStorageForUser(departingUserId, {
-            studentIds: departingStudentIds,
+          void refreshWorkspace(toWorkspaceRole(nextUser.role));
+          toast.success(`已从本机移除该账号并切换至 ${nextUser.displayName}`);
+        } else if (activeUserIdRef.current === userId) {
+          activeUserIdRef.current = null;
+          setUser(null);
+          setWorkspace(null);
+          setUnreadMessages(0);
+          setUnreadNotifications(0);
+          setActiveFeatureFlagUserId(null);
+          broadcastAccountSyncEvent({
+            type: "ACCOUNT_REMOVED",
+            activeUserId: null,
+            removedUserId: userId,
           });
+          void refreshSavedAccounts();
+          toast.success("已从本机移除该账号记录");
+        } else {
+          broadcastAccountSyncEvent({
+            type: "ACCOUNT_REMOVED",
+            activeUserId: activeUserIdRef.current,
+            removedUserId: userId,
+          });
+          void refreshSavedAccounts();
+          toast.success("已从本机移除该账号记录");
         }
-        handleAuthenticated(res.nextUser, {
-          resetUrl: true,
-          accounts: res.accounts,
-          broadcastType: "ACCOUNT_SWITCHED",
-        });
-        const nextName =
-          pick(res.nextUser.displayName, res.nextUser.displayNameEn) || res.nextUser.email;
-        toast.success(t.auth.switchedAccountToast.replace("{name}", nextName));
-        return;
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "移除账号失败");
       }
-    } catch {
-      // Ignore network errors on logout
-    }
-    resetLocalSignOutState({
-      preserveInviteCodes,
-      savedJoinCode,
-      savedLinkCode,
-      clearStorage: true,
-    });
-    broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
-  }
+    },
+    [refreshSavedAccounts, refreshWorkspace],
+  );
 
-  async function handleSignOutAll() {
-    const confirmed = await confirm({
-      title: t.auth.signOutAllConfirmTitle,
-      description: t.auth.signOutAllConfirmDesc,
-      confirmLabel: t.auth.signOutAllAccounts,
-      cancelLabel: t.auth.addAccountCancel,
-      variant: "danger",
-    });
-    if (!confirmed) return;
+  const handleSwitchSandboxRole = useCallback(
+    async (targetRole: WorkspaceRole) => {
+      try {
+        const res = await startSandboxTour(targetRole);
+        handleAuthenticated(res.user);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "切换沙盒角色失败");
+      }
+    },
+    [handleAuthenticated],
+  );
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await logoutAccount();
+    } catch {
+      // proceed with client cleanup even if network fails
+    }
+    clearSensitiveClientStorage();
+    activeUserIdRef.current = null;
+    setUser(null);
+    setWorkspace(null);
+    setUnreadMessages(0);
+    setUnreadNotifications(0);
+    setActiveFeatureFlagUserId(null);
+    broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
+    toast.success("已安全退出当前账号");
+  }, []);
+
+  const handleLogoutAll = useCallback(async () => {
     try {
       await logoutAllAccounts();
     } catch {
-      // Ignore network errors on logout-all
+      // proceed with client cleanup
     }
-    resetLocalSignOutState({ clearStorage: true });
+    clearSensitiveClientStorage();
+    activeUserIdRef.current = null;
+    setSavedAccounts([]);
+    setUser(null);
+    setWorkspace(null);
+    setUnreadMessages(0);
+    setUnreadNotifications(0);
+    setActiveFeatureFlagUserId(null);
     broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
-  }
+    toast.success("已退出全部已保存账号");
+  }, []);
 
-  const handleChangeTab = useCallback((nextTab: string) => {
-    const safeTab = normalizeTabForRole(role, nextTab);
-    setActiveTab(safeTab);
-    setActiveEntityContext(null);
-  }, [role]);
+  const handleSelectTab = useCallback(
+    (nextTab: string) => {
+      if (role === "teacher") {
+        const resolved = resolveTeacherTabWithFallback(nextTab, user?.role, activeTab);
+        setActiveTab(resolved.tab);
+        if (resolved.openToolkitSheet) {
+          setToolkitTriggerNonce((n) => n + 1);
+        }
+        if (resolved.notice) {
+          toast.info(resolved.notice);
+        }
+        return;
+      }
+      setActiveTab(nextTab);
+    },
+    [activeTab, role, user?.role],
+  );
+
+  // Sync legacy URL bookmarks / deep links (e.g. /teacher/toolkit or ?tab=system) on initial login
+  const initialDeepLinkHandledRef = useRef(false);
+  useEffect(() => {
+    if (!user || initialDeepLinkHandledRef.current || typeof window === "undefined") return;
+    initialDeepLinkHandledRef.current = true;
+    const parsed = parseWorkspaceUrl(
+      window.location.pathname,
+      window.location.search,
+      window.location.hash,
+    );
+    if (!parsed.tab) return;
+    const userWorkspaceRole = toWorkspaceRole(user.role);
+    if (userWorkspaceRole === "teacher") {
+      const resolved = resolveTeacherTabWithFallback(parsed.tab, user.role, "overview");
+      setActiveTab(resolved.tab);
+      if (resolved.openToolkitSheet) {
+        setToolkitTriggerNonce((n) => n + 1);
+      }
+      if (resolved.notice) {
+        toast.info(resolved.notice);
+      }
+    }
+  }, [user]);
+
+  const navItems = useMemo(
+    () => buildNavItems(role, unreadMessages, user?.role),
+    [role, unreadMessages, user?.role],
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleWorkspaceAction = (evt: Event) => {
+      const detail = (evt as CustomEvent<AgentWorkspaceActionEventDetail>).detail;
+      if (!detail || !detail.payload) return;
+      const rawTab = typeof detail.payload.tab === "string" ? detail.payload.tab.trim() : "";
+      if (!rawTab) return;
+
+      if (role === "teacher") {
+        const resolved = resolveTeacherTabWithFallback(rawTab, user?.role, activeTab);
+        if (resolved.openToolkitSheet) {
+          setActiveTab(resolved.tab);
+          setToolkitTriggerNonce((n) => n + 1);
+          if (resolved.notice) toast.info(resolved.notice);
+          return;
+        }
+        if (resolved.tab === "gradebook") {
+          setActiveTab("gradebook");
+          toast.info("已切换至「教务成绩册」");
+          return;
+        }
+        const matched = navItems.find((item) => item.id === resolved.tab);
+        if (matched) {
+          setActiveTab(matched.id);
+          const entityLabel =
+            typeof detail.payload.entityLabel === "string" && detail.payload.entityLabel.trim()
+              ? `（${detail.payload.entityLabel.trim()}）`
+              : "";
+          toast.info(resolved.notice ?? `已切换至「${matched.label}」${entityLabel}`);
+        }
+        return;
+      }
+
+      const normalizedTab =
+        role === "student" && rawTab === "timetable"
+          ? "schedule"
+          : role === "student" && rawTab === "knowledge-graph"
+            ? "mistakes"
+            : rawTab;
+
+      const matched = navItems.find((item) => item.id === normalizedTab);
+      if (matched) {
+        setActiveTab(matched.id);
+        const entityId =
+          typeof detail.payload.entityId === "string" && detail.payload.entityId.trim()
+            ? detail.payload.entityId.trim()
+            : null;
+        if (role === "student" && (matched.id === "overview" || matched.id === "schedule") && entityId) {
+          setNotificationFocus({
+            targetEntityId: entityId,
+            category: "message",
+            nonce: Date.now(),
+          });
+        }
+        const entityLabel =
+          typeof detail.payload.entityLabel === "string" && detail.payload.entityLabel.trim()
+            ? `（${detail.payload.entityLabel.trim()}）`
+            : "";
+        toast.info(`已切换至「${matched.label}」${entityLabel}`);
+      }
+    };
+
+    window.addEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleWorkspaceAction);
+    return () => {
+      window.removeEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleWorkspaceAction);
+    };
+  }, [activeTab, navItems, role, user?.role]);
+
+  const handleUpgradeToAuth = useCallback(() => {
+    void handleLogout();
+  }, [handleLogout]);
+
+  const handleSwitchAccountSync = useCallback(
+    (id: string) => {
+      void handleSwitchAccount(id);
+    },
+    [handleSwitchAccount],
+  );
+
+  const handleRemoveSavedAccountSync = useCallback(
+    (id: string) => {
+      void handleRemoveSavedAccount(id);
+    },
+    [handleRemoveSavedAccount],
+  );
+
+  const handleSwitchSandboxRoleSync = useCallback(
+    (r: WorkspaceRole) => {
+      void handleSwitchSandboxRole(r);
+    },
+    [handleSwitchSandboxRole],
+  );
+
+  const handleLogoutSync = useCallback(() => {
+    void handleLogout();
+  }, [handleLogout]);
+
+  const handleLogoutAllSync = useCallback(() => {
+    void handleLogoutAll();
+  }, [handleLogoutAll]);
+
+  const handleRefreshCurrentWorkspace = useCallback(() => {
+    void refreshWorkspace(role);
+  }, [refreshWorkspace, role]);
+
+  const handleGoHome = useCallback(() => {
+    setActiveTab("overview");
+  }, []);
+
+  const handleClearNotificationFocus = useCallback(() => {
+    setNotificationFocus(null);
+  }, []);
+
+  const handleNotificationsMutated = useCallback(() => {
+    setNotificationSyncNonce((n) => n + 1);
+  }, []);
+
+  const handleStudentStripNotificationRead = useCallback(() => {
+    setUnreadNotifications((prev) => Math.max(0, prev - 1));
+  }, []);
+
+  const handleSelectNotification = useCallback(
+    (item: NotificationItem) => {
+      const rawView = (item.targetView ?? "").trim().toLowerCase();
+      if (role === "teacher") {
+        let targetTab = "overview";
+        if (rawView === "grading" || rawView === "assignments") {
+          targetTab = "assignments";
+        } else if (rawView === "gradebook") {
+          targetTab = "gradebook";
+        } else if (
+          rawView === "attendance" ||
+          rawView === "classes:attendance" ||
+          rawView === "classes:timetable" ||
+          rawView === "timetable"
+        ) {
+          targetTab = "timetable";
+        } else if (rawView === "communication" || rawView === "messages" || rawView === "admin") {
+          targetTab = "messages";
+        } else if (rawView === "lesson-prep" || rawView === "textbooks") {
+          targetTab = "lesson-prep";
+        } else if (rawView === "classes") {
+          targetTab = item.category === "attendance" ? "timetable" : "classes";
+        } else if (rawView === "system") {
+          targetTab = "system";
+        } else if (item.category === "assignment" || item.category === "grade") {
+          targetTab = "assignments";
+        } else if (item.category === "attendance") {
+          targetTab = "timetable";
+        } else if (item.category === "announcement" || item.category === "message") {
+          targetTab = "messages";
+        }
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent<AgentWorkspaceActionEventDetail>(AGENT_WORKSPACE_ACTION_EVENT, {
+              detail: {
+                kind: "notification_jump",
+                role: "teacher",
+                actionId: `notif-${item.id}`,
+                label: item.title,
+                payload: {
+                  tab: targetTab,
+                  assignmentId:
+                    item.category === "assignment" && item.targetEntityId
+                      ? item.targetEntityId
+                      : undefined,
+                  entityId: item.targetEntityId ?? undefined,
+                  entityLabel: item.title,
+                },
+              },
+            }),
+          );
+        } else {
+          handleSelectTab(targetTab);
+        }
+        return;
+      }
+
+      if (role === "parent") {
+        let targetTab = "overview";
+        if (rawView === "weekly-report" || rawView === "weekly-reports" || rawView === "reports") {
+          targetTab = "weekly-report";
+        } else if (rawView === "timetable" || rawView === "attendance" || rawView === "schedule") {
+          targetTab = "timetable";
+        } else if (rawView === "messages" || rawView === "communication") {
+          targetTab = "messages";
+        } else if (item.category === "attendance" || item.category === "announcement") {
+          targetTab = "timetable";
+        } else if (item.category === "message") {
+          targetTab = "messages";
+        }
+        if (item.childStudentId) {
+          setParentFocusedChild({ studentId: item.childStudentId, nonce: Date.now() });
+        }
+        setActiveTab(targetTab);
+        return;
+      }
+
+      // student
+      let targetTab = "overview";
+      if (rawView === "assignments" || rawView === "homework") {
+        targetTab = "assignments";
+      } else if (rawView === "mistakes" || rawView === "knowledge-graph" || rawView === "progress") {
+        targetTab = "mistakes";
+      } else if (rawView === "tutor" || rawView === "ai-tutor") {
+        targetTab = "tutor";
+      } else if (rawView === "textbooks") {
+        targetTab = "textbooks";
+      } else if (rawView === "schedule" || rawView === "timetable" || rawView === "attendance") {
+        targetTab = "schedule";
+      } else if (item.category === "assignment" || item.category === "grade") {
+        targetTab = "assignments";
+      } else if (
+        item.category === "announcement" ||
+        item.category === "attendance" ||
+        item.category === "message"
+      ) {
+        targetTab = "schedule";
+      }
+      setNotificationFocus({
+        targetEntityId: item.targetEntityId ?? null,
+        category: item.category,
+        nonce: Date.now(),
+      });
+      setActiveTab(targetTab);
+    },
+    [handleSelectTab, role],
+  );
 
   const handleSelectSearchResult = useCallback(
     (item: GlobalSearchItem) => {
-      const targetTab = normalizeTabForRole(role, item.targetTab);
-      if (role === "parent" && item.childStudentId) {
-        setSelectedChildId(item.childStudentId);
+      const rawTab = (item.targetTab ?? "").trim().toLowerCase();
+
+      if (role === "teacher") {
+        const normalizedTab =
+          rawTab === "textbooks"
+            ? "lesson-prep"
+            : rawTab === "grading"
+              ? "assignments"
+              : rawTab === "admin" || rawTab === "communication"
+                ? "messages"
+                : rawTab || "overview";
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent<AgentWorkspaceActionEventDetail>(AGENT_WORKSPACE_ACTION_EVENT, {
+              detail: {
+                kind: "global_search_jump",
+                role: "teacher",
+                actionId: `search-${item.entityType}-${item.id}`,
+                label: item.title,
+                payload: {
+                  tab: normalizedTab,
+                  classId: item.classId || (item.entityType === "class" ? item.id : undefined),
+                  assignmentId: item.entityType === "assignment" ? item.id : undefined,
+                  entityId: item.id,
+                  entityLabel: item.title,
+                },
+              },
+            }),
+          );
+        } else {
+          handleSelectTab(normalizedTab);
+        }
+        return;
       }
-      setActiveTab(targetTab);
-      const displayTitle =
-        locale === "en" && item.titleEn ? item.titleEn : item.title;
-      setActiveEntityContext({
-        entityType: item.entityType,
-        entityId: item.id,
-        classId: item.classId,
-        label: displayTitle,
-      });
-      if (item.id) {
+
+      if (role === "parent") {
+        const normalizedTab =
+          rawTab === "attendance" || rawTab === "timetable" || rawTab === "schedule"
+            ? "timetable"
+            : rawTab === "weekly-reports" || rawTab === "reports" || rawTab === "weekly-report"
+              ? "weekly-report"
+              : rawTab === "communication" || rawTab === "messages"
+                ? "messages"
+                : "overview";
+        const targetChildId =
+          item.childStudentId?.trim() || (item.entityType === "student" ? item.id : "");
+        if (targetChildId) {
+          setParentFocusedChild({ studentId: targetChildId, nonce: Date.now() });
+        }
+        setActiveTab(normalizedTab);
+        const matched = navItems.find((nav) => nav.id === normalizedTab);
+        toast.info(`已切换至「${matched?.label ?? "伴学手账"}」（${item.title}）`);
+        return;
+      }
+
+      // student
+      const normalizedTab =
+        rawTab === "homework" || rawTab === "assignments"
+          ? "assignments"
+          : rawTab === "timetable" || rawTab === "schedule" || item.entityType === "announcement"
+            ? "schedule"
+            : rawTab === "knowledge-graph" || rawTab === "mistakes"
+              ? "mistakes"
+              : rawTab === "textbooks"
+                ? "textbooks"
+                : rawTab === "tutor" || rawTab === "ai-tutor"
+                  ? "tutor"
+                  : "overview";
+      if (item.entityType === "assignment" || item.entityType === "announcement") {
         setNotificationFocus({
-          tab: targetTab,
           targetEntityId: item.id,
-          childStudentId: role === "parent" ? (item.childStudentId ?? null) : null,
-          category: null,
-          seq: Date.now(),
+          category: item.entityType,
+          nonce: Date.now(),
         });
       }
+      setActiveTab(normalizedTab);
+      const matched = navItems.find((nav) => nav.id === normalizedTab);
+      toast.info(`已切换至「${matched?.label ?? "学习书桌"}」（${item.title}）`);
     },
-    [role, locale],
+    [handleSelectTab, navItems, role],
   );
-
-  function handleNavigateNotification(
-    targetView: string | null,
-    childStudentId?: string | null,
-    item?: NotificationItem,
-  ) {
-    if (targetView === "ai_assistant") return;
-    const nav = resolveNotificationNavigation(role, targetView, childStudentId, item, {
-      userId: authUser?.id,
-    });
-    if (role === "parent" && nav.childStudentId) {
-      setSelectedChildId(nav.childStudentId);
-    }
-    setActiveTab(nav.tab);
-    if (nav.targetEntityId || nav.classesSubtab) {
-      setNotificationFocus({ ...nav, seq: Date.now() });
-      setActiveEntityContext(
-        nav.targetEntityId
-          ? {
-              entityType: nav.category ?? undefined,
-              entityId: nav.targetEntityId,
-            }
-          : null,
-      );
-    } else {
-      setActiveEntityContext(null);
-    }
-  }
-
-  const networkBanner =
-    !isOnline || justReconnected ? (
-      <div
-        role="status"
-        aria-live="polite"
-        data-testid={isOnline ? "network-reconnected-banner" : "network-offline-banner"}
-        className={`flex items-center justify-center gap-2 border-b px-4 py-2 text-xs font-medium ${
-          isOnline
-            ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
-            : "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
-        }`}
-      >
-        {isOnline ? (
-          <Wifi className="h-3.5 w-3.5 shrink-0" />
-        ) : (
-          <WifiOff className="h-3.5 w-3.5 shrink-0" />
-        )}
-        <span>{isOnline ? t.network.reconnectedBanner : t.network.offlineBanner}</span>
-      </div>
-    ) : null;
-
-  if (authChecking) {
-    return (
-      <div className="min-h-screen bg-[var(--surface-canvas)]">
-        {networkBanner}
-        <div className="p-6">
-          <div className="mx-auto max-w-6xl">
-            <WorkspaceSkeleton />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (!authUser) {
-    return (
-      <ErrorBoundary>
-        {networkBanner}
-        <Suspense
-          fallback={
-            <div className="min-h-screen bg-[var(--surface-canvas)] p-6">
-              <div className="mx-auto max-w-6xl">
-                <WorkspaceSkeleton />
-              </div>
-            </div>
-          }
-        >
-          <LazyAuthScreen
-            onAuthenticated={handleAuthenticated}
-            sessionExpired={sessionExpired}
-            onDismissSessionExpired={() => setSessionExpired(false)}
-            pendingJoinCode={pendingJoinCode}
-            pendingLinkCode={pendingLinkCode}
-            onClearInviteCode={() => {
-              clearPendingJoinCode();
-              clearPendingLinkCode();
-            }}
-          />
-        </Suspense>
-      </ErrorBoundary>
-    );
-  }
-
-  const shellSharedProps = {
-    authUser,
-    role,
-    onSwitchDemoRole: (nextRole: WorkspaceRole) => void handleSwitchDemoRole(nextRole),
-    onUpgradeFromSandbox: () => void handleSignOut(),
-    onSignOut: () => void handleSignOut(),
-    onSignOutAll: () => void handleSignOutAll(),
-    savedAccounts,
-    switchingUserId,
-    onSwitchAccount: (acc: SavedAccountItem) => void handleSwitchSavedAccount(acc),
-    onAddAccount: handleOpenAddAccount,
-    onRemoveAccount: (acc: SavedAccountItem) => void handleRemoveSavedAccount(acc),
-    activeTab,
-    onChangeTab: handleChangeTab,
-    dashboard,
-    providersData,
-    aiSettings,
-    onOpenAIModal: () => handleOpenAIModal("school"),
-    onOpenChangePassword: () => setChangePasswordOpen(true),
-    unreadMessageCount,
-    unreadAttendanceCount,
-    unreadNotificationCount,
-    onUnreadNotificationCountChange: setUnreadNotificationCount,
-    onNavigateNotification: handleNavigateNotification,
-    selectedChildId,
-    activeEntityLabel: activeEntityContext?.label ?? null,
-    onClearEntityFocus: () => {
-      setActiveEntityContext(null);
-      setNotificationFocus(null);
-    },
-    onSelectSearchResult: handleSelectSearchResult,
-  };
-
-  const workspaceBody = (
-    <>
-      {((pendingJoinCode && role !== "student") || (pendingLinkCode && role !== "parent")) && (
-        <div
-          role="alert"
-          data-testid="invite-role-mismatch-banner"
-          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-4 py-3 text-xs text-[var(--tone-warning-ink)]"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="space-y-0.5">
-              <p className="font-semibold">
-                {pendingJoinCode && role !== "student"
-                  ? t.auth.roleMismatchJoinBanner
-                  : t.auth.roleMismatchLinkBanner}
-              </p>
-              <p className="font-mono text-xs opacity-85">
-                {pendingJoinCode && role !== "student" ? pendingJoinCode : pendingLinkCode}
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleSignOut({ preserveInviteCodes: true })}
-              className="rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-            >
-              {t.auth.roleMismatchSwitchAccountBtn}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (pendingJoinCode && role !== "student") {
-                  clearPendingJoinCode();
-                } else {
-                  clearPendingLinkCode();
-                }
-              }}
-              className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-            >
-              {t.auth.roleMismatchDismissBtn}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {sessionRestoredNotice && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="session-restored-banner"
-          className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-4 py-2.5 text-xs font-medium text-[var(--tone-success-ink)]"
-        >
-          <span className="inline-flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>{t.auth.reauthRestoredBanner}</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => setSessionRestoredNotice(false)}
-            aria-label={t.network.dismissBtn}
-            className="rounded-lg p-1 text-current opacity-80 transition hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {error && dashboard && (
-        <InlineErrorAlert
-          message={error.message}
-          requestId={error.requestId}
-          errorCode={error.code}
-          retryLabel={t.common.retry}
-          onRetry={() => void loadWorkspace(role, selectedChildId)}
-          dismissLabel={t.common.dismiss}
-          onDismiss={() => setError(null)}
-          className="mb-4"
-        />
-      )}
-
-      {loading && !dashboard ? (
-        <WorkspaceSkeleton />
-      ) : error && !dashboard ? (
-        <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-2xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] p-6 text-center">
-          <InlineErrorAlert
-            message={error.message}
-            requestId={error.requestId}
-            errorCode={error.code}
-            retryLabel={t.common.retry}
-            onRetry={() => void loadWorkspace(role, selectedChildId)}
-            className="w-full max-w-xl text-left"
-          />
-        </div>
-      ) : dashboard ? (
-        <ErrorBoundary
-          key={`${role}-${authUser.id}`}
-          resetKeys={[locale, activeTab, role, authUser.id]}
-          onReset={() => void loadWorkspace(role, selectedChildId)}
-        >
-          <Suspense fallback={<WorkspaceSkeleton />}>
-            <ContentFadeIn>
-            {role === "teacher" && (
-              <LazyTeacherWorkspace
-                activeTab={activeTab}
-                dashboard={dashboard}
-                authUserRole={authUser.role}
-                aiSettings={aiSettings}
-                onSaveAISettings={handleSaveAISettings}
-                onOpenAIModal={() => handleOpenAIModal("school")}
-                onRefresh={() => loadWorkspace("teacher")}
-                onChangeTab={handleChangeTab}
-                onUnreadChange={setUnreadMessageCount}
-                notificationFocus={notificationFocus}
-                onConsumeNotificationFocus={() => setNotificationFocus(null)}
-              />
-            )}
-            {role === "student" && (
-              <LazyStudentWorkspace
-                activeTab={activeTab}
-                dashboard={dashboard}
-                aiSettings={aiSettings}
-                onRefresh={() => {
-                  invalidateStudentHubPrefetch(authUser.id);
-                  return loadWorkspace("student");
-                }}
-                onChangeTab={handleChangeTab}
-                pendingJoinCode={pendingJoinCode}
-                onConsumeJoinCode={clearPendingJoinCode}
-              />
-            )}
-            {role === "parent" && (
-              <div className="space-y-4">
-                {pendingLinkCode && (dashboard.linkedChildren?.length ?? 0) > 0 && (
-                  <Suspense fallback={null}>
-                    <LazyParentLinkChildCard
-                      initialLinkCode={pendingLinkCode}
-                      onConsumeLinkCode={clearPendingLinkCode}
-                      onChildLinked={() => {
-                        clearPendingLinkCode();
-                        invalidateParentChildHubPrefetch(authUser.id, selectedChildId);
-                        void loadWorkspace("parent", selectedChildId);
-                      }}
-                      compact
-                    />
-                  </Suspense>
-                )}
-                <LazyParentWorkspace
-                  activeTab={activeTab}
-                  dashboard={dashboard}
-                  aiSettings={aiSettings}
-                  selectedChildId={selectedChildId}
-                  onSelectChild={(studentId) => setSelectedChildId(studentId)}
-                  onRefresh={(studentId) => {
-                    const targetChildId = studentId ?? selectedChildId;
-                    invalidateParentChildHubPrefetch(authUser.id, targetChildId);
-                    return loadWorkspace("parent", targetChildId);
-                  }}
-                  onChangeTab={handleChangeTab}
-                  onUnreadChange={setUnreadMessageCount}
-                  onChildUnreadChange={handleParentChildUnreadChange}
-                  unreadByChild={unreadByChild}
-                  onRefreshUnread={() => void refreshUnreadCount("parent")}
-                  notificationFocus={notificationFocus}
-                  onConsumeNotificationFocus={() => setNotificationFocus(null)}
-                  externalDrawerAction={parentDrawerAction}
-                  onConsumeExternalDrawerAction={() => setParentDrawerAction(null)}
-                />
-              </div>
-            )}
-            </ContentFadeIn>
-          </Suspense>
-        </ErrorBoundary>
-      ) : null}
-
-      {aiModalOpen && (
-        <ErrorBoundary
-          resetKeys={[aiModalOpen, locale]}
-          title={locale === "en" ? "AI Settings dialog failed to load" : "AI 模型配置弹窗加载失败"}
-          description={
-            locale === "en"
-              ? "This dialog encountered an error and was safely isolated. Your workspace remains active."
-              : "已隔离本次弹窗异常，主工作台不受影响。您可以关闭弹窗后重试。"
-          }
-          retryLabel={locale === "en" ? "Close Dialog" : "关闭弹窗"}
-          onReset={() => setAIModalOpen(false)}
-        >
-          <Suspense fallback={null}>
-            <LazyAIProviderModal
-              open={aiModalOpen}
-              onClose={() => setAIModalOpen(false)}
-              providersData={providersData}
-              aiSettings={aiSettings}
-              onSaveSettings={handleSaveAISettings}
-              initialTab={aiModalInitialTab}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-
-      {changePasswordOpen && (
-        <ErrorBoundary
-          resetKeys={[changePasswordOpen, locale]}
-          title={locale === "en" ? "Password dialog failed to load" : "修改密码弹窗加载失败"}
-          description={
-            locale === "en"
-              ? "This dialog encountered an error and was safely isolated. Your workspace remains active."
-              : "已隔离本次弹窗异常，主工作台不受影响。您可以关闭弹窗后重试。"
-          }
-          retryLabel={locale === "en" ? "Close Dialog" : "关闭弹窗"}
-          onReset={() => setChangePasswordOpen(false)}
-        >
-          <Suspense fallback={null}>
-            <LazyChangePasswordModal
-              open={changePasswordOpen}
-              onClose={() => setChangePasswordOpen(false)}
-              authUser={authUser}
-              onUserUpdated={(updatedUser) => {
-                setAuthUser(updatedUser);
-                void loadWorkspace(role, selectedChildId);
-              }}
-              onSignOut={() => void handleSignOut()}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-
-      {addAccountOpen && (
-        <ErrorBoundary
-          resetKeys={[addAccountOpen, reauthTargetAccount?.userId ?? "", locale]}
-          title={locale === "en" ? "Add account dialog failed to load" : "添加账号弹窗加载失败"}
-          description={
-            locale === "en"
-              ? "This dialog encountered an error and was safely isolated. Your current account remains active."
-              : "已隔离本次弹窗异常，当前账号会话不受影响。"
-          }
-          retryLabel={locale === "en" ? "Close Dialog" : "关闭弹窗"}
-          onReset={() => {
-            setAddAccountOpen(false);
-            setReauthTargetAccount(null);
-          }}
-        >
-          <Suspense fallback={null}>
-            <LazyAddAccountModal
-              open={addAccountOpen}
-              reauthTarget={reauthTargetAccount}
-              onClose={() => {
-                setAddAccountOpen(false);
-                setReauthTargetAccount(null);
-              }}
-              onAccountAdded={handleAccountAdded}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-
-      {reauthRequired && (
-        <ErrorBoundary
-          resetKeys={[reauthRequired, locale]}
-          title={locale === "en" ? "Re-authentication dialog failed to load" : "重新登录验证弹窗加载失败"}
-          description={
-            locale === "en"
-              ? "Please retry opening the sign-in dialog or refresh the page."
-              : "已隔离本次弹窗异常，请点击下方按钮重试或切换账号。"
-          }
-          retryLabel={locale === "en" ? "Switch Account" : "切换账号"}
-          onReset={() => void handleSignOut()}
-        >
-          <Suspense fallback={null}>
-            <LazyReAuthModal
-              open={reauthRequired}
-              authUser={authUser}
-              role={role}
-              onReauthenticated={handleReauthenticated}
-              onSwitchAccount={() => void handleSignOut()}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-    </>
-  );
-
-  return (
-    <Suspense
-      fallback={
-        <div className="min-h-screen bg-[var(--surface-canvas)]">
-          {networkBanner}
-          <div className="p-6">
-            <div className="mx-auto max-w-6xl">
-              <WorkspaceSkeleton />
-            </div>
-          </div>
-        </div>
-      }
-    >
-      <SandboxProvider
-        isSandbox={Boolean(authUser.isSandbox)}
-        onUpgradeToAuth={() => void handleSignOut()}
-      >
-        <LazyGlobalAgentProvider
-          authUser={authUser}
-          role={role}
-          activeTab={activeTab}
-          selectedChildId={selectedChildId}
-          aiSettings={aiSettings}
-          onChangeTab={handleChangeTab}
-          onSelectChild={(studentId) => setSelectedChildId(studentId)}
-          onOpenAISettings={() => handleOpenAIModal("school")}
-        >
-          {networkBanner}
-          {role === "parent" ? (
-            <LazyParentWorkbenchShell
-              {...shellSharedProps}
-              onSelectChild={(studentId) => setSelectedChildId(studentId)}
-              unreadByChild={unreadByChild}
-              onRequestBindChild={() => setParentDrawerAction({ type: "bind", seq: Date.now() })}
-              onRequestManageChildren={() =>
-                setParentDrawerAction({ type: "manage", seq: Date.now() })
-              }
-            >
-              {workspaceBody}
-            </LazyParentWorkbenchShell>
-          ) : (
-            <LazyAppShell {...shellSharedProps}>{workspaceBody}</LazyAppShell>
-          )}
-        </LazyGlobalAgentProvider>
-      </SandboxProvider>
-    </Suspense>
-  );
-}
-
-function TriEduOSInkBridge({ children }: { children: ReactNode }) {
-  const { theme, density } = useTheme();
-  const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return false;
-    }
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  });
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const update = (e?: MediaQueryListEvent) => {
-      setReducedMotion(typeof e?.matches === "boolean" ? e.matches : mql.matches);
-    };
-    update();
-    if (typeof mql.addEventListener === "function") {
-      mql.addEventListener("change", update);
-      return () => mql.removeEventListener("change", update);
-    }
-    return undefined;
-  }, []);
-
-  const inkDensity = density === "calm" || density === "compact" ? density : "comfortable";
 
   return (
     <InkProvider
-      theme={theme}
-      density={inkDensity}
-      motion={reducedMotion ? "reduced" : "system"}
       defs
       textures
+      deferTextures
+      suspendTextures={booting}
+      density={density === "default" ? "comfortable" : density}
     >
-      {children}
+      <SandboxProvider isSandbox={isSandbox} onUpgradeToAuth={handleUpgradeToAuth}>
+        {booting ? (
+          <Desk as="main" seed="boot-desk" className="flex min-h-svh items-center justify-center p-6">
+            <Paper stock="paper" seed="boot-paper" className="w-full max-w-md space-y-4 p-6">
+              <Skeleton className="h-7 w-48" />
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-3/4" />
+            </Paper>
+          </Desk>
+        ) : !user ? (
+          <ErrorBoundary scope="auth" variant="page">
+            <Suspense
+              fallback={
+                <Desk as="main" seed="auth-boot-desk" className="flex min-h-svh items-center justify-center p-6">
+                  <Paper stock="paper" seed="auth-boot-paper" className="w-full max-w-md space-y-4 p-6">
+                    <Skeleton className="h-7 w-48" />
+                    <Skeleton className="h-4 w-full" />
+                    <Skeleton className="h-4 w-3/4" />
+                  </Paper>
+                </Desk>
+              }
+            >
+              <AuthScreen
+                onAuthenticated={handleAuthenticated}
+                initialNotice={authNotice}
+                demoLoginEnabled={demoLoginEnabled}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : (
+          <Suspense fallback={<ShellFallback />}>
+            <AppShell
+              user={user}
+              role={role}
+              schoolName={workspace?.school.name ?? "三元示范学校"}
+              navItems={navItems}
+              activeTab={activeTab}
+              onSelectTab={handleSelectTab}
+              savedAccounts={savedAccounts}
+              onSwitchAccount={handleSwitchAccountSync}
+              onRemoveSavedAccount={handleRemoveSavedAccountSync}
+              onSwitchSandboxRole={isSandbox ? handleSwitchSandboxRoleSync : undefined}
+              onLogout={handleLogoutSync}
+              onLogoutAll={handleLogoutAllSync}
+              onRefresh={handleRefreshCurrentWorkspace}
+              isRefreshing={loadingWorkspace}
+              commandGroups={role === "teacher" ? teacherCommandGroups : undefined}
+              unreadNotifications={unreadNotifications}
+              onUnreadNotificationsChange={setUnreadNotifications}
+              onNotificationsMutated={handleNotificationsMutated}
+              onSelectNotification={handleSelectNotification}
+              onSelectSearchResult={handleSelectSearchResult}
+            >
+              <Suspense fallback={<WorkbenchFallback />}>
+                <Reveal key={`${user.id}-${role}`} effect="soak" threshold={0.01}>
+                {role === "student" ? (
+                  <ErrorBoundary
+                    scope="student-workbench"
+                    variant="section"
+                    title="学生工作台渲染异常"
+                    resetKeys={[user.id, role, activeTab]}
+                    onReset={handleRefreshCurrentWorkspace}
+                    onGoHome={handleGoHome}
+                  >
+                    <StudentWorkbench
+                      key={user.id}
+                      workspace={workspace}
+                      activeTab={activeTab}
+                      onSelectTab={setActiveTab}
+                      onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                      notificationFocus={notificationFocus}
+                      onClearNotificationFocus={handleClearNotificationFocus}
+                      notificationSyncNonce={notificationSyncNonce}
+                      onNotificationRead={handleStudentStripNotificationRead}
+                    />
+                  </ErrorBoundary>
+                ) : role === "parent" ? (
+                  <ErrorBoundary
+                    scope="parent-workbench"
+                    variant="section"
+                    title="家长工作台渲染异常"
+                    resetKeys={[user.id, role, activeTab]}
+                    onReset={handleRefreshCurrentWorkspace}
+                    onGoHome={handleGoHome}
+                  >
+                    <ParentWorkbench
+                      key={user.id}
+                      workspace={workspace}
+                      activeTab={activeTab}
+                      onSelectTab={setActiveTab}
+                      onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                      focusedChildStudentId={parentFocusedChild}
+                    />
+                  </ErrorBoundary>
+                ) : (
+                  <ErrorBoundary
+                    scope="teacher-workbench"
+                    variant="section"
+                    title="教师工作台渲染异常"
+                    resetKeys={[user.id, role, activeTab]}
+                    onReset={handleRefreshCurrentWorkspace}
+                    onGoHome={handleGoHome}
+                  >
+                    <TeacherWorkbench
+                      key={user.id}
+                      workspace={workspace}
+                      activeTab={activeTab}
+                      onSelectTab={handleSelectTab}
+                      onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                      onCommandGroupsChange={setTeacherCommandGroups}
+                      openToolkitNonce={toolkitTriggerNonce}
+                    />
+                  </ErrorBoundary>
+                )}
+                </Reveal>
+              </Suspense>
+            </AppShell>
+          </Suspense>
+        )}
+        <Toaster position="bottom-right" />
+      </SandboxProvider>
     </InkProvider>
   );
 }
 
 export function App() {
   return (
-    <MotionConfig reducedMotion="user">
-      <ThemeProvider>
-        <TriEduOSInkBridge>
-          <I18nProvider>
-            <ConfirmProvider>
-              <TriEduOSAppInner />
-              <SonnerToaster />
-            </ConfirmProvider>
-          </I18nProvider>
-        </TriEduOSInkBridge>
-      </ThemeProvider>
-    </MotionConfig>
+    <ThemeProvider>
+      <I18nProvider>
+        <ErrorBoundary scope="app-root" variant="page">
+          <AppContent />
+        </ErrorBoundary>
+      </I18nProvider>
+    </ThemeProvider>
   );
 }
 

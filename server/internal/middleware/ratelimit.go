@@ -247,7 +247,9 @@ func AuthenticatedUserKey(c *gin.Context) string {
 }
 
 // JSONEmailKey peeks a small JSON request body (restoring c.Request.Body for downstream handlers)
-// and returns the normalized lowercase "email" field if present, falling back to "phone" or "identifier".
+// and returns the normalized lowercase "email" field if present, falling back to "phone",
+// canonical "student_no:<normalized>" (from "studentNo" or "schoolCode:studentNo" identifier),
+// or lowercased "identifier".
 func JSONEmailKey(c *gin.Context) string {
 	raw, ok := peekJSONBody(c)
 	if !ok {
@@ -256,6 +258,7 @@ func JSONEmailKey(c *gin.Context) string {
 	var payload struct {
 		Email      string `json:"email"`
 		Phone      string `json:"phone"`
+		StudentNo  string `json:"studentNo"`
 		Identifier string `json:"identifier"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
@@ -267,7 +270,31 @@ func JSONEmailKey(c *gin.Context) string {
 	if v := strings.TrimSpace(payload.Phone); v != "" {
 		return "phone:" + v
 	}
-	return strings.ToLower(strings.TrimSpace(payload.Identifier))
+	if stu := normalizeRateLimitStudentNo(payload.StudentNo); stu != "" {
+		return "student_no:" + stu
+	}
+	ident := strings.TrimSpace(payload.Identifier)
+	if ident == "" {
+		return ""
+	}
+	if !strings.Contains(ident, "@") && strings.Contains(ident, ":") {
+		if stu := normalizeRateLimitStudentNo(ident); stu != "" {
+			return "student_no:" + stu
+		}
+	}
+	return strings.ToLower(ident)
+}
+
+func normalizeRateLimitStudentNo(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "@") && strings.Contains(trimmed, ":") {
+		parts := strings.SplitN(trimmed, ":", 2)
+		trimmed = strings.TrimSpace(parts[1])
+	}
+	return strings.ToLower(trimmed)
 }
 
 // JSONClaimKey peeks a small JSON request body for student account claim requests
@@ -350,8 +377,10 @@ type AuthRateLimiters struct {
 	ForgotPassword gin.HandlerFunc
 	ResetPassword  gin.HandlerFunc
 	ChangePassword gin.HandlerFunc
-	JoinClass      gin.HandlerFunc
-	RedeemParent   gin.HandlerFunc
+	JoinClass       gin.HandlerFunc
+	RedeemParent    gin.HandlerFunc
+	SchoolBootstrap gin.HandlerFunc
+	TeacherActivate gin.HandlerFunc
 }
 
 // NewDefaultAuthRateLimiters builds production-ready dual-dimension rate limiters.
@@ -414,6 +443,20 @@ func NewDefaultAuthRateLimiters() *AuthRateLimiters {
 			TargetLimiter: NewBoundedRateLimiter(5, 15*time.Minute, DefaultMaxRateLimitEntries),
 			TargetKey:     AuthenticatedUserKey,
 			Message:       "Too many parent link code attempts. Please try again later.",
+		}),
+		SchoolBootstrap: RateLimitMiddleware(RateLimitConfig{
+			Scope:         "school-bootstrap",
+			IPLimiter:     NewBoundedRateLimiter(10, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetLimiter: NewBoundedRateLimiter(5, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetKey:     JSONEmailKey,
+			Message:       "Too many school initialization attempts. Please try again later.",
+		}),
+		TeacherActivate: RateLimitMiddleware(RateLimitConfig{
+			Scope:         "teacher-activate",
+			IPLimiter:     NewBoundedRateLimiter(20, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetLimiter: NewBoundedRateLimiter(5, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetKey:     JSONTokenDigestKey,
+			Message:       "Too many teacher activation attempts. Please try again later.",
 		}),
 	}
 }

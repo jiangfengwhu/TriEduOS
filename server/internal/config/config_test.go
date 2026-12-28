@@ -253,6 +253,9 @@ func TestValidateProductionSecurityAndFlags(t *testing.T) {
 	if prodDefaultCfg.EnableDemoLogin {
 		t.Fatalf("expected EnableDemoLogin=false in production by default")
 	}
+	if prodDefaultCfg.EnableSandboxTour {
+		t.Fatalf("expected EnableSandboxTour=false in production by default")
+	}
 
 	// 3. Production with short (<32 bytes) JWT_SECRET -> must fail
 	t.Setenv("JWT_SECRET", "too-short-secret-123")
@@ -272,11 +275,12 @@ func TestValidateProductionSecurityAndFlags(t *testing.T) {
 		t.Fatalf("expected GIN_MODE=release with default JWT_SECRET to fail validation")
 	}
 
-	// 5. Production with strong >=32-byte JWT_SECRET, explicit ENABLE_DEMO_LOGIN=true, and TRUSTED_PROXIES
+	// 5. Production with strong >=32-byte JWT_SECRET, explicit ENABLE_DEMO_LOGIN=true, ENABLE_SANDBOX_TOUR=true, and TRUSTED_PROXIES
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("GIN_MODE", "")
 	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef-strong-prod-secret")
 	t.Setenv("ENABLE_DEMO_LOGIN", "true")
+	t.Setenv("ENABLE_SANDBOX_TOUR", "true")
 	t.Setenv("TRUSTED_PROXIES", "127.0.0.1/32, 10.0.0.0/8")
 
 	prodValidCfg := Load()
@@ -285,6 +289,9 @@ func TestValidateProductionSecurityAndFlags(t *testing.T) {
 	}
 	if !prodValidCfg.EnableDemoLogin {
 		t.Fatalf("expected ENABLE_DEMO_LOGIN=true to enable demo login in production")
+	}
+	if !prodValidCfg.EnableSandboxTour {
+		t.Fatalf("expected ENABLE_SANDBOX_TOUR=true to enable sandbox tour in production")
 	}
 	if len(prodValidCfg.TrustedProxies) != 2 || prodValidCfg.TrustedProxies[0] != "127.0.0.1/32" || prodValidCfg.TrustedProxies[1] != "10.0.0.0/8" {
 		t.Fatalf("unexpected TrustedProxies: %#v", prodValidCfg.TrustedProxies)

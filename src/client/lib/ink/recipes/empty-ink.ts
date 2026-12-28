@@ -1,13 +1,8 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { edgeBand, wash } from '@client/lib/ink/fills'
-import { roundRectPoly, seg } from '@client/lib/ink/geom'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { box, dashedBox } from '@client/lib/ink/shapes'
-import type { Line } from '@client/lib/ink/types'
+import { edgeBand, wash } from '@/lib/ink/fills'
+import { roundRectPoly, seg } from '@/lib/ink/geom'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { box, dashedBox } from '@/lib/ink/shapes'
+import type { Line } from '@/lib/ink/types'
 
 export const emptyFrameRecipe = defineRecipe<Record<string, never>>({
   id: 'empty-frame',

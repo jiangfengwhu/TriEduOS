@@ -17,6 +17,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/handler"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/oauth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -37,9 +38,11 @@ type Dependencies struct {
 	ObservabilityStore    repository.ObservabilityStore     // Optional override for observability store testing.
 	OnObservabilityReady  func(*service.ObservabilityService) // Optional hook to capture ObservabilityService for TTL cleanup & graceful shutdown.
 	AIMeteringStore       repository.AIMeteringStore        // Optional override for AI metering & quota store testing.
-	OnAIMeteringReady     func(*service.AIMeteringService)  // Optional hook to capture AIMeteringService for graceful shutdown.
+	OnAIMeteringReady      func(*service.AIMeteringService)        // Optional hook to capture AIMeteringService for graceful shutdown.
+	OnGovernanceStoreReady func(*middleware.PostgresGovernanceStore) // Optional hook to capture PostgresGovernanceStore for background TTL cleanup & graceful shutdown.
 	OnAssignmentReady     func(*service.AssignmentService)  // Optional hook to capture AssignmentService for background auto-reminders & graceful shutdown.
 	OnRecycleBinReady     func(*service.RecycleBinService)  // Optional hook to capture RecycleBinService for 30-day TTL cleanup & graceful shutdown.
+	OnPaperScanReady      func(*service.PaperScanService)   // Optional hook to capture PaperScanService for stale batch recovery & graceful shutdown.
 	SchoolAISettingsStore repository.SchoolAISettingsStore  // Optional override for school AI settings testing.
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
@@ -137,6 +140,7 @@ func New(deps Dependencies) *gin.Engine {
 	if aiRegistry == nil {
 		aiRegistry = ai.NewRegistry(deps.Config.AI, nil)
 	}
+	aiRegistry.SetDemoForceMock(deps.Config.AI.DemoForceMock)
 
 	dbHealth := deps.DBHealth
 	if dbHealth == nil && deps.DB != nil {
@@ -153,9 +157,11 @@ func New(deps Dependencies) *gin.Engine {
 
 	// Phase 2B repositories
 	commRepo := repository.NewCommunicationRepository(deps.DB)
+	classCommentRepo := repository.NewClassCommentRepository(deps.DB)
 	textbookRepo := repository.NewTextbookRepository(deps.DB)
 	asgRepo := repository.NewAssignmentRepository(deps.DB)
 	mistakeRepo := repository.NewMistakeRepository(deps.DB)
+	paperScanWorksheetRepo := repository.NewPaperScanWorksheetRepository(deps.DB)
 
 	// Phase 3A repository
 	aiRepo := repository.NewAIRepository(deps.DB)
@@ -170,10 +176,13 @@ func New(deps Dependencies) *gin.Engine {
 	auditRepo := repository.NewAuditRepository(deps.DB)
 	auditSvc := service.NewAuditService(auditRepo)
 
+	claimCodeCipher := auth.NewClaimCodeCipher(deps.Config.JWTSecret)
 	authSvc := service.NewAuthService(authRepo, classRepo)
 	authSvc.SetAuditService(auditSvc)
+	authSvc.SetClaimCodeCipher(claimCodeCipher)
 	classSvc := service.NewClassService(classRepo)
 	classSvc.SetAuditService(auditSvc)
+	classSvc.SetClaimCodeCipher(claimCodeCipher)
 	attSvc := service.NewAttendanceService(attRepo, classRepo, authRepo)
 	attSvc.SetTimetableRepository(ttRepo)
 	ttSvc := service.NewTimetableService(ttRepo, classRepo)
@@ -184,7 +193,14 @@ func New(deps Dependencies) *gin.Engine {
 	// Phase 2B services
 	commSvc := service.NewCommunicationService(commRepo, classRepo, authRepo)
 	commSvc.SetTimetableRepository(ttRepo)
+	classCommentSvc := service.NewClassCommentService(classCommentRepo)
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
+	paperScanSvc := service.NewPaperScanService(paperScanWorksheetRepo, asgRepo, classRepo, aiRegistry, deps.Storage)
+	paperScanSvc.SetErrorRecorder(obsSvc)
+	if deps.OnPaperScanReady != nil {
+		deps.OnPaperScanReady(paperScanSvc)
+	}
+	printWorksheetSvc := service.NewPrintWorksheetService(paperScanWorksheetRepo, classRepo, mistakeSvc)
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
 	textbookSvc.SetErrorRecorder(obsSvc)
 	textbookSvc.SetMistakeIngestor(mistakeSvc)
@@ -220,6 +236,7 @@ func New(deps Dependencies) *gin.Engine {
 
 	aiSvc := service.NewAIService(aiRegistry, aiRepo, classRepo, mistakeRepo, textbookSvc)
 	aiSvc.SetStorage(deps.Storage)
+	aiSvc.SetStorageDownloader(storageSvc)
 	aiSvc.SetClassMistakesAnalyticsProvider(twSvc)
 	var aiMeteringStore repository.AIMeteringStore = deps.AIMeteringStore
 	if aiMeteringStore == nil {
@@ -234,8 +251,17 @@ func New(deps Dependencies) *gin.Engine {
 	if deps.OnAIMeteringReady != nil {
 		deps.OnAIMeteringReady(aiMeteringSvc)
 	}
+	var govStore middleware.GovernanceStore
+	if deps.DB != nil {
+		pgGovStore := middleware.NewPostgresGovernanceStore(deps.DB)
+		govStore = pgGovStore
+		if deps.OnGovernanceStoreReady != nil {
+			deps.OnGovernanceStoreReady(pgGovStore)
+		}
+	}
 	aiGovernor := middleware.NewAIGovernor(middleware.AIGovernanceConfig{
 		QuotaProvider: aiMeteringStore,
+		Store:         govStore,
 		SchoolBYOKChecker: func(ctx context.Context, schoolID string) (bool, error) {
 			cfg, err := schoolAISvc.ResolveSchoolAIConfig(ctx, schoolID)
 			if err != nil {
@@ -246,13 +272,19 @@ func New(deps Dependencies) *gin.Engine {
 		ExamLockChecker: func(ctx context.Context, user *auth.AuthUser) error {
 			return service.CheckStudentActiveTimedQuizLock(ctx, deps.DB, user)
 		},
-		IsProd: isProd,
+		DemoForceMock:       deps.Config.AI.DemoForceMock,
+		DemoDailyTokenLimit: deps.Config.AI.DemoDailyTokenLimit,
+		DemoRPMLimit:        deps.Config.AI.DemoRPMLimit,
+		DemoTPMLimit:        deps.Config.AI.DemoTPMLimit,
+		DemoMaxConcurrent:   deps.Config.AI.DemoMaxConcurrent,
+		IsProd:              isProd,
 	})
 	aiMeteringSvc.SetGovernanceCallbacks(
 		aiGovernor.InvalidateQuotaPolicy,
 		aiGovernor.AddDailyPlatformTokens,
 		aiGovernor.InvalidateDailyPlatformTokens,
 	)
+	aiMeteringSvc.SetTPMUsageCallback(aiGovernor.RecordTPMUsage)
 
 	mailer := deps.Mailer
 	if mailer == nil {
@@ -267,6 +299,21 @@ func New(deps Dependencies) *gin.Engine {
 		deps.OnPasswordResetIssued,
 	)
 	authHandler.SetDemoLoginEnabled(deps.Config.EnableDemoLogin)
+	authHandler.SetSandboxTourEnabled(deps.Config.EnableSandboxTour)
+	oauthRegistry := oauth.NewRegistry(deps.Config.OAuth, nil)
+	oauthSvc := service.NewOAuthService(oauthRegistry, oauth.NewStateStore(0), authRepo, authSvc)
+	oauthSvc.SetAuditService(auditSvc)
+	authHandler.SetOAuthService(oauthSvc)
+	staffRepo := repository.NewStaffRepository(deps.DB)
+	staffSvc := service.NewStaffService(
+		staffRepo,
+		authRepo,
+		mailer,
+		deps.Config.SchoolBootstrapToken,
+		deps.Config.ResetPasswordBaseURL(),
+	)
+	staffSvc.SetAuditService(auditSvc)
+	staffHandler := handler.NewStaffHandler(staffSvc, deps.Authenticator, isProd)
 	storageHandler := handler.NewStorageHandler(storageSvc, deps.Authenticator, isProd)
 	classHandler := handler.NewClassHandler(classSvc, deps.Authenticator, isProd)
 	attHandler := handler.NewAttendanceHandler(attSvc, deps.Authenticator, isProd)
@@ -283,6 +330,8 @@ func New(deps Dependencies) *gin.Engine {
 	asgHandler := handler.NewAssignmentHandler(asgSvc, deps.Authenticator, isProd)
 	mistakeHandler := handler.NewMistakeHandler(mistakeSvc, deps.Authenticator, isProd)
 	mistakeHandler.SetGovernor(aiGovernor)
+	paperScanWorksheetHandler := handler.NewPaperScanWorksheetHandler(paperScanSvc, printWorksheetSvc, deps.Authenticator, isProd)
+	paperScanWorksheetHandler.SetGovernor(aiGovernor)
 
 	// Wave 1 teacher workflows handler
 	twHandler := handler.NewTeacherWorkflowHandler(twSvc, deps.Authenticator, isProd)
@@ -290,10 +339,16 @@ func New(deps Dependencies) *gin.Engine {
 	recycleBinHandler := handler.NewRecycleBinHandler(recycleBinSvc, deps.Authenticator, isProd)
 
 	// Phase 3A AI handler
+	aiCustomInstrRepo := repository.NewAICustomInstructionsRepository(deps.DB)
+	aiCustomInstrSvc := service.NewAICustomInstructionsService(aiCustomInstrRepo)
+	aiSvc.SetCustomInstructionsService(aiCustomInstrSvc)
+
 	aiHandler := handler.NewAIHandler(aiSvc, deps.Authenticator, isProd)
 	aiHandler.SetGovernor(aiGovernor)
 	aiHandler.SetSchoolSettingsService(schoolAISvc)
+	aiHandler.SetCustomInstructionsService(aiCustomInstrSvc)
 	aiHandler.SetMeteringStore(aiMeteringStore)
+	aiHandler.SetMeteringService(aiMeteringSvc)
 	aiHandler.SetErrorRecorder(obsSvc)
 	aiAdminHandler := handler.NewAIAdminHandler(aiMeteringSvc, deps.Authenticator, isProd)
 
@@ -301,22 +356,25 @@ func New(deps Dependencies) *gin.Engine {
 	agentRuntime := deps.AgentRuntime
 	if agentRuntime == nil {
 		bundle := &agent.ServiceBundle{
-			Pool:          deps.DB,
-			AuthRepo:      authRepo,
-			ClassRepo:     classRepo,
-			CommRepo:      commRepo,
-			TextbookRepo:  textbookRepo,
-			AuthSvc:       authSvc,
-			ClassSvc:      classSvc,
-			AttendanceSvc:      attSvc,
-			TimetableSvc:       ttSvc,
-			BehaviorSvc:        behaviorSvc,
-			CommSvc:            commSvc,
-			TextbookSvc:   textbookSvc,
-			AssignmentSvc:      asgSvc,
-			MistakeSvc:         mistakeSvc,
-			AISvc:              aiSvc,
-			TeacherWorkflowSvc: twSvc,
+			Pool:                  deps.DB,
+			AuthRepo:              authRepo,
+			ClassRepo:             classRepo,
+			CommRepo:              commRepo,
+			TextbookRepo:          textbookRepo,
+			AuthSvc:               authSvc,
+			ClassSvc:              classSvc,
+			AttendanceSvc:         attSvc,
+			TimetableSvc:          ttSvc,
+			BehaviorSvc:           behaviorSvc,
+			CommSvc:               commSvc,
+			TextbookSvc:           textbookSvc,
+			AssignmentSvc:         asgSvc,
+			MistakeSvc:            mistakeSvc,
+			AIRepo:                aiRepo,
+			AISvc:                 aiSvc,
+			CustomInstructionsSvc: aiCustomInstrSvc,
+			TeacherWorkflowSvc:    twSvc,
+			RecycleBinSvc:         recycleBinSvc,
 		}
 		agentRuntime = agent.NewRuntimeService(aiRegistry, deps.AgentToolRegistry, bundle)
 	}
@@ -343,6 +401,7 @@ func New(deps Dependencies) *gin.Engine {
 		searchStore = repository.NewSearchRepository(deps.DB)
 	}
 	searchHandler := handler.NewSearchHandler(searchStore, deps.Authenticator, isProd)
+	classCommentHandler := handler.NewClassCommentHandler(classCommentSvc, deps.Authenticator, isProd)
 
 	api := engine.Group("/api")
 	api.Use(middleware.SandboxReadOnlyMiddleware(deps.Authenticator))
@@ -350,15 +409,18 @@ func New(deps Dependencies) *gin.Engine {
 	{
 		api.GET("/health", healthHandler(deps.Config, dbHealth, deps.Storage))
 		authHandler.RegisterRoutes(api)
+		staffHandler.RegisterRoutes(api)
 		storageHandler.RegisterRoutes(api)
 		classHandler.RegisterRoutes(api)
 		attHandler.RegisterRoutes(api)
 		ttHandler.RegisterRoutes(api)
 		behaviorHandler.RegisterRoutes(api)
 		commHandler.RegisterRoutes(api)
+		classCommentHandler.RegisterRoutes(api)
 		textbookHandler.RegisterRoutes(api)
 		asgHandler.RegisterRoutes(api)
 		mistakeHandler.RegisterRoutes(api)
+		paperScanWorksheetHandler.RegisterRoutes(api)
 		twHandler.RegisterRoutes(api)
 		recycleBinHandler.RegisterRoutes(api)
 		aiHandler.RegisterRoutes(api)

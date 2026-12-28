@@ -378,7 +378,7 @@ func TestIndexBuiltinTextbookAndChapterRAG_PG16(t *testing.T) {
 
 	// Verify BuildCoursewareContext retrieves chunks for this textbook & respects multi-tenant isolation
 	aiRepo := repository.NewAIRepository(pool)
-	excerpt, err := aiRepo.BuildCoursewareContext(ctx, schoolID, nil, tbID, "ch_pep_g9_m1_u21", 4000)
+	excerpt, err := aiRepo.BuildCoursewareContext(ctx, schoolID, "teacher", nil, tbID, "ch_pep_g9_m1_u21", 4000)
 	if err != nil {
 		t.Fatalf("BuildCoursewareContext: %v", err)
 	}
@@ -421,7 +421,7 @@ func TestIndexBuiltinTextbookAndChapterRAG_PG16(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM schools WHERE id = $1`, otherSchoolID)
 	}()
 
-	isolatedExcerpt, err := aiRepo.BuildCoursewareContext(ctx, schoolID, nil, tbID, "ch_pep_g9_m1_u21", 4000)
+	isolatedExcerpt, err := aiRepo.BuildCoursewareContext(ctx, schoolID, "teacher", nil, tbID, "ch_pep_g9_m1_u21", 4000)
 	if err != nil {
 		t.Fatalf("BuildCoursewareContext isolation check: %v", err)
 	}
@@ -580,7 +580,6 @@ func TestServeTextbookPDF_MirrorFallbacksToGDrive(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -1147,5 +1146,3 @@ func TestBulkWriteQueryCount_BuiltinAndBYOD_PG16(t *testing.T) {
 		t.Fatalf("expected store.Get not to be called when pre-check rejects overwrite, got %d calls", cStore.getCalls.Load())
 	}
 }
-
-

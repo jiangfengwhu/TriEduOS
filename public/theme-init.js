@@ -13,6 +13,7 @@
           : "light";
     }
     document.documentElement.dataset.theme = t;
+    document.documentElement.classList.toggle("dark", t === "dark");
 
     var rawDensity = localStorage.getItem("trieduos.density");
     var d = rawDensity ? String(rawDensity).trim().toLowerCase() : "";

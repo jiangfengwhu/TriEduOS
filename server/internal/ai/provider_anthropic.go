@@ -138,21 +138,27 @@ func serializeAnthropicMessages(messages []Message) []map[string]any {
 			continue
 		}
 		if m.Role == "user" {
-			if mimeType, b64Data, ok := ParseImageDataURL(m.ImageDataURL); ok {
-				blocks := make([]any, 0, 2)
-				blocks = append(blocks, map[string]any{
-					"type": "image",
-					"source": map[string]any{
-						"type":       "base64",
-						"media_type": mimeType,
-						"data":       b64Data,
-					},
-				})
-				if m.Content != "" {
-					blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
+			if imgURLs := m.EffectiveImageDataURLs(); len(imgURLs) > 0 {
+				blocks := make([]any, 0, len(imgURLs)+1)
+				for _, imgURL := range imgURLs {
+					if mimeType, b64Data, ok := ParseImageDataURL(imgURL); ok {
+						blocks = append(blocks, map[string]any{
+							"type": "image",
+							"source": map[string]any{
+								"type":       "base64",
+								"media_type": mimeType,
+								"data":       b64Data,
+							},
+						})
+					}
 				}
-				out = appendAnthropicUserBlocks(out, blocks...)
-				continue
+				if len(blocks) > 0 {
+					if m.Content != "" {
+						blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
+					}
+					out = appendAnthropicUserBlocks(out, blocks...)
+					continue
+				}
 			}
 			if len(out) > 0 && out[len(out)-1]["role"] == "user" {
 				out = appendAnthropicUserBlocks(out, map[string]any{"type": "text", "text": m.Content})
@@ -336,16 +342,20 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req ChatRequest) (Invocati
 
 	finishReason := mapAnthropicStopReason(data.StopReason, len(toolCalls) > 0)
 
+	totalTokens := data.Usage.InputTokens + data.Usage.CacheCreationInputTokens + data.Usage.CacheReadInputTokens + data.Usage.OutputTokens
 	res := buildInvocationResult(
 		reply,
 		model,
 		req.Messages,
 		data.Usage.InputTokens,
 		data.Usage.OutputTokens,
-		data.Usage.InputTokens+data.Usage.OutputTokens,
+		totalTokens,
 		toolCalls,
 		finishReason,
 	)
+	if minTotal := res.PromptTokens + data.Usage.CacheCreationInputTokens + data.Usage.CacheReadInputTokens + res.CompletionTokens; res.TotalTokens < minTotal {
+		res.TotalTokens = minTotal
+	}
 	res.CachedTokens = data.Usage.CacheReadInputTokens
 	res.CacheCreationTokens = data.Usage.CacheCreationInputTokens
 	return res, nil
@@ -516,14 +526,60 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 	if ttftMs == 0 {
 		ttftMs = upstreamTTFTMs
 	}
+	buildStreamedToolCalls := func(allowPartial bool) []ToolCall {
+		if len(streamedToolCalls) == 0 {
+			return nil
+		}
+		indices := make([]int, 0, len(streamedToolCalls))
+		for idx := range streamedToolCalls {
+			indices = append(indices, idx)
+		}
+		slices.Sort(indices)
+		var out []ToolCall
+		for _, idx := range indices {
+			entry := streamedToolCalls[idx]
+			name := strings.TrimSpace(entry.name)
+			partialJSON := strings.TrimSpace(entry.partialJSON.String())
+			if name == "" && (!allowPartial || (partialJSON == "" && entry.initialInput == nil)) {
+				continue
+			}
+			var (
+				args    map[string]any
+				rawArgs string
+			)
+			if partialJSON != "" {
+				args, rawArgs = parseToolCallArgs(partialJSON)
+			} else if entry.initialInput != nil {
+				args, rawArgs = parseToolCallArgs(entry.initialInput)
+			} else {
+				args = map[string]any{}
+			}
+			id := strings.TrimSpace(entry.id)
+			if id == "" {
+				id = fmt.Sprintf("anthropic_tc_%d_%s", idx, RandomHex(4))
+			}
+			out = append(out, ToolCall{
+				ID:           id,
+				Name:         name,
+				Arguments:    args,
+				RawArguments: rawArgs,
+			})
+		}
+		return out
+	}
+
 	if err != nil {
 		partialReply := strings.TrimSpace(sb.String())
-		if partialReply != "" || inputTokens > 0 || outputTokens > 0 || cachedTokens > 0 || cacheCreationTokens > 0 || ttftMs > 0 || len(streamedToolCalls) > 0 {
-			effectiveTotal := inputTokens + outputTokens
-			if outputTokens <= 0 && partialReply != "" {
+		partialToolCalls := buildStreamedToolCalls(true)
+		if partialReply != "" || inputTokens > 0 || outputTokens > 0 || cachedTokens > 0 || cacheCreationTokens > 0 || ttftMs > 0 || len(partialToolCalls) > 0 {
+			effectiveTotal := inputTokens + cacheCreationTokens + cachedTokens + outputTokens
+			if outputTokens <= 0 && (partialReply != "" || len(partialToolCalls) > 0) {
 				effectiveTotal = 0
 			}
-			partial := buildInvocationResult(partialReply, model, req.Messages, inputTokens, outputTokens, effectiveTotal, nil, "")
+			partial := buildInvocationResult(partialReply, model, req.Messages, inputTokens, outputTokens, effectiveTotal, partialToolCalls, "")
+			if minTotal := partial.PromptTokens + cacheCreationTokens + cachedTokens + partial.CompletionTokens; partial.TotalTokens < minTotal {
+				partial.TotalTokens = minTotal
+			}
 			partial.TTFTMs = ttftMs
 			partial.UpstreamTTFTMs = upstreamTTFTMs
 			partial.ClientTTFTMs = clientTTFTMs
@@ -534,49 +590,18 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 		return InvocationResult{}, err
 	}
 
-	var toolCalls []ToolCall
-	if len(streamedToolCalls) > 0 {
-		indices := make([]int, 0, len(streamedToolCalls))
-		for idx := range streamedToolCalls {
-			indices = append(indices, idx)
-		}
-		slices.Sort(indices)
-		for _, idx := range indices {
-			entry := streamedToolCalls[idx]
-			name := strings.TrimSpace(entry.name)
-			if name == "" {
-				continue
-			}
-			var (
-				args    map[string]any
-				rawArgs string
-			)
-			if strings.TrimSpace(entry.partialJSON.String()) != "" {
-				args, rawArgs = parseToolCallArgs(entry.partialJSON.String())
-			} else if entry.initialInput != nil {
-				args, rawArgs = parseToolCallArgs(entry.initialInput)
-			} else {
-				args = map[string]any{}
-			}
-			id := strings.TrimSpace(entry.id)
-			if id == "" {
-				id = fmt.Sprintf("anthropic_tc_%d_%s", idx, RandomHex(4))
-			}
-			toolCalls = append(toolCalls, ToolCall{
-				ID:           id,
-				Name:         name,
-				Arguments:    args,
-				RawArguments: rawArgs,
-			})
-		}
-	}
+	toolCalls := buildStreamedToolCalls(false)
 
 	reply := strings.TrimSpace(sb.String())
 	if reply == "" && len(toolCalls) == 0 {
 		return InvocationResult{}, fmt.Errorf("Anthropic returned an empty response")
 	}
 	finishReason := mapAnthropicStopReason(rawStopReason, len(toolCalls) > 0)
-	res := buildInvocationResult(reply, model, req.Messages, inputTokens, outputTokens, inputTokens+outputTokens, toolCalls, finishReason)
+	totalTokens := inputTokens + cacheCreationTokens + cachedTokens + outputTokens
+	res := buildInvocationResult(reply, model, req.Messages, inputTokens, outputTokens, totalTokens, toolCalls, finishReason)
+	if minTotal := res.PromptTokens + cacheCreationTokens + cachedTokens + res.CompletionTokens; res.TotalTokens < minTotal {
+		res.TotalTokens = minTotal
+	}
 	res.TTFTMs = ttftMs
 	res.UpstreamTTFTMs = upstreamTTFTMs
 	res.ClientTTFTMs = clientTTFTMs

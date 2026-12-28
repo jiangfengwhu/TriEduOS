@@ -1,22 +1,17 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { Ink, type InkResult } from '@client/lib/ink/builder'
-import { area, densifyClosed, ellipsePoly, polyPath, roundRectPoly } from '@client/lib/ink/geom'
-import type { PaintKey } from '@client/lib/ink/paint'
-import { clamp, type Rng } from '@client/lib/ink/rng'
-import type { Pt } from '@client/lib/ink/types'
-import { measureText, textPath } from '@client/lib/ink/art/glyph-text'
-import type { StampGen } from '@client/lib/ink/art/types'
+import { Ink, type InkResult } from '@/lib/ink/builder'
+import { area, densifyClosed, ellipsePoly, polyPath, roundRectPoly } from '@/lib/ink/geom'
+import type { PaintKey } from '@/lib/ink/paint'
+import { clamp, type Rng } from '@/lib/ink/rng'
+import type { Pt } from '@/lib/ink/types'
+import { measureText, textPath } from '@/lib/ink/art/glyph-text'
+import type { StampGen } from '@/lib/ink/art/types'
 
 export interface StampOpts extends Partial<Omit<StampGen, 'gen' | 'text' | 'shape' | 'kind'>> {
   seed?: string | number
   grain?: boolean
 }
 
-const INK: Record<NonNullable<StampGen['ink']>, PaintKey> = { red: 'red', 'ink-you': 'ink-you', green: 'green', ink: 'ink' }
+const INK: Record<NonNullable<StampGen['ink']>, PaintKey> = { red: 'red', 'ink-you': 'ink-you', green: 'green', ink: 'ink', marker: 'marker' }
 
 const flip = (pts: Pt[]): Pt[] => (area(pts) > 0 ? pts.slice().reverse() : pts)
 
@@ -97,12 +92,12 @@ export function stamp(text: string, shape: StampGen['shape'], o: StampOpts = {})
       const innerW2 = W - 2 * (outerW + gap + innerW) - 10
       const sub = o.sub
       let em = Math.min(innerH * (sub ? 0.5 : 0.62), 38)
-      const spacing = clamp(em * 0.08, 1, 3.4)
-      const fit = innerW2 / Math.max(1, measureText('type', TXT, 1, 0) + (TXT.length - 1) * (spacing / em))
+      const fit = innerW2 / Math.max(1, measureText('type', TXT, 1, 0) + Math.max(0, TXT.length - 1) * 0.08)
       em = Math.min(em, fit)
+      const spacing = clamp(em * 0.08, 0.4, 3.4)
       const cap = 0.68 * em
       const ty = sub ? cy - innerH * 0.06 + cap / 2 - 1 : cy + cap / 2
-      const t = textPath(TXT, cx, ty, em, r.fork('t'), { font: 'type', spacing: (spacing * em) / Math.max(em, 1) * 0.9, jitter: 0.25 })
+      const t = textPath(TXT, cx, ty, em, r.fork('t'), { font: 'type', spacing: spacing * 0.9, jitter: 0.25 })
       d += t.d
       if (sub) {
         const sm = clamp(innerH * 0.2, 6, 10)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -236,23 +237,25 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 		t.Fatalf("expected 202 for second forwarded IP, got %d body=%s", w2.Code, w2.Body.String())
 	}
 
-	// 2. Oversized payload (> 32 KiB) from first IP -> 400 (consumes 2nd token of 203.0.113.10)
+	// 2. Oversized payload (> 32 KiB) from authenticated teacher -> 400 (consumes 2nd token of usr_t1)
 	bigPayload := `{"errorType":"Big","message":"` + strings.Repeat("x", 35*1024) + `"}`
 	reqBig := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(bigPayload))
 	reqBig.RemoteAddr = "127.0.0.1:54323"
 	reqBig.Header.Set("X-Forwarded-For", "203.0.113.10")
 	reqBig.Header.Set("Content-Type", "application/json")
+	reqBig.Header.Set("Authorization", "Bearer obs-teacher-tok")
 	wBig := httptest.NewRecorder()
 	r.ServeHTTP(wBig, reqBig)
 	if wBig.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for >32KiB payload, got %d", wBig.Code)
 	}
 
-	// 3. 3rd request from 203.0.113.10 exceeds IPPerMinute=2 -> 429, while 203.0.113.20 is still allowed
+	// 3. 3rd request from usr_t1 exceeds UserPerMinute=2 -> 429, while anonymous/other users remain isolated
 	reqRate := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", bytes.NewBufferString(payload))
 	reqRate.RemoteAddr = "127.0.0.1:54324"
 	reqRate.Header.Set("X-Forwarded-For", "203.0.113.10")
 	reqRate.Header.Set("Content-Type", "application/json")
+	reqRate.Header.Set("Authorization", "Bearer obs-teacher-tok")
 	wRate := httptest.NewRecorder()
 	r.ServeHTTP(wRate, reqRate)
 	if wRate.Code != http.StatusTooManyRequests {
@@ -579,3 +582,412 @@ func TestObservabilityHandlerBatchValidationVsRateLimit(t *testing.T) {
 		t.Fatalf("unexpected 429 error payload: %+v", rlResp.Error)
 	}
 }
+
+type failingBatchHandlerObsStore struct {
+	stubObsStore
+	batchErr error
+}
+
+func (f *failingBatchHandlerObsStore) RecordErrorBatch(_ context.Context, _ []repository.RecordErrorInput) ([]string, error) {
+	return nil, f.batchErr
+}
+
+func TestObservabilityHandlerNATMultiUserAndStorageFailureStatusCodes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("NAT shared IP allows distinct authenticated users while limiting anonymous IP", func(t *testing.T) {
+		store := &stubObsStore{}
+		svc := service.NewObservabilityService(store, service.ObservabilityOptions{
+			IPPerMinute:     1,
+			UserPerMinute:   1,
+			SchoolPerMinute: 10,
+			FPPerMinute:     1,
+		})
+		t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+		sessions := &handlerTestSessionStore{
+			users: map[string]*auth.AuthUser{
+				auth.HashSessionToken("nat-u1"): {ID: "usr_nat_1", Role: "student", SchoolID: "sch_nat"},
+				auth.HashSessionToken("nat-u2"): {ID: "usr_nat_2", Role: "teacher", SchoolID: "sch_nat"},
+			},
+		}
+		authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, sessions)
+		h := NewObservabilityHandler(svc, authenticator, true)
+
+		r := gin.New()
+		_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+		r.Use(observability.RequestIDMiddleware())
+		h.RegisterRoutes(r.Group("/api"))
+
+		payload := `{"events":[{"errorType":"TypeError","message":"shared nat error","route":"/student/hub"}]}`
+		sharedNATIP := "198.51.100.42"
+
+		// Both authenticated users behind the same NAT IP succeed
+		for _, tok := range []string{"nat-u1", "nat-u2"} {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(payload))
+			req.RemoteAddr = "127.0.0.1:40001"
+			req.Header.Set("X-Forwarded-For", sharedNATIP)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+tok)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("expected 202 for authenticated %s on shared NAT IP, got %d body=%s", tok, w.Code, w.Body.String())
+			}
+		}
+
+		// Anonymous requests on the same NAT IP: 1st succeeds, 2nd hits 429
+		for i, want := range []int{http.StatusAccepted, http.StatusTooManyRequests} {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(payload))
+			req.RemoteAddr = "127.0.0.1:40002"
+			req.Header.Set("X-Forwarded-For", sharedNATIP)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != want {
+				t.Fatalf("anonymous req %d expected %d, got %d body=%s", i, want, w.Code, w.Body.String())
+			}
+		}
+	})
+
+	t.Run("batch storage failure returns 503/500 instead of 202", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			err        error
+			wantStatus int
+			wantCode   string
+		}{
+			{
+				name:       "timeout returns 503",
+				err:        context.DeadlineExceeded,
+				wantStatus: http.StatusServiceUnavailable,
+				wantCode:   "TELEMETRY_STORAGE_UNAVAILABLE",
+			},
+			{
+				name:       "db write error returns 500",
+				err:        errors.New("insert failed"),
+				wantStatus: http.StatusInternalServerError,
+				wantCode:   "INTERNAL_ERROR",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				store := &failingBatchHandlerObsStore{batchErr: tc.err}
+				svc := service.NewObservabilityService(store, service.ObservabilityOptions{
+					IPPerMinute: 100,
+					FPPerMinute: 100,
+				})
+				t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+				authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &handlerTestSessionStore{})
+				h := NewObservabilityHandler(svc, authenticator, true)
+
+				r := gin.New()
+				r.Use(observability.RequestIDMiddleware())
+				h.RegisterRoutes(r.Group("/api"))
+
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(`{"events":[{"errorType":"TypeError","message":"db down"}]}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Request-ID", "req-store-fail-001")
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+
+				if w.Code != tc.wantStatus {
+					t.Fatalf("expected HTTP %d, got %d body=%s", tc.wantStatus, w.Code, w.Body.String())
+				}
+				var errResp struct {
+					Error struct {
+						Code      string `json:"code"`
+						RequestID string `json:"requestId"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+					t.Fatalf("unmarshal error body: %v", err)
+				}
+				if errResp.Error.Code != tc.wantCode || errResp.Error.RequestID != "req-store-fail-001" {
+					t.Fatalf("unexpected error payload: %+v", errResp.Error)
+				}
+			})
+		}
+	})
+}
+
+func TestObservabilityHandlerPurePlatformSuperAdminSystemScope(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	store := &stubObsStore{}
+	svc := service.NewObservabilityService(store, service.ObservabilityOptions{
+		IPPerMinute: 100,
+		FPPerMinute: 100,
+	})
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	sessions := &handlerTestSessionStore{
+		users: map[string]*auth.AuthUser{
+			auth.HashSessionToken("platform-super-tok"): {
+				ID:       "usr_platform_super",
+				Email:    "platform-ops@eduos.example.com",
+				Role:     "admin",
+				SchoolID: "",
+			},
+			auth.HashSessionToken("nosch-unauth-tok"): {
+				ID:       "usr_nosch_unauth",
+				Email:    "nobody@eduos.example.com",
+				Role:     "admin",
+				SchoolID: "",
+			},
+		},
+	}
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, sessions)
+	h := NewObservabilityHandler(svc, authenticator, true)
+	h.SetSystemScopeAccess(false, []string{"platform-ops@eduos.example.com"}, nil)
+
+	r := gin.New()
+	r.Use(observability.RequestIDMiddleware())
+	h.RegisterRoutes(r.Group("/api"))
+
+	sysGroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+		SchoolID: "", Fingerprint: "fp_sys_preauth_001", Source: "frontend", ErrorType: "PreAuthError",
+		Message: "login page crash", Route: "/login", ReleaseVersion: "rel_200", Role: "anonymous",
+		EventID: "evt_sys_preauth", SampleEvent: true, OccurredAt: time.Now().UTC(),
+	})
+	sch1GroupID, _ := store.RecordError(context.Background(), repository.RecordErrorInput{
+		SchoolID: "sch_1", Fingerprint: "fp_sch1_tenant_001", Source: "backend", ErrorType: "TenantError",
+		Message: "school 1 error", Route: "/api/classes", ReleaseVersion: "rel_200", Role: "teacher",
+		RequestID: "req_sch1_tenant", SampleEvent: true, OccurredAt: time.Now().UTC(),
+	})
+
+	// 1. Whitelisted school-less platform admin omitting scope defaults to scope=system -> 200 (only system group)
+	reqDefault := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups", nil)
+	reqDefault.Header.Set("Authorization", "Bearer platform-super-tok")
+	wDefault := httptest.NewRecorder()
+	r.ServeHTTP(wDefault, reqDefault)
+	if wDefault.Code != http.StatusOK {
+		t.Fatalf("expected 200 for whitelisted platform admin default scope, got %d body=%s", wDefault.Code, wDefault.Body.String())
+	}
+	var listResp struct {
+		Groups               []repository.ObservabilityErrorGroup `json:"groups"`
+		Total                int64                                `json:"total"`
+		CanAccessSystemScope bool                                 `json:"canAccessSystemScope"`
+	}
+	if err := json.Unmarshal(wDefault.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if listResp.Total != 1 || !listResp.CanAccessSystemScope || len(listResp.Groups) != 1 || listResp.Groups[0].ID != sysGroupID {
+		t.Fatalf("expected only system group %q, got %+v", sysGroupID, listResp)
+	}
+
+	// 2. Explicit scope=system -> 200
+	reqSys := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups?scope=system", nil)
+	reqSys.Header.Set("Authorization", "Bearer platform-super-tok")
+	wSys := httptest.NewRecorder()
+	r.ServeHTTP(wSys, reqSys)
+	if wSys.Code != http.StatusOK {
+		t.Fatalf("expected 200 for platform admin scope=system, got %d body=%s", wSys.Code, wSys.Body.String())
+	}
+
+	// 3. Explicit scope=school for school-less platform admin -> 403 SCHOOL_SCOPE_REQUIRED
+	reqSchool := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups?scope=school", nil)
+	reqSchool.Header.Set("Authorization", "Bearer platform-super-tok")
+	wSchool := httptest.NewRecorder()
+	r.ServeHTTP(wSchool, reqSchool)
+	if wSchool.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for school-less platform admin requesting scope=school, got %d body=%s", wSchool.Code, wSchool.Body.String())
+	}
+
+	// 4. Platform admin can inspect & patch system group -> 200
+	reqSysDetail := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups/"+sysGroupID, nil)
+	reqSysDetail.Header.Set("Authorization", "Bearer platform-super-tok")
+	wSysDetail := httptest.NewRecorder()
+	r.ServeHTTP(wSysDetail, reqSysDetail)
+	if wSysDetail.Code != http.StatusOK {
+		t.Fatalf("expected 200 for platform admin system group detail, got %d body=%s", wSysDetail.Code, wSysDetail.Body.String())
+	}
+
+	reqSysPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/observability/errors/groups/"+sysGroupID, strings.NewReader(`{"status":"resolved","resolvedInRelease":"rel_201"}`))
+	reqSysPatch.Header.Set("Content-Type", "application/json")
+	reqSysPatch.Header.Set("Authorization", "Bearer platform-super-tok")
+	wSysPatch := httptest.NewRecorder()
+	r.ServeHTTP(wSysPatch, reqSysPatch)
+	if wSysPatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 for platform admin PATCH system group, got %d body=%s", wSysPatch.Code, wSysPatch.Body.String())
+	}
+
+	// 5. Fail-closed: school-less platform admin cannot inspect or patch tenant school group -> 404
+	reqTenantDetail := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups/"+sch1GroupID, nil)
+	reqTenantDetail.Header.Set("Authorization", "Bearer platform-super-tok")
+	wTenantDetail := httptest.NewRecorder()
+	r.ServeHTTP(wTenantDetail, reqTenantDetail)
+	if wTenantDetail.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for school-less platform admin accessing tenant group detail, got %d body=%s", wTenantDetail.Code, wTenantDetail.Body.String())
+	}
+
+	reqTenantPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/observability/errors/groups/"+sch1GroupID, strings.NewReader(`{"status":"ignored"}`))
+	reqTenantPatch.Header.Set("Content-Type", "application/json")
+	reqTenantPatch.Header.Set("Authorization", "Bearer platform-super-tok")
+	wTenantPatch := httptest.NewRecorder()
+	r.ServeHTTP(wTenantPatch, reqTenantPatch)
+	if wTenantPatch.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for school-less platform admin patching tenant group, got %d body=%s", wTenantPatch.Code, wTenantPatch.Body.String())
+	}
+
+	// 6. Non-whitelisted school-less admin still receives 403
+	reqUnauth := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups?scope=system", nil)
+	reqUnauth.Header.Set("Authorization", "Bearer nosch-unauth-tok")
+	wUnauth := httptest.NewRecorder()
+	r.ServeHTTP(wUnauth, reqUnauth)
+	if wUnauth.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-whitelisted school-less admin, got %d body=%s", wUnauth.Code, wUnauth.Body.String())
+	}
+}
+
+func TestObservabilityHandlerAnonymousTightenedRateLimitAndBatchQuota(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("anonymous oversized batch returns 429 TELEMETRY_RATE_LIMITED while authenticated user allows up to 20", func(t *testing.T) {
+		store := &stubObsStore{}
+		svc := service.NewObservabilityService(store, service.ObservabilityOptions{})
+		t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+		sessions := &handlerTestSessionStore{
+			users: map[string]*auth.AuthUser{
+				auth.HashSessionToken("quota-teacher-tok"): {ID: "usr_q1", Role: "teacher", SchoolID: "sch_1"},
+			},
+		}
+		authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, sessions)
+		h := NewObservabilityHandler(svc, authenticator, true)
+
+		r := gin.New()
+		_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+		r.Use(observability.RequestIDMiddleware())
+		h.RegisterRoutes(r.Group("/api"))
+
+		// 6-event batch exceeds default anonymous batch cap (5) -> 429 TELEMETRY_RATE_LIMITED
+		batch6 := make([]service.ClientErrorPayload, 6)
+		for i := range batch6 {
+			batch6[i] = service.ClientErrorPayload{
+				ErrorType: "TypeError",
+				Message:   "anon large batch item " + string(rune('a'+i)),
+				Route:     "/login",
+			}
+		}
+		rawBatch6, _ := json.Marshal(map[string]any{"events": batch6})
+
+		reqAnon := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", bytes.NewReader(rawBatch6))
+		reqAnon.RemoteAddr = "127.0.0.1:41001"
+		reqAnon.Header.Set("X-Forwarded-For", "198.51.100.80")
+		reqAnon.Header.Set("Content-Type", "application/json")
+		wAnon := httptest.NewRecorder()
+		r.ServeHTTP(wAnon, reqAnon)
+		if wAnon.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 for oversized anonymous batch, got %d body=%s", wAnon.Code, wAnon.Body.String())
+		}
+		var errResp struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(wAnon.Body.Bytes(), &errResp); err != nil {
+			t.Fatalf("unmarshal 429 response: %v", err)
+		}
+		if errResp.Error.Code != "TELEMETRY_RATE_LIMITED" {
+			t.Fatalf("expected error code TELEMETRY_RATE_LIMITED, got %q", errResp.Error.Code)
+		}
+
+		// Same 6-event batch from authenticated teacher on the same NAT IP -> 202 Accepted
+		reqAuth := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", bytes.NewReader(rawBatch6))
+		reqAuth.RemoteAddr = "127.0.0.1:41002"
+		reqAuth.Header.Set("X-Forwarded-For", "198.51.100.80")
+		reqAuth.Header.Set("Content-Type", "application/json")
+		reqAuth.Header.Set("Authorization", "Bearer quota-teacher-tok")
+		wAuth := httptest.NewRecorder()
+		r.ServeHTTP(wAuth, reqAuth)
+		if wAuth.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 for authenticated user batch of 6, got %d body=%s", wAuth.Code, wAuth.Body.String())
+		}
+	})
+
+	t.Run("anonymous high-frequency and cumulative event quota trigger 429 TELEMETRY_RATE_LIMITED without hurting NAT authenticated users", func(t *testing.T) {
+		store := &stubObsStore{}
+		svc := service.NewObservabilityService(store, service.ObservabilityOptions{})
+		t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+		sessions := &handlerTestSessionStore{
+			users: map[string]*auth.AuthUser{
+				auth.HashSessionToken("nat-student-tok"): {ID: "usr_nat_s1", Role: "student", SchoolID: "sch_campus"},
+			},
+		}
+		authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, sessions)
+		h := NewObservabilityHandler(svc, authenticator, true)
+
+		r := gin.New()
+		_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+		r.Use(observability.RequestIDMiddleware())
+		h.RegisterRoutes(r.Group("/api"))
+
+		// 1. Cumulative event quota on default config (30 events/min, 5 events/batch -> 6 batches OK, 7th hits 429)
+		batch5 := make([]service.ClientErrorPayload, 5)
+		for i := range batch5 {
+			batch5[i] = service.ClientErrorPayload{
+				ErrorType: "RenderError",
+				Message:   "burst item " + string(rune('a'+i)),
+				Route:     "/login",
+			}
+		}
+		rawBatch5, _ := json.Marshal(map[string]any{"events": batch5})
+		for i := range 6 {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", bytes.NewReader(rawBatch5))
+			req.RemoteAddr = "127.0.0.1:42001"
+			req.Header.Set("X-Forwarded-For", "198.51.100.81")
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("anonymous batch %d expected 202, got %d body=%s", i, w.Code, w.Body.String())
+			}
+		}
+		reqOverQuota := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", bytes.NewReader(rawBatch5))
+		reqOverQuota.RemoteAddr = "127.0.0.1:42002"
+		reqOverQuota.Header.Set("X-Forwarded-For", "198.51.100.81")
+		reqOverQuota.Header.Set("Content-Type", "application/json")
+		wOverQuota := httptest.NewRecorder()
+		r.ServeHTTP(wOverQuota, reqOverQuota)
+		if wOverQuota.Code != http.StatusTooManyRequests || !strings.Contains(wOverQuota.Body.String(), "TELEMETRY_RATE_LIMITED") {
+			t.Fatalf("expected 429 TELEMETRY_RATE_LIMITED on 7th anonymous 5-event batch, got %d body=%s", wOverQuota.Code, wOverQuota.Body.String())
+		}
+
+		// 2. High-frequency single-event anonymous requests exceed tightened default IP limit (20 req/min) on 21st request
+		for i := range 20 {
+			body := `{"events":[{"errorType":"FreqError","message":"single error ` + string(rune('a'+(i%26))) + `"}]}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(body))
+			req.RemoteAddr = "127.0.0.1:42003"
+			req.Header.Set("X-Forwarded-For", "198.51.100.82")
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("anonymous single req %d expected 202, got %d body=%s", i, w.Code, w.Body.String())
+			}
+		}
+		req21 := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(`{"events":[{"errorType":"FreqError","message":"req 21"}]}`))
+		req21.RemoteAddr = "127.0.0.1:42004"
+		req21.Header.Set("X-Forwarded-For", "198.51.100.82")
+		req21.Header.Set("Content-Type", "application/json")
+		w21 := httptest.NewRecorder()
+		r.ServeHTTP(w21, req21)
+		if w21.Code != http.StatusTooManyRequests || !strings.Contains(w21.Body.String(), "TELEMETRY_RATE_LIMITED") {
+			t.Fatalf("expected 429 TELEMETRY_RATE_LIMITED on 21st anonymous request, got %d body=%s", w21.Code, w21.Body.String())
+		}
+
+		// 3. Authenticated user behind the exact same exhausted NAT IP still succeeds (campus NAT friendly)
+		reqNATAuth := httptest.NewRequest(http.MethodPost, "/api/v1/telemetry/client-errors", strings.NewReader(`{"events":[{"errorType":"RenderError","message":"student behind nat"}]}`))
+		reqNATAuth.RemoteAddr = "127.0.0.1:42005"
+		reqNATAuth.Header.Set("X-Forwarded-For", "198.51.100.82")
+		reqNATAuth.Header.Set("Content-Type", "application/json")
+		reqNATAuth.Header.Set("Authorization", "Bearer nat-student-tok")
+		wNATAuth := httptest.NewRecorder()
+		r.ServeHTTP(wNATAuth, reqNATAuth)
+		if wNATAuth.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 for authenticated user behind exhausted anonymous NAT IP, got %d body=%s", wNATAuth.Code, wNATAuth.Body.String())
+		}
+	})
+}
+

@@ -44,6 +44,10 @@ const (
 	DefaultObsCleanupBudget             = 30 * time.Second
 	DefaultAssignmentAutoRemindInterval = 1 * time.Minute
 	DefaultAgentWorkflowScanInterval    = 30 * time.Second
+	DefaultAIDemoDailyTokenLimit        = int64(20000)
+	DefaultAIDemoRPMLimit               = 10
+	DefaultAIDemoTPMLimit               = int64(8000)
+	DefaultAIDemoMaxConcurrent          = 2
 )
 
 // MailConfig holds pluggable outbound email gateway configuration (SMTP or Resend).
@@ -94,6 +98,37 @@ type AIConfig struct {
 	CustomAIAPIKey   string
 	CustomAIBaseURL  string
 	CustomAIModel    string
+	// 演示账号 AI 治理隔离配置（默认低配额，可选强制 Mock 降级）
+	DemoForceMock       bool
+	DemoDailyTokenLimit int64
+	DemoRPMLimit        int
+	DemoTPMLimit        int64
+	DemoMaxConcurrent   int
+}
+
+// OAuthProviderConfig holds runtime settings for a single OIDC/OAuth2 provider.
+type OAuthProviderConfig struct {
+	ClientID     string
+	ClientSecret string
+	RedirectURL  string
+	Tenant       string
+	AuthURL      string
+	TokenURL     string
+	UserInfoURL  string
+}
+
+// IsConfigured reports whether the provider has both ClientID and ClientSecret set.
+func (p OAuthProviderConfig) IsConfigured() bool {
+	return strings.TrimSpace(p.ClientID) != "" && strings.TrimSpace(p.ClientSecret) != ""
+}
+
+// OAuthConfig holds configurable OIDC/OAuth2 SSO provider credentials.
+type OAuthConfig struct {
+	CallbackBaseURL string
+	Google          OAuthProviderConfig
+	Microsoft       OAuthProviderConfig
+	WeChat          OAuthProviderConfig
+	DingTalk        OAuthProviderConfig
 }
 
 // Config holds runtime configuration for the Go + Gin TriEduOS server.
@@ -113,7 +148,9 @@ type Config struct {
 	StaticDir             string
 	JWTSecret             string
 	SessionCookieName     string
+	SchoolBootstrapToken  string
 	EnableDemoLogin       bool
+	EnableSandboxTour     bool
 	TrustedProxies        []string
 	CORSAllowOrigins      []string
 	LogLevel              string
@@ -129,6 +166,7 @@ type Config struct {
 	AgentWorkflowScanInterval    time.Duration
 	AI                           AIConfig
 	Mail                  MailConfig
+	OAuth                 OAuthConfig
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -148,8 +186,10 @@ func Load() Config {
 	staticDir := firstNonEmpty(os.Getenv("STATIC_DIR"), DefaultStaticDir)
 	jwtSecret := firstNonEmpty(os.Getenv("JWT_SECRET"), os.Getenv("SESSION_SECRET"), DefaultJWTSecret)
 	sessionCookieName := firstNonEmpty(os.Getenv("SESSION_COOKIE_NAME"), DefaultSessionCookieName)
+	schoolBootstrapToken := strings.TrimSpace(os.Getenv("SCHOOL_BOOTSTRAP_TOKEN"))
 	isProd := strings.EqualFold(strings.TrimSpace(appEnv), "production") || strings.EqualFold(ginMode, "release")
 	enableDemoLogin := parseBool(os.Getenv("ENABLE_DEMO_LOGIN"), !isProd)
+	enableSandboxTour := parseBool(os.Getenv("ENABLE_SANDBOX_TOUR"), !isProd)
 	trustedProxies := parseCSV(os.Getenv("TRUSTED_PROXIES"))
 
 	corsOrigins := parseCSV(os.Getenv("CORS_ALLOW_ORIGINS"))
@@ -169,9 +209,14 @@ func Load() Config {
 		AnthropicAPIKey:  strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
 		AnthropicBaseURL: firstNonEmpty(os.Getenv("ANTHROPIC_BASE_URL"), DefaultAnthropicBaseURL),
 		AnthropicModel:   firstNonEmpty(os.Getenv("ANTHROPIC_MODEL"), DefaultAnthropicModel),
-		CustomAIAPIKey:   strings.TrimSpace(os.Getenv("CUSTOM_AI_API_KEY")),
-		CustomAIBaseURL:  strings.TrimSpace(os.Getenv("CUSTOM_AI_BASE_URL")),
-		CustomAIModel:    firstNonEmpty(os.Getenv("CUSTOM_AI_MODEL"), DefaultCustomAIModel),
+		CustomAIAPIKey:      strings.TrimSpace(os.Getenv("CUSTOM_AI_API_KEY")),
+		CustomAIBaseURL:     strings.TrimSpace(os.Getenv("CUSTOM_AI_BASE_URL")),
+		CustomAIModel:       firstNonEmpty(os.Getenv("CUSTOM_AI_MODEL"), DefaultCustomAIModel),
+		DemoForceMock:       parseBool(os.Getenv("AI_DEMO_FORCE_MOCK"), false),
+		DemoDailyTokenLimit: parsePositiveInt64(os.Getenv("AI_DEMO_DAILY_TOKEN_LIMIT"), DefaultAIDemoDailyTokenLimit),
+		DemoRPMLimit:        int(parsePositiveInt32(os.Getenv("AI_DEMO_RPM_LIMIT"), int32(DefaultAIDemoRPMLimit))),
+		DemoTPMLimit:        parsePositiveInt64(os.Getenv("AI_DEMO_TPM_LIMIT"), DefaultAIDemoTPMLimit),
+		DemoMaxConcurrent:   int(parsePositiveInt32(os.Getenv("AI_DEMO_MAX_CONCURRENT"), int32(DefaultAIDemoMaxConcurrent))),
 	}
 
 	mailProvider := strings.ToLower(strings.TrimSpace(os.Getenv("MAIL_PROVIDER")))
@@ -203,6 +248,44 @@ func Load() Config {
 		ResendBaseURL: strings.TrimRight(firstNonEmpty(os.Getenv("RESEND_BASE_URL"), DefaultMailResendBaseURL), "/"),
 	}
 
+	oauthCallbackBaseURL := normalizeBaseURL(firstNonEmpty(os.Getenv("OAUTH_CALLBACK_BASE_URL"), os.Getenv("APP_BASE_URL")), appDomain)
+	oauthCfg := OAuthConfig{
+		CallbackBaseURL: oauthCallbackBaseURL,
+		Google: OAuthProviderConfig{
+			ClientID:     strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_CLIENT_ID")),
+			ClientSecret: strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_CLIENT_SECRET")),
+			RedirectURL:  strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_REDIRECT_URL")),
+			AuthURL:      strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_AUTH_URL")),
+			TokenURL:     strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_TOKEN_URL")),
+			UserInfoURL:  strings.TrimSpace(os.Getenv("OAUTH_GOOGLE_USERINFO_URL")),
+		},
+		Microsoft: OAuthProviderConfig{
+			ClientID:     strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_CLIENT_ID")),
+			ClientSecret: strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_CLIENT_SECRET")),
+			RedirectURL:  strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_REDIRECT_URL")),
+			Tenant:       firstNonEmpty(os.Getenv("OAUTH_MICROSOFT_TENANT"), "common"),
+			AuthURL:      strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_AUTH_URL")),
+			TokenURL:     strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_TOKEN_URL")),
+			UserInfoURL:  strings.TrimSpace(os.Getenv("OAUTH_MICROSOFT_USERINFO_URL")),
+		},
+		WeChat: OAuthProviderConfig{
+			ClientID:     firstNonEmpty(os.Getenv("OAUTH_WECHAT_APP_ID"), os.Getenv("OAUTH_WECHAT_CLIENT_ID")),
+			ClientSecret: firstNonEmpty(os.Getenv("OAUTH_WECHAT_APP_SECRET"), os.Getenv("OAUTH_WECHAT_CLIENT_SECRET")),
+			RedirectURL:  strings.TrimSpace(os.Getenv("OAUTH_WECHAT_REDIRECT_URL")),
+			AuthURL:      strings.TrimSpace(os.Getenv("OAUTH_WECHAT_AUTH_URL")),
+			TokenURL:     strings.TrimSpace(os.Getenv("OAUTH_WECHAT_TOKEN_URL")),
+			UserInfoURL:  strings.TrimSpace(os.Getenv("OAUTH_WECHAT_USERINFO_URL")),
+		},
+		DingTalk: OAuthProviderConfig{
+			ClientID:     firstNonEmpty(os.Getenv("OAUTH_DINGTALK_CLIENT_ID"), os.Getenv("OAUTH_DINGTALK_APP_KEY")),
+			ClientSecret: firstNonEmpty(os.Getenv("OAUTH_DINGTALK_CLIENT_SECRET"), os.Getenv("OAUTH_DINGTALK_APP_SECRET")),
+			RedirectURL:  strings.TrimSpace(os.Getenv("OAUTH_DINGTALK_REDIRECT_URL")),
+			AuthURL:      strings.TrimSpace(os.Getenv("OAUTH_DINGTALK_AUTH_URL")),
+			TokenURL:     strings.TrimSpace(os.Getenv("OAUTH_DINGTALK_TOKEN_URL")),
+			UserInfoURL:  strings.TrimSpace(os.Getenv("OAUTH_DINGTALK_USERINFO_URL")),
+		},
+	}
+
 	logLevel := strings.TrimSpace(os.Getenv("LOG_LEVEL"))
 	obsEventRetentionDays := int(parsePositiveInt32(os.Getenv("OBS_EVENT_RETENTION_DAYS"), int32(DefaultObsEventRetentionDays)))
 	obsGroupRetentionDays := int(parsePositiveInt32(os.Getenv("OBS_GROUP_RETENTION_DAYS"), int32(DefaultObsGroupRetentionDays)))
@@ -231,7 +314,9 @@ func Load() Config {
 		StaticDir:             staticDir,
 		JWTSecret:             jwtSecret,
 		SessionCookieName:     sessionCookieName,
+		SchoolBootstrapToken:  schoolBootstrapToken,
 		EnableDemoLogin:       enableDemoLogin,
+		EnableSandboxTour:     enableSandboxTour,
 		TrustedProxies:        trustedProxies,
 		CORSAllowOrigins:      corsOrigins,
 		LogLevel:              logLevel,
@@ -247,6 +332,7 @@ func Load() Config {
 		AgentWorkflowScanInterval:    agentWorkflowScanInterval,
 		AI:                           aiCfg,
 		Mail:                  mailCfg,
+		OAuth:                 oauthCfg,
 	}
 }
 
@@ -347,6 +433,18 @@ func parseNonNegativeInt32(raw string, fallback int32) int32 {
 		return fallback
 	}
 	return int32(v)
+}
+
+func parsePositiveInt64(raw string, fallback int64) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback
+	}
+	v, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || v <= 0 {
+		return fallback
+	}
+	return v
 }
 
 func parsePositiveDuration(raw string, fallback time.Duration) time.Duration {

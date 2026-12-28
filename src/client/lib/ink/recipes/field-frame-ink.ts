@@ -1,14 +1,9 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { wash } from '@client/lib/ink/fills'
-import { roundRectPoly } from '@client/lib/ink/geom'
-import { clamp } from '@client/lib/ink/rng'
-import { box, dashedBox, focusRing, squiggle, RULER } from '@client/lib/ink/shapes'
-import type { Ink } from '@client/lib/ink/builder'
-import type { RecipeContext, Box } from '@client/lib/ink/recipes'
+import { wash } from '@/lib/ink/fills'
+import { roundRectPoly } from '@/lib/ink/geom'
+import { clamp } from '@/lib/ink/rng'
+import { box, dashedBox, focusRing, squiggle, RULER } from '@/lib/ink/shapes'
+import type { Ink } from '@/lib/ink/builder'
+import type { RecipeContext, Box } from '@/lib/ink/recipes'
 
 export interface FieldFrameParams {
   disabled?: boolean

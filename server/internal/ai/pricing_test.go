@@ -1,6 +1,16 @@
 package ai
 
-import "testing"
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
+)
 
 func TestPricingCatalog_ExactPrefixAndUnknownFallback(t *testing.T) {
 	cat := NewPricingCatalog([]ModelPricingRule{
@@ -72,5 +82,198 @@ func TestEstimateUsageCostMicros_ProviderSemantics(t *testing.T) {
 	}
 	if !HasModelPricing(ProviderOpenAI, "gpt-4o-mini") {
 		t.Fatalf("expected gpt-4o-mini to have pricing configured")
+	}
+}
+
+func TestPricingCatalog_VendorPrefixNormalizationAndDomesticModels(t *testing.T) {
+	cat := NewPricingCatalog(DefaultModelPricingRules)
+
+	cases := []struct {
+		name     string
+		provider ProviderID
+		model    string
+	}{
+		{name: "openai prefix under OpenAI", provider: ProviderOpenAI, model: "openai/gpt-4o"},
+		{name: "openai prefix under Custom gateway", provider: ProviderCustom, model: "openai/gpt-4o"},
+		{name: "anthropic prefix under Custom gateway", provider: ProviderCustom, model: "anthropic/claude-sonnet-4-20250514"},
+		{name: "google prefix under Custom gateway", provider: ProviderCustom, model: "google/gemini-2.5-flash"},
+		{name: "models prefix under Gemini", provider: ProviderGemini, model: "models/gemini-2.5-flash"},
+		{name: "models prefix under Custom gateway", provider: ProviderCustom, model: "models/gemini-2.5-flash"},
+		{name: "DeepSeek chat", provider: ProviderCustom, model: "deepseek-chat"},
+		{name: "DeepSeek reasoner with vendor prefix", provider: ProviderCustom, model: "deepseek/deepseek-reasoner"},
+		{name: "Qwen max", provider: ProviderCustom, model: "qwen-max"},
+		{name: "Qwen plus under OpenAI compat", provider: ProviderOpenAI, model: "qwen-plus-latest"},
+		{name: "GLM-4", provider: ProviderCustom, model: "glm-4"},
+		{name: "GLM-4-flash", provider: ProviderOpenAI, model: "glm-4-flash"},
+		{name: "Doubao 1.5 pro", provider: ProviderCustom, model: "doubao-1-5-pro-32k-250115"},
+		{name: "Doubao generic", provider: ProviderCustom, model: "doubao-thinking-pro"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rule, ok := cat.Lookup(tc.provider, tc.model)
+			if !ok {
+				t.Fatalf("expected pricing rule match for provider=%q model=%q", tc.provider, tc.model)
+			}
+			if rule.InputMicrosPer1M <= 0 || rule.OutputMicrosPer1M <= 0 {
+				t.Fatalf("expected positive pricing rates for %q, got %+v", tc.model, rule)
+			}
+			cost, priced := cat.EstimateCostMicros(tc.provider, tc.model, 100_000, 50_000, 0, 0, 0)
+			if !priced || cost <= 0 {
+				t.Fatalf("expected positive estimated cost for %q, got cost=%d priced=%v", tc.model, cost, priced)
+			}
+		})
+	}
+
+	// Verify exact prefixed rule takes precedence over stripped fallback
+	overrideCat := NewPricingCatalog([]ModelPricingRule{
+		{Provider: "custom", ModelPattern: "openai/gpt-4o", InputMicrosPer1M: 9_999_000, OutputMicrosPer1M: 19_999_000},
+		{Provider: "openai", ModelPattern: "gpt-4o*", InputMicrosPer1M: 2_500_000, OutputMicrosPer1M: 10_000_000},
+	})
+	rule, ok := overrideCat.Lookup(ProviderCustom, "openai/gpt-4o")
+	if !ok || rule.InputMicrosPer1M != 9_999_000 {
+		t.Fatalf("expected exact prefixed rule (9_999_000) to take precedence, got ok=%v rule=%+v", ok, rule)
+	}
+}
+
+func TestPricingCatalog_MissLogsWarnAndInvalidEnvLogsError(t *testing.T) {
+	var buf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() {
+		slog.SetDefault(prevLogger)
+	})
+
+	// 1. Mock provider miss should NOT emit warning
+	cat := NewPricingCatalog(DefaultModelPricingRules)
+	if _, ok := cat.Lookup(ProviderMock, "mock-v1"); ok {
+		t.Fatalf("expected mock lookup to return false")
+	}
+	if strings.Contains(buf.String(), "ai_pricing_rule_not_found") {
+		t.Fatalf("did not expect warning log for mock provider, got: %s", buf.String())
+	}
+
+	// 2. Non-mock unmatched model MUST emit slog.Warn
+	if _, ok := cat.Lookup(ProviderCustom, "unknown-vendor/unlisted-model-x"); ok {
+		t.Fatalf("expected unlisted model to miss")
+	}
+	logOut := buf.String()
+	if !strings.Contains(logOut, `"level":"WARN"`) || !strings.Contains(logOut, `"msg":"ai_pricing_rule_not_found"`) || !strings.Contains(logOut, "unlisted-model-x") {
+		t.Fatalf("expected structured WARN log for unmatched non-mock model, got: %s", logOut)
+	}
+
+	// 3. Invalid AI_MODEL_PRICING_JSON MUST emit slog.Error and fall back to defaults
+	buf.Reset()
+	t.Setenv("AI_MODEL_PRICING_JSON", `[{"provider":"openai", INVALID_JSON`)
+	reloaded := newDefaultPricingCatalog()
+	errLog := buf.String()
+	if !strings.Contains(errLog, `"level":"ERROR"`) || !strings.Contains(errLog, `"msg":"ai_pricing_env_parse_failed"`) || !strings.Contains(errLog, "AI_MODEL_PRICING_JSON") {
+		t.Fatalf("expected structured ERROR log on invalid AI_MODEL_PRICING_JSON, got: %s", errLog)
+	}
+	// Default rules must still work after env parse error
+	if _, ok := reloaded.Lookup(ProviderOpenAI, "gpt-4o"); !ok {
+		t.Fatalf("expected fallback to DefaultModelPricingRules when AI_MODEL_PRICING_JSON is invalid")
+	}
+}
+
+func TestPricingCatalog_MissWarnPropagatesContextAndRateLimitsByProviderModel(t *testing.T) {
+	var buf bytes.Buffer
+	prevLogger := slog.Default()
+	observability.InitLogger("production", "info", &buf)
+	t.Cleanup(func() {
+		slog.SetDefault(prevLogger)
+	})
+
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	cat := NewPricingCatalog(DefaultModelPricingRules)
+	cat.missWarnWindow = 5 * time.Minute
+	cat.now = func() time.Time { return now }
+
+	ctx1 := observability.WithRequestID(context.Background(), "req-price-miss-1")
+	// 5 rapid misses for the same (provider, model) must emit only 1 warning.
+	for range 5 {
+		if _, ok := cat.LookupContext(ctx1, ProviderCustom, "unknown-vendor/model-alpha"); ok {
+			t.Fatalf("expected unknown model to miss")
+		}
+	}
+
+	// A different model under the same provider must emit its own warning.
+	ctx2 := observability.WithRequestID(context.Background(), "req-price-miss-2")
+	if _, ok := cat.LookupContext(ctx2, ProviderCustom, "unknown-vendor/model-beta"); ok {
+		t.Fatalf("expected second unknown model to miss")
+	}
+
+	// Advance clock past window -> model-alpha may warn once more.
+	now = now.Add(6 * time.Minute)
+	ctx3 := observability.WithRequestID(context.Background(), "req-price-miss-3")
+	if _, ok := cat.LookupContext(ctx3, ProviderCustom, "unknown-vendor/model-alpha"); ok {
+		t.Fatalf("expected unknown model to miss after window")
+	}
+
+	var entries []map[string]any
+	for line := range strings.SplitSeq(buf.String(), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) == nil && m["msg"] == "ai_pricing_rule_not_found" {
+			entries = append(entries, m)
+		}
+	}
+	if len(entries) != 3 {
+		t.Fatalf("expected exactly 3 rate-limited pricing miss warnings, got %d:\n%s", len(entries), buf.String())
+	}
+	if entries[0]["request_id"] != "req-price-miss-1" || entries[0]["trace_id"] != "req-price-miss-1" {
+		t.Fatalf("expected request_id/trace_id on first miss log, got %+v", entries[0])
+	}
+	if entries[1]["request_id"] != "req-price-miss-2" || entries[1]["model"] != "unknown-vendor/model-beta" {
+		t.Fatalf("unexpected second miss log: %+v", entries[1])
+	}
+	if entries[2]["request_id"] != "req-price-miss-3" || entries[2]["model"] != "unknown-vendor/model-alpha" {
+		t.Fatalf("unexpected third miss log after window: %+v", entries[2])
+	}
+}
+
+func TestPricingCatalog_CustomGatewayBareModelsAndEnvOverridePrecedence(t *testing.T) {
+	cat := DefaultPricingCatalog()
+
+	cases := []struct {
+		model        string
+		wantInputMin int64
+	}{
+		{"gpt-4o-mini", 150_000},
+		{"gpt-4o", 2_500_000},
+		{"o3-mini", 1_100_000},
+		{"o4-mini", 1_100_000},
+		{"o1-preview", 15_000_000},
+		{"claude-3-5-sonnet-latest", 3_000_000},
+		{"gemini-2.5-flash", 300_000},
+		{"deepseek-chat", 270_000},
+		{"qwen-max", 1_600_000},
+		{"qwq-32b", 200_000},
+		{"glm-4-plus", 700_000},
+		{"doubao-1.5-pro", 110_000},
+	}
+
+	for _, tc := range cases {
+		rule, ok := cat.Lookup(ProviderCustom, tc.model)
+		if !ok {
+			t.Fatalf("expected custom gateway bare model %q to match built-in pricing", tc.model)
+		}
+		if rule.InputMicrosPer1M != tc.wantInputMin {
+			t.Fatalf("custom %q: expected InputMicrosPer1M=%d, got %d", tc.model, tc.wantInputMin, rule.InputMicrosPer1M)
+		}
+	}
+
+	// Verify AI_MODEL_PRICING_JSON override for custom provider ALWAYS takes precedence over inferred vendor rules
+	t.Setenv("AI_MODEL_PRICING_JSON", `[{"provider":"custom","modelPattern":"gpt-4o-mini*","inputMicrosPer1M":999000,"outputMicrosPer1M":1999000}]`)
+	overridden := newDefaultPricingCatalog()
+	rule, ok := overridden.Lookup(ProviderCustom, "gpt-4o-mini")
+	if !ok {
+		t.Fatalf("expected overridden custom gpt-4o-mini to match")
+	}
+	if rule.InputMicrosPer1M != 999_000 || rule.OutputMicrosPer1M != 1_999_000 {
+		t.Fatalf("expected AI_MODEL_PRICING_JSON custom override to win, got %+v", rule)
 	}
 }

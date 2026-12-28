@@ -1,10 +1,11 @@
 package repository
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -108,10 +109,7 @@ func ComputeRecycleBinExpiry(deletedAt time.Time, retentionDays int, now time.Ti
 	if diff <= 0 {
 		return expiresAt, 0
 	}
-	remaining := int(math.Ceil(diff.Hours() / 24.0))
-	if remaining < 0 {
-		remaining = 0
-	}
+	remaining := max(int(math.Ceil(diff.Hours()/24.0)), 0)
 	return expiresAt, remaining
 }
 
@@ -176,11 +174,11 @@ func (r *RecycleBinRepository) ListItems(
 		combined = append(combined, docs...)
 	}
 
-	sort.Slice(combined, func(i, j int) bool {
-		if !combined[i].deletedAtTime.Equal(combined[j].deletedAtTime) {
-			return combined[i].deletedAtTime.After(combined[j].deletedAtTime)
+	slices.SortFunc(combined, func(a, b RecycleBinItem) int {
+		if c := b.deletedAtTime.Compare(a.deletedAtTime); c != 0 {
+			return c
 		}
-		return combined[i].ID < combined[j].ID
+		return cmp.Compare(a.ID, b.ID)
 	})
 
 	return RecycleBinListResult{

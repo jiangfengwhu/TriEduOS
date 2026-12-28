@@ -64,3 +64,51 @@ export function validateAttachmentFile(
   const result = validateUploadFile(file, category);
   return result.valid ? { valid: true } : { valid: false, reason: result.reason };
 }
+
+const AUDIO_EXT_RE = /\.(webm|ogg|m4a|mp3|wav)$/i;
+
+/**
+ * Returns true if the message attachment is an audio voice message based on MIME type or file extension.
+ */
+export function isAudioAttachmentMime(
+  mime?: string | null,
+  filename?: string | null,
+): boolean {
+  const normalizedMime = (mime ?? "").split(";")[0].trim().toLowerCase();
+  if (normalizedMime.startsWith("audio/")) {
+    return true;
+  }
+  const normalizedName = (filename ?? "").trim();
+  return normalizedName !== "" && AUDIO_EXT_RE.test(normalizedName);
+}
+
+/**
+ * Formats a concise localized preview label for conversation list items.
+ */
+export function formatMessagePreviewLabel(
+  options: {
+    body?: string | null;
+    attachmentMime?: string | null;
+    attachmentName?: string | null;
+    isRecalled?: boolean;
+  },
+  locale: Locale = "zh-CN",
+): string {
+  if (options.isRecalled) {
+    return locale === "en" ? "[Message recalled]" : "[消息已撤回]";
+  }
+  const trimmed = (options.body ?? "").trim();
+  if (trimmed) {
+    return trimmed.length > 60 ? `${trimmed.slice(0, 60)}...` : trimmed;
+  }
+  if (isAudioAttachmentMime(options.attachmentMime, options.attachmentName)) {
+    return locale === "en" ? "[Voice message]" : "[语音消息]";
+  }
+  if (options.attachmentName?.trim()) {
+    return locale === "en"
+      ? `[Attachment] ${options.attachmentName.trim()}`
+      : `[附件] ${options.attachmentName.trim()}`;
+  }
+  return "";
+}
+

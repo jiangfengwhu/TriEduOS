@@ -614,3 +614,360 @@ func TestUIPayloadBuilders_NavigateActionTabAndEntityContracts(t *testing.T) {
 	}
 }
 
+func TestBuildStudentProfile360Payload_RoleAndParentIDContract(t *testing.T) {
+	t.Parallel()
+
+	profile := map[string]any{
+		"recentScores": []map[string]any{
+			{"assignmentId": "asg_1", "titleZh": "二次函数测验", "score": 78, "maxScore": 100, "status": "graded"},
+		},
+		"knowledgeGraph": map[string]any{
+			"weakNodes": []map[string]any{
+				{"id": "kp_1", "nameZh": "配方法", "subjectZh": "数学", "pKnow": 0.42, "masteryBand": "weak"},
+			},
+		},
+		"mistakes": []map[string]any{
+			{"id": "mk_1", "subject": "数学", "knowledgePoint": "配方法", "questionText": "解方程 x^2-4x+3=0"},
+		},
+		"attendance": map[string]any{
+			"summary": map[string]int{"present": 18, "late": 1, "absent": 0, "excused": 1},
+		},
+		"guardians": []map[string]any{
+			{"parentId": "usr_parent_1", "displayName": "张妈妈", "relationship": "mother"},
+		},
+	}
+
+	reg := NewDefaultToolRegistry()
+	sendMsgTool := reg.Get("send_home_school_message")
+	if sendMsgTool == nil {
+		t.Fatalf("expected send_home_school_message to be registered")
+	}
+
+	// Teacher receives send_home_school_message with parentId (never recipientUserId) and passes schema + role checks.
+	teacherArt := BuildStudentProfile360Payload("cls_1", "九年级(1)班", "stu_1", "张小明", profile, "teacher")
+	if teacherArt.UIComponent != UIComponentStudentProfile360 {
+		t.Fatalf("unexpected uiComponent: %q", teacherArt.UIComponent)
+	}
+	foundMsg := false
+	for _, act := range teacherArt.Actions {
+		if act.Kind == "invoke_tool" && act.Payload["toolName"] == "send_home_school_message" {
+			foundMsg = true
+			args, _ := act.Payload["args"].(map[string]any)
+			if _, hasInvalid := args["recipientUserId"]; hasInvalid {
+				t.Fatalf("send_home_school_message args must NOT contain recipientUserId: %+v", args)
+			}
+			if args["parentId"] != "usr_parent_1" {
+				t.Fatalf("expected parentId=usr_parent_1, got %+v", args)
+			}
+			if _, roleErr := AssertToolRole(&auth.AuthUser{ID: "t1", Role: "teacher"}, sendMsgTool.AllowedRoles); roleErr != nil {
+				t.Fatalf("teacher role check failed: %v", roleErr)
+			}
+			val := ValidateJSONSchema(sendMsgTool.InputSchema, args)
+			if !val.OK {
+				t.Fatalf("teacher send_home_school_message args failed schema validation: %s", val.Message)
+			}
+		}
+	}
+	if !foundMsg {
+		t.Fatalf("expected teacher student_profile_360 artifact to include send_home_school_message action")
+	}
+
+	// Admin must NOT receive send_home_school_message action (not in AllowedRoles).
+	adminArt := BuildStudentProfile360Payload("cls_1", "九年级(1)班", "stu_1", "张小明", profile, "admin")
+	for _, act := range adminArt.Actions {
+		if act.Kind == "invoke_tool" && act.Payload["toolName"] == "send_home_school_message" {
+			t.Fatalf("admin must NOT receive send_home_school_message action: %+v", act)
+		}
+	}
+}
+
+func TestAllCardBuilders_InvokeToolActionsPassSchemaAndRoleWhitelist(t *testing.T) {
+	t.Parallel()
+
+	reg := NewDefaultToolRegistry()
+
+	collectInvokeActions := func(art GenerativeUIArtifact) []ResultCardAction {
+		var out []ResultCardAction
+		for _, a := range art.Actions {
+			if a.Kind == "invoke_tool" {
+				out = append(out, a)
+			}
+		}
+		var walk func(v any)
+		walk = func(v any) {
+			switch typed := v.(type) {
+			case ResultCardAction:
+				if typed.Kind == "invoke_tool" {
+					out = append(out, typed)
+				}
+			case []ResultCardAction:
+				for _, a := range typed {
+					if a.Kind == "invoke_tool" {
+						out = append(out, a)
+					}
+				}
+			case map[string]any:
+				for _, child := range typed {
+					walk(child)
+				}
+			case []map[string]any:
+				for _, child := range typed {
+					walk(child)
+				}
+			case []any:
+				for _, child := range typed {
+					walk(child)
+				}
+			}
+		}
+		walk(art.UIPayload)
+		return out
+	}
+
+	ack1, total3 := 1, 3
+	cases := []struct {
+		name string
+		role string
+		art  GenerativeUIArtifact
+	}{
+		{
+			name: "knowledge_graph_mini_student",
+			role: "student",
+			art: BuildKnowledgeGraphMiniPayload("stu_1", "张小明", "math", map[string]any{
+				"nodes": []repository.KnowledgeNodeRow{
+					{ID: "n1", NameZh: "一次函数", SubjectZh: "数学", PKnow: 0.35, MasteryBand: "weak"},
+				},
+			}, "student"),
+		},
+		{
+			name: "approval_and_reminder_list_teacher",
+			role: "teacher",
+			art: BuildApprovalAndReminderPayload("cls_1", "pending",
+				[]repository.LeaveRequest{{ID: "lv_1", StudentID: "s1", StudentName: "李华", LeaveType: "sick", StartDate: "2026-05-01", EndDate: "2026-05-02", Reason: "发烧", Status: "pending"}},
+				[]repository.AnnouncementItem{{ID: "ann_1", TitleZh: "通知", Priority: "urgent", AcknowledgedCount: &ack1, TargetParentCount: &total3}},
+			),
+		},
+		{
+			name: "gradebook_distribution_chart_teacher",
+			role: "teacher",
+			art: BuildGradebookDistributionPayload("cls_1", "初二1班", 30, 30, 75, 76, 80, 90, 60, 5, 10, 10, 5,
+				[]map[string]any{{"studentId": "stu_1", "displayName": "李华", "average": 55.0, "trend": "down"}},
+				nil,
+			),
+		},
+		{
+			name: "practice_interactive_student",
+			role: "student",
+			art: BuildPracticeAndMistakePayload("practice", "math", "二次函数", "prac_1",
+				[]map[string]any{{"id": "q1", "prompt": "求顶点坐标", "referenceAnswer": "(1,2)"}},
+				nil,
+			),
+		},
+		{
+			name: "mistake_review_interactive_student",
+			role: "student",
+			art: BuildPracticeAndMistakePayload("mistake_review", "math", "", "",
+				nil,
+				[]map[string]any{{"id": "mk_1", "subject": "math", "knowledgePoint": "勾股定理", "questionText": "求斜边长"}},
+			),
+		},
+		{
+			name: "assignment_grading_list_teacher",
+			role: "teacher",
+			art: BuildAssignmentGradingPayload("asg_1", "期中作业", 100, 1, 1, 0, 1,
+				[]map[string]any{
+					{"submissionId": "sub_1", "studentId": "stu_1", "studentName": "李华", "status": "submitted", "aiSuggestedScore": 88.0, "aiFeedback": "思路清晰"},
+					{"studentId": "stu_2", "studentName": "王芳", "status": "pending"},
+				},
+			),
+		},
+		{
+			name: "student_profile_360_teacher",
+			role: "teacher",
+			art: BuildStudentProfile360Payload("cls_1", "九年级1班", "stu_1", "张小明", map[string]any{
+				"knowledgeGraph": map[string]any{"weakNodes": []map[string]any{{"id": "kp_1", "nameZh": "配方法", "subjectZh": "数学"}}},
+				"guardians":      []map[string]any{{"parentId": "p_1", "displayName": "张妈妈"}},
+			}, "teacher"),
+		},
+		{
+			name: "student_profile_360_admin",
+			role: "admin",
+			art: BuildStudentProfile360Payload("cls_1", "九年级1班", "stu_1", "张小明", map[string]any{
+				"knowledgeGraph": map[string]any{"weakNodes": []map[string]any{{"id": "kp_1", "nameZh": "配方法", "subjectZh": "数学"}}},
+				"guardians":      []map[string]any{{"parentId": "p_1", "displayName": "张妈妈"}},
+			}, "admin"),
+		},
+		{
+			name: "companion_overview_parent",
+			role: "parent",
+			art:  BuildCompanionOverviewPayload("stu_1", "张小明", 2, 90, 98, nil, nil, nil, nil, 1, "parent"),
+		},
+		{
+			name: "behavior_praise_parent",
+			role: "parent",
+			art:  BuildBehaviorPraisePayload("stu_1", 12, 4, 0, nil, "parent"),
+		},
+		{
+			name: "timetable_overrides_parent",
+			role: "parent",
+			art:  BuildTimetableOverridesPayload("stu_1", "2026-05-01", "2026-05-07", nil, "parent"),
+		},
+		{
+			name: "timetable_overrides_teacher",
+			role: "teacher",
+			art:  BuildTimetableOverridesPayload("cls_1", "2026-05-01", "2026-05-07", nil, "teacher"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			actions := collectInvokeActions(tc.art)
+			for _, act := range actions {
+				toolName, _ := act.Payload["toolName"].(string)
+				toolDef := reg.Get(toolName)
+				if toolDef == nil {
+					t.Fatalf("action %s references unregistered tool %q", act.ID, toolName)
+				}
+				if _, roleErr := AssertToolRole(&auth.AuthUser{ID: "u_test", Role: tc.role}, toolDef.AllowedRoles); roleErr != nil {
+					t.Fatalf("action %s tool %q not allowed for role %q: %v", act.ID, toolName, tc.role, roleErr)
+				}
+				args, _ := act.Payload["args"].(map[string]any)
+				if args == nil {
+					args = map[string]any{}
+				}
+				// Round-trip through JSON to match HTTP transport types (e.g., []string -> []any, int -> float64).
+				rawBytes, _ := json.Marshal(args)
+				var normalized map[string]any
+				_ = json.Unmarshal(rawBytes, &normalized)
+				val := ValidateJSONSchema(toolDef.InputSchema, normalized)
+				if !val.OK {
+					t.Fatalf("action %s tool %q args failed schema validation: %s (args=%+v)", act.ID, toolName, val.Message, normalized)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildTimetableOverridesPayload_TeacherRoleIsolationAndClassScope(t *testing.T) {
+	overrides := []repository.TimetableDateOverride{
+		{
+			ID:           "ov_1",
+			ClassID:      "cls_math_1",
+			ClassName:    "高一1班",
+			OverrideDate: "2026-05-08",
+			OverrideType: "substitute",
+			PeriodLabel:  "第2节",
+			StartTime:    "09:00",
+			EndTime:      "09:45",
+			Subject:      "数学",
+			TeacherName:  "张老师",
+			Room:         "203",
+			Reason:       "原任课教师外出教研",
+		},
+		{
+			ID:           "ov_2",
+			ClassID:      "cls_math_1",
+			ClassName:    "高一1班",
+			OverrideDate: "2026-05-09",
+			OverrideType: "cancelled",
+			PeriodLabel:  "第4节",
+			Subject:      "体育",
+			Reason:       "校运会彩排",
+		},
+	}
+
+	art := BuildTimetableOverridesPayload("cls_math_1", "2026-05-08", "2026-05-14", overrides, "teacher")
+	if art.UIComponent != UIComponentTimetableOverrides {
+		t.Fatalf("expected UIComponent=%q, got %q", UIComponentTimetableOverrides, art.UIComponent)
+	}
+	if art.SchemaVersion != DefaultResultCardSchemaVersion {
+		t.Fatalf("expected schemaVersion=%q, got %q", DefaultResultCardSchemaVersion, art.SchemaVersion)
+	}
+	if len(art.Actions) != 0 {
+		t.Fatalf("teacher role must not leak parent-only actions, got %+v", art.Actions)
+	}
+	if art.UIPayload["classId"] != "cls_math_1" || art.UIPayload["scope"] != "class" {
+		t.Fatalf("expected classId=cls_math_1 and scope=class in uiPayload, got %+v", art.UIPayload)
+	}
+	if _, hasStudentID := art.UIPayload["studentId"]; hasStudentID {
+		t.Fatalf("teacher timetable_overrides payload should not include studentId, got %+v", art.UIPayload)
+	}
+	if len(art.FollowUpChips) < 2 {
+		t.Fatalf("expected teacher follow-up chips, got %+v", art.FollowUpChips)
+	}
+	for _, chip := range art.FollowUpChips {
+		if strings.Contains(chip.Prompt, "孩子") || strings.Contains(chip.Label, "孩子") {
+			t.Fatalf("teacher follow-up chip must not contain parent phrasing: %+v", chip)
+		}
+	}
+
+	// School-wide teacher query (empty classID)
+	schoolArt := BuildTimetableOverridesPayload("", "2026-05-08", "2026-05-14", nil, "teacher")
+	if schoolArt.UIPayload["scope"] != "school" {
+		t.Fatalf("expected scope=school when classID is empty, got %+v", schoolArt.UIPayload)
+	}
+}
+
+func TestBuildNotificationAckActions_UnreadCapAndAllRead(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	toolDef := reg.Get("list_and_ack_notifications")
+	if toolDef == nil {
+		t.Fatalf("list_and_ack_notifications tool not registered")
+	}
+
+	// 1. All read -> empty actions
+	allRead := []repository.NotificationItem{
+		{ID: "n_read_1", Title: "已读通知", IsRead: true},
+	}
+	if acts := buildNotificationAckActions(allRead, 0); len(acts) != 0 {
+		t.Fatalf("expected 0 actions when unreadCount=0, got %+v", acts)
+	}
+
+	// 2. 7 unread + 1 read -> capped at first 5 unread per-item actions + 1 markAllRead action = 6
+	mixed := make([]repository.NotificationItem, 0, 8)
+	mixed = append(mixed, repository.NotificationItem{ID: "n_read", Title: "已读旧消息", IsRead: true})
+	for i := 1; i <= 7; i++ {
+		mixed = append(mixed, repository.NotificationItem{
+			ID:     fmt.Sprintf("n_unread_%d", i),
+			Title:  fmt.Sprintf("未读通知 %d", i),
+			IsRead: false,
+		})
+	}
+	acts := buildNotificationAckActions(mixed, 7)
+	if len(acts) != 6 {
+		t.Fatalf("expected 5 per-item ack actions + 1 mark-all-read = 6, got %d (%+v)", len(acts), acts)
+	}
+
+	for i := 0; i < 5; i++ {
+		act := acts[i]
+		if act.Kind != "invoke_tool" {
+			t.Fatalf("action %d expected kind=invoke_tool, got %q", i, act.Kind)
+		}
+		if act.Payload["toolName"] != "list_and_ack_notifications" {
+			t.Fatalf("action %d expected toolName=list_and_ack_notifications, got %+v", i, act.Payload)
+		}
+		args, _ := act.Payload["args"].(map[string]any)
+		expectedID := fmt.Sprintf("n_unread_%d", i+1)
+		if args["ackNotificationId"] != expectedID {
+			t.Fatalf("action %d expected ackNotificationId=%q, got %+v", i, expectedID, args)
+		}
+		val := ValidateJSONSchema(toolDef.InputSchema, args)
+		if !val.OK {
+			t.Fatalf("action %d args failed schema validation: %s", i, val.Message)
+		}
+	}
+
+	last := acts[5]
+	if last.ID != "ack-all-notifications" || last.Kind != "invoke_tool" {
+		t.Fatalf("expected last action to be ack-all-notifications invoke_tool, got %+v", last)
+	}
+	lastArgs, _ := last.Payload["args"].(map[string]any)
+	if lastArgs["markAllRead"] != true {
+		t.Fatalf("expected last action markAllRead=true, got %+v", lastArgs)
+	}
+	if val := ValidateJSONSchema(toolDef.InputSchema, lastArgs); !val.OK {
+		t.Fatalf("markAllRead args failed schema validation: %s", val.Message)
+	}
+}
+
+

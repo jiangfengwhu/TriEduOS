@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +49,31 @@ func runTxWith(ctx context.Context, db agentTxBeginner, fn func(pgx.Tx) error) (
 type dbQuerier interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// persistRunUsageMetrics 将本次执行累计的 Token 用量、TTFT、耗时与 LLM 调用次数回写至 agent_runs。
+func persistRunUsageMetrics(ctx context.Context, db dbQuerier, runID string, usage ai.UsageMetrics, runLatencyMs int64) error {
+	if db == nil {
+		return nil
+	}
+	_, err := db.Exec(ctx, `
+		UPDATE agent_runs
+		SET prompt_tokens = prompt_tokens + $1,
+		    completion_tokens = completion_tokens + $2,
+		    total_tokens = total_tokens + $3,
+		    ttft_ms = CASE WHEN ttft_ms = 0 AND $4 > 0 THEN $4 ELSE ttft_ms END,
+		    latency_ms = latency_ms + $5,
+		    llm_calls_count = llm_calls_count + $6
+		WHERE id = $7`,
+		usage.PromptTokens,
+		usage.CompletionTokens,
+		usage.TotalTokens,
+		usage.TTFTMs,
+		runLatencyMs,
+		max(usage.LLMCallsCount, 1),
+		runID,
+	)
+	return err
 }
 
 type runtimeRepo struct {
@@ -230,6 +257,7 @@ func mapRunRow(r runRow) RunItem {
 		Attachments:      attachments,
 		FinalOutput:      r.FinalOutput,
 		ResultCards:      cards,
+		Citations:        []CitationItem{},
 		ErrorCode:        r.ErrorCode,
 		ErrorMessage:     r.ErrorMessage,
 		LastSeq:          r.LastSeq,
@@ -374,6 +402,35 @@ func scanRun(row pgx.Row) (runRow, error) {
 	return r, err
 }
 
+func scanRunMeta(row pgx.Row) (runRow, error) {
+	var r runRow
+	err := row.Scan(
+		&r.ID, &r.SessionID, &r.SchoolID, &r.UserID, &r.Role, &r.StudentID,
+		&r.Status, &r.Provider, &r.Model, &r.Locale, &r.InputMessage, &r.AttachmentsJSON,
+		&r.FinalOutput, &r.ResultCardsJSON, &r.ErrorCode, &r.ErrorMessage,
+		&r.LastSeq, &r.PromptTokens, &r.CompletionTokens, &r.TotalTokens,
+		&r.TTFTMs, &r.LatencyMs, &r.LLMCallsCount,
+		&r.HeartbeatAt, &r.TimeoutAt, &r.StartedAt, &r.CompletedAt,
+		&r.CreatedAt, &r.UpdatedAt,
+	)
+	return r, err
+}
+
+func scanRunMetaWithSessionTitle(row pgx.Row) (runRow, string, error) {
+	var r runRow
+	var sessionTitle string
+	err := row.Scan(
+		&r.ID, &r.SessionID, &r.SchoolID, &r.UserID, &r.Role, &r.StudentID,
+		&r.Status, &r.Provider, &r.Model, &r.Locale, &r.InputMessage, &r.AttachmentsJSON,
+		&r.FinalOutput, &r.ResultCardsJSON, &r.ErrorCode, &r.ErrorMessage,
+		&r.LastSeq, &r.PromptTokens, &r.CompletionTokens, &r.TotalTokens,
+		&r.TTFTMs, &r.LatencyMs, &r.LLMCallsCount,
+		&r.HeartbeatAt, &r.TimeoutAt, &r.StartedAt, &r.CompletedAt,
+		&r.CreatedAt, &r.UpdatedAt, &sessionTitle,
+	)
+	return r, sessionTitle, err
+}
+
 func scanStep(row pgx.Row) (stepRow, error) {
 	var r stepRow
 	err := row.Scan(&r.ID, &r.RunID, &r.Seq, &r.StepType, &r.Title, &r.PayloadJSON, &r.CreatedAt)
@@ -405,11 +462,13 @@ func scanAuditLog(row pgx.Row) (auditLogRow, error) {
 }
 
 const (
-	sessionSelectCols = `id, school_id, user_id, role, student_id, title, status, last_run_id, created_at, updated_at`
-	runSelectCols     = `id, session_id, school_id, user_id, role, student_id, status, provider, model, locale, input_message, attachments_json, messages_json, final_output, result_cards_json, error_code, error_message, last_seq, prompt_tokens, completion_tokens, total_tokens, ttft_ms, latency_ms, llm_calls_count, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at`
-	stepSelectCols    = `id, run_id, seq, step_type, title, payload_json, created_at`
-	actionSelectCols  = `id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role, tool_name, tool_call_id, risk_level, title, summary, impact_summary, params_snapshot_json, editable_fields_json, edited_params_json, workspace_target_json, idempotency_key, status, expires_at, decided_by, decided_at, confirmed_at, executed_at, result_json, error_message, created_at, updated_at`
-	auditSelectCols   = `id, school_id, actor_user_id, actor_role, session_id, run_id, pending_action_id, tool_name, risk_level, decision, params_before_json, params_after_json, outcome_status, error_code, error_message, idempotency_key, created_at`
+	sessionSelectCols  = `id, school_id, user_id, role, student_id, title, status, last_run_id, created_at, updated_at`
+	runSelectCols      = `id, session_id, school_id, user_id, role, student_id, status, provider, model, locale, input_message, attachments_json, messages_json, final_output, result_cards_json, error_code, error_message, last_seq, prompt_tokens, completion_tokens, total_tokens, ttft_ms, latency_ms, llm_calls_count, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at`
+	runMetaSelectCols  = `id, session_id, school_id, user_id, role, student_id, status, provider, model, locale, input_message, attachments_json, final_output, result_cards_json, error_code, error_message, last_seq, prompt_tokens, completion_tokens, total_tokens, ttft_ms, latency_ms, llm_calls_count, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at`
+	runMetaSelectColsR = `r.id, r.session_id, r.school_id, r.user_id, r.role, r.student_id, r.status, r.provider, r.model, r.locale, r.input_message, r.attachments_json, r.final_output, r.result_cards_json, r.error_code, r.error_message, r.last_seq, r.prompt_tokens, r.completion_tokens, r.total_tokens, r.ttft_ms, r.latency_ms, r.llm_calls_count, r.heartbeat_at, r.timeout_at, r.started_at, r.completed_at, r.created_at, r.updated_at`
+	stepSelectCols     = `id, run_id, seq, step_type, title, payload_json, created_at`
+	actionSelectCols   = `id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role, tool_name, tool_call_id, risk_level, title, summary, impact_summary, params_snapshot_json, editable_fields_json, edited_params_json, workspace_target_json, idempotency_key, status, expires_at, decided_by, decided_at, confirmed_at, executed_at, result_json, error_message, created_at, updated_at`
+	auditSelectCols    = `id, school_id, actor_user_id, actor_role, session_id, run_id, pending_action_id, tool_name, risk_level, decision, params_before_json, params_after_json, outcome_status, error_code, error_message, idempotency_key, created_at`
 )
 
 func (r *runtimeRepo) getSessionByID(ctx context.Context, id string) (*sessionRow, error) {
@@ -494,6 +553,127 @@ func applyFallbackMetaToRun(item *RunItem, metaMap map[string]runFallbackMeta) {
 		item.UsedFallback = meta.UsedFallback
 		item.FallbackReason = meta.FallbackReason
 	}
+}
+
+// loadCitationsByRunIDs reads persisted structured citations from agent_run_steps
+// (tool_result / assistant_message) with zero schema migrations.
+func (r *runtimeRepo) loadCitationsByRunIDs(ctx context.Context, runIDs []string) map[string][]CitationItem {
+	out := make(map[string][]CitationItem)
+	if r == nil || r.pool == nil || len(runIDs) == 0 {
+		return out
+	}
+	args := make([]any, len(runIDs))
+	placeholders := make([]string, len(runIDs))
+	for i, id := range runIDs {
+		args[i] = id
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+	}
+	query := fmt.Sprintf(`
+		SELECT run_id, payload_json
+		FROM agent_run_steps
+		WHERE run_id IN (%s) AND step_type IN ('tool_result', 'assistant_message')
+		ORDER BY seq ASC`, strings.Join(placeholders, ","))
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+
+	grouped := make(map[string][]CitationItem)
+	for rows.Next() {
+		var rid, payloadJSON string
+		if sErr := rows.Scan(&rid, &payloadJSON); sErr != nil {
+			continue
+		}
+		payload := safeJSONUnmarshal(payloadJSON, map[string]any{})
+		if cits := extractCitationsFromStepPayload(payload); len(cits) > 0 {
+			grouped[rid] = append(grouped[rid], cits...)
+		}
+	}
+	for rid, list := range grouped {
+		out[rid] = dedupeAndCapCitations(DefaultMaxRunCitations, list)
+	}
+	return out
+}
+
+func applyCitationsToRun(item *RunItem, citationsMap map[string][]CitationItem) {
+	if item == nil {
+		return
+	}
+	if list, ok := citationsMap[item.ID]; ok && len(list) > 0 {
+		item.Citations = dedupeAndCapCitations(DefaultMaxRunCitations, list)
+		return
+	}
+	if item.Citations == nil {
+		item.Citations = []CitationItem{}
+	}
+}
+
+// extractRunStepMetaAndSortSteps 在单次内存遍历中过滤 assistant_delta，
+// 提取 usedFallback/fallbackReason 与结构化 citations，并按 created_at ASC, seq ASC 排序。
+// 输入 rawSteps 预期已按 (run_id, seq ASC) 索引顺序读取。
+func extractRunStepMetaAndSortSteps(rawSteps []stepRow) ([]RunStepItem, map[string]runFallbackMeta, map[string][]CitationItem) {
+	fbMeta := make(map[string]runFallbackMeta)
+	groupedCitations := make(map[string][]CitationItem)
+	if len(rawSteps) == 0 {
+		return make([]RunStepItem, 0), fbMeta, make(map[string][]CitationItem)
+	}
+
+	type sortableStep struct {
+		item      RunStepItem
+		createdAt time.Time
+	}
+	sortable := make([]sortableStep, 0, len(rawSteps))
+
+	for _, st := range rawSteps {
+		if st.StepType == "assistant_delta" {
+			continue
+		}
+		item := mapStepRow(st)
+		if st.StepType == "assistant_message" || st.StepType == "status_change" {
+			if uf, ok := item.Payload["usedFallback"].(bool); ok && uf {
+				cur := fbMeta[st.RunID]
+				cur.UsedFallback = true
+				if fr, ok := item.Payload["fallbackReason"].(string); ok && strings.TrimSpace(fr) != "" {
+					cur.FallbackReason = strings.TrimSpace(fr)
+				}
+				fbMeta[st.RunID] = cur
+			} else if fr, ok := item.Payload["fallbackReason"].(string); ok && strings.TrimSpace(fr) != "" {
+				cur := fbMeta[st.RunID]
+				if cur.FallbackReason == "" {
+					cur.FallbackReason = strings.TrimSpace(fr)
+					fbMeta[st.RunID] = cur
+				}
+			}
+		}
+		if st.StepType == "tool_result" || st.StepType == "assistant_message" {
+			if cits := extractCitationsFromStepPayload(item.Payload); len(cits) > 0 {
+				groupedCitations[st.RunID] = append(groupedCitations[st.RunID], cits...)
+			}
+		}
+		sortable = append(sortable, sortableStep{
+			item:      item,
+			createdAt: st.CreatedAt,
+		})
+	}
+
+	citationsMap := make(map[string][]CitationItem, len(groupedCitations))
+	for rid, list := range groupedCitations {
+		citationsMap[rid] = dedupeAndCapCitations(DefaultMaxRunCitations, list)
+	}
+
+	slices.SortStableFunc(sortable, func(a, b sortableStep) int {
+		if c := a.createdAt.Compare(b.createdAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.item.Seq, b.item.Seq)
+	})
+
+	steps := make([]RunStepItem, len(sortable))
+	for i := range sortable {
+		steps[i] = sortable[i].item
+	}
+	return steps, fbMeta, citationsMap
 }
 
 func (r *runtimeRepo) getActionByID(ctx context.Context, id string) (*pendingActionRow, error) {

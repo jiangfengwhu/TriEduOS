@@ -33,6 +33,10 @@ func (h *AIAdminHandler) RegisterRoutes(api *gin.RouterGroup) {
 		g.GET("/quotas", h.listQuotas)
 		g.PUT("/quotas", h.upsertQuota)
 		g.DELETE("/quotas/:role", h.deleteQuota)
+		g.GET("/plan", h.getSchoolPlan)
+		g.PUT("/plan", h.upsertSchoolPlan)
+		g.GET("/quota-requests", h.listQuotaExpansionRequests)
+		g.PATCH("/quota-requests/:id", h.reviewQuotaExpansionRequest)
 	}
 }
 
@@ -117,4 +121,40 @@ func (h *AIAdminHandler) deleteQuota(c *gin.Context) {
 	role := strings.TrimSpace(c.Param("role"))
 	err := h.svc.DeleteQuotaPolicy(c.Request.Context(), admin, reqSchool, role)
 	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true, "role": role}, err)
+}
+
+func (h *AIAdminHandler) getSchoolPlan(c *gin.Context) {
+	admin := h.currentUser(c)
+	reqSchool := firstNonEmptyQuery(c, "schoolId", "school_id")
+	res, err := h.svc.GetSchoolPlanOverview(c.Request.Context(), admin, reqSchool)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIAdminHandler) upsertSchoolPlan(c *gin.Context) {
+	admin := h.currentUser(c)
+	var in service.UpsertSchoolPlanRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	plan, err := h.svc.UpsertSchoolPlan(c.Request.Context(), admin, in)
+	h.writeJSON(c, http.StatusOK, gin.H{"plan": plan}, err)
+}
+
+func (h *AIAdminHandler) listQuotaExpansionRequests(c *gin.Context) {
+	admin := h.currentUser(c)
+	reqSchool := firstNonEmptyQuery(c, "schoolId", "school_id")
+	status := strings.TrimSpace(c.Query("status"))
+	items, err := h.svc.ListSchoolQuotaExpansionRequests(c.Request.Context(), admin, reqSchool, status)
+	h.writeJSON(c, http.StatusOK, gin.H{"requests": items}, err)
+}
+
+func (h *AIAdminHandler) reviewQuotaExpansionRequest(c *gin.Context) {
+	admin := h.currentUser(c)
+	requestID := strings.TrimSpace(c.Param("id"))
+	var in service.ReviewQuotaExpansionRequestInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.ReviewQuotaExpansionRequest(c.Request.Context(), admin, requestID, in)
+	h.writeJSON(c, http.StatusOK, res, err)
 }

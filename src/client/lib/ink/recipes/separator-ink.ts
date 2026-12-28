@@ -1,16 +1,11 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { TAU } from '@client/lib/ink/geom'
-import { line, RULER } from '@client/lib/ink/shapes'
-import { n } from '@client/lib/ink/paint'
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { outlinePath, sheetOutline, type Outline } from '@client/lib/ink/paper/edges'
-import { tape } from '@client/lib/ink/paper/props'
-import type { Ink } from '@client/lib/ink/builder'
-import type { Line, Pt } from '@client/lib/ink/types'
+import { TAU } from '@/lib/ink/geom'
+import { line, RULER } from '@/lib/ink/shapes'
+import { n } from '@/lib/ink/paint'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { outlinePath, sheetOutline, type Outline } from '@/lib/ink/paper/edges'
+import { tape } from '@/lib/ink/paper/props'
+import type { Ink } from '@/lib/ink/builder'
+import type { Line, Pt } from '@/lib/ink/types'
 
 export const separatorVariantList = ['pencil', 'dashed', 'wavy', 'dotted', 'tape', 'stitched', 'torn'] as const
 export type SeparatorVariant = (typeof separatorVariantList)[number]

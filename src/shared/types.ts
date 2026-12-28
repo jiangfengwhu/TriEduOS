@@ -339,6 +339,17 @@ export interface StudentPasswordResetTokenResponse {
   expiresInMinutes: number;
 }
 
+export interface ResetClassStudentPasswordResponse {
+  studentId: string;
+  classId: string;
+  displayName: string;
+  displayNameEn: string;
+  studentNo?: string;
+  temporaryPassword: string;
+  accountActivated: boolean;
+  resetAt: string;
+}
+
 export type SubmissionStatus = "pending" | "submitted" | "graded" | "late" | "returned" | "excused";
 
 export interface ClassInviteCodeInfo {
@@ -528,6 +539,9 @@ export interface AssignmentItem {
   submissionStatus?: SubmissionStatus;
   score?: number | null;
   feedback?: string | null;
+  voiceFeedbackKey?: string | null;
+  voiceFeedbackMime?: string | null;
+  voiceFeedbackDurationSec?: number | null;
   submittedCount?: number;
   totalStudents?: number;
   textbookId?: string | null;
@@ -559,6 +573,7 @@ export interface AssignmentItem {
   multiSelectScoring?: MultiSelectScoringMode;
   isLate?: boolean;
   latePenaltyApplied?: number;
+  allowComments?: boolean;
 }
 
 export interface AttendanceItem {
@@ -585,6 +600,7 @@ export interface AnnouncementItem {
   bodyEn: string;
   priority: "normal" | "important" | "urgent";
   isPinned?: boolean;
+  allowComments?: boolean;
   authorId?: string;
   authorName: string;
   authorNameEn: string;
@@ -607,9 +623,56 @@ export interface UpdateAnnouncementRequest {
   bodyEn?: string;
   priority?: "normal" | "important" | "urgent";
   audience?: "all" | "teachers" | "students" | "parents";
+  allowComments?: boolean;
   attachmentKey?: string | null;
   attachmentName?: string | null;
   attachmentMime?: string | null;
+}
+
+export type ClassCommentTargetType = "assignment" | "submission" | "announcement" | "class_qa";
+export type ClassCommentVisibility = "public" | "private";
+
+export interface ClassCommentItem {
+  id: string;
+  schoolId: string;
+  classId?: string | null;
+  targetType: ClassCommentTargetType;
+  targetId: string;
+  visibility: ClassCommentVisibility;
+  parentCommentId?: string | null;
+  authorUserId: string;
+  authorRole: "teacher" | "student" | "parent" | "admin";
+  authorName: string;
+  authorNameEn: string;
+  body: string;
+  isPinned: boolean;
+  isResolved: boolean;
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  canDelete: boolean;
+  canManage: boolean;
+}
+
+export interface ClassCommentListResponse {
+  targetType: ClassCommentTargetType;
+  targetId: string;
+  visibility: ClassCommentVisibility;
+  allowComments: boolean;
+  canPost: boolean;
+  canManage: boolean;
+  comments: ClassCommentItem[];
+}
+
+export interface CreateClassCommentRequest {
+  body: string;
+  parentCommentId?: string | null;
+}
+
+export interface UpdateClassCommentRequest {
+  isPinned?: boolean;
+  isResolved?: boolean;
 }
 
 export interface RemindAnnouncementUnreadResponse {
@@ -874,6 +937,7 @@ export interface CreateAssignmentRequest {
   multiSelectScoring?: MultiSelectScoringMode;
   maxScore?: number;
   status?: "draft" | "published" | "closed";
+  allowComments?: boolean;
   attachmentKey?: string | null;
   questions?: AssignmentQuestion[];
   rubric?: AssignmentRubricItem[];
@@ -1005,6 +1069,9 @@ export interface SubmissionItem {
   attachmentKey?: string | null;
   score: number | null;
   feedback: string | null;
+  voiceFeedbackKey?: string | null;
+  voiceFeedbackMime?: string | null;
+  voiceFeedbackDurationSec?: number | null;
   status: SubmissionStatus;
   isLate?: boolean;
   latePenaltyApplied?: number;
@@ -1021,6 +1088,8 @@ export interface SubmissionItem {
   versionCount?: number;
   aiSuggestedScore?: number | null;
   aiFeedback?: AIGradeSuggestion | null;
+  submissionSource?: "online" | "paper_scan" | "teacher_proxy";
+  paperScanBatchId?: string | null;
 }
 
 export interface SubmissionVersionItem {
@@ -1515,11 +1584,25 @@ export interface StudentBehaviorTotal {
   needsWorkCount: number;
 }
 
+export interface ClassHomeSchoolLoopbackSummary {
+  enrolledStudentCount: number;
+  weeklyReportStudentCount: number;
+  checklistActiveStudentCount: number;
+  weeklyChecklistParticipationRate: number;
+  weeklyChecklistAvgCompletionRate: number;
+  recentPositivePraiseCount: number;
+  encouragedPraiseCount: number;
+  praiseEncouragementResponseRate: number;
+  totalEncouragementCount: number;
+  topResonantLabels: string[];
+}
+
 export interface ClassBehaviorSummaryResponse {
   classId: string;
   rules: BehaviorRule[];
   students: StudentBehaviorTotal[];
   recentLogs: BehaviorLog[];
+  homeSchoolLoopback?: ClassHomeSchoolLoopbackSummary;
 }
 
 export interface AwardBehaviorRequest {
@@ -1704,6 +1787,9 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   submissionStatus: SubmissionStatus;
   score: number | null;
   feedback: string | null;
+  voiceFeedbackKey?: string | null;
+  voiceFeedbackMime?: string | null;
+  voiceFeedbackDurationSec?: number | null;
   returnedAt?: string | null;
   returnReason?: string | null;
   revisionCount?: number;
@@ -2292,6 +2378,9 @@ export interface ParentChildAssignmentItem {
   submissionStatus: SubmissionStatus;
   score: number | null;
   feedback: string | null;
+  voiceFeedbackKey?: string | null;
+  voiceFeedbackMime?: string | null;
+  voiceFeedbackDurationSec?: number | null;
   aiSuggestedScore: number | null;
   aiFeedback: AIGradeSuggestion | null;
   submittedAt: string | null;
@@ -2713,6 +2802,60 @@ export interface TextbookSummary {
   coverAccent?: string;
   revisionLabel?: string;
   pdfUrl?: string;
+  schoolId?: string | null;
+  createdByUserId?: string | null;
+  isCustom?: boolean;
+}
+
+export interface CreateCustomTextbookRequest {
+  regionCode?: string;
+  stage: K12Stage;
+  schoolSystem?: SchoolSystem;
+  gradeLevel: number;
+  semester: string;
+  semesterEn?: string;
+  subjectCode: string;
+  subjectZh?: string;
+  subjectEn?: string;
+  titleZh: string;
+  titleEn?: string;
+  editionName?: string;
+  publisher?: string;
+  revisionYear?: number;
+  curriculumStandardZh?: string;
+  curriculumStandardEn?: string;
+  addToWorkbench?: boolean;
+  classId?: string | null;
+}
+
+export interface CreateCustomTextbookResponse {
+  textbook: TextbookSummary;
+  binding?: ClassTextbookBindingItem | null;
+}
+
+export interface CustomTextbookChapterDraft {
+  id?: string;
+  parentId?: string | null;
+  nodeType: "unit" | "section";
+  code: string;
+  titleZh: string;
+  titleEn?: string;
+  learningObjectives?: string;
+  keyPoints?: string[];
+  curriculumStandard?: string;
+  startPage?: number | null;
+  endPage?: number | null;
+}
+
+export interface UpdateTextbookChaptersRequest {
+  chapters: CustomTextbookChapterDraft[];
+}
+
+export interface UpdateTextbookChaptersResponse {
+  textbook: TextbookSummary;
+  chapters: TextbookChapterNode[];
+  flatChapters: TextbookChapterNode[];
+  reassignedChunks: number;
 }
 
 export interface TextbookChapterNode {
@@ -2998,8 +3141,17 @@ export interface UpdateProfileRequest {
   avatarKey?: string | null;
 }
 
+export type SessionDeviceType = "desktop" | "mobile" | "tablet" | "unknown";
+
 export interface UserSessionSummary {
   id: string;
+  deviceType?: SessionDeviceType;
+  browserName?: string;
+  osName?: string;
+  deviceLabel?: string;
+  maskedIp?: string;
+  userAgentSummary?: string;
+  lastActiveAt?: string;
   createdAt: string;
   expiresAt: string;
   isCurrent: boolean;
@@ -3007,6 +3159,36 @@ export interface UserSessionSummary {
 
 export interface ActiveSessionsResponse {
   sessions: UserSessionSummary[];
+  isDemo: boolean;
+}
+
+export type OAuthProviderId = "google" | "microsoft" | "wechat" | "dingtalk";
+
+export interface OAuthProviderInfo {
+  id: OAuthProviderId | string;
+  name: string;
+  displayName: string;
+  protocol: "oidc" | "oauth2";
+  enabled: boolean;
+}
+
+export interface OAuthProvidersResponse {
+  providers: OAuthProviderInfo[];
+}
+
+export interface UserIdentitySummary {
+  id: string;
+  provider: OAuthProviderId | string;
+  email?: string;
+  emailVerified: boolean;
+  displayName?: string;
+  createdAt: string;
+}
+
+export interface UserIdentitiesResponse {
+  identities: UserIdentitySummary[];
+  enabledProviders: OAuthProviderInfo[];
+  hasLocalPassword: boolean;
   isDemo: boolean;
 }
 
@@ -3323,6 +3505,37 @@ export interface AgentResultCard {
   [key: string]: unknown;
 }
 
+export type AgentCitationEntityType =
+  | "textbook"
+  | "chapter"
+  | "courseware"
+  | "assignment"
+  | "submission"
+  | "student"
+  | "mistake"
+  | "announcement"
+  | "class"
+  | "knowledge_node"
+  | "context";
+
+export interface AgentCitationItem {
+  citationId: string;
+  entityType: AgentCitationEntityType | string;
+  entityId: string;
+  label: string;
+  sublabel?: string;
+  snippet?: string;
+  targetTab?: string;
+  targetSubtab?: string;
+  pageNumber?: number;
+  classId?: string;
+  studentId?: string;
+  assignmentId?: string;
+  textbookId?: string;
+  chapterId?: string;
+  toolName?: string;
+}
+
 export interface AgentRunItem {
   id: string;
   sessionId: string;
@@ -3341,6 +3554,7 @@ export interface AgentRunItem {
   attachments?: ChatImageAttachmentPayload[];
   finalOutput: string;
   resultCards: AgentResultCard[];
+  citations?: AgentCitationItem[];
   errorCode: string | null;
   errorMessage: string | null;
   lastSeq: number;
@@ -3445,6 +3659,7 @@ export interface ConfirmAgentActionResponse {
   action: AgentPendingActionItem;
   result: Record<string, unknown> | null;
   run: AgentRunItem;
+  shouldResumeRun?: boolean;
 }
 
 export interface CancelAgentActionRequest {
@@ -3866,6 +4081,11 @@ export interface StudentProfile360BehaviorLog {
   teacherName?: string;
   teacherNameEn?: string;
   createdAt: string;
+  encouragementCount?: number;
+  flowerCount?: number;
+  heartCount?: number;
+  clapCount?: number;
+  hasParentNote?: boolean;
 }
 
 export interface StudentProfile360Behavior {
@@ -3873,6 +4093,31 @@ export interface StudentProfile360Behavior {
   positiveCount: number;
   needsWorkCount: number;
   recentLogs: StudentProfile360BehaviorLog[];
+}
+
+export interface StudentProfile360WeeklyChecklistLoopback {
+  hasWeeklyReport: boolean;
+  weekStart: string;
+  weekEnd: string;
+  completedCount: number;
+  totalCount: number;
+  completionRate: number;
+}
+
+export interface StudentProfile360EncouragementsLoopback {
+  windowDays: number;
+  totalCount: number;
+  flowerCount: number;
+  heartCount: number;
+  clapCount: number;
+  notedCount: number;
+  activeParentCount: number;
+}
+
+export interface StudentProfile360HomeSchoolLoopback {
+  hasLinkedParent: boolean;
+  weeklyChecklist: StudentProfile360WeeklyChecklistLoopback;
+  recentEncouragements: StudentProfile360EncouragementsLoopback;
 }
 
 export interface StudentProfile360Response {
@@ -3900,6 +4145,7 @@ export interface StudentProfile360Response {
     }>;
   };
   behavior?: StudentProfile360Behavior;
+  homeSchoolLoopback?: StudentProfile360HomeSchoolLoopback;
   mistakes: StudentProfile360MistakeItem[];
   weakKnowledgeNodes: StudentProfile360WeakNode[];
   knowledgeGraphSummary?: {

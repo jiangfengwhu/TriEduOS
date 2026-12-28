@@ -1,14 +1,9 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { BBox, Pt, PenName, PenSpec, RibbonLayer, StrokeOpts, StrokeResult } from '@client/lib/ink/types'
-import type { PaintKey } from '@client/lib/ink/paint'
-import { clamp, smooth, type Rng } from '@client/lib/ink/rng'
-import { noise1 } from '@client/lib/ink/noise'
-import { PathWriter, TAU, TIERS, densify, fillet, resample, smoothClosed, spline, type TierCfg } from '@client/lib/ink/geom'
-import { pen as resolvePen } from '@client/lib/ink/pens'
+import type { BBox, Pt, PenName, PenSpec, RibbonLayer, StrokeOpts, StrokeResult } from '@/lib/ink/types'
+import type { PaintKey } from '@/lib/ink/paint'
+import { clamp, smooth, type Rng } from '@/lib/ink/rng'
+import { noise1 } from '@/lib/ink/noise'
+import { PathWriter, TAU, TIERS, densify, fillet, resample, smoothClosed, spline, type TierCfg } from '@/lib/ink/geom'
+import { pen as resolvePen } from '@/lib/ink/pens'
 
 const wrap = (a: number): number => (a > Math.PI ? a - TAU : a < -Math.PI ? a + TAU : a)
 

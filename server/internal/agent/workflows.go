@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,21 +47,21 @@ type WorkflowTemplateInfo struct {
 
 // WorkflowItem is the API representation of an agent_workflows record.
 type WorkflowItem struct {
-	ID               string               `json:"id"`
-	SchoolID         string               `json:"schoolId"`
-	UserID           string               `json:"userId"`
-	Role             string               `json:"role"`
-	StudentID        *string              `json:"studentId"`
-	ClassID          *string              `json:"classId"`
-	Name             string               `json:"name"`
-	TemplateType     WorkflowTemplateType `json:"templateType"`
-	CronExpr         string               `json:"cronExpr"`
-	Timezone         string               `json:"timezone"`
-	CustomPrompt     string               `json:"customPrompt"`
-	Enabled          bool                 `json:"enabled"`
-	NextRunAt        *string              `json:"nextRunAt"`
-	LastRunAt        *string              `json:"lastRunAt"`
-	LastRunStatus    *string              `json:"lastRunStatus"`
+	ID                  string               `json:"id"`
+	SchoolID            string               `json:"schoolId"`
+	UserID              string               `json:"userId"`
+	Role                string               `json:"role"`
+	StudentID           *string              `json:"studentId"`
+	ClassID             *string              `json:"classId"`
+	Name                string               `json:"name"`
+	TemplateType        WorkflowTemplateType `json:"templateType"`
+	CronExpr            string               `json:"cronExpr"`
+	Timezone            string               `json:"timezone"`
+	CustomPrompt        string               `json:"customPrompt"`
+	Enabled             bool                 `json:"enabled"`
+	NextRunAt           *string              `json:"nextRunAt"`
+	LastRunAt           *string              `json:"lastRunAt"`
+	LastRunStatus       *string              `json:"lastRunStatus"`
 	LastRunID           *string              `json:"lastRunId"`
 	LastSessionID       *string              `json:"lastSessionId"`
 	LastErrorMessage    *string              `json:"lastErrorMessage"`
@@ -176,12 +177,7 @@ func lookupWorkflowTemplate(t WorkflowTemplateType) (WorkflowTemplateInfo, bool)
 }
 
 func isRoleAllowedForTemplate(role string, tpl WorkflowTemplateInfo) bool {
-	for _, allowed := range tpl.AllowedRoles {
-		if allowed == role {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(tpl.AllowedRoles, role)
 }
 
 func assertWorkflowRoleAllowed(user *auth.AuthUser) error {
@@ -231,7 +227,8 @@ func BuildWorkflowPrompt(wf WorkflowItem) string {
 			b.WriteString("1. 分析我所任教班级本周的作业成绩分布、高频错题与课堂表现（调用 get_class_gradebook_analytics、get_assignment_question_analytics、get_class_behavior_summary）。\n")
 		}
 		b.WriteString("2. 提炼 Top 3 薄弱知识点、需重点关注的学生风险信号及下周分层教学/巩固练习建议。\n")
-		b.WriteString("3. 若需向班级发布公告或通知，必须通过待确认动作草案提交人工审批，严禁绕过确认。")
+		b.WriteString("3. 结合 get_class_behavior_summary 返回的脱敏家校协同回流信号，概括本周全班家庭伴学清单参与率、平均完成率、课堂表扬家长鼓励响应率与高共鸣表扬主题，作为下周温和家校沟通参考（严禁展示家长私密短评全文，严禁输出家长或学生配合度公开排名）。\n")
+		b.WriteString("4. 若需向班级发布公告或通知，必须通过待确认动作草案提交人工审批，严禁绕过确认。")
 	case TemplateParentWeeklyGrowthBrief:
 		b.WriteString("【定时工作流：每周孩子成长简报】请仅针对当前绑定的孩子生成本周成长简报：\n")
 		if wf.StudentID != nil && strings.TrimSpace(*wf.StudentID) != "" {
@@ -411,7 +408,11 @@ func (s *RuntimeService) CreateWorkflow(ctx context.Context, user *auth.AuthUser
 
 	cronExpr := strings.TrimSpace(in.CronExpr)
 	if cronExpr == "" {
-		cronExpr = tpl.DefaultCronExpr
+		if tpl.TemplateType == TemplateParentWeeklyGrowthBrief && in.StudentID != nil && strings.TrimSpace(*in.StudentID) != "" {
+			cronExpr = repository.DefaultParentWeeklyReportCronForStudent(*in.StudentID)
+		} else {
+			cronExpr = tpl.DefaultCronExpr
+		}
 	}
 	normCron, sched, err := NormalizeCronExpr(cronExpr)
 	if err != nil {
@@ -711,13 +712,63 @@ func (s *RuntimeService) TriggerWorkflowNow(
 	handedOff = true
 
 	wfItem := mapWorkflowRow(*existing)
-	created, err := s.createRunForWorkflow(ctx, user, wfItem, opts)
+	repo, err := s.requireRepo()
 	if err != nil {
 		combinedRelease()
 		return TriggerWorkflowResponse{}, err
 	}
 
-	repo, err := s.requireRepo()
+	// 家长每周成长周报在 AISvc 可用时直接调用 GenerateParentWeeklyReport 幂等持久化写入 parent_weekly_reports 并发送温和送达通知。
+	if wfItem.TemplateType == TemplateParentWeeklyGrowthBrief &&
+		s.services != nil && s.services.AISvc != nil &&
+		wfItem.StudentID != nil && strings.TrimSpace(*wfItem.StudentID) != "" {
+		defer combinedRelease()
+		studentID := strings.TrimSpace(*wfItem.StudentID)
+		now := time.Now().UTC()
+		wfRunID := "agwfr_" + ai.RandomHex(6)
+		wfRunRow, insErr := repo.insertManualWorkflowRun(ctx, workflowRunRow{
+			ID:           wfRunID,
+			WorkflowID:   existing.ID,
+			SchoolID:     user.SchoolID,
+			UserID:       user.ID,
+			ScheduledFor: now,
+			TriggerType:  "manual",
+			Status:       "running",
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		})
+		if insErr != nil {
+			return TriggerWorkflowResponse{}, insErr
+		}
+		report, genErr := s.executeParentWeeklyReportPersistence(ctx, user, studentID)
+		completedAt := time.Now().UTC()
+		if genErr != nil {
+			_, errCode, errMsg := ExtractErrorInfo(genErr)
+			if errCode == "" {
+				errCode = "WEEKLY_REPORT_GENERATION_FAILED"
+			}
+			if errMsg == "" {
+				errMsg = genErr.Error()
+			}
+			_ = repo.updateWorkflowRunRecord(ctx, wfRunID, "failed", nil, nil, strPtr(errCode), strPtr(errMsg))
+			_ = repo.updateWorkflowLastRun(ctx, existing.ID, completedAt, "failed", nil, nil, strPtr(errMsg))
+			return TriggerWorkflowResponse{}, genErr
+		}
+		_ = repo.updateWorkflowRunRecord(ctx, wfRunID, "completed", nil, nil, nil, nil)
+		_ = repo.updateWorkflowLastRun(ctx, existing.ID, completedAt, "completed", nil, nil, nil)
+		s.dispatchParentWeeklyReportReadyNotification(ctx, user, studentID, report)
+		wfRunRow.Status = "completed"
+		wfRunRow.UpdatedAt = completedAt
+		if reloaded, relErr := repo.getWorkflowByID(ctx, existing.ID); relErr == nil && reloaded != nil {
+			wfItem = mapWorkflowRow(*reloaded)
+		}
+		return TriggerWorkflowResponse{
+			Workflow:    wfItem,
+			WorkflowRun: mapWorkflowRunRow(*wfRunRow),
+		}, nil
+	}
+
+	created, err := s.createRunForWorkflow(ctx, user, wfItem, opts)
 	if err != nil {
 		combinedRelease()
 		return TriggerWorkflowResponse{}, err

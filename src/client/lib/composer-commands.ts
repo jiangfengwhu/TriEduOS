@@ -5,6 +5,7 @@ import type {
   UserRole,
 } from "../../shared/types";
 import { getEntityKey } from "./agent-store";
+import type { AIPromptTemplateItem } from "./ai-custom-instructions-api";
 import type { GlobalSearchEntityType, GlobalSearchItem } from "./search-api";
 
 export const MENTION_SEARCH_DEBOUNCE_MS = 250;
@@ -35,6 +36,14 @@ export interface SlashCommandItem {
   keywords: readonly string[];
   /** 可选：提示该指令对应的工具意图名称 */
   toolIntent?: string;
+  /** 指令来源：builtin（内置）或 custom（我的自定义模板） */
+  source?: "builtin" | "custom";
+  /** 自定义模板是否置顶（置顶模板始终排在内置指令之前） */
+  isPinned?: boolean;
+  /** 自定义模板使用次数 */
+  useCount?: number;
+  /** 自定义模板数据库主键 ID */
+  templateId?: string;
 }
 
 const MENTION_BOUNDARY_REGEX = /[\s,，。、;；:：!！?？(（[【{「『]/;
@@ -452,39 +461,104 @@ export const SLASH_COMMANDS: readonly SlashCommandItem[] = [
 ];
 
 /**
+ * 将后端持久化的自定义提示词模板映射为统一的 SlashCommandItem。
+ */
+export function mapCustomPromptTemplateToSlashCommand(
+  tpl: AIPromptTemplateItem,
+  role: UserRole,
+): SlashCommandItem {
+  const cleanCmd = tpl.command.replace(/^\/+/, "").trim();
+  const title = tpl.title.trim() || cleanCmd;
+  const desc = tpl.description.trim() || tpl.content.slice(0, 60);
+  return {
+    id: `custom-${tpl.id}`,
+    command: cleanCmd,
+    commandEn: cleanCmd,
+    labelZh: title,
+    labelEn: title,
+    descriptionZh: desc,
+    descriptionEn: desc,
+    templateZh: tpl.content,
+    templateEn: tpl.content,
+    roles: [role],
+    keywords: Array.isArray(tpl.keywords) ? tpl.keywords : [],
+    source: "custom",
+    isPinned: Boolean(tpl.isPinned),
+    useCount: tpl.useCount ?? 0,
+    templateId: tpl.id,
+  };
+}
+
+/**
+ * 合并用户自定义提示词模板与内置 SLASH_COMMANDS，并按置顶优先、我的模板优先、前缀匹配优先排序。
+ */
+export function mergeSlashCommands(
+  role: UserRole,
+  locale: Locale,
+  query = "",
+  customTemplates: readonly AIPromptTemplateItem[] = [],
+): SlashCommandItem[] {
+  const customItems = customTemplates.map((tpl) => mapCustomPromptTemplateToSlashCommand(tpl, role));
+  const builtinItems = SLASH_COMMANDS.filter((cmd) => cmd.roles.includes(role)).map((cmd) => ({
+    ...cmd,
+    source: "builtin" as const,
+  }));
+
+  const combined = [...customItems, ...builtinItems];
+  const q = query.trim().toLowerCase();
+
+  const matched = q
+    ? combined.filter((cmd) => {
+        const haystack = [
+          cmd.command,
+          cmd.commandEn,
+          cmd.labelZh,
+          cmd.labelEn,
+          cmd.descriptionZh,
+          cmd.descriptionEn,
+          ...cmd.keywords,
+        ]
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(q);
+      })
+    : combined;
+
+  return matched.sort((a, b) => {
+    const aPinned = a.source === "custom" && a.isPinned ? 0 : 1;
+    const bPinned = b.source === "custom" && b.isPinned ? 0 : 1;
+    if (aPinned !== bPinned) return aPinned - bPinned;
+
+    const aCustom = a.source === "custom" ? 0 : 1;
+    const bCustom = b.source === "custom" ? 0 : 1;
+    if (aCustom !== bCustom) return aCustom - bCustom;
+
+    if (q) {
+      const aPrimary = (locale === "en" ? a.commandEn : a.command).toLowerCase();
+      const bPrimary = (locale === "en" ? b.commandEn : b.command).toLowerCase();
+      const aStarts = aPrimary.startsWith(q) ? 0 : 1;
+      const bStarts = bPrimary.startsWith(q) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+    }
+
+    if (a.source === "custom" && b.source === "custom") {
+      return (b.useCount ?? 0) - (a.useCount ?? 0);
+    }
+    return 0;
+  });
+}
+
+/**
  * 按当前用户角色（teacher / student / parent / admin）与关键词实时过滤斜杠指令。
+ * 可选传入用户自定义模板列表，自动合并并按置顶优先排序。
  */
 export function getSlashCommandsForRole(
   role: UserRole,
   locale: Locale,
   query = "",
+  customTemplates: readonly AIPromptTemplateItem[] = [],
 ): SlashCommandItem[] {
-  const roleMatches = SLASH_COMMANDS.filter((cmd) => cmd.roles.includes(role));
-  const q = query.trim().toLowerCase();
-  if (!q) return roleMatches;
-
-  const matched = roleMatches.filter((cmd) => {
-    const haystack = [
-      cmd.command,
-      cmd.commandEn,
-      cmd.labelZh,
-      cmd.labelEn,
-      cmd.descriptionZh,
-      cmd.descriptionEn,
-      ...cmd.keywords,
-    ]
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes(q);
-  });
-
-  return matched.sort((a, b) => {
-    const aPrimary = (locale === "en" ? a.commandEn : a.command).toLowerCase();
-    const bPrimary = (locale === "en" ? b.commandEn : b.command).toLowerCase();
-    const aStarts = aPrimary.startsWith(q) ? 0 : 1;
-    const bStarts = bPrimary.startsWith(q) ? 0 : 1;
-    return aStarts - bStarts;
-  });
+  return mergeSlashCommands(role, locale, query, customTemplates);
 }
 
 /**

@@ -40,8 +40,8 @@ func TestMigrationsStaticValidation(t *testing.T) {
 		t.Fatalf("ListMigrationFiles(embed) failed: %v", err)
 	}
 
-	if len(diskFiles) != 61 {
-		t.Fatalf("expected exactly 61 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
+	if len(diskFiles) != 76 {
+		t.Fatalf("expected exactly 76 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
 	}
 	if len(embedFiles) != len(diskFiles) {
 		t.Fatalf("embedded migrations count (%d) does not match disk count (%d)", len(embedFiles), len(diskFiles))
@@ -127,22 +127,22 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 
 	migrationsDir := filepath.Join("..", "..", "migrations")
 
-	// First run: all 60 migrations should apply cleanly in exact order.
+	// First run: all 76 migrations should apply cleanly in exact order.
 	firstRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("first RunMigrations failed: %v", err)
 	}
-	if firstRes.Total != 60 {
-		t.Fatalf("expected 60 migration files, got %d", firstRes.Total)
+	if firstRes.Total != 76 {
+		t.Fatalf("expected 76 migration files, got %d", firstRes.Total)
 	}
-	if len(firstRes.Applied) != 60 {
-		t.Fatalf("expected 60 applied migrations on first run, got %d", len(firstRes.Applied))
+	if len(firstRes.Applied) != 76 {
+		t.Fatalf("expected 76 applied migrations on first run, got %d", len(firstRes.Applied))
 	}
 	if len(firstRes.Skipped) != 0 {
 		t.Fatalf("expected 0 skipped migrations on first run, got %d", len(firstRes.Skipped))
 	}
-	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[59] != "0060_knowledge_nodes_indexes.sql" {
-		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[59])
+	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[75] != "0076_ai_governance_daily_reservations_expires_idx.sql" {
+		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[75])
 	}
 
 	// Verify key tables from early, mid, and latest (0027) migrations exist in the isolated schema.
@@ -186,6 +186,19 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"user_textbook_shelf",
 		"bkt_observation_idempotency",
 		"ai_guardrail_events",
+		"ai_governance_concurrency_leases",
+		"ai_governance_rate_counters",
+		"ai_governance_daily_reservations",
+		"student_claim_codes",
+		"school_plans",
+		"quota_expansion_requests",
+		"ai_custom_instructions",
+		"ai_prompt_templates",
+		"class_comments",
+		"paper_scan_batches",
+		"paper_scan_pages",
+		"print_worksheet_batches",
+		"user_identities",
 		"schema_migrations",
 	}
 	for _, table := range requiredTables {
@@ -305,6 +318,43 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"idx_knowledge_nodes_name_zh",
 		"idx_knowledge_nodes_lower_name_en",
 		"idx_knowledge_nodes_chapter_id",
+		"idx_agent_workflows_school_enabled",
+		"idx_agent_workflows_due_school_fair",
+		"idx_users_lower_email",
+		"idx_class_pre_invites_lower_email_status",
+		"idx_student_practice_tutor_session",
+		"idx_student_mistakes_student_updated_id",
+		"idx_obs_error_groups_last_seen_at",
+		"idx_obs_error_groups_route_trgm",
+		"idx_obs_error_events_route_trgm",
+		"idx_obs_error_groups_affected_roles_gin",
+		"idx_ai_gov_leases_scope_expires",
+		"idx_ai_gov_leases_expires",
+		"idx_ai_gov_rate_counters_expires",
+		"idx_ai_gov_daily_res_lookup",
+		"idx_ai_gov_daily_res_expires",
+		"uq_student_claim_codes_active_student",
+		"idx_student_claim_codes_school_student",
+		"idx_student_claim_codes_expires",
+		"idx_school_plans_status",
+		"idx_quota_expansion_requests_school_status_created",
+		"idx_quota_expansion_requests_requester_day",
+		"idx_quota_expansion_requests_one_pending_per_day",
+		"idx_class_comments_target_active",
+		"idx_class_comments_class_type_active",
+		"idx_class_comments_author",
+		"idx_class_comments_parent",
+		"idx_submissions_paper_scan_batch",
+		"idx_paper_scan_batches_assignment",
+		"idx_paper_scan_batches_school_class",
+		"idx_paper_scan_pages_batch_idx",
+		"idx_print_worksheet_batches_school_creator",
+		"idx_print_worksheet_batches_student",
+		"idx_print_worksheet_batches_class",
+		"idx_submissions_voice_feedback_key",
+		"idx_user_sessions_user_active",
+		"uq_user_identities_provider_subject",
+		"idx_user_identities_user_id",
 	}
 	for _, idxName := range requiredIndexes {
 		var exists bool
@@ -321,7 +371,27 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 			t.Fatalf("expected index %q to exist in schema %s (exists=%v, err=%v)", idxName, schemaName, exists, err)
 		}
 	}
-	for _, migFile := range []string{"0032_hub_progress_composite_indexes.sql", "0033_observability_school_isolation.sql", "0034_teacher_message_batches.sql", "0035_school_ai_settings.sql", "0036_class_pre_invites_and_parent_link_reuse.sql", "0037_assignment_targeting_and_deadline_policy.sql", "0038_global_search_trgm_indexes.sql", "0039_period_attendance_timetable_overrides_behavior.sql", "0040_pep_grade9_textbooks_and_reader.sql", "0041_class_collaborators_and_lifecycle.sql", "0042_multimodal_chat_attachments.sql", "0043_parent_weekly_checklist.sql", "0044_ai_metering_cost_and_token_details.sql", "0045_user_textbook_shelf.sql", "0047_observability_group_triage_and_event_id_index.sql", "0048_ai_guardrail_events.sql", "0049_student_mistakes_auto_ingest.sql", "0050_quiz_policy_regrade_draft.sql", "0051_grade9_textbook_kg_rag_and_deeplink.sql", "0052_class_mistakes_analytics_index.sql", "0053_gradebook_ledger_excused_drop_lowest.sql", "0054_k12_unclaimed_roster_and_student_no.sql", "0057_agent_pending_action_workspace_target.sql", "0058_parent_encouragements.sql", "0059_agent_workflows.sql", "0060_knowledge_nodes_indexes.sql", "0061_agent_workflows_governance.sql"} {
+	for _, droppedIdx := range []string{
+		"idx_obs_error_groups_count_last_seen",
+		"idx_obs_error_events_request_id",
+		"idx_obs_error_groups_route_last_seen",
+		"idx_obs_error_events_route_role_created",
+	} {
+		var exists bool
+		err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM pg_indexes
+				WHERE schemaname = $1 AND indexname = $2
+			)`,
+			schemaName,
+			droppedIdx,
+		).Scan(&exists)
+		if err != nil || exists {
+			t.Fatalf("expected redundant index %q to be dropped in schema %s (exists=%v, err=%v)", droppedIdx, schemaName, exists, err)
+		}
+	}
+	for _, migFile := range []string{"0032_hub_progress_composite_indexes.sql", "0033_observability_school_isolation.sql", "0034_teacher_message_batches.sql", "0035_school_ai_settings.sql", "0036_class_pre_invites_and_parent_link_reuse.sql", "0037_assignment_targeting_and_deadline_policy.sql", "0038_global_search_trgm_indexes.sql", "0039_period_attendance_timetable_overrides_behavior.sql", "0040_pep_grade9_textbooks_and_reader.sql", "0041_class_collaborators_and_lifecycle.sql", "0042_multimodal_chat_attachments.sql", "0043_parent_weekly_checklist.sql", "0044_ai_metering_cost_and_token_details.sql", "0045_user_textbook_shelf.sql", "0047_observability_group_triage_and_event_id_index.sql", "0048_ai_guardrail_events.sql", "0049_student_mistakes_auto_ingest.sql", "0050_quiz_policy_regrade_draft.sql", "0051_grade9_textbook_kg_rag_and_deeplink.sql", "0052_class_mistakes_analytics_index.sql", "0053_gradebook_ledger_excused_drop_lowest.sql", "0054_k12_unclaimed_roster_and_student_no.sql", "0057_agent_pending_action_workspace_target.sql", "0058_parent_encouragements.sql", "0059_agent_workflows.sql", "0060_knowledge_nodes_indexes.sql", "0061_agent_workflows_governance.sql", "0062_lower_email_functional_indexes.sql", "0063_bkt_fsrs_integrity_and_pagination.sql", "0064_observability_indexes_and_cleanup_tuning.sql", "0065_ai_governance_shared_state.sql", "0066_student_claim_codes.sql", "0067_school_plans_and_quota_requests.sql", "0068_school_custom_textbooks_and_k12_catalog.sql", "0069_ai_custom_instructions_and_prompts.sql", "0070_school_onboarding_and_teacher_invites.sql", "0071_class_comments.sql", "0072_paper_scan_and_print_worksheets.sql", "0073_voice_feedback_and_audio_support.sql", "0074_session_metadata_and_oauth_identities.sql", "0075_paper_scan_processing_status.sql", "0076_ai_governance_daily_reservations_expires_idx.sql"} {
 		rawMig, err := fs.ReadFile(embeddedmigrations.FS, migFile)
 		if err != nil {
 			t.Fatalf("read embedded %s migration: %v", migFile, err)
@@ -510,7 +580,229 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		t.Fatalf("expected duplicate (workflow_id, scheduled_for) to fail idx_agent_workflow_runs_idempotent")
 	}
 
-	// Second run: must be completely idempotent (0 applied, 60 skipped).
+	// Verify 0061 added governance circuit-breaker metadata columns to agent_workflows.
+	for _, colName := range []string{"consecutive_failures", "disabled_reason", "disabled_at"} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = 'agent_workflows' AND column_name = $2
+			)`,
+			schemaName,
+			colName,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected agent_workflows.%s column to exist after migration 0061 (exists=%v, err=%v)", colName, colExists, err)
+		}
+	}
+
+	// Verify 0063 added tutor_session_id to student_practice_sessions and snapshot/BKT rollback columns to mistake_review_logs.
+	for _, tc := range []struct {
+		table string
+		col   string
+	}{
+		{"student_practice_sessions", "tutor_session_id"},
+		{"mistake_review_logs", "previous_snapshot_json"},
+		{"mistake_review_logs", "bkt_idempotency_key"},
+		{"mistake_review_logs", "bkt_node_id"},
+		{"mistake_review_logs", "bkt_p_know_before"},
+		{"mistake_review_logs", "bkt_attempts_before"},
+		{"mistake_review_logs", "bkt_correct_before"},
+	} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = $2 AND column_name = $3
+			)`,
+			schemaName,
+			tc.table,
+			tc.col,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected %s.%s column to exist after migration 0063 (exists=%v, err=%v)", tc.table, tc.col, colExists, err)
+		}
+	}
+
+	// Verify 0068 added school_id & created_by_user_id on textbooks, school_custom region, and full K12 grade coverage.
+	for _, colName := range []string{"school_id", "created_by_user_id"} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = 'textbooks' AND column_name = $2
+			)`,
+			schemaName,
+			colName,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected textbooks.%s column to exist after migration 0068 (exists=%v, err=%v)", colName, colExists, err)
+		}
+	}
+	var customRegionExists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM curriculum_regions WHERE code = 'school_custom')`).Scan(&customRegionExists); err != nil || !customRegionExists {
+		t.Fatalf("expected school_custom curriculum region after migration 0068 (exists=%v, err=%v)", customRegionExists, err)
+	}
+	var distinctGrades int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(DISTINCT grade_level)::int FROM textbooks WHERE school_id IS NULL`).Scan(&distinctGrades); err != nil || distinctGrades < 12 {
+		t.Fatalf("expected all 12 K12 grades covered in built-in textbooks after migration 0068, got %d (err=%v)", distinctGrades, err)
+	}
+
+	// Verify 0069 created unique & query indexes for ai_custom_instructions and ai_prompt_templates.
+	for _, idxName := range []string{
+		"uq_ai_custom_instructions_scope",
+		"idx_ai_custom_instructions_user_scope",
+		"idx_ai_custom_instructions_class_lookup",
+		"uq_ai_prompt_templates_user_command",
+		"idx_ai_prompt_templates_user_order",
+	} {
+		var idxExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM pg_indexes
+				WHERE schemaname = $1 AND indexname = $2
+			)`,
+			schemaName,
+			idxName,
+		).Scan(&idxExists); err != nil || !idxExists {
+			t.Fatalf("expected index %q to exist after migration 0069 (exists=%v, err=%v)", idxName, idxExists, err)
+		}
+	}
+
+	// Verify 0070 created teacher_activation_tokens table and indexes.
+	for _, idxName := range []string{
+		"idx_schools_formal_lookup",
+		"idx_teacher_activation_tokens_user",
+		"idx_teacher_activation_tokens_school",
+		"idx_teacher_activation_tokens_active",
+		"idx_role_profiles_school_employee_no",
+	} {
+		var idxExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM pg_indexes
+				WHERE schemaname = $1 AND indexname = $2
+			)`,
+			schemaName,
+			idxName,
+		).Scan(&idxExists); err != nil || !idxExists {
+			t.Fatalf("expected index %q to exist after migration 0070 (exists=%v, err=%v)", idxName, idxExists, err)
+		}
+	}
+
+	// Verify 0071 added allow_comments column to assignments and announcements, and class_comments accepts valid rows.
+	for _, tableName := range []string{"assignments", "announcements"} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = $2 AND column_name = 'allow_comments'
+			)`,
+			schemaName,
+			tableName,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected %s.allow_comments column to exist after migration 0071 (exists=%v, err=%v)", tableName, colExists, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO class_comments (id, school_id, class_id, target_type, target_id, visibility, author_user_id, author_role, body)
+		VALUES ('cmt_mig71_1', 'sch_triedu_01', $1, 'class_qa', $1, 'public', 'usr_student_01', 'student', '老师请问第三题怎么理解？')
+	`, seededClassID); err != nil {
+		t.Fatalf("expected valid class_comments insert to succeed after migration 0071: %v", err)
+	}
+
+	// Verify 0072 added submission_source/paper_scan_batch_id and paper_scan_batches/print_worksheet_batches accept valid rows.
+	for _, colName := range []string{"submission_source", "paper_scan_batch_id"} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = 'submissions' AND column_name = $2
+			)`,
+			schemaName,
+			colName,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected submissions.%s column to exist after migration 0072 (exists=%v, err=%v)", colName, colExists, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO print_worksheet_batches (id, batch_code, school_id, creator_user_id, creator_role, scope_type, student_user_id, title)
+		VALUES ('pwb_mig72_1', 'PW-20261227-MIG72', 'sch_triedu_01', 'usr_student_01', 'student', 'student_mistakes', 'usr_student_01', '迁移测试巩固卷')
+	`); err != nil {
+		t.Fatalf("expected valid print_worksheet_batches insert to succeed after migration 0072: %v", err)
+	}
+
+	// Verify 0073 added voice_feedback_key, voice_feedback_mime, and voice_feedback_duration_sec to submissions.
+	for _, colName := range []string{"voice_feedback_key", "voice_feedback_mime", "voice_feedback_duration_sec"} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = 'submissions' AND column_name = $2
+			)`,
+			schemaName,
+			colName,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected submissions.%s column to exist after migration 0073 (exists=%v, err=%v)", colName, colExists, err)
+		}
+	}
+
+	// Verify 0074 added device metadata columns to user_sessions and created user_identities with unique (provider, provider_subject).
+	for _, colName := range []string{"device_type", "browser_name", "os_name", "client_ip", "user_agent_summary", "last_active_at"} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = 'user_sessions' AND column_name = $2
+			)`,
+			schemaName,
+			colName,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected user_sessions.%s column to exist after migration 0074 (exists=%v, err=%v)", colName, colExists, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO user_identities (id, user_id, provider, provider_subject, email, email_verified, display_name)
+		VALUES ('uid_mig74_1', 'usr_teacher_01', 'google', 'sub-mig74-001', 'teacher@example.com', TRUE, '张老师')
+	`); err != nil {
+		t.Fatalf("expected valid user_identities insert to succeed after migration 0074: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO user_identities (id, user_id, provider, provider_subject, email, email_verified, display_name)
+		VALUES ('uid_mig74_2', 'usr_student_01', 'google', 'sub-mig74-001', 'student@example.com', TRUE, '重复主体')
+	`); err == nil {
+		t.Fatalf("expected duplicate (provider, provider_subject) to fail uq_user_identities_provider_subject")
+	}
+
+	// Verify 0075 expanded paper_scan_batches.status CHECK constraint to allow 'processing' while preserving existing states.
+	var seededAssignmentID string
+	if err := pool.QueryRow(ctx, `SELECT id FROM assignments LIMIT 1`).Scan(&seededAssignmentID); err != nil {
+		t.Fatalf("expected seeded assignment for migration 0075 check: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO paper_scan_batches (id, school_id, class_id, assignment_id, teacher_user_id, status, total_pages, matched_count, archived_count, ocr_mode)
+		VALUES ('psb_mig75_1', 'sch_triedu_01', $1, $2, 'usr_teacher_01', 'processing', 10, 0, 0, 'vision')
+	`, seededClassID, seededAssignmentID); err != nil {
+		t.Fatalf("expected paper_scan_batches status='processing' insert to succeed after migration 0075: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE paper_scan_batches SET status = 'draft' WHERE id = 'psb_mig75_1'
+	`); err != nil {
+		t.Fatalf("expected paper_scan_batches status='draft' update to succeed after migration 0075: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE paper_scan_batches SET status = 'invalid_status' WHERE id = 'psb_mig75_1'
+	`); err == nil {
+		t.Fatalf("expected invalid paper_scan_batches status to fail CHECK constraint after migration 0075")
+	}
+
+	// Second run: must be completely idempotent (0 applied, 76 skipped).
 	secondRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("second RunMigrations failed: %v", err)
@@ -518,8 +810,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if len(secondRes.Applied) != 0 {
 		t.Fatalf("expected 0 migrations applied on idempotent re-run, got %d: %v", len(secondRes.Applied), secondRes.Applied)
 	}
-	if len(secondRes.Skipped) != 60 {
-		t.Fatalf("expected 60 skipped migrations on re-run, got %d", len(secondRes.Skipped))
+	if len(secondRes.Skipped) != 76 {
+		t.Fatalf("expected 76 skipped migrations on re-run, got %d", len(secondRes.Skipped))
 	}
 
 	// Also verify embedded FS re-run is idempotent.
@@ -527,8 +819,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunMigrationsFS re-run failed: %v", err)
 	}
-	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 60 {
-		t.Fatalf("expected 0 applied and 60 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
+	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 76 {
+		t.Fatalf("expected 0 applied and 76 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
 	}
 
 	// Verify CheckHealth works against the live PostgreSQL 16 pool.

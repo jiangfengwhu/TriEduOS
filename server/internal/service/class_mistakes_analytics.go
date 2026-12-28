@@ -102,6 +102,9 @@ type ClassMistakesAnalyticsResult struct {
 	FrequentMistakes        []ClassFrequentMistakeItem   `json:"frequentMistakes"`
 	WeakNodes               []ClassWeakKnowledgeNode     `json:"weakNodes"`
 	GeneratedAt             string                       `json:"generatedAt"`
+	// StudentNames holds enrolled student names (internal-only, omitted from JSON responses)
+	// so server-side lesson-prep sanitization can mask bare student names without prefixes.
+	StudentNames []string `json:"-"`
 }
 
 // ClassMistakeRawRow 表示数据库查询出的单条未掌握/复习中错题原始记录（便于纯函数单测）。
@@ -326,10 +329,7 @@ func AggregateClassMistakes(rows []ClassMistakeRawRow, totalStudents int, limit 
 		}
 	}
 
-	denom := totalStudents
-	if denom < len(allAffected) {
-		denom = len(allAffected)
-	}
+	denom := max(totalStudents, len(allAffected))
 
 	groups := make([]ClassMistakeKnowledgeGroup, 0, len(kpMap))
 	for _, ka := range kpMap {
@@ -464,13 +464,37 @@ func (s *TeacherWorkflowService) GetClassMistakesAnalytics(
 		limit = MaxClassMistakesLimit
 	}
 
-	// 查询班级在册学生总数。
+	// 查询班级在册学生总数与学生花名册（仅用于服务端 PII 脱敏，不序列化到 API 响应）。
 	var totalStudents int
 	_ = pool.QueryRow(
 		ctx,
 		`SELECT COUNT(*)::int FROM class_enrollments WHERE class_id = $1`,
 		classID,
 	).Scan(&totalStudents)
+
+	var studentNames []string
+	if rRows, rErr := pool.Query(
+		ctx,
+		`SELECT COALESCE(u.display_name, ''), COALESCE(u.display_name_en, '')
+		 FROM class_enrollments ce
+		 JOIN users u ON u.id = ce.student_user_id
+		 WHERE ce.class_id = $1 AND u.school_id = $2`,
+		classID,
+		user.SchoolID,
+	); rErr == nil {
+		defer rRows.Close()
+		for rRows.Next() {
+			var zhName, enName string
+			if rRows.Scan(&zhName, &enName) == nil {
+				if n := strings.TrimSpace(zhName); n != "" {
+					studentNames = append(studentNames, n)
+				}
+				if n := strings.TrimSpace(enName); n != "" {
+					studentNames = append(studentNames, n)
+				}
+			}
+		}
+	}
 
 	// 组装未掌握/复习中错题查询（兼容历史 class_id IS NULL 错题，通过班级在册学生集合关联兜底）。
 	conds := []string{
@@ -573,10 +597,7 @@ func (s *TeacherWorkflowService) GetClassMistakesAnalytics(
 		bktIdx++
 	}
 
-	bktLimit := limit
-	if bktLimit > 10 {
-		bktLimit = 10
-	}
+	bktLimit := min(limit, 10)
 	bktArgs = append(bktArgs, bktLimit)
 
 	bktQuery := fmt.Sprintf(`
@@ -638,6 +659,7 @@ func (s *TeacherWorkflowService) GetClassMistakesAnalytics(
 		FrequentMistakes:        agg.FrequentMistakes,
 		WeakNodes:               weakNodes,
 		GeneratedAt:             repository.FormatISO(time.Now().UTC()),
+		StudentNames:            studentNames,
 	}, nil
 }
 
@@ -649,9 +671,16 @@ var (
 )
 
 func sanitizeClassPromptText(raw string) string {
+	return sanitizeClassPromptTextWithPII(raw, nil)
+}
+
+func sanitizeClassPromptTextWithPII(raw string, pii *PIISanitizer) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
+	}
+	if pii != nil {
+		s = pii.Mask(s)
 	}
 	s = reEmailPII.ReplaceAllString(s, "[已脱敏]")
 	s = rePhonePII.ReplaceAllString(s, "[已脱敏]")
@@ -700,6 +729,12 @@ func BuildSanitizedLessonPrepClassContext(
 		maxRunes = LessonPrepClassContextMaxRunes
 	}
 
+	// 构建请求级 PIISanitizer 并注入班级学生花名册词典，消除正则漏掉无前缀裸姓名的缺口。
+	pii := NewPIISanitizer()
+	if len(analytics.StudentNames) > 0 {
+		pii.RegisterStudentName(analytics.StudentNames...)
+	}
+
 	// 1. 收集薄弱知识点（优先 BKT 节点，不足时补充错题高频知识点）。
 	weakPoints := make([]ai.ClassLearningWeakPoint, 0, maxWeakPoints)
 	weakNames := make([]string, 0, maxWeakPoints)
@@ -708,9 +743,9 @@ func BuildSanitizedLessonPrepClassContext(
 		if len(weakPoints) >= maxWeakPoints {
 			break
 		}
-		name := sanitizeClassPromptText(n.NameZh)
+		name := sanitizeClassPromptTextWithPII(n.NameZh, pii)
 		if name == "" {
-			name = sanitizeClassPromptText(n.NameEn)
+			name = sanitizeClassPromptTextWithPII(n.NameEn, pii)
 		}
 		if name == "" {
 			continue
@@ -731,7 +766,7 @@ func BuildSanitizedLessonPrepClassContext(
 		if len(weakPoints) >= maxWeakPoints {
 			break
 		}
-		name := sanitizeClassPromptText(g.KnowledgePoint)
+		name := sanitizeClassPromptTextWithPII(g.KnowledgePoint, pii)
 		if name == "" {
 			continue
 		}
@@ -754,14 +789,14 @@ func BuildSanitizedLessonPrepClassContext(
 		if len(mistakes) >= maxMistakes {
 			break
 		}
-		qText := sanitizeClassPromptText(m.QuestionText)
+		qText := sanitizeClassPromptTextWithPII(m.QuestionText, pii)
 		if qText == "" {
 			continue
 		}
-		kp := sanitizeClassPromptText(m.KnowledgePoint)
+		kp := sanitizeClassPromptTextWithPII(m.KnowledgePoint, pii)
 		var reasons []string
 		for _, r := range m.ErrorReasons {
-			if clean := sanitizeClassPromptText(r); clean != "" {
+			if clean := sanitizeClassPromptTextWithPII(r, pii); clean != "" {
 				reasons = append(reasons, truncateClassContextRunes(clean, 60))
 			}
 		}

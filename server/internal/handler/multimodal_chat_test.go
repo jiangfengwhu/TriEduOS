@@ -93,6 +93,33 @@ func TestAgentHandler_CreateRun_MultimodalValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects too many image attachments with 400 TOO_MANY_IMAGES", func(t *testing.T) {
+		atts := make([]map[string]any, 0, ai.MaxChatImageAttachments+1)
+		for i := range ai.MaxChatImageAttachments + 1 {
+			// Ensure each image is unique so deduplication does not collapse them.
+			atts = append(atts, map[string]any{
+				"name":     "img.png",
+				"mimeType": "image/png",
+				"dataUrl":  "data:image/png;base64," + strings.Repeat("A", 12+i*4),
+			})
+		}
+		body, _ := json.Marshal(map[string]any{
+			"message":     "批改这五页作业",
+			"attachments": atts,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/runs", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "TOO_MANY_IMAGES") {
+			t.Fatalf("expected TOO_MANY_IMAGES, got %s", rec.Body.String())
+		}
+	})
+
 	t.Run("rejects image attachment when active provider does not support vision", func(t *testing.T) {
 		body, _ := json.Marshal(map[string]any{
 			"message": "",

@@ -107,17 +107,37 @@ func formatMistakeItem(m repository.MistakeRow, now time.Time) map[string]any {
 	}
 }
 
-func (s *MistakeService) ListMistakes(ctx context.Context, student *auth.AuthUser, f repository.MistakeFilter) ([]map[string]any, error) {
-	rows, err := s.repo.ListStudentMistakes(ctx, student.ID, f)
+type MistakeListPage struct {
+	Mistakes   []map[string]any `json:"mistakes"`
+	Total      int              `json:"total"`
+	HasMore    bool             `json:"hasMore"`
+	NextCursor string           `json:"nextCursor"`
+}
+
+func (s *MistakeService) ListMistakesPage(ctx context.Context, student *auth.AuthUser, f repository.MistakeFilter) (*MistakeListPage, error) {
+	page, err := s.repo.ListStudentMistakesPage(ctx, student.ID, f)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	out := make([]map[string]any, 0, len(rows))
-	for _, m := range rows {
+	out := make([]map[string]any, 0, len(page.Items))
+	for _, m := range page.Items {
 		out = append(out, formatMistakeItem(m, now))
 	}
-	return out, nil
+	return &MistakeListPage{
+		Mistakes:   out,
+		Total:      page.Total,
+		HasMore:    page.HasMore,
+		NextCursor: page.NextCursor,
+	}, nil
+}
+
+func (s *MistakeService) ListMistakes(ctx context.Context, student *auth.AuthUser, f repository.MistakeFilter) ([]map[string]any, error) {
+	page, err := s.ListMistakesPage(ctx, student, f)
+	if err != nil {
+		return nil, err
+	}
+	return page.Mistakes, nil
 }
 
 func selectDueMistakeQueue(rows []repository.MistakeRow, limit int, now time.Time) []map[string]any {
@@ -138,7 +158,7 @@ func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthU
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.repo.ListStudentMistakes(ctx, student.ID, repository.MistakeFilter{DueOnly: true})
+	rows, err := s.repo.ListStudentMistakes(ctx, student.ID, repository.MistakeFilter{DueOnly: true, Limit: limit})
 	if err != nil {
 		return nil, err
 	}
@@ -467,11 +487,20 @@ func ValidateUndoReviewWindow(reviewedAt, now time.Time) bool {
 	return now.Sub(reviewedAt) <= undoReviewWindow
 }
 
+func (s *MistakeService) ReviewMistakeForStudent(ctx context.Context, studentUserID, studentSchoolID, mistakeID string, rating int, elapsedMs *int, source string) (map[string]any, error) {
+	syntheticStudent := &auth.AuthUser{
+		ID:       studentUserID,
+		SchoolID: studentSchoolID,
+		Role:     "student",
+	}
+	return s.ReviewMistake(ctx, syntheticStudent, mistakeID, rating, elapsedMs, source)
+}
+
 func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUser, mistakeID string, rating int, elapsedMs *int, source string) (map[string]any, error) {
 	if rating < 1 || rating > 4 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "rating must be 1 (Again), 2 (Hard), 3 (Good), or 4 (Easy)")
 	}
-	if source != "practice" {
+	if source != "practice" && source != "paper_worksheet" {
 		source = "flashcard"
 	}
 	elapsedMs = clampElapsedMs(elapsedMs)
@@ -511,6 +540,9 @@ func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUs
 		LastReviewAt:  existing.FSRSLastReviewAt,
 	}, rating, now)
 
+	prevSnapBytes, _ := json.Marshal(previousSnapshot)
+	prevSnapJSON := string(prevSnapBytes)
+
 	logID := auth.NewID("mrl", 10)
 	if err := repository.WithTxInternal(
 		ctx,
@@ -538,11 +570,13 @@ func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUs
 				`INSERT INTO mistake_review_logs (
 				   id, mistake_id, student_user_id, school_id, rating,
 				   state_before, state_after, stability_after, difficulty_after,
-				   scheduled_days, due_after, elapsed_ms, source, reviewed_at
-				 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+				   scheduled_days, due_after, elapsed_ms, source, reviewed_at,
+				   previous_snapshot_json
+				 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
 				logID, mistakeID, student.ID, student.SchoolID, rating,
 				outcome.StateBefore, outcome.FSRS.State, outcome.FSRS.Stability, outcome.FSRS.Difficulty,
 				outcome.FSRS.ScheduledDays, outcome.DueAtTime, elapsedMs, source, now,
+				prevSnapJSON,
 			); err != nil {
 				return apierror.Internal("Failed to append mistake review log")
 			}
@@ -552,8 +586,8 @@ func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUs
 		return nil, err
 	}
 
-	// Best-effort BKT mastery update if a knowledge_node matches this mistake's knowledgePoint or chapter
-	s.updateBKTForKnowledgePoint(ctx, student, "", existing.KnowledgePoint, existing.Subject, derefStr(existing.TextbookID), derefStr(existing.ChapterID), rating >= FSRSRatingGood)
+	// Best-effort BKT mastery update with stable idempotency key and pre-change snapshot backfill for atomic undo.
+	s.recordMistakeReviewBKT(ctx, student, logID, existing.KnowledgePoint, existing.Subject, derefStr(existing.TextbookID), derefStr(existing.ChapterID), rating >= FSRSRatingGood)
 
 	updated, err := s.repo.GetMistakeByID(ctx, mistakeID)
 	if err != nil {
@@ -574,6 +608,159 @@ func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUs
 		},
 		"previousSnapshot": previousSnapshot,
 	}, nil
+}
+
+func (s *MistakeService) recordMistakeReviewBKT(
+	ctx context.Context,
+	student *auth.AuthUser,
+	logID, kp, subject, textbookID, chapterID string,
+	isCorrect bool,
+) {
+	if strings.TrimSpace(kp) == "" && strings.TrimSpace(chapterID) == "" {
+		return
+	}
+	obs, err := RecordKnowledgeObservation(ctx, s.repo.Pool(), KnowledgeObservationInput{
+		StudentID:          student.ID,
+		SchoolID:           student.SchoolID,
+		KnowledgePointName: kp,
+		Subject:            subject,
+		TextbookID:         textbookID,
+		ChapterID:          chapterID,
+		IdempotencyKey:     "mistake_review:" + logID,
+		Source:             "mistake",
+		IsCorrect:          isCorrect,
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "bkt observation failed for mistake review", "logId", logID, "error", err)
+		return
+	}
+	if obs == nil || obs.Deduplicated || strings.TrimSpace(obs.DedupKey) == "" {
+		return
+	}
+	if _, err := s.repo.Pool().Exec(
+		ctx,
+		`UPDATE mistake_review_logs
+		 SET bkt_idempotency_key = $1,
+		     bkt_node_id = $2,
+		     bkt_p_know_before = $3,
+		     bkt_attempts_before = $4,
+		     bkt_correct_before = $5
+		 WHERE id = $6`,
+		obs.DedupKey, obs.NodeID, obs.PKnowBefore, obs.AttemptsBefore, obs.CorrectBefore, logID,
+	); err != nil {
+		slog.WarnContext(ctx, "failed to backfill BKT rollback snapshot on mistake_review_logs", "logId", logID, "error", err)
+	}
+}
+
+func rollbackMistakeReviewBKTInTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	studentID string,
+	logRow *repository.MistakeReviewLogRow,
+	now time.Time,
+) error {
+	if logRow == nil || logRow.BKTIdempotencyKey == nil || logRow.BKTNodeID == nil {
+		return nil
+	}
+	idempKey := strings.TrimSpace(*logRow.BKTIdempotencyKey)
+	nodeID := strings.TrimSpace(*logRow.BKTNodeID)
+	if idempKey == "" || nodeID == "" {
+		return nil
+	}
+
+	var obsCreatedAt time.Time
+	var obsIsCorrect bool
+	err := tx.QueryRow(
+		ctx,
+		`SELECT created_at, is_correct
+		 FROM bkt_observation_idempotency
+		 WHERE idempotency_key = $1 AND student_user_id = $2
+		 FOR UPDATE`,
+		idempKey, studentID,
+	).Scan(&obsCreatedAt, &obsIsCorrect)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return apierror.Internal("Failed to load BKT observation idempotency record")
+	}
+
+	var hasNewerObs bool
+	if err := tx.QueryRow(
+		ctx,
+		`SELECT EXISTS (
+		   SELECT 1 FROM bkt_observation_idempotency
+		   WHERE student_user_id = $1 AND node_id = $2
+		     AND idempotency_key <> $3
+		     AND created_at > $4
+		 )`,
+		studentID, nodeID, idempKey, obsCreatedAt,
+	).Scan(&hasNewerObs); err != nil {
+		return apierror.Internal("Failed to verify BKT observation order")
+	}
+
+	var curPKnow float64
+	var curAttempts, curCorrect int
+	masteryErr := tx.QueryRow(
+		ctx,
+		`SELECT p_know, attempts, correct_count
+		 FROM student_knowledge_mastery
+		 WHERE student_user_id = $1 AND node_id = $2
+		 FOR UPDATE`,
+		studentID, nodeID,
+	).Scan(&curPKnow, &curAttempts, &curCorrect)
+	if masteryErr != nil && !errors.Is(masteryErr, pgx.ErrNoRows) {
+		return apierror.Internal("Failed to lock BKT mastery state")
+	}
+
+	if masteryErr == nil {
+		expectedCorrectDelta := 0
+		if obsIsCorrect {
+			expectedCorrectDelta = 1
+		}
+		canExactRestore := !hasNewerObs &&
+			logRow.BKTPKnowBefore != nil &&
+			logRow.BKTAttemptsBefore != nil &&
+			logRow.BKTCorrectBefore != nil &&
+			curAttempts == *logRow.BKTAttemptsBefore+1 &&
+			curCorrect == *logRow.BKTCorrectBefore+expectedCorrectDelta
+
+		if canExactRestore {
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE student_knowledge_mastery
+				 SET p_know = $1, attempts = $2, correct_count = $3, updated_at = $4
+				 WHERE student_user_id = $5 AND node_id = $6`,
+				*logRow.BKTPKnowBefore, *logRow.BKTAttemptsBefore, *logRow.BKTCorrectBefore,
+				now, studentID, nodeID,
+			); err != nil {
+				return apierror.Internal("Failed to restore BKT mastery snapshot")
+			}
+		} else {
+			// A newer observation occurred after this review; decrement only this single count without overwriting newer p_know.
+			newAttempts := max(curAttempts-1, 0)
+			newCorrect := min(max(curCorrect-expectedCorrectDelta, 0), newAttempts)
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE student_knowledge_mastery
+				 SET attempts = $1, correct_count = $2, updated_at = $3
+				 WHERE student_user_id = $4 AND node_id = $5`,
+				newAttempts, newCorrect, now, studentID, nodeID,
+			); err != nil {
+				return apierror.Internal("Failed to adjust BKT mastery counters")
+			}
+		}
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`DELETE FROM bkt_observation_idempotency
+		 WHERE idempotency_key = $1 AND student_user_id = $2`,
+		idempKey, studentID,
+	); err != nil {
+		return apierror.Internal("Failed to delete BKT observation idempotency record")
+	}
+	return nil
 }
 
 func (s *MistakeService) UndoReviewMistake(ctx context.Context, student *auth.AuthUser, mistakeID string, in UndoReviewInput) (map[string]any, error) {
@@ -605,15 +792,15 @@ func (s *MistakeService) UndoReviewMistake(ctx context.Context, student *auth.Au
 		return nil, apierror.BadRequest("UNDO_WINDOW_EXPIRED", "Undo window (5 minutes) has expired")
 	}
 
-	latestID, err := s.repo.GetLatestReviewLogIDForMistake(ctx, mistakeID, student.ID)
-	if err != nil {
-		return nil, err
+	// Never trust client-supplied in.PreviousSnapshot; always restore from server-persisted snapshot.
+	if logRow.PreviousSnapshotJSON == nil || strings.TrimSpace(*logRow.PreviousSnapshotJSON) == "" {
+		return nil, apierror.BadRequest("UNDO_SNAPSHOT_UNAVAILABLE", "Server-side undo snapshot is unavailable for this review log")
 	}
-	if latestID != "" && latestID != logRow.ID {
-		return nil, apierror.BadRequest("UNDO_STALE", "Only the most recent review for this mistake can be undone")
+	var snap PreviousFSRSSnapshot
+	if err := json.Unmarshal([]byte(*logRow.PreviousSnapshotJSON), &snap); err != nil {
+		return nil, apierror.BadRequest("UNDO_SNAPSHOT_UNAVAILABLE", "Server-side undo snapshot is invalid")
 	}
 
-	snap := in.PreviousSnapshot
 	mastery := snap.MasteryStatus
 	if mastery != "unmastered" && mastery != "reviewing" && mastery != "mastered" {
 		mastery = existing.MasteryStatus
@@ -630,6 +817,48 @@ func (s *MistakeService) UndoReviewMistake(ctx context.Context, student *auth.Au
 		"Failed to begin undo transaction",
 		"Failed to commit review undo",
 		func(tx pgx.Tx) error {
+			// Lock the mistake row to serialize concurrent reviews/undos on the same mistake.
+			var lockedID string
+			if err := tx.QueryRow(
+				ctx,
+				`SELECT id FROM student_mistakes WHERE id = $1 AND student_user_id = $2 FOR UPDATE`,
+				mistakeID, student.ID,
+			).Scan(&lockedID); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return apierror.NotFound("NOT_FOUND", "Mistake entry not found")
+				}
+				return apierror.Internal("Failed to lock mistake entry")
+			}
+
+			var latestID string
+			if err := tx.QueryRow(
+				ctx,
+				`SELECT id FROM mistake_review_logs
+				 WHERE mistake_id = $1 AND student_user_id = $2
+				 ORDER BY reviewed_at DESC, id DESC LIMIT 1`,
+				mistakeID, student.ID,
+			).Scan(&latestID); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return apierror.BadRequest("UNDO_STALE", "Review log was already undone")
+				}
+				return apierror.Internal("Failed to verify latest review log")
+			}
+			if latestID != logID {
+				return apierror.BadRequest("UNDO_STALE", "Only the most recent review for this mistake can be undone")
+			}
+
+			delTag, err := tx.Exec(
+				ctx,
+				`DELETE FROM mistake_review_logs WHERE id = $1 AND student_user_id = $2`,
+				logID, student.ID,
+			)
+			if err != nil {
+				return apierror.Internal("Failed to delete review log")
+			}
+			if delTag.RowsAffected() == 0 {
+				return apierror.BadRequest("UNDO_STALE", "Review log was already undone")
+			}
+
 			if _, err := tx.Exec(
 				ctx,
 				`UPDATE student_mistakes SET
@@ -646,12 +875,8 @@ func (s *MistakeService) UndoReviewMistake(ctx context.Context, student *auth.Au
 				return apierror.Internal("Failed to restore FSRS state")
 			}
 
-			if _, err := tx.Exec(
-				ctx,
-				`DELETE FROM mistake_review_logs WHERE id = $1 AND student_user_id = $2`,
-				logID, student.ID,
-			); err != nil {
-				return apierror.Internal("Failed to delete review log")
+			if err := rollbackMistakeReviewBKTInTx(ctx, tx, student.ID, logRow, now); err != nil {
+				return err
 			}
 			return nil
 		},
@@ -749,7 +974,8 @@ func AutoIngestMistakesBestEffort(ctx context.Context, ingestor MistakeIngestor,
 		return
 	}
 	if _, err := ingestor.AutoIngestMistakes(ctx, in); err != nil {
-		slog.Warn(
+		slog.WarnContext(
+			ctx,
 			"best-effort mistake auto-ingest failed",
 			"source", sourceTag,
 			"studentUserId", in.StudentUserID,
@@ -779,7 +1005,8 @@ func AutoIngestMistakesBatchBestEffort(ctx context.Context, ingestor MistakeInge
 	}
 	if batchIngestor, ok := ingestor.(BatchMistakeIngestor); ok {
 		if _, err := batchIngestor.AutoIngestMistakesBatch(ctx, valid); err != nil {
-			slog.Warn(
+			slog.WarnContext(
+				ctx,
 				"best-effort batch mistake auto-ingest failed",
 				"source", sourceTag,
 				"batchCount", len(valid),

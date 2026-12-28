@@ -180,7 +180,8 @@ function escapeHtml(text: string): string {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 /**
@@ -647,4 +648,313 @@ export function extractStructuredFieldsFromMarkdown(
     difficultPoints: difficultPoints.length > 0 ? difficultPoints : fallback.difficultPoints,
     teachingFlow: teachingFlow.length > 0 ? teachingFlow : fallback.teachingFlow,
   };
+}
+
+export interface LessonPlanPrintSource extends LessonPlanDocumentSource {
+  className?: string;
+}
+
+export interface LessonPlanPrintMeta {
+  topic: string;
+  subject: string;
+  gradeLabel: string;
+  durationMinutes: number;
+  className: string;
+}
+
+export interface LessonPlanPrintFlowItem {
+  index: number;
+  phase: string;
+  durationMinutes: number;
+  activityHtml: string;
+}
+
+export interface LessonPlanPrintTierItem {
+  key: "basic" | "standard" | "challenge";
+  label: string;
+  objectivesHtml: string[];
+  notesHtml: string;
+}
+
+export interface LessonPlanPrintExerciseItem {
+  index: number;
+  level: "foundation" | "standard" | "challenge";
+  levelLabel: string;
+  promptHtml: string;
+  hintHtml: string;
+}
+
+export interface LessonPlanPrintModel {
+  meta: LessonPlanPrintMeta;
+  isRichDocument: boolean;
+  richBodyHtml: string;
+  objectivesHtml: string[];
+  keyPointsHtml: string[];
+  difficultPointsHtml: string[];
+  teachingFlow: LessonPlanPrintFlowItem[];
+  layeredTiers: LessonPlanPrintTierItem[];
+  exercises: LessonPlanPrintExerciseItem[];
+  notesHtml: string;
+}
+
+const GRADE_LABELS: Record<number, string> = {
+  1: "一年级",
+  2: "二年级",
+  3: "三年级",
+  4: "四年级",
+  5: "五年级",
+  6: "六年级",
+  7: "七年级",
+  8: "八年级",
+  9: "九年级",
+  10: "高一",
+  11: "高二",
+  12: "高三",
+};
+
+function formatGradeLevelLabel(gradeLevel?: number): string {
+  if (!gradeLevel || !Number.isFinite(gradeLevel) || gradeLevel <= 0) {
+    return "";
+  }
+  const rounded = Math.round(gradeLevel);
+  return GRADE_LABELS[rounded] ?? `${rounded} 年级`;
+}
+
+function normalizeForDedup(text: string): string {
+  return text.replace(/\r\n/g, "\n").trim();
+}
+
+function buildLayeredPrintTiers(
+  layeredPlan?: LessonPlanLayeredData | null,
+): { tiers: LessonPlanPrintTierItem[]; rawTexts: Set<string> } {
+  const tiers: LessonPlanPrintTierItem[] = [];
+  const rawTexts = new Set<string>();
+  if (!layeredPlan) {
+    return { tiers, rawTexts };
+  }
+
+  const defs: Array<["basic" | "standard" | "challenge", string]> = [
+    ["basic", "基础层"],
+    ["standard", "进阶层"],
+    ["challenge", "挑战层"],
+  ];
+
+  for (const [key, label] of defs) {
+    const tier = layeredPlan[key];
+    if (!tier) continue;
+    const cleanObjectives = (tier.objectives ?? []).map((item) => item.trim()).filter(Boolean);
+    const cleanNotes = normalizeForDedup(tier.teachingFlowNotes ?? "");
+    if (cleanObjectives.length === 0 && !cleanNotes) continue;
+    if (cleanNotes) {
+      rawTexts.add(cleanNotes);
+    }
+    tiers.push({
+      key,
+      label,
+      objectivesHtml: cleanObjectives.map((item) => renderInlineMarkdown(item)),
+      notesHtml: cleanNotes ? markdownToEditorHtml(cleanNotes) : "",
+    });
+  }
+
+  return { tiers, rawTexts };
+}
+
+function buildPrintExercises(
+  exercises: LessonPlanExercise[],
+  dedupRawTexts: Set<string>,
+): LessonPlanPrintExerciseItem[] {
+  const result: LessonPlanPrintExerciseItem[] = [];
+  for (const ex of exercises) {
+    const prompt = normalizeForDedup(ex.prompt ?? "");
+    if (!prompt || dedupRawTexts.has(prompt)) continue;
+    const hint = normalizeForDedup(ex.hint ?? "");
+    const levelLabel =
+      ex.level === "foundation" ? "基础" : ex.level === "challenge" ? "挑战" : "进阶";
+    result.push({
+      index: result.length + 1,
+      level: ex.level,
+      levelLabel,
+      promptHtml: markdownToEditorHtml(prompt),
+      hintHtml: hint ? renderInlineMarkdown(hint) : "",
+    });
+  }
+  return result;
+}
+
+/**
+ * 基于当前编辑态（未保存草稿或已保存教案）构造无损、防 XSS 且无重复渲染的打印讲义模型。
+ * - 若 notes 携带 `<!-- triedu:rich-doc -->` 富文本标记且正文非空，则以富文本正文为主渲染源，
+ *   不重复输出旧版结构化目标/重难点/教学流程字段；仅在富文本未包含对应章节时补充渲染分层设计与练习。
+ * - 否则按标准结构化讲义渲染元信息、目标、重难点、教学流程、分层教学设计、课堂练习与补充正文，
+ *   并自动对与教学流程/分层设计完全重复的字段去重。
+ */
+export function buildLessonPlanPrintModel(source: LessonPlanPrintSource): LessonPlanPrintModel {
+  const meta: LessonPlanPrintMeta = {
+    topic: source.topic.trim() || "未命名教案",
+    subject: source.subject?.trim() || "未指定学科",
+    gradeLabel: formatGradeLevelLabel(source.gradeLevel),
+    durationMinutes:
+      Number.isFinite(source.durationMinutes) && (source.durationMinutes ?? 0) > 0
+        ? Math.round(source.durationMinutes as number)
+        : 45,
+    className: source.className?.trim() || "",
+  };
+
+  const rawNotes = source.notes ?? "";
+  const cleanRichMarkdown = hasRichDocMarker(rawNotes) ? stripRichDocMarker(rawNotes).trim() : "";
+  const isRichDocument = cleanRichMarkdown.length > 0;
+
+  const { tiers: allLayeredTiers, rawTexts: tierRawTexts } = buildLayeredPrintTiers(
+    source.layeredPlan,
+  );
+  const allExercises = buildPrintExercises(source.exercises ?? [], tierRawTexts);
+
+  if (isRichDocument) {
+    const richHasLayeredHeading = /^#{1,3}\s+.*(?:分层教学|分层设计)/m.test(cleanRichMarkdown);
+    const richHasExerciseHeading =
+      /^#{1,3}\s+.*(?:随堂|课堂练习|分层练习|作业设计)/m.test(cleanRichMarkdown);
+
+    return {
+      meta,
+      isRichDocument: true,
+      richBodyHtml: markdownToEditorHtml(cleanRichMarkdown),
+      objectivesHtml: [],
+      keyPointsHtml: [],
+      difficultPointsHtml: [],
+      teachingFlow: [],
+      layeredTiers: richHasLayeredHeading ? [] : allLayeredTiers,
+      exercises: richHasExerciseHeading ? [] : allExercises,
+      notesHtml: "",
+    };
+  }
+
+  const objectivesHtml = (source.objectives ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => renderInlineMarkdown(item));
+
+  const keyPointsHtml = (source.keyPoints ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => renderInlineMarkdown(item));
+
+  const difficultPointsHtml = (source.difficultPoints ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => renderInlineMarkdown(item));
+
+  const teachingFlow: LessonPlanPrintFlowItem[] = [];
+  const flowActivitySet = new Set<string>();
+  for (const step of source.teachingFlow ?? []) {
+    const phase = step.phase?.trim() || `环节 ${teachingFlow.length + 1}`;
+    const activity = normalizeForDedup(step.activity ?? "");
+    if (!activity) continue;
+    flowActivitySet.add(activity);
+    teachingFlow.push({
+      index: teachingFlow.length + 1,
+      phase,
+      durationMinutes:
+        Number.isFinite(step.durationMinutes) && step.durationMinutes > 0
+          ? Math.round(step.durationMinutes)
+          : 10,
+      activityHtml: markdownToEditorHtml(activity),
+    });
+  }
+
+  const trimmedNotes = normalizeForDedup(rawNotes);
+  const notesDuplicatesFlow = trimmedNotes.length > 0 && flowActivitySet.has(trimmedNotes);
+  const notesHtml = trimmedNotes && !notesDuplicatesFlow ? markdownToEditorHtml(trimmedNotes) : "";
+
+  return {
+    meta,
+    isRichDocument: false,
+    richBodyHtml: "",
+    objectivesHtml,
+    keyPointsHtml,
+    difficultPointsHtml,
+    teachingFlow,
+    layeredTiers: allLayeredTiers,
+    exercises: allExercises,
+    notesHtml,
+  };
+}
+
+/**
+ * 将 LessonPlanPrintModel 序列化为纯 HTML 字符串（全量经由安全转义管线），
+ * 便于测试校验打印快照的完整输出与 XSS 防护边界。
+ */
+export function buildLessonPlanPrintDocumentHtml(model: LessonPlanPrintModel): string {
+  const parts: string[] = [];
+  const metaItems: string[] = [
+    `学科：${escapeHtml(model.meta.subject)}`,
+    ...(model.meta.gradeLabel ? [`年级：${escapeHtml(model.meta.gradeLabel)}`] : []),
+    ...(model.meta.className ? [`班级：${escapeHtml(model.meta.className)}`] : []),
+    `课时：${model.meta.durationMinutes} 分钟`,
+  ];
+
+  parts.push(
+    `<header class="lesson-plan-print-header"><h1>${escapeHtml(model.meta.topic)}</h1><div class="lesson-plan-print-meta">${metaItems.map((item) => `<span>${item}</span>`).join("")}</div></header>`,
+  );
+
+  if (model.isRichDocument) {
+    parts.push(
+      `<section class="lesson-plan-print-section"><div class="lesson-rich-prose">${model.richBodyHtml}</div></section>`,
+    );
+  } else {
+    if (model.objectivesHtml.length > 0) {
+      parts.push(
+        `<section class="lesson-plan-print-section"><h2>教学目标</h2><ol>${model.objectivesHtml.map((html) => `<li>${html}</li>`).join("")}</ol></section>`,
+      );
+    }
+    if (model.keyPointsHtml.length > 0 || model.difficultPointsHtml.length > 0) {
+      const kp = model.keyPointsHtml.length
+        ? `<div class="lesson-plan-print-card"><h3>教学重点</h3><ul>${model.keyPointsHtml.map((html) => `<li>${html}</li>`).join("")}</ul></div>`
+        : "";
+      const dp = model.difficultPointsHtml.length
+        ? `<div class="lesson-plan-print-card"><h3>教学难点</h3><ul>${model.difficultPointsHtml.map((html) => `<li>${html}</li>`).join("")}</ul></div>`
+        : "";
+      parts.push(`<section class="lesson-plan-print-section"><h2>教学重难点</h2>${kp}${dp}</section>`);
+    }
+    if (model.teachingFlow.length > 0) {
+      const steps = model.teachingFlow
+        .map(
+          (step) =>
+            `<div class="lesson-plan-print-flow-step"><h3>${step.index}. ${escapeHtml(step.phase)}（${step.durationMinutes} 分钟）</h3><div class="lesson-rich-prose">${step.activityHtml}</div></div>`,
+        )
+        .join("");
+      parts.push(`<section class="lesson-plan-print-section"><h2>教学流程</h2>${steps}</section>`);
+    }
+    if (model.notesHtml) {
+      parts.push(
+        `<section class="lesson-plan-print-section"><h2>${model.teachingFlow.length > 0 ? "教学反思与备注" : "教学流程与主教案"}</h2><div class="lesson-rich-prose">${model.notesHtml}</div></section>`,
+      );
+    }
+  }
+
+  if (model.layeredTiers.length > 0) {
+    const tiers = model.layeredTiers
+      .map((tier) => {
+        const objs = tier.objectivesHtml.length
+          ? `<ul>${tier.objectivesHtml.map((html) => `<li>${html}</li>`).join("")}</ul>`
+          : "";
+        const body = tier.notesHtml ? `<div class="lesson-rich-prose">${tier.notesHtml}</div>` : "";
+        return `<div class="lesson-plan-print-tier"><h3>${escapeHtml(tier.label)}</h3>${objs}${body}</div>`;
+      })
+      .join("");
+    parts.push(`<section class="lesson-plan-print-section"><h2>分层教学设计</h2>${tiers}</section>`);
+  }
+
+  if (model.exercises.length > 0) {
+    const items = model.exercises
+      .map(
+        (ex) =>
+          `<div class="lesson-plan-print-exercise"><div class="lesson-plan-print-exercise-title">${ex.index}. [${escapeHtml(ex.levelLabel)}]</div><div class="lesson-rich-prose">${ex.promptHtml}</div>${ex.hintHtml ? `<p class="lesson-plan-print-hint">提示：${ex.hintHtml}</p>` : ""}</div>`,
+      )
+      .join("");
+    parts.push(
+      `<section class="lesson-plan-print-section"><h2>课堂练习与作业设计</h2>${items}</section>`,
+    );
+  }
+
+  return parts.join("");
 }

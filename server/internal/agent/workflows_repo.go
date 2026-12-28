@@ -369,6 +369,7 @@ func (r *runtimeRepo) updateWorkflowLastRun(
 		    last_run_id = COALESCE($3, last_run_id),
 		    last_session_id = COALESCE($4, last_session_id),
 		    last_error_message = $5,
+		    consecutive_failures = CASE WHEN $2 = 'completed' THEN 0 ELSE consecutive_failures END,
 		    updated_at = NOW()
 		WHERE id = $6`,
 		lastRunAt.UTC(), status, runID, sessionID, errMsg, workflowID,
@@ -555,17 +556,23 @@ func (r *runtimeRepo) listWorkflowRuns(ctx context.Context, workflowID string, l
 func (r *runtimeRepo) loadWorkflowOwnerUser(ctx context.Context, userID, schoolID string) (*auth.AuthUser, error) {
 	var u auth.AuthUser
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, school_id, email, display_name, role, COALESCE(preferred_locale, 'zh-CN')
-		FROM users
-		WHERE id = $1 AND school_id = $2 AND status = 'active'
+		SELECT u.id, u.school_id, u.email, u.display_name, u.role,
+		       COALESCE(u.preferred_locale, 'zh-CN'),
+		       COALESCE(s.is_demo, FALSE)
+		FROM users u
+		LEFT JOIN schools s ON s.id = u.school_id
+		WHERE u.id = $1 AND u.school_id = $2 AND u.status = 'active'
 		LIMIT 1`,
 		userID, schoolID,
-	).Scan(&u.ID, &u.SchoolID, &u.Email, &u.DisplayName, &u.Role, &u.PreferredLocale)
+	).Scan(&u.ID, &u.SchoolID, &u.Email, &u.DisplayName, &u.Role, &u.PreferredLocale, &u.IsDemo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if auth.IsDemoUserID(u.ID) || u.SchoolID == auth.SandboxSchoolID {
+		u.IsDemo = true
 	}
 	return &u, nil
 }

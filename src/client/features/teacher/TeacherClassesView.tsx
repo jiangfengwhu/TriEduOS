@@ -1,0 +1,2372 @@
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
+import {
+  AlertTriangle,
+  Archive,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  IdCard,
+  KeyRound,
+  Pencil,
+  Plus,
+  Printer,
+  QrCode,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+  X,
+} from "lucide-react";
+import type {
+  ClassStudentSummary,
+  ClassStudyGroup,
+  K12Stage,
+  ResetClassStudentPasswordResponse,
+  SchoolClassSummary,
+} from "@shared/types";
+import {
+  addClassTeacher,
+  archiveClass,
+  batchGenerateClassParentLinks,
+  batchIssueClassClaimCodes,
+  createClass,
+  createClassStudyGroup,
+  exportClassStudentsCsv,
+  fetchClassInviteCode,
+  importClassStudents,
+  issueStudentPasswordResetToken,
+  listClassesByStatus,
+  listClassStudents,
+  listClassStudyGroups,
+  listClassTeachers,
+  removeClassStudent,
+  removeClassTeacher,
+  resetClassStudentPassword,
+  restoreClass,
+  rotateClassInviteCode,
+  rotateStudentClaimCode,
+  triggerCsvDownload,
+  updateClassInfo,
+  updateClassInviteCode,
+  type ClassLifecycleSummary,
+  type ClassStatusFilter,
+  type ClassStudentClaimCodeItem,
+  type ClassTeacherRole,
+  type ClassTeacherSummary,
+} from "@/api";
+import { generateQrSvgData } from "@/lib/qrcode";
+import {
+  assignTemporaryStudentNos,
+  buildStudentImportErrorsCsv,
+  buildStudentRosterCsvTemplate,
+  decodeTextBufferAuto,
+  formatRosterRowErrorReason,
+  isLegacyXlsFile,
+  parseCsvMatrix,
+  parseCsvRosterText,
+  parseRosterSheet,
+  parseWorkbookFromXlsxBuffer,
+  type ParsedWorkbook,
+  type RosterColumnMapping,
+} from "@/lib/roster-import";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { IndexCard, IndexCardContent, IndexCardFooter, IndexCardHeader, IndexCardTitle } from "@/components/ui/index-card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { toast } from "@/components/ui/sonner";
+import { Stamp } from "@/components/ui/stamp";
+import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  LooseleafSectionSkeleton,
+  useSandboxWriteGuard,
+  type TeacherTabId,
+} from "./shared";
+
+export interface TeacherClassesViewProps {
+  initialClasses: SchoolClassSummary[];
+  selectedClassId: string;
+  onSelectClassId: (classId: string) => void;
+  currentUserId?: string;
+  onNavigateTab?: (tab: TeacherTabId) => void;
+  onRefreshWorkspace?: () => void;
+  initialSearchQuery?: string | null;
+  initialAction?: "create-study-group" | null;
+  onClearInitialAction?: () => void;
+}
+
+const STAGE_LABELS: Record<K12Stage, string> = {
+  elementary: "小学",
+  middle: "初中",
+  high: "高中",
+};
+
+const TEACHER_ROLE_LABELS: Record<ClassTeacherRole, string> = {
+  homeroom: "班主任",
+  subject_teacher: "任课教师",
+  assistant: "助教",
+};
+
+export function TeacherClassesView({
+  initialClasses,
+  selectedClassId,
+  onSelectClassId,
+  onRefreshWorkspace,
+  initialSearchQuery,
+  initialAction,
+  onClearInitialAction,
+}: TeacherClassesViewProps) {
+  const { guardWrite } = useSandboxWriteGuard();
+  const [statusFilter, setStatusFilter] = useState<ClassStatusFilter>("active");
+  const [classes, setClasses] = useState<ClassLifecycleSummary[]>(
+    initialClasses.map((c) => ({ ...c })),
+  );
+  const [loadingClasses, setLoadingClasses] = useState(false);
+
+  const [students, setStudents] = useState<ClassStudentSummary[]>([]);
+  const [studyGroups, setStudyGroups] = useState<ClassStudyGroup[]>([]);
+  const [loadingStudents, setLoadingStudents] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  // Dialogs & Sheets
+  const [classFormOpen, setClassFormOpen] = useState(false);
+  const [editingClass, setEditingClass] = useState<ClassLifecycleSummary | null>(null);
+  const [formName, setFormName] = useState("");
+  const [formSubject, setFormSubject] = useState("数学");
+  const [formGrade, setFormGrade] = useState("9");
+  const [formStage, setFormStage] = useState<K12Stage>("middle");
+  const [formYear, setFormYear] = useState("2025-2026");
+  const [submittingClass, setSubmittingClass] = useState(false);
+
+  // Archive / Restore AlertDialog
+  const [archiveTarget, setArchiveTarget] = useState<ClassLifecycleSummary | null>(null);
+
+  // Invite Code & QR Dialog
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteCode, setInviteCode] = useState("");
+  const [inviteEnabled, setInviteEnabled] = useState(true);
+  const [loadingInvite, setLoadingInvite] = useState(false);
+
+  // Student Import / Add Dialog
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importFileName, setImportFileName] = useState("");
+  const [importEncoding, setImportEncoding] = useState<"utf-8" | "gb18030" | undefined>(undefined);
+  const [importWorkbook, setImportWorkbook] = useState<ParsedWorkbook | null>(null);
+  const [importSheetIndex, setImportSheetIndex] = useState(0);
+  const [importRawRows, setImportRawRows] = useState<string[][] | null>(null);
+  const [importHeaderRowOverride, setImportHeaderRowOverride] = useState<number | null>(null);
+  const [importMappingOverride, setImportMappingOverride] =
+    useState<Partial<RosterColumnMapping> | null>(null);
+  const [importingStudents, setImportingStudents] = useState(false);
+
+  // Remove Student AlertDialog
+  const [removeStudentTarget, setRemoveStudentTarget] = useState<ClassStudentSummary | null>(null);
+
+  // Reset Password Dialog (direct temp password for email-less students + optional reset token)
+  const [resetTarget, setResetTarget] = useState<ClassStudentSummary | null>(null);
+  const [customResetPassword, setCustomResetPassword] = useState("");
+  const [directResetResult, setDirectResetResult] = useState<ResetClassStudentPasswordResponse | null>(null);
+  const [resetTokenInfo, setResetTokenInfo] = useState<{ token: string; expiresAt: string } | null>(null);
+  const [issuingReset, setIssuingReset] = useState(false);
+
+  // Printable Student Account Login Cards Dialog
+  const [accountCardsOpen, setAccountCardsOpen] = useState(false);
+  const [accountCardsInviteCode, setAccountCardsInviteCode] = useState("");
+  const [claimCodeMap, setClaimCodeMap] = useState<Record<string, ClassStudentClaimCodeItem>>({});
+  const [loadingClaimCodes, setLoadingClaimCodes] = useState(false);
+  const [rotatingClaimStudentId, setRotatingClaimStudentId] = useState<string | null>(null);
+
+  // Co-teachers Sheet
+  const [teachersSheetOpen, setTeachersSheetOpen] = useState(false);
+  const [coTeachers, setCoTeachers] = useState<ClassTeacherSummary[]>([]);
+  const [loadingTeachers, setLoadingTeachers] = useState(false);
+  const [newTeacherEmail, setNewTeacherEmail] = useState("");
+  const [newTeacherRole, setNewTeacherRole] = useState<ClassTeacherRole>("subject_teacher");
+  const [newTeacherSubject, setNewTeacherSubject] = useState("");
+
+  // Study Group inline panel + explicit member selection (no hardcoded slice)
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
+  const [groupPanelOpen, setGroupPanelOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [newGroupTier, setNewGroupTier] = useState("基础夯实");
+  const [groupMemberIds, setGroupMemberIds] = useState<string[]>([]);
+  const [groupMemberSearch, setGroupMemberSearch] = useState("");
+
+  const activeClass = useMemo(
+    () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
+    [classes, selectedClassId],
+  );
+
+  const loadClasses = useCallback(async (filter: ClassStatusFilter) => {
+    setLoadingClasses(true);
+    try {
+      const res = await listClassesByStatus(filter);
+      setClasses(res.classes ?? []);
+    } catch {
+      if (filter === "active") {
+        setClasses(initialClasses.map((c) => ({ ...c })));
+      }
+    } finally {
+      setLoadingClasses(false);
+    }
+  }, [initialClasses]);
+
+  useEffect(() => {
+    void loadClasses(statusFilter);
+  }, [statusFilter, loadClasses]);
+
+  const loadRoster = useCallback(async (classId: string) => {
+    if (!classId) {
+      setStudents([]);
+      setStudyGroups([]);
+      return;
+    }
+    setLoadingStudents(true);
+    try {
+      const [stuRes, grpRes] = await Promise.allSettled([
+        listClassStudents(classId),
+        listClassStudyGroups(classId),
+      ]);
+      if (stuRes.status === "fulfilled") {
+        setStudents(stuRes.value.students ?? []);
+      }
+      if (grpRes.status === "fulfilled") {
+        setStudyGroups(grpRes.value.studyGroups ?? []);
+      }
+    } finally {
+      setLoadingStudents(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setSelectedStudentIds([]);
+    setGroupMemberIds([]);
+    setGroupPanelOpen(false);
+    setInviteOpen(false);
+    setAccountCardsOpen(false);
+    setClaimCodeMap({});
+    if (activeClass?.id) {
+      void loadRoster(activeClass.id);
+    }
+  }, [activeClass?.id, loadRoster]);
+
+  useEffect(() => {
+    if (!initialSearchQuery && !initialAction) return;
+    if (initialSearchQuery) {
+      setSearchQuery(initialSearchQuery);
+    }
+    if (initialAction === "create-study-group") {
+      setGroupMemberIds(selectedStudentIds);
+      setGroupMemberSearch("");
+      setGroupPanelOpen(true);
+    }
+    onClearInitialAction?.();
+  }, [initialAction, initialSearchQuery, onClearInitialAction, selectedStudentIds]);
+
+  const filteredStudents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter(
+      (s) =>
+        s.displayName.toLowerCase().includes(q) ||
+        (s.email && s.email.toLowerCase().includes(q)) ||
+        (s.studentNo && s.studentNo.toLowerCase().includes(q)),
+    );
+  }, [students, searchQuery]);
+
+  const filteredGroupCandidates = useMemo(() => {
+    const q = groupMemberSearch.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter(
+      (s) =>
+        s.displayName.toLowerCase().includes(q) ||
+        (s.studentNo && s.studentNo.toLowerCase().includes(q)),
+    );
+  }, [students, groupMemberSearch]);
+
+  const allFilteredSelected =
+    filteredStudents.length > 0 &&
+    filteredStudents.every((s) => selectedStudentIds.includes(s.studentId));
+
+  const toggleSelectAllFiltered = (checked: boolean) => {
+    const filteredIds = filteredStudents.map((s) => s.studentId);
+    if (checked) {
+      setSelectedStudentIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    } else {
+      const removeSet = new Set(filteredIds);
+      setSelectedStudentIds((prev) => prev.filter((id) => !removeSet.has(id)));
+    }
+  };
+
+  const toggleRowStudentSelection = (studentId: string, checked: boolean) => {
+    setSelectedStudentIds((prev) =>
+      checked ? (prev.includes(studentId) ? prev : [...prev, studentId]) : prev.filter((id) => id !== studentId),
+    );
+  };
+
+  const toggleGroupMemberSelection = (studentId: string, checked: boolean) => {
+    setGroupMemberIds((prev) =>
+      checked ? (prev.includes(studentId) ? prev : [...prev, studentId]) : prev.filter((id) => id !== studentId),
+    );
+  };
+
+  const openStudyGroupPanel = (preselectedIds?: string[]) => {
+    setGroupMemberIds(preselectedIds ? [...preselectedIds] : [...selectedStudentIds]);
+    setGroupMemberSearch("");
+    setGroupPanelOpen(true);
+  };
+
+  const studentGroupMap = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const grp of studyGroups) {
+      const ids = grp.studentIds ?? [];
+      for (const sid of ids) {
+        const list = map.get(sid) ?? [];
+        list.push(grp.name);
+        map.set(sid, list);
+      }
+    }
+    return map;
+  }, [studyGroups]);
+
+  const openCreateClassDialog = () => {
+    setEditingClass(null);
+    setFormName("");
+    setFormSubject("数学");
+    setFormGrade("9");
+    setFormStage("middle");
+    setFormYear("2025-2026");
+    setClassFormOpen(true);
+  };
+
+  const openEditClassDialog = (cls: ClassLifecycleSummary) => {
+    setEditingClass(cls);
+    setFormName(cls.className);
+    setFormSubject(cls.subject || "数学");
+    setFormGrade(String(cls.gradeLevel || 9));
+    setFormStage(cls.stage || "middle");
+    setFormYear(cls.academicYear || "2025-2026");
+    setClassFormOpen(true);
+  };
+
+  const handleSaveClass = async () => {
+    if (!guardWrite(editingClass ? "编辑班级信息" : "创建新班级")) return;
+    if (!formName.trim()) {
+      toast.error("请填写班级名称");
+      return;
+    }
+    setSubmittingClass(true);
+    try {
+      const gradeNum = Math.max(1, Math.min(12, Number(formGrade) || 9));
+      if (editingClass) {
+        await updateClassInfo(editingClass.id, {
+          className: formName.trim(),
+          subject: formSubject.trim(),
+          gradeLevel: gradeNum,
+          stage: formStage,
+          academicYear: formYear.trim(),
+        });
+        toast.success(`已更新班级「${formName.trim()}」`);
+      } else {
+        const res = await createClass({
+          className: formName.trim(),
+          subject: formSubject.trim(),
+          gradeLevel: gradeNum,
+          stage: formStage,
+          academicYear: formYear.trim(),
+        });
+        onSelectClassId(res.class.id);
+        toast.success(`已创建新班级「${res.class.className}」`);
+      }
+      setClassFormOpen(false);
+      await loadClasses(statusFilter);
+      onRefreshWorkspace?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "保存班级失败");
+    } finally {
+      setSubmittingClass(false);
+    }
+  };
+
+  const handleArchiveOrRestore = async () => {
+    if (!archiveTarget) return;
+    const isArchived = Boolean(archiveTarget.archivedAt);
+    if (!guardWrite(isArchived ? "恢复归档班级" : "归档班级")) return;
+    try {
+      if (isArchived) {
+        await restoreClass(archiveTarget.id);
+        toast.success(`已恢复班级「${archiveTarget.className}」`);
+      } else {
+        await archiveClass(archiveTarget.id);
+        toast.success(`已归档班级「${archiveTarget.className}」`);
+      }
+      setArchiveTarget(null);
+      await loadClasses(statusFilter);
+      onRefreshWorkspace?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "操作失败");
+    }
+  };
+
+  const openInviteDialog = async (cls: ClassLifecycleSummary) => {
+    setInviteOpen(true);
+    setLoadingInvite(true);
+    setInviteCode(cls.inviteCode || "");
+    try {
+      const res = await fetchClassInviteCode(cls.id);
+      setInviteCode(res.inviteCode?.code || "");
+      setInviteEnabled(res.inviteCode?.isActive ?? true);
+    } catch {
+      setInviteCode(cls.inviteCode || "TRIEDU-901");
+    } finally {
+      setLoadingInvite(false);
+    }
+  };
+
+  const handleRotateInvite = async () => {
+    if (!activeClass || !guardWrite("刷新班级邀请码")) return;
+    setLoadingInvite(true);
+    try {
+      const res = await rotateClassInviteCode(activeClass.id);
+      setInviteCode(res.inviteCode?.code || "");
+      toast.success("已生成全新班级邀请码");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "刷新邀请码失败");
+    } finally {
+      setLoadingInvite(false);
+    }
+  };
+
+  const handleToggleInviteEnabled = async (checked: boolean) => {
+    if (!activeClass || !guardWrite("切换邀请码开关")) return;
+    setInviteEnabled(checked);
+    try {
+      await updateClassInviteCode(activeClass.id, { isActive: checked });
+      toast.success(checked ? "已开启班级邀请码加入" : "已暂停班级邀请码加入");
+    } catch (err) {
+      setInviteEnabled(!checked);
+      toast.error(err instanceof Error ? err.message : "更新邀请码状态失败");
+    }
+  };
+
+  const handleBatchParentCodes = async () => {
+    if (!activeClass || !guardWrite("批量生成家长绑定码")) return;
+    try {
+      const res = await batchGenerateClassParentLinks(activeClass.id);
+      toast.success(`已为全班生成 ${res.items?.length ?? 0} 份家长绑定码`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "批量生成失败");
+    }
+  };
+
+  const resetStudentImportState = () => {
+    setImportText("");
+    setImportFileName("");
+    setImportEncoding(undefined);
+    setImportWorkbook(null);
+    setImportSheetIndex(0);
+    setImportRawRows(null);
+    setImportHeaderRowOverride(null);
+    setImportMappingOverride(null);
+  };
+
+  const activeImportSheet = importWorkbook
+    ? (importWorkbook.sheets[importSheetIndex] ?? importWorkbook.sheets[0] ?? null)
+    : null;
+  const activeImportRows = activeImportSheet ? activeImportSheet.rows : importRawRows;
+  const activeImportMerges = activeImportSheet ? activeImportSheet.mergeRanges : undefined;
+
+  const parsedImport = useMemo(() => {
+    if (activeImportRows && activeImportRows.length > 0) {
+      return parseRosterSheet(activeImportRows, {
+        headerRowIndex: importHeaderRowOverride,
+        mapping: importMappingOverride ?? undefined,
+        mergeRanges: activeImportMerges,
+        encoding: importEncoding,
+      });
+    }
+    if (!importText.trim()) {
+      return {
+        items: [],
+        invalidRows: [],
+        duplicateNameWarnings: [],
+        missingStudentNoRows: [],
+        totalRows: 0,
+        headerRowIndex: -1,
+        mapping: { nameCol: -1, studentNoCol: -1, parentPhoneCol: -1, emailCol: -1 },
+        headers: [],
+      };
+    }
+    return parseCsvRosterText(importText);
+  }, [
+    activeImportRows,
+    activeImportMerges,
+    importHeaderRowOverride,
+    importMappingOverride,
+    importEncoding,
+    importText,
+  ]);
+
+  const importColumnOptions = useMemo(() => {
+    if (!activeImportRows || activeImportRows.length === 0) return [];
+    const headerRow =
+      parsedImport.headerRowIndex >= 0
+        ? (activeImportRows[parsedImport.headerRowIndex] ?? [])
+        : (activeImportRows[0] ?? []);
+    const maxCols = activeImportRows
+      .slice(0, 20)
+      .reduce((acc, r) => Math.max(acc, r.length), headerRow.length);
+    return Array.from({ length: maxCols }, (_, idx) => {
+      const sample = (headerRow[idx] ?? "").trim();
+      const colLetter = String.fromCharCode(65 + (idx % 26));
+      return {
+        index: idx,
+        label: sample ? `列 ${colLetter}：${sample}` : `列 ${colLetter}`,
+      };
+    });
+  }, [activeImportRows, parsedImport.headerRowIndex]);
+
+  const handleDownloadStudentTemplate = () => {
+    const csv = buildStudentRosterCsvTemplate();
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    triggerCsvDownload(blob, "trieduos-students-template.csv");
+  };
+
+  const handleStudentImportFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (isLegacyXlsFile(file.name)) {
+      toast.error("暂不支持旧版 .xls 二进制格式，请先在 Excel 中另存为 .xlsx 或 .csv 后上传");
+      return;
+    }
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (file.name.toLowerCase().endsWith(".xlsx")) {
+        const workbook = parseWorkbookFromXlsxBuffer(buf);
+        if (workbook.sheets.length === 0) {
+          toast.error("Excel 文件中未读取到有效工作表");
+          return;
+        }
+        setImportFileName(file.name);
+        setImportEncoding("utf-8");
+        setImportWorkbook(workbook);
+        setImportSheetIndex(0);
+        setImportRawRows(null);
+        setImportHeaderRowOverride(null);
+        setImportMappingOverride(null);
+        toast.success(`已解析 Excel 文件「${file.name}」（共 ${workbook.sheets.length} 个工作表）`);
+      } else {
+        const decoded = decodeTextBufferAuto(buf);
+        const matrix = parseCsvMatrix(decoded.text);
+        setImportFileName(file.name);
+        setImportEncoding(decoded.encoding);
+        setImportWorkbook(null);
+        setImportSheetIndex(0);
+        setImportText(decoded.text);
+        setImportRawRows(matrix.length > 0 ? matrix : null);
+        setImportHeaderRowOverride(null);
+        setImportMappingOverride(null);
+        toast.success(
+          `已载入文件「${file.name}」${decoded.encoding === "gb18030" ? "（自动识别 GB18030 编码）" : ""}`,
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "解析花名册文件失败");
+    }
+  };
+
+  const handleExportInvalidStudentRows = () => {
+    if (parsedImport.invalidRows.length === 0) return;
+    const csv = buildStudentImportErrorsCsv(parsedImport.invalidRows);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const prefix = activeClass?.className ? `${activeClass.className}-` : "";
+    triggerCsvDownload(blob, `${prefix}导入异常行.csv`);
+  };
+
+  const handleGenerateTemporaryStudentNos = () => {
+    if (parsedImport.items.length === 0) return;
+    const yearPrefix = `TMP${new Date().getFullYear()}`;
+    const existingNos = students.map((s) => s.studentNo ?? "").filter(Boolean);
+    const { items: nextItems, generatedCount } = assignTemporaryStudentNos(parsedImport.items, {
+      prefix: yearPrefix,
+      existingStudentNos: existingNos,
+    });
+    if (generatedCount === 0) {
+      toast.info("当前列表中所有免邮箱学生均已有学号。");
+      return;
+    }
+    const formattedLines = nextItems.map((item) => {
+      if (item.email) {
+        return item.displayName ? `${item.displayName},${item.email}` : item.email;
+      }
+      const cols = [item.displayName ?? "", item.studentNo ?? ""];
+      if (item.parentPhone) {
+        cols.push(item.parentPhone);
+      }
+      return cols.join(",");
+    });
+    setImportWorkbook(null);
+    setImportRawRows(null);
+    setImportFileName("");
+    setImportHeaderRowOverride(null);
+    setImportMappingOverride(null);
+    setImportText(formattedLines.join("\n"));
+    toast.success(`已为 ${generatedCount} 名无学号学生一键生成临时学号`);
+  };
+
+  const handleImportStudents = async () => {
+    if (!activeClass || !guardWrite("批量添加学生")) return;
+    if (parsedImport.items.length === 0) {
+      toast.error("请先上传 Excel/CSV 文件或输入至少一名学生（格式为「姓名,学号」或「姓名,邮箱」）");
+      return;
+    }
+    setImportingStudents(true);
+    try {
+      await importClassStudents(activeClass.id, { items: parsedImport.items });
+      toast.success(`已导入 ${parsedImport.items.length} 名学生花名册记录`);
+      resetStudentImportState();
+      setImportOpen(false);
+      await loadRoster(activeClass.id);
+      onRefreshWorkspace?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "导入学生失败");
+    } finally {
+      setImportingStudents(false);
+    }
+  };
+
+  const handleRemoveStudent = async () => {
+    if (!activeClass || !removeStudentTarget) return;
+    if (!guardWrite("从花名册移除学生")) return;
+    try {
+      await removeClassStudent(activeClass.id, removeStudentTarget.studentId);
+      toast.success(`已将「${removeStudentTarget.displayName}」移出花名册`);
+      setRemoveStudentTarget(null);
+      await loadRoster(activeClass.id);
+      onRefreshWorkspace?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "移除学生失败");
+    }
+  };
+
+  const openResetPasswordDialog = (student: ClassStudentSummary) => {
+    setResetTarget(student);
+    setCustomResetPassword("");
+    setDirectResetResult(null);
+    setResetTokenInfo(null);
+  };
+
+  const handleDirectResetStudentPassword = async () => {
+    if (!activeClass || !resetTarget || !guardWrite("重置学生登录密码")) return;
+    const trimmedCustom = customResetPassword.trim();
+    if (trimmedCustom && trimmedCustom.length < 8) {
+      toast.error("自定义密码长度至少需要 8 位字符");
+      return;
+    }
+    setIssuingReset(true);
+    setResetTokenInfo(null);
+    try {
+      const res = await resetClassStudentPassword(activeClass.id, resetTarget.studentId, {
+        newPassword: trimmedCustom || undefined,
+      });
+      setDirectResetResult(res);
+      toast.success(`已为「${res.displayName}」重置登录密码`);
+      await loadRoster(activeClass.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "重置学生密码失败");
+    } finally {
+      setIssuingReset(false);
+    }
+  };
+
+  const handleIssuePasswordReset = async (student: ClassStudentSummary) => {
+    if (!guardWrite("签发学生重置密码令牌")) return;
+    setDirectResetResult(null);
+    setResetTokenInfo(null);
+    setIssuingReset(true);
+    try {
+      const res = await issueStudentPasswordResetToken(student.studentId);
+      setResetTokenInfo({
+        token: res.token,
+        expiresAt: res.expiresAt,
+      });
+      toast.success("已签发一次性重置链接令牌");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "签发重置令牌失败");
+    } finally {
+      setIssuingReset(false);
+    }
+  };
+
+  const handleBatchIssueClaimCodes = async (regenerate = false, silent = false) => {
+    if (!activeClass) return;
+    setLoadingClaimCodes(true);
+    try {
+      const res = await batchIssueClassClaimCodes(activeClass.id, { regenerate });
+      const nextMap: Record<string, ClassStudentClaimCodeItem> = {};
+      for (const item of res.items) {
+        nextMap[item.studentId] = item;
+      }
+      setClaimCodeMap(nextMap);
+      if (!silent) {
+        if (res.items.length === 0) {
+          toast.info("当前班级没有待首次认领的未激活学生");
+        } else if (regenerate) {
+          toast.success(`已为全班 ${res.issuedCount} 名未激活学生重新签发专属认领码`);
+        } else if (res.issuedCount > 0) {
+          toast.success(`已补发 ${res.issuedCount} 份新认领码，复用 ${res.reusedCount} 份有效认领码`);
+        } else {
+          toast.success(`已加载 ${res.reusedCount} 份有效专属认领码`);
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        toast.error(err instanceof Error ? err.message : "加载或补发学生专属认领码失败");
+      }
+    } finally {
+      setLoadingClaimCodes(false);
+    }
+  };
+
+  const handleRotateStudentClaimCode = async (stu: ClassStudentSummary) => {
+    if (!activeClass) return;
+    setRotatingClaimStudentId(stu.studentId);
+    try {
+      const res = await rotateStudentClaimCode(activeClass.id, stu.studentId);
+      setClaimCodeMap((prev) => ({
+        ...prev,
+        [stu.studentId]: {
+          studentId: res.studentId,
+          displayName: res.displayName,
+          displayNameEn: res.displayNameEn,
+          studentNo: res.studentNo,
+          accountStatus: "unclaimed",
+          claimCode: res.claimCode,
+          expiresAt: res.expiresAt,
+          failedAttempts: 0,
+          maxAttempts: res.maxAttempts,
+          status: res.status,
+          reused: false,
+        },
+      }));
+      toast.success(`已为 ${stu.displayName} 轮换专属认领码，旧码已立即失效`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "重置专属认领码失败");
+    } finally {
+      setRotatingClaimStudentId(null);
+    }
+  };
+
+  const openAccountCardsDialog = async () => {
+    if (!activeClass) return;
+    setAccountCardsOpen(true);
+    setAccountCardsInviteCode(activeClass.inviteCode || "");
+    if (!activeClass.inviteCode) {
+      try {
+        const res = await fetchClassInviteCode(activeClass.id);
+        setAccountCardsInviteCode(res.inviteCode?.code || "");
+      } catch {
+        setAccountCardsInviteCode(activeClass.inviteCode || "");
+      }
+    }
+    void handleBatchIssueClaimCodes(false, true);
+  };
+
+  const handleExportCsv = async () => {
+    if (!activeClass) return;
+    try {
+      const { blob, filename } = await exportClassStudentsCsv(activeClass.id);
+      triggerCsvDownload(blob, filename || `${activeClass.className}-花名册.csv`);
+      toast.success("已导出班级花名册 CSV");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "导出失败");
+    }
+  };
+
+  const openTeachersSheet = async () => {
+    if (!activeClass) return;
+    setTeachersSheetOpen(true);
+    setLoadingTeachers(true);
+    try {
+      const res = await listClassTeachers(activeClass.id);
+      setCoTeachers(res.teachers ?? []);
+    } catch {
+      setCoTeachers([]);
+    } finally {
+      setLoadingTeachers(false);
+    }
+  };
+
+  const handleAddCoTeacher = async () => {
+    if (!activeClass || !guardWrite("添加协管教师")) return;
+    if (!newTeacherEmail.trim()) {
+      toast.error("请输入协管教师邮箱");
+      return;
+    }
+    try {
+      await addClassTeacher(activeClass.id, {
+        email: newTeacherEmail.trim(),
+        role: newTeacherRole === "homeroom" ? "subject_teacher" : newTeacherRole,
+        subjectLabel: newTeacherSubject.trim() || undefined,
+      });
+      toast.success("已添加协管教师");
+      setNewTeacherEmail("");
+      setNewTeacherSubject("");
+      const res = await listClassTeachers(activeClass.id);
+      setCoTeachers(res.teachers ?? []);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "添加协管教师失败");
+    }
+  };
+
+  const handleRemoveCoTeacher = async (teacherUserId: string) => {
+    if (!activeClass || !guardWrite("移除协管教师")) return;
+    try {
+      await removeClassTeacher(activeClass.id, teacherUserId);
+      toast.success("已移除协管教师");
+      setCoTeachers((prev) => prev.filter((t) => t.teacherUserId !== teacherUserId));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "移除失败");
+    }
+  };
+
+  const handleCreateStudyGroup = async () => {
+    if (!activeClass || !guardWrite("新建分层学习小组")) return;
+    if (!newGroupName.trim()) {
+      toast.error("请输入学习小组名称");
+      return;
+    }
+    if (groupMemberIds.length === 0) {
+      toast.error("请至少选择 1 名学生加入分层小组");
+      return;
+    }
+    try {
+      await createClassStudyGroup(activeClass.id, {
+        name: `${newGroupTier} · ${newGroupName.trim()}`,
+        tier: newGroupTier === "基础夯实" ? "foundation" : newGroupTier === "拔尖挑战" ? "challenge" : "standard",
+        studentIds: groupMemberIds,
+      });
+      toast.success(`已创建分层小组（${groupMemberIds.length} 名成员）`);
+      setNewGroupName("");
+      setGroupMemberIds([]);
+      setSelectedStudentIds([]);
+      setGroupPanelOpen(false);
+      await loadRoster(activeClass.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "创建学习小组失败");
+    }
+  };
+
+  const qrData = useMemo(() => {
+    if (!inviteCode) return null;
+    try {
+      return generateQrSvgData(inviteCode, 2);
+    } catch {
+      return null;
+    }
+  }, [inviteCode]);
+
+  return (
+    <div className="flex flex-col gap-6">
+      {/* 顶部班级管理工具条 */}
+      <Paper stock="paper" rules="ruled" seed="classes-header-sheet" className="p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="font-hand text-2xl font-bold text-ink">班级花名册与班级管理</h2>
+            <p className="text-sm text-ink-muted">
+              像整理实体档案夹一样管理班级生命周期、邀请码二维码、学生分层小组与协管教师。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" onClick={openCreateClassDialog}>
+              <Plus className="size-4" />
+              <span>新建班级</span>
+            </Button>
+            {activeClass ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={inviteOpen ? "secondary" : "outline"}
+                  onClick={() => {
+                    if (inviteOpen) {
+                      setInviteOpen(false);
+                    } else {
+                      void openInviteDialog(activeClass);
+                    }
+                  }}
+                >
+                  <QrCode className="size-4" />
+                  <span>邀请码与二维码</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void openTeachersSheet()}
+                >
+                  <Users className="size-4" />
+                  <span>协管教师</span>
+                </Button>
+              </>
+            ) : null}
+          </div>
+        </div>
+
+        {/* 原位展开：班级邀请码与扫码入班面板（收拢低频只读弹窗） */}
+        {inviteOpen && activeClass ? (
+          <Paper
+            stock="slip"
+            edge="cut"
+            tilt={false}
+            seed={`invite-inline-${activeClass.id}`}
+            data-testid="class-invite-inline-panel"
+            className="mt-4 space-y-3 p-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="font-hand text-base font-bold text-ink">
+                  班级邀请码与扫码入班 · {activeClass.className}
+                </p>
+                <p className="text-xs text-ink-muted">
+                  投影二维码或复制邀请码发给学生，也可一键为全班生成家长绑定码。
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="收起邀请码面板"
+                onClick={() => setInviteOpen(false)}
+              >
+                <X className="size-4" />
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-5">
+              {qrData ? (
+                <Paper stock="paper" seed="invite-qr-paper" className="shrink-0 p-3">
+                  <svg
+                    viewBox={qrData.viewBox}
+                    className="size-32 text-ink"
+                    role="img"
+                    aria-label={`班级邀请码二维码 ${inviteCode}`}
+                  >
+                    <path d={qrData.pathD} fill="currentColor" />
+                  </svg>
+                </Paper>
+              ) : null}
+              <div className="min-w-0 flex-1 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-2xl font-bold tracking-widest text-ink">
+                    {loadingInvite ? "读取中..." : inviteCode || "暂无邀请码"}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      if (inviteCode && navigator.clipboard) {
+                        void navigator.clipboard.writeText(inviteCode);
+                        toast.success("已复制邀请码");
+                      }
+                    }}
+                  >
+                    <Copy className="size-3.5" />
+                    <span>复制</span>
+                  </Button>
+                </div>
+                <div className="flex max-w-sm items-center justify-between rounded-sm border border-line-soft bg-paper/70 px-3 py-2">
+                  <span className="text-xs text-ink">允许学生通过邀请码加入</span>
+                  <Switch
+                    checked={inviteEnabled}
+                    onCheckedChange={(c) => void handleToggleInviteEnabled(c)}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleRotateInvite()}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    <span>轮换新码</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void handleBatchParentCodes()}
+                  >
+                    <span>批量生成家长绑定码</span>
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </Paper>
+        ) : null}
+
+        <Separator className="my-4" />
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Tabs
+            value={statusFilter}
+            onValueChange={(v) => setStatusFilter(v as ClassStatusFilter)}
+          >
+            <TabsList>
+              <TabsTrigger value="active">在读班级</TabsTrigger>
+              <TabsTrigger value="archived">已归档</TabsTrigger>
+              <TabsTrigger value="all">全部班级</TabsTrigger>
+            </TabsList>
+          </Tabs>
+
+          <span className="text-xs text-ink-muted tabular-nums">
+            共 {classes.length} 个班级档案卡
+          </span>
+        </div>
+
+        {/* 班级索引卡网格 */}
+        {loadingClasses ? (
+          <div className="mt-4">
+            <LooseleafSectionSkeleton rows={3} />
+          </div>
+        ) : classes.length === 0 ? (
+          <Empty seed="classes-empty" className="mt-4">
+            <EmptyHeader>
+              <EmptyMedia doodle="book" size={56} />
+              <EmptyTitle>当前筛选下暂无班级</EmptyTitle>
+              <EmptyDescription>点击右上角「新建班级」，立刻开启花名册与教学活页管理。</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {classes.map((cls) => {
+              const isSelected = cls.id === activeClass?.id;
+              const isArchived = Boolean(cls.archivedAt);
+              return (
+                <IndexCard
+                  key={cls.id}
+                  seed={`cls-card-${cls.id}`}
+                  hole
+                  className={isSelected ? "ring-2 ring-ink-you/60" : ""}
+                >
+                  <IndexCardHeader className="pb-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="h-auto flex-col items-start gap-0.5 p-0 text-left font-normal whitespace-normal hover:bg-transparent"
+                        onClick={() => onSelectClassId(cls.id)}
+                      >
+                        <IndexCardTitle className="font-hand text-lg font-bold text-ink">
+                          {cls.className}
+                        </IndexCardTitle>
+                        <p className="text-xs text-ink-muted">
+                          {STAGE_LABELS[cls.stage] ?? "中学"} · {cls.gradeLevel} 年级 · {cls.subject || "综合"}
+                        </p>
+                      </Button>
+                      <Stamp
+                        text={isArchived ? "ARCHIVED" : isSelected ? "SELECTED" : `${cls.studentCount}人`}
+                        shape="rect"
+                        ink={isArchived ? "ink" : isSelected ? "ink-you" : "green"}
+                        w={70}
+                        h={24}
+                        tilt={-2}
+                        seed={`cls-card-stamp-${cls.id}`}
+                      />
+                    </div>
+                  </IndexCardHeader>
+                  <IndexCardContent className="text-xs text-ink-soft">
+                    <p>学年：{cls.academicYear || "2025-2026"}</p>
+                    <p className="mt-0.5 tabular-nums">邀请码：{cls.inviteCode || "点击查看"}</p>
+                  </IndexCardContent>
+                  <IndexCardFooter className="flex flex-wrap items-center justify-between gap-1.5 pt-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isSelected ? "secondary" : "ghost"}
+                      onClick={() => onSelectClassId(cls.id)}
+                    >
+                      查看花名册
+                    </Button>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`编辑 ${cls.className}`}
+                        onClick={() => openEditClassDialog(cls)}
+                      >
+                        <Pencil className="size-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={isArchived ? `恢复 ${cls.className}` : `归档 ${cls.className}`}
+                        onClick={() => setArchiveTarget(cls)}
+                      >
+                        {isArchived ? (
+                          <RotateCcw className="size-3.5 text-green" />
+                        ) : (
+                          <Archive className="size-3.5 text-ink-muted" />
+                        )}
+                      </Button>
+                    </div>
+                  </IndexCardFooter>
+                </IndexCard>
+              );
+            })}
+          </div>
+        )}
+      </Paper>
+
+      {/* 学生名册台账 Paper + Table */}
+      {activeClass ? (
+        <Paper stock="ledger" rules="ledger" seed={`roster-${activeClass.id}`} className="p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-hand text-xl font-bold text-ink">
+                {activeClass.className} · 学生花名册（{students.length} 人）
+              </h3>
+              <p className="text-xs text-ink-muted">
+                支持按姓名/学号搜索、分层学习小组标签、批量导入、导出 CSV 与重置学生密码
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={accountCardsOpen ? "default" : "secondary"}
+                data-testid="teacher-print-account-cards-btn"
+                onClick={() => {
+                  if (accountCardsOpen) {
+                    setAccountCardsOpen(false);
+                  } else {
+                    void openAccountCardsDialog();
+                  }
+                }}
+              >
+                <IdCard className="size-3.5" />
+                <span>学生账号登录卡</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={groupPanelOpen ? "secondary" : "outline"}
+                data-testid="teacher-create-study-group-btn"
+                onClick={() => {
+                  if (groupPanelOpen) {
+                    setGroupPanelOpen(false);
+                  } else {
+                    openStudyGroupPanel();
+                  }
+                }}
+              >
+                <Plus className="size-3.5" />
+                <span>新建分层小组</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="teacher-import-students-btn"
+                onClick={() => setImportOpen(true)}
+              >
+                <UserPlus className="size-3.5" />
+                <span>添加/批量导入</span>
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => void handleExportCsv()}>
+                <Download className="size-3.5" />
+                <span>导出 CSV</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="relative w-full max-w-xs">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="搜索学生姓名、学号或邮箱..."
+                className="pl-9"
+              />
+            </div>
+
+            {studyGroups.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {studyGroups.map((grp) => (
+                  <Badge key={grp.id} variant="secondary">
+                    {grp.name}（{grp.studentIds?.length ?? 0}）
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          {/* 原位展开：新建分层小组面板（含显式学生成员多选器） */}
+          {groupPanelOpen ? (
+            <Paper
+              stock="slip"
+              edge="cut"
+              tilt={false}
+              seed="create-study-group-inline"
+              data-testid="study-group-inline-panel"
+              className="mt-4 space-y-4 p-4"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="font-hand text-base font-bold text-ink">新建分层学习小组</p>
+                  <p className="text-xs text-ink-muted">
+                    用于分层作业布置与课堂分组协作，请显式勾选需要编入该小组的学生成员。
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label="收起新建分层小组面板"
+                  onClick={() => setGroupPanelOpen(false)}
+                >
+                  <X className="size-4" />
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid gap-1.5">
+                  <Label className="text-xs">分层维度</Label>
+                  <Select value={newGroupTier} onValueChange={setNewGroupTier}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="基础夯实">基础夯实</SelectItem>
+                      <SelectItem value="能力进阶">能力进阶</SelectItem>
+                      <SelectItem value="拔尖挑战">拔尖挑战</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="grp-name" className="text-xs">
+                    小组名称
+                  </Label>
+                  <Input
+                    id="grp-name"
+                    data-testid="study-group-name-input"
+                    value={newGroupName}
+                    onChange={(e) => setNewGroupName(e.target.value)}
+                    placeholder="例如：函数探究一组"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Label className="text-xs font-bold text-ink">选择小组成员（必选）</Label>
+                    <Badge
+                      variant={groupMemberIds.length > 0 ? "secondary" : "outline"}
+                      data-testid="study-group-selected-count"
+                    >
+                      已选 {groupMemberIds.length} / {students.length} 人
+                    </Badge>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onClick={() =>
+                        setGroupMemberIds(filteredGroupCandidates.map((s) => s.studentId))
+                      }
+                    >
+                      全选当前
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => setGroupMemberIds([])}
+                    >
+                      清空
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
+                  <Input
+                    value={groupMemberSearch}
+                    onChange={(e) => setGroupMemberSearch(e.target.value)}
+                    placeholder="按姓名或学号过滤候选学生..."
+                    data-testid="study-group-member-search"
+                    className="h-8 pl-8 text-xs"
+                  />
+                </div>
+
+                {filteredGroupCandidates.length === 0 ? (
+                  <p className="py-3 text-center text-xs text-ink-muted">暂无匹配的候选学生</p>
+                ) : (
+                  <ScrollCueContainer
+                    direction="vertical"
+                    data-testid="study-group-member-picker"
+                    viewportClassName="grid max-h-44 grid-cols-1 gap-1.5 pt-1 sm:grid-cols-2 md:grid-cols-3"
+                  >
+                    {filteredGroupCandidates.map((stu) => {
+                      const checked = groupMemberIds.includes(stu.studentId);
+                      return (
+                        <label
+                          key={stu.studentId}
+                          className="flex cursor-pointer items-center gap-2 rounded-sm border border-line-soft/70 bg-paper px-2.5 py-1.5 text-xs hover:bg-paper-shade/60"
+                        >
+                          <Checkbox
+                            checked={checked}
+                            aria-label={`选择成员 ${stu.displayName}`}
+                            data-testid={`study-group-member-${stu.studentId}`}
+                            onCheckedChange={(c) =>
+                              toggleGroupMemberSelection(stu.studentId, c === true)
+                            }
+                          />
+                          <span className="truncate font-medium text-ink">{stu.displayName}</span>
+                          {stu.studentNo ? (
+                            <span className="ml-auto shrink-0 font-mono text-xs text-ink-muted">
+                              {stu.studentNo}
+                            </span>
+                          ) : null}
+                        </label>
+                      );
+                    })}
+                  </ScrollCueContainer>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button type="button" size="sm" variant="outline" onClick={() => setGroupPanelOpen(false)}>
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="study-group-submit-btn"
+                  onClick={() => void handleCreateStudyGroup()}
+                >
+                  创建小组 ({groupMemberIds.length} 人)
+                </Button>
+              </div>
+            </Paper>
+          ) : null}
+
+          {/* 原位展开：可打印学生账号登录卡面板（收拢只读弹窗，保留打印与测试语义标识） */}
+          {accountCardsOpen ? (
+            <Paper
+              stock="slip"
+              edge="cut"
+              tilt={false}
+              seed="account-cards-inline-panel"
+              data-testid="student-account-cards-dialog"
+              className="mt-4 space-y-4 p-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2 print:hidden">
+                <div>
+                  <p className="flex items-center gap-2 font-hand text-base font-bold text-ink">
+                    <IdCard className="size-4 text-ink-you" />
+                    <span>学生账号登录卡 · {activeClass.className}</span>
+                  </p>
+                  <p className="text-xs text-ink-muted">
+                    每张卡片包含学生姓名、学号、班级码、未激活学生专属一次性认领码与扫码入班二维码，支持 A4 纸打印裁切后线下发放。
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="batch-issue-claim-codes-btn"
+                    disabled={loadingClaimCodes || students.length === 0}
+                    onClick={() => void handleBatchIssueClaimCodes(false, false)}
+                  >
+                    <RefreshCw className={`size-3.5 ${loadingClaimCodes ? "animate-spin" : ""}`} />
+                    <span>{loadingClaimCodes ? "补发中..." : "批量补发未激活认领码"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const classJoinCode = accountCardsInviteCode || activeClass.inviteCode || "";
+                      const lines = students.map((s) => {
+                        const personalCode =
+                          s.status === "unclaimed"
+                            ? `\t专属认领码:${claimCodeMap[s.studentId]?.claimCode || "待补发"}`
+                            : "\t状态:已激活";
+                        return `${s.displayName}\t学号:${s.studentNo || "未分配"}\t班级码:${classJoinCode}${personalCode}`;
+                      });
+                      if (navigator.clipboard && lines.length > 0) {
+                        void navigator.clipboard.writeText(lines.join("\n"));
+                        toast.success(`已复制 ${lines.length} 名学生账号清单`);
+                      }
+                    }}
+                  >
+                    <Copy className="size-3.5" />
+                    <span>复制全班清单</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="trigger-print-account-cards-btn"
+                    disabled={students.length === 0}
+                    onClick={() => {
+                      if (typeof window !== "undefined") {
+                        window.print();
+                      }
+                    }}
+                  >
+                    <Printer className="size-3.5" />
+                    <span>打印全班账号卡</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label="收起学生账号登录卡"
+                    onClick={() => setAccountCardsOpen(false)}
+                  >
+                    <X className="size-4" />
+                  </Button>
+                </div>
+              </div>
+
+              <ScrollCueContainer
+                direction="vertical"
+                id="triedu-student-account-cards-print-sheet"
+                data-testid="student-account-cards-sheet"
+                viewportClassName="max-h-[60vh] space-y-4 py-1"
+              >
+                {students.length === 0 ? (
+                  <Empty seed="account-cards-empty">
+                    <EmptyHeader>
+                      <EmptyMedia doodle="key" size={56} />
+                      <EmptyTitle>当前班级暂无学生</EmptyTitle>
+                      <EmptyDescription>请先导入班级花名册后再生成学生账号登录卡。</EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                ) : (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 print:grid-cols-2 print:gap-3">
+                    {students.map((stu) => {
+                      const classJoinCode = accountCardsInviteCode || activeClass.inviteCode || "";
+                      const cardQr = classJoinCode ? generateQrSvgData(classJoinCode, 2) : null;
+                      const isUnclaimed = stu.status === "unclaimed";
+                      return (
+                        <Paper
+                          key={stu.studentId}
+                          stock="index-card"
+                          tilt={false}
+                          seed={`stu-login-card-${stu.studentId}`}
+                          className="break-inside-avoid p-4"
+                          data-testid={`student-account-card-${stu.studentId}`}
+                        >
+                          <div className="flex items-start justify-between gap-2 border-b border-line-soft pb-2">
+                            <div className="min-w-0">
+                              <p className="text-xs text-ink-muted">{activeClass.className} · 学生账号登录卡</p>
+                              <p className="truncate font-hand text-lg font-bold text-ink">{stu.displayName}</p>
+                            </div>
+                            <Badge variant={isUnclaimed ? "outline" : "secondary"}>
+                              {isUnclaimed ? "待首次认领" : "已激活"}
+                            </Badge>
+                          </div>
+
+                          <div className="mt-3 flex items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1 space-y-1.5 text-xs text-ink-soft">
+                              <p className="flex items-center justify-between gap-2">
+                                <span className="text-ink-muted">学号</span>
+                                <span className="font-mono text-sm font-bold text-ink">
+                                  {stu.studentNo || "未分配（请补录）"}
+                                </span>
+                              </p>
+                              <p className="flex items-center justify-between gap-2">
+                                <span className="text-ink-muted">班级码</span>
+                                <span className="font-mono text-sm font-bold text-ink-you">
+                                  {classJoinCode || "待生成"}
+                                </span>
+                              </p>
+                              {isUnclaimed ? (
+                                <div className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-warm/60 px-2 py-1">
+                                  <span className="text-ink-muted">专属认领码（一次性）</span>
+                                  <span
+                                    className="font-mono text-sm font-bold text-ink"
+                                    data-testid={`student-claim-code-value-${stu.studentId}`}
+                                  >
+                                    {claimCodeMap[stu.studentId]?.claimCode ||
+                                      (loadingClaimCodes ? "加载中..." : "待补发")}
+                                  </span>
+                                </div>
+                              ) : null}
+                              <div className="pt-1 text-xs leading-relaxed text-ink-muted">
+                                <p>1. 首次使用：点「学生认领账号」，填班级码 + 姓名 + 学号 + 专属认领码设密码（用后即废）。</p>
+                                <p>2. 再次登录：切「学号 + 班级码登录」，凭学号 + 班级码 + 密码进入。</p>
+                              </div>
+                              {isUnclaimed ? (
+                                <div className="pt-1 print:hidden">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2 text-xs"
+                                    data-testid={`rotate-claim-code-${stu.studentId}`}
+                                    disabled={rotatingClaimStudentId === stu.studentId}
+                                    onClick={() => void handleRotateStudentClaimCode(stu)}
+                                  >
+                                    <RotateCcw className="size-3.5" />
+                                    <span>
+                                      {rotatingClaimStudentId === stu.studentId
+                                        ? "重置中..."
+                                        : "重置认领码（作废旧码）"}
+                                    </span>
+                                  </Button>
+                                </div>
+                              ) : null}
+                            </div>
+
+                            {cardQr ? (
+                              <div className="shrink-0 rounded-sm border border-line-soft p-1.5">
+                                <svg
+                                  viewBox={cardQr.viewBox}
+                                  className="size-16 text-ink"
+                                  role="img"
+                                  aria-label={`${stu.displayName} 班级码二维码 ${classJoinCode}`}
+                                >
+                                  <path d={cardQr.pathD} fill="currentColor" />
+                                </svg>
+                              </div>
+                            ) : null}
+                          </div>
+                        </Paper>
+                      );
+                    })}
+                  </div>
+                )}
+              </ScrollCueContainer>
+            </Paper>
+          ) : null}
+
+          <ScrollCueContainer
+            direction="horizontal"
+            showHorizontalHint={filteredStudents.length > 0}
+            hintLabel="左右滑动查看花名册"
+            className="mt-4"
+          >
+            {loadingStudents ? (
+              <LooseleafSectionSkeleton rows={3} />
+            ) : filteredStudents.length === 0 ? (
+              <Empty seed="roster-empty">
+                <EmptyHeader>
+                  <EmptyMedia doodle="pencil" size={56} />
+                  <EmptyTitle>花名册中暂无匹配学生</EmptyTitle>
+                  <EmptyDescription>可点击「添加/批量导入」录入学生，或分享班级邀请码二维码让学生自助加入。</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-10">
+                      <Checkbox
+                        checked={allFilteredSelected}
+                        aria-label="全选当前花名册学生"
+                        data-testid="roster-select-all-checkbox"
+                        onCheckedChange={(checked) => toggleSelectAllFiltered(checked === true)}
+                      />
+                    </TableHead>
+                    <TableHead>学号</TableHead>
+                    <TableHead>学生姓名</TableHead>
+                    <TableHead>账号邮箱</TableHead>
+                    <TableHead>分层分组</TableHead>
+                    <TableHead className="text-right">教务操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredStudents.map((stu, idx) => {
+                    const groups = studentGroupMap.get(stu.studentId) ?? [];
+                    const isRowSelected = selectedStudentIds.includes(stu.studentId);
+                    return (
+                      <TableRow
+                        key={stu.studentId}
+                        data-state={isRowSelected ? "selected" : undefined}
+                      >
+                        <TableCell className="w-10">
+                          <Checkbox
+                            checked={isRowSelected}
+                            aria-label={`勾选学生 ${stu.displayName}`}
+                            data-testid={`roster-select-${stu.studentId}`}
+                            onCheckedChange={(checked) =>
+                              toggleRowStudentSelection(stu.studentId, checked === true)
+                            }
+                          />
+                        </TableCell>
+                        <TableCell className="font-mono text-xs tabular-nums text-ink-muted">
+                          {stu.studentNo || String(idx + 1).padStart(2, "0")}
+                        </TableCell>
+                        <TableCell className="font-hand font-bold text-ink">
+                          {stu.displayName}
+                        </TableCell>
+                        <TableCell className="text-xs text-ink-muted">{stu.email || "预邀未认领"}</TableCell>
+                        <TableCell>
+                          {groups.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {groups.map((g) => (
+                                <Stamp
+                                  key={g}
+                                  text={g.slice(0, 6)}
+                                  shape="rect"
+                                  ink="ink-you"
+                                  w={64}
+                                  h={22}
+                                  tilt={-1}
+                                  seed={`grp-${stu.studentId}-${g}`}
+                                />
+                              ))}
+                            </div>
+                          ) : (
+                            <Badge variant="outline">标准组</Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex items-center justify-end gap-1">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              data-testid={`roster-reset-password-${stu.studentId}`}
+                              onClick={() => openResetPasswordDialog(stu)}
+                            >
+                              <KeyRound className="size-3.5" />
+                              <span className="hidden sm:inline">重置密码</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="text-red"
+                              onClick={() => setRemoveStudentTarget(stu)}
+                            >
+                              <Trash2 className="size-3.5" />
+                              <span className="hidden sm:inline">移除</span>
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </ScrollCueContainer>
+
+          {/* 底部浮动批量操作条 */}
+          {selectedStudentIds.length > 0 ? (
+            <Paper
+              stock="slip"
+              edge="cut"
+              tilt={false}
+              seed="roster-floating-batch-bar"
+              data-testid="roster-batch-action-bar"
+              className="sticky bottom-4 z-20 mt-4 flex flex-wrap items-center justify-between gap-3 border border-ink-you/40 px-4 py-3 shadow-md"
+            >
+              <div className="flex items-center gap-2 text-sm">
+                <Badge variant="secondary" className="tabular-nums">
+                  已勾选 {selectedStudentIds.length} 名学生
+                </Badge>
+                <span className="text-xs text-ink-muted">可直接批量编入新建分层学习小组</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setSelectedStudentIds([])}
+                >
+                  清空勾选
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="roster-batch-create-group-btn"
+                  onClick={() => openStudyGroupPanel(selectedStudentIds)}
+                >
+                  <Plus className="size-3.5" />
+                  <span>编入分层小组 ({selectedStudentIds.length})</span>
+                </Button>
+              </div>
+            </Paper>
+          ) : null}
+        </Paper>
+      ) : null}
+
+      {/* 创建 / 编辑班级 Dialog */}
+      <Dialog open={classFormOpen} onOpenChange={setClassFormOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{editingClass ? "编辑班级档案" : "新建授课班级"}</DialogTitle>
+            <DialogDescription>填写班级名称、学段、年级与主授学科，立即生成班级活页夹。</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-2">
+            <div className="grid gap-1.5">
+              <Label htmlFor="cls-name">班级名称</Label>
+              <Input
+                id="cls-name"
+                value={formName}
+                onChange={(e) => setFormName(e.target.value)}
+                placeholder="例如：九年级一班"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-1.5">
+                <Label>学段</Label>
+                <Select value={formStage} onValueChange={(v) => setFormStage(v as K12Stage)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="elementary">小学</SelectItem>
+                    <SelectItem value="middle">初中</SelectItem>
+                    <SelectItem value="high">高中</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="cls-grade">年级</Label>
+                <Input
+                  id="cls-grade"
+                  type="number"
+                  min={1}
+                  max={12}
+                  value={formGrade}
+                  onChange={(e) => setFormGrade(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-1.5">
+                <Label htmlFor="cls-subject">学科</Label>
+                <Input
+                  id="cls-subject"
+                  value={formSubject}
+                  onChange={(e) => setFormSubject(e.target.value)}
+                  placeholder="数学 / 语文 / 英语"
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="cls-year">学年</Label>
+                <Input
+                  id="cls-year"
+                  value={formYear}
+                  onChange={(e) => setFormYear(e.target.value)}
+                  placeholder="2025-2026"
+                />
+              </div>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setClassFormOpen(false)}>
+              取消
+            </Button>
+            <Button type="button" disabled={submittingClass} onClick={() => void handleSaveClass()}>
+              {submittingClass ? "保存中..." : "保存班级"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 归档 / 恢复班级 AlertDialog */}
+      <AlertDialog open={Boolean(archiveTarget)} onOpenChange={(open) => !open && setArchiveTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {archiveTarget?.archivedAt ? "确认恢复已归档班级？" : "确认归档此班级？"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {archiveTarget?.archivedAt
+                ? `恢复后「${archiveTarget.className}」将重新出现在在读班级列表中，历史作业与成绩数据保持完整。`
+                : `归档后「${archiveTarget?.className}」将移入已归档列表，不会删除任何历史学生与成绩记录，随时可恢复。`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void handleArchiveOrRestore()}>
+              {archiveTarget?.archivedAt ? "确认恢复" : "确认归档"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* 批量导入学生 Dialog（支持 Excel/CSV 上传、列映射、异常行导出与一键临时学号兜底） */}
+      <Dialog
+        open={importOpen}
+        onOpenChange={(open) => {
+          setImportOpen(open);
+          if (!open) {
+            resetStudentImportState();
+          }
+        }}
+      >
+        <DialogContent
+          className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
+          data-testid="teacher-import-students-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileSpreadsheet className="size-4 text-ink-you" />
+              <span>添加或批量导入学生</span>
+            </DialogTitle>
+            <DialogDescription>
+              支持上传 Excel（.xlsx）或 CSV 文件（自动识别 UTF-8 / GB18030），也可直接粘贴「姓名,学号」「姓名,学号,家长手机号」或「姓名,邮箱」。免邮箱学生必须具备学号才能完成账号认领与二次登录。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            {/* 模板下载与文件上传栏 */}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="roster-download-template-btn"
+                onClick={handleDownloadStudentTemplate}
+              >
+                <Download className="size-3.5" />
+                <span>下载模板 CSV</span>
+              </Button>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line-soft px-3 py-1.5 text-xs font-medium text-ink hover:bg-paper-shade">
+                <Upload className="size-3.5" />
+                <span>上传 Excel / CSV</span>
+                <input
+                  type="file"
+                  accept=".xlsx,.csv,.tsv,.txt"
+                  className="hidden"
+                  data-testid="roster-import-file-input"
+                  onChange={(e) => void handleStudentImportFileChange(e)}
+                />
+              </label>
+              {importFileName ? (
+                <div className="flex items-center gap-1.5 rounded-md border border-line-soft bg-paper-shade/60 px-2.5 py-1 text-xs text-ink">
+                  <span className="max-w-[180px] truncate font-medium">{importFileName}</span>
+                  {importEncoding === "gb18030" ? (
+                    <Badge variant="outline" className="text-xs">
+                      GB18030
+                    </Badge>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label="清除已选文件"
+                    className="text-ink-muted hover:text-ink"
+                    onClick={resetStudentImportState}
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            {/* 工作表切换与列映射（载入文件后显示） */}
+            {activeImportRows && activeImportRows.length > 0 ? (
+              <Paper stock="slip" seed="roster-column-mapping" className="space-y-2.5 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-ink">
+                    表头行与列映射（共 {activeImportRows.length} 行）
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {importWorkbook && importWorkbook.sheets.length > 1 ? (
+                      <div className="flex items-center gap-1.5">
+                        <Label className="text-xs text-ink-muted">工作表</Label>
+                        <Select
+                          value={String(importSheetIndex)}
+                          onValueChange={(v) => {
+                            setImportSheetIndex(Number(v));
+                            setImportHeaderRowOverride(null);
+                            setImportMappingOverride(null);
+                          }}
+                        >
+                          <SelectTrigger
+                            className="h-7 w-36 text-xs"
+                            data-testid="roster-sheet-select"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {importWorkbook.sheets.map((s, idx) => (
+                              <SelectItem key={`${s.path}-${idx}`} value={String(idx)}>
+                                {s.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    ) : null}
+                    <div className="flex items-center gap-1.5">
+                      <Label className="text-xs text-ink-muted">表头行</Label>
+                      <Select
+                        value={String(parsedImport.headerRowIndex)}
+                        onValueChange={(v) => {
+                          setImportHeaderRowOverride(Number(v));
+                          setImportMappingOverride(null);
+                        }}
+                      >
+                        <SelectTrigger
+                          className="h-7 w-28 text-xs"
+                          data-testid="roster-header-row-select"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="-1">无表头</SelectItem>
+                          {activeImportRows.slice(0, 10).map((_, idx) => (
+                            <SelectItem key={idx} value={String(idx)}>
+                              第 {idx + 1} 行
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {(
+                    [
+                      { key: "nameCol", label: "姓名列" },
+                      { key: "studentNoCol", label: "学号列" },
+                      { key: "parentPhoneCol", label: "家长手机号" },
+                      { key: "emailCol", label: "邮箱列" },
+                    ] as const
+                  ).map(({ key, label }) => (
+                    <div key={key} className="space-y-1">
+                      <Label className="text-xs text-ink-muted">{label}</Label>
+                      <Select
+                        value={String(parsedImport.mapping[key])}
+                        onValueChange={(v) =>
+                          setImportMappingOverride((prev) => ({
+                            ...prev,
+                            [key]: Number(v),
+                          }))
+                        }
+                      >
+                        <SelectTrigger
+                          className="h-7 text-xs"
+                          data-testid={`roster-map-${key}`}
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="-1">未映射</SelectItem>
+                          {importColumnOptions.map((col) => (
+                            <SelectItem key={col.index} value={String(col.index)}>
+                              {col.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ))}
+                </div>
+              </Paper>
+            ) : null}
+
+            {/* 纯文本粘贴区（保留向后兼容；未上传 .xlsx 时可直接编辑） */}
+            {!importWorkbook ? (
+              <Textarea
+                rows={6}
+                data-testid="roster-import-textarea"
+                value={importText}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setImportText(val);
+                  if (importRawRows) {
+                    setImportRawRows(val.trim() ? parseCsvMatrix(val) : null);
+                  }
+                }}
+                placeholder={"林星辰,20250901\n周子墨,20250902\n陈雨桐"}
+              />
+            ) : null}
+
+            {/* 异常行明细与导出 */}
+            {parsedImport.invalidRows.length > 0 ? (
+              <Alert variant="destructive" data-testid="roster-invalid-rows-alert">
+                <AlertTriangle className="size-4" />
+                <AlertTitle>
+                  发现 {parsedImport.invalidRows.length} 行格式异常（导入时将自动跳过）
+                </AlertTitle>
+                <AlertDescription className="mt-1 space-y-2">
+                  <div className="space-y-1 text-xs">
+                    {parsedImport.invalidRows.slice(0, 5).map((row, idx) => (
+                      <div key={`${row.row}-${idx}`} className="flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          第 {row.row} 行：{row.displayName || row.email || "未命名"}
+                        </span>
+                        <span className="shrink-0 font-mono">
+                          {formatRosterRowErrorReason(row.reason)}
+                        </span>
+                      </div>
+                    ))}
+                    {parsedImport.invalidRows.length > 5 ? (
+                      <p className="text-xs opacity-85">
+                        其余 {parsedImport.invalidRows.length - 5} 条异常请导出 CSV 查看并修正...
+                      </p>
+                    ) : null}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-testid="roster-export-invalid-btn"
+                    onClick={handleExportInvalidStudentRows}
+                  >
+                    <Download className="size-3.5" />
+                    <span>导出异常行 CSV</span>
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            {parsedImport.missingStudentNoRows.length > 0 ? (
+              <Alert variant="destructive" data-testid="roster-missing-student-no-alert">
+                <AlertTriangle className="size-4" />
+                <AlertTitle>
+                  检测到 {parsedImport.missingStudentNoRows.length} 名免邮箱学生未填写学号
+                </AlertTitle>
+                <AlertDescription className="mt-1 space-y-2">
+                  <p className="text-xs leading-relaxed">
+                    无学号且无邮箱的学生无法通过「学号 + 班级码」认领或再次登录（涉及：
+                    {parsedImport.missingStudentNoRows
+                      .slice(0, 5)
+                      .map((r) => r.displayName)
+                      .join("、")}
+                    {parsedImport.missingStudentNoRows.length > 5 ? " 等" : ""}）。
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-testid="roster-generate-temp-student-nos-btn"
+                    onClick={handleGenerateTemporaryStudentNos}
+                  >
+                    <Sparkles className="size-3.5" />
+                    <span>一键生成临时学号兜底</span>
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            {parsedImport.items.length > 0 ? (
+              <Paper stock="slip" seed="roster-import-preview" className="p-3">
+                <ScrollCueContainer direction="vertical" viewportClassName="max-h-40">
+                <div className="mb-2 flex items-center justify-between text-xs text-ink-muted">
+                  <span>导入预览（可导入 {parsedImport.items.length} 人）</span>
+                  {parsedImport.missingStudentNoRows.length === 0 ? (
+                    <Badge variant="secondary">全部可认领/登录</Badge>
+                  ) : (
+                    <Badge variant="destructive">
+                      {parsedImport.missingStudentNoRows.length} 人缺学号
+                    </Badge>
+                  )}
+                </div>
+                <div className="space-y-1 text-xs">
+                  {parsedImport.items.slice(0, 8).map((item, idx) => (
+                    <div
+                      key={`${item.displayName ?? item.email}-${idx}`}
+                      className="flex items-center justify-between border-b border-line-soft/60 py-1 last:border-b-0"
+                    >
+                      <span className="font-medium text-ink">{item.displayName || item.email}</span>
+                      <span className="font-mono text-ink-muted">
+                        {item.studentNo || item.email || "未填写学号"}
+                      </span>
+                    </div>
+                  ))}
+                  {parsedImport.items.length > 8 ? (
+                    <p className="pt-1 text-xs text-ink-muted">
+                      其余 {parsedImport.items.length - 8} 行将在确认后一并导入...
+                    </p>
+                  ) : null}
+                </div>
+                </ScrollCueContainer>
+              </Paper>
+            ) : null}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setImportOpen(false)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              data-testid="roster-import-confirm-btn"
+              disabled={importingStudents || parsedImport.items.length === 0}
+              onClick={() => void handleImportStudents()}
+            >
+              {importingStudents ? "导入中..." : `确认导入 (${parsedImport.items.length})`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 移除学生 AlertDialog */}
+      <AlertDialog
+        open={Boolean(removeStudentTarget)}
+        onOpenChange={(open) => !open && setRemoveStudentTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认移出花名册？</AlertDialogTitle>
+            <AlertDialogDescription>
+              将把学生「{removeStudentTarget?.displayName}」从 {activeClass?.className} 移出。历史作业提交仍保留在系统档案中。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void handleRemoveStudent()}>确认移出</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* 重置学生密码 Dialog（支持免邮箱学生直接重置临时密码 + 传统重置令牌） */}
+      <Dialog open={Boolean(resetTarget)} onOpenChange={(open) => !open && setResetTarget(null)}>
+        <DialogContent className="sm:max-w-md" data-testid="student-password-reset-dialog">
+          <DialogHeader>
+            <DialogTitle>重置学生登录密码 · {resetTarget?.displayName}</DialogTitle>
+            <DialogDescription>
+              为免邮箱学生直接生成新临时密码（并自动吊销旧会话），方便班主任线下发卡或口头告知。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="rounded-sm border border-line-soft px-3 py-2 text-xs text-ink-soft">
+              <p>学号：{resetTarget?.studentNo || "未分配学号"}</p>
+              <p className="mt-0.5">班级码：{activeClass?.inviteCode || "请先查看班级邀请码"}</p>
+            </div>
+
+            {!directResetResult && !resetTokenInfo ? (
+              <div className="space-y-3">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="teacher-reset-student-pw">自定义新密码（留空则自动生成 8 位易读临时密码）</Label>
+                  <Input
+                    id="teacher-reset-student-pw"
+                    data-testid="teacher-reset-custom-password-input"
+                    type="text"
+                    value={customResetPassword}
+                    onChange={(e) => setCustomResetPassword(e.target.value)}
+                    placeholder="至少 8 位字符，留空自动生成"
+                    disabled={issuingReset}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    data-testid="confirm-direct-reset-password-btn"
+                    disabled={issuingReset}
+                    onClick={() => void handleDirectResetStudentPassword()}
+                  >
+                    <KeyRound className="size-3.5" />
+                    <span>{issuingReset ? "重置中..." : "立即重置登录密码"}</span>
+                  </Button>
+                  {resetTarget ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={issuingReset}
+                      onClick={() => void handleIssuePasswordReset(resetTarget)}
+                    >
+                      签发重置令牌
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {directResetResult ? (
+              <Paper stock="slip" seed="direct-reset-slip" className="space-y-2 p-4" data-testid="direct-reset-result-card">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-ink-muted">一次性临时登录密码</span>
+                  {directResetResult.accountActivated ? (
+                    <Badge variant="secondary">已同步激活账号</Badge>
+                  ) : null}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-mono text-2xl font-bold tracking-wider text-ink">
+                    {directResetResult.temporaryPassword}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const summary = `学生：${directResetResult.displayName}\n学号：${directResetResult.studentNo || "见花名册"}\n班级码：${activeClass?.inviteCode || ""}\n临时密码：${directResetResult.temporaryPassword}`;
+                      if (navigator.clipboard) {
+                        void navigator.clipboard.writeText(summary);
+                        toast.success("已复制学生登录凭据");
+                      }
+                    }}
+                  >
+                    <Copy className="size-3.5" />
+                    <span>复制凭据</span>
+                  </Button>
+                </div>
+                <p className="text-xs leading-relaxed text-ink-muted">
+                  请通知学生在登录页切换「学号 + 班级码登录」，输入学号、班级码与上方临时密码即可登录（建议登录后修改个人密码）。
+                </p>
+              </Paper>
+            ) : null}
+
+            {resetTokenInfo ? (
+              <Paper stock="slip" seed="reset-token-slip" className="space-y-2 p-4">
+                <p className="text-xs text-ink-muted">一次性重置令牌</p>
+                <p className="break-all font-mono text-lg font-bold text-ink">{resetTokenInfo.token}</p>
+                <p className="text-xs text-ink-muted">有效期至：{resetTokenInfo.expiresAt}</p>
+              </Paper>
+            ) : null}
+          </div>
+          <DialogFooter>
+            <Button type="button" onClick={() => setResetTarget(null)}>
+              完成
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 协管教师管理 Sheet */}
+      <Sheet open={teachersSheetOpen} onOpenChange={setTeachersSheetOpen}>
+        <SheetContent side="right" className="flex w-full flex-col sm:max-w-md">
+          <SheetHeader>
+            <SheetTitle>协管教师管理 · {activeClass?.className}</SheetTitle>
+            <SheetDescription>邀请同年级任课教师或助教协同查看花名册、课表与作业批改。</SheetDescription>
+          </SheetHeader>
+
+          <ScrollCueContainer direction="vertical" className="mt-5 flex-1 min-h-0" viewportClassName="h-full space-y-4">
+            <Paper stock="slip" seed="add-coteacher-form" className="space-y-3 p-4">
+              <p className="font-hand text-sm font-bold text-ink">添加协管教师</p>
+              <Input
+                value={newTeacherEmail}
+                onChange={(e) => setNewTeacherEmail(e.target.value)}
+                placeholder="教师邮箱（例如 li@school.edu.cn）"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <Select
+                  value={newTeacherRole}
+                  onValueChange={(v) => setNewTeacherRole(v as ClassTeacherRole)}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="homeroom">班主任</SelectItem>
+                    <SelectItem value="subject_teacher">任课教师</SelectItem>
+                    <SelectItem value="assistant">助教</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Input
+                  value={newTeacherSubject}
+                  onChange={(e) => setNewTeacherSubject(e.target.value)}
+                  placeholder="学科（选填）"
+                />
+              </div>
+              <Button type="button" size="sm" className="w-full" onClick={() => void handleAddCoTeacher()}>
+                添加协作者
+              </Button>
+            </Paper>
+
+            <Separator />
+
+            <div className="space-y-2.5">
+              <p className="font-hand text-sm font-bold text-ink">当前协管教师 ({coTeachers.length})</p>
+              {loadingTeachers ? (
+                <p className="text-sm text-ink-muted">读取协管名单中...</p>
+              ) : coTeachers.length === 0 ? (
+                <p className="text-sm text-ink-muted">当前仅您一人管理此班级。</p>
+              ) : (
+                coTeachers.map((t) => (
+                  <Paper
+                    key={t.teacherUserId}
+                    stock="paper"
+                    edge="cut"
+                    tilt={false}
+                    seed={`coteacher-${t.teacherUserId}`}
+                    className="flex items-center justify-between gap-2 p-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-hand text-sm font-bold text-ink">{t.displayName}</p>
+                      <p className="truncate text-xs text-ink-muted">
+                        {TEACHER_ROLE_LABELS[t.role] ?? t.role} · {t.email}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="text-red"
+                      onClick={() => void handleRemoveCoTeacher(t.teacherUserId)}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </Paper>
+                ))
+              )}
+            </div>
+          </ScrollCueContainer>
+        </SheetContent>
+      </Sheet>
+    </div>
+  );
+}

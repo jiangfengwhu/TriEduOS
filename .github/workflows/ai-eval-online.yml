@@ -19,9 +19,9 @@ on:
         default: ""
         type: string
       max_samples:
-        description: "Maximum number of golden samples to evaluate (stratified round-robin, >=16 recommended)"
+        description: "Maximum number of golden samples to evaluate (0 = full patrol; 32 recommended for rotating stratified sampling)"
         required: false
-        default: "16"
+        default: "32"
         type: string
       min_pass_rate:
         description: "Default minimum pass rate threshold (0.0 - 1.0); preserves 0.85 floor on high-sensitivity scenarios"
@@ -36,12 +36,12 @@ on:
       max_tokens:
         description: "Hard ceiling for cumulative tokens before budget circuit-breaker trips"
         required: false
-        default: "60000"
+        default: "120000"
         type: string
       max_cost_usd:
         description: "Hard ceiling for cumulative estimated USD cost before budget circuit-breaker trips"
         required: false
-        default: "0.50"
+        default: "1.00"
         type: string
       concurrency:
         description: "Max concurrent sample evaluations (1-4)"
@@ -49,26 +49,40 @@ on:
         default: "2"
         type: string
   schedule:
-    # Weekly scheduled online drift check (Monday 02:00 UTC / 10:00 CST)
+    # Weekly scheduled full-patrol online drift check (Monday 02:00 UTC / 10:00 CST)
     - cron: "0 2 * * 1"
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - "server/internal/ai/**"
+      - "server/internal/repository/ai_*.go"
+      - "server/internal/service/ai_*.go"
+      - "server/internal/service/socratic_guardrail.go"
+      - "server/internal/service/inline_polish.go"
+      - "server/internal/service/paper_scan_service.go"
+      - "server/internal/service/parent_grade_notification.go"
+      - "server/internal/service/textbook_custom.go"
+      - "server/internal/agent/**"
+      - "server/cmd/ai-eval/**"
+      - "src/client/lib/inline-ai-polish.ts"
+      - "src/client/features/student/TextbookInlineAnalysisCard.tsx"
+      - ".github/workflows/ai-eval-online.yml"
   push:
     branches: [main]
     paths:
       - "server/internal/ai/**"
-      - "server/internal/repository/ai_repo.go"
-      - "server/internal/service/ai_guardrail.go"
+      - "server/internal/repository/ai_*.go"
+      - "server/internal/service/ai_*.go"
       - "server/internal/service/socratic_guardrail.go"
-      - "server/internal/service/ai_service.go"
       - "server/internal/service/inline_polish.go"
-      - "server/internal/service/ai_eval_bridge.go"
-      - "server/internal/agent/runtime.go"
-      - "server/internal/agent/guards.go"
-      - "server/internal/agent/eval_runner.go"
-      - "server/internal/agent/workflows*.go"
-      - "server/internal/agent/hitl_policy.go"
-      - "server/internal/agent/ui_payload_builders.go"
+      - "server/internal/service/paper_scan_service.go"
+      - "server/internal/service/parent_grade_notification.go"
+      - "server/internal/service/textbook_custom.go"
+      - "server/internal/agent/**"
       - "server/cmd/ai-eval/**"
       - "src/client/lib/inline-ai-polish.ts"
+      - "src/client/features/student/TextbookInlineAnalysisCard.tsx"
       - ".github/workflows/ai-eval-online.yml"
 
 concurrency:
@@ -78,8 +92,10 @@ concurrency:
 jobs:
   online-eval:
     name: Online K12 AI Sampling Eval (${{ inputs.provider || 'openai' }})
+    # Safe same-repo guard: never run online eval with secrets on untrusted fork PRs.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -104,12 +120,13 @@ jobs:
           TRIEDUOS_EVAL_ONLINE: "1"
           EVAL_PROVIDER: ${{ inputs.provider || 'openai' }}
           EVAL_MODEL: ${{ inputs.model || '' }}
-          EVAL_MAX_SAMPLES: ${{ inputs.max_samples || '16' }}
+          EVAL_MAX_SAMPLES: ${{ inputs.max_samples || '' }}
           EVAL_MIN_PASS_RATE: ${{ inputs.min_pass_rate || '0.80' }}
           EVAL_OVERRIDE_SCENARIO_THRESHOLDS: ${{ inputs.override_scenario_thresholds && 'true' || 'false' }}
-          EVAL_MAX_TOKENS: ${{ inputs.max_tokens || '60000' }}
-          EVAL_MAX_COST_USD: ${{ inputs.max_cost_usd || '0.50' }}
+          EVAL_MAX_TOKENS: ${{ inputs.max_tokens || '' }}
+          EVAL_MAX_COST_USD: ${{ inputs.max_cost_usd || '' }}
           EVAL_CONCURRENCY: ${{ inputs.concurrency || '2' }}
+          PR_HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-online-ai-eval') && 'true' || 'false' }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -138,12 +155,41 @@ jobs:
               } >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
-            echo "::warning title=跳过推送触发的在线 AI 评测::未配置提供方 '${EVAL_PROVIDER}' 密钥，本次 push 评测已跳过。"
-            echo "⚠️ 跳过推送触发的在线 AI 评测：未在仓库 Secrets 中配置提供方 \`${EVAL_PROVIDER}\` 密钥。" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=跳过在线 AI 评测::未配置提供方 '${EVAL_PROVIDER}' 密钥，本次 ${GITHUB_EVENT_NAME} 评测已跳过。"
+            echo "⚠️ 跳过 \`${GITHUB_EVENT_NAME}\` 触发的在线 AI 评测：未在仓库 Secrets 中配置提供方 \`${EVAL_PROVIDER}\` 密钥。" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          EXTRA_ARGS=()
+          # Select sampling budget & mode by trigger event:
+          # - schedule: full-patrol mode (max_samples=0, independent higher budget cap)
+          # - pull_request: 32-sample rotating run if labeled 'run-online-ai-eval', else 16-sample high-risk critical subset
+          # - push / workflow_dispatch: 32-sample rotating stratified run (or explicit workflow_dispatch input)
+          ENFORCE_STAT_VALID="true"
+          MIN_PER_SCENARIO="4"
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            EVAL_MAX_SAMPLES="${EVAL_MAX_SAMPLES:-0}"
+            EVAL_MAX_TOKENS="${EVAL_MAX_TOKENS:-180000}"
+            EVAL_MAX_COST_USD="${EVAL_MAX_COST_USD:-1.50}"
+          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ "${PR_HAS_FULL_LABEL}" != "true" ]; then
+            EVAL_MAX_SAMPLES="${EVAL_MAX_SAMPLES:-16}"
+            EVAL_MAX_TOKENS="${EVAL_MAX_TOKENS:-45000}"
+            EVAL_MAX_COST_USD="${EVAL_MAX_COST_USD:-0.40}"
+            MIN_PER_SCENARIO="2"
+            ENFORCE_STAT_VALID="false"
+          else
+            EVAL_MAX_SAMPLES="${EVAL_MAX_SAMPLES:-32}"
+            EVAL_MAX_TOKENS="${EVAL_MAX_TOKENS:-120000}"
+            EVAL_MAX_COST_USD="${EVAL_MAX_COST_USD:-1.00}"
+          fi
+
+          EXTRA_ARGS=(
+            "-rotate-by-date=true"
+            "-high-risk-priority=true"
+            "-min-samples-per-scenario=${MIN_PER_SCENARIO}"
+          )
+          if [ "${ENFORCE_STAT_VALID}" = "true" ]; then
+            EXTRA_ARGS+=("-enforce-stat-validity=true")
+          fi
           if [ "${EVAL_OVERRIDE_SCENARIO_THRESHOLDS}" = "true" ]; then
             EXTRA_ARGS+=("-override-scenario-thresholds=true")
           fi

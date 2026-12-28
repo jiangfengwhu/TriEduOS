@@ -1,32 +1,48 @@
 "use client"
 
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-
 import * as React from "react"
 
-import type { Knobs } from "@client/lib/ink/builder"
-import type { Tier } from "@client/lib/ink/types"
-import { ensureInkDefs } from "@client/lib/ink/react/defs"
-import { inkFrame, type Frame } from "@client/lib/ink/react/cache"
-import { InkSvg } from "@client/lib/ink/react/svg"
+import type { Knobs } from "@/lib/ink/builder"
+import { hashSeed } from "@/lib/ink/rng"
+import type { Tier } from "@/lib/ink/types"
+import { ensureInkDefs } from "@/lib/ink/react/defs"
+import { inkFrame, type Frame } from "@/lib/ink/react/cache"
+import { InkSvg } from "@/lib/ink/react/svg"
 import {
-  DEFAULT_INK_CONTEXT,
-  InkContext,
-  type InkContextValue,
-  type InkScopeProps,
-} from "@client/lib/ink/react/context"
-import {
-  bucketBox, stableStringify,
+  DEFAULT_KNOBS, bucketBox, stableStringify,
   type Box, type Density, type Dir, type InkLayerName, type Recipe,
-} from "@client/lib/ink/recipes"
+} from "@/lib/ink/recipes"
 
-export { DEFAULT_INK_CONTEXT, InkContext, type InkContextValue, type InkScopeProps }
+export interface InkScopeProps {
+  "data-density"?: Density
+  "data-motion"?: "reduced"
+  "data-theme"?: string
+}
 
 const NO_SCOPE: InkScopeProps = {}
+
+export interface InkContextValue {
+  tier: Tier
+  density: Density
+  dir: Dir
+  motion: "system" | "reduced"
+  knobs: Knobs
+  hasProvider: boolean
+  hasTextures: boolean
+  scope?: InkScopeProps
+}
+
+export const DEFAULT_INK_CONTEXT: InkContextValue = {
+  tier: "lo",
+  density: "comfortable",
+  dir: "ltr",
+  motion: "system",
+  knobs: DEFAULT_KNOBS,
+  hasProvider: false,
+  hasTextures: false,
+}
+
+export const InkContext = React.createContext<InkContextValue>(DEFAULT_INK_CONTEXT)
 
 export const useInkContext = (): InkContextValue => React.useContext(InkContext)
 export const useInkTier = (): Tier => React.useContext(InkContext).tier
@@ -35,9 +51,12 @@ export const useInkKnobs = (): Knobs => React.useContext(InkContext).knobs
 
 export const useInkScope = (): InkScopeProps => React.useContext(InkContext).scope ?? NO_SCOPE
 
+export const INK_SEED_POOL_SIZE = 8
+
 export function useInkSeed(seed?: string | number): string {
   const id = React.useId()
-  return seed === undefined ? id : String(seed)
+  if (seed !== undefined) return String(seed)
+  return `pool-${hashSeed(id) % INK_SEED_POOL_SIZE}`
 }
 
 type AnyRef<T> = React.Ref<T> | undefined
@@ -66,13 +85,92 @@ export function useMergedRef<T>(...refs: AnyRef<T>[]): React.RefCallback<T> {
   return React.useCallback(mergeRefs(...refs), refs)
 }
 
-let sharedObserver: ResizeObserver | null = null
-const watchers = new WeakMap<Element, Set<() => void>>()
+type SizeCallback = (w: number, h: number) => void
 
-function observe(el: Element, cb: () => void): () => void {
+let sharedObserver: ResizeObserver | null = null
+const watchers = new WeakMap<Element, Set<SizeCallback>>()
+const pendingReads = new Map<Element, Set<SizeCallback>>()
+const pendingResizes = new Map<Element, [number, number]>()
+let flushRafId: number | null = null
+
+function readSize(el: Element): [number, number] {
+  const h = el as HTMLElement
+  if (typeof h.offsetWidth === "number") return [h.offsetWidth, h.offsetHeight]
+  const r = el.getBoundingClientRect()
+  return [r.width, r.height]
+}
+
+function entrySize(entry: ResizeObserverEntry): [number, number] {
+  const borderBox = entry.borderBoxSize
+  if (borderBox && borderBox.length > 0) {
+    const first = borderBox[0]
+    if (first && first.inlineSize > 0 && first.blockSize > 0) {
+      return [first.inlineSize, first.blockSize]
+    }
+  }
+  const rect = entry.contentRect
+  if (rect && rect.width > 0 && rect.height > 0) {
+    return [rect.width, rect.height]
+  }
+  return readSize(entry.target)
+}
+
+function flushMeasurements(): void {
+  flushRafId = null
+
+  // Phase 1 (READ ONLY): measure all newly mounted elements in one contiguous read pass
+  const readBatch: Array<[Set<SizeCallback>, number, number]> = []
+  if (pendingReads.size > 0) {
+    const snapshot = Array.from(pendingReads.entries())
+    pendingReads.clear()
+    for (const [el, cbs] of snapshot) {
+      if (!el.isConnected) continue
+      const [w, h] = readSize(el)
+      if (w > 0 && h > 0) {
+        readBatch.push([cbs, w, h])
+      }
+    }
+  }
+
+  // Snapshot coalesced resize measurements (already read from ResizeObserverEntry)
+  const resizeBatch: Array<[Set<SizeCallback>, number, number]> = []
+  if (pendingResizes.size > 0) {
+    const snapshot = Array.from(pendingResizes.entries())
+    pendingResizes.clear()
+    for (const [el, [w, h]] of snapshot) {
+      const cbs = watchers.get(el)
+      if (cbs && w > 0 && h > 0) {
+        resizeBatch.push([cbs, w, h])
+      }
+    }
+  }
+
+  // Phase 2 (WRITE / STATE): apply all size updates after reads finish
+  for (const [cbs, w, h] of readBatch) {
+    cbs.forEach((cb) => cb(w, h))
+  }
+  for (const [cbs, w, h] of resizeBatch) {
+    cbs.forEach((cb) => cb(w, h))
+  }
+}
+
+function scheduleFlush(): void {
+  if (flushRafId !== null) return
+  if (typeof requestAnimationFrame === "function") {
+    flushRafId = requestAnimationFrame(flushMeasurements)
+  } else {
+    flushMeasurements()
+  }
+}
+
+function observe(el: Element, cb: SizeCallback): () => void {
   if (typeof ResizeObserver === "undefined") return () => {}
   sharedObserver ??= new ResizeObserver((entries) => {
-    for (const e of entries) watchers.get(e.target)?.forEach((f) => f())
+    for (const e of entries) {
+      if (!watchers.has(e.target)) continue
+      pendingResizes.set(e.target, entrySize(e))
+    }
+    if (pendingResizes.size > 0) scheduleFlush()
   })
   let set = watchers.get(el)
   if (!set) {
@@ -84,32 +182,51 @@ function observe(el: Element, cb: () => void): () => void {
     set.delete(cb)
     if (!set.size) {
       watchers.delete(el)
+      pendingResizes.delete(el)
       sharedObserver?.unobserve(el)
     }
   }
 }
 
-function readSize(el: Element): [number, number] {
-  const h = el as HTMLElement
-  if (typeof h.offsetWidth === "number") return [h.offsetWidth, h.offsetHeight]
-  const r = el.getBoundingClientRect()
-  return [r.width, r.height]
+function scheduleInitialRead(el: Element, cb: SizeCallback): () => void {
+  if (typeof requestAnimationFrame !== "function") {
+    const [w, h] = readSize(el)
+    if (w > 0 && h > 0) cb(w, h)
+    return () => {}
+  }
+  let set = pendingReads.get(el)
+  if (!set) {
+    pendingReads.set(el, (set = new Set()))
+  }
+  set.add(cb)
+  scheduleFlush()
+  return () => {
+    set.delete(cb)
+    if (!set.size) pendingReads.delete(el)
+  }
 }
 
-export function useInkBox(o: { size?: readonly [number, number] } = {}): { ref: React.RefCallback<Element>; box: Box | null } {
-  const [box, setBox] = React.useState<Box | null>(() => (o.size ? bucketBox(o.size[0], o.size[1]) : null))
-  const ref = React.useCallback((el: Element | null) => {
-    if (!el) return
-    const update = () => {
-      const [w, h] = readSize(el)
-      if (!(w > 0 && h > 0)) return
-      const b = bucketBox(w, h)
-      setBox((prev) => (prev && prev.w === b.w && prev.h === b.h ? prev : b))
-    }
-    update()
-    return observe(el, update)
-  }, [])
-  return { ref, box }
+export function useInkBox(o: { size?: readonly [number, number]; enabled?: boolean } = {}): { ref: React.RefCallback<Element>; box: Box | null } {
+  const enabled = o.enabled ?? true
+  const [box, setBox] = React.useState<Box | null>(() => (enabled && o.size ? bucketBox(o.size[0], o.size[1]) : null))
+  const ref = React.useCallback(
+    (el: Element | null) => {
+      if (!enabled || !el) return
+      const applySize: SizeCallback = (w, h) => {
+        if (!(w > 0 && h > 0)) return
+        const b = bucketBox(w, h)
+        setBox((prev) => (prev && prev.w === b.w && prev.h === b.h ? prev : b))
+      }
+      const cancelInitial = scheduleInitialRead(el, applySize)
+      const stopObserve = observe(el, applySize)
+      return () => {
+        cancelInitial()
+        stopObserve()
+      }
+    },
+    [enabled],
+  )
+  return { ref, box: enabled ? box : null }
 }
 
 export interface UseInkOptions<P> {
@@ -122,11 +239,15 @@ export interface UseInkOptions<P> {
   layers?: "lazy" | "all" | readonly InkLayerName[]
   seed?: string | number
   still?: boolean
+  /** 是否启用手绘测量与渲染，默认 true；设为 false 时跳过观察器、事件监听与帧计算 */
+  enabled?: boolean
 }
 
 export interface InkHostProps {
   "data-ink-host": ""
   "data-ink-ready"?: ""
+  "data-ink-focus-layer"?: ""
+  "data-ink-interactive"?: ""
 }
 
 export interface UseInkCore {
@@ -139,6 +260,24 @@ export interface UseInkCore {
 }
 
 const EMPTY: readonly InkLayerName[] = []
+const HOST_PROPS_IDLE: InkHostProps = { "data-ink-host": "" }
+const HOST_PROPS_READY: InkHostProps = { "data-ink-host": "", "data-ink-ready": "" }
+const HOST_PROPS_READY_FOCUS: InkHostProps = {
+  "data-ink-host": "",
+  "data-ink-ready": "",
+  "data-ink-focus-layer": "",
+}
+const HOST_PROPS_READY_INTERACTIVE: InkHostProps = {
+  "data-ink-host": "",
+  "data-ink-ready": "",
+  "data-ink-interactive": "",
+}
+const HOST_PROPS_READY_FOCUS_INTERACTIVE: InkHostProps = {
+  "data-ink-host": "",
+  "data-ink-ready": "",
+  "data-ink-focus-layer": "",
+  "data-ink-interactive": "",
+}
 
 const TRIGGERS: Partial<Record<InkLayerName, readonly string[]>> = {
   focus: ["focusin"],
@@ -161,11 +300,12 @@ function detectDir(el: Element): Dir | null {
 }
 
 export function useInkCore<P>(o: UseInkOptions<P>): UseInkCore {
+  const enabled = o.enabled ?? true
   const ctx = useInkContext()
   const seed = useInkSeed(o.seed)
   const tier = o.tier ?? ctx.tier
   const { recipe } = o
-  const { ref: boxRef, box } = useInkBox({ size: o.size })
+  const { ref: boxRef, box } = useInkBox({ size: o.size, enabled })
   const [lazyOn, setLazyOn] = React.useState<readonly InkLayerName[]>(EMPTY)
   const [seen, setSeen] = React.useState<{ dir: Dir; under: Dir } | null>(null)
   const dir = seen && (!ctx.hasProvider || seen.under === ctx.dir) ? seen.dir : ctx.dir
@@ -175,12 +315,14 @@ export function useInkCore<P>(o: UseInkOptions<P>): UseInkCore {
 
   const hostRef = React.useCallback(
     (el: HTMLElement | null) => {
-      if (!el) return
+      if (!enabled || !el) return
       const stopBox = boxRef(el)
       const cleanups: Array<() => void> = []
       if (typeof stopBox === "function") cleanups.push(stopBox)
       const d = detectDir(el)
-      if (d) setSeen({ dir: d, under: ctx.dir })
+      if (d && d !== ctx.dir) {
+        setSeen((prev) => (prev && prev.dir === d && prev.under === ctx.dir ? prev : { dir: d, under: ctx.dir }))
+      }
       for (const layer of lazyDecl) {
         for (const type of TRIGGERS[layer] ?? []) {
           const on = (e: Event) => {
@@ -198,25 +340,44 @@ export function useInkCore<P>(o: UseInkOptions<P>): UseInkCore {
         for (const c of cleanups) c()
       }
     },
-    [boxRef, lazyDecl, want, ctx.hasProvider, ctx.dir],
+    [enabled, boxRef, lazyDecl, want, ctx.hasProvider, ctx.dir],
   )
 
-  const eager: readonly InkLayerName[] =
-    o.layers === "all" || (o.layers === undefined && tier === "hi") ? lazyDecl : Array.isArray(o.layers) ? (o.layers as readonly InkLayerName[]) : EMPTY
-  const lazyKey = [...new Set([...eager, ...lazyOn])].sort().join(",")
-  const paramsKey = stableStringify(o.params)
+  const eager: readonly InkLayerName[] = !enabled
+    ? EMPTY
+    : o.layers === "all" || (o.layers === undefined && tier === "hi")
+      ? lazyDecl
+      : Array.isArray(o.layers)
+        ? (o.layers as readonly InkLayerName[])
+        : EMPTY
+  const lazyKey = enabled ? [...new Set([...eager, ...lazyOn])].sort().join(",") : ""
+  const paramsKey = enabled ? stableStringify(o.params) : ""
   const frame = React.useMemo(
     () =>
-      box
+      enabled && box
         ? inkFrame(recipe, {
             box, params: o.params, seed, tier, density: ctx.density, dir, knobs: ctx.knobs, pad: o.pad, paramsKey,
             lazy: lazyKey ? (lazyKey.split(",") as InkLayerName[]) : undefined,
           })
         : null,
-    [recipe, box, seed, tier, ctx.density, dir, ctx.knobs, o.pad, paramsKey, lazyKey],
+    [enabled, recipe, box, seed, tier, ctx.density, dir, ctx.knobs, o.pad, paramsKey, lazyKey],
   )
   const still = o.still ?? (ctx.density === "calm" || ctx.motion === "reduced")
-  const hostProps: InkHostProps = frame ? { "data-ink-host": "", "data-ink-ready": "" } : { "data-ink-host": "" }
+  const hasFocusLayer = Boolean(frame && frame.layers.includes("focus"))
+  const interactive = Boolean(
+    frame &&
+      !still &&
+      (recipe.lazy.length > 0 || frame.layers.some((l) => l !== "rest")),
+  )
+  const hostProps: InkHostProps = frame
+    ? hasFocusLayer
+      ? interactive
+        ? HOST_PROPS_READY_FOCUS_INTERACTIVE
+        : HOST_PROPS_READY_FOCUS
+      : interactive
+        ? HOST_PROPS_READY_INTERACTIVE
+        : HOST_PROPS_READY
+    : HOST_PROPS_IDLE
   return { hostRef, hostProps, frame, box, seed, still }
 }
 

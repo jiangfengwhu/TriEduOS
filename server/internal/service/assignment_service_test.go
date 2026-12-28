@@ -1044,3 +1044,173 @@ func BenchmarkAggregateVisibleMaterials(b *testing.B) {
 		}
 	}
 }
+
+func TestCloneAssignment_StatusDedupAndAtomicAuthorization(t *testing.T) {
+	teacher := &auth.AuthUser{ID: "tch_clone_1", Role: "teacher", SchoolID: "sch_1"}
+	baseDue := time.Date(2026, 5, 10, 13, 0, 0, 0, time.UTC)
+
+	newFixture := func(managed map[string]bool) (*AssignmentService, *[]repository.AssignmentRecord) {
+		inserted := make([]repository.AssignmentRecord, 0)
+		store := map[string]repository.AssignmentRecord{
+			"asg_src": {
+				ID:                   "asg_src",
+				CourseID:             "crs_src",
+				ClassID:              "cls_src",
+				TeacherUserID:        teacher.ID,
+				TitleZh:              "二次函数综合练习",
+				TitleEn:              "Quadratic Practice",
+				DescriptionZh:        "请写出完整推导过程",
+				DescriptionEn:        "Show full steps",
+				DueAt:                baseDue,
+				MaxScore:             100,
+				Status:               "published",
+				AssignmentType:       "homework",
+				QuestionsJSON:        "[]",
+				RubricJSON:           "[]",
+				KnowledgePtsJSON:     "[]",
+				TargetStudentIDsJSON: `["stu_1"]`,
+				TargetGroupIDsJSON:   `["grp_1"]`,
+				LatePolicy:           "allow",
+				AnswerReleasePolicy:  "after_grading",
+				GradeReleasePolicy:   "immediate",
+				MultiSelectScoring:   "all_or_nothing",
+				CreatedAt:            baseDue.Add(-24 * time.Hour),
+			},
+		}
+		var mu sync.Mutex
+		svc := &AssignmentService{
+			cloneHooks: &cloneAssignmentHooks{
+				getAssignmentByID: func(_ context.Context, id string) (*repository.AssignmentRecord, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					rec, ok := store[id]
+					if !ok {
+						return nil, errors.New("not found")
+					}
+					cp := rec
+					return &cp, nil
+				},
+				isTeacherOfClass: func(_ context.Context, _ *auth.AuthUser, classID string) (bool, error) {
+					return managed[classID], nil
+				},
+				ensureCourseForClass: func(_ context.Context, classID, _, _ string) (string, error) {
+					return "crs_" + classID, nil
+				},
+				insertCloned: func(_ context.Context, newID, courseID, classID string, u *auth.AuthUser, rec *repository.AssignmentRecord, dueAt time.Time, publishAt *time.Time, status string) error {
+					mu.Lock()
+					defer mu.Unlock()
+					cloned := *rec
+					cloned.ID = newID
+					cloned.CourseID = courseID
+					cloned.ClassID = classID
+					cloned.TeacherUserID = u.ID
+					cloned.DueAt = dueAt
+					cloned.PublishAt = publishAt
+					cloned.Status = status
+					cloned.TargetStudentIDsJSON = "[]"
+					cloned.TargetGroupIDsJSON = "[]"
+					store[newID] = cloned
+					inserted = append(inserted, cloned)
+					return nil
+				},
+			},
+		}
+		return svc, &inserted
+	}
+
+	t.Run("status=draft preserves draft status and clears targeting", func(t *testing.T) {
+		svc, inserted := newFixture(map[string]bool{"cls_src": true, "cls_b": true})
+		res, err := svc.CloneAssignment(context.Background(), teacher, "asg_src", []string{"cls_b"}, "", nil, "draft")
+		if err != nil {
+			t.Fatalf("CloneAssignment failed: %v", err)
+		}
+		if len(res) != 1 || len(*inserted) != 1 {
+			t.Fatalf("expected 1 cloned assignment, got res=%d inserted=%d", len(res), len(*inserted))
+		}
+		if (*inserted)[0].Status != "draft" {
+			t.Fatalf("expected inserted status=draft, got %q", (*inserted)[0].Status)
+		}
+		if res[0]["status"] != "draft" {
+			t.Fatalf("expected response status=draft, got %v", res[0]["status"])
+		}
+		if (*inserted)[0].TargetStudentIDsJSON != "[]" || (*inserted)[0].TargetGroupIDsJSON != "[]" {
+			t.Fatalf("expected cleared targeting, got students=%s groups=%s", (*inserted)[0].TargetStudentIDsJSON, (*inserted)[0].TargetGroupIDsJSON)
+		}
+	})
+
+	t.Run("status=published and default/invalid status fallback to published", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			input  string
+			expect string
+		}{
+			{name: "explicit published", input: "published", expect: "published"},
+			{name: "explicit closed", input: "closed", expect: "closed"},
+			{name: "empty fallback", input: "", expect: "published"},
+			{name: "invalid fallback", input: "archived", expect: "published"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc, inserted := newFixture(map[string]bool{"cls_src": true, "cls_b": true})
+				res, err := svc.CloneAssignment(context.Background(), teacher, "asg_src", []string{"cls_b"}, "", nil, tc.input)
+				if err != nil {
+					t.Fatalf("CloneAssignment failed: %v", err)
+				}
+				if len(res) != 1 || (*inserted)[0].Status != tc.expect {
+					t.Fatalf("expected status %q, got %q", tc.expect, (*inserted)[0].Status)
+				}
+			})
+		}
+	})
+
+	t.Run("deduplicates targetClassIds and trims blanks", func(t *testing.T) {
+		svc, inserted := newFixture(map[string]bool{"cls_src": true, "cls_b": true, "cls_c": true})
+		res, err := svc.CloneAssignment(
+			context.Background(),
+			teacher,
+			"asg_src",
+			[]string{" cls_b ", "", "cls_c", "cls_b", "   ", "cls_c"},
+			"2026-05-15T13:00:00Z",
+			nil,
+			"published",
+		)
+		if err != nil {
+			t.Fatalf("CloneAssignment failed: %v", err)
+		}
+		if len(res) != 2 || len(*inserted) != 2 {
+			t.Fatalf("expected 2 deduplicated inserts, got res=%d inserted=%d", len(res), len(*inserted))
+		}
+		if (*inserted)[0].ClassID != "cls_b" || (*inserted)[1].ClassID != "cls_c" {
+			t.Fatalf("unexpected target class order: %q, %q", (*inserted)[0].ClassID, (*inserted)[1].ClassID)
+		}
+	})
+
+	t.Run("rejects entire batch without partial writes if any target class is unauthorized", func(t *testing.T) {
+		svc, inserted := newFixture(map[string]bool{"cls_src": true, "cls_b": true, "cls_forbidden": false})
+		_, err := svc.CloneAssignment(
+			context.Background(),
+			teacher,
+			"asg_src",
+			[]string{"cls_b", "cls_forbidden"},
+			"",
+			nil,
+			"draft",
+		)
+		if err == nil {
+			t.Fatalf("expected forbidden error, got nil")
+		}
+		if len(*inserted) != 0 {
+			t.Fatalf("expected 0 partial writes on forbidden target class, got %d", len(*inserted))
+		}
+	})
+
+	t.Run("rejects blank-only targetClassIds", func(t *testing.T) {
+		svc, inserted := newFixture(map[string]bool{"cls_src": true})
+		_, err := svc.CloneAssignment(context.Background(), teacher, "asg_src", []string{"  ", ""}, "", nil, "draft")
+		if err == nil {
+			t.Fatalf("expected validation error for empty targetClassIds, got nil")
+		}
+		if len(*inserted) != 0 {
+			t.Fatalf("expected 0 writes, got %d", len(*inserted))
+		}
+	})
+}

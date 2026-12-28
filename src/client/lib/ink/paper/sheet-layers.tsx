@@ -1,18 +1,12 @@
 "use client"
 
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-
 import * as React from "react"
 
-import { inkViewBox } from "@client/lib/ink/builder"
-import { faceClip, faceLook, hasFace, splitFaces, tilesOf, type FaceSpec } from "@client/lib/ink/paper/faces"
-import { farShadow } from "@client/lib/ink/paper/shadows"
-import { InkSvg, InkTiles, useInkCore, type Frame, type UseInkOptions } from "@client/lib/ink/react"
-import type { InkLayerName } from "@client/lib/ink/recipes"
+import { inkViewBox } from "@/lib/ink/builder"
+import { faceClip, faceLook, hasFace, splitFaces, tilesOf, type FaceSpec } from "@/lib/ink/paper/faces"
+import { farShadow } from "@/lib/ink/paper/shadows"
+import { InkSvg, InkTiles, useInkContext, useInkCore, type Frame, type UseInkOptions } from "@/lib/ink/react"
+import type { InkLayerName } from "@/lib/ink/recipes"
 
 type Piece = { type: "svg"; groups: Array<[layer: InkLayerName, markup: string]> } | { type: "face"; spec: FaceSpec; layer: InkLayerName }
 
@@ -38,72 +32,86 @@ function piecesOf(frame: Frame): { pieces: Piece[]; casts: FaceSpec[] } {
   return { pieces: out, casts: casts.filter((c) => c.cast) }
 }
 
-export function SheetLayers({ kind, frame, still }: { kind: string; frame: Frame; still?: boolean }) {
-  const { w, h, pad } = frame
-  const { pieces, casts } = React.useMemo(() => piecesOf(frame), [frame])
-  const at = (x: number, y: number, ww: number, hh: number): React.CSSProperties => ({ left: `calc(50% - ${x}px)`, top: `calc(50% - ${y}px)`, width: ww, height: hh })
-  const faces = pieces.filter((p): p is Extract<Piece, { type: "face" }> => p.type === "face")
-  return (
-    <>
-      {faces.length ? <InkTiles tiles={tilesOf(faces.map((f) => f.spec.stock))} /> : null}
-      {casts.map(({ cast }, i) => {
-        const [t, r, b, l] = cast!.inset
-        return (
-          <span
-            key={`shadow${i}`}
-            data-slot="paper-shadow"
-            aria-hidden="true"
-            className="ll-face-shadow"
-            style={{
-              ...at(w / 2 - l, h / 2 - t, w - l - r, h - t - b),
-              boxShadow: farShadow(cast!.kind, !!cast!.radius),
-              ...(cast!.radius ? { borderRadius: cast!.radius.map((v) => `${v}px`).join(" ") } : {}),
-            }}
-          />
-        )
-      })}
-      {pieces.map((p, i) => {
-        if (p.type === "face") {
-          const look = faceLook(p.spec.stock, p.spec.seed, p.spec.veil !== false)
+export const SheetLayers = React.memo(
+  function SheetLayers({ kind, frame, still }: { kind: string; frame: Frame; still?: boolean }) {
+    const { hasTextures } = useInkContext()
+    const { w, h, pad } = frame
+    const { pieces, casts } = React.useMemo(() => piecesOf(frame), [frame])
+    const at = (x: number, y: number, ww: number, hh: number): React.CSSProperties => ({ left: `calc(50% - ${x}px)`, top: `calc(50% - ${y}px)`, width: ww, height: hh })
+    const faces = pieces.filter((p): p is Extract<Piece, { type: "face" }> => p.type === "face")
+    return (
+      <>
+        {!hasTextures && faces.length ? <InkTiles tiles={tilesOf(faces.map((f) => f.spec.stock))} /> : null}
+        {casts.map(({ cast }, i) => {
+          const [t, r, b, l] = cast!.inset
           return (
             <span
-              key={`face${i}`}
-              data-slot="paper-face"
-              data-layer={p.layer === "rest" ? undefined : p.layer}
+              key={`shadow${i}`}
+              data-slot="paper-shadow"
               aria-hidden="true"
-              className={`ll-face ${look.className}`}
-              style={
-                {
-                  ...at(w / 2 + pad, h / 2 + pad, w + 2 * pad, h + 2 * pad),
-                  ...look.vars,
-                  "--ll-face-path": faceClip(p.spec, pad, pad),
-                } as React.CSSProperties
-              }
+              className="ll-face-shadow"
+              style={{
+                ...at(w / 2 - l, h / 2 - t, w - l - r, h - t - b),
+                boxShadow: farShadow(cast!.kind, !!cast!.radius),
+                ...(cast!.radius ? { borderRadius: cast!.radius.map((v) => `${v}px`).join(" ") } : {}),
+              }}
             />
           )
-        }
-        const groups = p.groups.some(([layer]) => layer === "rest") ? p.groups : ([["rest", ""], ...p.groups] as typeof p.groups)
-        return (
-          <svg
-            key={`svg${i}`}
-            data-ink={kind}
-            data-still={still ? "" : undefined}
-            aria-hidden="true"
-            focusable="false"
-            className="pointer-events-none absolute"
-            viewBox={inkViewBox(frame)}
-            preserveAspectRatio="none"
-            style={{ position: "absolute", pointerEvents: "none", ...at(w / 2 + pad, h / 2 + pad, w + 2 * pad, h + 2 * pad), overflow: "visible", zIndex: -1 }}
-          >
-            {groups.map(([layer, markup]) => (
-              <g key={layer} data-layer={layer} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: markup }} />
-            ))}
-          </svg>
-        )
-      })}
-    </>
-  )
-}
+        })}
+        {pieces.map((p, i) => {
+          if (p.type === "face") {
+            const look = faceLook(p.spec.stock, p.spec.seed, p.spec.veil !== false)
+            return (
+              <span
+                key={`face${i}`}
+                data-slot="paper-face"
+                data-layer={p.layer === "rest" ? undefined : p.layer}
+                aria-hidden="true"
+                className={`ll-face ${look.className}`}
+                style={
+                  {
+                    ...at(w / 2 + pad, h / 2 + pad, w + 2 * pad, h + 2 * pad),
+                    ...look.vars,
+                    "--ll-face-path": faceClip(p.spec, pad, pad),
+                  } as React.CSSProperties
+                }
+              />
+            )
+          }
+          const groups = p.groups.some(([layer]) => layer === "rest") ? p.groups : ([["rest", ""], ...p.groups] as typeof p.groups)
+          const hasRest = groups.some(([layer]) => layer === "rest")
+          const hasHover = groups.some(([layer]) => layer === "hover")
+          const hasFocus = groups.some(([layer]) => layer === "focus")
+          return (
+            <svg
+              key={`svg${i}`}
+              data-ink={kind}
+              data-still={still ? "" : undefined}
+              data-has-rest={hasRest ? "" : undefined}
+              data-has-hover={hasHover ? "" : undefined}
+              data-has-focus={hasFocus ? "" : undefined}
+              aria-hidden="true"
+              focusable="false"
+              className="pointer-events-none absolute"
+              viewBox={inkViewBox(frame)}
+              preserveAspectRatio="none"
+              style={{ position: "absolute", pointerEvents: "none", ...at(w / 2 + pad, h / 2 + pad, w + 2 * pad, h + 2 * pad), overflow: "visible", contain: "layout style", zIndex: -1 }}
+            >
+              {groups.map(([layer, markup]) => (
+                <g key={layer} data-layer={layer} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: markup }} />
+              ))}
+            </svg>
+          )
+        })}
+      </>
+    )
+  },
+  (prev, next) =>
+    prev.kind === next.kind &&
+    prev.still === next.still &&
+    prev.frame.key === next.frame.key &&
+    prev.frame.layers.length === next.frame.layers.length,
+)
 
 export function useInkFaces<P>(o: UseInkOptions<P>) {
   const { hostRef, hostProps, frame, box, seed, still } = useInkCore(o)

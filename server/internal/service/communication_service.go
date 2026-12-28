@@ -217,6 +217,12 @@ func (s *CommunicationService) UpdateNotificationPreferences(
 // ==================== Announcements ====================
 
 func (s *CommunicationService) ListAnnouncements(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.AnnouncementItem, error) {
+	if user != nil && user.IsSandbox {
+		if strings.TrimSpace(user.SchoolID) != auth.SandboxSchoolID {
+			return nil, apierror.Forbidden("SANDBOX_TENANT_FORBIDDEN", "Sandbox session cannot access non-sandbox school resources")
+		}
+		return []repository.AnnouncementItem{}, nil
+	}
 	if classID != "" {
 		ok, err := s.classRepo.CanReadClass(ctx, user, classID)
 		if err != nil {
@@ -237,6 +243,7 @@ type CreateAnnouncementInput struct {
 	BodyEn         string  `json:"bodyEn"`
 	Audience       string  `json:"audience"`
 	Priority       string  `json:"priority"`
+	AllowComments  *bool   `json:"allowComments"`
 	AttachmentKey  *string `json:"attachmentKey"`
 	AttachmentName *string `json:"attachmentName"`
 	AttachmentMime *string `json:"attachmentMime"`
@@ -293,9 +300,13 @@ func (s *CommunicationService) CreateAnnouncement(ctx context.Context, user *aut
 		attachKey = &validated
 	}
 
+	allowComments := true
+	if in.AllowComments != nil {
+		allowComments = *in.AllowComments
+	}
 	created, err := s.repo.CreateAnnouncement(
 		ctx, user, classID, titleZh, titleEn, bodyZh, bodyEn, audience, priority,
-		attachKey, in.AttachmentName, in.AttachmentMime,
+		allowComments, attachKey, in.AttachmentName, in.AttachmentMime,
 	)
 	if err != nil {
 		return repository.AnnouncementItem{}, err
@@ -456,6 +467,7 @@ type UpdateAnnouncementInput struct {
 	BodyEn         *string `json:"bodyEn"`
 	Audience       *string `json:"audience"`
 	Priority       *string `json:"priority"`
+	AllowComments  *bool   `json:"allowComments"`
 	AttachmentKey  *string `json:"attachmentKey"`
 	AttachmentName *string `json:"attachmentName"`
 	AttachmentMime *string `json:"attachmentMime"`
@@ -519,7 +531,12 @@ func (s *CommunicationService) UpdateAnnouncement(ctx context.Context, user *aut
 		attachMime = in.AttachmentMime
 	}
 
-	return s.repo.UpdateAnnouncement(ctx, annID, titleZh, titleEn, bodyZh, bodyEn, audience, priority, attachKey, attachName, attachMime)
+	allowComments := rec.AllowComments
+	if in.AllowComments != nil {
+		allowComments = *in.AllowComments
+	}
+
+	return s.repo.UpdateAnnouncement(ctx, annID, titleZh, titleEn, bodyZh, bodyEn, audience, priority, allowComments, attachKey, attachName, attachMime)
 }
 
 func (s *CommunicationService) SetAnnouncementPinned(ctx context.Context, user *auth.AuthUser, annID string, isPinned *bool) (map[string]any, error) {
@@ -833,9 +850,14 @@ func (s *CommunicationService) SendParentThreadMessage(
 
 	notifBody := body
 	notifBodyEn := body
-	if notifBody == "" && in.AttachmentName != nil {
-		notifBody = "[附件] " + *in.AttachmentName
-		notifBodyEn = "[Attachment] " + *in.AttachmentName
+	if notifBody == "" {
+		if in.AttachmentMime != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*in.AttachmentMime)), "audio/") {
+			notifBody = "[语音消息]"
+			notifBodyEn = "[Voice message]"
+		} else if in.AttachmentName != nil {
+			notifBody = "[附件] " + *in.AttachmentName
+			notifBodyEn = "[Attachment] " + *in.AttachmentName
+		}
 	}
 	senderNameEn := parent.DisplayNameEn
 	if strings.TrimSpace(senderNameEn) == "" {
@@ -921,9 +943,14 @@ func (s *CommunicationService) SendTeacherThreadMessage(
 
 	notifBody := body
 	notifBodyEn := body
-	if notifBody == "" && in.AttachmentName != nil {
-		notifBody = "[附件] " + *in.AttachmentName
-		notifBodyEn = "[Attachment] " + *in.AttachmentName
+	if notifBody == "" {
+		if in.AttachmentMime != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*in.AttachmentMime)), "audio/") {
+			notifBody = "[语音消息]"
+			notifBodyEn = "[Voice message]"
+		} else if in.AttachmentName != nil {
+			notifBody = "[附件] " + *in.AttachmentName
+			notifBodyEn = "[Attachment] " + *in.AttachmentName
+		}
 	}
 	teacherNameEn := teacher.DisplayNameEn
 	if strings.TrimSpace(teacherNameEn) == "" {
@@ -2019,7 +2046,9 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 				        COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]'),
 				        gc.class_name, gc.class_name_en,
 				        sc.name_zh, sc.name_en,
-				        s.status, s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
+				        s.status, s.score, s.feedback,
+				        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
+				        s.ai_suggested_score, s.ai_feedback_json,
 				        s.submitted_at, s.graded_at, COALESCE(s.grade_release_status, 'released'), COALESCE(s.is_late, FALSE)
 				 FROM assignments a
 				 JOIN grades_classes gc ON gc.id = a.class_id
@@ -2038,8 +2067,9 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						id, cid, courseID, tzh, ten, atype, status, latePolicy, targetIDsJSON, cname, cnameEn string
 						dueAt                                                                                 time.Time
 						maxScore, lateWindowMinutes, lateDeductPercent                                        int
-						cnzh, cnen, subStatus, feedback, aiFBJSON                                             *string
-						score, aiSuggested                                                                    *float64
+						cnzh, cnen, subStatus, feedback, voiceKey, voiceMime, aiFBJSON *string
+						voiceDuration                                                  *int
+						score, aiSuggested                                             *float64
 						subAt, gradAt                                                                         *time.Time
 						gradeReleaseStatus                                                                    *string
 						isLateFlag                                                                            bool
@@ -2048,7 +2078,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						&id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
 						&latePolicy, &lateWindowMinutes, &lateDeductPercent, &targetIDsJSON,
 						&cname, &cnameEn, &cnzh, &cnen,
-						&subStatus, &score, &feedback, &aiSuggested, &aiFBJSON, &subAt, &gradAt,
+						&subStatus, &score, &feedback, &voiceKey, &voiceMime, &voiceDuration, &aiSuggested, &aiFBJSON, &subAt, &gradAt,
 						&gradeReleaseStatus, &isLateFlag,
 					) == nil {
 						rawSt := "pending"
@@ -2059,6 +2089,9 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 						if gradePendingRelease {
 							score = nil
 							feedback = nil
+							voiceKey = nil
+							voiceMime = nil
+							voiceDuration = nil
 							aiSuggested = nil
 							aiFBJSON = nil
 							gradAt = nil
@@ -2099,11 +2132,12 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 							"dueAt": repository.FormatISO(dueAt), "maxScore": maxScore, "status": status,
 							"latePolicy": policyMeta.LatePolicy, "lateWindowMinutes": policyMeta.LateWindowMinutes,
 							"lateDeductPercent": policyMeta.LateDeductPercent, "lateCutoffAt": policyMeta.LateCutoffAt,
-							"isTargeted": policyMeta.IsTargeted,
+							"isTargeted":       policyMeta.IsTargeted,
 							"submissionStatus": st, "score": score, "feedback": feedback,
+							"voiceFeedbackKey": voiceKey, "voiceFeedbackMime": voiceMime, "voiceFeedbackDurationSec": voiceDuration,
 							"gradeReleaseStatus": NormalizeGradeReleaseStatus(derefStr(gradeReleaseStatus)),
 							"gradePendingRelease": gradePendingRelease,
-							"aiSuggestedScore": aiSuggested, "aiFeedback": aiFB,
+							"aiSuggestedScore":    aiSuggested, "aiFeedback": aiFB,
 							"submittedAt": repository.FormatISOPtr(subAt), "gradedAt": repository.FormatISOPtr(gradAt),
 						})
 					}
@@ -3074,7 +3108,7 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 			})
 			maxTodos := min(len(localTodos), 40)
 			finalTodos := make([]map[string]any, 0, maxTodos)
-			for i := 0; i < maxTodos; i++ {
+			for i := range maxTodos {
 				finalTodos = append(finalTodos, localTodos[i].item)
 			}
 

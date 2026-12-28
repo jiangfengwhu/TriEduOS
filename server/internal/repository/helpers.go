@@ -37,6 +37,10 @@ func RequirePool(pool *pgxpool.Pool) error {
 	return nil
 }
 
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
 type txBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
@@ -129,7 +133,11 @@ func ComputeNormalizedScorePercent(score float64, maxScore int) *float64 {
 }
 
 // applyGradeThresholdAlert 根据用户的成绩预警阈值升级通知级别并在中英文标题中标注低分预警前缀。
+// 家长角色坚持低焦虑伴学原则：禁用低分预警前缀与 warning 升级，保持温和 info 级别。
 func applyGradeThresholdAlert(item NotificationInput, pref userNotifPrefRow) NotificationInput {
+	if strings.EqualFold(strings.TrimSpace(item.Role), "parent") {
+		return item
+	}
 	if item.Category != "grade" || pref.gradeThreshold <= 0 || item.NormalizedScore == nil {
 		return item
 	}

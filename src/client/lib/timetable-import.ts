@@ -1,6 +1,5 @@
 import type { DayOfWeek, SchoolClassSummary } from "../../shared/types";
 import {
-  decodeTextBufferAuto,
   isLegacyXlsFile,
   parseCsvMatrix,
   parseWorkbookFromXlsxBuffer,
@@ -19,6 +18,15 @@ export interface ParsedTimetableSlotInput {
   subject: string;
   room: string;
   note: string;
+  /** True when the period start/end time was extrapolated beyond the default 10-period schedule. */
+  timeInferred?: boolean;
+}
+
+export interface InferredTimetablePeriod {
+  row: number;
+  periodLabel: string;
+  startTime: string;
+  endTime: string;
 }
 
 export interface TimetableImportError {
@@ -40,6 +48,10 @@ export interface ParsedTimetableResult {
   slots: ParsedTimetableSlotInput[];
   errors: TimetableImportError[];
   replaceClassIds: string[];
+  /** Deduplicated subjects parsed from valid slots, preserving order of appearance. */
+  subjects: string[];
+  /** Matrix periods whose start/end times were automatically extrapolated beyond period 10. */
+  inferredPeriods: InferredTimetablePeriod[];
   encoding?: "utf-8" | "gb18030";
 }
 
@@ -119,6 +131,21 @@ export function parseWeekdayStrict(raw: string): DayOfWeek | null {
   const cleaned = raw.trim().replace(/\s+/g, "").toLowerCase();
   if (!cleaned) return null;
   return WEEKDAY_MAP[cleaned] ?? null;
+}
+
+const EXTRAPOLATED_BREAK_MINUTES = 10;
+const EXTRAPOLATED_LESSON_MINUTES = 45;
+const MAX_MINUTES_OF_DAY = 23 * 60 + 59;
+
+function parseHHMMToMinutes(hhmm: string): number {
+  const [hStr, mStr] = hhmm.split(":");
+  return Number(hStr) * 60 + Number(mStr);
+}
+
+function formatMinutesToHHMM(totalMinutes: number): string {
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
 }
 
 function normalizeTimeHHMM(raw: string): string | null {
@@ -216,6 +243,8 @@ export interface ParseTimetableOptions {
   classes: SchoolClassSummary[];
   targetClassId?: string;
   encoding?: "utf-8" | "gb18030";
+  /** Optional subject -> teacherUserId overrides applied during matrix timetable import. */
+  subjectTeacherMap?: Record<string, string>;
 }
 
 export function parseTimetableSheet(
@@ -236,6 +265,8 @@ export function parseTimetableSheet(
         },
       ],
       replaceClassIds: [],
+      subjects: [],
+      inferredPeriods: [],
       encoding: options.encoding,
     };
   }
@@ -258,6 +289,7 @@ function parseMatrixTimetable(
 ): ParsedTimetableResult {
   const errors: TimetableImportError[] = [];
   const slots: ParsedTimetableSlotInput[] = [];
+  const inferredPeriods: InferredTimetablePeriod[] = [];
 
   for (const bad of header.invalidHeaderDays) {
     errors.push({
@@ -269,8 +301,10 @@ function parseMatrixTimetable(
     });
   }
 
-  const targetClass =
-    options.classes.find((c) => c.id === options.targetClassId) ?? options.classes[0] ?? null;
+  const normalizedTargetClassId = options.targetClassId?.trim() ?? "";
+  const targetClass = normalizedTargetClassId
+    ? options.classes.find((c) => c.id === normalizedTargetClassId) ?? null
+    : null;
   if (!targetClass) {
     errors.push({
       row: header.headerRowIdx + 1,
@@ -283,12 +317,15 @@ function parseMatrixTimetable(
       slots: [],
       errors,
       replaceClassIds: [],
+      subjects: [],
+      inferredPeriods: [],
       encoding: options.encoding,
     };
   }
 
   const dayColIndices = new Set(header.dayCols.map((d) => d.colIdx));
   let periodSeq = 0;
+  let lastValidEndMinutes: number | null = null;
 
   for (let r = header.headerRowIdx + 1; r < rows.length; r++) {
     const row = rows[r];
@@ -307,15 +344,18 @@ function parseMatrixTimetable(
     const hasAnyCourse = header.dayCols.some(({ colIdx }) => Boolean(parseMatrixCell(row[colIdx] ?? "")));
     if (!hasAnyCourse) continue;
 
-    const fallbackPeriod = DEFAULT_PERIOD_TIMES[periodSeq] ?? {
-      label: `第${periodSeq + 1}节`,
-      startTime: "08:00",
-      endTime: "08:45",
-    };
+    const currentPeriodIdx = periodSeq;
     periodSeq += 1;
 
-    let startTime = fallbackPeriod.startTime;
-    let endTime = fallbackPeriod.endTime;
+    const defaultPeriod = DEFAULT_PERIOD_TIMES[currentPeriodIdx] ?? null;
+    const defaultLabel = defaultPeriod?.label ?? `第${currentPeriodIdx + 1}节`;
+    const periodLabel =
+      leadCells[0]?.replace(TIME_RANGE_RE, "").trim() || defaultLabel;
+
+    let startTime = "";
+    let endTime = "";
+    let timeInferred = false;
+
     const rangeMatch = TIME_RANGE_RE.exec(leadJoined);
     if (rangeMatch) {
       startTime = `${rangeMatch[1].padStart(2, "0")}:${rangeMatch[2]}`;
@@ -329,17 +369,44 @@ function parseMatrixTimetable(
         });
         continue;
       }
+    } else if (defaultPeriod) {
+      startTime = defaultPeriod.startTime;
+      endTime = defaultPeriod.endTime;
+    } else {
+      const baseEndMinutes =
+        lastValidEndMinutes ??
+        parseHHMMToMinutes(DEFAULT_PERIOD_TIMES[DEFAULT_PERIOD_TIMES.length - 1].endTime);
+      const nextStartMinutes = baseEndMinutes + EXTRAPOLATED_BREAK_MINUTES;
+      const nextEndMinutes = nextStartMinutes + EXTRAPOLATED_LESSON_MINUTES;
+      if (nextStartMinutes > MAX_MINUTES_OF_DAY || nextEndMinutes > MAX_MINUTES_OF_DAY) {
+        errors.push({
+          row: r + 1,
+          rawValue: leadJoined || periodLabel,
+          code: "INVALID_TIME_RANGE",
+          message: `第 ${r + 1} 行（${periodLabel}）自动推算时间超出当日 23:59，请显式填写起止时间`,
+        });
+        continue;
+      }
+      startTime = formatMinutesToHHMM(nextStartMinutes);
+      endTime = formatMinutesToHHMM(nextEndMinutes);
+      timeInferred = true;
+      inferredPeriods.push({
+        row: r + 1,
+        periodLabel,
+        startTime,
+        endTime,
+      });
     }
 
-    const periodLabel =
-      leadCells[0]?.replace(TIME_RANGE_RE, "").trim() || fallbackPeriod.label;
+    lastValidEndMinutes = parseHHMMToMinutes(endTime);
 
     for (const { colIdx, day } of header.dayCols) {
       const parsedCell = parseMatrixCell(row[colIdx] ?? "");
       if (!parsedCell) continue;
+      const mappedTeacherId = options.subjectTeacherMap?.[parsedCell.subject]?.trim();
       slots.push({
         classId: targetClass.id,
-        teacherUserId: targetClass.homeroomTeacherId ?? "",
+        teacherUserId: mappedTeacherId || targetClass.homeroomTeacherId || "",
         dayOfWeek: day,
         periodLabel,
         startTime,
@@ -347,6 +414,7 @@ function parseMatrixTimetable(
         subject: parsedCell.subject,
         room: parsedCell.room,
         note: parsedCell.note,
+        ...(timeInferred ? { timeInferred: true } : {}),
       });
     }
   }
@@ -356,6 +424,8 @@ function parseMatrixTimetable(
     slots,
     errors,
     replaceClassIds: slots.length > 0 ? [targetClass.id] : [],
+    subjects: Array.from(new Set(slots.map((s) => s.subject))),
+    inferredPeriods,
     encoding: options.encoding,
   };
 }
@@ -494,6 +564,8 @@ function parseLongTableTimetable(
     slots,
     errors,
     replaceClassIds: Array.from(new Set(slots.map((s) => s.classId))),
+    subjects: Array.from(new Set(slots.map((s) => s.subject))),
+    inferredPeriods: [],
     encoding: options.encoding,
   };
 }
@@ -504,15 +576,6 @@ export function parseTimetableCsvText(
 ): ParsedTimetableResult {
   const matrix = parseCsvMatrix(rawText);
   return parseTimetableSheet(matrix, options);
-}
-
-export function parseTimetableCsvBuffer(
-  buffer: Uint8Array,
-  options: ParseTimetableOptions,
-): ParsedTimetableResult {
-  const { text, encoding } = decodeTextBufferAuto(buffer);
-  const matrix = parseCsvMatrix(text);
-  return parseTimetableSheet(matrix, { ...options, encoding });
 }
 
 export function parseTimetableXlsxWorkbook(buffer: Uint8Array): ParsedWorkbook {

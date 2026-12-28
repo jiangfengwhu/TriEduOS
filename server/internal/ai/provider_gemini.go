@@ -154,17 +154,20 @@ func serializeGeminiContents(messages []Message) []map[string]any {
 		if m.Role == "assistant" {
 			role = "model"
 		}
-		parts := make([]any, 0, 2)
+		imgURLs := m.EffectiveImageDataURLs()
+		parts := make([]any, 0, len(imgURLs)+1)
 		if m.Content != "" {
 			parts = append(parts, map[string]any{"text": m.Content})
 		}
-		if mimeType, b64Data, ok := ParseImageDataURL(m.ImageDataURL); ok {
-			parts = append(parts, map[string]any{
-				"inlineData": map[string]any{
-					"mimeType": mimeType,
-					"data":     b64Data,
-				},
-			})
+		for _, imgURL := range imgURLs {
+			if mimeType, b64Data, ok := ParseImageDataURL(imgURL); ok {
+				parts = append(parts, map[string]any{
+					"inlineData": map[string]any{
+						"mimeType": mimeType,
+						"data":     b64Data,
+					},
+				})
+			}
 		}
 		if len(parts) == 0 {
 			parts = append(parts, map[string]any{"text": ""})
@@ -318,13 +321,23 @@ func stripGeminiStructuredOutputConfig(body map[string]any) bool {
 	return true
 }
 
+func normalizeGeminiModelPathSegment(model string) string {
+	trimmed := strings.TrimLeft(strings.TrimSpace(model), "/")
+	const prefix = "models/"
+	if len(trimmed) >= len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
+		trimmed = strings.TrimSpace(trimmed[len(prefix):])
+	}
+	return trimmed
+}
+
 func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (InvocationResult, error) {
 	apiKey, model, baseURL, err := p.resolveParams(req)
 	if err != nil {
 		return InvocationResult{}, err
 	}
 
-	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", baseURL, url.PathEscape(model), url.QueryEscape(apiKey))
+	modelPathSegment := normalizeGeminiModelPathSegment(model)
+	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", baseURL, url.PathEscape(modelPathSegment), url.QueryEscape(apiKey))
 	body := p.buildRequestBody(req)
 	reqCfg := aiHTTPRequest{
 		Client:       p.client,
@@ -395,7 +408,8 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 		return InvocationResult{}, err
 	}
 
-	endpoint := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse&key=%s", baseURL, url.PathEscape(model), url.QueryEscape(apiKey))
+	modelPathSegment := normalizeGeminiModelPathSegment(model)
+	endpoint := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse&key=%s", baseURL, url.PathEscape(modelPathSegment), url.QueryEscape(apiKey))
 	body := p.buildRequestBody(req)
 	reqCfg := aiHTTPRequest{
 		Client:       p.client,
@@ -501,10 +515,10 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 		partialReply := strings.TrimSpace(sb.String())
 		if partialReply != "" || pt > 0 || ct > 0 || tt > 0 || cachedTokens > 0 || reasoningTokens > 0 || ttftMs > 0 || len(toolCalls) > 0 {
 			effectiveTT := tt
-			if ct <= 0 && partialReply != "" {
+			if ct <= 0 && (partialReply != "" || len(toolCalls) > 0) {
 				effectiveTT = 0
 			}
-			partial := buildInvocationResult(partialReply, model, req.Messages, pt, ct, effectiveTT, nil, "")
+			partial := buildInvocationResult(partialReply, model, req.Messages, pt, ct, effectiveTT, toolCalls, "")
 			partial.TTFTMs = ttftMs
 			partial.UpstreamTTFTMs = upstreamTTFTMs
 			partial.ClientTTFTMs = clientTTFTMs

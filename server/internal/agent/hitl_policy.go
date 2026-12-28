@@ -42,6 +42,10 @@ var toolEditableFieldWhitelist = map[string][]string{
 	"create_timetable_date_override":  {"overrideDate", "overrideType", "startTime", "endTime", "subject", "room", "reason"},
 	"award_class_behavior":            {"studentUserIds", "labelZh", "category", "delta", "comment", "notifyParents"},
 	"send_batch_parent_messages":      {"subjectTemplate", "bodyTemplate"},
+	"release_assignment_grades":       {"releaseNote"},
+	"set_submission_grade_release":    {"release"},
+	"upsert_gradebook_cell_exempt":    {"excused", "gradeNote", "notify"},
+	"restore_recycle_bin_item":        {"entityType", "restoreNote"},
 }
 
 var fieldLabels = map[string]string{
@@ -115,6 +119,13 @@ var fieldLabels = map[string]string{
 	"notifyParents":         "通知家长",
 	"subjectTemplate":       "群发主题模板",
 	"bodyTemplate":          "群发正文模板",
+	"releaseNote":           "放分说明备注",
+	"release":               "是否公开成绩",
+	"excused":               "标记为免评/豁免（EX）",
+	"gradeNote":             "免评原因备注",
+	"notify":                "是否通知学生",
+	"entityType":            "教学资产类型",
+	"restoreNote":           "恢复说明备注",
 }
 
 type fieldUIMetadata struct {
@@ -383,6 +394,30 @@ var fieldUIMetaMap = map[string]fieldUIMetadata{
 		LabelEn: "Body Template", Widget: "textarea", Group: "content",
 		Placeholder: "支持 {{parentName}}、{{studentName}}、{{className}}", PlaceholderEn: "Supports {{parentName}}, {{studentName}}, {{className}}",
 	},
+	"releaseNote": {
+		LabelEn: "Release Note", Widget: "textarea", Group: "details",
+		Placeholder: "可选，填写本次放分的说明备注", PlaceholderEn: "Optional note for grade release",
+	},
+	"release": {
+		LabelEn: "Release Grade to Student & Parent", Widget: "boolean", Group: "basic",
+	},
+	"excused": {
+		LabelEn: "Mark as Excused (EX)", Widget: "boolean", Group: "basic",
+	},
+	"gradeNote": {
+		LabelEn: "Exemption Note", Widget: "textarea", Group: "details",
+		Placeholder: "可选，填写免评/豁免原因（如病假、公假）", PlaceholderEn: "Optional note for exemption",
+	},
+	"notify": {
+		LabelEn: "Notify Student", Widget: "boolean", Group: "recipients",
+	},
+	"entityType": {
+		LabelEn: "Asset Type", Widget: "segmented", Group: "basic",
+	},
+	"restoreNote": {
+		LabelEn: "Restore Note", Widget: "textarea", Group: "details",
+		Placeholder: "可选，填写恢复教学资产的原因说明", PlaceholderEn: "Optional note for restoring asset",
+	},
 }
 
 var fieldEnumLabelsMap = map[string]map[string]LocalizedOptionLabel{
@@ -448,6 +483,12 @@ var fieldEnumLabelsMap = map[string]map[string]LocalizedOptionLabel{
 		"block":  {Zh: "截止后禁止", En: "Block Late"},
 		"window": {Zh: "宽限窗口内补交", En: "Grace Window"},
 		"deduct": {Zh: "逾期扣分", En: "Late Deduction"},
+	},
+	"entityType": {
+		"assignment":        {Zh: "作业", En: "Assignment"},
+		"lesson_plan":       {Zh: "教案", En: "Lesson Plan"},
+		"announcement":      {Zh: "公告", En: "Announcement"},
+		"textbook_document": {Zh: "教材/课件", En: "Courseware"},
 	},
 }
 
@@ -525,6 +566,10 @@ var toolWorkspaceRefreshDomains = map[string][]string{
 	"create_teacher_comment_template": {"comment_templates"},
 	"update_class_gradebook_weights":  {"gradebook"},
 	"award_class_behavior":            {"behavior"},
+	"release_assignment_grades":       {"assignments", "gradebook"},
+	"set_submission_grade_release":    {"assignments", "gradebook"},
+	"upsert_gradebook_cell_exempt":    {"gradebook", "assignments"},
+	"restore_recycle_bin_item":        {"assignments", "lesson_plans", "announcements", "recycle_bin"},
 }
 
 // BuildWorkspaceRefreshDomains returns a copy of the workspace refresh domains
@@ -791,6 +836,27 @@ func BuildImpactSummary(tool *ToolDefinition, args map[string]any, effectiveRisk
 			return fmt.Sprintf("%s将向班级 %s 的 %d 位家长批量发送个性化私信（受确认令牌幂等键保护），确认前不会投递。", riskTag, cid, count)
 		}
 		return fmt.Sprintf("%s将向班级 %s 的目标家长群体批量发送个性化私信（受确认令牌幂等键保护），确认前不会投递。", riskTag, cid)
+	case "release_assignment_grades":
+		aid := fallbackText(strArg(args, "assignmentId"), "指定作业")
+		return fmt.Sprintf("%s将对作业 %s 下全部已批改但未公开的成绩执行统一放分，并向学生与家长推送成绩通知，确认前不会公开。", riskTag, aid)
+	case "set_submission_grade_release":
+		subID := fallbackText(strArg(args, "submissionId"), "指定提交")
+		if boolArg(args, "release", true) {
+			return fmt.Sprintf("%s将单独公开作业提交 %s 的批改成绩并通知学生与家长，确认前不会修改放分状态。", riskTag, subID)
+		}
+		return fmt.Sprintf("%s将重新隐藏作业提交 %s 的批改成绩（恢复为草稿态），确认前不会修改放分状态。", riskTag, subID)
+	case "upsert_gradebook_cell_exempt":
+		cid := fallbackText(strArg(args, "classId"), "指定班级")
+		sid := fallbackText(strArg(args, "studentId"), "指定学生")
+		aid := fallbackText(strArg(args, "assignmentId"), "指定作业")
+		if boolArg(args, "excused", true) {
+			return fmt.Sprintf("%s将在班级 %s 成绩册中把学生 %s 的作业 %s 标记为免评/豁免（EX），确认前不会修改成绩册。", riskTag, cid, sid, aid)
+		}
+		return fmt.Sprintf("%s将在班级 %s 成绩册中取消学生 %s 作业 %s 的免评状态并恢复待评，确认前不会修改成绩册。", riskTag, cid, sid, aid)
+	case "restore_recycle_bin_item":
+		label := formatRecycleEntityTypeLabel(strArg(args, "entityType"))
+		id := fallbackText(strArg(args, "id"), "指定条目")
+		return fmt.Sprintf("%s将从教学资产回收站恢复%s记录（%s），使其重新在工作区可见，确认前不会写入数据库。", riskTag, label, id)
 	default:
 		return fmt.Sprintf("%s将执行工具 %s 并修改业务数据，请核对参数后确认执行。", riskTag, tool.Name)
 	}

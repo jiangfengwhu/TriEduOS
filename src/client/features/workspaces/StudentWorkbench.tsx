@@ -1,0 +1,590 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Bell, Heart, Lock, MessageSquare, Plus, Settings2 } from "lucide-react";
+import type {
+  NotificationItem,
+  StudentAssignmentDetail,
+  StudentEncouragementsResponse,
+  StudentHubResponse,
+  WorkspaceDashboardResponse,
+} from "@shared/types";
+import {
+  fetchNotificationsApi,
+  fetchStudentEncouragements,
+  fetchStudentHub,
+  markNotificationReadApi,
+  openAISettingsModal,
+} from "@/api";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import { StudentOverviewView } from "@/features/student/StudentOverviewView";
+import {
+  handleStudentAgentCardAction,
+  JoinClassDialog,
+  shouldRefreshOnStudentActionUpdate,
+  type StudentNotificationFocus,
+  type StudentTabId,
+  type TutorLaunchContext,
+} from "@/features/student/shared";
+
+const StudentAssignmentsView = lazy(() =>
+  import("@/features/student/StudentAssignmentsView").then((m) => ({
+    default: m.StudentAssignmentsView,
+  })),
+);
+const StudentMistakesView = lazy(() =>
+  import("@/features/student/StudentMistakesView").then((m) => ({
+    default: m.StudentMistakesView,
+  })),
+);
+const StudentScheduleNoticesView = lazy(() =>
+  import("@/features/student/StudentScheduleNoticesView").then((m) => ({
+    default: m.StudentScheduleNoticesView,
+  })),
+);
+const StudentTextbooksView = lazy(() =>
+  import("@/features/student/StudentTextbooksView").then((m) => ({
+    default: m.StudentTextbooksView,
+  })),
+);
+const StudentTutorView = lazy(() =>
+  import("@/features/student/StudentTutorView").then((m) => ({
+    default: m.StudentTutorView,
+  })),
+);
+
+const TAB_LABELS: Record<string, string> = {
+  overview: "学习书桌",
+  assignments: "活页作业",
+  mistakes: "错题与学情",
+  tutor: "苏格拉底助教",
+  textbooks: "教材阅读台",
+  schedule: "课表与公告",
+};
+
+function StudentViewFallback() {
+  return (
+    <Paper stock="paper" seed="student-tab-loading" className="w-full space-y-4 p-6">
+      <Skeleton className="h-6 w-40" />
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-2/3" />
+    </Paper>
+  );
+}
+
+export interface StudentNotificationRouteAction {
+  targetTab: "assignments" | "schedule";
+  assignmentId: string | null;
+  shouldFocusEncouragement: boolean;
+  badgeLabel: string;
+  actionLabel: string;
+}
+
+export function filterStudentStripNotifications(
+  notifications: NotificationItem[],
+): NotificationItem[] {
+  return notifications.filter((n) => {
+    if (n.isRead) return false;
+    if (n.category === "message") {
+      return n.targetView === "overview" || n.targetView === "schedule";
+    }
+    if (n.category === "assignment") {
+      return n.targetView === "assignments" || n.targetView === "schedule";
+    }
+    if (n.category === "announcement") {
+      return n.targetView === "schedule" || n.targetView === "overview";
+    }
+    return false;
+  });
+}
+
+export function resolveStudentNotificationAction(
+  notif: Pick<NotificationItem, "category" | "targetView" | "targetEntityId">,
+): StudentNotificationRouteAction {
+  if (
+    notif.targetView === "assignments" ||
+    (notif.category === "assignment" && notif.targetView !== "schedule")
+  ) {
+    return {
+      targetTab: "assignments",
+      assignmentId: notif.targetEntityId ?? null,
+      shouldFocusEncouragement: false,
+      badgeLabel: "作业回复提醒",
+      actionLabel: "查看作业详情",
+    };
+  }
+  if (notif.category === "assignment") {
+    return {
+      targetTab: "schedule",
+      assignmentId: null,
+      shouldFocusEncouragement: false,
+      badgeLabel: "班级答疑提醒",
+      actionLabel: "查看班级答疑",
+    };
+  }
+  if (notif.category === "announcement") {
+    return {
+      targetTab: "schedule",
+      assignmentId: null,
+      shouldFocusEncouragement: false,
+      badgeLabel: "公告回复提醒",
+      actionLabel: "查看公告与课表",
+    };
+  }
+  return {
+    targetTab: "schedule",
+    assignmentId: null,
+    shouldFocusEncouragement: true,
+    badgeLabel: "新鼓励提醒",
+    actionLabel: "定位查看鼓励",
+  };
+}
+
+export interface StudentWorkbenchProps {
+  workspace: WorkspaceDashboardResponse | null;
+  activeTab: string;
+  onSelectTab: (tab: string) => void;
+  onRefreshWorkspace?: () => void;
+  notificationFocus?: StudentNotificationFocus | null;
+  onClearNotificationFocus?: () => void;
+  notificationSyncNonce?: number;
+  onNotificationRead?: () => void;
+}
+
+function fallbackAssignmentsFromWorkspace(
+  workspace: WorkspaceDashboardResponse | null,
+): StudentAssignmentDetail[] {
+  const list = workspace?.assignments ?? [];
+  return list.map((asg) => ({
+    ...asg,
+    classId: asg.classId ?? workspace?.currentUser.classId ?? "",
+    className: workspace?.currentUser.className ?? "我的班级",
+    classNameEn: workspace?.currentUser.classNameEn ?? "My Class",
+    assignmentType: asg.assignmentType === "quiz" ? "quiz" : "homework",
+    questions: asg.questions ?? [],
+    rubric: asg.rubric ?? [],
+    submissionId: null,
+    submissionContent: "",
+    quizAnswers: [],
+    submissionAttachmentKey: null,
+    submissionStatus: "pending",
+    score: null,
+    feedback: null,
+    aiSuggestedScore: null,
+    aiFeedback: null,
+    submittedAt: null,
+    gradedAt: null,
+    isOverdue: false,
+  }));
+}
+
+export function StudentWorkbench({
+  workspace,
+  activeTab,
+  onSelectTab,
+  onRefreshWorkspace,
+  notificationFocus,
+  onClearNotificationFocus,
+  notificationSyncNonce = 0,
+  onNotificationRead,
+}: StudentWorkbenchProps) {
+  const [hub, setHub] = useState<StudentHubResponse | null>(null);
+  const [encouragements, setEncouragements] = useState<StudentEncouragementsResponse | null>(null);
+  const [unreadNotifications, setUnreadNotifications] = useState<NotificationItem[]>([]);
+  const [localNotificationFocus, setLocalNotificationFocus] =
+    useState<StudentNotificationFocus | null>(null);
+  const [pendingAssignmentId, setPendingAssignmentId] = useState<string | null>(null);
+  const [pendingMistakeMode, setPendingMistakeMode] = useState<
+    "catalog" | "review" | "knowledge" | undefined
+  >(undefined);
+  const [tutorLaunchCtx, setTutorLaunchCtx] = useState<TutorLaunchContext | null>(null);
+  const [activeTutorSessionId, setActiveTutorSessionId] = useState<string | null>(null);
+  const [examLocked, setExamLocked] = useState(false);
+  const [joinClassOpen, setJoinClassOpen] = useState(false);
+
+  // 兼容路由回退：历史状态传入 knowledge-graph 自动落入 mistakes 的「知识掌握」子页签
+  useEffect(() => {
+    if (activeTab === "knowledge-graph") {
+      setPendingMistakeMode("knowledge");
+      onSelectTab("mistakes");
+    }
+  }, [activeTab, onSelectTab]);
+
+  // 离开作业页时释放局部测验锁状态
+  useEffect(() => {
+    if (activeTab !== "assignments" && examLocked) {
+      setExamLocked(false);
+    }
+  }, [activeTab, examLocked]);
+
+  const loadStudentData = useCallback(async () => {
+    const [hubRes, encRes, notifRes] = await Promise.allSettled([
+      fetchStudentHub(),
+      fetchStudentEncouragements(),
+      fetchNotificationsApi({ unreadOnly: true, limit: 8 }),
+    ]);
+    if (hubRes.status === "fulfilled") {
+      setHub(hubRes.value);
+    }
+    if (encRes.status === "fulfilled") {
+      setEncouragements(encRes.value);
+    }
+    if (notifRes.status === "fulfilled") {
+      setUnreadNotifications(notifRes.value.notifications ?? []);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadStudentData();
+  }, [loadStudentData]);
+
+  // 顶栏统一通知抽屉执行单条已读或全部已读后，同步刷新局部未读提示条，避免展示过期未读项
+  useEffect(() => {
+    if (notificationSyncNonce <= 0) return;
+    let cancelled = false;
+    void fetchNotificationsApi({ unreadOnly: true, limit: 8 })
+      .then((res) => {
+        if (!cancelled) {
+          setUnreadNotifications(res.notifications ?? []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [notificationSyncNonce]);
+
+  const effectiveAssignments = useMemo(() => {
+    if (hub?.assignments && hub.assignments.length > 0) return hub.assignments;
+    return fallbackAssignmentsFromWorkspace(workspace);
+  }, [hub?.assignments, workspace]);
+
+  const effectiveAnnouncements = useMemo(() => {
+    if (hub?.announcements && hub.announcements.length > 0) return hub.announcements;
+    return workspace?.announcements ?? [];
+  }, [hub?.announcements, workspace?.announcements]);
+
+  const normalizedTab = activeTab === "knowledge-graph" ? "mistakes" : activeTab;
+  const activeTabLabel = TAB_LABELS[normalizedTab] ?? "学习书桌";
+
+  const handleNavigateTab = useCallback(
+    (tab: StudentTabId) => {
+      if (tab === "knowledge-graph") {
+        setPendingMistakeMode("knowledge");
+        onSelectTab("mistakes");
+        return;
+      }
+      onSelectTab(tab);
+    },
+    [onSelectTab],
+  );
+
+  const handleOpenAssignment = useCallback(
+    (assignmentId: string) => {
+      setPendingAssignmentId(assignmentId);
+      onSelectTab("assignments");
+    },
+    [onSelectTab],
+  );
+
+  const handleOpenMistakeReview = useCallback(() => {
+    setPendingMistakeMode("review");
+    onSelectTab("mistakes");
+  }, [onSelectTab]);
+
+  const handleOpenKnowledgeMastery = useCallback(() => {
+    setPendingMistakeMode("knowledge");
+    onSelectTab("mistakes");
+  }, [onSelectTab]);
+
+  const handleLaunchTutor = useCallback(
+    (ctx?: TutorLaunchContext) => {
+      if (examLocked) return;
+      if (ctx) {
+        setTutorLaunchCtx({
+          ...ctx,
+          sourceTab: ctx.sourceTab ?? normalizedTab,
+          sourceLabel: ctx.sourceLabel ?? activeTabLabel,
+        });
+      }
+      onSelectTab("tutor");
+    },
+    [activeTabLabel, examLocked, normalizedTab, onSelectTab],
+  );
+
+  const handleRefreshAll = useCallback(() => {
+    void loadStudentData();
+    onRefreshWorkspace?.();
+  }, [loadStudentData, onRefreshWorkspace]);
+
+  const actionableNotifications = useMemo(
+    () => filterStudentStripNotifications(unreadNotifications),
+    [unreadNotifications],
+  );
+  const topNotification = actionableNotifications[0] ?? null;
+  const topNotificationAction = useMemo(
+    () => (topNotification ? resolveStudentNotificationAction(topNotification) : null),
+    [topNotification],
+  );
+
+  const effectiveNotificationFocus = localNotificationFocus ?? notificationFocus ?? null;
+
+  // 点击作业类通知（如教师回复私密评论/公开答疑）时自动定位打开对应作业详情与评论区
+  useEffect(() => {
+    if (
+      effectiveNotificationFocus?.category === "assignment" &&
+      effectiveNotificationFocus.targetEntityId
+    ) {
+      setPendingAssignmentId(effectiveNotificationFocus.targetEntityId);
+      if (normalizedTab !== "assignments") {
+        onSelectTab("assignments");
+      }
+      setLocalNotificationFocus(null);
+      onClearNotificationFocus?.();
+    }
+  }, [effectiveNotificationFocus, normalizedTab, onClearNotificationFocus, onSelectTab]);
+
+  const handleOpenEncouragementNotification = useCallback(
+    (notif: NotificationItem) => {
+      setUnreadNotifications((prev) => prev.filter((item) => item.id !== notif.id));
+      onNotificationRead?.();
+      void markNotificationReadApi(notif.id).catch(() => {});
+      const route = resolveStudentNotificationAction(notif);
+      if (route.targetTab === "assignments") {
+        if (route.assignmentId) {
+          setPendingAssignmentId(route.assignmentId);
+        }
+        setLocalNotificationFocus(null);
+        onSelectTab("assignments");
+        return;
+      }
+      if (route.shouldFocusEncouragement) {
+        void fetchStudentEncouragements()
+          .then((res) => setEncouragements(res))
+          .catch(() => {});
+        setLocalNotificationFocus({
+          targetEntityId: notif.targetEntityId ?? null,
+          category: notif.category,
+          nonce: Date.now(),
+        });
+      } else {
+        setLocalNotificationFocus(null);
+      }
+      onSelectTab(route.targetTab);
+    },
+    [onNotificationRead, onSelectTab],
+  );
+
+  const handleClearFocus = useCallback(() => {
+    setLocalNotificationFocus(null);
+    onClearNotificationFocus?.();
+  }, [onClearNotificationFocus]);
+
+  const currentUserId = workspace?.currentUser?.id ?? null;
+  const currentStudentName = workspace?.currentUser?.displayName ?? null;
+  const currentClassId = workspace?.currentUser?.classId ?? null;
+  const currentClassName = workspace?.currentUser?.className ?? undefined;
+  const className =
+    hub?.enrolledClasses?.[0]?.className ?? workspace?.currentUser.className ?? "我的学习班级";
+
+  const studentAssistantContext = useMemo(
+    () => ({
+      studentId: currentUserId,
+      studentName: currentStudentName,
+      classId: currentClassId,
+      classNameLabel: currentClassName,
+      entities: effectiveAssignments.slice(0, 2).map((a) => ({
+        type: "assignment" as const,
+        id: a.id,
+        label: a.titleZh,
+        sublabel: a.className,
+      })),
+      contextSummary: `${currentClassName ?? "我的班级"} · 当前共 ${effectiveAssignments.length} 份作业`,
+      onCardAction: (
+        card: Parameters<typeof handleStudentAgentCardAction>[0],
+        action: Parameters<typeof handleStudentAgentCardAction>[1],
+      ) => handleStudentAgentCardAction(card, action, handleNavigateTab, handleOpenAssignment),
+      onActionUpdated: (action: Parameters<typeof shouldRefreshOnStudentActionUpdate>[0]) => {
+        if (shouldRefreshOnStudentActionUpdate(action)) {
+          handleRefreshAll();
+        }
+      },
+    }),
+    [
+      currentClassId,
+      currentClassName,
+      currentStudentName,
+      currentUserId,
+      effectiveAssignments,
+      handleNavigateTab,
+      handleOpenAssignment,
+      handleRefreshAll,
+    ],
+  );
+  useRegisterAssistantContext(studentAssistantContext, "workbench");
+
+  return (
+    <div
+      className="flex w-full flex-col gap-5"
+      data-testid="student-workbench"
+      data-active-tab={normalizedTab}
+      data-student-workbench="looseleaf-m3"
+    >
+      {/* 学生端统一固定快捷操作栏：单一入口承载加入班级与个人 AI 配置 */}
+      <Paper
+        stock="slip"
+        seed="student-workbench-utility-bar"
+        data-testid="student-workbench-utility-bar"
+        className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5"
+      >
+        <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+          <Badge variant="outline">{className}</Badge>
+          <span>当前：{activeTabLabel}</span>
+          {examLocked ? (
+            <Badge variant="destructive" className="gap-1">
+              <Lock className="size-3" />
+              <span>测验防作弊锁已开启</span>
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="student-workbench-join-class-btn"
+            onClick={() => setJoinClassOpen(true)}
+          >
+            <Plus className="size-4" />
+            <span>加入班级</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="student-workbench-ai-settings-btn"
+            onClick={() => openAISettingsModal("personal")}
+          >
+            <Settings2 className="size-4" />
+            <span>个人 AI 配置</span>
+          </Button>
+        </div>
+      </Paper>
+
+      {topNotification && topNotificationAction ? (
+        <Paper
+          stock="slip"
+          seed="student-encouragement-notif-strip"
+          data-testid="student-notification-strip"
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <Bell className="size-4 shrink-0 text-marker" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="secondary" className="gap-1">
+                  {topNotificationAction.shouldFocusEncouragement ? (
+                    <Heart className="size-3 text-red" />
+                  ) : (
+                    <MessageSquare className="size-3 text-ink-you" />
+                  )}
+                  <span>{topNotificationAction.badgeLabel}</span>
+                </Badge>
+                <span className="truncate text-sm font-bold text-ink">
+                  {topNotification.title}
+                </span>
+              </div>
+              <p className="truncate text-xs text-ink-muted">
+                {topNotification.body}
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="student-notification-jump-btn"
+            onClick={() => handleOpenEncouragementNotification(topNotification)}
+          >
+            {topNotificationAction.actionLabel}
+          </Button>
+        </Paper>
+      ) : null}
+
+      <Suspense fallback={<StudentViewFallback />}>
+        <Reveal key={normalizedTab} effect="soak" threshold={0.01}>
+          {normalizedTab === "assignments" ? (
+            <StudentAssignmentsView
+              assignments={effectiveAssignments}
+              userId={currentUserId}
+              studentId={currentUserId}
+              studentName={currentStudentName}
+              initialAssignmentId={pendingAssignmentId}
+              onClearInitialAssignment={() => setPendingAssignmentId(null)}
+              onRefreshHub={handleRefreshAll}
+              onNavigateTab={handleNavigateTab}
+              onNavigateMistakes={() => onSelectTab("mistakes")}
+              onLaunchTutor={handleLaunchTutor}
+              onExamLockChange={setExamLocked}
+            />
+          ) : normalizedTab === "mistakes" ? (
+            <StudentMistakesView
+              userId={currentUserId}
+              studentId={currentUserId}
+              studentName={currentStudentName}
+              initialMode={pendingMistakeMode}
+              onClearInitialMode={() => setPendingMistakeMode(undefined)}
+              onLaunchTutor={handleLaunchTutor}
+              onNavigateTab={handleNavigateTab}
+              onRefreshHub={handleRefreshAll}
+            />
+          ) : normalizedTab === "tutor" ? (
+            <StudentTutorView
+              variant="page"
+              activeTab={normalizedTab}
+              activeTabLabel={activeTabLabel}
+              examLocked={examLocked}
+              launchContext={tutorLaunchCtx}
+              onClearLaunchContext={() => setTutorLaunchCtx(null)}
+              activeSessionId={activeTutorSessionId}
+              onActiveSessionChange={setActiveTutorSessionId}
+            />
+          ) : normalizedTab === "textbooks" ? (
+            <StudentTextbooksView onLaunchTutor={handleLaunchTutor} />
+          ) : normalizedTab === "schedule" ? (
+            <StudentScheduleNoticesView
+              timetable={hub?.timetable ?? []}
+              announcements={effectiveAnnouncements}
+              encouragements={encouragements}
+              classId={currentClassId ?? hub?.enrolledClasses?.[0]?.id ?? null}
+              notificationFocus={effectiveNotificationFocus}
+              onClearNotificationFocus={handleClearFocus}
+              onRefreshHub={handleRefreshAll}
+            />
+          ) : (
+            <StudentOverviewView
+              workspace={workspace}
+              hub={hub}
+              encouragements={encouragements}
+              onNavigateTab={handleNavigateTab}
+              onOpenAssignment={handleOpenAssignment}
+              onOpenMistakeReview={handleOpenMistakeReview}
+              onOpenKnowledgeMastery={handleOpenKnowledgeMastery}
+              onLaunchTutor={handleLaunchTutor}
+            />
+          )}
+        </Reveal>
+      </Suspense>
+
+      {/* 全局加入班级邀请码弹窗 */}
+      <JoinClassDialog
+        open={joinClassOpen}
+        onOpenChange={setJoinClassOpen}
+        onJoined={handleRefreshAll}
+      />
+    </div>
+  );
+}

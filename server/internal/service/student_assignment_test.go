@@ -9,9 +9,6 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
-//go:fix inline
-func strPtr(v string) *string { return new(v) }
-
 func TestBuildStudentAssignmentItem_AnswerKeyStrippingAndServerNow(t *testing.T) {
 	svc := &AssignmentService{}
 	student := &auth.AuthUser{ID: "stu_1", Role: "student", SchoolID: "sch_1"}

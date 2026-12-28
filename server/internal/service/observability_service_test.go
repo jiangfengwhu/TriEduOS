@@ -3,15 +3,24 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
@@ -312,12 +321,12 @@ func TestObservabilityServiceAdaptiveSamplingAndVersionFallback(t *testing.T) {
 	}
 
 	// Cross-school detail lookup must return 404
-	if _, err := svc.GetErrorGroupDetail(context.Background(), "sch_b", groups[0].ID, 10); err == nil {
-		t.Fatalf("expected cross-school GetErrorGroupDetail to return error")
+	if _, err := svc.GetErrorGroupDetailScoped(context.Background(), "sch_b", false, groups[0].ID, 10, 0); err == nil {
+		t.Fatalf("expected cross-school GetErrorGroupDetailScoped to return error")
 	}
-	detail, err := svc.GetErrorGroupDetail(context.Background(), "sch_a", groups[0].ID, 10)
+	detail, err := svc.GetErrorGroupDetailScoped(context.Background(), "sch_a", false, groups[0].ID, 10, 0)
 	if err != nil || detail == nil || detail.Group.ID != groups[0].ID {
-		t.Fatalf("expected same-school GetErrorGroupDetail to succeed, got detail=%+v err=%v", detail, err)
+		t.Fatalf("expected same-school GetErrorGroupDetailScoped to succeed, got detail=%+v err=%v", detail, err)
 	}
 }
 
@@ -705,3 +714,838 @@ func TestObservabilityServiceIngestDropClassification(t *testing.T) {
 		t.Fatalf("expected Accepted=1 RateLimitDropped=1, got %+v", rlRes)
 	}
 }
+
+func TestNormalizeRouteAndMessageAndStackTopFrame(t *testing.T) {
+	// 1. Route normalization: query params, fragments, UUIDs, prefixed resource IDs (short/long/base36), pure numeric IDs
+	r1 := NormalizeRoute("/teacher/classes/cls_a1b2c3d4/assignments/550e8400-e29b-41d4-a716-446655440000/submissions/42?page=2&sort=desc#top")
+	r2 := NormalizeRoute("https://eduos.297782.xyz/teacher/classes/assignment_k9x2m8p1q/assignments/11111111-2222-3333-4444-555555555555/submissions/999?tab=review")
+	wantRoute := "/teacher/classes/:id/assignments/:uuid/submissions/:id"
+	if r1 != wantRoute || r2 != wantRoute {
+		t.Fatalf("expected normalized route %q, got r1=%q r2=%q", wantRoute, r1, r2)
+	}
+	// Static snake_case route segments must not be collapsed into :id
+	if got := NormalizeRoute("/teacher/lesson_plans/k12_roster/error_groups"); got != "/teacher/lesson_plans/k12_roster/error_groups" {
+		t.Fatalf("expected static snake_case route preserved, got %q", got)
+	}
+
+	// 2. Message normalization: ISO8601 timestamps, IPv4, 1-3 digit numbers, long-prefix base36 IDs, UUIDs
+	m1 := NormalizeErrorMessage("Timeout at 2026-12-26T23:43:09.123Z from 192.168.1.10 on assignment_k9x2m8p1q attempt 3 (code 504) uuid 550e8400-e29b-41d4-a716-446655440000")
+	m2 := NormalizeErrorMessage("Timeout at 2026-01-02T08:05:01+08:00 from 10.0.42.99 on submission_9z8y7x6w5 attempt 12 (code 502) uuid 11111111-2222-3333-4444-555555555555")
+	if m1 != m2 {
+		t.Fatalf("expected identical normalized messages, got:\n  m1=%q\n  m2=%q", m1, m2)
+	}
+	if !strings.Contains(m1, "<ts>") || !strings.Contains(m1, "<ip>") || !strings.Contains(m1, "<id>") || !strings.Contains(m1, "<num>") || !strings.Contains(m1, "<uuid>") {
+		t.Fatalf("expected all placeholder categories in normalized message, got %q", m1)
+	}
+
+	// 3. Stack top frame extraction: skips vendor/runtime noise and normalizes Vite build hashes
+	jsStackA := strings.Join([]string{
+		"TypeError: Cannot read properties of undefined (reading 'id')",
+		"    at renderWithHooks (https://eduos.example.com/node_modules/react-dom/cjs/react-dom.production.min.js:100:20)",
+		"    at AssignmentDetail (https://eduos.example.com/assets/AssignmentDetail-a1b2c3d4.js:42:18)",
+		"    at App (https://eduos.example.com/assets/index-deadbeef.js:10:5)",
+	}, "\n")
+	jsStackASameBuildDiffHash := strings.Join([]string{
+		"TypeError: Cannot read properties of undefined (reading 'id')",
+		"    at AssignmentDetail (https://eduos.example.com/assets/AssignmentDetail-99887766.js:51:9)",
+	}, "\n")
+	jsStackB := strings.Join([]string{
+		"TypeError: Cannot read properties of undefined (reading 'id')",
+		"    at GradeBookPanel (https://eduos.example.com/assets/GradeBookPanel-a1b2c3d4.js:19:7)",
+	}, "\n")
+
+	if fA1, fA2 := ExtractStackTopFrame(jsStackA), ExtractStackTopFrame(jsStackASameBuildDiffHash); fA1 != fA2 || fA1 != "AssignmentDetail@assets/AssignmentDetail.js" {
+		t.Fatalf("expected identical normalized JS business top frame, got %q vs %q", fA1, fA2)
+	}
+	if fB := ExtractStackTopFrame(jsStackB); fB != "GradeBookPanel@assets/GradeBookPanel.js" {
+		t.Fatalf("unexpected JS top frame B: %q", fB)
+	}
+
+	goStack := strings.Join([]string{
+		"goroutine 42 [running]:",
+		"runtime/debug.Stack()",
+		"\t/usr/local/go/src/runtime/debug/stack.go:24 +0x5e",
+		"runtime.gopanic({0x1234, 0xc0001234})",
+		"\t/usr/local/go/src/runtime/panic.go:770 +0x132",
+		"github.com/jiangfengwhu/TriEduOS/server/internal/handler.(*ClassHandler).Create(0xc0001234, 0xc0005678)",
+		"\t/app/TriEduOS/server/internal/handler/class_handler.go:112 +0x2a0",
+	}, "\n")
+	if got := ExtractStackTopFrame(goStack); got != "github.com/jiangfengwhu/TriEduOS/server/internal/handler.(*ClassHandler).Create" {
+		t.Fatalf("unexpected Go business top frame: %q", got)
+	}
+
+	// 4. ComputeFingerprint: converges dynamic route/message, separates distinct top frames, falls back when stack is empty
+	fpDynamic1 := ComputeFingerprint("frontend", "TypeError", m1, r1, jsStackA)
+	fpDynamic2 := ComputeFingerprint("frontend", "TypeError", m2, r2, jsStackASameBuildDiffHash)
+	if fpDynamic1 != fpDynamic2 {
+		t.Fatalf("expected equivalent dynamic errors with same top frame to share fingerprint: %q vs %q", fpDynamic1, fpDynamic2)
+	}
+	fpDiffFrame := ComputeFingerprint("frontend", "TypeError", m1, r1, jsStackB)
+	if fpDiffFrame == fpDynamic1 {
+		t.Fatalf("expected different stack top frames on same route to produce distinct fingerprints")
+	}
+	fpNoStack1 := ComputeFingerprint("frontend", "TypeError", m1, r1)
+	fpNoStack2 := ComputeFingerprint("frontend", "TypeError", m1, r1, "")
+	if fpNoStack1 != fpNoStack2 || fpNoStack1 == fpDynamic1 {
+		t.Fatalf("expected empty stack fallback consistency and separation from stacked fingerprint")
+	}
+}
+
+func TestObservabilityServiceNATMultiDimensionalRateLimiting(t *testing.T) {
+	store := newMemObservabilityStore()
+	svc := NewObservabilityService(store, ObservabilityOptions{
+		IPPerMinute:     1,
+		UserPerMinute:   2,
+		SchoolPerMinute: 3,
+		FPPerMinute:     1,
+	})
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	natIP := "203.0.113.55"
+
+	// Two authenticated users behind the same campus NAT IP have independent user & (school, user, fp) buckets
+	if !svc.AllowClientRequest(natIP, "sch_campus", "usr_student_1") {
+		t.Fatal("expected first request for usr_student_1 to be allowed")
+	}
+	if !svc.AllowClientRequest(natIP, "sch_campus", "usr_student_2") {
+		t.Fatal("expected first request for usr_student_2 behind same NAT IP to be allowed")
+	}
+	if !svc.AllowClientRequest(natIP, "sch_campus", "usr_student_1") {
+		t.Fatal("expected second request for usr_student_1 to be allowed")
+	}
+	// 4th request for sch_campus exceeds SchoolPerMinute=3 aggregate cap even for a fresh user
+	if svc.AllowClientRequest(natIP, "sch_campus", "usr_student_3") {
+		t.Fatal("expected per-school aggregate cap (3/min) to block 4th request in sch_campus")
+	}
+	// Another school behind the same NAT IP is unaffected
+	if !svc.AllowClientRequest(natIP, "sch_other", "usr_other_1") {
+		t.Fatal("expected another school behind same NAT IP to be allowed")
+	}
+
+	// Anonymous traffic on the same IP still uses strict IPPerMinute=1
+	if !svc.AllowClientRequest(natIP, "", "") {
+		t.Fatal("expected first anonymous request on NAT IP to be allowed")
+	}
+	if svc.AllowClientRequest(natIP, "", "") {
+		t.Fatal("expected second anonymous request on NAT IP to be rate-limited")
+	}
+
+	// Fingerprint rate limiting isolates authenticated users behind the same NAT IP
+	ev := []ClientErrorPayload{{ErrorType: "TypeError", Message: "same error", Route: "/student/hub"}}
+	r1, err := svc.IngestClientErrorsWithActor(context.Background(), natIP, "usr_student_1", "student", "sch_campus", "req-nat-1", ev)
+	if err != nil || r1.Accepted != 1 {
+		t.Fatalf("expected usr_student_1 event accepted, got res=%+v err=%v", r1, err)
+	}
+	r2, err := svc.IngestClientErrorsWithActor(context.Background(), natIP, "usr_student_2", "student", "sch_campus", "req-nat-2", ev)
+	if err != nil || r2.Accepted != 1 {
+		t.Fatalf("expected usr_student_2 same-fingerprint event behind same NAT IP accepted, got res=%+v err=%v", r2, err)
+	}
+	// Repeat by usr_student_1 exceeds FPPerMinute=1
+	r1Repeat, err := svc.IngestClientErrorsWithActor(context.Background(), natIP, "usr_student_1", "student", "sch_campus", "req-nat-3", ev)
+	if err != nil || r1Repeat.Accepted != 0 || r1Repeat.RateLimitDropped != 1 {
+		t.Fatalf("expected repeat by usr_student_1 rate-limited, got res=%+v err=%v", r1Repeat, err)
+	}
+}
+
+type failingBatchObsStore struct {
+	*memObservabilityStore
+	batchErr error
+}
+
+func (f *failingBatchObsStore) RecordErrorBatch(_ context.Context, _ []repository.RecordErrorInput) ([]string, error) {
+	return nil, f.batchErr
+}
+
+func TestObservabilityServiceIngestPropagatesStoreErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		storeErr   error
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "deadline exceeded maps to 503",
+			storeErr:   context.DeadlineExceeded,
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   "TELEMETRY_STORAGE_UNAVAILABLE",
+		},
+		{
+			name:       "pg connection exception maps to 503",
+			storeErr:   &pgconn.PgError{Code: "08006", Message: "connection failure"},
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   "TELEMETRY_STORAGE_UNAVAILABLE",
+		},
+		{
+			name:       "generic db error maps to 500",
+			storeErr:   errors.New("constraint violation on events insert"),
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   "INTERNAL_ERROR",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &failingBatchObsStore{
+				memObservabilityStore: newMemObservabilityStore(),
+				batchErr:              tc.storeErr,
+			}
+			svc := NewObservabilityService(store, ObservabilityOptions{IPPerMinute: 100, FPPerMinute: 100})
+			t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+			_, err := svc.IngestClientErrorsWithActor(context.Background(), "10.0.0.1", "usr_1", "teacher", "sch_1", "req-err-1", []ClientErrorPayload{
+				{ErrorType: "TypeError", Message: "boom", Route: "/teacher/classes"},
+			})
+			if err == nil {
+				t.Fatalf("expected error from IngestClientErrorsWithActor, got nil")
+			}
+			appErr, ok := errors.AsType[*apierror.AppError](err)
+			if !ok {
+				t.Fatalf("expected *apierror.AppError, got %T (%v)", err, err)
+			}
+			if appErr.Status != tc.wantStatus || appErr.Code != tc.wantCode {
+				t.Fatalf("expected status=%d code=%q, got status=%d code=%q", tc.wantStatus, tc.wantCode, appErr.Status, appErr.Code)
+			}
+		})
+	}
+}
+
+func TestObservabilityServiceFailClosedTenantIsolation(t *testing.T) {
+	store := newMemObservabilityStore()
+	svc := NewObservabilityService(store, ObservabilityOptions{IPPerMinute: 100, FPPerMinute: 100})
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	sch1GID, err := store.RecordError(context.Background(), repository.RecordErrorInput{
+		SchoolID: "sch_1", Fingerprint: "fp_tenant_iso_1", Source: "backend", ErrorType: "DBError",
+		NormalizedMessage: "db error", Message: "db error", Route: "/api/classes",
+		ReleaseVersion: "v1.0.0", Role: "teacher", SampleEvent: true, OccurredAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("seed sch_1 group: %v", err)
+	}
+	sysGID, err := store.RecordError(context.Background(), repository.RecordErrorInput{
+		SchoolID: "", Fingerprint: "fp_sys_iso_1", Source: "frontend", ErrorType: "LoginError",
+		NormalizedMessage: "login error", Message: "login error", Route: "/login",
+		ReleaseVersion: "v1.0.0", Role: "anonymous", SampleEvent: true, OccurredAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("seed system group: %v", err)
+	}
+
+	// Empty schoolID under school/default scope must fail-closed (return empty, never full table)
+	groups, total, err := svc.ListErrorGroups(context.Background(), repository.ErrorGroupFilter{Scope: repository.ErrorScopeSchool, SchoolID: ""})
+	if err != nil || total != 0 || len(groups) != 0 {
+		t.Fatalf("expected fail-closed empty list for school scope with empty schoolID, got total=%d len=%d err=%v", total, len(groups), err)
+	}
+	summary, err := svc.SummarizeErrorGroups(context.Background(), repository.ErrorGroupFilter{Scope: "", SchoolID: ""})
+	if err != nil || summary.TotalGroups != 0 {
+		t.Fatalf("expected fail-closed zero summary for empty schoolID, got %+v err=%v", summary, err)
+	}
+	events, evTotal, err := svc.ListErrorEvents(context.Background(), repository.ErrorEventFilter{Scope: repository.ErrorScopeSchool, SchoolID: ""})
+	if err != nil || evTotal != 0 || len(events) != 0 {
+		t.Fatalf("expected fail-closed empty events for empty schoolID, got total=%d len=%d err=%v", evTotal, len(events), err)
+	}
+
+	// Empty schoolID with allowSystemScope=true can inspect system group, but gets 404 on tenant group
+	if detail, err := svc.GetErrorGroupDetailScoped(context.Background(), "", true, sysGID, 10, 0); err != nil || detail == nil || detail.Group.ID != sysGID {
+		t.Fatalf("expected system group detail for platform admin, got detail=%+v err=%v", detail, err)
+	}
+	if _, err := svc.GetErrorGroupDetailScoped(context.Background(), "", true, sch1GID, 10, 0); err == nil {
+		t.Fatalf("expected 404 for school-less platform admin inspecting tenant group")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusNotFound {
+		t.Fatalf("expected 404 AppError, got %v", err)
+	}
+	if _, _, err := svc.UpdateErrorGroupStatus(context.Background(), "", true, sch1GID, repository.ErrorGroupStatusResolved, "usr_ops", "v1.0.1"); err == nil {
+		t.Fatalf("expected 404 for school-less platform admin updating tenant group")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusNotFound {
+		t.Fatalf("expected 404 AppError, got %v", err)
+	}
+}
+
+func TestObservabilityServiceWebhookAlerting(t *testing.T) {
+	t.Run("unconfigured webhook is graceful no-op", func(t *testing.T) {
+		store := newMemObservabilityStore()
+		svc := NewObservabilityService(store, ObservabilityOptions{
+			AlertConfig: &ObservabilityAlertConfig{WebhookURL: ""},
+		})
+		t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+		if svc.alerter.enabled() {
+			t.Fatalf("expected alerter to be disabled when WebhookURL is empty")
+		}
+		svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+			ErrorType:  "InternalError",
+			Message:    "noop test",
+			HTTPStatus: 500,
+			SchoolID:   "sch_1",
+		})
+	})
+
+	t.Run("triggers new_error_group, cooldown dedup, reopened_error_group, 5xx_spike, queue_drop with HMAC and redaction", func(t *testing.T) {
+		var mu sync.Mutex
+		var received []ObservabilityAlertPayload
+		var signatures []string
+		var rawBodies [][]byte
+
+		secret := "test-webhook-secret-2026"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var payload ObservabilityAlertPayload
+			_ = json.Unmarshal(body, &payload)
+			mu.Lock()
+			received = append(received, payload)
+			signatures = append(signatures, r.Header.Get("X-TriEduOS-Signature"))
+			rawBodies = append(rawBodies, body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		store := newMemObservabilityStore()
+		svc := NewObservabilityService(store, ObservabilityOptions{
+			IPPerMinute: 100,
+			FPPerMinute: 100,
+			AlertConfig: &ObservabilityAlertConfig{
+				WebhookURL:           srv.URL,
+				WebhookSecret:        secret,
+				Cooldown:             10 * time.Minute,
+				ServerErrorWindow:    5 * time.Minute,
+				ServerErrorThreshold: 3,
+				DropThreshold:        2,
+				HTTPTimeout:          2 * time.Second,
+				Environment:          "test",
+			},
+			AlertHTTPClient: srv.Client(),
+		})
+
+		// 1. Trigger new_error_group + 5xx_spike (3 backend 500 errors of same fingerprint)
+		// Same fingerprint must only fire new_error_group ONCE (cooldown dedup), and 5xx_spike ONCE on the 3rd error.
+		for range 4 {
+			svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+				ErrorType:      "DatabaseError",
+				Message:        "failed for alice@school.edu phone 13800138000 Bearer secret_jwt_token apiKey=sk-secretkey1234567890",
+				Route:          "/api/v1/classes?token=secret123",
+				ReleaseVersion: "rel_1",
+				HTTPStatus:     500,
+				SchoolID:       "sch_alert",
+			})
+		}
+
+		// Wait for backend worker to persist group so we can resolve it
+		deadline := time.Now().Add(2 * time.Second)
+		var groupID string
+		for time.Now().Before(deadline) {
+			groups, _, _ := svc.ListErrorGroups(context.Background(), repository.ErrorGroupFilter{SchoolID: "sch_alert"})
+			if len(groups) == 1 {
+				groupID = groups[0].ID
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if groupID == "" {
+			t.Fatalf("expected backend error group to be persisted")
+		}
+
+		// 2. Resolve the group in rel_1, then send the same error in rel_2 -> triggers reopened_error_group
+		if _, _, err := svc.UpdateErrorGroupStatus(context.Background(), "sch_alert", false, groupID, repository.ErrorGroupStatusResolved, "usr_admin", "rel_1"); err != nil {
+			t.Fatalf("UpdateErrorGroupStatus resolved: %v", err)
+		}
+		svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+			ErrorType:      "DatabaseError",
+			Message:        "failed for alice@school.edu phone 13800138000 Bearer secret_jwt_token apiKey=sk-secretkey1234567890",
+			Route:          "/api/v1/classes?token=secret123",
+			ReleaseVersion: "rel_2",
+			HTTPStatus:     500,
+			SchoolID:       "sch_alert",
+		})
+
+		// 3. Simulate queue drop reaching DropThreshold=2
+		svc.alerter.observeQueueDrop(2, defaultObsQueueSize)
+
+		// Flush all queued alerts cleanly via Shutdown
+		if err := svc.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		counts := map[string]int{}
+		for i, p := range received {
+			counts[p.AlertType]++
+			// Verify HMAC-SHA256 signature
+			mac := hmac.New(sha256.New, []byte(secret))
+			mac.Write(rawBodies[i])
+			wantSig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+			if signatures[i] != wantSig {
+				t.Fatalf("alert %d (%s): signature mismatch got=%q want=%q", i, p.AlertType, signatures[i], wantSig)
+			}
+			// Verify strict PII/secret redaction
+			bodyStr := string(rawBodies[i])
+			for _, leaked := range []string{"alice@school.edu", "13800138000", "secret_jwt_token", "sk-secretkey1234567890", "secret123"} {
+				if strings.Contains(bodyStr, leaked) {
+					t.Fatalf("alert %s leaked sensitive string %q: %s", p.AlertType, leaked, bodyStr)
+				}
+			}
+		}
+
+		if counts["new_error_group"] != 1 {
+			t.Fatalf("expected exactly 1 new_error_group alert (cooldown dedup), got %+v", counts)
+		}
+		if counts["5xx_spike"] != 1 {
+			t.Fatalf("expected exactly 1 5xx_spike alert (cooldown dedup), got %+v", counts)
+		}
+		if counts["reopened_error_group"] != 1 {
+			t.Fatalf("expected exactly 1 reopened_error_group alert, got %+v", counts)
+		}
+		if counts["queue_drop"] != 1 {
+			t.Fatalf("expected exactly 1 queue_drop alert, got %+v", counts)
+		}
+	})
+
+	t.Run("failing webhook does not block RecordBackendError", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		store := newMemObservabilityStore()
+		svc := NewObservabilityService(store, ObservabilityOptions{
+			AlertConfig: &ObservabilityAlertConfig{
+				WebhookURL:  srv.URL,
+				HTTPTimeout: 1 * time.Second,
+			},
+			AlertHTTPClient: srv.Client(),
+		})
+		start := time.Now()
+		svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+			ErrorType:  "UpstreamError",
+			Message:    "boom",
+			HTTPStatus: 502,
+			SchoolID:   "sch_1",
+		})
+		if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+			t.Fatalf("RecordBackendError took too long (%v); alerting must be async", elapsed)
+		}
+		if err := svc.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	})
+}
+
+func TestObservabilityAlerterFrontendIsolationAndNoCriticalEscalation(t *testing.T) {
+	t.Run("anonymous frontend events with forged httpStatus 500 persist to store without firing webhook alerts", func(t *testing.T) {
+		var mu sync.Mutex
+		var received []ObservabilityAlertPayload
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var p ObservabilityAlertPayload
+			_ = json.Unmarshal(body, &p)
+			mu.Lock()
+			received = append(received, p)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		store := newMemObservabilityStore()
+		svc := NewObservabilityService(store, ObservabilityOptions{
+			IPPerMinute:         100,
+			FPPerMinute:         100,
+			AnonEventsPerMinute: 100,
+			AlertConfig: &ObservabilityAlertConfig{
+				WebhookURL:           srv.URL,
+				Cooldown:             10 * time.Minute,
+				ClientErrorWindow:    5 * time.Minute,
+				ClientErrorThreshold: 1,
+				HTTPTimeout:          2 * time.Second,
+				Environment:          "test",
+			},
+			AlertHTTPClient: srv.Client(),
+		})
+
+		status500 := 500
+		for i := range 5 {
+			res, err := svc.IngestClientErrorsWithActor(
+				context.Background(),
+				"198.51.100.9",
+				"",
+				"anonymous",
+				"",
+				fmt.Sprintf("req-anon-500-%d", i),
+				[]ClientErrorPayload{{
+					ErrorType:  "TypeError",
+					Message:    fmt.Sprintf("forged anonymous crash %d", i),
+					Route:      "/login",
+					HTTPStatus: &status500,
+				}},
+			)
+			if err != nil || res.Accepted != 1 {
+				t.Fatalf("expected anonymous event %d persisted for diagnostics, got res=%+v err=%v", i, res, err)
+			}
+		}
+
+		// Also verify direct alerter.observeError with anonymous frontend event & HTTPStatus=500 triggers zero alerts.
+		svc.alerter.observeError(repository.RecordErrorInput{
+			SchoolID:    "",
+			Fingerprint: "fp_anon_direct_500",
+			Source:      "frontend",
+			ErrorType:   "FakeFatal",
+			Message:     "spoofed 500",
+			Role:        "anonymous",
+			HTTPStatus:  &status500,
+			OccurredAt:  time.Now().UTC(),
+		})
+
+		if err := svc.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(received) != 0 {
+			t.Fatalf("expected 0 webhook alerts for anonymous frontend events, got %d: %+v", len(received), received)
+		}
+		if len(store.groups) == 0 {
+			t.Fatalf("expected anonymous frontend events to still be stored for admin diagnostics")
+		}
+	})
+
+	t.Run("authenticated frontend events with httpStatus 500 only emit warning after aggregate threshold", func(t *testing.T) {
+		var mu sync.Mutex
+		var received []ObservabilityAlertPayload
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var p ObservabilityAlertPayload
+			_ = json.Unmarshal(body, &p)
+			mu.Lock()
+			received = append(received, p)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		store := newMemObservabilityStore()
+		svc := NewObservabilityService(store, ObservabilityOptions{
+			IPPerMinute:         100,
+			UserPerMinute:       100,
+			FPPerMinute:         100,
+			UserEventsPerMinute: 100,
+			AlertConfig: &ObservabilityAlertConfig{
+				WebhookURL:           srv.URL,
+				Cooldown:             10 * time.Minute,
+				ClientErrorWindow:    5 * time.Minute,
+				ClientErrorThreshold: 3,
+				HTTPTimeout:          2 * time.Second,
+				Environment:          "test",
+			},
+			AlertHTTPClient: srv.Client(),
+		})
+
+		status500 := 500
+		ev := []ClientErrorPayload{{
+			ErrorType:  "ChunkLoadError",
+			Message:    "failed to load module",
+			Route:      "/teacher/classes",
+			HTTPStatus: &status500,
+		}}
+
+		// Send 4 identical authenticated frontend events (threshold = 3)
+		for i := range 4 {
+			res, err := svc.IngestClientErrorsWithActor(
+				context.Background(),
+				"198.51.100.10",
+				"usr_teacher_1",
+				"teacher",
+				"sch_1",
+				fmt.Sprintf("req-auth-fe-%d", i),
+				ev,
+			)
+			if err != nil || res.Accepted != 1 {
+				t.Fatalf("event %d ingest failed: res=%+v err=%v", i, res, err)
+			}
+		}
+
+		if err := svc.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(received) != 1 {
+			t.Fatalf("expected exactly 1 aggregated client warning alert, got %d: %+v", len(received), received)
+		}
+		if received[0].Severity != "warning" {
+			t.Fatalf("expected frontend alert severity=warning (never critical), got %q", received[0].Severity)
+		}
+		if received[0].AlertType != "client_error_spike" || received[0].Source != "frontend" {
+			t.Fatalf("unexpected frontend alert payload: %+v", received[0])
+		}
+	})
+}
+
+func TestObservabilityAlerterPriorityIsolationUnderFrontendFlood(t *testing.T) {
+	gate := make(chan struct{})
+	firstEntered := make(chan struct{}, 1)
+
+	var mu sync.Mutex
+	var received []ObservabilityAlertPayload
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var p ObservabilityAlertPayload
+		_ = json.Unmarshal(body, &p)
+		select {
+		case firstEntered <- struct{}{}:
+			<-gate
+		default:
+		}
+		mu.Lock()
+		received = append(received, p)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	store := newMemObservabilityStore()
+	svc := NewObservabilityService(store, ObservabilityOptions{
+		AlertConfig: &ObservabilityAlertConfig{
+			WebhookURL:           srv.URL,
+			Cooldown:             10 * time.Minute,
+			ServerErrorWindow:    5 * time.Minute,
+			ServerErrorThreshold: 50,
+			ClientErrorWindow:    5 * time.Minute,
+			ClientErrorThreshold: 1,
+			HTTPTimeout:          5 * time.Second,
+			Environment:          "test",
+		},
+		AlertHTTPClient: srv.Client(),
+	})
+
+	status500 := 500
+	// Trigger one client alert so the worker enters HTTP send and blocks on gate.
+	svc.alerter.observeError(repository.RecordErrorInput{
+		SchoolID:    "sch_flood",
+		Fingerprint: "fp_fe_gate",
+		Source:      "frontend",
+		ErrorType:   "ClientFlood",
+		Message:     "gate client error",
+		Role:        "student",
+		HTTPStatus:  &status500,
+		OccurredAt:  time.Now().UTC(),
+	})
+	<-firstEntered
+
+	// Flood far more unique frontend fingerprints than clientAlertCh capacity (32).
+	for i := range defaultObsClientAlertQueueSize + 40 {
+		svc.alerter.observeError(repository.RecordErrorInput{
+			SchoolID:    "sch_flood",
+			Fingerprint: fmt.Sprintf("fp_fe_flood_%d", i),
+			Source:      "frontend",
+			ErrorType:   "ClientFlood",
+			Message:     fmt.Sprintf("flood error %d", i),
+			Role:        "student",
+			HTTPStatus:  &status500,
+			OccurredAt:  time.Now().UTC(),
+		})
+	}
+
+	// Now enqueue 10 genuine backend 5xx/panic alerts while clientAlertCh is completely saturated.
+	const backendAlerts = 10
+	for i := range backendAlerts {
+		svc.alerter.observeError(repository.RecordErrorInput{
+			SchoolID:    "sch_prod",
+			Fingerprint: fmt.Sprintf("fp_be_panic_%d", i),
+			Source:      "backend",
+			ErrorType:   "RecoveredPanic",
+			Message:     fmt.Sprintf("panic %d", i),
+			Role:        "teacher",
+			HTTPStatus:  &status500,
+			OccurredAt:  time.Now().UTC(),
+		})
+	}
+
+	// Unblock webhook and drain cleanly.
+	close(gate)
+	if err := svc.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	if dropped := svc.alerter.droppedAlerts.Load(); dropped != 0 {
+		t.Fatalf("expected 0 dropped backend alerts under frontend flood, got %d", dropped)
+	}
+	if droppedClient := svc.alerter.droppedClientAlerts.Load(); droppedClient == 0 {
+		t.Fatalf("expected saturated clientAlertCh to drop overflow client alerts")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	backendCount := 0
+	// After the initial gated client alert (index 0), the next backendAlerts deliveries must all be backend critical alerts.
+	for idx, p := range received {
+		if p.Source == "backend" {
+			backendCount++
+			if p.Severity != "critical" {
+				t.Fatalf("expected backend alert severity=critical, got %+v", p)
+			}
+			if idx > backendAlerts {
+				t.Fatalf("expected backend alerts prioritized before queued client alerts, saw backend alert at index %d", idx)
+			}
+		} else if p.Severity == "critical" {
+			t.Fatalf("frontend alert must never be critical: %+v", p)
+		}
+	}
+	if backendCount != backendAlerts {
+		t.Fatalf("expected all %d backend alerts delivered, got %d", backendAlerts, backendCount)
+	}
+}
+
+func TestObservabilityAlerterBoundedLRUEvictionAndDomainIsolation(t *testing.T) {
+	baseNow := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	stopCh := make(chan struct{})
+	alerter := newObservabilityAlerter(ObservabilityAlertConfig{
+		WebhookURL:           "http://127.0.0.1:1/unused",
+		Cooldown:             15 * time.Minute,
+		ClientErrorWindow:    5 * time.Minute,
+		ClientErrorThreshold: 1,
+	}, nil, func() time.Time { return baseNow }, stopCh)
+
+	// Shrink backend caches to small capacity to verify strict single-oldest LRU eviction (no clear()).
+	alerter.backendCooldowns = newBoundedLRU[time.Time](3)
+	alerter.backendSeenGroups = newBoundedLRU[struct{}](3)
+	alerter.backendResolvedGroups = newBoundedLRU[string](3)
+	alerter.clientCooldowns = newBoundedLRU[time.Time](3)
+	alerter.clientErrWindows = newBoundedLRU[[]time.Time](3)
+
+	// 1. Insert k1, k2, k3 into backendCooldowns; access k1 (making k2 the LRU tail); insert k4.
+	alerter.mu.Lock()
+	if !alerter.allowCooldownLocked(alerter.backendCooldowns, "k1", baseNow) {
+		t.Fatal("expected k1 allowed")
+	}
+	if !alerter.allowCooldownLocked(alerter.backendCooldowns, "k2", baseNow) {
+		t.Fatal("expected k2 allowed")
+	}
+	if !alerter.allowCooldownLocked(alerter.backendCooldowns, "k3", baseNow) {
+		t.Fatal("expected k3 allowed")
+	}
+	// Touch k1 (blocked by cooldown, moves k1 to MRU front; k2 is now oldest LRU tail)
+	if alerter.allowCooldownLocked(alerter.backendCooldowns, "k1", baseNow.Add(time.Second)) {
+		t.Fatal("expected k1 suppressed by cooldown")
+	}
+	// Insert k4 -> must evict ONLY k2, preserving k1 and k3!
+	if !alerter.allowCooldownLocked(alerter.backendCooldowns, "k4", baseNow.Add(2*time.Second)) {
+		t.Fatal("expected k4 allowed")
+	}
+	if alerter.backendCooldowns.len() != 3 {
+		t.Fatalf("expected backendCooldowns len=3, got %d", alerter.backendCooldowns.len())
+	}
+	if _, ok := alerter.backendCooldowns.peek("k2"); ok {
+		t.Fatal("expected oldest entry k2 to be evicted by LRU")
+	}
+	for _, kept := range []string{"k1", "k3", "k4"} {
+		if _, ok := alerter.backendCooldowns.peek(kept); !ok {
+			t.Fatalf("expected %q to remain in backendCooldowns (must not clear table)", kept)
+		}
+	}
+	alerter.mu.Unlock()
+
+	// 2. High-cardinality frontend errors must never evict backend cooldown/seen/resolved entries.
+	status500 := 500
+	alerter.observeGroupResolved("sch_1", "fp_be_resolved", "rel_1")
+	alerter.observeError(repository.RecordErrorInput{
+		SchoolID:    "sch_1",
+		Fingerprint: "fp_be_keep",
+		Source:      "backend",
+		ErrorType:   "DBError",
+		Message:     "backend error",
+		HTTPStatus:  &status500,
+	})
+	// Drain initial backend alert
+	<-alerter.backendAlertCh
+
+	// Flood 50 unique authenticated frontend fingerprints.
+	for i := range 50 {
+		alerter.observeError(repository.RecordErrorInput{
+			SchoolID:    "sch_1",
+			Fingerprint: fmt.Sprintf("fp_fe_high_card_%d", i),
+			Source:      "frontend",
+			ErrorType:   "ClientNoise",
+			Message:     "noise",
+			Role:        "student",
+			HTTPStatus:  &status500,
+		})
+	}
+
+	// Re-observing fp_be_keep must still be deduplicated (neither seen nor cooldown was evicted by frontend flood).
+	alerter.observeError(repository.RecordErrorInput{
+		SchoolID:    "sch_1",
+		Fingerprint: "fp_be_keep",
+		Source:      "backend",
+		ErrorType:   "DBError",
+		Message:     "backend error",
+		HTTPStatus:  &status500,
+	})
+	select {
+	case unexpected := <-alerter.backendAlertCh:
+		t.Fatalf("expected backend cooldown/seen state preserved across frontend flood, got alert: %+v", unexpected)
+	default:
+	}
+
+	alerter.mu.Lock()
+	_, resolvedStillPresent := alerter.backendResolvedGroups.peek("sch_1|fp_be_resolved")
+	alerter.mu.Unlock()
+	if !resolvedStillPresent {
+		t.Fatal("expected backendResolvedGroups entry preserved across frontend flood")
+	}
+}
+
+func TestObservabilityServiceAnonymousAndSessionEventQuotaRateLimiting(t *testing.T) {
+	store := newMemObservabilityStore()
+	svc := NewObservabilityService(store, ObservabilityOptions{
+		IPPerMinute:         100,
+		UserPerMinute:       100,
+		FPPerMinute:         100,
+		AnonEventsPerMinute: 6,
+		UserEventsPerMinute: 8,
+		MaxAnonBatchEvents:  4,
+	})
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	// 1. Anonymous batch larger than MaxAnonBatchEvents (4) returns 429 TELEMETRY_RATE_LIMITED
+	bigAnon := make([]ClientErrorPayload, 5)
+	for i := range bigAnon {
+		bigAnon[i] = ClientErrorPayload{ErrorType: "TypeError", Message: fmt.Sprintf("anon batch %d", i)}
+	}
+	if _, err := svc.IngestClientErrorsWithActor(context.Background(), "203.0.113.70", "", "anonymous", "", "req-1", bigAnon); err == nil {
+		t.Fatal("expected 429 for anonymous batch exceeding MaxAnonBatchEvents")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusTooManyRequests || appErr.Code != "TELEMETRY_RATE_LIMITED" {
+		t.Fatalf("expected 429 TELEMETRY_RATE_LIMITED, got %v", err)
+	}
+
+	// 2. Anonymous cumulative event quota (6/min): 4 accepted, next 3 rejected with 429 TELEMETRY_RATE_LIMITED
+	batch4 := bigAnon[:4]
+	if res, err := svc.IngestClientErrorsWithActor(context.Background(), "203.0.113.71", "", "anonymous", "", "req-2", batch4); err != nil || res.Accepted != 4 {
+		t.Fatalf("expected first 4 anonymous events accepted, got res=%+v err=%v", res, err)
+	}
+	if _, err := svc.IngestClientErrorsWithActor(context.Background(), "203.0.113.71", "", "anonymous", "", "req-3", bigAnon[:3]); err == nil {
+		t.Fatal("expected 429 when anonymous cumulative event quota exceeded")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusTooManyRequests || appErr.Code != "TELEMETRY_RATE_LIMITED" {
+		t.Fatalf("expected 429 TELEMETRY_RATE_LIMITED, got %v", err)
+	}
+
+	// 3. Authenticated user behind same NAT IP has independent user event quota (8/min)
+	natIP := "203.0.113.71"
+	if res, err := svc.IngestClientErrorsWithActor(context.Background(), natIP, "usr_1", "student", "sch_1", "req-u1-1", bigAnon); err != nil || res.Accepted != 5 {
+		t.Fatalf("expected authenticated usr_1 batch of 5 accepted behind exhausted anon IP, got res=%+v err=%v", res, err)
+	}
+	// Another 5 events for usr_1 exceeds UserEventsPerMinute=8 -> 429 TELEMETRY_RATE_LIMITED
+	if _, err := svc.IngestClientErrorsWithActor(context.Background(), natIP, "usr_1", "student", "sch_1", "req-u1-2", bigAnon); err == nil {
+		t.Fatal("expected 429 when authenticated user event quota exceeded")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusTooManyRequests || appErr.Code != "TELEMETRY_RATE_LIMITED" {
+		t.Fatalf("expected 429 TELEMETRY_RATE_LIMITED, got %v", err)
+	}
+	// Distinct authenticated user usr_2 behind the same NAT IP is unaffected
+	if res, err := svc.IngestClientErrorsWithActor(context.Background(), natIP, "usr_2", "teacher", "sch_1", "req-u2-1", bigAnon); err != nil || res.Accepted != 5 {
+		t.Fatalf("expected distinct authenticated usr_2 unaffected behind same NAT IP, got res=%+v err=%v", res, err)
+	}
+}
+

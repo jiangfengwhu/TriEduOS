@@ -15,6 +15,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
 const (
@@ -184,10 +185,13 @@ type TimeLimitEvaluation struct {
 	TimeoutReason   string
 }
 
-// EvaluateTimeLimitPolicy enforces server-side UTC time limits on timed quiz submissions.
+// EvaluateTimeLimitPolicy enforces server-side UTC time limits on timed quiz submissions and drafts.
 func EvaluateTimeLimitPolicy(rec repository.AssignmentRecord, startedAt *time.Time, now time.Time) (TimeLimitEvaluation, error) {
-	if rec.TimeLimitMinutes == nil || *rec.TimeLimitMinutes <= 0 || startedAt == nil {
+	if rec.TimeLimitMinutes == nil || *rec.TimeLimitMinutes <= 0 {
 		return TimeLimitEvaluation{}, nil
+	}
+	if startedAt == nil {
+		return TimeLimitEvaluation{}, apierror.BadRequest("QUIZ_NOT_STARTED", "Please start the timed quiz before saving drafts or submitting")
 	}
 	graceSec := rec.TimeLimitGraceSeconds
 	if graceSec < 0 {
@@ -200,10 +204,7 @@ func EvaluateTimeLimitPolicy(rec repository.AssignmentRecord, startedAt *time.Ti
 		return TimeLimitEvaluation{}, nil
 	}
 
-	exceededSec := int(math.Ceil(nowUTC.Sub(hardDeadline).Seconds()))
-	if exceededSec < 1 {
-		exceededSec = 1
-	}
+	exceededSec := max(int(math.Ceil(nowUTC.Sub(hardDeadline).Seconds())), 1)
 	reason := fmt.Sprintf("超过限时 %d 分钟（含宽限 %d 秒），超时 %d 秒", *rec.TimeLimitMinutes, graceSec, exceededSec)
 	eval := TimeLimitEvaluation{
 		TimedOut:        true,
@@ -745,17 +746,40 @@ func (s *AssignmentService) SaveSubmissionDraft(ctx context.Context, student *au
 		return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not assigned to you")
 	}
 
-	var existingStatus string
+	var (
+		existingSubID     string
+		existingStatus    string
+		existingStartedAt *time.Time
+	)
 	_ = s.repo.Pool().QueryRow(
 		ctx,
-		`SELECT status FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
+		`SELECT id, status, started_at FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
 		assignmentID, student.ID,
-	).Scan(&existingStatus)
+	).Scan(&existingSubID, &existingStatus, &existingStartedAt)
 	if existingStatus == "graded" {
 		return nil, apierror.Conflict("ALREADY_GRADED", "Graded submissions cannot save drafts")
 	}
 
 	now := time.Now().UTC()
+	if _, timeLimitErr := EvaluateTimeLimitPolicy(*rec, existingStartedAt, now); timeLimitErr != nil {
+		return nil, timeLimitErr
+	}
+
+	var validatedAttachmentKey *string
+	if in.AttachmentKey != nil && strings.TrimSpace(*in.AttachmentKey) != "" {
+		validated, err := validateAttachmentKeyForWrite(ctx, *in.AttachmentKey, attachmentWritePolicy{
+			User:              student,
+			AllowedCategories: []storage.Category{storage.CategoryHomework},
+			EntityType:        repository.AttachmentEntitySubmission,
+			EntityID:          existingSubID,
+			Finder:            s.attachmentBindingFinder(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		validatedAttachmentKey = &validated
+	}
+
 	quizAns := in.QuizAnswers
 	if quizAns == nil {
 		quizAns = map[string]string{}
@@ -767,7 +791,7 @@ func (s *AssignmentService) SaveSubmissionDraft(ctx context.Context, student *au
 	payload := CloudDraftPayload{
 		AnswerText:         in.AnswerText,
 		QuizAnswers:        quizAns,
-		AttachmentKey:      in.AttachmentKey,
+		AttachmentKey:      validatedAttachmentKey,
 		FlaggedQuestionIDs: flagged,
 		SavedAt:            repository.FormatISO(now),
 	}

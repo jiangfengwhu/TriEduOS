@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -344,4 +345,254 @@ func TestSendTutorMessageStream_PersistsPartialReplyOnInterruption(t *testing.T)
 	if persistedUser != turn.Content || strings.TrimSpace(persistedAssistant) == "" {
 		t.Fatalf("unexpected persisted messages: user=%q assistant=%q", persistedUser, persistedAssistant)
 	}
+}
+
+type stubPracticeTextbookRAGStore struct {
+	tbCtx *ai.TextbookContextSummary
+}
+
+func (s *stubPracticeTextbookRAGStore) GetTextbookChapterContext(_ context.Context, _, _, _ string) (*ai.TextbookContextSummary, error) {
+	return s.tbCtx, nil
+}
+
+func (s *stubPracticeTextbookRAGStore) BuildCoursewareContext(_ context.Context, _, _ string, _ []string, _, _ string, _ int) (string, error) {
+	return "", nil
+}
+
+func TestStudentPracticeAndMistakePhoto_PIISanitizationAndRestore(t *testing.T) {
+	student := &auth.AuthUser{
+		ID:            "stu-pii-1",
+		Role:          "student",
+		SchoolID:      "school-1",
+		DisplayName:   "张宇涵",
+		DisplayNameEn: "Yuhan Zhang",
+		Email:         "yuhan.zhang@school.edu.cn",
+		Phone:         "13800138000",
+	}
+	sensitiveSecrets := []string{
+		"张宇涵",
+		"Yuhan Zhang",
+		"yuhan.zhang@school.edu.cn",
+		"13800138000",
+		"110101201001011234",
+		"20260108",
+	}
+
+	t.Run("GenerateMistakePractice_masks_outbound_and_restores_result", func(t *testing.T) {
+		var capturedBody string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			capturedBody = string(b)
+			w.Header().Set("Content-Type", "application/json")
+			respJSON := `{"title":"[STUDENT_1] 的二次函数专项练习","questions":[{"id":"pq_1","type":"short-answer","prompt":"请 [STUDENT_1] 解方程 x^2 - 4 = 0","hint":"联系 [EMAIL_1] 不需要，请直接因式分解","referenceAnswer":"x = ±2","explanation":"帮助 [STUDENT_1] 巩固平方差公式","points":100}]}`
+			payload, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": respJSON}, "finish_reason": "stop"},
+				},
+			})
+			_, _ = w.Write(payload)
+		}))
+		defer srv.Close()
+
+		reg := ai.NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-test",
+			OpenAIBaseURL:   srv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, srv.Client())
+		svc := NewAIService(reg, nil, nil, nil, nil)
+		svc.SetTextbookRAGStore(&stubPracticeTextbookRAGStore{
+			tbCtx: &ai.TextbookContextSummary{
+				RegionNameZh:   "北京",
+				TitleZh:        "初中数学九年级上册（张宇涵批注）",
+				EditionName:    "人教版",
+				ChapterTitleZh: "第二十二章 二次函数",
+				KeyPoints:      []string{"二次函数顶点式（学号：20260108）"},
+			},
+		})
+		svc.getMistakeByIDFn = func(_ context.Context, id string) (*repository.MistakeRow, error) {
+			return &repository.MistakeRow{
+				ID:             id,
+				StudentUserID:  student.ID,
+				Subject:        "数学（张宇涵）",
+				KnowledgePoint: "二次函数",
+				QuestionText:   "姓名：张宇涵，英文名 Yuhan Zhang，身份证 110101201001011234，求 x^2 - 4 = 0 的解",
+				StudentAnswer:  "学号：20260108，手机号 13800138000，我算的是 x=2",
+				CorrectAnswer:  "x = ±2",
+				ErrorReason:    "联系邮箱 yuhan.zhang@school.edu.cn，漏掉了负根",
+			}, nil
+		}
+		var savedInput repository.SavePracticeSessionInput
+		svc.savePracticeSessionFn = func(_ context.Context, in repository.SavePracticeSessionInput) (*repository.PracticeSessionRow, error) {
+			savedInput = in
+			qBytes, _ := json.Marshal(in.Questions)
+			return &repository.PracticeSessionRow{
+				ID:             "ps_1",
+				SchoolID:       in.SchoolID,
+				StudentUserID:  in.StudentUserID,
+				Subject:        in.Subject,
+				KnowledgePoint: in.KnowledgePoint,
+				Title:          in.Title,
+				QuestionsJSON:  string(qBytes),
+				AIProvider:     &in.AIProvider,
+				AIModel:        &in.AIModel,
+			}, nil
+		}
+
+		res, err := svc.GenerateMistakePractice(context.Background(), student, "mst-1", GeneratePracticeRequest{
+			RequestProviderConfig: ai.RequestProviderConfig{Provider: "openai"},
+			QuestionCount:         3,
+		})
+		if err != nil {
+			t.Fatalf("GenerateMistakePractice failed: %v", err)
+		}
+		if capturedBody == "" {
+			t.Fatalf("expected outbound LLM request to be captured")
+		}
+		for _, secret := range sensitiveSecrets {
+			if strings.Contains(capturedBody, secret) {
+				t.Fatalf("outbound GenerateMistakePractice request leaked plaintext PII %q: %s", secret, capturedBody)
+			}
+		}
+		for _, placeholder := range []string{"[STUDENT_1]", "[PHONE_1]", "[EMAIL_1]", "[ID_CARD_1]", "[STUDENT_ID_1]"} {
+			if !strings.Contains(capturedBody, placeholder) {
+				t.Fatalf("expected outbound GenerateMistakePractice request to contain placeholder %q, body: %s", placeholder, capturedBody)
+			}
+		}
+		if !strings.Contains(savedInput.Title, "张宇涵") || len(savedInput.Questions) == 0 || !strings.Contains(savedInput.Questions[0].Prompt, "张宇涵") {
+			t.Fatalf("expected PII placeholders restored before saving practice session, got title=%q questions=%+v", savedInput.Title, savedInput.Questions)
+		}
+		if res.Session["title"] != savedInput.Title {
+			t.Fatalf("expected response session title to match restored title")
+		}
+	})
+
+	t.Run("GenerateChapterPractice_masks_outbound_and_restores_result", func(t *testing.T) {
+		var capturedBody string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			capturedBody = string(b)
+			w.Header().Set("Content-Type", "application/json")
+			respJSON := `{"title":"[STUDENT_1] 章节同步练习","questions":[{"id":"pq_1","type":"short-answer","prompt":"请 [STUDENT_1] 完成勾股定理变式题","hint":"先画直角三角形","referenceAnswer":"5","explanation":"[STUDENT_1] 可按勾股定理验证","points":100}]}`
+			payload, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": respJSON}, "finish_reason": "stop"},
+				},
+			})
+			_, _ = w.Write(payload)
+		}))
+		defer srv.Close()
+
+		reg := ai.NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-test",
+			OpenAIBaseURL:   srv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, srv.Client())
+		svc := NewAIService(reg, nil, nil, nil, nil)
+		svc.SetTextbookRAGStore(&stubPracticeTextbookRAGStore{
+			tbCtx: &ai.TextbookContextSummary{
+				RegionNameZh:   "上海",
+				TitleZh:        "八年级数学（张宇涵）",
+				EditionName:    "沪教版",
+				SubjectZh:      "数学",
+				ChapterTitleZh: "第十七章 勾股定理",
+				KeyPoints:      []string{"勾股定理逆定理，邮箱 yuhan.zhang@school.edu.cn，身份证 110101201001011234"},
+			},
+		})
+		var savedInput repository.SavePracticeSessionInput
+		svc.savePracticeSessionFn = func(_ context.Context, in repository.SavePracticeSessionInput) (*repository.PracticeSessionRow, error) {
+			savedInput = in
+			qBytes, _ := json.Marshal(in.Questions)
+			return &repository.PracticeSessionRow{
+				ID:             "ps_ch_1",
+				SchoolID:       in.SchoolID,
+				StudentUserID:  in.StudentUserID,
+				Subject:        in.Subject,
+				KnowledgePoint: in.KnowledgePoint,
+				Title:          in.Title,
+				QuestionsJSON:  string(qBytes),
+				AIProvider:     &in.AIProvider,
+				AIModel:        &in.AIModel,
+			}, nil
+		}
+
+		_, err := svc.GenerateChapterPractice(context.Background(), student, "tb-1", "ch-1", GeneratePracticeRequest{
+			RequestProviderConfig: ai.RequestProviderConfig{Provider: "openai"},
+			KnowledgePoint:        "勾股定理（张宇涵 Yuhan Zhang 手机 13800138000 学号：20260108）",
+			QuestionCount:         3,
+		})
+		if err != nil {
+			t.Fatalf("GenerateChapterPractice failed: %v", err)
+		}
+		for _, secret := range sensitiveSecrets {
+			if strings.Contains(capturedBody, secret) {
+				t.Fatalf("outbound GenerateChapterPractice request leaked plaintext PII %q: %s", secret, capturedBody)
+			}
+		}
+		if !strings.Contains(savedInput.Title, "张宇涵") || len(savedInput.Questions) == 0 || !strings.Contains(savedInput.Questions[0].Explanation, "张宇涵") {
+			t.Fatalf("expected chapter practice PII restored, got title=%q questions=%+v", savedInput.Title, savedInput.Questions)
+		}
+	})
+
+	t.Run("RecognizeMistakePhoto_masks_outbound_and_sanitizes_ocr_draft", func(t *testing.T) {
+		var capturedBody string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			capturedBody = string(b)
+			w.Header().Set("Content-Type", "application/json")
+			ocrJSON := `{"subject":"","knowledgePoint":"一元二次方程","questionText":"姓名：张宇涵，身份证 110101201001011234，解方程 x^2-1=0","studentAnswer":"学号：20260108，手机 13800138000，答案 x=1","correctAnswer":"x=±1","errorReason":"张宇涵（yuhan.zhang@school.edu.cn）漏掉负根"}`
+			payload, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": ocrJSON}, "finish_reason": "stop"},
+				},
+			})
+			_, _ = w.Write(payload)
+		}))
+		defer srv.Close()
+
+		reg := ai.NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-test",
+			OpenAIBaseURL:   srv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, srv.Client())
+		svc := NewAIService(reg, nil, nil, nil, nil)
+
+		validPNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+		res, err := svc.RecognizeMistakePhoto(context.Background(), student, ai.RecognizeMistakePhotoInput{
+			RequestProviderConfig: ai.RequestProviderConfig{Provider: "openai"},
+			ImageDataURL:          validPNG,
+			Subject:               "数学-张宇涵-13800138000",
+		})
+		if err != nil {
+			t.Fatalf("RecognizeMistakePhoto failed: %v", err)
+		}
+		if !res.Recognized || res.Draft == nil {
+			t.Fatalf("expected recognized draft, got %+v", res)
+		}
+		for _, secret := range sensitiveSecrets {
+			if strings.Contains(capturedBody, secret) {
+				t.Fatalf("outbound RecognizeMistakePhoto request leaked plaintext PII %q", secret)
+			}
+		}
+		combinedDraft := strings.Join([]string{
+			res.Draft.Subject,
+			res.Draft.KnowledgePoint,
+			res.Draft.QuestionText,
+			res.Draft.StudentAnswer,
+			res.Draft.CorrectAnswer,
+			res.Draft.ErrorReason,
+		}, "\n")
+		for _, secret := range sensitiveSecrets {
+			if strings.Contains(combinedDraft, secret) {
+				t.Fatalf("RecognizeMistakePhoto draft leaked plaintext PII %q: %s", secret, combinedDraft)
+			}
+		}
+		for _, placeholder := range []string{"[STUDENT_1]", "[PHONE_1]", "[EMAIL_1]", "[ID_CARD_1]", "[STUDENT_ID_1]"} {
+			if !strings.Contains(combinedDraft, placeholder) {
+				t.Fatalf("expected RecognizeMistakePhoto draft to contain pseudonym placeholder %q, got: %s", placeholder, combinedDraft)
+			}
+		}
+	})
 }

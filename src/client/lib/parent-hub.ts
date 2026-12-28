@@ -164,18 +164,106 @@ export function groupParentTimelineEvents(
 }
 
 /**
- * Returns local YYYY-MM-DD date keys for Mon..Sun of the week containing `now`.
+ * Formats a UTC Date's calendar date as YYYY-MM-DD without local timezone drift.
  */
-export function getWeekDateKeys(now: Date = new Date()): Record<DayOfWeek, string> {
-  const jsDay = now.getDay(); // 0=Sun, 1=Mon...
+function getUtcDateKey(date: Date): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Returns YYYY-MM-DD date keys for Mon..Sun of the week containing `reference`.
+ * Accepts either a canonical `YYYY-MM-DD` date key (evaluated via pure UTC calendar
+ * arithmetic so results are identical across UTC-8 / UTC+0 / UTC+8 and DST transitions)
+ * or a `Date` instance (evaluated in local calendar time for backward compatibility).
+ */
+export function getWeekDateKeys(reference: Date | string = new Date()): Record<DayOfWeek, string> {
+  if (typeof reference === "string") {
+    const normalized = normalizeDateKey(reference);
+    if (normalized) {
+      const [yStr, mStr, dStr] = normalized.split("-");
+      const year = Number(yStr);
+      const monthIndex = Number(mStr) - 1;
+      const day = Number(dStr);
+      const anchor = new Date(Date.UTC(year, monthIndex, day));
+      const utcDay = anchor.getUTCDay(); // 0=Sun, 1=Mon...
+      const diffToMonday = utcDay === 0 ? -6 : 1 - utcDay;
+      const result = {} as Record<DayOfWeek, string>;
+      for (let i = 0; i < ORDERED_DAYS.length; i++) {
+        const d = new Date(Date.UTC(year, monthIndex, day + diffToMonday + i));
+        result[ORDERED_DAYS[i]] = getUtcDateKey(d);
+      }
+      return result;
+    }
+    reference = new Date();
+  }
+
+  const jsDay = reference.getDay(); // 0=Sun, 1=Mon...
   const diffToMonday = jsDay === 0 ? -6 : 1 - jsDay;
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMonday);
+  const monday = new Date(
+    reference.getFullYear(),
+    reference.getMonth(),
+    reference.getDate() + diffToMonday,
+  );
   const result = {} as Record<DayOfWeek, string>;
   for (let i = 0; i < ORDERED_DAYS.length; i++) {
     const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
     result[ORDERED_DAYS[i]] = getLocalDateKey(d);
   }
   return result;
+}
+
+/**
+ * Returns `hub` only when its `child.studentId` strictly matches `activeStudentId`,
+ * preventing cross-child data leakage during child switches or stale renders.
+ */
+export function scopeParentHubForChild(
+  hub: ParentChildHubResponse | null | undefined,
+  activeStudentId: string | null | undefined,
+): ParentChildHubResponse | null {
+  const targetId = activeStudentId?.trim() ?? "";
+  if (!hub || !targetId) return null;
+  return hub.child?.studentId === targetId ? hub : null;
+}
+
+export interface ChildAsyncRequestGuard {
+  /** Activates a student and returns a monotonically increasing sequence token. */
+  begin(studentId: string): { seq: number; studentId: string; isCurrent: () => boolean };
+  /** Cancels all in-flight requests (e.g. on unmount or unlinked state). */
+  invalidate(nextStudentId?: string): number;
+  getActiveStudentId(): string;
+  getCurrentSeq(): number;
+}
+
+/**
+ * Monotonic request-sequence + active-student guard used to discard out-of-order
+ * async responses when parents switch quickly between multiple children on slow networks.
+ */
+export function createChildAsyncRequestGuard(initialStudentId = ""): ChildAsyncRequestGuard {
+  let currentSeq = 0;
+  let activeStudentId = initialStudentId;
+
+  return {
+    begin(studentId: string) {
+      currentSeq += 1;
+      activeStudentId = studentId;
+      const seq = currentSeq;
+      return {
+        seq,
+        studentId,
+        isCurrent: () => seq === currentSeq && studentId === activeStudentId,
+      };
+    },
+    invalidate(nextStudentId = "") {
+      currentSeq += 1;
+      activeStudentId = nextStudentId;
+      return currentSeq;
+    },
+    getActiveStudentId: () => activeStudentId,
+    getCurrentSeq: () => currentSeq,
+  };
 }
 
 export interface EffectiveTimetableSlot extends StudentTimetableSlot {

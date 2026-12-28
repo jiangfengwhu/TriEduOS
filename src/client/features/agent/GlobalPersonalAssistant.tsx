@@ -1,0 +1,2652 @@
+import {
+  forwardRef,
+  memo,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Download,
+  History,
+  KeyRound,
+  Lock,
+  PanelRightClose,
+  Pencil,
+  Pin,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
+import type {
+  AgentCitationItem,
+  AgentContextPayload,
+  AgentFocusedEntity,
+  AgentPendingActionItem,
+  AgentResultCard,
+  AgentResultCardAction,
+  AgentRunStepItem,
+  AgentSessionItem,
+  Locale,
+  WorkspaceRole,
+} from "@shared/types";
+import {
+  EXAM_IN_PROGRESS_AI_LOCKED_CODE,
+  EXAM_LOCK_ERROR_MESSAGES,
+} from "@shared/error-codes";
+import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
+import {
+  AI_CUSTOM_PROMPTS_UPDATED_EVENT,
+  cancelAgentRunApi,
+  createAgentRunApi,
+  createAgentSessionApi,
+  fetchAgentRunDetailApi,
+  fetchAgentSessionDetailApi,
+  fetchAIPromptTemplates,
+  getActiveProviderRequestConfig,
+  invokeAgentCardToolApi,
+  listAgentSessionsApi,
+  loadClientAISettings,
+  openAISettingsModal,
+  recordAIPromptTemplateUse,
+  streamAgentRunEventsApi,
+  submitQuotaExpansionRequest,
+  type AIPromptTemplateItem,
+} from "@/api";
+import { StreamAIChatError, streamContextualAIChat, useIsSandbox } from "@/core";
+import {
+  buildRoundsFromAgentRuns,
+  buildSafeMarkdownFilename,
+  buildSessionMarkdown,
+  downloadMarkdownFile,
+  type AgentMarkdownRound,
+} from "@/lib/agent-markdown-export";
+import { isRunActiveStatus } from "@/lib/agent-store";
+import {
+  formatSlashCommandDisplay,
+  mergeSlashCommands,
+  type SlashCommandItem,
+} from "@/lib/composer-commands";
+import { createKeyedDeltaBatcher, type KeyedDeltaBatcher } from "@/lib/rafBatcher";
+import { Badge } from "@/components/ui/badge";
+import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
+import { Button } from "@/components/ui/button";
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller";
+import {
+  PromptInput,
+  PromptInputBody,
+  PromptInputFooter,
+  PromptInputSubmit,
+  PromptInputSuggestion,
+  PromptInputSuggestions,
+  PromptInputTextarea,
+  PromptInputTools,
+  type PromptInputActiveTrigger,
+} from "@/components/ui/prompt-input";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { toast } from "@/components/ui/sonner";
+import { Stamp } from "@/components/ui/stamp";
+import { AgentExecutionTrace } from "./AgentExecutionTrace";
+import { AgentGenUICards } from "./AgentGenUICards";
+import { AgentHitlActionCard, type AgentHitlActionOutcome } from "./AgentHitlActionCard";
+import { AgentSourcesBar } from "./AgentSourcesBar";
+import {
+  buildCitationNavigationPayload,
+  extractCitationsFromSteps,
+  extractRunSources,
+  type AgentSourcePillItem,
+} from "./agentCitations";
+import {
+  AGENT_WORKSPACE_ACTION_EVENT,
+  useGlobalAssistant,
+  type AgentWorkspaceActionEventDetail,
+  type AssistantPendingPrompt,
+} from "./GlobalAssistantContext";
+
+export { AGENT_WORKSPACE_ACTION_EVENT, type AgentWorkspaceActionEventDetail };
+
+export interface GlobalPersonalAssistantProps {
+  open: boolean;
+  onClose: () => void;
+  role: WorkspaceRole;
+  sectionLabel: string;
+  activeTab?: string;
+  contextSummary?: string;
+  classId?: string | null;
+  classNameLabel?: string;
+  studentId?: string | null;
+  studentName?: string | null;
+  entities?: AgentFocusedEntity[];
+  userId?: string | null;
+  locale?: Locale;
+  quickPrompts?: string[];
+  isExamLocked?: boolean;
+  usePersistentAgent?: boolean;
+  pendingPrompt?: AssistantPendingPrompt | null;
+  onConsumePendingPrompt?: (id: number) => void;
+  initialResultCards?: AgentResultCard[];
+  initialPendingActions?: AgentPendingActionItem[];
+  initialTraceSteps?: AgentRunStepItem[];
+  initialErrorState?: InlineAIErrorState | null;
+  initialCitations?: AgentCitationItem[];
+  onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => boolean | void;
+  onSelectSource?: (source: AgentSourcePillItem) => boolean | void;
+  onActionUpdated?: (action: AgentPendingActionItem) => void;
+}
+
+export interface ChatTurn {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  runId?: string;
+  inputMessage?: string;
+  createdAt?: string;
+  resultCards?: AgentResultCard[];
+  citations?: AgentCitationItem[];
+}
+
+export interface InlineAIErrorState {
+  code?: string;
+  message: string;
+  status?: number;
+  requestId?: string;
+  recoveryAction?: string;
+  allowByok?: boolean;
+  resetAt?: string;
+}
+
+export interface RoleQuotaErrorGuidance {
+  title: string;
+  description: string;
+  stampText: string;
+  showExpansionCta: boolean;
+  showByokCta: boolean;
+  resetLabel: string;
+}
+
+export function resolveQuotaErrorGuidance(
+  role: WorkspaceRole | "admin",
+  err: InlineAIErrorState,
+): RoleQuotaErrorGuidance {
+  const isStudentOrParent = role === "student" || role === "parent";
+  const resetLabel = err.resetAt
+    ? (() => {
+        const d = new Date(err.resetAt);
+        if (Number.isNaN(d.getTime())) return err.resetAt;
+        return d.toLocaleString("zh-CN", {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      })()
+    : "明日 00:00（UTC）";
+
+  if (isStudentOrParent) {
+    return {
+      title: "今日学校 AI 额度已用完",
+      description:
+        err.message && !/BYOK|API Key|密钥/i.test(err.message)
+          ? err.message
+          : role === "student"
+            ? "今日学校 AI 学习额度已用完，将于明日自动重置。您可以一键向学校申请扩容，或先继续离线浏览作业与教材。"
+            : "今日学校 AI 辅导额度已用完，将于明日自动重置。您可以一键向学校申请扩容或联系任课老师。",
+      stampText: "QUOTA",
+      showExpansionCta: true,
+      showByokCta: false,
+      resetLabel,
+    };
+  }
+
+  return {
+    title: "今日平台 AI 配额已用尽",
+    description:
+      err.message ||
+      "当前教师或学校今日平台 AI 配额已用尽，建议向学校管理员申请临时扩容，或按需使用个人 BYOK 密钥恢复。",
+    stampText: "QUOTA",
+    showExpansionCta: true,
+    showByokCta: err.allowByok !== false,
+    resetLabel,
+  };
+}
+
+type InlineAIErrorKind = "exam-locked" | "quota-byok" | "scope-conflict" | "generic";
+
+export function isSessionStudentScopeConflictError(err: InlineAIErrorState): boolean {
+  const code = (err.code ?? "").toUpperCase();
+  return code === "SESSION_STUDENT_SCOPE_CONFLICT" || err.status === 409;
+}
+
+export function classifyInlineAIError(err: InlineAIErrorState): InlineAIErrorKind {
+  const code = (err.code ?? "").toUpperCase();
+  if (code === EXAM_IN_PROGRESS_AI_LOCKED_CODE || code === "EXAM_LOCKED") {
+    return "exam-locked";
+  }
+  if (isSessionStudentScopeConflictError(err)) {
+    return "scope-conflict";
+  }
+  if (
+    code === "AI_DAILY_QUOTA_EXCEEDED" ||
+    code === "QUOTA_EXCEEDED" ||
+    code === "BYOK_REQUIRED" ||
+    err.status === 429
+  ) {
+    return "quota-byok";
+  }
+  return "generic";
+}
+
+export function shouldBlockPersistentAgentFallback(err: unknown, hasPartialOutput = false): boolean {
+  if (hasPartialOutput) {
+    return true;
+  }
+  if (err instanceof Error && err.name === "AbortError") {
+    return true;
+  }
+  const extracted = extractInlineAIErrorState(err);
+  if (extracted.status === 500) {
+    return true;
+  }
+  const kind = classifyInlineAIError(extracted);
+  return kind === "exam-locked" || kind === "quota-byok" || kind === "scope-conflict";
+}
+
+function extractInlineAIErrorState(err: unknown): InlineAIErrorState {
+  if (err instanceof StreamAIChatError) {
+    const details = err.details;
+    return {
+      code: err.code,
+      message: err.message || "AI 助手暂时无法连接，请稍后重试。",
+      status: err.status,
+      requestId: err.requestId,
+      recoveryAction: typeof details?.recoveryAction === "string" ? details.recoveryAction : undefined,
+      allowByok: typeof details?.allowByok === "boolean" ? details.allowByok : undefined,
+      resetAt: typeof details?.resetAt === "string" ? details.resetAt : undefined,
+    };
+  }
+  if (err && typeof err === "object") {
+    const candidate = err as {
+      code?: unknown;
+      message?: unknown;
+      status?: unknown;
+      requestId?: unknown;
+      details?: Record<string, unknown>;
+    };
+    const details = candidate.details;
+    return {
+      code: typeof candidate.code === "string" ? candidate.code : undefined,
+      message:
+        typeof candidate.message === "string" && candidate.message.trim()
+          ? candidate.message
+          : "AI 助手暂时无法连接，请稍后重试。",
+      status: typeof candidate.status === "number" ? candidate.status : undefined,
+      requestId: typeof candidate.requestId === "string" ? candidate.requestId : undefined,
+      recoveryAction: typeof details?.recoveryAction === "string" ? details.recoveryAction : undefined,
+      allowByok: typeof details?.allowByok === "boolean" ? details.allowByok : undefined,
+      resetAt: typeof details?.resetAt === "string" ? details.resetAt : undefined,
+    };
+  }
+  return {
+    message: "AI 助手暂时无法连接，请稍后重试。",
+  };
+}
+
+export const ROLE_QUICK_PROMPTS: Record<WorkspaceRole, string[]> = {
+  teacher: [
+    "帮我梳理本节课的 3 个核心教学目标",
+    "总结当前班级最近的作业提交与薄弱知识点",
+    "给未交作业的同学起草一条温和的家校提醒",
+  ],
+  student: [
+    "用苏格拉底提问一步步带我理解今天的重难点",
+    "把最近的错题整理成 3 条考前避坑便签",
+    "帮我安排今晚 45 分钟的高效自习节奏",
+  ],
+  parent: [
+    "用温暖鼓励的口吻解读孩子本周的学习亮点",
+    "今晚在家可以和孩子聊哪两个轻松的学习话题？",
+    "帮我起草一条给班主任的礼貌请假留言",
+  ],
+};
+
+export interface AssistantComposerHandle {
+  setDraft: (nextDraft: string) => void;
+  focus: (moveCaretToEnd?: boolean) => void;
+}
+
+export interface AssistantComposerProps {
+  role: WorkspaceRole;
+  locale: Locale;
+  sectionLabel: string;
+  status: "ready" | "submitted" | "streaming" | "error";
+  isExamLocked: boolean;
+  isSandbox: boolean;
+  customTemplates: AIPromptTemplateItem[];
+  onSubmitPrompt: (rawText: string) => void;
+  onStop: () => void;
+  onOpenInstructionsManager: () => void;
+}
+
+export const AssistantComposer = memo(
+  forwardRef<AssistantComposerHandle, AssistantComposerProps>(function AssistantComposer(
+    {
+      role,
+      locale,
+      sectionLabel,
+      status,
+      isExamLocked,
+      isSandbox,
+      customTemplates,
+      onSubmitPrompt,
+      onStop,
+      onOpenInstructionsManager,
+    },
+    ref,
+  ) {
+    const [draft, setDraft] = useState("");
+    const [slashTrigger, setSlashTrigger] = useState<PromptInputActiveTrigger | null>(null);
+    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const draftRef = useRef(draft);
+    draftRef.current = draft;
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        setDraft: (nextDraft: string) => {
+          setDraft(nextDraft);
+          if (!nextDraft) {
+            setSlashTrigger(null);
+          }
+        },
+        focus: (moveCaretToEnd = false) => {
+          const applyFocus = () => {
+            const el = textareaRef.current;
+            if (!el) return;
+            el.focus();
+            if (moveCaretToEnd) {
+              const len = draftRef.current.length;
+              try {
+                el.setSelectionRange(len, len);
+              } catch {
+                // 容忍不支持 setSelectionRange 的环境
+              }
+            }
+          };
+          if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+            window.requestAnimationFrame(applyFocus);
+          } else {
+            applyFocus();
+          }
+        },
+      }),
+      [],
+    );
+
+    const mergedSlashCommands = useMemo(
+      () => mergeSlashCommands(role, locale, slashTrigger?.query ?? "", customTemplates),
+      [role, locale, slashTrigger?.query, customTemplates],
+    );
+    const customSlashCommands = useMemo(
+      () => mergedSlashCommands.filter((cmd) => cmd.source === "custom"),
+      [mergedSlashCommands],
+    );
+    const builtinSlashCommands = useMemo(
+      () => mergedSlashCommands.filter((cmd) => cmd.source !== "custom"),
+      [mergedSlashCommands],
+    );
+
+    const handleSelectSlashCommand = useCallback(
+      (cmd: SlashCommandItem) => {
+        const tplText = locale === "en" ? cmd.templateEn : cmd.templateZh;
+        if (slashTrigger) {
+          const currentDraft = draftRef.current;
+          const before = currentDraft.slice(0, slashTrigger.from);
+          const after = currentDraft.slice(slashTrigger.to);
+          setDraft(`${before}${tplText}${after}`);
+        } else {
+          setDraft(tplText);
+        }
+        setSlashTrigger(null);
+        if (cmd.source === "custom" && cmd.templateId && !isSandbox) {
+          void recordAIPromptTemplateUse(cmd.templateId).catch(() => {});
+        }
+        if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+          window.requestAnimationFrame(() => {
+            textareaRef.current?.focus();
+          });
+        }
+      },
+      [isSandbox, locale, slashTrigger],
+    );
+
+    const handleTriggerChange = useCallback((t: PromptInputActiveTrigger | null) => {
+      setSlashTrigger(t?.char === "/" ? t : null);
+    }, []);
+
+    return (
+      <div className="border-t border-line-soft bg-paper px-3.5 py-3">
+        <PromptInput
+          value={draft}
+          onValueChange={setDraft}
+          status={status}
+          onStop={onStop}
+          onSubmit={onSubmitPrompt}
+          triggers={["/"]}
+          onTriggerChange={handleTriggerChange}
+          stock="paper"
+          seed={`global-prompt-input-${role}`}
+          className="w-full"
+        >
+          <PromptInputSuggestions trigger="/" data-testid="assistant-slash-popover">
+            {customSlashCommands.length > 0 ? (
+              <div className="space-y-0.5 pb-1" data-testid="assistant-slash-my-templates">
+                <div className="px-2.5 py-1 text-xs font-medium text-ink-muted">
+                  {locale === "en" ? "My Templates" : "我的模板"}
+                </div>
+                {customSlashCommands.map((cmd) => (
+                  <PromptInputSuggestion
+                    key={cmd.id}
+                    onSelect={() => handleSelectSlashCommand(cmd)}
+                    data-testid={`slash-cmd-${cmd.id}`}
+                    className="flex-col items-start gap-0.5 rounded-sm py-1.5"
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-ink">
+                        {formatSlashCommandDisplay(cmd, locale)}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {cmd.isPinned ? (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-paper-shade px-1.5 py-0.5 text-xs font-medium text-ink">
+                            <Pin className="size-2.5" />
+                            {locale === "en" ? "Pinned" : "置顶"}
+                          </span>
+                        ) : null}
+                        <span className="text-xs font-medium text-ink">
+                          {locale === "en" ? cmd.labelEn : cmd.labelZh}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="line-clamp-1 text-xs text-ink-muted">
+                      {locale === "en" ? cmd.descriptionEn : cmd.descriptionZh}
+                    </span>
+                  </PromptInputSuggestion>
+                ))}
+              </div>
+            ) : null}
+
+            {builtinSlashCommands.length > 0 ? (
+              <div className="space-y-0.5" data-testid="assistant-slash-builtin-commands">
+                <div className="px-2.5 py-1 text-xs font-medium text-ink-muted">
+                  {locale === "en" ? "Built-in Commands" : "内置指令"}
+                </div>
+                {builtinSlashCommands.map((cmd) => (
+                  <PromptInputSuggestion
+                    key={cmd.id}
+                    onSelect={() => handleSelectSlashCommand(cmd)}
+                    data-testid={`slash-cmd-${cmd.id}`}
+                    className="flex-col items-start gap-0.5 rounded-sm py-1.5"
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-ink">
+                        {formatSlashCommandDisplay(cmd, locale)}
+                      </span>
+                      <span className="text-xs font-medium text-ink">
+                        {locale === "en" ? cmd.labelEn : cmd.labelZh}
+                      </span>
+                    </div>
+                    <span className="line-clamp-1 text-xs text-ink-muted">
+                      {locale === "en" ? cmd.descriptionEn : cmd.descriptionZh}
+                    </span>
+                  </PromptInputSuggestion>
+                ))}
+              </div>
+            ) : null}
+
+            {mergedSlashCommands.length === 0 ? (
+              <div className="px-3 py-2 text-xs text-ink-muted">
+                {locale === "en"
+                  ? "No matching slash commands. Create a custom template below."
+                  : "未找到匹配的斜杠指令，可点击下方按钮新建自定义模板。"}
+              </div>
+            ) : null}
+
+            <div className="mt-1 border-t border-line-soft pt-1">
+              <Button
+                type="button"
+                variant="ghost"
+                className="h-auto w-full justify-start gap-1.5 rounded-sm px-2.5 py-1.5 text-left font-sans text-xs font-medium text-ink-you hover:bg-paper-shade/60"
+                data-testid="assistant-slash-manage-btn"
+                onClick={() => {
+                  setSlashTrigger(null);
+                  onOpenInstructionsManager();
+                }}
+              >
+                <SlidersHorizontal className="size-3.5" />
+                <span>
+                  {locale === "en" ? "Manage Instructions & Prompts" : "管理指令与模板"}
+                </span>
+              </Button>
+            </div>
+          </PromptInputSuggestions>
+
+          <PromptInputBody>
+            <PromptInputTextarea
+              ref={textareaRef}
+              disabled={isExamLocked}
+              placeholder={
+                isExamLocked
+                  ? "限时测验进行中，交卷后恢复提问..."
+                  : `结合「${sectionLabel}」向全局个人助手提问（输入 / 调用模板，Enter 发送）...`
+              }
+              aria-label="向全局个人助手提问"
+            />
+          </PromptInputBody>
+          <PromptInputFooter>
+            <PromptInputTools>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                data-testid="assistant-manage-instructions-btn"
+                onClick={onOpenInstructionsManager}
+              >
+                <SlidersHorizontal className="size-3" />
+                <span>{locale === "en" ? "Instructions" : "指令与模板"}</span>
+              </Button>
+              <span className="text-xs text-ink-muted">
+                {role === "student"
+                  ? "跨页助手 · 输入 / 唤起模板"
+                  : "跨页连续会话 · 输入 / 唤起模板 · ⌘J 呼出"}
+              </span>
+            </PromptInputTools>
+            <PromptInputSubmit disabled={isExamLocked} />
+          </PromptInputFooter>
+        </PromptInput>
+      </div>
+    );
+  }),
+);
+
+export interface AssistantTurnItemProps {
+  turn: ChatTurn;
+  isLatestAssistant: boolean;
+  isStreaming: boolean;
+  precedingUserPrompt: string;
+  isHighlightedRun: boolean;
+  isExamLocked: boolean;
+  role: WorkspaceRole;
+  latestRunCitations?: readonly AgentCitationItem[];
+  latestTraceSteps?: readonly AgentRunStepItem[];
+  latestResultCards?: readonly AgentResultCard[];
+  latestAgentContext?: AgentContextPayload | null;
+  onSelectSource: (source: AgentSourcePillItem) => void;
+  onCopyReply: (content: string) => void;
+  onEditAndResend: (promptText: string) => void;
+}
+
+export const AssistantTurnItem = memo(function AssistantTurnItem({
+  turn,
+  isLatestAssistant,
+  isStreaming,
+  precedingUserPrompt,
+  isHighlightedRun,
+  isExamLocked,
+  role,
+  latestRunCitations,
+  latestTraceSteps,
+  latestResultCards,
+  latestAgentContext,
+  onSelectSource,
+  onCopyReply,
+  onEditAndResend,
+}: AssistantTurnItemProps) {
+  const showReplyActions =
+    turn.role === "assistant" && Boolean(turn.content.trim()) && !isStreaming;
+
+  const turnSources = useMemo(
+    () =>
+      turn.role === "assistant"
+        ? extractRunSources({
+            citations:
+              turn.citations && turn.citations.length > 0
+                ? turn.citations
+                : isLatestAssistant
+                  ? latestRunCitations
+                  : undefined,
+            steps: isLatestAssistant ? latestTraceSteps : undefined,
+            resultCards: isLatestAssistant ? latestResultCards : undefined,
+            agentContext: isLatestAssistant ? (latestAgentContext ?? null) : null,
+            role,
+          })
+        : [],
+    [
+      isLatestAssistant,
+      latestAgentContext,
+      latestResultCards,
+      latestRunCitations,
+      latestTraceSteps,
+      role,
+      turn.citations,
+      turn.role,
+    ],
+  );
+
+  return (
+    <MessageScrollerItem
+      data-turn-run-id={turn.runId ?? undefined}
+      className={
+        isHighlightedRun
+          ? "rounded-sm ring-2 ring-marker/70 ring-offset-2 ring-offset-paper"
+          : undefined
+      }
+    >
+      <BubbleGroup>
+        <Bubble
+          align={turn.role === "user" ? "end" : "start"}
+          variant={turn.role === "user" ? "secondary" : "tinted"}
+          shape={turn.role === "user" ? "cloud" : "note"}
+        >
+          <BubbleContent>
+            {turn.role === "assistant" && turn.content.trim().length > 0 ? (
+              <RichMarkdownMath content={turn.content} />
+            ) : (
+              <div className="whitespace-pre-wrap">
+                {turn.content || "正在结合当前活页上下文思考..."}
+              </div>
+            )}
+            {turn.role === "assistant" && turnSources.length > 0 ? (
+              <AgentSourcesBar sources={turnSources} onSelectSource={onSelectSource} />
+            ) : null}
+            {showReplyActions ? (
+              <div
+                className="mt-2 flex flex-wrap items-center gap-1 border-t border-line-soft/70 pt-1.5"
+                data-testid="assistant-reply-actions"
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                  data-testid="assistant-copy-reply-btn"
+                  onClick={() => void onCopyReply(turn.content)}
+                >
+                  <Copy className="size-3" />
+                  <span>复制回复</span>
+                </Button>
+                {precedingUserPrompt ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                    data-testid="assistant-edit-resend-btn"
+                    disabled={isExamLocked}
+                    onClick={() => onEditAndResend(precedingUserPrompt)}
+                  >
+                    <Pencil className="size-3" />
+                    <span>编辑并重发</span>
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+          </BubbleContent>
+        </Bubble>
+      </BubbleGroup>
+    </MessageScrollerItem>
+  );
+});
+
+export function GlobalPersonalAssistant({
+  open,
+  onClose,
+  role,
+  sectionLabel,
+  activeTab,
+  contextSummary,
+  classId = null,
+  classNameLabel,
+  studentId = null,
+  studentName = null,
+  entities,
+  userId = null,
+  locale = "zh-CN",
+  quickPrompts: customQuickPrompts,
+  isExamLocked = false,
+  usePersistentAgent = true,
+  pendingPrompt = null,
+  onConsumePendingPrompt,
+  initialResultCards = [],
+  initialPendingActions = [],
+  initialTraceSteps = [],
+  initialErrorState = null,
+  initialCitations = [],
+  onCardAction,
+  onSelectSource,
+  onActionUpdated,
+}: GlobalPersonalAssistantProps) {
+  const isSandbox = useIsSandbox();
+  const {
+    runningCount,
+    pendingActionCount,
+    unreadCompletionCount,
+    pendingFocusTarget,
+    consumePendingFocusTarget,
+    clearUnreadCompletions,
+    reportLocalRunState,
+  } = useGlobalAssistant();
+  const [lastPrompt, setLastPrompt] = useState("");
+  const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">(
+    initialErrorState ? "error" : "ready",
+  );
+  const [errorState, setErrorState] = useState<InlineAIErrorState | null>(initialErrorState);
+  const [expansionSubmitting, setExpansionSubmitting] = useState(false);
+  const [expansionSubmittedMsg, setExpansionSubmittedMsg] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | undefined>(undefined);
+  const [sessionTitle, setSessionTitle] = useState<string | null>(null);
+  const [traceSteps, setTraceSteps] = useState<AgentRunStepItem[]>(initialTraceSteps);
+  const [resultCards, setResultCards] = useState<AgentResultCard[]>(initialResultCards);
+  const [runCitations, setRunCitations] = useState<AgentCitationItem[]>(initialCitations);
+  const [pendingActions, setPendingActions] =
+    useState<AgentPendingActionItem[]>(initialPendingActions);
+  const [invokingActionId, setInvokingActionId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historySessions, setHistorySessions] = useState<AgentSessionItem[]>([]);
+  const [exportingSessionId, setExportingSessionId] = useState<string | null>(null);
+  const [highlightedRunId, setHighlightedRunId] = useState<string | null>(null);
+  const [highlightedActionId, setHighlightedActionId] = useState<string | null>(null);
+  const [customTemplates, setCustomTemplates] = useState<AIPromptTemplateItem[]>([]);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const composerRef = useRef<AssistantComposerHandle | null>(null);
+  const turnsRef = useRef<ChatTurn[]>(turns);
+  turnsRef.current = turns;
+  const deltaBatcherRef = useRef<KeyedDeltaBatcher | null>(null);
+  const getDeltaBatcher = useCallback((): KeyedDeltaBatcher => {
+    if (!deltaBatcherRef.current) {
+      deltaBatcherRef.current = createKeyedDeltaBatcher((deltasByKey) => {
+        setTurns((prev) => {
+          let changed = false;
+          const next = prev.map((item) => {
+            const chunk = deltasByKey[item.id];
+            if (!chunk) return item;
+            changed = true;
+            return { ...item, content: item.content + chunk };
+          });
+          return changed ? next : prev;
+        });
+      });
+    }
+    return deltaBatcherRef.current;
+  }, []);
+  const activeRunIdRef = useRef<string | null>(null);
+  const pausedRunIdOnCloseRef = useRef<string | null>(null);
+  const activeLastSeqRef = useRef<number>(0);
+  const activeAssistantIdRef = useRef<string | null>(null);
+  const prevOpenRef = useRef<boolean>(open);
+  const prevStudentIdRef = useRef<string | null>(studentId);
+  const prevScopeIdentityRef = useRef<string>(`${userId ?? "anon"}::${role}`);
+
+  const quickPrompts =
+    customQuickPrompts && customQuickPrompts.length > 0
+      ? customQuickPrompts
+      : ROLE_QUICK_PROMPTS[role];
+
+  const cancelActiveBackendRun = useCallback(() => {
+    const runId = activeRunIdRef.current;
+    if (!runId) return;
+    activeRunIdRef.current = null;
+    void cancelAgentRunApi(runId).catch(() => {
+      // 容忍任务已进入终态或网络瞬断，不阻塞本地停止交互
+    });
+  }, []);
+
+  const handleStop = useCallback(() => {
+    deltaBatcherRef.current?.cancel();
+    abortRef.current?.abort();
+    abortRef.current = null;
+    cancelActiveBackendRun();
+    setStatus("ready");
+  }, [cancelActiveBackendRun]);
+
+  // 监听 studentId / userId / role 变更：立即中止活跃 SSE 流并原子重置所有会话与交互状态，杜绝跨作用域串扰
+  useEffect(() => {
+    const nextScopeIdentity = `${userId ?? "anon"}::${role}`;
+    if (prevStudentIdRef.current !== studentId || prevScopeIdentityRef.current !== nextScopeIdentity) {
+      prevStudentIdRef.current = studentId;
+      prevScopeIdentityRef.current = nextScopeIdentity;
+      pausedRunIdOnCloseRef.current = null;
+      handleStop();
+      setSessionId(undefined);
+      setSessionTitle(null);
+      activeLastSeqRef.current = 0;
+      activeAssistantIdRef.current = null;
+      setTurns([]);
+      setTraceSteps([]);
+      setResultCards([]);
+      setRunCitations([]);
+      setPendingActions([]);
+      setErrorState(null);
+      composerRef.current?.setDraft("");
+      setLastPrompt("");
+      setInvokingActionId(null);
+      setHistoryOpen(false);
+      setHistorySessions([]);
+      setHighlightedRunId(null);
+      setHighlightedActionId(null);
+      setStatus("ready");
+    }
+  }, [studentId, userId, role, handleStop]);
+
+  // 同步本地运行态与待审批数到 GlobalAssistantContext，供抽屉关闭后触发低频状态同步与徽标展示
+  useEffect(() => {
+    const activePendingCount = pendingActions.filter((a) => a.status === "pending").length;
+    const activeRunId = activeRunIdRef.current ?? pausedRunIdOnCloseRef.current;
+    reportLocalRunState({
+      runningCount: status === "streaming" || Boolean(pausedRunIdOnCloseRef.current) ? 1 : 0,
+      pendingActionCount: activePendingCount,
+      activeRunId: status === "streaming" || Boolean(pausedRunIdOnCloseRef.current) ? activeRunId : null,
+      activeSessionId: sessionId ?? null,
+    });
+  }, [pendingActions, reportLocalRunState, sessionId, status]);
+
+  // 组件卸载时中止可能仍在进行的 SSE 流、取消未提交帧缓冲并在持久化模式下触发后端取消
+  useEffect(() => {
+    return () => {
+      deltaBatcherRef.current?.cancel();
+      abortRef.current?.abort();
+      abortRef.current = null;
+      const runId = activeRunIdRef.current;
+      activeRunIdRef.current = null;
+      if (runId) {
+        void cancelAgentRunApi(runId).catch(() => {});
+      }
+    };
+  }, []);
+
+  const openByokRecovery = useCallback(() => {
+    openAISettingsModal("personal");
+  }, []);
+
+  const openInstructionsManager = useCallback(() => {
+    openAISettingsModal("instructions");
+  }, []);
+
+  // 加载用户自定义 / 提示词模板，并监听模板库更新事件实时同步
+  const loadCustomTemplates = useCallback(async () => {
+    if (isSandbox) {
+      setCustomTemplates([]);
+      return;
+    }
+    try {
+      const res = await fetchAIPromptTemplates();
+      setCustomTemplates(res.items ?? []);
+    } catch {
+      // 容忍接口失败，静默降级至内置 SLASH_COMMANDS
+    }
+  }, [isSandbox]);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadCustomTemplates();
+  }, [open, userId, role, loadCustomTemplates]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handler = () => {
+      void loadCustomTemplates();
+    };
+    window.addEventListener(AI_CUSTOM_PROMPTS_UPDATED_EVENT, handler);
+    return () => window.removeEventListener(AI_CUSTOM_PROMPTS_UPDATED_EVENT, handler);
+  }, [loadCustomTemplates]);
+
+  const handleRequestQuotaExpansion = useCallback(async () => {
+    if (isSandbox) {
+      setExpansionSubmittedMsg("只读沙盒模式暂不支持提交学校扩容申请。");
+      return;
+    }
+    setExpansionSubmitting(true);
+    try {
+      const res = await submitQuotaExpansionRequest({
+        reason: `在「${sectionLabel}」使用 AI 助教时触达当日配额上限，申请临时扩容。`,
+      });
+      setExpansionSubmittedMsg(
+        res.deduplicated
+          ? "您今日已提交扩容申请，学校管理员正在处理中；您可先继续离线浏览作业与教材。"
+          : "已通知学校管理员，您可先继续离线浏览作业与教材。",
+      );
+    } catch (err) {
+      setExpansionSubmittedMsg(
+        err instanceof Error ? err.message : "提交扩容申请失败，请稍后重试。",
+      );
+    } finally {
+      setExpansionSubmitting(false);
+    }
+  }, [isSandbox, sectionLabel]);
+
+  const buildAgentContextPayload = useCallback((): AgentContextPayload => {
+    return {
+      role,
+      activeTab: activeTab?.trim() || sectionLabel,
+      tabLabel: sectionLabel,
+      ...(classId ? { classId } : {}),
+      ...(classNameLabel ? { className: classNameLabel } : {}),
+      ...(studentId ? { studentId } : {}),
+      ...(studentName ? { studentName } : {}),
+      ...(entities && entities.length > 0 ? { entities } : {}),
+      ...(contextSummary ? { summary: contextSummary } : {}),
+    };
+  }, [activeTab, classId, classNameLabel, contextSummary, entities, role, sectionLabel, studentId, studentName]);
+
+  const handleSend = useCallback(
+    async (rawText: string) => {
+      const prompt = rawText.trim();
+      if (!prompt) return;
+
+      if (isExamLocked) {
+        setErrorState({
+          code: EXAM_IN_PROGRESS_AI_LOCKED_CODE,
+          message: EXAM_LOCK_ERROR_MESSAGES["zh-CN"],
+          status: 403,
+        });
+        setStatus("error");
+        return;
+      }
+
+      if (isSandbox) {
+        setErrorState({
+          code: "SANDBOX_READ_ONLY",
+          message:
+            "当前处于 30 秒只读沙盒模式（SANDBOX_READ_ONLY），AI 实时生成已暂停；登录正式账号即可开启完整 SSE 对话与工具推演。",
+        });
+        setStatus("error");
+        return;
+      }
+
+      deltaBatcherRef.current?.cancel();
+      abortRef.current?.abort();
+      cancelActiveBackendRun();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const nowIso = new Date().toISOString();
+      const userTurn: ChatTurn = {
+        id: `u-${Date.now()}`,
+        role: "user",
+        content: prompt,
+        createdAt: nowIso,
+      };
+      const assistantId = `a-${Date.now() + 1}`;
+      activeAssistantIdRef.current = assistantId;
+      activeRunIdRef.current = null;
+      pausedRunIdOnCloseRef.current = null;
+      activeLastSeqRef.current = 0;
+
+      const historyForApi = [
+        ...turnsRef.current.slice(-6).map((t) => ({ role: t.role, content: t.content })),
+        { role: "user" as const, content: prompt },
+      ];
+
+      setLastPrompt(prompt);
+      setTraceSteps([]);
+      setResultCards([]);
+      setRunCitations([]);
+      setPendingActions([]);
+      setTurns((prev) => [
+        ...prev,
+        userTurn,
+        { id: assistantId, role: "assistant", content: "", inputMessage: prompt, createdAt: nowIso },
+      ]);
+      composerRef.current?.setDraft("");
+      setErrorState(null);
+      setStatus("streaming");
+
+      const agentContext = buildAgentContextPayload();
+      const savedAISettings = loadClientAISettings(userId);
+      const providerConfig = getActiveProviderRequestConfig(savedAISettings);
+      const byokKey = providerConfig.apiKey?.trim() || "";
+      const byokPayload = byokKey
+        ? {
+            provider: providerConfig.provider,
+            model: providerConfig.model,
+            apiKey: byokKey,
+            baseUrl: providerConfig.baseUrl,
+          }
+        : {};
+
+      const applyRunSnapshotOrSync = (
+        run: {
+          status: string;
+          resultCards?: AgentResultCard[];
+          citations?: AgentCitationItem[];
+          finalOutput?: string;
+          errorCode?: string | null;
+          errorMessage?: string | null;
+          lastSeq?: number;
+        },
+        nextPending?: AgentPendingActionItem[],
+        lastSeq?: number,
+      ): boolean => {
+        if (typeof lastSeq === "number") {
+          activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
+        } else if (typeof run.lastSeq === "number") {
+          activeLastSeqRef.current = Math.max(activeLastSeqRef.current, run.lastSeq);
+        }
+        let produced = false;
+        if (run.resultCards && run.resultCards.length > 0) {
+          setResultCards(run.resultCards);
+          produced = true;
+        }
+        if (run.citations && run.citations.length > 0) {
+          const nextCitations = run.citations;
+          setRunCitations(nextCitations);
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === assistantId ? { ...item, citations: nextCitations } : item,
+            ),
+          );
+          produced = true;
+        }
+        if (nextPending && nextPending.length > 0) {
+          setPendingActions(nextPending);
+          produced = true;
+        }
+        if (run.finalOutput) {
+          produced = true;
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === assistantId ? { ...item, content: run.finalOutput ?? item.content } : item,
+            ),
+          );
+        }
+        if (run.status === "failed" || run.status === "timed_out") {
+          activeRunIdRef.current = null;
+          setErrorState({
+            code: run.errorCode || (run.status === "timed_out" ? "RUN_TIMED_OUT" : "RUN_FAILED"),
+            message:
+              run.errorMessage ||
+              (run.status === "timed_out"
+                ? "AI 助手任务执行超时，已保留部分已生成内容，可点击重试。"
+                : "AI 助手任务执行失败，请稍后重试。"),
+          });
+          setStatus("error");
+        } else if (run.status === "completed" || run.status === "cancelled" || run.status === "awaiting_confirmation") {
+          activeRunIdRef.current = null;
+        }
+        return produced;
+      };
+
+      try {
+        if (usePersistentAgent) {
+          let hasPartialOutput = false;
+          let terminalErrorStatus = false;
+          try {
+            const created = await createAgentRunApi({
+              sessionId,
+              studentId,
+              message: prompt,
+              locale,
+              allowFallback: true,
+              agentContext,
+              ...byokPayload,
+            });
+            setSessionId(created.session.id);
+            if (created.session.title) {
+              setSessionTitle(created.session.title);
+            }
+            activeRunIdRef.current = created.run.id;
+            activeLastSeqRef.current = created.lastSeq ?? created.run.lastSeq ?? 0;
+            setTurns((prev) =>
+              prev.map((item) =>
+                item.id === assistantId
+                  ? { ...item, runId: created.run.id, inputMessage: prompt }
+                  : item,
+              ),
+            );
+            reportLocalRunState({
+              runningCount: 1,
+              activeRunId: created.run.id,
+              activeSessionId: created.session.id,
+            });
+
+            const batcher = getDeltaBatcher();
+            await streamAgentRunEventsApi(created.run.id, activeLastSeqRef.current, {
+              signal: controller.signal,
+              onSnapshot: ({ run, pendingActions: snapPending, lastSeq }) => {
+                batcher.flush(assistantId);
+                if (applyRunSnapshotOrSync(run, snapPending, lastSeq)) {
+                  hasPartialOutput = true;
+                }
+                if (run.status === "failed" || run.status === "timed_out") {
+                  terminalErrorStatus = true;
+                }
+              },
+              onDelta: ({ delta }) => {
+                if (delta) {
+                  hasPartialOutput = true;
+                  batcher.push(assistantId, delta);
+                }
+              },
+              onStep: (step) => {
+                hasPartialOutput = true;
+                if (typeof step.seq === "number") {
+                  activeLastSeqRef.current = Math.max(activeLastSeqRef.current, step.seq);
+                }
+                setTraceSteps((prev) =>
+                  prev.some((s) => s.id === step.id) ? prev : [...prev, step],
+                );
+                const stepCitations = extractCitationsFromSteps([step]);
+                if (stepCitations.length > 0) {
+                  setRunCitations((prev) => [...prev, ...stepCitations]);
+                  setTurns((prev) =>
+                    prev.map((item) =>
+                      item.id === assistantId
+                        ? { ...item, citations: [...(item.citations ?? []), ...stepCitations] }
+                        : item,
+                    ),
+                  );
+                }
+              },
+              onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
+                batcher.flush(assistantId);
+                if (applyRunSnapshotOrSync(run, nextPending, lastSeq)) {
+                  hasPartialOutput = true;
+                }
+                if (run.status === "failed" || run.status === "timed_out") {
+                  terminalErrorStatus = true;
+                }
+              },
+              onDone: ({ status: doneStatus, lastSeq }) => {
+                batcher.flush(assistantId);
+                if (typeof lastSeq === "number") {
+                  activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
+                }
+                activeRunIdRef.current = null;
+                if (doneStatus === "failed" || doneStatus === "timed_out") {
+                  terminalErrorStatus = true;
+                  setStatus("error");
+                } else if (!terminalErrorStatus) {
+                  setStatus("ready");
+                }
+              },
+            });
+            batcher.flush(assistantId);
+            activeRunIdRef.current = null;
+            if (!terminalErrorStatus) {
+              setStatus("ready");
+            }
+            return;
+          } catch (agentErr) {
+            deltaBatcherRef.current?.cancel(assistantId);
+            activeRunIdRef.current = null;
+            if (agentErr instanceof Error && agentErr.name === "AbortError") {
+              setStatus("ready");
+              return;
+            }
+            const extractedAgentErr = extractInlineAIErrorState(agentErr);
+            if (isSessionStudentScopeConflictError(extractedAgentErr)) {
+              // 作用域冲突（HTTP 409 / SESSION_STUDENT_SCOPE_CONFLICT）：严禁静默降级至无状态聊天
+              setSessionId(undefined);
+              setErrorState({
+                code: extractedAgentErr.code || "SESSION_STUDENT_SCOPE_CONFLICT",
+                status: extractedAgentErr.status ?? 409,
+                requestId: extractedAgentErr.requestId,
+                message:
+                  extractedAgentErr.message ||
+                  "当前查看的孩子与原助手会话不一致，已自动清空旧会话，请点击下方按钮重试当前孩子的提问。",
+              });
+              setStatus("error");
+              setTurns((prev) =>
+                prev.filter((item) => item.id !== assistantId || item.content.length > 0),
+              );
+              return;
+            }
+            const agentErrorKind = classifyInlineAIError(extractedAgentErr);
+            if (agentErrorKind === "exam-locked" || agentErrorKind === "quota-byok") {
+              // 考试锁定或配额/BYOK 错误严禁静默降级至无状态接口，直接上抛展示内联恢复卡
+              throw agentErr;
+            }
+            if (shouldBlockPersistentAgentFallback(agentErr, hasPartialOutput)) {
+              // 500 服务端内部异常及已产出部分内容的任务严禁静默降级至无状态接口
+              throw agentErr;
+            }
+            // Fall back to lightweight contextual chat SSE if persistent agent run is unavailable
+          }
+        }
+
+        const fallbackBatcher = getDeltaBatcher();
+        await streamContextualAIChat({
+          messages: historyForApi,
+          role,
+          locale,
+          studentId: studentId ?? undefined,
+          agentContext,
+          ...byokPayload,
+          signal: controller.signal,
+          onToken: (delta) => {
+            if (delta) {
+              fallbackBatcher.push(assistantId, delta);
+            }
+          },
+          onDone: (fullText) => {
+            fallbackBatcher.flush(assistantId);
+            if (!fullText.trim()) {
+              setTurns((prev) =>
+                prev.map((item) =>
+                  item.id === assistantId
+                    ? { ...item, content: "已完成上下文分析，可继续追问细节。" }
+                    : item,
+                ),
+              );
+            }
+            setStatus("ready");
+          },
+        });
+        fallbackBatcher.flush(assistantId);
+      } catch (err) {
+        deltaBatcherRef.current?.cancel(assistantId);
+        if (err instanceof Error && err.name === "AbortError") {
+          setStatus("ready");
+          return;
+        }
+        setErrorState(extractInlineAIErrorState(err));
+        setStatus("error");
+        setTurns((prev) => prev.filter((item) => item.id !== assistantId || item.content.length > 0));
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+      }
+    },
+    [
+      buildAgentContextPayload,
+      cancelActiveBackendRun,
+      getDeltaBatcher,
+      isExamLocked,
+      isSandbox,
+      locale,
+      reportLocalRunState,
+      role,
+      sessionId,
+      studentId,
+      usePersistentAgent,
+      userId,
+    ],
+  );
+
+  // 响应来自 ⌘K 命令中心或外部事件注入的提示词
+  useEffect(() => {
+    if (!pendingPrompt || !open) return;
+    onConsumePendingPrompt?.(pendingPrompt.id);
+    composerRef.current?.setDraft(pendingPrompt.prompt);
+    if (pendingPrompt.autoSend) {
+      void handleSend(pendingPrompt.prompt);
+    }
+  }, [handleSend, onConsumePendingPrompt, open, pendingPrompt]);
+
+  const resumeRunEventStream = useCallback(
+    async (runId: string, afterSeq: number) => {
+      deltaBatcherRef.current?.cancel();
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      activeRunIdRef.current = runId;
+      activeLastSeqRef.current = Math.max(activeLastSeqRef.current, afterSeq);
+
+      const resumeAssistantId = activeAssistantIdRef.current ?? `a-resume-${Date.now()}`;
+      activeAssistantIdRef.current = resumeAssistantId;
+      setTurns((prev) =>
+        prev.some((t) => t.id === resumeAssistantId)
+          ? prev
+          : [...prev, { id: resumeAssistantId, role: "assistant", content: "" }],
+      );
+      setErrorState(null);
+      setStatus("streaming");
+
+      let terminalErrorStatus = false;
+      const syncResumedRun = (
+        run: {
+          status: string;
+          resultCards?: AgentResultCard[];
+          citations?: AgentCitationItem[];
+          finalOutput?: string;
+          errorCode?: string | null;
+          errorMessage?: string | null;
+          lastSeq?: number;
+        },
+        nextPending?: AgentPendingActionItem[],
+        lastSeq?: number,
+      ) => {
+        if (typeof lastSeq === "number") {
+          activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
+        } else if (typeof run.lastSeq === "number") {
+          activeLastSeqRef.current = Math.max(activeLastSeqRef.current, run.lastSeq);
+        }
+        if (run.resultCards && run.resultCards.length > 0) {
+          setResultCards(run.resultCards);
+        }
+        if (run.citations && run.citations.length > 0) {
+          const nextCitations = run.citations;
+          setRunCitations(nextCitations);
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === resumeAssistantId ? { ...item, citations: nextCitations } : item,
+            ),
+          );
+        }
+        if (nextPending && nextPending.length > 0) {
+          setPendingActions(nextPending);
+        }
+        if (run.finalOutput) {
+          setTurns((prev) =>
+            prev.map((item) =>
+              item.id === resumeAssistantId
+                ? { ...item, content: run.finalOutput ?? item.content }
+                : item,
+            ),
+          );
+        }
+        if (run.status === "failed" || run.status === "timed_out") {
+          terminalErrorStatus = true;
+          activeRunIdRef.current = null;
+          setErrorState({
+            code: run.errorCode || (run.status === "timed_out" ? "RUN_TIMED_OUT" : "RUN_FAILED"),
+            message:
+              run.errorMessage ||
+              (run.status === "timed_out"
+                ? "AI 助手续跑超时，请稍后重试。"
+                : "AI 助手续跑失败，请稍后重试。"),
+          });
+          setStatus("error");
+        }
+      };
+
+      const resumeBatcher = getDeltaBatcher();
+      try {
+        await streamAgentRunEventsApi(runId, activeLastSeqRef.current, {
+          signal: controller.signal,
+          onSnapshot: ({ run, pendingActions: snapPending, lastSeq }) => {
+            resumeBatcher.flush(resumeAssistantId);
+            syncResumedRun(run, snapPending, lastSeq);
+          },
+          onDelta: ({ delta }) => {
+            if (delta) {
+              resumeBatcher.push(resumeAssistantId, delta);
+            }
+          },
+          onStep: (step) => {
+            if (typeof step.seq === "number") {
+              activeLastSeqRef.current = Math.max(activeLastSeqRef.current, step.seq);
+            }
+            setTraceSteps((prev) =>
+              prev.some((s) => s.id === step.id) ? prev : [...prev, step],
+            );
+          },
+          onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
+            resumeBatcher.flush(resumeAssistantId);
+            syncResumedRun(run, nextPending, lastSeq);
+          },
+          onDone: ({ status: doneStatus, lastSeq }) => {
+            resumeBatcher.flush(resumeAssistantId);
+            if (typeof lastSeq === "number") {
+              activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
+            }
+            activeRunIdRef.current = null;
+            if (doneStatus === "failed" || doneStatus === "timed_out") {
+              terminalErrorStatus = true;
+              setStatus("error");
+            } else if (!terminalErrorStatus) {
+              setStatus("ready");
+            }
+          },
+        });
+        resumeBatcher.flush(resumeAssistantId);
+        activeRunIdRef.current = null;
+        if (!terminalErrorStatus) {
+          setStatus("ready");
+        }
+      } catch (err) {
+        resumeBatcher.cancel(resumeAssistantId);
+        activeRunIdRef.current = null;
+        if (err instanceof Error && err.name === "AbortError") {
+          setStatus("ready");
+          return;
+        }
+        setErrorState(extractInlineAIErrorState(err));
+        setStatus("error");
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+      }
+    },
+    [getDeltaBatcher],
+  );
+
+  const loadSessionById = useCallback(
+    async (
+      targetSessionId: string,
+      focus?: { runId?: string; actionId?: string },
+    ) => {
+      if (isSandbox) return;
+      deltaBatcherRef.current?.cancel();
+      abortRef.current?.abort();
+      abortRef.current = null;
+      pausedRunIdOnCloseRef.current = null;
+
+      try {
+        const detail = await fetchAgentSessionDetailApi(targetSessionId);
+        setSessionId(detail.session.id);
+        setSessionTitle(detail.session.title || null);
+
+        const orderedRuns = [...(detail.runs ?? [])].sort((a, b) => {
+          const ta = Date.parse(a.createdAt || "") || 0;
+          const tb = Date.parse(b.createdAt || "") || 0;
+          return ta - tb;
+        });
+
+        const nextTurns: ChatTurn[] = [];
+        for (const run of orderedRuns) {
+          if (run.inputMessage) {
+            nextTurns.push({
+              id: `u-${run.id}`,
+              role: "user",
+              content: run.inputMessage,
+              runId: run.id,
+              createdAt: run.createdAt,
+            });
+          }
+          nextTurns.push({
+            id: `a-${run.id}`,
+            role: "assistant",
+            content: run.finalOutput || "",
+            runId: run.id,
+            inputMessage: run.inputMessage,
+            createdAt: run.completedAt || run.updatedAt || run.createdAt,
+            resultCards: run.resultCards,
+            citations: run.citations,
+          });
+        }
+
+        const latestRun = orderedRuns[orderedRuns.length - 1];
+        const focusedRun = focus?.runId
+          ? orderedRuns.find((r) => r.id === focus.runId) ?? latestRun
+          : latestRun;
+
+        setTurns(nextTurns);
+        setTraceSteps(detail.steps ?? []);
+        setResultCards(focusedRun?.resultCards ?? []);
+        setRunCitations(focusedRun?.citations ?? []);
+        setPendingActions(detail.pendingActions ?? []);
+        setErrorState(
+          focusedRun && (focusedRun.status === "failed" || focusedRun.status === "timed_out")
+            ? {
+                code:
+                  focusedRun.errorCode ||
+                  (focusedRun.status === "timed_out" ? "RUN_TIMED_OUT" : "RUN_FAILED"),
+                message:
+                  focusedRun.errorMessage ||
+                  (focusedRun.status === "timed_out"
+                    ? "AI 助手任务执行超时，请查看详情或重试。"
+                    : "AI 助手任务执行失败，请稍后重试。"),
+              }
+            : null,
+        );
+        setStatus(
+          focusedRun && (focusedRun.status === "failed" || focusedRun.status === "timed_out")
+            ? "error"
+            : "ready",
+        );
+        setHistoryOpen(false);
+        setHighlightedRunId(focus?.runId ?? null);
+        setHighlightedActionId(focus?.actionId ?? null);
+
+        if (focusedRun && isRunActiveStatus(focusedRun.status)) {
+          activeAssistantIdRef.current = `a-${focusedRun.id}`;
+          void resumeRunEventStream(focusedRun.id, focusedRun.lastSeq ?? 0);
+        }
+
+        if (typeof window !== "undefined" && (focus?.actionId || focus?.runId)) {
+          window.setTimeout(() => {
+            const selector = focus?.actionId
+              ? `[data-hitl-action-id="${focus.actionId}"]`
+              : `[data-turn-run-id="${focus?.runId}"]`;
+            document.querySelector(selector)?.scrollIntoView?.({
+              behavior: "smooth",
+              block: "center",
+            });
+          }, 120);
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "加载历史会话失败，请稍后重试");
+      }
+    },
+    [isSandbox, resumeRunEventStream],
+  );
+
+  // 解耦抽屉关闭后的 SSE 推送与后台状态同步：关闭时仅暂停前端 SSE 而不取消后端任务，重新打开时自动同步/续流
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+
+    if (wasOpen && !open) {
+      const runningId = activeRunIdRef.current;
+      if (runningId && abortRef.current) {
+        pausedRunIdOnCloseRef.current = runningId;
+        deltaBatcherRef.current?.cancel();
+        abortRef.current.abort();
+        abortRef.current = null;
+        reportLocalRunState({
+          runningCount: 1,
+          activeRunId: runningId,
+          activeSessionId: sessionId ?? null,
+        });
+      }
+      return;
+    }
+
+    if (!wasOpen && open) {
+      clearUnreadCompletions();
+      const pausedRunId = pausedRunIdOnCloseRef.current;
+      if (pausedRunId && !pendingFocusTarget && !isSandbox) {
+        pausedRunIdOnCloseRef.current = null;
+        void fetchAgentRunDetailApi(pausedRunId, activeLastSeqRef.current)
+          .then((detail) => {
+            if (detail.steps && detail.steps.length > 0) {
+              setTraceSteps((prev) => {
+                const seen = new Set(prev.map((s) => s.id));
+                const next = detail.steps.filter((s) => !seen.has(s.id));
+                return next.length > 0 ? [...prev, ...next] : prev;
+              });
+            }
+            if (detail.run.resultCards && detail.run.resultCards.length > 0) {
+              setResultCards(detail.run.resultCards);
+            }
+            if (detail.run.citations && detail.run.citations.length > 0) {
+              setRunCitations(detail.run.citations);
+            }
+            if (detail.pendingActions && detail.pendingActions.length > 0) {
+              setPendingActions(detail.pendingActions);
+            }
+            if (detail.run.finalOutput) {
+              const targetAssistantId = activeAssistantIdRef.current;
+              setTurns((prev) =>
+                prev.map((item) =>
+                  item.id === targetAssistantId || item.runId === pausedRunId
+                    ? { ...item, content: detail.run.finalOutput || item.content }
+                    : item,
+                ),
+              );
+            }
+            activeLastSeqRef.current = Math.max(
+              activeLastSeqRef.current,
+              detail.lastSeq ?? detail.run.lastSeq ?? 0,
+            );
+            if (isRunActiveStatus(detail.run.status)) {
+              void resumeRunEventStream(pausedRunId, activeLastSeqRef.current);
+            } else if (detail.run.status === "failed" || detail.run.status === "timed_out") {
+              setErrorState({
+                code:
+                  detail.run.errorCode ||
+                  (detail.run.status === "timed_out" ? "RUN_TIMED_OUT" : "RUN_FAILED"),
+                message: detail.run.errorMessage || "后台 AI 助手任务执行异常，请重试。",
+              });
+              setStatus("error");
+            } else {
+              setStatus("ready");
+            }
+          })
+          .catch(() => {
+            // 容忍重连瞬断
+          });
+      }
+    }
+  }, [
+    clearUnreadCompletions,
+    isSandbox,
+    open,
+    pendingFocusTarget,
+    reportLocalRunState,
+    resumeRunEventStream,
+    sessionId,
+  ]);
+
+  // 响应后台完成/审批提醒 Toast 点击：一键定位至目标会话、运行记录或 HITL 审批卡片
+  useEffect(() => {
+    if (!open || !pendingFocusTarget) return;
+    consumePendingFocusTarget(pendingFocusTarget.id);
+    clearUnreadCompletions();
+
+    if (pendingFocusTarget.sessionId) {
+      void loadSessionById(pendingFocusTarget.sessionId, {
+        runId: pendingFocusTarget.runId,
+        actionId: pendingFocusTarget.actionId,
+      });
+    } else if (pendingFocusTarget.runId && !isSandbox) {
+      void fetchAgentRunDetailApi(pendingFocusTarget.runId, 0)
+        .then((detail) => {
+          if (detail.run.sessionId) {
+            void loadSessionById(detail.run.sessionId, {
+              runId: pendingFocusTarget.runId,
+              actionId: pendingFocusTarget.actionId,
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  }, [
+    clearUnreadCompletions,
+    consumePendingFocusTarget,
+    isSandbox,
+    loadSessionById,
+    open,
+    pendingFocusTarget,
+  ]);
+
+  const handleToggleHistory = useCallback(async () => {
+    const nextOpen = !historyOpen;
+    setHistoryOpen(nextOpen);
+    if (!nextOpen || isSandbox) return;
+    setHistoryLoading(true);
+    try {
+      const res = await listAgentSessionsApi({
+        studentId: role === "parent" && studentId ? studentId : undefined,
+        limit: 20,
+      });
+      setHistorySessions(Array.isArray(res.sessions) ? res.sessions : []);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载历史会话列表失败");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [historyOpen, isSandbox, role, studentId]);
+
+  const handleExportCurrentSessionMarkdown = useCallback(() => {
+    const rounds: AgentMarkdownRound[] = [];
+    for (let i = 0; i < turns.length; i += 1) {
+      const turn = turns[i];
+      if (turn.role === "user") {
+        const next = turns[i + 1];
+        if (next && next.role === "assistant") {
+          const isLastAssistant = i + 1 === turns.length - 1;
+          rounds.push({
+            runId: next.runId ?? turn.runId,
+            inputMessage: turn.content,
+            assistantOutput: next.content,
+            createdAt: turn.createdAt ?? next.createdAt,
+            resultCards:
+              next.resultCards && next.resultCards.length > 0
+                ? next.resultCards
+                : isLastAssistant
+                  ? resultCards
+                  : undefined,
+            citations:
+              next.citations && next.citations.length > 0
+                ? next.citations
+                : isLastAssistant
+                  ? runCitations
+                  : undefined,
+          });
+          i += 1;
+        } else {
+          rounds.push({
+            runId: turn.runId,
+            inputMessage: turn.content,
+            assistantOutput: "",
+            createdAt: turn.createdAt,
+          });
+        }
+      } else {
+        const isLastAssistant = i === turns.length - 1;
+        rounds.push({
+          runId: turn.runId,
+          inputMessage: turn.inputMessage || lastPrompt || "",
+          assistantOutput: turn.content,
+          createdAt: turn.createdAt,
+          resultCards:
+            turn.resultCards && turn.resultCards.length > 0
+              ? turn.resultCards
+              : isLastAssistant
+                ? resultCards
+                : undefined,
+          citations:
+            turn.citations && turn.citations.length > 0
+              ? turn.citations
+              : isLastAssistant
+                ? runCitations
+                : undefined,
+        });
+      }
+    }
+
+    if (rounds.length === 0 && resultCards.length > 0) {
+      rounds.push({
+        inputMessage: lastPrompt || `「${sectionLabel}」结构化卡片`,
+        assistantOutput: "",
+        resultCards,
+        citations: runCitations,
+      });
+    }
+
+    const title = sessionTitle || `${sectionLabel} · AI 助教对话`;
+    const md = buildSessionMarkdown({
+      title,
+      role,
+      sectionLabel,
+      classNameLabel,
+      studentName,
+      rounds,
+    });
+    const filename = buildSafeMarkdownFilename(title);
+    if (downloadMarkdownFile(filename, md)) {
+      toast.success(`已导出 Markdown：${filename}`);
+    }
+  }, [
+    classNameLabel,
+    lastPrompt,
+    resultCards,
+    role,
+    runCitations,
+    sectionLabel,
+    sessionTitle,
+    studentName,
+    turns,
+  ]);
+
+  const handleExportHistorySessionMarkdown = useCallback(
+    async (session: AgentSessionItem) => {
+      if (isSandbox || exportingSessionId) return;
+      setExportingSessionId(session.id);
+      try {
+        const detail = await fetchAgentSessionDetailApi(session.id);
+        const rounds = buildRoundsFromAgentRuns(detail.runs ?? []);
+        const title = detail.session.title || session.title || "AI 助教历史会话";
+        const md = buildSessionMarkdown({
+          title,
+          role: detail.session.role === "admin" ? "admin" : role,
+          sectionLabel,
+          classNameLabel,
+          studentName,
+          rounds,
+        });
+        const filename = buildSafeMarkdownFilename(title);
+        if (downloadMarkdownFile(filename, md)) {
+          toast.success(`已导出历史会话 Markdown：${filename}`);
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "导出历史会话 Markdown 失败");
+      } finally {
+        setExportingSessionId(null);
+      }
+    },
+    [classNameLabel, exportingSessionId, isSandbox, role, sectionLabel, studentName],
+  );
+
+  const handleCopyReply = useCallback(async (content: string) => {
+    if (!content.trim() || typeof navigator === "undefined" || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      toast.success("已复制助教回复");
+    } catch {
+      toast.error("复制失败，请手动选中复制");
+    }
+  }, []);
+
+  const handleEditAndResend = useCallback((promptText: string) => {
+    const trimmed = promptText.trim();
+    if (!trimmed) return;
+    composerRef.current?.setDraft(trimmed);
+    composerRef.current?.focus(true);
+  }, []);
+
+  const handleActionStateUpdate = useCallback(
+    (updated: AgentPendingActionItem, outcome?: AgentHitlActionOutcome) => {
+      setPendingActions((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      onActionUpdated?.(updated);
+      if (outcome?.shouldResumeRun && outcome.run?.id) {
+        void resumeRunEventStream(
+          outcome.run.id,
+          Math.max(activeLastSeqRef.current, outcome.run.lastSeq ?? 0),
+        );
+      }
+    },
+    [onActionUpdated, resumeRunEventStream],
+  );
+
+  const handleCardActionDispatch = useCallback(
+    async (card: AgentResultCard, action: AgentResultCardAction) => {
+      if (onCardAction) {
+        const handled = onCardAction(card, action);
+        if (handled === true) {
+          return;
+        }
+      }
+
+      const payload =
+        action.payload && typeof action.payload === "object"
+          ? action.payload
+          : {};
+
+      if (action.kind === "prompt") {
+        const promptText =
+          typeof payload.prompt === "string" && payload.prompt.trim()
+            ? payload.prompt.trim()
+            : action.label;
+        composerRef.current?.setDraft(promptText);
+        await handleSend(promptText);
+        return;
+      }
+
+      if (action.kind === "navigate" || action.kind === "prefill_form") {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent<AgentWorkspaceActionEventDetail>(AGENT_WORKSPACE_ACTION_EVENT, {
+              detail: {
+                kind: action.kind,
+                role,
+                cardId: card.cardId,
+                actionId: action.id,
+                label: action.label,
+                payload,
+              },
+            }),
+          );
+        }
+        return;
+      }
+
+      if (action.kind === "invoke_tool") {
+        if (isSandbox) {
+          setErrorState({
+            code: "SANDBOX_READ_ONLY",
+            message:
+              "当前处于 30 秒只读沙盒模式（SANDBOX_READ_ONLY），无法执行卡片工具操作；登录正式账号即可开启完整闭环。",
+          });
+          setStatus("error");
+          return;
+        }
+
+        const cardKey = `${card.cardId ?? "card"}::${action.id}`;
+        if (invokingActionId) return;
+
+        const toolName =
+          typeof payload.toolName === "string" ? payload.toolName.trim() : "";
+        if (!toolName) {
+          setErrorState({
+            code: "INVALID_CARD_ACTION",
+            message: `卡片操作「${action.label}」缺少目标工具定义，请稍后重试。`,
+          });
+          setStatus("error");
+          return;
+        }
+
+        const args =
+          payload.args && typeof payload.args === "object" && !Array.isArray(payload.args)
+            ? (payload.args as Record<string, unknown>)
+            : {};
+
+        setInvokingActionId(cardKey);
+        setErrorState(null);
+
+        try {
+          let activeSessionId = sessionId;
+          if (!activeSessionId) {
+            const created = await createAgentSessionApi({
+              title: action.label || card.title || toolName,
+              studentId: studentId ?? undefined,
+            });
+            activeSessionId = created.session.id;
+            setSessionId(activeSessionId);
+          }
+
+          const res = await invokeAgentCardToolApi(activeSessionId, {
+            toolName,
+            args,
+            cardId: card.cardId,
+            actionId: action.id,
+            label: action.label,
+            locale,
+            agentContext: buildAgentContextPayload(),
+          });
+
+          if (res.session?.id) {
+            setSessionId(res.session.id);
+          }
+          if (Array.isArray(res.steps) && res.steps.length > 0) {
+            setTraceSteps((prev) => {
+              const existing = new Set(prev.map((s) => s.id));
+              const next = res.steps.filter((s) => !existing.has(s.id));
+              return next.length > 0 ? [...prev, ...next] : prev;
+            });
+          }
+
+          if (res.status === "completed") {
+            if (res.resultCard) {
+              const newCard = res.resultCard;
+              setResultCards((prev) => {
+                if (newCard.cardId && prev.some((c) => c.cardId === newCard.cardId)) {
+                  return prev.map((c) => (c.cardId === newCard.cardId ? newCard : c));
+                }
+                return [...prev, newCard];
+              });
+            }
+            setStatus("ready");
+          } else if (res.status === "awaiting_confirmation") {
+            if (res.pendingAction) {
+              const nextAction = res.pendingAction;
+              setPendingActions((prev) =>
+                prev.some((a) => a.id === nextAction.id)
+                  ? prev.map((a) => (a.id === nextAction.id ? nextAction : a))
+                  : [...prev, nextAction],
+              );
+            }
+            setStatus("ready");
+          } else {
+            setErrorState({
+              code: res.errorCode || "CARD_ACTION_FAILED",
+              message: res.errorMessage || `卡片操作「${action.label}」执行失败，请稍后重试。`,
+            });
+            setStatus("error");
+          }
+        } catch (err) {
+          const extracted = extractInlineAIErrorState(err);
+          if (isSessionStudentScopeConflictError(extracted)) {
+            setSessionId(undefined);
+            setErrorState({
+              code: extracted.code || "SESSION_STUDENT_SCOPE_CONFLICT",
+              status: extracted.status ?? 409,
+              requestId: extracted.requestId,
+              message:
+                extracted.message ||
+                "当前孩子与原助手会话不一致，已自动重置会话，请重新点击该操作。",
+            });
+          } else {
+            setErrorState(extracted);
+          }
+          setStatus("error");
+        } finally {
+          setInvokingActionId(null);
+        }
+      }
+    },
+    [
+      buildAgentContextPayload,
+      handleSend,
+      invokingActionId,
+      isSandbox,
+      locale,
+      onCardAction,
+      role,
+      sessionId,
+      studentId,
+    ],
+  );
+
+  const handleSelectSource = useCallback(
+    (source: AgentSourcePillItem) => {
+      if (onSelectSource) {
+        const handled = onSelectSource(source);
+        if (handled === true) {
+          return;
+        }
+      }
+      const navPayload = buildCitationNavigationPayload(source, role, studentId);
+      if (!navPayload) return;
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent<AgentWorkspaceActionEventDetail>(AGENT_WORKSPACE_ACTION_EVENT, {
+            detail: {
+              kind: "navigate",
+              role,
+              actionId: source.citationId || source.id,
+              label: source.label,
+              payload: navPayload,
+            },
+          }),
+        );
+      }
+    },
+    [onSelectSource, role, studentId],
+  );
+
+  const handleFollowUp = useCallback(
+    (prompt: string) => {
+      composerRef.current?.setDraft(prompt);
+      void handleSend(prompt);
+    },
+    [handleSend],
+  );
+
+  const handleGenUICardAction = useCallback(
+    (card: AgentResultCard, action: AgentResultCardAction) => {
+      void handleCardActionDispatch(card, action);
+    },
+    [handleCardActionDispatch],
+  );
+
+  const handleComposerSubmit = useCallback(
+    (val: string) => {
+      void handleSend(val);
+    },
+    [handleSend],
+  );
+
+  const hasInteractiveContent =
+    turns.length > 0 ||
+    traceSteps.length > 0 ||
+    resultCards.length > 0 ||
+    runCitations.length > 0 ||
+    pendingActions.length > 0;
+
+  const currentAgentContext = useMemo(() => buildAgentContextPayload(), [buildAgentContextPayload]);
+  const standaloneSources = useMemo(
+    () =>
+      turns.length === 0
+        ? extractRunSources({
+            citations: runCitations,
+            steps: traceSteps,
+            resultCards,
+            agentContext: runCitations.length > 0 || resultCards.length > 0 ? currentAgentContext : null,
+            role,
+          })
+        : [],
+    [currentAgentContext, resultCards, role, runCitations, traceSteps, turns.length],
+  );
+
+  const errorKind = errorState ? classifyInlineAIError(errorState) : null;
+  const quotaGuidance =
+    errorState && errorKind === "quota-byok" ? resolveQuotaErrorGuidance(role, errorState) : null;
+
+  return (
+    <aside
+      aria-label="全局个人 AI 助手"
+      aria-hidden={!open}
+      data-testid="global-personal-assistant"
+      data-state={open ? "open" : "closed"}
+      data-role={role}
+      data-active-tab={activeTab ?? sectionLabel}
+      className={
+        open
+          ? "fixed inset-y-0 right-0 z-30 flex h-svh w-full max-w-[380px] flex-col border-l border-line bg-paper text-ink shadow-lg transition-[width,transform,opacity] duration-200 lg:sticky lg:top-[53px] lg:z-10 lg:h-[calc(100svh-53px)] lg:w-[400px] lg:max-w-[400px] lg:shrink-0 lg:border-line-soft lg:shadow-none xl:w-[420px] xl:max-w-[420px] print:hidden"
+          : "hidden"
+      }
+    >
+      {/* 助手顶栏 */}
+      <div className="flex items-center justify-between gap-2 border-b border-line-soft px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Sparkles className="size-4 shrink-0 text-marker" />
+          <div className="min-w-0">
+            <h2 className="truncate font-hand text-base font-bold text-ink">全局个人助手</h2>
+          </div>
+          <Stamp
+            text={
+              isExamLocked
+                ? "LOCKED"
+                : isSandbox
+                  ? "READONLY"
+                  : status === "streaming"
+                    ? "WRITING"
+                    : "READY"
+            }
+            shape="rect"
+            ink={isExamLocked ? "red" : isSandbox ? "ink" : "ink-you"}
+            w={72}
+            h={24}
+            tilt={-2}
+            seed="global-assistant-status-stamp"
+          />
+          {runningCount > 0 ? (
+            <Badge
+              variant="secondary"
+              data-testid="global-assistant-running-badge"
+              className="text-xs font-normal"
+            >
+              运行 {runningCount}
+            </Badge>
+          ) : null}
+          {pendingActionCount > 0 ? (
+            <Badge
+              variant="outline"
+              data-testid="global-assistant-pending-badge"
+              className="border-marker text-xs font-normal text-marker"
+            >
+              待审批 {pendingActionCount}
+            </Badge>
+          ) : null}
+          {unreadCompletionCount > 0 ? (
+            <Badge
+              variant="default"
+              data-testid="global-assistant-unread-badge"
+              className="text-xs font-normal"
+            >
+              新完成 {unreadCompletionCount}
+            </Badge>
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-1">
+          {!isSandbox ? (
+            <Button
+              type="button"
+              variant={historyOpen ? "secondary" : "ghost"}
+              size="sm"
+              data-testid="global-assistant-history-toggle"
+              onClick={() => void handleToggleHistory()}
+              aria-label="查看历史会话与导出"
+              aria-expanded={historyOpen}
+            >
+              <History className="size-3.5" />
+            </Button>
+          ) : null}
+          {hasInteractiveContent ? (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="global-assistant-export-md"
+                onClick={handleExportCurrentSessionMarkdown}
+                aria-label="导出当前会话为 Markdown"
+                title="导出当前会话为 Markdown"
+              >
+                <Download className="size-3.5" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="global-assistant-clear"
+                onClick={() => {
+                  pausedRunIdOnCloseRef.current = null;
+                  handleStop();
+                  setSessionId(undefined);
+                  setSessionTitle(null);
+                  setTurns([]);
+                  setTraceSteps([]);
+                  setResultCards([]);
+                  setRunCitations([]);
+                  setPendingActions([]);
+                  setErrorState(null);
+                  setInvokingActionId(null);
+                  setHighlightedRunId(null);
+                  setHighlightedActionId(null);
+                }}
+                aria-label="清空对话便签"
+              >
+                <RotateCcw className="size-3.5" />
+                <span className="hidden sm:inline">清空</span>
+              </Button>
+            </>
+          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="global-assistant-close"
+            onClick={onClose}
+            aria-label="收起全局个人助手"
+          >
+            <PanelRightClose className="size-4" />
+          </Button>
+        </div>
+      </div>
+
+      {/* 历史会话列表与逐会话 Markdown 导出菜单 */}
+      {historyOpen ? (
+        <ScrollCueContainer
+          direction="vertical"
+          data-testid="global-assistant-history-panel"
+          className="border-b border-line-soft bg-paper-shade/55"
+          viewportClassName="max-h-56 space-y-2 px-4 py-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-hand text-xs font-bold text-ink">历史会话</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 px-1.5 text-xs"
+              onClick={() => setHistoryOpen(false)}
+            >
+              收起
+            </Button>
+          </div>
+          {historyLoading ? (
+            <p className="text-xs text-ink-muted">正在加载历史会话...</p>
+          ) : historySessions.length === 0 ? (
+            <p className="text-xs text-ink-muted">暂无历史会话记录。</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {historySessions.map((sess) => {
+                const isActive = sess.id === sessionId;
+                const isExporting = exportingSessionId === sess.id;
+                return (
+                  <li
+                    key={sess.id}
+                    className={`flex items-center justify-between gap-2 rounded-sm border px-2.5 py-1.5 text-xs ${
+                      isActive
+                        ? "border-ink-you bg-paper"
+                        : "border-line-soft bg-paper/70 hover:border-line"
+                    }`}
+                  >
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="h-auto min-w-0 flex-1 justify-start truncate px-1 py-0.5 text-left font-sans text-xs font-medium text-ink hover:bg-transparent"
+                      onClick={() => void loadSessionById(sess.id)}
+                      title={sess.title || "未命名会话"}
+                    >
+                      {sess.title || "未命名会话"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 shrink-0 gap-1 px-1.5 text-xs"
+                      data-testid="global-assistant-history-export-md"
+                      disabled={isExporting}
+                      onClick={() => void handleExportHistorySessionMarkdown(sess)}
+                      aria-label={`导出会话「${sess.title || "未命名会话"}」为 Markdown`}
+                    >
+                      <Download className="size-3" />
+                      <span>{isExporting ? "导出中" : "导出 .md"}</span>
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </ScrollCueContainer>
+      ) : null}
+
+      {/* 自动上下文感知胶囊 */}
+      <div
+        data-testid="global-assistant-context-capsule"
+        className="space-y-1.5 border-b border-line-soft bg-paper-shade/40 px-4 py-2.5"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge variant="secondary" className="text-xs font-normal">
+            页签：{sectionLabel}
+          </Badge>
+          {classNameLabel ? (
+            <Badge variant="outline" className="text-xs font-normal">
+              班级：{classNameLabel}
+            </Badge>
+          ) : null}
+          {studentName ? (
+            <Badge variant="outline" className="text-xs font-normal">
+              {role === "parent" ? "子女" : "学生"}：{studentName}
+            </Badge>
+          ) : null}
+          {entities && entities.length > 0
+            ? entities
+                .filter((ent) => {
+                  const label = (ent.label ?? "").trim();
+                  if (!label) return false;
+                  if (classNameLabel && label === classNameLabel.trim()) return false;
+                  if (studentName && label === studentName.trim()) return false;
+                  return true;
+                })
+                .slice(0, 2)
+                .map((ent) => (
+                  <Badge
+                    key={`${ent.type}-${ent.id}`}
+                    variant="outline"
+                    className="max-w-[180px] truncate text-xs font-normal"
+                  >
+                    {ent.label}
+                  </Badge>
+                ))
+            : null}
+        </div>
+        {contextSummary ? (
+          <p className="line-clamp-2 text-xs leading-relaxed text-ink-muted">{contextSummary}</p>
+        ) : null}
+      </div>
+
+      {/* 主体对话与结果滚动区 */}
+      <ScrollCueContainer
+        direction="vertical"
+        className="flex min-h-0 flex-1 flex-col"
+        viewportClassName="flex min-h-0 flex-1 flex-col gap-3 px-4 py-3"
+      >
+        {isExamLocked ? (
+          <div
+            role="alert"
+            data-testid="global-assistant-exam-locked"
+            className="space-y-2 rounded-sm border border-line bg-paper-shade/50 p-3.5 text-ink"
+          >
+            <div className="flex items-center gap-2 font-hand text-sm font-bold text-ink">
+              <Lock className="size-4 text-red" />
+              <span>限时测验进行中 · 全局助手已锁定</span>
+            </div>
+            <p className="text-xs leading-relaxed text-ink-muted">
+              {EXAM_LOCK_ERROR_MESSAGES["zh-CN"]}
+            </p>
+          </div>
+        ) : null}
+
+        {turns.length === 0 &&
+        resultCards.length === 0 &&
+        runCitations.length === 0 &&
+        pendingActions.length === 0 ? (
+          <div className="space-y-2.5">
+            <p className="text-xs text-ink-muted">
+              跨页切换不中断会话，已自动感知当前「{sectionLabel}」上下文。试试直接提问：
+            </p>
+            <div className="flex flex-wrap gap-1.5" aria-label="快捷上下文提问">
+              {quickPrompts.map((q) => (
+                <Button
+                  key={q}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isExamLocked}
+                  className="h-auto whitespace-normal py-1.5 text-left text-xs"
+                  onClick={() => {
+                    composerRef.current?.setDraft(q);
+                    void handleSend(q);
+                  }}
+                >
+                  {q}
+                </Button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {traceSteps.length > 0 ? (
+          <AgentExecutionTrace steps={traceSteps} isRunning={status === "streaming"} />
+        ) : null}
+
+        {turns.length > 0 ? (
+          <MessageScrollerProvider>
+            <MessageScroller className="relative flex-1 rounded-sm border border-line-soft bg-paper/70 p-3">
+              <MessageScrollerViewport>
+                <MessageScrollerContent
+                  role="log"
+                  aria-live="polite"
+                  aria-relevant="additions text"
+                  aria-busy={status === "streaming"}
+                  className="flex flex-col gap-3"
+                >
+                  {turns.map((turn, idx) => {
+                    const isLatestAssistant =
+                      turn.role === "assistant" && idx === turns.length - 1;
+                    const precedingUserPrompt =
+                      turn.role === "assistant"
+                        ? turn.inputMessage ||
+                          (idx > 0 && turns[idx - 1]?.role === "user"
+                            ? turns[idx - 1].content
+                            : "") ||
+                          lastPrompt
+                        : "";
+                    const isHighlightedRun =
+                      Boolean(highlightedRunId) && turn.runId === highlightedRunId;
+
+                    return (
+                      <AssistantTurnItem
+                        key={turn.id}
+                        turn={turn}
+                        isLatestAssistant={isLatestAssistant}
+                        isStreaming={isLatestAssistant && status === "streaming"}
+                        precedingUserPrompt={precedingUserPrompt}
+                        isHighlightedRun={isHighlightedRun}
+                        isExamLocked={isExamLocked}
+                        role={role}
+                        latestRunCitations={isLatestAssistant ? runCitations : undefined}
+                        latestTraceSteps={isLatestAssistant ? traceSteps : undefined}
+                        latestResultCards={isLatestAssistant ? resultCards : undefined}
+                        latestAgentContext={isLatestAssistant ? currentAgentContext : null}
+                        onSelectSource={handleSelectSource}
+                        onCopyReply={handleCopyReply}
+                        onEditAndResend={handleEditAndResend}
+                      />
+                    );
+                  })}
+                </MessageScrollerContent>
+              </MessageScrollerViewport>
+              <MessageScrollerButton />
+            </MessageScroller>
+          </MessageScrollerProvider>
+        ) : null}
+
+        {standaloneSources.length > 0 ? (
+          <AgentSourcesBar sources={standaloneSources} onSelectSource={handleSelectSource} />
+        ) : null}
+
+        {resultCards.length > 0 ? (
+          <AgentGenUICards
+            cards={resultCards}
+            invokingActionId={invokingActionId}
+            onFollowUp={handleFollowUp}
+            onCardAction={handleGenUICardAction}
+          />
+        ) : null}
+
+        {pendingActions.length > 0 ? (
+          <div className="flex flex-col gap-3" aria-live="polite" data-agent-hitl-list="true">
+            {pendingActions.map((act) => (
+              <div
+                key={act.id}
+                data-hitl-action-id={act.id}
+                className={
+                  highlightedActionId === act.id
+                    ? "rounded-sm ring-2 ring-marker/70 ring-offset-2 ring-offset-paper"
+                    : undefined
+                }
+              >
+                <AgentHitlActionCard
+                  action={act}
+                  role={role}
+                  locale={locale}
+                  onUpdated={handleActionStateUpdate}
+                />
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        {errorState ? (
+          <div
+            role="alert"
+            data-testid="inline-ai-error-card"
+            data-error-kind={errorKind ?? "generic"}
+            data-error-code={errorState.code ?? ""}
+            className="space-y-2.5 rounded-sm border border-line bg-paper p-3.5 text-ink"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                {errorKind === "exam-locked" ? (
+                  <Lock className="mt-0.5 size-4 shrink-0 text-marker" />
+                ) : errorKind === "quota-byok" ? (
+                  quotaGuidance?.showByokCta ? (
+                    <KeyRound className="mt-0.5 size-4 shrink-0 text-marker" />
+                  ) : (
+                    <Clock className="mt-0.5 size-4 shrink-0 text-marker" />
+                  )
+                ) : (
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-red" />
+                )}
+                <div className="space-y-1">
+                  <p className="font-hand text-sm font-bold text-ink">
+                    {errorKind === "exam-locked"
+                      ? "限时测验进行中 · AI 助手已锁定"
+                      : errorKind === "quota-byok" && quotaGuidance
+                        ? quotaGuidance.title
+                        : errorKind === "scope-conflict"
+                          ? "当前孩子上下文已切换 · 会话已自动重置"
+                          : "AI 助手响应异常"}
+                  </p>
+                  <p className="text-xs leading-relaxed text-ink-muted">
+                    {errorKind === "exam-locked"
+                      ? errorState.message || EXAM_LOCK_ERROR_MESSAGES["zh-CN"]
+                      : errorKind === "quota-byok" && quotaGuidance
+                        ? quotaGuidance.description
+                        : errorState.message}
+                  </p>
+                  {errorKind === "quota-byok" && quotaGuidance?.resetLabel ? (
+                    <p
+                      data-testid="inline-ai-quota-reset"
+                      className="text-xs font-medium text-ink"
+                    >
+                      预计重置时间：{quotaGuidance.resetLabel}
+                    </p>
+                  ) : null}
+                  {errorKind === "quota-byok" && expansionSubmittedMsg ? (
+                    <p
+                      data-testid="inline-ai-expansion-feedback"
+                      className="flex items-center gap-1.5 text-xs font-medium text-ink"
+                    >
+                      <CheckCircle2 className="size-3.5 shrink-0 text-marker" />
+                      <span>{expansionSubmittedMsg}</span>
+                    </p>
+                  ) : null}
+                  {errorState.code || errorState.requestId ? (
+                    <p className="font-mono text-xs text-ink-muted">
+                      {errorState.code ? `错误码：${errorState.code}` : ""}
+                      {errorState.code && errorState.requestId ? " · " : ""}
+                      {errorState.requestId ? `追踪号：${errorState.requestId}` : ""}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+
+              <Stamp
+                text={
+                  errorKind === "exam-locked"
+                    ? "EXAM LOCK"
+                    : errorKind === "quota-byok" && quotaGuidance
+                      ? quotaGuidance.stampText
+                      : errorKind === "scope-conflict"
+                        ? "SCOPE"
+                        : "NOTICE"
+                }
+                shape="rect"
+                ink={errorKind === "generic" || errorKind === "scope-conflict" ? "red" : "ink-you"}
+                w={84}
+                h={26}
+                tilt={-2}
+                seed={`inline-ai-err-${errorKind ?? "generic"}`}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {errorKind === "exam-locked" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setErrorState(null);
+                    setStatus("ready");
+                  }}
+                >
+                  知道了，先完成并提交测验
+                </Button>
+              ) : errorKind === "quota-byok" && quotaGuidance ? (
+                <>
+                  {quotaGuidance.showExpansionCta ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="default"
+                      data-testid="inline-ai-request-expansion-btn"
+                      disabled={expansionSubmitting}
+                      onClick={() => void handleRequestQuotaExpansion()}
+                    >
+                      <Send className="size-3.5" />
+                      <span>{expansionSubmitting ? "提交中..." : "向学校申请扩容"}</span>
+                    </Button>
+                  ) : null}
+                  {quotaGuidance.showByokCta ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="inline-ai-byok-trigger"
+                      onClick={openByokRecovery}
+                    >
+                      <KeyRound className="size-3.5" />
+                      <span>配置个人 BYOK 密钥</span>
+                    </Button>
+                  ) : null}
+                  {lastPrompt ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleSend(lastPrompt)}
+                    >
+                      <RefreshCw className="size-3.5" />
+                      <span>重试上次提问</span>
+                    </Button>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  {lastPrompt ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleSend(lastPrompt)}
+                    >
+                      <RefreshCw className="size-3.5" />
+                      <span>重试</span>
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setErrorState(null);
+                      setStatus("ready");
+                    }}
+                  >
+                    关闭提示
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </ScrollCueContainer>
+
+      {/* 底部输入区：独立 AssistantComposer 隔离击键与斜杠指令态 */}
+      <AssistantComposer
+        ref={composerRef}
+        role={role}
+        locale={locale}
+        sectionLabel={sectionLabel}
+        status={status}
+        isExamLocked={isExamLocked}
+        isSandbox={isSandbox}
+        customTemplates={customTemplates}
+        onSubmitPrompt={handleComposerSubmit}
+        onStop={handleStop}
+        onOpenInstructionsManager={openInstructionsManager}
+      />
+    </aside>
+  );
+}

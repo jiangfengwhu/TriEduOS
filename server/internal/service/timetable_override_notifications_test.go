@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -273,5 +274,86 @@ func TestDispatchTimetableOverrideNotifications_AsyncFailureNonBlocking(t *testi
 	// Even though parent lookup failed, substitute teacher + original teacher + student = 3 should still dispatch.
 	if dispatchedCount != 3 {
 		t.Fatalf("expected 3 notifications dispatched despite parent lookup failure, got %d", dispatchedCount)
+	}
+}
+
+func TestDispatchTimetableOverrideNotifications_PanicLogsErrorStackAndRecordsGoroutinePanic(t *testing.T) {
+	logBuf := &obsTestSyncBuffer{}
+	observability.InitLogger("production", "info", logBuf)
+
+	spy := &obsTestSpyRecorder{notify: make(chan struct{}, 2)}
+	prevRec := observability.DefaultErrorRecorder()
+	observability.SetDefaultErrorRecorder(spy)
+	t.Cleanup(func() {
+		observability.SetDefaultErrorRecorder(prevRec)
+	})
+
+	secret := "sk-timetable-secret-1234567890"
+	svc := NewTimetableService(nil, nil)
+	svc.studentLookup = &stubTimetableStudentLookup{
+		students: []repository.ClassStudentSummary{
+			{StudentID: "stu_1", DisplayName: "张宇涵", DisplayNameEn: "Yuhan Zhang"},
+		},
+	}
+	svc.notifyDispatcher = func(_ context.Context, _ *pgxpool.Pool, _ []repository.NotificationInput) error {
+		panic("simulated timetable dispatcher crash with " + secret)
+	}
+
+	ov := &repository.TimetableDateOverride{
+		ID:            "tov_panic_1",
+		ClassID:       "cls_1",
+		OverrideDate:  "2026-06-21",
+		OverrideType:  "substitute",
+		TeacherUserID: "tch_sub",
+		PeriodLabel:   "第2节",
+		StartTime:     "09:00",
+		EndTime:       "09:45",
+		Subject:       "数学",
+	}
+
+	reqCtx := observability.WithRequestID(context.Background(), "req-tt-panic-1")
+	svc.dispatchTimetableOverrideNotifications(reqCtx, "sch_1", "tch_actor", "tch_orig", ov, false)
+
+	select {
+	case <-spy.notify:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for GoroutinePanic record from timetable_override_notifications")
+	}
+
+	records := spy.snapshot()
+	if len(records) != 1 {
+		t.Fatalf("expected 1 GoroutinePanic record, got %d: %+v", len(records), records)
+	}
+	rec := records[0]
+	if rec.ErrorType != "GoroutinePanic" || rec.Route != "goroutine/timetable_override_notifications" || rec.RequestID != "req-tt-panic-1" {
+		t.Fatalf("unexpected GoroutinePanic record: %+v", rec)
+	}
+	if strings.TrimSpace(rec.Stack) == "" {
+		t.Fatalf("expected non-empty debug.Stack() in GoroutinePanic record")
+	}
+	if strings.Contains(rec.Message, secret) || strings.Contains(rec.Stack, secret) {
+		t.Fatalf("GoroutinePanic record leaked secret: %+v", rec)
+	}
+	if rec.Metadata["override_id"] != "tov_panic_1" {
+		t.Fatalf("expected override_id metadata on GoroutinePanic record, got %+v", rec.Metadata)
+	}
+
+	rawLogs := logBuf.String()
+	if strings.Contains(rawLogs, secret) {
+		t.Fatalf("logs leaked secret: %s", rawLogs)
+	}
+	var sawErrLog bool
+	for _, entry := range parseServiceJSONLogs(rawLogs) {
+		if entry["msg"] == "goroutine_panic_recovered" && entry["level"] == "ERROR" &&
+			entry["goroutine"] == "timetable_override_notifications" &&
+			entry["request_id"] == "req-tt-panic-1" &&
+			entry["override_id"] == "tov_panic_1" {
+			if stack, _ := entry["stack"].(string); strings.TrimSpace(stack) != "" {
+				sawErrLog = true
+			}
+		}
+	}
+	if !sawErrLog {
+		t.Fatalf("expected ERROR goroutine_panic_recovered log with stack and request_id, got:\n%s", rawLogs)
 	}
 }

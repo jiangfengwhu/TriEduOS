@@ -354,6 +354,39 @@ func TestAIHandler_DedicatedInlinePolishEndpoint_WhitelistScenariosPlaceholdersA
 		t.Fatalf("expected 401 for unauthenticated /api/ai/inline-polish, got %d", unauthRec.Code)
 	}
 
+	// 1b. Student and parent roles must be rejected with 403 Forbidden
+	studentToken := signTestRoleToken(t, "stu-polish-blocked-1", "student")
+	stuRec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/inline-polish", map[string]any{
+		"action":   "expand",
+		"scenario": "lesson_plan",
+		"text":     "请把这道数学题的完整解答步骤扩写出来",
+	}, studentToken)
+	if stuRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for student /api/ai/inline-polish, got %d body=%s", stuRec.Code, stuRec.Body.String())
+	}
+
+	parentToken := signTestRoleToken(t, "par-polish-blocked-1", "parent")
+	parRec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/inline-polish", map[string]any{
+		"action":   "polish",
+		"scenario": "grading_feedback",
+		"text":     "作业完成得不错",
+	}, parentToken)
+	if parRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for parent /api/ai/inline-polish, got %d body=%s", parRec.Code, parRec.Body.String())
+	}
+
+	adminToken := signTestRoleToken(t, "adm-dedicated-1", "admin")
+	admRec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/inline-polish", map[string]any{
+		"provider": "openai",
+		"action":   "polish",
+		"scenario": "announcement",
+		"language": "zh",
+		"text":     "本周五召开全校教研会。",
+	}, adminToken)
+	if admRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for admin /api/ai/inline-polish, got %d body=%s", admRec.Code, admRec.Body.String())
+	}
+
 	teacherToken := signTestRoleToken(t, "tch-dedicated-1", "teacher")
 
 	// 2. Invalid action / scenario / language / empty text must return 400

@@ -88,7 +88,16 @@ func (h *ObservabilityHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 	clientIP := strings.TrimSpace(c.ClientIP())
-	if !h.svc.AllowClientIP(clientIP) {
+	role := "anonymous"
+	schoolID := ""
+	userID := ""
+	if user := h.currentUser(c); user != nil {
+		role = user.Role
+		schoolID = strings.TrimSpace(user.SchoolID)
+		userID = strings.TrimSpace(user.ID)
+	}
+
+	if !h.svc.AllowClientRequest(clientIP, schoolID, userID) {
 		h.writeError(c, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Too many telemetry requests"))
 		return
 	}
@@ -133,16 +142,15 @@ func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 		events = []service.ClientErrorPayload{single}
 	}
 
-	role := "anonymous"
-	schoolID := ""
-	if user := h.currentUser(c); user != nil {
-		role = user.Role
-		schoolID = strings.TrimSpace(user.SchoolID)
+	if userID == "" && len(events) > h.svc.MaxAnonBatchEvents() {
+		h.writeError(c, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Anonymous telemetry batch exceeds event quota"))
+		return
 	}
 
-	res, err := h.svc.IngestClientErrors(
+	res, err := h.svc.IngestClientErrorsWithActor(
 		c.Request.Context(),
 		clientIP,
+		userID,
 		role,
 		schoolID,
 		observability.RequestIDFromGin(c),
@@ -215,27 +223,45 @@ func parseObservabilityStatus(raw string) (string, error) {
 	}
 }
 
-func (h *ObservabilityHandler) requireAdminSchoolID(c *gin.Context) (string, bool) {
-	user := h.currentUser(c)
+func (h *ObservabilityHandler) requireAdminAccess(c *gin.Context) (user *auth.AuthUser, schoolID string, canSystem bool, ok bool) {
+	user = h.currentUser(c)
 	if user == nil || user.Role != "admin" {
 		h.writeError(c, apierror.Forbidden("FORBIDDEN", "Only school administrators can access observability diagnostics"))
-		return "", false
+		return nil, "", false, false
 	}
-	schoolID := strings.TrimSpace(user.SchoolID)
-	if schoolID == "" {
+	schoolID = strings.TrimSpace(user.SchoolID)
+	canSystem = h.canAccessSystemScope(user)
+	if schoolID == "" && !canSystem {
 		h.writeError(c, apierror.Forbidden("FORBIDDEN", "Administrator school scope is required"))
-		return "", false
+		return nil, "", false, false
 	}
-	return schoolID, true
+	return user, schoolID, canSystem, true
 }
 
 func (h *ObservabilityHandler) requireAdminScopedAccess(c *gin.Context, rawScope string) (user *auth.AuthUser, schoolID, scope string, canSystem bool, ok bool) {
-	schoolID, ok = h.requireAdminSchoolID(c)
+	user, schoolID, canSystem, ok = h.requireAdminAccess(c)
 	if !ok {
 		return nil, "", "", false, false
 	}
-	user = h.currentUser(c)
-	canSystem = h.canAccessSystemScope(user)
+	if schoolID == "" {
+		trimmedRaw := strings.ToLower(strings.TrimSpace(rawScope))
+		if trimmedRaw == "" {
+			return user, "", repository.ErrorScopeSystem, canSystem, true
+		}
+		if trimmedRaw == repository.ErrorScopeSchool {
+			h.writeError(c, apierror.Forbidden("SCHOOL_SCOPE_REQUIRED", "当前平台超管未绑定所属学校，仅支持查看 system 范围异常"))
+			return nil, "", "", false, false
+		}
+		parsedScope, err := parseObservabilityScope(rawScope)
+		if err != nil {
+			h.writeError(c, err)
+			return nil, "", "", false, false
+		}
+		if parsedScope == repository.ErrorScopeAll {
+			parsedScope = repository.ErrorScopeSystem
+		}
+		return user, "", parsedScope, canSystem, true
+	}
 	var err error
 	scope, err = parseObservabilityScope(rawScope)
 	if err != nil {
@@ -306,11 +332,10 @@ func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
 }
 
 func (h *ObservabilityHandler) getErrorGroupDetail(c *gin.Context) {
-	schoolID, ok := h.requireAdminSchoolID(c)
+	_, schoolID, canSystem, ok := h.requireAdminAccess(c)
 	if !ok {
 		return
 	}
-	canSystem := h.canAccessSystemScope(h.currentUser(c))
 	groupID := strings.TrimSpace(c.Param("groupId"))
 	limit := parseQueryIntBounded(c.Query("limit"), 20, 1, 100)
 	offset := parseQueryIntBounded(c.Query("offset"), 0, 0, 100000)
@@ -319,12 +344,10 @@ func (h *ObservabilityHandler) getErrorGroupDetail(c *gin.Context) {
 }
 
 func (h *ObservabilityHandler) updateErrorGroupStatus(c *gin.Context) {
-	schoolID, ok := h.requireAdminSchoolID(c)
+	user, schoolID, canSystem, ok := h.requireAdminAccess(c)
 	if !ok {
 		return
 	}
-	user := h.currentUser(c)
-	canSystem := h.canAccessSystemScope(user)
 	groupID := strings.TrimSpace(c.Param("groupId"))
 
 	var req struct {

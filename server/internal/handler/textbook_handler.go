@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -38,7 +39,10 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/textbooks/bindings", teacherOrAdmin, h.upsertBinding)
 	api.DELETE("/textbooks/bindings/:id", teacherOrAdmin, h.deleteBinding)
 	api.GET("/textbooks", anyAuth, h.listTextbooks)
+	api.POST("/textbooks/custom", teacherOrAdmin, h.createCustomTextbook)
+	api.DELETE("/textbooks/custom/:id", teacherOrAdmin, h.deleteCustomTextbook)
 	api.GET("/textbooks/:id", anyAuth, h.getTextbookDetail)
+	api.PATCH("/textbooks/:id/chapters", teacherOrAdmin, h.updateTextbookChapters)
 	api.GET("/textbooks/:id/pdf", anyAuth, h.serveTextbookPDF)
 	api.HEAD("/textbooks/:id/pdf", anyAuth, h.serveTextbookPDF)
 	api.POST("/textbooks/:id/open-reader", anyAuth, h.openTextbookReader)
@@ -60,17 +64,41 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/documents/parse", teacherOrAdmin, h.parseDocument)
 	api.POST("/documents/reparse", teacherOrAdmin, h.reparseDocument)
 	api.GET("/documents/:id", anyAuth, h.getDocumentDetail)
+	api.GET("/documents/:id/chunks", anyAuth, h.listDocumentChunks)
 	api.DELETE("/documents/:id", teacherOrAdmin, h.deleteDocument)
 	api.POST("/documents/:id/annotations", anyAuth, h.createAnnotation)
 	api.DELETE("/documents/:id/annotations/:annotationId", anyAuth, h.deleteAnnotation)
 }
 
+func (h *TextbookHandler) guardSandboxRead(c *gin.Context) (isSandbox bool, aborted bool) {
+	user := h.currentUser(c)
+	if user == nil || !user.IsSandbox {
+		return false, false
+	}
+	if strings.TrimSpace(user.SchoolID) != auth.SandboxSchoolID {
+		h.writeError(c, apierror.Forbidden("SANDBOX_TENANT_FORBIDDEN", "Sandbox session cannot access non-sandbox school resources"))
+		return true, true
+	}
+	return true, false
+}
+
 func (h *TextbookHandler) listRegions(c *gin.Context) {
-	regions, err := h.svc.ListRegions(c.Request.Context())
+	user := h.currentUser(c)
+	schoolID := ""
+	if user != nil {
+		schoolID = user.SchoolID
+	}
+	regions, err := h.svc.ListRegionsForSchool(c.Request.Context(), schoolID)
 	h.writeJSON(c, http.StatusOK, gin.H{"regions": regions}, err)
 }
 
 func (h *TextbookHandler) listWorkbenchTextbooks(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		c.JSON(http.StatusOK, gin.H{"items": []any{}, "total": 0})
+		return
+	}
 	user := h.currentUser(c)
 	items, err := h.svc.ListWorkbenchTextbooks(c.Request.Context(), user, c.Query("studentId"))
 	h.writeJSON(c, http.StatusOK, gin.H{"items": items, "total": len(items)}, err)
@@ -98,6 +126,12 @@ func (h *TextbookHandler) removeWorkbenchTextbook(c *gin.Context) {
 }
 
 func (h *TextbookHandler) listBindings(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		c.JSON(http.StatusOK, gin.H{"bindings": []any{}})
+		return
+	}
 	user := h.currentUser(c)
 	bindings, err := h.svc.ListBindings(c.Request.Context(), user, c.Query("classId"), c.Query("studentId"))
 	h.writeJSON(c, http.StatusOK, gin.H{"bindings": bindings}, err)
@@ -120,6 +154,12 @@ func (h *TextbookHandler) deleteBinding(c *gin.Context) {
 }
 
 func (h *TextbookHandler) listTextbooks(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		c.JSON(http.StatusOK, gin.H{"textbooks": []any{}, "facets": gin.H{}})
+		return
+	}
 	grade := parseIntQuery(c, "grade", 0)
 	schoolSys := c.Query("school_system")
 	if schoolSys == "" {
@@ -130,7 +170,13 @@ func (h *TextbookHandler) listTextbooks(c *gin.Context) {
 		v := strings.EqualFold(rawHasPDF, "true") || rawHasPDF == "1"
 		hasPDF = &v
 	}
+	user := h.currentUser(c)
+	schoolID := ""
+	if user != nil {
+		schoolID = user.SchoolID
+	}
 	items, facets, err := h.svc.ListTextbooks(c.Request.Context(), repository.TextbookFilter{
+		SchoolID:     schoolID,
 		Region:       c.Query("region"),
 		Stage:        c.Query("stage"),
 		SchoolSystem: schoolSys,
@@ -144,20 +190,74 @@ func (h *TextbookHandler) listTextbooks(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, gin.H{"textbooks": items, "facets": facets}, err)
 }
 
+func (h *TextbookHandler) createCustomTextbook(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.CreateCustomTextbookInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.CreateCustomTextbook(c.Request.Context(), user, in)
+	h.writeJSON(c, http.StatusCreated, res, err)
+}
+
+func (h *TextbookHandler) updateTextbookChapters(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.UpdateTextbookChaptersInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.UpdateTextbookChapters(c.Request.Context(), user, c.Param("id"), in)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *TextbookHandler) deleteCustomTextbook(c *gin.Context) {
+	user := h.currentUser(c)
+	tid := c.Param("id")
+	err := h.svc.DeleteCustomTextbook(c.Request.Context(), user, tid)
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true, "id": tid}, err)
+}
+
 func (h *TextbookHandler) getTextbookDetail(c *gin.Context) {
-	detail, err := h.svc.GetTextbookDetail(c.Request.Context(), c.Param("id"))
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		h.writeError(c, apierror.Forbidden("SANDBOX_READ_ONLY", "Sandbox session cannot access production textbook details"))
+		return
+	}
+	user := h.currentUser(c)
+	schoolID := ""
+	if user != nil {
+		schoolID = user.SchoolID
+	}
+	detail, err := h.svc.GetTextbookDetailForSchool(c.Request.Context(), schoolID, c.Param("id"))
 	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
 func (h *TextbookHandler) serveTextbookPDF(c *gin.Context) {
-	if err := h.svc.ServeTextbookPDF(c.Request.Context(), c.Writer, c.Request, c.Param("id")); err != nil {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		h.writeError(c, apierror.Forbidden("SANDBOX_READ_ONLY", "Sandbox session cannot download production textbook PDFs"))
+		return
+	}
+	user := h.currentUser(c)
+	schoolID := ""
+	if user != nil {
+		schoolID = user.SchoolID
+	}
+	if err := h.svc.ServeTextbookPDFForSchool(c.Request.Context(), c.Writer, c.Request, schoolID, c.Param("id")); err != nil {
 		h.writeError(c, err)
 	}
 }
 
 func (h *TextbookHandler) openTextbookReader(c *gin.Context) {
 	user := h.currentUser(c)
-	detail, err := h.svc.OpenBuiltinTextbookReader(c.Request.Context(), user, c.Param("id"))
+	opts, err := parseDocumentDetailOptions(c)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	detail, err := h.svc.OpenBuiltinTextbookReaderWithOptions(c.Request.Context(), user, c.Param("id"), opts)
 	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
@@ -186,6 +286,7 @@ func (h *TextbookHandler) getStudentKnowledgeGraph(c *gin.Context) {
 		}
 	}
 	res, err := h.svc.GetStudentKnowledgeGraphWithOptions(c.Request.Context(), user.ID, service.KnowledgeGraphFilterOptions{
+		SchoolID:   user.SchoolID,
 		Subject:    c.Query("subject"),
 		Stage:      c.Query("stage"),
 		GradeLevel: gradeLevel,
@@ -238,6 +339,12 @@ func (h *TextbookHandler) attemptOERQuestion(c *gin.Context) {
 }
 
 func (h *TextbookHandler) listDocuments(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		c.JSON(http.StatusOK, gin.H{"documents": []any{}})
+		return
+	}
 	user := h.currentUser(c)
 	var r2Keys []string
 	if raw := strings.TrimSpace(c.Query("r2Keys")); raw != "" {
@@ -271,10 +378,96 @@ func (h *TextbookHandler) reparseDocument(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
+func parseOptionalNonNegativeInt(c *gin.Context, names ...string) (int, error) {
+	for _, name := range names {
+		raw := strings.TrimSpace(c.Query(name))
+		if raw == "" {
+			continue
+		}
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			return 0, apierror.BadRequest("VALIDATION_ERROR", "Invalid integer query parameter: "+name)
+		}
+		return v, nil
+	}
+	return 0, nil
+}
+
+func parseDocumentDetailOptions(c *gin.Context) (service.DocumentDetailOptions, error) {
+	var opts service.DocumentDetailOptions
+	rawInc := strings.TrimSpace(c.Query("include_chunks"))
+	if rawInc == "" {
+		rawInc = strings.TrimSpace(c.Query("includeChunks"))
+	}
+	if rawInc != "" {
+		switch strings.ToLower(rawInc) {
+		case "true", "1":
+			v := true
+			opts.IncludeChunks = &v
+		case "false", "0":
+			v := false
+			opts.IncludeChunks = &v
+		default:
+			return service.DocumentDetailOptions{}, apierror.BadRequest("VALIDATION_ERROR", "Invalid boolean query parameter: include_chunks")
+		}
+	}
+	var err error
+	if opts.Page, err = parseOptionalNonNegativeInt(c, "page"); err != nil {
+		return service.DocumentDetailOptions{}, err
+	}
+	if opts.PageStart, err = parseOptionalNonNegativeInt(c, "pageStart", "page_start"); err != nil {
+		return service.DocumentDetailOptions{}, err
+	}
+	if opts.PageEnd, err = parseOptionalNonNegativeInt(c, "pageEnd", "page_end"); err != nil {
+		return service.DocumentDetailOptions{}, err
+	}
+	if opts.Limit, err = parseOptionalNonNegativeInt(c, "limit"); err != nil {
+		return service.DocumentDetailOptions{}, err
+	}
+	if opts.Offset, err = parseOptionalNonNegativeInt(c, "offset"); err != nil {
+		return service.DocumentDetailOptions{}, err
+	}
+	return opts, nil
+}
+
 func (h *TextbookHandler) getDocumentDetail(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		h.writeError(c, apierror.Forbidden("SANDBOX_READ_ONLY", "Sandbox session cannot access production documents"))
+		return
+	}
 	user := h.currentUser(c)
-	detail, err := h.svc.GetDocumentDetail(c.Request.Context(), user, c.Param("id"))
+	opts, err := parseDocumentDetailOptions(c)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	detail, err := h.svc.GetDocumentDetailWithOptions(c.Request.Context(), user, c.Param("id"), opts)
 	h.writeJSON(c, http.StatusOK, detail, err)
+}
+
+func (h *TextbookHandler) listDocumentChunks(c *gin.Context) {
+	if isSandbox, aborted := h.guardSandboxRead(c); aborted {
+		return
+	} else if isSandbox {
+		h.writeError(c, apierror.Forbidden("SANDBOX_READ_ONLY", "Sandbox session cannot access production document chunks"))
+		return
+	}
+	user := h.currentUser(c)
+	opts, err := parseDocumentDetailOptions(c)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	res, err := h.svc.ListDocumentChunks(c.Request.Context(), user, c.Param("id"), repository.DocumentChunksQuery{
+		Page:      opts.Page,
+		PageStart: opts.PageStart,
+		PageEnd:   opts.PageEnd,
+		Limit:     opts.Limit,
+		Offset:    opts.Offset,
+	})
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *TextbookHandler) deleteDocument(c *gin.Context) {

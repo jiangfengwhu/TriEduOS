@@ -340,3 +340,61 @@ func TestRateLimitMiddlewareOversizedJSONReturns413AndExactLimitSucceeds(t *test
 		t.Fatalf("malformed JSON expected 400 from handler, got %d: %s", wBad.Code, wBad.Body.String())
 	}
 }
+
+func TestRateLimitMiddlewareStudentNoUnifiedBucket(t *testing.T) {
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	ipLimiter := NewBoundedRateLimiter(60, 15*time.Minute, 100)
+	ipLimiter.SetClock(func() time.Time { return now })
+	targetLimiter := NewBoundedRateLimiter(3, 15*time.Minute, 100)
+	targetLimiter.SetClock(func() time.Time { return now })
+
+	r := gin.New()
+	_ = r.SetTrustedProxies(nil)
+	r.POST("/login", RateLimitMiddleware(RateLimitConfig{
+		Scope:         "auth-login",
+		IPLimiter:     ipLimiter,
+		TargetLimiter: targetLimiter,
+		TargetKey:     JSONEmailKey,
+		Message:       "Too many login attempts.",
+	}), func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	doLogin := func(ip, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = ip + ":12345"
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// All three variants target the same student number S20250901 across different scopes/formats
+	payloads := []string{
+		`{"studentNo":"S20250901","password":"wrong"}`,
+		`{"studentNo":"  s20250901 ","schoolCode":"SCH01","password":"wrong"}`,
+		`{"identifier":"SCH02:S20250901","classCode":"CLS-101","password":"wrong"}`,
+	}
+	for i, body := range payloads {
+		w := doLogin(fmt.Sprintf("198.51.100.%d", i+1), body)
+		if w.Code != http.StatusOK {
+			t.Fatalf("attempt %d expected 200, got %d (%s)", i+1, w.Code, w.Body.String())
+		}
+	}
+
+	// 4th attempt switching schoolCode:studentNo again must hit the shared target bucket -> 429 RATE_LIMITED
+	w4 := doLogin("198.51.100.99", `{"identifier":"SCH99 : s20250901 ","password":"wrong"}`)
+	if w4.Code != http.StatusTooManyRequests || !strings.Contains(w4.Body.String(), "RATE_LIMITED") {
+		t.Fatalf("4th studentNo variant expected 429 RATE_LIMITED, got %d: %s", w4.Code, w4.Body.String())
+	}
+
+	// Existing email & phone target keys remain unaffected
+	for i := range 3 {
+		if w := doLogin(fmt.Sprintf("203.0.113.%d", i+1), `{"phone":"13800138000","password":"wrong"}`); w.Code != http.StatusOK {
+			t.Fatalf("phone attempt %d expected 200, got %d", i+1, w.Code)
+		}
+	}
+	if w := doLogin("203.0.113.99", `{"phone":"13800138000","password":"wrong"}`); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("4th phone attempt expected 429, got %d", w.Code)
+	}
+}

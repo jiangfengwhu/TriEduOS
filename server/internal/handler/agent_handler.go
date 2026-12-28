@@ -279,12 +279,16 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		in.SessionID = sessionIDOverride
 	}
 
-	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
+	imageDataURLs, imgErr := ai.ResolveEffectiveImageDataURLs(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		h.writeError(c, imgErr)
 		return
 	}
-	in.ImageDataURL = imageDataURL
+	if len(imageDataURLs) > 0 {
+		in.ImageDataURL = imageDataURLs[0]
+	} else {
+		in.ImageDataURL = ""
+	}
 
 	var providerID ai.ProviderID
 	if trimmedProvider := strings.TrimSpace(in.Provider); trimmedProvider != "" {
@@ -327,6 +331,7 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		AgentContext:  in.AgentContext,
 		RequestID:     observability.RequestIDFromGin(c),
 		RequireBYOK:   ai.IsRequireBYOK(c.Request.Context()),
+		ForceMock:     ai.IsForceMock(c.Request.Context()),
 	}, combinedRelease)
 
 	c.JSON(http.StatusAccepted, res)
@@ -530,11 +535,16 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 
 			sse.send("error", gin.H{
 				"error": gin.H{
-					"code":    code,
-					"message": msg,
+					"code":      code,
+					"message":   safeMsg,
+					"requestId": reqID,
 				},
 			})
 			return
+		}
+		isTerminalOrPaused := isAgentRunTerminalOrPaused(detail.Run.Status)
+		if isTerminalOrPaused {
+			drainPendingDeltas()
 		}
 		for _, step := range detail.Steps {
 			if !sse.send("step", step) {
@@ -544,13 +554,12 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 				cursor = step.Seq
 			}
 		}
-		if forceSync && !isAgentRunTerminalOrPaused(detail.Run.Status) {
+		if forceSync && !isTerminalOrPaused {
 			if !sse.send("sync", detail) {
 				return
 			}
 		}
-		if isAgentRunTerminalOrPaused(detail.Run.Status) {
-			drainPendingDeltas()
+		if isTerminalOrPaused {
 			sse.send("sync", detail)
 			sse.send("done", gin.H{
 				"runId":   detail.Run.ID,
@@ -633,6 +642,7 @@ func (h *AgentHandler) retryRun(c *gin.Context) {
 		AgentContext:  in.AgentContext,
 		RequestID:     observability.RequestIDFromGin(c),
 		RequireBYOK:   ai.IsRequireBYOK(c.Request.Context()),
+		ForceMock:     ai.IsForceMock(c.Request.Context()),
 	}, combinedRelease)
 
 	c.JSON(http.StatusAccepted, res)
@@ -717,6 +727,7 @@ func (h *AgentHandler) confirmAction(c *gin.Context) {
 		cr.ScheduleRunWithSlot(outcome.Run.ID, user, agent.RunExecutionOptions{
 			RequestID:   observability.RequestIDFromGin(c),
 			RequireBYOK: ai.IsRequireBYOK(c.Request.Context()),
+			ForceMock:   ai.IsForceMock(c.Request.Context()),
 		}, combinedRelease)
 	}
 	c.JSON(http.StatusOK, outcome)
@@ -821,6 +832,7 @@ func (h *AgentHandler) triggerWorkflowNow(c *gin.Context) {
 		AllowFallback: true,
 		RequestID:     observability.RequestIDFromGin(c),
 		RequireBYOK:   ai.IsRequireBYOK(c.Request.Context()),
+		ForceMock:     ai.IsForceMock(c.Request.Context()),
 		Endpoint:      agent.AgentRunEndpointWorkflowManual,
 	}, releaseGovSlot)
 	if err != nil {

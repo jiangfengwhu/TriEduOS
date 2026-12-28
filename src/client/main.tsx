@@ -1,47 +1,26 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import App from "./App";
-import { ErrorBoundary } from "./components/ui/ErrorBoundary";
-import { initErrorReporter, isErrorReportedByBoundary, reportError } from "./lib/errorReporter";
-import "./index.css";
+import "./styles/looseleaf.css";
+import "./styles/tri-edu-theme.css";
+import { App } from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { createReactRootErrorHandlers, initErrorReporter } from "./lib/errorReporter";
 
 initErrorReporter();
 
-function reportReactRootError(
-  errorType: "ReactUncaughtError" | "ReactCaughtError" | "ReactRecoverableError",
-  error: unknown,
-  componentStack?: string,
-) {
-  try {
-    const errObj = error instanceof Error ? error : undefined;
-    reportError({
-      error,
-      errorType,
-      message: errObj?.message || (typeof error === "string" ? error : `Unhandled ${errorType}`),
-      stack: errObj?.stack,
-      componentStack,
-      metadata: { reactHook: errorType },
-    });
-  } catch {
-    // Telemetry must never break React root error callbacks
-  }
-}
+const rootErrorHandlers = createReactRootErrorHandlers();
 
-createRoot(document.getElementById("root")!, {
-  onUncaughtError: (error, errorInfo) => {
-    reportReactRootError("ReactUncaughtError", error, errorInfo.componentStack);
-  },
-  onCaughtError: (error, errorInfo) => {
-    if (isErrorReportedByBoundary(error)) return;
-    reportReactRootError("ReactCaughtError", error, errorInfo.componentStack);
-  },
-  onRecoverableError: (error, errorInfo) => {
-    reportReactRootError("ReactRecoverableError", error, errorInfo.componentStack);
-  },
-}).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </StrictMode>,
-);
+const rootElement = typeof document !== "undefined" ? document.getElementById("root") : null;
+if (rootElement) {
+  createRoot(rootElement, {
+    onUncaughtError: rootErrorHandlers.onUncaughtError,
+    onCaughtError: rootErrorHandlers.onCaughtError,
+    onRecoverableError: rootErrorHandlers.onRecoverableError,
+  }).render(
+    <StrictMode>
+      <ErrorBoundary scope="root" variant="page">
+        <App />
+      </ErrorBoundary>
+    </StrictMode>,
+  );
+}

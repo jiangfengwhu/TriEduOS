@@ -5,9 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	defaultSessionTouchWindow = 5 * time.Minute
+	maxTouchCacheEntries      = 4096
 )
 
 // ErrTokenInvalid is returned when a session token cannot be resolved to an active user.
@@ -41,14 +48,50 @@ type SessionResolver interface {
 
 // PostgresSessionStore queries PostgreSQL user_sessions and users tables via pgxpool.
 type PostgresSessionStore struct {
-	pool *pgxpool.Pool
+	pool        *pgxpool.Pool
+	touchWindow time.Duration
+	now         func() time.Time
+	mu          sync.Mutex
+	lastTouched map[string]time.Time
 }
 
 // NewPostgresSessionStore creates a PostgreSQL-backed session resolver.
 func NewPostgresSessionStore(pool *pgxpool.Pool) *PostgresSessionStore {
 	return &PostgresSessionStore{
-		pool: pool,
+		pool:        pool,
+		touchWindow: defaultSessionTouchWindow,
+		now:         func() time.Time { return time.Now().UTC() },
+		lastTouched: make(map[string]time.Time),
 	}
+}
+
+// shouldTouchLocked reports whether the given token hash is due for a throttled last_active_at update.
+func (s *PostgresSessionStore) shouldTouch(tokenHash string, now time.Time) bool {
+	window := s.touchWindow
+	if window <= 0 {
+		window = defaultSessionTouchWindow
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastTouched == nil {
+		s.lastTouched = make(map[string]time.Time)
+	}
+	if prev, ok := s.lastTouched[tokenHash]; ok && now.Sub(prev) < window {
+		return false
+	}
+	if len(s.lastTouched) >= maxTouchCacheEntries {
+		cutoff := now.Add(-window)
+		for k, ts := range s.lastTouched {
+			if ts.Before(cutoff) {
+				delete(s.lastTouched, k)
+			}
+		}
+		if len(s.lastTouched) >= maxTouchCacheEntries {
+			clear(s.lastTouched)
+		}
+	}
+	s.lastTouched[tokenHash] = now
+	return true
 }
 
 // ResolveSession validates a raw session token against user_sessions and active users.
@@ -97,5 +140,26 @@ LIMIT 1
 		return nil, err
 	}
 	user.IsDemo = IsDemoUserID(user.ID)
+
+	now := time.Now().UTC()
+	if s.now != nil {
+		now = s.now().UTC()
+	}
+	if s.shouldTouch(tokenHash, now) {
+		window := s.touchWindow
+		if window <= 0 {
+			window = defaultSessionTouchWindow
+		}
+		// Best-effort throttled update; never fail authentication if touch fails.
+		_, _ = s.pool.Exec(
+			ctx,
+			`UPDATE user_sessions
+			 SET last_active_at = $1
+			 WHERE token_hash = $2
+			   AND revoked_at IS NULL
+			   AND (last_active_at IS NULL OR last_active_at < $3)`,
+			now, tokenHash, now.Add(-window),
+		)
+	}
 	return &user, nil
 }

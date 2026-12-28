@@ -37,6 +37,13 @@ type studentHubHooks struct {
 	queryKnowledgeMastery func(ctx context.Context, studentID string) StudentKnowledgeMasterySummary
 }
 
+type cloneAssignmentHooks struct {
+	getAssignmentByID    func(ctx context.Context, id string) (*repository.AssignmentRecord, error)
+	isTeacherOfClass     func(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+	ensureCourseForClass func(ctx context.Context, classID, teacherID, schoolID string) (string, error)
+	insertCloned         func(ctx context.Context, newID, courseID, classID string, user *auth.AuthUser, rec *repository.AssignmentRecord, dueAt time.Time, publishAt *time.Time, status string) error
+}
+
 type AssignmentService struct {
 	repo               *repository.AssignmentRepository
 	classRepo          *repository.ClassRepository
@@ -47,6 +54,7 @@ type AssignmentService struct {
 	mistakeIngestor    MistakeIngestor
 	attachmentFinder   attachmentBindingFinder
 	hubHooks           *studentHubHooks
+	cloneHooks         *cloneAssignmentHooks
 	autoRemindTxRunner func(ctx context.Context, fn func(tx repository.AutoRemindTx) error) error
 	bgWg               sync.WaitGroup
 	recorderMu         sync.RWMutex
@@ -487,18 +495,51 @@ func (s *AssignmentService) DeleteLessonPlan(ctx context.Context, user *auth.Aut
 
 // ==================== Assignments CRUD & Distribution ====================
 
+func isTimedQuizQuestionsLocked(
+	a repository.AssignmentRecord,
+	user *auth.AuthUser,
+	submissionStatus string,
+	startedAt *time.Time,
+) bool {
+	if user == nil || user.Role != "student" {
+		return false
+	}
+	if a.TimeLimitMinutes == nil || *a.TimeLimitMinutes <= 0 {
+		return false
+	}
+	if startedAt != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(submissionStatus)) {
+	case "submitted", "late", "graded":
+		return false
+	default:
+		return true
+	}
+}
+
 func (s *AssignmentService) formatAssignmentForUser(
 	a repository.AssignmentRecord,
 	user *auth.AuthUser,
 	submissionStatus string,
 ) map[string]any {
-	return s.formatAssignmentForUserAt(a, user, submissionStatus, time.Now().UTC())
+	return s.formatAssignmentForUserAt(a, user, submissionStatus, nil, time.Now().UTC())
+}
+
+func (s *AssignmentService) formatAssignmentForUserWithAttempt(
+	a repository.AssignmentRecord,
+	user *auth.AuthUser,
+	submissionStatus string,
+	startedAt *time.Time,
+) map[string]any {
+	return s.formatAssignmentForUserAt(a, user, submissionStatus, startedAt, time.Now().UTC())
 }
 
 func (s *AssignmentService) formatAssignmentForUserAt(
 	a repository.AssignmentRecord,
 	user *auth.AuthUser,
 	submissionStatus string,
+	startedAt *time.Time,
 	now time.Time,
 ) map[string]any {
 	if now.IsZero() {
@@ -511,6 +552,9 @@ func (s *AssignmentService) formatAssignmentForUserAt(
 			questions = make([]AssignmentQuestion, 0)
 		}
 	}
+	questionCount := len(questions)
+	questionsLocked := isTimedQuizQuestionsLocked(a, user, submissionStatus, startedAt)
+
 	answerReleasePolicy := NormalizeAnswerReleasePolicy(a.AnswerReleasePolicy)
 	gradeReleasePolicy := NormalizeGradeReleasePolicy(a.GradeReleasePolicy)
 	multiSelectScoring := NormalizeMultiSelectScoring(a.MultiSelectScoring)
@@ -519,12 +563,17 @@ func (s *AssignmentService) formatAssignmentForUserAt(
 		graceSec = DefaultTimeLimitGraceSeconds
 	}
 	answersReleased := true
-	// CRITICAL: Enforce delayed answer release & deterministic shuffling for students!
-	if user.Role == "student" {
-		answersReleased = CanRevealAnswersForStudent(a, submissionStatus, now)
-		questions = StripAnswerKeysForStudent(questions, answersReleased)
-		if a.ShuffleQuestions || a.ShuffleOptions {
-			questions = ShuffleQuestionsForStudent(questions, a.ID, user.ID, a.ShuffleQuestions, a.ShuffleOptions)
+	// CRITICAL: Enforce unstarted timed-quiz masking, delayed answer release & deterministic shuffling for students!
+	if user != nil && user.Role == "student" {
+		if questionsLocked {
+			answersReleased = false
+			questions = make([]AssignmentQuestion, 0)
+		} else {
+			answersReleased = CanRevealAnswersForStudent(a, submissionStatus, now)
+			questions = StripAnswerKeysForStudent(questions, answersReleased)
+			if a.ShuffleQuestions || a.ShuffleOptions {
+				questions = ShuffleQuestionsForStudent(questions, a.ID, user.ID, a.ShuffleQuestions, a.ShuffleOptions)
+			}
 		}
 	}
 
@@ -567,6 +616,8 @@ func (s *AssignmentService) formatAssignmentForUserAt(
 		"status":                  a.Status,
 		"assignmentType":          a.AssignmentType,
 		"questions":               questions,
+		"questionCount":           questionCount,
+		"questionsLocked":         questionsLocked,
 		"rubric":                  rubric,
 		"textbookId":              a.TextbookID,
 		"chapterId":               a.ChapterID,
@@ -588,6 +639,7 @@ func (s *AssignmentService) formatAssignmentForUserAt(
 		"shuffleOptions":          a.ShuffleOptions,
 		"timeLimitGraceSeconds":   graceSec,
 		"multiSelectScoring":      multiSelectScoring,
+		"allowComments":           a.AllowComments,
 		"serverNow":               repository.FormatISO(now),
 		"createdAt":               repository.FormatISO(a.CreatedAt),
 	}
@@ -614,6 +666,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 			       a.answer_release_policy, a.answers_released_at, a.shuffle_questions, a.shuffle_options,
 			       a.time_limit_grace_seconds, a.multi_select_scoring,
 			       COALESCE(a.grade_release_policy, 'immediate') AS grade_release_policy, a.grades_released_at,
+			       COALESCE(a.allow_comments, TRUE) AS allow_comments,
 			       a.created_at
 			FROM assignments a
 			WHERE a.class_id = $1 AND a.deleted_at IS NULL%s
@@ -649,6 +702,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		       sa.answer_release_policy, sa.answers_released_at, sa.shuffle_questions, sa.shuffle_options,
 		       sa.time_limit_grace_seconds, sa.multi_select_scoring,
 		       sa.grade_release_policy, sa.grades_released_at,
+		       sa.allow_comments,
 		       sa.created_at,
 		       COALESCE(sub_counts.submitted_count, 0) AS submitted_count,
 		       COALESCE(sub_counts.draft_graded_count, 0) AS draft_graded_count,
@@ -699,6 +753,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 			&a.AnswerReleasePolicy, &a.AnswersReleasedAt, &a.ShuffleQuestions, &a.ShuffleOptions,
 			&a.TimeLimitGraceSeconds, &a.MultiSelectScoring,
 			&a.GradeReleasePolicy, &a.GradesReleasedAt,
+			&a.AllowComments,
 			&a.CreatedAt,
 			&row.submittedCount, &row.draftGradedCount, &row.releasedGradedCount, &row.totalStudents,
 			&row.courseNameZh, &row.courseNameEn,
@@ -733,8 +788,9 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		records = filtered
 	}
 
-	// If student, fetch their submission statuses & grade release statuses for accurate answerKey stripping
+	// If student, fetch their submission statuses, attempt start times & grade release statuses for accurate masking & answerKey stripping
 	subStatusByAsg := make(map[string]string)
+	subStartedAtByAsg := make(map[string]*time.Time)
 	if user.Role == "student" && len(records) > 0 {
 		ids := make([]string, len(records))
 		for i, r := range records {
@@ -742,7 +798,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		}
 		sRows, err := s.repo.Pool().Query(
 			ctx,
-			`SELECT assignment_id, status, COALESCE(grade_release_status, 'released'), COALESCE(is_late, FALSE)
+			`SELECT assignment_id, status, COALESCE(grade_release_status, 'released'), COALESCE(is_late, FALSE), started_at
 			 FROM submissions
 			 WHERE student_user_id = $1 AND assignment_id = ANY($2)`,
 			user.ID, ids,
@@ -751,9 +807,11 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 			for sRows.Next() {
 				var aid, st, relSt string
 				var isLate bool
-				if sRows.Scan(&aid, &st, &relSt, &isLate) == nil {
+				var startedAt *time.Time
+				if sRows.Scan(&aid, &st, &relSt, &isLate, &startedAt) == nil {
 					effectiveSt, _ := EffectiveStatusForStudentOrParent(st, relSt, isLate)
 					subStatusByAsg[aid] = effectiveSt
+					subStartedAtByAsg[aid] = startedAt
 				}
 			}
 			sRows.Close()
@@ -762,7 +820,11 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 
 	out := make([]map[string]any, 0, len(records))
 	for _, rec := range records {
-		item := s.formatAssignmentForUser(rec.record, user, subStatusByAsg[rec.record.ID])
+		startedAt := subStartedAtByAsg[rec.record.ID]
+		item := s.formatAssignmentForUserWithAttempt(rec.record, user, subStatusByAsg[rec.record.ID], startedAt)
+		if user.Role == "student" {
+			item["startedAt"] = repository.FormatISOPtr(startedAt)
+		}
 		totalStudents := rec.totalStudents
 		if targets := parseTargetIDsJSON(rec.record.TargetStudentIDsJSON); len(targets) > 0 {
 			totalStudents = len(targets)
@@ -816,6 +878,7 @@ type CreateAssignmentInput struct {
 	ShuffleOptions          *bool                `json:"shuffleOptions"`
 	TimeLimitGraceSeconds   *int                 `json:"timeLimitGraceSeconds"`
 	MultiSelectScoring      string               `json:"multiSelectScoring"`
+	AllowComments           *bool                `json:"allowComments"`
 }
 
 func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *auth.AuthUser, classID string, in CreateAssignmentInput) (map[string]any, []map[string]any, error) {
@@ -956,6 +1019,10 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 			tGrpJSON = []byte("[]")
 		}
 
+		allowComments := true
+		if in.AllowComments != nil {
+			allowComments = *in.AllowComments
+		}
 		id := auth.NewID("asg", 10)
 		now := time.Now().UTC()
 		_, err := s.repo.Pool().Exec(
@@ -969,8 +1036,8 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 			   late_window_minutes, late_deduct_percent, auto_remind_before_minutes,
 			   answer_release_policy, shuffle_questions, shuffle_options,
 			   time_limit_grace_seconds, multi_select_scoring, grade_release_policy,
-			   created_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)`,
+			   allow_comments, created_at
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)`,
 			id, courseID, cid, user.ID, titleZh, titleEn, descZh, descEn,
 			validatedAttachmentKey, dueAt, publishAt, maxScore, status, asgType,
 			string(qsJSON), string(rubJSON), in.TextbookID, in.ChapterID, string(kpJSON),
@@ -979,7 +1046,7 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 			lateWindowMin, lateDeductPct, autoRemindMin,
 			answerReleasePolicy, shuffleQuestions, shuffleOptions,
 			graceSec, multiSelectScoring, gradeReleasePolicy,
-			now,
+			allowComments, now,
 		)
 		if err != nil {
 			return nil, nil, apierror.Internal("Failed to create assignment")
@@ -1188,6 +1255,10 @@ func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.Aut
 	if in.ShuffleOptions != nil {
 		shuffleOptions = *in.ShuffleOptions
 	}
+	allowComments := rec.AllowComments
+	if in.AllowComments != nil {
+		allowComments = *in.AllowComments
+	}
 
 	_, err = s.repo.Pool().Exec(
 		ctx,
@@ -1200,15 +1271,16 @@ func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.Aut
 		   late_policy = $17, late_window_minutes = $18, late_deduct_percent = $19,
 		   auto_remind_before_minutes = $20, auto_reminded_at = $21,
 		   answer_release_policy = $22, shuffle_questions = $23, shuffle_options = $24,
-		   time_limit_grace_seconds = $25, multi_select_scoring = $26, grade_release_policy = $27
-		 WHERE id = $28`,
+		   time_limit_grace_seconds = $25, multi_select_scoring = $26, grade_release_policy = $27,
+		   allow_comments = $28
+		 WHERE id = $29`,
 		titleZh, titleEn, descZh, descEn, attachKey, dueAt, publishAt, maxScore,
 		status, asgType, qsJSON, rubJSON, kpJSON, timeLimit,
 		targetStudentsJSON, targetGroupsJSON,
 		latePolicy, lateWindowMin, lateDeductPct,
 		autoRemindMin, autoRemindedAt,
 		answerReleasePolicy, shuffleQuestions, shuffleOptions,
-		graceSec, multiSelectScoring, gradeReleasePolicy, assignmentID,
+		graceSec, multiSelectScoring, gradeReleasePolicy, allowComments, assignmentID,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to update assignment")
@@ -1271,42 +1343,39 @@ func (s *AssignmentService) DeleteAssignment(ctx context.Context, user *auth.Aut
 	)
 }
 
-func (s *AssignmentService) CloneAssignment(ctx context.Context, user *auth.AuthUser, assignmentID string, targetClassIDs []string, dueAtStr string, publishAtStr *string) ([]map[string]any, error) {
-	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
-	if err != nil {
-		return nil, err
+func normalizeCloneAssignmentStatus(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "draft", "published", "closed":
+		return strings.TrimSpace(raw)
+	default:
+		return "published"
 	}
-	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, rec.ClassID)
-	if err != nil || !owns {
-		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage the source assignment")
-	}
-	if len(targetClassIDs) == 0 {
-		return nil, apierror.BadRequest("VALIDATION_ERROR", "targetClassIds must contain at least one class")
-	}
-	dueAt := rec.DueAt
-	if strings.TrimSpace(dueAtStr) != "" {
-		dueAt = parseISOOrDefault(dueAtStr, rec.DueAt)
-	}
-	publishAt := rec.PublishAt
-	if publishAtStr != nil {
-		publishAt = parseISOOptional(publishAtStr)
-	}
+}
 
-	created := make([]map[string]any, 0, len(targetClassIDs))
-	for _, cid := range targetClassIDs {
-		cid = strings.TrimSpace(cid)
-		if cid == "" {
-			continue
+func (s *AssignmentService) CloneAssignment(ctx context.Context, user *auth.AuthUser, assignmentID string, targetClassIDs []string, dueAtStr string, publishAtStr *string, status string) ([]map[string]any, error) {
+	getAssignmentByID := func(ctx context.Context, id string) (*repository.AssignmentRecord, error) {
+		if s.cloneHooks != nil && s.cloneHooks.getAssignmentByID != nil {
+			return s.cloneHooks.getAssignmentByID(ctx, id)
 		}
-		if ok, err := s.classRepo.IsTeacherOfClass(ctx, user, cid); err != nil || !ok {
-			return nil, apierror.Forbidden("FORBIDDEN", "You do not manage target class "+cid)
+		return s.repo.GetAssignmentByID(ctx, id)
+	}
+	isTeacherOfClass := func(ctx context.Context, u *auth.AuthUser, classID string) (bool, error) {
+		if s.cloneHooks != nil && s.cloneHooks.isTeacherOfClass != nil {
+			return s.cloneHooks.isTeacherOfClass(ctx, u, classID)
 		}
-		courseID, err := s.repo.EnsureCourseForClass(ctx, cid, user.ID, user.SchoolID)
-		if err != nil {
-			return nil, err
+		return s.classRepo.IsTeacherOfClass(ctx, u, classID)
+	}
+	ensureCourseForClass := func(ctx context.Context, classID, teacherID, schoolID string) (string, error) {
+		if s.cloneHooks != nil && s.cloneHooks.ensureCourseForClass != nil {
+			return s.cloneHooks.ensureCourseForClass(ctx, classID, teacherID, schoolID)
 		}
-		newID := auth.NewID("asg", 10)
-		_, err = s.repo.Pool().Exec(
+		return s.repo.EnsureCourseForClass(ctx, classID, teacherID, schoolID)
+	}
+	insertCloned := func(ctx context.Context, newID, courseID, classID string, u *auth.AuthUser, rec *repository.AssignmentRecord, dueAt time.Time, publishAt *time.Time, normalizedStatus string) error {
+		if s.cloneHooks != nil && s.cloneHooks.insertCloned != nil {
+			return s.cloneHooks.insertCloned(ctx, newID, courseID, classID, u, rec, dueAt, publishAt, normalizedStatus)
+		}
+		_, err := s.repo.Pool().Exec(
 			ctx,
 			`INSERT INTO assignments (
 			   id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
@@ -1319,17 +1388,69 @@ func (s *AssignmentService) CloneAssignment(ctx context.Context, user *auth.Auth
 			   time_limit_grace_seconds, multi_select_scoring, grade_release_policy,
 			   created_at
 			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, '[]', '[]', $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, NOW())`,
-			newID, courseID, cid, user.ID, rec.TitleZh, rec.TitleEn, rec.DescriptionZh, rec.DescriptionEn,
-			rec.AttachmentKey, dueAt, publishAt, rec.MaxScore, "published", rec.AssignmentType,
+			newID, courseID, classID, u.ID, rec.TitleZh, rec.TitleEn, rec.DescriptionZh, rec.DescriptionEn,
+			rec.AttachmentKey, dueAt, publishAt, rec.MaxScore, normalizedStatus, rec.AssignmentType,
 			rec.QuestionsJSON, rec.RubricJSON, rec.TextbookID, rec.ChapterID, rec.KnowledgePtsJSON,
 			rec.TimeLimitMinutes, rec.LatePolicy, rec.LateWindowMinutes, rec.LateDeductPercent, rec.AutoRemindBeforeMinutes,
 			NormalizeAnswerReleasePolicy(rec.AnswerReleasePolicy), rec.ShuffleQuestions, rec.ShuffleOptions,
 			rec.TimeLimitGraceSeconds, NormalizeMultiSelectScoring(rec.MultiSelectScoring), NormalizeGradeReleasePolicy(rec.GradeReleasePolicy),
 		)
+		return err
+	}
+
+	rec, err := getAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	owns, err := isTeacherOfClass(ctx, user, rec.ClassID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage the source assignment")
+	}
+
+	dedupTargetIDs := make([]string, 0, len(targetClassIDs))
+	seenTargets := make(map[string]struct{}, len(targetClassIDs))
+	for _, rawCID := range targetClassIDs {
+		cid := strings.TrimSpace(rawCID)
+		if cid == "" {
+			continue
+		}
+		if _, dup := seenTargets[cid]; dup {
+			continue
+		}
+		seenTargets[cid] = struct{}{}
+		dedupTargetIDs = append(dedupTargetIDs, cid)
+	}
+	if len(dedupTargetIDs) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "targetClassIds must contain at least one class")
+	}
+
+	for _, cid := range dedupTargetIDs {
+		if ok, err := isTeacherOfClass(ctx, user, cid); err != nil || !ok {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not manage target class "+cid)
+		}
+	}
+
+	dueAt := rec.DueAt
+	if strings.TrimSpace(dueAtStr) != "" {
+		dueAt = parseISOOrDefault(dueAtStr, rec.DueAt)
+	}
+	publishAt := rec.PublishAt
+	if publishAtStr != nil {
+		publishAt = parseISOOptional(publishAtStr)
+	}
+	normalizedStatus := normalizeCloneAssignmentStatus(status)
+
+	created := make([]map[string]any, 0, len(dedupTargetIDs))
+	for _, cid := range dedupTargetIDs {
+		courseID, err := ensureCourseForClass(ctx, cid, user.ID, user.SchoolID)
 		if err != nil {
+			return nil, err
+		}
+		newID := auth.NewID("asg", 10)
+		if err := insertCloned(ctx, newID, courseID, cid, user, rec, dueAt, publishAt, normalizedStatus); err != nil {
 			return nil, apierror.Internal("Failed to clone assignment")
 		}
-		cloned, _ := s.repo.GetAssignmentByID(ctx, newID)
+		cloned, _ := getAssignmentByID(ctx, newID)
 		if cloned != nil {
 			created = append(created, s.formatAssignmentForUser(*cloned, user, ""))
 		}
@@ -1444,9 +1565,12 @@ type assignmentSubmissionRowParams struct {
 	Content            *string
 	AttachmentKey      *string
 	AnswersJSON        *string
-	Score              *float64
-	Feedback           *string
-	AISuggestedScore   *float64
+	Score                    *float64
+	Feedback                 *string
+	VoiceFeedbackKey         *string
+	VoiceFeedbackMime        *string
+	VoiceFeedbackDurationSec *int
+	AISuggestedScore         *float64
 	AIFeedbackJSON     *string
 	RubricScoresJSON   *string
 	AutoObjectiveScore *float64
@@ -1468,6 +1592,8 @@ type assignmentSubmissionRowParams struct {
 	GradeReleaseStatus       *string
 	GradeReleasedAt          *time.Time
 	VersionCount             int
+	SubmissionSource         *string
+	PaperScanBatchID         *string
 }
 
 func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]any {
@@ -1542,6 +1668,11 @@ func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]a
 		exceededSec = *p.TimeLimitExceededSeconds
 	}
 
+	subSource := derefStr(p.SubmissionSource)
+	if subSource == "" {
+		subSource = "online"
+	}
+
 	return map[string]any{
 		"id":                       effectiveID,
 		"assignmentId":             p.AssignmentID,
@@ -1556,6 +1687,9 @@ func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]a
 		"quizAnswers":              answers,
 		"score":                    p.Score,
 		"feedback":                 p.Feedback,
+		"voiceFeedbackKey":         p.VoiceFeedbackKey,
+		"voiceFeedbackMime":        p.VoiceFeedbackMime,
+		"voiceFeedbackDurationSec": p.VoiceFeedbackDurationSec,
 		"aiSuggestedScore":         p.AISuggestedScore,
 		"aiFeedback":               aiFB,
 		"rubricScores":             rubScores,
@@ -1578,6 +1712,8 @@ func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]a
 		"gradeReleaseStatus":       NormalizeGradeReleaseStatus(derefStr(p.GradeReleaseStatus)),
 		"gradeReleasedAt":          repository.FormatISOPtr(p.GradeReleasedAt),
 		"versionCount":             p.VersionCount,
+		"submissionSource":         subSource,
+		"paperScanBatchId":         p.PaperScanBatchID,
 	}
 }
 
@@ -1618,7 +1754,9 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			        s.is_late, s.late_penalty_applied,
 			        s.timed_out, s.time_limit_exceeded_seconds, s.timeout_reason,
 			        COALESCE(s.grade_release_status, 'released'), s.grade_released_at,
-			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0)
+			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0),
+			        COALESCE(s.submission_source, 'online'), s.paper_scan_batch_id,
+			        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec
 			 FROM class_enrollments ce
 			 JOIN users u ON u.id = ce.student_user_id
 			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
@@ -1639,7 +1777,9 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			        s.is_late, s.late_penalty_applied,
 			        s.timed_out, s.time_limit_exceeded_seconds, s.timeout_reason,
 			        COALESCE(s.grade_release_status, 'released'), s.grade_released_at,
-			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0)
+			        COALESCE((SELECT COUNT(*)::int FROM submission_versions sv WHERE sv.submission_id = s.id), 0),
+			        COALESCE(s.submission_source, 'online'), s.paper_scan_batch_id,
+			        s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec
 			 FROM class_enrollments ce
 			 JOIN users u ON u.id = ce.student_user_id
 			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
@@ -1669,6 +1809,8 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			&p.IsLate, &p.LatePenaltyApplied,
 			&p.TimedOut, &p.TimeLimitExceededSeconds, &p.TimeoutReason,
 			&p.GradeReleaseStatus, &p.GradeReleasedAt, &p.VersionCount,
+			&p.SubmissionSource, &p.PaperScanBatchID,
+			&p.VoiceFeedbackKey, &p.VoiceFeedbackMime, &p.VoiceFeedbackDurationSec,
 		) != nil {
 			continue
 		}
@@ -1744,10 +1886,12 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 		return nil, err
 	}
 	var (
-		subID       string
-		startedAt   time.Time
-		status      string
-		flaggedJSON *string
+		subID              string
+		startedAt          time.Time
+		status             string
+		gradeReleaseStatus string
+		isLate             bool
+		flaggedJSON        *string
 	)
 	err = s.repo.Pool().QueryRow(
 		ctx,
@@ -1755,9 +1899,9 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 		 VALUES ($1, $2, $3, '', 'pending', $4)
 		 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
 		   started_at = COALESCE(submissions.started_at, EXCLUDED.started_at)
-		 RETURNING id, COALESCE(started_at, $4), status, flagged_question_ids_json`,
+		 RETURNING id, COALESCE(started_at, $4), status, COALESCE(grade_release_status, 'released'), COALESCE(is_late, FALSE), flagged_question_ids_json`,
 		auth.NewID("sub", 10), assignmentID, student.ID, now,
-	).Scan(&subID, &startedAt, &status, &flaggedJSON)
+	).Scan(&subID, &startedAt, &status, &gradeReleaseStatus, &isLate, &flaggedJSON)
 	if err != nil {
 		return nil, apierror.Internal("Failed to start assignment attempt")
 	}
@@ -1775,6 +1919,8 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 		exp := repository.FormatISO(startedAt.Add(time.Duration(*rec.TimeLimitMinutes) * time.Minute))
 		expiresAt = &exp
 	}
+	effectiveStatus, _ := EffectiveStatusForStudentOrParent(status, gradeReleaseStatus, isLate)
+	unlockedPayload := s.formatAssignmentForUserAt(*rec, student, effectiveStatus, &startedAt, now)
 	return map[string]any{
 		"submissionId":       subID,
 		"assignmentId":       assignmentID,
@@ -1785,6 +1931,9 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 		"timeLimitMinutes":   rec.TimeLimitMinutes,
 		"flaggedQuestionIds": flagged,
 		"status":             status,
+		"questions":          unlockedPayload["questions"],
+		"questionCount":      unlockedPayload["questionCount"],
+		"questionsLocked":    unlockedPayload["questionsLocked"],
 	}, nil
 }
 
@@ -2242,11 +2391,17 @@ func (s *AssignmentService) UnsubmitAssignment(ctx context.Context, student *aut
 	return map[string]any{"id": subID, "assignmentId": assignmentID, "status": "pending"}, nil
 }
 
+const MaxVoiceFeedbackDurationSec = 180
+
 type GradeSubmissionInput struct {
-	Score          *float64            `json:"score"`
-	Feedback       *string             `json:"feedback"`
-	RubricScores   []map[string]any    `json:"rubricScores"`
-	QuestionScores []QuestionScoreItem `json:"questionScores"`
+	Score                    *float64            `json:"score"`
+	Feedback                 *string             `json:"feedback"`
+	VoiceFeedbackKey         *string             `json:"voiceFeedbackKey"`
+	VoiceFeedbackMime        *string             `json:"voiceFeedbackMime"`
+	VoiceFeedbackDurationSec *int                `json:"voiceFeedbackDurationSec"`
+	ClearVoiceFeedback       bool                `json:"clearVoiceFeedback"`
+	RubricScores             []map[string]any    `json:"rubricScores"`
+	QuestionScores           []QuestionScoreItem `json:"questionScores"`
 }
 
 func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.AuthUser, submissionID string, in GradeSubmissionInput) (map[string]any, error) {
@@ -2257,6 +2412,9 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		textbookID, chapterID                                                                *string
 		prevScore                                                                            *float64
 		prevFeedback                                                                         *string
+		prevVoiceKey                                                                         *string
+		prevVoiceMime                                                                        *string
+		prevVoiceDuration                                                                    *int
 		prevAIFeedbackJSON                                                                   *string
 		prevRubricJSON                                                                       *string
 		prevQuestionScoresJSON                                                               *string
@@ -2271,7 +2429,8 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		        COALESCE(NULLIF(sc.name_zh, ''), sc.name_en, ''),
 		        COALESCE(s.content, ''), COALESCE(s.answers_json, '[]'),
 		        COALESCE(s.revision_count, 0),
-		        s.score, s.feedback, s.ai_feedback_json, s.rubric_scores_json, s.question_scores_json, s.status,
+		        s.score, s.feedback, s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
+		        s.ai_feedback_json, s.rubric_scores_json, s.question_scores_json, s.status,
 		        COALESCE(a.grade_release_policy, 'immediate'), COALESCE(s.grade_release_status, 'released')
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
@@ -2283,7 +2442,8 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		&assignmentID, &studentID, &studentSchoolID, &classID, &courseID, &titleZh, &maxScore,
 		&questionsJSON, &knowledgePtsJSON, &textbookID, &chapterID,
 		&courseSubject, &subContent, &subAnswersJSON, &revisionCount,
-		&prevScore, &prevFeedback, &prevAIFeedbackJSON, &prevRubricJSON, &prevQuestionScoresJSON, &prevStatus,
+		&prevScore, &prevFeedback, &prevVoiceKey, &prevVoiceMime, &prevVoiceDuration,
+		&prevAIFeedbackJSON, &prevRubricJSON, &prevQuestionScoresJSON, &prevStatus,
 		&gradeReleasePolicy, &prevGradeReleaseStatus,
 	)
 	if err != nil {
@@ -2325,6 +2485,51 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		fbText = trimmed
 	}
 
+	nextVoiceKey := prevVoiceKey
+	nextVoiceMime := prevVoiceMime
+	nextVoiceDuration := prevVoiceDuration
+	if in.ClearVoiceFeedback {
+		nextVoiceKey = nil
+		nextVoiceMime = nil
+		nextVoiceDuration = nil
+	} else if in.VoiceFeedbackKey != nil {
+		trimmedKey := strings.TrimSpace(*in.VoiceFeedbackKey)
+		if trimmedKey == "" {
+			nextVoiceKey = nil
+			nextVoiceMime = nil
+			nextVoiceDuration = nil
+		} else {
+			validatedKey, valKeyErr := validateAttachmentKeyForWrite(ctx, trimmedKey, attachmentWritePolicy{
+				User:              teacher,
+				AllowedCategories: []storage.Category{storage.CategoryHomework},
+				EntityType:        repository.AttachmentEntitySubmission,
+				EntityID:          submissionID,
+				ExistingKeys:      nonEmptyStringSlice(prevVoiceKey),
+				Finder:            s.attachmentBindingFinder(),
+			})
+			if valKeyErr != nil {
+				return nil, valKeyErr
+			}
+			nextVoiceKey = &validatedKey
+			if in.VoiceFeedbackMime != nil {
+				normMime := canonicalizeDeclaredAudioMIME(baseMIME(*in.VoiceFeedbackMime))
+				if normMime != "" {
+					if _, ok := audioMIMETypes[normMime]; !ok {
+						return nil, apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", "Unsupported voice feedback audio MIME type")
+					}
+					nextVoiceMime = &normMime
+				}
+			}
+			if in.VoiceFeedbackDurationSec != nil {
+				dur := *in.VoiceFeedbackDurationSec
+				if dur < 0 || dur > MaxVoiceFeedbackDurationSec {
+					return nil, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("Voice feedback duration must be between 0 and %d seconds", MaxVoiceFeedbackDurationSec))
+				}
+				nextVoiceDuration = &dur
+			}
+		}
+	}
+
 	now := time.Now().UTC()
 	nextReleaseStatus := GradeReleaseStatusReleased
 	var nextReleasedAt *time.Time = &now
@@ -2351,13 +2556,18 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 				     feedback = COALESCE($2, feedback),
 				     rubric_scores_json = COALESCE($3, rubric_scores_json),
 				     question_scores_json = COALESCE($4, question_scores_json),
+				     voice_feedback_key = $5,
+				     voice_feedback_mime = $6,
+				     voice_feedback_duration_sec = $7,
 				     status = 'graded',
-				     graded_at = $5,
-				     grade_release_status = $6,
-				     grade_released_at = $7,
-				     grade_released_by = $8
-				 WHERE id = $9`,
-				finalScore, fbPtr, rubJSON, qScoresJSON, now, nextReleaseStatus, nextReleasedAt, nextReleasedBy, submissionID,
+				     graded_at = $8,
+				     grade_release_status = $9,
+				     grade_released_at = $10,
+				     grade_released_by = $11
+				 WHERE id = $12`,
+				finalScore, fbPtr, rubJSON, qScoresJSON,
+				nextVoiceKey, nextVoiceMime, nextVoiceDuration,
+				now, nextReleaseStatus, nextReleasedAt, nextReleasedBy, submissionID,
 			); err != nil {
 				return apierror.Internal("Failed to grade submission")
 			}
@@ -2555,15 +2765,29 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		}}
 		pRows, err := s.repo.Pool().Query(ctx, `SELECT parent_user_id FROM parent_student_links WHERE student_user_id = $1`, studentID)
 		if err == nil {
+			parentCopy := BuildParentLowAnxietyGradeNotification(ParentGradeNotificationInput{
+				EventKind:       "graded",
+				TitleZh:         titleZh,
+				TitleEn:         titleZh,
+				Score:           finalScore,
+				MaxScore:        maxScore,
+				Feedback:        fbText,
+				KnowledgePoints: ExtractKnowledgePointsFromJSON(knowledgePtsJSON),
+				Subject:         courseSubject,
+			})
 			for pRows.Next() {
 				var pid string
 				if pRows.Scan(&pid) == nil {
 					notifs = append(notifs, repository.NotificationInput{
 						SchoolID: teacher.SchoolID, UserID: pid, Role: "parent",
 						Category: "grade", Severity: "info",
-						Title:   fmt.Sprintf("孩子成绩更新：%s（%.0f/%d 分）", titleZh, finalScore, maxScore),
-						TitleEn: fmt.Sprintf("Grade Update: %s (%.0f/%d)", titleZh, finalScore, maxScore),
-						Body:    fbText, BodyEn: fbText, TargetView: "overview", TargetEntityID: &subID, ChildStudentID: &sid,
+						Title:           parentCopy.TitleZh,
+						TitleEn:         parentCopy.TitleEn,
+						Body:            parentCopy.BodyZh,
+						BodyEn:          parentCopy.BodyEn,
+						TargetView:      "overview",
+						TargetEntityID:  &subID,
+						ChildStudentID:  &sid,
 						NormalizedScore: normalizedScore,
 					})
 				}
@@ -2574,18 +2798,21 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	}
 
 	return map[string]any{
-		"id":                 submissionID,
-		"assignmentId":       assignmentID,
-		"studentId":          studentID,
-		"studentUserId":      studentID,
-		"score":              finalScore,
-		"feedback":           fbPtr,
-		"rubricScores":       in.RubricScores,
-		"questionScores":     normQScores,
-		"status":             "graded",
-		"gradeReleaseStatus": nextReleaseStatus,
-		"gradeReleasedAt":    repository.FormatISOPtr(nextReleasedAt),
-		"gradedAt":           repository.FormatISO(now),
+		"id":                       submissionID,
+		"assignmentId":             assignmentID,
+		"studentId":                studentID,
+		"studentUserId":            studentID,
+		"score":                    finalScore,
+		"feedback":                 fbPtr,
+		"voiceFeedbackKey":         nextVoiceKey,
+		"voiceFeedbackMime":        nextVoiceMime,
+		"voiceFeedbackDurationSec": nextVoiceDuration,
+		"rubricScores":             in.RubricScores,
+		"questionScores":           normQScores,
+		"status":                   "graded",
+		"gradeReleaseStatus":       nextReleaseStatus,
+		"gradeReleasedAt":          repository.FormatISOPtr(nextReleasedAt),
+		"gradedAt":                 repository.FormatISO(now),
 	}, nil
 }
 
@@ -2717,17 +2944,6 @@ type gradebookMatrixResult struct {
 	effectiveScores    []*float64
 	totalExpectedCells int
 	totalSubmittedCell int
-}
-
-func computeGradebookTargetedMatrix(
-	students []repository.ClassStudentSummary,
-	asgList []gradebookAssignmentCol,
-	subMatrix map[string]map[string]gradebookCellData,
-	hasCustomWeights bool,
-	weightsMap map[string]float64,
-	missingPolicy string,
-) gradebookMatrixResult {
-	return computeGradebookTargetedMatrixWithRules(students, asgList, subMatrix, hasCustomWeights, weightsMap, missingPolicy, nil)
 }
 
 func computeGradebookTargetedMatrixWithRules(
@@ -3186,9 +3402,12 @@ type StudentAssignmentRowParams struct {
 	CourseNameEn         string
 	SubmissionID         *string
 	SubmissionStatus     *string
-	Score                *float64
-	Feedback             *string
-	SubContent           *string
+	Score                    *float64
+	Feedback                 *string
+	VoiceFeedbackKey         *string
+	VoiceFeedbackMime        *string
+	VoiceFeedbackDurationSec *int
+	SubContent               *string
 	SubAttachmentKey     *string
 	AnswersJSON          *string
 	SubmittedAt          *time.Time
@@ -3237,7 +3456,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 		now = time.Now().UTC()
 	}
 
-	item := s.formatAssignmentForUserAt(p.Assignment, p.Student, st, now)
+	item := s.formatAssignmentForUserAt(p.Assignment, p.Student, st, p.StartedAt, now)
 	item["serverNow"] = repository.FormatISO(now)
 	item["className"] = p.ClassName
 	item["classNameEn"] = p.ClassNameEn
@@ -3252,16 +3471,25 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 
 	visibleScore := p.Score
 	visibleFeedback := p.Feedback
+	visibleVoiceKey := p.VoiceFeedbackKey
+	visibleVoiceMime := p.VoiceFeedbackMime
+	visibleVoiceDuration := p.VoiceFeedbackDurationSec
 	visibleGradedAt := p.GradedAt
 	visibleAISuggested := p.AISuggestedScore
 	if gradePendingRelease {
 		visibleScore = nil
 		visibleFeedback = nil
+		visibleVoiceKey = nil
+		visibleVoiceMime = nil
+		visibleVoiceDuration = nil
 		visibleGradedAt = nil
 		visibleAISuggested = nil
 	}
 	item["score"] = visibleScore
 	item["feedback"] = visibleFeedback
+	item["voiceFeedbackKey"] = visibleVoiceKey
+	item["voiceFeedbackMime"] = visibleVoiceMime
+	item["voiceFeedbackDurationSec"] = visibleVoiceDuration
 	item["submittedAt"] = repository.FormatISOPtr(p.SubmittedAt)
 	item["gradedAt"] = repository.FormatISOPtr(visibleGradedAt)
 	item["returnedAt"] = repository.FormatISOPtr(p.ReturnedAt)
@@ -3354,6 +3582,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	if p.SubmissionID != nil {
 		item["submission"] = map[string]any{
 			"id": p.SubmissionID, "status": st, "score": visibleScore, "feedback": visibleFeedback,
+			"voiceFeedbackKey": visibleVoiceKey, "voiceFeedbackMime": visibleVoiceMime, "voiceFeedbackDurationSec": visibleVoiceDuration,
 			"content": p.SubContent, "attachmentKey": p.SubAttachmentKey, "answers": answers,
 			"isLate": isLate, "latePenaltyApplied": latePenalty,
 			"gradeReleaseStatus": gradeReleaseStatus, "gradePendingRelease": gradePendingRelease,
@@ -3375,10 +3604,12 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		        a.answer_release_policy, a.answers_released_at, a.shuffle_questions, a.shuffle_options,
 		        a.time_limit_grace_seconds, a.multi_select_scoring,
 		        COALESCE(a.grade_release_policy, 'immediate'), a.grades_released_at,
+		        COALESCE(a.allow_comments, TRUE),
 		        a.created_at,
 		        gc.class_name, gc.class_name_en,
 		        COALESCE(sc.name_zh, ''), COALESCE(sc.name_en, ''),
-		        s.id, s.status, s.score, s.feedback, s.content, s.attachment_key,
+		        s.id, s.status, s.score, s.feedback, s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
+		        s.content, s.attachment_key,
 		        s.answers_json, s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count, s.started_at,
 		        s.flagged_question_ids_json, s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json,
 		        s.question_scores_json, s.is_late, s.late_penalty_applied,
@@ -3414,12 +3645,12 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		var (
 			a                                                               repository.AssignmentRecord
 			cname, cnameEn, courseNameZh, courseNameEn                      string
-			subID, subStatus, fb, subContent, subAttKey, ansJSON, retReason *string
-			flaggedJSON, aiFBJSON, rubScoresJSON, qScoresJSON               *string
-			draftAnswersJSON, timeoutReason, gradeReleaseStatus             *string
-			score, aiScore, latePenalty                                     *float64
-			subAt, gradAt, retAt, startAt, draftUpdatedAt, gradeReleasedAt  *time.Time
-			revCount, exceededSec                                           *int
+			subID, subStatus, fb, voiceKey, voiceMime, subContent, subAttKey, ansJSON, retReason *string
+			flaggedJSON, aiFBJSON, rubScoresJSON, qScoresJSON                                    *string
+			draftAnswersJSON, timeoutReason, gradeReleaseStatus                                  *string
+			score, aiScore, latePenalty                                                          *float64
+			subAt, gradAt, retAt, startAt, draftUpdatedAt, gradeReleasedAt                       *time.Time
+			voiceDuration, revCount, exceededSec                                                 *int
 			isLate, timedOut                                                *bool
 			versionCount, importedMistakeCount                              int
 		)
@@ -3433,9 +3664,10 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			&a.AnswerReleasePolicy, &a.AnswersReleasedAt, &a.ShuffleQuestions, &a.ShuffleOptions,
 			&a.TimeLimitGraceSeconds, &a.MultiSelectScoring,
 			&a.GradeReleasePolicy, &a.GradesReleasedAt,
+			&a.AllowComments,
 			&a.CreatedAt,
 			&cname, &cnameEn, &courseNameZh, &courseNameEn,
-			&subID, &subStatus, &score, &fb, &subContent, &subAttKey,
+			&subID, &subStatus, &score, &fb, &voiceKey, &voiceMime, &voiceDuration, &subContent, &subAttKey,
 			&ansJSON, &subAt, &gradAt, &retAt, &retReason, &revCount, &startAt,
 			&flaggedJSON, &aiScore, &aiFBJSON, &rubScoresJSON,
 			&qScoresJSON, &isLate, &latePenalty,
@@ -3459,6 +3691,9 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			SubmissionStatus:         subStatus,
 			Score:                    score,
 			Feedback:                 fb,
+			VoiceFeedbackKey:         voiceKey,
+			VoiceFeedbackMime:        voiceMime,
+			VoiceFeedbackDurationSec: voiceDuration,
 			SubContent:               subContent,
 			SubAttachmentKey:         subAttKey,
 			AnswersJSON:              ansJSON,
@@ -5390,9 +5625,12 @@ type WorkspaceAssignmentItem struct {
 	MaxScore         int      `json:"maxScore"`
 	Status           string   `json:"status"`
 	SubmissionStatus    string   `json:"submissionStatus"`
-	Score               *float64 `json:"score"`
-	Feedback            *string  `json:"feedback"`
-	GradeReleaseStatus  string   `json:"gradeReleaseStatus,omitempty"`
+	Score                    *float64 `json:"score"`
+	Feedback                 *string  `json:"feedback"`
+	VoiceFeedbackKey         *string  `json:"voiceFeedbackKey,omitempty"`
+	VoiceFeedbackMime        *string  `json:"voiceFeedbackMime,omitempty"`
+	VoiceFeedbackDurationSec *int     `json:"voiceFeedbackDurationSec,omitempty"`
+	GradeReleaseStatus       string   `json:"gradeReleaseStatus,omitempty"`
 	GradePendingRelease bool     `json:"gradePendingRelease,omitempty"`
 	SubmittedCount      int      `json:"submittedCount"`
 	TotalStudents       int      `json:"totalStudents"`
@@ -5865,6 +6103,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 				       sa.attachment_key, sa.due_at, sa.publish_at, sa.max_score, sa.status,
 				       sa.target_student_ids_json,
 				       s.status AS submission_status, s.score, s.feedback,
+				       s.voice_feedback_key, s.voice_feedback_mime, s.voice_feedback_duration_sec,
 				       COALESCE(s.grade_release_status, 'released') AS grade_release_status,
 				       COALESCE(s.is_late, FALSE) AS is_late,
 				       COALESCE(sub_counts.submitted_count, 0) AS submitted_count,
@@ -5923,7 +6162,9 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					&item.TitleZh, &item.TitleEn, &item.DescriptionZh, &item.DescriptionEn, &item.AssignmentType,
 					&item.AttachmentKey, &dueAt, &publishAt, &item.MaxScore, &item.Status,
 					&targetStudentIDsJSON,
-					&subStatus, &item.Score, &item.Feedback, &gradeReleaseStatus, &isLateFlag, &item.SubmittedCount, &enrolledCount,
+					&subStatus, &item.Score, &item.Feedback,
+					&item.VoiceFeedbackKey, &item.VoiceFeedbackMime, &item.VoiceFeedbackDurationSec,
+					&gradeReleaseStatus, &isLateFlag, &item.SubmittedCount, &enrolledCount,
 				) == nil {
 					item.DueAt = repository.FormatISO(dueAt)
 					item.PublishAt = repository.FormatISOPtr(publishAt)
@@ -5940,6 +6181,9 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 						if pendingRelease {
 							item.Score = nil
 							item.Feedback = nil
+							item.VoiceFeedbackKey = nil
+							item.VoiceFeedbackMime = nil
+							item.VoiceFeedbackDurationSec = nil
 						}
 					} else {
 						item.SubmissionStatus = rawSt

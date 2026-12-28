@@ -18,7 +18,9 @@ import (
 type AuthHandler struct {
 	baseHandler
 	authSvc               *service.AuthService
+	oauthSvc              *service.OAuthService
 	enableDemoLogin       bool
+	enableSandboxTour     bool
 	mailer                mail.Mailer
 	appBaseURL            string
 	onPasswordResetIssued func(email, token string)
@@ -37,6 +39,7 @@ func NewAuthHandler(
 		baseHandler:           newBaseHandler(authenticator, isProduction),
 		authSvc:               authSvc,
 		enableDemoLogin:       !isProduction,
+		enableSandboxTour:     !isProduction,
 		mailer:                mailer,
 		appBaseURL:            strings.TrimRight(strings.TrimSpace(appBaseURL), "/"),
 		onPasswordResetIssued: onPasswordResetIssued,
@@ -51,6 +54,20 @@ func (h *AuthHandler) SetDemoLoginEnabled(enabled bool) {
 	}
 }
 
+// SetSandboxTourEnabled overrides whether POST /api/auth/sandbox-tour is permitted.
+func (h *AuthHandler) SetSandboxTourEnabled(enabled bool) {
+	if h != nil {
+		h.enableSandboxTour = enabled
+	}
+}
+
+// SetOAuthService attaches the configurable OIDC/OAuth2 SSO service.
+func (h *AuthHandler) SetOAuthService(oauthSvc *service.OAuthService) {
+	if h != nil {
+		h.oauthSvc = oauthSvc
+	}
+}
+
 func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	rl := h.rateLimiters
 	if rl == nil {
@@ -62,7 +79,7 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/auth/register-parent-phone", rl.Register, h.RegisterParentWithPhone)
 	api.POST("/auth/claim-student", rl.ClaimAccount, h.ClaimStudentAccount)
 	api.POST("/auth/login", rl.Login, h.Login)
-	api.POST("/auth/demo", h.LoginDemo)
+	api.POST("/auth/demo", rl.Login, h.LoginDemo)
 	api.POST("/auth/sandbox-tour", rl.Login, h.StartSandboxTour)
 	api.POST("/auth/logout", h.Logout)
 	api.POST("/auth/logout-all", h.LogoutAll)
@@ -78,13 +95,25 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/auth/change-password", h.authenticator.RequireAuth(), rl.ChangePassword, h.ChangePassword)
 	api.PATCH("/auth/profile", h.authenticator.RequireAuth(), h.UpdateProfile)
 	api.GET("/auth/sessions", h.authenticator.RequireAuth(), h.ListSessions)
+	api.DELETE("/auth/sessions/:sessionId", h.authenticator.RequireAuth(), h.RevokeSession)
+	api.POST("/auth/sessions/:sessionId/revoke", h.authenticator.RequireAuth(), h.RevokeSession)
 	api.POST("/auth/sessions/revoke-all", h.authenticator.RequireAuth(), h.RevokeAllSessions)
+
+	// OIDC/OAuth2 SSO & External Identity Binding
+	api.GET("/auth/oauth/providers", h.ListOAuthProviders)
+	api.GET("/auth/oauth/:provider/start", h.authenticator.OptionalAuth(), h.StartOAuth)
+	api.GET("/auth/oauth/:provider/callback", h.HandleOAuthCallback)
+	api.GET("/auth/identities", h.authenticator.RequireAuth(), h.ListUserIdentities)
+	api.POST("/auth/identities/:provider/bind/start", h.authenticator.RequireAuth(), h.StartOAuthBind)
+	api.DELETE("/auth/identities/:provider", h.authenticator.RequireAuth(), h.UnbindUserIdentity)
 
 	// Parent-Student Link Codes & Multi-Child Management
 	api.POST("/parent-links/codes", h.authenticator.RequireAuth("student", "teacher", "admin"), h.CreateParentLinkCode)
 	api.GET("/parent-links/codes", h.authenticator.RequireAuth("student", "teacher", "admin"), h.ListParentLinkCodes)
 	api.POST("/parent-links/redeem", h.authenticator.RequireAuth("parent"), rl.RedeemParent, h.RedeemParentLinkCode)
 	api.POST("/classes/:classId/parent-links/batch", h.authenticator.RequireAuth("teacher", "admin"), h.BatchGenerateClassParentLinks)
+	api.POST("/classes/:classId/claim-codes/batch", h.authenticator.RequireAuth("teacher", "admin"), h.BatchIssueClassClaimCodes)
+	api.POST("/classes/:classId/students/:studentId/claim-code/rotate", h.authenticator.RequireAuth("teacher", "admin"), h.RotateStudentClaimCode)
 	api.GET("/parent/children", h.authenticator.RequireAuth("parent"), h.ListLinkedChildren)
 	api.PATCH("/parent/children/:studentId", h.authenticator.RequireAuth("parent"), h.UpdateChildRelationship)
 	api.DELETE("/parent/children/:studentId", h.authenticator.RequireAuth("parent"), h.UnlinkChild)
@@ -231,6 +260,13 @@ func (h *AuthHandler) LoginDemo(c *gin.Context) {
 // StartSandboxTour issues a short-lived, strictly read-only guest sandbox token so visitors
 // can explore the teacher/student/parent workspaces in 30 seconds without registration or DB writes.
 func (h *AuthHandler) StartSandboxTour(c *gin.Context) {
+	if !h.enableSandboxTour {
+		h.writeError(
+			c,
+			apierror.Forbidden("SANDBOX_TOUR_DISABLED", "Sandbox tour is disabled in this environment"),
+		)
+		return
+	}
 	var body struct {
 		Role string `json:"role"`
 	}
@@ -487,17 +523,23 @@ func (h *AuthHandler) Me(c *gin.Context) {
 
 func (h *AuthHandler) Session(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	capabilities := gin.H{
+		"demoLoginEnabled":   h.enableDemoLogin,
+		"sandboxTourEnabled": h.enableSandboxTour,
+	}
 	user := h.currentUser(c)
 	if user == nil {
 		c.JSON(http.StatusOK, gin.H{
 			"authenticated": false,
 			"user":          nil,
+			"capabilities":  capabilities,
 		})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"authenticated": true,
 		"user":          user,
+		"capabilities":  capabilities,
 	})
 }
 
@@ -509,7 +551,7 @@ func (h *AuthHandler) RecoveryStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"emailResetEnabled":  h.isEmailResetAvailable(),
 		"demoLoginEnabled":   h.enableDemoLogin,
-		"sandboxTourEnabled": true,
+		"sandboxTourEnabled": h.enableSandboxTour,
 	})
 }
 
@@ -625,6 +667,25 @@ func (h *AuthHandler) ListSessions(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
+func (h *AuthHandler) RevokeSession(c *gin.Context) {
+	user := h.currentUser(c)
+	sessionID := c.Param("sessionId")
+	currentToken := h.authenticator.ExtractToken(c.Request)
+	res, err := h.authSvc.RevokeSessionByID(c.Request.Context(), user, sessionID, currentToken)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	if res.IsCurrent {
+		c.Header("Set-Cookie", auth.BuildClearSessionCookie(h.authenticator.CookieName(), c.Request))
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"ok":        true,
+		"sessionId": res.SessionID,
+		"isCurrent": res.IsCurrent,
+	})
+}
+
 func (h *AuthHandler) RevokeAllSessions(c *gin.Context) {
 	user := h.currentUser(c)
 	var body struct {
@@ -666,6 +727,24 @@ func (h *AuthHandler) BatchGenerateClassParentLinks(c *gin.Context) {
 		return
 	}
 	res, err := h.authSvc.BatchGenerateClassParentLinks(c.Request.Context(), user, c.Param("classId"), body.MaxUses)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AuthHandler) BatchIssueClassClaimCodes(c *gin.Context) {
+	user := h.currentUser(c)
+	var body struct {
+		Regenerate bool `json:"regenerate"`
+	}
+	if !h.bindJSON(c, &body, true) {
+		return
+	}
+	res, err := h.authSvc.BatchIssueClassClaimCodes(c.Request.Context(), user, c.Param("classId"), body.Regenerate)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AuthHandler) RotateStudentClaimCode(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.authSvc.RotateStudentClaimCode(c.Request.Context(), user, c.Param("classId"), c.Param("studentId"))
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 

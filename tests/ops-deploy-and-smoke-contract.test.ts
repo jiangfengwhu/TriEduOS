@@ -1,0 +1,595 @@
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+
+const ROOT = resolve(process.cwd());
+const SMOKE_SCRIPT = resolve(ROOT, "e2e/trirole-smoke.mjs");
+const ALERT_SCRIPT = resolve(ROOT, "scripts/smoke-alert.mjs");
+const HEADERS_SCRIPT = resolve(ROOT, "scripts/check-security-headers.mjs");
+const DEPLOY_SCRIPT = resolve(ROOT, "deploy/baremetal/deploy.sh");
+const CI_WORKFLOW = resolve(ROOT, ".github/workflows/ci.yml");
+const DEPLOY_WORKFLOW = resolve(ROOT, ".github/workflows/deploy-baremetal.yml");
+const MONITOR_WORKFLOW = resolve(ROOT, ".github/workflows/live-smoke-monitor.yml");
+const PKG_JSON = resolve(ROOT, "package.json");
+
+interface SmokeGateMode {
+  mode: "availability" | "contrast" | "all";
+  checkContrast: boolean;
+  failOnContrast: boolean;
+}
+
+interface SmokeModule {
+  TRI_ROLE_ENTRIES: Array<{
+    role: string;
+    roleLabel: string;
+    navItems: Array<{ id: string; labelZh: string; labelEn: string }>;
+  }>;
+  parseSmokeAccount: (raw: string) => {
+    ok: boolean;
+    format: "3-line" | "6-line" | null;
+    credentials: Record<string, { email: string; password: string }> | null;
+    errorMessage: string | null;
+  };
+  resolveRoleAuthPlan: (
+    argv?: string[],
+    env?: Record<string, string | undefined>,
+  ) => {
+    ok: boolean;
+    isLive: boolean;
+    missingEnvVars: string[];
+    roleAuthMap: Record<string, { mode: string; email?: string; password?: string }>;
+    errorMessage: string | null;
+  };
+  resolveSmokeGateMode: (
+    argv?: string[],
+    env?: Record<string, string | undefined>,
+  ) => SmokeGateMode;
+  computeSmokeExitCode: (
+    summary: Record<string, unknown>,
+    gateMode?: Partial<SmokeGateMode>,
+  ) => number;
+  buildMarkdownSummary: (report: Record<string, unknown>) => string;
+}
+
+interface HeadersModule {
+  validateUniqueSecurityHeaders: (rawHeaders: string[]) => {
+    ok: boolean;
+    details: Array<{ header: string; count: number; values: string[]; ok: boolean }>;
+    errors: string[];
+  };
+}
+
+interface AlertModule {
+  parseAlertCliArgs: (
+    argv?: string[],
+    env?: Record<string, string | undefined>,
+  ) => Record<string, unknown>;
+  summarizeSmokeReport: (report: Record<string, unknown> | null) => {
+    hasReport: boolean;
+    runtimeTotal: number;
+    runtimePassed: number;
+    runtimeFailed: number;
+    failedEntries: Array<{ entry: string; reasons: string }>;
+    summaryLine: string;
+  };
+  dispatchSmokeAlert: (
+    opts: Record<string, unknown>,
+    deps?: {
+      fetchImpl?: typeof fetch;
+      report?: Record<string, unknown> | null;
+    },
+  ) => Promise<{
+    status: string;
+    webhookSent: boolean;
+    webhookError: string | null;
+    issueAction: string;
+    issueNumbers: number[];
+    issueError: string | null;
+  }>;
+}
+
+let smokeMod: SmokeModule;
+let headersMod: HeadersModule;
+let alertMod: AlertModule;
+const tempDirs: string[] = [];
+
+function createTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeExecutableScript(filePath: string, body: string) {
+  writeFileSync(filePath, `#!/usr/bin/env bash\nset -euo pipefail\n${body}\n`, "utf8");
+  chmodSync(filePath, 0o755);
+}
+
+describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟契约", () => {
+  beforeAll(async () => {
+    smokeMod = (await import(pathToFileURL(SMOKE_SCRIPT).href)) as SmokeModule;
+    headersMod = (await import(pathToFileURL(HEADERS_SCRIPT).href)) as HeadersModule;
+    alertMod = (await import(pathToFileURL(ALERT_SCRIPT).href)) as AlertModule;
+  });
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir && existsSync(dir)) {
+        try {
+          spawnSync("chmod", ["-R", "u+w", dir]);
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    }
+  });
+
+  describe("1. 新版 e2e/trirole-smoke.mjs 16 入口、凭据解析与门禁解耦契约", () => {
+    it("覆盖教师 6 + 学生 6 + 家长 4 共 16 个新版 Looseleaf 入口，且保留全部 package.json 脚本入口", () => {
+      const counts = Object.fromEntries(
+        smokeMod.TRI_ROLE_ENTRIES.map((r) => [r.role, r.navItems.length]),
+      );
+      expect(counts).toEqual({ teacher: 6, student: 6, parent: 4 });
+      const total = smokeMod.TRI_ROLE_ENTRIES.reduce((sum, r) => sum + r.navItems.length, 0);
+      expect(total).toBe(16);
+
+      const pkg = JSON.parse(readFileSync(PKG_JSON, "utf8")) as {
+        scripts: Record<string, string>;
+      };
+      expect(pkg.scripts.test).toBe("vitest run");
+      expect(pkg.scripts["test:smoke"]).toContain("e2e/trirole-smoke.mjs");
+      expect(pkg.scripts["test:smoke:live"]).toContain("--live");
+      expect(pkg.scripts["test:smoke:contrast"]).toContain("--contrast-audit");
+      expect(pkg.scripts["test:smoke:contrast:live"]).toContain("--live --contrast-audit");
+    });
+
+    it("支持 SMOKE_ACCOUNT 3 行与 6 行格式、6 个独立凭据变量，且错误日志严禁泄露明文账密", () => {
+      const threeLine = smokeMod.parseSmokeAccount(
+        "t@school.edu.cn secretT\r\ns@school.edu.cn:secretS\n\np@school.edu.cn,secretP\n",
+      );
+      expect(threeLine.ok).toBe(true);
+      expect(threeLine.format).toBe("3-line");
+      expect(threeLine.credentials?.teacher.email).toBe("t@school.edu.cn");
+      expect(threeLine.credentials?.parent.password).toBe("secretP");
+
+      const sixLine = smokeMod.parseSmokeAccount(
+        "t@school.edu.cn\npassT\ns@school.edu.cn\npassS\np@school.edu.cn\npassP",
+      );
+      expect(sixLine.ok).toBe(true);
+      expect(sixLine.format).toBe("6-line");
+      expect(sixLine.credentials?.student.email).toBe("s@school.edu.cn");
+
+      const bad = smokeMod.parseSmokeAccount("bad-email-secret SUPER_SECRET_PW_999\nx\ny");
+      expect(bad.ok).toBe(false);
+      expect(bad.errorMessage).not.toContain("bad-email-secret");
+      expect(bad.errorMessage).not.toContain("SUPER_SECRET_PW_999");
+
+      const localDemo = smokeMod.resolveRoleAuthPlan([], {});
+      expect(localDemo.ok).toBe(true);
+      expect(localDemo.roleAuthMap.teacher.mode).toBe("demo");
+
+      const liveMissing = smokeMod.resolveRoleAuthPlan(["--live"], {});
+      expect(liveMissing.ok).toBe(false);
+      expect(liveMissing.missingEnvVars).toHaveLength(6);
+
+      const liveWithSix = smokeMod.resolveRoleAuthPlan(["--live"], {
+        SMOKE_TEACHER_EMAIL: "t@edu.cn",
+        SMOKE_TEACHER_PASSWORD: "p1",
+        SMOKE_STUDENT_EMAIL: "s@edu.cn",
+        SMOKE_STUDENT_PASSWORD: "p2",
+        SMOKE_PARENT_EMAIL: "p@edu.cn",
+        SMOKE_PARENT_PASSWORD: "p3",
+      });
+      expect(liveWithSix.ok).toBe(true);
+      expect(liveWithSix.roleAuthMap.parent.mode).toBe("credentials");
+    });
+
+    it("默认可用性门禁与对比度审计严格解耦，并正确输出 Markdown 摘要与 --dry-run JSON", () => {
+      expect(smokeMod.resolveSmokeGateMode([], {})).toEqual({
+        mode: "availability",
+        checkContrast: false,
+        failOnContrast: false,
+      });
+      expect(smokeMod.resolveSmokeGateMode(["--availability-only"], {})).toEqual({
+        mode: "availability",
+        checkContrast: false,
+        failOnContrast: false,
+      });
+      expect(smokeMod.resolveSmokeGateMode(["--contrast-audit"], {})).toEqual({
+        mode: "contrast",
+        checkContrast: true,
+        failOnContrast: true,
+      });
+      expect(smokeMod.resolveSmokeGateMode(["--mode=all"], {})).toEqual({
+        mode: "all",
+        checkContrast: true,
+        failOnContrast: false,
+      });
+
+      const summary = {
+        runtimeTotal: 20,
+        runtimePassed: 20,
+        runtimeFailed: 0,
+        contrastEntriesFailed: 2,
+      };
+      expect(smokeMod.computeSmokeExitCode(summary, { failOnContrast: false })).toBe(0);
+      expect(smokeMod.computeSmokeExitCode(summary, { failOnContrast: true })).toBe(1);
+      expect(
+        smokeMod.computeSmokeExitCode({ runtimeFailed: 1 }, { failOnContrast: false }),
+      ).toBe(1);
+      expect(
+        smokeMod.computeSmokeExitCode(
+          {
+            runtimeFailed: 0,
+            contrastEntriesFailed: 0,
+            contrastUnparseableColorCount: 1,
+          },
+          { failOnContrast: true },
+        ),
+      ).toBe(1);
+      expect(
+        smokeMod.computeSmokeExitCode(
+          {
+            runtimeFailed: 0,
+            contrastEntriesFailed: 0,
+            contrastUnparseableColorCount: 1,
+          },
+          { failOnContrast: false },
+        ),
+      ).toBe(0);
+      expect(
+        smokeMod.computeSmokeExitCode(
+          {
+            runtimeFailed: 0,
+            contrastEntriesFailed: 0,
+            contrastUnparseableColorCount: 0,
+          },
+          { failOnContrast: true },
+        ),
+      ).toBe(0);
+
+      const md = smokeMod.buildMarkdownSummary({
+        baseUrl: "http://127.0.0.1:8787",
+        durationMs: 3200,
+        summary: {
+          mode: "all",
+          checkContrast: true,
+          failOnContrast: false,
+          runtimeTotal: 1,
+          runtimePassed: 1,
+          runtimeFailed: 0,
+          runtimePassRate: 100,
+          contrastEntriesTotal: 1,
+          contrastEntriesPassed: 0,
+          contrastEntriesFailed: 1,
+          contrastViolationsTotal: 1,
+        },
+        entries: [
+          {
+            role: "parent",
+            roleLabel: "家长端",
+            tabId: "overview",
+            label: "伴学手账",
+            passed: true,
+            runtimePassed: true,
+            contrastPassed: false,
+            durationMs: 280,
+            navigationError: null,
+            pageErrors: [],
+            consoleErrors: [],
+            http5xx: [],
+            errorBoundaryTriggered: false,
+            contrastViolations: [
+              {
+                viewport: "desktop",
+                theme: "light",
+                text: "辅助文案",
+                ratio: 3.2,
+                threshold: 4.5,
+                fg: "rgb(140, 140, 140)",
+                bg: "rgb(248, 245, 238)",
+              },
+            ],
+            screenshotPath: "e2e/artifacts/screenshots/parent-overview.png",
+          },
+        ],
+      });
+      expect(md).toContain("## ✅ TriEduOS 三端 16 入口巡检报告");
+      expect(md).toContain("运行时可用性通过率**：**1/1 (100%)**");
+      expect(md).toContain("WCAG 2.1 AA 视觉对比度违规详情");
+
+      const dryRun = spawnSync(process.execPath, [SMOKE_SCRIPT, "--dry-run", "--contrast-audit"], {
+        cwd: ROOT,
+        encoding: "utf8",
+      });
+      expect(dryRun.status).toBe(0);
+      const parsed = JSON.parse(dryRun.stdout) as {
+        gateMode: string;
+        checkContrast: boolean;
+        failOnContrast: boolean;
+        totalEntries: number;
+      };
+      expect(parsed.gateMode).toBe("contrast");
+      expect(parsed.checkContrast).toBe(true);
+      expect(parsed.failOnContrast).toBe(true);
+      expect(parsed.totalEntries).toBe(16);
+    });
+  });
+
+  describe("2. 生产安全响应头去重校验（check-security-headers.mjs）", () => {
+    it("三项核心安全头各出现 1 次时通过，重复或缺失时失败", () => {
+      const ok = headersMod.validateUniqueSecurityHeaders([
+        "X-Frame-Options",
+        "SAMEORIGIN",
+        "X-Content-Type-Options",
+        "nosniff",
+        "Referrer-Policy",
+        "strict-origin-when-cross-origin",
+      ]);
+      expect(ok.ok).toBe(true);
+
+      const dup = headersMod.validateUniqueSecurityHeaders([
+        "x-frame-options",
+        "SAMEORIGIN",
+        "X-Frame-Options",
+        "SAMEORIGIN",
+        "X-Content-Type-Options",
+        "nosniff",
+      ]);
+      expect(dup.ok).toBe(false);
+      expect(dup.errors.some((e) => e.includes("x-frame-options") && e.includes("2 次"))).toBe(true);
+      expect(dup.errors.some((e) => e.includes("referrer-policy") && e.includes("0 次"))).toBe(true);
+    });
+  });
+
+  describe("3. 统一告警与 GitHub Issue 去重/恢复闭环（smoke-alert.mjs）", () => {
+    it("失败时新建或评论去重 Issue 并推送 Webhook，恢复时自动关闭 Issue", async () => {
+      const failedReport = {
+        baseUrl: "https://eduos.297782.xyz",
+        summary: { runtimeTotal: 20, runtimePassed: 19, runtimeFailed: 1, runtimePassRate: 95 },
+        entries: [
+          {
+            role: "parent",
+            roleLabel: "家长端",
+            tabId: "overview",
+            label: "伴学手账",
+            runtimePassed: false,
+            navigationError: "Expected inline contextual AI bar",
+            pageErrors: [],
+            consoleErrors: [],
+            http5xx: [],
+            errorBoundaryTriggered: false,
+          },
+        ],
+      };
+
+      const calls: Array<{ url: string; method: string; body?: string }> = [];
+      const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method || "GET";
+        calls.push({ url, method, body: typeof init?.body === "string" ? init.body : undefined });
+        if (url.includes("/issues?state=open")) {
+          return new Response(JSON.stringify([{ number: 777, title: "Incident" }]), { status: 200 });
+        }
+        if (url.endsWith("/issues/777/comments") && method === "POST") {
+          return new Response(JSON.stringify({ id: 1 }), { status: 201 });
+        }
+        if (url.endsWith("/issues/777") && method === "PATCH") {
+          return new Response(JSON.stringify({ number: 777, state: "closed" }), { status: 200 });
+        }
+        return new Response("ok", { status: 200 });
+      }) as typeof fetch;
+
+      const failOpts = alertMod.parseAlertCliArgs(
+        ["--status", "failure", "--label", "incident/live-smoke", "--artifact", "live-artifacts"],
+        {
+          ALERT_WEBHOOK_URL: "https://hooks.example.test/alert",
+          GITHUB_TOKEN: "ghs_test",
+          GITHUB_REPOSITORY: "jiangfengwhu/TriEduOS",
+          GITHUB_RUN_ID: "1001",
+        },
+      );
+      const failOutcome = await alertMod.dispatchSmokeAlert(failOpts, {
+        fetchImpl: mockFetch,
+        report: failedReport,
+      });
+      expect(failOutcome.webhookSent).toBe(true);
+      expect(failOutcome.issueAction).toBe("commented");
+      expect(failOutcome.issueNumbers).toEqual([777]);
+
+      const recOpts = alertMod.parseAlertCliArgs(
+        ["--status", "recovered", "--label", "incident/live-smoke"],
+        {
+          GITHUB_TOKEN: "ghs_test",
+          GITHUB_REPOSITORY: "jiangfengwhu/TriEduOS",
+          GITHUB_RUN_ID: "1002",
+        },
+      );
+      const recOutcome = await alertMod.dispatchSmokeAlert(recOpts, {
+        fetchImpl: mockFetch,
+        report: {
+          baseUrl: "https://eduos.297782.xyz",
+          summary: { runtimeTotal: 20, runtimePassed: 20, runtimeFailed: 0, runtimePassRate: 100 },
+          entries: [],
+        },
+      });
+      expect(recOutcome.issueAction).toBe("closed");
+      expect(
+        calls.some(
+          (c) => c.url.endsWith("/issues/777") && c.method === "PATCH" && c.body?.includes("closed"),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  describe("4. 物理机部署脚本（deploy.sh）多版本备份回滚与宿主机配置同步", () => {
+    it("支持多版本时间戳快照、旧版 prev 迁移以及默认/指定版本回滚", () => {
+      const workDir = createTempDir("trieduos-deploy-backups-");
+      const appDir = join(workDir, "app");
+      const stagingDir = join(appDir, "staging");
+      mkdirSync(join(appDir, "dist/client"), { recursive: true });
+      mkdirSync(join(appDir, "migrations"), { recursive: true });
+      mkdirSync(join(appDir, "backups/prev/dist/client"), { recursive: true });
+      mkdirSync(join(appDir, "backups/prev/migrations"), { recursive: true });
+      mkdirSync(join(stagingDir, "dist/client"), { recursive: true });
+      mkdirSync(join(stagingDir, "migrations"), { recursive: true });
+
+      writeFileSync(join(appDir, "backups/prev/trieduos-server"), "v0-legacy-bin", "utf8");
+      chmodSync(join(appDir, "backups/prev/trieduos-server"), 0o755);
+      writeFileSync(join(appDir, "trieduos-server"), "v1-bin", "utf8");
+      chmodSync(join(appDir, "trieduos-server"), 0o755);
+      writeFileSync(join(appDir, "dist/client/index.html"), "v1-client", "utf8");
+      writeFileSync(join(appDir, "migrations/0001.sql"), "v1-mig", "utf8");
+
+      const runDeploy = (args: string[], tag?: string) => {
+        if (tag) {
+          writeFileSync(join(stagingDir, "trieduos-server"), `${tag}-bin`, "utf8");
+          chmodSync(join(stagingDir, "trieduos-server"), 0o755);
+          writeFileSync(join(stagingDir, "dist/client/index.html"), `${tag}-client`, "utf8");
+          writeFileSync(join(stagingDir, "migrations/0001.sql"), `${tag}-mig`, "utf8");
+        }
+        return spawnSync("bash", [DEPLOY_SCRIPT, ...args], {
+          cwd: ROOT,
+          env: {
+            ...process.env,
+            APP_DIR: appDir,
+            BACKUP_KEEP: "3",
+            SKIP_RESTART: "1",
+            SYNC_HOST_CONFIGS: "0",
+          },
+          encoding: "utf8",
+        });
+      };
+
+      const deployArgs = [
+        "--artifact",
+        join(stagingDir, "trieduos-server"),
+        "--client-dir",
+        join(stagingDir, "dist/client"),
+        "--migrations-dir",
+        join(stagingDir, "migrations"),
+      ];
+
+      expect(runDeploy(deployArgs, "v2").status).toBe(0);
+      expect(lstatSync(join(appDir, "backups/latest")).isSymbolicLink()).toBe(true);
+      const snapV1 = readlinkSync(join(appDir, "backups/latest"));
+
+      expect(runDeploy(deployArgs, "v3").status).toBe(0);
+      expect(runDeploy(deployArgs, "v4").status).toBe(0);
+
+      const rbLatest = runDeploy(["--rollback"]);
+      expect(rbLatest.status).toBe(0);
+      expect(readFileSync(join(appDir, "trieduos-server"), "utf8")).toBe("v3-bin");
+
+      const rbSpecific = runDeploy(["--rollback", snapV1]);
+      expect(rbSpecific.status).toBe(0);
+      expect(readFileSync(join(appDir, "trieduos-server"), "utf8")).toBe("v1-bin");
+    });
+
+    it("nginx -t 失败时自动回滚配置且绝不 reload，通过后幂等同步", () => {
+      const workDir = createTempDir("trieduos-host-sync-");
+      const etcDir = join(workDir, "etc");
+      const binDir = join(workDir, "bin");
+      const logFile = join(workDir, "cmds.log");
+      mkdirSync(join(etcDir, "nginx/sites-available"), { recursive: true });
+      mkdirSync(join(etcDir, "nginx/sites-enabled"), { recursive: true });
+      mkdirSync(join(etcDir, "systemd/journald.conf.d"), { recursive: true });
+      mkdirSync(join(etcDir, "logrotate.d"), { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+
+      const nginxAvail = join(etcDir, "nginx/sites-available/trieduos.conf");
+      const nginxEnabled = join(etcDir, "nginx/sites-enabled/trieduos.conf");
+      const journaldTarget = join(etcDir, "systemd/journald.conf.d/trieduos.conf");
+      const logrotateTarget = join(etcDir, "logrotate.d/trieduos-nginx");
+      writeFileSync(nginxAvail, "# old nginx config\n", "utf8");
+
+      const fakeNginx = join(binDir, "nginx");
+      const fakeSystemctl = join(binDir, "systemctl");
+      const fakeLogrotate = join(binDir, "logrotate");
+      makeExecutableScript(
+        fakeNginx,
+        `echo "nginx $*" >> "${logFile}"\nif [[ "\${FAKE_NGINX_FAIL:-0}" == "1" ]]; then exit 1; fi`,
+      );
+      makeExecutableScript(fakeSystemctl, `echo "systemctl $*" >> "${logFile}"`);
+      makeExecutableScript(fakeLogrotate, `echo "logrotate $*" >> "${logFile}"`);
+
+      const baseEnv = {
+        ...process.env,
+        APP_DIR: join(workDir, "app"),
+        DEPLOY_TEMPLATE_DIR: resolve(ROOT, "deploy/baremetal"),
+        NGINX_SITE_AVAILABLE: nginxAvail,
+        NGINX_SITE_ENABLED: nginxEnabled,
+        JOURNALD_CONF_TARGET: journaldTarget,
+        LOGROTATE_CONF_TARGET: logrotateTarget,
+        NGINX_BIN: fakeNginx,
+        SYSTEMCTL_BIN: fakeSystemctl,
+        LOGROTATE_BIN: fakeLogrotate,
+        SKIP_RESTART: "0",
+      };
+
+      const failRes = spawnSync("bash", [DEPLOY_SCRIPT, "--sync-host-configs-only"], {
+        cwd: ROOT,
+        env: { ...baseEnv, FAKE_NGINX_FAIL: "1" },
+        encoding: "utf8",
+      });
+      expect(failRes.status).toBe(1);
+      expect(readFileSync(nginxAvail, "utf8")).toBe("# old nginx config\n");
+      expect(readFileSync(logFile, "utf8")).not.toContain("systemctl reload nginx");
+
+      writeFileSync(logFile, "", "utf8");
+      const okRes = spawnSync("bash", [DEPLOY_SCRIPT, "--sync-host-configs-only"], {
+        cwd: ROOT,
+        env: baseEnv,
+        encoding: "utf8",
+      });
+      expect(okRes.status, okRes.stderr + okRes.stdout).toBe(0);
+      expect(readFileSync(nginxAvail, "utf8")).toContain("proxy_hide_header X-Frame-Options");
+      expect(readFileSync(logFile, "utf8")).toContain("systemctl reload nginx");
+
+      writeFileSync(logFile, "", "utf8");
+      const idemRes = spawnSync("bash", [DEPLOY_SCRIPT, "--sync-host-configs-only"], {
+        cwd: ROOT,
+        env: baseEnv,
+        encoding: "utf8",
+      });
+      expect(idemRes.status).toBe(0);
+      expect(readFileSync(logFile, "utf8").trim()).toBe("");
+    });
+  });
+
+  describe("5. GitHub Actions 工作流一致性契约", () => {
+    it("ci.yml、deploy-baremetal.yml 与 live-smoke-monitor.yml 保持可用性门禁与告警闭环", () => {
+      const ci = readFileSync(CI_WORKFLOW, "utf8");
+      expect(ci).toContain("SMOKE_MODE: availability");
+      expect(ci).toContain("trirole-contrast-audit:");
+      expect(ci).toContain("continue-on-error: true");
+      expect(ci).toContain("npm run test:smoke:contrast");
+
+      const deploy = readFileSync(DEPLOY_WORKFLOW, "utf8");
+      expect(deploy).not.toContain("test:smoke:live || true");
+      expect(deploy).toContain("scripts/check-security-headers.mjs");
+      expect(deploy).toContain("scripts/smoke-alert.mjs");
+      expect(deploy).toContain("incident/deploy-rollback");
+
+      const monitor = readFileSync(MONITOR_WORKFLOW, "utf8");
+      expect(monitor).toContain("SMOKE_MODE: availability");
+      expect(monitor).toContain("incident/live-smoke");
+      expect(monitor).toContain("--status failure");
+      expect(monitor).toContain("--status recovered");
+    });
+  });
+});

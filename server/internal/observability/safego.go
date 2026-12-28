@@ -41,6 +41,57 @@ func DefaultErrorRecorder() ErrorRecorder {
 	return rec
 }
 
+// RecordRecoveredPanic logs a recovered panic at ERROR level with a redacted stack trace
+// and persists a GoroutinePanic record to recorder when non-nil.
+// Callers in resident loops or async goroutines can invoke this from a defer recover()
+// block to guarantee uniform panic observability without terminating the process.
+func RecordRecoveredPanic(ctx context.Context, name string, recorder ErrorRecorder, r any, extraAttrs ...slog.Attr) {
+	if r == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	goroutineName := strings.TrimSpace(name)
+	if goroutineName == "" {
+		goroutineName = "background"
+	}
+
+	panicMsg := RedactString(fmt.Sprintf("%v", r), DefaultMaxMsgBytes)
+	stack := RedactStack(debug.Stack(), DefaultMaxStackByte)
+	reqID := RequestIDFromContext(ctx)
+
+	attrs := make([]slog.Attr, 0, 3+len(extraAttrs))
+	attrs = append(attrs,
+		slog.String("goroutine", goroutineName),
+		slog.String("panic", panicMsg),
+		slog.String("stack", stack),
+	)
+	attrs = append(attrs, extraAttrs...)
+	slog.Default().LogAttrs(ctx, slog.LevelError, "goroutine_panic_recovered", attrs...)
+
+	if recorder != nil {
+		meta := map[string]any{
+			"goroutine": goroutineName,
+		}
+		for _, a := range extraAttrs {
+			if strings.TrimSpace(a.Key) != "" {
+				meta[a.Key] = a.Value.Any()
+			}
+		}
+		recorder.RecordBackendError(ctx, ServerErrorRecord{
+			RequestID:      reqID,
+			ErrorType:      "GoroutinePanic",
+			Message:        panicMsg,
+			Stack:          stack,
+			Route:          "goroutine/" + goroutineName,
+			Role:           "system",
+			ReleaseVersion: CurrentReleaseVersion(),
+			Metadata:       meta,
+		})
+	}
+}
+
 // SafeGo launches fn in a background goroutine wrapped with panic recovery,
 // redacted stack logging via slog, and optional ErrorRecorder persistence.
 //
@@ -65,30 +116,7 @@ func SafeGo(ctx context.Context, name string, recorder ErrorRecorder, fn func())
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				panicMsg := RedactString(fmt.Sprintf("%v", r), DefaultMaxMsgBytes)
-				stack := RedactStack(debug.Stack(), DefaultMaxStackByte)
-				reqID := RequestIDFromContext(ctx)
-
-				slog.Default().LogAttrs(ctx, slog.LevelError, "goroutine_panic_recovered",
-					slog.String("goroutine", goroutineName),
-					slog.String("panic", panicMsg),
-					slog.String("stack", stack),
-				)
-
-				if recorder != nil {
-					recorder.RecordBackendError(ctx, ServerErrorRecord{
-						RequestID:      reqID,
-						ErrorType:      "GoroutinePanic",
-						Message:        panicMsg,
-						Stack:          stack,
-						Route:          "goroutine/" + goroutineName,
-						Role:           "system",
-						ReleaseVersion: CurrentReleaseVersion(),
-						Metadata: map[string]any{
-							"goroutine": goroutineName,
-						},
-					})
-				}
+				RecordRecoveredPanic(ctx, goroutineName, recorder, r)
 			}
 		}()
 

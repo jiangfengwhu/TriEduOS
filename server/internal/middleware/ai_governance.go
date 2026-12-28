@@ -10,6 +10,7 @@ import (
 	"math"
 	"mime"
 	"mime/multipart"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,9 +27,15 @@ import (
 const (
 	DefaultAIUserRPM                 = 30
 	DefaultAISchoolRPM               = 180
+	DefaultAIUserTPM                 = int64(60000)
+	DefaultAISchoolTPM               = int64(300000)
 	DefaultAIUserMaxConcurrent       = 4
 	DefaultAISchoolMaxConcurr        = 24
 	DefaultBackgroundEstimatedTokens = int64(4000)
+	DefaultAIDemoDailyTokenLimit     = int64(20000)
+	DefaultAIDemoRPMLimit            = 10
+	DefaultAIDemoTPMLimit            = int64(8000)
+	DefaultAIDemoMaxConcurrent       = 2
 	defaultGovernancePeekBytes       = apierror.LargePayloadMaxJSONBodyBytes // 10 MiB max body scan for multimodal BYOK
 	defaultQuotaPolicyCacheTTL       = 30 * time.Second
 	defaultDailyUsageCacheTTL        = 10 * time.Second
@@ -38,18 +45,6 @@ const (
 	govConcurrencySlotKey = "_ai_governor_concurrency_slot"
 	HeaderAIBYOK          = "X-AI-BYOK"
 )
-
-type rpmBucketTable struct {
-	buckets map[string]*rateLimitBucket
-	lru     *list.List
-}
-
-func newRPMBucketTable() *rpmBucketTable {
-	return &rpmBucketTable{
-		buckets: make(map[string]*rateLimitBucket),
-		lru:     list.New(),
-	}
-}
 
 type quotaPolicyCacheEntry struct {
 	key       string
@@ -79,6 +74,16 @@ type govConcurrencySlot struct {
 	handedOff atomic.Bool
 }
 
+type bgTPMReservation struct {
+	schoolID        string
+	userID          string
+	estimatedTokens int64
+	bucketTime      time.Time
+	hasUserTPM      bool
+	hasSchoolTPM    bool
+	reconciled      atomic.Bool
+}
+
 // AIQuotaProvider supplies school/role quota policies and daily platform token usage.
 type AIQuotaProvider interface {
 	GetEffectiveQuotaPolicy(ctx context.Context, schoolID, role string) (*repository.AIQuotaPolicy, error)
@@ -93,57 +98,77 @@ type SchoolBYOKProvider interface {
 
 // AIGovernanceConfig configures multi-dimensional AI & Agent rate limiting, concurrency, and daily token quota checks.
 type AIGovernanceConfig struct {
-	QuotaProvider       AIQuotaProvider
-	SchoolBYOKChecker   func(ctx context.Context, schoolID string) (bool, error)
-	ExamLockChecker     func(ctx context.Context, user *auth.AuthUser) error
-	DefaultUserRPM      int
-	DefaultSchoolRPM    int
+	QuotaProvider             AIQuotaProvider
+	Store                     GovernanceStore // 可选共享状态存储（PostgreSQL / Redis），为空时默认使用内存实现
+	FallbackStore             GovernanceStore // 共享存储短时故障时的有界本地兜底存储
+	FailOpenToLocal           *bool           // 前台请求在共享存储故障时是否降级到本地兜底（默认 true）；后台任务恒定 fail-closed
+	SchoolBYOKChecker         func(ctx context.Context, schoolID string) (bool, error)
+	ExamLockChecker           func(ctx context.Context, user *auth.AuthUser) error
+	DefaultUserRPM            int
+	DefaultSchoolRPM          int
+	DefaultUserTPM            int64
+	DefaultSchoolTPM          int64
 	DefaultUserConcurr        int
 	DefaultSchoolConcur       int
-	BackgroundEstimatedTokens int64 // <=0 uses DefaultBackgroundEstimatedTokens
+	BackgroundEstimatedTokens int64         // <=0 uses DefaultBackgroundEstimatedTokens
 	RPMWindow                 time.Duration
-	PolicyCacheTTL      time.Duration // <=0 uses default (30s)
-	DailyUsageCacheTTL  time.Duration // <=0 uses default (10s)
-	SchoolBYOKCacheTTL  time.Duration // <=0 uses default (15s)
-	IsProd              bool
-	Now                 func() time.Time
+	LeaseTTL                  time.Duration // 并发租约 TTL（<=0 默认 2m）
+	ReservationTTL            time.Duration // 日配额预留 TTL（<=0 默认 3m）
+	PolicyCacheTTL            time.Duration // <=0 uses default (30s)
+	DailyUsageCacheTTL        time.Duration // <=0 uses default (10s)
+	SchoolBYOKCacheTTL        time.Duration // <=0 uses default (15s)
+	DemoForceMock             bool          // 为 true 时强制将无自有 Key 的演示账号路由至 Mock
+	DemoDailyTokenLimit       int64         // 演示账号默认日配额上限（学校无自定义策略时生效）
+	DemoRPMLimit              int           // 演示账号默认 RPM 上限
+	DemoTPMLimit              int64         // 演示账号默认 TPM 上限
+	DemoMaxConcurrent         int           // 演示账号默认并发上限
+	IsProd                    bool
+	Now                       func() time.Time
 }
 
-// AIGovernor enforces RPM, in-flight concurrency semaphores, and daily platform token quotas
+// AIGovernor enforces RPM, TPM, in-flight concurrency leases, and daily platform token quotas
 // across all AI and Agent write endpoints. Request-level and school-level BYOK requests are
-// exempt from daily platform token quota deduction/rejection, while still subject to RPM and concurrency limits.
+// exempt from daily platform token quota deduction/rejection, while still subject to RPM, TPM, and concurrency limits.
 type AIGovernor struct {
-	quotaProvider       AIQuotaProvider
-	schoolBYOKChecker   func(ctx context.Context, schoolID string) (bool, error)
-	examLockChecker     func(ctx context.Context, user *auth.AuthUser) error
-	defaultUserRPM      int
-	defaultSchoolRPM    int
+	quotaProvider           AIQuotaProvider
+	store                   GovernanceStore
+	fallbackStore           GovernanceStore
+	failOpenToLocal         bool
+	schoolBYOKChecker       func(ctx context.Context, schoolID string) (bool, error)
+	examLockChecker         func(ctx context.Context, user *auth.AuthUser) error
+	defaultUserRPM          int
+	defaultSchoolRPM        int
+	defaultUserTPM          int64
+	defaultSchoolTPM        int64
 	defaultUserConcurr      int
 	defaultSchoolConcur     int
 	bgEstimatedTokensPerRun int64
 	rpmWindow               time.Duration
-	policyCacheTTL      time.Duration
-	dailyUsageCacheTTL  time.Duration
-	schoolBYOKCacheTTL  time.Duration
-	isProd              bool
-	now                 func() time.Time
+	leaseTTL                time.Duration
+	reservationTTL          time.Duration
+	policyCacheTTL          time.Duration
+	dailyUsageCacheTTL      time.Duration
+	schoolBYOKCacheTTL      time.Duration
+	demoForceMock           bool
+	demoDailyTokenLimit     int64
+	demoRPMLimit            int
+	demoTPMLimit            int64
+	demoMaxConcurrent       int
+	isProd                  bool
+	now                     func() time.Time
 
-	mu              sync.Mutex
-	userRPMBuckets  *rpmBucketTable
-	schoolRPMBucket *rpmBucketTable
-	userInFlight     map[string]int
-	schoolInFlight   map[string]int
-	bgReservedTokens map[string]int64
-	maxEntries       int
+	bgTPMMu           sync.Mutex
+	bgTPMReservations map[string][]*bgTPMReservation
 
-	cacheMu         sync.Mutex
-	policyCache     map[string]*quotaPolicyCacheEntry
-	policyLRU       *list.List
-	dailyUsageCache map[string]*dailyUsageCacheEntry
-	dailyUsageLRU   *list.List
-	schoolBYOKCache map[string]*schoolBYOKCacheEntry
-	schoolBYOKLRU   *list.List
-	cacheMaxEntries int
+	cacheMu                sync.Mutex
+	policyCache            map[string]*quotaPolicyCacheEntry
+	policyLRU              *list.List
+	dailyUsageCache        map[string]*dailyUsageCacheEntry
+	dailyUsageLRU          *list.List
+	dailyUsagePendingDelta map[string]int64
+	schoolBYOKCache        map[string]*schoolBYOKCacheEntry
+	schoolBYOKLRU          *list.List
+	cacheMaxEntries        int
 }
 
 func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
@@ -152,6 +177,12 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 	}
 	if cfg.DefaultSchoolRPM <= 0 {
 		cfg.DefaultSchoolRPM = DefaultAISchoolRPM
+	}
+	if cfg.DefaultUserTPM <= 0 {
+		cfg.DefaultUserTPM = DefaultAIUserTPM
+	}
+	if cfg.DefaultSchoolTPM <= 0 {
+		cfg.DefaultSchoolTPM = DefaultAISchoolTPM
 	}
 	if cfg.DefaultUserConcurr <= 0 {
 		cfg.DefaultUserConcurr = DefaultAIUserMaxConcurrent
@@ -166,6 +197,14 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 	if cfg.RPMWindow <= 0 {
 		cfg.RPMWindow = time.Minute
 	}
+	leaseTTL := cfg.LeaseTTL
+	if leaseTTL <= 0 {
+		leaseTTL = defaultGovernanceLeaseTTL
+	}
+	reservationTTL := cfg.ReservationTTL
+	if reservationTTL <= 0 {
+		reservationTTL = defaultGovernanceReservationTTL
+	}
 	policyTTL := cfg.PolicyCacheTTL
 	if policyTTL <= 0 {
 		policyTTL = defaultQuotaPolicyCacheTTL
@@ -178,6 +217,22 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 	if schoolBYOKTTL <= 0 {
 		schoolBYOKTTL = defaultSchoolBYOKCacheTTL
 	}
+	demoDailyLimit := cfg.DemoDailyTokenLimit
+	if demoDailyLimit <= 0 {
+		demoDailyLimit = DefaultAIDemoDailyTokenLimit
+	}
+	demoRPM := cfg.DemoRPMLimit
+	if demoRPM <= 0 {
+		demoRPM = DefaultAIDemoRPMLimit
+	}
+	demoTPM := cfg.DemoTPMLimit
+	if demoTPM <= 0 {
+		demoTPM = DefaultAIDemoTPMLimit
+	}
+	demoConcurr := cfg.DemoMaxConcurrent
+	if demoConcurr <= 0 {
+		demoConcurr = DefaultAIDemoMaxConcurrent
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -188,34 +243,53 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 			byokChecker = p.HasActiveSchoolBYOK
 		}
 	}
+	store := cfg.Store
+	if store == nil {
+		store = NewMemoryGovernanceStore()
+	}
+	fallbackStore := cfg.FallbackStore
+	if fallbackStore == nil {
+		fallbackStore = NewMemoryGovernanceStore()
+	}
+	failOpen := true
+	if cfg.FailOpenToLocal != nil {
+		failOpen = *cfg.FailOpenToLocal
+	}
 	return &AIGovernor{
-		quotaProvider:       cfg.QuotaProvider,
-		schoolBYOKChecker:   byokChecker,
-		examLockChecker:     cfg.ExamLockChecker,
-		defaultUserRPM:      cfg.DefaultUserRPM,
-		defaultSchoolRPM:    cfg.DefaultSchoolRPM,
+		quotaProvider:           cfg.QuotaProvider,
+		store:                   store,
+		fallbackStore:           fallbackStore,
+		failOpenToLocal:         failOpen,
+		schoolBYOKChecker:       byokChecker,
+		examLockChecker:         cfg.ExamLockChecker,
+		defaultUserRPM:          cfg.DefaultUserRPM,
+		defaultSchoolRPM:        cfg.DefaultSchoolRPM,
+		defaultUserTPM:          cfg.DefaultUserTPM,
+		defaultSchoolTPM:        cfg.DefaultSchoolTPM,
 		defaultUserConcurr:      cfg.DefaultUserConcurr,
 		defaultSchoolConcur:     cfg.DefaultSchoolConcur,
 		bgEstimatedTokensPerRun: bgEstTokens,
 		rpmWindow:               cfg.RPMWindow,
+		leaseTTL:                leaseTTL,
+		reservationTTL:          reservationTTL,
 		policyCacheTTL:          policyTTL,
 		dailyUsageCacheTTL:      dailyTTL,
 		schoolBYOKCacheTTL:      schoolBYOKTTL,
+		demoForceMock:           cfg.DemoForceMock,
+		demoDailyTokenLimit:     demoDailyLimit,
+		demoRPMLimit:            demoRPM,
+		demoTPMLimit:            demoTPM,
+		demoMaxConcurrent:       demoConcurr,
 		isProd:                  cfg.IsProd,
 		now:                     nowFn,
-		userRPMBuckets:          newRPMBucketTable(),
-		schoolRPMBucket:         newRPMBucketTable(),
-		userInFlight:            make(map[string]int),
-		schoolInFlight:          make(map[string]int),
-		bgReservedTokens:        make(map[string]int64),
-		maxEntries:              DefaultMaxRateLimitEntries,
-		policyCache:         make(map[string]*quotaPolicyCacheEntry),
-		policyLRU:           list.New(),
-		dailyUsageCache:     make(map[string]*dailyUsageCacheEntry),
-		dailyUsageLRU:       list.New(),
-		schoolBYOKCache:     make(map[string]*schoolBYOKCacheEntry),
-		schoolBYOKLRU:       list.New(),
-		cacheMaxEntries:     defaultGovCacheMaxEntries,
+		policyCache:             make(map[string]*quotaPolicyCacheEntry),
+		policyLRU:               list.New(),
+		dailyUsageCache:         make(map[string]*dailyUsageCacheEntry),
+		dailyUsageLRU:           list.New(),
+		dailyUsagePendingDelta:  make(map[string]int64),
+		schoolBYOKCache:         make(map[string]*schoolBYOKCacheEntry),
+		schoolBYOKLRU:           list.New(),
+		cacheMaxEntries:         defaultGovCacheMaxEntries,
 	}
 }
 
@@ -257,6 +331,7 @@ func (g *AIGovernor) InvalidateQuotaPolicy(schoolID string) {
 }
 
 // AddDailyPlatformTokens 在记录平台 Token 用量后同步递增对应学校/角色/当日缓存，避免配额拦截明显漂移。
+// 同时累加 dailyUsagePendingDelta，确保并发查库期间的增量不会被旧快照覆写丢失。
 func (g *AIGovernor) AddDailyPlatformTokens(schoolID, role string, date time.Time, delta int64) {
 	if g == nil || delta <= 0 {
 		return
@@ -272,7 +347,11 @@ func (g *AIGovernor) AddDailyPlatformTokens(schoolID, role string, date time.Tim
 	}
 
 	g.cacheMu.Lock()
+	if g.dailyUsagePendingDelta == nil {
+		g.dailyUsagePendingDelta = make(map[string]int64)
+	}
 	for _, k := range keys {
+		g.dailyUsagePendingDelta[k] += delta
 		if entry, ok := g.dailyUsageCache[k]; ok && now.Before(entry.expiresAt) {
 			entry.tokens += delta
 			if g.dailyUsageLRU != nil && entry.elem != nil {
@@ -281,6 +360,118 @@ func (g *AIGovernor) AddDailyPlatformTokens(schoolID, role string, date time.Tim
 		}
 	}
 	g.cacheMu.Unlock()
+}
+
+func bgTPMReservationKey(schoolID, userID string) string {
+	return strings.TrimSpace(schoolID) + "|" + strings.TrimSpace(userID)
+}
+
+func (g *AIGovernor) registerBackgroundTPMReservation(res *bgTPMReservation) {
+	if g == nil || res == nil || res.estimatedTokens <= 0 || (!res.hasUserTPM && !res.hasSchoolTPM) {
+		return
+	}
+	key := bgTPMReservationKey(res.schoolID, res.userID)
+	g.bgTPMMu.Lock()
+	if g.bgTPMReservations == nil {
+		g.bgTPMReservations = make(map[string][]*bgTPMReservation)
+	}
+	g.bgTPMReservations[key] = append(g.bgTPMReservations[key], res)
+	g.bgTPMMu.Unlock()
+}
+
+func (g *AIGovernor) removeBackgroundTPMReservation(res *bgTPMReservation) {
+	if g == nil || res == nil {
+		return
+	}
+	key := bgTPMReservationKey(res.schoolID, res.userID)
+	g.bgTPMMu.Lock()
+	if list := g.bgTPMReservations[key]; len(list) > 0 {
+		filtered := list[:0]
+		for _, item := range list {
+			if item != res {
+				filtered = append(filtered, item)
+			}
+		}
+		if len(filtered) == 0 {
+			delete(g.bgTPMReservations, key)
+		} else {
+			g.bgTPMReservations[key] = filtered
+		}
+	}
+	g.bgTPMMu.Unlock()
+}
+
+func (g *AIGovernor) popBackgroundTPMReservation(schoolID, userID string) *bgTPMReservation {
+	if g == nil {
+		return nil
+	}
+	key := bgTPMReservationKey(schoolID, userID)
+	g.bgTPMMu.Lock()
+	defer g.bgTPMMu.Unlock()
+	list := g.bgTPMReservations[key]
+	for len(list) > 0 {
+		head := list[0]
+		list = list[1:]
+		if len(list) == 0 {
+			delete(g.bgTPMReservations, key)
+		} else {
+			g.bgTPMReservations[key] = list
+		}
+		if head != nil && head.reconciled.CompareAndSwap(false, true) {
+			return head
+		}
+	}
+	return nil
+}
+
+func (g *AIGovernor) adjustTPMScope(ctx context.Context, scopeKey string, delta int64, bucketTime time.Time) {
+	if g == nil || delta == 0 || strings.TrimSpace(scopeKey) == "" {
+		return
+	}
+	if err := g.store.AdjustRateUsage(ctx, scopeKey, delta, g.rpmWindow, bucketTime); err != nil && g.failOpenToLocal && g.fallbackStore != nil {
+		_ = g.fallbackStore.AdjustRateUsage(ctx, scopeKey, delta, g.rpmWindow, bucketTime)
+	}
+}
+
+// RecordTPMUsage 在真实模型调用完成后将实际消耗的 Token 数写入共享滑动窗口 TPM 计数器。
+// 若该调用对应后台工作流的在途 TPM 预占，则按 actualTokens - estimatedTokens 执行单次幂等差额对账，
+// 避免后台任务被重复扣减两倍 TPM。
+func (g *AIGovernor) RecordTPMUsage(schoolID, userID string, tokens int64, ts time.Time) {
+	if g == nil || tokens <= 0 {
+		return
+	}
+	if ts.IsZero() {
+		ts = g.now()
+	}
+	ctx := context.Background()
+	sid := strings.TrimSpace(schoolID)
+	uid := strings.TrimSpace(userID)
+
+	if res := g.popBackgroundTPMReservation(sid, uid); res != nil {
+		delta := tokens - res.estimatedTokens
+		if delta != 0 {
+			if res.hasUserTPM && uid != "" {
+				g.adjustTPMScope(ctx, "tpm:user:"+uid, delta, res.bucketTime)
+			}
+			if res.hasSchoolTPM && sid != "" {
+				g.adjustTPMScope(ctx, "tpm:school:"+sid, delta, res.bucketTime)
+			}
+		}
+		return
+	}
+
+	if uid != "" {
+		scopeKey := "tpm:user:" + uid
+		if err := g.store.AddRateUsage(ctx, scopeKey, tokens, g.rpmWindow, ts); err != nil && g.failOpenToLocal && g.fallbackStore != nil {
+			_ = g.fallbackStore.AddRateUsage(ctx, scopeKey, tokens, g.rpmWindow, ts)
+		}
+	}
+	if sid != "" {
+		scopeKey := "tpm:school:" + sid
+		if err := g.store.AddRateUsage(ctx, scopeKey, tokens, g.rpmWindow, ts); err != nil && g.failOpenToLocal && g.fallbackStore != nil {
+			_ = g.fallbackStore.AddRateUsage(ctx, scopeKey, tokens, g.rpmWindow, ts)
+		}
+	}
 }
 
 // InvalidateDailyPlatformTokens 主动失效指定学校的当日平台用量缓存。
@@ -292,6 +483,7 @@ func (g *AIGovernor) InvalidateDailyPlatformTokens(schoolID string) {
 	if sid == "" {
 		return
 	}
+	prefix := sid + "|"
 	g.cacheMu.Lock()
 	for k, entry := range g.dailyUsageCache {
 		if entry.schoolID == sid {
@@ -299,6 +491,11 @@ func (g *AIGovernor) InvalidateDailyPlatformTokens(schoolID string) {
 				g.dailyUsageLRU.Remove(entry.elem)
 			}
 			delete(g.dailyUsageCache, k)
+		}
+	}
+	for k := range g.dailyUsagePendingDelta {
+		if strings.HasPrefix(k, prefix) {
+			delete(g.dailyUsagePendingDelta, k)
 		}
 	}
 	g.cacheMu.Unlock()
@@ -320,17 +517,6 @@ func (g *AIGovernor) InvalidateSchoolBYOK(schoolID string) {
 		}
 		delete(g.schoolBYOKCache, sid)
 	}
-	g.cacheMu.Unlock()
-}
-
-// InvalidateAllSchoolBYOK 清空全部校级 BYOK 状态缓存。
-func (g *AIGovernor) InvalidateAllSchoolBYOK() {
-	if g == nil {
-		return
-	}
-	g.cacheMu.Lock()
-	g.schoolBYOKCache = make(map[string]*schoolBYOKCacheEntry)
-	g.schoolBYOKLRU = list.New()
 	g.cacheMu.Unlock()
 }
 
@@ -494,6 +680,7 @@ func (g *AIGovernor) getDailyPlatformTokens(ctx context.Context, schoolID, role 
 		}
 		delete(g.dailyUsageCache, key)
 	}
+	startDelta := g.dailyUsagePendingDelta[key]
 	g.cacheMu.Unlock()
 
 	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -504,9 +691,18 @@ func (g *AIGovernor) getDailyPlatformTokens(ctx context.Context, schoolID, role 
 	}
 
 	g.cacheMu.Lock()
+	concurrentDelta := g.dailyUsagePendingDelta[key] - startDelta
+	if concurrentDelta < 0 {
+		concurrentDelta = 0
+	}
+	effectiveTokens := usedTokens + concurrentDelta
+	writeNow := g.now()
 	if existing, ok := g.dailyUsageCache[key]; ok {
-		existing.tokens = usedTokens
-		existing.expiresAt = now.Add(g.dailyUsageCacheTTL)
+		if writeNow.Before(existing.expiresAt) && existing.tokens > effectiveTokens {
+			effectiveTokens = existing.tokens
+		}
+		existing.tokens = effectiveTokens
+		existing.expiresAt = writeNow.Add(g.dailyUsageCacheTTL)
 		if g.dailyUsageLRU != nil && existing.elem != nil {
 			g.dailyUsageLRU.MoveToFront(existing.elem)
 		}
@@ -523,14 +719,14 @@ func (g *AIGovernor) getDailyPlatformTokens(ctx context.Context, schoolID, role 
 		entry := &dailyUsageCacheEntry{
 			key:       key,
 			schoolID:  strings.TrimSpace(schoolID),
-			tokens:    usedTokens,
-			expiresAt: now.Add(g.dailyUsageCacheTTL),
+			tokens:    effectiveTokens,
+			expiresAt: writeNow.Add(g.dailyUsageCacheTTL),
 		}
 		entry.elem = g.dailyUsageLRU.PushFront(entry)
 		g.dailyUsageCache[key] = entry
 	}
 	g.cacheMu.Unlock()
-	return usedTokens, nil
+	return effectiveTokens, nil
 }
 
 // TakeAIGovernorRelease transfers ownership of the concurrency slot acquired by MiddlewareAsync
@@ -553,20 +749,6 @@ func TakeAIGovernorRelease(c *gin.Context) func() {
 		return slot.release
 	}
 	return func() {}
-}
-
-// SetBackgroundEstimatedTokens configures the estimated per-run platform token reservation
-// held while a background scheduled workflow is in-flight to prevent 10s cache-window overshoot.
-func (g *AIGovernor) SetBackgroundEstimatedTokens(tokens int64) {
-	if g == nil {
-		return
-	}
-	if tokens <= 0 {
-		tokens = DefaultBackgroundEstimatedTokens
-	}
-	g.mu.Lock()
-	g.bgEstimatedTokensPerRun = tokens
-	g.mu.Unlock()
 }
 
 // CheckBackgroundQuota validates school-level daily platform token quota for background
@@ -611,10 +793,17 @@ func (g *AIGovernor) CheckBackgroundQuota(ctx context.Context, schoolID, role st
 			"学校 AI 用量查询异常，本次定时工作流已安全跳过。",
 		)
 	}
-	resKey := dailyUsageCacheKey(sid, policy.Role, now)
-	g.mu.Lock()
-	reserved := g.bgReservedTokens[resKey]
-	g.mu.Unlock()
+	reserved, rErr := g.store.GetActiveDailyReservedTokens(ctx, sid, policy.Role, now, now)
+	if rErr != nil {
+		slog.WarnContext(ctx, "ai_background_reserved_lookup_failed",
+			slog.String("school_id", sid),
+			slog.String("error", rErr.Error()),
+		)
+		return apierror.ServiceUnavailable(
+			"AI_QUOTA_UNAVAILABLE",
+			"学校 AI 预留配额查询异常，本次定时工作流已安全跳过。",
+		)
+	}
 	if usedTokens+reserved >= policy.DailyTokenLimit {
 		return apierror.TooManyRequests(
 			"AI_DAILY_QUOTA_EXCEEDED",
@@ -624,18 +813,18 @@ func (g *AIGovernor) CheckBackgroundQuota(ctx context.Context, schoolID, role st
 	return nil
 }
 
-// AcquireBackgroundAdmission enforces school/user RPM, concurrency semaphores, and daily
-// platform token quota (with in-flight token reservation to prevent 10s cache-window overshoot)
-// for background scheduled workflows. On quota lookup errors it fails closed so background tasks
-// safely skip instead of failing open.
-// When admitted, the caller MUST invoke the returned release function (via defer or handoff)
-// to release both the concurrency slot and the in-flight token reservation.
+// AcquireBackgroundAdmission enforces unified background admission across replicas via GovernanceStore:
+// 1) daily platform token quota + TTL reservation (fail-closed; demo low quota & demoForceMock isolation)
+// 2) user & school concurrency leases with TTL
+// 3) user & school sliding-window RPM & TPM budgets (with idempotent post-call reconciliation / refund)
+// Checks daily quota and concurrency BEFORE consuming RPM/TPM so rejected runs never waste rate budget.
 func (g *AIGovernor) AcquireBackgroundAdmission(
 	ctx context.Context,
 	schoolID, userID, role string,
-) (func(), error) {
+	isDemo bool,
+) (func(), bool, error) {
 	if g == nil {
-		return func() {}, nil
+		return func() {}, false, nil
 	}
 	sid := strings.TrimSpace(schoolID)
 	uid := strings.TrimSpace(userID)
@@ -651,7 +840,7 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 				slog.String("role", rl),
 				slog.String("error", err.Error()),
 			)
-			return nil, apierror.ServiceUnavailable(
+			return nil, false, apierror.ServiceUnavailable(
 				"AI_QUOTA_UNAVAILABLE",
 				"学校 AI 配额策略查询异常，本次定时工作流已安全跳过。",
 			)
@@ -659,8 +848,27 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 		policy = p
 	}
 
+	// 演示账号独立配额隔离：与前台中间件保持一致，无学校配额策略时强制套用演示默认低配额策略。
+	demoPolicyApplied := false
+	if isDemo && (policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0) {
+		demoRole := rl
+		if demoRole == "" {
+			demoRole = "*"
+		}
+		policy = &repository.AIQuotaPolicy{
+			SchoolID:        sid,
+			Role:            demoRole,
+			DailyTokenLimit: g.demoDailyTokenLimit,
+			RPMLimit:        g.demoRPMLimit,
+			MaxConcurrent:   g.demoMaxConcurrent,
+			Enabled:         true,
+		}
+		demoPolicyApplied = true
+	}
+
 	userRPMLimit := g.defaultUserRPM
 	userMaxConcurr := g.defaultUserConcurr
+	userTPMLimit := g.defaultUserTPM
 	if policy != nil && policy.Enabled {
 		if policy.RPMLimit > 0 {
 			userRPMLimit = policy.RPMLimit
@@ -669,139 +877,183 @@ func (g *AIGovernor) AcquireBackgroundAdmission(
 			userMaxConcurr = policy.MaxConcurrent
 		}
 	}
+	if demoPolicyApplied && g.demoTPMLimit > 0 {
+		userTPMLimit = min(userTPMLimit, g.demoTPMLimit)
+	}
 	schoolRPMLimit := max(g.defaultSchoolRPM, userRPMLimit)
 	schoolMaxConcurr := max(g.defaultSchoolConcur, userMaxConcurr)
+	schoolTPMLimit := max(g.defaultSchoolTPM, userTPMLimit)
 
-	// 2. Pre-check daily platform token quota (fail-closed on lookup errors; school BYOK exempt).
 	now := g.now()
+	est := g.bgEstimatedTokensPerRun
+	if est <= 0 {
+		est = DefaultBackgroundEstimatedTokens
+	}
+
+	// 2. Daily platform token quota check & atomic shared reservation FIRST (fail-closed; school BYOK & demoForceMock exempt).
+	forceMockActive := isDemo && g.demoForceMock
 	hasSchoolBYOK := sid != "" && g.hasSchoolBYOK(ctx, sid)
-	quotaApplies := !hasSchoolBYOK && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && sid != ""
-	var (
-		usedTokens int64
-		resKey     string
-	)
+	quotaApplies := !forceMockActive && !hasSchoolBYOK && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && sid != ""
+	var reservationID string
 	if quotaApplies {
-		uTokens, err := g.getDailyPlatformTokens(ctx, sid, policy.Role, now)
+		usedTokens, err := g.getDailyPlatformTokens(ctx, sid, policy.Role, now)
 		if err != nil {
 			slog.WarnContext(ctx, "ai_background_daily_usage_lookup_failed",
 				slog.String("school_id", sid),
 				slog.String("error", err.Error()),
 			)
-			return nil, apierror.ServiceUnavailable(
+			return nil, false, apierror.ServiceUnavailable(
 				"AI_QUOTA_UNAVAILABLE",
 				"学校 AI 用量查询异常，本次定时工作流已安全跳过。",
 			)
 		}
-		usedTokens = uTokens
-		resKey = dailyUsageCacheKey(sid, policy.Role, now)
 		if usedTokens >= policy.DailyTokenLimit {
-			return nil, apierror.TooManyRequests(
+			return nil, false, apierror.TooManyRequests(
 				"AI_DAILY_QUOTA_EXCEEDED",
 				"当前学校或角色今日平台 AI Token 配额已用尽，本次定时工作流已顺延至下一周期。",
 			)
 		}
-	}
-
-	// 3. Enforce per-user and school-level RPM limits.
-	userKey := ""
-	if uid != "" {
-		userKey = "user:" + uid
-		if allowed, _ := g.allowRPM(g.userRPMBuckets, userKey, userRPMLimit); !allowed {
-			return nil, apierror.TooManyRequests(
-				"AI_RPM_LIMITED",
-				"当前用户 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。",
+		resID, allowed, resErr := g.store.ReserveDailyTokens(ctx, sid, policy.Role, now, usedTokens, policy.DailyTokenLimit, est, g.reservationTTL, now)
+		if resErr != nil {
+			slog.WarnContext(ctx, "ai_background_daily_reserve_failed",
+				slog.String("school_id", sid),
+				slog.String("error", resErr.Error()),
+			)
+			return nil, false, apierror.ServiceUnavailable(
+				"AI_QUOTA_UNAVAILABLE",
+				"学校 AI 预留配额写入异常，本次定时工作流已安全跳过。",
 			)
 		}
-	}
-	if sid != "" {
-		if allowed, _ := g.allowRPM(g.schoolRPMBucket, "school:"+sid, schoolRPMLimit); !allowed {
-			return nil, apierror.TooManyRequests(
-				"AI_SCHOOL_RPM_LIMITED",
-				"当前学校 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。",
-			)
-		}
-	}
-
-	// 4. Atomically check & reserve in-flight token estimate and user/school concurrency slots.
-	g.mu.Lock()
-	if g.bgReservedTokens == nil {
-		g.bgReservedTokens = make(map[string]int64)
-	}
-	var reserveAmt int64
-	if quotaApplies {
-		currentReserved := g.bgReservedTokens[resKey]
-		if usedTokens+currentReserved >= policy.DailyTokenLimit {
-			g.mu.Unlock()
-			return nil, apierror.TooManyRequests(
+		if !allowed {
+			return nil, false, apierror.TooManyRequests(
 				"AI_DAILY_QUOTA_EXCEEDED",
 				"当前学校今日平台 AI Token 预留配额已满，本次定时工作流已顺延至下一周期。",
 			)
 		}
-		remaining := policy.DailyTokenLimit - usedTokens - currentReserved
-		est := g.bgEstimatedTokensPerRun
-		if est <= 0 {
-			est = DefaultBackgroundEstimatedTokens
-		}
-		reserveAmt = min(est, remaining)
-		if reserveAmt <= 0 {
-			reserveAmt = 1
-		}
-	}
-	if userKey != "" && userMaxConcurr > 0 && g.userInFlight[userKey] >= userMaxConcurr {
-		g.mu.Unlock()
-		return nil, apierror.TooManyRequests(
-			"AI_CONCURRENCY_LIMITED",
-			"当前用户同时进行的 AI 请求过多，本次定时工作流已顺延至下一周期。",
-		)
-	}
-	if sid != "" && schoolMaxConcurr > 0 && g.schoolInFlight[sid] >= schoolMaxConcurr {
-		g.mu.Unlock()
-		return nil, apierror.TooManyRequests(
-			"AI_SCHOOL_CONCURRENCY_LIMITED",
-			"当前学校正在处理的 AI 请求已达并发上限，本次定时工作流已顺延至下一周期。",
-		)
+		reservationID = resID
 	}
 
+	releaseReservation := func() {
+		if reservationID != "" {
+			_ = g.store.ReleaseDailyReservation(context.Background(), reservationID)
+		}
+	}
+
+	// 3. Unified atomic admission: concurrency leases + sliding-window RPM & TPM budgets in a single transaction.
+	// On rejection or error, the transaction rolls back cleanly and we release the daily quota reservation.
+	userKey := ""
+	if uid != "" {
+		userKey = "user:" + uid
+	}
+	rateChecks := make([]AdmissionRateCheck, 0, 4)
+	reservedUserTPM := false
+	reservedSchoolTPM := false
 	if userKey != "" {
-		g.userInFlight[userKey]++
+		rateChecks = append(rateChecks, AdmissionRateCheck{
+			ScopeKey:        "rpm:" + userKey,
+			Delta:           1,
+			Limit:           int64(userRPMLimit),
+			Window:          g.rpmWindow,
+			RejectedCode:    "AI_RPM_LIMITED",
+			RejectedMessage: "当前用户 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。",
+		})
+		if !forceMockActive && userTPMLimit > 0 {
+			reservedUserTPM = true
+			rateChecks = append(rateChecks, AdmissionRateCheck{
+				ScopeKey:        "tpm:" + userKey,
+				Delta:           est,
+				Limit:           userTPMLimit,
+				Window:          g.rpmWindow,
+				RejectedCode:    "AI_TPM_LIMITED",
+				RejectedMessage: "当前用户 AI 每分钟令牌速率已达上限，本次定时工作流已顺延至下一周期。",
+			})
+		}
 	}
 	if sid != "" {
-		g.schoolInFlight[sid]++
+		rateChecks = append(rateChecks, AdmissionRateCheck{
+			ScopeKey:        "rpm:school:" + sid,
+			Delta:           1,
+			Limit:           int64(schoolRPMLimit),
+			Window:          g.rpmWindow,
+			RejectedCode:    "AI_SCHOOL_RPM_LIMITED",
+			RejectedMessage: "当前学校 AI 请求频率已达上限，本次定时工作流已顺延至下一周期。",
+		})
+		if !forceMockActive && schoolTPMLimit > 0 {
+			reservedSchoolTPM = true
+			rateChecks = append(rateChecks, AdmissionRateCheck{
+				ScopeKey:        "tpm:school:" + sid,
+				Delta:           est,
+				Limit:           schoolTPMLimit,
+				Window:          g.rpmWindow,
+				RejectedCode:    "AI_SCHOOL_TPM_LIMITED",
+				RejectedMessage: "当前学校 AI 每分钟令牌速率已达上限，本次定时工作流已顺延至下一周期。",
+			})
+		}
 	}
-	if quotaApplies && reserveAmt > 0 {
-		g.bgReservedTokens[resKey] += reserveAmt
+
+	admRes, admErr := g.store.AcquireAdmission(ctx, AdmissionRequest{
+		UserKey:     userKey,
+		UserLimit:   userMaxConcurr,
+		SchoolID:    sid,
+		SchoolLimit: schoolMaxConcurr,
+		LeaseTTL:    g.leaseTTL,
+		RateChecks:  rateChecks,
+		Now:         now,
+	})
+	if admErr != nil {
+		releaseReservation()
+		slog.WarnContext(ctx, "ai_background_admission_failed",
+			slog.String("school_id", sid),
+			slog.String("error", admErr.Error()),
+		)
+		return nil, false, apierror.ServiceUnavailable(
+			"AI_QUOTA_UNAVAILABLE",
+			"学校 AI 准入状态异常，本次定时工作流已安全跳过。",
+		)
 	}
-	g.mu.Unlock()
+	if !admRes.Allowed {
+		releaseReservation()
+		return nil, false, apierror.TooManyRequests(admRes.RejectedCode, admRes.RejectedMessage)
+	}
+
+	var tpmRes *bgTPMReservation
+	if (reservedUserTPM || reservedSchoolTPM) && est > 0 {
+		tpmRes = &bgTPMReservation{
+			schoolID:        sid,
+			userID:          uid,
+			estimatedTokens: est,
+			bucketTime:      now,
+			hasUserTPM:      reservedUserTPM,
+			hasSchoolTPM:    reservedSchoolTPM,
+		}
+		g.registerBackgroundTPMReservation(tpmRes)
+	}
+
+	leaseID := admRes.LeaseID
+	releaseLeaseAndReservation := func() {
+		if tpmRes != nil {
+			g.removeBackgroundTPMReservation(tpmRes)
+			if tpmRes.reconciled.CompareAndSwap(false, true) {
+				bgCtx := context.Background()
+				if tpmRes.hasUserTPM && tpmRes.userID != "" {
+					g.adjustTPMScope(bgCtx, "tpm:user:"+tpmRes.userID, -tpmRes.estimatedTokens, tpmRes.bucketTime)
+				}
+				if tpmRes.hasSchoolTPM && tpmRes.schoolID != "" {
+					g.adjustTPMScope(bgCtx, "tpm:school:"+tpmRes.schoolID, -tpmRes.estimatedTokens, tpmRes.bucketTime)
+				}
+			}
+		}
+		if leaseID != "" {
+			_ = g.store.ReleaseConcurrencyLease(context.Background(), leaseID)
+		}
+		releaseReservation()
+	}
 
 	var once sync.Once
 	release := func() {
-		once.Do(func() {
-			g.mu.Lock()
-			if userKey != "" {
-				if g.userInFlight[userKey] <= 1 {
-					delete(g.userInFlight, userKey)
-				} else {
-					g.userInFlight[userKey]--
-				}
-			}
-			if sid != "" {
-				if g.schoolInFlight[sid] <= 1 {
-					delete(g.schoolInFlight, sid)
-				} else {
-					g.schoolInFlight[sid]--
-				}
-			}
-			if quotaApplies && reserveAmt > 0 {
-				if g.bgReservedTokens[resKey] <= reserveAmt {
-					delete(g.bgReservedTokens, resKey)
-				} else {
-					g.bgReservedTokens[resKey] -= reserveAmt
-				}
-			}
-			g.mu.Unlock()
-		})
+		once.Do(releaseLeaseAndReservation)
 	}
-	return release, nil
+	return release, forceMockActive, nil
 }
 
 // Middleware returns a Gin middleware enforcing multi-dimensional AI governance and
@@ -828,10 +1080,12 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 		userID := ""
 		schoolID := ""
 		role := ""
+		isDemo := false
 		if hasUser && user != nil {
 			userID = strings.TrimSpace(user.ID)
 			schoolID = strings.TrimSpace(user.SchoolID)
 			role = strings.TrimSpace(user.Role)
+			isDemo = user.IsDemo
 		}
 
 		// Enrich request context with observation metadata for ai.Registry metering hook.
@@ -841,16 +1095,22 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 				UserID:   userID,
 				Role:     role,
 				Endpoint: strings.TrimSpace(endpoint),
+				IsDemo:   isDemo,
 			}
-			c.Request = c.Request.WithContext(ai.WithCallMeta(c.Request.Context(), meta))
+			reqCtx := ai.WithCallMeta(c.Request.Context(), meta)
+			if isDemo && g.demoForceMock {
+				reqCtx = ai.WithForceMock(reqCtx)
+			}
+			c.Request = c.Request.WithContext(reqCtx)
+		}
+
+		reqCtx := context.Background()
+		if c.Request != nil {
+			reqCtx = c.Request.Context()
 		}
 
 		// 0. Unified student active timed-quiz AI lock check (student role only).
 		if g.examLockChecker != nil && hasUser && user != nil && strings.EqualFold(role, "student") {
-			reqCtx := context.Background()
-			if c.Request != nil {
-				reqCtx = c.Request.Context()
-			}
 			if err := g.examLockChecker(reqCtx, user); err != nil {
 				apierror.WriteError(c, err, g.isProd)
 				return
@@ -860,9 +1120,9 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 		// Load effective school/role quota policy if configured (via short-TTL cache).
 		var policy *repository.AIQuotaPolicy
 		if g.quotaProvider != nil && schoolID != "" {
-			p, err := g.getEffectiveQuotaPolicy(c.Request.Context(), schoolID, role)
+			p, err := g.getEffectiveQuotaPolicy(reqCtx, schoolID, role)
 			if err != nil {
-				slog.WarnContext(c.Request.Context(), "ai_quota_policy_lookup_failed",
+				slog.WarnContext(reqCtx, "ai_quota_policy_lookup_failed",
 					slog.String("school_id", schoolID),
 					slog.String("role", role),
 					slog.String("error", err.Error()),
@@ -872,8 +1132,27 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 			}
 		}
 
+		// 演示账号独立配额隔离：当学校未配置生效配额策略时强制套用演示默认低配额策略。
+		demoPolicyApplied := false
+		if isDemo && (policy == nil || !policy.Enabled || policy.DailyTokenLimit <= 0) {
+			demoRole := role
+			if demoRole == "" {
+				demoRole = "*"
+			}
+			policy = &repository.AIQuotaPolicy{
+				SchoolID:        schoolID,
+				Role:            demoRole,
+				DailyTokenLimit: g.demoDailyTokenLimit,
+				RPMLimit:        g.demoRPMLimit,
+				MaxConcurrent:   g.demoMaxConcurrent,
+				Enabled:         true,
+			}
+			demoPolicyApplied = true
+		}
+
 		userRPMLimit := g.defaultUserRPM
 		userMaxConcurr := g.defaultUserConcurr
+		userTPMLimit := g.defaultUserTPM
 		if policy != nil && policy.Enabled {
 			if policy.RPMLimit > 0 {
 				userRPMLimit = policy.RPMLimit
@@ -882,65 +1161,131 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 				userMaxConcurr = policy.MaxConcurrent
 			}
 		}
+		if demoPolicyApplied && g.demoTPMLimit > 0 {
+			userTPMLimit = min(userTPMLimit, g.demoTPMLimit)
+		}
+		schoolRPMLimit := max(g.defaultSchoolRPM, userRPMLimit)
+		schoolMaxConcurr := max(g.defaultSchoolConcur, userMaxConcurr)
+		schoolTPMLimit := max(g.defaultSchoolTPM, userTPMLimit)
 
-		// 1. RPM Check (applies to both platform-key and BYOK requests to prevent abuse).
+		// 1. Daily Platform Token Quota Check FIRST (before concurrency & RPM/TPM so rejected requests never waste RPM).
+		// Request-level and school-level BYOK requests (and demoForceMock requests routed to Mock) are exempt.
+		forceMockActive := isDemo && g.demoForceMock
+		quotaActive := !forceMockActive && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && schoolID != ""
+		allowRequestBYOK := !endpointDisablesRequestBYOK(endpoint)
+		if !quotaActive {
+			if allowRequestBYOK && requestHasBYOKHeader(c) && !(schoolID != "" && g.hasSchoolBYOK(reqCtx, schoolID)) && c.Request != nil {
+				c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
+				reqCtx = c.Request.Context()
+			}
+		} else {
+			hasSchoolBYOK := g.hasSchoolBYOK(reqCtx, schoolID)
+			if !hasSchoolBYOK {
+				if allowRequestBYOK && requestHasBYOKHeader(c) {
+					if c.Request != nil {
+						c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
+						reqCtx = c.Request.Context()
+					}
+				} else {
+					now := g.now()
+					usedTokens, err := g.getDailyPlatformTokens(reqCtx, schoolID, policy.Role, now)
+					if err != nil {
+						slog.WarnContext(reqCtx, "ai_daily_usage_lookup_failed",
+							slog.String("school_id", schoolID),
+							slog.String("error", err.Error()),
+						)
+					} else {
+						reservedTokens := int64(0)
+						if r, rErr := g.store.GetActiveDailyReservedTokens(reqCtx, schoolID, policy.Role, now, now); rErr == nil {
+							reservedTokens = r
+						}
+						if usedTokens+reservedTokens >= policy.DailyTokenLimit {
+							if allowRequestBYOK && requestHasBYOKKey(c) {
+								if c.Request != nil {
+									c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
+									reqCtx = c.Request.Context()
+								}
+							} else {
+								retryAfter := secondsUntilNextUTCDay(now)
+								quotaMsg, quotaDetails := buildDailyQuotaExceededError(role, now)
+								g.abortTooManyRequestsWithDetails(
+									c,
+									"AI_DAILY_QUOTA_EXCEEDED",
+									retryAfter,
+									quotaMsg,
+									quotaDetails,
+								)
+								return
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// 2. Unified Single-Transaction Atomic Admission: concurrency leases + RPM writes + read-only TPM pre-checks.
+		// Rejection on any dimension rolls back the entire transaction without leaking leases or consuming RPM.
 		userKey := "ip:" + strings.TrimSpace(c.ClientIP())
 		if userID != "" {
 			userKey = "user:" + userID
 		}
-		if allowed, retryAfter := g.allowRPM(g.userRPMBuckets, userKey, userRPMLimit); !allowed {
-			g.abortTooManyRequests(c, "AI_RPM_LIMITED", retryAfter, "AI 请求过于频繁，请稍后再试。")
-			return
-		}
+		rateChecks := make([]AdmissionRateCheck, 0, 4)
+		rateChecks = append(rateChecks, AdmissionRateCheck{
+			ScopeKey:        "rpm:" + userKey,
+			Delta:           1,
+			Limit:           int64(userRPMLimit),
+			Window:          g.rpmWindow,
+			RejectedCode:    "AI_RPM_LIMITED",
+			RejectedMessage: "AI 请求过于频繁，请稍后再试。",
+		})
 		if schoolID != "" {
-			schoolRPMLimit := max(g.defaultSchoolRPM, userRPMLimit)
-			if allowed, retryAfter := g.allowRPM(g.schoolRPMBucket, "school:"+schoolID, schoolRPMLimit); !allowed {
-				g.abortTooManyRequests(c, "AI_SCHOOL_RPM_LIMITED", retryAfter, "当前学校 AI 请求频率已达上限，请稍后再试。")
-				return
-			}
+			rateChecks = append(rateChecks, AdmissionRateCheck{
+				ScopeKey:        "rpm:school:" + schoolID,
+				Delta:           1,
+				Limit:           int64(schoolRPMLimit),
+				Window:          g.rpmWindow,
+				RejectedCode:    "AI_SCHOOL_RPM_LIMITED",
+				RejectedMessage: "当前学校 AI 请求频率已达上限，请稍后再试。",
+			})
+		}
+		if userTPMLimit > 0 {
+			rateChecks = append(rateChecks, AdmissionRateCheck{
+				ScopeKey:        "tpm:" + userKey,
+				Delta:           0,
+				Limit:           userTPMLimit,
+				Window:          g.rpmWindow,
+				RejectedCode:    "AI_TPM_LIMITED",
+				RejectedMessage: "当前用户 AI 每分钟令牌速率已达上限，请稍后再试。",
+			})
+		}
+		if schoolID != "" && schoolTPMLimit > 0 {
+			rateChecks = append(rateChecks, AdmissionRateCheck{
+				ScopeKey:        "tpm:school:" + schoolID,
+				Delta:           0,
+				Limit:           schoolTPMLimit,
+				Window:          g.rpmWindow,
+				RejectedCode:    "AI_SCHOOL_TPM_LIMITED",
+				RejectedMessage: "当前学校 AI 每分钟令牌速率已达上限，请稍后再试。",
+			})
 		}
 
-		// 2. Daily Platform Token Quota Check (request-level and school-level BYOK requests are exempt).
-		// Prefer lightweight X-AI-BYOK header declaration to avoid buffering multi-MB payloads;
-		// for routes that do not consume request-body apiKey (e.g. agent.action.confirm), disable
-		// request-level BYOK exemption and only honor school-level BYOK. Whenever request-level BYOK
-		// (header or body) exempts a non-school-BYOK request, mark context with ai.WithRequireBYOK so
-		// downstream ai.Registry rejects empty apiKey instead of falling back to platform keys.
-		hasSchoolBYOK := schoolID != "" && g.hasSchoolBYOK(c.Request.Context(), schoolID)
-		hasRequestBYOK := false
-		if !hasSchoolBYOK && !endpointDisablesRequestBYOK(endpoint) {
-			hasRequestBYOK = requestHasBYOKHeader(c) || requestHasBYOKKey(c)
-		}
-		isBYOK := hasSchoolBYOK || hasRequestBYOK
-		if hasRequestBYOK && !hasSchoolBYOK && c.Request != nil {
-			c.Request = c.Request.WithContext(ai.WithRequireBYOK(c.Request.Context()))
-		}
-		if !isBYOK && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && schoolID != "" {
-			usedTokens, err := g.getDailyPlatformTokens(c.Request.Context(), schoolID, policy.Role, g.now())
-			if err != nil {
-				slog.WarnContext(c.Request.Context(), "ai_daily_usage_lookup_failed",
-					slog.String("school_id", schoolID),
-					slog.String("error", err.Error()),
-				)
-			} else if usedTokens >= policy.DailyTokenLimit {
-				retryAfter := secondsUntilNextUTCDay(g.now())
-				g.abortTooManyRequests(
-					c,
-					"AI_DAILY_QUOTA_EXCEEDED",
-					retryAfter,
-					"当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。",
-				)
-				return
-			}
-		}
-
-		// 3. In-flight Concurrency Semaphore (applies to both platform-key and BYOK requests).
-		schoolMaxConcurr := max(g.defaultSchoolConcur, userMaxConcurr)
-		release, code, msg := g.acquireConcurrency(userKey, userMaxConcurr, schoolID, schoolMaxConcurr)
+		release, code, msg, retryAfter := g.acquireAdmission(reqCtx, AdmissionRequest{
+			UserKey:     userKey,
+			UserLimit:   userMaxConcurr,
+			SchoolID:    schoolID,
+			SchoolLimit: schoolMaxConcurr,
+			LeaseTTL:    g.leaseTTL,
+			RateChecks:  rateChecks,
+			Now:         g.now(),
+		})
 		if code != "" {
-			g.abortTooManyRequests(c, code, 3*time.Second, msg)
+			if retryAfter <= 0 {
+				retryAfter = defaultConcurrencyRetryAfter
+			}
+			g.abortTooManyRequests(c, code, retryAfter, msg)
 			return
 		}
+
 		if asyncHandoff {
 			slot := &govConcurrencySlot{release: release}
 			c.Set(govConcurrencySlotKey, slot)
@@ -957,116 +1302,114 @@ func (g *AIGovernor) middleware(endpoint string, asyncHandoff bool) gin.HandlerF
 	}
 }
 
-func (g *AIGovernor) allowRPM(table *rpmBucketTable, key string, limit int) (bool, time.Duration) {
-	if limit <= 0 || key == "" || table == nil {
-		return true, 0
+func (g *AIGovernor) acquireAdmission(ctx context.Context, req AdmissionRequest) (func(), string, string, time.Duration) {
+	if req.Now.IsZero() {
+		req.Now = g.now()
 	}
-	now := g.now()
-	cutoff := now.Add(-g.rpmWindow)
-
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	if table.lru == nil {
-		table.lru = list.New()
-	}
-
-	// O(1) bounded tail expiration: LRU tail always holds the oldest lastSeen bucket.
-	for range maxLazyStaleEvictions {
-		back := table.lru.Back()
-		if back == nil {
-			break
+	activeStore := g.store
+	res, err := activeStore.AcquireAdmission(ctx, req)
+	if err != nil {
+		slog.WarnContext(ctx, "ai_governance_store_admission_error",
+			slog.String("user_key", req.UserKey),
+			slog.String("school_id", req.SchoolID),
+			slog.String("error", err.Error()),
+		)
+		if g.failOpenToLocal && g.fallbackStore != nil {
+			activeStore = g.fallbackStore
+			res, err = activeStore.AcquireAdmission(ctx, req)
 		}
-		oldest := back.Value.(*rateLimitBucket)
-		if oldest.lastSeen.After(cutoff) {
-			break
-		}
-		table.lru.Remove(back)
-		delete(table.buckets, oldest.key)
-	}
-
-	b, ok := table.buckets[key]
-	if !ok {
-		for len(table.buckets) >= g.maxEntries {
-			back := table.lru.Back()
-			if back == nil {
-				break
-			}
-			oldest := back.Value.(*rateLimitBucket)
-			table.lru.Remove(back)
-			delete(table.buckets, oldest.key)
-		}
-		b = &rateLimitBucket{
-			key:        key,
-			timestamps: make([]time.Time, 0, min(limit, 16)),
-			lastSeen:   now,
-		}
-		b.elem = table.lru.PushFront(b)
-		table.buckets[key] = b
-	} else if b.elem != nil {
-		table.lru.MoveToFront(b.elem)
-	}
-
-	kept := b.timestamps[:0]
-	for _, ts := range b.timestamps {
-		if ts.After(cutoff) {
-			kept = append(kept, ts)
+		if err != nil {
+			return nil, "AI_CONCURRENCY_UNAVAILABLE", "AI 并发治理服务暂不可用，请稍后重试。", defaultConcurrencyRetryAfter
 		}
 	}
-	b.timestamps = kept
-	b.lastSeen = now
-
-	if len(b.timestamps) >= limit {
-		retryAfter := max(b.timestamps[0].Add(g.rpmWindow).Sub(now), time.Second)
-		return false, retryAfter
+	if !res.Allowed {
+		retryAfter := res.RetryAfter
+		if retryAfter <= 0 {
+			retryAfter = defaultConcurrencyRetryAfter
+		}
+		return nil, res.RejectedCode, res.RejectedMessage, retryAfter
 	}
-
-	b.timestamps = append(b.timestamps, now)
-	return true, 0
-}
-
-func (g *AIGovernor) acquireConcurrency(userKey string, userLimit int, schoolID string, schoolLimit int) (func(), string, string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	if userLimit > 0 && g.userInFlight[userKey] >= userLimit {
-		return nil, "AI_CONCURRENCY_LIMITED", "您当前同时进行的 AI 请求过多，请等待上一请求完成后再试。"
-	}
-	if schoolID != "" && schoolLimit > 0 && g.schoolInFlight[schoolID] >= schoolLimit {
-		return nil, "AI_SCHOOL_CONCURRENCY_LIMITED", "当前学校正在处理的 AI 请求已达并发上限，请稍后再试。"
-	}
-
-	g.userInFlight[userKey]++
-	if schoolID != "" {
-		g.schoolInFlight[schoolID]++
-	}
-
+	leaseID := res.LeaseID
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
-			g.mu.Lock()
-			if g.userInFlight[userKey] <= 1 {
-				delete(g.userInFlight, userKey)
-			} else {
-				g.userInFlight[userKey]--
+			if leaseID != "" {
+				_ = activeStore.ReleaseConcurrencyLease(context.Background(), leaseID)
 			}
-			if schoolID != "" {
-				if g.schoolInFlight[schoolID] <= 1 {
-					delete(g.schoolInFlight, schoolID)
-				} else {
-					g.schoolInFlight[schoolID]--
-				}
-			}
-			g.mu.Unlock()
 		})
 	}
-	return release, "", ""
+	return release, "", "", 0
 }
 
 func (g *AIGovernor) abortTooManyRequests(c *gin.Context, code string, retryAfter time.Duration, message string) {
+	g.abortTooManyRequestsWithDetails(c, code, retryAfter, message, nil)
+}
+
+func (g *AIGovernor) abortTooManyRequestsWithDetails(
+	c *gin.Context,
+	code string,
+	retryAfter time.Duration,
+	message string,
+	details map[string]any,
+) {
 	secs := max(int(math.Ceil(retryAfter.Seconds())), 1)
 	c.Header("Retry-After", strconv.Itoa(secs))
+	if len(details) > 0 {
+		apierror.WriteError(c, apierror.WithDetails(http.StatusTooManyRequests, code, message, details), g.isProd)
+		return
+	}
 	apierror.WriteError(c, apierror.TooManyRequests(code, message), g.isProd)
+}
+
+// buildDailyQuotaExceededError 按请求者角色生成差异化的 AI 配额超限提示与结构化恢复动作。
+// 学生与家长文案中严禁出现 BYOK 或 API Key 引导，避免 K-12 终端用户遭遇技术凭据死胡同。
+func buildDailyQuotaExceededError(role string, now time.Time) (string, map[string]any) {
+	utc := now.UTC()
+	nextReset := time.Date(utc.Year(), utc.Month(), utc.Day()+1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	normalizedRole := strings.ToLower(strings.TrimSpace(role))
+
+	switch normalizedRole {
+	case "student":
+		return "今日学校 AI 学习额度已用完，将于明日 00:00（UTC）自动重置。您可以一键向学校申请扩容，或先继续离线浏览作业与教材。",
+			map[string]any{
+				"role":           "student",
+				"recoveryAction": "request_expansion",
+				"allowByok":      false,
+				"resetAt":        nextReset,
+			}
+	case "parent":
+		return "今日学校 AI 辅导额度已用完，将于明日 00:00（UTC）自动重置。您可以一键向学校申请扩容或联系任课老师，稍后再试。",
+			map[string]any{
+				"role":           "parent",
+				"recoveryAction": "request_expansion",
+				"allowByok":      false,
+				"resetAt":        nextReset,
+			}
+	case "teacher":
+		return "当前教师角色或学校今日平台 AI 配额已用尽，将于明日 00:00（UTC）自动重置。建议向学校管理员申请临时扩容，或在高级设置中按需使用个人模型密钥。",
+			map[string]any{
+				"role":           "teacher",
+				"recoveryAction": "request_expansion",
+				"allowByok":      true,
+				"resetAt":        nextReset,
+			}
+	case "admin":
+		return "本校今日平台 AI Token 配额已用尽，将于明日 00:00（UTC）自动重置。您可在「系统设置 - AI 配额与系统诊断」中升级学校套餐、调整角色限额或配置学校级 API Key。",
+			map[string]any{
+				"role":           "admin",
+				"recoveryAction": "manage_plan_or_byok",
+				"allowByok":      true,
+				"resetAt":        nextReset,
+			}
+	default:
+		return "今日平台 AI Token 配额已用尽，将于明日 00:00（UTC）自动重置，请明日再试。",
+			map[string]any{
+				"role":           normalizedRole,
+				"recoveryAction": "wait_reset",
+				"allowByok":      false,
+				"resetAt":        nextReset,
+			}
+	}
 }
 
 func secondsUntilNextUTCDay(now time.Time) time.Duration {
@@ -1081,7 +1424,7 @@ func secondsUntilNextUTCDay(now time.Time) time.Duration {
 
 func endpointDisablesRequestBYOK(endpoint string) bool {
 	switch strings.TrimSpace(endpoint) {
-	case "agent.action.confirm", "agent.action.invoke":
+	case "agent.action.confirm", "agent.action.invoke", "agent.workflow.trigger", "agent.workflow.manual", "agent.workflow.scheduled":
 		return true
 	default:
 		return false
@@ -1096,14 +1439,59 @@ func requestHasBYOKHeader(c *gin.Context) bool {
 	return v == "1" || v == "true"
 }
 
+// bodyReadCloser wraps a restored io.Reader while delegating Close to the original request body.
+type bodyReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+// readBoundedBody reads at most maxBytes+1 bytes from r. When contentLength is known and within
+// maxBytes, it preallocates exact capacity (+1 sentinel byte) to avoid io.ReadAll doubling allocations.
+func readBoundedBody(r io.Reader, contentLength, maxBytes int64) ([]byte, bool, error) {
+	limit := maxBytes + 1
+	if contentLength > 0 && contentLength <= maxBytes {
+		buf := make([]byte, 0, contentLength+1)
+		lr := io.LimitReader(r, limit)
+		for {
+			if len(buf) == cap(buf) {
+				nextCap := min(int64(cap(buf))*2, limit)
+				if nextCap <= int64(cap(buf)) {
+					break
+				}
+				grown := make([]byte, len(buf), nextCap)
+				copy(grown, buf)
+				buf = grown
+			}
+			n, err := lr.Read(buf[len(buf):cap(buf)])
+			buf = buf[:len(buf)+n]
+			if err != nil {
+				if err == io.EOF {
+					return buf, int64(len(buf)) > maxBytes, nil
+				}
+				return buf, false, err
+			}
+		}
+		return buf, int64(len(buf)) > maxBytes, nil
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(r, limit))
+	if err != nil {
+		return raw, false, err
+	}
+	return raw, int64(len(raw)) > maxBytes, nil
+}
+
 // requestHasBYOKKey scans up to defaultGovernancePeekBytes (10 MiB, matching LargePayloadMaxJSONBodyBytes)
-// of a JSON or multipart/form-data request body (restoring c.Request.Body losslessly for downstream handlers)
-// and returns true when a non-empty caller-supplied "apiKey" field is present.
+// of a JSON or multipart/form-data request body (restoring c.Request.Body losslessly with its original
+// io.Closer for downstream handlers) and returns true when a non-empty caller-supplied "apiKey" field is present.
 func requestHasBYOKKey(c *gin.Context) bool {
 	if requestHasBYOKHeader(c) {
 		return true
 	}
 	if c == nil || c.Request == nil || c.Request.Body == nil {
+		return false
+	}
+	if c.Request.ContentLength == 0 || c.Request.ContentLength > defaultGovernancePeekBytes {
 		return false
 	}
 	rawCT := c.GetHeader("Content-Type")
@@ -1113,15 +1501,28 @@ func requestHasBYOKKey(c *gin.Context) bool {
 	if !isJSON && !isMultipart {
 		return false
 	}
-	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, defaultGovernancePeekBytes+1))
+	origBody := c.Request.Body
+	raw, exceeded, err := readBoundedBody(origBody, c.Request.ContentLength, defaultGovernancePeekBytes)
 	if err != nil {
+		if len(raw) > 0 {
+			c.Request.Body = &bodyReadCloser{
+				Reader: io.MultiReader(bytes.NewReader(raw), origBody),
+				Closer: origBody,
+			}
+		}
 		return false
 	}
-	if int64(len(raw)) > defaultGovernancePeekBytes {
-		c.Request.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), c.Request.Body))
+	if exceeded {
+		c.Request.Body = &bodyReadCloser{
+			Reader: io.MultiReader(bytes.NewReader(raw), origBody),
+			Closer: origBody,
+		}
 		return false
 	}
-	c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+	c.Request.Body = &bodyReadCloser{
+		Reader: bytes.NewReader(raw),
+		Closer: origBody,
+	}
 	if isMultipart {
 		return scanMultipartFormAPIKey(rawCT, raw)
 	}

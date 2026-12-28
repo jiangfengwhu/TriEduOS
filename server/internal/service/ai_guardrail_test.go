@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -823,6 +825,87 @@ func TestPrepareSanitizedAgentContext_Postgres_ParentMultiChildEntityFiltering(t
 			if len(safe.Entities) != 0 {
 				t.Fatalf("expected restricted entities cleared for unauthorized StudentID %q, got %+v", badStudentID, safe.Entities)
 			}
+		}
+	})
+}
+
+func TestCheckStudentActiveTimedQuizLock_FailClosedOnDBErrorAndTimeout(t *testing.T) {
+	student := &auth.AuthUser{ID: "usr_exam_fail_closed", Role: "student", SchoolID: "sch_triedu_01"}
+	teacher := &auth.AuthUser{ID: "usr_teacher_bypass", Role: "teacher", SchoolID: "sch_triedu_01"}
+
+	t.Run("closed pool returns 503 EXAM_LOCK_CHECK_UNAVAILABLE for student and nil for teacher", func(t *testing.T) {
+		cfg, err := pgxpool.ParseConfig("postgres://user:pass@127.0.0.1:1/db?sslmode=disable")
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		cfg.MinConns = 0
+		pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("NewWithConfig failed: %v", err)
+		}
+		pool.Close()
+
+		err = CheckStudentActiveTimedQuizLock(context.Background(), pool, student)
+		if err == nil {
+			t.Fatalf("expected Fail-Closed 503 error on closed DB pool, got nil")
+		}
+		var apiErr *apierror.AppError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != ErrCodeExamLockCheckUnavailable {
+			t.Fatalf("expected 503 %s, got %v", ErrCodeExamLockCheckUnavailable, err)
+		}
+
+		if err := CheckStudentActiveTimedQuizLock(context.Background(), pool, teacher); err != nil {
+			t.Fatalf("expected teacher to bypass exam lock check, got %v", err)
+		}
+	})
+
+	t.Run("stalled DB connection hits short timeout and returns 503 EXAM_LOCK_CHECK_UNAVAILABLE", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen failed: %v", err)
+		}
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			close(done)
+			_ = ln.Close()
+		})
+		go func() {
+			for {
+				conn, acceptErr := ln.Accept()
+				if acceptErr != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					<-done
+				}(conn)
+			}
+		}()
+
+		dsn := fmt.Sprintf("postgres://user:pass@%s/db?sslmode=disable", ln.Addr().String())
+		cfg, err := pgxpool.ParseConfig(dsn)
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		cfg.MinConns = 0
+		pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("NewWithConfig failed: %v", err)
+		}
+		t.Cleanup(pool.Close)
+
+		start := time.Now()
+		err = CheckStudentActiveTimedQuizLock(context.Background(), pool, student)
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatalf("expected Fail-Closed 503 error on stalled DB connection, got nil")
+		}
+		var apiErr *apierror.AppError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != ErrCodeExamLockCheckUnavailable {
+			t.Fatalf("expected 503 %s, got %v", ErrCodeExamLockCheckUnavailable, err)
+		}
+		if elapsed > 4*time.Second {
+			t.Fatalf("expected short timeout (~2s) to bound exam lock check, took %v", elapsed)
 		}
 	})
 }

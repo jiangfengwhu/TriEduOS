@@ -55,10 +55,16 @@ func TestNewDefaultToolRegistry_HasAll43Tools(t *testing.T) {
 		"collect_questions_to_bank",
 		"create_teacher_comment_template",
 		"update_class_gradebook_weights",
+		"get_class_mistakes_analytics",
+		"release_assignment_grades",
+		"set_submission_grade_release",
+		"upsert_gradebook_cell_exempt",
+		"list_recycle_bin_items",
+		"restore_recycle_bin_item",
 	}
 
-	if len(all) != 43 {
-		t.Fatalf("expected 43 registered tools, got %d", len(all))
+	if len(all) != 49 {
+		t.Fatalf("expected 49 registered tools, got %d", len(all))
 	}
 	for _, name := range expected {
 		if reg.Get(name) == nil {

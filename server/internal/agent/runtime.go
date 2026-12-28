@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"reflect"
 	"runtime/debug"
@@ -52,15 +53,15 @@ type RuntimeService struct {
 	cancelBase context.CancelFunc
 	wg         sync.WaitGroup
 
-	mu               sync.Mutex
-	nextCancelToken  uint64
-	runCancels       map[string]activeRunCancel
-	cancelledRuns    map[string]struct{}
-	ephemeralOpts    map[string]RunExecutionOptions
-	runPIISanitizers map[string]*service.PIISanitizer
-	subscribers      map[string]map[chan struct{}]struct{}
-	deltaSubscribers map[string]map[chan RunDeltaEvent]struct{}
-	eventBus         *runEventBus
+	mu                   sync.Mutex
+	nextCancelToken      uint64
+	runCancels           map[string]activeRunCancel
+	cancelledRuns        map[string]struct{}
+	ephemeralOpts        map[string]RunExecutionOptions
+	runPIISanitizers     map[string]*service.PIISanitizer
+	subscribers          map[string]map[chan struct{}]struct{}
+	deltaSubscribers     map[string]map[chan RunDeltaEvent]struct{}
+	eventBus             *runEventBus
 	runSem               chan struct{}
 	maxGlobalRuns        int
 	maxUserRuns          int
@@ -80,6 +81,9 @@ type RuntimeService struct {
 	workflowQuotaChecker            WorkflowQuotaChecker
 	workflowAdmissionController     WorkflowAdmissionController
 	workflowSchedulerRunning        bool
+	workflowSlotFreedCh             chan struct{}
+	workflowHasBacklog              atomic.Bool
+	workflowSlotWakeupDelay         time.Duration
 	maxWorkflowsPerUser             int
 	maxWorkflowsPerSchool           int
 	minWorkflowInterval             time.Duration
@@ -100,19 +104,19 @@ func NewRuntimeService(
 		repo = newRuntimeRepo(services.Pool)
 	}
 	return &RuntimeService{
-		repo:             repo,
-		aiRegistry:       aiRegistry,
-		toolRegistry:     toolRegistry,
-		services:         services,
-		baseCtx:          baseCtx,
-		cancelBase:       cancelBase,
-		runCancels:       make(map[string]activeRunCancel),
-		cancelledRuns:    make(map[string]struct{}),
-		ephemeralOpts:    make(map[string]RunExecutionOptions),
-		runPIISanitizers: make(map[string]*service.PIISanitizer),
-		subscribers:      make(map[string]map[chan struct{}]struct{}),
-		deltaSubscribers: make(map[string]map[chan RunDeltaEvent]struct{}),
-		eventBus:         newRunEventBus(),
+		repo:                            repo,
+		aiRegistry:                      aiRegistry,
+		toolRegistry:                    toolRegistry,
+		services:                        services,
+		baseCtx:                         baseCtx,
+		cancelBase:                      cancelBase,
+		runCancels:                      make(map[string]activeRunCancel),
+		cancelledRuns:                   make(map[string]struct{}),
+		ephemeralOpts:                   make(map[string]RunExecutionOptions),
+		runPIISanitizers:                make(map[string]*service.PIISanitizer),
+		subscribers:                     make(map[string]map[chan struct{}]struct{}),
+		deltaSubscribers:                make(map[string]map[chan RunDeltaEvent]struct{}),
+		eventBus:                        newRunEventBus(),
 		runSem:                          make(chan struct{}, DefaultMaxConcurrentRuns),
 		maxGlobalRuns:                   DefaultMaxConcurrentRuns,
 		maxUserRuns:                     DefaultMaxUserConcurrentRuns,
@@ -122,6 +126,8 @@ func NewRuntimeService(
 		maxWorkflowsPerSchool:           DefaultMaxWorkflowsPerSchool,
 		minWorkflowInterval:             DefaultMinWorkflowInterval,
 		workflowCircuitBreakerThreshold: DefaultWorkflowCircuitBreakerThreshold,
+		workflowSlotFreedCh:             make(chan struct{}, 1),
+		workflowSlotWakeupDelay:         defaultWorkflowSlotWakeupDelay,
 	}
 }
 
@@ -176,6 +182,69 @@ func (s *RuntimeService) SetMaxBackgroundWorkflowRuns(limit int) {
 	s.mu.Lock()
 	s.maxBackgroundRuns = limit
 	s.mu.Unlock()
+}
+
+// AvailableBackgroundWorkflowSlots returns the current non-blocking count of available
+// background workflow concurrency slots, bounded by both (maxBackgroundRuns - activeBackgroundRuns)
+// and (maxGlobalRuns - activeGlobalRuns).
+func (s *RuntimeService) AvailableBackgroundWorkflowSlots() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	maxGlobal := s.maxGlobalRuns
+	if maxGlobal <= 0 {
+		maxGlobal = DefaultMaxConcurrentRuns
+	}
+	maxBg := s.maxBackgroundRuns
+	if maxBg <= 0 {
+		maxBg = DefaultMaxBackgroundWorkflowRuns
+	}
+	if maxGlobal > 1 && maxBg >= maxGlobal {
+		maxBg = maxGlobal - 1
+	}
+	bgAvail := maxBg - s.activeBackgroundRuns
+	globalAvail := maxGlobal - s.activeGlobalRuns
+	s.mu.Unlock()
+
+	avail := min(bgAvail, globalAvail)
+	if avail < 0 {
+		return 0
+	}
+	return avail
+}
+
+func (s *RuntimeService) getWorkflowSlotFreedCh() chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.workflowSlotFreedCh == nil {
+		s.workflowSlotFreedCh = make(chan struct{}, 1)
+	}
+	return s.workflowSlotFreedCh
+}
+
+func (s *RuntimeService) getWorkflowSlotWakeupDelay() time.Duration {
+	if s == nil {
+		return defaultWorkflowSlotWakeupDelay
+	}
+	s.mu.Lock()
+	d := s.workflowSlotWakeupDelay
+	s.mu.Unlock()
+	if d <= 0 {
+		return defaultWorkflowSlotWakeupDelay
+	}
+	return d
+}
+
+func (s *RuntimeService) notifyWorkflowSlotFreed() {
+	if s == nil || !s.workflowHasBacklog.Load() {
+		return
+	}
+	ch := s.getWorkflowSlotFreedCh()
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
 }
 
 // TryReserveBackgroundWorkflowSlot atomically checks the dedicated background workflow sub-budget,
@@ -237,6 +306,7 @@ func (s *RuntimeService) TryReserveBackgroundWorkflowSlot(userID string) (func()
 				}
 			}
 			s.mu.Unlock()
+			s.notifyWorkflowSlotFreed()
 		})
 	}
 	return release, nil
@@ -285,6 +355,7 @@ func (s *RuntimeService) TryReserveRunSlot(userID string) (func(), error) {
 				}
 			}
 			s.mu.Unlock()
+			s.notifyWorkflowSlotFreed()
 		})
 	}
 	return release, nil
@@ -499,6 +570,9 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 		}
 		if opts.RequireBYOK {
 			runCtx = ai.WithRequireBYOK(runCtx)
+		}
+		if opts.ForceMock || s.isRunForceMockPersisted(runCtx, runID) {
+			runCtx = ai.WithForceMock(runCtx)
 		}
 
 		s.mu.Lock()
@@ -1080,7 +1154,7 @@ func (s *RuntimeService) GetSessionDetail(ctx context.Context, user *auth.AuthUs
 	_, _ = s.ExpireStaleActionsForUser(ctx, user.ID, user.SchoolID)
 
 	rRows, err := repo.pool.Query(ctx, `
-		SELECT `+runSelectCols+` FROM agent_runs
+		SELECT `+runMetaSelectCols+` FROM agent_runs
 		WHERE session_id = $1 AND user_id = $2 AND school_id = $3
 		ORDER BY created_at DESC, id DESC LIMIT 20`,
 		sessionID, user.ID, user.SchoolID,
@@ -1090,7 +1164,7 @@ func (s *RuntimeService) GetSessionDetail(ctx context.Context, user *auth.AuthUs
 	}
 	var rawRuns []runRow
 	for rRows.Next() {
-		rr, sErr := scanRun(rRows)
+		rr, sErr := scanRunMeta(rRows)
 		if sErr != nil {
 			rRows.Close()
 			return SessionDetailResponse{}, sErr
@@ -1105,32 +1179,37 @@ func (s *RuntimeService) GetSessionDetail(ctx context.Context, user *auth.AuthUs
 	}
 
 	runs := make([]RunItem, 0, len(rawRuns))
-	runIDs := make([]any, 0, len(rawRuns))
 	runIDStrings := make([]string, 0, len(rawRuns))
 	for _, rr := range rawRuns {
 		updated := s.reconcileRunTimeout(ctx, rr)
 		runs = append(runs, mapRunRow(updated))
-		runIDs = append(runIDs, updated.ID)
 		runIDStrings = append(runIDStrings, updated.ID)
-	}
-	if len(runIDStrings) > 0 {
-		fbMeta := repo.loadFallbackMetaByRunIDs(ctx, runIDStrings)
-		for i := range runs {
-			applyFallbackMetaToRun(&runs[i], fbMeta)
-		}
 	}
 
 	steps := make([]RunStepItem, 0)
-	if len(runIDs) > 0 {
-		query := fmt.Sprintf(`SELECT `+stepSelectCols+` FROM agent_run_steps WHERE run_id IN (%s) ORDER BY created_at ASC, seq ASC`, buildInClause(1, len(runIDs)))
-		sRows, sErr := repo.pool.Query(ctx, query, runIDs...)
+	if len(runIDStrings) > 0 {
+		sRows, sErr := repo.pool.Query(ctx, `
+			SELECT `+stepSelectCols+`
+			FROM agent_run_steps
+			WHERE run_id = ANY($1) AND step_type <> 'assistant_delta'
+			ORDER BY run_id ASC, seq ASC`,
+			runIDStrings,
+		)
 		if sErr == nil {
+			rawSteps := make([]stepRow, 0)
 			for sRows.Next() {
 				if st, scErr := scanStep(sRows); scErr == nil {
-					steps = append(steps, mapStepRow(st))
+					rawSteps = append(rawSteps, st)
 				}
 			}
 			sRows.Close()
+			var fbMeta map[string]runFallbackMeta
+			var citationsMap map[string][]CitationItem
+			steps, fbMeta, citationsMap = extractRunStepMetaAndSortSteps(rawSteps)
+			for i := range runs {
+				applyFallbackMetaToRun(&runs[i], fbMeta)
+				applyCitationsToRun(&runs[i], citationsMap)
+			}
 		}
 	}
 
@@ -1665,12 +1744,15 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 		}
 	}
 
-	verifiedStudentID := session.StudentID
-	if verifiedStudentID == nil {
-		verifiedStudentID, err = s.verifyParentChildAccess(ctx, user, in.StudentID)
-		if err != nil {
-			return CreateRunResponse{}, err
-		}
+	verifiedStudentID, err := resolveSessionStudentScopeWith(
+		ctx,
+		user,
+		session.StudentID,
+		in.StudentID,
+		s.verifyParentChildAccess,
+	)
+	if err != nil {
+		return CreateRunResponse{}, err
 	}
 
 	runID := "agrun_" + ai.RandomHex(6)
@@ -1687,13 +1769,43 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 	}
 	timeoutAt := now.Add(time.Duration(timeoutSec) * time.Second)
 
-	historyMessages := make([]ai.Message, 0, 12)
-	if in.AgentContext != nil {
-		authRole, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, in.AgentContext)
+	historyMessages := make([]ai.Message, 0, 16)
+	authRole, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, in.AgentContext)
+	if authPrompt := service.BuildAuthoritativeSystemPrompt(authRole, locale); authPrompt != "" {
+		historyMessages = append(historyMessages, ai.Message{
+			Role:       "system",
+			Content:    authPrompt,
+			SystemKind: ai.SystemKindAuthoritativeGuardrail,
+		})
+	}
+	if s.services != nil && s.services.CustomInstructionsSvc != nil {
+		classIDForInstr := ""
+		if safeAgentCtx != nil {
+			classIDForInstr = safeAgentCtx.ClassID
+		}
+		if instrMsg := s.services.CustomInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, user, authRole, locale, classIDForInstr); instrMsg != "" {
+			historyMessages = append(historyMessages, ai.Message{
+				Role:       "system",
+				Content:    instrMsg,
+				SystemKind: ai.SystemKindCustomInstructions,
+			})
+		}
+	}
+	if authRole == "parent" && verifiedStudentID != nil && strings.TrimSpace(*verifiedStudentID) != "" {
+		if parentPrompt := s.buildParentSingleChildGuardrailPrompt(ctx, user, strings.TrimSpace(*verifiedStudentID), locale, safeAgentCtx); parentPrompt != "" {
+			historyMessages = append(historyMessages, ai.Message{
+				Role:       "system",
+				Content:    parentPrompt,
+				SystemKind: ai.SystemKindAuthoritativeGuardrail,
+			})
+		}
+	}
+	if safeAgentCtx != nil {
 		if ctxContent := service.BuildSanitizedAgentContextMessage(authRole, locale, safeAgentCtx); ctxContent != "" {
 			historyMessages = append(historyMessages, ai.Message{
-				Role:    "system",
-				Content: ctxContent,
+				Role:       "system",
+				Content:    ctxContent,
+				SystemKind: ai.SystemKindWorkspaceContext,
 			})
 		}
 	}
@@ -1744,10 +1856,14 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 
 	_, _ = repo.pool.Exec(ctx, `UPDATE agent_sessions SET last_run_id = $1, updated_at = $2 WHERE id = $3`, runID, now, session.ID)
 
-	step, err := repo.appendStep(ctx, runID, "status_change", "任务已入队", map[string]any{
+	queuedPayload := map[string]any{
 		"status":    "queued",
 		"sessionId": session.ID,
-	})
+	}
+	if ai.IsForceMock(ctx) {
+		queuedPayload["force_mock"] = true
+	}
+	step, err := repo.appendStep(ctx, runID, "status_change", "任务已入队", queuedPayload)
 	if err != nil {
 		return CreateRunResponse{}, err
 	}
@@ -1983,12 +2099,16 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		AgentRunID: runID,
 		SessionID:  initialRow.SessionID,
 		Locale:     locale,
+		IsDemo:     user.IsDemo,
 	})
 
 	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, opts.AgentContext)
 	pii := s.getOrInitRunPIISanitizer(runID, user, safeAgentCtx, collectedCards)
 	outboundMessages := pii.MaskMessages(workingMessages)
 	outboundAgentCtx := maskAgentContextForLLM(pii, safeAgentCtx)
+
+	var collectedCitationsMu sync.Mutex
+	collectedCitations := make([]CitationItem, 0)
 
 	var studentStreamGuard *service.StudentStreamGuard
 	var nonStudentPIIRestorer *service.PIIStreamRestorer
@@ -2010,13 +2130,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	if user.Role == "student" {
 		// 仅在服务端内存中加载关联作业与错题的参考答案用于护栏事后比对，严禁写入提示词或日志。
 		refAnswers := service.LoadAgentContextReferenceAnswers(ctx, repo.pool, user.ID, safeAgentCtx)
-		studentSocraticOpts = service.SocraticGuardOptions{
-			Ctx:              ctx,
-			Role:             user.Role,
-			Locale:           locale,
-			UserID:           user.ID,
-			ReferenceAnswers: refAnswers,
-		}
+		studentSocraticOpts = s.buildStudentSocraticGuardOptions(ctx, user, locale, refAnswers)
 		studentStreamGuard = service.NewStudentStreamGuard(studentSocraticOpts, pii, func(safeChunk string) {
 			emitGuardedDelta(safeChunk, deltaWriter.Provider())
 		})
@@ -2319,11 +2433,29 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		// 再对入模摘要执行统一假名化；授权前端展示的 collectedCards 与 result_card 保持真实姓名。
 		maskedToolOutput := maskToolExecutionSummary(pii, toolRes)
 
+		toolCitations := dedupeAndCapCitations(DefaultMaxRunCitations, toolRes.Citations)
+		if len(toolCitations) > 0 {
+			collectedCitationsMu.Lock()
+			collectedCitations = append(collectedCitations, toolCitations...)
+			collectedCitationsMu.Unlock()
+		}
+
 		collectedCards = append(collectedCards, cardToMap(toolRes.Card))
 		workingMessages = append(workingMessages,
 			ai.Message{Role: "assistant", Content: "", ToolCalls: []ai.ToolCall{tc}},
 			ai.Message{Role: "tool", ToolCallID: tc.ID, ToolName: tc.Name, Content: maskedToolOutput},
 		)
+
+		toolResultPayload := map[string]any{
+			"toolCallId": tc.ID,
+			"toolName":   tc.Name,
+			"ok":         toolRes.OK,
+			"summary":    toolRes.Card.Summary,
+			"auditId":    toolRes.Audit.AuditID,
+		}
+		if len(toolCitations) > 0 {
+			toolResultPayload["citations"] = toolCitations
+		}
 
 		// Batch audit log, tool_result step, result_card step, and heartbeat update into a single transaction.
 		// Full messages_json & result_cards_json are persisted on awaiting_confirmation or terminal completion,
@@ -2332,13 +2464,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			{
 				StepType: "tool_result",
 				Title:    toolRes.Card.Title,
-				Payload: map[string]any{
-					"toolCallId": tc.ID,
-					"toolName":   tc.Name,
-					"ok":         toolRes.OK,
-					"summary":    toolRes.Card.Summary,
-					"auditId":    toolRes.Audit.AuditID,
-				},
+				Payload:  toolResultPayload,
 			},
 			{
 				StepType: "result_card",
@@ -2420,13 +2546,17 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	closeDeltaWriter()
 
 	if chatErr != nil {
+		if observedClientTTFT := clientTTFTMs.Load(); observedClientTTFT > 0 {
+			chatResp.Usage.ClientTTFTMs = observedClientTTFT
+			chatResp.Usage.TTFTMs = observedClientTTFT
+		}
+		if chatResp.Usage.UpstreamTTFTMs <= 0 && chatResp.Usage.TTFTMs > 0 {
+			chatResp.Usage.UpstreamTTFTMs = chatResp.Usage.TTFTMs
+		}
 		runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
 		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer bgCancel()
-		_, _ = repo.pool.Exec(bgCtx,
-			`UPDATE agent_runs SET latency_ms = latency_ms + $1 WHERE id = $2`,
-			runLatencyMs, runID,
-		)
+		_ = persistRunUsageMetrics(bgCtx, repo.pool, runID, chatResp.Usage, runLatencyMs)
 		if isRunCancelled() {
 			latest, _ := repo.getRunByID(bgCtx, runID)
 			if latest != nil {
@@ -2456,23 +2586,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
 		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer bgCancel()
-		_, _ = repo.pool.Exec(bgCtx, `
-			UPDATE agent_runs
-			SET prompt_tokens = prompt_tokens + $1,
-			    completion_tokens = completion_tokens + $2,
-			    total_tokens = total_tokens + $3,
-			    ttft_ms = CASE WHEN ttft_ms = 0 AND $4 > 0 THEN $4 ELSE ttft_ms END,
-			    latency_ms = latency_ms + $5,
-			    llm_calls_count = llm_calls_count + $6
-			WHERE id = $7`,
-			chatResp.Usage.PromptTokens,
-			chatResp.Usage.CompletionTokens,
-			chatResp.Usage.TotalTokens,
-			chatResp.Usage.TTFTMs,
-			runLatencyMs,
-			max(chatResp.Usage.LLMCallsCount, 1),
-			runID,
-		)
+		_ = persistRunUsageMetrics(bgCtx, repo.pool, runID, chatResp.Usage, runLatencyMs)
 		if cancelledDuringLoop.Load() {
 			s.cleanupEphemeralOpts(runID)
 		}
@@ -2515,6 +2629,10 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		notifBody = "您的后台 AI 助手任务已完成，点击查看结果。"
 	}
 
+	collectedCitationsMu.Lock()
+	finalCitations := dedupeAndCapCitations(DefaultMaxRunCitations, collectedCitations)
+	collectedCitationsMu.Unlock()
+
 	committed, commitErr := s.commitCompletedRun(
 		ctx,
 		repo,
@@ -2530,8 +2648,10 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		notifBody,
 		runStartedAt,
 		completedNow,
+		finalCitations...,
 	)
 	if commitErr != nil {
+		s.handleCommitCompletedRunFailure(ctx, runID, user, initialRow.StudentID, commitErr)
 		return RunItem{}, commitErr
 	}
 	if committed {
@@ -2558,7 +2678,27 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	item := mapRunRow(*finalRow)
 	item.UsedFallback = chatResp.UsedFallback
 	item.FallbackReason = strings.TrimSpace(chatResp.FallbackReason)
+	persistedCitations := repo.loadCitationsByRunIDs(readCtx, []string{runID})
+	item.Citations = dedupeAndCapCitations(DefaultMaxRunCitations, persistedCitations[runID], finalCitations)
 	return item, nil
+}
+
+func (s *RuntimeService) handleCommitCompletedRunFailure(
+	ctx context.Context,
+	runID string,
+	user *auth.AuthUser,
+	studentID *string,
+	commitErr error,
+) {
+	failCtx, failCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer failCancel()
+	slog.WarnContext(ctx, "agent_run_commit_completed_failed",
+		slog.String("run_id", runID),
+		slog.String("error", commitErr.Error()),
+	)
+	_ = s.markRunTerminalError(failCtx, runID, user, studentID, "failed", "RUN_COMMIT_FAILED", fmt.Sprintf("任务结果提交失败：%v", commitErr))
+	s.cleanupEphemeralOpts(runID)
+	s.notifyRun(runID)
 }
 
 func (s *RuntimeService) commitCompletedRun(
@@ -2576,6 +2716,7 @@ func (s *RuntimeService) commitCompletedRun(
 	notifBody string,
 	runStartedAt time.Time,
 	completedNow time.Time,
+	citations ...CitationItem,
 ) (bool, error) {
 	commitCtx, commitCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer commitCancel()
@@ -2612,6 +2753,9 @@ func (s *RuntimeService) commitCompletedRun(
 			}
 			if strings.TrimSpace(chatResp.FallbackReason) != "" {
 				assistantPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
+			}
+			if normalizedCits := dedupeAndCapCitations(DefaultMaxRunCitations, citations); len(normalizedCits) > 0 {
+				assistantPayload["citations"] = normalizedCits
 			}
 			if _, err := repo.appendStepTx(commitCtx, tx, runID, &curSeq, "assistant_message", "生成最终回复", assistantPayload, completedNow); err != nil {
 				return err
@@ -2975,6 +3119,8 @@ func (s *RuntimeService) getRunDetailInternal(ctx context.Context, user *auth.Au
 	runItem := mapRunRow(reconciledRun)
 	fbMeta := repo.loadFallbackMetaByRunIDs(ctx, []string{runItem.ID})
 	applyFallbackMetaToRun(&runItem, fbMeta)
+	citationsMap := repo.loadCitationsByRunIDs(ctx, []string{runItem.ID})
+	applyCitationsToRun(&runItem, citationsMap)
 	lastSeq := max(afterSeq, runItem.LastSeq)
 	if len(steps) > 0 {
 		lastSeq = steps[len(steps)-1].Seq
@@ -3030,13 +3176,13 @@ func (s *RuntimeService) ListRuns(
 
 	// Reconcile any stale active runs in this user/scope first so runningCount & statuses are accurate
 	activeSQL := fmt.Sprintf(`
-		SELECT `+runSelectCols+` FROM agent_runs r
+		SELECT `+runMetaSelectColsR+` FROM agent_runs r
 		WHERE %s AND r.status IN ('queued', 'running')
 		ORDER BY r.updated_at DESC LIMIT 50`, strings.Join(baseConds, " AND "))
 	if aRows, aErr := repo.pool.Query(ctx, activeSQL, baseArgs...); aErr == nil {
 		var activeRaw []runRow
 		for aRows.Next() {
-			if rr, scErr := scanRun(aRows); scErr == nil {
+			if rr, scErr := scanRunMeta(aRows); scErr == nil {
 				activeRaw = append(activeRaw, rr)
 			}
 		}
@@ -3066,11 +3212,7 @@ func (s *RuntimeService) ListRuns(
 
 	args = append(args, limit)
 	query := fmt.Sprintf(`
-		SELECT r.id, r.session_id, r.school_id, r.user_id, r.role, r.student_id, r.status,
-		       r.provider, r.model, r.locale, r.input_message, r.attachments_json, r.messages_json, r.final_output,
-		       r.result_cards_json, r.error_code, r.error_message, r.last_seq,
-		       r.prompt_tokens, r.completion_tokens, r.total_tokens, r.ttft_ms, r.latency_ms, r.llm_calls_count,
-		       r.heartbeat_at, r.timeout_at, r.started_at, r.completed_at, r.created_at, r.updated_at,
+		SELECT `+runMetaSelectColsR+`,
 		       COALESCE(s.title, '') AS session_title
 		FROM agent_runs r
 		LEFT JOIN agent_sessions s ON s.id = r.session_id
@@ -3087,17 +3229,8 @@ func (s *RuntimeService) ListRuns(
 	runs := make([]RunItem, 0)
 	runIDs := make([]string, 0)
 	for rows.Next() {
-		var rr runRow
-		var sessTitle string
-		if sErr := rows.Scan(
-			&rr.ID, &rr.SessionID, &rr.SchoolID, &rr.UserID, &rr.Role, &rr.StudentID,
-			&rr.Status, &rr.Provider, &rr.Model, &rr.Locale, &rr.InputMessage, &rr.AttachmentsJSON, &rr.MessagesJSON,
-			&rr.FinalOutput, &rr.ResultCardsJSON, &rr.ErrorCode, &rr.ErrorMessage,
-			&rr.LastSeq, &rr.PromptTokens, &rr.CompletionTokens, &rr.TotalTokens,
-			&rr.TTFTMs, &rr.LatencyMs, &rr.LLMCallsCount,
-			&rr.HeartbeatAt, &rr.TimeoutAt, &rr.StartedAt, &rr.CompletedAt,
-			&rr.CreatedAt, &rr.UpdatedAt, &sessTitle,
-		); sErr != nil {
+		rr, sessTitle, sErr := scanRunMetaWithSessionTitle(rows)
+		if sErr != nil {
 			return ListRunsResponse{}, sErr
 		}
 		item := mapRunRow(rr)
@@ -3111,8 +3244,10 @@ func (s *RuntimeService) ListRuns(
 
 	if len(runIDs) > 0 {
 		fbMeta := repo.loadFallbackMetaByRunIDs(ctx, runIDs)
+		citationsMap := repo.loadCitationsByRunIDs(ctx, runIDs)
 		for i := range runs {
 			applyFallbackMetaToRun(&runs[i], fbMeta)
+			applyCitationsToRun(&runs[i], citationsMap)
 		}
 	}
 
@@ -3156,7 +3291,12 @@ func (s *RuntimeService) RetryRun(ctx context.Context, user *auth.AuthUser, runI
 	// Preserve original multimodal image attachment context when retrying a failed/timed_out/cancelled run.
 	retryAttachments := extractRetryAttachments(reconciled)
 
-	return s.CreateRun(ctx, user, CreateRunRequest{
+	createCtx := ctx
+	if !ai.IsForceMock(createCtx) && s.isRunForceMockPersisted(createCtx, runID) {
+		createCtx = ai.WithForceMock(createCtx)
+	}
+
+	return s.CreateRun(createCtx, user, CreateRunRequest{
 		SessionID:     reconciled.SessionID,
 		StudentID:     reconciled.StudentID,
 		Message:       reconciled.InputMessage,
@@ -3216,12 +3356,13 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 	committed, err := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
 		var curStatus string
 		var curSeq int
+		var curFinalOutput string
 		var curCardsJSON string
 		if err := tx.QueryRow(ctx, `
-			SELECT status, last_seq, result_cards_json FROM agent_runs
+			SELECT status, last_seq, final_output, result_cards_json FROM agent_runs
 			WHERE id = $1 AND user_id = $2 AND school_id = $3 FOR UPDATE`,
 			runID, user.ID, user.SchoolID,
-		).Scan(&curStatus, &curSeq, &curCardsJSON); err != nil {
+		).Scan(&curStatus, &curSeq, &curFinalOutput, &curCardsJSON); err != nil {
 			return err
 		}
 
@@ -3262,15 +3403,21 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 			}
 		}
 
+		collectedDelta := ""
+		if strings.TrimSpace(curFinalOutput) == "" {
+			collectedDelta = collectAssistantDeltaFromStepsTx(ctx, tx, runID)
+		}
+		nextFinalOutput, _ := resolvePartialFinalOutput(curFinalOutput, collectedDelta)
+
 		if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已取消", map[string]any{"status": "cancelled"}, now); err != nil {
 			return err
 		}
 		mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, runID, curCardsJSON)
 		_, err = tx.Exec(ctx, `
 			UPDATE agent_runs
-			SET status = 'cancelled', result_cards_json = $1, last_seq = $2, completed_at = $3, updated_at = $3
-			WHERE id = $4 AND user_id = $5 AND school_id = $6`,
-			mergedCardsJSON, curSeq, now, runID, user.ID, user.SchoolID,
+			SET status = 'cancelled', final_output = $1, result_cards_json = $2, last_seq = $3, completed_at = $4, updated_at = $4
+			WHERE id = $5 AND user_id = $6 AND school_id = $7`,
+			nextFinalOutput, mergedCardsJSON, curSeq, now, runID, user.ID, user.SchoolID,
 		)
 		return err
 	})
@@ -3279,8 +3426,11 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 	}
 	if !committed {
 		latest, qErr := repo.getRunByID(ctx, runID)
-		if qErr != nil || latest == nil {
+		if qErr != nil {
 			return RunItem{}, qErr
+		}
+		if latest == nil {
+			return RunItem{}, apierror.NotFound("RUN_NOT_FOUND", "对应的智能体运行记录不存在。")
 		}
 		return mapRunRow(*latest), nil
 	}
@@ -3297,8 +3447,11 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 	s.notifyRun(runID)
 
 	updated, err := repo.getRunByID(ctx, runID)
-	if err != nil || updated == nil {
+	if err != nil {
 		return RunItem{}, err
+	}
+	if updated == nil {
+		return RunItem{}, apierror.NotFound("RUN_NOT_FOUND", "对应的智能体运行记录不存在。")
 	}
 	return mapRunRow(*updated), nil
 }
@@ -3387,7 +3540,10 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 	actionRow := s.expireSinglePendingActionIfNeeded(ctx, *rowPtr)
 
 	if actionRow.Status == "executed" {
-		runRow, _ := repo.getRunByID(ctx, actionRow.RunID)
+		runRow, err := readBackRunStrict(ctx, repo.getRunByID, actionRow.RunID)
+		if err != nil {
+			return ConfirmActionOutcome{}, err
+		}
 		var res map[string]any
 		if actionRow.ResultJSON != nil {
 			res = safeJSONUnmarshal(*actionRow.ResultJSON, map[string]any{})
@@ -3464,13 +3620,17 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		return ConfirmActionOutcome{}, apierror.Conflict(code, msg)
 	}
 
+	safeAgentCtx := s.restoreSanitizedAgentContext(ctx, user, actionRow.RunID)
+	reqID := observability.RequestIDFromContext(ctx)
+
 	execCtx := &ToolExecutionContext{
 		User:         user,
 		Services:     s.services,
 		Confirmed:    true,
 		Locale:       user.PreferredLocale,
-		RequestID:    observability.RequestIDFromContext(ctx),
+		RequestID:    reqID,
 		MaxListItems: DefaultMaxListItems,
+		AgentContext: safeAgentCtx,
 	}
 	if toolDef.Guard != nil {
 		if gErr := toolDef.Guard(ctx, schemaCheck.Value, execCtx); gErr != nil {
@@ -3511,10 +3671,16 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 	}
 
 	if lockTag.RowsAffected() == 0 {
-		latestPtr, _ := repo.getActionByID(ctx, actionID)
+		latestPtr, err := readBackActionStrict(ctx, repo.getActionByID, actionID)
+		if err != nil {
+			return ConfirmActionOutcome{}, err
+		}
 		latest := s.expireSinglePendingActionIfNeeded(ctx, *latestPtr)
 		if latest.Status == "executed" {
-			runRow, _ := repo.getRunByID(ctx, latest.RunID)
+			runRow, err := readBackRunStrict(ctx, repo.getRunByID, latest.RunID)
+			if err != nil {
+				return ConfirmActionOutcome{}, err
+			}
 			var res map[string]any
 			if latest.ResultJSON != nil {
 				res = safeJSONUnmarshal(*latest.ResultJSON, map[string]any{})
@@ -3540,6 +3706,8 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		Confirmed:         true,
 		ConfirmationToken: actionRow.IdempotencyKey,
 		Locale:            user.PreferredLocale,
+		RequestID:         reqID,
+		AgentContext:      safeAgentCtx,
 	})
 	finishedNow := time.Now().UTC()
 	cardBytes, _ := json.Marshal(execRes.Card)
@@ -3550,7 +3718,7 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 			errCode = "TOOL_EXECUTION_FAILED"
 		}
 		errMsg := execRes.Card.Summary
-		_, _ = runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+		if _, txErr := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
 			var curSeq int
 			if err := tx.QueryRow(ctx, `SELECT last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, actionRow.RunID).Scan(&curSeq); err != nil {
 				return err
@@ -3581,7 +3749,22 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 				errCode, errMsg, curSeq, finishedNow, actionRow.RunID,
 			)
 			return err
-		})
+		}); txErr != nil {
+			slog.WarnContext(ctx, "agent_confirm_action_failure_tx_error",
+				slog.String("action_id", actionID),
+				slog.String("run_id", actionRow.RunID),
+				slog.String("tool_name", toolDef.Name),
+				slog.String("error_code", errCode),
+				slog.String("tx_error", txErr.Error()),
+			)
+			s.cleanupEphemeralOpts(actionRow.RunID)
+			s.notifyRun(actionRow.RunID)
+			return ConfirmActionOutcome{}, apierror.New(
+				http.StatusInternalServerError,
+				"ACTION_STATE_PERSIST_FAILED",
+				fmt.Sprintf("操作「%s」执行失败且状态落库异常：%v", toolDef.Name, txErr),
+			)
+		}
 		s.cleanupEphemeralOpts(actionRow.RunID)
 		s.notifyRun(actionRow.RunID)
 		statusCode := http.StatusUnprocessableEntity
@@ -3593,7 +3776,7 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 
 	// Success: merge action update, audit log, steps, and run state transition into a single transaction.
 	isDeterministicCardRun := false
-	_, _ = runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+	if _, txErr := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
 		var curSeq int
 		var messagesJSON, resultCardsJSON string
 		var runProvider, runModel *string
@@ -3625,12 +3808,16 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		}, finishedNow); err != nil {
 			return err
 		}
-		if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "tool_result", execRes.Card.Title, map[string]any{
+		confirmToolPayload := map[string]any{
 			"toolCallId": actionRow.ToolCallID,
 			"toolName":   toolDef.Name,
 			"ok":         true,
 			"summary":    execRes.Card.Summary,
-		}, finishedNow); err != nil {
+		}
+		if cits := dedupeAndCapCitations(DefaultMaxRunCitations, execRes.Citations); len(cits) > 0 {
+			confirmToolPayload["citations"] = cits
+		}
+		if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "tool_result", execRes.Card.Title, confirmToolPayload, finishedNow); err != nil {
 			return err
 		}
 		if _, err := repo.appendStepTx(ctx, tx, actionRow.RunID, &curSeq, "result_card", execRes.Card.Title, map[string]any{
@@ -3641,13 +3828,7 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 
 		msgs := safeJSONUnmarshal(messagesJSON, []ai.Message{})
 		cards := safeJSONUnmarshal(resultCardsJSON, []map[string]any{})
-		var savedAgentCtx *ai.AgentContextPayload
-		s.mu.Lock()
-		if savedOpts, ok := s.ephemeralOpts[actionRow.RunID]; ok {
-			savedAgentCtx = savedOpts.AgentContext
-		}
-		s.mu.Unlock()
-		pii := s.getOrInitRunPIISanitizer(actionRow.RunID, user, savedAgentCtx, cards)
+		pii := s.getOrInitRunPIISanitizer(actionRow.RunID, user, safeAgentCtx, cards)
 		maskedToolSummary := maskToolExecutionSummary(pii, execRes)
 
 		tcID := actionRow.ToolCallID
@@ -3698,14 +3879,34 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 			string(msgsBytes), string(cardsBytes), curSeq, finishedNow, actionRow.RunID,
 		)
 		return err
-	})
+	}); txErr != nil {
+		slog.WarnContext(ctx, "agent_confirm_action_commit_failed_after_write",
+			slog.String("action_id", actionID),
+			slog.String("run_id", actionRow.RunID),
+			slog.String("tool_name", toolDef.Name),
+			slog.String("request_id", reqID),
+			slog.String("tx_error", txErr.Error()),
+		)
+		s.notifyRun(actionRow.RunID)
+		return ConfirmActionOutcome{}, apierror.New(
+			http.StatusInternalServerError,
+			"ACTION_COMMIT_FAILED_AFTER_EXECUTION",
+			fmt.Sprintf("操作「%s」已执行生效，但状态落库失败，请刷新页面核对结果后勿重复提交。", toolDef.Name),
+		)
+	}
 	if isDeterministicCardRun {
 		s.cleanupEphemeralOpts(actionRow.RunID)
 	}
 	s.notifyRun(actionRow.RunID)
 
-	updAction, _ := repo.getActionByID(ctx, actionID)
-	updRun, _ := repo.getRunByID(ctx, actionRow.RunID)
+	updAction, err := readBackActionStrict(ctx, repo.getActionByID, actionID)
+	if err != nil {
+		return ConfirmActionOutcome{}, err
+	}
+	updRun, err := readBackRunStrict(ctx, repo.getRunByID, actionRow.RunID)
+	if err != nil {
+		return ConfirmActionOutcome{}, err
+	}
 	return ConfirmActionOutcome{
 		IdempotentReplay: false,
 		Action:           mapPendingActionRow(*updAction),
@@ -3730,7 +3931,10 @@ func (s *RuntimeService) CancelAction(ctx context.Context, user *auth.AuthUser, 
 		return CancelActionOutcome{}, apierror.New(http.StatusGone, "ACTION_EXPIRED", "该待确认操作已超过有效期限。")
 	}
 	if actionRow.Status == "rejected" {
-		runRow, _ := repo.getRunByID(ctx, actionRow.RunID)
+		runRow, err := readBackRunStrict(ctx, repo.getRunByID, actionRow.RunID)
+		if err != nil {
+			return CancelActionOutcome{}, err
+		}
 		return CancelActionOutcome{
 			IdempotentReplay: true,
 			Action:           mapPendingActionRow(actionRow),
@@ -3806,13 +4010,60 @@ func (s *RuntimeService) CancelAction(ctx context.Context, user *auth.AuthUser, 
 	s.cleanupEphemeralOpts(actionRow.RunID)
 	s.notifyRun(actionRow.RunID)
 
-	updAction, _ := repo.getActionByID(ctx, actionID)
-	updRun, _ := repo.getRunByID(ctx, actionRow.RunID)
+	updAction, err := readBackActionStrict(ctx, repo.getActionByID, actionID)
+	if err != nil {
+		return CancelActionOutcome{}, err
+	}
+	updRun, err := readBackRunStrict(ctx, repo.getRunByID, actionRow.RunID)
+	if err != nil {
+		return CancelActionOutcome{}, err
+	}
 	return CancelActionOutcome{
 		IdempotentReplay: false,
 		Action:           mapPendingActionRow(*updAction),
 		Run:              mapRunRow(*updRun),
 	}, nil
+}
+
+func (s *RuntimeService) restoreSanitizedAgentContext(ctx context.Context, user *auth.AuthUser, runID string) *ai.AgentContextPayload {
+	var savedAgentCtx *ai.AgentContextPayload
+	s.mu.Lock()
+	if savedOpts, ok := s.ephemeralOpts[runID]; ok {
+		savedAgentCtx = savedOpts.AgentContext
+	}
+	s.mu.Unlock()
+	_, safeAgentCtx := s.prepareSanitizedAgentContext(ctx, user, savedAgentCtx)
+	return safeAgentCtx
+}
+
+func readBackActionStrict(
+	ctx context.Context,
+	getter func(context.Context, string) (*pendingActionRow, error),
+	actionID string,
+) (*pendingActionRow, error) {
+	row, err := getter(ctx, actionID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, apierror.NotFound("ACTION_NOT_FOUND", "对应的待确认操作记录不存在。")
+	}
+	return row, nil
+}
+
+func readBackRunStrict(
+	ctx context.Context,
+	getter func(context.Context, string) (*runRow, error),
+	runID string,
+) (*runRow, error) {
+	row, err := getter(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, apierror.NotFound("RUN_NOT_FOUND", "对应的智能体运行记录不存在。")
+	}
+	return row, nil
 }
 
 func (s *RuntimeService) ListAuditLogs(ctx context.Context, user *auth.AuthUser, runID, pendingActionID string, limit int) ([]AuditLogItem, error) {
@@ -3885,6 +4136,41 @@ func (s *RuntimeService) ensureParentPendingActionStudentContext(
 	)
 }
 
+// resolveSessionStudentScopeWith 校验并解析 CreateRun 复用会话时的学生作用域：
+// 当会话已绑定学生且请求携带不同的非空 studentId 时，直接返回 HTTP 409 作用域冲突错误；
+// 当家长角色复用已绑定学生的会话时，重新核验亲子绑定关系仍然有效。
+func resolveSessionStudentScopeWith(
+	ctx context.Context,
+	user *auth.AuthUser,
+	sessionStudentID *string,
+	requestedStudentID *string,
+	verifyAccess func(context.Context, *auth.AuthUser, *string) (*string, error),
+) (*string, error) {
+	boundSID := ""
+	if sessionStudentID != nil {
+		boundSID = strings.TrimSpace(*sessionStudentID)
+	}
+	reqSID := ""
+	if requestedStudentID != nil {
+		reqSID = strings.TrimSpace(*requestedStudentID)
+	}
+
+	if boundSID != "" {
+		if reqSID != "" && reqSID != boundSID {
+			return nil, apierror.Conflict(
+				"SESSION_STUDENT_SCOPE_CONFLICT",
+				"当前助教会话已绑定其他学生，请开启新会话后再向当前学生发起提问。",
+			)
+		}
+		if user != nil && user.Role == "parent" {
+			return verifyAccess(ctx, user, &boundSID)
+		}
+		return &boundSID, nil
+	}
+
+	return verifyAccess(ctx, user, requestedStudentID)
+}
+
 func ensureParentPendingActionStudentContextWith(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -3895,29 +4181,35 @@ func ensureParentPendingActionStudentContextWith(
 	checkLinked func(context.Context, *ToolExecutionContext, string) error,
 ) (map[string]any, error) {
 	cloned := make(map[string]any, len(params)+1)
-	for k, v := range params {
-		cloned[k] = v
-	}
+	maps.Copy(cloned, params)
 	if user == nil || user.Role != "parent" {
 		return cloned, nil
 	}
+	boundSessionSID := ""
+	if sessionStudentID != nil {
+		boundSessionSID = strings.TrimSpace(*sessionStudentID)
+	}
 	sid := strArg(cloned, "studentId")
-	if sid == "" && sessionStudentID != nil {
-		if trimmed := strings.TrimSpace(*sessionStudentID); trimmed != "" {
-			sid = trimmed
-			canStoreStudentID := toolDef == nil ||
-				len(toolDef.InputSchema.Properties) == 0 ||
-				toolDef.InputSchema.Properties["studentId"] != nil ||
-				toolDef.InputSchema.AdditionalProperties == nil ||
-				*toolDef.InputSchema.AdditionalProperties
-			if canStoreStudentID {
-				cloned["studentId"] = sid
-			}
+	if sid == "" && boundSessionSID != "" {
+		sid = boundSessionSID
+		canStoreStudentID := toolDef == nil ||
+			len(toolDef.InputSchema.Properties) == 0 ||
+			toolDef.InputSchema.Properties["studentId"] != nil ||
+			toolDef.InputSchema.AdditionalProperties == nil ||
+			*toolDef.InputSchema.AdditionalProperties
+		if canStoreStudentID {
+			cloned["studentId"] = sid
 		}
 	}
 	if sid != "" {
 		if err := checkLinked(ctx, execCtx, sid); err != nil {
 			return nil, err
+		}
+		if boundSessionSID != "" && sid != boundSessionSID {
+			return nil, apierror.Conflict(
+				"SESSION_STUDENT_SCOPE_CONFLICT",
+				"待确认操作指定的学生与当前会话绑定的学生不一致，已拒绝跨子女操作。",
+			)
 		}
 	}
 	return cloned, nil
@@ -4253,14 +4545,19 @@ func (s *RuntimeService) InvokeCardTool(
 		}
 		steps = append(steps, callStep)
 
-		resStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_result", toolRes.Card.Title, map[string]any{
+		invokeToolPayload := map[string]any{
 			"source":     "card_action",
 			"toolCallId": toolCallID,
 			"toolName":   toolDef.Name,
 			"ok":         toolRes.OK,
 			"summary":    toolRes.Card.Summary,
 			"auditId":    toolRes.Audit.AuditID,
-		}, finishedNow)
+		}
+		invokeCitations := dedupeAndCapCitations(DefaultMaxRunCitations, toolRes.Citations)
+		if len(invokeCitations) > 0 {
+			invokeToolPayload["citations"] = invokeCitations
+		}
+		resStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_result", toolRes.Card.Title, invokeToolPayload, finishedNow)
 		if err != nil {
 			return err
 		}
@@ -4295,6 +4592,7 @@ func (s *RuntimeService) InvokeCardTool(
 	var runItem RunItem
 	if rRow != nil {
 		runItem = mapRunRow(*rRow)
+		runItem.Citations = dedupeAndCapCitations(DefaultMaxRunCitations, toolRes.Citations)
 	}
 	cardCopy := toolRes.Card
 	return InvokeCardToolResponse{
@@ -4306,4 +4604,100 @@ func (s *RuntimeService) InvokeCardTool(
 		ErrorCode:    respErrCode,
 		ErrorMessage: respErrMsg,
 	}, nil
+}
+
+// buildStudentSocraticGuardOptions 构造学生流式/非流式护栏选项，补齐租户上下文与审计落库回调。
+// 注意：ai_guardrail_events.session_id 外键引用 student_tutor_sessions(id)，
+// 因此严禁将 agent_sessions 的会话 ID 填入 SessionID，必须保持为空以防外键冲突。
+func (s *RuntimeService) buildStudentSocraticGuardOptions(
+	ctx context.Context,
+	user *auth.AuthUser,
+	locale string,
+	refAnswers []string,
+) service.SocraticGuardOptions {
+	opts := service.SocraticGuardOptions{
+		Ctx:              ctx,
+		Locale:           locale,
+		ReferenceAnswers: refAnswers,
+	}
+	if user != nil {
+		opts.Role = user.Role
+		opts.UserID = user.ID
+		opts.SchoolID = user.SchoolID
+	}
+	if s != nil && s.services != nil && s.services.AISvc != nil {
+		opts.OnGuardrailEvent = s.services.AISvc.RecordGuardrailEvent
+	}
+	return opts
+}
+
+// isRunForceMockPersisted 检查指定运行是否在初始入队步骤元数据中持久化了 force_mock 隔离标记，
+// 用于跨步确认续跑（confirmAction）与重试（retryRun）时兜底恢复强制 Mock 上下文。
+func (s *RuntimeService) isRunForceMockPersisted(ctx context.Context, runID string) bool {
+	if s == nil || s.repo == nil || s.repo.pool == nil || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var payloadJSON string
+	err := s.repo.pool.QueryRow(qCtx, `
+		SELECT payload_json
+		FROM agent_run_steps
+		WHERE run_id = $1 AND step_type = 'status_change'
+		ORDER BY seq ASC
+		LIMIT 1`,
+		runID,
+	).Scan(&payloadJSON)
+	if err != nil || strings.TrimSpace(payloadJSON) == "" {
+		return false
+	}
+	var payload map[string]any
+	if uErr := json.Unmarshal([]byte(payloadJSON), &payload); uErr != nil {
+		return false
+	}
+	if v, ok := payload["force_mock"].(bool); ok && v {
+		return true
+	}
+	if v, ok := payload["forceMock"].(bool); ok && v {
+		return true
+	}
+	return false
+}
+
+// buildParentSingleChildGuardrailPrompt 为已绑定单名受权子女的家长 Agent 会话按需构造单子女伴学护栏。
+// 当依赖不可用或查询失败时安全降级返回空串，保留基础权威家长护栏。
+func (s *RuntimeService) buildParentSingleChildGuardrailPrompt(
+	ctx context.Context,
+	user *auth.AuthUser,
+	verifiedStudentID string,
+	locale string,
+	safeAgentCtx *ai.AgentContextPayload,
+) string {
+	if s == nil || user == nil || strings.TrimSpace(verifiedStudentID) == "" {
+		return ""
+	}
+	var aiRepo *repository.AIRepository
+	if s.services != nil && s.services.AIRepo != nil {
+		aiRepo = s.services.AIRepo
+	} else if s.repo != nil && s.repo.pool != nil {
+		aiRepo = repository.NewAIRepository(s.repo.pool)
+	}
+	if aiRepo == nil {
+		return ""
+	}
+	childSummary, err := aiRepo.GetChildAIContextSummary(ctx, user, strings.TrimSpace(verifiedStudentID))
+	if err != nil {
+		slog.WarnContext(ctx, "agent_parent_child_summary_lookup_failed",
+			slog.String("user_id", user.ID),
+			slog.String("student_id", verifiedStudentID),
+			slog.String("error", err.Error()),
+		)
+		return ""
+	}
+	var parentCtx *ai.ParentChatContext
+	if safeAgentCtx != nil {
+		parentCtx = safeAgentCtx.ParentContext
+	}
+	return ai.BuildParentAdvisorSystemPrompt(locale, childSummary, parentCtx)
 }

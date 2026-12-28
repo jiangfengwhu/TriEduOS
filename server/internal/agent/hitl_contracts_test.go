@@ -53,6 +53,10 @@ func TestContract_AllWriteAndHighRiskToolsHaveBuildConfirmationPreview(t *testin
 			"studentUserIds":        []any{"stu_1"},
 			"weights":               map[string]any{"homework": 40, "quiz": 30, "exam": 30},
 			"missingCategoryPolicy": "normalize",
+			"release":               true,
+			"excused":               true,
+			"entityType":            "assignment",
+			"id":                    "asg_1",
 		}, &ToolExecutionContext{})
 		if err != nil {
 			t.Errorf("tool %q BuildConfirmationPreview returned error: %v", tool.Name, err)
@@ -209,10 +213,14 @@ func TestContract_AllConfirmableWriteToolsDeclareRefreshDomains(t *testing.T) {
 		"records":               []any{map[string]any{"studentId": "stu_1", "status": "present"}},
 		"weights":               map[string]any{"homework": 50, "exam": 50},
 		"missingCategoryPolicy": "normalize",
+		"release":               true,
+		"excused":               true,
+		"entityType":            "assignment",
+		"id":                    "asg_1",
 	}
 
-	if len(toolEditableFieldWhitelist) != 20 {
-		t.Fatalf("expected 20 tools in toolEditableFieldWhitelist, got %d", len(toolEditableFieldWhitelist))
+	if len(toolEditableFieldWhitelist) != 24 {
+		t.Fatalf("expected 24 tools in toolEditableFieldWhitelist, got %d", len(toolEditableFieldWhitelist))
 	}
 	if len(toolWorkspacePrefillTargets) != 12 {
 		t.Fatalf("expected 12 tools in toolWorkspacePrefillTargets, got %d", len(toolWorkspacePrefillTargets))

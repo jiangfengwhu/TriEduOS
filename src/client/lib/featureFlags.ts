@@ -402,51 +402,6 @@ export function resetFeatureFlagOverrides(): void {
 }
 
 /**
- * 按用户 ID 持久化写入单个功能开关覆盖到 localStorage（`trieduos.featureFlags.v1:<userId>`）。
- */
-export function setStoredFeatureFlagOverride(
-  flag: FeatureFlagKey,
-  enabled: boolean | null,
-  userId?: string | null,
-): void {
-  if (typeof window === "undefined") return;
-  const resolvedUserId = resolveFeatureFlagUserId(userId);
-  const storageKey = buildFeatureFlagsStorageKey(resolvedUserId);
-  if (!storageKey) return;
-  try {
-    const current = readLocalStorageOverrides(resolvedUserId);
-    if (enabled === null) {
-      delete current[flag];
-    } else {
-      current[flag] = enabled;
-    }
-    if (Object.keys(current).length === 0) {
-      window.localStorage.removeItem(storageKey);
-    } else {
-      window.localStorage.setItem(storageKey, JSON.stringify(current));
-    }
-    notifyFeatureFlagListeners();
-  } catch {
-    // Ignore storage quota or restricted-mode errors
-  }
-}
-
-export function clearStoredFeatureFlagOverrides(userId?: string | null): void {
-  if (typeof window === "undefined") return;
-  const resolvedUserId = resolveFeatureFlagUserId(userId);
-  const storageKey = buildFeatureFlagsStorageKey(resolvedUserId);
-  try {
-    if (storageKey) {
-      window.localStorage.removeItem(storageKey);
-    }
-    window.localStorage.removeItem(FEATURE_FLAGS_STORAGE_KEY);
-    notifyFeatureFlagListeners();
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-/**
  * 解析指定角色与用户生效的完整功能开关状态。
  * 优先级：运行时内存覆盖 > URL 查询参数 > 按用户隔离的 localStorage 持久化配置 > 角色默认值。
  */
@@ -463,14 +418,6 @@ export function getFeatureFlags(
     ...urlOverrides,
     ...runtimeOverrides,
   };
-}
-
-export function isFeatureEnabled(
-  flag: FeatureFlagKey,
-  role: FeatureFlagRole,
-  options?: { search?: string; userId?: string | null },
-): boolean {
-  return getFeatureFlags(role, options)[flag];
 }
 
 function subscribeFeatureFlags(callback: () => void): () => void {

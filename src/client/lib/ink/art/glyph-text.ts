@@ -1,13 +1,8 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { PathWriter } from '@client/lib/ink/geom'
-import type { Q } from '@client/lib/ink/paint'
-import type { Rng } from '@client/lib/ink/rng'
-import { GLYPH_FONTS, type GlyphFont } from '@client/lib/ink/art/glyphs'
-import type { LetterFont } from '@client/lib/ink/art/types'
+import { PathWriter } from '@/lib/ink/geom'
+import type { Q } from '@/lib/ink/paint'
+import type { Rng } from '@/lib/ink/rng'
+import { GLYPH_FONTS, type GlyphFont } from '@/lib/ink/art/glyphs'
+import type { LetterFont } from '@/lib/ink/art/types'
 
 type Cmd = readonly [string, ...number[]]
 const parsed = new Map<string, Cmd[]>()

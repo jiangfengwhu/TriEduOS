@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -366,6 +367,30 @@ func publishAnnouncementTool() *ToolDefinition {
 	}
 }
 
+func checkRemindUnreadParentsPermission(
+	ctx context.Context,
+	user *auth.AuthUser,
+	annID, schoolID string,
+	classID *string,
+	authorUserID string,
+	getTeacherClassRole func(ctx context.Context, user *auth.AuthUser, classID string) (string, error),
+) error {
+	if err := AssertSameSchool(user, schoolID, fmt.Sprintf(`announcement %q`, annID)); err != nil {
+		return err
+	}
+	if user.Role == "admin" || authorUserID == user.ID {
+		return nil
+	}
+	if classID != nil && strings.TrimSpace(*classID) != "" {
+		cid := strings.TrimSpace(*classID)
+		role, err := getTeacherClassRole(ctx, user, cid)
+		if err == nil && repository.CanClassRolePerform(role, repository.ClassActionAnnouncementManage) {
+			return nil
+		}
+	}
+	return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Not authorized to manage this announcement")
+}
+
 func remindUnreadParentsTool() *ToolDefinition {
 	return &ToolDefinition{
 		Name:         "remind_unread_parents",
@@ -389,22 +414,27 @@ func remindUnreadParentsTool() *ToolDefinition {
 			annID := strArg(args, "announcementId")
 			var schoolID string
 			var classID *string
+			var authorUserID string
 			err := execCtx.Services.Pool.QueryRow(ctx, `
-				SELECT school_id, class_id FROM announcements WHERE id = $1 AND deleted_at IS NULL LIMIT 1`, annID).
-				Scan(&schoolID, &classID)
+				SELECT school_id, class_id, author_user_id FROM announcements WHERE id = $1 AND deleted_at IS NULL LIMIT 1`, annID).
+				Scan(&schoolID, &classID, &authorUserID)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return NewGuardError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf(`Announcement %q was not found`, annID))
 				}
 				return err
 			}
-			if err := AssertSameSchool(execCtx.User, schoolID, fmt.Sprintf(`announcement %q`, annID)); err != nil {
-				return err
+			classRepo := execCtx.Services.ClassRepo
+			if classRepo == nil {
+				classRepo = repository.NewClassRepository(execCtx.Services.Pool)
 			}
-			if classID != nil && *classID != "" && execCtx.User.Role == "teacher" {
-				return AssertTeacherOwnsClass(ctx, execCtx, *classID)
-			}
-			return nil
+			return checkRemindUnreadParentsPermission(ctx, execCtx.User, annID, schoolID, classID, authorUserID, func(c context.Context, u *auth.AuthUser, cid string) (string, error) {
+				roles, rErr := classRepo.ListTeacherClassRoles(c, u, []string{cid})
+				if rErr != nil {
+					return "", rErr
+				}
+				return roles[cid], nil
+			})
 		},
 		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
 			annID := strArg(args, "announcementId")
@@ -556,6 +586,33 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 			}
 
 			uiArtifact := BuildApprovalAndReminderPayload(classID, leaveStatus, leaves, announcements)
+			citations := make([]CitationItem, 0, min(len(announcements), 5))
+			for _, ann := range announcements {
+				if len(citations) >= 5 {
+					break
+				}
+				if ann.ID == "" {
+					continue
+				}
+				ackCount := 0
+				if ann.AcknowledgedCount != nil {
+					ackCount = *ann.AcknowledgedCount
+				}
+				totalParents := 0
+				if ann.TargetParentCount != nil {
+					totalParents = *ann.TargetParentCount
+				}
+				citations = append(citations, CitationItem{
+					EntityType: "announcement",
+					EntityID:   ann.ID,
+					Label:      fallbackText(ann.TitleZh, ann.ID),
+					Sublabel:   fmt.Sprintf("已读 %d/%d 家长", ackCount, totalParents),
+					Snippet:    truncateRunes(ann.BodyZh, 120),
+					TargetTab:  resolveCitationTargetTab(execCtx.User.Role, "announcement"),
+					ClassID:    classID,
+					ToolName:   "list_pending_leaves_and_announcements",
+				})
+			}
 			return ToolHandlerResult{
 				SchemaVersion: uiArtifact.SchemaVersion,
 				CardType:      "leaves_and_announcements",
@@ -583,6 +640,7 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 					ParentNames:  piiParentNames,
 					ClassNames:   piiClassNames,
 				},
+				Citations: citations,
 			}, nil
 		},
 	}
@@ -865,9 +923,7 @@ func acknowledgeParentAnnouncementTool() *ToolDefinition {
 				return ToolHandlerResult{}, err
 			}
 			data := make(map[string]any, len(res)+1)
-			for k, v := range res {
-				data[k] = v
-			}
+			maps.Copy(data, res)
 			if sid != "" {
 				data["studentId"] = sid
 			}
@@ -1035,18 +1091,31 @@ func listTimetableOverridesTool() *ToolDefinition {
 				summary = fmt.Sprintf("%s 暂无单日临时调课、代课或停课记录。", rangeText)
 			}
 
+			artifact := BuildTimetableOverridesPayload(
+				classID,
+				fromDate,
+				toDate,
+				overrides,
+				execCtx.User.Role,
+			)
+
 			return ToolHandlerResult{
-				CardType: "timetable_overrides",
-				Title:    "单日临时调代课记录",
-				Summary:  summary,
+				SchemaVersion: artifact.SchemaVersion,
+				CardType:      "timetable_overrides",
+				UIComponent:   artifact.UIComponent,
+				Title:         "单日临时调代课记录",
+				Summary:       summary,
 				Metrics: []ResultCardMetric{
 					{Label: "调代课总数", Value: total, Unit: "条"},
 					{Label: "调课/代课", Value: adjustCount, Unit: "条"},
 					{Label: "停课取消", Value: cancelCount, Unit: "条"},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
+				Items:         items,
+				Actions:       artifact.Actions,
+				FollowUpChips: artifact.FollowUpChips,
+				UIPayload:     artifact.UIPayload,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"classId":   classID,
 					"fromDate":  fromDate,

@@ -149,11 +149,93 @@ func TestK12Roster_UnclaimedImport_ParentPhoneBinding_AndStudentClaim(t *testing
 		t.Fatalf("parent phone login failed: %d %s", parentLoginRec.Code, parentLoginRec.Body.String())
 	}
 
-	// 8. Student claims unclaimed placeholder account using joinCode + displayName + studentNo + password
+	// 8. Verify per-student claim codes were auto-generated on roster import and are distinct
+	stu001ClaimCode := ""
+	stu001ID := ""
+	stu002ClaimCode := ""
+	stu002ID := ""
+	for _, raw := range createdUnclaimed {
+		item := raw.(map[string]any)
+		switch item["displayName"].(string) {
+		case "学生001":
+			stu001ClaimCode, _ = item["claimCode"].(string)
+			stu001ID, _ = item["studentId"].(string)
+		case "学生002":
+			stu002ClaimCode, _ = item["claimCode"].(string)
+			stu002ID, _ = item["studentId"].(string)
+		}
+	}
+	if stu001ClaimCode == "" || stu002ClaimCode == "" {
+		t.Fatalf("expected auto-generated claimCode on unclaimedCreated items")
+	}
+	if stu001ClaimCode == stu002ClaimCode {
+		t.Fatalf("expected distinct claim codes per student, got duplicate %q", stu001ClaimCode)
+	}
+
+	// 8b. Verify missing/wrong claim code is rejected with unified 401 CLAIM_VERIFICATION_FAILED
+	assertClaimFailed := func(label string, payload map[string]any) {
+		t.Helper()
+		rec := env.doJSON(http.MethodPost, "/api/auth/claim-student", payload, "")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: expected 401, got %d %s", label, rec.Code, rec.Body.String())
+		}
+		errCode := decodeJSONMap(t, rec)["error"].(map[string]any)["code"].(string)
+		if errCode != "CLAIM_VERIFICATION_FAILED" {
+			t.Fatalf("%s: expected CLAIM_VERIFICATION_FAILED, got %q", label, errCode)
+		}
+	}
+
+	assertClaimFailed("missing claimCode", map[string]any{
+		"joinCode":    joinCode,
+		"displayName": "学生001",
+		"studentNo":   "202605001",
+		"password":    "StudentClaim123!",
+	})
+	assertClaimFailed("invalid joinCode", map[string]any{
+		"joinCode":    "CLS-INVALID",
+		"displayName": "学生001",
+		"studentNo":   "202605001",
+		"claimCode":   stu001ClaimCode,
+		"password":    "StudentClaim123!",
+	})
+	assertClaimFailed("invalid schoolCode", map[string]any{
+		"schoolCode":  "SCH-INVALID",
+		"displayName": "学生001",
+		"studentNo":   "202605001",
+		"claimCode":   stu001ClaimCode,
+		"password":    "StudentClaim123!",
+	})
+	assertClaimFailed("non-existent student", map[string]any{
+		"joinCode":    joinCode,
+		"displayName": "不存在的学生",
+		"studentNo":   "999999999",
+		"claimCode":   stu001ClaimCode,
+		"password":    "StudentClaim123!",
+	})
+
+	// 8c. Teacher rotates 学生002 claim code -> old code fails, new code works
+	rotateRec := env.doJSON(http.MethodPost, "/api/classes/"+classID+"/students/"+stu002ID+"/claim-code/rotate", nil, teacherToken)
+	if rotateRec.Code != http.StatusOK {
+		t.Fatalf("rotate claim code failed: %d %s", rotateRec.Code, rotateRec.Body.String())
+	}
+	newStu002Code := decodeJSONMap(t, rotateRec)["claimCode"].(string)
+	if newStu002Code == "" || newStu002Code == stu002ClaimCode {
+		t.Fatalf("expected rotated claim code different from %q, got %q", stu002ClaimCode, newStu002Code)
+	}
+	assertClaimFailed("old rotated claimCode", map[string]any{
+		"joinCode":    joinCode,
+		"displayName": "学生002",
+		"studentNo":   "202605002",
+		"claimCode":   stu002ClaimCode,
+		"password":    "StudentClaim123!",
+	})
+
+	// 8d. Student claims unclaimed placeholder account using joinCode + displayName + studentNo + claimCode + password
 	claimRec := env.doJSON(http.MethodPost, "/api/auth/claim-student", map[string]any{
 		"joinCode":    joinCode,
 		"displayName": "学生001",
 		"studentNo":   "202605001",
+		"claimCode":   stu001ClaimCode,
 		"password":    "StudentClaim123!",
 	}, "")
 	if claimRec.Code != http.StatusOK {
@@ -162,22 +244,35 @@ func TestK12Roster_UnclaimedImport_ParentPhoneBinding_AndStudentClaim(t *testing
 	claimData := decodeJSONMap(t, claimRec)
 	claimedUser := claimData["user"].(map[string]any)
 	studentToken := claimData["token"].(string)
-	if studentToken == "" || claimedUser["displayName"].(string) != "学生001" {
+	if studentToken == "" || claimedUser["displayName"].(string) != "学生001" || claimedUser["id"].(string) != stu001ID {
 		t.Fatalf("unexpected claim response: %s", claimRec.Body.String())
 	}
 
-	// 9. Claiming the same student again returns 409 STUDENT_ALREADY_CLAIMED
-	claimAgainRec := env.doJSON(http.MethodPost, "/api/auth/claim-student", map[string]any{
+	// 9. Claiming the same student again returns unified 401 CLAIM_VERIFICATION_FAILED (no enumeration)
+	assertClaimFailed("duplicate claim of active student", map[string]any{
 		"joinCode":    joinCode,
 		"displayName": "学生001",
 		"studentNo":   "202605001",
+		"claimCode":   stu001ClaimCode,
 		"password":    "AnotherPass123!",
-	}, "")
-	if claimAgainRec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 on duplicate claim, got %d %s", claimAgainRec.Code, claimAgainRec.Body.String())
+	})
+
+	// 9b. Rotating claim code for already active 学生001 returns 409 STUDENT_ALREADY_CLAIMED
+	rotateActiveRec := env.doJSON(http.MethodPost, "/api/classes/"+classID+"/students/"+stu001ID+"/claim-code/rotate", nil, teacherToken)
+	if rotateActiveRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 rotating claim code for active student, got %d %s", rotateActiveRec.Code, rotateActiveRec.Body.String())
 	}
-	if errCode := decodeJSONMap(t, claimAgainRec)["error"].(map[string]any)["code"].(string); errCode != "STUDENT_ALREADY_CLAIMED" {
-		t.Fatalf("expected STUDENT_ALREADY_CLAIMED, got %q", errCode)
+
+	// 9c. Batch issue claim codes skips active 学生001 and returns codes for unclaimed students
+	batchClaimRec := env.doJSON(http.MethodPost, "/api/classes/"+classID+"/claim-codes/batch", map[string]any{
+		"regenerate": false,
+	}, teacherToken)
+	if batchClaimRec.Code != http.StatusOK {
+		t.Fatalf("batch issue claim codes failed: %d %s", batchClaimRec.Code, batchClaimRec.Body.String())
+	}
+	batchClaimItems := decodeJSONMap(t, batchClaimRec)["items"].([]any)
+	if len(batchClaimItems) != 251 {
+		t.Fatalf("expected 251 unclaimed claim code items (252 - 1 claimed), got %d", len(batchClaimItems))
 	}
 
 	// 10. Verify claimed student is still enrolled in the class and still linked to parent
@@ -201,11 +296,12 @@ func TestK12Roster_UnclaimedImport_ParentPhoneBinding_AndStudentClaim(t *testing
 
 	// 11. Verify claim-student rate limiting triggers 429 RATE_LIMITED on repeated invalid attempts
 	var got429 bool
-	for i := 0; i < 12; i++ {
+	for range 12 {
 		rec := env.doJSON(http.MethodPost, "/api/auth/claim-student", map[string]any{
 			"joinCode":    joinCode,
 			"displayName": "不存在的学生",
 			"studentNo":   "00000000",
+			"claimCode":   "AAAA-BBBB",
 			"password":    "StudentClaim123!",
 		}, "")
 		if rec.Code == http.StatusTooManyRequests {

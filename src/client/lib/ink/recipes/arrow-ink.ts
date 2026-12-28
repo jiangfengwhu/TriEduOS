@@ -1,12 +1,7 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { markRevealId, revealMark } from '@client/lib/ink/recipes/mark-reveal-ink'
-import { markPen, STRUCTURAL_DRY, type MarkPen, type MarkWeight } from '@client/lib/ink/recipes/text-marks-ink'
-import { arrowLines } from '@client/lib/ink/shapes'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { markRevealId, revealMark } from '@/lib/ink/recipes/mark-reveal-ink'
+import { markPen, STRUCTURAL_DRY, type MarkPen, type MarkWeight } from '@/lib/ink/recipes/text-marks-ink'
+import { arrowLines } from '@/lib/ink/shapes'
 
 export type ArrowDirection = 'right' | 'left' | 'up' | 'down' | 'up-right' | 'up-left' | 'down-right' | 'down-left'
 export type ArrowCurve = 'straight' | 'curved' | 'curl'

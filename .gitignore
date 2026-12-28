@@ -6,7 +6,6 @@ dist/
 bin/
 server/bin/
 data/
-public/mathlive/
 public/pdfjs/
 
 # Local secrets & env

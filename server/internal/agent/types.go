@@ -235,10 +235,13 @@ type ServiceBundle struct {
 	BehaviorSvc        *service.BehaviorService
 	CommSvc            *service.CommunicationService
 	TextbookSvc   *service.TextbookService
-	AssignmentSvc      *service.AssignmentService
-	MistakeSvc         *service.MistakeService
-	AISvc              *service.AIService
-	TeacherWorkflowSvc *service.TeacherWorkflowService
+	AssignmentSvc         *service.AssignmentService
+	MistakeSvc            *service.MistakeService
+	AIRepo                *repository.AIRepository
+	AISvc                 *service.AIService
+	CustomInstructionsSvc *service.AICustomInstructionsService
+	TeacherWorkflowSvc    *service.TeacherWorkflowService
+	RecycleBinSvc         *service.RecycleBinService
 }
 
 type ToolExecutionContext struct {
@@ -261,6 +264,25 @@ type ToolPIIEntities struct {
 	ClassNames   []string `json:"classNames,omitempty"`
 }
 
+// CitationItem 表示由后端只读检索工具产出的结构化可验证引用来源。
+type CitationItem struct {
+	CitationID   string `json:"citationId"`
+	EntityType   string `json:"entityType"`
+	EntityID     string `json:"entityId"`
+	Label        string `json:"label"`
+	Sublabel     string `json:"sublabel,omitempty"`
+	Snippet      string `json:"snippet,omitempty"`
+	TargetTab    string `json:"targetTab,omitempty"`
+	TargetSubtab string `json:"targetSubtab,omitempty"`
+	PageNumber   *int   `json:"pageNumber,omitempty"`
+	ClassID      string `json:"classId,omitempty"`
+	StudentID    string `json:"studentId,omitempty"`
+	AssignmentID string `json:"assignmentId,omitempty"`
+	TextbookID   string `json:"textbookId,omitempty"`
+	ChapterID    string `json:"chapterId,omitempty"`
+	ToolName     string `json:"toolName,omitempty"`
+}
+
 type ToolHandlerResult struct {
 	CardID        string
 	SchemaVersion string
@@ -278,6 +300,7 @@ type ToolHandlerResult struct {
 	Data          any
 	LLMSummary    string
 	PIIEntities   *ToolPIIEntities
+	Citations     []CitationItem
 }
 
 type ConfirmationPreview struct {
@@ -325,6 +348,7 @@ type ToolExecutionResult struct {
 	Data        any              `json:"data,omitempty"`
 	Audit       ToolAuditRecord  `json:"audit"`
 	PIIEntities *ToolPIIEntities `json:"-"`
+	Citations   []CitationItem   `json:"citations,omitempty"`
 }
 
 type ToolExecuteOptions struct {
@@ -378,8 +402,9 @@ type RunItem struct {
 	InputMessage     string               `json:"inputMessage"`
 	Attachments      []ai.ImageAttachment `json:"attachments,omitempty"`
 	FinalOutput      string               `json:"finalOutput"`
-	ResultCards      []map[string]any `json:"resultCards"`
-	UsedFallback     bool             `json:"usedFallback,omitempty"`
+	ResultCards      []map[string]any     `json:"resultCards"`
+	Citations        []CitationItem       `json:"citations"`
+	UsedFallback     bool                 `json:"usedFallback,omitempty"`
 	FallbackReason   string           `json:"fallbackReason,omitempty"`
 	ErrorCode        *string          `json:"errorCode"`
 	ErrorMessage     *string          `json:"errorMessage"`
@@ -531,7 +556,7 @@ type ConfirmActionOutcome struct {
 	Action           PendingActionItem `json:"action"`
 	Result           map[string]any    `json:"result"`
 	Run              RunItem           `json:"run"`
-	ShouldResumeRun  bool              `json:"-"`
+	ShouldResumeRun  bool              `json:"shouldResumeRun"`
 }
 
 type CancelActionRequest struct {
@@ -576,6 +601,7 @@ type RunExecutionOptions struct {
 	AgentContext  *ai.AgentContextPayload
 	RequestID     string
 	RequireBYOK   bool
+	ForceMock     bool
 	Endpoint      string
 }
 

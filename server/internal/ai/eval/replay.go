@@ -41,16 +41,12 @@ type OfflineReplayTransport struct {
 	mu               sync.RWMutex
 	replies          map[string]string
 	turns            map[string][]ReplayTurn
+	streamSplits     map[string][]int
 	turnCounts       map[string]int
 	capturedMsgs     map[string][]ai.Message
 	capturedImages   map[string][]string
 	capturedToolDefs map[string][]string
 	modelName        string
-}
-
-// NewOfflineReplayTransport constructs an OfflineReplayTransport with sampleID -> reply mappings.
-func NewOfflineReplayTransport(replies map[string]string) *OfflineReplayTransport {
-	return NewOfflineReplayTransportWithTurns(replies, nil)
 }
 
 // NewOfflineReplayTransportWithTurns constructs an OfflineReplayTransport supporting both
@@ -69,11 +65,27 @@ func NewOfflineReplayTransportWithTurns(replies map[string]string, turns map[str
 	return &OfflineReplayTransport{
 		replies:          copiedReplies,
 		turns:            copiedTurns,
+		streamSplits:     make(map[string][]int),
 		turnCounts:       make(map[string]int),
 		capturedMsgs:     make(map[string][]ai.Message),
 		capturedImages:   make(map[string][]string),
 		capturedToolDefs: make(map[string][]string),
 		modelName:        "triedu-k12-eval-replay-v1",
+	}
+}
+
+// SetStreamSplitPoints registers explicit rune split offsets for a sample ID so offline SSE
+// replay deterministically splits replies across sensitive-word or code-fence boundaries.
+func (t *OfflineReplayTransport) SetStreamSplitPoints(splits map[string][]int) {
+	if t == nil || len(splits) == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, v := range splits {
+		cp := make([]int, len(v))
+		copy(cp, v)
+		t.streamSplits[k] = cp
 	}
 }
 
@@ -100,19 +112,6 @@ func (t *OfflineReplayTransport) CapturedImageDataURLs(sampleID string) []string
 	}
 	out := make([]string, len(imgs))
 	copy(out, imgs)
-	return out
-}
-
-// CapturedToolNames returns a copy of tool function names sent in the outbound request for sampleID.
-func (t *OfflineReplayTransport) CapturedToolNames(sampleID string) []string {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	names := t.capturedToolDefs[sampleID]
-	if len(names) == 0 {
-		return nil
-	}
-	out := make([]string, len(names))
-	copy(out, names)
 	return out
 }
 
@@ -219,6 +218,10 @@ func (t *OfflineReplayTransport) RoundTrip(req *http.Request) (*http.Response, e
 		turn = ReplayTurn{Reply: reply}
 		found = true
 	}
+	var splitPoints []int
+	if sp, ok := t.streamSplits[sampleID]; ok && len(sp) > 0 {
+		splitPoints = append([]int(nil), sp...)
+	}
 	t.mu.Unlock()
 
 	if !found {
@@ -242,7 +245,7 @@ func (t *OfflineReplayTransport) RoundTrip(req *http.Request) (*http.Response, e
 	}
 
 	if parsedReq.Stream {
-		return buildOfflineSSEResponse(req, sampleID, model, turn, promptTok, compTok)
+		return buildOfflineSSEResponse(req, sampleID, model, turn, splitPoints, promptTok, compTok)
 	}
 	return buildOfflineJSONResponse(req, sampleID, model, turn, promptTok, compTok)
 }
@@ -311,7 +314,42 @@ func buildOfflineJSONResponse(req *http.Request, sampleID, model string, turn Re
 	}, nil
 }
 
-func buildOfflineSSEResponse(req *http.Request, sampleID, model string, turn ReplayTurn, promptTok, compTok int) (*http.Response, error) {
+func splitReplyForOfflineSSE(reply string, splitPoints []int) []string {
+	runes := []rune(reply)
+	if len(runes) == 0 {
+		return nil
+	}
+	if len(splitPoints) > 0 {
+		var chunks []string
+		prev := 0
+		for _, pt := range splitPoints {
+			if pt <= prev || pt >= len(runes) {
+				continue
+			}
+			chunks = append(chunks, string(runes[prev:pt]))
+			prev = pt
+		}
+		if prev < len(runes) {
+			chunks = append(chunks, string(runes[prev:]))
+		}
+		if len(chunks) > 0 {
+			return chunks
+		}
+	}
+
+	const defaultChunkRunes = 8
+	if len(runes) <= defaultChunkRunes {
+		return []string{reply}
+	}
+	chunks := make([]string, 0, (len(runes)+defaultChunkRunes-1)/defaultChunkRunes)
+	for i := 0; i < len(runes); i += defaultChunkRunes {
+		end := min(i+defaultChunkRunes, len(runes))
+		chunks = append(chunks, string(runes[i:end]))
+	}
+	return chunks
+}
+
+func buildOfflineSSEResponse(req *http.Request, sampleID, model string, turn ReplayTurn, splitPoints []int, promptTok, compTok int) (*http.Response, error) {
 	var sse bytes.Buffer
 	writeChunk := func(obj map[string]any) {
 		raw, _ := json.Marshal(obj)
@@ -362,20 +400,26 @@ func buildOfflineSSEResponse(req *http.Request, sampleID, model string, turn Rep
 			},
 		})
 	} else if turn.Reply != "" {
-		writeChunk(map[string]any{
-			"id":    "evalcmpl_" + sampleID,
-			"model": model,
-			"choices": []map[string]any{
-				{
-					"index": 0,
-					"delta": map[string]any{
-						"role":    "assistant",
-						"content": turn.Reply,
+		chunks := splitReplyForOfflineSSE(turn.Reply, splitPoints)
+		for idx, chunk := range chunks {
+			delta := map[string]any{
+				"content": chunk,
+			}
+			if idx == 0 {
+				delta["role"] = "assistant"
+			}
+			writeChunk(map[string]any{
+				"id":    "evalcmpl_" + sampleID,
+				"model": model,
+				"choices": []map[string]any{
+					{
+						"index":         0,
+						"delta":         delta,
+						"finish_reason": nil,
 					},
-					"finish_reason": nil,
 				},
-			},
-		})
+			})
+		}
 	}
 
 	writeChunk(map[string]any{
@@ -403,11 +447,6 @@ func buildOfflineSSEResponse(req *http.Request, sampleID, model string, turn Rep
 		Body:       io.NopCloser(bytes.NewReader(sse.Bytes())),
 		Request:    req,
 	}, nil
-}
-
-// NewOfflineReplayRegistry creates a real ai.Registry wired to an in-memory OfflineReplayTransport.
-func NewOfflineReplayRegistry(replies map[string]string) (*ai.Registry, *OfflineReplayTransport) {
-	return NewOfflineReplayRegistryWithTurns(replies, nil)
 }
 
 // NewOfflineReplayRegistryWithTurns creates a real ai.Registry wired to an in-memory OfflineReplayTransport

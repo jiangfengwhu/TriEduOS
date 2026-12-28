@@ -33,9 +33,11 @@ const (
 
 type AIHandler struct {
 	baseHandler
-	svc               *service.AIService
-	schoolSettingsSvc *service.SchoolAISettingsService
-	meteringStore     repository.AIMeteringStore
+	svc                   *service.AIService
+	schoolSettingsSvc     *service.SchoolAISettingsService
+	customInstructionsSvc *service.AICustomInstructionsService
+	meteringStore         repository.AIMeteringStore
+	meteringSvc       *service.AIMeteringService
 	now               func() time.Time
 	testLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
 	chatLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
@@ -63,12 +65,28 @@ func (h *AIHandler) SetMeteringStore(store repository.AIMeteringStore) {
 	h.meteringStore = store
 }
 
+// SetMeteringService 注入 AI 计量、学校套餐与配额扩容申请服务。
+func (h *AIHandler) SetMeteringService(svc *service.AIMeteringService) {
+	if h == nil {
+		return
+	}
+	h.meteringSvc = svc
+}
+
 // SetSchoolSettingsService 注入学校级加密 AI 配置服务。
 func (h *AIHandler) SetSchoolSettingsService(svc *service.SchoolAISettingsService) {
 	if h == nil {
 		return
 	}
 	h.schoolSettingsSvc = svc
+}
+
+// SetCustomInstructionsService 注入个人与班级自定义教学指令及斜杠提示词模板服务。
+func (h *AIHandler) SetCustomInstructionsService(svc *service.AICustomInstructionsService) {
+	if h == nil {
+		return
+	}
+	h.customInstructionsSvc = svc
 }
 
 func setAIObservabilityHeaders(c *gin.Context, provider, model string, degraded bool) {
@@ -127,9 +145,9 @@ func (h *AIHandler) beginSSE(c *gin.Context) *sseWriter {
 	}))
 }
 
-func (h *AIHandler) reportSSEError(c *gin.Context, logEvent, errCode, sanitizedMsg string, meta map[string]any) {
+func (h *AIHandler) reportSSEError(c *gin.Context, logEvent, errCode, sanitizedMsg string, meta map[string]any) (string, string) {
 	if c == nil {
-		return
+		return "", observability.RedactString(strings.TrimSpace(sanitizedMsg), observability.DefaultMaxMsgBytes)
 	}
 	reqCtx := context.Background()
 	method := ""
@@ -187,6 +205,7 @@ func (h *AIHandler) reportSSEError(c *gin.Context, logEvent, errCode, sanitizedM
 			Metadata:       recordMeta,
 		})
 	}
+	return reqID, safeMsg
 }
 
 func (h *AIHandler) governMiddleware(endpoint string) gin.HandlerFunc {
@@ -275,6 +294,48 @@ func mapAISecurityError(err error) error {
 	return err
 }
 
+// resolveSSEStreamError maps streaming errors to standard business error codes
+// (e.g. BYOK_REQUIRED, AI_DAILY_QUOTA_EXCEEDED, QUOTA_EXCEEDED, EXAM_IN_PROGRESS_AI_LOCKED,
+// EXAM_LOCKED) and sanitizes any leaked caller API key before emitting SSE `event: error`.
+func resolveSSEStreamError(err error, apiKey string) (string, string) {
+	if err == nil {
+		return "AI_ERROR", ""
+	}
+	rawMsg := ai.SanitizeSecret(err.Error(), apiKey)
+
+	if appErr, ok := errors.AsType[*apierror.AppError](err); ok && appErr != nil {
+		code := strings.TrimSpace(appErr.Code)
+		msg := ai.SanitizeSecret(strings.TrimSpace(appErr.Message), apiKey)
+		if msg == "" {
+			msg = rawMsg
+		}
+		if code != "" {
+			return code, msg
+		}
+	}
+
+	switch {
+	case errors.Is(err, ai.ErrBYOKRequired):
+		return "BYOK_REQUIRED", "当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。"
+	case strings.Contains(rawMsg, "BYOK_REQUIRED"):
+		return "BYOK_REQUIRED", rawMsg
+	case strings.Contains(rawMsg, service.ErrCodeExamInProgressAILocked):
+		return service.ErrCodeExamInProgressAILocked, rawMsg
+	case strings.Contains(rawMsg, "EXAM_LOCKED"):
+		return "EXAM_LOCKED", rawMsg
+	case strings.Contains(rawMsg, ai.ErrCodeBYOKRequired):
+		return ai.ErrCodeBYOKRequired, rawMsg
+	case strings.Contains(rawMsg, "QUOTA_EXCEEDED"):
+		return "QUOTA_EXCEEDED", rawMsg
+	case errors.Is(err, ai.ErrCustomEndpointRequiresAPIKey) || strings.Contains(rawMsg, ai.ErrCodeCustomEndpointRequiresAPIKey):
+		return ai.ErrCodeCustomEndpointRequiresAPIKey, "Custom baseUrl requires an explicit apiKey"
+	case errors.Is(err, ai.ErrInvalidBaseURL) || strings.Contains(rawMsg, ai.ErrCodeInvalidBaseURL):
+		return ai.ErrCodeInvalidBaseURL, "Invalid or restricted baseUrl"
+	default:
+		return "AI_ERROR", rawMsg
+	}
+}
+
 func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	requireAuth := h.authenticator.RequireAuth()
 	quotaRoles := h.authenticator.RequireAuth("teacher", "student", "parent", "admin")
@@ -287,14 +348,29 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	// Core AI provider discovery, public/auth status, personal quota status, school encrypted settings, connectivity check, and general chat (JSON + SSE)
 	api.GET("/ai/status", h.authenticator.OptionalAuth(), h.getAIStatus)
 	api.GET("/ai/quota/me", quotaRoles, h.getMyAIQuota)
+	api.POST("/ai/quota/requests", quotaRoles, h.submitQuotaExpansionRequest)
+	api.GET("/ai/quota/requests/me", quotaRoles, h.listMyQuotaExpansionRequests)
 	api.GET("/ai/providers", requireAuth, h.listProviders)
 	api.GET("/school/ai-settings", adminOnly, h.getSchoolAISettings)
 	api.PUT("/school/ai-settings", adminOnly, h.upsertSchoolAISettings)
 	api.DELETE("/school/ai-settings", adminOnly, h.deleteSchoolAISettings)
-	api.POST("/school/ai-settings/test", adminOnly, h.rateLimitMiddleware(&h.testLimiter), h.testSchoolAISettings)
+	api.POST("/school/ai-settings/test", adminOnly, h.rateLimitMiddleware(&h.testLimiter), h.governMiddleware("school.ai_settings.test"), h.testSchoolAISettings)
 	api.POST("/ai/test", quotaRoles, h.rateLimitMiddleware(&h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
 	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
-	api.POST("/ai/inline-polish", requireAuth, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.inline_polish"), h.inlinePolish)
+	api.POST("/ai/inline-polish", quotaRoles, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.inline_polish"), h.inlinePolish)
+	api.POST("/ai/structured-draft", quotaRoles, h.rateLimitMiddleware(&h.chatLimiter), h.governMiddleware("ai.structured_draft"), h.structuredDraft)
+
+	// Custom AI Instructions (user & class scope) & Custom Slash Prompt Templates
+	api.GET("/ai/instructions", requireAuth, h.listCustomInstructions)
+	api.PUT("/ai/instructions/personal", requireAuth, h.upsertPersonalInstruction)
+	api.DELETE("/ai/instructions/personal", requireAuth, h.deletePersonalInstruction)
+	api.PUT("/ai/instructions/classes/:classId", teacherOrAdmin, h.upsertClassInstruction)
+	api.DELETE("/ai/instructions/classes/:classId", teacherOrAdmin, h.deleteClassInstruction)
+	api.GET("/ai/prompt-templates", requireAuth, h.listPromptTemplates)
+	api.POST("/ai/prompt-templates", requireAuth, h.createPromptTemplate)
+	api.PUT("/ai/prompt-templates/:id", requireAuth, h.updatePromptTemplate)
+	api.DELETE("/ai/prompt-templates/:id", requireAuth, h.deletePromptTemplate)
+	api.POST("/ai/prompt-templates/:id/use", requireAuth, h.recordPromptTemplateUse)
 
 	// Teacher AI endpoints
 	api.POST("/teacher/lesson-plans/generate", teacherOrAdmin, h.governMiddleware("teacher.lesson_plan"), h.generateLessonPlan)
@@ -498,18 +574,21 @@ func (h *AIHandler) getAIStatus(c *gin.Context) {
 // MyAIQuotaResponse 表示当前登录用户所属学校与自身角色生效的聚合 AI 平台配额状态。
 // 严禁包含其他用户或全校明细数据。
 type MyAIQuotaResponse struct {
-	Role                string `json:"role"`
-	PolicyRole          string `json:"policyRole"`
-	Enabled             bool   `json:"enabled"`
-	Unlimited           bool   `json:"unlimited"`
-	DailyTokenLimit     int64  `json:"dailyTokenLimit"`
-	TodayPlatformTokens int64  `json:"todayPlatformTokens"`
-	RemainingTokens     *int64 `json:"remainingTokens"`
-	Exceeded            bool   `json:"exceeded"`
-	RPMLimit            int    `json:"rpmLimit"`
-	MaxConcurrent       int    `json:"maxConcurrent"`
-	ResetAt             string `json:"resetAt"`
-	Degraded            bool   `json:"degraded,omitempty"`
+	Role                    string                            `json:"role"`
+	PolicyRole              string                            `json:"policyRole"`
+	Enabled                 bool                              `json:"enabled"`
+	Unlimited               bool                              `json:"unlimited"`
+	DailyTokenLimit         int64                             `json:"dailyTokenLimit"`
+	TodayPlatformTokens     int64                             `json:"todayPlatformTokens"`
+	RemainingTokens         *int64                            `json:"remainingTokens"`
+	Exceeded                bool                              `json:"exceeded"`
+	RPMLimit                int                               `json:"rpmLimit"`
+	MaxConcurrent           int                               `json:"maxConcurrent"`
+	ResetAt                 string                            `json:"resetAt"`
+	Degraded                bool                              `json:"degraded,omitempty"`
+	CanUsePersonalBYOK      bool                              `json:"canUsePersonalByok"`
+	SchoolPlan              *service.SchoolPlanSummary        `json:"schoolPlan,omitempty"`
+	PendingExpansionRequest *repository.QuotaExpansionRequest `json:"pendingExpansionRequest,omitempty"`
 }
 
 func nextUTCMidnightRFC3339(now time.Time) string {
@@ -533,9 +612,15 @@ func (h *AIHandler) getMyAIQuota(c *gin.Context) {
 	}
 
 	resp := MyAIQuotaResponse{
-		Role:      role,
-		Unlimited: true,
-		ResetAt:   nextUTCMidnightRFC3339(now),
+		Role:               role,
+		Unlimited:          true,
+		ResetAt:            nextUTCMidnightRFC3339(now),
+		CanUsePersonalBYOK: role == "teacher" || role == "admin",
+	}
+	if h != nil && h.meteringSvc != nil && user != nil && schoolID != "" {
+		planSummary, pendingReq := h.meteringSvc.GetMemberPlanAndPendingSummary(c.Request.Context(), user, now)
+		resp.SchoolPlan = planSummary
+		resp.PendingExpansionRequest = pendingReq
 	}
 
 	// 无有效 schoolId 或未注入 meteringStore 时优雅降级，不阻断客户端设置弹窗打开。
@@ -600,6 +685,36 @@ func (h *AIHandler) getMyAIQuota(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, resp)
+}
+
+func (h *AIHandler) submitQuotaExpansionRequest(c *gin.Context) {
+	if h == nil || h.meteringSvc == nil {
+		h.writeError(c, apierror.ServiceUnavailable("AI_QUOTA_REQUEST_UNAVAILABLE", "扩容申请服务暂未启用"))
+		return
+	}
+	var in service.SubmitQuotaExpansionRequestInput
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	res, err := h.meteringSvc.SubmitQuotaExpansionRequest(c.Request.Context(), h.currentUser(c), in)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	status := http.StatusCreated
+	if res.Deduplicated {
+		status = http.StatusOK
+	}
+	c.JSON(status, res)
+}
+
+func (h *AIHandler) listMyQuotaExpansionRequests(c *gin.Context) {
+	if h == nil || h.meteringSvc == nil {
+		c.JSON(http.StatusOK, gin.H{"requests": []repository.QuotaExpansionRequest{}})
+		return
+	}
+	items, err := h.meteringSvc.ListMyQuotaExpansionRequests(c.Request.Context(), h.currentUser(c))
+	h.writeJSON(c, http.StatusOK, gin.H{"requests": items}, err)
 }
 
 func (h *AIHandler) getSchoolAISettings(c *gin.Context) {
@@ -733,22 +848,15 @@ func (h *AIHandler) chat(c *gin.Context) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
-			errCode := "AI_ERROR"
-			errMsg := ai.SanitizeSecret(err.Error(), in.APIKey)
-			if strings.Contains(errMsg, ai.ErrCodeCustomEndpointRequiresAPIKey) {
-				errCode = ai.ErrCodeCustomEndpointRequiresAPIKey
-				errMsg = "Custom baseUrl requires an explicit apiKey"
-			} else if strings.Contains(errMsg, ai.ErrCodeInvalidBaseURL) {
-				errCode = ai.ErrCodeInvalidBaseURL
-				errMsg = "Invalid or restricted baseUrl"
-			}
-			h.reportSSEError(c, "ai_chat_stream_error", errCode, errMsg, map[string]any{
+			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
+			reqID, safeMsg := h.reportSSEError(c, "ai_chat_stream_error", errCode, errMsg, map[string]any{
 				"provider": strings.TrimSpace(string(in.Provider)),
 				"model":    strings.TrimSpace(in.Model),
 			})
 			sse.send("error", gin.H{"error": gin.H{
-				"code":    errCode,
-				"message": errMsg,
+				"code":      errCode,
+				"message":   safeMsg,
+				"requestId": reqID,
 			}})
 			return
 		}
@@ -787,24 +895,66 @@ func (h *AIHandler) inlinePolish(c *gin.Context) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
-			errCode := "AI_ERROR"
-			errMsg := ai.SanitizeSecret(err.Error(), in.APIKey)
-			if strings.Contains(errMsg, ai.ErrCodeCustomEndpointRequiresAPIKey) {
-				errCode = ai.ErrCodeCustomEndpointRequiresAPIKey
-				errMsg = "Custom baseUrl requires an explicit apiKey"
-			} else if strings.Contains(errMsg, ai.ErrCodeInvalidBaseURL) {
-				errCode = ai.ErrCodeInvalidBaseURL
-				errMsg = "Invalid or restricted baseUrl"
-			}
-			h.reportSSEError(c, "ai_inline_polish_stream_error", errCode, errMsg, map[string]any{
+			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
+			reqID, safeMsg := h.reportSSEError(c, "ai_inline_polish_stream_error", errCode, errMsg, map[string]any{
 				"provider": strings.TrimSpace(string(in.Provider)),
 				"model":    strings.TrimSpace(in.Model),
 				"action":   strings.TrimSpace(in.Action),
 				"scenario": strings.TrimSpace(in.Scenario),
 			})
 			sse.send("error", gin.H{"error": gin.H{
-				"code":    errCode,
-				"message": errMsg,
+				"code":      errCode,
+				"message":   safeMsg,
+				"requestId": reqID,
+			}})
+			return
+		}
+		sse.send("done", resp)
+		return
+	}
+
+	resp, err := h.svc.Chat(c.Request.Context(), prep)
+	if err == nil {
+		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
+	}
+	h.writeJSON(c, http.StatusOK, resp, mapAISecurityError(err))
+}
+
+func (h *AIHandler) structuredDraft(c *gin.Context) {
+	var in service.StructuredDraftRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		h.writeError(c, err)
+		return
+	}
+
+	user := h.currentUser(c)
+	prep, err := h.svc.PrepareStructuredDraft(c.Request.Context(), user, in)
+	if err != nil {
+		h.writeError(c, mapAISecurityError(err))
+		return
+	}
+
+	if wantsSSEStream(c, in.Stream) {
+		sse := h.beginSSE(c)
+		defer sse.Close()
+		resp, err := h.svc.ChatStream(c.Request.Context(), prep, func(delta string) {
+			sse.send("delta", gin.H{"delta": delta})
+		})
+		if err != nil {
+			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
+			reqID, safeMsg := h.reportSSEError(c, "ai_structured_draft_stream_error", errCode, errMsg, map[string]any{
+				"provider": strings.TrimSpace(string(in.Provider)),
+				"model":    strings.TrimSpace(in.Model),
+				"scenario": strings.TrimSpace(in.Scenario),
+				"mode":     strings.TrimSpace(in.Mode),
+			})
+			sse.send("error", gin.H{"error": gin.H{
+				"code":      errCode,
+				"message":   safeMsg,
+				"requestId": reqID,
 			}})
 			return
 		}
@@ -956,7 +1106,11 @@ func (h *AIHandler) recognizeMistakePhoto(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	res := h.svc.RecognizeMistakePhoto(c.Request.Context(), user, in)
+	res, err := h.svc.RecognizeMistakePhoto(c.Request.Context(), user, in)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
 	c.JSON(http.StatusOK, res)
 }
 
@@ -1022,12 +1176,16 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
+	imageDataURLs, imgErr := ai.ResolveEffectiveImageDataURLs(in.ImageDataURL, in.Attachments)
 	if imgErr != nil {
 		h.writeError(c, imgErr)
 		return
 	}
-	in.ImageDataURL = imageDataURL
+	if len(imageDataURLs) > 0 {
+		in.ImageDataURL = imageDataURLs[0]
+	} else {
+		in.ImageDataURL = ""
+	}
 
 	turn, err := h.svc.PrepareTutorTurn(c.Request.Context(), user, c.Param("id"), in)
 	if err != nil {
@@ -1042,21 +1200,24 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
-			errMsg := ai.SanitizeSecret(err.Error(), in.APIKey)
-			errPayload := gin.H{
-				"code":    "AI_ERROR",
-				"message": errMsg,
-			}
+			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
 			partialSaved := false
 			if interrupted, ok := errors.AsType[*service.TutorStreamInterruptedError](err); ok && interrupted != nil && interrupted.PartialSaved {
-				errPayload["partialSaved"] = true
 				partialSaved = true
 			}
-			h.reportSSEError(c, "ai_tutor_stream_error", "AI_ERROR", errMsg, map[string]any{
+			reqID, safeMsg := h.reportSSEError(c, "ai_tutor_stream_error", errCode, errMsg, map[string]any{
 				"provider":      strings.TrimSpace(string(in.Provider)),
 				"model":         strings.TrimSpace(in.Model),
 				"partial_saved": partialSaved,
 			})
+			errPayload := gin.H{
+				"code":      errCode,
+				"message":   safeMsg,
+				"requestId": reqID,
+			}
+			if partialSaved {
+				errPayload["partialSaved"] = true
+			}
 			sse.send("error", gin.H{"error": errPayload})
 			return
 		}

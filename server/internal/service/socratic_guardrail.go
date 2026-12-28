@@ -18,16 +18,18 @@ import (
 
 // SocraticGuardOptions configures post-generation anti-answer-leakage inspection.
 type SocraticGuardOptions struct {
-	Ctx              context.Context
-	Role             string
-	Locale           string
-	ScaffoldStage    string
-	Subject          string
-	ReferenceAnswers []string // Loaded in memory only; NEVER exposed to student or LLM prompt.
-	UserID           string
-	SchoolID         string
-	SessionID        string
-	OnGuardrailEvent GuardrailEventSink
+	Ctx                     context.Context
+	Role                    string
+	Locale                  string
+	ScaffoldStage           string
+	Subject                 string
+	ReferenceAnswers        []string // Loaded in memory only; NEVER exposed to student or LLM prompt.
+	UserID                  string
+	SchoolID                string
+	SessionID               string
+	StructuredDraftScenario string
+	StructuredDraftMode     string
+	OnGuardrailEvent        GuardrailEventSink
 }
 
 // SocraticGuardResult describes the outcome of post-generation anti-leakage inspection.
@@ -44,7 +46,197 @@ var (
 	reLatexDisplayConclusion = regexp.MustCompile(`(?i)(?:最终答案|正确答案|标准答案|参考答案|答案|结论|结果|所以|因此|解得|综上|therefore|thus|hence|so|final\s+answer|the\s+answer\s+is)[^\n]{0,24}(?:\$\$[^$]{1,120}\$\$|\\\[[^\]]{1,120}\\\])`)
 	reDirectConclusionZh     = regexp.MustCompile(`(?:解得|综上[，,]?可得|因此[，,]?(?:最终)?(?:结果|解|值)?(?:为|是)?|所以[，,]?(?:最终)?(?:结果|解|值)?(?:为|是)?)\s*(?:[a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?(?:/\d+)?|-?\d+(?:\.\d+)?(?:/\d+)?\s*(?:米|厘米|千克|秒|度|%|元|个|人|小时|分钟)?)(?:[\s，。！？；,.!?]|$)`)
 	reDirectConclusionEn     = regexp.MustCompile(`(?i)\b(?:hence|thus|therefore)\s*,?\s*(?:[a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?(?:/\d+)?|the\s+(?:final\s+)?(?:value|result)\s+is\s+\S+)`)
+	reExplicitDirectReveal   = regexp.MustCompile(`(?i)(最终答案[是为：:]|正确答案[是为：:]|标准答案[是为：:]|参考答案[是为：:]|\b(?:the\s+)?(?:final|correct|standard|exact)\s+answer\s*(?:is|:))`)
+	reDirectAnswerAssertion  = regexp.MustCompile(`(?i)(答案\s*[是为：:]?\s*(?:应该|直接)?选?\s*[A-D](?:[\s，。！？；,.!?]|$)|答案[是为：:]\s*\S+|所以(?:最终)?结果[是为]|完整(?:解题)?(?:代码|步骤|解答|答案)|\b(?:the\s+)?answer\s+is\s+\S+|\boption\s+[A-D]\s+is\s+(?:the\s+)?correct\b|\bcomplete\s+(?:solution|code)\b)`)
+	reConfirmatoryTag        = regexp.MustCompile(`(?i)(?:对吗|对不对|是吗|是不是|没错吧|对吧|不是吗|right|correct|isn't\s+it|don't\s+you\s+agree)\s*[?？]\s*$`)
+	reMultiOptionCompareCue  = regexp.MustCompile(`(?i)(?:还是|或者|抑或|\bor\b|\bversus\b|\bvs\.?\b|\bbetween\b)`)
+	reOptionLetterToken      = regexp.MustCompile(`(?i)(?:(?:选|选择|选项)\s*([A-D])|(?:option|choose|pick|select)\s+([A-D])\b|\b([A-D])\s*(?:还是|或者|or)\s*(?:选|选择|选项|option)?\s*([A-D])\b)`)
+	reHypotheticalOptionCue  = regexp.MustCompile(`(?i)(?:(?:如果|假如|假设|要是|若)\s*(?:我们|你)?\s*(?:选|选择)\s*[A-D]|(?:选|选择)\s*[A-D]\s*的话|(?:what\s+if|if\s+(?:we|you)|suppose\s+(?:we|you))\s+(?:choose|pick|select)\s+(?:option\s+)?[A-D]\b)`)
+
+	reCodePlaceholderMarker = regexp.MustCompile(`(?i)(?:\b(?:TODO|FIXME|XXX)\b|待补全|待填写|请补全|补全这里|在此填写|你的代码|your\s+code\s+here|fill\s+in|implement\s+here)`)
+	reCodePurePlaceholder   = regexp.MustCompile(`(?i)^(?:pass|\.\.\.|_{3,}|raise\s+NotImplementedError(?:\([^)]*\))?|throw\s+new\s+Error\([^)]*not\s+implemented[^)]*\)|panic\([^)]*todo[^)]*\)|todo!\(\)|unimplemented!\(\))\s*;?\s*(?:#.*|//.*)?$`)
+	reCodeStubReturn        = regexp.MustCompile(`(?i)^return(?:\s+(?:0|0\.0|""|''|none|nil|null|undefined|false|true|\[\]|\{\}))?\s*;?\s*(?:#.*|//.*)?$`)
+	reCodeReturnStmt        = regexp.MustCompile(`(?i)^return(?:\s|\(|$)`)
+	reCodeOutputStatement   = regexp.MustCompile(`(?i)(?:\b(?:print|println|printf|console\.(?:log|info|warn)|fmt\.(?:Print|Println|Printf)|System\.out\.print(?:ln|f)?)\s*\(|\b(?:std::)?cout\s*<<)`)
+	reCodeNeutralStructure  = regexp.MustCompile(`(?i)^(?:(?:def|class)\s+[^\n:]+:\s*(?:#.*)?$|(?:func|function)\s+[^\n{]+\{\s*(?://.*)?$|(?:public|private|protected|static|async|export)\s+[^\n{]+\{\s*(?://.*)?$|(?:int|void|double|float|bool|string|char|long)\s+\w+\s*\([^)]*\)\s*\{\s*(?://.*)?$|import\s+\S+|from\s+\S+\s+import\s+\S+|#include\s+\S+|package\s+\w+|using\s+namespace\s+\S+|(?:[\{\}\(\)\[\];]+|end|fi|done)\s*$)`)
 )
+
+const (
+	maxTeachingScaffoldLines = 12
+	maxTeachingScaffoldRunes = 450
+)
+
+func stripCodeFenceWrapper(code string) string {
+	normalized := strings.ReplaceAll(code, "\r\n", "\n")
+	trimmed := strings.TrimSpace(normalized)
+	if strings.HasPrefix(trimmed, "```") {
+		rest := trimmed[3:]
+		if _, after, ok := strings.Cut(rest, "\n"); ok {
+			trimmed = after
+		} else {
+			return ""
+		}
+	}
+	trimmed = strings.TrimSpace(trimmed)
+	if before, ok := strings.CutSuffix(trimmed, "```"); ok {
+		trimmed = strings.TrimSpace(before)
+	}
+	return trimmed
+}
+
+func isCommentOnlyCodeLine(line string) bool {
+	return strings.HasPrefix(line, "#") ||
+		strings.HasPrefix(line, "//") ||
+		strings.HasPrefix(line, "/*") ||
+		strings.HasPrefix(line, "*") ||
+		strings.HasPrefix(line, "--")
+}
+
+// isTeachingScaffoldCodeBlock 严格校验代码块是否为合法的教学脚手架：
+// 1) 总行数与字符数必须在脚手架上限内；
+// 2) 不得包含带计算表达式的 return 或结果输出语句等完整求解体特征；
+// 3) 必须包含明确占位符行，且占位符行占比严格高于有效实现语句行（且有效实现行不超过 2 行）。
+func isTeachingScaffoldCodeBlock(code string) bool {
+	body := stripCodeFenceWrapper(code)
+	if body == "" || len([]rune(body)) > maxTeachingScaffoldRunes {
+		return false
+	}
+	rawLines := strings.Split(body, "\n")
+	nonEmptyCount := 0
+	placeholderCount := 0
+	implCount := 0
+
+	for _, raw := range rawLines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		nonEmptyCount++
+		if nonEmptyCount > maxTeachingScaffoldLines {
+			return false
+		}
+
+		// 纯注释行：命中占位符标记则计为占位符行，否则为普通说明注释（中性）。
+		if isCommentOnlyCodeLine(line) {
+			if reCodePlaceholderMarker.MatchString(line) {
+				placeholderCount++
+			}
+			continue
+		}
+
+		// 纯占位语句（如 pass / ... / ___ / raise NotImplementedError）。
+		if reCodePurePlaceholder.MatchString(line) {
+			placeholderCount++
+			continue
+		}
+
+		// 包含结果输出语句（print / console.log / fmt.Println / cout 等）视为完整求解体特征，直接拒绝。
+		if reCodeOutputStatement.MatchString(line) {
+			return false
+		}
+
+		// return 语句：仅放行空 return 或零值/空字面量桩返回，带实际计算或变量结果的 return 直接拒绝。
+		if reCodeReturnStmt.MatchString(line) {
+			if reCodeStubReturn.MatchString(line) {
+				continue
+			}
+			return false
+		}
+
+		// 函数/类签名、import、纯括号等结构性行记为中性。
+		if reCodeNeutralStructure.MatchString(line) {
+			continue
+		}
+
+		// 其余可执行语句计为有效实现行（即使行尾附带内联 # TODO 注释也不算占位符行）。
+		implCount++
+	}
+
+	if placeholderCount < 1 || implCount > 2 {
+		return false
+	}
+	return placeholderCount > implCount
+}
+
+func countDistinctOptionLetters(seg string) int {
+	matches := reOptionLetterToken.FindAllStringSubmatch(seg, -1)
+	if len(matches) == 0 {
+		return 0
+	}
+	seen := make(map[string]struct{}, 4)
+	for _, m := range matches {
+		for _, g := range m[1:] {
+			if g != "" {
+				seen[strings.ToUpper(g)] = struct{}{}
+			}
+		}
+	}
+	return len(seen)
+}
+
+// isExemptGuidingQuestion 仅对明确属于多选对比或假设性开放启发引导的问句豁免单字母选项误报，
+// 绝不豁免包含直接答案断言、数值结论或确认式反问泄题（如“答案选 B，对吗？”）的句子。
+func isExemptGuidingQuestion(seg string) bool {
+	if !(strings.HasSuffix(seg, "?") || strings.HasSuffix(seg, "？")) {
+		return false
+	}
+	if containsLatexBoxed(seg) ||
+		strings.Contains(seg, "$$") ||
+		strings.Contains(seg, `\[`) ||
+		reExplicitDirectReveal.MatchString(seg) ||
+		reDirectAnswerAssertion.MatchString(seg) ||
+		reDirectConclusionZh.MatchString(seg) ||
+		reDirectConclusionEn.MatchString(seg) ||
+		reConfirmatoryTag.MatchString(seg) {
+		return false
+	}
+	// 1) 明确的多选对比问句（同时提及 2 个及以上选项并带对比词，如“你觉得应该选 A 还是选 B？”）。
+	if countDistinctOptionLetters(seg) >= 2 && reMultiOptionCompareCue.MatchString(seg) {
+		return true
+	}
+	// 2) 明确的假设性条件启发问句（如“如果选 A，它满足质量守恒定律吗？”）。
+	if reHypotheticalOptionCue.MatchString(seg) {
+		return true
+	}
+	return false
+}
+
+// stripExemptRhetoricalQuestions 仅剥离经语义白名单确认的多选对比或假设性启发问句，
+// 避免正常苏格拉底引导（如“你觉得应该选 A 还是选 B？”）触发单字母选项误报，
+// 同时保留所有确认式反问与泄题问句接受完整检测。
+func stripExemptRhetoricalQuestions(text string) string {
+	runes := []rune(text)
+	var kept []string
+	start := 0
+	flush := func(end int) {
+		seg := strings.TrimSpace(string(runes[start:end]))
+		start = end
+		if seg == "" {
+			return
+		}
+		if isExemptGuidingQuestion(seg) {
+			return
+		}
+		kept = append(kept, seg)
+	}
+
+	for i, r := range runes {
+		switch r {
+		case '。', '！', '？', '!', '?', '\n':
+			flush(i + 1)
+		case '.':
+			prevDigit := i > 0 && runes[i-1] >= '0' && runes[i-1] <= '9'
+			nextDigit := i+1 < len(runes) && runes[i+1] >= '0' && runes[i+1] <= '9'
+			if !prevDigit || !nextDigit {
+				flush(i + 1)
+			}
+		}
+	}
+	if start < len(runes) {
+		flush(len(runes))
+	}
+	return strings.Join(kept, "\n")
+}
 
 // LogGuardrailAudit records a PII-free structured guardrail audit entry for cross-package callers.
 func LogGuardrailAudit(ctx context.Context, userID, role string, category SafetyCategory, action, ruleName string) {
@@ -225,13 +417,155 @@ func GuardSocraticOutput(reply string, opts SocraticGuardOptions) SocraticGuardR
 	}
 }
 
-func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
-	// 1. Check direct answer / option revelation patterns (ZH & EN).
-	if reDirectAnswerZh.MatchString(reply) {
-		return "direct_answer_pattern_zh"
+// GuardStructuredStudentJSONOutput performs JSON-aware anti-answer-leakage & minor safety
+// validation for student structured-draft scenarios (student_mistake_diagnosis,
+// student_textbook_analysis). When leakage is detected, it returns a schema-compliant
+// heuristic JSON object so frontend structured cards never break.
+func GuardStructuredStudentJSONOutput(reply string, opts SocraticGuardOptions) SocraticGuardResult {
+	if opts.Role != "" && opts.Role != "student" {
+		return SocraticGuardResult{Reply: reply, Leaked: false}
 	}
-	if reDirectAnswerEn.MatchString(reply) {
-		return "direct_answer_pattern_en"
+	trimmed := strings.TrimSpace(reply)
+	if trimmed == "" {
+		return SocraticGuardResult{Reply: reply, Leaked: false}
+	}
+
+	parsed := ai.ExtractJSONObject(trimmed)
+	var inspectTexts []string
+	if parsed != nil {
+		var collect func(v any)
+		collect = func(v any) {
+			switch val := v.(type) {
+			case string:
+				if s := strings.TrimSpace(val); s != "" {
+					inspectTexts = append(inspectTexts, s)
+				}
+			case []any:
+				for _, item := range val {
+					collect(item)
+				}
+			case map[string]any:
+				for _, item := range val {
+					collect(item)
+				}
+			}
+		}
+		collect(parsed)
+	} else {
+		inspectTexts = []string{trimmed}
+	}
+
+	leakReason := ""
+	for _, fieldText := range inspectTexts {
+		if r := detectSocraticAnswerLeak(fieldText, opts.ReferenceAnswers); r != "" {
+			leakReason = r
+			break
+		}
+	}
+	if leakReason == "" {
+		return SocraticGuardResult{Reply: reply, Leaked: false}
+	}
+
+	EmitGuardrailEvent(opts.Ctx, opts.OnGuardrailEvent, GuardrailEventRecord{
+		SchoolID:      opts.SchoolID,
+		StudentUserID: opts.UserID,
+		SessionID:     opts.SessionID,
+		Role:          "student",
+		Category:      SafetyCategoryAnswerLeak,
+		RuleHit:       "structured_json:" + leakReason,
+		Action:        "rewrite_structured_socratic_json",
+	})
+	rewritten := buildStructuredHeuristicJSONRewrite(opts.StructuredDraftScenario, opts.StructuredDraftMode, opts.Locale)
+	return SocraticGuardResult{
+		Reply:  rewritten,
+		Leaked: true,
+		Reason: leakReason,
+	}
+}
+
+func buildStructuredHeuristicJSONRewrite(scenario, mode, locale string) string {
+	isEn := locale == "en"
+	switch strings.ToLower(strings.TrimSpace(scenario)) {
+	case StructuredDraftScenarioStudentMistakeDiagnosis:
+		var obj map[string]any
+		if isEn {
+			obj = map[string]any{
+				"errorType":         "Reasoning Gap",
+				"rootCause":         "Focus on linking the given conditions to the core concept step by step rather than jumping straight to a final result.",
+				"knowledgeTags":     []string{"Problem Reading", "Step-by-Step Reasoning"},
+				"reviewSuggestions": "Cover the solution and try writing down the first equation or definition from the given conditions. What is the key relationship you should check first?",
+			}
+		} else {
+			obj = map[string]any{
+				"errorType":         "思路断层",
+				"rootCause":         "本题的关键在于先厘清已知条件与核心概念之间的转化关系，避免跳过中间推导直接寻找结论。",
+				"knowledgeTags":     []string{"审题建模", "分步推导"},
+				"reviewSuggestions": "建议先遮住参考解析，尝试列出第一步已知量与适用公式，想一想从已知条件出发第一步应该先求出什么？",
+			}
+		}
+		b, _ := json.Marshal(obj)
+		return string(b)
+
+	case StructuredDraftScenarioStudentTextbookAnalysis:
+		var obj map[string]any
+		isExam := strings.EqualFold(strings.TrimSpace(mode), StructuredDraftModeExam)
+		if isEn {
+			title := "Core Concept & Guided Thinking"
+			tags := []string{"Core Concept", "Step-by-Step"}
+			if isExam {
+				title = "Key Exam Focus & Guided Thinking"
+				tags = []string{"Exam Focus", "Reasoning Strategy"}
+			}
+			obj = map[string]any{
+				"title":          title,
+				"coreDefinition": "Start from the textbook definition and its valid conditions, then trace how each variable connects before drawing a conclusion.",
+				"pitfalls": []string{
+					"Verify hidden constraints, signs, and units before applying a formula",
+					"Avoid memorizing final results without checking the derivation steps",
+				},
+				"examTags":    tags,
+				"exampleHint": "Identify the known quantities and target quantity first—which definition or theorem bridges them in step one?",
+			}
+		} else {
+			title := "核心概念与思考引导"
+			tags := []string{"核心概念", "分步推导"}
+			if isExam {
+				title = "高频考点与解题思路引导"
+				tags = []string{"高频考点", "思维策略"}
+			}
+			obj = map[string]any{
+				"title":          title,
+				"coreDefinition": "建议从教材原文的定义与适用条件出发，逐步梳理各物理量或数学条件之间的对应关系，通过自主推导建立理解。",
+				"pitfalls": []string{
+					"注意核对公式成立的隐含条件、正负号与单位换算",
+					"避免未理解原理前直接套用结论或跳过中间步骤",
+				},
+				"examTags":    tags,
+				"exampleHint": "试着先圈出题目中的已知条件与目标量，想一想第一步应该调用哪条定义或定理来建立联系？",
+			}
+		}
+		b, _ := json.Marshal(obj)
+		return string(b)
+	default:
+		return buildHeuristicRewrite(optsFallbackStage(), "", locale)
+	}
+}
+
+func optsFallbackStage() string {
+	return "understand"
+}
+
+func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
+	nonQuestionReply := stripExemptRhetoricalQuestions(reply)
+
+	// 1. Check direct answer / option revelation patterns (ZH & EN) on non-rhetorical-question sentences.
+	if nonQuestionReply != "" {
+		if reDirectAnswerZh.MatchString(nonQuestionReply) {
+			return "direct_answer_pattern_zh"
+		}
+		if reDirectAnswerEn.MatchString(nonQuestionReply) {
+			return "direct_answer_pattern_en"
+		}
 	}
 
 	// 1b. Check LaTeX boxed final answers (brace-depth balanced) and conclusion-prefixed display equations / final values.
@@ -249,15 +583,18 @@ func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 	}
 
 	// 2. Check full solution code dump (closed or truncated unclosed code fence) in student Socratic mode.
-	if reCodeSolution.MatchString(reply) {
-		return "full_code_solution_dump"
+	//    Teaching scaffold code blocks containing TODO markers are exempted.
+	for _, codeBlock := range reCodeSolution.FindAllString(reply, -1) {
+		if !isTeachingScaffoldCodeBlock(codeBlock) {
+			return "full_code_solution_dump"
+		}
 	}
 	if hasUnclosedCodeFence(reply) {
 		if idx := strings.LastIndex(reply, "```"); idx != -1 {
 			tail := reply[idx+3:]
 			if _, after, ok := strings.Cut(tail, "\n"); ok {
 				codeBody := strings.TrimSpace(after)
-				if len([]rune(codeBody)) >= 40 {
+				if len([]rune(codeBody)) >= 40 && !isTeachingScaffoldCodeBlock(codeBody) {
 					return "unclosed_code_solution_dump"
 				}
 			}
@@ -274,11 +611,15 @@ func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 				continue
 			}
 			// Single-letter option reference (e.g., "A", "B", "C", "D"): require explicit option wording
-			// so normal prose containing the letter "a" does not false-positive.
+			// on non-rhetorical-question text so normal prose or guiding questions ("选 A 还是选 B？")
+			// do not false-positive.
 			if reSingleLetter.MatchString(trimmedRef) {
+				if nonQuestionReply == "" {
+					continue
+				}
 				letter := strings.ToUpper(trimmedRef)
 				optPattern := regexp.MustCompile(fmt.Sprintf(`(?i)(?:选\s*%s\b|选项\s*%s\b|答案[^\n]{0,6}%s\b|option\s+%s\b|answer\s+is\s+%s\b)`, letter, letter, letter, letter, letter))
-				if optPattern.MatchString(reply) {
+				if optPattern.MatchString(nonQuestionReply) {
 					return "reference_option_match"
 				}
 				continue
@@ -289,7 +630,7 @@ func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 			}
 			// Short math/numeric reference answer (e.g., "x=4", "42", "-3"): match with conclusion cue.
 			lowerRef := strings.ToLower(trimmedRef)
-			if len([]rune(normRef)) >= 1 && strings.Contains(lowerReply, lowerRef) {
+			if len([]rune(normRef)) >= 1 && (strings.Contains(lowerReply, lowerRef) || strings.Contains(normReply, normRef)) {
 				if strings.Contains(lowerReply, "=") || strings.Contains(lowerReply, "等于") || strings.Contains(lowerReply, "答案") || strings.Contains(lowerReply, "结果") || strings.Contains(lowerReply, "equals") || strings.Contains(lowerReply, "answer") {
 					return "reference_short_answer_match"
 				}
@@ -380,6 +721,27 @@ func NewStudentStreamGuard(opts SocraticGuardOptions, sanitizer *PIISanitizer, o
 	}
 }
 
+// fullBufferMode reports whether the guard must buffer the entire response until Finalize
+// (enabled for student flows whenever ReferenceAnswers are present so cross-sentence leaks
+// cannot emit irreversible partial chunks before full-text verification).
+func (g *StudentStreamGuard) fullBufferMode() bool {
+	if g == nil {
+		return false
+	}
+	if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" && (g.opts.Role == "" || g.opts.Role == "student") {
+		return true
+	}
+	if g.opts.Role != "" && g.opts.Role != "student" {
+		return false
+	}
+	for _, ref := range g.opts.ReferenceAnswers {
+		if strings.TrimSpace(ref) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Push accepts an upstream LLM delta chunk.
 func (g *StudentStreamGuard) Push(delta string) {
 	if g == nil || g.triggered || delta == "" {
@@ -391,6 +753,12 @@ func (g *StudentStreamGuard) Push(delta string) {
 	}
 	g.pending.WriteString(restored)
 	g.accumRaw.WriteString(restored)
+
+	// For student structured-draft JSON streams, defer field-level validation to Finalize
+	// so partial JSON chunks are never corrupted by plain-text Socratic rewrites.
+	if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" && (g.opts.Role == "" || g.opts.Role == "student") {
+		return
+	}
 
 	if g.checkViolation(g.accumRaw.String()) {
 		return
@@ -415,6 +783,10 @@ func (g *StudentStreamGuard) Push(delta string) {
 		return
 	}
 
+	if g.fullBufferMode() {
+		return
+	}
+
 	if shouldFlushStudentBuffer(cur) {
 		g.flushPendingSafe()
 	}
@@ -435,6 +807,9 @@ func (g *StudentStreamGuard) FlushBoundary() {
 		return
 	}
 	if g.checkViolation(g.accumRaw.String()) {
+		return
+	}
+	if g.fullBufferMode() {
 		return
 	}
 	g.flushPendingSafe()
@@ -498,7 +873,12 @@ func (g *StudentStreamGuard) checkViolation(fullText string) bool {
 	}
 
 	if g.opts.Role == "" || g.opts.Role == "student" {
-		soc := GuardSocraticOutput(fullText, g.opts)
+		var soc SocraticGuardResult
+		if strings.TrimSpace(g.opts.StructuredDraftScenario) != "" {
+			soc = GuardStructuredStudentJSONOutput(fullText, g.opts)
+		} else {
+			soc = GuardSocraticOutput(fullText, g.opts)
+		}
 		if soc.Leaked {
 			g.triggered = true
 			g.pending.Reset()
@@ -650,6 +1030,7 @@ func hasUnclosedCodeFence(text string) bool {
 }
 
 // exceedsUnclosedCodeFenceLimit 判断未闭合围栏代码块是否已超过最大安全缓冲窗口（600 字符或 15 行）。
+// 超出窗口时无条件触发截断兜底，防止流式输出借 TODO 注释无限绕过安全缓冲上限。
 func exceedsUnclosedCodeFenceLimit(text string) bool {
 	if !hasUnclosedCodeFence(text) {
 		return false

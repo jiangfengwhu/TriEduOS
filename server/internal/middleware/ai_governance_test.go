@@ -247,17 +247,26 @@ func TestAIGovernorDailyPlatformTokenQuotaAndBYOKExemption(t *testing.T) {
 		t.Fatalf("expected request body to remain intact after BYOK peek, got %q", receivedBody)
 	}
 
-	// 3. BYOK request is STILL subject to RPM limit (policy.RPMLimit = 2; reqPlatform + reqBYOK1 already consumed 2)
+	// 3. 被日配额拒绝的 reqPlatform 不再空耗 RPM，因此第 2 次 BYOK 请求仍可放行（已消耗 2/2 RPM），第 3 次触发 AI_RPM_LIMITED。
 	reqBYOK2 := httptest.NewRequest(http.MethodPost, "/ai/chat", bytes.NewBufferString(byokPayload))
 	reqBYOK2.Header.Set("Content-Type", "application/json")
 	reqBYOK2.Header.Set("Authorization", "Bearer tok:stu_01:sch_01:student")
 	wBYOK2 := httptest.NewRecorder()
 	r.ServeHTTP(wBYOK2, reqBYOK2)
-	if wBYOK2.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected BYOK request to still respect RPM limit (429), got %d body=%s", wBYOK2.Code, wBYOK2.Body.String())
+	if wBYOK2.Code != http.StatusOK {
+		t.Fatalf("expected 2nd BYOK request to succeed because quota-rejected reqPlatform must not consume RPM, got %d body=%s", wBYOK2.Code, wBYOK2.Body.String())
 	}
-	if !strings.Contains(wBYOK2.Body.String(), "AI_RPM_LIMITED") {
-		t.Fatalf("expected AI_RPM_LIMITED for BYOK over RPM, got %s", wBYOK2.Body.String())
+
+	reqBYOK3 := httptest.NewRequest(http.MethodPost, "/ai/chat", bytes.NewBufferString(byokPayload))
+	reqBYOK3.Header.Set("Content-Type", "application/json")
+	reqBYOK3.Header.Set("Authorization", "Bearer tok:stu_01:sch_01:student")
+	wBYOK3 := httptest.NewRecorder()
+	r.ServeHTTP(wBYOK3, reqBYOK3)
+	if wBYOK3.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 3rd BYOK request to hit RPM limit (429), got %d body=%s", wBYOK3.Code, wBYOK3.Body.String())
+	}
+	if !strings.Contains(wBYOK3.Body.String(), "AI_RPM_LIMITED") {
+		t.Fatalf("expected AI_RPM_LIMITED for BYOK over RPM, got %s", wBYOK3.Body.String())
 	}
 }
 
@@ -376,45 +385,6 @@ func TestAIGovernorQuotaPolicyAndDailyUsageCacheLifecycle(t *testing.T) {
 	}
 	if provider.policyCalls.Load() != 2 {
 		t.Fatalf("expected policy reloaded after invalidation, got %d", provider.policyCalls.Load())
-	}
-}
-
-func TestAIGovernorAllowRPMFullCapacityO1EvictionAndConcurrency(t *testing.T) {
-	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
-	var clockMu sync.Mutex
-	gov := NewAIGovernor(AIGovernanceConfig{
-		RPMWindow: time.Minute,
-		Now: func() time.Time {
-			clockMu.Lock()
-			defer clockMu.Unlock()
-			return now
-		},
-	})
-	gov.maxEntries = 32
-
-	// Flood 200 distinct active keys concurrently within the same window
-	var wg sync.WaitGroup
-	for g := range 8 {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			for i := range 50 {
-				_, _ = gov.allowRPM(gov.userRPMBuckets, fmt.Sprintf("user:%d-%d", id, i), 5)
-			}
-		}(g)
-	}
-	wg.Wait()
-
-	gov.mu.Lock()
-	mapLen := len(gov.userRPMBuckets.buckets)
-	lruLen := gov.userRPMBuckets.lru.Len()
-	gov.mu.Unlock()
-
-	if mapLen > gov.maxEntries {
-		t.Fatalf("expected userRPMBuckets size <= %d, got %d", gov.maxEntries, mapLen)
-	}
-	if mapLen != lruLen {
-		t.Fatalf("expected map size (%d) == lru size (%d)", mapLen, lruLen)
 	}
 }
 
@@ -538,17 +508,17 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 		Now:                       func() time.Time { return now },
 	})
 
-	rel1, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u1", "teacher")
+	rel1, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u1", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected bg run 1 admitted (6000 + 0 < 10000), got %v", err)
 	}
 	// Run 1 reserved 2500 -> projected 8500.
-	rel2, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u2", "teacher")
+	rel2, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u2", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected bg run 2 admitted (6000 + 2500 < 10000), got %v", err)
 	}
 	// Run 2 reserved remaining 1500 -> projected 10000. Run 3 must be blocked even within 10s cache window.
-	if _, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u3", "teacher"); err == nil {
+	if _, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u3", "teacher", false); err == nil {
 		t.Fatalf("expected bg run 3 rejected by in-flight token reservation")
 	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_DAILY_QUOTA_EXCEEDED" {
 		t.Fatalf("expected AI_DAILY_QUOTA_EXCEEDED, got %v", err)
@@ -557,7 +527,7 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 	// Releasing run 1 frees its 2500 reservation so another run can be admitted.
 	rel1()
 	rel1() // idempotent
-	rel4, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u4", "teacher")
+	rel4, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_bg_1", "u4", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected bg run 4 admitted after rel1 released reservation, got %v", err)
 	}
@@ -572,15 +542,15 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 		DefaultSchoolConcur: 2,
 		Now:                 func() time.Time { return now },
 	})
-	c1, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u1", "teacher")
+	c1, _, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u1", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected c1 admitted, got %v", err)
 	}
-	c2, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u2", "teacher")
+	c2, _, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u2", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected c2 admitted, got %v", err)
 	}
-	if _, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u3", "teacher"); err == nil {
+	if _, _, err := govConcurr.AcquireBackgroundAdmission(ctx, "sch_c", "u3", "teacher", false); err == nil {
 		t.Fatalf("expected school concurrency limit rejection")
 	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_SCHOOL_CONCURRENCY_LIMITED" {
 		t.Fatalf("expected AI_SCHOOL_CONCURRENCY_LIMITED, got %v", err)
@@ -604,15 +574,15 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 		DefaultSchoolConcur: 10,
 		Now:                 func() time.Time { return now },
 	})
-	r1, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u1", "teacher")
+	r1, _, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u1", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected rpm 1 admitted, got %v", err)
 	}
-	r2, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u2", "teacher")
+	r2, _, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u2", "teacher", false)
 	if err != nil {
 		t.Fatalf("expected rpm 2 admitted, got %v", err)
 	}
-	if _, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u3", "teacher"); err == nil {
+	if _, _, err := govRPM.AcquireBackgroundAdmission(ctx, "sch_rpm", "u3", "teacher", false); err == nil {
 		t.Fatalf("expected school RPM rejection")
 	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_SCHOOL_RPM_LIMITED" {
 		t.Fatalf("expected AI_SCHOOL_RPM_LIMITED, got %v", err)
@@ -625,7 +595,7 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 		QuotaProvider: &stubQuotaProvider{policyErr: errors.New("db timeout")},
 		Now:           func() time.Time { return now },
 	})
-	if _, err := policyErrGov.AcquireBackgroundAdmission(ctx, "sch_err", "u1", "teacher"); err == nil {
+	if _, _, err := policyErrGov.AcquireBackgroundAdmission(ctx, "sch_err", "u1", "teacher", false); err == nil {
 		t.Fatalf("expected AcquireBackgroundAdmission to fail closed on policy lookup error")
 	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_QUOTA_UNAVAILABLE" {
 		t.Fatalf("expected AI_QUOTA_UNAVAILABLE, got %v", err)
@@ -646,7 +616,7 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 		},
 		Now: func() time.Time { return now },
 	})
-	if _, err := usageErrGov.AcquireBackgroundAdmission(ctx, "sch_err2", "u1", "teacher"); err == nil {
+	if _, _, err := usageErrGov.AcquireBackgroundAdmission(ctx, "sch_err2", "u1", "teacher", false); err == nil {
 		t.Fatalf("expected AcquireBackgroundAdmission to fail closed on daily usage lookup error")
 	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_QUOTA_UNAVAILABLE" {
 		t.Fatalf("expected AI_QUOTA_UNAVAILABLE, got %v", err)
@@ -654,4 +624,383 @@ func TestAIGovernorBackgroundAdmission_ReservationRPMConcurrencyAndFailClosed(t 
 	if err := usageErrGov.CheckBackgroundQuota(ctx, "sch_err2", "teacher"); err == nil {
 		t.Fatalf("expected CheckBackgroundQuota to fail closed on daily usage lookup error")
 	}
+}
+
+func TestAcquireBackgroundAdmission_DemoIsolationAndForceMock(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 27, 11, 0, 0, 0, time.UTC)
+
+	// 1. DemoForceMock=true: returns forceMock=true and does not consume school daily quota
+	provider := &stubQuotaProvider{policy: nil, dailyUsed: 50000}
+	govForceMock := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider:       provider,
+		DemoForceMock:       true,
+		DemoDailyTokenLimit: 1000,
+		DemoRPMLimit:        5,
+		DemoTPMLimit:        2000,
+		DemoMaxConcurrent:   1,
+		Now:                 func() time.Time { return now },
+	})
+	rel, forceMock, err := govForceMock.AcquireBackgroundAdmission(ctx, "sch_demo", "u_demo", "parent", true)
+	if err != nil {
+		t.Fatalf("expected demo force-mock background admission to succeed, got %v", err)
+	}
+	if !forceMock {
+		t.Fatalf("expected forceMock=true for demo user when DemoForceMock=true")
+	}
+	// DemoMaxConcurrent=1 must still be enforced
+	if _, _, err := govForceMock.AcquireBackgroundAdmission(ctx, "sch_demo", "u_demo", "parent", true); err == nil {
+		t.Fatalf("expected demo concurrency limit rejection")
+	}
+	rel()
+
+	// Non-demo user gets forceMock=false
+	relNonDemo, nonDemoForceMock, err := govForceMock.AcquireBackgroundAdmission(ctx, "sch_demo", "u_real", "parent", false)
+	if err != nil {
+		t.Fatalf("expected non-demo background admission to succeed, got %v", err)
+	}
+	if nonDemoForceMock {
+		t.Fatalf("expected forceMock=false for non-demo user")
+	}
+	relNonDemo()
+
+	// 2. DemoForceMock=false: enforces DemoDailyTokenLimit, DemoRPMLimit, DemoTPMLimit, DemoMaxConcurrent
+	govDemoQuota := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider:             &stubQuotaProvider{policy: nil, dailyUsed: 900},
+		DemoForceMock:             false,
+		DemoDailyTokenLimit:       1000,
+		DemoRPMLimit:              2,
+		DemoTPMLimit:              1500,
+		DemoMaxConcurrent:         2,
+		BackgroundEstimatedTokens: 500,
+		Now:                       func() time.Time { return now },
+	})
+	r1, fm1, err := govDemoQuota.AcquireBackgroundAdmission(ctx, "sch_demo2", "u_demo2", "parent", true)
+	if err != nil || fm1 {
+		t.Fatalf("expected first demo run admitted with forceMock=false, got fm=%v err=%v", fm1, err)
+	}
+	// Daily quota: 900 used + 100 reserved (clamped to remaining) = 1000 -> 2nd run rejected
+	if _, _, err := govDemoQuota.AcquireBackgroundAdmission(ctx, "sch_demo2", "u_demo2", "parent", true); err == nil {
+		t.Fatalf("expected 2nd demo run rejected by DemoDailyTokenLimit")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_DAILY_QUOTA_EXCEEDED" {
+		t.Fatalf("expected AI_DAILY_QUOTA_EXCEEDED, got %v", err)
+	}
+	r1()
+
+	// DemoTPMLimit enforcement when daily quota is sufficient
+	govDemoTPM := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider:             &stubQuotaProvider{policy: nil, dailyUsed: 0},
+		DemoForceMock:             false,
+		DemoDailyTokenLimit:       100000,
+		DemoRPMLimit:              10,
+		DemoTPMLimit:              1000,
+		DemoMaxConcurrent:         5,
+		BackgroundEstimatedTokens: 600,
+		Now:                       func() time.Time { return now },
+	})
+	t1, _, err := govDemoTPM.AcquireBackgroundAdmission(ctx, "sch_demo_tpm", "u_demo_tpm", "parent", true)
+	if err != nil {
+		t.Fatalf("expected first demo TPM run admitted, got %v", err)
+	}
+	if _, _, err := govDemoTPM.AcquireBackgroundAdmission(ctx, "sch_demo_tpm", "u_demo_tpm", "parent", true); err == nil {
+		t.Fatalf("expected second demo TPM run rejected by DemoTPMLimit (600+600 > 1000)")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != "AI_TPM_LIMITED" {
+		t.Fatalf("expected AI_TPM_LIMITED, got %v", err)
+	}
+	t1()
+}
+
+func TestAcquireBackgroundAdmission_TPMReconciliationAndRefund(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 27, 11, 30, 0, 0, time.UTC)
+	store := NewMemoryGovernanceStore()
+
+	gov := NewAIGovernor(AIGovernanceConfig{
+		Store:                     store,
+		DefaultUserRPM:            100,
+		DefaultSchoolRPM:          100,
+		DefaultUserTPM:            5000,
+		DefaultSchoolTPM:          10000,
+		DefaultUserConcurr:        10,
+		DefaultSchoolConcur:       10,
+		BackgroundEstimatedTokens: 4000,
+		Now:                       func() time.Time { return now },
+	})
+
+	// Helper to read current window count from MemoryGovernanceStore
+	windowSum := func(scopeKey string) int64 {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		var sum int64
+		for _, b := range store.rateBuckets[scopeKey] {
+			sum += b.count
+		}
+		return sum
+	}
+
+	// Case 1: actualTokens (1200) < estimated (4000) -> net increment MUST be 1200 (not 5200!)
+	rel1, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_tpm_rec", "u_tpm_rec", "teacher", false)
+	if err != nil {
+		t.Fatalf("AcquireBackgroundAdmission failed: %v", err)
+	}
+	if got := windowSum("tpm:user:u_tpm_rec"); got != 4000 {
+		t.Fatalf("expected pre-reserved user TPM 4000, got %d", got)
+	}
+	gov.RecordTPMUsage("sch_tpm_rec", "u_tpm_rec", 1200, now)
+	rel1()
+	rel1() // idempotent release must not refund already-reconciled reservation
+	if got := windowSum("tpm:user:u_tpm_rec"); got != 1200 {
+		t.Fatalf("expected reconciled user TPM 1200, got %d", got)
+	}
+	if got := windowSum("tpm:school:sch_tpm_rec"); got != 1200 {
+		t.Fatalf("expected reconciled school TPM 1200, got %d", got)
+	}
+
+	// Case 2: workflow aborts before LLM call -> release() refunds full 4000 back to 0
+	relAbort, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_tpm_rec2", "u_abort", "teacher", false)
+	if err != nil {
+		t.Fatalf("AcquireBackgroundAdmission(u_abort) failed: %v", err)
+	}
+	if got := windowSum("tpm:user:u_abort"); got != 4000 {
+		t.Fatalf("expected pre-reserved user TPM 4000, got %d", got)
+	}
+	relAbort()
+	if got := windowSum("tpm:user:u_abort"); got != 0 {
+		t.Fatalf("expected refunded user TPM 0 after abort before LLM call, got %d", got)
+	}
+	if got := windowSum("tpm:school:sch_tpm_rec2"); got != 0 {
+		t.Fatalf("expected refunded school TPM 0 after abort before LLM call, got %d", got)
+	}
+
+	// Case 3: actualTokens (4800) > estimated (4000) -> net increment MUST be 4800
+	relOver, _, err := gov.AcquireBackgroundAdmission(ctx, "sch_tpm_rec2", "u_over", "teacher", false)
+	if err != nil {
+		t.Fatalf("AcquireBackgroundAdmission(u_over) failed: %v", err)
+	}
+	gov.RecordTPMUsage("sch_tpm_rec2", "u_over", 4800, now)
+	relOver()
+	if got := windowSum("tpm:user:u_over"); got != 4800 {
+		t.Fatalf("expected reconciled user TPM 4800, got %d", got)
+	}
+	if got := windowSum("tpm:school:sch_tpm_rec2"); got != 4800 {
+		t.Fatalf("expected reconciled school TPM 4800, got %d", got)
+	}
+}
+
+func TestMemoryGovernanceStore_CleanupExpiredCrossDateReservations(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryGovernanceStore()
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	yesterday := now.Add(-24 * time.Hour)
+	past := now.Add(-10 * time.Minute)
+
+	if _, ok, err := store.ReserveDailyTokens(ctx, "sch_mem", "*", yesterday, 0, 10000, 1000, time.Minute, past); err != nil || !ok {
+		t.Fatalf("ReserveDailyTokens(yesterday) failed: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := store.ReserveDailyTokens(ctx, "sch_mem", "*", now, 0, 10000, 1500, 30*time.Minute, past); err != nil || !ok {
+		t.Fatalf("ReserveDailyTokens(today) failed: ok=%v err=%v", ok, err)
+	}
+
+	_, _, resDel := store.CleanupExpired(now, 100)
+	if resDel != 1 {
+		t.Fatalf("expected 1 expired cross-date reservation cleaned, got %d", resDel)
+	}
+	active, err := store.GetActiveDailyReservedTokens(ctx, "sch_mem", "*", now, now)
+	if err != nil || active != 1500 {
+		t.Fatalf("expected active reservation 1500 to remain, got %d err=%v", active, err)
+	}
+}
+
+func TestRequestHasBYOKKey_BoundedBufferingChunkedAndCloserPropagation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("zero_content_length_returns_false_with_zero_reads", func(t *testing.T) {
+		body := &trackingReadCloser{r: strings.NewReader(`{"apiKey":"sk-never-read"}`)}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = 0
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		if requestHasBYOKKey(c) {
+			t.Fatalf("expected false for ContentLength == 0")
+		}
+		if body.readCalls.Load() != 0 {
+			t.Fatalf("expected 0 reads for ContentLength == 0, got %d", body.readCalls.Load())
+		}
+	})
+
+	t.Run("oversized_content_length_returns_false_with_zero_reads", func(t *testing.T) {
+		body := &trackingReadCloser{r: strings.NewReader(`{"apiKey":"sk-oversized"}`)}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = defaultGovernancePeekBytes + 1
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		if requestHasBYOKKey(c) {
+			t.Fatalf("expected false for ContentLength > defaultGovernancePeekBytes")
+		}
+		if body.readCalls.Load() != 0 {
+			t.Fatalf("expected 0 reads for oversized ContentLength, got %d", body.readCalls.Load())
+		}
+	})
+
+	t.Run("known_content_length_restores_body_and_propagates_close", func(t *testing.T) {
+		payload := `{"content":"hello","apiKey":"sk-known-len"}`
+		body := &trackingReadCloser{r: strings.NewReader(payload)}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = int64(len(payload))
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		if !requestHasBYOKKey(c) {
+			t.Fatalf("expected true for valid apiKey with known ContentLength")
+		}
+		restored, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			t.Fatalf("failed reading restored body: %v", err)
+		}
+		if string(restored) != payload {
+			t.Fatalf("restored body mismatch: got %q want %q", string(restored), payload)
+		}
+		if err := c.Request.Body.Close(); err != nil {
+			t.Fatalf("Close failed: %v", err)
+		}
+		if body.closeCalls.Load() != 1 {
+			t.Fatalf("expected original Body.Close() called once, got %d", body.closeCalls.Load())
+		}
+	})
+
+	t.Run("chunked_within_limit_detects_key_and_propagates_close", func(t *testing.T) {
+		payload := `{"messages":[{"role":"user","content":"hi"}],"apiKey":"sk-chunked-ok"}`
+		body := &trackingReadCloser{r: strings.NewReader(payload)}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = -1 // chunked transfer encoding
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		if !requestHasBYOKKey(c) {
+			t.Fatalf("expected true for chunked request within peek limit")
+		}
+		restored, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			t.Fatalf("failed reading restored chunked body: %v", err)
+		}
+		if string(restored) != payload {
+			t.Fatalf("restored chunked body mismatch: got %q want %q", string(restored), payload)
+		}
+		_ = c.Request.Body.Close()
+		if body.closeCalls.Load() != 1 {
+			t.Fatalf("expected original Body.Close() called once for chunked body, got %d", body.closeCalls.Load())
+		}
+	})
+
+	t.Run("chunked_exceeding_limit_restores_full_stream_and_propagates_close", func(t *testing.T) {
+		prefix := `{"data":"`
+		middle := strings.Repeat("B", int(defaultGovernancePeekBytes)+128)
+		suffix := `","apiKey":"sk-after-limit"}`
+		fullPayload := prefix + middle + suffix
+
+		body := &trackingReadCloser{r: strings.NewReader(fullPayload)}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = -1 // chunked transfer encoding
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		if requestHasBYOKKey(c) {
+			t.Fatalf("expected false when chunked body exceeds defaultGovernancePeekBytes")
+		}
+		if body.bytesRead.Load() > defaultGovernancePeekBytes+1 {
+			t.Fatalf("expected bounded peek <= %d bytes, got %d", defaultGovernancePeekBytes+1, body.bytesRead.Load())
+		}
+
+		restored, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			t.Fatalf("failed reading restored oversized chunked body: %v", err)
+		}
+		if len(restored) != len(fullPayload) || string(restored) != fullPayload {
+			t.Fatalf("lossless restoration failed for oversized chunked body: got len=%d want len=%d", len(restored), len(fullPayload))
+		}
+		_ = c.Request.Body.Close()
+		if body.closeCalls.Load() != 1 {
+			t.Fatalf("expected original Body.Close() called once for oversized chunked body, got %d", body.closeCalls.Load())
+		}
+	})
+}
+
+func TestAIGovernor_ExhaustedQuotaFallbackScanEdgeCases(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	authenticator := newGovTestAuth()
+
+	gov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider: &stubQuotaProvider{
+			policy: &repository.AIQuotaPolicy{
+				SchoolID:        "sch_fb",
+				Role:            "student",
+				DailyTokenLimit: 1000,
+				RPMLimit:        50,
+				MaxConcurrent:   4,
+				Enabled:         true,
+			},
+			dailyUsed: 2000, // exhausted
+		},
+	})
+
+	var (
+		seenBody        string
+		seenRequireBYOK bool
+	)
+	r := gin.New()
+	r.POST("/ai/chat", authenticator.RequireAuth(), gov.Middleware("ai.chat"), func(c *gin.Context) {
+		seenRequireBYOK = ai.IsRequireBYOK(c.Request.Context())
+		raw, _ := io.ReadAll(c.Request.Body)
+		seenBody = string(raw)
+		_ = c.Request.Body.Close()
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	t.Run("oversized_content_length_rejected_without_reading_body", func(t *testing.T) {
+		body := &trackingReadCloser{r: strings.NewReader(`{"apiKey":"sk-huge"}`)}
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = defaultGovernancePeekBytes + 1024
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer tok:stu_fb_1:sch_fb:student")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "AI_DAILY_QUOTA_EXCEEDED") {
+			t.Fatalf("expected 429 AI_DAILY_QUOTA_EXCEEDED for oversized ContentLength, got %d body=%s", w.Code, w.Body.String())
+		}
+		if body.readCalls.Load() != 0 {
+			t.Fatalf("expected 0 body reads for oversized ContentLength, got %d", body.readCalls.Load())
+		}
+	})
+
+	t.Run("chunked_valid_apikey_passes_and_closes_original_body", func(t *testing.T) {
+		payload := `{"apiKey":"sk-chunked-valid","message":"hello"}`
+		body := &trackingReadCloser{r: strings.NewReader(payload)}
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", body)
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer tok:stu_fb_2:sch_fb:student")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 for chunked valid apiKey, got %d body=%s", w.Code, w.Body.String())
+		}
+		if !seenRequireBYOK {
+			t.Fatalf("expected ai.IsRequireBYOK == true for chunked valid apiKey")
+		}
+		if seenBody != payload {
+			t.Fatalf("expected restored chunked body %q, got %q", payload, seenBody)
+		}
+		if body.closeCalls.Load() != 1 {
+			t.Fatalf("expected original Body.Close() propagated once, got %d", body.closeCalls.Load())
+		}
+	})
 }

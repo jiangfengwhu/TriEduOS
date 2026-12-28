@@ -1447,7 +1447,7 @@ func BuildStudentProfile360Payload(
 				"openProfile360": true,
 			},
 		})
-		if firstParentID != "" {
+		if userRole == "teacher" && firstParentID != "" {
 			actions = append(actions, ResultCardAction{
 				ID:      "contact-guardian-" + studentID,
 				Label:   "向家长发送学情反馈",
@@ -1456,10 +1456,10 @@ func BuildStudentProfile360Payload(
 				Payload: map[string]any{
 					"toolName": "send_home_school_message",
 					"args": map[string]any{
-						"recipientUserId": firstParentID,
-						"studentId":       studentID,
-						"subject":         fmt.Sprintf("%s 近期学情沟通", studentName),
-						"body":            fmt.Sprintf("您好，结合 %s 近期作业与知识点掌握情况，建议重点巩固薄弱知识点，家校协同跟进。", studentName),
+						"parentId":  firstParentID,
+						"studentId": studentID,
+						"subject":   fmt.Sprintf("%s 近期学情沟通", studentName),
+						"body":      fmt.Sprintf("您好，结合 %s 近期作业与知识点掌握情况，建议重点巩固薄弱知识点，家校协同跟进。", studentName),
 					},
 				},
 			})
@@ -1982,9 +1982,10 @@ func BuildBehaviorPraisePayload(
 }
 
 // BuildTimetableOverridesPayload builds the timetable_overrides generative UI artifact
-// for get_child_timetable_overrides with date-scoped override items and parent-safe actions.
+// for both parent get_child_timetable_overrides and teacher/admin list_timetable_overrides,
+// keeping role-specific actions and follow-up chips strictly isolated.
 func BuildTimetableOverridesPayload(
-	studentID, fromDate, toDate string,
+	scopeID, fromDate, toDate string,
 	overrides []repository.TimetableDateOverride,
 	userRole string,
 ) GenerativeUIArtifact {
@@ -2018,52 +2019,73 @@ func BuildTimetableOverridesPayload(
 		})
 	}
 
+	isTeacherOrAdmin := userRole == "teacher" || userRole == "admin"
 	actions := make([]ResultCardAction, 0, 2)
-	if userRole == "parent" && studentID != "" {
+	if userRole == "parent" && scopeID != "" {
 		actions = append(actions,
 			ResultCardAction{
-				ID:      "overrides-view-praise-" + studentID,
+				ID:      "overrides-view-praise-" + scopeID,
 				Label:   "查看近期课堂表扬",
 				Kind:    "invoke_tool",
 				Variant: "secondary",
 				Payload: map[string]any{
 					"toolName": "get_child_behavior_praise",
-					"args":     map[string]any{"studentId": studentID, "limit": 10},
+					"args":     map[string]any{"studentId": scopeID, "limit": 10},
 				},
 			},
 			ResultCardAction{
-				ID:      "overrides-view-overview-" + studentID,
+				ID:      "overrides-view-overview-" + scopeID,
 				Label:   "查看伴学概览",
 				Kind:    "invoke_tool",
 				Variant: "secondary",
 				Payload: map[string]any{
 					"toolName": "get_child_companion_overview",
-					"args":     map[string]any{"studentId": studentID},
+					"args":     map[string]any{"studentId": scopeID},
 				},
 			},
 		)
 	}
 
-	chips := []ResultCardFollowUpChip{
-		{
-			ID:     "view-regular-timetable",
-			Label:  "查看常规周课表",
-			Prompt: "查看孩子本周常规课表安排",
-		},
-		{
-			ID:     "view-child-praise",
-			Label:  "查看近期课堂表扬",
-			Prompt: "查看孩子近期获得的课堂表扬和成长记录",
-		},
-		{
-			ID:     "ack-unread-announcements",
-			Label:  "确认未读学校公告回执",
-			Prompt: "帮我查看并确认未读的学校公告回执",
-		},
+	var chips []ResultCardFollowUpChip
+	if isTeacherOrAdmin {
+		chips = []ResultCardFollowUpChip{
+			{
+				ID:     "check-regular-timetable-conflicts",
+				Label:  "查看常规课表冲突",
+				Prompt: "帮我检查本周常规课表是否存在教师或教室冲突",
+			},
+			{
+				ID:     "create-timetable-override",
+				Label:  "安排新的临时调代课",
+				Prompt: "帮我为班级安排一条新的单日临时调课或代课记录",
+			},
+			{
+				ID:     "publish-override-announcement",
+				Label:  "发布调课班级公告",
+				Prompt: "帮我起草一条通知学生和家长的临时调代课班级公告",
+			},
+		}
+	} else {
+		chips = []ResultCardFollowUpChip{
+			{
+				ID:     "view-regular-timetable",
+				Label:  "查看常规周课表",
+				Prompt: "查看孩子本周常规课表安排",
+			},
+			{
+				ID:     "view-child-praise",
+				Label:  "查看近期课堂表扬",
+				Prompt: "查看孩子近期获得的课堂表扬和成长记录",
+			},
+			{
+				ID:     "ack-unread-announcements",
+				Label:  "确认未读学校公告回执",
+				Prompt: "帮我查看并确认未读的学校公告回执",
+			},
+		}
 	}
 
 	rawPayload := map[string]any{
-		"studentId":   studentID,
 		"fromDate":    fromDate,
 		"toDate":      toDate,
 		"totalCount":  len(overrides),
@@ -2071,6 +2093,15 @@ func BuildTimetableOverridesPayload(
 		"cancelCount": cancelCount,
 		"overrides":   payloadOverrides,
 		"truncated":   truncated,
+	}
+	if isTeacherOrAdmin {
+		rawPayload["classId"] = scopeID
+		rawPayload["scope"] = "school"
+		if strings.TrimSpace(scopeID) != "" {
+			rawPayload["scope"] = "class"
+		}
+	} else {
+		rawPayload["studentId"] = scopeID
 	}
 
 	return GenerativeUIArtifact{

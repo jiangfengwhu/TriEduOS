@@ -1,0 +1,4320 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  ArrowLeft,
+  BellRing,
+  BookOpenCheck,
+  CheckCircle2,
+  ChevronDown,
+  ClipboardCheck,
+  Copy,
+  FileScan,
+  FileUp,
+  History,
+  MessageSquareQuote,
+  Plus,
+  Printer,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
+  Sparkles,
+  Trash2,
+  Undo2,
+} from "lucide-react";
+import type {
+  AssignmentItem,
+  AssignmentRubricItem,
+  ClassStudentSummary,
+  ClassStudyGroup,
+  CloneAssignmentRequest,
+  GradeReleasePolicy,
+  SchoolClassSummary,
+  SchoolQuestionItem,
+  SubmissionItem,
+  SubmissionVersionItem,
+  TeacherCommentTemplate,
+  TextbookChapterNode,
+  TextbookSummary,
+} from "@shared/types";
+import {
+  buildStorageDownloadUrl,
+  cloneAssignment,
+  createClassAssignment,
+  deleteAssignment,
+  fetchClassMistakesAnalyticsApi,
+  fetchTextbookDetail,
+  fetchTextbooks,
+  generateAssignmentAI,
+  getActiveProviderRequestConfig,
+  gradeSubmission,
+  listAssignmentSubmissions,
+  listClassAssignments,
+  listClassStudents,
+  listClassStudyGroups,
+  listCommentTemplatesApi,
+  listSchoolQuestionsApi,
+  listSubmissionVersions,
+  loadClientAISettings,
+  parseExamToAssignmentApi,
+  releaseAssignmentGrades,
+  remindMissingSubmissions,
+  requestAIGradeSuggestion,
+  returnSubmissionForRevision,
+  streamAIInlinePolish,
+  updateAssignment,
+  uploadStorageFile,
+} from "@/api";
+import { useMediaQuery } from "@/hooks/use-media-query";
+import { useTeacherDraftGuard } from "@/hooks/useTeacherDraftGuard";
+import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
+import { listClassesByStatus, type ClassLifecycleSummary } from "@/lib/class-lifecycle-api";
+import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
+import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
+import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
+import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
+import {
+  VoiceRecorderBar,
+  type RecordedVoicePayload,
+} from "@/features/shared/VoiceRecorderBar";
+import { PaperScanArchiveDialog } from "./PaperScanArchiveDialog";
+import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
+import {
+  buildPreGradeDraft,
+  cleanPolishedComment,
+  convertAssignmentQuestionsToDrafts,
+  formatQuestionsToAssignmentDescription,
+  parseExamQuestionsDraft,
+  parseRubricDraft,
+  QUESTION_TYPE_LABELS,
+  requestStructuredAIDraft,
+  type PreGradeDraft,
+  type StructuredQuestionDraft,
+  type StructuredQuestionType,
+} from "@/features/agent/structuredDraftParsers";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import {
+  IndexCard,
+  IndexCardContent,
+  IndexCardFooter,
+  IndexCardHeader,
+  IndexCardTitle,
+} from "@/components/ui/index-card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Paper } from "@/components/ui/paper";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { Slider } from "@/components/ui/slider";
+import { toast } from "@/components/ui/sonner";
+import { Stamp } from "@/components/ui/stamp";
+import {
+  StickyNote,
+  StickyNoteContent,
+  StickyNoteFooter,
+  StickyNoteTitle,
+} from "@/components/ui/sticky-note";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tally } from "@/components/ui/tally";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  formatShortDate,
+  LooseleafSectionSkeleton,
+  useSandboxWriteGuard,
+  type TeacherTabId,
+} from "./shared";
+import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
+
+export interface TeacherAssignmentsViewProps {
+  classes: SchoolClassSummary[];
+  initialAssignments: AssignmentItem[];
+  selectedClassId: string;
+  onSelectClassId: (classId: string) => void;
+  currentUserId?: string;
+  schoolId?: string;
+  onNavigateTab?: (tab: TeacherTabId) => void;
+  onRefreshWorkspace?: () => void;
+  initialGradingAssignmentId?: string | null;
+  initialGradingStudentId?: string | null;
+  gradingReturnTab?: TeacherTabId | null;
+  onReturnFromGrading?: () => void;
+  onClearInitialGrading?: () => void;
+  initialAction?: "create-assignment" | null;
+  onClearInitialAction?: () => void;
+}
+
+type StatusFilter = "all" | "published" | "draft" | "closed";
+type AssignmentDrawerSlot = "none" | "bank" | "exam";
+export type AssignmentTargetMode = "all" | "groups" | "students";
+
+export interface TeacherAssignmentDraftData {
+  titleZh: string;
+  descriptionZh: string;
+  dueAt: string;
+  maxScore: string;
+  status: "draft" | "published" | "closed";
+  rubric: AssignmentRubricItem[];
+  gradeReleasePolicy: GradeReleasePolicy;
+  targetMode: AssignmentTargetMode;
+  selectedTargetGroupIds: string[];
+  selectedTargetStudentIds: string[];
+  textbookId: string;
+  chapterId: string;
+  lateWindowMinutes: number;
+  lateDeductPercent: number;
+  timeLimitGraceSeconds: number;
+  attachmentKey: string;
+}
+
+const DEFAULT_RUBRIC_ITEMS: AssignmentRubricItem[] = [
+  { criterion: "解题思路与步骤完整度", maxPoints: 50, description: "逻辑清晰、步骤规范" },
+  { criterion: "计算准确与规范作答", maxPoints: 50, description: "结果正确、书写工整" },
+];
+
+export function buildDefaultAssignmentDueAt(now = new Date()): string {
+  const target = new Date(now.getTime() + 3 * 86400_000);
+  target.setHours(21, 0, 0, 0);
+  const year = target.getFullYear();
+  const month = String(target.getMonth() + 1).padStart(2, "0");
+  const day = String(target.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}T21:00`;
+}
+
+export function buildAssignmentDraftEntityId(
+  editingId: string | null | undefined,
+  selectedClassId: string | null | undefined,
+): string {
+  const trimmedEditing = editingId?.trim();
+  if (trimmedEditing) return trimmedEditing;
+  const trimmedClass = selectedClassId?.trim();
+  return `new:${trimmedClass || "unassigned"}`;
+}
+
+export function buildCloneAssignmentPayload(input: {
+  targetClassIds: string[];
+  dueAt?: string;
+  publishAt?: string | null;
+  status?: "draft" | "published" | "closed";
+}): CloneAssignmentRequest {
+  const seen = new Set<string>();
+  const targetClassIds: string[] = [];
+  for (const rawId of input.targetClassIds) {
+    const id = rawId.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    targetClassIds.push(id);
+  }
+
+  const payload: CloneAssignmentRequest = {
+    targetClassIds,
+    status:
+      input.status === "draft" || input.status === "published" || input.status === "closed"
+        ? input.status
+        : "published",
+  };
+
+  const trimmedDue = input.dueAt?.trim() ?? "";
+  if (trimmedDue) {
+    const parsedDue = new Date(trimmedDue);
+    if (!Number.isNaN(parsedDue.getTime())) {
+      payload.dueAt = parsedDue.toISOString();
+    }
+  }
+
+  const trimmedPublish = input.publishAt?.trim() ?? "";
+  if (trimmedPublish) {
+    const parsedPublish = new Date(trimmedPublish);
+    if (!Number.isNaN(parsedPublish.getTime())) {
+      payload.publishAt = parsedPublish.toISOString();
+    }
+  } else {
+    payload.publishAt = null;
+  }
+
+  return payload;
+}
+
+export function buildCreateTargetClassIds(
+  primaryClassId: string,
+  selectedClassIds: string[],
+): string[] {
+  const primary = primaryClassId.trim();
+  const seen = new Set<string>(primary ? [primary] : []);
+  const extra: string[] = [];
+  for (const rawId of selectedClassIds) {
+    const id = rawId.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    extra.push(id);
+  }
+  return extra;
+}
+
+function createEmptyAssignmentDraftBaseline(dueAt: string): TeacherAssignmentDraftData {
+  return {
+    titleZh: "",
+    descriptionZh: "",
+    dueAt,
+    maxScore: "100",
+    status: "published",
+    rubric: DEFAULT_RUBRIC_ITEMS,
+    gradeReleasePolicy: "immediate",
+    targetMode: "all",
+    selectedTargetGroupIds: [],
+    selectedTargetStudentIds: [],
+    textbookId: "",
+    chapterId: "",
+    lateWindowMinutes: 0,
+    lateDeductPercent: 0,
+    timeLimitGraceSeconds: 0,
+    attachmentKey: "",
+  };
+}
+
+function createAssignmentBaselineFromItem(asg: AssignmentItem): TeacherAssignmentDraftData {
+  const groupIds = Array.isArray(asg.targetGroupIds) ? asg.targetGroupIds : [];
+  const studentIds = Array.isArray(asg.targetStudentIds) ? asg.targetStudentIds : [];
+  const targetMode: AssignmentTargetMode =
+    groupIds.length > 0 ? "groups" : studentIds.length > 0 ? "students" : "all";
+  return {
+    titleZh: asg.titleZh,
+    descriptionZh: asg.descriptionZh,
+    dueAt: (asg.dueAt || new Date().toISOString()).slice(0, 16),
+    maxScore: String(asg.maxScore ?? 100),
+    status: asg.status,
+    rubric: asg.rubric && asg.rubric.length > 0 ? asg.rubric : DEFAULT_RUBRIC_ITEMS,
+    gradeReleasePolicy: asg.gradeReleasePolicy === "manual" ? "manual" : "immediate",
+    targetMode,
+    selectedTargetGroupIds: [...groupIds],
+    selectedTargetStudentIds: [...studentIds],
+    textbookId: asg.textbookId ?? "",
+    chapterId: asg.chapterId ?? "",
+    lateWindowMinutes: typeof asg.lateWindowMinutes === "number" ? asg.lateWindowMinutes : 0,
+    lateDeductPercent: typeof asg.lateDeductPercent === "number" ? asg.lateDeductPercent : 0,
+    timeLimitGraceSeconds:
+      typeof asg.timeLimitGraceSeconds === "number" ? asg.timeLimitGraceSeconds : 0,
+    attachmentKey: asg.attachmentKey ?? "",
+  };
+}
+
+function toStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+}
+
+function toNonNegativeNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+/**
+ * Normalizes a restored localStorage draft (including legacy version: 1 drafts missing newer fields)
+ * with type guards and safe defaults.
+ */
+export function normalizeRestoredAssignmentDraft(
+  raw: Partial<TeacherAssignmentDraftData> | null | undefined,
+  fallbackDueAt: string,
+): TeacherAssignmentDraftData {
+  const base = createEmptyAssignmentDraftBaseline(fallbackDueAt);
+  if (!raw || typeof raw !== "object") return base;
+
+  const status =
+    raw.status === "draft" || raw.status === "published" || raw.status === "closed"
+      ? raw.status
+      : base.status;
+  const gradeReleasePolicy: GradeReleasePolicy =
+    raw.gradeReleasePolicy === "manual" || raw.gradeReleasePolicy === "immediate"
+      ? raw.gradeReleasePolicy
+      : base.gradeReleasePolicy;
+  const targetMode: AssignmentTargetMode =
+    raw.targetMode === "all" || raw.targetMode === "groups" || raw.targetMode === "students"
+      ? raw.targetMode
+      : base.targetMode;
+  const rubric =
+    Array.isArray(raw.rubric) && raw.rubric.length > 0
+      ? raw.rubric
+          .filter(
+            (item): item is AssignmentRubricItem =>
+              Boolean(item) &&
+              typeof item.criterion === "string" &&
+              typeof item.maxPoints === "number",
+          )
+          .map((item) => ({
+            criterion: item.criterion,
+            maxPoints: item.maxPoints,
+            description: typeof item.description === "string" ? item.description : "",
+          }))
+      : base.rubric;
+
+  return {
+    titleZh: typeof raw.titleZh === "string" ? raw.titleZh : base.titleZh,
+    descriptionZh: typeof raw.descriptionZh === "string" ? raw.descriptionZh : base.descriptionZh,
+    dueAt: typeof raw.dueAt === "string" && raw.dueAt.trim() ? raw.dueAt : base.dueAt,
+    maxScore:
+      typeof raw.maxScore === "string" && raw.maxScore.trim()
+        ? raw.maxScore
+        : typeof raw.maxScore === "number"
+          ? String(raw.maxScore)
+          : base.maxScore,
+    status,
+    rubric: rubric.length > 0 ? rubric : base.rubric,
+    gradeReleasePolicy,
+    targetMode,
+    selectedTargetGroupIds: toStringArray(raw.selectedTargetGroupIds),
+    selectedTargetStudentIds: toStringArray(raw.selectedTargetStudentIds),
+    textbookId: typeof raw.textbookId === "string" ? raw.textbookId : base.textbookId,
+    chapterId: typeof raw.chapterId === "string" ? raw.chapterId : base.chapterId,
+    lateWindowMinutes: toNonNegativeNumber(raw.lateWindowMinutes, base.lateWindowMinutes),
+    lateDeductPercent: toNonNegativeNumber(raw.lateDeductPercent, base.lateDeductPercent),
+    timeLimitGraceSeconds: toNonNegativeNumber(
+      raw.timeLimitGraceSeconds,
+      base.timeLimitGraceSeconds,
+    ),
+    attachmentKey: typeof raw.attachmentKey === "string" ? raw.attachmentKey : base.attachmentKey,
+  };
+}
+
+export function isAssignmentDraftDirty(
+  current: TeacherAssignmentDraftData,
+  baseline: TeacherAssignmentDraftData,
+): boolean {
+  return (
+    current.titleZh !== baseline.titleZh ||
+    current.descriptionZh !== baseline.descriptionZh ||
+    current.dueAt !== baseline.dueAt ||
+    current.maxScore !== baseline.maxScore ||
+    current.status !== baseline.status ||
+    current.gradeReleasePolicy !== baseline.gradeReleasePolicy ||
+    current.targetMode !== baseline.targetMode ||
+    current.textbookId !== baseline.textbookId ||
+    current.chapterId !== baseline.chapterId ||
+    current.lateWindowMinutes !== baseline.lateWindowMinutes ||
+    current.lateDeductPercent !== baseline.lateDeductPercent ||
+    current.timeLimitGraceSeconds !== baseline.timeLimitGraceSeconds ||
+    current.attachmentKey !== baseline.attachmentKey ||
+    JSON.stringify(current.selectedTargetGroupIds) !==
+      JSON.stringify(baseline.selectedTargetGroupIds) ||
+    JSON.stringify(current.selectedTargetStudentIds) !==
+      JSON.stringify(baseline.selectedTargetStudentIds) ||
+    JSON.stringify(current.rubric) !== JSON.stringify(baseline.rubric)
+  );
+}
+
+function formatDraftTimeLabel(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+}
+
+interface GradingDraftSnapshot {
+  scoreInput: number;
+  feedbackInput: string;
+  recordedVoice: RecordedVoicePayload | null;
+  clearSavedVoice: boolean;
+  rubricScores: Record<string, number>;
+  polishedDraft: string | null;
+  feedbackUndoSnapshot: string | null;
+}
+
+interface AssignmentEditorSession {
+  nonce: number;
+  editingAsg: AssignmentItem | null;
+  initialSlot: AssignmentDrawerSlot;
+}
+
+interface AssignmentCloneSession {
+  nonce: number;
+  mode: "clone" | "reuse";
+  sourceAssignment: AssignmentItem | null;
+}
+
+interface AssignmentCardProps {
+  assignment: AssignmentItem;
+  onOpenGrading: (asg: AssignmentItem) => void;
+  onRemindMissing: (asg: AssignmentItem) => void;
+  onClone: (asg: AssignmentItem) => void;
+  onEdit: (asg: AssignmentItem) => void;
+  onDelete: (asg: AssignmentItem) => void;
+}
+
+const AssignmentCard = memo(function AssignmentCard({
+  assignment: asg,
+  onOpenGrading,
+  onRemindMissing,
+  onClone,
+  onEdit,
+  onDelete,
+}: AssignmentCardProps) {
+  const statusInk =
+    asg.status === "published" ? "green" : asg.status === "closed" ? "ink" : "ink-you";
+  const statusText =
+    asg.status === "published" ? "LIVE" : asg.status === "closed" ? "CLOSED" : "DRAFT";
+
+  return (
+    <IndexCard seed={`asg-card-${asg.id}`} hole>
+      <IndexCardHeader className="pb-2">
+        <div className="flex items-start justify-between gap-2">
+          <IndexCardTitle className="font-hand text-base font-bold text-ink">
+            {asg.titleZh}
+          </IndexCardTitle>
+          <Stamp
+            text={statusText}
+            shape="rect"
+            ink={statusInk}
+            w={62}
+            h={24}
+            tilt={-2}
+            seed={`asg-st-${asg.id}`}
+          />
+        </div>
+      </IndexCardHeader>
+      <IndexCardContent className="space-y-2 text-xs text-ink-soft">
+        <p className="line-clamp-2">{asg.descriptionZh || "暂无作业说明"}</p>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge variant="outline">截止 {formatShortDate(asg.dueAt)}</Badge>
+          <Badge variant="secondary" className="tabular-nums">
+            满分 {asg.maxScore ?? 100}
+          </Badge>
+          {asg.isScheduled ? <Badge variant="outline">定时发布</Badge> : null}
+          {asg.targetGroupIds && asg.targetGroupIds.length > 0 ? (
+            <Badge variant="secondary">分层布置</Badge>
+          ) : null}
+        </div>
+      </IndexCardContent>
+      <IndexCardFooter className="flex flex-wrap items-center justify-between gap-1.5 pt-2">
+        <Button type="button" size="sm" onClick={() => onOpenGrading(asg)}>
+          <ClipboardCheck className="size-3.5" />
+          <span>红笔批改</span>
+        </Button>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => onRemindMissing(asg)}
+            aria-label="一键催交"
+          >
+            <BellRing className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid={`assignment-clone-btn-${asg.id}`}
+            onClick={() => onClone(asg)}
+            aria-label="克隆到其他班"
+            title="克隆到其他班"
+          >
+            <Copy className="size-3.5" />
+            <span>克隆到其他班</span>
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => onEdit(asg)}>
+            编辑
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="text-red"
+            onClick={() => onDelete(asg)}
+            aria-label="删除作业"
+          >
+            <Trash2 className="size-3.5" />
+          </Button>
+        </div>
+      </IndexCardFooter>
+    </IndexCard>
+  );
+});
+
+interface RedPenGradingPanelProps {
+  gradingAssignment: AssignmentItem;
+  activeSubmission: SubmissionItem | null;
+  activeClassId?: string;
+  currentUserId?: string;
+  commentTemplates: TeacherCommentTemplate[];
+  guardWrite: (actionLabel: string) => boolean;
+  gradingDraftCacheRef: RefObject<Map<string, GradingDraftSnapshot>>;
+  saveGradeActionRef: RefObject<(() => Promise<void>) | null>;
+  onOpenReturnDialog: () => void;
+  onOpenReleaseDialog: () => void;
+  onSubmissionGraded: (
+    submissionId: string,
+    patch: Partial<SubmissionItem>,
+  ) => void;
+  onAllowCommentsChanged: (assignmentId: string, next: boolean) => void;
+}
+
+function buildInitialGradingDraft(
+  submission: SubmissionItem | null,
+  maxScore: number,
+): GradingDraftSnapshot {
+  const rubricMap: Record<string, number> = {};
+  for (const rs of submission?.rubricScores ?? []) {
+    rubricMap[rs.criterion] = rs.score;
+  }
+  return {
+    scoreInput:
+      submission?.score ??
+      submission?.autoObjectiveScore ??
+      Math.round((maxScore * 85) / 100),
+    feedbackInput: submission?.feedback ?? "",
+    recordedVoice: null,
+    clearSavedVoice: false,
+    rubricScores: rubricMap,
+    polishedDraft: null,
+    feedbackUndoSnapshot: null,
+  };
+}
+
+const RedPenGradingPanel = memo(function RedPenGradingPanel({
+  gradingAssignment,
+  activeSubmission,
+  activeClassId: _activeClassId,
+  currentUserId,
+  commentTemplates,
+  guardWrite,
+  gradingDraftCacheRef,
+  saveGradeActionRef,
+  onOpenReturnDialog,
+  onOpenReleaseDialog,
+  onSubmissionGraded,
+  onAllowCommentsChanged,
+}: RedPenGradingPanelProps) {
+  const maxScore = gradingAssignment.maxScore || 100;
+  const subId = activeSubmission?.id ?? null;
+
+  const getInitialSnapshot = (): GradingDraftSnapshot => {
+    if (subId) {
+      const cached = gradingDraftCacheRef.current.get(subId);
+      if (cached) return cached;
+    }
+    return buildInitialGradingDraft(activeSubmission, maxScore);
+  };
+
+  const initial = getInitialSnapshot();
+  const [scoreInput, setScoreInput] = useState<number>(initial.scoreInput);
+  const [feedbackInput, setFeedbackInput] = useState<string>(initial.feedbackInput);
+  const [recordedVoice, setRecordedVoice] = useState<RecordedVoicePayload | null>(
+    initial.recordedVoice,
+  );
+  const [clearSavedVoice, setClearSavedVoice] = useState<boolean>(initial.clearSavedVoice);
+  const [rubricScores, setRubricScores] = useState<Record<string, number>>(initial.rubricScores);
+  const [savingGrade, setSavingGrade] = useState(false);
+  const [polishingComment, setPolishingComment] = useState(false);
+  const [polishedDraft, setPolishedDraft] = useState<string | null>(initial.polishedDraft);
+  const [feedbackUndoSnapshot, setFeedbackUndoSnapshot] = useState<string | null>(
+    initial.feedbackUndoSnapshot,
+  );
+
+  // Sync local grading form when switching between submissions
+  const prevSubIdRef = useRef<string | null>(subId);
+  useEffect(() => {
+    if (prevSubIdRef.current === subId) return;
+    prevSubIdRef.current = subId;
+    const next =
+      (subId ? gradingDraftCacheRef.current.get(subId) : undefined) ??
+      buildInitialGradingDraft(activeSubmission, maxScore);
+    setScoreInput(next.scoreInput);
+    setFeedbackInput(next.feedbackInput);
+    setRecordedVoice(next.recordedVoice);
+    setClearSavedVoice(next.clearSavedVoice);
+    setRubricScores(next.rubricScores);
+    setPolishedDraft(next.polishedDraft);
+    setFeedbackUndoSnapshot(next.feedbackUndoSnapshot);
+  }, [subId, activeSubmission, maxScore, gradingDraftCacheRef]);
+
+  // Keep lightweight ref cache in sync so crossing 1024px breakpoint never loses unsaved draft
+  useEffect(() => {
+    if (!subId) return;
+    gradingDraftCacheRef.current.set(subId, {
+      scoreInput,
+      feedbackInput,
+      recordedVoice,
+      clearSavedVoice,
+      rubricScores,
+      polishedDraft,
+      feedbackUndoSnapshot,
+    });
+  }, [
+    subId,
+    scoreInput,
+    feedbackInput,
+    recordedVoice,
+    clearSavedVoice,
+    rubricScores,
+    polishedDraft,
+    feedbackUndoSnapshot,
+    gradingDraftCacheRef,
+  ]);
+
+  const handleSaveGrade = useCallback(async () => {
+    if (!activeSubmission || !gradingAssignment) return;
+    if (!guardWrite("保存红笔批改成绩")) return;
+    setSavingGrade(true);
+    try {
+      const rubricPayload =
+        gradingAssignment.rubric && gradingAssignment.rubric.length > 0
+          ? gradingAssignment.rubric.map((r) => ({
+              criterion: r.criterion,
+              score: rubricScores[r.criterion] ?? Math.round(r.maxPoints * 0.85),
+              maxPoints: r.maxPoints,
+            }))
+          : undefined;
+      let voiceFeedbackKey: string | null | undefined = undefined;
+      let voiceFeedbackMime: string | null | undefined = undefined;
+      let voiceFeedbackDurationSec: number | null | undefined = undefined;
+      let clearVoiceFeedback = false;
+
+      if (recordedVoice) {
+        const uploaded = await uploadStorageFile({
+          file: recordedVoice.file,
+          category: "homework",
+          scopeId: currentUserId || "teacher",
+        });
+        voiceFeedbackKey = uploaded.object.key;
+        voiceFeedbackMime = uploaded.object.contentType || recordedVoice.mime;
+        voiceFeedbackDurationSec = recordedVoice.durationSec;
+      } else if (clearSavedVoice) {
+        clearVoiceFeedback = true;
+      }
+
+      const gradedRes = await gradeSubmission(activeSubmission.id, {
+        score: scoreInput,
+        feedback: feedbackInput.trim(),
+        voiceFeedbackKey,
+        voiceFeedbackMime,
+        voiceFeedbackDurationSec,
+        clearVoiceFeedback,
+        rubricScores: rubricPayload,
+      });
+      const nextVoiceKey =
+        gradedRes.submission?.voiceFeedbackKey !== undefined
+          ? gradedRes.submission.voiceFeedbackKey
+          : clearVoiceFeedback
+            ? null
+            : voiceFeedbackKey ?? activeSubmission.voiceFeedbackKey ?? null;
+      const nextVoiceMime =
+        gradedRes.submission?.voiceFeedbackMime !== undefined
+          ? gradedRes.submission.voiceFeedbackMime
+          : clearVoiceFeedback
+            ? null
+            : voiceFeedbackMime ?? activeSubmission.voiceFeedbackMime ?? null;
+      const nextVoiceDur =
+        gradedRes.submission?.voiceFeedbackDurationSec !== undefined
+          ? gradedRes.submission.voiceFeedbackDurationSec
+          : clearVoiceFeedback
+            ? null
+            : voiceFeedbackDurationSec ?? activeSubmission.voiceFeedbackDurationSec ?? null;
+
+      if (recordedVoice?.previewUrl) {
+        URL.revokeObjectURL(recordedVoice.previewUrl);
+      }
+      setRecordedVoice(null);
+      setClearSavedVoice(false);
+      gradingDraftCacheRef.current.delete(activeSubmission.id);
+      onSubmissionGraded(activeSubmission.id, {
+        score: scoreInput,
+        feedback: feedbackInput.trim(),
+        voiceFeedbackKey: nextVoiceKey,
+        voiceFeedbackMime: nextVoiceMime,
+        voiceFeedbackDurationSec: nextVoiceDur,
+        status: "graded",
+      });
+      toast.success(`已用红笔批改「${activeSubmission.studentName}」：${scoreInput} 分`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "保存批改失败");
+    } finally {
+      setSavingGrade(false);
+    }
+  }, [
+    activeSubmission,
+    clearSavedVoice,
+    currentUserId,
+    feedbackInput,
+    gradingAssignment,
+    gradingDraftCacheRef,
+    guardWrite,
+    onSubmissionGraded,
+    recordedVoice,
+    rubricScores,
+    scoreInput,
+  ]);
+
+  useEffect(() => {
+    saveGradeActionRef.current = handleSaveGrade;
+    return () => {
+      if (saveGradeActionRef.current === handleSaveGrade) {
+        saveGradeActionRef.current = null;
+      }
+    };
+  }, [handleSaveGrade, saveGradeActionRef]);
+
+  const handleGeneratePreGradeDraft = async (): Promise<PreGradeDraft> => {
+    if (!activeSubmission || !gradingAssignment) {
+      throw new Error("请先选择一份学生答卷");
+    }
+    if (!guardWrite("请求 AI 智能预批草稿")) {
+      throw new Error("当前为体验沙盒模式，请登录后使用 AI 智能预批");
+    }
+    const aiConfig = getActiveProviderRequestConfig(loadClientAISettings(currentUserId));
+    const res = await requestAIGradeSuggestion(activeSubmission.id, aiConfig);
+    if (!res.suggestion) {
+      throw new Error("未获取到 AI 预批建议，请重试");
+    }
+    return buildPreGradeDraft(res.suggestion, gradingAssignment.maxScore || 100);
+  };
+
+  const handleConfirmPreGradeDraft = (draft: PreGradeDraft) => {
+    const boundedScore = Math.max(0, Math.min(maxScore, Math.round(draft.suggestedScore)));
+    setScoreInput(boundedScore);
+    if (draft.rubricScores.length > 0) {
+      const nextMap: Record<string, number> = { ...rubricScores };
+      for (const item of draft.rubricScores) {
+        nextMap[item.criterion] = Math.max(0, Math.min(item.maxPoints, Math.round(item.score)));
+      }
+      setRubricScores(nextMap);
+    }
+    if (draft.feedback.trim()) {
+      setFeedbackUndoSnapshot(feedbackInput);
+      setFeedbackInput(draft.feedback.trim());
+    }
+    toast.success(`已落位 AI 预批草稿：${boundedScore} 分与红笔评语`);
+  };
+
+  const handlePolishFeedback = async () => {
+    if (!activeSubmission || !gradingAssignment) return;
+    if (!guardWrite("AI 润色红笔评语")) return;
+    const baseText = feedbackInput.trim();
+    setPolishingComment(true);
+    try {
+      const aiConfig = getActiveProviderRequestConfig(loadClientAISettings(currentUserId));
+      const contextHint = `作业:《${gradingAssignment.titleZh}》 · 学生:${activeSubmission.studentName} · 得分:${scoreInput}/${maxScore}`.slice(
+        0,
+        190,
+      );
+      const sourceText = baseText
+        ? baseText
+        : `作业：《${gradingAssignment.titleZh}》，学生：${activeSubmission.studentName}，当前得分：${scoreInput}/${maxScore}，学生作答摘录：${(activeSubmission.content || "").slice(0, 200)}`;
+      let accumulated = "";
+      const res = await streamAIInlinePolish(
+        {
+          action: baseText ? "polish" : "draft",
+          scenario: "grading_feedback",
+          text: sourceText,
+          contextHint,
+          language: "zh",
+          locale: "zh-CN",
+          ...(aiConfig.provider ? { provider: aiConfig.provider } : {}),
+          ...(aiConfig.model ? { model: aiConfig.model } : {}),
+          ...(aiConfig.apiKey ? { apiKey: aiConfig.apiKey } : {}),
+          ...(aiConfig.baseUrl ? { baseUrl: aiConfig.baseUrl } : {}),
+        },
+        {
+          onDelta: (delta) => {
+            accumulated += delta;
+          },
+        },
+      );
+      const polished = cleanPolishedComment(accumulated || res.reply || "");
+      if (!polished) {
+        toast.error("未生成有效润色内容，请重试");
+        return;
+      }
+      setPolishedDraft(polished);
+      toast.success("已生成评语润色草稿，可采纳、重写或撤销");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "AI 润色评语失败，请稍后重试");
+    } finally {
+      setPolishingComment(false);
+    }
+  };
+
+  const handleAcceptPolishedFeedback = () => {
+    if (!polishedDraft) return;
+    setFeedbackUndoSnapshot(feedbackInput);
+    setFeedbackInput(polishedDraft);
+    setPolishedDraft(null);
+    toast.success("已采纳润色后的红笔评语");
+  };
+
+  const handleUndoFeedbackPolish = () => {
+    if (feedbackUndoSnapshot !== null) {
+      setFeedbackInput(feedbackUndoSnapshot);
+      setFeedbackUndoSnapshot(null);
+      setPolishedDraft(null);
+      toast.success("已撤销至润色前的评语");
+      return;
+    }
+    setPolishedDraft(null);
+  };
+
+  const scorePercent = Math.round((scoreInput / maxScore) * 100);
+  const stampText = `${scoreInput}/${maxScore}`;
+
+  return (
+    <div className="flex h-full flex-col gap-4 pl-1">
+      <StickyNote color="pink" seed="redpen-grading-note" tilt={false} className="w-full max-w-none space-y-4">
+        <StickyNoteTitle className="flex items-center justify-between gap-2">
+          <span className="font-hand text-lg font-bold text-red">红笔批改便签</span>
+          <Stamp
+            text={stampText}
+            shape="round"
+            ink="red"
+            size={64}
+            tilt={-8}
+            seed={`score-stamp-${scoreInput}`}
+          />
+        </StickyNoteTitle>
+
+        <StickyNoteContent className="space-y-4">
+          {/* 分数滑块 + 数字输入 */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="redpen-score" className="text-xs font-bold text-ink">
+                红笔总分（满分 {maxScore}）
+              </Label>
+              <span className="font-mono text-sm font-bold tabular-nums text-red">
+                {scoreInput} 分 ({scorePercent}%)
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              <Slider
+                value={[scoreInput]}
+                max={maxScore}
+                step={1}
+                onValueChange={(vals) => setScoreInput(vals[0] ?? 0)}
+                className="flex-1"
+              />
+              <Input
+                id="redpen-score"
+                type="number"
+                min={0}
+                max={maxScore}
+                value={scoreInput}
+                onChange={(e) => setScoreInput(Math.max(0, Math.min(maxScore, Number(e.target.value) || 0)))}
+                className="w-20 text-right font-mono tabular-nums"
+              />
+            </div>
+          </div>
+
+          {/* 量规分项打分 */}
+          {gradingAssignment.rubric && gradingAssignment.rubric.length > 0 ? (
+            <div className="space-y-2 rounded-sm border border-line-soft/70 bg-paper/50 p-3">
+              <p className="font-hand text-xs font-bold text-ink">评分量规（Rubric）</p>
+              {gradingAssignment.rubric.map((r) => {
+                const val = rubricScores[r.criterion] ?? Math.round(r.maxPoints * 0.85);
+                return (
+                  <div key={r.criterion} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate text-ink">{r.criterion}</span>
+                    <div className="flex items-center gap-1">
+                      <Input
+                        type="number"
+                        min={0}
+                        max={r.maxPoints}
+                        value={val}
+                        onChange={(e) => {
+                          const nextVal = Math.max(0, Math.min(r.maxPoints, Number(e.target.value) || 0));
+                          const nextMap = { ...rubricScores, [r.criterion]: nextVal };
+                          setRubricScores(nextMap);
+                          const sum = (gradingAssignment.rubric ?? []).reduce(
+                            (acc, item) => acc + (nextMap[item.criterion] ?? Math.round(item.maxPoints * 0.85)),
+                            0,
+                          );
+                          setScoreInput(Math.min(maxScore, sum));
+                        }}
+                        className="h-7 w-16 text-right font-mono text-xs tabular-nums"
+                      />
+                      <span className="text-ink-muted">/ {r.maxPoints}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {/* AI 智能预批原位结构化草稿 */}
+          <div className="space-y-2">
+            <InlineStructuredDraftShell<PreGradeDraft>
+              key={`pregrade-${activeSubmission?.id ?? "none"}`}
+              title="AI 智能预批草稿"
+              description="可直接在下方微调建议得分、分项分值与评语，点击「确认落位」写入红笔批改框"
+              triggerLabel="AI 智能预批"
+              confirmLabel="确认落位到评分框"
+              loadingLabel="正在结合答卷与量规生成预批草稿..."
+              disabled={!activeSubmission}
+              seed={`pregrade-draft-${activeSubmission?.id ?? "none"}`}
+              testIdPrefix="grading-pregrade-draft"
+              onGenerate={handleGeneratePreGradeDraft}
+              onConfirm={handleConfirmPreGradeDraft}
+              renderDraft={(draft, updateDraft) => (
+                <div className="space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor="pregrade-draft-score" className="text-xs font-bold text-ink">
+                      建议得分（满分 {draft.maxScore}）
+                    </Label>
+                    <Input
+                      id="pregrade-draft-score"
+                      type="number"
+                      min={0}
+                      max={draft.maxScore}
+                      value={draft.suggestedScore}
+                      data-testid="grading-pregrade-score-input"
+                      onChange={(e) =>
+                        updateDraft((prev) => ({
+                          ...prev,
+                          suggestedScore: Math.max(
+                            0,
+                            Math.min(prev.maxScore, Number(e.target.value) || 0),
+                          ),
+                        }))
+                      }
+                      className="h-8 w-24 text-right font-mono tabular-nums"
+                    />
+                  </div>
+
+                  {draft.strengths.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-ink-muted">答卷亮点：</span>
+                      {draft.strengths.slice(0, 3).map((s, idx) => (
+                        <Badge key={idx} variant="secondary" className="text-xs">
+                          {s}
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {draft.rubricScores.length > 0 ? (
+                    <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/70 p-2">
+                      <p className="font-hand text-xs font-bold text-ink">量规分项建议</p>
+                      {draft.rubricScores.map((item, idx) => (
+                        <div key={`${item.criterion}-${idx}`} className="flex items-center justify-between gap-2">
+                          <span className="truncate text-ink-soft">{item.criterion}</span>
+                          <div className="flex items-center gap-1">
+                            <Input
+                              type="number"
+                              min={0}
+                              max={item.maxPoints}
+                              value={item.score}
+                              onChange={(e) => {
+                                const nextVal = Math.max(
+                                  0,
+                                  Math.min(item.maxPoints, Number(e.target.value) || 0),
+                                );
+                                updateDraft((prev) => {
+                                  const nextRubric = prev.rubricScores.map((r, i) =>
+                                    i === idx ? { ...r, score: nextVal } : r,
+                                  );
+                                  const sum = nextRubric.reduce((acc, r) => acc + r.score, 0);
+                                  return {
+                                    ...prev,
+                                    rubricScores: nextRubric,
+                                    suggestedScore: Math.min(prev.maxScore, sum),
+                                  };
+                                });
+                              }}
+                              className="h-7 w-16 text-right font-mono text-xs tabular-nums"
+                            />
+                            <span className="text-ink-muted">/ {item.maxPoints}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  <div className="space-y-1">
+                    <Label htmlFor="pregrade-draft-feedback" className="text-xs font-bold text-ink">
+                      建议评语草稿
+                    </Label>
+                    <Textarea
+                      id="pregrade-draft-feedback"
+                      rows={3}
+                      value={draft.feedback}
+                      data-testid="grading-pregrade-feedback-input"
+                      onChange={(e) =>
+                        updateDraft((prev) => ({ ...prev, feedback: e.target.value }))
+                      }
+                      className="text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+            />
+          </div>
+
+          {/* 红笔评语 + AI 润色（采纳 / 重写 / 撤销）+ 评语库 Popover */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <Label htmlFor="redpen-feedback" className="text-xs font-bold text-ink">
+                红笔评语
+              </Label>
+              <div className="flex flex-wrap items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={polishingComment || !activeSubmission}
+                  data-testid="grading-ai-polish-btn"
+                  onClick={() => void handlePolishFeedback()}
+                >
+                  <Sparkles className="size-3.5 text-marker" />
+                  <span>{polishingComment ? "润色中..." : "AI 润色"}</span>
+                </Button>
+                {feedbackUndoSnapshot !== null && !polishedDraft ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="grading-polish-undo-btn"
+                    onClick={handleUndoFeedbackPolish}
+                  >
+                    <Undo2 className="size-3.5" />
+                    <span>撤销</span>
+                  </Button>
+                ) : null}
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button type="button" size="sm" variant="ghost">
+                      <MessageSquareQuote className="size-3.5" />
+                      <span>评语库</span>
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-72 space-y-1.5 p-2.5">
+                    <p className="font-hand text-xs font-bold text-ink">点击插入常用红笔评语</p>
+                    {(commentTemplates.length > 0
+                      ? commentTemplates.map((t) => t.content)
+                      : [
+                          "解题思路清晰，步骤规范工整，继续保持！",
+                          "配方法符号变换处有小疏漏，已标出，请订正。",
+                          "结论正确，建议补充关键辅助线说明。",
+                        ]
+                    ).map((text, i) => (
+                      <Button
+                        key={i}
+                        type="button"
+                        variant="ghost"
+                        onClick={() =>
+                          setFeedbackInput((prev) => (prev ? `${prev}\n${text}` : text))
+                        }
+                        className="h-auto w-full justify-start rounded-sm px-2 py-1.5 text-left font-sans text-xs font-normal whitespace-normal text-ink hover:bg-paper-shade"
+                      >
+                        {text}
+                      </Button>
+                    ))}
+                  </PopoverContent>
+                </Popover>
+              </div>
+            </div>
+            <Textarea
+              id="redpen-feedback"
+              rows={4}
+              value={feedbackInput}
+              onChange={(e) => setFeedbackInput(e.target.value)}
+              placeholder="写下鼓励与订正要点（⌘/Ctrl+Enter 快速保存，J/K 切换下一份答卷）..."
+            />
+            {/* 语音批改评语录制与试听 */}
+            <div
+              className="space-y-1.5 rounded-sm border border-line-soft bg-paper/70 p-2.5"
+              data-testid="grading-voice-feedback-section"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-ink">口述语音评语（可选）</span>
+                {activeSubmission?.voiceFeedbackKey && !clearSavedVoice && !recordedVoice ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-red"
+                    data-testid="grading-voice-clear-saved-btn"
+                    onClick={() => setClearSavedVoice(true)}
+                  >
+                    <Trash2 className="size-3" />
+                    <span>移除已保存语音</span>
+                  </Button>
+                ) : null}
+              </div>
+              {activeSubmission?.voiceFeedbackKey && !clearSavedVoice && !recordedVoice ? (
+                <VoiceAudioBubble
+                  src={buildStorageDownloadUrl(activeSubmission.voiceFeedbackKey, "inline")}
+                  durationSec={activeSubmission.voiceFeedbackDurationSec}
+                  compact
+                  testId="grading-saved-voice-player"
+                />
+              ) : null}
+              <VoiceRecorderBar
+                value={recordedVoice}
+                onChange={(next) => {
+                  setRecordedVoice(next);
+                  if (next) setClearSavedVoice(false);
+                }}
+                disabled={savingGrade || !activeSubmission}
+                filenamePrefix="voice-feedback"
+                compact
+                testIdPrefix="grading-voice-recorder"
+              />
+            </div>
+            {polishedDraft !== null ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="grading-polish-preview"
+                data-testid="grading-polish-preview"
+                className="space-y-2 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-hand text-xs font-bold text-ink">AI 评语润色草稿</span>
+                  <Badge variant="secondary" className="text-xs">可微调</Badge>
+                </div>
+                <Textarea
+                  rows={3}
+                  value={polishedDraft}
+                  onChange={(e) => setPolishedDraft(e.target.value)}
+                  className="text-xs"
+                />
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="grading-polish-undo-btn"
+                    onClick={handleUndoFeedbackPolish}
+                  >
+                    <Undo2 className="size-3.5" />
+                    <span>撤销</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={polishingComment}
+                    data-testid="grading-polish-rewrite-btn"
+                    onClick={() => void handlePolishFeedback()}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    <span>重写</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="grading-polish-accept-btn"
+                    onClick={handleAcceptPolishedFeedback}
+                  >
+                    <CheckCircle2 className="size-3.5" />
+                    <span>采纳</span>
+                  </Button>
+                </div>
+              </Paper>
+            ) : null}
+          </div>
+        </StickyNoteContent>
+
+        <StickyNoteFooter className="flex flex-wrap items-center justify-between gap-2 pt-2">
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!activeSubmission}
+              onClick={onOpenReturnDialog}
+            >
+              <RotateCcw className="size-3.5" />
+              <span>退回重做</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={onOpenReleaseDialog}
+            >
+              <Send className="size-3.5" />
+              <span>发布成绩</span>
+            </Button>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            disabled={savingGrade || !activeSubmission}
+            onClick={() => void handleSaveGrade()}
+          >
+            <CheckCircle2 className="size-4" />
+            <span>{savingGrade ? "保存中..." : "保存红笔批改 (⌘↵)"}</span>
+          </Button>
+        </StickyNoteFooter>
+      </StickyNote>
+
+      {/* 学生提交私密评论流（仅任课教师与提交学生可见） */}
+      {activeSubmission?.id ? (
+        <ClassCommentThread
+          key={`sub-cmt-${activeSubmission.id}`}
+          targetType="submission"
+          targetId={activeSubmission.id}
+          variant="teacher"
+          title={`师生私密评论 · ${activeSubmission.studentName}`}
+          subtitle="一对一复核评分与过程反馈，回复后将自动推送站内提醒给该生。"
+          defaultExpanded
+          guardWrite={guardWrite}
+          testIdPrefix="teacher-sub-private-comments"
+        />
+      ) : null}
+
+      {/* 作业公开答疑评论流（含快捷开关与置顶/已解答管理） */}
+      <ClassCommentThread
+        key={`asg-cmt-${gradingAssignment.id}`}
+        targetType="assignment"
+        targetId={gradingAssignment.id}
+        variant="teacher"
+        title="作业公开答疑"
+        subtitle="全班学生均可查看的题干答疑区，可随时开关评论、置顶精华解答或软删除不当留言。"
+        defaultExpanded={false}
+        allowToggleComments
+        initialAllowComments={gradingAssignment.allowComments ?? true}
+        onAllowCommentsChanged={(next) => onAllowCommentsChanged(gradingAssignment.id, next)}
+        guardWrite={guardWrite}
+        testIdPrefix="teacher-asg-public-comments"
+      />
+    </div>
+  );
+});
+
+export function TeacherAssignmentsView({
+  classes,
+  initialAssignments,
+  selectedClassId,
+  currentUserId,
+  schoolId,
+  initialGradingAssignmentId,
+  initialGradingStudentId,
+  gradingReturnTab,
+  onReturnFromGrading,
+  onClearInitialGrading,
+  initialAction,
+  onClearInitialAction,
+}: TeacherAssignmentsViewProps) {
+  const { guardWrite } = useSandboxWriteGuard();
+  const isDesktopSplit = useMediaQuery("(min-width: 1024px)");
+  const activeClass = useMemo(
+    () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
+    [classes, selectedClassId],
+  );
+
+  // Directory state
+  const [assignments, setAssignments] = useState<AssignmentItem[]>(initialAssignments);
+  const [loadingList, setLoadingList] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+
+  // Unified Create / Edit Assignment Sheet Drawer trigger state (form states isolated in AssignmentEditorDrawer)
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorSession, setEditorSession] = useState<AssignmentEditorSession>({
+    nonce: 0,
+    editingAsg: null,
+    initialSlot: "none",
+  });
+
+  // Delete Assignment AlertDialog & Module Recycle Bin Sheet
+  const [deleteTarget, setDeleteTarget] = useState<AssignmentItem | null>(null);
+  const [recycleBinOpen, setRecycleBinOpen] = useState(false);
+
+  // Cross-Class Clone & Reuse Assignment Dialog state
+  const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
+  const [cloneSession, setCloneSession] = useState<AssignmentCloneSession>({
+    nonce: 0,
+    mode: "clone",
+    sourceAssignment: null,
+  });
+
+  // Split-Screen Red-Pen Grading State (high-frequency inputs isolated in RedPenGradingPanel)
+  const [gradingAssignment, setGradingAssignment] = useState<AssignmentItem | null>(null);
+  const [submissions, setSubmissions] = useState<SubmissionItem[]>([]);
+  const [loadingSubs, setLoadingSubs] = useState(false);
+  const [subFilter, setSubFilter] = useState<"all" | "pending" | "graded">("all");
+  const [activeSubId, setActiveSubId] = useState<string | null>(null);
+  const [commentTemplates, setCommentTemplates] = useState<TeacherCommentTemplate[]>([]);
+  const [versions, setVersions] = useState<SubmissionVersionItem[]>([]);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [releaseDialogOpen, setReleaseDialogOpen] = useState(false);
+  const [returnDialogOpen, setReturnDialogOpen] = useState(false);
+  const [returnReason, setReturnReason] = useState("请补充关键推导步骤后重新提交。");
+  const [paperScanOpen, setPaperScanOpen] = useState(false);
+  const [batchPreGrading, setBatchPreGrading] = useState(false);
+  const [batchPreGradeProgress, setBatchPreGradeProgress] = useState("");
+  const [classWorksheetOpen, setClassWorksheetOpen] = useState(false);
+  const [classWorksheetItems, setClassWorksheetItems] = useState<PrintWorksheetItemSnapshot[]>([]);
+  const [loadingClassWorksheet, setLoadingClassWorksheet] = useState(false);
+
+  const gradingDraftCacheRef = useRef<Map<string, GradingDraftSnapshot>>(new Map());
+  const saveGradeActionRef = useRef<(() => Promise<void>) | null>(null);
+  const batchPreGradeAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      batchPreGradeAbortRef.current?.abort();
+      batchPreGradeAbortRef.current = null;
+    };
+  }, [gradingAssignment?.id]);
+
+  const loadAssignments = useCallback(async (classId: string) => {
+    if (!classId) return;
+    setLoadingList(true);
+    try {
+      const res = await listClassAssignments(classId);
+      setAssignments(res.assignments ?? []);
+    } catch {
+      // keep initialAssignments fallback
+    } finally {
+      setLoadingList(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeClass?.id) {
+      void loadAssignments(activeClass.id);
+    }
+  }, [activeClass?.id, loadAssignments]);
+
+  const openGradingWorkbench = useCallback(
+    async (asg: AssignmentItem, targetStudentId?: string | null) => {
+      gradingDraftCacheRef.current.clear();
+      setGradingAssignment(asg);
+      setLoadingSubs(true);
+      setVersions([]);
+      setVersionsOpen(false);
+      if (targetStudentId) {
+        setSubFilter("all");
+      }
+      try {
+        const [subsRes, tplRes] = await Promise.allSettled([
+          listAssignmentSubmissions(asg.id),
+          listCommentTemplatesApi(),
+        ]);
+        if (subsRes.status === "fulfilled") {
+          const list = subsRes.value.submissions ?? [];
+          setSubmissions(list);
+          if (list.length > 0) {
+            const matchedByStudent = targetStudentId
+              ? list.find((s) => s.studentUserId === targetStudentId)
+              : undefined;
+            if (targetStudentId && !matchedByStudent) {
+              toast.info(`该生暂未提交在线答卷，已为您打开《${asg.titleZh}》批改工作台`);
+            }
+            const first =
+              matchedByStudent ?? list.find((s) => s.status !== "graded") ?? list[0];
+            setActiveSubId(first.id);
+          } else {
+            setActiveSubId(null);
+            if (targetStudentId) {
+              toast.info(`《${asg.titleZh}》暂无在线提交答卷`);
+            }
+          }
+        }
+        if (tplRes.status === "fulfilled") {
+          setCommentTemplates(tplRes.value.templates ?? []);
+        }
+      } finally {
+        setLoadingSubs(false);
+      }
+    },
+    [],
+  );
+
+  // Support deep link from Overview / Gradebook -> Grading (with optional studentId)
+  useEffect(() => {
+    if (initialGradingAssignmentId && assignments.length > 0) {
+      const found = assignments.find((a) => a.id === initialGradingAssignmentId);
+      if (found) {
+        void openGradingWorkbench(found, initialGradingStudentId);
+        onClearInitialGrading?.();
+      }
+    }
+  }, [
+    initialGradingAssignmentId,
+    initialGradingStudentId,
+    assignments,
+    openGradingWorkbench,
+    onClearInitialGrading,
+  ]);
+
+  const filteredAssignments = useMemo(() => {
+    if (statusFilter === "all") return assignments;
+    return assignments.filter((a) => a.status === statusFilter);
+  }, [assignments, statusFilter]);
+
+  const filteredSubmissions = useMemo(() => {
+    if (subFilter === "pending") return submissions.filter((s) => s.status !== "graded");
+    if (subFilter === "graded") return submissions.filter((s) => s.status === "graded");
+    return submissions;
+  }, [submissions, subFilter]);
+
+  const activeSubmission = useMemo(
+    () => submissions.find((s) => s.id === activeSubId) ?? filteredSubmissions[0] ?? null,
+    [submissions, activeSubId, filteredSubmissions],
+  );
+
+  const selectSubmission = useCallback((sub: SubmissionItem) => {
+    setActiveSubId(sub.id);
+    setVersions([]);
+    setVersionsOpen(false);
+  }, []);
+
+  const handleSubmissionGraded = useCallback(
+    (submissionId: string, patch: Partial<SubmissionItem>) => {
+      setSubmissions((prev) =>
+        prev.map((s) => (s.id === submissionId ? { ...s, ...patch } : s)),
+      );
+    },
+    [],
+  );
+
+  const handleAllowCommentsChanged = useCallback((assignmentId: string, next: boolean) => {
+    setGradingAssignment((prev) =>
+      prev && prev.id === assignmentId ? { ...prev, allowComments: next } : prev,
+    );
+    setAssignments((prev) =>
+      prev.map((a) => (a.id === assignmentId ? { ...a, allowComments: next } : a)),
+    );
+  }, []);
+
+  const handleOpenReturnDialog = useCallback(() => {
+    setReturnDialogOpen(true);
+  }, []);
+
+  const handleOpenReleaseDialog = useCallback(() => {
+    setReleaseDialogOpen(true);
+  }, []);
+
+  // Keyboard shortcuts: J / K switch submissions, Cmd/Ctrl+Enter save grade
+  useEffect(() => {
+    if (!gradingAssignment) return;
+    function onKeyDown(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        void saveGradeActionRef.current?.();
+        return;
+      }
+      if (tag === "input" || tag === "textarea") return;
+      if (filteredSubmissions.length === 0) return;
+      const idx = filteredSubmissions.findIndex((s) => s.id === activeSubmission?.id);
+      if (e.key.toLowerCase() === "j") {
+        const next = filteredSubmissions[(idx + 1) % filteredSubmissions.length];
+        if (next) selectSubmission(next);
+      } else if (e.key.toLowerCase() === "k") {
+        const prev =
+          filteredSubmissions[(idx - 1 + filteredSubmissions.length) % filteredSubmissions.length];
+        if (prev) selectSubmission(prev);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [gradingAssignment, filteredSubmissions, activeSubmission, selectSubmission]);
+
+  const handleLoadVersions = async () => {
+    if (!activeSubmission) return;
+    setVersionsOpen((prev) => !prev);
+    if (versions.length > 0) return;
+    try {
+      const res = await listSubmissionVersions(activeSubmission.id);
+      setVersions(res.versions ?? []);
+    } catch {
+      setVersions([]);
+    }
+  };
+
+  const handleReleaseGrades = async () => {
+    if (!gradingAssignment || !guardWrite("公开发布作业成绩")) return;
+    try {
+      await releaseAssignmentGrades(gradingAssignment.id);
+      toast.success(`已向学生与家长正式发布《${gradingAssignment.titleZh}》成绩`);
+      setReleaseDialogOpen(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "发布成绩失败");
+    }
+  };
+
+  const handleReturnForRevision = async () => {
+    if (!activeSubmission || !guardWrite("退回学生重做")) return;
+    try {
+      await returnSubmissionForRevision(activeSubmission.id, returnReason.trim());
+      setSubmissions((prev) =>
+        prev.map((s) =>
+          s.id === activeSubmission.id ? { ...s, status: "returned", returnReason } : s,
+        ),
+      );
+      toast.success(`已退回「${activeSubmission.studentName}」重做`);
+      setReturnDialogOpen(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "退回失败");
+    }
+  };
+
+  const openUnifiedCreateDrawer = useCallback((initialSlot: AssignmentDrawerSlot = "none") => {
+    setEditorSession((prev) => ({
+      nonce: prev.nonce + 1,
+      editingAsg: null,
+      initialSlot,
+    }));
+    setEditorOpen(true);
+  }, []);
+
+  // Support deep action from ⌘K command center
+  useEffect(() => {
+    if (initialAction === "create-assignment") {
+      setGradingAssignment(null);
+      openUnifiedCreateDrawer("none");
+      onClearInitialAction?.();
+    }
+  }, [initialAction, onClearInitialAction, openUnifiedCreateDrawer]);
+
+  const openEditEditor = useCallback((asg: AssignmentItem) => {
+    setEditorSession((prev) => ({
+      nonce: prev.nonce + 1,
+      editingAsg: asg,
+      initialSlot: "none",
+    }));
+    setEditorOpen(true);
+  }, []);
+
+  const handleRemindMissing = useCallback(
+    async (asg: AssignmentItem) => {
+      if (!guardWrite("一键催交未交作业")) return;
+      try {
+        const res = await remindMissingSubmissions(asg.id);
+        toast.success(`已向 ${res.remindedCount ?? 0} 位未交学生发送温和提醒`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "催交失败");
+      }
+    },
+    [guardWrite],
+  );
+
+  const handleOpenGradingCard = useCallback(
+    (asg: AssignmentItem) => {
+      void openGradingWorkbench(asg);
+    },
+    [openGradingWorkbench],
+  );
+
+  const handleRequestDeleteCard = useCallback((asg: AssignmentItem) => {
+    setDeleteTarget(asg);
+  }, []);
+
+  const openCloneDialogForCard = useCallback((asg: AssignmentItem) => {
+    setCloneSession((prev) => ({
+      nonce: prev.nonce + 1,
+      mode: "clone",
+      sourceAssignment: asg,
+    }));
+    setCloneDialogOpen(true);
+  }, []);
+
+  const openReuseDialog = useCallback(() => {
+    setCloneSession((prev) => ({
+      nonce: prev.nonce + 1,
+      mode: "reuse",
+      sourceAssignment: null,
+    }));
+    setCloneDialogOpen(true);
+  }, []);
+
+  const handleDeleteAssignment = async () => {
+    if (!deleteTarget || !activeClass || !guardWrite("删除作业")) return;
+    try {
+      await deleteAssignment(deleteTarget.id);
+      toast.success("已将作业移入回收站");
+      setDeleteTarget(null);
+      await loadAssignments(activeClass.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "删除失败");
+    }
+  };
+
+  const handleBatchAiPreGrade = async (sourceList?: SubmissionItem[]) => {
+    if (!gradingAssignment || !guardWrite("批量 AI 预批")) return;
+    const pool = sourceList ?? submissions;
+    const targets = pool.filter(
+      (s) =>
+        s.id &&
+        !s.id.startsWith("pending_") &&
+        (s.status === "submitted" || s.status === "late" || s.submissionSource === "paper_scan") &&
+        s.status !== "graded",
+    );
+    if (targets.length === 0) {
+      toast.info("当前没有待预批的线上或纸质扫卷提交记录");
+      return;
+    }
+    batchPreGradeAbortRef.current?.abort();
+    const controller = new AbortController();
+    batchPreGradeAbortRef.current = controller;
+
+    setBatchPreGrading(true);
+    setBatchPreGradeProgress(`预批中 (0/${targets.length})`);
+    let succeeded = 0;
+    try {
+      const providerConfig = getActiveProviderRequestConfig(loadClientAISettings());
+      await runWithConcurrency(
+        targets,
+        async (sub, _idx, signal) => {
+          const res = await requestAIGradeSuggestion(
+            sub.id,
+            {
+              ...providerConfig,
+              locale: "zh-CN",
+            },
+            signal,
+          );
+          return { subId: sub.id, suggestion: res.suggestion };
+        },
+        {
+          concurrency: 4,
+          signal: controller.signal,
+          onProgress: (completed, total, result) => {
+            if (controller.signal.aborted) return;
+            setBatchPreGradeProgress(`预批中 (${completed}/${total})`);
+            if (result.status === "fulfilled") {
+              succeeded += 1;
+              const { subId, suggestion } = result.value;
+              setSubmissions((prev) =>
+                prev.map((item) =>
+                  item.id === subId
+                    ? {
+                        ...item,
+                        aiSuggestedScore: suggestion.suggestedScore,
+                        aiFeedback: suggestion,
+                      }
+                    : item,
+                ),
+              );
+            }
+          },
+        },
+      );
+      if (controller.signal.aborted) return;
+      if (succeeded > 0) {
+        toast.success(`已完成 ${succeeded}/${targets.length} 份答卷的 AI 预批，可逐份复核后放分入库`);
+      } else {
+        toast.info("视觉预批服务暂未配置或已降级，请直接进行人工红笔批改");
+      }
+    } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) return;
+      toast.error(err instanceof Error ? err.message : "批量 AI 预批失败");
+    } finally {
+      if (batchPreGradeAbortRef.current === controller) {
+        batchPreGradeAbortRef.current = null;
+        setBatchPreGrading(false);
+        setBatchPreGradeProgress("");
+      }
+    }
+  };
+
+  const handleOpenClassMistakesWorksheet = async () => {
+    if (!activeClass?.id) {
+      toast.error("请先选择一个教学班级");
+      return;
+    }
+    setLoadingClassWorksheet(true);
+    try {
+      const res = await fetchClassMistakesAnalyticsApi(activeClass.id, { limit: 30 });
+      const mapped: PrintWorksheetItemSnapshot[] = (res.frequentMistakes ?? []).map((fm) => ({
+        id: fm.id,
+        subject: fm.subject || activeClass.subject || "综合",
+        knowledgePoint: fm.knowledgePoint,
+        questionText: fm.questionText,
+        correctAnswer: fm.correctAnswer || "",
+        errorReasons: fm.errorReasons ?? [],
+        difficulty: fm.difficulty,
+        studentRatio: fm.studentRatio,
+        mistakeCount: fm.mistakeCount,
+      }));
+      setClassWorksheetItems(mapped);
+      setClassWorksheetOpen(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "加载班级高频错题失败");
+    } finally {
+      setLoadingClassWorksheet(false);
+    }
+  };
+
+  // ==================== 分屏红笔批改工作台 ====================
+  if (gradingAssignment) {
+    const pendingCount = submissions.filter((s) => s.status !== "graded").length;
+
+    const leftPane = (
+      <div className="flex h-full flex-col gap-4 pr-1">
+        {/* 提交队列条 */}
+        <Paper stock="slip" edge="cut" tilt={false} seed="grading-queue-strip" className="p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="font-hand text-sm font-bold text-ink">
+                学生提交队列 ({submissions.length})
+              </span>
+              <Tally count={Math.min(pendingCount, 20)} size="sm" tone="red" seed="grading-pending-tally" />
+            </div>
+            <Tabs value={subFilter} onValueChange={(v) => setSubFilter(v as typeof subFilter)}>
+              <TabsList className="h-8">
+                <TabsTrigger value="all" className="text-xs">全部</TabsTrigger>
+                <TabsTrigger value="pending" className="text-xs">待批({pendingCount})</TabsTrigger>
+                <TabsTrigger value="graded" className="text-xs">已批</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
+
+          <ScrollArea className="mt-3 max-h-36">
+            <div className="flex flex-wrap gap-2 pb-1">
+              {filteredSubmissions.map((sub) => {
+                const isSelected = sub.id === activeSubmission?.id;
+                return (
+                  <Button
+                    key={sub.id}
+                    type="button"
+                    size="sm"
+                    variant={isSelected ? "default" : "outline"}
+                    onClick={() => selectSubmission(sub)}
+                    className="gap-1.5"
+                  >
+                    <span>{sub.studentName}</span>
+                    {sub.submissionSource === "paper_scan" ? (
+                      <Badge variant="outline" className="text-xs">
+                        纸质扫卷
+                      </Badge>
+                    ) : null}
+                    {sub.status === "graded" ? (
+                      <Badge variant="secondary" className="tabular-nums text-xs">
+                        {sub.score}分
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="text-xs">待批</Badge>
+                    )}
+                  </Button>
+                );
+              })}
+            </div>
+          </ScrollArea>
+        </Paper>
+
+        {/* 学生答卷活页纸 */}
+        {loadingSubs ? (
+          <LooseleafSectionSkeleton rows={2} />
+        ) : !activeSubmission ? (
+          <Empty seed="grading-empty-sub">
+            <EmptyHeader>
+              <EmptyMedia doodle="pencil" size={56} />
+              <EmptyTitle>当前筛选下暂无学生答卷</EmptyTitle>
+              <EmptyDescription>等待学生提交，或切换上方提交状态标签查看。</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <Paper
+            stock="paper"
+            rules="ruled"
+            fastener="clip"
+            seed={`student-paper-${activeSubmission.id}`}
+            className="flex-1 space-y-4 p-5"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-xs text-ink-muted">学生答卷活页纸</p>
+                <h3 className="font-hand text-xl font-bold text-ink">
+                  {activeSubmission.studentName} · 《{gradingAssignment.titleZh}》
+                </h3>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  提交时间：{formatShortDate(activeSubmission.submittedAt)}
+                  {activeSubmission.isLate ? " · 迟交" : ""}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {typeof activeSubmission.autoObjectiveScore === "number" ? (
+                  <Badge variant="secondary" className="tabular-nums">
+                    客观题自动判分：{activeSubmission.autoObjectiveScore} 分
+                  </Badge>
+                ) : null}
+                <Button type="button" size="sm" variant="ghost" onClick={() => void handleLoadVersions()}>
+                  <History className="size-3.5" />
+                  <span>提交版本 ({activeSubmission.versionCount ?? 1})</span>
+                </Button>
+              </div>
+            </div>
+
+            <Separator />
+
+            <div className="whitespace-pre-wrap font-hand text-base leading-7 text-ink">
+              {activeSubmission.content || "（该生未填写文字作答，请查看客观题或附件）"}
+            </div>
+
+            {activeSubmission.quizAnswers && activeSubmission.quizAnswers.length > 0 ? (
+              <Paper stock="slip" edge="cut" tilt={false} seed="obj-answers" className="space-y-2 p-3.5">
+                <p className="font-hand text-sm font-bold text-ink">客观题作答明细</p>
+                {activeSubmission.quizAnswers.map((qa, i) => (
+                  <div key={qa.questionId} className="flex items-center justify-between text-xs">
+                    <span className="text-ink-muted">第 {i + 1} 题</span>
+                    <span className="font-mono font-bold text-ink">{qa.answer}</span>
+                  </div>
+                ))}
+              </Paper>
+            ) : null}
+
+            <Collapsible open={versionsOpen} onOpenChange={setVersionsOpen}>
+              <CollapsibleContent className="space-y-2 pt-2">
+                <p className="font-hand text-xs font-bold text-ink-muted">历史提交版本快照</p>
+                {versions.length === 0 ? (
+                  <p className="text-xs text-ink-muted">暂无更早的历史提交快照。</p>
+                ) : (
+                  versions.map((v) => (
+                    <Paper key={v.id} stock="slip" edge="cut" tilt={false} seed={`ver-${v.id}`} className="p-2.5 text-xs">
+                      <span className="font-bold">V{v.versionNumber}</span> · {formatShortDate(v.createdAt)} ·{" "}
+                      {v.score !== null ? `${v.score} 分` : "未评分"}
+                    </Paper>
+                  ))
+                )}
+              </CollapsibleContent>
+            </Collapsible>
+          </Paper>
+        )}
+      </div>
+    );
+
+    const rightPane = (
+      <RedPenGradingPanel
+        gradingAssignment={gradingAssignment}
+        activeSubmission={activeSubmission}
+        activeClassId={activeClass?.id}
+        currentUserId={currentUserId}
+        commentTemplates={commentTemplates}
+        guardWrite={guardWrite}
+        gradingDraftCacheRef={gradingDraftCacheRef}
+        saveGradeActionRef={saveGradeActionRef}
+        onOpenReturnDialog={handleOpenReturnDialog}
+        onOpenReleaseDialog={handleOpenReleaseDialog}
+        onSubmissionGraded={handleSubmissionGraded}
+        onAllowCommentsChanged={handleAllowCommentsChanged}
+      />
+    );
+
+    return (
+      <div className="flex flex-col gap-5">
+        <Paper stock="slip" edge="cut" tilt={false} seed="grading-topbar" className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {gradingReturnTab === "gradebook" && onReturnFromGrading ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                data-testid="grading-return-gradebook-btn"
+                onClick={() => {
+                  setGradingAssignment(null);
+                  onReturnFromGrading();
+                }}
+              >
+                <ArrowLeft className="size-4" />
+                <span>返回成绩册</span>
+              </Button>
+            ) : null}
+            <Button type="button" size="sm" variant="outline" onClick={() => setGradingAssignment(null)}>
+              <ArrowLeft className="size-4" />
+              <span>返回作业目录</span>
+            </Button>
+            <div>
+              <h2 className="font-hand text-lg font-bold text-ink">
+                分屏红笔批改工作台 · 《{gradingAssignment.titleZh}》
+              </h2>
+              <p className="text-xs text-ink-muted">
+                快捷键：J / K 切换答卷 · ⌘/Ctrl + Enter 保存批改
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="open-paper-scan-archive-btn"
+              onClick={() => setPaperScanOpen(true)}
+            >
+              <FileScan className="size-4 text-ink-you" />
+              <span>批量扫卷归档</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={batchPreGrading}
+              data-testid="batch-ai-pregrade-btn"
+              onClick={() => void handleBatchAiPreGrade()}
+            >
+              <Sparkles className="size-4 text-marker" />
+              <span>{batchPreGrading ? batchPreGradeProgress || "批量预批中..." : "批量 AI 预批"}</span>
+            </Button>
+            <Stamp
+              text={`已批 ${submissions.length - pendingCount}/${submissions.length}`}
+              shape="rect"
+              ink="red"
+              w={92}
+              h={28}
+              tilt={-2}
+              seed="grading-progress-stamp"
+            />
+          </div>
+        </Paper>
+
+        {/* 响应式条件单挂载：仅挂载桌面可拖拽分屏或移动端纵向堆叠之一，避免双倍 DOM 与重复评论请求 */}
+        {isDesktopSplit ? (
+          <ResizablePanelGroup orientation="horizontal" className="min-h-[540px] gap-2">
+            <ResizablePanel defaultSize={58} minSize={38}>
+              {leftPane}
+            </ResizablePanel>
+            <ResizableHandle withHandle seed="grading-split-handle" />
+            <ResizablePanel defaultSize={42} minSize={32}>
+              {rightPane}
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {leftPane}
+            {rightPane}
+          </div>
+        )}
+
+        {/* 发布成绩确认 AlertDialog */}
+        <AlertDialog open={releaseDialogOpen} onOpenChange={setReleaseDialogOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>确认公开发布本次作业成绩？</AlertDialogTitle>
+              <AlertDialogDescription>
+                发布后，所有已批改学生的分数与红笔评语将同步推送给学生与家长端。
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>暂不发布</AlertDialogCancel>
+              <AlertDialogAction onClick={() => void handleReleaseGrades()}>
+                确认发布成绩
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        {/* 退回重做 Dialog */}
+        <Dialog open={returnDialogOpen} onOpenChange={setReturnDialogOpen}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>退回重做 · {activeSubmission?.studentName}</DialogTitle>
+              <DialogDescription>填写订正要求，学生修改后可再次提交新版本。</DialogDescription>
+            </DialogHeader>
+            <Textarea
+              rows={3}
+              value={returnReason}
+              onChange={(e) => setReturnReason(e.target.value)}
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setReturnDialogOpen(false)}>
+                取消
+              </Button>
+              <Button type="button" onClick={() => void handleReturnForRevision()}>
+                确认退回
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+          <PaperScanArchiveDialog
+            open={paperScanOpen}
+            onOpenChange={setPaperScanOpen}
+            assignmentId={gradingAssignment.id}
+            assignmentTitle={gradingAssignment.titleZh}
+            onArchived={(_count, runBatchAiAfter) => {
+              void listAssignmentSubmissions(gradingAssignment.id).then((res) => {
+                const refreshed = res.submissions ?? [];
+                setSubmissions(refreshed);
+                if (runBatchAiAfter) {
+                  void handleBatchAiPreGrade(refreshed);
+                }
+              });
+            }}
+          />
+      </div>
+    );
+  }
+
+  // ==================== 作业目录态 ====================
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="assignments-recycle-bin-btn"
+          onClick={() => setRecycleBinOpen(true)}
+        >
+          <Trash2 className="size-4" />
+          <span>作业回收站</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={loadingClassWorksheet}
+          data-testid="open-class-mistakes-worksheet-btn"
+          onClick={() => void handleOpenClassMistakesWorksheet()}
+        >
+          <Printer className="size-4 text-ink-you" />
+          <span>{loadingClassWorksheet ? "加载错题中..." : "打印全班讲评卷"}</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="open-assignment-exam-slot-btn"
+          onClick={() => openUnifiedCreateDrawer("exam")}
+        >
+          <FileUp className="size-4" />
+          <span>AI 试卷解析导入</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="open-assignment-bank-slot-btn"
+          onClick={() => openUnifiedCreateDrawer("bank")}
+        >
+          <BookOpenCheck className="size-4" />
+          <span>校本题库选题</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="open-assignment-reuse-dialog-btn"
+          onClick={openReuseDialog}
+        >
+          <Copy className="size-4" />
+          <span>复用其他班作业</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          data-testid="open-assignment-create-drawer-btn"
+          onClick={() => openUnifiedCreateDrawer("none")}
+        >
+          <Plus className="size-4" />
+          <span>布置新作业</span>
+        </Button>
+      </div>
+
+      <Paper stock="paper" rules="ruled" seed="assignments-dir-paper" className="p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-hand text-2xl font-bold text-ink">作业目录与红笔批改入口</h2>
+            <p className="text-xs text-ink-muted">
+              按状态筛选班级作业，点击「红笔批改」进入 12 栏双纸页分屏批改工作台
+            </p>
+          </div>
+
+          <Tabs value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
+            <TabsList>
+              <TabsTrigger value="all">全部 ({assignments.length})</TabsTrigger>
+              <TabsTrigger value="published">已发布</TabsTrigger>
+              <TabsTrigger value="draft">草稿</TabsTrigger>
+              <TabsTrigger value="closed">已截止</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
+
+        <Separator className="my-4" />
+
+        {loadingList ? (
+          <LooseleafSectionSkeleton rows={3} />
+        ) : filteredAssignments.length === 0 ? (
+          <Empty seed="asg-dir-empty">
+            <EmptyHeader>
+              <EmptyMedia doodle="book" size={56} />
+              <EmptyTitle>当前筛选下暂无作业</EmptyTitle>
+              <EmptyDescription>点击右上角「布置新作业」或「AI 试卷解析导入」快速发布。</EmptyDescription>
+            </EmptyHeader>
+            <Button type="button" size="sm" onClick={() => openUnifiedCreateDrawer("none")}>
+              布置第一份作业
+            </Button>
+          </Empty>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {filteredAssignments.map((asg) => (
+              <AssignmentCard
+                key={asg.id}
+                assignment={asg}
+                onOpenGrading={handleOpenGradingCard}
+                onRemindMissing={handleRemindMissing}
+                onClone={openCloneDialogForCard}
+                onEdit={openEditEditor}
+                onDelete={handleRequestDeleteCard}
+              />
+            ))}
+          </div>
+        )}
+      </Paper>
+
+      {/* 单一同屏作业发布抽屉（独立子组件隔离表单高频输入，不触发背景作业卡片重渲染） */}
+      <AssignmentEditorDrawer
+        open={editorOpen}
+        onOpenChange={setEditorOpen}
+        openSession={editorSession}
+        classes={classes}
+        activeClass={activeClass}
+        selectedClassId={selectedClassId}
+        currentUserId={currentUserId}
+        schoolId={schoolId}
+        guardWrite={guardWrite}
+        onSaved={loadAssignments}
+      />
+
+      {/* 跨班克隆与复用历史作业弹窗 */}
+      <AssignmentCloneReuseDialog
+        open={cloneDialogOpen}
+        onOpenChange={setCloneDialogOpen}
+        session={cloneSession}
+        classes={classes}
+        activeClass={activeClass}
+        guardWrite={guardWrite}
+        onCloned={loadAssignments}
+      />
+
+      {/* 删除作业确认 AlertDialog */}
+      <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认将作业移入回收站？</AlertDialogTitle>
+            <AlertDialogDescription>
+              作业《{deleteTarget?.titleZh}》将移入回收站，可在 30 天内随时恢复。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void handleDeleteAssignment()}>确认删除</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* 作业模块内回收站抽屉 */}
+      <TeacherRecycleBinSheet
+        open={recycleBinOpen}
+        onOpenChange={setRecycleBinOpen}
+        defaultEntityType="assignment"
+        title="作业回收站"
+        description="恢复误删的作业活页，恢复后将立即重新出现在当前班级作业目录中。"
+        onRestored={() => {
+          if (activeClass?.id) {
+            void loadAssignments(activeClass.id);
+          }
+        }}
+      />
+
+      {/* 全班高频错题 A4 讲评卷打印弹窗 */}
+      <PrintableWorksheetDialog
+        open={classWorksheetOpen}
+        onOpenChange={setClassWorksheetOpen}
+        role="teacher"
+        scopeType="class_mistakes"
+        defaultTitle={`${activeClass?.className || "班级"} · 高频错题讲评卷`}
+        subtitle="基于班级未掌握高频错题自动生成 A4 学生作答卷与独立分页的教师参考答案/错因汇总页。"
+        classId={activeClass?.id}
+        className={activeClass?.className}
+        items={classWorksheetItems}
+      />
+    </div>
+  );
+}
+
+interface AssignmentEditorDrawerProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  openSession: AssignmentEditorSession;
+  classes: SchoolClassSummary[];
+  activeClass: SchoolClassSummary | null;
+  selectedClassId: string;
+  currentUserId?: string;
+  schoolId?: string;
+  guardWrite: (actionLabel: string) => boolean;
+  onSaved: (classId: string) => Promise<void>;
+}
+
+const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
+  open: editorOpen,
+  onOpenChange: setEditorOpen,
+  openSession,
+  classes,
+  activeClass,
+  selectedClassId,
+  currentUserId,
+  schoolId,
+  guardWrite,
+  onSaved,
+}: AssignmentEditorDrawerProps) {
+  const [editingAsg, setEditingAsg] = useState<AssignmentItem | null>(null);
+  const [drawerSlot, setDrawerSlot] = useState<AssignmentDrawerSlot>("none");
+  const [rubricExpanded, setRubricExpanded] = useState(false);
+  const [advancedConfigExpanded, setAdvancedConfigExpanded] = useState(false);
+  const [formTitle, setFormTitle] = useState("");
+  const [formDesc, setFormDesc] = useState("");
+  const [formDueAt, setFormDueAt] = useState(() => buildDefaultAssignmentDueAt());
+  const [formMaxScore, setFormMaxScore] = useState("100");
+  const [formStatus, setFormStatus] = useState<"draft" | "published" | "closed">("published");
+  const [formAllowComments, setFormAllowComments] = useState(true);
+  const [formRubric, setFormRubric] = useState<AssignmentRubricItem[]>(DEFAULT_RUBRIC_ITEMS);
+  const [gradeReleasePolicy, setGradeReleasePolicy] = useState<GradeReleasePolicy>("immediate");
+  const [targetMode, setTargetMode] = useState<AssignmentTargetMode>("all");
+  const [selectedTargetGroupIds, setSelectedTargetGroupIds] = useState<string[]>([]);
+  const [selectedTargetStudentIds, setSelectedTargetStudentIds] = useState<string[]>([]);
+  const [textbookId, setTextbookId] = useState("");
+  const [chapterId, setChapterId] = useState("");
+  const [lateWindowMinutes, setLateWindowMinutes] = useState(0);
+  const [lateDeductPercent, setLateDeductPercent] = useState(0);
+  const [timeLimitGraceSeconds, setTimeLimitGraceSeconds] = useState(0);
+  const [attachmentKey, setAttachmentKey] = useState("");
+  const [draftBaseline, setDraftBaseline] = useState<TeacherAssignmentDraftData>(() =>
+    createEmptyAssignmentDraftBaseline(buildDefaultAssignmentDueAt()),
+  );
+  const [savingAsg, setSavingAsg] = useState(false);
+  const [selectedTargetClassIds, setSelectedTargetClassIds] = useState<string[]>([]);
+
+  const assignableClasses = useMemo(
+    () => classes.filter((cls) => !cls.archivedAt),
+    [classes],
+  );
+  const extraTargetClassIds = useMemo(
+    () => buildCreateTargetClassIds(activeClass?.id ?? "", selectedTargetClassIds),
+    [activeClass?.id, selectedTargetClassIds],
+  );
+
+  // Contextual options for targeting & textbook binding
+  const [classStudyGroups, setClassStudyGroups] = useState<ClassStudyGroup[]>([]);
+  const [classStudents, setClassStudents] = useState<ClassStudentSummary[]>([]);
+  const [textbooks, setTextbooks] = useState<TextbookSummary[]>([]);
+  const [textbookChapters, setTextbookChapters] = useState<TextbookChapterNode[]>([]);
+
+  // Built-in Question Bank slot state
+  const [bankQuestions, setBankQuestions] = useState<SchoolQuestionItem[]>([]);
+  const [bankSearchQuery, setBankSearchQuery] = useState("");
+  const [selectedBankIds, setSelectedBankIds] = useState<string[]>([]);
+  const [loadingBank, setLoadingBank] = useState(false);
+
+  // Built-in AI Exam Parse & Structured Split slot state
+  const [examFile, setExamFile] = useState<File | null>(null);
+  const [examPasteText, setExamPasteText] = useState("");
+  const [examParsedTitleHint, setExamParsedTitleHint] = useState("");
+  const [questionDraftNonce, setQuestionDraftNonce] = useState(0);
+  const [rubricDraftNonce, setRubricDraftNonce] = useState(0);
+
+  const loadBankQuestions = useCallback(async () => {
+    setLoadingBank(true);
+    try {
+      const res = await listSchoolQuestionsApi({ subject: activeClass?.subject });
+      setBankQuestions(res.questions ?? []);
+    } catch {
+      setBankQuestions([]);
+    } finally {
+      setLoadingBank(false);
+    }
+  }, [activeClass?.subject]);
+
+  const assignmentDraftData = useMemo<TeacherAssignmentDraftData>(
+    () => ({
+      titleZh: formTitle,
+      descriptionZh: formDesc,
+      dueAt: formDueAt,
+      maxScore: formMaxScore,
+      status: formStatus,
+      rubric: formRubric,
+      gradeReleasePolicy,
+      targetMode,
+      selectedTargetGroupIds,
+      selectedTargetStudentIds,
+      textbookId,
+      chapterId,
+      lateWindowMinutes,
+      lateDeductPercent,
+      timeLimitGraceSeconds,
+      attachmentKey,
+    }),
+    [
+      formTitle,
+      formDesc,
+      formDueAt,
+      formMaxScore,
+      formStatus,
+      formRubric,
+      gradeReleasePolicy,
+      targetMode,
+      selectedTargetGroupIds,
+      selectedTargetStudentIds,
+      textbookId,
+      chapterId,
+      lateWindowMinutes,
+      lateDeductPercent,
+      timeLimitGraceSeconds,
+      attachmentKey,
+    ],
+  );
+
+  const assignmentDraftDirty = useMemo(
+    () => isAssignmentDraftDirty(assignmentDraftData, draftBaseline),
+    [assignmentDraftData, draftBaseline],
+  );
+
+  const draftEntityId = useMemo(
+    () => buildAssignmentDraftEntityId(editingAsg?.id ?? null, selectedClassId || activeClass?.id),
+    [editingAsg?.id, selectedClassId, activeClass?.id],
+  );
+
+  const applyDraftSnapshotToForm = useCallback((snapshot: TeacherAssignmentDraftData) => {
+    setFormTitle(snapshot.titleZh);
+    setFormDesc(snapshot.descriptionZh);
+    setFormDueAt(snapshot.dueAt);
+    setFormMaxScore(snapshot.maxScore);
+    setFormStatus(snapshot.status);
+    setFormRubric(snapshot.rubric);
+    setGradeReleasePolicy(snapshot.gradeReleasePolicy);
+    setTargetMode(snapshot.targetMode);
+    setSelectedTargetGroupIds(snapshot.selectedTargetGroupIds);
+    setSelectedTargetStudentIds(snapshot.selectedTargetStudentIds);
+    setTextbookId(snapshot.textbookId);
+    setChapterId(snapshot.chapterId);
+    setLateWindowMinutes(snapshot.lateWindowMinutes);
+    setLateDeductPercent(snapshot.lateDeductPercent);
+    setTimeLimitGraceSeconds(snapshot.timeLimitGraceSeconds);
+    setAttachmentKey(snapshot.attachmentKey);
+  }, []);
+
+  const handleRestoreAssignmentDraft = useCallback(
+    (rawDraft: Partial<TeacherAssignmentDraftData>) => {
+      const normalized = normalizeRestoredAssignmentDraft(rawDraft, buildDefaultAssignmentDueAt());
+      applyDraftSnapshotToForm(normalized);
+      if (
+        normalized.gradeReleasePolicy !== "immediate" ||
+        normalized.targetMode !== "all" ||
+        normalized.textbookId ||
+        normalized.chapterId ||
+        normalized.lateWindowMinutes > 0 ||
+        normalized.lateDeductPercent > 0 ||
+        normalized.timeLimitGraceSeconds > 0 ||
+        normalized.attachmentKey
+      ) {
+        setAdvancedConfigExpanded(true);
+      }
+      toast.success("已恢复未提交的作业本地草稿");
+    },
+    [applyDraftSnapshotToForm],
+  );
+
+  const {
+    pendingDraft: pendingAssignmentDraft,
+    draftSavedAt: assignmentDraftSavedAt,
+    restorePendingDraft: restoreAssignmentDraft,
+    discardPendingDraft: discardAssignmentDraft,
+    clearDraft: clearAssignmentDraft,
+  } = useTeacherDraftGuard<TeacherAssignmentDraftData>({
+    enabled: editorOpen,
+    userId: currentUserId || "teacher-local",
+    schoolId: schoolId || "default",
+    entityType: "assignment",
+    entityId: draftEntityId,
+    data: assignmentDraftData,
+    isDirty: assignmentDraftDirty,
+    onRestore: handleRestoreAssignmentDraft,
+  });
+
+  // Initialize form whenever a new create/edit drawer session is opened
+  const lastAppliedNonceRef = useRef(0);
+  useEffect(() => {
+    if (openSession.nonce === 0 || openSession.nonce === lastAppliedNonceRef.current) return;
+    lastAppliedNonceRef.current = openSession.nonce;
+
+    if (openSession.editingAsg) {
+      const asg = openSession.editingAsg;
+      const baseline = createAssignmentBaselineFromItem(asg);
+      setEditingAsg(asg);
+      setFormAllowComments(asg.allowComments ?? true);
+      applyDraftSnapshotToForm(baseline);
+      setDraftBaseline(baseline);
+      setRubricExpanded(Boolean(asg.rubric && asg.rubric.length > 0));
+      setAdvancedConfigExpanded(
+        baseline.gradeReleasePolicy !== "immediate" ||
+          baseline.targetMode !== "all" ||
+          Boolean(baseline.textbookId) ||
+          baseline.lateWindowMinutes > 0 ||
+          baseline.lateDeductPercent > 0 ||
+          baseline.timeLimitGraceSeconds > 0 ||
+          Boolean(baseline.attachmentKey),
+      );
+      setDrawerSlot("none");
+    } else {
+      const defaultDue = buildDefaultAssignmentDueAt();
+      const baseline = createEmptyAssignmentDraftBaseline(defaultDue);
+      setEditingAsg(null);
+      setFormAllowComments(true);
+      setSelectedTargetClassIds(activeClass?.id ? [activeClass.id] : []);
+      applyDraftSnapshotToForm(baseline);
+      setDraftBaseline(baseline);
+      setRubricExpanded(false);
+      setAdvancedConfigExpanded(false);
+      setSelectedBankIds([]);
+      setBankSearchQuery("");
+      setExamFile(null);
+      setExamPasteText("");
+      setExamParsedTitleHint("");
+      setDrawerSlot(openSession.initialSlot);
+      if (openSession.initialSlot === "bank") {
+        void loadBankQuestions();
+      }
+    }
+  }, [openSession, activeClass?.id, applyDraftSnapshotToForm, loadBankQuestions]);
+
+  // Reset clean form state when switching target class while creating a new assignment
+  const prevCreateClassIdRef = useRef(selectedClassId);
+  useEffect(() => {
+    if (prevCreateClassIdRef.current !== selectedClassId) {
+      prevCreateClassIdRef.current = selectedClassId;
+      if (editorOpen && !editingAsg) {
+        const baseline = createEmptyAssignmentDraftBaseline(buildDefaultAssignmentDueAt());
+        applyDraftSnapshotToForm(baseline);
+        setDraftBaseline(baseline);
+        setSelectedTargetClassIds(selectedClassId ? [selectedClassId] : []);
+      }
+    }
+  }, [selectedClassId, editorOpen, editingAsg, applyDraftSnapshotToForm]);
+
+  // Load class groups, students, and textbooks when assignment drawer opens
+  useEffect(() => {
+    if (!editorOpen || !activeClass?.id) return;
+    let cancelled = false;
+    void Promise.allSettled([
+      listClassStudyGroups(activeClass.id),
+      listClassStudents(activeClass.id),
+      fetchTextbooks({ subject: activeClass.subject, grade: activeClass.gradeLevel }),
+    ]).then(([groupsRes, studentsRes, textbooksRes]) => {
+      if (cancelled) return;
+      if (groupsRes.status === "fulfilled") {
+        setClassStudyGroups(groupsRes.value.studyGroups ?? []);
+      }
+      if (studentsRes.status === "fulfilled") {
+        setClassStudents(studentsRes.value.students ?? []);
+      }
+      if (textbooksRes.status === "fulfilled") {
+        setTextbooks(textbooksRes.value.textbooks ?? []);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [editorOpen, activeClass?.id, activeClass?.subject, activeClass?.gradeLevel]);
+
+  // Load textbook chapters whenever a textbook is selected
+  useEffect(() => {
+    if (!editorOpen || !textbookId) {
+      setTextbookChapters([]);
+      return;
+    }
+    let cancelled = false;
+    void fetchTextbookDetail(textbookId)
+      .then((res) => {
+        if (!cancelled) {
+          setTextbookChapters(res.chapters ?? []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTextbookChapters([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editorOpen, textbookId]);
+
+  const handleSwitchDrawerSlot = (nextSlot: AssignmentDrawerSlot) => {
+    setDrawerSlot(nextSlot);
+    if (nextSlot === "bank" && bankQuestions.length === 0 && !loadingBank) {
+      void loadBankQuestions();
+    }
+  };
+
+  const filteredBankQuestions = useMemo(() => {
+    const q = bankSearchQuery.trim().toLowerCase();
+    if (!q) return bankQuestions;
+    return bankQuestions.filter(
+      (item) =>
+        item.stem.toLowerCase().includes(q) ||
+        item.subject.toLowerCase().includes(q) ||
+        item.questionType.toLowerCase().includes(q),
+    );
+  }, [bankQuestions, bankSearchQuery]);
+
+  const rubricTotalPoints = useMemo(
+    () => formRubric.reduce((sum, item) => sum + (Number(item.maxPoints) || 0), 0),
+    [formRubric],
+  );
+
+  const handleSaveAssignment = async () => {
+    if (!activeClass || !guardWrite(editingAsg ? "编辑作业" : "发布新作业")) return;
+    if (!formTitle.trim()) {
+      toast.error("请输入作业标题");
+      return;
+    }
+    setSavingAsg(true);
+    try {
+      const dueIso = new Date(formDueAt).toISOString();
+      const maxScoreNum = Math.max(10, Number(formMaxScore) || 100);
+      const advancedPayload = {
+        gradeReleasePolicy,
+        targetGroupIds: targetMode === "groups" ? selectedTargetGroupIds : [],
+        targetStudentIds: targetMode === "students" ? selectedTargetStudentIds : [],
+        textbookId: textbookId.trim() || null,
+        chapterId: chapterId.trim() || null,
+        lateWindowMinutes: lateWindowMinutes > 0 ? lateWindowMinutes : undefined,
+        lateDeductPercent: lateDeductPercent > 0 ? lateDeductPercent : undefined,
+        timeLimitGraceSeconds: timeLimitGraceSeconds > 0 ? timeLimitGraceSeconds : undefined,
+        attachmentKey: attachmentKey.trim() || null,
+      };
+      if (editingAsg) {
+        await updateAssignment(editingAsg.id, {
+          titleZh: formTitle.trim(),
+          titleEn: formTitle.trim(),
+          descriptionZh: formDesc.trim(),
+          descriptionEn: formDesc.trim(),
+          dueAt: dueIso,
+          maxScore: maxScoreNum,
+          status: formStatus,
+          allowComments: formAllowComments,
+          rubric: formRubric,
+          ...advancedPayload,
+        });
+        toast.success("已更新作业详情");
+      } else {
+        await createClassAssignment(activeClass.id, {
+          titleZh: formTitle.trim(),
+          titleEn: formTitle.trim(),
+          descriptionZh: formDesc.trim() || "请按要求认真完成并上传解题过程。",
+          descriptionEn: formDesc.trim() || "Complete the assignment carefully.",
+          dueAt: dueIso,
+          maxScore: maxScoreNum,
+          status: formStatus,
+          allowComments: formAllowComments,
+          rubric: formRubric,
+          ...(extraTargetClassIds.length > 0 ? { targetClassIds: extraTargetClassIds } : {}),
+          ...advancedPayload,
+        });
+        toast.success(
+          extraTargetClassIds.length > 0
+            ? `已同步发布至 ${extraTargetClassIds.length + 1} 个班级`
+            : "已发布新作业",
+        );
+      }
+      clearAssignmentDraft();
+      setEditorOpen(false);
+      await onSaved(activeClass.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "保存作业失败");
+    } finally {
+      setSavingAsg(false);
+    }
+  };
+
+  const handleFillQuestionsFromBank = () => {
+    if (selectedBankIds.length === 0) return;
+    const picked = bankQuestions
+      .filter((q) => selectedBankIds.includes(q.id))
+      .map((q, i) => `${i + 1}. ${q.stem}（${q.defaultPoints}分）`)
+      .join("\n");
+    setFormDesc((prev) => (prev ? `${prev}\n${picked}` : picked));
+    toast.success(`已将 ${selectedBankIds.length} 道题回填至当前作业说明`);
+    setSelectedBankIds([]);
+  };
+
+  const handleGenerateStructuredQuestionsDraft = async ({
+    signal,
+    setProgressText,
+  }: {
+    signal: AbortSignal;
+    setProgressText: (text: string) => void;
+  }): Promise<StructuredQuestionDraft[]> => {
+    if (!activeClass) {
+      throw new Error("请先选择目标班级");
+    }
+    if (!guardWrite("AI 结构化拆题")) {
+      throw new Error("当前为体验沙盒模式，请登录后使用 AI 结构化拆题");
+    }
+    const aiConfig = getActiveProviderRequestConfig(loadClientAISettings(currentUserId));
+    if (examFile) {
+      const res = await parseExamToAssignmentApi({
+        file: examFile,
+        subject: activeClass.subject || "数学",
+        gradeLevel: activeClass.gradeLevel || 9,
+        maxScore: Math.max(10, Number(formMaxScore) || 100),
+        provider: aiConfig.provider,
+        model: aiConfig.model,
+        apiKey: aiConfig.apiKey,
+        baseUrl: aiConfig.baseUrl,
+      });
+      if (res.titleZh) {
+        setExamParsedTitleHint(res.titleZh);
+      }
+      if (res.questions && res.questions.length > 0) {
+        return convertAssignmentQuestionsToDrafts(res.questions);
+      }
+      const fallbackDrafts = parseExamQuestionsDraft(res.descriptionZh || "", examFile.name);
+      if (fallbackDrafts.length > 0) {
+        return fallbackDrafts;
+      }
+      return [
+        {
+          id: "q-draft-1",
+          type: "problem_solving",
+          points: Math.max(10, Number(formMaxScore) || 100),
+          prompt: res.descriptionZh || `请完成《${examFile.name}》中的全部题目并写明步骤。`,
+          answerKey: "",
+        },
+      ];
+    }
+
+    const sourceText = examPasteText.trim() || formDesc.trim();
+    if (!sourceText) {
+      throw new Error("请先在下方粘贴题干文本，或上传试卷文件后再点击「AI 结构化拆题」");
+    }
+
+    const drafts = await requestStructuredAIDraft<StructuredQuestionDraft[]>({
+      role: "teacher",
+      scenario: "teacher_exam_split",
+      activeTab: "assignments",
+      tabLabel: "作业与拆题",
+      userId: currentUserId,
+      classId: activeClass.id,
+      signal,
+      onProgress: setProgressText,
+      contextHint: `学科:${activeClass.subject || "综合"} · ${activeClass.gradeLevel || 9}年级 · 期望总分:${formMaxScore || 100}`,
+      input: `学科：${activeClass.subject || "综合"}，年级：${activeClass.gradeLevel || 9}，期望总分：${formMaxScore || 100}。\n原始题干如下：\n${sourceText}`,
+      parse: (raw) => parseExamQuestionsDraft(raw, sourceText),
+    });
+
+    if (drafts.length === 0) {
+      throw new Error("未能从文本中识别出有效题目，请检查题干内容后重试");
+    }
+    return drafts;
+  };
+
+  const handleConfirmStructuredQuestions = (drafts: StructuredQuestionDraft[]) => {
+    const valid = drafts.filter((q) => q.prompt.trim().length > 0);
+    if (valid.length === 0) {
+      toast.error("请至少保留 1 道非空题目");
+      return;
+    }
+    const formatted = formatQuestionsToAssignmentDescription(valid);
+    setFormDesc((prev) => (prev.trim() ? `${prev.trim()}\n\n${formatted}` : formatted));
+    if (!formTitle.trim() && examParsedTitleHint.trim()) {
+      setFormTitle(examParsedTitleHint.trim());
+    }
+    const totalPoints = valid.reduce((acc, q) => acc + (Number(q.points) || 0), 0);
+    if (totalPoints >= 10) {
+      setFormMaxScore(String(totalPoints));
+    }
+    toast.success(`已将 ${valid.length} 道结构化题目写入作业表单（共 ${totalPoints} 分）`);
+  };
+
+  const handleGenerateRubricDraft = async ({
+    signal,
+    setProgressText,
+  }: {
+    signal: AbortSignal;
+    setProgressText: (text: string) => void;
+  }): Promise<AssignmentRubricItem[]> => {
+    if (!activeClass) {
+      throw new Error("请先选择目标班级");
+    }
+    if (!guardWrite("AI 生成评分量规")) {
+      throw new Error("当前为体验沙盒模式，请登录后使用 AI 生成评分量规");
+    }
+    const maxScoreNum = Math.max(10, Number(formMaxScore) || 100);
+    const topic = formTitle.trim() || formDesc.trim().slice(0, 80) || `${activeClass.subject || "学科"}综合练习`;
+    const aiConfig = getActiveProviderRequestConfig(loadClientAISettings(currentUserId));
+
+    try {
+      const generated = await generateAssignmentAI({
+        subject: activeClass.subject || "数学",
+        topic,
+        gradeLevel: activeClass.gradeLevel || 9,
+        maxScore: maxScoreNum,
+        provider: aiConfig.provider,
+        model: aiConfig.model,
+        apiKey: aiConfig.apiKey,
+        baseUrl: aiConfig.baseUrl,
+      });
+      if (generated.rubric && generated.rubric.length > 0) {
+        return generated.rubric.map((item) => ({
+          criterion: item.criterion,
+          maxPoints: Math.max(1, Math.round(Number(item.maxPoints) || 20)),
+          description: item.description || "",
+        }));
+      }
+    } catch {
+      // 回退到统一流式结构化生成接口
+    }
+
+    return requestStructuredAIDraft<AssignmentRubricItem[]>({
+      role: "teacher",
+      scenario: "teacher_rubric_draft",
+      activeTab: "assignments",
+      tabLabel: "评分量规",
+      userId: currentUserId,
+      classId: activeClass.id,
+      signal,
+      onProgress: setProgressText,
+      contextHint: `学科:${activeClass.subject || "综合"} · 作业:${topic} · 总分:${maxScoreNum}`,
+      input: `学科：${activeClass.subject || "综合"}，作业标题：${topic}，作业说明：${formDesc.trim().slice(0, 300) || "无"}，总分：${maxScoreNum}。`,
+      parse: (raw) => parseRubricDraft(raw, maxScoreNum),
+    });
+  };
+
+  const handleConfirmRubricDraft = (draft: AssignmentRubricItem[]) => {
+    const valid = draft.filter((item) => item.criterion.trim().length > 0);
+    if (valid.length === 0) {
+      toast.error("请至少保留 1 项评分维度");
+      return;
+    }
+    setFormRubric(valid);
+    setRubricExpanded(true);
+    const total = valid.reduce((sum, item) => sum + (Number(item.maxPoints) || 0), 0);
+    toast.success(`已填充 ${valid.length} 项评分量规（合计 ${total} 分）`);
+  };
+
+  return (
+      <Sheet open={editorOpen} onOpenChange={setEditorOpen}>
+        <SheetContent
+          side="right"
+          data-testid="teacher-assignment-unified-drawer"
+          className={
+            drawerSlot === "none"
+              ? "flex w-full flex-col sm:max-w-2xl"
+              : "flex w-full flex-col sm:max-w-4xl"
+          }
+        >
+          <SheetHeader>
+            <SheetTitle>{editingAsg ? "编辑作业活页" : "布置新作业"}</SheetTitle>
+            <SheetDescription>
+              默认已预填常用截止时间与满分；可在同屏切换「校本题库」或「AI 试卷解析」直接回填当前表单。
+            </SheetDescription>
+          </SheetHeader>
+
+          <ScrollCueContainer direction="vertical" className="flex-1 min-h-0" viewportClassName="h-full">
+          {/* 待恢复本地草稿提示横幅（未处理前暂停自动覆盖） */}
+          {pendingAssignmentDraft ? (
+            <Paper
+              stock="slip"
+              edge="cut"
+              tilt={false}
+              seed="assignment-draft-recovery-banner"
+              data-testid="assignment-draft-recovery-banner"
+              className="mt-4 flex flex-wrap items-center justify-between gap-3 border-ink-you/40 p-3"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-hand text-sm font-bold text-ink">
+                  检测到当前班级未提交的本地草稿
+                  {formatDraftTimeLabel(pendingAssignmentDraft.savedAt)
+                    ? `（保存于 ${formatDraftTimeLabel(pendingAssignmentDraft.savedAt)}）`
+                    : ""}
+                </p>
+                <p className="text-xs text-ink-muted">
+                  横幅未处理前已暂停自动覆盖，请先恢复草稿或忽略清除后再继续编辑。
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="assignment-draft-restore-btn"
+                  onClick={restoreAssignmentDraft}
+                >
+                  <RotateCcw className="size-3.5" />
+                  <span>恢复草稿</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="assignment-draft-discard-btn"
+                  onClick={discardAssignmentDraft}
+                >
+                  忽略并清除
+                </Button>
+              </div>
+            </Paper>
+          ) : null}
+
+          {/* 同屏辅助插槽切换条 */}
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-b border-line-soft pb-3">
+            <Button
+              type="button"
+              size="sm"
+              variant={drawerSlot === "none" ? "default" : "outline"}
+              data-testid="assignment-slot-tab-none"
+              onClick={() => handleSwitchDrawerSlot("none")}
+            >
+              <span>仅表单编写</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={drawerSlot === "bank" ? "default" : "outline"}
+              data-testid="assignment-slot-tab-bank"
+              onClick={() => handleSwitchDrawerSlot("bank")}
+            >
+              <BookOpenCheck className="size-3.5" />
+              <span>校本题库选题</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={drawerSlot === "exam" ? "default" : "outline"}
+              data-testid="assignment-slot-tab-exam"
+              onClick={() => handleSwitchDrawerSlot("exam")}
+            >
+              <FileUp className="size-3.5" />
+              <span>AI 试卷解析</span>
+            </Button>
+          </div>
+
+          <div
+            className={
+              drawerSlot === "none"
+                ? "mt-4 grid grid-cols-1 gap-4"
+                : "mt-4 grid grid-cols-1 gap-5 lg:grid-cols-12"
+            }
+          >
+            {/* 左侧主表单 */}
+            <div className={drawerSlot === "none" ? "space-y-4" : "space-y-4 lg:col-span-7"}>
+              <div className="grid gap-1.5">
+                <Label htmlFor="asg-title">作业标题</Label>
+                <Input
+                  id="asg-title"
+                  data-testid="assignment-title-input"
+                  value={formTitle}
+                  onChange={(e) => setFormTitle(e.target.value)}
+                  placeholder="例如：第 22 章 二次函数顶点式分层练习"
+                />
+              </div>
+
+              <div className="grid gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label htmlFor="asg-desc">作业要求与题目说明</Label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="assignment-ai-split-questions-btn"
+                    onClick={() => setQuestionDraftNonce((n) => n + 1)}
+                  >
+                    <Sparkles className="size-3.5 text-marker" />
+                    <span>AI 结构化拆题</span>
+                  </Button>
+                </div>
+                <Textarea
+                  id="asg-desc"
+                  data-testid="assignment-desc-input"
+                  rows={6}
+                  value={formDesc}
+                  onChange={(e) => setFormDesc(e.target.value)}
+                  placeholder="填写解题步骤要求、直接粘贴多道题干点击「AI 结构化拆题」，或从右侧题库/试卷解析回填..."
+                />
+
+                {/* 原位结构化拆题草稿区 */}
+                <InlineStructuredDraftShell<StructuredQuestionDraft[]>
+                  title="AI 结构化拆题草稿"
+                  description="逐题微调题型、分值、题干与参考答案，确认后一键写入作业表单"
+                  triggerLabel="AI 结构化拆题"
+                  confirmLabel="确认写入作业"
+                  loadingLabel="正在将试卷/题干拆解为结构化题目草稿..."
+                  seed="assignment-question-split-draft"
+                  testIdPrefix="assignment-question-draft"
+                  hideTriggerWhenIdle
+                  externalTriggerNonce={questionDraftNonce}
+                  onGenerate={handleGenerateStructuredQuestionsDraft}
+                  onConfirm={handleConfirmStructuredQuestions}
+                  renderDraft={(questions, updateQuestions) => (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between text-xs text-ink-muted">
+                        <span>
+                          共拆出 {questions.length} 题 · 合计{" "}
+                          {questions.reduce((acc, q) => acc + (Number(q.points) || 0), 0)} 分
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            updateQuestions((prev) => [
+                              ...prev,
+                              {
+                                id: `q-draft-${prev.length + 1}-${Date.now()}`,
+                                type: "short_answer",
+                                points: 10,
+                                prompt: "",
+                                answerKey: "",
+                              },
+                            ])
+                          }
+                        >
+                          <Plus className="size-3.5" />
+                          <span>新增一题</span>
+                        </Button>
+                      </div>
+                      <ScrollCueContainer direction="vertical" viewportClassName="max-h-72 space-y-2 pr-1">
+                        {questions.map((q, idx) => (
+                          <Paper
+                            key={q.id}
+                            stock="paper"
+                            edge="cut"
+                            tilt={false}
+                            seed={`q-draft-card-${idx}`}
+                            className="space-y-2 p-2.5"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge variant="outline" className="text-xs">
+                                第 {idx + 1} 题
+                              </Badge>
+                              <Select
+                                value={q.type}
+                                onValueChange={(v) =>
+                                  updateQuestions((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? { ...item, type: v as StructuredQuestionType }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                              >
+                                <SelectTrigger className="h-8 w-28 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {(Object.keys(QUESTION_TYPE_LABELS) as StructuredQuestionType[]).map(
+                                    (t) => (
+                                      <SelectItem key={t} value={t}>
+                                        {QUESTION_TYPE_LABELS[t]}
+                                      </SelectItem>
+                                    ),
+                                  )}
+                                </SelectContent>
+                              </Select>
+                              <div className="flex items-center gap-1">
+                                <Input
+                                  type="number"
+                                  min={1}
+                                  max={200}
+                                  value={q.points}
+                                  aria-label={`第 ${idx + 1} 题分值`}
+                                  onChange={(e) =>
+                                    updateQuestions((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx
+                                          ? { ...item, points: Math.max(1, Number(e.target.value) || 1) }
+                                          : item,
+                                      ),
+                                    )
+                                  }
+                                  className="h-8 w-16 text-right font-mono text-xs tabular-nums"
+                                />
+                                <span className="text-xs text-ink-muted">分</span>
+                              </div>
+                              {questions.length > 1 ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  aria-label="移除该草稿题"
+                                  className="ml-auto h-7 px-2 text-ink-muted hover:text-red"
+                                  onClick={() =>
+                                    updateQuestions((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              ) : null}
+                            </div>
+                            <Textarea
+                              rows={2}
+                              value={q.prompt}
+                              placeholder="题干内容..."
+                              onChange={(e) =>
+                                updateQuestions((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, prompt: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              className="text-xs"
+                            />
+                            <Input
+                              value={q.answerKey}
+                              placeholder="参考答案或评分要点（选填）"
+                              onChange={(e) =>
+                                updateQuestions((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, answerKey: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              className="h-8 text-xs"
+                            />
+                          </Paper>
+                        ))}
+                      </ScrollCueContainer>
+                    </div>
+                  )}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="asg-due">截止时间</Label>
+                  <Input
+                    id="asg-due"
+                    data-testid="assignment-due-input"
+                    type="datetime-local"
+                    value={formDueAt}
+                    onChange={(e) => setFormDueAt(e.target.value)}
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="asg-max">满分</Label>
+                  <Input
+                    id="asg-max"
+                    data-testid="assignment-max-score-input"
+                    type="number"
+                    value={formMaxScore}
+                    onChange={(e) => setFormMaxScore(e.target.value)}
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label>状态</Label>
+                  <Select
+                    value={formStatus}
+                    onValueChange={(v) => setFormStatus(v as "draft" | "published" | "closed")}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="published">立即发布</SelectItem>
+                      <SelectItem value="draft">保存草稿</SelectItem>
+                      <SelectItem value="closed">已截止</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              {/* 仅新建模式且任教多个班级时展示：同步发布至其他平行班 */}
+              {!editingAsg && assignableClasses.length > 1 ? (
+                <div
+                  data-testid="assignment-multi-class-selector"
+                  className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-hand text-sm font-bold text-ink">
+                        同步发布至其他平行班
+                      </span>
+                      <Badge variant="outline" className="tabular-nums text-xs">
+                        共 {extraTargetClassIds.length + 1} 个班
+                      </Badge>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="assignment-multi-class-toggle-all-btn"
+                      onClick={() => {
+                        const allIds = assignableClasses.map((cls) => cls.id);
+                        const allSelected =
+                          extraTargetClassIds.length === Math.max(0, assignableClasses.length - 1);
+                        setSelectedTargetClassIds(
+                          allSelected
+                            ? activeClass?.id
+                              ? [activeClass.id]
+                              : []
+                            : allIds,
+                        );
+                      }}
+                    >
+                      {extraTargetClassIds.length === Math.max(0, assignableClasses.length - 1)
+                        ? "仅当前班"
+                        : "全选平行班"}
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {assignableClasses.map((cls) => {
+                      const isPrimary = cls.id === activeClass?.id;
+                      const checked = isPrimary || selectedTargetClassIds.includes(cls.id);
+                      return (
+                        <label
+                          key={cls.id}
+                          className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-xs text-ink"
+                        >
+                          <Checkbox
+                            data-testid={`assignment-target-class-${cls.id}`}
+                            checked={checked}
+                            disabled={isPrimary}
+                            onCheckedChange={(val) => {
+                              if (isPrimary) return;
+                              setSelectedTargetClassIds((prev) =>
+                                val === true
+                                  ? prev.includes(cls.id)
+                                    ? prev
+                                    : [...prev, cls.id]
+                                  : prev.filter((id) => id !== cls.id),
+                              );
+                            }}
+                          />
+                          <span>{cls.className}</span>
+                          {isPrimary ? (
+                            <Badge variant="secondary" className="text-xs">
+                              当前主班
+                            </Badge>
+                          ) : null}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {extraTargetClassIds.length > 0 ? (
+                    <p
+                      data-testid="assignment-multi-class-targeting-note"
+                      className="text-xs text-ink-muted"
+                    >
+                      提示：分层学习小组或指定学生定向仅应用于当前主班（{activeClass?.className}），其余同步目标班将默认面向全班学生发布。
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {/* 作业公开答疑评论开关 */}
+              <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2">
+                <Checkbox
+                  id="asg-allow-comments"
+                  data-testid="asg-allow-comments-checkbox"
+                  checked={formAllowComments}
+                  onCheckedChange={(checked) => setFormAllowComments(checked === true)}
+                />
+                <Label htmlFor="asg-allow-comments" className="cursor-pointer text-sm text-ink">
+                  允许学生在作业下方发起公开答疑评论（提交私密沟通默认始终可用）
+                </Label>
+              </div>
+
+              {/* 可折叠高级评分量规区域 + AI 生成评分量规 */}
+              <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    data-testid="assignment-rubric-toggle"
+                    onClick={() => setRubricExpanded((prev) => !prev)}
+                    className="h-auto flex-1 items-center justify-between gap-2 p-0 text-left font-normal whitespace-normal hover:bg-transparent"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-hand text-sm font-bold text-ink">
+                        高级评分量规（Rubric）
+                      </span>
+                      <Badge variant="outline" className="tabular-nums text-xs">
+                        {formRubric.length} 项 · 共 {rubricTotalPoints} 分
+                      </Badge>
+                    </div>
+                    <ChevronDown
+                      className={`size-4 text-ink-muted transition-transform ${rubricExpanded ? "rotate-180" : ""}`}
+                    />
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="assignment-ai-rubric-btn"
+                    onClick={() => {
+                      setRubricExpanded(true);
+                      setRubricDraftNonce((n) => n + 1);
+                    }}
+                  >
+                    <Sparkles className="size-3.5 text-marker" />
+                    <span>AI 生成评分量规</span>
+                  </Button>
+                </div>
+
+                <InlineStructuredDraftShell<AssignmentRubricItem[]>
+                  title="AI 评分量规（Rubric）草稿"
+                  description="可微调各评分维度、分值与细则，确认后直接填充至下方量规"
+                  triggerLabel="AI 生成评分量规"
+                  confirmLabel="确认填充量规"
+                  loadingLabel="正在结合学科与题干生成评分量规草稿..."
+                  seed="assignment-rubric-draft"
+                  testIdPrefix="assignment-rubric-draft"
+                  hideTriggerWhenIdle
+                  externalTriggerNonce={rubricDraftNonce}
+                  onGenerate={handleGenerateRubricDraft}
+                  onConfirm={handleConfirmRubricDraft}
+                  renderDraft={(items, updateItems) => (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs text-ink-muted">
+                        <span>
+                          合计 {items.reduce((sum, r) => sum + (Number(r.maxPoints) || 0), 0)} 分（目标满分 {formMaxScore || 100}）
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            updateItems((prev) => [
+                              ...prev,
+                              { criterion: `维度 ${prev.length + 1}`, maxPoints: 20, description: "" },
+                            ])
+                          }
+                        >
+                          <Plus className="size-3.5" />
+                          <span>加一项</span>
+                        </Button>
+                      </div>
+                      {items.map((item, idx) => (
+                        <Paper
+                          key={`rubric-draft-${idx}`}
+                          stock="paper"
+                          edge="cut"
+                          tilt={false}
+                          seed={`rubric-draft-item-${idx}`}
+                          className="space-y-1.5 p-2.5"
+                        >
+                          <div className="flex items-center gap-2">
+                            <Input
+                              value={item.criterion}
+                              placeholder="评分维度名称"
+                              onChange={(e) =>
+                                updateItems((prev) =>
+                                  prev.map((r, i) =>
+                                    i === idx ? { ...r, criterion: e.target.value } : r,
+                                  ),
+                                )
+                              }
+                              className="h-8 flex-1 text-xs"
+                            />
+                            <Input
+                              type="number"
+                              min={1}
+                              max={200}
+                              value={item.maxPoints}
+                              onChange={(e) =>
+                                updateItems((prev) =>
+                                  prev.map((r, i) =>
+                                    i === idx
+                                      ? { ...r, maxPoints: Math.max(1, Number(e.target.value) || 1) }
+                                      : r,
+                                  ),
+                                )
+                              }
+                              className="h-8 w-20 text-right font-mono text-xs tabular-nums"
+                            />
+                            {items.length > 1 ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                aria-label="移除该维度草稿"
+                                className="h-7 px-2 text-ink-muted hover:text-red"
+                                onClick={() =>
+                                  updateItems((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            ) : null}
+                          </div>
+                          <Input
+                            value={item.description}
+                            placeholder="评分细则说明..."
+                            onChange={(e) =>
+                              updateItems((prev) =>
+                                prev.map((r, i) =>
+                                  i === idx ? { ...r, description: e.target.value } : r,
+                                ),
+                              )
+                            }
+                            className="h-8 text-xs"
+                          />
+                        </Paper>
+                      ))}
+                    </div>
+                  )}
+                />
+
+                <Collapsible open={rubricExpanded} onOpenChange={setRubricExpanded}>
+                  <CollapsibleContent className="mt-1 space-y-2 border-t border-line-soft pt-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs text-ink-muted">
+                        自定义各维度名称、分值与评分细则，批改时支持逐项打分
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setFormRubric((prev) => [
+                            ...prev,
+                            { criterion: `评分维度 ${prev.length + 1}`, maxPoints: 20, description: "" },
+                          ])
+                        }
+                      >
+                        <Plus className="size-3.5" />
+                        <span>加一项</span>
+                      </Button>
+                    </div>
+                    {formRubric.map((r, idx) => (
+                      <div key={`${r.criterion}-${idx}`} className="space-y-1.5 rounded-sm border border-line-soft/60 bg-paper/60 p-2">
+                        <div className="flex items-center gap-2">
+                          <Input
+                            value={r.criterion}
+                            onChange={(e) =>
+                              setFormRubric((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, criterion: e.target.value } : item,
+                                ),
+                              )
+                            }
+                            className="flex-1"
+                          />
+                          <Input
+                            type="number"
+                            value={r.maxPoints}
+                            onChange={(e) =>
+                              setFormRubric((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, maxPoints: Number(e.target.value) || 0 } : item,
+                                ),
+                              )
+                            }
+                            className="w-20 tabular-nums"
+                          />
+                          {formRubric.length > 1 ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              aria-label="移除评分维度"
+                              className="px-2 text-ink-muted hover:text-red"
+                              onClick={() =>
+                                setFormRubric((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          ) : null}
+                        </div>
+                        <Input
+                          value={r.description}
+                          placeholder="评分细则（选填）"
+                          onChange={(e) =>
+                            setFormRubric((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, description: e.target.value } : item,
+                              ),
+                            )
+                          }
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                    ))}
+                  </CollapsibleContent>
+                </Collapsible>
+              </div>
+
+              {/* 可折叠高级发布配置（放分策略 / 定向对象 / 教材章节 / 迟交与附件） */}
+              <div className="space-y-3 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  data-testid="assignment-advanced-config-toggle"
+                  onClick={() => setAdvancedConfigExpanded((prev) => !prev)}
+                  className="h-auto w-full items-center justify-between gap-2 p-0 text-left font-normal whitespace-normal hover:bg-transparent"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-hand text-sm font-bold text-ink">
+                      高级发布配置（放分 / 定向 / 教材 / 迟交）
+                    </span>
+                    <Badge variant="outline" className="text-xs">
+                      {gradeReleasePolicy === "manual" ? "手动放分" : "批改即公开"} ·{" "}
+                      {targetMode === "groups"
+                        ? `小组定向(${selectedTargetGroupIds.length})`
+                        : targetMode === "students"
+                          ? `学生定向(${selectedTargetStudentIds.length})`
+                          : "全班发布"}
+                    </Badge>
+                  </div>
+                  <ChevronDown
+                    className={`size-4 text-ink-muted transition-transform ${advancedConfigExpanded ? "rotate-180" : ""}`}
+                  />
+                </Button>
+
+                <Collapsible open={advancedConfigExpanded} onOpenChange={setAdvancedConfigExpanded}>
+                  <CollapsibleContent className="space-y-3 border-t border-line-soft pt-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="grid gap-1.5">
+                        <Label className="text-xs">成绩放分策略</Label>
+                        <Select
+                          value={gradeReleasePolicy}
+                          onValueChange={(v) => setGradeReleasePolicy(v as GradeReleasePolicy)}
+                        >
+                          <SelectTrigger
+                            className="h-8 text-xs"
+                            data-testid="assignment-grade-release-select"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="immediate">批改后立即对学生公开</SelectItem>
+                            <SelectItem value="manual">教师统一审核后手动放分</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="grid gap-1.5">
+                        <Label className="text-xs">布置对象范围</Label>
+                        <Select
+                          value={targetMode}
+                          onValueChange={(v) => setTargetMode(v as AssignmentTargetMode)}
+                        >
+                          <SelectTrigger
+                            className="h-8 text-xs"
+                            data-testid="assignment-target-mode-select"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">全班学生</SelectItem>
+                            <SelectItem value="groups">按学习小组定向</SelectItem>
+                            <SelectItem value="students">按指定学生定向</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    {targetMode === "groups" ? (
+                      <div className="space-y-1.5 rounded-sm border border-line-soft/70 bg-paper/65 p-2.5">
+                        <p className="text-xs font-medium text-ink">
+                          选择目标学习小组（已选 {selectedTargetGroupIds.length}）
+                        </p>
+                        {classStudyGroups.length === 0 ? (
+                          <p className="text-xs text-ink-muted">当前班级暂无学习小组</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {classStudyGroups.map((group) => {
+                              const checked = selectedTargetGroupIds.includes(group.id);
+                              return (
+                                <label
+                                  key={group.id}
+                                  className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2 py-1 text-xs text-ink"
+                                >
+                                  <Checkbox
+                                    checked={checked}
+                                    onCheckedChange={(val) =>
+                                      setSelectedTargetGroupIds((prev) =>
+                                        val === true
+                                          ? prev.includes(group.id)
+                                            ? prev
+                                            : [...prev, group.id]
+                                          : prev.filter((id) => id !== group.id),
+                                      )
+                                    }
+                                  />
+                                  <span>{group.name}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+
+                    {targetMode === "students" ? (
+                      <div className="space-y-1.5 rounded-sm border border-line-soft/70 bg-paper/65 p-2.5">
+                        <p className="text-xs font-medium text-ink">
+                          选择定向学生（已选 {selectedTargetStudentIds.length}）
+                        </p>
+                        {classStudents.length === 0 ? (
+                          <p className="text-xs text-ink-muted">当前班级暂无可选学生名单</p>
+                        ) : (
+                          <ScrollCueContainer direction="vertical" viewportClassName="flex max-h-32 flex-wrap gap-2">
+                            {classStudents.map((stu) => {
+                              const checked = selectedTargetStudentIds.includes(stu.studentId);
+                              return (
+                                <label
+                                  key={stu.studentId}
+                                  className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2 py-1 text-xs text-ink"
+                                >
+                                  <Checkbox
+                                    checked={checked}
+                                    onCheckedChange={(val) =>
+                                      setSelectedTargetStudentIds((prev) =>
+                                        val === true
+                                          ? prev.includes(stu.studentId)
+                                            ? prev
+                                            : [...prev, stu.studentId]
+                                          : prev.filter((id) => id !== stu.studentId),
+                                      )
+                                    }
+                                  />
+                                  <span>{stu.displayName}</span>
+                                </label>
+                              );
+                            })}
+                          </ScrollCueContainer>
+                        )}
+                      </div>
+                    ) : null}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="grid gap-1.5">
+                        <Label className="text-xs">关联教材（选填）</Label>
+                        <Select
+                          value={textbookId || "__none__"}
+                          onValueChange={(v) => {
+                            const nextId = v === "__none__" ? "" : v;
+                            setTextbookId(nextId);
+                            if (nextId !== textbookId) {
+                              setChapterId("");
+                            }
+                          }}
+                        >
+                          <SelectTrigger
+                            className="h-8 text-xs"
+                            data-testid="assignment-textbook-select"
+                          >
+                            <SelectValue placeholder="不关联教材" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__none__">不关联教材</SelectItem>
+                            {textbooks.map((tb) => (
+                              <SelectItem key={tb.id} value={tb.id}>
+                                {tb.titleZh}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="grid gap-1.5">
+                        <Label className="text-xs">关联章节（选填）</Label>
+                        <Select
+                          value={chapterId || "__none__"}
+                          disabled={!textbookId}
+                          onValueChange={(v) => setChapterId(v === "__none__" ? "" : v)}
+                        >
+                          <SelectTrigger
+                            className="h-8 text-xs"
+                            data-testid="assignment-chapter-select"
+                          >
+                            <SelectValue placeholder="不关联具体章节" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__none__">不关联具体章节</SelectItem>
+                            {textbookChapters.map((ch) => (
+                              <SelectItem key={ch.id} value={ch.id}>
+                                {ch.titleZh}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="asg-late-window" className="text-xs">
+                          迟交宽限（分钟）
+                        </Label>
+                        <Input
+                          id="asg-late-window"
+                          type="number"
+                          min={0}
+                          value={lateWindowMinutes}
+                          onChange={(e) =>
+                            setLateWindowMinutes(Math.max(0, Number(e.target.value) || 0))
+                          }
+                          className="h-8 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="asg-late-deduct" className="text-xs">
+                          迟交扣分比例（%）
+                        </Label>
+                        <Input
+                          id="asg-late-deduct"
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={lateDeductPercent}
+                          onChange={(e) =>
+                            setLateDeductPercent(
+                              Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                            )
+                          }
+                          className="h-8 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="asg-time-grace" className="text-xs">
+                          限时交卷宽限（秒）
+                        </Label>
+                        <Input
+                          id="asg-time-grace"
+                          type="number"
+                          min={0}
+                          value={timeLimitGraceSeconds}
+                          onChange={(e) =>
+                            setTimeLimitGraceSeconds(Math.max(0, Number(e.target.value) || 0))
+                          }
+                          className="h-8 text-xs tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="asg-attachment-key" className="text-xs">
+                        附件键（选填）
+                      </Label>
+                      <Input
+                        id="asg-attachment-key"
+                        value={attachmentKey}
+                        onChange={(e) => setAttachmentKey(e.target.value)}
+                        placeholder="已上传作业附件的对象键（选填）"
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                  </CollapsibleContent>
+                </Collapsible>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
+                <span className="text-xs text-ink-muted" data-testid="assignment-draft-status">
+                  {pendingAssignmentDraft
+                    ? "存在未处理草稿，自动保存已暂停"
+                    : assignmentDraftSavedAt
+                      ? `本地草稿已自动保存（${formatDraftTimeLabel(assignmentDraftSavedAt)}）`
+                      : "编辑内容将自动按班级暂存本地草稿"}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    data-testid="assignment-submit-btn"
+                    disabled={savingAsg}
+                    onClick={() => void handleSaveAssignment()}
+                  >
+                    {savingAsg ? "保存中..." : editingAsg ? "保存修改" : "保存并发布"}
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            {/* 右侧内置插槽：校本题库选题 */}
+            {drawerSlot === "bank" ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="assignment-inline-bank-slot"
+                data-testid="assignment-slot-bank-panel"
+                className="flex flex-col gap-3 p-4 lg:col-span-5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-hand text-base font-bold text-ink">校本题库选题</p>
+                    <p className="text-xs text-ink-muted">勾选题目后直接回填左侧作业说明</p>
+                  </div>
+                  <Badge variant="secondary" className="tabular-nums">
+                    已选 {selectedBankIds.length}
+                  </Badge>
+                </div>
+
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
+                  <Input
+                    value={bankSearchQuery}
+                    onChange={(e) => setBankSearchQuery(e.target.value)}
+                    placeholder="搜索题干关键词..."
+                    className="h-8 pl-8 text-xs"
+                  />
+                </div>
+
+                <ScrollCueContainer direction="vertical" viewportClassName="max-h-72 space-y-2 pr-1">
+                  {loadingBank ? (
+                    <p className="py-4 text-center text-xs text-ink-muted">正在加载校本题库...</p>
+                  ) : filteredBankQuestions.length === 0 ? (
+                    <Empty seed="qbank-empty">
+                      <EmptyHeader>
+                        <EmptyMedia doodle="light-bulb" size={56} />
+                        <EmptyTitle>题库暂无匹配题目</EmptyTitle>
+                        <EmptyDescription>
+                          可直接编写题目，或切换至「AI 试卷解析」导入试卷。
+                        </EmptyDescription>
+                      </EmptyHeader>
+                    </Empty>
+                  ) : (
+                    filteredBankQuestions.map((q) => {
+                      const checked = selectedBankIds.includes(q.id);
+                      return (
+                        <Paper
+                          key={q.id}
+                          stock="paper"
+                          edge="cut"
+                          tilt={false}
+                          seed={`qb-${q.id}`}
+                          className="flex items-start justify-between gap-2.5 p-2.5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="font-hand text-xs font-bold text-ink">{q.stem}</p>
+                            <p className="mt-0.5 text-xs text-ink-muted">
+                              {q.subject} · {q.questionType} · {q.defaultPoints} 分
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={checked ? "default" : "outline"}
+                            className="h-7 shrink-0 px-2 text-xs"
+                            onClick={() =>
+                              setSelectedBankIds((prev) =>
+                                checked ? prev.filter((id) => id !== q.id) : [...prev, q.id],
+                              )
+                            }
+                          >
+                            {checked ? "已选" : "选用"}
+                          </Button>
+                        </Paper>
+                      );
+                    })
+                  )}
+                </ScrollCueContainer>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="assignment-bank-fill-btn"
+                  disabled={selectedBankIds.length === 0}
+                  onClick={handleFillQuestionsFromBank}
+                >
+                  回填至作业说明 ({selectedBankIds.length})
+                </Button>
+              </Paper>
+            ) : null}
+
+            {/* 右侧内置插槽：AI 试卷解析与粘贴拆题 */}
+            {drawerSlot === "exam" ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="assignment-inline-exam-slot"
+                data-testid="assignment-slot-exam-panel"
+                className="flex flex-col gap-3 p-4 lg:col-span-5"
+              >
+                <div>
+                  <p className="font-hand text-base font-bold text-ink">AI 试卷解析与结构化拆题</p>
+                  <p className="text-xs text-ink-muted">
+                    上传试卷文件或直接粘贴题干，AI 将在左侧编辑区生成可逐题微调的结构化草稿，确认后一键写入。
+                  </p>
+                </div>
+
+                <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
+                  <Label htmlFor="asg-exam-file" className="text-xs">
+                    方式一：上传试卷文件（PDF / Word / 图片）
+                  </Label>
+                  <Input
+                    id="asg-exam-file"
+                    type="file"
+                    accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"
+                    onChange={(e) => setExamFile(e.target.files?.[0] ?? null)}
+                  />
+                  {examFile ? (
+                    <p className="truncate text-xs text-ink-muted">已选文件：{examFile.name}</p>
+                  ) : null}
+                </div>
+
+                <div className="space-y-2 rounded-sm border border-line-soft bg-paper/75 p-3">
+                  <Label htmlFor="asg-exam-paste" className="text-xs">
+                    方式二：粘贴原始题干文本
+                  </Label>
+                  <Textarea
+                    id="asg-exam-paste"
+                    rows={5}
+                    value={examPasteText}
+                    data-testid="assignment-exam-paste-input"
+                    onChange={(e) => setExamPasteText(e.target.value)}
+                    placeholder="例如：1. 已知二次函数 y=x^2-4x+3，求顶点坐标（10分）&#10;2. 解方程 x^2-5x+6=0（10分）"
+                    className="text-xs"
+                  />
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="assignment-exam-parse-btn"
+                  disabled={!examFile && !examPasteText.trim()}
+                  onClick={() => setQuestionDraftNonce((n) => n + 1)}
+                >
+                  <Sparkles className="size-3.5" />
+                  <span>AI 结构化拆题</span>
+                </Button>
+              </Paper>
+            ) : null}
+          </div>
+          </ScrollCueContainer>
+        </SheetContent>
+      </Sheet>
+  );
+});
+
+interface AssignmentCloneReuseDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  session: AssignmentCloneSession;
+  classes: SchoolClassSummary[];
+  activeClass: SchoolClassSummary | null;
+  guardWrite: (actionLabel: string) => boolean;
+  onCloned: (classId: string) => Promise<void>;
+}
+
+const AssignmentCloneReuseDialog = memo(function AssignmentCloneReuseDialog({
+  open,
+  onOpenChange,
+  session,
+  classes,
+  activeClass,
+  guardWrite,
+  onCloned,
+}: AssignmentCloneReuseDialogProps) {
+  const [allSourceClasses, setAllSourceClasses] = useState<
+    Array<SchoolClassSummary | ClassLifecycleSummary>
+  >(classes);
+  const [loadingSourceClasses, setLoadingSourceClasses] = useState(false);
+  const [sourceClassId, setSourceClassId] = useState("");
+  const [sourceAssignments, setSourceAssignments] = useState<AssignmentItem[]>([]);
+  const [loadingSourceAssignments, setLoadingSourceAssignments] = useState(false);
+  const [selectedSourceAssignmentId, setSelectedSourceAssignmentId] = useState("");
+  const [targetClassIds, setTargetClassIds] = useState<string[]>([]);
+  const [dueAtInput, setDueAtInput] = useState(() => buildDefaultAssignmentDueAt());
+  const [publishAtInput, setPublishAtInput] = useState("");
+  const [cloneStatus, setCloneStatus] = useState<"published" | "draft">("published");
+  const [submitting, setSubmitting] = useState(false);
+
+  const assignableClasses = useMemo(() => {
+    const activeOnly = classes.filter((cls) => !cls.archivedAt);
+    return activeOnly.length > 0 ? activeOnly : classes;
+  }, [classes]);
+
+  const lastSessionNonceRef = useRef(0);
+
+  // Initialize dialog form whenever a new clone/reuse session is triggered
+  useEffect(() => {
+    if (!open) return;
+    if (session.nonce === 0 || session.nonce === lastSessionNonceRef.current) return;
+    lastSessionNonceRef.current = session.nonce;
+
+    setDueAtInput(buildDefaultAssignmentDueAt());
+    setPublishAtInput("");
+    setCloneStatus("published");
+    setSubmitting(false);
+
+    if (session.mode === "clone" && session.sourceAssignment) {
+      setSelectedSourceAssignmentId(session.sourceAssignment.id);
+      setSourceClassId(session.sourceAssignment.classId || activeClass?.id || "");
+      // Single-class teachers can clone directly into the current class as a new copy;
+      // multi-class teachers pick target parallel classes.
+      if (assignableClasses.length === 1) {
+        setTargetClassIds([assignableClasses[0].id]);
+      } else {
+        setTargetClassIds([]);
+      }
+    } else {
+      setSelectedSourceAssignmentId("");
+      setSourceAssignments([]);
+      setTargetClassIds(activeClass?.id ? [activeClass.id] : []);
+      const fallbackOther = classes.find((cls) => cls.id !== activeClass?.id)?.id ?? activeClass?.id ?? "";
+      setSourceClassId(fallbackOther);
+    }
+  }, [open, session, activeClass?.id, assignableClasses, classes]);
+
+  // Load all accessible classes (including archived historical classes) in reuse mode
+  useEffect(() => {
+    if (!open || session.mode !== "reuse") return;
+    let cancelled = false;
+    setLoadingSourceClasses(true);
+    void listClassesByStatus("all")
+      .then((res) => {
+        if (cancelled) return;
+        const fetched = res.classes ?? [];
+        const merged = fetched.length > 0 ? fetched : classes;
+        setAllSourceClasses(merged);
+        setSourceClassId((prev) => {
+          if (prev && merged.some((cls) => cls.id === prev)) return prev;
+          const preferOther = merged.find((cls) => cls.id !== activeClass?.id);
+          return preferOther?.id ?? merged[0]?.id ?? "";
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAllSourceClasses(classes);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSourceClasses(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, session.mode, classes, activeClass?.id]);
+
+  // Load assignments of the selected source class in reuse mode
+  useEffect(() => {
+    if (!open || session.mode !== "reuse" || !sourceClassId) return;
+    let cancelled = false;
+    setLoadingSourceAssignments(true);
+    setSelectedSourceAssignmentId("");
+    void listClassAssignments(sourceClassId)
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.assignments ?? [];
+        setSourceAssignments(list);
+        if (list.length > 0) {
+          setSelectedSourceAssignmentId(list[0].id);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSourceAssignments([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSourceAssignments(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, session.mode, sourceClassId]);
+
+  const effectiveSourceAssignment = useMemo(() => {
+    if (session.mode === "clone") return session.sourceAssignment;
+    return sourceAssignments.find((item) => item.id === selectedSourceAssignmentId) ?? null;
+  }, [session.mode, session.sourceAssignment, sourceAssignments, selectedSourceAssignmentId]);
+
+  const otherParallelClassIds = useMemo(
+    () => assignableClasses.filter((cls) => cls.id !== activeClass?.id).map((cls) => cls.id),
+    [assignableClasses, activeClass?.id],
+  );
+
+  const handleToggleTargetClass = (classId: string, checked: boolean) => {
+    setTargetClassIds((prev) =>
+      checked
+        ? prev.includes(classId)
+          ? prev
+          : [...prev, classId]
+        : prev.filter((id) => id !== classId),
+    );
+  };
+
+  const handleSubmitClone = async () => {
+    if (!guardWrite(session.mode === "clone" ? "克隆作业到其他班" : "复用其他班作业")) return;
+    const sourceId =
+      session.mode === "clone" ? session.sourceAssignment?.id ?? "" : selectedSourceAssignmentId;
+    if (!sourceId) {
+      toast.error("请先选择要复用的源作业");
+      return;
+    }
+    const payload = buildCloneAssignmentPayload({
+      targetClassIds,
+      dueAt: dueAtInput,
+      publishAt: publishAtInput || null,
+      status: cloneStatus,
+    });
+    if (payload.targetClassIds.length === 0) {
+      toast.error("请至少选择 1 个目标班级");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await cloneAssignment(sourceId, payload);
+      const count = res.assignments?.length || payload.targetClassIds.length;
+      toast.success(
+        `已成功克隆至 ${count} 个班级${cloneStatus === "draft" ? "（草稿）" : ""}`,
+      );
+      onOpenChange(false);
+      if (activeClass?.id && payload.targetClassIds.includes(activeClass.id)) {
+        await onCloned(activeClass.id);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "克隆作业失败");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        data-testid="assignment-clone-reuse-dialog"
+        className="flex max-h-[85vh] flex-col sm:max-w-xl"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {session.mode === "clone" ? "克隆作业到其他班级" : "复用其他班 / 历史班作业"}
+          </DialogTitle>
+          <DialogDescription>
+            完整复制题目、评分量规、附件与迟交/放分策略；原班分层学生或小组定向将自动清空，面向目标班全班。
+          </DialogDescription>
+        </DialogHeader>
+
+        <ScrollCueContainer direction="vertical" className="min-h-0 flex-1" viewportClassName="space-y-4 pr-1">
+          {session.mode === "clone" ? (
+            <div className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+              <p className="text-xs text-ink-muted">源作业</p>
+              <p className="font-hand text-base font-bold text-ink">
+                {session.sourceAssignment?.titleZh || "未选择作业"}
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
+                <span>所属班级：{activeClass?.className || "当前班级"}</span>
+                <span>·</span>
+                <span>满分 {session.sourceAssignment?.maxScore ?? 100} 分</span>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+              <div className="grid gap-1.5">
+                <Label className="text-xs">1. 选择源班级（含已归档历史班级）</Label>
+                <Select
+                  value={sourceClassId || "__none__"}
+                  disabled={loadingSourceClasses}
+                  onValueChange={(v) => setSourceClassId(v === "__none__" ? "" : v)}
+                >
+                  <SelectTrigger data-testid="reuse-source-class-select">
+                    <SelectValue placeholder={loadingSourceClasses ? "加载班级列表..." : "选择源班级"} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {allSourceClasses.length === 0 ? (
+                      <SelectItem value="__none__">暂无可访问班级</SelectItem>
+                    ) : (
+                      allSourceClasses.map((cls) => (
+                        <SelectItem key={cls.id} value={cls.id}>
+                          {cls.className}
+                          {cls.archivedAt ? "（已归档）" : cls.id === activeClass?.id ? "（当前班）" : ""}
+                        </SelectItem>
+                      ))
+                    )}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid gap-1.5">
+                <Label className="text-xs">2. 选择要复用的源作业</Label>
+                {loadingSourceAssignments ? (
+                  <p className="text-xs text-ink-muted">正在加载该班作业目录...</p>
+                ) : sourceAssignments.length === 0 ? (
+                  <p className="text-xs text-ink-muted">该班级暂无可复用的作业。</p>
+                ) : (
+                  <Select
+                    value={selectedSourceAssignmentId}
+                    onValueChange={setSelectedSourceAssignmentId}
+                  >
+                    <SelectTrigger data-testid="reuse-source-assignment-select">
+                      <SelectValue placeholder="选择一份历史作业" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {sourceAssignments.map((asg) => (
+                        <SelectItem key={asg.id} value={asg.id}>
+                          {asg.titleZh}（满分 {asg.maxScore ?? 100}）
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 目标班级多选 */}
+          <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Label className="text-xs font-medium text-ink">目标班级（可多选）</Label>
+                <Badge variant="outline" className="tabular-nums text-xs">
+                  已选 {targetClassIds.length} 个班
+                </Badge>
+              </div>
+              <div className="flex items-center gap-1">
+                {otherParallelClassIds.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="clone-select-other-classes-btn"
+                    onClick={() => setTargetClassIds(otherParallelClassIds)}
+                  >
+                    全选其他平行班
+                  </Button>
+                ) : null}
+                {targetClassIds.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setTargetClassIds([])}
+                  >
+                    清空
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+
+            {assignableClasses.length === 0 ? (
+              <p className="text-xs text-ink-muted">暂无可用的目标班级。</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {assignableClasses.map((cls) => {
+                  const checked = targetClassIds.includes(cls.id);
+                  const isCurrent = cls.id === activeClass?.id;
+                  return (
+                    <label
+                      key={cls.id}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-sm border border-line-soft bg-paper px-2.5 py-1.5 text-xs text-ink"
+                    >
+                      <Checkbox
+                        data-testid={`clone-target-class-${cls.id}`}
+                        checked={checked}
+                        onCheckedChange={(val) => handleToggleTargetClass(cls.id, val === true)}
+                      />
+                      <span>{cls.className}</span>
+                      {isCurrent ? (
+                        <Badge variant="secondary" className="text-xs">
+                          当前班
+                        </Badge>
+                      ) : null}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+            {assignableClasses.length === 1 ? (
+              <p className="text-xs text-ink-muted">
+                当前仅执教 1 个班级，可直接克隆至当前班作为新副本并重设截止时间。
+              </p>
+            ) : null}
+          </div>
+
+          {/* 截止时间、定时发布与状态配置 */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid gap-1.5">
+              <Label htmlFor="clone-asg-due" className="text-xs">
+                新截止时间
+              </Label>
+              <Input
+                id="clone-asg-due"
+                data-testid="clone-due-input"
+                type="datetime-local"
+                value={dueAtInput}
+                onChange={(e) => setDueAtInput(e.target.value)}
+              />
+            </div>
+
+            <div className="grid gap-1.5">
+              <Label htmlFor="clone-asg-publish-at" className="text-xs">
+                定时发布时间（选填）
+              </Label>
+              <Input
+                id="clone-asg-publish-at"
+                data-testid="clone-publish-at-input"
+                type="datetime-local"
+                value={publishAtInput}
+                onChange={(e) => setPublishAtInput(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-1.5">
+            <Label className="text-xs">克隆后的发布状态</Label>
+            <Select
+              value={cloneStatus}
+              onValueChange={(v) => setCloneStatus(v as "published" | "draft")}
+            >
+              <SelectTrigger data-testid="clone-status-select">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="published">立即发布（学生可见）</SelectItem>
+                <SelectItem value="draft">保存为草稿（暂不对学生公开）</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </ScrollCueContainer>
+
+        <DialogFooter className="pt-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={submitting}
+            onClick={() => onOpenChange(false)}
+          >
+            取消
+          </Button>
+          <Button
+            type="button"
+            data-testid="clone-assignment-submit-btn"
+            disabled={submitting || !effectiveSourceAssignment || targetClassIds.length === 0}
+            onClick={() => void handleSubmitClone()}
+          >
+            <Copy className="size-3.5" />
+            <span>
+              {submitting
+                ? "正在克隆..."
+                : cloneStatus === "draft"
+                  ? `克隆为草稿 (${targetClassIds.length} 班)`
+                  : `确认克隆并发布 (${targetClassIds.length} 班)`}
+            </span>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+});

@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -93,7 +94,8 @@ func (r *AIRepository) RecordAIUsage(ctx context.Context, in RecordAIUsageInput)
 
 // ==================== Textbook & Courseware Context ====================
 
-func (r *AIRepository) GetTextbookChapterContext(ctx context.Context, textbookID, chapterID string) (*ai.TextbookContextSummary, error) {
+func (r *AIRepository) GetTextbookChapterContext(ctx context.Context, schoolID, textbookID, chapterID string) (*ai.TextbookContextSummary, error) {
+	normSchoolID := strings.TrimSpace(schoolID)
 	tbID := strings.TrimSpace(textbookID)
 	chID := strings.TrimSpace(chapterID)
 	if tbID == "" && chID == "" {
@@ -111,18 +113,53 @@ func (r *AIRepository) GetTextbookChapterContext(ctx context.Context, textbookID
 	}
 	hasChapter := false
 	if chID != "" {
-		err := r.pool.QueryRow(ctx,
-			`SELECT id, textbook_id, code, title_zh, title_en, learning_objectives, key_points_json
-			 FROM textbook_chapters WHERE id = $1 LIMIT 1`,
-			chID,
-		).Scan(&chRow.ID, &chRow.TextbookID, &chRow.Code, &chRow.TitleZh, &chRow.TitleEn, &chRow.LearningObjectives, &chRow.KeyPointsJSON)
-		if err == nil {
-			hasChapter = true
-			if tbID == "" {
-				tbID = chRow.TextbookID
-			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+		var (
+			chQuery string
+			chArgs  []any
+		)
+		switch {
+		case normSchoolID != "" && tbID != "":
+			chQuery = `SELECT tc.id, tc.textbook_id, tc.code, tc.title_zh, tc.title_en, tc.learning_objectives, tc.key_points_json
+			 FROM textbook_chapters tc
+			 JOIN textbooks tb ON tb.id = tc.textbook_id
+			 WHERE tc.id = $1 AND tc.textbook_id = $2 AND (tb.school_id IS NULL OR tb.school_id = $3)
+			 LIMIT 1`
+			chArgs = []any{chID, tbID, normSchoolID}
+		case normSchoolID != "":
+			chQuery = `SELECT tc.id, tc.textbook_id, tc.code, tc.title_zh, tc.title_en, tc.learning_objectives, tc.key_points_json
+			 FROM textbook_chapters tc
+			 JOIN textbooks tb ON tb.id = tc.textbook_id
+			 WHERE tc.id = $1 AND (tb.school_id IS NULL OR tb.school_id = $2)
+			 LIMIT 1`
+			chArgs = []any{chID, normSchoolID}
+		case tbID != "":
+			chQuery = `SELECT tc.id, tc.textbook_id, tc.code, tc.title_zh, tc.title_en, tc.learning_objectives, tc.key_points_json
+			 FROM textbook_chapters tc
+			 JOIN textbooks tb ON tb.id = tc.textbook_id
+			 WHERE tc.id = $1 AND tc.textbook_id = $2 AND tb.school_id IS NULL
+			 LIMIT 1`
+			chArgs = []any{chID, tbID}
+		default:
+			chQuery = `SELECT tc.id, tc.textbook_id, tc.code, tc.title_zh, tc.title_en, tc.learning_objectives, tc.key_points_json
+			 FROM textbook_chapters tc
+			 JOIN textbooks tb ON tb.id = tc.textbook_id
+			 WHERE tc.id = $1 AND tb.school_id IS NULL
+			 LIMIT 1`
+			chArgs = []any{chID}
+		}
+
+		err := r.pool.QueryRow(ctx, chQuery, chArgs...).Scan(
+			&chRow.ID, &chRow.TextbookID, &chRow.Code, &chRow.TitleZh, &chRow.TitleEn, &chRow.LearningObjectives, &chRow.KeyPointsJSON,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
 			return nil, err
+		}
+		hasChapter = true
+		if tbID == "" {
+			tbID = chRow.TextbookID
 		}
 	}
 
@@ -130,15 +167,30 @@ func (r *AIRepository) GetTextbookChapterContext(ctx context.Context, textbookID
 		return nil, nil
 	}
 
-	var out ai.TextbookContextSummary
-	err := r.pool.QueryRow(ctx,
-		`SELECT tb.id, cr.name_zh, tb.title_zh, tb.title_en, tb.edition_name, tb.publisher,
+	var (
+		tbQuery string
+		tbArgs  []any
+	)
+	if normSchoolID != "" {
+		tbQuery = `SELECT tb.id, cr.name_zh, tb.title_zh, tb.title_en, tb.edition_name, tb.publisher,
 		        tb.school_system, tb.stage, tb.grade_level, tb.subject_code, tb.subject_zh, tb.subject_en
 		 FROM textbooks tb
 		 JOIN curriculum_regions cr ON cr.code = tb.region_code
-		 WHERE tb.id = $1 LIMIT 1`,
-		tbID,
-	).Scan(
+		 WHERE tb.id = $1 AND (tb.school_id IS NULL OR tb.school_id = $2)
+		 LIMIT 1`
+		tbArgs = []any{tbID, normSchoolID}
+	} else {
+		tbQuery = `SELECT tb.id, cr.name_zh, tb.title_zh, tb.title_en, tb.edition_name, tb.publisher,
+		        tb.school_system, tb.stage, tb.grade_level, tb.subject_code, tb.subject_zh, tb.subject_en
+		 FROM textbooks tb
+		 JOIN curriculum_regions cr ON cr.code = tb.region_code
+		 WHERE tb.id = $1 AND tb.school_id IS NULL
+		 LIMIT 1`
+		tbArgs = []any{tbID}
+	}
+
+	var out ai.TextbookContextSummary
+	err := r.pool.QueryRow(ctx, tbQuery, tbArgs...).Scan(
 		&out.TextbookID, &out.RegionNameZh, &out.TitleZh, &out.TitleEn,
 		&out.EditionName, &out.Publisher, &out.SchoolSystem, &out.Stage,
 		&out.GradeLevel, &out.SubjectCode, &out.SubjectZh, &out.SubjectEn,
@@ -161,35 +213,208 @@ func (r *AIRepository) GetTextbookChapterContext(ctx context.Context, textbookID
 	return &out, nil
 }
 
+const (
+	coursewareDocsByR2KeysStudentSQL = `SELECT r2_key, id, filename FROM textbook_documents
+		WHERE r2_key = ANY($1) AND school_id = $2 AND deleted_at IS NULL AND source_type = 'textbook'`
+
+	coursewareDocsByR2KeysAllSQL = `SELECT r2_key, id, filename FROM textbook_documents
+		WHERE r2_key = ANY($1) AND school_id = $2 AND deleted_at IS NULL`
+
+	coursewareChapterChunksBatchSQL = `SELECT document_id, page_number, heading, content, notes_text
+		FROM (
+			SELECT c.document_id, c.page_number, c.heading, c.content, c.notes_text, c.chunk_index,
+			       ROW_NUMBER() OVER (PARTITION BY c.document_id ORDER BY c.chunk_index ASC) AS rn
+			FROM textbook_document_chunks c
+			LEFT JOIN textbook_chapters tc ON tc.id = $2
+			WHERE c.document_id = ANY($1)
+			  AND (
+			    c.chapter_id = $2
+			    OR c.chapter_id IN (SELECT id FROM textbook_chapters WHERE parent_id = $2)
+			    OR (c.chapter_id IS NULL AND tc.start_page IS NOT NULL AND tc.start_page > 0
+			        AND c.page_number >= tc.start_page
+			        AND (tc.end_page IS NULL OR c.page_number <= tc.end_page))
+			  )
+		) ranked
+		WHERE rn <= 12
+		ORDER BY document_id, chunk_index ASC`
+
+	coursewareFallbackChunksBatchSQL = `SELECT document_id, page_number, heading, content, notes_text
+		FROM (
+			SELECT document_id, page_number, heading, content, notes_text, chunk_index,
+			       ROW_NUMBER() OVER (PARTITION BY document_id ORDER BY chunk_index ASC) AS rn
+			FROM textbook_document_chunks
+			WHERE document_id = ANY($1)
+		) ranked
+		WHERE rn <= 12
+		ORDER BY document_id, chunk_index ASC`
+
+	documentExcerptDocsStudentBatchSQL = `SELECT id, filename FROM textbook_documents
+		WHERE id = ANY($1) AND ($2 = '' OR school_id = $2) AND deleted_at IS NULL AND source_type = 'textbook'`
+
+	documentExcerptDocsAllBatchSQL = `SELECT id, filename FROM textbook_documents
+		WHERE id = ANY($1) AND ($2 = '' OR school_id = $2) AND deleted_at IS NULL`
+
+	documentExcerptChapterChunksBatchSQL = `SELECT document_id, page_number, heading, content
+		FROM (
+			SELECT document_id, page_number, heading, content, chunk_index,
+			       ROW_NUMBER() OVER (PARTITION BY document_id ORDER BY chunk_index ASC) AS rn
+			FROM textbook_document_chunks
+			WHERE document_id = ANY($1)
+			  AND (chapter_id = $2 OR chapter_id IN (SELECT id FROM textbook_chapters WHERE parent_id = $2))
+		) ranked
+		WHERE rn <= 6
+		ORDER BY document_id, chunk_index ASC`
+
+	documentExcerptChunksBatchSQL = `SELECT document_id, page_number, heading, content
+		FROM (
+			SELECT document_id, page_number, heading, content, chunk_index,
+			       ROW_NUMBER() OVER (PARTITION BY document_id ORDER BY chunk_index ASC) AS rn
+			FROM textbook_document_chunks
+			WHERE document_id = ANY($1)
+		) ranked
+		WHERE rn <= 6
+		ORDER BY document_id, chunk_index ASC`
+
+	bktPrerequisiteAncestorsSQL = `WITH RECURSIVE prereqs(node_id, depth) AS (
+			SELECT DISTINCT e.source_node_id, 1
+			FROM knowledge_edges e
+			WHERE e.target_node_id = ANY($1)
+			UNION
+			SELECT e.source_node_id, p.depth + 1
+			FROM knowledge_edges e
+			INNER JOIN prereqs p ON e.target_node_id = p.node_id
+			WHERE p.depth < 8
+		)
+		SELECT node_id
+		FROM (
+			SELECT node_id, MIN(depth) AS min_depth
+			FROM prereqs
+			GROUP BY node_id
+		) dedup
+		ORDER BY min_depth ASC, node_id ASC`
+)
+
+type coursewareChunkRow struct {
+	PageNumber int
+	Heading    string
+	Content    string
+	NotesText  string
+}
+
+type documentExcerptChunk struct {
+	PageNumber int
+	Heading    string
+	Content    string
+}
+
+func dedupeTrimmedStrings(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, raw := range items {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if _, dup := seen[v]; dup {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
+func isStudentCoursewareRole(role string) bool {
+	r := strings.ToLower(strings.TrimSpace(role))
+	return r == "" || r == "student"
+}
+
+func appendCoursewareChunk(
+	sb *strings.Builder,
+	writtenRunes *int,
+	docName, heading string,
+	page int,
+	content, notes string,
+	includeNotes bool,
+	wroteAny *bool,
+	maxChars int,
+) bool {
+	writePart := func(s string) {
+		sb.WriteString(s)
+		*writtenRunes += utf8.RuneCountInString(s)
+	}
+	if !*wroteAny {
+		writePart(fmt.Sprintf("[Document: %s]\n", docName))
+		*wroteAny = true
+	}
+	if heading != "" {
+		writePart(fmt.Sprintf("## %s (p.%d)\n", heading, page))
+	}
+	if content != "" {
+		writePart(content + "\n")
+	}
+	if includeNotes && notes != "" {
+		writePart("Notes: " + notes + "\n")
+	}
+	return *writtenRunes >= maxChars
+}
+
 func (r *AIRepository) BuildCoursewareContext(
 	ctx context.Context,
 	schoolID string,
+	role string,
 	attachmentKeys []string,
 	textbookID, chapterID string,
 	maxChars int,
 ) (string, error) {
+	if r == nil || r.pool == nil {
+		return "", nil
+	}
 	if maxChars <= 0 {
 		maxChars = 6000
 	}
+	isStudent := isStudentCoursewareRole(role)
+	includeNotes := !isStudent
+
 	seenDoc := make(map[string]struct{})
 	var docIDs []string
 	var docNames = make(map[string]string)
 
-	for _, key := range attachmentKeys {
-		k := strings.TrimSpace(key)
-		if k == "" {
-			continue
+	cleanKeys := dedupeTrimmedStrings(attachmentKeys)
+	if len(cleanKeys) > 0 {
+		var rows pgx.Rows
+		var err error
+		if isStudent {
+			rows, err = r.pool.Query(ctx, coursewareDocsByR2KeysStudentSQL, cleanKeys, schoolID)
+		} else {
+			rows, err = r.pool.Query(ctx, coursewareDocsByR2KeysAllSQL, cleanKeys, schoolID)
 		}
-		var id, name string
-		err := r.pool.QueryRow(ctx,
-			`SELECT id, filename FROM textbook_documents WHERE r2_key = $1 AND school_id = $2 AND deleted_at IS NULL LIMIT 1`,
-			k, schoolID,
-		).Scan(&id, &name)
 		if err == nil {
-			if _, ok := seenDoc[id]; !ok {
-				seenDoc[id] = struct{}{}
-				docIDs = append(docIDs, id)
-				docNames[id] = name
+			type docMeta struct {
+				id   string
+				name string
+			}
+			byKey := make(map[string]docMeta, len(cleanKeys))
+			for rows.Next() {
+				var r2Key, id, name string
+				if err := rows.Scan(&r2Key, &id, &name); err == nil {
+					if _, exists := byKey[r2Key]; !exists {
+						byKey[r2Key] = docMeta{id: id, name: name}
+					}
+				}
+			}
+			rows.Close()
+			for _, k := range cleanKeys {
+				if dm, ok := byKey[k]; ok {
+					if _, dup := seenDoc[dm.id]; !dup {
+						seenDoc[dm.id] = struct{}{}
+						docIDs = append(docIDs, dm.id)
+						docNames[dm.id] = dm.name
+					}
+				}
 			}
 		}
 	}
@@ -200,15 +425,29 @@ func (r *AIRepository) BuildCoursewareContext(
 		if resolvedTBID == "" && resolvedChID != "" {
 			_ = r.pool.QueryRow(ctx, `SELECT textbook_id FROM textbook_chapters WHERE id = $1 LIMIT 1`, resolvedChID).Scan(&resolvedTBID)
 		}
-		// 1) School-scoped documents (private teacher courseware + school's built-in textbook row)
-		rows, err := r.pool.Query(ctx,
-			`SELECT id, filename FROM textbook_documents
-			 WHERE school_id = $1 AND deleted_at IS NULL AND parse_status = 'ready'
-			   AND (($2 <> '' AND chapter_id = $2) OR ($3 <> '' AND textbook_id = $3))
-			 ORDER BY CASE WHEN chapter_id = $2 THEN 0 ELSE 1 END, word_count DESC, updated_at DESC
-			 LIMIT 3`,
-			schoolID, resolvedChID, resolvedTBID,
-		)
+		// 1) School-scoped documents: students are strictly limited to non-deleted public textbooks;
+		//    teachers/admins may also retrieve school-scoped private courseware.
+		var rows pgx.Rows
+		var err error
+		if isStudent {
+			rows, err = r.pool.Query(ctx,
+				`SELECT id, filename FROM textbook_documents
+				 WHERE school_id = $1 AND deleted_at IS NULL AND source_type = 'textbook' AND parse_status = 'ready'
+				   AND (($2 <> '' AND chapter_id = $2) OR ($3 <> '' AND textbook_id = $3))
+				 ORDER BY CASE WHEN chapter_id = $2 THEN 0 ELSE 1 END, word_count DESC, updated_at DESC
+				 LIMIT 3`,
+				schoolID, resolvedChID, resolvedTBID,
+			)
+		} else {
+			rows, err = r.pool.Query(ctx,
+				`SELECT id, filename FROM textbook_documents
+				 WHERE school_id = $1 AND deleted_at IS NULL AND parse_status = 'ready'
+				   AND (($2 <> '' AND chapter_id = $2) OR ($3 <> '' AND textbook_id = $3))
+				 ORDER BY CASE WHEN chapter_id = $2 THEN 0 ELSE 1 END, word_count DESC, updated_at DESC
+				 LIMIT 3`,
+				schoolID, resolvedChID, resolvedTBID,
+			)
+		}
 		if err == nil {
 			for rows.Next() {
 				var id, name string
@@ -254,100 +493,65 @@ func (r *AIRepository) BuildCoursewareContext(
 	}
 
 	resolvedChID := strings.TrimSpace(chapterID)
-	var sb strings.Builder
-	for _, docID := range docIDs {
-		var rows pgx.Rows
-		var err error
-		if resolvedChID != "" {
-			// Prioritize chunks explicitly bound to this chapter (or its child sections) or matching its page range
-			rows, err = r.pool.Query(ctx,
-				`SELECT c.page_number, c.heading, c.content, c.notes_text
-				 FROM textbook_document_chunks c
-				 LEFT JOIN textbook_chapters tc ON tc.id = $2
-				 WHERE c.document_id = $1
-				   AND (
-				     c.chapter_id = $2
-				     OR c.chapter_id IN (SELECT id FROM textbook_chapters WHERE parent_id = $2)
-				     OR (c.chapter_id IS NULL AND tc.start_page IS NOT NULL AND tc.start_page > 0
-				         AND c.page_number >= tc.start_page
-				         AND (tc.end_page IS NULL OR c.page_number <= tc.end_page))
-				   )
-				 ORDER BY c.chunk_index ASC
-				 LIMIT 12`,
-				docID, resolvedChID,
-			)
-		}
+	chunksByDoc := make(map[string][]coursewareChunkRow, len(docIDs))
 
-		wroteAny := false
-		if err == nil && rows != nil {
+	if resolvedChID != "" {
+		// Prioritize chunks explicitly bound to this chapter (or its child sections) or matching its page range
+		rows, err := r.pool.Query(ctx, coursewareChapterChunksBatchSQL, docIDs, resolvedChID)
+		if err == nil {
 			for rows.Next() {
-				var page int
-				var heading, content, notes string
-				if err := rows.Scan(&page, &heading, &content, &notes); err == nil {
-					if !wroteAny {
-						sb.WriteString(fmt.Sprintf("[Document: %s]\n", docNames[docID]))
-						wroteAny = true
-					}
-					if heading != "" {
-						sb.WriteString(fmt.Sprintf("## %s (p.%d)\n", heading, page))
-					}
-					if content != "" {
-						sb.WriteString(content + "\n")
-					}
-					if notes != "" {
-						sb.WriteString("Notes: " + notes + "\n")
-					}
-				}
-				if sb.Len() >= maxChars {
-					break
+				var docID string
+				var ch coursewareChunkRow
+				if err := rows.Scan(&docID, &ch.PageNumber, &ch.Heading, &ch.Content, &ch.NotesText); err == nil {
+					chunksByDoc[docID] = append(chunksByDoc[docID], ch)
 				}
 			}
 			rows.Close()
 		}
+	}
 
-		// Fallback to general sequential chunks only if chapter-scoped query yielded nothing
-		if !wroteAny && sb.Len() < maxChars {
-			fallbackRows, fbErr := r.pool.Query(ctx,
-				`SELECT page_number, heading, content, notes_text
-				 FROM textbook_document_chunks
-				 WHERE document_id = $1
-				 ORDER BY chunk_index ASC LIMIT 12`,
-				docID,
-			)
-			if fbErr == nil {
-				for fallbackRows.Next() {
-					var page int
-					var heading, content, notes string
-					if err := fallbackRows.Scan(&page, &heading, &content, &notes); err == nil {
-						if !wroteAny {
-							sb.WriteString(fmt.Sprintf("[Document: %s]\n", docNames[docID]))
-							wroteAny = true
-						}
-						if heading != "" {
-							sb.WriteString(fmt.Sprintf("## %s (p.%d)\n", heading, page))
-						}
-						if content != "" {
-							sb.WriteString(content + "\n")
-						}
-						if notes != "" {
-							sb.WriteString("Notes: " + notes + "\n")
-						}
-					}
-					if sb.Len() >= maxChars {
-						break
-					}
-				}
-				fallbackRows.Close()
+	var missingDocIDs []string
+	if resolvedChID == "" {
+		missingDocIDs = docIDs
+	} else {
+		for _, docID := range docIDs {
+			if len(chunksByDoc[docID]) == 0 {
+				missingDocIDs = append(missingDocIDs, docID)
 			}
 		}
+	}
 
-		if sb.Len() >= maxChars {
+	// Fallback to general sequential chunks only for documents where chapter-scoped query yielded nothing
+	if len(missingDocIDs) > 0 {
+		fallbackRows, fbErr := r.pool.Query(ctx, coursewareFallbackChunksBatchSQL, missingDocIDs)
+		if fbErr == nil {
+			for fallbackRows.Next() {
+				var docID string
+				var ch coursewareChunkRow
+				if err := fallbackRows.Scan(&docID, &ch.PageNumber, &ch.Heading, &ch.Content, &ch.NotesText); err == nil {
+					chunksByDoc[docID] = append(chunksByDoc[docID], ch)
+				}
+			}
+			fallbackRows.Close()
+		}
+	}
+
+	var sb strings.Builder
+	writtenRunes := 0
+	for _, docID := range docIDs {
+		wroteAny := false
+		for _, ch := range chunksByDoc[docID] {
+			if appendCoursewareChunk(&sb, &writtenRunes, docNames[docID], ch.Heading, ch.PageNumber, ch.Content, ch.NotesText, includeNotes, &wroteAny, maxChars) {
+				break
+			}
+		}
+		if writtenRunes >= maxChars {
 			break
 		}
 	}
 
 	res := sb.String()
-	if len([]rune(res)) > maxChars {
+	if utf8.RuneCountInString(res) > maxChars {
 		res = string([]rune(res)[:maxChars])
 	}
 	return strings.TrimSpace(res), nil
@@ -358,6 +562,7 @@ func (r *AIRepository) BuildCoursewareContext(
 type SubmissionGradeContext struct {
 	SubmissionID            string
 	AssignmentID            string
+	StudentUserID           string
 	ClassID                 string
 	SchoolID                string
 	AssignmentTitleZh       string
@@ -376,7 +581,7 @@ func (r *AIRepository) GetSubmissionGradeContext(ctx context.Context, submission
 	var out SubmissionGradeContext
 	var rubricJSON string
 	err := r.pool.QueryRow(ctx,
-		`SELECT s.id, s.assignment_id, a.class_id, gc.school_id, a.title_zh, a.title_en,
+		`SELECT s.id, s.assignment_id, s.student_user_id, a.class_id, gc.school_id, a.title_zh, a.title_en,
 		        a.description_zh, a.description_en, a.max_score, a.rubric_json,
 		        u.display_name, u.display_name_en, s.content, COALESCE(s.attachment_key, '')
 		 FROM submissions s
@@ -386,7 +591,7 @@ func (r *AIRepository) GetSubmissionGradeContext(ctx context.Context, submission
 		 WHERE s.id = $1 LIMIT 1`,
 		submissionID,
 	).Scan(
-		&out.SubmissionID, &out.AssignmentID, &out.ClassID, &out.SchoolID,
+		&out.SubmissionID, &out.AssignmentID, &out.StudentUserID, &out.ClassID, &out.SchoolID,
 		&out.AssignmentTitleZh, &out.AssignmentTitleEn,
 		&out.AssignmentDescriptionZh, &out.AssignmentDescriptionEn,
 		&out.MaxScore, &rubricJSON,
@@ -422,6 +627,7 @@ type SavePracticeSessionInput struct {
 	SchoolID       string
 	StudentUserID  string
 	MistakeID      *string
+	TutorSessionID *string
 	TextbookID     *string
 	ChapterID      *string
 	Subject        string
@@ -439,11 +645,11 @@ func (r *AIRepository) SavePracticeSession(ctx context.Context, in SavePracticeS
 
 	_, err := r.pool.Exec(ctx,
 		`INSERT INTO student_practice_sessions (
-		   id, school_id, student_user_id, mistake_id, textbook_id, chapter_id,
+		   id, school_id, student_user_id, mistake_id, tutor_session_id, textbook_id, chapter_id,
 		   subject, knowledge_point, title, questions_json, answers_json,
 		   max_score, status, ai_provider, ai_model, created_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '[]', 100, 'in_progress', $11, $12, $13)`,
-		id, in.SchoolID, in.StudentUserID, in.MistakeID, in.TextbookID, in.ChapterID,
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, '[]', 100, 'in_progress', $12, $13, $14)`,
+		id, in.SchoolID, in.StudentUserID, in.MistakeID, in.TutorSessionID, in.TextbookID, in.ChapterID,
 		in.Subject, in.KnowledgePoint, in.Title, string(qJSON),
 		in.AIProvider, in.AIModel, now,
 	)
@@ -462,13 +668,13 @@ func (r *AIRepository) SavePracticeSession(ctx context.Context, in SavePracticeS
 
 	var p PracticeSessionRow
 	err = r.pool.QueryRow(ctx,
-		`SELECT id, school_id, student_user_id, mistake_id, textbook_id, chapter_id,
+		`SELECT id, school_id, student_user_id, mistake_id, tutor_session_id, textbook_id, chapter_id,
 		        subject, knowledge_point, title, questions_json, answers_json,
 		        score, max_score, status, ai_provider, ai_model, created_at, completed_at
 		 FROM student_practice_sessions WHERE id = $1 LIMIT 1`,
 		id,
 	).Scan(
-		&p.ID, &p.SchoolID, &p.StudentUserID, &p.MistakeID, &p.TextbookID, &p.ChapterID,
+		&p.ID, &p.SchoolID, &p.StudentUserID, &p.MistakeID, &p.TutorSessionID, &p.TextbookID, &p.ChapterID,
 		&p.Subject, &p.KnowledgePoint, &p.Title, &p.QuestionsJSON, &p.AnswersJSON,
 		&p.Score, &p.MaxScore, &p.Status, &p.AIProvider, &p.AIModel, &p.CreatedAt, &p.CompletedAt,
 	)
@@ -829,7 +1035,7 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 		chID = *sess.ChapterID
 	}
 	if tbID != "" || chID != "" {
-		if tbCtx, err := r.GetTextbookChapterContext(ctx, tbID, chID); err == nil && tbCtx != nil {
+		if tbCtx, err := r.GetTextbookChapterContext(ctx, schoolID, tbID, chID); err == nil && tbCtx != nil {
 			coreParts = append(coreParts, fmt.Sprintf("Regional Textbook: %s %s (%s, %s, %s)", tbCtx.RegionNameZh, tbCtx.TitleZh, tbCtx.EditionName, tbCtx.Publisher, tbCtx.SchoolSystem))
 			if tbCtx.ChapterTitleZh != "" {
 				coreParts = append(coreParts, fmt.Sprintf("Textbook Chapter: %s %s", tbCtx.ChapterCode, tbCtx.ChapterTitleZh))
@@ -899,10 +1105,10 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 		}
 		var cwText string
 		if len(docIDsFromLive) > 0 {
-			cwText = r.buildDocumentExcerptByIDs(ctx, schoolID, docIDsFromLive, chID, tutorCoursewareSectionLimit)
+			cwText = r.buildDocumentExcerptByIDs(ctx, schoolID, "student", docIDsFromLive, chID, tutorCoursewareSectionLimit)
 		}
 		if cwText == "" && (tbID != "" || chID != "") {
-			cwText, _ = r.BuildCoursewareContext(ctx, schoolID, nil, tbID, chID, tutorCoursewareSectionLimit)
+			cwText, _ = r.BuildCoursewareContext(ctx, schoolID, "student", nil, tbID, chID, tutorCoursewareSectionLimit)
 		}
 		if strings.TrimSpace(cwText) != "" {
 			coursewareLine = "校本讲义片段:\n" + cwText
@@ -917,62 +1123,112 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 	}, MaxTutorContextRunes)
 }
 
-func (r *AIRepository) buildDocumentExcerptByIDs(ctx context.Context, schoolID string, docIDs []string, chapterID string, maxChars int) string {
+func formatDocumentExcerpts(
+	docIDs []string,
+	docNames map[string]string,
+	chunksByDoc map[string][]documentExcerptChunk,
+	maxChars int,
+) string {
+	if len(docIDs) == 0 || maxChars <= 0 {
+		return ""
+	}
+	var sb strings.Builder
+	writtenRunes := 0
+	writePart := func(s string) {
+		sb.WriteString(s)
+		writtenRunes += utf8.RuneCountInString(s)
+	}
+	for _, docID := range docIDs {
+		filename, ok := docNames[docID]
+		if !ok {
+			continue
+		}
+		writePart(fmt.Sprintf("[讲义: %s]\n", filename))
+		if writtenRunes >= maxChars {
+			break
+		}
+		for _, ch := range chunksByDoc[docID] {
+			if ch.Heading != "" {
+				writePart(fmt.Sprintf("## %s (p.%d)\n", ch.Heading, ch.PageNumber))
+			}
+			if ch.Content != "" {
+				writePart(ch.Content + "\n")
+			}
+			if writtenRunes >= maxChars {
+				break
+			}
+		}
+		if writtenRunes >= maxChars {
+			break
+		}
+	}
+	return truncateContextRunes(sb.String(), maxChars)
+}
+
+func (r *AIRepository) buildDocumentExcerptByIDs(ctx context.Context, schoolID, role string, docIDs []string, chapterID string, maxChars int) string {
 	if r.pool == nil || len(docIDs) == 0 {
 		return ""
 	}
 	if maxChars <= 0 {
 		maxChars = tutorCoursewareSectionLimit
 	}
-	resolvedChID := strings.TrimSpace(chapterID)
-	var sb strings.Builder
-	for _, docID := range docIDs {
-		var filename string
-		if err := r.pool.QueryRow(ctx, `SELECT filename FROM textbook_documents WHERE id = $1 AND ($2 = '' OR school_id = $2) LIMIT 1`, docID, schoolID).Scan(&filename); err != nil {
-			continue
-		}
-		var rows pgx.Rows
-		var err error
-		if resolvedChID != "" {
-			rows, err = r.pool.Query(ctx,
-				`SELECT page_number, heading, content
-				 FROM textbook_document_chunks
-				 WHERE document_id = $1
-				   AND (chapter_id = $2 OR chapter_id IN (SELECT id FROM textbook_chapters WHERE parent_id = $2))
-				 ORDER BY chunk_index ASC LIMIT 6`,
-				docID, resolvedChID,
-			)
-		} else {
-			rows, err = r.pool.Query(ctx,
-				`SELECT page_number, heading, content FROM textbook_document_chunks WHERE document_id = $1 ORDER BY chunk_index ASC LIMIT 6`,
-				docID,
-			)
-		}
-		if err != nil {
-			continue
-		}
-		sb.WriteString(fmt.Sprintf("[讲义: %s]\n", filename))
-		for rows.Next() {
-			var page int
-			var heading, content string
-			if err := rows.Scan(&page, &heading, &content); err == nil {
-				if heading != "" {
-					sb.WriteString(fmt.Sprintf("## %s (p.%d)\n", heading, page))
-				}
-				if content != "" {
-					sb.WriteString(content + "\n")
-				}
-			}
-			if len([]rune(sb.String())) >= maxChars {
-				break
-			}
-		}
-		rows.Close()
-		if len([]rune(sb.String())) >= maxChars {
-			break
+	cleanDocIDs := dedupeTrimmedStrings(docIDs)
+	if len(cleanDocIDs) == 0 {
+		return ""
+	}
+
+	isStudent := isStudentCoursewareRole(role)
+	var docRows pgx.Rows
+	var queryErr error
+	if isStudent {
+		docRows, queryErr = r.pool.Query(ctx, documentExcerptDocsStudentBatchSQL, cleanDocIDs, schoolID)
+	} else {
+		docRows, queryErr = r.pool.Query(ctx, documentExcerptDocsAllBatchSQL, cleanDocIDs, schoolID)
+	}
+	if queryErr != nil {
+		return ""
+	}
+	docNames := make(map[string]string, len(cleanDocIDs))
+	for docRows.Next() {
+		var id, filename string
+		if err := docRows.Scan(&id, &filename); err == nil {
+			docNames[id] = filename
 		}
 	}
-	return truncateContextRunes(sb.String(), maxChars)
+	docRows.Close()
+
+	validDocIDs := make([]string, 0, len(docNames))
+	for _, id := range cleanDocIDs {
+		if _, ok := docNames[id]; ok {
+			validDocIDs = append(validDocIDs, id)
+		}
+	}
+	if len(validDocIDs) == 0 {
+		return ""
+	}
+
+	resolvedChID := strings.TrimSpace(chapterID)
+	var chunkRows pgx.Rows
+	var chunkErr error
+	if resolvedChID != "" {
+		chunkRows, chunkErr = r.pool.Query(ctx, documentExcerptChapterChunksBatchSQL, validDocIDs, resolvedChID)
+	} else {
+		chunkRows, chunkErr = r.pool.Query(ctx, documentExcerptChunksBatchSQL, validDocIDs)
+	}
+	if chunkErr != nil {
+		return ""
+	}
+	chunksByDoc := make(map[string][]documentExcerptChunk, len(validDocIDs))
+	for chunkRows.Next() {
+		var docID string
+		var ch documentExcerptChunk
+		if err := chunkRows.Scan(&docID, &ch.PageNumber, &ch.Heading, &ch.Content); err == nil {
+			chunksByDoc[docID] = append(chunksByDoc[docID], ch)
+		}
+	}
+	chunkRows.Close()
+
+	return formatDocumentExcerpts(validDocIDs, docNames, chunksByDoc, maxChars)
 }
 
 func (r *AIRepository) buildBKTWeakPrerequisitesLine(
@@ -1038,43 +1294,28 @@ func (r *AIRepository) buildBKTWeakPrerequisitesLine(
 		}
 	}
 
-	// Build reverse prerequisite adjacency map
-	edgeRows, err := r.pool.Query(ctx, `SELECT source_node_id, target_node_id FROM knowledge_edges`)
-	reverseAdj := make(map[string][]string)
-	if err == nil {
-		for edgeRows.Next() {
-			var src, dst string
-			if err := edgeRows.Scan(&src, &dst); err == nil {
-				reverseAdj[dst] = append(reverseAdj[dst], src)
-			}
-		}
-		edgeRows.Close()
-	}
-
 	var weakLabels []string
 	seenWeak := make(map[string]struct{})
 	const weakThreshold = 0.60
 
 	if len(targetIDs) > 0 {
-		queue := make([]string, 0)
-		visited := make(map[string]struct{})
-		for _, tid := range targetIDs {
-			queue = append(queue, reverseAdj[tid]...)
-		}
-		for len(queue) > 0 {
-			curr := queue[0]
-			queue = queue[1:]
-			if _, ok := visited[curr]; ok {
-				continue
-			}
-			visited[curr] = struct{}{}
-			if n, ok := nodeByID[curr]; ok && n.PKnow < weakThreshold {
-				if _, dup := seenWeak[n.ID]; !dup {
-					seenWeak[n.ID] = struct{}{}
-					weakLabels = append(weakLabels, fmt.Sprintf("%s（掌握度 %.0f%%）", n.NameZh, math.Round(n.PKnow*100)))
+		edgeRows, err := r.pool.Query(ctx, bktPrerequisiteAncestorsSQL, targetIDs)
+		if err == nil {
+			for edgeRows.Next() {
+				var prereqID string
+				if err := edgeRows.Scan(&prereqID); err == nil {
+					if n, ok := nodeByID[prereqID]; ok && n.PKnow < weakThreshold {
+						if _, dup := seenWeak[n.ID]; !dup {
+							seenWeak[n.ID] = struct{}{}
+							weakLabels = append(weakLabels, fmt.Sprintf("%s（掌握度 %.0f%%）", n.NameZh, math.Round(n.PKnow*100)))
+							if len(weakLabels) >= 5 {
+								break
+							}
+						}
+					}
 				}
 			}
-			queue = append(queue, reverseAdj[curr]...)
+			edgeRows.Close()
 		}
 	}
 
@@ -1662,6 +1903,18 @@ type MessageTranslationRecord struct {
 	SchoolID         string
 	SenderUserID     string
 	RecipientUserID  string
+	StudentUserID    string
+	ClassID          string
+	SenderName       string
+	SenderNameEn     string
+	SenderRole       string
+	RecipientName    string
+	RecipientNameEn  string
+	RecipientRole    string
+	StudentName      string
+	StudentNameEn    string
+	ClassName        string
+	ClassNameEn      string
 	Body             string
 	RecalledAt       *time.Time
 	TranslationsJSON *string
@@ -1670,10 +1923,29 @@ type MessageTranslationRecord struct {
 func (r *AIRepository) GetMessageForTranslation(ctx context.Context, messageID string) (*MessageTranslationRecord, error) {
 	var rec MessageTranslationRecord
 	err := r.pool.QueryRow(ctx,
-		`SELECT id, school_id, sender_user_id, recipient_user_id, body, recalled_at, translations_json
-		 FROM home_school_messages WHERE id = $1 LIMIT 1`,
+		`SELECT m.id, m.school_id, m.sender_user_id, m.recipient_user_id,
+		        COALESCE(m.student_user_id, ''), COALESCE(m.class_id, ''),
+		        COALESCE(su.display_name, ''), COALESCE(su.display_name_en, ''), COALESCE(su.role, ''),
+		        COALESCE(ru.display_name, ''), COALESCE(ru.display_name_en, ''), COALESCE(ru.role, ''),
+		        COALESCE(stu.display_name, ''), COALESCE(stu.display_name_en, ''),
+		        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
+		        m.body, m.recalled_at, m.translations_json
+		 FROM home_school_messages m
+		 LEFT JOIN users su ON su.id = m.sender_user_id
+		 LEFT JOIN users ru ON ru.id = m.recipient_user_id
+		 LEFT JOIN users stu ON stu.id = m.student_user_id
+		 LEFT JOIN grades_classes gc ON gc.id = m.class_id
+		 WHERE m.id = $1 LIMIT 1`,
 		messageID,
-	).Scan(&rec.ID, &rec.SchoolID, &rec.SenderUserID, &rec.RecipientUserID, &rec.Body, &rec.RecalledAt, &rec.TranslationsJSON)
+	).Scan(
+		&rec.ID, &rec.SchoolID, &rec.SenderUserID, &rec.RecipientUserID,
+		&rec.StudentUserID, &rec.ClassID,
+		&rec.SenderName, &rec.SenderNameEn, &rec.SenderRole,
+		&rec.RecipientName, &rec.RecipientNameEn, &rec.RecipientRole,
+		&rec.StudentName, &rec.StudentNameEn,
+		&rec.ClassName, &rec.ClassNameEn,
+		&rec.Body, &rec.RecalledAt, &rec.TranslationsJSON,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apierror.NotFound("NOT_FOUND", "Message not found")
 	}

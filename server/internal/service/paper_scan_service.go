@@ -1,0 +1,1400 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"image"
+	"image/draw"
+	"image/jpeg"
+	_ "image/png"
+	"log/slog"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+)
+
+const (
+	defaultPaperScanOCRConcurrency         = 5
+	maxPaperScanOCRConcurrency             = 16
+	defaultPaperScanOCRPageTimeout         = 20 * time.Second
+	defaultPaperScanOCRBatchTimeout        = 180 * time.Second
+	defaultPaperScanCircuitBreakerFailures = 3
+	defaultPaperScanStaleTimeout           = 10 * time.Minute
+	defaultPaperScanProgressFlushSize      = 5
+
+	paperScanBatchEndpoint     = "teacher.paper_scan.batch"
+	paperScanVisionMaxTokens   = 256
+	maxPaperScanImageDimension = 16384
+	maxPaperScanImagePixels    = 40_000_000
+)
+
+type paperScanBatchStore interface {
+	CreatePaperScanBatchWithPages(ctx context.Context, batch repository.PaperScanBatchRecord, pages []repository.PaperScanPageRecord) error
+	GetPaperScanBatch(ctx context.Context, batchID string) (*repository.PaperScanBatchRecord, error)
+	ListPaperScanBatchesByAssignment(ctx context.Context, assignmentID string, limit int) ([]repository.PaperScanBatchRecord, error)
+	ListPaperScanPages(ctx context.Context, batchID string) ([]repository.PaperScanPageRecord, error)
+	UpdatePaperScanPages(ctx context.Context, batchID string, updates []repository.PaperScanPageUpdate) error
+	ApplyPaperScanOCRPageUpdates(ctx context.Context, batchID string, updates []repository.PaperScanOCRPageUpdate) error
+	FinalizePaperScanBatchOCR(ctx context.Context, batchID string, updates []repository.PaperScanOCRPageUpdate, finalStatus string, finalOCRMode string) error
+	RecoverStaleProcessingBatches(ctx context.Context, staleBefore time.Time) (int64, error)
+	ConfirmPaperScanBatchSubmissions(ctx context.Context, batchID string, assignmentID string, studentPages map[string][]repository.PaperScanPageRecord) ([]repository.ArchivedPaperSubmission, error)
+}
+
+type paperScanAssignmentReader interface {
+	GetAssignmentByID(ctx context.Context, assignmentID string) (*repository.AssignmentRecord, error)
+}
+
+type paperScanClassReader interface {
+	CanTeacherReadClass(ctx context.Context, user *auth.AuthUser, classID string, allowAdmin bool) (bool, error)
+	ListClassStudents(ctx context.Context, classID string) ([]repository.ClassStudentSummary, error)
+}
+
+type PaperScanOCRConfig struct {
+	Concurrency            int
+	PageTimeout            time.Duration
+	BatchTimeout           time.Duration
+	CircuitBreakerFailures int
+	StaleProcessingTimeout time.Duration
+	ProgressFlushSize      int
+}
+
+type PaperScanService struct {
+	repo       paperScanBatchStore
+	asgRepo    paperScanAssignmentReader
+	classRepo  paperScanClassReader
+	aiRegistry *ai.Registry
+	store      storage.Store
+
+	cfgMu                  sync.RWMutex
+	ocrConcurrency         int
+	ocrPageTimeout         time.Duration
+	ocrBatchTimeout        time.Duration
+	circuitBreakerFailures int
+	staleProcessingTimeout time.Duration
+	progressFlushSize      int
+
+	// Test hooks (nil in production).
+	canRunVisionFn func(ctx context.Context) bool
+	extractOCRFn   func(ctx context.Context, fileKey, contentType string) (rawText, studentNo, studentName string, ok bool)
+
+	recorderMu    sync.RWMutex
+	errorRecorder observability.ErrorRecorder
+
+	lifecycleMu sync.Mutex
+	bgCtx       context.Context
+	bgCancel    context.CancelFunc
+	closing     bool
+	wg          sync.WaitGroup
+
+	recoveryMu     sync.Mutex
+	recoveryCancel context.CancelFunc
+	recoveryDone   chan struct{}
+}
+
+func NewPaperScanService(
+	repo *repository.PaperScanWorksheetRepository,
+	asgRepo *repository.AssignmentRepository,
+	classRepo *repository.ClassRepository,
+	aiRegistry *ai.Registry,
+	store storage.Store,
+) *PaperScanService {
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	return &PaperScanService{
+		repo:                   repo,
+		asgRepo:                asgRepo,
+		classRepo:              classRepo,
+		aiRegistry:             aiRegistry,
+		store:                  store,
+		ocrConcurrency:         defaultPaperScanOCRConcurrency,
+		ocrPageTimeout:         defaultPaperScanOCRPageTimeout,
+		ocrBatchTimeout:        defaultPaperScanOCRBatchTimeout,
+		circuitBreakerFailures: defaultPaperScanCircuitBreakerFailures,
+		staleProcessingTimeout: defaultPaperScanStaleTimeout,
+		progressFlushSize:      defaultPaperScanProgressFlushSize,
+		bgCtx:                  bgCtx,
+		bgCancel:               bgCancel,
+	}
+}
+
+func (s *PaperScanService) SetErrorRecorder(recorder observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.recorderMu.Lock()
+	s.errorRecorder = recorder
+	s.recorderMu.Unlock()
+}
+
+func (s *PaperScanService) getErrorRecorder() observability.ErrorRecorder {
+	if s == nil {
+		return nil
+	}
+	s.recorderMu.RLock()
+	r := s.errorRecorder
+	s.recorderMu.RUnlock()
+	if r != nil {
+		return r
+	}
+	return observability.DefaultErrorRecorder()
+}
+
+func (s *PaperScanService) SetOCRConfig(cfg PaperScanOCRConfig) {
+	if s == nil {
+		return
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if cfg.Concurrency > 0 {
+		c := cfg.Concurrency
+		if c > maxPaperScanOCRConcurrency {
+			c = maxPaperScanOCRConcurrency
+		}
+		s.ocrConcurrency = c
+	}
+	if cfg.PageTimeout > 0 {
+		s.ocrPageTimeout = cfg.PageTimeout
+	}
+	if cfg.BatchTimeout > 0 {
+		s.ocrBatchTimeout = cfg.BatchTimeout
+	}
+	if cfg.CircuitBreakerFailures > 0 {
+		s.circuitBreakerFailures = cfg.CircuitBreakerFailures
+	}
+	if cfg.StaleProcessingTimeout > 0 {
+		s.staleProcessingTimeout = cfg.StaleProcessingTimeout
+	}
+	if cfg.ProgressFlushSize > 0 {
+		s.progressFlushSize = cfg.ProgressFlushSize
+	}
+}
+
+func (s *PaperScanService) getOCRConfig() PaperScanOCRConfig {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	cfg := PaperScanOCRConfig{
+		Concurrency:            s.ocrConcurrency,
+		PageTimeout:            s.ocrPageTimeout,
+		BatchTimeout:           s.ocrBatchTimeout,
+		CircuitBreakerFailures: s.circuitBreakerFailures,
+		StaleProcessingTimeout: s.staleProcessingTimeout,
+		ProgressFlushSize:      s.progressFlushSize,
+	}
+	if cfg.Concurrency <= 0 {
+		cfg.Concurrency = defaultPaperScanOCRConcurrency
+	}
+	if cfg.Concurrency > maxPaperScanOCRConcurrency {
+		cfg.Concurrency = maxPaperScanOCRConcurrency
+	}
+	if cfg.PageTimeout <= 0 {
+		cfg.PageTimeout = defaultPaperScanOCRPageTimeout
+	}
+	if cfg.BatchTimeout <= 0 {
+		cfg.BatchTimeout = defaultPaperScanOCRBatchTimeout
+	}
+	if cfg.CircuitBreakerFailures <= 0 {
+		cfg.CircuitBreakerFailures = defaultPaperScanCircuitBreakerFailures
+	}
+	if cfg.StaleProcessingTimeout <= 0 {
+		cfg.StaleProcessingTimeout = defaultPaperScanStaleTimeout
+	}
+	if cfg.ProgressFlushSize <= 0 {
+		cfg.ProgressFlushSize = defaultPaperScanProgressFlushSize
+	}
+	return cfg
+}
+
+type PaperScanFileInput struct {
+	FileKey     string `json:"fileKey"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType"`
+	OCRTextHint string `json:"ocrTextHint,omitempty"`
+}
+
+type CreatePaperScanBatchInput struct {
+	Files []PaperScanFileInput `json:"files"`
+}
+
+type PaperScanBatchDetail struct {
+	Batch   repository.PaperScanBatchRecord  `json:"batch"`
+	Pages   []repository.PaperScanPageRecord `json:"pages"`
+	Roster  []repository.ClassStudentSummary `json:"roster"`
+	Summary PaperScanMatchSummary            `json:"summary"`
+}
+
+type PaperScanMatchSummary struct {
+	AutoMatched    int `json:"autoMatched"`
+	LowConfidence  int `json:"lowConfidence"`
+	Unmatched      int `json:"unmatched"`
+	ManualAssigned int `json:"manualAssigned"`
+	Skipped        int `json:"skipped"`
+}
+
+func computePaperScanSummary(pages []repository.PaperScanPageRecord) PaperScanMatchSummary {
+	var s PaperScanMatchSummary
+	for _, p := range pages {
+		switch p.MatchStatus {
+		case "auto_matched":
+			s.AutoMatched++
+		case "low_confidence":
+			s.LowConfidence++
+		case "manual_assigned":
+			s.ManualAssigned++
+		case "skipped":
+			s.Skipped++
+		default:
+			s.Unmatched++
+		}
+	}
+	return s
+}
+
+func (s *PaperScanService) authorizeTeacherForAssignment(ctx context.Context, user *auth.AuthUser, assignmentID string) (*repository.AssignmentRecord, error) {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers or school admins can manage paper scan batches")
+	}
+	asg, err := s.asgRepo.GetAssignmentByID(ctx, strings.TrimSpace(assignmentID))
+	if err != nil {
+		return nil, err
+	}
+	ok, err := s.classRepo.CanTeacherReadClass(ctx, user, asg.ClassID, true)
+	if err != nil {
+		return nil, apierror.Internal("Failed to verify class authorization")
+	}
+	if !ok {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to manage paper scans for this class")
+	}
+	return asg, nil
+}
+
+func (s *PaperScanService) CreatePaperScanBatch(
+	ctx context.Context,
+	user *auth.AuthUser,
+	assignmentID string,
+	in CreatePaperScanBatchInput,
+) (*PaperScanBatchDetail, error) {
+	return s.CreatePaperScanBatchWithGovRelease(ctx, user, assignmentID, in, nil)
+}
+
+func (s *PaperScanService) CreatePaperScanBatchWithGovRelease(
+	ctx context.Context,
+	user *auth.AuthUser,
+	assignmentID string,
+	in CreatePaperScanBatchInput,
+	releaseGovSlot func(),
+) (*PaperScanBatchDetail, error) {
+	var releaseOnce sync.Once
+	releaseSlot := func() {
+		if releaseGovSlot != nil {
+			releaseOnce.Do(releaseGovSlot)
+		}
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			releaseSlot()
+		}
+	}()
+
+	if len(in.Files) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "At least one scanned file is required")
+	}
+	if len(in.Files) > 100 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "At most 100 scanned pages can be uploaded per batch")
+	}
+
+	asg, err := s.authorizeTeacherForAssignment(ctx, user, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+
+	roster, err := s.classRepo.ListClassStudents(ctx, asg.ClassID)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load class roster")
+	}
+	rosterByID := make(map[string]repository.ClassStudentSummary, len(roster))
+	for _, st := range roster {
+		rosterByID[st.StudentID] = st
+	}
+
+	schoolPrefix := "schools/" + user.SchoolID + "/"
+	batchID := auth.NewID("psb", 10)
+	visionCtx := enrichPaperScanAIContext(ctx, ctx, user)
+	visionAvailable := s.canRunVisionOCR(visionCtx)
+
+	pages := make([]repository.PaperScanPageRecord, 0, len(in.Files))
+	ocrTargets := make([]repository.PaperScanPageRecord, 0, len(in.Files))
+	matchedCount := 0
+
+	for idx, f := range in.Files {
+		fileKey := strings.TrimSpace(f.FileKey)
+		if fileKey == "" {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "fileKey is required for every scanned page")
+		}
+		// Enforce school-scoped storage key isolation to prevent cross-tenant file attachment.
+		if !strings.HasPrefix(fileKey, schoolPrefix) {
+			return nil, apierror.Forbidden("FORBIDDEN", "Scanned file key does not belong to your school")
+		}
+		filename := strings.TrimSpace(f.Filename)
+		if filename == "" {
+			filename = "scan_page_" + intToStr(idx+1)
+		}
+		contentType := strings.TrimSpace(f.ContentType)
+		ocrText := strings.TrimSpace(f.OCRTextHint)
+
+		// Fast deterministic pre-matching from filename + any provided OCR text hint.
+		// Vision OCR is decoupled to a bounded-concurrency background worker so 100-page
+		// batch creation responds in sub-second time.
+		matchResult := MatchStudentFromOCRText(ocrText, filename, "", "", roster)
+		if matchResult.MatchedStudentID != nil && matchResult.MatchStatus != "unmatched" {
+			matchedCount++
+		}
+
+		page := repository.PaperScanPageRecord{
+			ID:                  auth.NewID("psp", 10),
+			BatchID:             batchID,
+			SchoolID:            user.SchoolID,
+			PageIndex:           idx,
+			FileKey:             fileKey,
+			Filename:            filename,
+			ContentType:         contentType,
+			OCRRawText:          ocrText,
+			DetectedStudentNo:   matchResult.DetectedStudentNo,
+			DetectedStudentName: matchResult.DetectedStudentName,
+			MatchedStudentID:    matchResult.MatchedStudentID,
+			MatchStatus:         matchResult.MatchStatus,
+			MatchConfidence:     matchResult.Confidence,
+			Candidates:          matchResult.Candidates,
+		}
+		if page.MatchedStudentID != nil {
+			if st, ok := rosterByID[*page.MatchedStudentID]; ok {
+				page.MatchedStudentName = st.DisplayName
+				page.MatchedStudentNo = st.StudentNo
+			}
+		}
+		pages = append(pages, page)
+
+		if ocrText == "" && strings.HasPrefix(strings.ToLower(contentType), "image/") {
+			ocrTargets = append(ocrTargets, page)
+		}
+	}
+
+	initialStatus := "draft"
+	ocrMode := "fallback_manual"
+	shouldRunAsyncOCR := false
+	if visionAvailable {
+		ocrMode = "vision"
+		if len(ocrTargets) > 0 {
+			initialStatus = "processing"
+			shouldRunAsyncOCR = true
+		}
+	}
+
+	batch := repository.PaperScanBatchRecord{
+		ID:            batchID,
+		SchoolID:      user.SchoolID,
+		ClassID:       asg.ClassID,
+		AssignmentID:  asg.ID,
+		TeacherUserID: user.ID,
+		Status:        initialStatus,
+		TotalPages:    len(pages),
+		MatchedCount:  matchedCount,
+		ArchivedCount: 0,
+		OCRMode:       ocrMode,
+	}
+
+	if err := s.repo.CreatePaperScanBatchWithPages(ctx, batch, pages); err != nil {
+		return nil, err
+	}
+
+	savedBatch, err := s.repo.GetPaperScanBatch(ctx, batchID)
+	if err != nil {
+		return nil, err
+	}
+	savedPages, err := s.repo.ListPaperScanPages(ctx, batchID)
+	if err != nil {
+		return nil, err
+	}
+
+	if shouldRunAsyncOCR {
+		handedOff = true
+		s.launchAsyncBatchOCR(ctx, user, batch, ocrTargets, roster, releaseSlot)
+	}
+
+	return &PaperScanBatchDetail{
+		Batch:   *savedBatch,
+		Pages:   savedPages,
+		Roster:  roster,
+		Summary: computePaperScanSummary(savedPages),
+	}, nil
+}
+
+func (s *PaperScanService) ListPaperScanBatches(ctx context.Context, user *auth.AuthUser, assignmentID string) ([]repository.PaperScanBatchRecord, error) {
+	if _, err := s.authorizeTeacherForAssignment(ctx, user, assignmentID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListPaperScanBatchesByAssignment(ctx, assignmentID, 20)
+}
+
+func (s *PaperScanService) GetPaperScanBatch(ctx context.Context, user *auth.AuthUser, batchID string) (*PaperScanBatchDetail, error) {
+	batch, err := s.repo.GetPaperScanBatch(ctx, strings.TrimSpace(batchID))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.authorizeTeacherForAssignment(ctx, user, batch.AssignmentID); err != nil {
+		return nil, err
+	}
+	pages, err := s.repo.ListPaperScanPages(ctx, batch.ID)
+	if err != nil {
+		return nil, err
+	}
+	roster, err := s.classRepo.ListClassStudents(ctx, batch.ClassID)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load class roster")
+	}
+	return &PaperScanBatchDetail{
+		Batch:   *batch,
+		Pages:   pages,
+		Roster:  roster,
+		Summary: computePaperScanSummary(pages),
+	}, nil
+}
+
+type UpdatePaperScanPageInput struct {
+	PageID           string  `json:"pageId"`
+	MatchedStudentID *string `json:"matchedStudentId"`
+	Skipped          bool    `json:"skipped"`
+}
+
+type UpdatePaperScanPagesInput struct {
+	Pages []UpdatePaperScanPageInput `json:"pages"`
+}
+
+func (s *PaperScanService) UpdatePaperScanBatchPages(
+	ctx context.Context,
+	user *auth.AuthUser,
+	batchID string,
+	in UpdatePaperScanPagesInput,
+) (*PaperScanBatchDetail, error) {
+	batch, err := s.repo.GetPaperScanBatch(ctx, strings.TrimSpace(batchID))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.authorizeTeacherForAssignment(ctx, user, batch.AssignmentID); err != nil {
+		return nil, err
+	}
+	if batch.Status == "processing" {
+		return nil, apierror.BadRequest("BATCH_PROCESSING", "该扫卷批次仍在后台识别中，请等待识别完成后再修改匹配结果")
+	}
+	if len(in.Pages) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "pages list cannot be empty")
+	}
+
+	roster, err := s.classRepo.ListClassStudents(ctx, batch.ClassID)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load class roster")
+	}
+	validStudents := make(map[string]struct{}, len(roster))
+	for _, st := range roster {
+		validStudents[st.StudentID] = struct{}{}
+	}
+
+	updates := make([]repository.PaperScanPageUpdate, 0, len(in.Pages))
+	for _, p := range in.Pages {
+		pid := strings.TrimSpace(p.PageID)
+		if pid == "" {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "pageId is required")
+		}
+		if p.Skipped {
+			updates = append(updates, repository.PaperScanPageUpdate{
+				PageID:           pid,
+				MatchedStudentID: nil,
+				MatchStatus:      "skipped",
+			})
+			continue
+		}
+		if p.MatchedStudentID == nil || strings.TrimSpace(*p.MatchedStudentID) == "" {
+			updates = append(updates, repository.PaperScanPageUpdate{
+				PageID:           pid,
+				MatchedStudentID: nil,
+				MatchStatus:      "unmatched",
+			})
+			continue
+		}
+		sid := strings.TrimSpace(*p.MatchedStudentID)
+		if _, ok := validStudents[sid]; !ok {
+			return nil, apierror.BadRequest("INVALID_STUDENT", "Assigned student is not enrolled in this class")
+		}
+		updates = append(updates, repository.PaperScanPageUpdate{
+			PageID:           pid,
+			MatchedStudentID: &sid,
+			MatchStatus:      "manual_assigned",
+		})
+	}
+
+	if err := s.repo.UpdatePaperScanPages(ctx, batch.ID, updates); err != nil {
+		return nil, err
+	}
+	return s.GetPaperScanBatch(ctx, user, batch.ID)
+}
+
+type ConfirmPaperScanBatchResult struct {
+	Batch       repository.PaperScanBatchRecord       `json:"batch"`
+	Pages       []repository.PaperScanPageRecord      `json:"pages"`
+	Submissions []repository.ArchivedPaperSubmission  `json:"submissions"`
+	Summary     PaperScanMatchSummary                 `json:"summary"`
+}
+
+func (s *PaperScanService) ConfirmPaperScanBatch(
+	ctx context.Context,
+	user *auth.AuthUser,
+	batchID string,
+) (*ConfirmPaperScanBatchResult, error) {
+	batch, err := s.repo.GetPaperScanBatch(ctx, strings.TrimSpace(batchID))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.authorizeTeacherForAssignment(ctx, user, batch.AssignmentID); err != nil {
+		return nil, err
+	}
+	if batch.Status == "processing" {
+		return nil, apierror.BadRequest("BATCH_PROCESSING", "该扫卷批次仍在后台识别中，请等待识别完成后再确认归档")
+	}
+	pages, err := s.repo.ListPaperScanPages(ctx, batch.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	roster, err := s.classRepo.ListClassStudents(ctx, batch.ClassID)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load class roster")
+	}
+	validStudents := make(map[string]struct{}, len(roster))
+	for _, st := range roster {
+		validStudents[st.StudentID] = struct{}{}
+	}
+
+	studentPages := make(map[string][]repository.PaperScanPageRecord)
+	for _, pg := range pages {
+		if pg.MatchStatus == "skipped" || pg.MatchedStudentID == nil || strings.TrimSpace(*pg.MatchedStudentID) == "" {
+			continue
+		}
+		sid := strings.TrimSpace(*pg.MatchedStudentID)
+		if _, ok := validStudents[sid]; !ok {
+			continue
+		}
+		studentPages[sid] = append(studentPages[sid], pg)
+	}
+	if len(studentPages) == 0 {
+		return nil, apierror.BadRequest("NO_ASSIGNED_PAGES", "No matched student pages to archive; assign at least one student first")
+	}
+
+	archived, err := s.repo.ConfirmPaperScanBatchSubmissions(ctx, batch.ID, batch.AssignmentID, studentPages)
+	if err != nil {
+		return nil, err
+	}
+
+	updatedBatch, err := s.repo.GetPaperScanBatch(ctx, batch.ID)
+	if err != nil {
+		return nil, err
+	}
+	updatedPages, err := s.repo.ListPaperScanPages(ctx, batch.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &ConfirmPaperScanBatchResult{
+		Batch:       *updatedBatch,
+		Pages:       updatedPages,
+		Submissions: archived,
+		Summary:     computePaperScanSummary(updatedPages),
+	}, nil
+}
+
+// ==================== Async OCR Queue, Circuit Breaker & Recovery ====================
+
+// enrichPaperScanAIContext copies tenant AI metering metadata and governance flags
+// (CallMeta, ForceMock, RequireBYOK) from reqCtx onto baseCtx, filling any missing
+// tenant/role/endpoint fields from user as a defense-in-depth fallback.
+func enrichPaperScanAIContext(baseCtx, reqCtx context.Context, user *auth.AuthUser) context.Context {
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	meta := ai.CallMetaFromContext(reqCtx)
+	if user != nil {
+		if strings.TrimSpace(meta.SchoolID) == "" {
+			meta.SchoolID = strings.TrimSpace(user.SchoolID)
+		}
+		if strings.TrimSpace(meta.UserID) == "" {
+			meta.UserID = strings.TrimSpace(user.ID)
+		}
+		if strings.TrimSpace(meta.Role) == "" {
+			meta.Role = strings.TrimSpace(user.Role)
+		}
+		if user.IsDemo {
+			meta.IsDemo = true
+		}
+	}
+	if strings.TrimSpace(meta.Endpoint) == "" {
+		meta.Endpoint = paperScanBatchEndpoint
+	}
+	out := ai.WithCallMeta(baseCtx, meta)
+	if ai.IsForceMock(reqCtx) {
+		out = ai.WithForceMock(out)
+	}
+	if ai.IsRequireBYOK(reqCtx) {
+		out = ai.WithRequireBYOK(out)
+	}
+	return out
+}
+
+func (s *PaperScanService) launchAsyncBatchOCR(
+	reqCtx context.Context,
+	user *auth.AuthUser,
+	batch repository.PaperScanBatchRecord,
+	targets []repository.PaperScanPageRecord,
+	roster []repository.ClassStudentSummary,
+	releaseGovSlot func(),
+) {
+	var releaseOnce sync.Once
+	releaseSlot := func() {
+		if releaseGovSlot != nil {
+			releaseOnce.Do(releaseGovSlot)
+		}
+	}
+
+	s.lifecycleMu.Lock()
+	if s.closing {
+		s.lifecycleMu.Unlock()
+		defer releaseSlot()
+		finalizeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.repo.FinalizePaperScanBatchOCR(finalizeCtx, batch.ID, nil, "draft", "fallback_manual")
+		return
+	}
+	parentCtx := s.bgCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	s.wg.Add(1)
+	s.lifecycleMu.Unlock()
+
+	workerCtx := enrichPaperScanAIContext(parentCtx, reqCtx, user)
+	rosterCopy := append([]repository.ClassStudentSummary(nil), roster...)
+	targetsCopy := append([]repository.PaperScanPageRecord(nil), targets...)
+
+	observability.SafeGo(workerCtx, "paper_scan_async_ocr", observability.ErrorRecorderFunc(func(recCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(recCtx, rec)
+		}
+	}), func() {
+		defer s.wg.Done()
+		defer releaseSlot()
+		defer func() {
+			if r := recover(); r != nil {
+				releaseSlot()
+				panic(r)
+			}
+		}()
+		s.runAsyncBatchOCR(workerCtx, batch, targetsCopy, rosterCopy)
+	})
+}
+
+func (s *PaperScanService) runAsyncBatchOCR(
+	parentCtx context.Context,
+	batch repository.PaperScanBatchRecord,
+	targets []repository.PaperScanPageRecord,
+	roster []repository.ClassStudentSummary,
+) {
+	cfg := s.getOCRConfig()
+	batchCtx, batchCancel := context.WithTimeout(parentCtx, cfg.BatchTimeout)
+	defer batchCancel()
+
+	ocrFn := s.extractHeaderWithVisionOCR
+	if s.extractOCRFn != nil {
+		ocrFn = s.extractOCRFn
+	}
+
+	schoolPrefix := "schools/" + batch.SchoolID + "/"
+
+	var (
+		mu                  sync.Mutex
+		consecutiveFailures int
+		tripped             bool
+		pendingUpdates      []repository.PaperScanOCRPageUpdate
+	)
+
+	isTripped := func() bool {
+		mu.Lock()
+		t := tripped
+		mu.Unlock()
+		return t
+	}
+
+	recordFailure := func() {
+		mu.Lock()
+		if !tripped {
+			consecutiveFailures++
+			if consecutiveFailures >= cfg.CircuitBreakerFailures {
+				tripped = true
+				batchCancel()
+			}
+		}
+		mu.Unlock()
+	}
+
+	var eg errgroup.Group
+	eg.SetLimit(cfg.Concurrency)
+
+	for _, page := range targets {
+		if isTripped() || batchCtx.Err() != nil {
+			break
+		}
+		pg := page
+		eg.Go(func() error {
+			if isTripped() || batchCtx.Err() != nil {
+				return nil
+			}
+			// Defense-in-depth multi-tenant isolation check inside background worker.
+			if !strings.HasPrefix(pg.FileKey, schoolPrefix) {
+				return nil
+			}
+
+			pageCtx, pageCancel := context.WithTimeout(batchCtx, cfg.PageTimeout)
+			defer pageCancel()
+
+			var (
+				rawText, detNo, detName string
+				ok                      bool
+			)
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						observability.RecordRecoveredPanic(pageCtx, "paper_scan_async_ocr_page", s.getErrorRecorder(), r)
+						ok = false
+					}
+				}()
+				rawText, detNo, detName, ok = ocrFn(pageCtx, pg.FileKey, pg.ContentType)
+			}()
+
+			if !ok {
+				recordFailure()
+				return nil
+			}
+
+			matchResult := MatchStudentFromOCRText(rawText, pg.Filename, detNo, detName, roster)
+			upd := repository.PaperScanOCRPageUpdate{
+				PageID:              pg.ID,
+				OCRRawText:          rawText,
+				DetectedStudentNo:   matchResult.DetectedStudentNo,
+				DetectedStudentName: matchResult.DetectedStudentName,
+				MatchedStudentID:    matchResult.MatchedStudentID,
+				MatchStatus:         matchResult.MatchStatus,
+				MatchConfidence:     matchResult.Confidence,
+				Candidates:          matchResult.Candidates,
+			}
+
+			var toFlush []repository.PaperScanOCRPageUpdate
+			mu.Lock()
+			consecutiveFailures = 0
+			pendingUpdates = append(pendingUpdates, upd)
+			if len(pendingUpdates) >= cfg.ProgressFlushSize {
+				toFlush = pendingUpdates
+				pendingUpdates = nil
+			}
+			mu.Unlock()
+
+			if len(toFlush) > 0 {
+				flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if err := s.repo.ApplyPaperScanOCRPageUpdates(flushCtx, batch.ID, toFlush); err != nil {
+					slog.WarnContext(flushCtx, "paper_scan_async_ocr_progress_flush_failed",
+						slog.String("batch_id", batch.ID),
+						slog.String("error", err.Error()),
+					)
+				}
+				flushCancel()
+			}
+			return nil
+		})
+	}
+
+	_ = eg.Wait()
+
+	mu.Lock()
+	remaining := pendingUpdates
+	pendingUpdates = nil
+	breakerTripped := tripped
+	mu.Unlock()
+
+	finalOCRMode := "vision"
+	if breakerTripped || parentCtx.Err() != nil {
+		finalOCRMode = "fallback_manual"
+	}
+
+	finalizeCtx, finalizeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer finalizeCancel()
+	if err := s.repo.FinalizePaperScanBatchOCR(finalizeCtx, batch.ID, remaining, "draft", finalOCRMode); err != nil {
+		slog.ErrorContext(finalizeCtx, "paper_scan_async_ocr_finalize_failed",
+			slog.String("batch_id", batch.ID),
+			slog.String("final_ocr_mode", finalOCRMode),
+			slog.String("error", err.Error()),
+		)
+	}
+}
+
+// RecoverStaleProcessingBatches safely converges batches stuck in 'processing' past staleTimeout
+// back to 'draft' with ocr_mode='fallback_manual' (restart/crash recovery).
+func (s *PaperScanService) RecoverStaleProcessingBatches(ctx context.Context, staleTimeout time.Duration) (int64, error) {
+	if s == nil || s.repo == nil {
+		return 0, nil
+	}
+	if staleTimeout < 0 {
+		staleTimeout = s.getOCRConfig().StaleProcessingTimeout
+	}
+	staleBefore := time.Now().UTC().Add(-staleTimeout)
+	return s.repo.RecoverStaleProcessingBatches(ctx, staleBefore)
+}
+
+// StartRecoveryLoop recovers any stale 'processing' batches immediately on startup (e.g. after a
+// process restart) and periodically sweeps for stalled batches thereafter.
+func (s *PaperScanService) StartRecoveryLoop(parent context.Context, interval time.Duration, staleTimeout time.Duration) {
+	if s == nil || s.repo == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = 2 * time.Minute
+	}
+	if staleTimeout <= 0 {
+		staleTimeout = s.getOCRConfig().StaleProcessingTimeout
+	}
+
+	s.recoveryMu.Lock()
+	defer s.recoveryMu.Unlock()
+	if s.recoveryCancel != nil {
+		return
+	}
+
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	s.recoveryCancel = cancel
+	s.recoveryDone = done
+
+	observability.SafeGo(ctx, "paper_scan_stale_recovery", observability.ErrorRecorderFunc(func(recCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(recCtx, rec)
+		}
+	}), func() {
+		defer close(done)
+
+		// Startup recovery: any batch left in 'processing' from a previous process instance is safe to converge.
+		s.runRecoverySweep(ctx, 0)
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.runRecoverySweep(ctx, staleTimeout)
+			}
+		}
+	})
+}
+
+func (s *PaperScanService) runRecoverySweep(parent context.Context, staleTimeout time.Duration) {
+	sweepCtx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	recovered, err := s.RecoverStaleProcessingBatches(sweepCtx, staleTimeout)
+	if err != nil {
+		slog.WarnContext(sweepCtx, "paper_scan_stale_recovery_failed", slog.String("error", err.Error()))
+	} else if recovered > 0 {
+		slog.InfoContext(sweepCtx, "paper_scan_stale_batches_recovered", slog.Int64("count", recovered))
+	}
+}
+
+// Shutdown cancels background OCR workers and the recovery loop, waiting for in-flight tasks
+// to finalize cleanly within ctx.
+func (s *PaperScanService) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+
+	s.recoveryMu.Lock()
+	recCancel := s.recoveryCancel
+	recDone := s.recoveryDone
+	s.recoveryCancel = nil
+	s.recoveryDone = nil
+	s.recoveryMu.Unlock()
+	if recCancel != nil {
+		recCancel()
+	}
+
+	s.lifecycleMu.Lock()
+	s.closing = true
+	bgCancel := s.bgCancel
+	s.lifecycleMu.Unlock()
+	if bgCancel != nil {
+		bgCancel()
+	}
+
+	workersDone := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		if recDone != nil {
+			<-recDone
+		}
+		close(workersDone)
+	}()
+
+	select {
+	case <-workersDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ==================== Vision OCR & Deterministic Roster Matching ====================
+
+func (s *PaperScanService) canRunVisionOCR(ctx context.Context) bool {
+	if s.canRunVisionFn != nil {
+		return s.canRunVisionFn(ctx)
+	}
+	if ai.IsForceMock(ctx) {
+		return false
+	}
+	if s.aiRegistry == nil || s.store == nil {
+		return false
+	}
+	activeProvider := s.aiRegistry.GetActiveProviderID()
+	_, hasSchoolVision := s.aiRegistry.ResolveSchoolVisionProvider(ctx)
+	if activeProvider == ai.ProviderMock && !hasSchoolVision {
+		return false
+	}
+	return true
+}
+
+const maxPaperScanHeaderImageBytes int64 = 10 << 20 // 10 MiB
+
+var paperScanHeaderAllowedMIMEs = []string{"image/*"}
+
+func encodedImageDataURLLen(mimeType string, rawLen int) int {
+	return len("data:") + len(mimeType) + len(";base64,") + base64.StdEncoding.EncodedLen(rawLen)
+}
+
+func validatePaperScanImageDimensions(w, h int) bool {
+	return w > 0 && h > 0 &&
+		w <= maxPaperScanImageDimension &&
+		h <= maxPaperScanImageDimension &&
+		int64(w)*int64(h) <= maxPaperScanImagePixels
+}
+
+func resizeImageProportional(src image.Image, maxEdge int) image.Image {
+	if src == nil || maxEdge <= 0 {
+		return src
+	}
+	bounds := src.Bounds()
+	srcW := bounds.Dx()
+	srcH := bounds.Dy()
+	if srcW <= 0 || srcH <= 0 || (srcW <= maxEdge && srcH <= maxEdge) {
+		return src
+	}
+
+	var dstW, dstH int
+	if srcW >= srcH {
+		dstW = maxEdge
+		dstH = int(int64(srcH) * int64(maxEdge) / int64(srcW))
+	} else {
+		dstH = maxEdge
+		dstW = int(int64(srcW) * int64(maxEdge) / int64(srcH))
+	}
+	if dstW < 1 {
+		dstW = 1
+	}
+	if dstH < 1 {
+		dstH = 1
+	}
+
+	// Normalize source into RGBA once for fast, color-model-agnostic bilinear downscaling.
+	srcRGBA := image.NewRGBA(image.Rect(0, 0, srcW, srcH))
+	draw.Draw(srcRGBA, srcRGBA.Bounds(), src, bounds.Min, draw.Src)
+
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	scaleX := float64(srcW) / float64(dstW)
+	scaleY := float64(srcH) / float64(dstH)
+
+	for y := 0; y < dstH; y++ {
+		sy := (float64(y)+0.5)*scaleY - 0.5
+		if sy < 0 {
+			sy = 0
+		}
+		y0 := int(sy)
+		y1 := y0 + 1
+		if y0 >= srcH-1 {
+			y0 = srcH - 1
+			y1 = srcH - 1
+		}
+		wy := sy - float64(y0)
+		wy0 := 1.0 - wy
+
+		row0 := y0 * srcRGBA.Stride
+		row1 := y1 * srcRGBA.Stride
+		dstRow := y * dst.Stride
+
+		for x := 0; x < dstW; x++ {
+			sx := (float64(x)+0.5)*scaleX - 0.5
+			if sx < 0 {
+				sx = 0
+			}
+			x0 := int(sx)
+			x1 := x0 + 1
+			if x0 >= srcW-1 {
+				x0 = srcW - 1
+				x1 = srcW - 1
+			}
+			wx := sx - float64(x0)
+			wx0 := 1.0 - wx
+
+			w00 := wx0 * wy0
+			w10 := wx * wy0
+			w01 := wx0 * wy
+			w11 := wx * wy
+
+			i00 := row0 + x0*4
+			i10 := row0 + x1*4
+			i01 := row1 + x0*4
+			i11 := row1 + x1*4
+			di := dstRow + x*4
+
+			for c := 0; c < 4; c++ {
+				v := float64(srcRGBA.Pix[i00+c])*w00 +
+					float64(srcRGBA.Pix[i10+c])*w10 +
+					float64(srcRGBA.Pix[i01+c])*w01 +
+					float64(srcRGBA.Pix[i11+c])*w11 + 0.5
+				if v < 0 {
+					v = 0
+				} else if v > 255 {
+					v = 255
+				}
+				dst.Pix[di+c] = uint8(v)
+			}
+		}
+	}
+	return dst
+}
+
+// compressImageForVisionOCR downscales and JPEG-reencodes oversized (>~4.5 MiB) scan images
+// so their base64 data URL fits safely within ai.MaxChatImageDataURLBytes (6 MiB).
+func compressImageForVisionOCR(raw []byte) ([]byte, bool) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || (format != "jpeg" && format != "png") {
+		return nil, false
+	}
+	if !validatePaperScanImageDimensions(cfg.Width, cfg.Height) {
+		return nil, false
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil || img == nil {
+		return nil, false
+	}
+
+	steps := []struct {
+		maxEdge int
+		quality int
+	}{
+		{maxEdge: 2400, quality: 85},
+		{maxEdge: 2400, quality: 75},
+		{maxEdge: 1600, quality: 75},
+		{maxEdge: 1600, quality: 65},
+		{maxEdge: 1280, quality: 60},
+	}
+
+	var (
+		resized      image.Image
+		lastMaxEdge  int
+		encodeBuffer bytes.Buffer
+	)
+	for _, step := range steps {
+		if resized == nil || step.maxEdge != lastMaxEdge {
+			resized = resizeImageProportional(img, step.maxEdge)
+			lastMaxEdge = step.maxEdge
+		}
+		encodeBuffer.Reset()
+		if err := jpeg.Encode(&encodeBuffer, resized, &jpeg.Options{Quality: step.quality}); err != nil {
+			return nil, false
+		}
+		candidate := encodeBuffer.Bytes()
+		if len(candidate) > 0 && encodedImageDataURLLen("image/jpeg", len(candidate)) <= ai.MaxChatImageDataURLBytes {
+			out := make([]byte, len(candidate))
+			copy(out, candidate)
+			return out, true
+		}
+	}
+	return nil, false
+}
+
+func encodeSanitizedImageDataURL(raw []byte, contentType string) (string, bool) {
+	cleaned, cleanMIME, err := ai.SanitizeImageBytes(raw, contentType)
+	if err != nil || len(cleaned) == 0 {
+		return "", false
+	}
+	totalLen := encodedImageDataURLLen(cleanMIME, len(cleaned))
+	if totalLen > ai.MaxChatImageDataURLBytes {
+		compressed, ok := compressImageForVisionOCR(cleaned)
+		if !ok {
+			return "", false
+		}
+		cleaned, cleanMIME, err = ai.SanitizeImageBytes(compressed, "image/jpeg")
+		if err != nil || len(cleaned) == 0 {
+			return "", false
+		}
+		totalLen = encodedImageDataURLLen(cleanMIME, len(cleaned))
+		if totalLen > ai.MaxChatImageDataURLBytes {
+			return "", false
+		}
+	}
+	buf := make([]byte, totalLen)
+	n := copy(buf, "data:")
+	n += copy(buf[n:], cleanMIME)
+	n += copy(buf[n:], ";base64,")
+	base64.StdEncoding.Encode(buf[n:], cleaned)
+	return string(buf), true
+}
+
+func (s *PaperScanService) extractHeaderWithVisionOCR(ctx context.Context, fileKey, contentType string) (rawText, studentNo, studentName string, ok bool) {
+	if s.store == nil || s.aiRegistry == nil {
+		return "", "", "", false
+	}
+	obj, err := storage.ReadBoundedValidated(ctx, s.store, fileKey, maxPaperScanHeaderImageBytes, paperScanHeaderAllowedMIMEs)
+	if err != nil || obj == nil || len(obj.Body) == 0 {
+		return "", "", "", false
+	}
+	ct := strings.TrimSpace(contentType)
+	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		ct = obj.ContentType
+	}
+	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		return "", "", "", false
+	}
+	sanitized, valid := encodeSanitizedImageDataURL(obj.Body, ct)
+	if !valid {
+		return "", "", "", false
+	}
+	resp, err := s.aiRegistry.Chat(ctx, ai.ChatRequest{
+		Role:          "teacher",
+		Locale:        "zh-CN",
+		MaxTokens:     paperScanVisionMaxTokens,
+		Temperature:   new(0.0),
+		AllowFallback: new(false),
+		Messages: []ai.Message{
+			{
+				Role:    "system",
+				Content: `你是中小学纸质作业卷头识别助手。请从图片顶部提取学生学号与姓名，严格输出 JSON：{"studentNo":"","studentName":"","headerText":""}。若看不清请留空，禁止编造。`,
+			},
+			{
+				Role:         "user",
+				Content:      "请识别这张纸质答卷上的学号与姓名。",
+				ImageDataURL: sanitized,
+			},
+		},
+	})
+	if err != nil || resp.UsedFallback || resp.Provider == ai.ProviderMock {
+		return "", "", "", false
+	}
+	var parsed struct {
+		StudentNo   string `json:"studentNo"`
+		StudentName string `json:"studentName"`
+		HeaderText  string `json:"headerText"`
+	}
+	reply := strings.TrimSpace(resp.Reply)
+	if idx := strings.Index(reply, "{"); idx >= 0 {
+		if end := strings.LastIndex(reply, "}"); end > idx {
+			_ = json.Unmarshal([]byte(reply[idx:end+1]), &parsed)
+		}
+	}
+	raw := strings.TrimSpace(parsed.HeaderText)
+	if raw == "" {
+		raw = reply
+	}
+	return raw, strings.TrimSpace(parsed.StudentNo), strings.TrimSpace(parsed.StudentName), true
+}
+
+type PaperScanMatchResult struct {
+	DetectedStudentNo   string
+	DetectedStudentName string
+	MatchedStudentID    *string
+	MatchStatus         string
+	Confidence          float64
+	Candidates          []repository.PaperScanCandidate
+}
+
+var (
+	reStudentNoLabel   = regexp.MustCompile(`(?i)(?:学号|编号|no\.?|id)\s*[:：#]?\s*([A-Za-z0-9_-]{3,24})`)
+	reStudentNameLabel = regexp.MustCompile(`(?:姓名|学生|name)\s*[:：]?\s*([\p{Han}]{2,6}|[A-Za-z][A-Za-z\s]{1,24})`)
+	reGenericDigits    = regexp.MustCompile(`\b[A-Za-z0-9_-]{4,20}\b`)
+)
+
+// MatchStudentFromOCRText deterministically matches OCR text & filename against class roster.
+func MatchStudentFromOCRText(
+	ocrText string,
+	filename string,
+	detectedNo string,
+	detectedName string,
+	roster []repository.ClassStudentSummary,
+) PaperScanMatchResult {
+	combined := strings.TrimSpace(ocrText + " " + filename)
+	combinedLower := strings.ToLower(combined)
+
+	if detectedNo == "" {
+		if m := reStudentNoLabel.FindStringSubmatch(combined); len(m) >= 2 {
+			detectedNo = strings.TrimSpace(m[1])
+		}
+	}
+	if detectedName == "" {
+		if m := reStudentNameLabel.FindStringSubmatch(combined); len(m) >= 2 {
+			detectedName = strings.TrimSpace(m[1])
+		}
+	}
+
+	candidates := make([]repository.PaperScanCandidate, 0, 5)
+	seen := make(map[string]struct{})
+
+	addCandidate := func(st repository.ClassStudentSummary, conf float64, reason string) {
+		if _, exists := seen[st.StudentID]; exists {
+			return
+		}
+		seen[st.StudentID] = struct{}{}
+		candidates = append(candidates, repository.PaperScanCandidate{
+			StudentID:   st.StudentID,
+			StudentNo:   st.StudentNo,
+			DisplayName: st.DisplayName,
+			Confidence:  conf,
+			MatchReason: reason,
+		})
+	}
+
+	// 1. Exact student_no match (from detectedNo or anywhere in combined text)
+	for _, st := range roster {
+		sno := strings.TrimSpace(st.StudentNo)
+		if sno == "" {
+			continue
+		}
+		if detectedNo != "" && strings.EqualFold(sno, detectedNo) {
+			addCandidate(st, 0.99, "学号精确匹配")
+			continue
+		}
+		if len(sno) >= 3 && strings.Contains(combinedLower, strings.ToLower(sno)) {
+			if detectedNo == "" {
+				detectedNo = sno
+			}
+			addCandidate(st, 0.97, "卷面学号精确匹配")
+		}
+	}
+
+	// 2. Exact display_name / display_name_en match
+	for _, st := range roster {
+		nameZh := strings.TrimSpace(st.DisplayName)
+		nameEn := strings.TrimSpace(st.DisplayNameEn)
+		if nameZh != "" && (detectedName == nameZh || strings.Contains(combined, nameZh)) {
+			if detectedName == "" {
+				detectedName = nameZh
+			}
+			addCandidate(st, 0.94, "姓名精确匹配")
+			continue
+		}
+		if len(nameEn) >= 3 && (strings.EqualFold(detectedName, nameEn) || strings.Contains(combinedLower, strings.ToLower(nameEn))) {
+			if detectedName == "" {
+				detectedName = nameEn
+			}
+			addCandidate(st, 0.92, "英文姓名精确匹配")
+		}
+	}
+
+	// 3. Fuzzy / partial match (2+ character surname+given name overlap or suffix match on student_no)
+	if len(candidates) == 0 {
+		tokens := reGenericDigits.FindAllString(combinedLower, -1)
+		for _, st := range roster {
+			sno := strings.ToLower(strings.TrimSpace(st.StudentNo))
+			if len(sno) >= 4 {
+				suffix := sno[len(sno)-4:]
+				for _, tok := range tokens {
+					if strings.HasSuffix(tok, suffix) || strings.HasSuffix(sno, tok) && len(tok) >= 4 {
+						addCandidate(st, 0.68, "学号后四位近似匹配")
+						break
+					}
+				}
+			}
+			nameRunes := []rune(strings.TrimSpace(st.DisplayName))
+			if len(nameRunes) >= 2 && detectedName != "" {
+				detRunes := []rune(detectedName)
+				overlap := 0
+				for _, r := range nameRunes {
+					for _, dr := range detRunes {
+						if r == dr {
+							overlap++
+							break
+						}
+					}
+				}
+				if overlap >= 2 || (len(nameRunes) == 2 && overlap == 1 && len(detRunes) == 2) {
+					addCandidate(st, 0.64, "姓名模糊匹配")
+				}
+			}
+		}
+	}
+
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].Confidence > candidates[j].Confidence
+	})
+	if len(candidates) > 5 {
+		candidates = candidates[:5]
+	}
+
+	res := PaperScanMatchResult{
+		DetectedStudentNo:   detectedNo,
+		DetectedStudentName: detectedName,
+		MatchStatus:         "unmatched",
+		Confidence:          0,
+		Candidates:          candidates,
+	}
+
+	if len(candidates) > 0 {
+		top := candidates[0]
+		sid := top.StudentID
+		res.MatchedStudentID = &sid
+		res.Confidence = top.Confidence
+		// If there is an ambiguous tie at top confidence, downgrade to low_confidence for human confirmation.
+		if top.Confidence >= 0.90 && (len(candidates) == 1 || candidates[1].Confidence < top.Confidence-0.05) {
+			res.MatchStatus = "auto_matched"
+		} else {
+			res.MatchStatus = "low_confidence"
+		}
+	}
+	return res
+}
+
+func intToStr(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}

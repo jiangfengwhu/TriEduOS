@@ -1,0 +1,751 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ShieldCheck, UserPlus, Users } from "lucide-react";
+import type {
+  HomeSchoolContactTeacher,
+  LeaveRequest,
+  LinkedChildSummary,
+  ParentChildHubResponse,
+  WorkspaceDashboardResponse,
+} from "@shared/types";
+import {
+  fetchParentChildHub,
+  fetchParentLeaveRequests,
+  fetchParentThreads,
+  fetchParentUnreadSummary,
+  listParentWeeklyReports,
+  type ParentWeeklyReportWithChecklist,
+} from "@/api";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Stamp } from "@/components/ui/stamp";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import { ParentOverviewView } from "@/features/parent/ParentOverviewView";
+import {
+  handleParentAgentCardAction,
+  LinkChildDialog,
+  normalizeParentTab,
+  PARENT_COLD_START_QUICK_PROMPTS,
+  ParentUnlinkedGuide,
+  relationshipLabel,
+  shouldRefreshOnParentActionUpdate,
+  type ParentTabId,
+} from "@/features/parent/shared";
+import { scopeParentHubForChild } from "@/lib/parent-hub";
+
+const ParentMessagesView = lazy(() =>
+  import("@/features/parent/ParentMessagesView").then((m) => ({ default: m.ParentMessagesView })),
+);
+const ParentTimetableNoticesView = lazy(() =>
+  import("@/features/parent/ParentTimetableNoticesView").then((m) => ({
+    default: m.ParentTimetableNoticesView,
+  })),
+);
+const ParentWeeklyReportView = lazy(() =>
+  import("@/features/parent/ParentWeeklyReportView").then((m) => ({
+    default: m.ParentWeeklyReportView,
+  })),
+);
+
+function ParentViewFallback() {
+  return (
+    <Paper stock="paper" seed="parent-tab-loading" className="w-full space-y-4 p-6">
+      <Skeleton className="h-6 w-40" />
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-2/3" />
+    </Paper>
+  );
+}
+
+export type ParentDataSlice = "hub" | "reports" | "leaveRequests" | "threads" | "unreadSummary";
+
+interface SliceLoadingState {
+  hub: boolean;
+  reports: boolean;
+  leaveRequests: boolean;
+  threads: boolean;
+}
+
+const INITIAL_SLICE_LOADING: SliceLoadingState = {
+  hub: false,
+  reports: false,
+  leaveRequests: false,
+  threads: false,
+};
+
+export function getRequiredSlicesForParentTab(tab: ParentTabId): readonly ParentDataSlice[] {
+  switch (tab) {
+    case "weekly-report":
+      return ["reports"];
+    case "timetable":
+      return ["hub", "leaveRequests"];
+    case "messages":
+      return ["threads", "unreadSummary"];
+    case "overview":
+    default:
+      return ["hub", "unreadSummary"];
+  }
+}
+
+export interface ParentWorkbenchProps {
+  workspace: WorkspaceDashboardResponse | null;
+  activeTab: string;
+  onSelectTab: (tab: string) => void;
+  onRefreshWorkspace?: () => void;
+  focusedChildStudentId?: { studentId: string; nonce: number } | null;
+}
+
+export function ParentWorkbench({
+  workspace,
+  activeTab,
+  onSelectTab,
+  onRefreshWorkspace,
+  focusedChildStudentId,
+}: ParentWorkbenchProps) {
+  const childrenList = useMemo<LinkedChildSummary[]>(() => {
+    if (workspace?.linkedChildren && workspace.linkedChildren.length > 0) {
+      return workspace.linkedChildren;
+    }
+    if (workspace?.childSummary) {
+      return [
+        {
+          studentId: workspace.childSummary.studentId,
+          displayName: workspace.childSummary.displayName,
+          displayNameEn: workspace.childSummary.displayNameEn,
+          relationship: "guardian",
+          className: workspace.childSummary.className,
+          classNameEn: workspace.childSummary.classNameEn,
+          attendanceRate: workspace.childSummary.attendanceRate,
+          completedAssignments: workspace.childSummary.completedAssignments,
+          totalAssignments: workspace.childSummary.totalAssignments,
+          averageScore: workspace.childSummary.averageScore,
+        },
+      ];
+    }
+    return [];
+  }, [workspace?.childSummary, workspace?.linkedChildren]);
+
+  const [selectedChildId, setSelectedChildId] = useState<string>(
+    childrenList[0]?.studentId ?? "",
+  );
+  const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const [unreadByChild, setUnreadByChild] = useState<Record<string, number>>({});
+  const [dataStudentId, setDataStudentId] = useState<string>("");
+  const [loadingSlices, setLoadingSlices] = useState<SliceLoadingState>(INITIAL_SLICE_LOADING);
+  const [hub, setHub] = useState<ParentChildHubResponse | null>(null);
+  const [reports, setReports] = useState<ParentWeeklyReportWithChecklist[]>([]);
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [teachers, setTeachers] = useState<HomeSchoolContactTeacher[]>([]);
+
+  const activeChild = useMemo<LinkedChildSummary | null>(() => {
+    if (childrenList.length === 0) return null;
+    return childrenList.find((c) => c.studentId === selectedChildId) ?? childrenList[0];
+  }, [childrenList, selectedChildId]);
+
+  const activeStudentId = activeChild?.studentId ?? "";
+  const requestSeqRef = useRef<number>(0);
+  const activeStudentIdRef = useRef<string>(activeStudentId);
+  const sliceSeqRef = useRef<Record<ParentDataSlice, number>>({
+    hub: 0,
+    reports: 0,
+    leaveRequests: 0,
+    threads: 0,
+    unreadSummary: 0,
+  });
+  const loadedSlicesRef = useRef<Set<ParentDataSlice>>(new Set());
+  const inFlightSlicesRef = useRef<Set<ParentDataSlice>>(new Set());
+
+  const isCurrentChildData = Boolean(activeStudentId) && dataStudentId === activeStudentId;
+  const scopedHub = isCurrentChildData ? scopeParentHubForChild(hub, activeStudentId) : null;
+  const scopedReports = isCurrentChildData ? reports : [];
+  const scopedLeaveRequests = isCurrentChildData ? leaveRequests : [];
+  const scopedTeachers = isCurrentChildData ? teachers : [];
+
+  const { tab: safeTab, degradedFromTextbooks } = useMemo(
+    () => normalizeParentTab(activeTab),
+    [activeTab],
+  );
+
+  // 家长端 textbooks 深链自动降级回伴学总览的安全守卫
+  useEffect(() => {
+    if (degradedFromTextbooks) {
+      onSelectTab("overview");
+    }
+  }, [degradedFromTextbooks, onSelectTab]);
+
+  const isStaleChildRequest = useCallback(
+    (seq: number, studentId: string): boolean =>
+      seq !== requestSeqRef.current || studentId !== activeStudentIdRef.current,
+    [],
+  );
+
+  const loadHub = useCallback(
+    async (studentId: string, options?: { background?: boolean }) => {
+      if (!studentId) return;
+      const background = options?.background ?? false;
+      const seq = requestSeqRef.current;
+      const sliceSeq = ++sliceSeqRef.current.hub;
+      inFlightSlicesRef.current.add("hub");
+
+      if (!background) {
+        setLoadingSlices((prev) => (prev.hub ? prev : { ...prev, hub: true }));
+      }
+
+      try {
+        const hubValue = await fetchParentChildHub(studentId);
+        // 严格丢弃已过期或已切换子女的晚到异步响应，杜绝跨子女状态覆盖
+        if (isStaleChildRequest(seq, studentId) || sliceSeq !== sliceSeqRef.current.hub) {
+          return;
+        }
+        setDataStudentId(studentId);
+        setHub(scopeParentHubForChild(hubValue, studentId));
+        loadedSlicesRef.current.add("hub");
+      } catch {
+        if (
+          !background &&
+          !isStaleChildRequest(seq, studentId) &&
+          sliceSeq === sliceSeqRef.current.hub
+        ) {
+          setHub(null);
+        }
+      } finally {
+        if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.hub) {
+          inFlightSlicesRef.current.delete("hub");
+          setLoadingSlices((prev) => (prev.hub ? { ...prev, hub: false } : prev));
+        }
+      }
+    },
+    [isStaleChildRequest],
+  );
+
+  const loadReports = useCallback(
+    async (studentId: string, options?: { background?: boolean }) => {
+      if (!studentId) return;
+      const background = options?.background ?? false;
+      const seq = requestSeqRef.current;
+      const sliceSeq = ++sliceSeqRef.current.reports;
+      inFlightSlicesRef.current.add("reports");
+
+      if (!background) {
+        setLoadingSlices((prev) => (prev.reports ? prev : { ...prev, reports: true }));
+      }
+
+      try {
+        const res = await listParentWeeklyReports(studentId);
+        if (isStaleChildRequest(seq, studentId) || sliceSeq !== sliceSeqRef.current.reports) {
+          return;
+        }
+        setDataStudentId(studentId);
+        setReports(res.reports ?? []);
+        loadedSlicesRef.current.add("reports");
+      } catch {
+        if (
+          !background &&
+          !isStaleChildRequest(seq, studentId) &&
+          sliceSeq === sliceSeqRef.current.reports
+        ) {
+          setReports([]);
+        }
+      } finally {
+        if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.reports) {
+          inFlightSlicesRef.current.delete("reports");
+          setLoadingSlices((prev) => (prev.reports ? { ...prev, reports: false } : prev));
+        }
+      }
+    },
+    [isStaleChildRequest],
+  );
+
+  const loadLeaveRequests = useCallback(
+    async (studentId: string, options?: { background?: boolean }) => {
+      if (!studentId) return;
+      const background = options?.background ?? false;
+      const seq = requestSeqRef.current;
+      const sliceSeq = ++sliceSeqRef.current.leaveRequests;
+      inFlightSlicesRef.current.add("leaveRequests");
+
+      if (!background) {
+        setLoadingSlices((prev) => (prev.leaveRequests ? prev : { ...prev, leaveRequests: true }));
+      }
+
+      try {
+        const res = await fetchParentLeaveRequests(studentId);
+        if (isStaleChildRequest(seq, studentId) || sliceSeq !== sliceSeqRef.current.leaveRequests) {
+          return;
+        }
+        setDataStudentId(studentId);
+        setLeaveRequests(res.leaveRequests ?? []);
+        loadedSlicesRef.current.add("leaveRequests");
+      } catch {
+        if (
+          !background &&
+          !isStaleChildRequest(seq, studentId) &&
+          sliceSeq === sliceSeqRef.current.leaveRequests
+        ) {
+          setLeaveRequests([]);
+        }
+      } finally {
+        if (
+          !isStaleChildRequest(seq, studentId) &&
+          sliceSeq === sliceSeqRef.current.leaveRequests
+        ) {
+          inFlightSlicesRef.current.delete("leaveRequests");
+          setLoadingSlices((prev) =>
+            prev.leaveRequests ? { ...prev, leaveRequests: false } : prev,
+          );
+        }
+      }
+    },
+    [isStaleChildRequest],
+  );
+
+  const loadThreads = useCallback(
+    async (studentId: string, options?: { background?: boolean }) => {
+      if (!studentId) return;
+      const background = options?.background ?? false;
+      const seq = requestSeqRef.current;
+      const sliceSeq = ++sliceSeqRef.current.threads;
+      inFlightSlicesRef.current.add("threads");
+
+      if (!background) {
+        setLoadingSlices((prev) => (prev.threads ? prev : { ...prev, threads: true }));
+      }
+
+      try {
+        const res = await fetchParentThreads(studentId);
+        if (isStaleChildRequest(seq, studentId) || sliceSeq !== sliceSeqRef.current.threads) {
+          return;
+        }
+        setDataStudentId(studentId);
+        setTeachers(res.teachers ?? []);
+        loadedSlicesRef.current.add("threads");
+      } catch {
+        if (
+          !background &&
+          !isStaleChildRequest(seq, studentId) &&
+          sliceSeq === sliceSeqRef.current.threads
+        ) {
+          setTeachers([]);
+        }
+      } finally {
+        if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.threads) {
+          inFlightSlicesRef.current.delete("threads");
+          setLoadingSlices((prev) => (prev.threads ? { ...prev, threads: false } : prev));
+        }
+      }
+    },
+    [isStaleChildRequest],
+  );
+
+  const loadUnreadSummary = useCallback(async () => {
+    const seq = requestSeqRef.current;
+    const sliceSeq = ++sliceSeqRef.current.unreadSummary;
+    inFlightSlicesRef.current.add("unreadSummary");
+
+    try {
+      const res = await fetchParentUnreadSummary();
+      if (seq !== requestSeqRef.current || sliceSeq !== sliceSeqRef.current.unreadSummary) {
+        return;
+      }
+      setUnreadByChild(res.unreadByChild ?? {});
+      loadedSlicesRef.current.add("unreadSummary");
+    } catch {
+      // keep existing unread badges on transient failure
+    } finally {
+      if (seq === requestSeqRef.current && sliceSeq === sliceSeqRef.current.unreadSummary) {
+        inFlightSlicesRef.current.delete("unreadSummary");
+      }
+    }
+  }, []);
+
+  const ensureTabSlicesLoaded = useCallback(
+    (
+      studentId: string,
+      tab: ParentTabId,
+      options?: { force?: boolean; background?: boolean },
+    ) => {
+      if (!studentId) return;
+      const force = options?.force ?? false;
+      const background = options?.background ?? false;
+      const requiredSlices = getRequiredSlicesForParentTab(tab);
+
+      for (const slice of requiredSlices) {
+        if (!force && (loadedSlicesRef.current.has(slice) || inFlightSlicesRef.current.has(slice))) {
+          continue;
+        }
+        if (slice === "hub") {
+          void loadHub(studentId, { background });
+        } else if (slice === "reports") {
+          void loadReports(studentId, { background });
+        } else if (slice === "leaveRequests") {
+          void loadLeaveRequests(studentId, { background });
+        } else if (slice === "threads") {
+          void loadThreads(studentId, { background });
+        } else if (slice === "unreadSummary") {
+          void loadUnreadSummary();
+        }
+      }
+    },
+    [loadHub, loadLeaveRequests, loadReports, loadThreads, loadUnreadSummary],
+  );
+
+  // 切换或清空子女时，递增会话序号并清空切片缓存与旧子女状态
+  useEffect(() => {
+    const inFlightSlices = inFlightSlicesRef.current;
+    activeStudentIdRef.current = activeStudentId;
+    requestSeqRef.current += 1;
+    loadedSlicesRef.current.clear();
+    inFlightSlices.clear();
+
+    if (!activeStudentId) {
+      setDataStudentId("");
+      setHub(null);
+      setReports([]);
+      setLeaveRequests([]);
+      setTeachers([]);
+      setLoadingSlices(INITIAL_SLICE_LOADING);
+      return;
+    }
+
+    setDataStudentId(activeStudentId);
+    setHub(null);
+    setReports([]);
+    setLeaveRequests([]);
+    setTeachers([]);
+    setLoadingSlices(INITIAL_SLICE_LOADING);
+
+    return () => {
+      requestSeqRef.current += 1;
+      inFlightSlices.clear();
+    };
+  }, [activeStudentId]);
+
+  // 仅按当前激活页签按需加载缺失切片
+  useEffect(() => {
+    if (!activeStudentId) return;
+    ensureTabSlicesLoaded(activeStudentId, safeTab);
+  }, [activeStudentId, ensureTabSlicesLoaded, safeTab]);
+
+  const handleSelectChild = useCallback((nextStudentId: string) => {
+    setSelectedChildId(nextStudentId);
+    if (nextStudentId && nextStudentId !== activeStudentIdRef.current) {
+      requestSeqRef.current += 1;
+      activeStudentIdRef.current = nextStudentId;
+      loadedSlicesRef.current.clear();
+      inFlightSlicesRef.current.clear();
+      setDataStudentId(nextStudentId);
+      setHub(null);
+      setReports([]);
+      setLeaveRequests([]);
+      setTeachers([]);
+      setLoadingSlices(INITIAL_SLICE_LOADING);
+    }
+  }, []);
+
+  // 来自顶栏通知收件箱或 Cmd+K 全局搜索的子女上下文深链同步
+  useEffect(() => {
+    const targetId = focusedChildStudentId?.studentId?.trim();
+    if (!targetId) return;
+    if (childrenList.some((c) => c.studentId === targetId)) {
+      handleSelectChild(targetId);
+    }
+  }, [childrenList, focusedChildStudentId, handleSelectChild]);
+
+  const handleReportsChanged = useCallback(
+    (nextReports: ParentWeeklyReportWithChecklist[]) => {
+      if (activeStudentId && activeStudentIdRef.current === activeStudentId) {
+        setReports(nextReports);
+      }
+    },
+    [activeStudentId],
+  );
+
+  const handleLeaveRequestsChanged = useCallback(
+    (nextLeaveRequests: LeaveRequest[]) => {
+      if (activeStudentId && activeStudentIdRef.current === activeStudentId) {
+        setLeaveRequests(nextLeaveRequests);
+      }
+    },
+    [activeStudentId],
+  );
+
+  const handleRefreshHub = useCallback(() => {
+    if (!activeStudentId) return;
+    void loadHub(activeStudentId, { background: true });
+  }, [activeStudentId, loadHub]);
+
+  const handleRefreshThreads = useCallback(() => {
+    if (!activeStudentId) return;
+    void loadThreads(activeStudentId, { background: true });
+    void loadUnreadSummary();
+  }, [activeStudentId, loadThreads, loadUnreadSummary]);
+
+  const handleRefreshAll = useCallback(() => {
+    if (activeStudentId) {
+      loadedSlicesRef.current.clear();
+      ensureTabSlicesLoaded(activeStudentId, safeTab, { force: true, background: true });
+    }
+    onRefreshWorkspace?.();
+  }, [activeStudentId, ensureTabSlicesLoaded, onRefreshWorkspace, safeTab]);
+
+  const isActiveTabLoading = useMemo(() => {
+    if (safeTab === "weekly-report") {
+      return loadingSlices.reports;
+    }
+    if (safeTab === "timetable") {
+      return (loadingSlices.hub && !scopedHub) || loadingSlices.leaveRequests;
+    }
+    if (safeTab === "messages") {
+      return loadingSlices.threads;
+    }
+    return loadingSlices.hub && !scopedHub;
+  }, [
+    loadingSlices.hub,
+    loadingSlices.leaveRequests,
+    loadingSlices.reports,
+    loadingSlices.threads,
+    safeTab,
+    scopedHub,
+  ]);
+
+  const handleNavigateTab = useCallback(
+    (nextTab: ParentTabId) => {
+      onSelectTab(nextTab);
+    },
+    [onSelectTab],
+  );
+
+  const parentAssistantContext = useMemo(
+    () => ({
+      studentId: activeChild?.studentId ?? null,
+      studentName: activeChild?.displayName ?? null,
+      classNameLabel: activeChild?.className || undefined,
+      entities: activeChild
+        ? [
+            {
+              type: "student" as const,
+              id: activeChild.studentId,
+              label: activeChild.displayName,
+              sublabel: activeChild.className || relationshipLabel(activeChild.relationship),
+            },
+          ]
+        : [],
+      contextSummary: activeChild
+        ? `当前伴学子女：${activeChild.displayName}（${activeChild.className || relationshipLabel(activeChild.relationship)}）`
+        : `${workspace?.school.name ?? "三元示范学校"} · ${workspace?.currentUser.displayName ?? "家长"}（尚未关联孩子账号，可先咨询亲子绑定方式或温暖伴学指南）`,
+      quickPrompts: !activeChild ? [...PARENT_COLD_START_QUICK_PROMPTS] : undefined,
+      onCardAction: (
+        card: Parameters<typeof handleParentAgentCardAction>[0],
+        action: Parameters<typeof handleParentAgentCardAction>[1],
+      ) => handleParentAgentCardAction(card, action, handleNavigateTab),
+      onActionUpdated: (action: Parameters<typeof shouldRefreshOnParentActionUpdate>[0]) => {
+        if (shouldRefreshOnParentActionUpdate(action)) {
+          handleRefreshAll();
+        }
+      },
+    }),
+    [
+      activeChild,
+      handleNavigateTab,
+      handleRefreshAll,
+      workspace?.currentUser.displayName,
+      workspace?.school.name,
+    ],
+  );
+  useRegisterAssistantContext(parentAssistantContext, "workbench");
+
+  return (
+    <div
+      className="flex w-full flex-col gap-6"
+      data-testid="parent-workbench"
+      data-active-tab={safeTab}
+      data-parent-workbench="looseleaf-m4"
+    >
+      {/* textbooks 深链安全降级提示 */}
+      {degradedFromTextbooks ? (
+        <Alert data-parent-textbooks-guard="degraded-to-overview">
+          <ShieldCheck className="size-4" />
+          <AlertTitle>已安全返回伴学手账总览</AlertTitle>
+          <AlertDescription>
+            电子教材阅读台默认归属学生与教师学习空间；为保持家长伴学视角简洁低焦虑，已自动为您切回伴学总览。
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {/* 未关联孩子时的温暖手账引导页（内置嵌入式上下文 AI 伴学向导） */}
+      {!activeChild ? (
+        <ParentUnlinkedGuide
+          parentName={workspace?.currentUser.displayName ?? "家长"}
+          schoolName={workspace?.school.name ?? "三元示范学校"}
+          activeTab={safeTab}
+          userId={workspace?.currentUser?.id ?? null}
+          onNavigateTab={handleNavigateTab}
+          onRefreshWorkspace={handleRefreshAll}
+          onOpenLinkDialog={() => setLinkDialogOpen(true)}
+        />
+      ) : (
+        <>
+          {/* 多子女伴学顶部切换器（>=2 名子女保留完整切换条；单子女瘦身为轻量单行信息条释放首屏空间） */}
+          {childrenList.length > 1 ? (
+            <Paper
+              stock="kraft"
+              seed="parent-child-switcher"
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 print:hidden"
+              data-testid="parent-child-switcher"
+              data-parent-child-switcher="true"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                  <Users className="size-4 text-green" />
+                  <span className="font-hand">伴学子女：</span>
+                </div>
+
+                <ScrollCueContainer direction="horizontal" className="max-w-full">
+                  <Tabs
+                    value={activeChild.studentId}
+                    onValueChange={handleSelectChild}
+                    className="w-max"
+                  >
+                    <TabsList>
+                      {childrenList.map((child) => {
+                        const unread = unreadByChild[child.studentId] ?? 0;
+                        return (
+                          <TabsTrigger
+                            key={child.studentId}
+                            value={child.studentId}
+                            className="gap-2"
+                          >
+                            <span className="font-hand font-bold">{child.displayName}</span>
+                            <span className="hidden text-xs text-ink-muted sm:inline">
+                              {child.className || relationshipLabel(child.relationship)}
+                            </span>
+                            {unread > 0 ? (
+                              <Stamp
+                                text={`${unread}`}
+                                shape="round"
+                                ink="red"
+                                w={22}
+                                h={22}
+                                tilt={0}
+                                seed={`child-unread-${child.studentId}`}
+                              />
+                            ) : null}
+                          </TabsTrigger>
+                        );
+                      })}
+                    </TabsList>
+                  </Tabs>
+                </ScrollCueContainer>
+              </div>
+
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="parent-link-child-button"
+                onClick={() => setLinkDialogOpen(true)}
+              >
+                <UserPlus className="size-4" />
+                <span>关联孩子</span>
+              </Button>
+            </Paper>
+          ) : (
+            <div
+              className="-mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line-soft/70 pb-2 text-xs text-ink-muted print:hidden"
+              data-testid="parent-single-child-bar"
+              data-parent-single-child-bar="true"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Users className="size-3.5 shrink-0 text-green" />
+                <span className="font-hand text-sm font-bold text-ink">
+                  {activeChild.displayName}
+                </span>
+                <span className="truncate text-ink-muted">
+                  {activeChild.className || relationshipLabel(activeChild.relationship)}
+                </span>
+                {(unreadByChild[activeChild.studentId] ?? 0) > 0 ? (
+                  <Stamp
+                    text={`${unreadByChild[activeChild.studentId]}`}
+                    shape="round"
+                    ink="red"
+                    w={20}
+                    h={20}
+                    tilt={0}
+                    seed={`child-unread-${activeChild.studentId}`}
+                  />
+                ) : null}
+              </div>
+
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs text-ink-muted hover:text-ink"
+                data-testid="parent-link-child-button"
+                onClick={() => setLinkDialogOpen(true)}
+              >
+                <UserPlus className="size-3.5" />
+                <span>关联孩子</span>
+              </Button>
+            </div>
+          )}
+
+          {/* 4 大核心子场景分发（按 activeChild.studentId 严格隔离实例生命周期） */}
+          <Suspense fallback={<ParentViewFallback />}>
+            {isActiveTabLoading ? (
+              <ParentViewFallback />
+            ) : (
+              <Reveal key={`${activeChild.studentId}-${safeTab}`} effect="soak" threshold={0.01}>
+                {safeTab === "weekly-report" ? (
+                  <ParentWeeklyReportView
+                    key={activeChild.studentId}
+                    activeChild={activeChild}
+                    reports={scopedReports}
+                    onReportsChanged={handleReportsChanged}
+                  />
+                ) : safeTab === "timetable" ? (
+                  <ParentTimetableNoticesView
+                    key={activeChild.studentId}
+                    activeChild={activeChild}
+                    hub={scopedHub}
+                    leaveRequests={scopedLeaveRequests}
+                    onLeaveRequestsChanged={handleLeaveRequestsChanged}
+                    onRefreshChildHub={handleRefreshHub}
+                  />
+                ) : safeTab === "messages" ? (
+                  <ParentMessagesView
+                    key={activeChild.studentId}
+                    activeChild={activeChild}
+                    currentUserId={workspace?.currentUser.id ?? ""}
+                    teachers={scopedTeachers}
+                    onRefreshThreads={handleRefreshThreads}
+                  />
+                ) : (
+                  <ParentOverviewView
+                    key={activeChild.studentId}
+                    workspace={workspace}
+                    activeChild={activeChild}
+                    hub={scopedHub}
+                    onNavigateTab={handleNavigateTab}
+                    onRefreshChildHub={handleRefreshHub}
+                  />
+                )}
+              </Reveal>
+            )}
+          </Suspense>
+        </>
+      )}
+
+      {/* 关联孩子邀请码弹窗 */}
+      <LinkChildDialog
+        open={linkDialogOpen}
+        onOpenChange={setLinkDialogOpen}
+        onLinked={handleRefreshAll}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,738 @@
+/*
+ * TriEduOS × Looseleaf Adaptation Layer
+ * - Preserves 100% of authentic kevintngo/looseleaf spacing, radii, shadows, and <svg data-ink> physics.
+ * - Appends clean Simplified Chinese fallback fonts after Kevin Sans without altering the hand-drawn rhythm.
+ * - Adds WCAG 2.1 AA (>= 4.5:1) warm charcoal paper dark mode tokens.
+ */
+
+@theme inline {
+  --font-hand: "Kevin Sans Hand", "Kevin Sans", "Kalam", "Bradley Hand", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", cursive, sans-serif;
+  --font-script: "Kevin Sans Script", "Kevin Sans", "Caveat", "Bradley Hand", "KaiTi", "STKaiti", "Songti SC", cursive, serif;
+  --font-type: "Kevin Sans Type", "Kevin Sans", "Special Elite", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", monospace, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, "PingFang SC", "Microsoft YaHei", monospace;
+  --font-sans: var(--font-hand);
+}
+
+/* Light warm-paper WCAG 2.1 AA (>= 4.5:1) subtle ink contrast refinement */
+:root,
+[data-theme="light"] {
+  --ll-ink-muted: #463f38;
+  --ll-pencil: #5b564f;
+  --ll-pencil-text: #4f4a43;
+  --ll-orange-text: #964420;
+  --primary-foreground: #1b1613;
+}
+
+/* Warm charcoal paper dark mode — WCAG 2.1 AA (>= 4.5:1) contrast verified */
+[data-theme="dark"],
+.dark,
+[data-theme="dark"] [data-ll-scope],
+.dark [data-ll-scope] {
+  color-scheme: dark;
+
+  --ll-desk: #171a19;
+  --ll-desk-deep: #111413;
+  --ll-paper: #22201d;
+  --ll-paper-shade: #2b2824;
+  --ll-slip: #262420;
+  --ll-card: #282521;
+  --ll-graph: #1f2420;
+  --ll-kraft: #383024;
+  --ll-check: #202822;
+  --ll-pad: #24211c;
+  --ll-photo: #2b2824;
+
+  --ll-rule-blue: #4c6482;
+  --ll-rule-red: #8e4c44;
+  --ll-pad-rule: #455264;
+  --ll-check-rule: #4b684b;
+
+  --ll-sticky-yellow: #463c1c;
+  --ll-sticky-green: #253827;
+  --ll-sticky-orange: #472e1e;
+  --ll-sticky-pink: #462528;
+  --ll-sticky-blue: #1e3248;
+
+  --ll-ink: #f3ede2;
+  --ll-ink-soft: #dfd7c9;
+  --ll-ink-muted: #c8bfb0;
+  --ll-ink-you: #8ec0ff;
+  --ll-pencil: #b3aa9c;
+  --ll-pencil-text: #bdb4a5;
+  --ll-pencil-mark: #70685e;
+  --ll-red: #f28273;
+  --ll-green: #7dd194;
+  --ll-marker: #f0885c;
+  --ll-orange-text: #f3a179;
+  --ll-hi: #806814;
+  --ll-hi-deep: #e6c656;
+  --ll-focus: #8ec0ff;
+  --ll-link-hover: #b2d4ff;
+  --ll-check-ink: #82d49a;
+  --ll-check-no: #f28273;
+
+  --ll-tape: rgb(110 104 92 / 0.42);
+  --ll-tape-edge: rgb(175 168 152 / 0.28);
+  --ll-wet-ink-from: #faf6ee;
+
+  --ll-shade: 0 0 0;
+  --ll-blend: screen;
+  --ll-paper-light: linear-gradient(135deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0) 45%, rgb(0 0 0 / 0.14));
+  --ll-sticky-sheen: linear-gradient(to bottom, rgb(255 250 230 / 0.06), transparent 35%, transparent 78%, rgb(0 0 0 / 0.18));
+
+  /* Re-bind shadcn/Looseleaf semantic tokens inside .dark */
+  --background: var(--ll-desk);
+  --foreground: var(--ll-ink);
+  --card: var(--ll-paper);
+  --card-foreground: var(--ll-ink);
+  --popover: var(--ll-slip);
+  --popover-foreground: var(--ll-ink);
+  --primary: var(--ll-marker);
+  --primary-foreground: #1b1714;
+  --secondary: color-mix(in srgb, var(--ll-hi) 42%, var(--ll-paper));
+  --secondary-foreground: var(--ll-ink);
+  --muted: var(--ll-paper-shade);
+  --muted-foreground: var(--ll-ink-muted);
+  --accent: color-mix(in srgb, var(--ll-hi) 58%, var(--ll-paper));
+  --accent-foreground: var(--ll-ink);
+  --destructive: var(--ll-red);
+  --destructive-foreground: #1b1714;
+  --border: var(--ll-pencil-mark);
+  --input: var(--ll-pencil-mark);
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-foreground: var(--ll-ink);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #1b1714;
+  --sidebar-accent: color-mix(in srgb, var(--ll-hi) 48%, var(--ll-pad));
+  --sidebar-accent-foreground: var(--ll-ink);
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+/* ==========================================================================
+ * Tri-Role Mineral Theme Tokens (Light Warm Paper + Dark Warm Charcoal)
+ * - Teacher: Deep Sea Blue / Slate Gray Teaching Cockpit (WCAG 2.1 AA >= 4.5:1)
+ * - Student: Fresh Jade / Mineral Emerald Focus Space (WCAG 2.1 AA >= 4.5:1)
+ * - Parent:  Warm Terracotta / Soft Amber Companion Journal (WCAG 2.1 AA >= 4.5:1)
+ * ========================================================================== */
+
+[data-role="teacher"]:not(html) {
+  --ll-desk: #a3b6c6;
+  --ll-desk-deep: #8ca2b5;
+  --ll-pad: #eff3f7;
+  --ll-pad-rule: #9fb3c8;
+  --ll-marker: #2b5486;
+  --ll-focus: #234775;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #f8f5ee;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #f8f5ee;
+  --sidebar-accent: #dce6f1;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+[data-role="student"]:not(html) {
+  --ll-desk: #9ec4b4;
+  --ll-desk-deep: #85ae9d;
+  --ll-pad: #eef5ef;
+  --ll-pad-rule: #9ac0a8;
+  --ll-marker: #286b47;
+  --ll-focus: #225e3e;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #f8f5ee;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #f8f5ee;
+  --sidebar-accent: #d9ecdf;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+[data-role="parent"]:not(html) {
+  --ll-desk: #cbb7a0;
+  --ll-desk-deep: #b69f86;
+  --ll-pad: #f9f1e4;
+  --ll-pad-rule: #d0b596;
+  --ll-marker: #a34c24;
+  --ll-focus: #8f401d;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #fbf8f1;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #fbf8f1;
+  --sidebar-accent: #f1e1ca;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+[data-theme="dark"] [data-role="teacher"],
+.dark [data-role="teacher"] {
+  --ll-desk: #141a21;
+  --ll-desk-deep: #0e1319;
+  --ll-pad: #1c222a;
+  --ll-pad-rule: #3a4a5e;
+  --ll-marker: #7db4f0;
+  --ll-focus: #8ec0ff;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #121820;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #121820;
+  --sidebar-accent: #253344;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+[data-theme="dark"] [data-role="student"],
+.dark [data-role="student"] {
+  --ll-desk: #141d19;
+  --ll-desk-deep: #0e1512;
+  --ll-pad: #1b2520;
+  --ll-pad-rule: #385244;
+  --ll-marker: #6fd095;
+  --ll-focus: #7dd194;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #101c15;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #101c15;
+  --sidebar-accent: #23382c;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+[data-theme="dark"] [data-role="parent"],
+.dark [data-role="parent"] {
+  --ll-desk: #1e1815;
+  --ll-desk-deep: #16110f;
+  --ll-pad: #27201b;
+  --ll-pad-rule: #574538;
+  --ll-marker: #ee9666;
+  --ll-focus: #f3a179;
+  --background: var(--ll-desk);
+  --primary: var(--ll-marker);
+  --primary-foreground: #1c1511;
+  --ring: var(--ll-focus);
+  --sidebar: var(--ll-pad);
+  --sidebar-primary: var(--ll-marker);
+  --sidebar-primary-foreground: #1c1511;
+  --sidebar-accent: #3a2d24;
+  --sidebar-border: var(--ll-pad-rule);
+  --sidebar-ring: var(--ll-focus);
+}
+
+/* Non-blocking paper-surface bottom fade cue for scrollable CommandList */
+.ll-command-scroll-fade {
+  background: linear-gradient(to bottom, transparent, var(--ll-paper));
+}
+
+/* Native mask-image edge fade cues for ScrollCueContainer (zero native scrollbars, preserves sticky & focus) */
+.ll-scroll-cue-viewport {
+  --ll-mask-left: 0px;
+  --ll-mask-right: 0px;
+  --ll-mask-top: 0px;
+  --ll-mask-bottom: 0px;
+}
+
+.ll-scroll-cue-viewport[data-can-scroll-left="true"] {
+  --ll-mask-left: var(--ll-scroll-fade, 24px);
+}
+
+.ll-scroll-cue-viewport[data-can-scroll-right="true"] {
+  --ll-mask-right: var(--ll-scroll-fade, 24px);
+}
+
+.ll-scroll-cue-viewport[data-can-scroll-top="true"] {
+  --ll-mask-top: var(--ll-scroll-fade, 24px);
+}
+
+.ll-scroll-cue-viewport[data-can-scroll-bottom="true"] {
+  --ll-mask-bottom: var(--ll-scroll-fade, 24px);
+}
+
+.ll-scroll-cue-viewport[data-has-x-mask="true"][data-has-y-mask="false"] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--ll-mask-left),
+    #000 calc(100% - var(--ll-mask-right)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 var(--ll-mask-left),
+    #000 calc(100% - var(--ll-mask-right)),
+    transparent 100%
+  );
+}
+
+.ll-scroll-cue-viewport[data-has-x-mask="false"][data-has-y-mask="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--ll-mask-top),
+    #000 calc(100% - var(--ll-mask-bottom)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--ll-mask-top),
+    #000 calc(100% - var(--ll-mask-bottom)),
+    transparent 100%
+  );
+}
+
+.ll-scroll-cue-viewport[data-has-x-mask="true"][data-has-y-mask="true"] {
+  -webkit-mask-image:
+    linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--ll-mask-left),
+      #000 calc(100% - var(--ll-mask-right)),
+      transparent 100%
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--ll-mask-top),
+      #000 calc(100% - var(--ll-mask-bottom)),
+      transparent 100%
+    );
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--ll-mask-left),
+      #000 calc(100% - var(--ll-mask-right)),
+      transparent 100%
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--ll-mask-top),
+      #000 calc(100% - var(--ll-mask-bottom)),
+      transparent 100%
+    );
+  mask-composite: intersect;
+}
+
+.ll-scroll-cue-hint {
+  transition: opacity 180ms ease-out;
+}
+
+[data-motion="reduced"] .ll-scroll-cue-hint {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ll-scroll-cue-hint {
+    transition: none;
+  }
+}
+
+/* Dedicated white paper surface exclusively for PDF textbook page rendering */
+.pdf-page-surface {
+  background-color: #ffffff;
+  color: #1c1917;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.14);
+}
+
+/* Dedicated print handout container: hidden on screen, revealed exclusively in @media print */
+.lesson-plan-print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm 16mm;
+  }
+
+  html,
+  body,
+  [data-theme="dark"],
+  .dark {
+    background: #ffffff !important;
+    color: #111111 !important;
+    color-scheme: light !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-hidden,
+  [data-testid="app-shell-sidebar"],
+  [data-testid="app-shell-header"],
+  [data-slot="sidebar"],
+  [data-slot="sidebar-gap"],
+  [data-slot="sidebar-rail"],
+  [data-sonner-toaster],
+  nav,
+  aside {
+    display: none !important;
+  }
+
+  [data-testid="app-shell-main"],
+  [data-slot="sidebar-inset"] {
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+  }
+
+  .lesson-plan-print-only {
+    display: block !important;
+    width: 100%;
+    color: #111111 !important;
+    background: #ffffff !important;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", serif;
+    font-size: 11pt;
+    line-height: 1.65;
+  }
+
+  .lesson-plan-print-header {
+    border-bottom: 2px solid #111111;
+    padding-bottom: 10pt;
+    margin-bottom: 14pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-plan-print-title {
+    margin: 0 0 6pt;
+    font-size: 18pt;
+    font-weight: 700;
+    line-height: 1.3;
+    color: #000000 !important;
+  }
+
+  .lesson-plan-print-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6pt 16pt;
+    font-size: 10pt;
+    color: #222222 !important;
+  }
+
+  .lesson-plan-print-section {
+    margin-top: 14pt;
+  }
+
+  .lesson-plan-print-section-title {
+    margin: 0 0 8pt;
+    padding-bottom: 3pt;
+    border-bottom: 1px solid #333333;
+    font-size: 13pt;
+    font-weight: 700;
+    color: #000000 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .lesson-plan-print-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220pt, 1fr));
+    gap: 10pt;
+  }
+
+  .lesson-plan-print-card,
+  .lesson-plan-print-flow-step,
+  .lesson-plan-print-tier,
+  .lesson-plan-print-exercise {
+    border: 1px solid #333333;
+    border-radius: 3pt;
+    padding: 8pt 10pt;
+    margin-bottom: 8pt;
+    background: #ffffff !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-plan-print-card-title {
+    margin: 0 0 5pt;
+    font-size: 11.5pt;
+    font-weight: 700;
+    color: #000000 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .lesson-plan-print-list {
+    margin: 0;
+    padding-left: 16pt;
+  }
+
+  .lesson-plan-print-list li {
+    margin-bottom: 3pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-plan-print-hint {
+    margin: 4pt 0 0;
+    font-size: 9.5pt;
+    color: #333333 !important;
+  }
+
+  .lesson-plan-print-footer {
+    margin-top: 16pt;
+    padding-top: 6pt;
+    border-top: 1px dashed #666666;
+    font-size: 9pt;
+    color: #444444 !important;
+    display: flex;
+    justify-content: space-between;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Rich-text prose typography for lossless Markdown print rendering */
+  .lesson-rich-prose {
+    color: #111111 !important;
+    font-size: 10.5pt;
+    line-height: 1.65;
+  }
+
+  .lesson-rich-prose h1,
+  .lesson-rich-prose h2,
+  .lesson-rich-prose h3 {
+    color: #000000 !important;
+    font-weight: 700;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .lesson-rich-prose h1 {
+    font-size: 15pt;
+    margin: 12pt 0 6pt;
+  }
+
+  .lesson-rich-prose h2 {
+    font-size: 12.5pt;
+    margin: 10pt 0 5pt;
+    padding-bottom: 2pt;
+    border-bottom: 1px solid #444444;
+  }
+
+  .lesson-rich-prose h3 {
+    font-size: 11pt;
+    margin: 8pt 0 4pt;
+  }
+
+  .lesson-rich-prose p {
+    margin: 0 0 6pt;
+    orphans: 3;
+    widows: 3;
+  }
+
+  .lesson-rich-prose ul,
+  .lesson-rich-prose ol {
+    margin: 4pt 0 8pt;
+    padding-left: 18pt;
+  }
+
+  .lesson-rich-prose li {
+    margin-bottom: 3pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-rich-prose li > p {
+    margin: 0;
+  }
+
+  .lesson-rich-prose ul[data-type="taskList"] {
+    list-style: none;
+    padding-left: 0;
+  }
+
+  .lesson-rich-prose ul[data-type="taskList"] li[data-type="taskItem"] {
+    position: relative;
+    padding-left: 16pt;
+    margin-bottom: 4pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-rich-prose ul[data-type="taskList"] li[data-type="taskItem"]::before {
+    content: "☐";
+    position: absolute;
+    left: 0;
+    top: 0;
+    font-weight: 700;
+    color: #111111;
+  }
+
+  .lesson-rich-prose ul[data-type="taskList"] li[data-type="taskItem"][data-checked="true"]::before {
+    content: "☑";
+  }
+
+  .lesson-rich-prose table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8pt 0;
+    font-size: 10pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-rich-prose tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-rich-prose th,
+  .lesson-rich-prose td {
+    border: 1px solid #222222;
+    padding: 5pt 7pt;
+    text-align: left;
+    vertical-align: top;
+    color: #111111 !important;
+  }
+
+  .lesson-rich-prose th {
+    background: #efefef !important;
+    font-weight: 700;
+  }
+
+  .lesson-rich-prose th > p,
+  .lesson-rich-prose td > p {
+    margin: 0;
+  }
+
+  .lesson-rich-prose blockquote {
+    margin: 6pt 0;
+    padding: 6pt 10pt;
+    border-left: 3px solid #222222;
+    background: #f6f6f6 !important;
+    color: #111111 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lesson-rich-prose blockquote > p:last-child {
+    margin-bottom: 0;
+  }
+
+  .lesson-rich-prose code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 9.5pt;
+    padding: 0 3pt;
+    border: 1px solid #bbbbbb;
+    border-radius: 2pt;
+    background: #f5f5f5 !important;
+    color: #111111 !important;
+  }
+
+  .lesson-rich-prose hr {
+    border: 0;
+    border-top: 1px solid #333333;
+    margin: 10pt 0;
+  }
+
+  .lesson-rich-prose strong {
+    font-weight: 700;
+    color: #000000 !important;
+  }
+
+  .lesson-rich-prose u {
+    text-decoration: underline;
+    text-underline-offset: 2pt;
+  }
+
+  .lesson-rich-prose s {
+    text-decoration: line-through;
+  }
+
+  /* 跨角色 A4 错题巩固卷与全班讲评卷专用打印隔离样式 */
+  body.printing-worksheet > #root {
+    display: none !important;
+  }
+
+  body.printing-worksheet > .worksheet-print-portal {
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .worksheet-print-sheet {
+    width: 100%;
+    color: #111111 !important;
+    background: #ffffff !important;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", serif;
+    font-size: 11pt;
+    line-height: 1.65;
+  }
+
+  .worksheet-print-header {
+    border-bottom: 2px solid #111111;
+    padding-bottom: 8pt;
+    margin-bottom: 14pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .worksheet-print-title {
+    margin: 0 0 6pt;
+    font-size: 16pt;
+    font-weight: 700;
+    color: #000000 !important;
+  }
+
+  .worksheet-print-meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6pt 14pt;
+    font-size: 9.5pt;
+    color: #333333 !important;
+  }
+
+  .worksheet-question-item {
+    margin-bottom: 14pt;
+    padding-bottom: 10pt;
+    border-bottom: 1px dashed #cccccc;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .worksheet-answer-sheet {
+    break-before: page;
+    page-break-before: always;
+    padding-top: 4pt;
+  }
+
+  .worksheet-answer-item {
+    margin-bottom: 10pt;
+    padding: 8pt 10pt;
+    border: 1px solid #d4d4d4;
+    border-radius: 3pt;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+.worksheet-print-portal {
+  display: none;
+}
+
+
+

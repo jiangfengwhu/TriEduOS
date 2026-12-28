@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -515,7 +516,7 @@ func TestInsertRemindMessages_BulkInsertAndQueryCount(t *testing.T) {
 	commRepo := NewCommunicationRepository(pool)
 	teacher := &auth.AuthUser{ID: "usr_teacher_01", SchoolID: "sch_triedu_01", Role: "teacher"}
 	cls := "cls_mid_8a"
-	ann, err := commRepo.CreateAnnouncement(ctx, teacher, &cls, "催读测试公告", "Remind Test", "正文", "Body", "parents", "normal", nil, nil, nil)
+	ann, err := commRepo.CreateAnnouncement(ctx, teacher, &cls, "催读测试公告", "Remind Test", "正文", "Body", "parents", "normal", true, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("CreateAnnouncement failed: %v", err)
 	}
@@ -572,4 +573,163 @@ func TestInsertRemindMessages_BulkInsertAndQueryCount(t *testing.T) {
 		t.Fatalf("expected <= 3 SQL statements for InsertRemindMessages(200, update=false), got %d", got)
 	}
 }
+
+func TestFormatLatestMessagePreviewVoiceSupport(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	recalledAt := time.Now().UTC()
+
+	if got := formatLatestMessagePreview("", strPtr("v.webm"), strPtr("audio/webm"), nil); got == nil || *got != "[语音消息]" {
+		t.Fatalf("expected [语音消息] for audio/webm, got %v", got)
+	}
+	if got := formatLatestMessagePreview("", strPtr("v.m4a"), strPtr("audio/mp4"), nil); got == nil || *got != "[语音消息]" {
+		t.Fatalf("expected [语音消息] for audio/mp4, got %v", got)
+	}
+	if got := formatLatestMessagePreview("", strPtr("v.ogg"), strPtr("audio/ogg"), nil); got == nil || *got != "[语音消息]" {
+		t.Fatalf("expected [语音消息] for audio/ogg, got %v", got)
+	}
+	if got := formatLatestMessagePreview("", strPtr("doc.pdf"), strPtr("application/pdf"), nil); got == nil || *got != "[附件] doc.pdf" {
+		t.Fatalf("expected [附件] doc.pdf for application/pdf, got %v", got)
+	}
+	if got := formatLatestMessagePreview("你好", strPtr("v.webm"), strPtr("audio/webm"), &recalledAt); got == nil || *got != "[消息已撤回]" {
+		t.Fatalf("expected [消息已撤回] for recalled message, got %v", got)
+	}
+}
+
+func TestScanNotificationItem(t *testing.T) {
+	created := time.Date(2026, 5, 12, 8, 30, 0, 0, time.UTC)
+	readAt := time.Date(2026, 5, 12, 9, 0, 0, 0, time.UTC)
+	entityID := "asg_01"
+	childID := "usr_stu_01"
+
+	t.Run("read silent notification with nullable fields populated", func(t *testing.T) {
+		got, err := scanNotificationItem(fakeRowScanner{
+			values: []any{
+				"ntf_01", "sch_01", "usr_p1", "parent", "grade", "info",
+				"成绩已发布", "Grades Published", "正文", "Body",
+				"grades", &entityID, &childID, 1, 1, &readAt, created,
+			},
+		})
+		if err != nil {
+			t.Fatalf("scanNotificationItem unexpected error: %v", err)
+		}
+		if !got.IsRead || !got.IsSilent {
+			t.Fatalf("expected IsRead=true and IsSilent=true, got %+v", got)
+		}
+		if got.ReadAt == nil || *got.ReadAt != FormatISO(readAt) {
+			t.Fatalf("expected ReadAt=%q, got %v", FormatISO(readAt), got.ReadAt)
+		}
+		if got.CreatedAt != FormatISO(created) {
+			t.Fatalf("expected CreatedAt=%q, got %q", FormatISO(created), got.CreatedAt)
+		}
+		if got.TargetEntityID == nil || *got.TargetEntityID != entityID || got.ChildStudentID == nil || *got.ChildStudentID != childID {
+			t.Fatalf("unexpected pointer fields: %+v", got)
+		}
+	})
+
+	t.Run("unread non-silent notification with nil optional fields", func(t *testing.T) {
+		got, err := scanNotificationItem(fakeRowScanner{
+			values: []any{
+				"ntf_02", "sch_01", "usr_t1", "teacher", "announcement", "warning",
+				"新公告", "New Announcement", "内容", "Content",
+				"overview", (*string)(nil), (*string)(nil), 0, 0, (*time.Time)(nil), created,
+			},
+		})
+		if err != nil {
+			t.Fatalf("scanNotificationItem unexpected error: %v", err)
+		}
+		if got.IsRead || got.IsSilent || got.ReadAt != nil || got.TargetEntityID != nil || got.ChildStudentID != nil {
+			t.Fatalf("unexpected unread notification fields: %+v", got)
+		}
+	})
+
+	t.Run("propagates scan error", func(t *testing.T) {
+		wantErr := errors.New("scan notification boom")
+		if _, err := scanNotificationItem(fakeRowScanner{err: wantErr}); !errors.Is(err, wantErr) {
+			t.Fatalf("expected error %v, got %v", wantErr, err)
+		}
+	})
+}
+
+func TestScanAnnouncementItem(t *testing.T) {
+	pubAt := time.Date(2026, 5, 1, 7, 0, 0, 0, time.UTC)
+	updAt := time.Date(2026, 5, 2, 8, 0, 0, 0, time.UTC)
+	remAt := time.Date(2026, 5, 3, 9, 0, 0, 0, time.UTC)
+	ackAt := time.Date(2026, 5, 4, 10, 0, 0, 0, time.UTC)
+	classID := "cls_8a"
+	className := "八年级(1)班"
+	classNameEn := "Grade 8 Class 1"
+	attKey := "ann/file.pdf"
+	attName := "notice.pdf"
+	attMime := "application/pdf"
+
+	t.Run("includeAck=true with ack timestamp and pinned", func(t *testing.T) {
+		got, err := scanAnnouncementItem(fakeRowScanner{
+			values: []any{
+				"ann_01", &classID, &className, &classNameEn, "usr_t1",
+				"期中通知", "Midterm Notice", "内容", "Body", "all", "high",
+				"李老师", "Mr. Li", pubAt, 1, true,
+				&attKey, &attName, &attMime, &updAt, &remAt, &ackAt,
+			},
+		}, true)
+		if err != nil {
+			t.Fatalf("scanAnnouncementItem unexpected error: %v", err)
+		}
+		if !got.IsPinned || !got.AcknowledgedByMe {
+			t.Fatalf("expected IsPinned=true and AcknowledgedByMe=true, got %+v", got)
+		}
+		if got.AuthorUserID == nil || *got.AuthorUserID != "usr_t1" {
+			t.Fatalf("expected AuthorUserID=usr_t1, got %v", got.AuthorUserID)
+		}
+		if got.PublishedAt != FormatISO(pubAt) || got.UpdatedAt == nil || *got.UpdatedAt != FormatISO(updAt) ||
+			got.LastRemindedAt == nil || *got.LastRemindedAt != FormatISO(remAt) ||
+			got.AcknowledgedAt == nil || *got.AcknowledgedAt != FormatISO(ackAt) {
+			t.Fatalf("unexpected formatted timestamps: %+v", got)
+		}
+	})
+
+	t.Run("includeAck=true with nil ack timestamp", func(t *testing.T) {
+		got, err := scanAnnouncementItem(fakeRowScanner{
+			values: []any{
+				"ann_02", (*string)(nil), (*string)(nil), (*string)(nil), "usr_t1",
+				"全校通知", "School Notice", "内容", "Body", "parents", "normal",
+				"李老师", "Mr. Li", pubAt, 0, false,
+				(*string)(nil), (*string)(nil), (*string)(nil), (*time.Time)(nil), (*time.Time)(nil), (*time.Time)(nil),
+			},
+		}, true)
+		if err != nil {
+			t.Fatalf("scanAnnouncementItem unexpected error: %v", err)
+		}
+		if got.IsPinned || got.AcknowledgedByMe || got.AcknowledgedAt != nil || got.UpdatedAt != nil || got.LastRemindedAt != nil {
+			t.Fatalf("unexpected nil-ack announcement fields: %+v", got)
+		}
+	})
+
+	t.Run("includeAck=false (21 columns for UpdateAnnouncement)", func(t *testing.T) {
+		got, err := scanAnnouncementItem(fakeRowScanner{
+			values: []any{
+				"ann_03", (*string)(nil), (*string)(nil), (*string)(nil), "usr_t2",
+				"更新公告", "Updated Notice", "新内容", "New Body", "all", "normal",
+				"王老师", "Mr. Wang", pubAt, 0, true,
+				(*string)(nil), (*string)(nil), (*string)(nil), &updAt, (*time.Time)(nil),
+			},
+		}, false)
+		if err != nil {
+			t.Fatalf("scanAnnouncementItem(includeAck=false) unexpected error: %v", err)
+		}
+		if got.ID != "ann_03" || got.AcknowledgedByMe || got.AcknowledgedAt != nil {
+			t.Fatalf("unexpected announcement fields: %+v", got)
+		}
+		if got.UpdatedAt == nil || *got.UpdatedAt != FormatISO(updAt) {
+			t.Fatalf("expected UpdatedAt=%q, got %v", FormatISO(updAt), got.UpdatedAt)
+		}
+	})
+
+	t.Run("propagates scan error", func(t *testing.T) {
+		wantErr := errors.New("scan announcement boom")
+		if _, err := scanAnnouncementItem(fakeRowScanner{err: wantErr}, true); !errors.Is(err, wantErr) {
+			t.Fatalf("expected error %v, got %v", wantErr, err)
+		}
+	})
+}
+
 

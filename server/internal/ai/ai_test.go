@@ -454,7 +454,7 @@ func TestRegistry_ChatWithTools_LoopExecution(t *testing.T) {
 		OpenAIModel:     "gpt-4o-mini",
 	}, srv.Client())
 
-	res, err := reg.ChatWithTools(context.Background(), ChatRequest{
+	res, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 		Provider: ProviderOpenAI,
 		Role:     "teacher",
 		Locale:   "zh-CN",
@@ -471,12 +471,12 @@ func TestRegistry_ChatWithTools_LoopExecution(t *testing.T) {
 			t.Errorf("unexpected tool name: %s", tc.Name)
 		}
 		return ToolExecutionOutcome{Output: `{"score":92}`}, nil
-	})
+	}, nil)
 	if err != nil {
-		t.Fatalf("ChatWithTools failed: %v", err)
+		t.Fatalf("ChatWithToolsStream failed: %v", err)
 	}
 	if !strings.Contains(res.Reply, "92") || len(res.ToolTrace) != 1 || res.ToolTrace[0].ToolName != "get_student_score" {
-		t.Fatalf("unexpected ChatWithTools result: %+v", res)
+		t.Fatalf("unexpected ChatWithToolsStream result: %+v", res)
 	}
 }
 
@@ -721,6 +721,70 @@ func TestInjectK12SystemPrompt_StudentGuardrailNotBypassedByWorkspaceContext(t *
 	}
 }
 
+func TestRegistry_DemoForceMockDefenseInDepthAndSystemKindJSONOmitted(t *testing.T) {
+	// 1. Message.SystemKind must NEVER be serialized into upstream JSON payloads
+	raw, err := json.Marshal(Message{
+		Role:       "system",
+		Content:    "guardrail",
+		SystemKind: SystemKindAuthoritativeGuardrail,
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal(Message) failed: %v", err)
+	}
+	if strings.Contains(string(raw), "SystemKind") || strings.Contains(string(raw), "authoritative_guardrail") {
+		t.Fatalf("expected SystemKind to be omitted from JSON, got %s", string(raw))
+	}
+
+	// 2. Even without ai.WithForceMock(ctx), Registry with DemoForceMock=true + CallMeta{IsDemo:true}
+	// and empty APIKey must force-route to ProviderMock in both prepareChatRequest and TestConnection.
+	reg := NewRegistry(config.AIConfig{
+		DefaultProvider: "openai",
+		OpenAIAPIKey:    "sk-platform-should-never-be-used",
+		DemoForceMock:   true,
+	}, nil)
+
+	demoCtx := WithCallMeta(context.Background(), CallMeta{
+		SchoolID: "sch_demo",
+		UserID:   "usr_demo",
+		Role:     "parent",
+		IsDemo:   true,
+	})
+	prepared, err := reg.prepareChatRequest(demoCtx, ChatRequest{
+		Provider: ProviderOpenAI,
+		Model:    "gpt-4o",
+		Messages: []Message{{Role: "user", Content: "hello"}},
+	})
+	if err != nil {
+		t.Fatalf("prepareChatRequest(demoCtx) failed: %v", err)
+	}
+	if prepared.requestedProvider != ProviderMock || prepared.adapter.ID() != ProviderMock {
+		t.Fatalf("expected demo user without APIKey to route to ProviderMock, got provider=%s adapter=%s", prepared.requestedProvider, prepared.adapter.ID())
+	}
+
+	// TestConnection with demoCtx and empty APIKey also routes to ProviderMock
+	connRes := reg.TestConnection(demoCtx, TestConnectionRequest{
+		Provider: "openai",
+		Model:    "gpt-4o",
+	})
+	if !connRes.OK || connRes.Provider != ProviderMock {
+		t.Fatalf("expected TestConnection for demo user without APIKey to route to ProviderMock, got %+v", connRes)
+	}
+
+	// Explicit caller BYOK APIKey is preserved (does not force mock)
+	preparedBYOK, err := reg.prepareChatRequest(demoCtx, ChatRequest{
+		Provider: ProviderOpenAI,
+		Model:    "gpt-4o",
+		APIKey:   "sk-caller-byok-key",
+		Messages: []Message{{Role: "user", Content: "hello"}},
+	})
+	if err != nil {
+		t.Fatalf("prepareChatRequest(demoCtx + BYOK) failed: %v", err)
+	}
+	if preparedBYOK.requestedProvider != ProviderOpenAI {
+		t.Fatalf("expected explicit caller BYOK to remain ProviderOpenAI, got %s", preparedBYOK.requestedProvider)
+	}
+}
+
 func TestSocraticTutorMessages_FourStageScaffoldingAndFallback(t *testing.T) {
 	stages := []string{"understand", "plan", "derive", "verify"}
 	for i, st := range stages {
@@ -832,7 +896,7 @@ func TestRegistry_ChatWithTools_ParallelExecutionOrderingAndSafety(t *testing.T)
 		var inFlight, maxObserved atomic.Int32
 
 		start := time.Now()
-		res, err := reg.ChatWithTools(context.Background(), ChatRequest{
+		res, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 			Provider: ProviderOpenAI,
 			Role:     "teacher",
 			Locale:   "zh-CN",
@@ -852,10 +916,10 @@ func TestRegistry_ChatWithTools_ParallelExecutionOrderingAndSafety(t *testing.T)
 
 			time.Sleep(delays[tc.ID])
 			return ToolExecutionOutcome{Output: fmt.Sprintf(`{"id":%q}`, tc.ID)}, nil
-		})
+		}, nil)
 		elapsed := time.Since(start)
 		if err != nil {
-			t.Fatalf("ChatWithTools parallel failed: %v", err)
+			t.Fatalf("ChatWithToolsStream parallel failed: %v", err)
 		}
 		// Serial sum is 240ms; parallel should finish well under 200ms and observe concurrency > 1.
 		if maxObserved.Load() < 2 {

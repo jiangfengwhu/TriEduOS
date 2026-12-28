@@ -63,11 +63,16 @@ export function useTeacherDraftGuard<T>({
   const [pendingDraft, setPendingDraft] = useState<StoredTeacherDraft<T> | null>(null);
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
 
+  const timerRef = useRef<number | null>(null);
+  const skipNextCleanupFlushRef = useRef(false);
+
   const latestRef = useRef({
     enabled,
     scope,
+    scopeKey,
     data,
     isDirty,
+    pendingDraft,
     onRestore,
   });
 
@@ -75,11 +80,13 @@ export function useTeacherDraftGuard<T>({
     latestRef.current = {
       enabled,
       scope,
+      scopeKey,
       data,
       isDirty,
+      pendingDraft,
       onRestore,
     };
-  }, [enabled, scope, data, isDirty, onRestore]);
+  }, [enabled, scope, scopeKey, data, isDirty, pendingDraft, onRestore]);
 
   // Check for existing draft whenever editor opens or scope changes
   useEffect(() => {
@@ -94,7 +101,9 @@ export function useTeacherDraftGuard<T>({
 
   const flushDraftNow = useCallback(() => {
     const cur = latestRef.current;
-    if (!cur.enabled || !cur.isDirty || !cur.scope.userId.trim()) return;
+    if (!cur.enabled || !cur.isDirty || cur.pendingDraft !== null || !cur.scope.userId.trim()) {
+      return;
+    }
     const saved = writeTeacherDraft(cur.scope, cur.data);
     if (saved) {
       setDraftSavedAt(saved.savedAt);
@@ -102,6 +111,13 @@ export function useTeacherDraftGuard<T>({
   }, []);
 
   const clearDraft = useCallback(() => {
+    if (timerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    skipNextCleanupFlushRef.current = true;
+    latestRef.current.isDirty = false;
+    latestRef.current.pendingDraft = null;
     const cur = latestRef.current;
     if (cur.scope.userId.trim()) {
       clearTeacherDraft(cur.scope);
@@ -113,6 +129,8 @@ export function useTeacherDraftGuard<T>({
   const restorePendingDraft = useCallback(() => {
     if (!pendingDraft) return;
     const draftData = pendingDraft.data;
+    skipNextCleanupFlushRef.current = false;
+    latestRef.current.pendingDraft = null;
     setPendingDraft(null);
     latestRef.current.onRestore?.(draftData);
   }, [pendingDraft]);
@@ -121,18 +139,49 @@ export function useTeacherDraftGuard<T>({
     clearDraft();
   }, [clearDraft]);
 
-  // 500ms debounced auto-save to localStorage while dirty
+  // Flush the previous scope's dirty snapshot synchronously before scope change, drawer close, or unmount
   useEffect(() => {
-    if (!enabled || !isDirty || !userId.trim()) return;
+    if (enabled) {
+      skipNextCleanupFlushRef.current = false;
+    }
+    return () => {
+      const prev = latestRef.current;
+      if (
+        !skipNextCleanupFlushRef.current &&
+        prev.enabled &&
+        prev.isDirty &&
+        prev.pendingDraft === null &&
+        prev.scope.userId.trim()
+      ) {
+        writeTeacherDraft(prev.scope, prev.data);
+      }
+      if (timerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, [scopeKey, enabled]);
+
+  // 500ms debounced auto-save to localStorage while dirty and no pending recovery banner is open
+  useEffect(() => {
+    if (!enabled || !isDirty || pendingDraft !== null || !userId.trim()) return;
+    skipNextCleanupFlushRef.current = false;
     const timer = window.setTimeout(() => {
+      timerRef.current = null;
       flushDraftNow();
     }, debounceMs);
-    return () => window.clearTimeout(timer);
-  }, [enabled, isDirty, userId, data, debounceMs, flushDraftNow]);
+    timerRef.current = timer;
+    return () => {
+      window.clearTimeout(timer);
+      if (timerRef.current === timer) {
+        timerRef.current = null;
+      }
+    };
+  }, [enabled, isDirty, pendingDraft, userId, data, debounceMs, flushDraftNow]);
 
-  // Flush on pagehide / visibilitychange and guard browser unload when dirty
+  // Flush on pagehide / visibilitychange and guard browser unload when dirty and not awaiting recovery
   useEffect(() => {
-    if (!enabled || !isDirty) return;
+    if (!enabled || !isDirty || pendingDraft !== null) return;
 
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       flushDraftNow();
@@ -157,7 +206,7 @@ export function useTeacherDraftGuard<T>({
       window.removeEventListener("pagehide", handlePageHide);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [enabled, isDirty, flushDraftNow]);
+  }, [enabled, isDirty, pendingDraft, flushDraftNow]);
 
   return {
     pendingDraft,

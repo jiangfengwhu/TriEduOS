@@ -112,14 +112,16 @@ type ClassInviteCodeInfo struct {
 }
 
 type ClassStudentSummary struct {
-	StudentID     string `json:"studentId"`
-	DisplayName   string `json:"displayName"`
-	DisplayNameEn string `json:"displayNameEn"`
-	Email         string `json:"email"`
-	StudentNo     string `json:"studentNo,omitempty"`
-	Status        string `json:"status,omitempty"`
-	ParentPhone   string `json:"parentPhone,omitempty"`
-	EnrolledAt    string `json:"enrolledAt"`
+	StudentID          string `json:"studentId"`
+	DisplayName        string `json:"displayName"`
+	DisplayNameEn      string `json:"displayNameEn"`
+	Email              string `json:"email"`
+	StudentNo          string `json:"studentNo,omitempty"`
+	Status             string `json:"status,omitempty"`
+	ParentPhone        string `json:"parentPhone,omitempty"`
+	EnrolledAt         string `json:"enrolledAt"`
+	ClaimCode          string `json:"claimCode,omitempty"`
+	ClaimCodeExpiresAt string `json:"claimCodeExpiresAt,omitempty"`
 }
 
 type ActiveInviteRecord struct {
@@ -143,14 +145,20 @@ type MatchedStudentRow struct {
 }
 
 type UnclaimedStudentImportRow struct {
-	UserID        string
-	ProfileID     string
-	EnrollmentID  string
-	Email         string
-	DisplayName   string
-	DisplayNameEn string
-	StudentNo     string
-	ParentPhone   string
+	UserID              string
+	ProfileID           string
+	EnrollmentID        string
+	Email               string
+	DisplayName         string
+	DisplayNameEn       string
+	StudentNo           string
+	ParentPhone         string
+	ClaimCodeID         string
+	ClaimCodeHash       string
+	ClaimCodeCiphertext string
+	ClaimCodeExpiresAt  time.Time
+	ClaimCodeMaxAttempts int
+	ClaimCodeCreatedBy  string
 }
 
 type UnclaimedStudentRecord struct {
@@ -1033,15 +1041,78 @@ func (r *ClassRepository) CreateUnclaimedStudentsAndEnroll(
 			return err
 		}
 
-		_, err := tx.Exec(
+		if _, err := tx.Exec(
 			ctx,
 			`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
 			 SELECT id, $1, student_user_id, 'ROSTER_IMPORT'
 			 FROM UNNEST($2::text[], $3::text[]) AS t(id, student_user_id)
 			 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
 			classID, enrIDs, userIDs,
-		)
-		return err
+		); err != nil {
+			return err
+		}
+
+		claimIDs := make([]string, 0, len(items))
+		claimStudentIDs := make([]string, 0, len(items))
+		claimHashes := make([]string, 0, len(items))
+		claimCiphertexts := make([]*string, 0, len(items))
+		claimMaxAttempts := make([]int32, 0, len(items))
+		claimExpiresAt := make([]time.Time, 0, len(items))
+		claimCreatedBy := make([]*string, 0, len(items))
+
+		for _, item := range items {
+			if strings.TrimSpace(item.ClaimCodeHash) == "" {
+				continue
+			}
+			claimID := strings.TrimSpace(item.ClaimCodeID)
+			if claimID == "" {
+				claimID = auth.NewID("scc", 10)
+			}
+			claimIDs = append(claimIDs, claimID)
+			claimStudentIDs = append(claimStudentIDs, item.UserID)
+			claimHashes = append(claimHashes, strings.TrimSpace(item.ClaimCodeHash))
+			if strings.TrimSpace(item.ClaimCodeCiphertext) != "" {
+				ct := strings.TrimSpace(item.ClaimCodeCiphertext)
+				claimCiphertexts = append(claimCiphertexts, &ct)
+			} else {
+				claimCiphertexts = append(claimCiphertexts, nil)
+			}
+			maxAtt := item.ClaimCodeMaxAttempts
+			if maxAtt <= 0 {
+				maxAtt = 5
+			}
+			claimMaxAttempts = append(claimMaxAttempts, int32(maxAtt))
+			exp := item.ClaimCodeExpiresAt.UTC()
+			if exp.IsZero() {
+				exp = time.Now().UTC().Add(30 * 24 * time.Hour)
+			}
+			claimExpiresAt = append(claimExpiresAt, exp)
+			if strings.TrimSpace(item.ClaimCodeCreatedBy) != "" {
+				cb := strings.TrimSpace(item.ClaimCodeCreatedBy)
+				claimCreatedBy = append(claimCreatedBy, &cb)
+			} else {
+				claimCreatedBy = append(claimCreatedBy, nil)
+			}
+		}
+
+		if len(claimIDs) > 0 {
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO student_claim_codes (
+				   id, school_id, student_user_id, code_hash, code_ciphertext,
+				   status, failed_attempts, max_attempts, expires_at, created_by
+				 )
+				 SELECT id, $1, student_user_id, code_hash, code_ciphertext,
+				        'active', 0, max_attempts, expires_at, created_by
+				 FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[], $8::text[])
+				      AS t(id, student_user_id, code_hash, code_ciphertext, max_attempts, expires_at, created_by)`,
+				schoolID, claimIDs, claimStudentIDs, claimHashes, claimCiphertexts, claimMaxAttempts, claimExpiresAt, claimCreatedBy,
+			); err != nil {
+				return err
+			}
+		}
+
+		return nil
 	})
 }
 
@@ -1229,43 +1300,87 @@ func (r *ClassRepository) UpsertClassPreInvites(
 	if len(items) == 0 {
 		return []ClassStudentPreInvite{}, nil
 	}
-	out := make([]ClassStudentPreInvite, 0, len(items))
-	if err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		for _, item := range items {
-			var (
-				row        ClassStudentPreInvite
-				redeemedAt *time.Time
-				createdAt  time.Time
-				updatedAt  time.Time
-			)
-			err := tx.QueryRow(
-				ctx,
-				`INSERT INTO class_student_pre_invites (id, school_id, class_id, email, display_name, created_by, status)
-				 VALUES ($1, $2, $3, $4, $5, $6, 'pending')
-				 ON CONFLICT (class_id, email) DO UPDATE
-				 SET display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE class_student_pre_invites.display_name END,
-				     status = CASE WHEN class_student_pre_invites.status = 'revoked' THEN 'pending' ELSE class_student_pre_invites.status END,
-				     updated_at = NOW()
-				 RETURNING id, school_id, class_id, email, display_name, created_by, status, redeemed_by_student_id, redeemed_at, created_at, updated_at`,
-				auth.NewID("cpi", 10), schoolID, classID, item.Email, item.DisplayName, createdBy,
-			).Scan(
-				&row.ID, &row.SchoolID, &row.ClassID, &row.Email, &row.DisplayName,
-				&row.CreatedBy, &row.Status, &row.RedeemedByStudentID, &redeemedAt,
-				&createdAt, &updatedAt,
-			)
-			if err != nil {
-				return err
-			}
-			if redeemedAt != nil {
-				s := FormatISO(*redeemedAt)
-				row.RedeemedAt = &s
-			}
-			row.CreatedAt = FormatISO(createdAt)
-			row.UpdatedAt = FormatISO(updatedAt)
-			out = append(out, row)
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+
+	// Deduplicate by normalized lowercase email before UNNEST so PostgreSQL
+	// ON CONFLICT DO UPDATE never targets the same (class_id, email) row twice
+	// within a single command, while keeping the last non-empty display name.
+	deduped := make([]PreInviteUpsertItem, 0, len(items))
+	indexByEmail := make(map[string]int, len(items))
+	for _, item := range items {
+		email := strings.ToLower(strings.TrimSpace(item.Email))
+		if email == "" {
+			continue
 		}
-		return nil
-	}); err != nil {
+		displayName := strings.TrimSpace(item.DisplayName)
+		if idx, exists := indexByEmail[email]; exists {
+			if displayName != "" {
+				deduped[idx].DisplayName = displayName
+			}
+			continue
+		}
+		indexByEmail[email] = len(deduped)
+		deduped = append(deduped, PreInviteUpsertItem{
+			Email:       email,
+			DisplayName: displayName,
+		})
+	}
+	if len(deduped) == 0 {
+		return []ClassStudentPreInvite{}, nil
+	}
+
+	ids := make([]string, len(deduped))
+	emails := make([]string, len(deduped))
+	displayNames := make([]string, len(deduped))
+	for i, item := range deduped {
+		ids[i] = auth.NewID("cpi", 10)
+		emails[i] = item.Email
+		displayNames[i] = item.DisplayName
+	}
+
+	rows, err := r.pool.Query(
+		ctx,
+		`INSERT INTO class_student_pre_invites (id, school_id, class_id, email, display_name, created_by, status)
+		 SELECT t.id, $1, $2, t.email, t.display_name, $3, 'pending'
+		 FROM UNNEST($4::text[], $5::text[], $6::text[]) AS t(id, email, display_name)
+		 ON CONFLICT (class_id, email) DO UPDATE
+		 SET display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE class_student_pre_invites.display_name END,
+		     status = CASE WHEN class_student_pre_invites.status = 'revoked' THEN 'pending' ELSE class_student_pre_invites.status END,
+		     updated_at = NOW()
+		 RETURNING id, school_id, class_id, email, display_name, created_by, status, redeemed_by_student_id, redeemed_at, created_at, updated_at`,
+		schoolID, classID, createdBy, ids, emails, displayNames,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ClassStudentPreInvite, 0, len(deduped))
+	for rows.Next() {
+		var (
+			row        ClassStudentPreInvite
+			redeemedAt *time.Time
+			createdAt  time.Time
+			updatedAt  time.Time
+		)
+		if err := rows.Scan(
+			&row.ID, &row.SchoolID, &row.ClassID, &row.Email, &row.DisplayName,
+			&row.CreatedBy, &row.Status, &row.RedeemedByStudentID, &redeemedAt,
+			&createdAt, &updatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if redeemedAt != nil {
+			s := FormatISO(*redeemedAt)
+			row.RedeemedAt = &s
+		}
+		row.CreatedAt = FormatISO(createdAt)
+		row.UpdatedAt = FormatISO(updatedAt)
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -2061,4 +2176,104 @@ func (r *ClassRepository) ListClassStudentsForExport(ctx context.Context, classI
 	}
 	return out, rows.Err()
 }
+
+// ResetClassStudentPasswordResult captures non-sensitive metadata returned after a teacher
+// resets a student's login password within a managed class.
+type ResetClassStudentPasswordResult struct {
+	StudentID        string
+	DisplayName      string
+	DisplayNameEn    string
+	Email            string
+	StudentNo        string
+	PreviousStatus   string
+	AccountActivated bool
+}
+
+var ErrStudentNotInClassOrSchool = errors.New("student not enrolled in target class or school")
+
+// ResetClassStudentPassword atomically updates (or inserts) a student's password credentials,
+// activates unclaimed accounts so email-less students can log in immediately, and revokes
+// all active sessions for that student. Enforces class enrollment and same-school isolation.
+func (r *ClassRepository) ResetClassStudentPassword(
+	ctx context.Context,
+	schoolID, classID, studentID string,
+	cred auth.PasswordHashResult,
+	now time.Time,
+) (*ResetClassStudentPasswordResult, error) {
+	var out ResetClassStudentPasswordResult
+	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(
+			ctx,
+			`SELECT u.id, u.display_name, u.display_name_en, u.email,
+			        COALESCE(rp.student_no, ''), u.status
+			 FROM class_enrollments ce
+			 JOIN grades_classes gc ON gc.id = ce.class_id
+			 JOIN users u ON u.id = ce.student_user_id
+			 LEFT JOIN role_profiles rp ON rp.user_id = u.id
+			 WHERE ce.class_id = $1
+			   AND ce.student_user_id = $2
+			   AND gc.school_id = $3
+			   AND u.school_id = $3
+			   AND u.role = 'student'
+			 LIMIT 1
+			 FOR UPDATE OF u`,
+			classID, studentID, schoolID,
+		).Scan(
+			&out.StudentID,
+			&out.DisplayName,
+			&out.DisplayNameEn,
+			&out.Email,
+			&out.StudentNo,
+			&out.PreviousStatus,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrStudentNotInClassOrSchool
+		}
+		if err != nil {
+			return err
+		}
+
+		nowUTC := now.UTC()
+		if out.PreviousStatus == "unclaimed" {
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE users
+				 SET status = 'active',
+				     claimed_at = COALESCE(claimed_at, $2),
+				     updated_at = $2
+				 WHERE id = $1`,
+				studentID, nowUTC,
+			); err != nil {
+				return err
+			}
+			out.AccountActivated = true
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations, updated_at)
+			 VALUES ($1, $2, $3, $4, $5)
+			 ON CONFLICT (user_id) DO UPDATE SET
+			   password_hash = EXCLUDED.password_hash,
+			   password_salt = EXCLUDED.password_salt,
+			   iterations = EXCLUDED.iterations,
+			   updated_at = EXCLUDED.updated_at`,
+			studentID, cred.Hash, cred.Salt, cred.Iterations, nowUTC,
+		); err != nil {
+			return err
+		}
+
+		_, err = tx.Exec(
+			ctx,
+			`UPDATE user_sessions SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL`,
+			nowUTC, studentID,
+		)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 

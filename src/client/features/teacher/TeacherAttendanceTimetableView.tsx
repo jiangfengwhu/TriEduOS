@@ -1,0 +1,2302 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  CalendarCheck,
+  CalendarDays,
+  Check,
+  CheckCheck,
+  Clock,
+  FileSpreadsheet,
+  Pencil,
+  Plus,
+  Repeat2,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import type {
+  AttendanceItem,
+  ClassAttendanceResponse,
+  DayOfWeek,
+  LeaveRequest,
+  SchoolClassSummary,
+  SchoolTeacherOption,
+  TimetableDateOverride,
+  TimetableOverrideType,
+  TimetableSlot,
+} from "@shared/types";
+
+type AttendanceStatus = AttendanceItem["status"];
+import {
+  bulkMarkAttendance,
+  bulkSaveSchoolTimetable,
+  createTimetableOverride,
+  createTimetableSlot,
+  deleteTimetableOverride,
+  deleteTimetableSlot,
+  fetchClassAttendance,
+  fetchClassLeaveRequests,
+  listClassTimetable,
+  listClassTimetableOverrides,
+  listSchoolTeachers,
+  listSchoolTimetable,
+  reviewClassLeaveRequestApi,
+  updateTimetableSlot,
+} from "@/api";
+import { decodeTextBufferAuto, parseCsvMatrix } from "@/lib/roster-import";
+import {
+  isLegacyXlsFile,
+  parseTimetableSheet,
+  parseTimetableXlsxWorkbook,
+  type ParsedTimetableResult,
+  type ParsedTimetableSlotInput,
+} from "@/lib/timetable-import";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import {
+  IndexCard,
+  IndexCardContent,
+  IndexCardFooter,
+  IndexCardHeader,
+  IndexCardTitle,
+} from "@/components/ui/index-card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Paper } from "@/components/ui/paper";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { toast } from "@/components/ui/sonner";
+import { Stamp } from "@/components/ui/stamp";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { runWithConcurrency } from "@/lib/concurrency";
+import {
+  formatDateOnly,
+  useSandboxWriteGuard,
+  type TeacherTabId,
+} from "./shared";
+
+export interface TeacherAttendanceTimetableViewProps {
+  classes: SchoolClassSummary[];
+  selectedClassId: string;
+  onSelectClassId: (classId: string) => void;
+  currentUserId?: string;
+  onNavigateTab?: (tab: TeacherTabId) => void;
+  onRefreshWorkspace?: () => void;
+  initialAction?: "open-slot" | "view-leaves" | null;
+  onClearInitialAction?: () => void;
+}
+
+const WEEKDAYS: Array<{ key: DayOfWeek; label: string }> = [
+  { key: "Mon", label: "周一" },
+  { key: "Tue", label: "周二" },
+  { key: "Wed", label: "周三" },
+  { key: "Thu", label: "周四" },
+  { key: "Fri", label: "周五" },
+];
+
+const WEEKDAY_LABEL_MAP: Record<DayOfWeek, string> = {
+  Mon: "周一",
+  Tue: "周二",
+  Wed: "周三",
+  Thu: "周四",
+  Fri: "周五",
+  Sat: "周六",
+  Sun: "周日",
+};
+
+const PERIODS = [
+  { label: "第1节", start: "08:00", end: "08:45" },
+  { label: "第2节", start: "08:55", end: "09:40" },
+  { label: "第3节", start: "10:00", end: "10:45" },
+  { label: "第4节", start: "10:55", end: "11:40" },
+  { label: "第5节", start: "14:00", end: "14:45" },
+  { label: "第6节", start: "14:55", end: "15:40" },
+];
+
+const ATTENDANCE_STATUS_META: Record<
+  AttendanceStatus,
+  { label: string; stamp: string; ink: "green" | "ink-you" | "red" | "ink" }
+> = {
+  present: { label: "出勤", stamp: "全勤", ink: "green" },
+  late: { label: "迟到", stamp: "迟到", ink: "ink-you" },
+  excused: { label: "请假", stamp: "请假", ink: "ink" },
+  absent: { label: "缺勤", stamp: "缺勤", ink: "red" },
+};
+
+const LEAVE_UNDO_WINDOW_MS = 5000;
+
+export function resolveOverrideTargetSlot(
+  slots: TimetableSlot[],
+  targetSlotId?: string | null,
+): TimetableSlot | null {
+  if (!targetSlotId) return null;
+  return slots.find((slot) => slot.id === targetSlotId) ?? null;
+}
+
+export type SubjectTeacherMatchSource =
+  | "class_history"
+  | "school_history"
+  | "homeroom_fallback"
+  | "manual"
+  | "unassigned";
+
+export interface SubjectTeacherAssignment {
+  teacherUserId: string;
+  source: SubjectTeacherMatchSource;
+}
+
+const SAMPLE_MATRIX_TIMETABLE_CSV = [
+  "节次,周一,周二,周三,周四,周五",
+  "第1节,语文,数学,英语,物理,数学",
+  "第2节,数学,英语,语文,数学,语文",
+  "第3节,英语,物理,数学,语文,英语",
+  "第4节,物理,化学,历史,英语,化学",
+  "第5节,生物,地理,政治,化学,物理",
+  "第6节,体育,音乐,美术,信息,班会",
+  "第7节,数学,语文,物理,英语,数学",
+  "第8节,英语,数学,化学,语文,物理",
+  "第9节,语文自习,数学自习,英语自习,物理自习,综合自习",
+  "第10节,晚自习一,晚自习一,晚自习一,晚自习一,晚自习一",
+  "第11节,晚自习二,晚自习二,晚自习二,晚自习二,晚自习二",
+  "第12节,晚自习三,晚自习三,晚自习三,晚自习三,晚自习三",
+].join("\n");
+
+/**
+ * Derives default subject -> teacher assignments for timetable import preview.
+ * Priority: target class historical schedule -> school-wide historical schedule -> class homeroom teacher.
+ */
+export function buildDefaultSubjectTeacherMap(params: {
+  subjects: string[];
+  classSlots: TimetableSlot[];
+  schoolSlots: TimetableSlot[];
+  homeroomTeacherId?: string;
+}): Record<string, SubjectTeacherAssignment> {
+  const result: Record<string, SubjectTeacherAssignment> = {};
+  const homeroomId = params.homeroomTeacherId?.trim() ?? "";
+
+  for (const subject of params.subjects) {
+    const trimmedSubject = subject.trim();
+    if (!trimmedSubject) continue;
+
+    const classMatch = params.classSlots.find(
+      (s) => s.subject.trim() === trimmedSubject && Boolean(s.teacherUserId?.trim()),
+    );
+    if (classMatch?.teacherUserId?.trim()) {
+      result[trimmedSubject] = {
+        teacherUserId: classMatch.teacherUserId.trim(),
+        source: "class_history",
+      };
+      continue;
+    }
+
+    const schoolMatch = params.schoolSlots.find(
+      (s) => s.subject.trim() === trimmedSubject && Boolean(s.teacherUserId?.trim()),
+    );
+    if (schoolMatch?.teacherUserId?.trim()) {
+      result[trimmedSubject] = {
+        teacherUserId: schoolMatch.teacherUserId.trim(),
+        source: "school_history",
+      };
+      continue;
+    }
+
+    if (homeroomId) {
+      result[trimmedSubject] = {
+        teacherUserId: homeroomId,
+        source: "homeroom_fallback",
+      };
+    } else {
+      result[trimmedSubject] = {
+        teacherUserId: "",
+        source: "unassigned",
+      };
+    }
+  }
+
+  return result;
+}
+
+export function applySubjectTeacherMapToSlots(
+  slots: ParsedTimetableSlotInput[],
+  subjectTeacherMap: Record<string, string>,
+  fallbackTeacherId = "",
+): ParsedTimetableSlotInput[] {
+  return slots.map((slot) => {
+    const mapped = subjectTeacherMap[slot.subject]?.trim();
+    return {
+      ...slot,
+      teacherUserId: mapped || fallbackTeacherId || slot.teacherUserId,
+    };
+  });
+}
+
+interface PendingLeaveBatch {
+  classId: string;
+  decision: "approved" | "rejected";
+  items: LeaveRequest[];
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * 仅当批量请假审批为「批准」且至少 1 条已通过记录的日期区间覆盖当前考勤日期时，
+ * 才需要并行补拉当日考勤数据，避免审批驳回或跨日期请假时重复请求考勤/课表接口。
+ */
+export function shouldRefreshAttendanceAfterLeaveBatch(
+  decision: "approved" | "rejected",
+  approvedItems: ReadonlyArray<Pick<LeaveRequest, "startDate" | "endDate">>,
+  attendanceDate: string,
+): boolean {
+  if (decision !== "approved" || !attendanceDate) return false;
+  return approvedItems.some((item) => {
+    const start = item.startDate?.slice(0, 10) ?? "";
+    const end = item.endDate?.slice(0, 10) ?? "";
+    if (!start || !end) return false;
+    return start <= attendanceDate && attendanceDate <= end;
+  });
+}
+
+export async function refreshAfterLeaveBatchCommit(params: {
+  classId: string;
+  decision: "approved" | "rejected";
+  approvedItems: ReadonlyArray<Pick<LeaveRequest, "startDate" | "endDate">>;
+  attendanceDate: string;
+  fetchLeaves: typeof fetchClassLeaveRequests;
+  fetchAttendance: typeof fetchClassAttendance;
+}): Promise<{
+  leaveRequests?: LeaveRequest[];
+  attendance?: ClassAttendanceResponse;
+}> {
+  const needAttendance = shouldRefreshAttendanceAfterLeaveBatch(
+    params.decision,
+    params.approvedItems,
+    params.attendanceDate,
+  );
+  if (needAttendance) {
+    const [leaveRes, attRes] = await Promise.allSettled([
+      params.fetchLeaves(params.classId),
+      params.fetchAttendance(params.classId, params.attendanceDate),
+    ]);
+    return {
+      leaveRequests:
+        leaveRes.status === "fulfilled" ? (leaveRes.value.leaveRequests ?? []) : undefined,
+      attendance: attRes.status === "fulfilled" ? attRes.value : undefined,
+    };
+  }
+  const leaveRes = await params.fetchLeaves(params.classId);
+  return {
+    leaveRequests: leaveRes.leaveRequests ?? [],
+  };
+}
+
+type ActiveTimetablePopover =
+  | {
+      kind: "slot";
+      slot: TimetableSlot;
+      dayLabel: string;
+      periodLabel: string;
+    }
+  | {
+      kind: "quick";
+      dayKey: DayOfWeek;
+      dayLabel: string;
+      periodLabel: string;
+      start: string;
+      end: string;
+    };
+
+interface TimetableCellPopoverFormProps {
+  target: ActiveTimetablePopover;
+  defaultSubject: string;
+  onSaveQuickSlot: (params: {
+    dayOfWeek: DayOfWeek;
+    periodLabel: string;
+    subject: string;
+    room: string;
+    note: string;
+  }) => Promise<boolean>;
+  onUpdateSlot: (
+    slot: TimetableSlot,
+    payload: { subject: string; room: string; note: string },
+  ) => Promise<boolean>;
+  onDeleteSlot: (slotId: string) => Promise<void>;
+  onCreateOverride: (
+    slotId: string,
+    payload: {
+      overrideDate: string;
+      overrideType: TimetableOverrideType;
+      subject: string;
+      room: string;
+      reason: string;
+    },
+  ) => Promise<boolean>;
+  onClose: () => void;
+}
+
+const TimetableCellPopoverForm = memo(function TimetableCellPopoverForm({
+  target,
+  defaultSubject,
+  onSaveQuickSlot,
+  onUpdateSlot,
+  onDeleteSlot,
+  onCreateOverride,
+  onClose,
+}: TimetableCellPopoverFormProps) {
+  const [slotPopoverMode, setSlotPopoverMode] = useState<"edit" | "override">("edit");
+  const [editSlotSubject, setEditSlotSubject] = useState(
+    target.kind === "slot" ? target.slot.subject : defaultSubject,
+  );
+  const [editSlotRoom, setEditSlotRoom] = useState(
+    target.kind === "slot" ? target.slot.room || "本班教室" : "本班教室",
+  );
+  const [editSlotNote, setEditSlotNote] = useState(
+    target.kind === "slot" ? target.slot.note || "" : "",
+  );
+
+  const [overrideDate, setOverrideDate] = useState(() => formatDateOnly());
+  const [overrideType, setOverrideType] = useState<TimetableOverrideType>("substitute");
+  const [overrideSubject, setOverrideSubject] = useState(
+    target.kind === "slot" ? target.slot.subject : "",
+  );
+  const [overrideRoom, setOverrideRoom] = useState(
+    target.kind === "slot" ? target.slot.room || "本班教室" : "本班教室",
+  );
+  const [overrideReason, setOverrideReason] = useState("");
+
+  const [quickSubject, setQuickSubject] = useState(defaultSubject);
+  const [quickRoom, setQuickRoom] = useState("本班教室");
+  const [quickNote, setQuickNote] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  if (target.kind === "slot") {
+    const { slot } = target;
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-hand text-sm font-bold text-ink">
+            {target.dayLabel} {target.periodLabel}
+          </span>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant={slotPopoverMode === "edit" ? "default" : "ghost"}
+              className="h-7 px-2 text-xs"
+              onClick={() => setSlotPopoverMode("edit")}
+            >
+              编辑
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={slotPopoverMode === "override" ? "default" : "ghost"}
+              className="h-7 px-2 text-xs"
+              data-testid={`slot-mode-override-${slot.id}`}
+              onClick={() => {
+                setSlotPopoverMode("override");
+                setOverrideSubject(slot.subject);
+                setOverrideRoom(slot.room || "本班教室");
+              }}
+            >
+              <Repeat2 className="size-3" />
+              <span>调代课</span>
+            </Button>
+          </div>
+        </div>
+
+        {slotPopoverMode === "edit" ? (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <Label className="text-xs">学科</Label>
+                <Input
+                  value={editSlotSubject}
+                  onChange={(e) => setEditSlotSubject(e.target.value)}
+                  className="mt-1 h-8 text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-xs">教室</Label>
+                <Input
+                  value={editSlotRoom}
+                  onChange={(e) => setEditSlotRoom(e.target.value)}
+                  className="mt-1 h-8 text-xs"
+                />
+              </div>
+            </div>
+            <Input
+              value={editSlotNote}
+              onChange={(e) => setEditSlotNote(e.target.value)}
+              placeholder="备注（如：实验课 / 公开课）"
+              className="h-8 text-xs"
+            />
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs text-red"
+                aria-label="删除节次"
+                onClick={() => void onDeleteSlot(slot.id)}
+              >
+                <Trash2 className="size-3.5" />
+                <span>删除</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                className="h-7 px-3 text-xs"
+                disabled={saving}
+                onClick={async () => {
+                  setSaving(true);
+                  try {
+                    const ok = await onUpdateSlot(slot, {
+                      subject: editSlotSubject,
+                      room: editSlotRoom,
+                      note: editSlotNote,
+                    });
+                    if (ok) onClose();
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              >
+                {saving ? "保存中..." : "保存修改"}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            <div className="rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 text-xs text-ink-soft">
+              绑定节次：{target.dayLabel} {slot.periodLabel} · {slot.subject}（{slot.room || "本班教室"}）
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <Label className="text-xs">日期</Label>
+                <Input
+                  type="date"
+                  value={overrideDate}
+                  onChange={(e) => setOverrideDate(e.target.value)}
+                  className="mt-1 h-8 text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-xs">类型</Label>
+                <Select
+                  value={overrideType}
+                  onValueChange={(v) => setOverrideType(v as TimetableOverrideType)}
+                >
+                  <SelectTrigger className="mt-1 h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="substitute">代课</SelectItem>
+                    <SelectItem value="reschedule">调课</SelectItem>
+                    <SelectItem value="cancelled">停课</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <Label className="text-xs">调整学科</Label>
+                <Input
+                  value={overrideSubject}
+                  onChange={(e) => setOverrideSubject(e.target.value)}
+                  className="mt-1 h-8 text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-xs">调整教室</Label>
+                <Input
+                  value={overrideRoom}
+                  onChange={(e) => setOverrideRoom(e.target.value)}
+                  className="mt-1 h-8 text-xs"
+                />
+              </div>
+            </div>
+            <Input
+              value={overrideReason}
+              onChange={(e) => setOverrideReason(e.target.value)}
+              placeholder="原因说明（如：全区教研会）"
+              className="h-8 text-xs"
+            />
+            <Button
+              type="button"
+              size="sm"
+              className="h-8 w-full text-xs"
+              disabled={saving}
+              data-testid={`confirm-targeted-override-${slot.id}`}
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  const ok = await onCreateOverride(slot.id, {
+                    overrideDate,
+                    overrideType,
+                    subject: overrideSubject,
+                    room: overrideRoom,
+                    reason: overrideReason,
+                  });
+                  if (ok) onClose();
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              {saving ? "登记中..." : "登记定向调代课"}
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2.5">
+      <div className="flex items-center justify-between">
+        <span className="font-hand text-sm font-bold text-ink">
+          原位快排 · {target.dayLabel} {target.periodLabel}
+        </span>
+        <span className="font-mono text-xs text-ink-muted">
+          {target.start}-{target.end}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <Label className="text-xs">学科</Label>
+          <Input
+            value={quickSubject}
+            onChange={(e) => setQuickSubject(e.target.value)}
+            className="mt-1 h-8 text-xs"
+          />
+        </div>
+        <div>
+          <Label className="text-xs">教室</Label>
+          <Input
+            value={quickRoom}
+            onChange={(e) => setQuickRoom(e.target.value)}
+            className="mt-1 h-8 text-xs"
+          />
+        </div>
+      </div>
+      <Input
+        value={quickNote}
+        onChange={(e) => setQuickNote(e.target.value)}
+        placeholder="备注（选填）"
+        className="h-8 text-xs"
+      />
+      <Button
+        type="button"
+        size="sm"
+        className="h-8 w-full text-xs"
+        disabled={saving}
+        onClick={async () => {
+          setSaving(true);
+          try {
+            const ok = await onSaveQuickSlot({
+              dayOfWeek: target.dayKey,
+              periodLabel: target.periodLabel,
+              subject: quickSubject,
+              room: quickRoom,
+              note: quickNote,
+            });
+            if (ok) onClose();
+          } finally {
+            setSaving(false);
+          }
+        }}
+      >
+        {saving ? "保存中..." : "保存至该节次"}
+      </Button>
+    </div>
+  );
+});
+
+interface AttendanceStudentCardProps {
+  studentId: string;
+  studentName: string;
+  currentStatus: AttendanceStatus;
+  onSelectStatus: (studentId: string, status: AttendanceStatus) => void;
+}
+
+const ATTENDANCE_STATUS_ORDER: AttendanceStatus[] = ["present", "late", "excused", "absent"];
+
+const AttendanceStudentCard = memo(function AttendanceStudentCard({
+  studentId,
+  studentName,
+  currentStatus,
+  onSelectStatus,
+}: AttendanceStudentCardProps) {
+  const meta = ATTENDANCE_STATUS_META[currentStatus];
+  return (
+    <Paper
+      stock="slip"
+      edge="cut"
+      tilt={false}
+      seed={`att-${studentId}`}
+      className="space-y-2.5 p-3.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-hand text-base font-bold text-ink">{studentName}</span>
+        <Stamp
+          text={meta.stamp}
+          shape="rect"
+          ink={meta.ink}
+          w={48}
+          h={22}
+          seed={`att-st-${studentId}-${currentStatus}`}
+        />
+      </div>
+      <div className="grid grid-cols-4 gap-1">
+        {ATTENDANCE_STATUS_ORDER.map((st) => (
+          <Button
+            key={st}
+            type="button"
+            size="sm"
+            variant={currentStatus === st ? "default" : "outline"}
+            className="h-7 px-1.5 text-xs"
+            onClick={() => onSelectStatus(studentId, st)}
+          >
+            {ATTENDANCE_STATUS_META[st].label}
+          </Button>
+        ))}
+      </div>
+    </Paper>
+  );
+});
+
+export function TeacherAttendanceTimetableView({
+  classes,
+  selectedClassId,
+  initialAction,
+  onClearInitialAction,
+}: TeacherAttendanceTimetableViewProps) {
+  const { guardWrite } = useSandboxWriteGuard();
+  const activeClass = useMemo(
+    () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
+    [classes, selectedClassId],
+  );
+
+  const [activeSubTab, setActiveSubTab] = useState<"timetable" | "attendance" | "leaves">(
+    "timetable",
+  );
+  const [slots, setSlots] = useState<TimetableSlot[]>([]);
+  const [overrides, setOverrides] = useState<TimetableDateOverride[]>([]);
+  const [attendanceDate, setAttendanceDate] = useState(() => formatDateOnly());
+  const [attendanceData, setAttendanceData] = useState<ClassAttendanceResponse | null>(null);
+  const [attendanceDraft, setAttendanceDraft] = useState<Record<string, AttendanceStatus>>({});
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [savingAttendance, setSavingAttendance] = useState(false);
+
+  // Timetable Sheet (fallback / full form)
+  const [slotSheetOpen, setSlotSheetOpen] = useState(false);
+  const [slotDay, setSlotDay] = useState<DayOfWeek>("Mon");
+  const [slotPeriod, setSlotPeriod] = useState("第1节");
+  const [slotSubject, setSlotSubject] = useState(activeClass?.subject || "数学");
+  const [slotRoom, setSlotRoom] = useState("教学楼 302");
+  const [slotNote, setSlotNote] = useState("");
+
+  // Explicit target slot for override (strictly bound to user selection)
+  const [overrideTargetSlotId, setOverrideTargetSlotId] = useState("");
+  const [overrideDate, setOverrideDate] = useState(() => formatDateOnly());
+  const [overrideType, setOverrideType] = useState<TimetableOverrideType>("substitute");
+  const [overrideSubject, setOverrideSubject] = useState("");
+  const [overrideRoom, setOverrideRoom] = useState("");
+  const [overrideReason, setOverrideReason] = useState("");
+
+  // Singleton controlled Popover state + virtual anchor ref for timetable cells
+  const [activePopover, setActivePopover] = useState<ActiveTimetablePopover | null>(null);
+  const popoverAnchorRef = useRef<HTMLButtonElement | null>(null);
+
+  // Leave approval batch selection & delayed-commit undo queue
+  const [selectedLeaveIds, setSelectedLeaveIds] = useState<string[]>([]);
+  const pendingLeaveBatchesRef = useRef<Map<string, PendingLeaveBatch>>(new Map());
+  const mountedRef = useRef(true);
+
+  // Batch Timetable Import Dialog (strict target class selection + subject-teacher mapping preview)
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [importTargetClassId, setImportTargetClassId] = useState("");
+  const [importPasteText, setImportPasteText] = useState("");
+  const [importRawRows, setImportRawRows] = useState<string[][] | null>(null);
+  const [importFileName, setImportFileName] = useState("");
+  const [importEncoding, setImportEncoding] = useState<"utf-8" | "gb18030" | undefined>(undefined);
+  const [schoolTeachers, setSchoolTeachers] = useState<SchoolTeacherOption[]>([]);
+  const [schoolTimetableSlots, setSchoolTimetableSlots] = useState<TimetableSlot[]>([]);
+  const [subjectTeacherAssignments, setSubjectTeacherAssignments] = useState<
+    Record<string, SubjectTeacherAssignment>
+  >({});
+  const [importingTimetable, setImportingTimetable] = useState(false);
+
+  const loadAll = useCallback(async (classId: string, date: string) => {
+    if (!classId) return;
+    const [slotRes, ovRes, attRes, leaveRes] = await Promise.allSettled([
+      listClassTimetable(classId),
+      listClassTimetableOverrides(classId),
+      fetchClassAttendance(classId, date),
+      fetchClassLeaveRequests(classId),
+    ]);
+    if (!mountedRef.current) return;
+    if (slotRes.status === "fulfilled") setSlots(slotRes.value.slots ?? []);
+    if (ovRes.status === "fulfilled") setOverrides(ovRes.value.overrides ?? []);
+    if (attRes.status === "fulfilled") {
+      setAttendanceData(attRes.value);
+      const draft: Record<string, AttendanceStatus> = {};
+      for (const rec of attRes.value.records ?? []) {
+        draft[rec.studentId] = rec.status;
+      }
+      setAttendanceDraft(draft);
+    }
+    if (leaveRes.status === "fulfilled") setLeaveRequests(leaveRes.value.leaveRequests ?? []);
+  }, []);
+
+  const commitLeaveBatch = useCallback(
+    async (batchKey: string) => {
+      const batch = pendingLeaveBatchesRef.current.get(batchKey);
+      if (!batch) return;
+      clearTimeout(batch.timer);
+      pendingLeaveBatchesRef.current.delete(batchKey);
+
+      const reviewNote =
+        batch.decision === "approved"
+          ? "已批准请假，注意休息与补看课堂笔记。"
+          : "请联系班主任核实请假时段。";
+
+      const results = await runWithConcurrency(
+        batch.items,
+        (req, _idx, signal) =>
+          reviewClassLeaveRequestApi(
+            batch.classId,
+            req.id,
+            {
+              decision: batch.decision,
+              reviewNote,
+            },
+            signal,
+          ),
+        { concurrency: 4 },
+      );
+
+      const failedIds: string[] = [];
+      const succeededItems: LeaveRequest[] = [];
+      results.forEach((entry, idx) => {
+        const req = batch.items[idx];
+        if (!req) return;
+        if (entry.status === "fulfilled") {
+          succeededItems.push(req);
+        } else {
+          failedIds.push(req.id);
+        }
+      });
+
+      if (!mountedRef.current) return;
+
+      if (failedIds.length > 0) {
+        setLeaveRequests((prev) =>
+          prev.map((item) =>
+            failedIds.includes(item.id) ? { ...item, status: "pending" } : item,
+          ),
+        );
+        toast.error(`有 ${failedIds.length} 条请假审批提交失败，已恢复为待审批状态`);
+      } else if (activeClass?.id === batch.classId) {
+        try {
+          const refreshed = await refreshAfterLeaveBatchCommit({
+            classId: batch.classId,
+            decision: batch.decision,
+            approvedItems: succeededItems,
+            attendanceDate,
+            fetchLeaves: fetchClassLeaveRequests,
+            fetchAttendance: fetchClassAttendance,
+          });
+          if (!mountedRef.current) return;
+          if (refreshed.leaveRequests) {
+            setLeaveRequests(refreshed.leaveRequests);
+          }
+          if (refreshed.attendance) {
+            setAttendanceData(refreshed.attendance);
+            const draft: Record<string, AttendanceStatus> = {};
+            for (const rec of refreshed.attendance.records ?? []) {
+              draft[rec.studentId] = rec.status;
+            }
+            setAttendanceDraft(draft);
+          }
+        } catch {
+          // 忽略静默刷新异常，保留已提交的本地状态
+        }
+      }
+    },
+    [activeClass?.id, attendanceDate],
+  );
+
+  const flushAllPendingLeaveBatches = useCallback(() => {
+    const keys = Array.from(pendingLeaveBatchesRef.current.keys());
+    for (const key of keys) {
+      void commitLeaveBatch(key);
+    }
+  }, [commitLeaveBatch]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushAllPendingLeaveBatches();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      flushAllPendingLeaveBatches();
+      mountedRef.current = false;
+    };
+  }, [flushAllPendingLeaveBatches]);
+
+  // Flush pending leave commits and reset selection when class changes
+  useEffect(() => {
+    flushAllPendingLeaveBatches();
+    setSelectedLeaveIds([]);
+    setOverrideTargetSlotId("");
+    setActivePopover(null);
+    if (activeClass?.subject) {
+      setSlotSubject(activeClass.subject);
+    }
+  }, [activeClass?.id, activeClass?.subject, flushAllPendingLeaveBatches]);
+
+  useEffect(() => {
+    if (activeClass?.id) {
+      void loadAll(activeClass.id, attendanceDate);
+    }
+  }, [activeClass?.id, attendanceDate, loadAll]);
+
+  // Clear invalid overrideTargetSlotId if slots changed
+  useEffect(() => {
+    if (overrideTargetSlotId && !slots.some((s) => s.id === overrideTargetSlotId)) {
+      setOverrideTargetSlotId("");
+    }
+  }, [overrideTargetSlotId, slots]);
+
+  // Handle ⌘K deep action triggers
+  useEffect(() => {
+    if (!initialAction) return;
+    if (initialAction === "open-slot") {
+      setActiveSubTab("timetable");
+      setSlotSheetOpen(true);
+    } else if (initialAction === "view-leaves") {
+      setActiveSubTab("leaves");
+    }
+    onClearInitialAction?.();
+  }, [initialAction, onClearInitialAction]);
+
+  const handleSaveSlot = useCallback(
+    async (overrideParams?: {
+      dayOfWeek: DayOfWeek;
+      periodLabel: string;
+      subject: string;
+      room: string;
+      note: string;
+    }): Promise<boolean> => {
+      if (!activeClass || !guardWrite("保存课表排课")) return false;
+      const targetDay = overrideParams?.dayOfWeek ?? slotDay;
+      const targetPeriod = overrideParams?.periodLabel ?? slotPeriod;
+      const targetSubject = (overrideParams?.subject ?? slotSubject).trim() || "数学";
+      const targetRoom = (overrideParams?.room ?? slotRoom).trim() || "本班教室";
+      const targetNote = (overrideParams?.note ?? slotNote).trim();
+      const periodSpec = PERIODS.find((p) => p.label === targetPeriod) ?? PERIODS[0];
+
+      try {
+        await createTimetableSlot(activeClass.id, {
+          dayOfWeek: targetDay,
+          periodLabel: targetPeriod,
+          startTime: periodSpec.start,
+          endTime: periodSpec.end,
+          subject: targetSubject,
+          room: targetRoom,
+          note: targetNote,
+        });
+        toast.success(`已排入 ${WEEKDAY_LABEL_MAP[targetDay]} ${targetPeriod}《${targetSubject}》`);
+        if (!overrideParams) {
+          setSlotNote("");
+        }
+        await loadAll(activeClass.id, attendanceDate);
+        return true;
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "保存课表失败");
+        return false;
+      }
+    },
+    [activeClass, attendanceDate, guardWrite, loadAll, slotDay, slotNote, slotPeriod, slotRoom, slotSubject],
+  );
+
+  const handleUpdateSlot = useCallback(
+    async (
+      slot: TimetableSlot,
+      payload: { subject: string; room: string; note: string },
+    ): Promise<boolean> => {
+      if (!activeClass || !guardWrite("编辑课表节次")) return false;
+      const nextSubject = payload.subject.trim();
+      if (!nextSubject) {
+        toast.error("请填写学科名称");
+        return false;
+      }
+      try {
+        await updateTimetableSlot(slot.id, {
+          dayOfWeek: slot.dayOfWeek,
+          periodLabel: slot.periodLabel,
+          startTime: slot.startTime,
+          endTime: slot.endTime,
+          subject: nextSubject,
+          room: payload.room.trim() || "本班教室",
+          note: payload.note.trim(),
+        });
+        toast.success(`已更新 ${WEEKDAY_LABEL_MAP[slot.dayOfWeek]} ${slot.periodLabel}《${nextSubject}》`);
+        await loadAll(activeClass.id, attendanceDate);
+        return true;
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "更新课表节次失败");
+        return false;
+      }
+    },
+    [activeClass, attendanceDate, guardWrite, loadAll],
+  );
+
+  const handleDeleteSlot = useCallback(
+    async (slotId: string) => {
+      if (!activeClass || !guardWrite("删除课表节次")) return;
+      try {
+        await deleteTimetableSlot(slotId);
+        setSlots((prev) => prev.filter((s) => s.id !== slotId));
+        setActivePopover((prev) => (prev?.kind === "slot" && prev.slot.id === slotId ? null : prev));
+        setOverrideTargetSlotId((prev) => (prev === slotId ? "" : prev));
+        toast.success("已移除该课表节次");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "删除失败");
+      }
+    },
+    [activeClass, guardWrite],
+  );
+
+  const handleCreateOverride = useCallback(
+    async (
+      explicitSlotId?: string,
+      explicitPayload?: {
+        overrideDate: string;
+        overrideType: TimetableOverrideType;
+        subject: string;
+        room: string;
+        reason: string;
+      },
+    ): Promise<boolean> => {
+      if (!activeClass || !guardWrite("登记调代课或停课")) return false;
+      const targetSlot = resolveOverrideTargetSlot(slots, explicitSlotId ?? overrideTargetSlotId);
+      if (!targetSlot) {
+        toast.error("请先点击课表节次或选择要调代课的目标节次");
+        return false;
+      }
+      const nextDate = explicitPayload?.overrideDate ?? overrideDate;
+      const nextType = explicitPayload?.overrideType ?? overrideType;
+      const nextSubject = (explicitPayload?.subject ?? overrideSubject).trim() || targetSlot.subject;
+      const nextRoom = (explicitPayload?.room ?? overrideRoom).trim() || targetSlot.room;
+      const nextReason = (explicitPayload?.reason ?? overrideReason).trim() || "教研活动临时调课";
+      try {
+        await createTimetableOverride(activeClass.id, {
+          baseSlotId: targetSlot.id,
+          overrideDate: nextDate,
+          overrideType: nextType,
+          periodLabel: targetSlot.periodLabel,
+          startTime: targetSlot.startTime,
+          endTime: targetSlot.endTime,
+          subject: nextSubject,
+          room: nextRoom,
+          reason: nextReason,
+        });
+        toast.success(
+          `已为 ${WEEKDAY_LABEL_MAP[targetSlot.dayOfWeek]} ${targetSlot.periodLabel}《${targetSlot.subject}》登记调代课`,
+        );
+        if (!explicitPayload) {
+          setOverrideReason("");
+        }
+        await loadAll(activeClass.id, attendanceDate);
+        return true;
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "登记调课失败");
+        return false;
+      }
+    },
+    [
+      activeClass,
+      attendanceDate,
+      guardWrite,
+      loadAll,
+      overrideDate,
+      overrideReason,
+      overrideRoom,
+      overrideSubject,
+      overrideTargetSlotId,
+      overrideType,
+      slots,
+    ],
+  );
+
+  const handleClosePopover = useCallback(() => {
+    setActivePopover(null);
+  }, []);
+
+  const handleSelectAttendanceStatus = useCallback(
+    (studentId: string, status: AttendanceStatus) => {
+      setAttendanceDraft((prev) =>
+        prev[studentId] === status ? prev : { ...prev, [studentId]: status },
+      );
+    },
+    [],
+  );
+
+  const handleMarkAllPresent = () => {
+    const next: Record<string, AttendanceStatus> = {};
+    for (const rec of attendanceData?.records ?? []) {
+      next[rec.studentId] = "present";
+    }
+    setAttendanceDraft(next);
+    toast.success("已一键预填全班出勤，点击「提交点名」生效");
+  };
+
+  const handleSubmitAttendance = async () => {
+    if (!activeClass || !attendanceData || !guardWrite("提交课堂点名考勤")) return;
+    const records = (attendanceData.records ?? []).map((rec) => ({
+      studentUserId: rec.studentId,
+      status: attendanceDraft[rec.studentId] ?? "present",
+    }));
+    if (records.length === 0) {
+      toast.error("当前班级暂无学生可点名");
+      return;
+    }
+    setSavingAttendance(true);
+    try {
+      await bulkMarkAttendance(activeClass.id, {
+        recordDate: attendanceDate,
+        records,
+      });
+      toast.success(`已完成 ${attendanceDate} 课堂点名（${records.length} 人）`);
+      await loadAll(activeClass.id, attendanceDate);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "提交考勤失败");
+    } finally {
+      setSavingAttendance(false);
+    }
+  };
+
+  const enqueueLeaveDecision = useCallback(
+    (targets: LeaveRequest[], decision: "approved" | "rejected") => {
+      if (!activeClass || !guardWrite("审批家长请假条")) return;
+      const actionable = targets.filter((item) => item.status === "pending");
+      if (actionable.length === 0) return;
+
+      const targetIds = new Set(actionable.map((item) => item.id));
+      setLeaveRequests((prev) =>
+        prev.map((item) => (targetIds.has(item.id) ? { ...item, status: decision } : item)),
+      );
+      setSelectedLeaveIds((prev) => prev.filter((id) => !targetIds.has(id)));
+
+      const batchKey = `${activeClass.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const timer = setTimeout(() => {
+        void commitLeaveBatch(batchKey);
+      }, LEAVE_UNDO_WINDOW_MS);
+
+      pendingLeaveBatchesRef.current.set(batchKey, {
+        classId: activeClass.id,
+        decision,
+        items: actionable,
+        timer,
+      });
+
+      const actionLabel = decision === "approved" ? "已批准" : "已驳回";
+      const summary =
+        actionable.length === 1
+          ? `${actionLabel}「${actionable[0].studentName}」的请假申请`
+          : `${actionLabel} ${actionable.length} 条请假申请`;
+
+      toast.success(summary, {
+        duration: LEAVE_UNDO_WINDOW_MS,
+        action: {
+          label: "撤销",
+          onClick: () => {
+            const pending = pendingLeaveBatchesRef.current.get(batchKey);
+            if (!pending) return;
+            clearTimeout(pending.timer);
+            pendingLeaveBatchesRef.current.delete(batchKey);
+            const restoreIds = new Set(pending.items.map((item) => item.id));
+            setLeaveRequests((prev) =>
+              prev.map((item) => (restoreIds.has(item.id) ? { ...item, status: "pending" } : item)),
+            );
+            toast.info("已撤销请假审批，恢复待审批状态");
+          },
+        },
+      });
+    },
+    [activeClass, commitLeaveBatch, guardWrite],
+  );
+
+  const pendingLeaves = useMemo(
+    () => leaveRequests.filter((l) => l.status === "pending"),
+    [leaveRequests],
+  );
+
+  const selectedPendingLeaves = useMemo(
+    () => pendingLeaves.filter((l) => selectedLeaveIds.includes(l.id)),
+    [pendingLeaves, selectedLeaveIds],
+  );
+
+  const allPendingSelected =
+    pendingLeaves.length > 0 && selectedPendingLeaves.length === pendingLeaves.length;
+
+  const toggleSelectAllPendingLeaves = (checked: boolean) => {
+    if (checked) {
+      setSelectedLeaveIds(pendingLeaves.map((l) => l.id));
+    } else {
+      setSelectedLeaveIds([]);
+    }
+  };
+
+  const toggleLeaveSelection = (leaveId: string, checked: boolean) => {
+    setSelectedLeaveIds((prev) =>
+      checked ? (prev.includes(leaveId) ? prev : [...prev, leaveId]) : prev.filter((id) => id !== leaveId),
+    );
+  };
+
+  // Load school teachers and historical timetable slots when import dialog opens
+  useEffect(() => {
+    if (!importDialogOpen) return;
+    let cancelled = false;
+    void Promise.allSettled([listSchoolTeachers(), listSchoolTimetable()]).then(
+      ([teachersRes, timetableRes]) => {
+        if (cancelled) return;
+        if (teachersRes.status === "fulfilled") {
+          setSchoolTeachers(teachersRes.value.teachers ?? []);
+        }
+        if (timetableRes.status === "fulfilled") {
+          setSchoolTimetableSlots(timetableRes.value.slots ?? []);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [importDialogOpen]);
+
+  const importTargetClass = useMemo(
+    () => classes.find((c) => c.id === importTargetClassId) ?? null,
+    [classes, importTargetClassId],
+  );
+
+  const flatSubjectTeacherMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const [subject, entry] of Object.entries(subjectTeacherAssignments)) {
+      if (entry.teacherUserId.trim()) {
+        map[subject] = entry.teacherUserId.trim();
+      }
+    }
+    return map;
+  }, [subjectTeacherAssignments]);
+
+  const importPreview = useMemo<ParsedTimetableResult | null>(() => {
+    if (!importRawRows) return null;
+    return parseTimetableSheet(importRawRows, {
+      classes,
+      targetClassId: importTargetClassId || undefined,
+      encoding: importEncoding,
+      subjectTeacherMap: flatSubjectTeacherMap,
+    });
+  }, [importRawRows, classes, importTargetClassId, importEncoding, flatSubjectTeacherMap]);
+
+  // Synchronize default subject -> teacher assignments when target class or parsed subjects change
+  const parsedSubjectsKey = importPreview?.subjects.join("|") ?? "";
+  useEffect(() => {
+    if (!importPreview || importPreview.subjects.length === 0) return;
+    const classHistorySlots = importTargetClassId
+      ? schoolTimetableSlots.filter((s) => s.classId === importTargetClassId)
+      : [];
+    const effectiveClassSlots =
+      classHistorySlots.length > 0
+        ? classHistorySlots
+        : importTargetClassId && importTargetClassId === activeClass?.id
+          ? slots
+          : [];
+    const defaults = buildDefaultSubjectTeacherMap({
+      subjects: importPreview.subjects,
+      classSlots: effectiveClassSlots,
+      schoolSlots: schoolTimetableSlots,
+      homeroomTeacherId: importTargetClass?.homeroomTeacherId,
+    });
+    setSubjectTeacherAssignments((prev) => {
+      const next: Record<string, SubjectTeacherAssignment> = {};
+      for (const subject of importPreview.subjects) {
+        const existing = prev[subject];
+        if (existing?.source === "manual") {
+          next[subject] = existing;
+        } else {
+          next[subject] = defaults[subject] ?? { teacherUserId: "", source: "unassigned" };
+        }
+      }
+      return next;
+    });
+  }, [
+    parsedSubjectsKey,
+    importPreview,
+    importTargetClassId,
+    importTargetClass?.homeroomTeacherId,
+    schoolTimetableSlots,
+    activeClass?.id,
+    slots,
+  ]);
+
+  const openTimetableImportDialog = () => {
+    setImportTargetClassId("");
+    setImportPasteText("");
+    setImportRawRows(null);
+    setImportFileName("");
+    setImportEncoding(undefined);
+    setSubjectTeacherAssignments({});
+    setImportDialogOpen(true);
+  };
+
+  const handleImportFileChange = async (file: File | null) => {
+    if (!file) return;
+    if (isLegacyXlsFile(file.name)) {
+      toast.error("暂不支持旧版 .xls 二进制格式，请先另存为 .xlsx 或 .csv 后上传");
+      return;
+    }
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (file.name.toLowerCase().endsWith(".xlsx")) {
+        const workbook = parseTimetableXlsxWorkbook(buf);
+        const firstSheet = workbook.sheets[0];
+        if (!firstSheet) {
+          toast.error("Excel 文件中未读取到有效工作表");
+          return;
+        }
+        setImportFileName(file.name);
+        setImportEncoding("utf-8");
+        setImportRawRows(firstSheet.rows);
+      } else {
+        const decoded = decodeTextBufferAuto(buf);
+        setImportFileName(file.name);
+        setImportEncoding(decoded.encoding);
+        setImportPasteText(decoded.text);
+        setImportRawRows(parseCsvMatrix(decoded.text));
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "解析课表文件失败");
+    }
+  };
+
+  const handleImportPasteChange = (value: string) => {
+    setImportPasteText(value);
+    setImportFileName("");
+    setImportEncoding("utf-8");
+    setImportRawRows(value.trim() ? parseCsvMatrix(value) : null);
+  };
+
+  const handleFillSampleMatrix = () => {
+    setImportFileName("");
+    setImportEncoding("utf-8");
+    setImportPasteText(SAMPLE_MATRIX_TIMETABLE_CSV);
+    setImportRawRows(parseCsvMatrix(SAMPLE_MATRIX_TIMETABLE_CSV));
+  };
+
+  const handleConfirmTimetableImport = async () => {
+    if (!guardWrite("批量导入班级课表")) return;
+    if (!importTargetClassId) {
+      toast.error("请先选择目标班级后再确认导入");
+      return;
+    }
+    if (!importPreview || importPreview.slots.length === 0 || importPreview.errors.length > 0) {
+      toast.error("当前课表预览存在错误或为空，请修正后再导入");
+      return;
+    }
+    setImportingTimetable(true);
+    try {
+      const payloadSlots = importPreview.slots.map(({ timeInferred: _inferred, ...slot }) => slot);
+      const res = await bulkSaveSchoolTimetable({
+        slots: payloadSlots,
+        replaceClassIds: importPreview.replaceClassIds,
+      });
+      toast.success(`已成功导入 ${res.savedCount ?? payloadSlots.length} 节课表排课`);
+      setImportDialogOpen(false);
+      if (activeClass?.id) {
+        await loadAll(activeClass.id, attendanceDate);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "批量导入课表失败");
+    } finally {
+      setImportingTimetable(false);
+    }
+  };
+
+  const teacherNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const teacher of schoolTeachers) {
+      map.set(teacher.id, teacher.displayName);
+    }
+    return map;
+  }, [schoolTeachers]);
+
+  const displayPeriods = useMemo(() => {
+    const map = new Map<string, { label: string; start: string; end: string }>();
+    for (const p of PERIODS) {
+      map.set(p.label, p);
+    }
+    for (const s of slots) {
+      if (s.periodLabel && !map.has(s.periodLabel)) {
+        map.set(s.periodLabel, {
+          label: s.periodLabel,
+          start: s.startTime,
+          end: s.endTime,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.start.localeCompare(b.start));
+  }, [slots]);
+
+  const slotByCellKey = useMemo(() => {
+    const map = new Map<string, TimetableSlot>();
+    for (const s of slots) {
+      map.set(`${s.dayOfWeek}-${s.periodLabel}`, s);
+    }
+    return map;
+  }, [slots]);
+
+  const overrideBySlotId = useMemo(() => {
+    const map = new Map<string, TimetableDateOverride>();
+    for (const ov of overrides) {
+      if (ov.baseSlotId && !map.has(ov.baseSlotId)) {
+        map.set(ov.baseSlotId, ov);
+      }
+    }
+    return map;
+  }, [overrides]);
+
+  const selectedSheetOverrideSlot = useMemo(
+    () => resolveOverrideTargetSlot(slots, overrideTargetSlotId),
+    [slots, overrideTargetSlotId],
+  );
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="timetable-open-import-btn"
+          onClick={openTimetableImportDialog}
+        >
+          <Upload className="size-4" />
+          <span>批量导入课表</span>
+        </Button>
+        <Button type="button" size="sm" onClick={() => setSlotSheetOpen(true)}>
+          <Plus className="size-4" />
+          <span>排课与调代课</span>
+        </Button>
+      </div>
+
+      <Tabs
+        value={activeSubTab}
+        onValueChange={(v) => setActiveSubTab(v as "timetable" | "attendance" | "leaves")}
+        className="w-full"
+      >
+        <TabsList className="w-full flex-wrap sm:w-auto">
+          <TabsTrigger value="timetable" className="gap-1.5" data-testid="timetable-tab-grid">
+            <CalendarDays className="size-4" />
+            <span>五日周课表方格纸</span>
+          </TabsTrigger>
+          <TabsTrigger value="attendance" className="gap-1.5" data-testid="timetable-tab-attendance">
+            <CalendarCheck className="size-4" />
+            <span>进班点名考勤</span>
+          </TabsTrigger>
+          <TabsTrigger value="leaves" className="gap-1.5" data-testid="timetable-tab-leaves">
+            <Clock className="size-4" />
+            <span>请假审批 ({pendingLeaves.length})</span>
+          </TabsTrigger>
+        </TabsList>
+
+        {/* 五日周课表方格纸 */}
+        <TabsContent value="timetable" className="mt-4 space-y-4">
+          <Paper stock="graph" rules="graph" seed="timetable-graph-paper" className="p-5">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-hand text-2xl font-bold text-ink">
+                  {activeClass?.className ?? "班级"} · 五日周课表方格纸
+                </h2>
+                <p className="text-xs text-ink-muted">
+                  点击空白格原位快排，点击已有节次可直接编辑或发起定向调代课
+                </p>
+              </div>
+              {overrides.length > 0 ? (
+                <Badge variant="secondary">本周调代课记录 {overrides.length} 条</Badge>
+              ) : null}
+            </div>
+
+            <ScrollCueContainer
+              direction="horizontal"
+              showHorizontalHint
+              hintLabel="左右滑动查看完整课表"
+            >
+              <div className="grid min-w-[680px] grid-cols-6 gap-2" data-testid="timetable-weekly-grid">
+                <div className="p-2 text-center font-hand text-xs font-bold text-ink-muted">
+                  节次 / 星期
+                </div>
+                {WEEKDAYS.map((d) => (
+                  <div
+                    key={d.key}
+                    className="rounded-sm border border-line-soft bg-paper/80 p-2 text-center font-hand text-sm font-bold text-ink"
+                  >
+                    {d.label}
+                  </div>
+                ))}
+
+                {displayPeriods.map((p) => (
+                  <div key={p.label} className="contents">
+                    <div className="flex flex-col justify-center rounded-sm border border-line-soft bg-paper/70 p-2 text-center">
+                      <span className="font-hand text-xs font-bold text-ink">{p.label}</span>
+                      <span className="font-mono text-xs tabular-nums text-ink-muted">
+                        {p.start}-{p.end}
+                      </span>
+                    </div>
+                    {WEEKDAYS.map((d) => {
+                      const cellKey = `${d.key}-${p.label}`;
+                      const slot = slotByCellKey.get(cellKey);
+                      const ov = slot ? overrideBySlotId.get(slot.id) : undefined;
+                      return (
+                        <div
+                          key={cellKey}
+                          className="min-h-20 rounded-sm border border-line-soft bg-paper/85 p-2"
+                        >
+                          {slot ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              data-testid={`timetable-slot-${slot.id}`}
+                              aria-expanded={
+                                activePopover?.kind === "slot" && activePopover.slot.id === slot.id
+                              }
+                              onClick={(e) => {
+                                popoverAnchorRef.current = e.currentTarget;
+                                setActivePopover((prev) =>
+                                  prev?.kind === "slot" && prev.slot.id === slot.id
+                                    ? null
+                                    : {
+                                        kind: "slot",
+                                        slot,
+                                        dayLabel: d.label,
+                                        periodLabel: p.label,
+                                      },
+                                );
+                              }}
+                              className="size-full h-auto flex-col items-stretch justify-between gap-1 rounded-sm p-0.5 text-left font-normal whitespace-normal transition-colors hover:bg-paper-shade/50"
+                            >
+                              <div className="flex w-full items-start justify-between gap-1">
+                                <span className="font-hand text-sm font-bold text-ink">
+                                  {slot.subject}
+                                </span>
+                                <Pencil className="size-3 shrink-0 text-ink-muted" />
+                              </div>
+                              <p className="text-xs text-ink-muted">
+                                {slot.room || "本班教室"}
+                              </p>
+                              {ov ? (
+                                <Stamp
+                                  text={ov.overrideType === "cancelled" ? "停课" : "调代课"}
+                                  shape="rect"
+                                  ink="red"
+                                  w={52}
+                                  h={18}
+                                  seed={`ov-${ov.id}`}
+                                />
+                              ) : null}
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              data-testid={`timetable-empty-${d.key}-${p.label}`}
+                              aria-expanded={
+                                activePopover?.kind === "quick" &&
+                                activePopover.dayKey === d.key &&
+                                activePopover.periodLabel === p.label
+                              }
+                              onClick={(e) => {
+                                popoverAnchorRef.current = e.currentTarget;
+                                setActivePopover((prev) =>
+                                  prev?.kind === "quick" &&
+                                  prev.dayKey === d.key &&
+                                  prev.periodLabel === p.label
+                                    ? null
+                                    : {
+                                        kind: "quick",
+                                        dayKey: d.key,
+                                        dayLabel: d.label,
+                                        periodLabel: p.label,
+                                        start: p.start,
+                                        end: p.end,
+                                      },
+                                );
+                              }}
+                              className="size-full h-auto justify-center p-0 font-sans text-xs font-normal text-ink-muted hover:bg-paper-shade/40 hover:text-ink"
+                            >
+                              + 原位排课
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </ScrollCueContainer>
+
+            {/* 网格外单例受控 Popover + 虚拟锚点委托，彻底消除 50+ 单元格预挂载弹层开销 */}
+            <Popover
+              open={Boolean(activePopover)}
+              onOpenChange={(open) => {
+                if (!open) setActivePopover(null);
+              }}
+            >
+              <PopoverAnchor virtualRef={popoverAnchorRef} />
+              {activePopover ? (
+                <PopoverContent
+                  collisionPadding={12}
+                  className={
+                    activePopover.kind === "slot"
+                      ? "w-72 p-3.5"
+                      : "w-64 p-3.5"
+                  }
+                  data-testid={
+                    activePopover.kind === "slot"
+                      ? `timetable-slot-popover-${activePopover.slot.id}`
+                      : `timetable-quick-popover-${activePopover.dayKey}-${activePopover.periodLabel}`
+                  }
+                >
+                  <TimetableCellPopoverForm
+                    key={
+                      activePopover.kind === "slot"
+                        ? `slot-${activePopover.slot.id}`
+                        : `quick-${activePopover.dayKey}-${activePopover.periodLabel}`
+                    }
+                    target={activePopover}
+                    defaultSubject={activeClass?.subject || "数学"}
+                    onSaveQuickSlot={handleSaveSlot}
+                    onUpdateSlot={handleUpdateSlot}
+                    onDeleteSlot={handleDeleteSlot}
+                    onCreateOverride={handleCreateOverride}
+                    onClose={handleClosePopover}
+                  />
+                </PopoverContent>
+              ) : null}
+            </Popover>
+
+            {overrides.length > 0 ? (
+              <div className="mt-4 space-y-2 border-t border-line-soft pt-3">
+                <p className="font-hand text-xs font-bold text-ink">近期调代课 / 停课批注</p>
+                <div className="flex flex-wrap gap-2">
+                  {overrides.map((ov) => (
+                    <Badge key={ov.id} variant="outline" className="gap-1.5">
+                      <span>
+                        {ov.overrideDate} · {ov.periodLabel} {ov.subject} ·{" "}
+                        {ov.overrideType === "cancelled" ? "停课" : "调代课"}：{ov.reason}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-4 p-0"
+                        aria-label="撤销调课记录"
+                        onClick={() => {
+                          if (!guardWrite("撤销调课记录")) return;
+                          void deleteTimetableOverride(ov.id).then(() => {
+                            setOverrides((prev) => prev.filter((item) => item.id !== ov.id));
+                            toast.success("已撤销调课记录");
+                          });
+                        }}
+                      >
+                        <X className="size-3" />
+                      </Button>
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </Paper>
+        </TabsContent>
+
+        {/* 进班点名考勤区 */}
+        <TabsContent value="attendance" className="mt-4">
+          <Paper stock="paper" rules="ruled" seed="attendance-rollcall-paper" className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-hand text-xl font-bold text-ink">进班点名考勤台账</h3>
+                <p className="text-xs text-ink-muted">一键全勤或逐位切换出勤/迟到/请假/缺勤印章</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  type="date"
+                  value={attendanceDate}
+                  onChange={(e) => setAttendanceDate(e.target.value)}
+                  className="w-40"
+                />
+                <Button type="button" size="sm" variant="outline" onClick={handleMarkAllPresent}>
+                  <CheckCheck className="size-4" />
+                  <span>一键全勤</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={savingAttendance}
+                  onClick={() => void handleSubmitAttendance()}
+                >
+                  {savingAttendance ? "提交中..." : "提交点名"}
+                </Button>
+              </div>
+            </div>
+
+            <Separator className="my-4" />
+
+            {!attendanceData || (attendanceData.records ?? []).length === 0 ? (
+              <Empty seed="attendance-empty">
+                <EmptyHeader>
+                  <EmptyMedia doodle="cup" size={56} />
+                  <EmptyTitle>暂无点名名单</EmptyTitle>
+                  <EmptyDescription>请先在班级花名册中添加学生，再开启进班点名。</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {attendanceData.records.map((rec) => (
+                  <AttendanceStudentCard
+                    key={rec.studentId}
+                    studentId={rec.studentId}
+                    studentName={rec.studentName}
+                    currentStatus={attendanceDraft[rec.studentId] ?? rec.status ?? "present"}
+                    onSelectStatus={handleSelectAttendanceStatus}
+                  />
+                ))}
+              </div>
+            )}
+          </Paper>
+        </TabsContent>
+
+        {/* 家长请假审批队列（单点生效 + 5 秒撤销窗口 + 批量一键审批） */}
+        <TabsContent value="leaves" className="mt-4">
+          <Paper stock="paper" rules="ruled" seed="leave-queue-paper" className="p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="font-hand text-xl font-bold text-ink">家长请假审批队列</h3>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  点击批准或驳回立即生效，5 秒内可在提示条点击「撤销」恢复待审状态；批准后自动联动当日考勤。
+                </p>
+              </div>
+              {pendingLeaves.length > 0 ? (
+                <div
+                  className="flex flex-wrap items-center gap-2"
+                  data-testid="leave-batch-toolbar"
+                >
+                  <label className="flex cursor-pointer items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 text-xs font-medium text-ink">
+                    <Checkbox
+                      checked={allPendingSelected}
+                      aria-label="全选待审请假"
+                      data-testid="leave-select-all-checkbox"
+                      onCheckedChange={(checked) => toggleSelectAllPendingLeaves(checked === true)}
+                    />
+                    <span>全选待审 ({pendingLeaves.length})</span>
+                  </label>
+                  {selectedPendingLeaves.length > 0 ? (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="text-red"
+                        data-testid="leave-batch-reject-btn"
+                        onClick={() => enqueueLeaveDecision(selectedPendingLeaves, "rejected")}
+                      >
+                        <X className="size-3.5" />
+                        <span>批量驳回 ({selectedPendingLeaves.length})</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        data-testid="leave-batch-approve-btn"
+                        onClick={() => enqueueLeaveDecision(selectedPendingLeaves, "approved")}
+                      >
+                        <Check className="size-3.5" />
+                        <span>批量批准 ({selectedPendingLeaves.length})</span>
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+            <Separator className="my-4" />
+
+            {leaveRequests.length === 0 ? (
+              <Empty seed="leaves-empty">
+                <EmptyHeader>
+                  <EmptyMedia doodle="leaf" size={56} />
+                  <EmptyTitle>当前暂无家长请假申请</EmptyTitle>
+                  <EmptyDescription>家长端发起请假后，请假便签会实时出现在此队列中。</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {leaveRequests.map((req) => {
+                  const isPending = req.status === "pending";
+                  const isSelected = selectedLeaveIds.includes(req.id);
+                  return (
+                    <IndexCard
+                      key={req.id}
+                      seed={`leave-${req.id}`}
+                      hole
+                      className={isSelected ? "ring-2 ring-ink-you/60" : ""}
+                    >
+                      <IndexCardHeader className="pb-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            {isPending ? (
+                              <Checkbox
+                                checked={isSelected}
+                                aria-label={`勾选 ${req.studentName} 的请假申请`}
+                                data-testid={`leave-checkbox-${req.id}`}
+                                onCheckedChange={(checked) =>
+                                  toggleLeaveSelection(req.id, checked === true)
+                                }
+                              />
+                            ) : null}
+                            <IndexCardTitle className="font-hand text-base font-bold text-ink">
+                              {req.studentName} · 请假条
+                            </IndexCardTitle>
+                          </div>
+                          <Stamp
+                            text={
+                              req.status === "approved"
+                                ? "已批准"
+                                : req.status === "rejected"
+                                  ? "已驳回"
+                                  : "待审批"
+                            }
+                            shape="rect"
+                            ink={
+                              req.status === "approved"
+                                ? "green"
+                                : req.status === "rejected"
+                                  ? "red"
+                                  : "ink-you"
+                            }
+                            w={60}
+                            h={22}
+                            seed={`lv-st-${req.id}-${req.status}`}
+                          />
+                        </div>
+                      </IndexCardHeader>
+                      <IndexCardContent className="space-y-1 text-xs text-ink-soft">
+                        <p>
+                          时段：{req.startDate} 至 {req.endDate}
+                        </p>
+                        <p>事由：{req.reason}</p>
+                      </IndexCardContent>
+                      {isPending ? (
+                        <IndexCardFooter className="flex items-center justify-end gap-2 pt-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="text-red"
+                            data-testid={`leave-reject-${req.id}`}
+                            onClick={() => enqueueLeaveDecision([req], "rejected")}
+                          >
+                            <X className="size-3.5" />
+                            <span>驳回</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            data-testid={`leave-approve-${req.id}`}
+                            onClick={() => enqueueLeaveDecision([req], "approved")}
+                          >
+                            <Check className="size-3.5" />
+                            <span>批准请假</span>
+                          </Button>
+                        </IndexCardFooter>
+                      ) : null}
+                    </IndexCard>
+                  );
+                })}
+              </div>
+            )}
+          </Paper>
+        </TabsContent>
+      </Tabs>
+
+      {/* 排课与调代课编辑 Sheet（显式选择目标节次，禁止默认回退首节） */}
+      <Sheet open={slotSheetOpen} onOpenChange={setSlotSheetOpen}>
+        <SheetContent side="right" className="flex w-full flex-col sm:max-w-md">
+          <SheetHeader>
+            <SheetTitle>排课与调代课管理</SheetTitle>
+            <SheetDescription>新增常规周课表节次，或为指定节次加盖调代课/停课印章。</SheetDescription>
+          </SheetHeader>
+
+          <ScrollCueContainer direction="vertical" className="mt-5 flex-1 min-h-0" viewportClassName="h-full space-y-5">
+            <Paper stock="slip" seed="add-slot-form" className="space-y-3 p-4">
+              <p className="font-hand text-sm font-bold text-ink">新增常规课表节次</p>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <Label className="text-xs">星期</Label>
+                  <Select value={slotDay} onValueChange={(v) => setSlotDay(v as DayOfWeek)}>
+                    <SelectTrigger className="mt-1">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {WEEKDAYS.map((d) => (
+                        <SelectItem key={d.key} value={d.key}>
+                          {d.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="text-xs">节次</Label>
+                  <Select value={slotPeriod} onValueChange={setSlotPeriod}>
+                    <SelectTrigger className="mt-1">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {PERIODS.map((p) => (
+                        <SelectItem key={p.label} value={p.label}>
+                          {p.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <Label className="text-xs">学科</Label>
+                  <Input
+                    value={slotSubject}
+                    onChange={(e) => setSlotSubject(e.target.value)}
+                    className="mt-1"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">教室</Label>
+                  <Input
+                    value={slotRoom}
+                    onChange={(e) => setSlotRoom(e.target.value)}
+                    className="mt-1"
+                  />
+                </div>
+              </div>
+              <Input
+                value={slotNote}
+                onChange={(e) => setSlotNote(e.target.value)}
+                placeholder="备注（如：实验课 / 公开课）"
+              />
+              <Button type="button" size="sm" className="w-full" onClick={() => void handleSaveSlot()}>
+                保存课表节次
+              </Button>
+            </Paper>
+
+            <Separator />
+
+            <Paper stock="slip" seed="add-override-form" className="space-y-3 p-4">
+              <p className="font-hand text-sm font-bold text-ink">临时调代课 / 停课登记</p>
+              <div>
+                <Label className="text-xs">目标节次（必选）</Label>
+                <Select
+                  value={overrideTargetSlotId}
+                  onValueChange={(val) => {
+                    setOverrideTargetSlotId(val);
+                    const matched = slots.find((s) => s.id === val);
+                    if (matched) {
+                      setOverrideSubject(matched.subject);
+                      setOverrideRoom(matched.room || "本班教室");
+                    }
+                  }}
+                >
+                  <SelectTrigger className="mt-1" data-testid="override-target-slot-select">
+                    <SelectValue placeholder="请选择要调代课的课表节次..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {slots.length === 0 ? (
+                      <SelectItem value="__none__" disabled>
+                        暂无常规课表节次
+                      </SelectItem>
+                    ) : (
+                      slots.map((s) => (
+                        <SelectItem key={s.id} value={s.id}>
+                          {WEEKDAY_LABEL_MAP[s.dayOfWeek]} {s.periodLabel} · {s.subject}（
+                          {s.room || "本班教室"}）
+                        </SelectItem>
+                      ))
+                    )}
+                  </SelectContent>
+                </Select>
+                {selectedSheetOverrideSlot ? (
+                  <p className="mt-1 text-xs text-ink-muted">
+                    已绑定：{WEEKDAY_LABEL_MAP[selectedSheetOverrideSlot.dayOfWeek]}{" "}
+                    {selectedSheetOverrideSlot.periodLabel}（{selectedSheetOverrideSlot.startTime}-
+                    {selectedSheetOverrideSlot.endTime}）
+                  </p>
+                ) : null}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <Label className="text-xs">日期</Label>
+                  <Input
+                    type="date"
+                    value={overrideDate}
+                    onChange={(e) => setOverrideDate(e.target.value)}
+                    className="mt-1"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">类型</Label>
+                  <Select
+                    value={overrideType}
+                    onValueChange={(v) => setOverrideType(v as TimetableOverrideType)}
+                  >
+                    <SelectTrigger className="mt-1">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="substitute">代课</SelectItem>
+                      <SelectItem value="reschedule">调课</SelectItem>
+                      <SelectItem value="cancelled">停课</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <Input
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+                placeholder="原因说明（如：全区教研会）"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="w-full"
+                onClick={() => void handleCreateOverride()}
+              >
+                登记调代课印章
+              </Button>
+            </Paper>
+          </ScrollCueContainer>
+        </SheetContent>
+      </Sheet>
+
+      {/* 二维矩阵 / 长表批量导入课表弹窗（强制显式选班 + 超 10 节外推核对 + 学科任课教师映射） */}
+      <Dialog open={importDialogOpen} onOpenChange={setImportDialogOpen}>
+        <DialogContent
+          className="max-h-[85vh] overflow-y-auto sm:max-w-3xl"
+          data-testid="timetable-import-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileSpreadsheet className="size-5 text-ink" />
+              <span>批量导入班级课表（二维矩阵 / 长表）</span>
+            </DialogTitle>
+            <DialogDescription>
+              支持上传 .xlsx / .csv 或粘贴二维矩阵课表；第 11 节及以后若未填时间段将自动按上一节结束时间顺延推算，导入前可按学科核对任课教师。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            {/* 强制显式选择目标班级（禁止静默兜底 classes[0]） */}
+            <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
+              <Label className="text-xs font-bold text-ink">目标班级（必选，确认后整班覆盖）</Label>
+              <Select
+                value={importTargetClassId}
+                onValueChange={(val) => {
+                  setImportTargetClassId(val);
+                  setSubjectTeacherAssignments({});
+                }}
+              >
+                <SelectTrigger data-testid="timetable-import-class-select">
+                  <SelectValue placeholder="请选择目标班级" />
+                </SelectTrigger>
+                <SelectContent>
+                  {classes.map((cls) => (
+                    <SelectItem key={cls.id} value={cls.id}>
+                      {cls.className}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {!importTargetClassId ? (
+                <p
+                  className="text-xs text-red"
+                  data-testid="timetable-import-class-required-hint"
+                >
+                  请先显式选择目标班级；未选择目标班级前无法执行整班课表导入。
+                </p>
+              ) : null}
+            </div>
+
+            {/* 上传文件或粘贴矩阵文本 */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/75 p-3">
+                <Label htmlFor="tt-import-file" className="text-xs">
+                  方式一：上传课表文件（.xlsx / .csv）
+                </Label>
+                <Input
+                  id="tt-import-file"
+                  type="file"
+                  accept=".xlsx,.csv,.tsv,.txt"
+                  onChange={(e) => void handleImportFileChange(e.target.files?.[0] ?? null)}
+                />
+                {importFileName ? (
+                  <p className="truncate text-xs text-ink-muted">已载入文件：{importFileName}</p>
+                ) : null}
+              </div>
+
+              <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/75 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="tt-import-paste" className="text-xs">
+                    方式二：粘贴二维矩阵 / CSV 课表
+                  </Label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    data-testid="timetable-import-sample-btn"
+                    onClick={handleFillSampleMatrix}
+                  >
+                    填充 12 节示例
+                  </Button>
+                </div>
+                <Textarea
+                  id="tt-import-paste"
+                  rows={4}
+                  value={importPasteText}
+                  data-testid="timetable-import-textarea"
+                  onChange={(e) => handleImportPasteChange(e.target.value)}
+                  placeholder="例如：节次,周一,周二,周三,周四,周五&#10;第1节,语文,数学,英语,物理,数学"
+                  className="max-h-32 overflow-y-auto font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            {/* 解析错误列表 */}
+            {importPreview && importPreview.errors.length > 0 ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="tt-import-errors"
+                data-testid="timetable-import-errors"
+                className="space-y-1.5 border-red/40 p-3"
+              >
+                <p className="flex items-center gap-1.5 font-hand text-sm font-bold text-red">
+                  <AlertTriangle className="size-4" />
+                  <span>解析发现 {importPreview.errors.length} 项待修正问题</span>
+                </p>
+                <ul className="list-disc space-y-1 pl-5 text-xs text-ink-soft">
+                  {importPreview.errors.map((err, idx) => (
+                    <li key={`${err.code}-${err.row}-${idx}`}>{err.message}</li>
+                  ))}
+                </ul>
+              </Paper>
+            ) : null}
+
+            {/* 超 10 节自动外推时段核对提示 */}
+            {importPreview && importPreview.inferredPeriods.length > 0 ? (
+              <Paper
+                stock="slip"
+                edge="cut"
+                tilt={false}
+                seed="tt-import-inferred-periods"
+                data-testid="timetable-import-inferred-notice"
+                className="space-y-1.5 border-ink-you/40 p-3"
+              >
+                <p className="font-hand text-sm font-bold text-ink">
+                  已为超出 10 节的无时间段行自动推算作息（课间 10 分钟 / 课时 45 分钟），请核对：
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {importPreview.inferredPeriods.map((item) => (
+                    <Badge key={`${item.row}-${item.periodLabel}`} variant="secondary" className="text-xs">
+                      {item.periodLabel}：{item.startTime}-{item.endTime}
+                    </Badge>
+                  ))}
+                </div>
+              </Paper>
+            ) : null}
+
+            {/* 学科 -> 任课教师映射预览 */}
+            {importPreview && importPreview.subjects.length > 0 ? (
+              <div
+                className="space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3"
+                data-testid="timetable-subject-teacher-map"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-hand text-sm font-bold text-ink">
+                      学科-任课教师映射预览（共 {importPreview.subjects.length} 科）
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      默认优先匹配本班或本校历史排课记录，无匹配时回退至班主任；修改后实时更新待提交排课。
+                    </p>
+                  </div>
+                  <Badge variant="outline" className="tabular-nums text-xs">
+                    预计导入 {importPreview.slots.length} 节
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {importPreview.subjects.map((subject) => {
+                    const entry = subjectTeacherAssignments[subject] ?? {
+                      teacherUserId: importTargetClass?.homeroomTeacherId ?? "",
+                      source: "unassigned" as SubjectTeacherMatchSource,
+                    };
+                    const sourceLabel =
+                      entry.source === "class_history"
+                        ? "匹配本班排课"
+                        : entry.source === "school_history"
+                          ? "匹配本校排课"
+                          : entry.source === "homeroom_fallback"
+                            ? "默认班主任（无历史匹配）"
+                            : entry.source === "manual"
+                              ? "已手动指定"
+                              : "未指定教师";
+                    return (
+                      <div
+                        key={subject}
+                        className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper/85 p-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-hand text-sm font-bold text-ink">{subject}</p>
+                          <p className="text-xs text-ink-muted">{sourceLabel}</p>
+                        </div>
+                        <Select
+                          value={entry.teacherUserId || "__unassigned__"}
+                          onValueChange={(val) => {
+                            const nextTeacherId = val === "__unassigned__" ? "" : val;
+                            setSubjectTeacherAssignments((prev) => ({
+                              ...prev,
+                              [subject]: {
+                                teacherUserId: nextTeacherId,
+                                source: "manual",
+                              },
+                            }));
+                          }}
+                        >
+                          <SelectTrigger
+                            className="h-8 w-36 shrink-0 text-xs"
+                            data-testid={`subject-teacher-select-${subject}`}
+                          >
+                            <SelectValue placeholder="选择任课教师" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__unassigned__">暂不指定</SelectItem>
+                            {schoolTeachers.map((t) => (
+                              <SelectItem key={t.id} value={t.id}>
+                                {t.displayName}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {/* 排课明细预览（前 20 条） */}
+            {importPreview && importPreview.slots.length > 0 ? (
+              <ScrollCueContainer
+                direction="vertical"
+                className="rounded-sm border border-line-soft bg-paper/80"
+                viewportClassName="max-h-48 p-2.5"
+              >
+                <p className="mb-2 text-xs font-medium text-ink-muted">
+                  排课预览（共 {importPreview.slots.length} 节，展示前 20 节）
+                </p>
+                <div className="space-y-1 text-xs">
+                  {importPreview.slots.slice(0, 20).map((slot, idx) => (
+                    <div
+                      key={`${slot.dayOfWeek}-${slot.periodLabel}-${slot.subject}-${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft/50 py-1 last:border-b-0"
+                    >
+                      <span className="font-mono tabular-nums text-ink">
+                        {WEEKDAY_LABEL_MAP[slot.dayOfWeek]} · {slot.periodLabel}（{slot.startTime}-
+                        {slot.endTime}）
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {slot.timeInferred ? (
+                          <Badge variant="outline" className="text-xs">
+                            自动推算
+                          </Badge>
+                        ) : null}
+                        <span className="font-bold text-ink">{slot.subject}</span>
+                        <span className="text-ink-muted">
+                          {teacherNameMap.get(slot.teacherUserId) ??
+                            (slot.teacherUserId ? slot.teacherUserId : "未指定")}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </ScrollCueContainer>
+            ) : null}
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setImportDialogOpen(false)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              data-testid="timetable-import-confirm-btn"
+              disabled={
+                !importTargetClassId ||
+                !importPreview ||
+                importPreview.slots.length === 0 ||
+                importPreview.errors.length > 0 ||
+                importingTimetable
+              }
+              onClick={() => void handleConfirmTimetableImport()}
+            >
+              {importingTimetable
+                ? "导入中..."
+                : `确认导入 (${importPreview?.slots.length ?? 0} 节)`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

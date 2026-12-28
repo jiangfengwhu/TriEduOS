@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"testing"
 	"unicode/utf16"
 
@@ -32,7 +33,7 @@ func buildTestPDF(pages []struct {
 	buf.WriteString("%PDF-1.4\n")
 	buf.WriteString(fmt.Sprintf("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"))
 
-	kids := ""
+	var kids strings.Builder
 	nextObj := 3
 	type pageSpec struct {
 		pageObj    int
@@ -45,7 +46,7 @@ func buildTestPDF(pages []struct {
 		pObj := nextObj
 		cObj := nextObj + 1
 		nextObj += 2
-		kids += fmt.Sprintf("%d 0 R ", pObj)
+		kids.WriteString(fmt.Sprintf("%d 0 R ", pObj))
 		var stream []byte
 		if len(p.rawStream) > 0 {
 			stream = p.rawStream
@@ -69,7 +70,7 @@ func buildTestPDF(pages []struct {
 		})
 	}
 
-	buf.WriteString(fmt.Sprintf("2 0 obj\n<< /Type /Pages /Count %d /Kids [ %s ] >>\nendobj\n", len(pages), kids))
+	buf.WriteString(fmt.Sprintf("2 0 obj\n<< /Type /Pages /Count %d /Kids [ %s ] >>\nendobj\n", len(pages), kids.String()))
 	for _, sp := range specs {
 		buf.WriteString(fmt.Sprintf("%d 0 obj\n<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>\nendobj\n", sp.pageObj, sp.contentObj))
 		filter := ""
@@ -269,7 +270,7 @@ func buildLargeAlignmentFixture(numChapters, numPages int) ([]repository.Textboo
 
 	unitIdx := 0
 	var currentUnitID string
-	for i := 0; i < numChapters; i++ {
+	for i := range numChapters {
 		if i%4 == 0 {
 			unitIdx++
 			currentUnitID = fmt.Sprintf("ch_u_%02d", unitIdx)

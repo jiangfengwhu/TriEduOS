@@ -499,4 +499,63 @@ func TestConfirmAction_HandsOffSlotToScheduleRunWhenResuming(t *testing.T) {
 	if stub.activeSlots.Load() != 0 {
 		t.Fatalf("expected activeSlots=0 after background run invokes releaseSlot, got %d", stub.activeSlots.Load())
 	}
+	if !strings.Contains(rec.Body.String(), `"shouldResumeRun":true`) {
+		t.Fatalf("expected JSON response to include shouldResumeRun:true, got %s", rec.Body.String())
+	}
 }
+
+func TestStreamRunEvents_TerminalDrainsPendingDeltasBeforeStepsAndSync(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := newStubAgentStreamRuntime()
+
+	h := &AgentHandler{
+		streamRuntime:        stub,
+		sseKeepAliveInterval: 5 * time.Second,
+		sseReconcileInterval: 10 * time.Second,
+	}
+
+	router := gin.New()
+	router.GET("/api/agent/runs/:runId/events", h.streamRunEvents)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/agent/runs/agrun_sse_order/events?afterSeq=0", nil).WithContext(t.Context())
+	req.Header.Set("Accept", "text/event-stream")
+	rec := httptest.NewRecorder()
+
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		router.ServeHTTP(rec, req)
+	}()
+
+	// Wait until initial snapshot has been fetched.
+	deadline := time.Now().Add(2 * time.Second)
+	for stub.detailCalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Queue pending deltas in buffer and immediately signal terminal step + completed status.
+	stub.deltaCh <- agent.RunDeltaStreamEvent{Seq: 1, RunID: "agrun_sse_order", Delta: "第一段"}
+	stub.deltaCh <- agent.RunDeltaStreamEvent{Seq: 2, RunID: "agrun_sse_order", Delta: "第二段"}
+	stub.pushStep(3, "assistant_message", "最终回复", "completed")
+
+	select {
+	case <-doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SSE terminal stream to complete")
+	}
+
+	body := rec.Body.String()
+	lastDeltaIdx := strings.LastIndex(body, "event: delta\n")
+	stepIdx := strings.Index(body, "event: step\n")
+	syncIdx := strings.Index(body, "event: sync\n")
+	doneIdx := strings.Index(body, "event: done\n")
+
+	if lastDeltaIdx < 0 || stepIdx < 0 || syncIdx < 0 || doneIdx < 0 {
+		t.Fatalf("expected delta, step, sync, done events in SSE output, got:\n%s", body)
+	}
+	if !(lastDeltaIdx < stepIdx && stepIdx < syncIdx && syncIdx < doneIdx) {
+		t.Fatalf("expected event order delta < step < sync < done, got indices delta=%d step=%d sync=%d done=%d\nbody:\n%s",
+			lastDeltaIdx, stepIdx, syncIdx, doneIdx, body)
+	}
+}
+

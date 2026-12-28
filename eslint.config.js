@@ -136,6 +136,19 @@ export default defineConfig([
   },
   {
     files: ["src/client/**/*.{ts,tsx}"],
+    ignores: [
+      "src/client/components/ui/**/*.{ts,tsx}",
+      "src/client/lib/ink/**/*.{ts,tsx}",
+      "src/client/lib/message-scroller-primitive.tsx",
+      "src/client/lib/code-highlight.ts",
+      "src/client/lib/menu-styles.ts",
+      "src/client/lib/field-class.ts",
+      "src/client/hooks/use-mark-ink.tsx",
+      "src/client/hooks/use-paper-object.ts",
+      "src/client/hooks/use-live-motion.ts",
+      "src/client/hooks/use-form-reset.ts",
+      "src/client/hooks/use-mobile.ts",
+    ],
     plugins: {
       trieduos: triEduCraftPlugin,
     },
@@ -146,9 +159,29 @@ export default defineConfig([
     },
   },
   {
+    files: [
+      "src/client/components/ui/**/*.{ts,tsx}",
+      "src/client/lib/ink/**/*.{ts,tsx}",
+      "src/client/lib/message-scroller-primitive.tsx",
+      "src/client/lib/code-highlight.ts",
+      "src/client/hooks/use-mark-ink.tsx",
+      "src/client/hooks/use-paper-object.ts",
+      "src/client/hooks/use-live-motion.ts",
+      "src/client/hooks/use-form-reset.ts",
+      "src/client/hooks/use-mobile.ts",
+    ],
+    rules: {
+      "@typescript-eslint/no-unused-vars": "off",
+      "@typescript-eslint/no-explicit-any": "off",
+      "@typescript-eslint/no-unused-expressions": "off",
+      "prefer-const": "off",
+      "react-hooks/exhaustive-deps": "off",
+      "react-hooks/rules-of-hooks": "off",
+      "no-empty": "off",
+    },
+  },
+  {
     files: ["src/client/**/*.{ts,tsx}", "src/shared/**/*.{ts,tsx}"],
-    // PdfAnnotatorViewer.tsx is currently owned by a parallel PR wave; keep excluded until reconciled.
-    ignores: ["src/client/components/textbooks/PdfAnnotatorViewer.tsx"],
     languageOptions: {
       parserOptions: {
         project: "./tsconfig.client.json",

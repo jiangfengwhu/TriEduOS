@@ -105,13 +105,60 @@ type MultiStepConfig struct {
 	MaxDuplicateCalls int `json:"maxDuplicateCalls,omitempty"`
 }
 
+// SystemMessageKind classifies server-internal system messages for K12 guardrail routing.
+// It is never serialized to upstream LLM APIs (`json:"-"`).
+type SystemMessageKind string
+
+const (
+	SystemKindNone                   SystemMessageKind = ""
+	SystemKindAuthoritativeGuardrail SystemMessageKind = "authoritative_guardrail"
+	SystemKindWorkspaceContext       SystemMessageKind = "workspace_context"
+	SystemKindCustomInstructions     SystemMessageKind = "custom_instructions"
+	SystemKindSpecializedPrompt      SystemMessageKind = "specialized_prompt"
+)
+
 type Message struct {
-	Role         string     `json:"role"` // "system" | "user" | "assistant" | "tool"
-	Content      string     `json:"content"`
-	ImageDataURL string     `json:"imageDataUrl,omitempty"`
-	ToolCallID   string     `json:"toolCallId,omitempty"`
-	ToolName     string     `json:"toolName,omitempty"`
-	ToolCalls    []ToolCall `json:"toolCalls,omitempty"`
+	Role          string            `json:"role"` // "system" | "user" | "assistant" | "tool"
+	Content       string            `json:"content"`
+	ImageDataURL  string            `json:"imageDataUrl,omitempty"`
+	ImageDataURLs []string          `json:"imageDataUrls,omitempty"`
+	ToolCallID    string            `json:"toolCallId,omitempty"`
+	ToolName      string            `json:"toolName,omitempty"`
+	ToolCalls     []ToolCall        `json:"toolCalls,omitempty"`
+	SystemKind    SystemMessageKind `json:"-"`
+}
+
+// EffectiveImageDataURLs returns all unique, non-empty image data URLs attached to the message,
+// preserving order with the legacy single ImageDataURL field first when present.
+func (m Message) EffectiveImageDataURLs() []string {
+	total := len(m.ImageDataURLs)
+	if strings.TrimSpace(m.ImageDataURL) != "" {
+		total++
+	}
+	if total == 0 {
+		return nil
+	}
+	out := make([]string, 0, total)
+	seen := make(map[string]struct{}, total)
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	add(m.ImageDataURL)
+	for _, u := range m.ImageDataURLs {
+		add(u)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 type ParentChatContext struct {
@@ -278,7 +325,7 @@ type StreamDeltaMeta struct {
 	ToolCalls []ToolCall
 }
 
-// ToolExecutionOutcome is returned by a ToolExecutor in ChatWithTools (Phase 3B extension point).
+// ToolExecutionOutcome is returned by a ToolExecutor in ChatWithToolsStream (Phase 3B extension point).
 type ToolExecutionOutcome struct {
 	Output   string
 	IsError  bool
@@ -406,9 +453,7 @@ func EstimatePromptTokens(messages []Message) int {
 	sum := 0
 	for _, m := range messages {
 		sum += EstimateTokens(m.Content)
-		if strings.TrimSpace(m.ImageDataURL) != "" {
-			sum += EstimatedImageTokens
-		}
+		sum += EstimateMessageImageTokens(m)
 		if len(m.ToolCalls) > 0 {
 			if b, err := json.Marshal(m.ToolCalls); err == nil {
 				sum += EstimateTokens(string(b))

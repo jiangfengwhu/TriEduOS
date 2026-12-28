@@ -489,15 +489,25 @@ func TestContractSmoke_LivePostgresEndpoints(t *testing.T) {
 		if len(textbooks) == 0 {
 			t.Fatalf("expected seeded textbooks in catalog, got 0")
 		}
+		var fallbackTextbookID string
 		for i, raw := range textbooks {
 			tbObj, ok := raw.(map[string]any)
 			if !ok {
 				t.Fatalf("textbooks[%d]: expected object, got %T", i, raw)
 			}
 			assertTextbookItemContract(t, tbObj, fmt.Sprintf("textbooks[%d]", i))
+			id := tbObj["id"].(string)
 			if i == 0 {
-				firstTextbookID = tbObj["id"].(string)
+				fallbackTextbookID = id
 			}
+			if firstTextbookID == "" {
+				if cnt, ok := tbObj["chapterCount"].(float64); ok && cnt > 0 {
+					firstTextbookID = id
+				}
+			}
+		}
+		if firstTextbookID == "" {
+			firstTextbookID = fallbackTextbookID
 		}
 	})
 

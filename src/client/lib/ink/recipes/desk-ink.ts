@@ -1,13 +1,8 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { Ink } from '@client/lib/ink/builder'
-import type { InkResult } from '@client/lib/ink/builder'
-import { clamp } from '@client/lib/ink/rng'
-import { num, pathTag, polyD, tok } from '@client/lib/ink/recipes/paper-set-ink'
-import type { Tier } from '@client/lib/ink/types'
+import { Ink } from '@/lib/ink/builder'
+import type { InkResult } from '@/lib/ink/builder'
+import { clamp } from '@/lib/ink/rng'
+import { num, pathTag, polyD, tok } from '@/lib/ink/recipes/paper-set-ink'
+import type { Tier } from '@/lib/ink/types'
 
 export type DeskObject = 'coffee' | 'pencil' | 'clips' | 'ruler' | 'pins'
 export const DESK_OBJECTS: readonly DeskObject[] = ['coffee', 'pencil', 'clips', 'ruler', 'pins']

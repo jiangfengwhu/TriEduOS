@@ -1,12 +1,7 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { BBox, Pt, Tier } from '@client/lib/ink/types'
-import { fmtUnits, type Q } from '@client/lib/ink/paint'
-import { clamp, type Rng } from '@client/lib/ink/rng'
-import { noise1 } from '@client/lib/ink/noise'
+import type { BBox, Pt, Tier } from '@/lib/ink/types'
+import { fmtUnits, type Q } from '@/lib/ink/paint'
+import { clamp, type Rng } from '@/lib/ink/rng'
+import { noise1 } from '@/lib/ink/noise'
 
 export const TAU = Math.PI * 2
 

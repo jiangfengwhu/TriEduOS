@@ -71,9 +71,12 @@ type TextbookItem struct {
 	HasPDF               bool   `json:"hasPdf"`
 	PDFFilename          string `json:"pdfFilename,omitempty"`
 	PDFFileSize          int64  `json:"pdfFileSize,omitempty"`
-	CoverAccent          string `json:"coverAccent,omitempty"`
-	RevisionLabel        string `json:"revisionLabel,omitempty"`
-	PDFURL               string `json:"pdfUrl,omitempty"`
+	CoverAccent          string  `json:"coverAccent,omitempty"`
+	RevisionLabel        string  `json:"revisionLabel,omitempty"`
+	PDFURL               string  `json:"pdfUrl,omitempty"`
+	SchoolID             *string `json:"schoolId,omitempty"`
+	CreatedByUserID      *string `json:"createdByUserId,omitempty"`
+	IsCustom             bool    `json:"isCustom,omitempty"`
 }
 
 // TextbookPDFSource holds minimal fields required by the streaming PDF proxy.
@@ -84,12 +87,102 @@ type TextbookPDFSource struct {
 	PDFSourceID   string
 	PDFFilename   string
 	PDFFileSize   int64
+	SchoolID      *string
+}
+
+const (
+	textbookItemBasePrefixColumns = `t.id, t.region_code, COALESCE(cr.name_zh, ''), COALESCE(cr.name_en, ''),
+		t.stage, t.school_system, t.grade_level, t.semester, t.semester_en,
+		t.subject_code, t.subject_zh, t.subject_en,
+		t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
+		t.curriculum_standard_zh, t.curriculum_standard_en`
+
+	textbookItemBaseSuffixColumns = `t.pdf_source_type, t.pdf_source_id, t.pdf_filename, t.pdf_file_size,
+		t.cover_accent, t.revision_label, t.school_id, t.created_by_user_id`
+
+	textbookItemColumns = textbookItemBasePrefixColumns + `,
+		` + textbookItemBaseSuffixColumns
+
+	textbookItemColumnsWithChapterCount = textbookItemBasePrefixColumns + `,
+		(SELECT COUNT(*) FROM textbook_chapters tc WHERE tc.textbook_id = t.id),
+		` + textbookItemBaseSuffixColumns
+
+	textbookRegionLeftJoin = `LEFT JOIN curriculum_regions cr ON cr.code = t.region_code`
+
+	oerQuestionColumns = `q.id, q.source_id, s.name, s.content_license, q.external_id, q.subject_code,
+		q.difficulty, q.question_text, q.options_json, q.answer_key, q.explanation,
+		q.knowledge_point_routes_json, q.knowledge_node_id, q.locale, q.created_at`
+)
+
+func textbookItemScanDests(it *TextbookItem, includeChapterCount bool) []any {
+	dests := make([]any, 0, 28)
+	dests = append(dests,
+		&it.ID, &it.RegionCode, &it.RegionNameZh, &it.RegionNameEn, &it.Stage, &it.SchoolSystem,
+		&it.GradeLevel, &it.Semester, &it.SemesterEn, &it.SubjectCode, &it.SubjectZh, &it.SubjectEn,
+		&it.TitleZh, &it.TitleEn, &it.EditionName, &it.Publisher, &it.RevisionYear,
+		&it.CurriculumStandardZh, &it.CurriculumStandardEn,
+	)
+	if includeChapterCount {
+		dests = append(dests, &it.ChapterCount)
+	}
+	dests = append(dests,
+		&it.PDFSourceType, &it.PDFSourceID, &it.PDFFilename, &it.PDFFileSize,
+		&it.CoverAccent, &it.RevisionLabel, &it.SchoolID, &it.CreatedByUserID,
+	)
+	return dests
+}
+
+func scanTextbookItemWithExtras(s rowScanner, prefix []any, includeChapterCount bool, suffix ...any) (TextbookItem, error) {
+	var it TextbookItem
+	tbDests := textbookItemScanDests(&it, includeChapterCount)
+	dests := make([]any, 0, len(prefix)+len(tbDests)+len(suffix))
+	dests = append(dests, prefix...)
+	dests = append(dests, tbDests...)
+	dests = append(dests, suffix...)
+	if err := s.Scan(dests...); err != nil {
+		return TextbookItem{}, err
+	}
+	hydrateTextbookPDFFields(&it)
+	return it, nil
+}
+
+func scanTextbookItem(s rowScanner, includeChapterCount bool) (TextbookItem, error) {
+	return scanTextbookItemWithExtras(s, nil, includeChapterCount)
+}
+
+func scanOERQuestionItem(s rowScanner) (OERQuestionItem, error) {
+	var (
+		it      OERQuestionItem
+		optJSON string
+		kpJSON  string
+		ca      time.Time
+	)
+	if err := s.Scan(
+		&it.ID, &it.SourceID, &it.SourceName, &it.ContentLicense, &it.ExternalID, &it.SubjectCode,
+		&it.Difficulty, &it.QuestionText, &optJSON, &it.AnswerKey, &it.Explanation,
+		&kpJSON, &it.KnowledgeNodeID, &it.Locale, &ca,
+	); err != nil {
+		return OERQuestionItem{}, err
+	}
+	it.Options = make([]string, 0)
+	_ = json.Unmarshal([]byte(optJSON), &it.Options)
+	if it.Options == nil {
+		it.Options = make([]string, 0)
+	}
+	it.KnowledgePointRoutes = make([]string, 0)
+	_ = json.Unmarshal([]byte(kpJSON), &it.KnowledgePointRoutes)
+	if it.KnowledgePointRoutes == nil {
+		it.KnowledgePointRoutes = make([]string, 0)
+	}
+	it.CreatedAt = FormatISO(ca)
+	return it, nil
 }
 
 func hydrateTextbookPDFFields(it *TextbookItem) {
 	if it == nil {
 		return
 	}
+	it.IsCustom = it.SchoolID != nil && strings.TrimSpace(*it.SchoolID) != ""
 	if strings.TrimSpace(it.PDFSourceID) != "" {
 		it.HasPDF = true
 		it.PDFURL = "/api/textbooks/" + it.ID + "/pdf"
@@ -141,21 +234,46 @@ type TextbookBinding struct {
 }
 
 func (r *TextbookRepository) ListRegions(ctx context.Context) ([]CurriculumRegion, error) {
+	return r.ListRegionsForSchool(ctx, "")
+}
+
+func (r *TextbookRepository) ListRegionsForSchool(ctx context.Context, schoolID string) ([]CurriculumRegion, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	rows, err := r.pool.Query(
-		ctx,
-		`SELECT r.code, r.name_zh, r.name_en, r.default_school_system, r.stage_note_zh, r.stage_note_en,
-		        r.description_zh, r.description_en, r.sort_order,
-		        COUNT(t.id)::int AS textbook_count,
-		        COUNT(DISTINCT t.subject_code)::int AS subject_count
-		 FROM curriculum_regions r
-		 LEFT JOIN textbooks t ON t.region_code = r.code
-		 GROUP BY r.code, r.name_zh, r.name_en, r.default_school_system, r.stage_note_zh, r.stage_note_en,
-		          r.description_zh, r.description_en, r.sort_order
-		 ORDER BY r.sort_order ASC, r.code ASC`,
+	sid := strings.TrimSpace(schoolID)
+	var (
+		rows pgx.Rows
+		err  error
 	)
+	if sid != "" {
+		rows, err = r.pool.Query(
+			ctx,
+			`SELECT r.code, r.name_zh, r.name_en, r.default_school_system, r.stage_note_zh, r.stage_note_en,
+			        r.description_zh, r.description_en, r.sort_order,
+			        COUNT(t.id)::int AS textbook_count,
+			        COUNT(DISTINCT t.subject_code)::int AS subject_count
+			 FROM curriculum_regions r
+			 LEFT JOIN textbooks t ON t.region_code = r.code AND (t.school_id IS NULL OR t.school_id = $1)
+			 GROUP BY r.code, r.name_zh, r.name_en, r.default_school_system, r.stage_note_zh, r.stage_note_en,
+			          r.description_zh, r.description_en, r.sort_order
+			 ORDER BY r.sort_order ASC, r.code ASC`,
+			sid,
+		)
+	} else {
+		rows, err = r.pool.Query(
+			ctx,
+			`SELECT r.code, r.name_zh, r.name_en, r.default_school_system, r.stage_note_zh, r.stage_note_en,
+			        r.description_zh, r.description_en, r.sort_order,
+			        COUNT(t.id)::int AS textbook_count,
+			        COUNT(DISTINCT t.subject_code)::int AS subject_count
+			 FROM curriculum_regions r
+			 LEFT JOIN textbooks t ON t.region_code = r.code AND t.school_id IS NULL
+			 GROUP BY r.code, r.name_zh, r.name_en, r.default_school_system, r.stage_note_zh, r.stage_note_en,
+			          r.description_zh, r.description_en, r.sort_order
+			 ORDER BY r.sort_order ASC, r.code ASC`,
+		)
+	}
 	if err != nil {
 		return nil, apierror.Internal("Failed to list curriculum regions")
 	}
@@ -163,16 +281,21 @@ func (r *TextbookRepository) ListRegions(ctx context.Context) ([]CurriculumRegio
 	items := make([]CurriculumRegion, 0)
 	for rows.Next() {
 		var it CurriculumRegion
-		if rows.Scan(&it.Code, &it.NameZh, &it.NameEn, &it.DefaultSchoolSystem, &it.StageNoteZh,
+		if err := rows.Scan(&it.Code, &it.NameZh, &it.NameEn, &it.DefaultSchoolSystem, &it.StageNoteZh,
 			&it.StageNoteEn, &it.DescriptionZh, &it.DescriptionEn, &it.SortOrder,
-			&it.TextbookCount, &it.SubjectCount) == nil {
-			items = append(items, it)
+			&it.TextbookCount, &it.SubjectCount); err != nil {
+			return nil, apierror.Internal("Failed to scan curriculum region")
 		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to list curriculum regions")
 	}
 	return items, nil
 }
 
 type TextbookFilter struct {
+	SchoolID     string
 	Region       string
 	Stage        string
 	SchoolSystem string
@@ -195,6 +318,11 @@ func (r *TextbookRepository) ListTextbooks(ctx context.Context, f TextbookFilter
 		conds = append(conds, fmt.Sprintf(expr, idx))
 		args = append(args, val)
 		idx++
+	}
+	if sid := strings.TrimSpace(f.SchoolID); sid != "" {
+		addCond("(t.school_id IS NULL OR t.school_id = $%d)", sid)
+	} else {
+		conds = append(conds, "t.school_id IS NULL")
 	}
 	if f.Region != "" {
 		addCond("t.region_code = $%d", f.Region)
@@ -234,17 +362,11 @@ func (r *TextbookRepository) ListTextbooks(ctx context.Context, f TextbookFilter
 	}
 
 	query := `
-		SELECT t.id, t.region_code, cr.name_zh, cr.name_en, t.stage, t.school_system,
-		       t.grade_level, t.semester, t.semester_en, t.subject_code, t.subject_zh, t.subject_en,
-		       t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
-		       t.curriculum_standard_zh, t.curriculum_standard_en,
-		       (SELECT COUNT(*) FROM textbook_chapters tc WHERE tc.textbook_id = t.id),
-		       t.pdf_source_type, t.pdf_source_id, t.pdf_filename, t.pdf_file_size,
-		       t.cover_accent, t.revision_label
+		SELECT ` + textbookItemColumnsWithChapterCount + `
 		FROM textbooks t
-		JOIN curriculum_regions cr ON cr.code = t.region_code
+		` + textbookRegionLeftJoin + `
 		WHERE ` + strings.Join(conds, " AND ") + `
-		ORDER BY t.grade_level ASC, t.subject_code ASC, t.semester ASC
+		ORDER BY CASE WHEN t.school_id IS NOT NULL THEN 0 ELSE 1 END, t.grade_level ASC, t.subject_code ASC, t.semester ASC
 		LIMIT 200`
 
 	rows, err := r.pool.Query(ctx, query, args...)
@@ -261,26 +383,22 @@ func (r *TextbookRepository) ListTextbooks(ctx context.Context, f TextbookFilter
 	byGrade := make(map[string]int)
 	bySchoolSystem := make(map[string]int)
 	for rows.Next() {
-		var it TextbookItem
-		if rows.Scan(
-			&it.ID, &it.RegionCode, &it.RegionNameZh, &it.RegionNameEn, &it.Stage, &it.SchoolSystem,
-			&it.GradeLevel, &it.Semester, &it.SemesterEn, &it.SubjectCode, &it.SubjectZh, &it.SubjectEn,
-			&it.TitleZh, &it.TitleEn, &it.EditionName, &it.Publisher, &it.RevisionYear,
-			&it.CurriculumStandardZh, &it.CurriculumStandardEn, &it.ChapterCount,
-			&it.PDFSourceType, &it.PDFSourceID, &it.PDFFilename, &it.PDFFileSize,
-			&it.CoverAccent, &it.RevisionLabel,
-		) == nil {
-			hydrateTextbookPDFFields(&it)
-			items = append(items, it)
-			subjectsSet[it.SubjectCode] = struct{}{}
-			publishersSet[it.Publisher] = struct{}{}
-			gradesSet[it.GradeLevel] = struct{}{}
-			bySubject[it.SubjectCode]++
-			byGrade[strconv.Itoa(it.GradeLevel)]++
-			if it.SchoolSystem != "" {
-				bySchoolSystem[it.SchoolSystem]++
-			}
+		it, err := scanTextbookItem(rows, true)
+		if err != nil {
+			return nil, nil, apierror.Internal("Failed to scan textbook")
 		}
+		items = append(items, it)
+		subjectsSet[it.SubjectCode] = struct{}{}
+		publishersSet[it.Publisher] = struct{}{}
+		gradesSet[it.GradeLevel] = struct{}{}
+		bySubject[it.SubjectCode]++
+		byGrade[strconv.Itoa(it.GradeLevel)]++
+		if it.SchoolSystem != "" {
+			bySchoolSystem[it.SchoolSystem]++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, apierror.Internal("Failed to list textbooks")
 	}
 
 	subjects := make([]string, 0, len(subjectsSet))
@@ -309,37 +427,32 @@ func (r *TextbookRepository) ListTextbooks(ctx context.Context, f TextbookFilter
 }
 
 func (r *TextbookRepository) GetTextbookDetail(ctx context.Context, textbookID string) (*TextbookItem, []TextbookChapter, []TextbookChapter, error) {
+	return r.GetTextbookDetailForSchool(ctx, "", textbookID)
+}
+
+func (r *TextbookRepository) GetTextbookDetailForSchool(ctx context.Context, schoolID, textbookID string) (*TextbookItem, []TextbookChapter, []TextbookChapter, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, nil, nil, err
 	}
-	var tb TextbookItem
-	err := r.pool.QueryRow(
+	tb, err := scanTextbookItem(r.pool.QueryRow(
 		ctx,
-		`SELECT t.id, t.region_code, cr.name_zh, cr.name_en, t.stage, t.school_system,
-		        t.grade_level, t.semester, t.semester_en, t.subject_code, t.subject_zh, t.subject_en,
-		        t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
-		        t.curriculum_standard_zh, t.curriculum_standard_en,
-		        t.pdf_source_type, t.pdf_source_id, t.pdf_filename, t.pdf_file_size,
-		        t.cover_accent, t.revision_label
+		`SELECT `+textbookItemColumns+`
 		 FROM textbooks t
-		 JOIN curriculum_regions cr ON cr.code = t.region_code
+		 `+textbookRegionLeftJoin+`
 		 WHERE t.id = $1 LIMIT 1`,
 		textbookID,
-	).Scan(
-		&tb.ID, &tb.RegionCode, &tb.RegionNameZh, &tb.RegionNameEn, &tb.Stage, &tb.SchoolSystem,
-		&tb.GradeLevel, &tb.Semester, &tb.SemesterEn, &tb.SubjectCode, &tb.SubjectZh, &tb.SubjectEn,
-		&tb.TitleZh, &tb.TitleEn, &tb.EditionName, &tb.Publisher, &tb.RevisionYear,
-		&tb.CurriculumStandardZh, &tb.CurriculumStandardEn,
-		&tb.PDFSourceType, &tb.PDFSourceID, &tb.PDFFilename, &tb.PDFFileSize,
-		&tb.CoverAccent, &tb.RevisionLabel,
-	)
+	), false)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil, nil, apierror.NotFound("NOT_FOUND", "Textbook not found")
 		}
 		return nil, nil, nil, apierror.Internal("Failed to load textbook")
 	}
-	hydrateTextbookPDFFields(&tb)
+	if tb.SchoolID != nil && strings.TrimSpace(*tb.SchoolID) != "" {
+		if sid := strings.TrimSpace(schoolID); sid == "" || strings.TrimSpace(*tb.SchoolID) != sid {
+			return nil, nil, nil, apierror.NotFound("NOT_FOUND", "Textbook not found")
+		}
+	}
 
 	rows, err := r.pool.Query(
 		ctx,
@@ -361,24 +474,28 @@ func (r *TextbookRepository) GetTextbookDetail(ctx context.Context, textbookID s
 	for rows.Next() {
 		var ch TextbookChapter
 		var kpJSON string
-		if rows.Scan(
+		if err := rows.Scan(
 			&ch.ID, &ch.TextbookID, &ch.ParentID, &ch.SortOrder, &ch.NodeType, &ch.Code,
 			&ch.TitleZh, &ch.TitleEn, &ch.LearningObjectives, &kpJSON, &ch.CurriculumStandard,
 			&ch.StartPage, &ch.EndPage,
-		) == nil {
-			ch.KeyPoints = make([]string, 0)
-			_ = json.Unmarshal([]byte(kpJSON), &ch.KeyPoints)
-			if ch.KeyPoints == nil {
-				ch.KeyPoints = make([]string, 0)
-			}
-			ch.Children = make([]TextbookChapter, 0)
-			flat = append(flat, ch)
-			if ch.ParentID == nil || *ch.ParentID == "" {
-				roots = append(roots, ch)
-			} else {
-				byParent[*ch.ParentID] = append(byParent[*ch.ParentID], ch)
-			}
+		); err != nil {
+			return nil, nil, nil, apierror.Internal("Failed to scan textbook chapter")
 		}
+		ch.KeyPoints = make([]string, 0)
+		_ = json.Unmarshal([]byte(kpJSON), &ch.KeyPoints)
+		if ch.KeyPoints == nil {
+			ch.KeyPoints = make([]string, 0)
+		}
+		ch.Children = make([]TextbookChapter, 0)
+		flat = append(flat, ch)
+		if ch.ParentID == nil || *ch.ParentID == "" {
+			roots = append(roots, ch)
+		} else {
+			byParent[*ch.ParentID] = append(byParent[*ch.ParentID], ch)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, nil, apierror.Internal("Failed to load textbook chapters")
 	}
 	for i := range roots {
 		kids := byParent[roots[i].ID]
@@ -392,23 +509,32 @@ func (r *TextbookRepository) GetTextbookDetail(ctx context.Context, textbookID s
 }
 
 func (r *TextbookRepository) GetTextbookPDFSource(ctx context.Context, textbookID string) (*TextbookPDFSource, error) {
+	return r.GetTextbookPDFSourceForSchool(ctx, "", textbookID)
+}
+
+func (r *TextbookRepository) GetTextbookPDFSourceForSchool(ctx context.Context, schoolID, textbookID string) (*TextbookPDFSource, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
 	var src TextbookPDFSource
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT id, title_zh, pdf_source_type, pdf_source_id, pdf_filename, pdf_file_size
+		`SELECT id, title_zh, pdf_source_type, pdf_source_id, pdf_filename, pdf_file_size, school_id
 		 FROM textbooks
 		 WHERE id = $1
 		 LIMIT 1`,
 		textbookID,
-	).Scan(&src.ID, &src.TitleZh, &src.PDFSourceType, &src.PDFSourceID, &src.PDFFilename, &src.PDFFileSize)
+	).Scan(&src.ID, &src.TitleZh, &src.PDFSourceType, &src.PDFSourceID, &src.PDFFilename, &src.PDFFileSize, &src.SchoolID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apierror.NotFound("NOT_FOUND", "Textbook not found")
 		}
 		return nil, apierror.Internal("Failed to load textbook PDF source")
+	}
+	if src.SchoolID != nil && strings.TrimSpace(*src.SchoolID) != "" {
+		if sid := strings.TrimSpace(schoolID); sid == "" || strings.TrimSpace(*src.SchoolID) != sid {
+			return nil, apierror.NotFound("NOT_FOUND", "Textbook not found")
+		}
 	}
 	return &src, nil
 }
@@ -424,24 +550,17 @@ func (r *TextbookRepository) ListBindings(ctx context.Context, schoolID string, 
 	base := `
 		SELECT ct.id, ct.school_id, ct.class_id, gc.class_name, gc.class_name_en, gc.stage,
 		       ct.subject_code, ct.subject_zh, ct.textbook_id,
-		       t.id, t.region_code, COALESCE(cr.name_zh, ''), COALESCE(cr.name_en, ''),
-		       t.stage, t.school_system, t.grade_level, t.semester, t.semester_en,
-		       t.subject_code, t.subject_zh, t.subject_en,
-		       t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
-		       t.curriculum_standard_zh, t.curriculum_standard_en,
-		       (SELECT COUNT(*) FROM textbook_chapters tc WHERE tc.textbook_id = t.id),
-		       t.pdf_source_type, t.pdf_source_id, t.pdf_filename, t.pdf_file_size,
-		       t.cover_accent, t.revision_label,
+		       ` + textbookItemColumnsWithChapterCount + `,
 		       ct.bound_by_user_id, ct.note, ct.created_at, ct.updated_at
 		FROM class_textbooks ct
 		JOIN grades_classes gc ON gc.id = ct.class_id
 		JOIN textbooks t ON t.id = ct.textbook_id
-		LEFT JOIN curriculum_regions cr ON cr.code = t.region_code
+		` + textbookRegionLeftJoin + `
 	`
 	if len(classIDs) > 0 {
-		rows, err = r.pool.Query(ctx, base+` WHERE ct.school_id = $1 AND ct.class_id = ANY($2) ORDER BY ct.updated_at DESC`, schoolID, classIDs)
+		rows, err = r.pool.Query(ctx, base+` WHERE ct.school_id = $1 AND (t.school_id IS NULL OR t.school_id = $1) AND ct.class_id = ANY($2) ORDER BY ct.updated_at DESC`, schoolID, classIDs)
 	} else {
-		rows, err = r.pool.Query(ctx, base+` WHERE ct.school_id = $1 ORDER BY ct.updated_at DESC`, schoolID)
+		rows, err = r.pool.Query(ctx, base+` WHERE ct.school_id = $1 AND (t.school_id IS NULL OR t.school_id = $1) ORDER BY ct.updated_at DESC`, schoolID)
 	}
 	if err != nil {
 		return nil, apierror.Internal("Failed to list textbook bindings")
@@ -451,33 +570,33 @@ func (r *TextbookRepository) ListBindings(ctx context.Context, schoolID string, 
 	items := make([]TextbookBinding, 0)
 	for rows.Next() {
 		var b TextbookBinding
-		var tb TextbookItem
 		var createdAt, updatedAt time.Time
-		if rows.Scan(
-			&b.ID, &b.SchoolID, &b.ClassID, &b.ClassName, &b.ClassNameEn, &b.Stage,
-			&b.SubjectCode, &b.SubjectZh, &b.TextbookID,
-			&tb.ID, &tb.RegionCode, &tb.RegionNameZh, &tb.RegionNameEn,
-			&tb.Stage, &tb.SchoolSystem, &tb.GradeLevel, &tb.Semester, &tb.SemesterEn,
-			&tb.SubjectCode, &tb.SubjectZh, &tb.SubjectEn,
-			&tb.TitleZh, &tb.TitleEn, &tb.EditionName, &tb.Publisher, &tb.RevisionYear,
-			&tb.CurriculumStandardZh, &tb.CurriculumStandardEn, &tb.ChapterCount,
-			&tb.PDFSourceType, &tb.PDFSourceID, &tb.PDFFilename, &tb.PDFFileSize,
-			&tb.CoverAccent, &tb.RevisionLabel,
+		tb, err := scanTextbookItemWithExtras(
+			rows,
+			[]any{
+				&b.ID, &b.SchoolID, &b.ClassID, &b.ClassName, &b.ClassNameEn, &b.Stage,
+				&b.SubjectCode, &b.SubjectZh, &b.TextbookID,
+			},
+			true,
 			&b.BoundByID, &b.Note, &createdAt, &updatedAt,
-		) == nil {
-			hydrateTextbookPDFFields(&tb)
-			b.Textbook = tb
-			b.TitleZh = tb.TitleZh
-			b.TitleEn = tb.TitleEn
-			b.RegionCode = tb.RegionCode
-			b.EditionName = tb.EditionName
-			b.Publisher = tb.Publisher
-			b.GradeLevel = tb.GradeLevel
-			b.Semester = tb.Semester
-			b.CreatedAt = FormatISO(createdAt)
-			b.UpdatedAt = FormatISO(updatedAt)
-			items = append(items, b)
+		)
+		if err != nil {
+			return nil, apierror.Internal("Failed to scan textbook binding")
 		}
+		b.Textbook = tb
+		b.TitleZh = tb.TitleZh
+		b.TitleEn = tb.TitleEn
+		b.RegionCode = tb.RegionCode
+		b.EditionName = tb.EditionName
+		b.Publisher = tb.Publisher
+		b.GradeLevel = tb.GradeLevel
+		b.Semester = tb.Semester
+		b.CreatedAt = FormatISO(createdAt)
+		b.UpdatedAt = FormatISO(updatedAt)
+		items = append(items, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to list textbook bindings")
 	}
 	return items, nil
 }
@@ -487,7 +606,11 @@ func (r *TextbookRepository) UpsertBinding(ctx context.Context, user *auth.AuthU
 		return nil, err
 	}
 	var tbSubjectCode, tbSubjectZh string
-	if err := r.pool.QueryRow(ctx, `SELECT subject_code, subject_zh FROM textbooks WHERE id = $1 LIMIT 1`, textbookID).Scan(&tbSubjectCode, &tbSubjectZh); err != nil {
+	if err := r.pool.QueryRow(
+		ctx,
+		`SELECT subject_code, subject_zh FROM textbooks WHERE id = $1 AND (school_id IS NULL OR school_id = $2) LIMIT 1`,
+		textbookID, user.SchoolID,
+	).Scan(&tbSubjectCode, &tbSubjectZh); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apierror.NotFound("NOT_FOUND", "Textbook not found")
 		}
@@ -562,15 +685,24 @@ type ChapterProgressItem struct {
 }
 
 func (r *TextbookRepository) GetStudentTextbookProgress(ctx context.Context, studentID, textbookID string) (map[string]any, error) {
+	return r.GetStudentTextbookProgressForSchool(ctx, "", studentID, textbookID)
+}
+
+func (r *TextbookRepository) GetStudentTextbookProgressForSchool(ctx context.Context, schoolID, studentID, textbookID string) (map[string]any, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var exists int
-	if err := r.pool.QueryRow(ctx, `SELECT 1 FROM textbooks WHERE id = $1 LIMIT 1`, textbookID).Scan(&exists); err != nil {
+	var tbSchoolID *string
+	if err := r.pool.QueryRow(ctx, `SELECT school_id FROM textbooks WHERE id = $1 LIMIT 1`, textbookID).Scan(&tbSchoolID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apierror.NotFound("NOT_FOUND", "Textbook not found")
 		}
 		return nil, apierror.Internal("Failed to verify textbook")
+	}
+	if tbSchoolID != nil && strings.TrimSpace(*tbSchoolID) != "" {
+		if sid := strings.TrimSpace(schoolID); sid == "" || strings.TrimSpace(*tbSchoolID) != sid {
+			return nil, apierror.NotFound("NOT_FOUND", "Textbook not found")
+		}
 	}
 
 	var (
@@ -591,9 +723,13 @@ func (r *TextbookRepository) GetStudentTextbookProgress(ctx context.Context, stu
 		localIDs := make([]string, 0)
 		for chRows.Next() {
 			var cid string
-			if chRows.Scan(&cid) == nil {
-				localIDs = append(localIDs, cid)
+			if err := chRows.Scan(&cid); err != nil {
+				return apierror.Internal("Failed to scan chapter")
 			}
+			localIDs = append(localIDs, cid)
+		}
+		if err := chRows.Err(); err != nil {
+			return apierror.Internal("Failed to load chapters")
 		}
 		chapterIDs = localIDs
 		return nil
@@ -609,18 +745,22 @@ func (r *TextbookRepository) GetStudentTextbookProgress(ctx context.Context, stu
 			studentID, textbookID,
 		)
 		if err == nil {
+			defer pRows.Close()
 			for pRows.Next() {
 				var cid, st string
 				var bm int
 				var upd time.Time
-				if pRows.Scan(&cid, &st, &bm, &upd) == nil {
-					iso := FormatISO(upd)
-					localProg[cid] = ChapterProgressItem{
-						ChapterID: cid, Status: st, IsBookmarked: bm == 1, UpdatedAt: &iso,
-					}
+				if err := pRows.Scan(&cid, &st, &bm, &upd); err != nil {
+					return apierror.Internal("Failed to scan chapter progress")
+				}
+				iso := FormatISO(upd)
+				localProg[cid] = ChapterProgressItem{
+					ChapterID: cid, Status: st, IsBookmarked: bm == 1, UpdatedAt: &iso,
 				}
 			}
-			pRows.Close()
+			if err := pRows.Err(); err != nil {
+				return apierror.Internal("Failed to load chapter progress")
+			}
 		}
 		progMap = localProg
 		return nil
@@ -637,14 +777,18 @@ func (r *TextbookRepository) GetStudentTextbookProgress(ctx context.Context, stu
 			studentID, textbookID,
 		)
 		if err == nil {
+			defer mRows.Close()
 			for mRows.Next() {
 				var cid string
 				var cnt int
-				if mRows.Scan(&cid, &cnt) == nil {
-					localMistakes[cid] = cnt
+				if err := mRows.Scan(&cid, &cnt); err != nil {
+					return apierror.Internal("Failed to scan chapter mistake count")
 				}
+				localMistakes[cid] = cnt
 			}
-			mRows.Close()
+			if err := mRows.Err(); err != nil {
+				return apierror.Internal("Failed to load chapter mistake counts")
+			}
 		}
 		mistakeCounts = localMistakes
 		return nil
@@ -662,14 +806,18 @@ func (r *TextbookRepository) GetStudentTextbookProgress(ctx context.Context, stu
 			studentID, textbookID,
 		)
 		if err == nil {
+			defer aRows.Close()
 			for aRows.Next() {
 				var cid string
 				var cnt int
-				if aRows.Scan(&cid, &cnt) == nil {
-					localAsgs[cid] = cnt
+				if err := aRows.Scan(&cid, &cnt); err != nil {
+					return apierror.Internal("Failed to scan chapter assignment count")
 				}
+				localAsgs[cid] = cnt
 			}
-			aRows.Close()
+			if err := aRows.Err(); err != nil {
+				return apierror.Internal("Failed to load chapter assignment counts")
+			}
 		}
 		asgCounts = localAsgs
 		return nil
@@ -729,8 +877,13 @@ func (r *TextbookRepository) UpsertStudentChapterProgress(
 	var exists int
 	if err := r.pool.QueryRow(
 		ctx,
-		`SELECT 1 FROM textbook_chapters WHERE id = $1 AND textbook_id = $2 LIMIT 1`,
-		chapterID, textbookID,
+		`SELECT 1
+		 FROM textbook_chapters tc
+		 JOIN textbooks t ON t.id = tc.textbook_id
+		 WHERE tc.id = $1 AND tc.textbook_id = $2
+		   AND (t.school_id IS NULL OR t.school_id = $3)
+		 LIMIT 1`,
+		chapterID, textbookID, user.SchoolID,
 	).Scan(&exists); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ChapterProgressItem{}, apierror.NotFound("NOT_FOUND", "Textbook chapter not found")
@@ -812,36 +965,78 @@ type KnowledgeEdgeRow struct {
 }
 
 func (r *TextbookRepository) ListKnowledgeNodesAndEdges(ctx context.Context, studentID, subject string) ([]KnowledgeNodeRow, []KnowledgeEdgeRow, error) {
+	return r.ListKnowledgeNodesAndEdgesForSchool(ctx, "", studentID, subject)
+}
+
+func (r *TextbookRepository) ListKnowledgeNodesAndEdgesForSchool(ctx context.Context, schoolID, studentID, subject string) ([]KnowledgeNodeRow, []KnowledgeEdgeRow, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, nil, err
 	}
+	sid := strings.TrimSpace(schoolID)
 	var (
 		rows pgx.Rows
 		err  error
 	)
+	schoolFilter := "tb.school_id IS NULL"
+	if sid != "" {
+		schoolFilter = "(tb.school_id IS NULL OR tb.school_id = $3)"
+	}
 	if subject != "" {
-		rows, err = r.pool.Query(
-			ctx,
-			`SELECT kn.id, kn.subject_code, kn.subject_zh, kn.subject_en, kn.name_zh, kn.name_en,
-			        kn.stage, kn.grade_level, kn.textbook_id, kn.chapter_id, kn.difficulty, kn.description,
-			        COALESCE(m.p_know, 0.25), COALESCE(m.attempts, 0), COALESCE(m.correct_count, 0), m.last_event_at
-			 FROM knowledge_nodes kn
-			 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
-			 WHERE kn.subject_code = $2 OR kn.subject_zh = $2
-			 ORDER BY kn.grade_level ASC, kn.id ASC`,
-			studentID, subject,
-		)
+		if sid != "" {
+			rows, err = r.pool.Query(
+				ctx,
+				`SELECT kn.id, kn.subject_code, kn.subject_zh, kn.subject_en, kn.name_zh, kn.name_en,
+				        kn.stage, kn.grade_level, kn.textbook_id, kn.chapter_id, kn.difficulty, kn.description,
+				        COALESCE(m.p_know, 0.25), COALESCE(m.attempts, 0), COALESCE(m.correct_count, 0), m.last_event_at
+				 FROM knowledge_nodes kn
+				 LEFT JOIN textbooks tb ON tb.id = kn.textbook_id
+				 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
+				 WHERE (kn.subject_code = $2 OR kn.subject_zh = $2) AND `+schoolFilter+`
+				 ORDER BY kn.grade_level ASC, kn.id ASC`,
+				studentID, subject, sid,
+			)
+		} else {
+			rows, err = r.pool.Query(
+				ctx,
+				`SELECT kn.id, kn.subject_code, kn.subject_zh, kn.subject_en, kn.name_zh, kn.name_en,
+				        kn.stage, kn.grade_level, kn.textbook_id, kn.chapter_id, kn.difficulty, kn.description,
+				        COALESCE(m.p_know, 0.25), COALESCE(m.attempts, 0), COALESCE(m.correct_count, 0), m.last_event_at
+				 FROM knowledge_nodes kn
+				 LEFT JOIN textbooks tb ON tb.id = kn.textbook_id
+				 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
+				 WHERE (kn.subject_code = $2 OR kn.subject_zh = $2) AND tb.school_id IS NULL
+				 ORDER BY kn.grade_level ASC, kn.id ASC`,
+				studentID, subject,
+			)
+		}
 	} else {
-		rows, err = r.pool.Query(
-			ctx,
-			`SELECT kn.id, kn.subject_code, kn.subject_zh, kn.subject_en, kn.name_zh, kn.name_en,
-			        kn.stage, kn.grade_level, kn.textbook_id, kn.chapter_id, kn.difficulty, kn.description,
-			        COALESCE(m.p_know, 0.25), COALESCE(m.attempts, 0), COALESCE(m.correct_count, 0), m.last_event_at
-			 FROM knowledge_nodes kn
-			 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
-			 ORDER BY kn.subject_code ASC, kn.grade_level ASC, kn.id ASC`,
-			studentID,
-		)
+		if sid != "" {
+			rows, err = r.pool.Query(
+				ctx,
+				`SELECT kn.id, kn.subject_code, kn.subject_zh, kn.subject_en, kn.name_zh, kn.name_en,
+				        kn.stage, kn.grade_level, kn.textbook_id, kn.chapter_id, kn.difficulty, kn.description,
+				        COALESCE(m.p_know, 0.25), COALESCE(m.attempts, 0), COALESCE(m.correct_count, 0), m.last_event_at
+				 FROM knowledge_nodes kn
+				 LEFT JOIN textbooks tb ON tb.id = kn.textbook_id
+				 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
+				 WHERE (tb.school_id IS NULL OR tb.school_id = $2)
+				 ORDER BY kn.subject_code ASC, kn.grade_level ASC, kn.id ASC`,
+				studentID, sid,
+			)
+		} else {
+			rows, err = r.pool.Query(
+				ctx,
+				`SELECT kn.id, kn.subject_code, kn.subject_zh, kn.subject_en, kn.name_zh, kn.name_en,
+				        kn.stage, kn.grade_level, kn.textbook_id, kn.chapter_id, kn.difficulty, kn.description,
+				        COALESCE(m.p_know, 0.25), COALESCE(m.attempts, 0), COALESCE(m.correct_count, 0), m.last_event_at
+				 FROM knowledge_nodes kn
+				 LEFT JOIN textbooks tb ON tb.id = kn.textbook_id
+				 LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
+				 WHERE tb.school_id IS NULL
+				 ORDER BY kn.subject_code ASC, kn.grade_level ASC, kn.id ASC`,
+				studentID,
+			)
+		}
 	}
 	if err != nil {
 		return nil, nil, apierror.Internal("Failed to load knowledge graph nodes")
@@ -851,15 +1046,21 @@ func (r *TextbookRepository) ListKnowledgeNodesAndEdges(ctx context.Context, stu
 	for rows.Next() {
 		var n KnowledgeNodeRow
 		var lastAt *time.Time
-		if rows.Scan(
+		if err := rows.Scan(
 			&n.ID, &n.SubjectCode, &n.SubjectZh, &n.SubjectEn, &n.NameZh, &n.NameEn,
 			&n.Stage, &n.GradeLevel, &n.TextbookID, &n.ChapterID, &n.Difficulty, &n.Description,
 			&n.PKnow, &n.Attempts, &n.CorrectCnt, &lastAt,
-		) == nil {
-			n.LastEventAt = FormatISOPtr(lastAt)
-			nodes = append(nodes, n)
-			nodeIDs = append(nodeIDs, n.ID)
+		); err != nil {
+			rows.Close()
+			return nil, nil, apierror.Internal("Failed to scan knowledge graph node")
 		}
+		n.LastEventAt = FormatISOPtr(lastAt)
+		nodes = append(nodes, n)
+		nodeIDs = append(nodeIDs, n.ID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, apierror.Internal("Failed to load knowledge graph nodes")
 	}
 	rows.Close()
 
@@ -886,10 +1087,14 @@ func (r *TextbookRepository) ListKnowledgeNodesAndEdges(ctx context.Context, stu
 	for eRows.Next() {
 		var e KnowledgeEdgeRow
 		var createdAt time.Time
-		if eRows.Scan(&e.ID, &e.SourceNodeID, &e.TargetNodeID, &e.RelationType, &e.Weight, &createdAt) == nil {
-			e.CreatedAt = FormatISO(createdAt)
-			edges = append(edges, e)
+		if err := eRows.Scan(&e.ID, &e.SourceNodeID, &e.TargetNodeID, &e.RelationType, &e.Weight, &createdAt); err != nil {
+			return nil, nil, apierror.Internal("Failed to scan knowledge graph edge")
 		}
+		e.CreatedAt = FormatISO(createdAt)
+		edges = append(edges, e)
+	}
+	if err := eRows.Err(); err != nil {
+		return nil, nil, apierror.Internal("Failed to load knowledge graph edges")
 	}
 	return nodes, edges, nil
 }
@@ -934,10 +1139,14 @@ func (r *TextbookRepository) ListAllPrerequisiteEdges(ctx context.Context) ([]Kn
 	for rows.Next() {
 		var e KnowledgeEdgeRow
 		var createdAt time.Time
-		if rows.Scan(&e.ID, &e.SourceNodeID, &e.TargetNodeID, &e.RelationType, &e.Weight, &createdAt) == nil {
-			e.CreatedAt = FormatISO(createdAt)
-			edges = append(edges, e)
+		if err := rows.Scan(&e.ID, &e.SourceNodeID, &e.TargetNodeID, &e.RelationType, &e.Weight, &createdAt); err != nil {
+			return nil, apierror.Internal("Failed to scan prerequisite edge")
 		}
+		e.CreatedAt = FormatISO(createdAt)
+		edges = append(edges, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to load prerequisite edges")
 	}
 	return edges, nil
 }
@@ -1037,14 +1246,18 @@ func (r *TextbookRepository) ListOERSources(ctx context.Context) ([]OERSourceIte
 	for rows.Next() {
 		var it OERSourceItem
 		var ca, ua time.Time
-		if rows.Scan(
+		if err := rows.Scan(
 			&it.ID, &it.Name, &it.RepoURL, &it.CodeLicense, &it.ContentLicense, &it.Status,
 			&it.RejectionReason, &it.ImportedCount, &it.ImportedByID, &ca, &ua,
-		) == nil {
-			it.CreatedAt = FormatISO(ca)
-			it.UpdatedAt = FormatISO(ua)
-			items = append(items, it)
+		); err != nil {
+			return nil, apierror.Internal("Failed to scan OER source")
 		}
+		it.CreatedAt = FormatISO(ca)
+		it.UpdatedAt = FormatISO(ua)
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to list OER sources")
 	}
 	return items, nil
 }
@@ -1072,9 +1285,7 @@ func (r *TextbookRepository) ListOERQuestions(ctx context.Context, subjectCode, 
 		idx++
 	}
 	query := `
-		SELECT q.id, q.source_id, s.name, s.content_license, q.external_id, q.subject_code,
-		       q.difficulty, q.question_text, q.options_json, q.answer_key, q.explanation,
-		       q.knowledge_point_routes_json, q.knowledge_node_id, q.locale, q.created_at
+		SELECT ` + oerQuestionColumns + `
 		FROM oer_questions q
 		JOIN oer_sources s ON s.id = q.source_id
 		WHERE ` + strings.Join(conds, " AND ") + `
@@ -1086,21 +1297,14 @@ func (r *TextbookRepository) ListOERQuestions(ctx context.Context, subjectCode, 
 	defer rows.Close()
 	items := make([]OERQuestionItem, 0)
 	for rows.Next() {
-		var it OERQuestionItem
-		var optJSON, kpJSON string
-		var ca time.Time
-		if rows.Scan(
-			&it.ID, &it.SourceID, &it.SourceName, &it.ContentLicense, &it.ExternalID, &it.SubjectCode,
-			&it.Difficulty, &it.QuestionText, &optJSON, &it.AnswerKey, &it.Explanation,
-			&kpJSON, &it.KnowledgeNodeID, &it.Locale, &ca,
-		) == nil {
-			it.Options = make([]string, 0)
-			_ = json.Unmarshal([]byte(optJSON), &it.Options)
-			it.KnowledgePointRoutes = make([]string, 0)
-			_ = json.Unmarshal([]byte(kpJSON), &it.KnowledgePointRoutes)
-			it.CreatedAt = FormatISO(ca)
-			items = append(items, it)
+		it, err := scanOERQuestionItem(rows)
+		if err != nil {
+			return nil, apierror.Internal("Failed to scan OER question")
 		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to list OER questions")
 	}
 	return items, nil
 }
@@ -1109,35 +1313,21 @@ func (r *TextbookRepository) GetOERQuestionByID(ctx context.Context, questionID 
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var it OERQuestionItem
-	var optJSON, kpJSON string
-	var ca time.Time
-	err := r.pool.QueryRow(
+	it, err := scanOERQuestionItem(r.pool.QueryRow(
 		ctx,
-		`SELECT q.id, q.source_id, s.name, s.content_license, q.external_id, q.subject_code,
-		        q.difficulty, q.question_text, q.options_json, q.answer_key, q.explanation,
-		        q.knowledge_point_routes_json, q.knowledge_node_id, q.locale, q.created_at
+		`SELECT `+oerQuestionColumns+`
 		 FROM oer_questions q
 		 JOIN oer_sources s ON s.id = q.source_id
 		 WHERE q.id = $1 AND s.status = 'approved'
 		 LIMIT 1`,
 		questionID,
-	).Scan(
-		&it.ID, &it.SourceID, &it.SourceName, &it.ContentLicense, &it.ExternalID, &it.SubjectCode,
-		&it.Difficulty, &it.QuestionText, &optJSON, &it.AnswerKey, &it.Explanation,
-		&kpJSON, &it.KnowledgeNodeID, &it.Locale, &ca,
-	)
+	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apierror.NotFound("NOT_FOUND", "OER question not found")
 		}
 		return nil, apierror.Internal("Failed to load OER question")
 	}
-	it.Options = make([]string, 0)
-	_ = json.Unmarshal([]byte(optJSON), &it.Options)
-	it.KnowledgePointRoutes = make([]string, 0)
-	_ = json.Unmarshal([]byte(kpJSON), &it.KnowledgePointRoutes)
-	it.CreatedAt = FormatISO(ca)
 	return &it, nil
 }
 
@@ -1196,7 +1386,7 @@ type DocumentAnnotationItem struct {
 	UpdatedAt     string         `json:"updatedAt"`
 }
 
-func scanTextbookDoc(row pgx.Row) (*TextbookDocumentItem, error) {
+func scanTextbookDoc(row rowScanner) (*TextbookDocumentItem, error) {
 	var (
 		d                    TextbookDocumentItem
 		isScannedInt         int
@@ -1284,9 +1474,13 @@ func (r *TextbookRepository) ListDocuments(ctx context.Context, schoolID, textbo
 	items := make([]TextbookDocumentItem, 0)
 	for rows.Next() {
 		d, err := scanTextbookDoc(rows)
-		if err == nil {
-			items = append(items, *d)
+		if err != nil {
+			return nil, apierror.Internal("Failed to scan document")
 		}
+		items = append(items, *d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to list documents")
 	}
 	return items, nil
 }
@@ -1313,13 +1507,70 @@ func (r *TextbookRepository) GetDocumentByID(ctx context.Context, docID string) 
 	return d, nil
 }
 
+type DocumentChunksQuery struct {
+	Page      int
+	PageStart int
+	PageEnd   int
+	Limit     int
+	Offset    int
+}
+
+func buildDocumentChunksWhereClause(docID string, q DocumentChunksQuery) (string, []any, int) {
+	conds := []string{"document_id = $1"}
+	args := []any{docID}
+	idx := 2
+	if q.Page > 0 {
+		conds = append(conds, fmt.Sprintf("page_number = $%d", idx))
+		args = append(args, q.Page)
+		idx++
+	} else {
+		if q.PageStart > 0 {
+			conds = append(conds, fmt.Sprintf("page_number >= $%d", idx))
+			args = append(args, q.PageStart)
+			idx++
+		}
+		if q.PageEnd > 0 {
+			conds = append(conds, fmt.Sprintf("page_number <= $%d", idx))
+			args = append(args, q.PageEnd)
+			idx++
+		}
+	}
+	return strings.Join(conds, " AND "), args, idx
+}
+
+func buildListDocumentChunksQuery(docID string, q DocumentChunksQuery) (string, []any) {
+	whereClause, args, idx := buildDocumentChunksWhereClause(docID, q)
+	var b strings.Builder
+	b.WriteString(`SELECT id, document_id, chunk_index, page_number, chapter_id, heading, content, notes_text, is_ocr, created_at
+		 FROM textbook_document_chunks WHERE `)
+	b.WriteString(whereClause)
+	if q.Page > 0 || q.PageStart > 0 || q.PageEnd > 0 {
+		b.WriteString(` ORDER BY page_number ASC, chunk_index ASC`)
+	} else {
+		b.WriteString(` ORDER BY chunk_index ASC`)
+	}
+	if q.Limit > 0 {
+		fmt.Fprintf(&b, ` LIMIT $%d`, idx)
+		args = append(args, q.Limit)
+		idx++
+	}
+	if q.Offset > 0 {
+		fmt.Fprintf(&b, ` OFFSET $%d`, idx)
+		args = append(args, q.Offset)
+	}
+	return b.String(), args
+}
+
 func (r *TextbookRepository) ListDocumentChunks(ctx context.Context, docID string) ([]DocumentChunkItem, error) {
-	rows, err := r.pool.Query(
-		ctx,
-		`SELECT id, document_id, chunk_index, page_number, chapter_id, heading, content, notes_text, is_ocr, created_at
-		 FROM textbook_document_chunks WHERE document_id = $1 ORDER BY chunk_index ASC`,
-		docID,
-	)
+	return r.ListDocumentChunksFiltered(ctx, docID, DocumentChunksQuery{})
+}
+
+func (r *TextbookRepository) ListDocumentChunksFiltered(ctx context.Context, docID string, q DocumentChunksQuery) ([]DocumentChunkItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	query, args := buildListDocumentChunksQuery(docID, q)
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, apierror.Internal("Failed to load document chunks")
 	}
@@ -1329,14 +1580,35 @@ func (r *TextbookRepository) ListDocumentChunks(ctx context.Context, docID strin
 		var c DocumentChunkItem
 		var isOCR int
 		var ca time.Time
-		if rows.Scan(&c.ID, &c.DocumentID, &c.ChunkIndex, &c.PageNumber, &c.ChapterID,
-			&c.Heading, &c.Content, &c.NotesText, &isOCR, &ca) == nil {
-			c.IsOCR = isOCR == 1
-			c.CreatedAt = FormatISO(ca)
-			chunks = append(chunks, c)
+		if err := rows.Scan(&c.ID, &c.DocumentID, &c.ChunkIndex, &c.PageNumber, &c.ChapterID,
+			&c.Heading, &c.Content, &c.NotesText, &isOCR, &ca); err != nil {
+			return nil, apierror.Internal("Failed to scan document chunk")
 		}
+		c.IsOCR = isOCR == 1
+		c.CreatedAt = FormatISO(ca)
+		chunks = append(chunks, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to load document chunks")
 	}
 	return chunks, nil
+}
+
+func (r *TextbookRepository) CountDocumentChunks(ctx context.Context, docID string, q DocumentChunksQuery) (int, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return 0, err
+	}
+	whereClause, args, _ := buildDocumentChunksWhereClause(docID, q)
+	var total int
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*)::int FROM textbook_document_chunks WHERE `+whereClause,
+		args...,
+	).Scan(&total)
+	if err != nil {
+		return 0, apierror.Internal("Failed to count document chunks")
+	}
+	return total, nil
 }
 
 func (r *TextbookRepository) ListDocumentAnnotations(ctx context.Context, docID string, user *auth.AuthUser) ([]DocumentAnnotationItem, error) {
@@ -1378,18 +1650,22 @@ func (r *TextbookRepository) ListDocumentAnnotations(ctx context.Context, docID 
 		var uname *string
 		var rectJSON *string
 		var ca, ua time.Time
-		if rows.Scan(&a.ID, &a.DocumentID, &a.SchoolID, &a.UserID, &uname, &a.PageNumber,
-			&a.HighlightText, &a.NoteContent, &a.Color, &rectJSON, &ca, &ua) == nil {
-			if uname != nil {
-				a.UserName = *uname
-			}
-			if rectJSON != nil && *rectJSON != "" {
-				_ = json.Unmarshal([]byte(*rectJSON), &a.Rect)
-			}
-			a.CreatedAt = FormatISO(ca)
-			a.UpdatedAt = FormatISO(ua)
-			items = append(items, a)
+		if err := rows.Scan(&a.ID, &a.DocumentID, &a.SchoolID, &a.UserID, &uname, &a.PageNumber,
+			&a.HighlightText, &a.NoteContent, &a.Color, &rectJSON, &ca, &ua); err != nil {
+			return nil, apierror.Internal("Failed to scan document annotation")
 		}
+		if uname != nil {
+			a.UserName = *uname
+		}
+		if rectJSON != nil && *rectJSON != "" {
+			_ = json.Unmarshal([]byte(*rectJSON), &a.Rect)
+		}
+		a.CreatedAt = FormatISO(ca)
+		a.UpdatedAt = FormatISO(ua)
+		items = append(items, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to load document annotations")
 	}
 	return items, nil
 }
@@ -1424,18 +1700,11 @@ func (r *TextbookRepository) ListUserShelfTextbooks(ctx context.Context, schoolI
 	rows, err := r.pool.Query(
 		ctx,
 		`SELECT uts.id, uts.school_id, uts.user_id, uts.textbook_id, uts.note, uts.created_at, uts.updated_at,
-		        t.id, t.region_code, COALESCE(cr.name_zh, ''), COALESCE(cr.name_en, ''),
-		        t.stage, t.school_system, t.grade_level, t.semester, t.semester_en,
-		        t.subject_code, t.subject_zh, t.subject_en,
-		        t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
-		        t.curriculum_standard_zh, t.curriculum_standard_en,
-		        (SELECT COUNT(*) FROM textbook_chapters tc WHERE tc.textbook_id = t.id),
-		        t.pdf_source_type, t.pdf_source_id, t.pdf_filename, t.pdf_file_size,
-		        t.cover_accent, t.revision_label
+		        `+textbookItemColumnsWithChapterCount+`
 		 FROM user_textbook_shelf uts
 		 JOIN textbooks t ON t.id = uts.textbook_id
-		 LEFT JOIN curriculum_regions cr ON cr.code = t.region_code
-		 WHERE uts.school_id = $1 AND uts.user_id = ANY($2)
+		 `+textbookRegionLeftJoin+`
+		 WHERE uts.school_id = $1 AND (t.school_id IS NULL OR t.school_id = $1) AND uts.user_id = ANY($2)
 		 ORDER BY uts.updated_at DESC, uts.created_at DESC`,
 		schoolID, userIDs,
 	)
@@ -1447,24 +1716,22 @@ func (r *TextbookRepository) ListUserShelfTextbooks(ctx context.Context, schoolI
 	items := make([]UserTextbookShelfItem, 0)
 	for rows.Next() {
 		var it UserTextbookShelfItem
-		var tb TextbookItem
 		var createdAt, updatedAt time.Time
-		if rows.Scan(
-			&it.ID, &it.SchoolID, &it.UserID, &it.TextbookID, &it.Note, &createdAt, &updatedAt,
-			&tb.ID, &tb.RegionCode, &tb.RegionNameZh, &tb.RegionNameEn,
-			&tb.Stage, &tb.SchoolSystem, &tb.GradeLevel, &tb.Semester, &tb.SemesterEn,
-			&tb.SubjectCode, &tb.SubjectZh, &tb.SubjectEn,
-			&tb.TitleZh, &tb.TitleEn, &tb.EditionName, &tb.Publisher, &tb.RevisionYear,
-			&tb.CurriculumStandardZh, &tb.CurriculumStandardEn, &tb.ChapterCount,
-			&tb.PDFSourceType, &tb.PDFSourceID, &tb.PDFFilename, &tb.PDFFileSize,
-			&tb.CoverAccent, &tb.RevisionLabel,
-		) == nil {
-			hydrateTextbookPDFFields(&tb)
-			it.Textbook = tb
-			it.CreatedAt = FormatISO(createdAt)
-			it.UpdatedAt = FormatISO(updatedAt)
-			items = append(items, it)
+		tb, err := scanTextbookItemWithExtras(
+			rows,
+			[]any{&it.ID, &it.SchoolID, &it.UserID, &it.TextbookID, &it.Note, &createdAt, &updatedAt},
+			true,
+		)
+		if err != nil {
+			return nil, apierror.Internal("Failed to scan user textbook shelf item")
 		}
+		it.Textbook = tb
+		it.CreatedAt = FormatISO(createdAt)
+		it.UpdatedAt = FormatISO(updatedAt)
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to list user textbook shelf")
 	}
 	return items, nil
 }
@@ -1475,19 +1742,13 @@ func (r *TextbookRepository) ListUploadedDocTextbooks(ctx context.Context, schoo
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT t.id, COUNT(td.id)::int AS doc_count, MAX(td.updated_at) AS last_updated,
-		        t.region_code, COALESCE(cr.name_zh, ''), COALESCE(cr.name_en, ''),
-		        t.stage, t.school_system, t.grade_level, t.semester, t.semester_en,
-		        t.subject_code, t.subject_zh, t.subject_en,
-		        t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
-		        t.curriculum_standard_zh, t.curriculum_standard_en,
-		        (SELECT COUNT(*) FROM textbook_chapters tc WHERE tc.textbook_id = t.id),
-		        t.pdf_source_type, t.pdf_source_id, t.pdf_filename, t.pdf_file_size,
-		        t.cover_accent, t.revision_label
+		`SELECT COUNT(td.id)::int AS doc_count, MAX(td.updated_at) AS last_updated,
+		        `+textbookItemColumnsWithChapterCount+`
 		 FROM textbook_documents td
 		 JOIN textbooks t ON t.id = td.textbook_id
-		 LEFT JOIN curriculum_regions cr ON cr.code = t.region_code
+		 `+textbookRegionLeftJoin+`
 		 WHERE td.school_id = $1
+		   AND (t.school_id IS NULL OR t.school_id = $1)
 		   AND td.uploader_user_id = $2
 		   AND td.deleted_at IS NULL
 		   AND td.textbook_id IS NOT NULL
@@ -1505,24 +1766,22 @@ func (r *TextbookRepository) ListUploadedDocTextbooks(ctx context.Context, schoo
 	items := make([]UploadedTextbookSummary, 0)
 	for rows.Next() {
 		var it UploadedTextbookSummary
-		var tb TextbookItem
 		var updatedAt time.Time
-		if rows.Scan(
-			&tb.ID, &it.DocCount, &updatedAt,
-			&tb.RegionCode, &tb.RegionNameZh, &tb.RegionNameEn,
-			&tb.Stage, &tb.SchoolSystem, &tb.GradeLevel, &tb.Semester, &tb.SemesterEn,
-			&tb.SubjectCode, &tb.SubjectZh, &tb.SubjectEn,
-			&tb.TitleZh, &tb.TitleEn, &tb.EditionName, &tb.Publisher, &tb.RevisionYear,
-			&tb.CurriculumStandardZh, &tb.CurriculumStandardEn, &tb.ChapterCount,
-			&tb.PDFSourceType, &tb.PDFSourceID, &tb.PDFFilename, &tb.PDFFileSize,
-			&tb.CoverAccent, &tb.RevisionLabel,
-		) == nil {
-			hydrateTextbookPDFFields(&tb)
-			it.TextbookID = tb.ID
-			it.UpdatedAt = FormatISO(updatedAt)
-			it.Textbook = tb
-			items = append(items, it)
+		tb, err := scanTextbookItemWithExtras(
+			rows,
+			[]any{&it.DocCount, &updatedAt},
+			true,
+		)
+		if err != nil {
+			return nil, apierror.Internal("Failed to scan uploaded textbook document")
 		}
+		it.TextbookID = tb.ID
+		it.UpdatedAt = FormatISO(updatedAt)
+		it.Textbook = tb
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to list uploaded textbook documents")
 	}
 	return items, nil
 }
@@ -1548,9 +1807,13 @@ func (r *TextbookRepository) UpsertUserShelfTextbooks(ctx context.Context, user 
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "At least one textbookId is required")
 	}
 
-	// Verify all requested textbook IDs exist in the catalog.
+	// Verify all requested textbook IDs exist and are visible to this school.
 	var foundCount int
-	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM textbooks WHERE id = ANY($1)`, cleanIDs).Scan(&foundCount); err != nil {
+	if err := r.pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*)::int FROM textbooks WHERE id = ANY($1) AND (school_id IS NULL OR school_id = $2)`,
+		cleanIDs, user.SchoolID,
+	).Scan(&foundCount); err != nil {
 		return nil, apierror.Internal("Failed to verify textbooks")
 	}
 	if foundCount != len(cleanIDs) {

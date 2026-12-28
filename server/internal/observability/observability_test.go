@@ -759,3 +759,73 @@ func TestRedactStringDSNHyphenatedKeysSessionAndSensitiveKeys(t *testing.T) {
 		t.Fatalf("expected safe key route preserved, got %v", m["route"])
 	}
 }
+
+func TestIsSensitiveKey_TokenCountWhitelistPreservesMetricsAndRedactsSecrets(t *testing.T) {
+	allowedTokenMetrics := []string{
+		"prompt_tokens",
+		"completion_tokens",
+		"total_tokens",
+		"cached_tokens",
+		"cache_creation_tokens",
+		"reasoning_tokens",
+		"input_tokens",
+		"output_tokens",
+		"token_count",
+		"PromptTokens",
+		"CompletionTokens",
+		"TotalTokens",
+		"prompt-tokens",
+	}
+	for _, k := range allowedTokenMetrics {
+		if IsSensitiveKey(k) {
+			t.Fatalf("expected token metric key %q to be non-sensitive, got true", k)
+		}
+	}
+
+	mustRemainSensitive := []string{
+		"access_token",
+		"refresh_token",
+		"reset_token",
+		"session_token",
+		"token",
+		"prompt",
+		"system_prompt",
+		"user_prompt",
+		"api_key",
+		"password",
+		"secret",
+		"authorization",
+	}
+	for _, k := range mustRemainSensitive {
+		if !IsSensitiveKey(k) {
+			t.Fatalf("expected sensitive key %q to remain sensitive, got false", k)
+		}
+	}
+
+	var buf bytes.Buffer
+	logger := InitLogger("production", "info", &buf)
+	logger.Info("ai_usage_metrics",
+		slog.Int("prompt_tokens", 1200),
+		slog.Int("completion_tokens", 350),
+		slog.Int("total_tokens", 1550),
+		slog.Int("token_count", 1550),
+		slog.String("access_token", "tok_secret_abc"),
+		slog.String("refresh_token", "ref_secret_xyz"),
+		slog.String("prompt", "student private essay"),
+		slog.String("system_prompt", "internal system instructions"),
+	)
+
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(buf.String())), &parsed); err != nil {
+		t.Fatalf("invalid JSON log output: %v", err)
+	}
+	if parsed["prompt_tokens"] != float64(1200) || parsed["completion_tokens"] != float64(350) ||
+		parsed["total_tokens"] != float64(1550) || parsed["token_count"] != float64(1550) {
+		t.Fatalf("expected token count fields preserved as numbers, got %+v", parsed)
+	}
+	for _, k := range []string{"access_token", "refresh_token", "prompt", "system_prompt"} {
+		if parsed[k] != RedactedPlaceholder {
+			t.Fatalf("expected %q to be redacted, got %v", k, parsed[k])
+		}
+	}
+}

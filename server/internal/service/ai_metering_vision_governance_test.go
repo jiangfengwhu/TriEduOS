@@ -263,11 +263,11 @@ func TestAIService_RecognizeMistakePhotoAndDocumentOCR_SchoolVisionAndCallMeta(t
 	}
 
 	student := &auth.AuthUser{ID: "stu-42", SchoolID: "school-v1", Role: "student"}
-	photoRes := svc.RecognizeMistakePhoto(context.Background(), student, ai.RecognizeMistakePhotoInput{
+	photoRes, err := svc.RecognizeMistakePhoto(context.Background(), student, ai.RecognizeMistakePhotoInput{
 		ImageDataURL: samplePNG,
 	})
-	if !photoRes.Recognized || photoRes.Draft == nil {
-		t.Fatalf("expected RecognizeMistakePhoto success via school vision config, got %+v", photoRes)
+	if err != nil || !photoRes.Recognized || photoRes.Draft == nil {
+		t.Fatalf("expected RecognizeMistakePhoto success via school vision config, got res=%+v err=%v", photoRes, err)
 	}
 
 	teacher := &auth.AuthUser{ID: "tch-7", SchoolID: "school-v1", Role: "teacher"}

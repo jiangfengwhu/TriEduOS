@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"regexp"
 	"slices"
 	"strings"
@@ -170,6 +171,12 @@ type PracticeQuestionItem struct {
 
 var (
 	reNormPunct      = regexp.MustCompile(`[\s,.;:!?'"()\[\]{}，。；：！？、“”‘’（）【】]+`)
+	reLatexFrac      = regexp.MustCompile(`\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}`)
+	reLatexFracShort = regexp.MustCompile(`\\(?:d|t)?frac\s*([0-9a-z])\s*([0-9a-z])`)
+	reLatexCmdStrip  = regexp.MustCompile(`\\(?:left|right|displaystyle|textstyle|mathrm|text|mathbf|operatorname|quad|qquad|,|;|:|!)`)
+	reNormPercent    = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*%`)
+	reNormFraction   = regexp.MustCompile(`(\d+)\s*/\s*(\d+)`)
+	reNormDecimal    = regexp.MustCompile(`(\d+\.\d+(?:\.\d+)*)`)
 	reSingleLetter   = regexp.MustCompile(`^[A-Fa-f]$`)
 	reLeadingLetter  = regexp.MustCompile(`^([A-Fa-f])\s*[.、:：)\]]`)
 	reStripPrefix    = regexp.MustCompile(`^[A-Fa-f]\s*[.、:：)\]]\s*`)
@@ -206,7 +213,67 @@ func StripAnswerKeysForStudent(questions []AssignmentQuestion, revealAnswers boo
 }
 
 func normalizeAnswerForCheck(text string) string {
-	return strings.TrimSpace(reNormPunct.ReplaceAllString(strings.ToLower(text), ""))
+	s := strings.ToLower(text)
+
+	// 1. Strip inline/display LaTeX wrappers and formatting commands.
+	s = strings.ReplaceAll(s, `\%`, "%")
+	s = strings.ReplaceAll(s, `\times`, "*")
+	s = strings.ReplaceAll(s, `\cdot`, "*")
+	s = strings.ReplaceAll(s, `\div`, "/")
+	s = strings.ReplaceAll(s, "$$", "")
+	s = strings.ReplaceAll(s, "$", "")
+	s = strings.ReplaceAll(s, `\(`, "")
+	s = strings.ReplaceAll(s, `\)`, "")
+	s = strings.ReplaceAll(s, `\[`, "")
+	s = strings.ReplaceAll(s, `\]`, "")
+	s = reLatexCmdStrip.ReplaceAllString(s, "")
+	for range 3 {
+		next := reLatexFrac.ReplaceAllString(s, "$1/$2")
+		if next == s {
+			break
+		}
+		s = next
+	}
+	s = reLatexFracShort.ReplaceAllString(s, "$1/$2")
+
+	// 2. Canonicalize percentages, fractions, and decimals to reduced rational form via big.Rat
+	// so equivalent forms such as \frac{1}{2}, 1/2, 0.5, and 50% normalize identically.
+	s = reNormPercent.ReplaceAllStringFunc(s, func(m string) string {
+		sub := reNormPercent.FindStringSubmatch(m)
+		if len(sub) < 2 {
+			return m
+		}
+		r, ok := new(big.Rat).SetString(sub[1])
+		if !ok {
+			return m
+		}
+		r.Quo(r, big.NewRat(100, 1))
+		return r.RatString()
+	})
+	s = reNormFraction.ReplaceAllStringFunc(s, func(m string) string {
+		sub := reNormFraction.FindStringSubmatch(m)
+		if len(sub) < 3 {
+			return m
+		}
+		num, ok1 := new(big.Int).SetString(sub[1], 10)
+		den, ok2 := new(big.Int).SetString(sub[2], 10)
+		if !ok1 || !ok2 || den.Sign() <= 0 {
+			return m
+		}
+		return new(big.Rat).SetFrac(num, den).RatString()
+	})
+	s = reNormDecimal.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.Count(m, ".") != 1 {
+			return m
+		}
+		r, ok := new(big.Rat).SetString(m)
+		if !ok {
+			return m
+		}
+		return r.RatString()
+	})
+
+	return strings.TrimSpace(reNormPunct.ReplaceAllString(s, ""))
 }
 
 func extractOptionLetter(text string) string {

@@ -484,7 +484,8 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 		if len(studentIDs) > 0 {
 			linked, err := repository.ListLinkedParentIDsByStudents(ctx, pool, studentIDs)
 			if err != nil {
-				slog.Warn(
+				slog.WarnContext(
+					ctx,
 					"best-effort grade release parent link batch lookup failed",
 					"studentCount", len(studentIDs),
 					"error", err,
@@ -580,20 +581,32 @@ func (s *AssignmentService) dispatchReleasedGradeSideEffects(
 		})
 		studentNotifCount++
 
-		for _, pid := range parentsByStudent[it.StudentID] {
-			allNotifs = append(allNotifs, repository.NotificationInput{
-				SchoolID: schoolID, UserID: pid, Role: "parent",
-				Category: "grade", Severity: "info",
-				Title:           fmt.Sprintf("孩子成绩已发布：%s（%.0f/%d 分）", it.TitleZh, it.Score, it.MaxScore),
-				TitleEn:         fmt.Sprintf("Grade Released: %s (%.0f/%d)", it.TitleZh, it.Score, it.MaxScore),
-				Body:            it.Feedback,
-				BodyEn:          it.Feedback,
-				TargetView:      "overview",
-				TargetEntityID:  &subID,
-				ChildStudentID:  &sid,
-				NormalizedScore: normalizedScore,
+		if linkedParents := parentsByStudent[it.StudentID]; len(linkedParents) > 0 {
+			parentCopy := BuildParentLowAnxietyGradeNotification(ParentGradeNotificationInput{
+				EventKind:       "released",
+				TitleZh:         it.TitleZh,
+				TitleEn:         it.TitleZh,
+				Score:           it.Score,
+				MaxScore:        it.MaxScore,
+				Feedback:        it.Feedback,
+				KnowledgePoints: metaCache.knowledgePoints(it.AssignmentID, it.KnowledgePtsJSON),
+				Subject:         it.CourseSubject,
 			})
-			parentNotifCount++
+			for _, pid := range linkedParents {
+				allNotifs = append(allNotifs, repository.NotificationInput{
+					SchoolID: schoolID, UserID: pid, Role: "parent",
+					Category: "grade", Severity: "info",
+					Title:           parentCopy.TitleZh,
+					TitleEn:         parentCopy.TitleEn,
+					Body:            parentCopy.BodyZh,
+					BodyEn:          parentCopy.BodyEn,
+					TargetView:      "overview",
+					TargetEntityID:  &subID,
+					ChildStudentID:  &sid,
+					NormalizedScore: normalizedScore,
+				})
+				parentNotifCount++
+			}
 		}
 	}
 

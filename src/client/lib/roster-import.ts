@@ -62,10 +62,17 @@ export interface ParsedRosterRowError {
     | "DUPLICATE_NAME_CONFIRM_REQUIRED";
 }
 
+export interface MissingStudentNoRow {
+  row: number;
+  displayName: string;
+  parentPhone?: string;
+}
+
 export interface ParsedRosterResult {
   items: BatchImportStudentRowInput[];
   invalidRows: ParsedRosterRowError[];
   duplicateNameWarnings: DuplicateNameWarning[];
+  missingStudentNoRows: MissingStudentNoRow[];
   totalRows: number;
   headerRowIndex: number;
   mapping: RosterColumnMapping;
@@ -387,6 +394,7 @@ export function parseRosterSheet(
 
   const items: BatchImportStudentRowInput[] = [];
   const invalidRows: ParsedRosterRowError[] = [];
+  const missingStudentNoRows: MissingStudentNoRow[] = [];
   const seenEmails = new Set<string>();
   const seenStudentNos = new Set<string>();
   const seenBareNames = new Set<string>();
@@ -470,6 +478,14 @@ export function parseRosterSheet(
       }
     }
 
+    if (!r.studentNo) {
+      missingStudentNoRows.push({
+        row: r.rowNum,
+        displayName: r.displayName,
+        parentPhone: r.parentPhone || undefined,
+      });
+    }
+
     items.push({
       row: r.rowNum,
       email: "",
@@ -484,12 +500,63 @@ export function parseRosterSheet(
     items,
     invalidRows,
     duplicateNameWarnings,
+    missingStudentNoRows,
     totalRows: rawParsed.length,
     headerRowIndex,
     mapping,
     headers,
     encoding: options.encoding,
   };
+}
+
+/**
+ * Generates collision-free temporary student numbers for email-less roster rows
+ * that are missing a student number, ensuring every imported student can claim
+ * and sign in via Student ID + Class Code.
+ */
+export function assignTemporaryStudentNos(
+  items: BatchImportStudentRowInput[],
+  options?: {
+    prefix?: string;
+    existingStudentNos?: Iterable<string>;
+  },
+): { items: BatchImportStudentRowInput[]; generatedCount: number } {
+  const rawPrefix = (options?.prefix ?? "TMP").trim().replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  const prefix = rawPrefix || "TMP";
+  const used = new Set<string>();
+  if (options?.existingStudentNos) {
+    for (const no of options.existingStudentNos) {
+      const trimmed = no.trim();
+      if (trimmed) used.add(trimmed.toUpperCase());
+    }
+  }
+  for (const item of items) {
+    const trimmed = (item.studentNo ?? "").trim();
+    if (trimmed) used.add(trimmed.toUpperCase());
+  }
+
+  let seq = 1;
+  let generatedCount = 0;
+  const nextItems = items.map((item) => {
+    const hasEmail = Boolean(item.email && item.email.trim());
+    const hasStudentNo = Boolean(item.studentNo && item.studentNo.trim());
+    if (hasEmail || hasStudentNo) {
+      return item;
+    }
+    let candidate = "";
+    do {
+      candidate = `${prefix}${String(seq).padStart(3, "0")}`;
+      seq += 1;
+    } while (used.has(candidate.toUpperCase()));
+    used.add(candidate.toUpperCase());
+    generatedCount += 1;
+    return {
+      ...item,
+      studentNo: candidate,
+    };
+  });
+
+  return { items: nextItems, generatedCount };
 }
 
 export function parseCsvRosterText(
@@ -756,6 +823,7 @@ export function parseXlsxRosterBuffer(
       items: [],
       invalidRows: [],
       duplicateNameWarnings: [],
+      missingStudentNoRows: [],
       totalRows: 0,
       headerRowIndex: -1,
       mapping: { nameCol: -1, studentNoCol: -1, parentPhoneCol: -1, emailCol: -1 },
@@ -768,3 +836,296 @@ export function parseXlsxRosterBuffer(
     encoding: "utf-8",
   });
 }
+
+export const MAX_TEACHER_CSV_IMPORT_ROWS = 200;
+
+/**
+ * Escapes a single CSV cell following RFC 4180 (quotes cells containing commas,
+ * double quotes, or line breaks, doubling internal quotes).
+ */
+export function escapeCsvCell(value: string | number | null | undefined): string {
+  const str = value === null || value === undefined ? "" : String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Generates a UTF-8 BOM CSV template for student roster batch import.
+ */
+export function buildStudentRosterCsvTemplate(): string {
+  return [
+    "\uFEFF姓名,学号,家长手机号,邮箱",
+    "林星辰,20250901,13800138001,",
+    "周子墨,20250902,13800138002,",
+    "陈雨桐,20250903,,chen.yutong@school.edu.cn",
+  ].join("\n");
+}
+
+export function formatRosterRowErrorReason(reason: ParsedRosterRowError["reason"]): string {
+  switch (reason) {
+    case "INVALID_EMAIL":
+      return "邮箱格式无效";
+    case "DUPLICATE_EMAIL":
+      return "邮箱重复";
+    case "MISSING_NAME":
+      return "缺少学生姓名";
+    case "INVALID_PHONE":
+      return "家长手机号格式无效";
+    case "DUPLICATE_STUDENT_NO":
+      return "学号重复";
+    case "DUPLICATE_NAME_CONFIRM_REQUIRED":
+      return "重名需确认";
+    default:
+      return reason;
+  }
+}
+
+/**
+ * Serializes invalid student roster rows into a UTF-8 BOM RFC 4180 CSV file
+ * containing row numbers and localized error reasons for fix-and-reupload.
+ */
+export function buildStudentImportErrorsCsv(invalidRows: ParsedRosterRowError[]): string {
+  const lines = ["\uFEFF行号,姓名,邮箱或学号,错误原因"];
+  for (const row of invalidRows) {
+    lines.push(
+      [
+        escapeCsvCell(row.row),
+        escapeCsvCell(row.displayName ?? ""),
+        escapeCsvCell(row.email ?? ""),
+        escapeCsvCell(formatRosterRowErrorReason(row.reason)),
+      ].join(","),
+    );
+  }
+  return lines.join("\n");
+}
+
+export interface TeacherColumnMapping {
+  nameCol: number;
+  emailCol: number;
+  employeeNoCol: number;
+  subjectsCol: number;
+  phoneCol: number;
+  nameEnCol: number;
+}
+
+function classifyTeacherHeaderCell(cell: string): keyof TeacherColumnMapping | null {
+  const lower = cell.trim().toLowerCase().replace(/\s+/g, "");
+  if (!lower) return null;
+  if (
+    lower.includes("英文名") ||
+    lower === "nameen" ||
+    lower === "displaynameen" ||
+    lower === "display_name_en" ||
+    lower.includes("englishname")
+  ) {
+    return "nameEnCol";
+  }
+  if (
+    lower.includes("邮箱") ||
+    lower.includes("邮件") ||
+    lower.includes("email") ||
+    lower.includes("e-mail")
+  ) {
+    return "emailCol";
+  }
+  if (
+    lower.includes("工号") ||
+    lower.includes("employeeno") ||
+    lower.includes("employee_no") ||
+    lower.includes("staffno") ||
+    lower.includes("staff_no")
+  ) {
+    return "employeeNoCol";
+  }
+  if (
+    lower.includes("学科") ||
+    lower.includes("科目") ||
+    lower.includes("任教") ||
+    lower.includes("subject")
+  ) {
+    return "subjectsCol";
+  }
+  if (
+    lower.includes("手机") ||
+    lower.includes("电话") ||
+    lower.includes("联系") ||
+    lower.includes("phone") ||
+    lower.includes("mobile") ||
+    lower.includes("tel")
+  ) {
+    return "phoneCol";
+  }
+  if (
+    lower === "name" ||
+    lower === "teacher" ||
+    lower === "displayname" ||
+    lower === "display_name" ||
+    lower === "教师" ||
+    lower.includes("姓名") ||
+    lower.includes("教师名称")
+  ) {
+    return "nameCol";
+  }
+  return null;
+}
+
+/**
+ * Scans the first 10 rows of a teacher/staff spreadsheet to infer header row
+ * and column mapping compatible with backend `mapTeacherCSVHeaders`.
+ */
+export function inferTeacherHeaderAndMapping(
+  rows: string[][],
+  mergeRanges: MergeRange[] = [],
+): { headerRowIndex: number; mapping: TeacherColumnMapping; headers: string[] } {
+  const scanLimit = Math.min(rows.length, 10);
+  let bestRowIdx = -1;
+  let bestScore = 0;
+  let bestMapping: TeacherColumnMapping = {
+    nameCol: -1,
+    emailCol: -1,
+    employeeNoCol: -1,
+    subjectsCol: -1,
+    phoneCol: -1,
+    nameEnCol: -1,
+  };
+
+  for (let r = 0; r < scanLimit; r++) {
+    const row = rows[r];
+    if (!row || row.every((c) => !c.trim())) continue;
+    if (isMergedBannerRow(r, row, mergeRanges)) continue;
+
+    const mapping: TeacherColumnMapping = {
+      nameCol: -1,
+      emailCol: -1,
+      employeeNoCol: -1,
+      subjectsCol: -1,
+      phoneCol: -1,
+      nameEnCol: -1,
+    };
+    let score = 0;
+    row.forEach((cell, idx) => {
+      const kind = classifyTeacherHeaderCell(cell);
+      if (kind && mapping[kind] === -1) {
+        mapping[kind] = idx;
+        score += kind === "nameCol" || kind === "emailCol" ? 3 : 2;
+      }
+    });
+    if (score > bestScore) {
+      bestScore = score;
+      bestRowIdx = r;
+      bestMapping = mapping;
+    }
+  }
+
+  if (bestRowIdx >= 0) {
+    return {
+      headerRowIndex: bestRowIdx,
+      mapping: bestMapping,
+      headers: rows[bestRowIdx] ?? [],
+    };
+  }
+
+  return {
+    headerRowIndex: -1,
+    mapping: bestMapping,
+    headers: rows[0] ?? [],
+  };
+}
+
+/**
+ * Converts a 2D spreadsheet matrix + column mapping into standard CSV text
+ * whose first row matches backend `mapTeacherCSVHeaders` (`姓名,邮箱,工号,任教学科,手机号,英文名`).
+ */
+export function buildTeacherCsvFromSheet(
+  rows: string[][],
+  options: {
+    headerRowIndex: number;
+    mapping: TeacherColumnMapping;
+  },
+): {
+  csvText: string;
+  dataRowCount: number;
+  exceedsLimit: boolean;
+} {
+  const { headerRowIndex, mapping } = options;
+  const startIdx = headerRowIndex >= 0 ? headerRowIndex + 1 : 0;
+  const lines: string[] = ["姓名,邮箱,工号,任教学科,手机号,英文名"];
+  let dataRowCount = 0;
+
+  for (let i = startIdx; i < rows.length; i++) {
+    const cols = rows[i] ?? [];
+    if (cols.every((c) => !c.trim())) continue;
+    const name = mapping.nameCol >= 0 ? (cols[mapping.nameCol] ?? "").trim() : "";
+    const email = mapping.emailCol >= 0 ? (cols[mapping.emailCol] ?? "").trim() : "";
+    const employeeNo = mapping.employeeNoCol >= 0 ? (cols[mapping.employeeNoCol] ?? "").trim() : "";
+    const subjects = mapping.subjectsCol >= 0 ? (cols[mapping.subjectsCol] ?? "").trim() : "";
+    const phone = mapping.phoneCol >= 0 ? (cols[mapping.phoneCol] ?? "").trim() : "";
+    const nameEn = mapping.nameEnCol >= 0 ? (cols[mapping.nameEnCol] ?? "").trim() : "";
+
+    if (!name && !email && !employeeNo && !subjects && !phone && !nameEn) {
+      continue;
+    }
+
+    lines.push(
+      [
+        escapeCsvCell(name),
+        escapeCsvCell(email),
+        escapeCsvCell(employeeNo),
+        escapeCsvCell(subjects),
+        escapeCsvCell(phone),
+        escapeCsvCell(nameEn),
+      ].join(","),
+    );
+    dataRowCount += 1;
+  }
+
+  return {
+    csvText: lines.join("\n"),
+    dataRowCount,
+    exceedsLimit: dataRowCount > MAX_TEACHER_CSV_IMPORT_ROWS,
+  };
+}
+
+/**
+ * Counts non-blank data rows (excluding the first header row) in a CSV text payload.
+ */
+export function countCsvDataRows(csvText: string): number {
+  if (!csvText.trim()) return 0;
+  const matrix = parseCsvMatrix(csvText);
+  return Math.max(0, matrix.length - 1);
+}
+
+export interface TeacherImportErrorRowInput {
+  rowNumber: number;
+  displayName: string;
+  email: string;
+  employeeNo?: string;
+  status: "valid" | "created" | "duplicate" | "invalid";
+  reason?: string;
+}
+
+/**
+ * Serializes invalid and duplicate teacher import result rows into a UTF-8 BOM
+ * RFC 4180 CSV file for correction and re-upload.
+ */
+export function buildTeacherImportErrorsCsv(rows: TeacherImportErrorRowInput[]): string {
+  const lines = ["\uFEFF行号,姓名,邮箱,工号,状态,失败原因"];
+  for (const row of rows) {
+    if (row.status !== "invalid" && row.status !== "duplicate") continue;
+    const statusLabel = row.status === "duplicate" ? "重复跳过" : "格式异常";
+    lines.push(
+      [
+        escapeCsvCell(row.rowNumber),
+        escapeCsvCell(row.displayName),
+        escapeCsvCell(row.email),
+        escapeCsvCell(row.employeeNo ?? ""),
+        escapeCsvCell(statusLabel),
+        escapeCsvCell(row.reason ?? ""),
+      ].join(","),
+    );
+  }
+  return lines.join("\n");
+}
+

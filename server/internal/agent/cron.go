@@ -239,8 +239,8 @@ func parseCronField(field string, minVal, maxVal int, isDOW bool) ([]int, bool, 
 	seen := make(map[int]struct{})
 	var out []int
 
-	parts := strings.Split(field, ",")
-	for _, part := range parts {
+	parts := strings.SplitSeq(field, ",")
+	for part := range parts {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			return nil, false, fmt.Errorf("empty list element")

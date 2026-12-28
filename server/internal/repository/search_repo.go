@@ -888,12 +888,15 @@ func buildSearchTextbooksSQL(role string, scopedStudentID ...string) string {
 		          tb.curriculum_standard_zh AS snippet,
 		          0 AS sort_bucket
 		   FROM textbooks tb
-		   WHERE tb.title_zh ILIKE %[1]s ESCAPE '\'
-		      OR tb.title_en ILIKE %[1]s ESCAPE '\'
-		      OR tb.subject_zh ILIKE %[1]s ESCAPE '\'
-		      OR tb.subject_en ILIKE %[1]s ESCAPE '\'
-		      OR tb.edition_name ILIKE %[1]s ESCAPE '\'
-		      OR tb.curriculum_standard_zh ILIKE %[1]s ESCAPE '\'
+		   WHERE (tb.school_id IS NULL OR tb.school_id = $1)
+		     AND (
+		       tb.title_zh ILIKE %[1]s ESCAPE '\'
+		       OR tb.title_en ILIKE %[1]s ESCAPE '\'
+		       OR tb.subject_zh ILIKE %[1]s ESCAPE '\'
+		       OR tb.subject_en ILIKE %[1]s ESCAPE '\'
+		       OR tb.edition_name ILIKE %[1]s ESCAPE '\'
+		       OR tb.curriculum_standard_zh ILIKE %[1]s ESCAPE '\'
+		     )
 		   UNION ALL
 		   SELECT td.id,
 		          td.filename AS title_zh,

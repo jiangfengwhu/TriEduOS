@@ -16,6 +16,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/router"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -56,6 +57,7 @@ func main() {
 		MaxConnLifetime:   cfg.DBMaxConnLifetime,
 		MaxConnIdleTime:   cfg.DBMaxConnIdleTime,
 		HealthCheckPeriod: cfg.DBHealthCheckPeriod,
+		SQLSanitizer:      observability.RedactString,
 	})
 	initCancel()
 	if err != nil {
@@ -98,6 +100,8 @@ func main() {
 	var aiMeteringService *service.AIMeteringService
 	var assignmentService *service.AssignmentService
 	var recycleBinService *service.RecycleBinService
+	var paperScanService *service.PaperScanService
+	var governanceStore *middleware.PostgresGovernanceStore
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
 		DB:            pool,
@@ -113,11 +117,17 @@ func main() {
 		OnAIMeteringReady: func(metering *service.AIMeteringService) {
 			aiMeteringService = metering
 		},
+		OnGovernanceStoreReady: func(gs *middleware.PostgresGovernanceStore) {
+			governanceStore = gs
+		},
 		OnAssignmentReady: func(asg *service.AssignmentService) {
 			assignmentService = asg
 		},
 		OnRecycleBinReady: func(rb *service.RecycleBinService) {
 			recycleBinService = rb
+		},
+		OnPaperScanReady: func(ps *service.PaperScanService) {
+			paperScanService = ps
 		},
 	})
 
@@ -150,11 +160,19 @@ func main() {
 			slog.Int("retention_days", recycleBinService.RetentionDays()),
 		)
 	}
+	if paperScanService != nil {
+		paperScanService.StartRecoveryLoop(ctx, 2*time.Minute, 10*time.Minute)
+		logger.Info("paper scan stale processing batch recovery scheduler started")
+	}
 	if agentRuntime != nil {
 		agentRuntime.StartWorkflowSchedulerLoop(ctx, cfg.AgentWorkflowScanInterval)
 		logger.Info("agent scheduled workflow cron loop started",
 			slog.String("interval", cfg.AgentWorkflowScanInterval.String()),
 		)
+	}
+	if governanceStore != nil {
+		governanceStore.StartCleanupLoop(ctx, 0, 0)
+		logger.Info("ai governance expired state cleanup scheduler started")
 	}
 
 	go func() {
@@ -173,6 +191,20 @@ func main() {
 	<-ctx.Done()
 	logger.Info("shutting down TriEduOS server gracefully...")
 
+	if governanceStore != nil {
+		govCtx, govCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := governanceStore.Shutdown(govCtx); err != nil {
+			logger.Error("ai governance store graceful shutdown failed", slog.String("error", err.Error()))
+		}
+		govCancel()
+	}
+	if paperScanService != nil {
+		psCtx, psCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := paperScanService.Shutdown(psCtx); err != nil {
+			logger.Error("paper scan service graceful shutdown failed", slog.String("error", err.Error()))
+		}
+		psCancel()
+	}
 	if recycleBinService != nil {
 		rbCtx, rbCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if err := recycleBinService.Shutdown(rbCtx); err != nil {

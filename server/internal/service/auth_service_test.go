@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
@@ -602,4 +603,421 @@ func TestAuthService_RegisterLogsRequestIDOnPreInviteFailure(t *testing.T) {
 	if parsed["request_id"] != "req-auth-reg-warn-001" || parsed["trace_id"] != "req-auth-reg-warn-001" {
 		t.Fatalf("expected request_id/trace_id propagated in register warn log, got %+v", parsed)
 	}
+}
+
+type batchParentLinksAuthStore struct {
+	AuthStore
+	reusableByStudent    map[string]*repository.ParentLinkCodeInfo
+	findCalls            int
+	batchCreateCalls     int
+	failUniqueViolations int
+	createdBatches       [][]repository.ParentLinkCodeCreateItem
+}
+
+func (b *batchParentLinksAuthStore) FindReusableParentLinkCodesByStudents(
+	_ context.Context,
+	studentUserIDs []string,
+	_ int,
+	_ time.Time,
+) (map[string]*repository.ParentLinkCodeInfo, error) {
+	b.findCalls++
+	out := make(map[string]*repository.ParentLinkCodeInfo)
+	for _, sid := range studentUserIDs {
+		if info, ok := b.reusableByStudent[sid]; ok && info != nil {
+			cp := *info
+			out[sid] = &cp
+		}
+	}
+	return out, nil
+}
+
+func (b *batchParentLinksAuthStore) BatchCreateParentLinkCodes(
+	_ context.Context,
+	items []repository.ParentLinkCodeCreateItem,
+	_ string,
+	maxUses int,
+	expiresAt time.Time,
+) ([]repository.ParentLinkCodeInfo, error) {
+	b.batchCreateCalls++
+	cpItems := make([]repository.ParentLinkCodeCreateItem, len(items))
+	copy(cpItems, items)
+	b.createdBatches = append(b.createdBatches, cpItems)
+
+	if b.failUniqueViolations > 0 {
+		b.failUniqueViolations--
+		return nil, &pgconn.PgError{Code: "23505", Message: "duplicate key value violates unique constraint"}
+	}
+
+	out := make([]repository.ParentLinkCodeInfo, 0, len(items))
+	for _, item := range items {
+		out = append(out, repository.ParentLinkCodeInfo{
+			ID:            item.ID,
+			StudentUserID: item.StudentUserID,
+			Code:          item.Code,
+			IsUsed:        false,
+			MaxUses:       maxUses,
+			UseCount:      0,
+			RemainingUses: maxUses,
+			ExpiresAt:     expiresAt.UTC().Format(time.RFC3339),
+		})
+	}
+	return out, nil
+}
+
+type batchParentLinksClassStore struct {
+	fakeClassAuthzStore
+	allowedClass bool
+	classSummary *repository.SchoolClassSummary
+	students     []repository.ClassStudentSummary
+}
+
+func (c *batchParentLinksClassStore) IsTeacherOfClass(_ context.Context, _ *auth.AuthUser, _ string) (bool, error) {
+	return c.allowedClass, nil
+}
+
+func (c *batchParentLinksClassStore) GetClassSummaryByID(_ context.Context, _ string) (*repository.SchoolClassSummary, error) {
+	return c.classSummary, nil
+}
+
+func (c *batchParentLinksClassStore) ListClassStudents(_ context.Context, _ string) ([]repository.ClassStudentSummary, error) {
+	return c.students, nil
+}
+
+func TestAuthService_BatchGenerateClassParentLinks(t *testing.T) {
+	teacher := &auth.AuthUser{ID: "usr_teacher_01", SchoolID: "sch_01", Role: "teacher", DisplayName: "张老师"}
+	cls := &repository.SchoolClassSummary{ID: "cls_8a", ClassName: "八年级1班", ClassNameEn: "Grade 8 Class 1"}
+
+	t.Run("empty class skips batch lookup and create", func(t *testing.T) {
+		authStore := &batchParentLinksAuthStore{}
+		classStore := &batchParentLinksClassStore{
+			allowedClass: true,
+			classSummary: cls,
+			students:     nil,
+		}
+		svc := NewAuthServiceWithStores(authStore, classStore)
+
+		res, err := svc.BatchGenerateClassParentLinks(context.Background(), teacher, cls.ID, 2)
+		if err != nil {
+			t.Fatalf("BatchGenerateClassParentLinks(empty) failed: %v", err)
+		}
+		if len(res.Items) != 0 {
+			t.Fatalf("expected 0 items, got %d", len(res.Items))
+		}
+		if authStore.findCalls != 0 || authStore.batchCreateCalls != 0 {
+			t.Fatalf("expected 0 batch repo calls for empty class, got find=%d create=%d", authStore.findCalls, authStore.batchCreateCalls)
+		}
+	})
+
+	t.Run("mixed reuse and create preserves exact student order", func(t *testing.T) {
+		students := []repository.ClassStudentSummary{
+			{StudentID: "stu_1", DisplayName: "学生1", DisplayNameEn: "Student 1", Status: "active"},
+			{StudentID: "stu_2", DisplayName: "学生2", DisplayNameEn: "Student 2", Status: "active"},
+			{StudentID: "stu_3", DisplayName: "学生3", DisplayNameEn: "Student 3", Status: "unclaimed"},
+			{StudentID: "stu_4", DisplayName: "学生4", DisplayNameEn: "Student 4", Status: "active"},
+			{StudentID: "stu_5", DisplayName: "学生5", DisplayNameEn: "Student 5", Status: "active"},
+		}
+		authStore := &batchParentLinksAuthStore{
+			reusableByStudent: map[string]*repository.ParentLinkCodeInfo{
+				"stu_2": {ID: "plc_r2", StudentUserID: "stu_2", Code: "LNK-REUSE2", MaxUses: 2, UseCount: 1, RemainingUses: 1, ExpiresAt: "2026-12-31T00:00:00Z"},
+				"stu_4": {ID: "plc_r4", StudentUserID: "stu_4", Code: "LNK-REUSE4", MaxUses: 2, UseCount: 0, RemainingUses: 2, ExpiresAt: "2026-12-31T00:00:00Z"},
+			},
+		}
+		classStore := &batchParentLinksClassStore{
+			allowedClass: true,
+			classSummary: cls,
+			students:     students,
+		}
+		svc := NewAuthServiceWithStores(authStore, classStore)
+
+		res, err := svc.BatchGenerateClassParentLinks(context.Background(), teacher, cls.ID, 2)
+		if err != nil {
+			t.Fatalf("BatchGenerateClassParentLinks(mixed) failed: %v", err)
+		}
+		if authStore.findCalls != 1 || authStore.batchCreateCalls != 1 {
+			t.Fatalf("expected 1 find + 1 batch create, got find=%d create=%d", authStore.findCalls, authStore.batchCreateCalls)
+		}
+		if len(res.Items) != 5 {
+			t.Fatalf("expected 5 items, got %d", len(res.Items))
+		}
+		seenCodes := make(map[string]struct{}, 5)
+		for i, stu := range students {
+			got := res.Items[i]
+			if got.StudentID != stu.StudentID || got.DisplayName != stu.DisplayName || got.AccountStatus != stu.Status {
+				t.Fatalf("item[%d] order/metadata mismatch: want %+v, got %+v", i, stu, got)
+			}
+			if got.Code == "" {
+				t.Fatalf("item[%d] expected non-empty code", i)
+			}
+			if _, dup := seenCodes[got.Code]; dup {
+				t.Fatalf("duplicate code %q in batch result", got.Code)
+			}
+			seenCodes[got.Code] = struct{}{}
+		}
+		if res.Items[0].Reused || !res.Items[1].Reused || res.Items[2].Reused || !res.Items[3].Reused || res.Items[4].Reused {
+			t.Fatalf("unexpected Reused flags: %+v", res.Items)
+		}
+		if res.Items[1].Code != "LNK-REUSE2" || res.Items[3].Code != "LNK-REUSE4" {
+			t.Fatalf("expected reused codes preserved, got %q and %q", res.Items[1].Code, res.Items[3].Code)
+		}
+	})
+
+	t.Run("all reusable skips batch create", func(t *testing.T) {
+		students := []repository.ClassStudentSummary{
+			{StudentID: "stu_a", DisplayName: "学生A", Status: "active"},
+		}
+		authStore := &batchParentLinksAuthStore{
+			reusableByStudent: map[string]*repository.ParentLinkCodeInfo{
+				"stu_a": {ID: "plc_ra", StudentUserID: "stu_a", Code: "LNK-REUSEA", MaxUses: 3, UseCount: 0, RemainingUses: 3, ExpiresAt: "2026-12-31T00:00:00Z"},
+			},
+		}
+		classStore := &batchParentLinksClassStore{
+			allowedClass: true,
+			classSummary: cls,
+			students:     students,
+		}
+		svc := NewAuthServiceWithStores(authStore, classStore)
+
+		res, err := svc.BatchGenerateClassParentLinks(context.Background(), teacher, cls.ID, 3)
+		if err != nil {
+			t.Fatalf("BatchGenerateClassParentLinks(all reusable) failed: %v", err)
+		}
+		if authStore.findCalls != 1 || authStore.batchCreateCalls != 0 {
+			t.Fatalf("expected 1 find + 0 create calls, got find=%d create=%d", authStore.findCalls, authStore.batchCreateCalls)
+		}
+		if len(res.Items) != 1 || !res.Items[0].Reused || res.Items[0].Code != "LNK-REUSEA" {
+			t.Fatalf("unexpected result: %+v", res.Items)
+		}
+	})
+
+	t.Run("retries on SQLSTATE 23505 up to 2 times and fails after exhaustion", func(t *testing.T) {
+		students := []repository.ClassStudentSummary{
+			{StudentID: "stu_x", DisplayName: "学生X", Status: "active"},
+			{StudentID: "stu_y", DisplayName: "学生Y", Status: "active"},
+		}
+		classStore := &batchParentLinksClassStore{
+			allowedClass: true,
+			classSummary: cls,
+			students:     students,
+		}
+
+		// Succeeds on 3rd attempt (after 2 retries)
+		authStoreOK := &batchParentLinksAuthStore{failUniqueViolations: 2}
+		svcOK := NewAuthServiceWithStores(authStoreOK, classStore)
+		res, err := svcOK.BatchGenerateClassParentLinks(context.Background(), teacher, cls.ID, 1)
+		if err != nil {
+			t.Fatalf("expected retry success after 2 unique violations, got err: %v", err)
+		}
+		if authStoreOK.batchCreateCalls != 3 || len(res.Items) != 2 {
+			t.Fatalf("expected 3 create attempts and 2 items, got attempts=%d items=%d", authStoreOK.batchCreateCalls, len(res.Items))
+		}
+
+		// Exhausts retries on 3rd consecutive 23505
+		authStoreFail := &batchParentLinksAuthStore{failUniqueViolations: 3}
+		svcFail := NewAuthServiceWithStores(authStoreFail, classStore)
+		if _, err := svcFail.BatchGenerateClassParentLinks(context.Background(), teacher, cls.ID, 1); err == nil {
+			t.Fatalf("expected error when 23505 persists beyond 2 retries")
+		}
+		if authStoreFail.batchCreateCalls != 3 {
+			t.Fatalf("expected exactly 3 create attempts before failing, got %d", authStoreFail.batchCreateCalls)
+		}
+	})
+}
+
+type studentNoRateLimitAuthStore struct {
+	AuthStore
+}
+
+func (s *studentNoRateLimitAuthStore) FindStudentWithCredentialsByStudentNoInClass(_ context.Context, _, _ string) (*repository.UserWithCredentials, error) {
+	return nil, nil
+}
+func (s *studentNoRateLimitAuthStore) FindStudentWithCredentialsByStudentNoInSchool(_ context.Context, _, _ string) (*repository.UserWithCredentials, error) {
+	return nil, nil
+}
+func (s *studentNoRateLimitAuthStore) FindStudentsWithCredentialsByStudentNo(_ context.Context, _ string, _ int) ([]repository.UserWithCredentials, error) {
+	return nil, nil
+}
+
+func TestAuthService_StudentNoLoginUnifiedRateLimitBucket(t *testing.T) {
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	svc := NewAuthServiceWithStores(&studentNoRateLimitAuthStore{}, &fakeClassAuthzStore{})
+	svc.SetClock(func() time.Time { return now })
+
+	variants := []LoginInput{
+		{StudentNo: "S20250901", Password: "WrongPassword123"},
+		{StudentNo: "s20250901", SchoolCode: "SCH01", Password: "WrongPassword123"},
+		{StudentNo: "S20250901", ClassCode: "CLS01", Password: "WrongPassword123"},
+		{Identifier: "SCH02:S20250901", Password: "WrongPassword123"},
+		{StudentNo: " S20250901 ", ClassCode: "CLS02", Password: "WrongPassword123"},
+	}
+
+	// Across all 10 allowed attempts alternating scope/format, all share one bucket
+	for i := range loginRateMaxRequests {
+		in := variants[i%len(variants)]
+		_, _, err := svc.Login(context.Background(), in)
+		assertAppError(t, err, http.StatusUnauthorized, "INVALID_CREDENTIALS")
+	}
+
+	// 11th attempt under a brand-new schoolCode/classCode must still be blocked with 429 RATE_LIMITED
+	_, _, err := svc.Login(context.Background(), LoginInput{
+		StudentNo:  "S20250901",
+		SchoolCode: "SCH_NEW_99",
+		Password:   "WrongPassword123",
+	})
+	assertAppError(t, err, http.StatusTooManyRequests, "RATE_LIMITED")
+}
+
+type atomicParentRegStore struct {
+	AuthStore
+	linkCode     *repository.ParentLinkCodeRecord
+	atomicErr    error
+	usersByPhone map[string]auth.AuthUser
+	linkedChild  *repository.LinkedChildSummary
+	atomicCalls  int
+	legacyCalls  int
+}
+
+func (s *atomicParentRegStore) PhoneExists(_ context.Context, normalizedPhone string) (bool, error) {
+	_, ok := s.usersByPhone[normalizedPhone]
+	return ok, nil
+}
+func (s *atomicParentRegStore) FindUserWithCredentialsByPhone(_ context.Context, _ string) (*repository.UserWithCredentials, error) {
+	return nil, nil
+}
+func (s *atomicParentRegStore) ClaimUnclaimedStudentAccount(_ context.Context, _, _, _ string, _ auth.PasswordHashResult, _ time.Time) (*auth.AuthUser, error) {
+	return nil, nil
+}
+func (s *atomicParentRegStore) FindParentLinkCodeByCode(_ context.Context, _ string) (*repository.ParentLinkCodeRecord, error) {
+	return s.linkCode, nil
+}
+func (s *atomicParentRegStore) CreateUserWithCredentials(_ context.Context, _ auth.AuthUser, _ string, _ auth.PasswordHashResult) error {
+	s.legacyCalls++
+	return nil
+}
+func (s *atomicParentRegStore) CreateParentUserAndRedeemLinkCode(
+	_ context.Context,
+	user auth.AuthUser,
+	_ string,
+	_ auth.PasswordHashResult,
+	_, _, _, _ string,
+	_ time.Time,
+) error {
+	s.atomicCalls++
+	if s.atomicErr != nil {
+		// Simulate transaction rollback: do not persist user into usersByPhone
+		return s.atomicErr
+	}
+	s.usersByPhone[user.Phone] = user
+	return nil
+}
+func (s *atomicParentRegStore) ListLinkedChildren(_ context.Context, _ string) ([]repository.LinkedChildSummary, error) {
+	if s.linkedChild == nil {
+		return nil, nil
+	}
+	return []repository.LinkedChildSummary{*s.linkedChild}, nil
+}
+func (s *atomicParentRegStore) CreateSession(_ context.Context, _, _, _ string, _ time.Time) error {
+	return nil
+}
+
+func TestAuthService_RegisterParentWithPhoneAtomicRollbackAndErrors(t *testing.T) {
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	validCode := &repository.ParentLinkCodeRecord{
+		ID:              "plc_atomic_1",
+		StudentUserID:   "usr_stu_01",
+		StudentSchoolID: "sch_01",
+		MaxUses:         2,
+		UseCount:        0,
+		IsUsed:          false,
+		ExpiresAt:       now.Add(24 * time.Hour),
+	}
+
+	cases := []struct {
+		name       string
+		atomicErr  error
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "concurrent limit reached rolls back without orphan user",
+			atomicErr:  repository.ErrParentLinkCodeLimitReached,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "LINK_CODE_LIMIT_REACHED",
+		},
+		{
+			name:       "concurrent expired or used rolls back without orphan user",
+			atomicErr:  repository.ErrParentLinkCodeAlreadyUsedOrExpired,
+			wantStatus: http.StatusNotFound,
+			wantCode:   "INVALID_LINK_CODE",
+		},
+		{
+			name:       "cross-school mismatch rolls back without orphan user",
+			atomicErr:  repository.ErrParentLinkCrossSchool,
+			wantStatus: http.StatusNotFound,
+			wantCode:   "INVALID_LINK_CODE",
+		},
+		{
+			name:       "concurrent phone unique violation maps to 409 PHONE_EXISTS",
+			atomicErr:  &pgconn.PgError{Code: "23505"},
+			wantStatus: http.StatusConflict,
+			wantCode:   "PHONE_EXISTS",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &atomicParentRegStore{
+				linkCode:     validCode,
+				atomicErr:    tc.atomicErr,
+				usersByPhone: map[string]auth.AuthUser{},
+			}
+			svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
+			svc.SetClock(func() time.Time { return now })
+
+			_, _, _, err := svc.RegisterParentWithPhone(context.Background(), RegisterParentPhoneInput{
+				Phone:        "13900139000",
+				Password:     "StrongPass123!",
+				DisplayName:  "测试家长",
+				LinkCode:     "LNK-ATOMIC",
+				Relationship: "mother",
+			})
+			assertAppError(t, err, tc.wantStatus, tc.wantCode)
+			if store.atomicCalls != 1 || store.legacyCalls != 0 {
+				t.Fatalf("expected 1 atomic call and 0 legacy calls, got atomic=%d legacy=%d", store.atomicCalls, store.legacyCalls)
+			}
+			if len(store.usersByPhone) != 0 {
+				t.Fatalf("expected rolled-back transaction to leave 0 orphan users, got %d", len(store.usersByPhone))
+			}
+		})
+	}
+
+	t.Run("success persists parent and returns linked child and session token", func(t *testing.T) {
+		store := &atomicParentRegStore{
+			linkCode:     validCode,
+			usersByPhone: map[string]auth.AuthUser{},
+			linkedChild: &repository.LinkedChildSummary{
+				StudentID:    "usr_stu_01",
+				DisplayName:  "张宇涵",
+				Relationship: "father",
+			},
+		}
+		svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
+		svc.SetClock(func() time.Time { return now })
+
+		user, token, child, err := svc.RegisterParentWithPhone(context.Background(), RegisterParentPhoneInput{
+			Phone:        "13900139001",
+			Password:     "StrongPass123!",
+			DisplayName:  "张伟家长",
+			LinkCode:     "LNK-ATOMIC",
+			Relationship: "father",
+		})
+		if err != nil {
+			t.Fatalf("expected atomic registration success, got err: %v", err)
+		}
+		if user == nil || token == "" || child == nil || child.StudentID != "usr_stu_01" {
+			t.Fatalf("unexpected registration result: user=%+v token=%q child=%+v", user, token, child)
+		}
+		if len(store.usersByPhone) != 1 {
+			t.Fatalf("expected 1 persisted parent user, got %d", len(store.usersByPhone))
+		}
+	})
 }

@@ -316,6 +316,7 @@ func (s *AssignmentService) GetAssignmentDetail(ctx context.Context, user *auth.
 	var (
 		gradeReleaseStatus string
 		isLate             bool
+		startedAt          *time.Time
 		draftAnswersJSON   *string
 		draftUpdatedAt     *time.Time
 		timedOut           *bool
@@ -326,15 +327,16 @@ func (s *AssignmentService) GetAssignmentDetail(ctx context.Context, user *auth.
 		if err := s.repo.Pool().QueryRow(
 			ctx,
 			`SELECT status, COALESCE(grade_release_status, 'released'), COALESCE(is_late, FALSE),
-			        draft_answers_json, draft_updated_at, timed_out, time_limit_exceeded_seconds, timeout_reason
+			        started_at, draft_answers_json, draft_updated_at, timed_out, time_limit_exceeded_seconds, timeout_reason
 			 FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
 			assignmentID, user.ID,
-		).Scan(&subStatus, &gradeReleaseStatus, &isLate, &draftAnswersJSON, &draftUpdatedAt, &timedOut, &exceededSec, &timeoutReason); err == nil {
+		).Scan(&subStatus, &gradeReleaseStatus, &isLate, &startedAt, &draftAnswersJSON, &draftUpdatedAt, &timedOut, &exceededSec, &timeoutReason); err == nil {
 			subStatus, _ = EffectiveStatusForStudentOrParent(subStatus, gradeReleaseStatus, isLate)
 		}
 	}
-	res := s.formatAssignmentForUser(*rec, user, subStatus)
+	res := s.formatAssignmentForUserWithAttempt(*rec, user, subStatus, startedAt)
 	if user.Role == "student" {
+		res["startedAt"] = repository.FormatISOPtr(startedAt)
 		res["cloudDraft"] = parseCloudDraftJSON(draftAnswersJSON, draftUpdatedAt)
 		res["draftUpdatedAt"] = repository.FormatISOPtr(draftUpdatedAt)
 		res["timedOut"] = timedOut != nil && *timedOut

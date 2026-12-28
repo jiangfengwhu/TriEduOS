@@ -1,10 +1,5 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { drawFieldFrame } from '@client/lib/ink/recipes/field-frame-ink'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { drawFieldFrame } from '@/lib/ink/recipes/field-frame-ink'
 
 export interface TextareaParams {
   disabled?: boolean

@@ -71,12 +71,31 @@ func TestServerSideTimeLimitPolicyEnforcement(t *testing.T) {
 	limitMin := 30
 	startedAt := time.Date(2026, 5, 1, 8, 0, 0, 0, time.UTC)
 
-	// Within time limit + grace (30m + 30s) -> allowed, not timed out
+	// Unstarted timed quiz (startedAt == nil) -> rejected 400 QUIZ_NOT_STARTED
 	recBlock := repository.AssignmentRecord{
 		TimeLimitMinutes:      &limitMin,
 		TimeLimitGraceSeconds: 30,
 		LatePolicy:            "block",
 	}
+	if _, err := EvaluateTimeLimitPolicy(recBlock, nil, startedAt); err == nil {
+		t.Fatalf("expected QUIZ_NOT_STARTED error when timed quiz has nil startedAt")
+	} else if !isAPIErrorCode(err, http.StatusBadRequest, "QUIZ_NOT_STARTED", nil) {
+		t.Fatalf("expected 400 QUIZ_NOT_STARTED, got %v", err)
+	}
+
+	// Non-timed assignment (TimeLimitMinutes == nil or <= 0) with nil startedAt -> allowed
+	zeroLimit := 0
+	for _, recNonTimed := range []repository.AssignmentRecord{
+		{TimeLimitMinutes: nil, LatePolicy: "block"},
+		{TimeLimitMinutes: &zeroLimit, LatePolicy: "block"},
+	} {
+		evalNonTimed, err := EvaluateTimeLimitPolicy(recNonTimed, nil, startedAt)
+		if err != nil || evalNonTimed.TimedOut {
+			t.Fatalf("non-timed assignment with nil startedAt should pass: eval=%+v err=%v", evalNonTimed, err)
+		}
+	}
+
+	// Within time limit + grace (30m + 30s) -> allowed, not timed out
 	evalOK, err := EvaluateTimeLimitPolicy(recBlock, &startedAt, startedAt.Add(30*time.Minute+25*time.Second))
 	if err != nil || evalOK.TimedOut {
 		t.Fatalf("within grace window should pass without timeout: eval=%+v err=%v", evalOK, err)
@@ -205,6 +224,122 @@ func TestDelayedAnswerReleaseAndStudentPayload(t *testing.T) {
 	recManual.AnswersReleasedAt = &releasedAt
 	if !CanRevealAnswersForStudent(recManual, "graded", beforeDue) {
 		t.Fatalf("manual release policy should reveal once answers_released_at is set")
+	}
+}
+
+func TestTimedQuizUnstartedQuestionMaskingAndExemptions(t *testing.T) {
+	svc := &AssignmentService{}
+	student := &auth.AuthUser{ID: "stu_mask_1", Role: "student"}
+	teacher := &auth.AuthUser{ID: "tch_mask_1", Role: "teacher"}
+	parent := &auth.AuthUser{ID: "par_mask_1", Role: "parent"}
+	admin := &auth.AuthUser{ID: "adm_mask_1", Role: "admin"}
+
+	limitMin := 30
+	zeroMin := 0
+	dueAt := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	now := dueAt.Add(-1 * time.Hour)
+	afterDue := dueAt.Add(1 * time.Hour)
+
+	qsJSON, _ := json.Marshal([]AssignmentQuestion{
+		{ID: "q1", Prompt: "2+2=?", Points: 10, Type: "multiple-choice", Options: []string{"3", "4"}, AnswerKey: "B"},
+		{ID: "q2", Prompt: "3+3=?", Points: 10, Type: "multiple-choice", Options: []string{"5", "6"}, AnswerKey: "B"},
+	})
+
+	timedRec := repository.AssignmentRecord{
+		ID:                  "asg_timed_mask",
+		DueAt:               dueAt,
+		MaxScore:            20,
+		QuestionsJSON:       string(qsJSON),
+		TimeLimitMinutes:    &limitMin,
+		AnswerReleasePolicy: AnswerReleaseAfterDue,
+	}
+
+	// 1. Student with nil startedAt & pending status -> questions strictly masked, metadata preserved
+	pendingStatus := "pending"
+	maskedItem := svc.BuildStudentAssignmentItem(StudentAssignmentRowParams{
+		Assignment:       timedRec,
+		Student:          student,
+		SubmissionStatus: &pendingStatus,
+		StartedAt:        nil,
+		Now:              afterDue, // Even after dueAt, unstarted quiz must not leak questions or answers
+	})
+	if locked, _ := maskedItem["questionsLocked"].(bool); !locked {
+		t.Fatalf("expected questionsLocked=true for unstarted timed quiz")
+	}
+	if qCount, _ := maskedItem["questionCount"].(int); qCount != 2 {
+		t.Fatalf("expected questionCount=2, got %v", maskedItem["questionCount"])
+	}
+	if qs, ok := maskedItem["questions"].([]AssignmentQuestion); !ok || len(qs) != 0 {
+		t.Fatalf("expected empty questions slice for unstarted timed quiz, got %#v", maskedItem["questions"])
+	}
+	if released, _ := maskedItem["answersReleased"].(bool); released {
+		t.Fatalf("expected answersReleased=false when questions are locked")
+	}
+	if tl, _ := maskedItem["timeLimitMinutes"].(*int); tl == nil || *tl != 30 {
+		t.Fatalf("expected timeLimitMinutes=30 preserved, got %#v", maskedItem["timeLimitMinutes"])
+	}
+
+	// 2. Student with startedAt != nil -> questions unlocked, answerKey stripped before due
+	startedAt := now
+	unlockedItem := svc.BuildStudentAssignmentItem(StudentAssignmentRowParams{
+		Assignment:       timedRec,
+		Student:          student,
+		SubmissionStatus: &pendingStatus,
+		StartedAt:        &startedAt,
+		Now:              now,
+	})
+	if locked, _ := unlockedItem["questionsLocked"].(bool); locked {
+		t.Fatalf("expected questionsLocked=false once started")
+	}
+	if qCount, _ := unlockedItem["questionCount"].(int); qCount != 2 {
+		t.Fatalf("expected questionCount=2, got %v", unlockedItem["questionCount"])
+	}
+	if qs, ok := unlockedItem["questions"].([]AssignmentQuestion); !ok || len(qs) != 2 {
+		t.Fatalf("expected 2 unlocked questions, got %#v", unlockedItem["questions"])
+	} else if qs[0].AnswerKey != "" {
+		t.Fatalf("expected answerKey stripped while in progress, got %q", qs[0].AnswerKey)
+	}
+
+	// 3. Historical submitted / late / graded records with nil startedAt -> exempt from masking
+	for _, histStatus := range []string{"submitted", "late", "graded"} {
+		st := histStatus
+		histItem := svc.BuildStudentAssignmentItem(StudentAssignmentRowParams{
+			Assignment:       timedRec,
+			Student:          student,
+			SubmissionStatus: &st,
+			StartedAt:        nil,
+			Now:              now,
+		})
+		if locked, _ := histItem["questionsLocked"].(bool); locked {
+			t.Fatalf("historical %s record should not be masked", histStatus)
+		}
+		if qs, ok := histItem["questions"].([]AssignmentQuestion); !ok || len(qs) != 2 {
+			t.Fatalf("historical %s record should keep all 2 questions, got %#v", histStatus, histItem["questions"])
+		}
+	}
+
+	// 4. Teacher, parent, admin -> never masked
+	for _, nonStudent := range []*auth.AuthUser{teacher, parent, admin} {
+		payload := svc.formatAssignmentForUserAt(timedRec, nonStudent, "", nil, now)
+		if locked, _ := payload["questionsLocked"].(bool); locked {
+			t.Fatalf("role %s should not be masked", nonStudent.Role)
+		}
+		if qs, ok := payload["questions"].([]AssignmentQuestion); !ok || len(qs) != 2 {
+			t.Fatalf("role %s should see 2 questions, got %#v", nonStudent.Role, payload["questions"])
+		}
+	}
+
+	// 5. Non-timed assignment (nil or 0 timeLimitMinutes) -> never masked
+	for _, tl := range []*int{nil, &zeroMin} {
+		nonTimed := timedRec
+		nonTimed.TimeLimitMinutes = tl
+		payload := svc.formatAssignmentForUserAt(nonTimed, student, "pending", nil, now)
+		if locked, _ := payload["questionsLocked"].(bool); locked {
+			t.Fatalf("non-timed assignment should not be masked")
+		}
+		if qs, ok := payload["questions"].([]AssignmentQuestion); !ok || len(qs) != 2 {
+			t.Fatalf("non-timed assignment should return 2 questions, got %#v", payload["questions"])
+		}
 	}
 }
 
@@ -415,13 +550,103 @@ func TestQuizPolicyRegradeDraftPostgresIntegration(t *testing.T) {
 	}
 	asgID := created["id"].(string)
 
-	// 2. Start attempt & save cloud draft -> verify GetAssignmentDetail returns cloudDraft
-	if _, err := svc.StartAssignmentAttempt(ctx, student, asgID); err != nil {
+	// 2. Before StartAssignmentAttempt:
+	//    - Student ListClassAssignments & GetAssignmentDetail must mask questions
+	//    - Student SubmitAssignment & SaveSubmissionDraft must return 400 QUIZ_NOT_STARTED
+	//    - Teacher GetAssignmentDetail remains unmasked
+	classListBefore, err := svc.ListClassAssignments(ctx, student, "cls_mid_8a")
+	if err != nil {
+		t.Fatalf("ListClassAssignments before start failed: %v", err)
+	}
+	foundBefore := false
+	for _, item := range classListBefore {
+		if item["id"] == asgID {
+			foundBefore = true
+			if locked, _ := item["questionsLocked"].(bool); !locked {
+				t.Fatalf("ListClassAssignments before start: expected questionsLocked=true")
+			}
+			if qCount, _ := item["questionCount"].(int); qCount != 2 {
+				t.Fatalf("ListClassAssignments before start: expected questionCount=2, got %v", item["questionCount"])
+			}
+			if qs, ok := item["questions"].([]AssignmentQuestion); !ok || len(qs) != 0 {
+				t.Fatalf("ListClassAssignments before start: expected empty questions, got %#v", item["questions"])
+			}
+		}
+	}
+	if !foundBefore {
+		t.Fatalf("expected created assignment %s in ListClassAssignments", asgID)
+	}
+
+	detailBefore, err := svc.GetAssignmentDetail(ctx, student, asgID)
+	if err != nil {
+		t.Fatalf("GetAssignmentDetail before start failed: %v", err)
+	}
+	if locked, _ := detailBefore["questionsLocked"].(bool); !locked {
+		t.Fatalf("GetAssignmentDetail before start: expected questionsLocked=true")
+	}
+	if qs, ok := detailBefore["questions"].([]AssignmentQuestion); !ok || len(qs) != 0 {
+		t.Fatalf("GetAssignmentDetail before start: expected empty questions, got %#v", detailBefore["questions"])
+	}
+	if detailBefore["startedAt"] != (*string)(nil) && detailBefore["startedAt"] != nil {
+		t.Fatalf("GetAssignmentDetail before start: expected nil startedAt, got %#v", detailBefore["startedAt"])
+	}
+
+	teacherDetail, err := svc.GetAssignmentDetail(ctx, teacher, asgID)
+	if err != nil {
+		t.Fatalf("teacher GetAssignmentDetail failed: %v", err)
+	}
+	if qs, ok := teacherDetail["questions"].([]AssignmentQuestion); !ok || len(qs) != 2 {
+		t.Fatalf("teacher should always see 2 questions, got %#v", teacherDetail["questions"])
+	}
+
+	if _, err := svc.SubmitAssignment(ctx, student, asgID, SubmitAssignmentInput{
+		QuizAnswers: []map[string]any{{"questionId": "q1", "answer": "B"}},
+	}); !isAPIErrorCode(err, http.StatusBadRequest, "QUIZ_NOT_STARTED", nil) {
+		t.Fatalf("SubmitAssignment before start: expected 400 QUIZ_NOT_STARTED, got %v", err)
+	}
+	if _, err := svc.SaveSubmissionDraft(ctx, student, asgID, CloudDraftInput{
+		AnswerText:  "未开考草稿",
+		QuizAnswers: map[string]string{"q1": "B"},
+	}); !isAPIErrorCode(err, http.StatusBadRequest, "QUIZ_NOT_STARTED", nil) {
+		t.Fatalf("SaveSubmissionDraft before start: expected 400 QUIZ_NOT_STARTED, got %v", err)
+	}
+
+	// 3. Start attempt -> returns unlocked questions, activates exam AI lock, and unlocks detail/list
+	startRes, err := svc.StartAssignmentAttempt(ctx, student, asgID)
+	if err != nil {
 		t.Fatalf("StartAssignmentAttempt failed: %v", err)
 	}
+	if locked, _ := startRes["questionsLocked"].(bool); locked {
+		t.Fatalf("StartAssignmentAttempt: expected questionsLocked=false")
+	}
+	if qs, ok := startRes["questions"].([]AssignmentQuestion); !ok || len(qs) != 2 {
+		t.Fatalf("StartAssignmentAttempt: expected 2 unlocked questions, got %#v", startRes["questions"])
+	}
+	if lockErr := CheckStudentActiveTimedQuizLock(ctx, pool, student); !isAPIErrorCode(lockErr, http.StatusForbidden, ErrCodeExamInProgressAILocked, nil) {
+		t.Fatalf("expected active exam lock 403 after start, got %v", lockErr)
+	}
+
+	// 3b. SaveSubmissionDraft rejects foreign/wrong-category attachment keys and accepts student's own homework key
+	foreignKey := "schools/sch_triedu_01/homework/usr_student_other/stolen.pdf"
+	if _, err := svc.SaveSubmissionDraft(ctx, student, asgID, CloudDraftInput{
+		AnswerText:    "非法附件草稿",
+		AttachmentKey: &foreignKey,
+	}); err == nil {
+		t.Fatalf("expected SaveSubmissionDraft to reject foreign student's attachment key")
+	}
+	wrongCatKey := "schools/sch_triedu_01/messages/usr_student_01/msg.pdf"
+	if _, err := svc.SaveSubmissionDraft(ctx, student, asgID, CloudDraftInput{
+		AnswerText:    "错误分类附件草稿",
+		AttachmentKey: &wrongCatKey,
+	}); err == nil {
+		t.Fatalf("expected SaveSubmissionDraft to reject non-homework category attachment key")
+	}
+
+	ownValidKey := "schools/sch_triedu_01/homework/usr_student_01/draft_note.pdf"
 	if _, err := svc.SaveSubmissionDraft(ctx, student, asgID, CloudDraftInput{
 		AnswerText:         "草稿备注",
 		QuizAnswers:        map[string]string{"q1": "B", "q2": "A"},
+		AttachmentKey:      &ownValidKey,
 		FlaggedQuestionIDs: []string{"q2"},
 	}); err != nil {
 		t.Fatalf("SaveSubmissionDraft failed: %v", err)
@@ -430,12 +655,55 @@ func TestQuizPolicyRegradeDraftPostgresIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAssignmentDetail failed: %v", err)
 	}
+	if locked, _ := detail["questionsLocked"].(bool); locked {
+		t.Fatalf("GetAssignmentDetail after start: expected questionsLocked=false")
+	}
+	if qs, ok := detail["questions"].([]AssignmentQuestion); !ok || len(qs) != 2 {
+		t.Fatalf("GetAssignmentDetail after start: expected 2 questions, got %#v", detail["questions"])
+	}
+	if detail["startedAt"] == nil {
+		t.Fatalf("GetAssignmentDetail after start: expected non-nil startedAt")
+	}
 	draft, ok := detail["cloudDraft"].(*CloudDraftPayload)
-	if !ok || draft == nil || draft.QuizAnswers["q1"] != "B" {
-		t.Fatalf("expected cloudDraft with q1=B, got %#v", detail["cloudDraft"])
+	if !ok || draft == nil || draft.QuizAnswers["q1"] != "B" || draft.AttachmentKey == nil || *draft.AttachmentKey != ownValidKey {
+		t.Fatalf("expected cloudDraft with q1=B and validated attachmentKey, got %#v", detail["cloudDraft"])
 	}
 
-	// 3. Backdate started_at by 12 minutes to simulate local clock tampering beyond 10m + 15s grace
+	// 3c. Draft save on expired timed quiz with latePolicy='block' -> rejected 400 TIME_LIMIT_EXCEEDED
+	createdBlock, _, err := svc.CreateClassAssignment(ctx, teacher, "cls_mid_8a", CreateAssignmentInput{
+		TitleZh:               "严格限时测验",
+		AssignmentType:        "quiz",
+		DueAt:                 dueFuture,
+		MaxScore:              10,
+		Status:                "published",
+		TimeLimitMinutes:      &timeLimit,
+		TimeLimitGraceSeconds: &graceSec,
+		LatePolicy:            "block",
+		Questions: []AssignmentQuestion{
+			{ID: "qb1", Prompt: "1+1=?", Points: 10, Type: "multiple-choice", Options: []string{"1", "2"}, AnswerKey: "B"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateClassAssignment(block) failed: %v", err)
+	}
+	blockAsgID := createdBlock["id"].(string)
+	if _, err := svc.StartAssignmentAttempt(ctx, student, blockAsgID); err != nil {
+		t.Fatalf("StartAssignmentAttempt(block) failed: %v", err)
+	}
+	if _, err := pool.Exec(
+		ctx,
+		`UPDATE submissions SET started_at = NOW() - INTERVAL '12 minutes' WHERE assignment_id = $1 AND student_user_id = $2`,
+		blockAsgID, student.ID,
+	); err != nil {
+		t.Fatalf("backdate block started_at: %v", err)
+	}
+	if _, err := svc.SaveSubmissionDraft(ctx, student, blockAsgID, CloudDraftInput{
+		AnswerText: "超时草稿",
+	}); !isAPIErrorCode(err, http.StatusBadRequest, "TIME_LIMIT_EXCEEDED", nil) {
+		t.Fatalf("SaveSubmissionDraft past block time limit: expected 400 TIME_LIMIT_EXCEEDED, got %v", err)
+	}
+
+	// 4. Backdate started_at by 12 minutes to simulate local clock tampering beyond 10m + 15s grace
 	if _, err := pool.Exec(
 		ctx,
 		`UPDATE submissions SET started_at = NOW() - INTERVAL '12 minutes' WHERE assignment_id = $1 AND student_user_id = $2`,

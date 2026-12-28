@@ -1,11 +1,6 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import { defineRecipe } from '@client/lib/ink/recipes'
-import { markPen, type MarkPen, type MarkWeight } from '@client/lib/ink/recipes/text-marks-ink'
-import { tallyLines } from '@client/lib/ink/shapes'
+import { defineRecipe } from '@/lib/ink/recipes'
+import { markPen, type MarkPen, type MarkWeight } from '@/lib/ink/recipes/text-marks-ink'
+import { tallyLines } from '@/lib/ink/shapes'
 
 export interface TallyParams {
   count: number

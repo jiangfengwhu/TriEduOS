@@ -47,6 +47,19 @@ var (
 		"image/png":     {},
 		"image/jpeg":    {},
 		"image/webp":    {},
+		"audio/webm":    {},
+		"audio/ogg":     {},
+		"audio/mp4":     {},
+		"audio/mpeg":    {},
+		"audio/wav":     {},
+	}
+
+	audioMIMETypes = map[string]struct{}{
+		"audio/webm": {},
+		"audio/ogg":  {},
+		"audio/mp4":  {},
+		"audio/mpeg": {},
+		"audio/wav":  {},
 	}
 
 	imageOnlyMIMETypes = map[string]struct{}{
@@ -105,6 +118,11 @@ var (
 		"application/vnd.ms-powerpoint": {".ppt"},
 		"text/plain":                    {".txt"},
 		"text/markdown":                 {".md", ".markdown"},
+		"audio/webm":                    {".webm"},
+		"audio/ogg":                     {".ogg"},
+		"audio/mp4":                     {".m4a"},
+		"audio/mpeg":                    {".mp3"},
+		"audio/wav":                     {".wav"},
 	}
 
 	safeInlineMIMETypes = map[string]struct{}{
@@ -113,6 +131,11 @@ var (
 		"image/webp":      {},
 		"application/pdf": {},
 		"text/plain":      {},
+		"audio/webm":      {},
+		"audio/ogg":       {},
+		"audio/mp4":       {},
+		"audio/mpeg":      {},
+		"audio/wav":       {},
 	}
 )
 
@@ -256,11 +279,42 @@ func looksLikeMarkupOrScript(sample []byte) bool {
 	return false
 }
 
+func canonicalizeDeclaredAudioMIME(declaredBase string) string {
+	switch declaredBase {
+	case "audio/x-m4a", "audio/m4a":
+		return "audio/mp4"
+	case "audio/x-wav", "audio/wave", "audio/vnd.wave":
+		return "audio/wav"
+	case "audio/mp3":
+		return "audio/mpeg"
+	default:
+		return declaredBase
+	}
+}
+
+func isMPEGFrameSyncHeader(sample []byte) bool {
+	if len(sample) < 2 {
+		return false
+	}
+	if sample[0] != 0xFF || (sample[1]&0xE0) != 0xE0 {
+		return false
+	}
+	// Reject reserved MPEG audio version (01) and reserved layer (00).
+	versionBits := (sample[1] >> 3) & 0x03
+	layerBits := (sample[1] >> 1) & 0x03
+	return versionBits != 0x01 && layerBits != 0x00
+}
+
 // detectRealMIME inspects the leading magic bytes and validates against the filename extension.
 func detectRealMIME(sample []byte, ext, declaredBase string) (string, error) {
 	if len(sample) == 0 {
 		return "", apierror.BadRequest("VALIDATION_ERROR", "Cannot upload an empty file")
 	}
+
+	if strings.HasPrefix(declaredBase, "video/") {
+		return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("Video content type is not allowed (%s)", declaredBase))
+	}
+	normalizedDeclared := canonicalizeDeclaredAudioMIME(declaredBase)
 
 	// 1. Binary magic byte signatures
 	switch {
@@ -270,6 +324,35 @@ func detectRealMIME(sample []byte, ext, declaredBase string) (string, error) {
 		return "image/jpeg", nil
 	case len(sample) >= 12 && bytes.Equal(sample[:4], []byte("RIFF")) && bytes.Equal(sample[8:12], []byte("WEBP")):
 		return "image/webp", nil
+	case len(sample) >= 12 && bytes.Equal(sample[:4], []byte("RIFF")) && bytes.Equal(sample[8:12], []byte("WAVE")):
+		return "audio/wav", nil
+	case len(sample) >= 4 && bytes.Equal(sample[:4], []byte{0x1A, 0x45, 0xDF, 0xA3}):
+		// EBML container: strictly allow WebM audio only (reject video/* or non-.webm extensions).
+		if ext == ".webm" || (ext == "" && normalizedDeclared == "audio/webm") {
+			return "audio/webm", nil
+		}
+		return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", "EBML container uploads are only allowed for .webm audio files")
+	case len(sample) >= 4 && bytes.Equal(sample[:4], []byte("OggS")):
+		if ext == ".ogg" || (ext == "" && normalizedDeclared == "audio/ogg") {
+			return "audio/ogg", nil
+		}
+		return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", "Ogg container uploads are only allowed for .ogg audio files")
+	case len(sample) >= 12 && bytes.Equal(sample[4:8], []byte("ftyp")):
+		// ISO BMFF (ftyp): strictly allow .m4a audio only; never allow .mp4 video containers.
+		if ext == ".m4a" || (ext == "" && normalizedDeclared == "audio/mp4") {
+			return "audio/mp4", nil
+		}
+		return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", "MP4 container uploads are only allowed for .m4a audio files")
+	case len(sample) >= 3 && bytes.Equal(sample[:3], []byte("ID3")):
+		if ext == ".mp3" || (ext == "" && normalizedDeclared == "audio/mpeg") {
+			return "audio/mpeg", nil
+		}
+		return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", "ID3 audio uploads are only allowed for .mp3 files")
+	case isMPEGFrameSyncHeader(sample):
+		if ext == ".mp3" || (ext == "" && normalizedDeclared == "audio/mpeg") {
+			return "audio/mpeg", nil
+		}
+		return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", "MPEG audio uploads are only allowed for .mp3 files")
 	case len(sample) >= 5 && bytes.Equal(sample[:5], []byte("%PDF-")):
 		return "application/pdf", nil
 	case len(sample) >= 4 && bytes.Equal(sample[:4], []byte{0x50, 0x4B, 0x03, 0x04}):
@@ -333,7 +416,7 @@ func validateMIMEAndExtension(
 	}
 
 	declaredBase := baseMIME(declaredCT)
-	if declaredBase == "text/html" || declaredBase == "image/svg+xml" || declaredBase == "application/javascript" || declaredBase == "text/javascript" || declaredBase == "application/xml" || declaredBase == "text/xml" {
+	if strings.HasPrefix(declaredBase, "video/") || declaredBase == "text/html" || declaredBase == "image/svg+xml" || declaredBase == "application/javascript" || declaredBase == "text/javascript" || declaredBase == "application/xml" || declaredBase == "text/xml" {
 		return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("Content type %s is not allowed", declaredBase))
 	}
 	if jsonOnly && declaredBase != "" {
@@ -361,7 +444,8 @@ func validateMIMEAndExtension(
 
 	// Enforce declared Content-Type <-> detected MIME consistency when client provides a specific type
 	if declaredBase != "" && declaredBase != "application/octet-stream" {
-		compatible := declaredBase == detectedBase ||
+		normalizedDeclared := canonicalizeDeclaredAudioMIME(declaredBase)
+		compatible := normalizedDeclared == detectedBase ||
 			(declaredBase == "text/plain" && detectedBase == "text/markdown") ||
 			(declaredBase == "text/markdown" && detectedBase == "text/plain")
 		if !compatible {
@@ -370,6 +454,11 @@ func validateMIMEAndExtension(
 	}
 
 	// Enforce category-level MIME whitelist
+	if _, isAudio := audioMIMETypes[detectedBase]; isAudio {
+		if category != storage.CategoryHomework && category != storage.CategoryMessages {
+			return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("Audio uploads are only allowed for homework and messages categories (got %s)", category))
+		}
+	}
 	if category == storage.CategoryMistakePhotos {
 		if _, ok := imageOnlyMIMETypes[detectedBase]; !ok {
 			return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("mistake-photos only allows PNG, JPEG, or WebP images (detected %s)", detectedBase))
@@ -402,7 +491,7 @@ func mapStorageUploadError(err error) error {
 }
 
 // validateUploadPolicy enforces unified category RBAC and server-side scopeID owner binding
-// across UploadMultipart, UploadMultipartStream, and UploadJSON.
+// across UploadMultipartStream and UploadJSON.
 func (s *StorageService) validateUploadPolicy(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -447,37 +536,6 @@ func (s *StorageService) validateUploadPolicy(
 	}
 
 	return category, scopeID, nil
-}
-
-// UploadMultipart validates category RBAC, real magic bytes, MIME/extension consistency, and delegates to local storage.
-func (s *StorageService) UploadMultipart(
-	ctx context.Context,
-	user *auth.AuthUser,
-	rawCategory, rawScopeID, filename, contentType string,
-	body []byte,
-) (*storage.ObjectSummary, error) {
-	category, scopeID, err := s.validateUploadPolicy(ctx, user, rawCategory, rawScopeID)
-	if err != nil {
-		return nil, err
-	}
-	sampleLen := min(len(body), magicSniffBytes)
-	safeFilename, verifiedCT, err := validateMIMEAndExtension(body[:sampleLen], filename, contentType, category, false)
-	if err != nil {
-		return nil, err
-	}
-
-	obj, err := s.store.Upload(ctx, storage.UploadInput{
-		SchoolID:    user.SchoolID,
-		Category:    category,
-		ScopeID:     scopeID,
-		Filename:    safeFilename,
-		ContentType: verifiedCT,
-		Body:        body,
-	})
-	if err != nil {
-		return nil, mapStorageUploadError(err)
-	}
-	return obj, nil
 }
 
 // UploadMultipartStream validates category RBAC, sniffs leading magic bytes, enforces MIME/extension
@@ -877,6 +935,13 @@ func (s *StorageService) canUserAccessHomework(ctx context.Context, user *auth.A
 		if sub != nil {
 			if sub.SchoolID != user.SchoolID {
 				return false, nil
+			}
+			// Manual grade release isolation: voice feedback audio must not be downloadable
+			// by students or parents while the submission's grade_release_status is draft.
+			if sub.MatchedVoiceFeedback && (user.Role == "student" || user.Role == "parent") {
+				if !IsSubmissionGradeReleased(sub.GradeReleaseStatus) {
+					return false, nil
+				}
 			}
 			switch user.Role {
 			case "student":

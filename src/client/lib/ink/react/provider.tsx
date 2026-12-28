@@ -1,75 +1,14 @@
 "use client"
 
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-
 import * as React from "react"
 
-const useIsomorphicLayoutEffect = typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect
-
-import type { Knobs } from "@client/lib/ink/builder"
-import type { Tier } from "@client/lib/ink/types"
-import type { PaperTileName } from "@client/lib/ink/textures"
-import {
-  InkContext,
-  PROVIDER_DEFAULT_KNOBS as DEFAULT_KNOBS,
-  resolveProviderKnobs as resolveKnobs,
-  type InkContextValue,
-  type InkScopeProps,
-} from "@client/lib/ink/react/context"
-import type { Density, Dir } from "@client/lib/ink/recipes"
-
-type DefsModule = typeof import("@client/lib/ink/react/defs")
-let cachedDefsMod: DefsModule | null = null
-let defsModPromise: Promise<DefsModule> | null = null
-
-function loadDefsModule(): Promise<DefsModule> {
-  if (cachedDefsMod) return Promise.resolve(cachedDefsMod)
-  if (!defsModPromise) {
-    defsModPromise = import("@client/lib/ink/react/defs").then((m) => {
-      cachedDefsMod = m
-      return m
-    })
-  }
-  return defsModPromise
-}
-
-function LazyInkDefsAndTiles({
-  defs,
-  patterns,
-  textures,
-}: {
-  defs: boolean
-  patterns?: boolean | readonly PaperTileName[]
-  textures?: boolean | readonly PaperTileName[]
-}) {
-  const [mod, setMod] = React.useState<DefsModule | null>(() => cachedDefsMod)
-  React.useEffect(() => {
-    if (mod || (!defs && !textures)) return
-    let active = true
-    void loadDefsModule().then((m) => {
-      if (active) setMod(m)
-    })
-    return () => {
-      active = false
-    }
-  }, [mod, defs, textures])
-
-  if (!mod) {
-    return defs ? (
-      <svg data-ll-defs="" width={0} height={0} style={{ position: "absolute" }} aria-hidden="true" focusable="false" />
-    ) : null
-  }
-  return (
-    <>
-      {defs ? <mod.InkDefs patterns={patterns} /> : null}
-      {textures ? <mod.InkTiles tiles={textures} /> : null}
-    </>
-  )
-}
+import type { Knobs } from "@/lib/ink/builder"
+import type { Tier } from "@/lib/ink/types"
+import type { PaperTileName } from "@/lib/ink/textures"
+import { InkDefs, InkTiles } from "@/lib/ink/react/defs"
+import { InkContext, type InkContextValue, type InkScopeProps } from "@/lib/ink/react/hooks"
+import { InkTextureScheduleContext, useIdleReady } from "@/lib/ink/react/idle"
+import { DEFAULT_KNOBS, resolveKnobs, stableStringify, type Density, type Dir } from "@/lib/ink/recipes"
 
 export interface InkProviderProps {
   tier?: Tier
@@ -81,6 +20,10 @@ export interface InkProviderProps {
   textures?: boolean | readonly PaperTileName[]
   defs?: boolean
   patterns?: boolean | readonly PaperTileName[]
+  /** 首屏空闲态再异步注入纹理 CSS 变量与 SVG 蒙版定义 */
+  deferTextures?: boolean
+  /** 暂停纹理与 SVG 蒙版注入（例如应用 booting 骨架屏阶段） */
+  suspendTextures?: boolean
   children?: React.ReactNode
 }
 
@@ -105,13 +48,27 @@ const sameKnobs = (a: Knobs, b: Knobs) => a.wobble === b.wobble && a.misreg === 
 
 const ATTRS = ["data-theme", "data-density", "data-motion", "dir"]
 
-export function InkProvider({ tier = "lo", density: densityProp, motion = "system", theme, dir: dirProp, knobs: knobsProp, textures = false, defs = true, patterns, children }: InkProviderProps) {
+export function InkProvider({
+  tier = "lo",
+  density: densityProp,
+  motion = "system",
+  theme,
+  dir: dirProp,
+  knobs: knobsProp,
+  textures = false,
+  defs = true,
+  patterns,
+  deferTextures = false,
+  suspendTextures = false,
+  children,
+}: InkProviderProps) {
   const ref = React.useRef<HTMLDivElement>(null)
   const [css, setCss] = React.useState<Knobs>(DEFAULT_KNOBS)
   const [inheritedDensity, setInheritedDensity] = React.useState<Density>("comfortable")
   const [inheritedDir, setInheritedDir] = React.useState<Dir>("ltr")
+  const texturesReady = useIdleReady(deferTextures, suspendTextures)
 
-  useIsomorphicLayoutEffect(() => {
+  React.useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     const read = () => {
@@ -140,19 +97,30 @@ export function InkProvider({ tier = "lo", density: densityProp, motion = "syste
     if (theme) own["data-theme"] = theme
     return { ...outerScope, ...own }
   }, [outerScope, densityProp, motion, theme])
-  const knobsPropKey = knobsProp ? JSON.stringify(knobsProp) : ""
+  const knobsPropKey = knobsProp ? stableStringify(knobsProp) : ""
   const knobs = React.useMemo(
     () => resolveKnobs(knobsProp ? { ...css, ...knobsProp } : css, density),
     [css, density, knobsPropKey],
   )
-  const value = React.useMemo<InkContextValue>(() => ({ tier, density, dir, motion, knobs, hasProvider: true, scope }), [tier, density, dir, motion, knobs, scope])
+  const hasTextures = Boolean(textures)
+  const value = React.useMemo<InkContextValue>(
+    () => ({ tier, density, dir, motion, knobs, hasProvider: true, hasTextures, scope }),
+    [tier, density, dir, motion, knobs, hasTextures, scope],
+  )
+  const scheduleValue = React.useMemo(
+    () => ({ ready: texturesReady, managedAllTiles: textures === true }),
+    [texturesReady, textures],
+  )
 
   return (
     <InkContext.Provider value={value}>
-      <div ref={ref} data-ll-scope="" data-density={densityProp} data-motion={motion === "reduced" ? "reduced" : undefined} data-theme={theme} style={wrapperStyle}>
-        <LazyInkDefsAndTiles defs={defs} patterns={patterns} textures={textures} />
-        {children}
-      </div>
+      <InkTextureScheduleContext.Provider value={scheduleValue}>
+        <div ref={ref} data-ll-scope="" data-density={densityProp} data-motion={motion === "reduced" ? "reduced" : undefined} data-theme={theme} style={wrapperStyle}>
+          {defs && texturesReady ? <InkDefs patterns={patterns} /> : null}
+          {textures && texturesReady ? <InkTiles tiles={textures} owner /> : null}
+          {children}
+        </div>
+      </InkTextureScheduleContext.Provider>
     </InkContext.Provider>
   )
 }

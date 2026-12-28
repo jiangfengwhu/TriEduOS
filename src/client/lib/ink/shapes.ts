@@ -1,14 +1,9 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { Line, PenName, PenSpec, Pt, StrokeOpts } from '@client/lib/ink/types'
-import type { Ink } from '@client/lib/ink/builder'
-import { clamp, type Rng } from '@client/lib/ink/rng'
-import { TAU, seg } from '@client/lib/ink/geom'
-import { n } from '@client/lib/ink/paint'
-import { pen } from '@client/lib/ink/pens'
+import type { Line, PenName, PenSpec, Pt, StrokeOpts } from '@/lib/ink/types'
+import type { Ink } from '@/lib/ink/builder'
+import { clamp, type Rng } from '@/lib/ink/rng'
+import { TAU, seg } from '@/lib/ink/geom'
+import { n } from '@/lib/ink/paint'
+import { pen } from '@/lib/ink/pens'
 
 export interface ShapeOpts {
   pen?: PenName | PenSpec

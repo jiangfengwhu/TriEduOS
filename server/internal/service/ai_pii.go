@@ -2,7 +2,9 @@ package service
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,6 +28,7 @@ var (
 type PIIEntityBatch struct {
 	StudentNames []string
 	ParentNames  []string
+	TeacherNames []string
 	ClassNames   []string
 	StudentIDs   []string
 	Emails       []string
@@ -87,6 +90,9 @@ func (p *PIISanitizer) RegisterBatch(batch PIIEntityBatch) {
 	for _, n := range batch.ParentNames {
 		p.registerLocked("PARENT", n)
 	}
+	for _, n := range batch.TeacherNames {
+		p.registerLocked("TEACHER", n)
+	}
 	for _, n := range batch.ClassNames {
 		p.registerLocked("CLASS", n)
 	}
@@ -122,6 +128,18 @@ func (p *PIISanitizer) RegisterParentName(names ...string) {
 	defer p.mu.Unlock()
 	for _, n := range names {
 		p.registerLocked("PARENT", n)
+	}
+}
+
+// RegisterTeacherName registers one or more teacher real names (Chinese or English).
+func (p *PIISanitizer) RegisterTeacherName(names ...string) {
+	if p == nil || len(names) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, n := range names {
+		p.registerLocked("TEACHER", n)
 	}
 }
 
@@ -251,7 +269,80 @@ func (p *PIISanitizer) MaskSlice(items []string) []string {
 	return out
 }
 
-// MaskMessages returns a copy of chat messages with all content PII-masked.
+func (p *PIISanitizer) maskJSONValue(v any) any {
+	switch val := v.(type) {
+	case string:
+		return p.Mask(val)
+	case map[string]any:
+		if val == nil {
+			return nil
+		}
+		out := make(map[string]any, len(val))
+		for k, elem := range val {
+			out[k] = p.maskJSONValue(elem)
+		}
+		return out
+	case []any:
+		if val == nil {
+			return nil
+		}
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = p.maskJSONValue(elem)
+		}
+		return out
+	case []string:
+		if val == nil {
+			return nil
+		}
+		out := make([]string, len(val))
+		for i, elem := range val {
+			out[i] = p.Mask(elem)
+		}
+		return out
+	default:
+		// Preserve booleans, numbers (float64/int/json.Number), and nil untouched.
+		return val
+	}
+}
+
+func (p *PIISanitizer) maskJSONMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = p.maskJSONValue(v)
+	}
+	return out
+}
+
+func (p *PIISanitizer) maskRawJSONArguments(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return raw
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var parsed any
+	if err := dec.Decode(&parsed); err != nil {
+		return p.Mask(raw)
+	}
+	// Ensure no trailing non-whitespace tokens (malformed concatenated payload).
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return p.Mask(raw)
+	}
+	masked := p.maskJSONValue(parsed)
+	b, err := json.Marshal(masked)
+	if err != nil {
+		return p.Mask(raw)
+	}
+	return string(b)
+}
+
+// MaskMessages returns a copy of chat messages with all content and historical ToolCalls
+// (Arguments & RawArguments) PII-masked while preserving valid JSON structure, keys, and scalar types.
 func (p *PIISanitizer) MaskMessages(msgs []ai.Message) []ai.Message {
 	if p == nil || len(msgs) == 0 {
 		return msgs
@@ -259,6 +350,19 @@ func (p *PIISanitizer) MaskMessages(msgs []ai.Message) []ai.Message {
 	out := make([]ai.Message, len(msgs))
 	for i, m := range msgs {
 		m.Content = p.Mask(m.Content)
+		if len(m.ToolCalls) > 0 {
+			maskedCalls := make([]ai.ToolCall, len(m.ToolCalls))
+			for j, tc := range m.ToolCalls {
+				if tc.Arguments != nil {
+					tc.Arguments = p.maskJSONMap(tc.Arguments)
+				}
+				if tc.RawArguments != "" {
+					tc.RawArguments = p.maskRawJSONArguments(tc.RawArguments)
+				}
+				maskedCalls[j] = tc
+			}
+			m.ToolCalls = maskedCalls
+		}
 		out[i] = m
 	}
 	return out
@@ -336,6 +440,32 @@ func (p *PIISanitizer) RestoreWeeklyReportResult(r ai.ParentWeeklyReportAIResult
 	for i := range r.ParentActionItems {
 		r.ParentActionItems[i].Title = p.Restore(r.ParentActionItems[i].Title)
 		r.ParentActionItems[i].OpeningScript = p.Restore(r.ParentActionItems[i].OpeningScript)
+	}
+	return r
+}
+
+// RestoreParseExamResponse restores PII placeholders inside a parsed exam assignment draft.
+func (p *PIISanitizer) RestoreParseExamResponse(r ai.ParseExamResponse) ai.ParseExamResponse {
+	if p == nil || !p.HasMappings() {
+		return r
+	}
+	r.TitleZh = p.Restore(r.TitleZh)
+	r.TitleEn = p.Restore(r.TitleEn)
+	r.DescriptionZh = p.Restore(r.DescriptionZh)
+	r.DescriptionEn = p.Restore(r.DescriptionEn)
+	for i := range r.Questions {
+		r.Questions[i].Prompt = p.Restore(r.Questions[i].Prompt)
+		if len(r.Questions[i].Options) > 0 {
+			r.Questions[i].Options = p.RestoreSlice(r.Questions[i].Options)
+		}
+		r.Questions[i].AnswerKey = p.Restore(r.Questions[i].AnswerKey)
+	}
+	for i := range r.Rubric {
+		r.Rubric[i].Criterion = p.Restore(r.Rubric[i].Criterion)
+		r.Rubric[i].Description = p.Restore(r.Rubric[i].Description)
+	}
+	if len(r.Warnings) > 0 {
+		r.Warnings = p.RestoreSlice(r.Warnings)
 	}
 	return r
 }

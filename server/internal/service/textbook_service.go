@@ -1,12 +1,13 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,8 +20,17 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
+type documentReadStore interface {
+	GetDocumentByID(ctx context.Context, docID string) (*repository.TextbookDocumentItem, error)
+	ListDocumentChunks(ctx context.Context, docID string) ([]repository.DocumentChunkItem, error)
+	ListDocumentChunksFiltered(ctx context.Context, docID string, q repository.DocumentChunksQuery) ([]repository.DocumentChunkItem, error)
+	CountDocumentChunks(ctx context.Context, docID string, q repository.DocumentChunksQuery) (int, error)
+	ListDocumentAnnotations(ctx context.Context, docID string, user *auth.AuthUser) ([]repository.DocumentAnnotationItem, error)
+}
+
 type TextbookService struct {
 	repo             *repository.TextbookRepository
+	docReadStore     documentReadStore
 	classRepo        *repository.ClassRepository
 	store            storage.Store
 	mistakeIngestor  MistakeIngestor
@@ -37,6 +47,16 @@ type TextbookService struct {
 	extractPDFTextPagesFn func(data []byte, maxPages int) PDFExtractionResult
 	recorderMu            sync.RWMutex
 	errorRecorder         observability.ErrorRecorder
+}
+
+func (s *TextbookService) effectiveDocReadStore() documentReadStore {
+	if s != nil && s.docReadStore != nil {
+		return s.docReadStore
+	}
+	if s != nil && s.repo != nil {
+		return s.repo
+	}
+	return nil
 }
 
 // SetErrorRecorder attaches an optional observability.ErrorRecorder for background
@@ -97,12 +117,28 @@ func (s *TextbookService) ListRegions(ctx context.Context) ([]repository.Curricu
 	return s.repo.ListRegions(ctx)
 }
 
+func (s *TextbookService) ListRegionsForSchool(ctx context.Context, schoolID string) ([]repository.CurriculumRegion, error) {
+	return s.repo.ListRegionsForSchool(ctx, schoolID)
+}
+
 func (s *TextbookService) ListTextbooks(ctx context.Context, f repository.TextbookFilter) ([]repository.TextbookItem, map[string]any, error) {
 	return s.repo.ListTextbooks(ctx, f)
 }
 
 func (s *TextbookService) GetTextbookDetail(ctx context.Context, id string) (map[string]any, error) {
 	tb, tree, flat, err := s.repo.GetTextbookDetail(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"textbook":     tb,
+		"chapters":     tree,
+		"flatChapters": flat,
+	}, nil
+}
+
+func (s *TextbookService) GetTextbookDetailForSchool(ctx context.Context, schoolID, id string) (map[string]any, error) {
+	tb, tree, flat, err := s.repo.GetTextbookDetailForSchool(ctx, schoolID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -373,11 +409,11 @@ func (s *TextbookService) ListWorkbenchTextbooks(ctx context.Context, user *auth
 	for _, it := range byID {
 		result = append(result, *it)
 	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].UpdatedAt != result[j].UpdatedAt {
-			return result[i].UpdatedAt > result[j].UpdatedAt
+	slices.SortFunc(result, func(a, b WorkbenchTextbookItem) int {
+		if c := cmp.Compare(b.UpdatedAt, a.UpdatedAt); c != 0 {
+			return c
 		}
-		return result[i].Textbook.ID < result[j].Textbook.ID
+		return cmp.Compare(a.Textbook.ID, b.Textbook.ID)
 	})
 	return result, nil
 }
@@ -474,7 +510,7 @@ func (s *TextbookService) DeleteBinding(ctx context.Context, user *auth.AuthUser
 // ==================== Student Chapter Progress ====================
 
 func (s *TextbookService) GetStudentTextbookProgress(ctx context.Context, user *auth.AuthUser, textbookID string) (map[string]any, error) {
-	return s.repo.GetStudentTextbookProgress(ctx, user.ID, textbookID)
+	return s.repo.GetStudentTextbookProgressForSchool(ctx, user.SchoolID, user.ID, textbookID)
 }
 
 type UpsertChapterProgressInput struct {
@@ -489,6 +525,7 @@ func (s *TextbookService) UpsertStudentChapterProgress(ctx context.Context, user
 // ==================== Knowledge Graph & BKT ====================
 
 type KnowledgeGraphFilterOptions struct {
+	SchoolID   string
 	Subject    string
 	Stage      string
 	GradeLevel int
@@ -502,7 +539,10 @@ type KnowledgeGraphSubjectOption struct {
 }
 
 func (s *TextbookService) GetStudentKnowledgeGraph(ctx context.Context, user *auth.AuthUser, subject string) (map[string]any, error) {
-	return s.GetStudentKnowledgeGraphForStudent(ctx, user.ID, subject)
+	return s.GetStudentKnowledgeGraphWithOptions(ctx, user.ID, KnowledgeGraphFilterOptions{
+		SchoolID: user.SchoolID,
+		Subject:  subject,
+	})
 }
 
 func (s *TextbookService) GetStudentKnowledgeGraphForStudent(ctx context.Context, studentID, subject string) (map[string]any, error) {
@@ -513,7 +553,7 @@ func (s *TextbookService) GetStudentKnowledgeGraphForStudent(ctx context.Context
 
 func (s *TextbookService) GetStudentKnowledgeGraphWithOptions(ctx context.Context, studentID string, opts KnowledgeGraphFilterOptions) (map[string]any, error) {
 	subject := strings.TrimSpace(opts.Subject)
-	nodes, edges, err := s.repo.ListKnowledgeNodesAndEdges(ctx, studentID, subject)
+	nodes, edges, err := s.repo.ListKnowledgeNodesAndEdgesForSchool(ctx, opts.SchoolID, studentID, subject)
 	if err != nil {
 		return nil, err
 	}
@@ -748,6 +788,7 @@ func (s *TextbookService) AttemptOERQuestion(ctx context.Context, user *auth.Aut
 			NodeID:             nodeID,
 			KnowledgePointName: fallbackName,
 			Subject:            q.SubjectCode,
+			IdempotencyKey:     "oer_attempt:" + user.ID + ":" + q.ID,
 			Source:             "oer_attempt",
 			IsCorrect:          isCorrect,
 		}); obsErr == nil {
@@ -916,26 +957,6 @@ func (s *TextbookService) ImportOERSource(ctx context.Context, user *auth.AuthUs
 
 // ==================== BYOD Documents & PDF Annotations ====================
 
-// validateDocumentR2Key validates that a BYOD document key strictly matches canonical format
-// schools/<schoolID>/(textbook-docs|lesson-materials)/<scopeID>/<filename> without path traversal,
-// belonging to user.SchoolID and (for non-admin users) user.ID's directory prefix.
-func validateDocumentR2Key(user *auth.AuthUser, rawKey string) bool {
-	if user == nil || user.SchoolID == "" {
-		return false
-	}
-	parsed, ok := parseCanonicalStorageKey(rawKey)
-	if !ok || parsed.SchoolID != user.SchoolID {
-		return false
-	}
-	if parsed.Category != storage.CategoryTextbookDocs && parsed.Category != storage.CategoryLessonMaterials {
-		return false
-	}
-	if user.Role != "admin" && parsed.ScopeID != user.ID {
-		return false
-	}
-	return true
-}
-
 func (s *TextbookService) canUserAccessDocument(ctx context.Context, user *auth.AuthUser, doc *repository.TextbookDocumentItem, classReadCache map[string]bool) (bool, error) {
 	if user == nil || doc == nil || doc.SchoolID != user.SchoolID {
 		return false, nil
@@ -985,6 +1006,64 @@ func (s *TextbookService) ListDocuments(ctx context.Context, user *auth.AuthUser
 		}
 	}
 	return filtered, nil
+}
+
+const MaxTextbookParseBytes int64 = MaxPDFParseBytes // 25 MiB cap aligned with MaxPDFParseBytes
+
+var textbookDocumentAllowedMIMEs = []string{
+	"application/pdf",
+	"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	"text/*",
+	"image/png",
+	"image/jpeg",
+	"image/webp",
+}
+
+func (s *TextbookService) readAndParseStoredDocument(
+	ctx context.Context,
+	r2Key string,
+	filename string,
+	mimeType string,
+	initialFileSize int64,
+) (parsed ParsedDocumentOutput, parseStatus string, parseError *string, fileSize int64, resolvedMIME string) {
+	parseStatus = "pending"
+	fileSize = initialFileSize
+	resolvedMIME = mimeType
+
+	obj, err := storage.ReadBoundedValidated(ctx, s.store, r2Key, MaxTextbookParseBytes, textbookDocumentAllowedMIMEs)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrTooLarge):
+			msg := fmt.Sprintf("文档体积超过 %dMB 解析上限，请压缩或拆分后重新上传。", MaxTextbookParseBytes/(1024*1024))
+			return parsed, "failed", &msg, fileSize, resolvedMIME
+		case errors.Is(err, storage.ErrUnsupportedMediaType):
+			msg := fmt.Sprintf("不支持的文档类型（%s），仅支持 PDF、PPTX、DOCX、TXT/MD 或 PNG/JPEG/WebP 图片。", filename)
+			return parsed, "failed", &msg, fileSize, resolvedMIME
+		case errors.Is(err, storage.ErrEmptyObject):
+			msg := "文档文件内容为空，无法解析，请重新上传。"
+			return parsed, "failed", &msg, fileSize, resolvedMIME
+		default:
+			return parsed, parseStatus, nil, fileSize, resolvedMIME
+		}
+	}
+	if obj == nil {
+		return parsed, parseStatus, nil, fileSize, resolvedMIME
+	}
+
+	fileSize = int64(len(obj.Body))
+	if obj.ContentType != "" && resolvedMIME == "application/octet-stream" {
+		resolvedMIME = obj.ContentType
+	}
+	out, parseErr := ParseDocumentBytes(obj.Body, filename, resolvedMIME)
+	if parseErr != nil {
+		msg := parseErr.Error()
+		return parsed, "failed", &msg, fileSize, resolvedMIME
+	}
+	if out.IsScanned {
+		return out, "needs_ocr", nil, fileSize, resolvedMIME
+	}
+	return out, "ready", nil, fileSize, resolvedMIME
 }
 
 type ParseDocumentInput struct {
@@ -1108,26 +1187,7 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 			parseStatus = "ready"
 		}
 	} else if s.store != nil {
-		obj, err := s.store.Get(ctx, r2Key)
-		if err == nil && obj != nil {
-			fileSize = int64(len(obj.Body))
-			if obj.ContentType != "" && mimeType == "application/octet-stream" {
-				mimeType = obj.ContentType
-			}
-			out, parseErr := ParseDocumentBytes(obj.Body, filename, mimeType)
-			if parseErr != nil {
-				msg := parseErr.Error()
-				parseStatus = "failed"
-				parseError = &msg
-			} else {
-				parsed = out
-				if parsed.IsScanned {
-					parseStatus = "needs_ocr"
-				} else {
-					parseStatus = "ready"
-				}
-			}
-		}
+		parsed, parseStatus, parseError, fileSize, mimeType = s.readAndParseStoredDocument(ctx, r2Key, filename, mimeType, fileSize)
 	}
 
 	if parsed.ScannedPages == nil {
@@ -1158,6 +1218,66 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 			Heading:    ch.Heading,
 			Content:    ch.Content,
 			NotesText:  ch.NotesText,
+		}
+	}
+
+	// Materialize two-level chapter tree & knowledge_nodes for custom textbooks (or textbooks with no chapters yet),
+	// then align chapter page ranges and backfill chunkRows[i].ChapterID for chapter-level Textbook RAG.
+	var materializedChapters []repository.TextbookChapter
+	if in.TextbookID != nil && strings.TrimSpace(*in.TextbookID) != "" && s.repo != nil && s.repo.Pool() != nil {
+		tbID := strings.TrimSpace(*in.TextbookID)
+		tbItem, _, existingFlat, tbErr := s.repo.GetTextbookDetailForSchool(ctx, user.SchoolID, tbID)
+		if tbErr != nil {
+			return nil, tbErr
+		}
+		isCustom := tbItem.SchoolID != nil && strings.TrimSpace(*tbItem.SchoolID) == strings.TrimSpace(user.SchoolID)
+		if isCustom {
+			_ = s.repo.UpdateTextbookPDFSource(ctx, user.SchoolID, tbID, "storage", r2Key, filename, fileSize)
+		}
+		if sourceType == "textbook" && (isCustom || len(existingFlat) == 0) {
+			candidateOutline := parsed.Outline
+			if len(candidateOutline) == 0 {
+				candidateOutline = ExtractOutlineHeuristicFromChunks(parsed.Chunks, tbItem.TitleZh, parsed.PageCount)
+				parsed.Outline = candidateOutline
+				outlineJSON, _ = json.Marshal(parsed.Outline)
+			}
+			chapterRows := NormalizeOutlineToChapters(tbID, candidateOutline, parsed.PageCount)
+			if len(chapterRows) > 0 {
+				if synced, syncErr := s.repo.ReplaceTextbookChaptersAndSyncKG(ctx, tbID, chapterRows); syncErr == nil {
+					existingFlat = synced
+					materializedChapters = synced
+				}
+			}
+		}
+		if len(existingFlat) > 0 {
+			aligned := AssignChapterIDsToChunkRows(chunkRows, existingFlat, in.ChapterID)
+			// Persist refined page ranges discovered during PDF page alignment.
+			updates := make([]chapterPageUpdate, 0)
+			for i := range aligned {
+				if i >= len(existingFlat) {
+					break
+				}
+				ac := aligned[i]
+				orig := existingFlat[i]
+				if ac.StartPage == nil || *ac.StartPage <= 0 {
+					continue
+				}
+				changed := orig.StartPage == nil || *orig.StartPage != *ac.StartPage ||
+					(ac.EndPage != nil && (orig.EndPage == nil || *orig.EndPage != *ac.EndPage))
+				if changed {
+					updates = append(updates, chapterPageUpdate{
+						id:        ac.ID,
+						startPage: ac.StartPage,
+						endPage:   ac.EndPage,
+					})
+				}
+			}
+			if len(updates) > 0 {
+				_ = s.applyBuiltinChapterUpdates(ctx, updates)
+			}
+			if len(materializedChapters) > 0 {
+				materializedChapters = aligned
+			}
 		}
 	}
 
@@ -1240,11 +1360,68 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 		return nil, err
 	}
 
-	return s.GetDocumentDetail(ctx, user, docID)
+	detail, err := s.GetDocumentDetail(ctx, user, docID)
+	if err != nil {
+		return nil, err
+	}
+	if len(materializedChapters) > 0 {
+		detail["materializedChapters"] = materializedChapters
+	}
+	return detail, nil
 }
 
-func (s *TextbookService) GetDocumentDetail(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error) {
-	doc, err := s.repo.GetDocumentByID(ctx, docID)
+const (
+	defaultDocumentChunksLimit = 50
+	maxDocumentChunksLimit     = 200
+)
+
+type DocumentDetailOptions struct {
+	IncludeChunks *bool
+	Page          int
+	PageStart     int
+	PageEnd       int
+	Limit         int
+	Offset        int
+}
+
+type DocumentChunksPageResult struct {
+	DocumentID string                         `json:"documentId"`
+	Chunks     []repository.DocumentChunkItem `json:"chunks"`
+	Total      int                            `json:"total"`
+	ChunkCount int                            `json:"chunkCount"`
+	Page       int                            `json:"page,omitempty"`
+	PageStart  int                            `json:"pageStart,omitempty"`
+	PageEnd    int                            `json:"pageEnd,omitempty"`
+	Limit      int                            `json:"limit,omitempty"`
+	Offset     int                            `json:"offset,omitempty"`
+	HasMore    bool                           `json:"hasMore"`
+}
+
+func normalizeDocumentChunksQuery(q repository.DocumentChunksQuery, applyDefaultLimit bool) (repository.DocumentChunksQuery, error) {
+	if q.Page < 0 || q.PageStart < 0 || q.PageEnd < 0 || q.Limit < 0 || q.Offset < 0 {
+		return repository.DocumentChunksQuery{}, apierror.BadRequest("VALIDATION_ERROR", "Pagination and page filter parameters must be non-negative")
+	}
+	if q.Page == 0 && q.PageStart > 0 && q.PageEnd > 0 && q.PageStart > q.PageEnd {
+		return repository.DocumentChunksQuery{}, apierror.BadRequest("VALIDATION_ERROR", "pageStart must be less than or equal to pageEnd")
+	}
+	if q.Limit > maxDocumentChunksLimit {
+		q.Limit = maxDocumentChunksLimit
+	} else if q.Limit == 0 && applyDefaultLimit {
+		q.Limit = defaultDocumentChunksLimit
+	}
+	return q, nil
+}
+
+// GetDocumentMetadata loads document metadata and verifies tenant/class authorization without querying chunks or annotations.
+func (s *TextbookService) GetDocumentMetadata(ctx context.Context, user *auth.AuthUser, docID string) (*repository.TextbookDocumentItem, error) {
+	if user == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	readStore := s.effectiveDocReadStore()
+	if readStore == nil {
+		return nil, apierror.Internal("Document repository is unavailable")
+	}
+	doc, err := readStore.GetDocumentByID(ctx, docID)
 	if err != nil {
 		return nil, err
 	}
@@ -1255,17 +1432,118 @@ func (s *TextbookService) GetDocumentDetail(ctx context.Context, user *auth.Auth
 	if !allowed {
 		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to view this document")
 	}
-	chunks, err := s.repo.ListDocumentChunks(ctx, docID)
+	return doc, nil
+}
+
+// ListDocumentChunks returns page-filtered or paginated chunks for a document after enforcing tenant/class access control.
+func (s *TextbookService) ListDocumentChunks(ctx context.Context, user *auth.AuthUser, docID string, q repository.DocumentChunksQuery) (DocumentChunksPageResult, error) {
+	if _, err := s.GetDocumentMetadata(ctx, user, docID); err != nil {
+		return DocumentChunksPageResult{}, err
+	}
+	normalized, err := normalizeDocumentChunksQuery(q, true)
+	if err != nil {
+		return DocumentChunksPageResult{}, err
+	}
+	readStore := s.effectiveDocReadStore()
+	filterOnly := repository.DocumentChunksQuery{
+		Page:      normalized.Page,
+		PageStart: normalized.PageStart,
+		PageEnd:   normalized.PageEnd,
+	}
+	total, err := readStore.CountDocumentChunks(ctx, docID, filterOnly)
+	if err != nil {
+		return DocumentChunksPageResult{}, err
+	}
+	chunkCount := total
+	if filterOnly.Page > 0 || filterOnly.PageStart > 0 || filterOnly.PageEnd > 0 {
+		chunkCount, err = readStore.CountDocumentChunks(ctx, docID, repository.DocumentChunksQuery{})
+		if err != nil {
+			return DocumentChunksPageResult{}, err
+		}
+	}
+	chunks, err := readStore.ListDocumentChunksFiltered(ctx, docID, normalized)
+	if err != nil {
+		return DocumentChunksPageResult{}, err
+	}
+	if chunks == nil {
+		chunks = make([]repository.DocumentChunkItem, 0)
+	}
+	return DocumentChunksPageResult{
+		DocumentID: docID,
+		Chunks:     chunks,
+		Total:      total,
+		ChunkCount: chunkCount,
+		Page:       normalized.Page,
+		PageStart:  normalized.PageStart,
+		PageEnd:    normalized.PageEnd,
+		Limit:      normalized.Limit,
+		Offset:     normalized.Offset,
+		HasMore:    normalized.Offset+len(chunks) < total,
+	}, nil
+}
+
+func (s *TextbookService) GetDocumentDetail(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error) {
+	return s.GetDocumentDetailWithOptions(ctx, user, docID, DocumentDetailOptions{})
+}
+
+func (s *TextbookService) GetDocumentDetailWithOptions(ctx context.Context, user *auth.AuthUser, docID string, opts DocumentDetailOptions) (map[string]any, error) {
+	doc, err := s.GetDocumentMetadata(ctx, user, docID)
 	if err != nil {
 		return nil, err
 	}
-	annotations, err := s.repo.ListDocumentAnnotations(ctx, docID, user)
+	readStore := s.effectiveDocReadStore()
+	includeChunks := true
+	if opts.IncludeChunks != nil {
+		includeChunks = *opts.IncludeChunks
+	}
+	hasFilter := opts.Page > 0 || opts.PageStart > 0 || opts.PageEnd > 0 || opts.Limit > 0 || opts.Offset > 0
+	var (
+		chunks     []repository.DocumentChunkItem
+		chunkCount int
+	)
+	if !includeChunks {
+		chunkCount, err = readStore.CountDocumentChunks(ctx, docID, repository.DocumentChunksQuery{})
+		if err != nil {
+			return nil, err
+		}
+		chunks = make([]repository.DocumentChunkItem, 0)
+	} else if hasFilter {
+		q, normErr := normalizeDocumentChunksQuery(repository.DocumentChunksQuery{
+			Page:      opts.Page,
+			PageStart: opts.PageStart,
+			PageEnd:   opts.PageEnd,
+			Limit:     opts.Limit,
+			Offset:    opts.Offset,
+		}, false)
+		if normErr != nil {
+			return nil, normErr
+		}
+		chunkCount, err = readStore.CountDocumentChunks(ctx, docID, repository.DocumentChunksQuery{})
+		if err != nil {
+			return nil, err
+		}
+		chunks, err = readStore.ListDocumentChunksFiltered(ctx, docID, q)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		chunks, err = readStore.ListDocumentChunks(ctx, docID)
+		if err != nil {
+			return nil, err
+		}
+		chunkCount = len(chunks)
+	}
+	if chunks == nil {
+		chunks = make([]repository.DocumentChunkItem, 0)
+	}
+	annotations, err := readStore.ListDocumentAnnotations(ctx, docID, user)
 	if err != nil {
 		return nil, err
 	}
 	res := map[string]any{
 		"document":    doc,
 		"chunks":      chunks,
+		"chunkCount":  chunkCount,
 		"annotations": annotations,
 	}
 	if doc.PDFURL != "" {

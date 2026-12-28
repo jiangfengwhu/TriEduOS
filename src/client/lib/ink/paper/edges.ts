@@ -1,12 +1,7 @@
-/**
- * Adapted from kevintngo/looseleaf (MIT License)
- * Copyright (c) 2026 Looseleaf contributors
- * https://github.com/kevintngo/looseleaf
- */
-import type { Pt, Tier } from '@client/lib/ink/types'
-import type { Rng } from '@client/lib/ink/rng'
-import { noise1 } from '@client/lib/ink/noise'
-import { TIERS, polyPath, simplePath, smoothClosed } from '@client/lib/ink/geom'
+import type { Pt, Tier } from '@/lib/ink/types'
+import type { Rng } from '@/lib/ink/rng'
+import { noise1 } from '@/lib/ink/noise'
+import { TIERS, polyPath, simplePath, smoothClosed } from '@/lib/ink/geom'
 
 export type EdgeKind = 'cut' | 'torn' | 'deckle' | 'crimp' | 'zig' | 'perf' | 'scallop'
 export type EdgeSide = 'top' | 'right' | 'bottom' | 'left'

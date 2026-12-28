@@ -580,12 +580,10 @@ func TestRegistry_FailoverParameterIsolationMockFallbackAndTestConnection(t *tes
 		RetryPolicy: &RetryPolicy{MaxRetries: 0, BaseBackoff: time.Millisecond, MaxBackoff: time.Millisecond},
 	})
 
-	// 1. Failover resets primary-specific Model, APIKey, BaseURL and sanitizes FallbackReason.
+	// 1. Platform failover resets primary-specific Model and sanitizes FallbackReason.
 	resp, err := reg.Chat(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
 		Model:         "gpt-4o-primary-only",
-		APIKey:        primarySecret,
-		BaseURL:       primarySrv.URL,
 		AllowFallback: new(true),
 		Messages:      []Message{{Role: "user", Content: "test failover"}},
 	})

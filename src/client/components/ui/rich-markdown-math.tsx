@@ -1,0 +1,41 @@
+import { lazy, Suspense } from "react";
+import { cn } from "@/lib/utils";
+import type { RichMarkdownMathCoreProps } from "./rich-markdown-math-core";
+
+export type RichMarkdownMathProps = RichMarkdownMathCoreProps;
+
+const LazyRichMarkdownMathCore = lazy(() => import("./rich-markdown-math-core"));
+
+/**
+ * 懒加载 Markdown + KaTeX 数学公式渲染组件：
+ * - 通过 React.lazy 将 react-markdown / remark / rehype / katex 样式隔离至异步 markdown-vendor 分包，不污染首屏主包；
+ * - 异步加载阶段与服务端静态渲染（renderToStaticMarkup）均通过 Suspense 回退为纯文本 whitespace-pre-wrap，零空白闪烁。
+ */
+export function RichMarkdownMath({
+  content,
+  compact = false,
+  className,
+}: RichMarkdownMathProps) {
+  if (!content) return null;
+
+  return (
+    <Suspense
+      fallback={
+        <div
+          data-rich-markdown-fallback="true"
+          className={cn(
+            "min-w-0 max-w-full whitespace-pre-wrap break-words font-sans text-ink",
+            compact ? "text-xs leading-relaxed" : "text-sm leading-relaxed",
+            className,
+          )}
+        >
+          {content}
+        </div>
+      }
+    >
+      <LazyRichMarkdownMathCore content={content} compact={compact} className={className} />
+    </Suspense>
+  );
+}
+
+export default RichMarkdownMath;
