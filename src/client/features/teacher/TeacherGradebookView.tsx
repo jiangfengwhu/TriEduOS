@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BookOpen,
   Download,
+  FileCheck2,
   FilePenLine,
   Flame,
   Loader2,
@@ -103,6 +104,7 @@ import {
   useTeacherViewAssistantContext,
   type TeacherViewAssistantContextInput,
 } from "./useTeacherViewAssistantContext";
+import { TermReportCardDrawer } from "./TermReportCardDrawer";
 
 import type { PendingAgentPrefill } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
@@ -175,6 +177,27 @@ export function resolveStudentDisplayScore(
 }
 
 export type GradebookCellSnapshot = GradebookStudentRow["scores"][string];
+
+export function formatGradebookCellCsvValue(cell: GradebookCellSnapshot | undefined): string {
+  if (!cell || cell.status === "not_assigned") return "";
+  if (cell.status === "excused") return "EX";
+  const lateSuffix =
+    cell.latePenaltyApplied && cell.latePenaltyApplied > 0
+      ? ` (迟交 -${cell.latePenaltyApplied})`
+      : cell.isLate
+        ? " (迟交)"
+        : "";
+  if (cell.status === "returned") {
+    const revSuffix = cell.revisionCount && cell.revisionCount > 0 ? ` 第${cell.revisionCount}次` : "";
+    return cell.score !== null && cell.score !== undefined
+      ? `${cell.score} (待订正${revSuffix})${lateSuffix}`
+      : `待订正${revSuffix}${lateSuffix}`;
+  }
+  if (cell.score !== null && cell.score !== undefined) {
+    return `${cell.score}${lateSuffix}`;
+  }
+  return lateSuffix ? lateSuffix.trim() : "";
+}
 
 export interface LoadGradebookOptions {
   silent?: boolean;
@@ -531,7 +554,9 @@ const GradebookCell = memo(function GradebookCell({
               isSaving ? "opacity-80" : ""
             }`}
           >
-            {cell?.status === "excused" ? (
+            {cell?.status === "not_assigned" ? (
+              <span className="text-xs text-ink-muted">未布置</span>
+            ) : cell?.status === "excused" ? (
               <Stamp
                 text="EX"
                 shape="rect"
@@ -540,6 +565,15 @@ const GradebookCell = memo(function GradebookCell({
                 h={20}
                 seed={`ex-${studentId}-${assignmentId}`}
               />
+            ) : cell?.status === "returned" ? (
+              <Badge
+                variant="destructive"
+                data-testid={`gradebook-returned-badge-${studentId}-${assignmentId}`}
+                className="px-1.5 py-0 text-xs"
+                title={`已退回待订正${cell.returnedAt ? `（退回时间：${cell.returnedAt.slice(0, 16).replace("T", " ")}）` : ""}${cell.revisionCount ? ` · 已订正 ${cell.revisionCount} 次` : ""}`}
+              >
+                待订正
+              </Badge>
             ) : cell?.score !== null && cell?.score !== undefined ? (
               <>
                 <span className="font-mono font-bold tabular-nums text-ink">{cell.score}</span>
@@ -557,6 +591,25 @@ const GradebookCell = memo(function GradebookCell({
             ) : (
               <span className="font-mono tabular-nums text-ink-muted">--</span>
             )}
+            {cell &&
+            cell.status !== "not_assigned" &&
+            cell.status !== "excused" &&
+            (cell.isLate || (cell.latePenaltyApplied ?? 0) > 0) ? (
+              <Badge
+                variant="outline"
+                data-testid={`gradebook-late-badge-${studentId}-${assignmentId}`}
+                className="border-red/40 px-1 py-0 text-xs text-red"
+                title={
+                  cell.latePenaltyApplied && cell.latePenaltyApplied > 0
+                    ? `迟交扣分：-${cell.latePenaltyApplied} 分`
+                    : "迟交提交"
+                }
+              >
+                {cell.latePenaltyApplied && cell.latePenaltyApplied > 0
+                  ? `迟交 -${cell.latePenaltyApplied}`
+                  : "迟交"}
+              </Badge>
+            ) : null}
             {isSaving ? (
               <Loader2 className="size-3 animate-spin text-ink-muted" aria-label="单元格保存中" />
             ) : null}
@@ -773,6 +826,9 @@ export function TeacherGradebookView({
 
   // Release draft grades AlertDialog
   const [releaseDialogOpen, setReleaseDialogOpen] = useState(false);
+
+  // Term Report Card Drawer
+  const [reportCardDrawerOpen, setReportCardDrawerOpen] = useState(false);
 
   // Heatmap toggle & Weights Configuration Sheet
   const [heatmapMode, setHeatmapMode] = useState(false);
@@ -1246,12 +1302,7 @@ export function TeacherGradebookView({
     const headers = ["学生姓名", ...gradebook.assignments.map((a) => a.titleZh)];
     const rows = gradebook.students.map((stu) => [
       stu.displayName,
-      ...gradebook.assignments.map((a) => {
-        const cell = stu.scores[a.id];
-        if (!cell) return "";
-        if (cell.status === "excused") return "EX";
-        return cell.score !== null ? String(cell.score) : "";
-      }),
+      ...gradebook.assignments.map((a) => formatGradebookCellCsvValue(stu.scores[a.id])),
     ]);
     const csv = [headers, ...rows].map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")).join("\n");
     const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8;" });
@@ -1321,6 +1372,17 @@ export function TeacherGradebookView({
         <Button type="button" size="sm" variant="outline" onClick={() => setCsvOpen(true)}>
           <Upload className="size-4" />
           <span>CSV 导入</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="gradebook-term-report-cards-trigger"
+          disabled={!activeClass?.id}
+          onClick={() => setReportCardDrawerOpen(true)}
+        >
+          <FileCheck2 className="size-4" />
+          <span>学期报告单</span>
         </Button>
         <Button type="button" size="sm" variant="outline" onClick={handleExportCsv}>
           <Download className="size-4" />
@@ -1650,6 +1712,15 @@ export function TeacherGradebookView({
           </SheetFooter>
         </SheetContent>
       </Sheet>
+
+      {activeClass?.id ? (
+        <TermReportCardDrawer
+          open={reportCardDrawerOpen}
+          onOpenChange={setReportCardDrawerOpen}
+          classId={activeClass.id}
+          className={gradebook?.className ?? activeClass.className}
+        />
+      ) : null}
     </div>
   );
 }

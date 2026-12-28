@@ -66,6 +66,7 @@ import {
   type ParentWeeklyReportDraft,
 } from "@/features/agent/structuredDraftParsers";
 import { formatShortDay, useParentSandboxWriteGuard } from "./shared";
+import { ParentTermReportCardSection } from "./ParentTermReportCardSection";
 
 export interface ParentWeeklyReportViewProps {
   activeChild: LinkedChildSummary;
@@ -917,6 +918,10 @@ export function ParentWeeklyReportView({
     return (
       <div className="flex flex-col gap-4 sm:gap-6" data-parent-view="weekly-report">
         {reportsErrorBanner}
+        <ParentTermReportCardSection
+          studentId={activeChild.studentId}
+          studentName={activeChild.displayName}
+        />
         <div className="flex flex-wrap items-center justify-end gap-2 print:hidden">
           {autoSchedulePopover}
         </div>
@@ -1024,6 +1029,12 @@ export function ParentWeeklyReportView({
           </Button>
         </div>
       </div>
+
+      {/* 正式学期成绩评语报告单归档 */}
+      <ParentTermReportCardSection
+        studentId={activeChild.studentId}
+        studentName={activeChild.displayName}
+      />
 
       {/* 原位 AI 结构化周报草稿区（无聊天气泡） */}
       {weeklyReportDraftShell}

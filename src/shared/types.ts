@@ -1225,6 +1225,7 @@ export interface GradebookAssignmentSummary {
   averageScore: number | null;
   gradedCount: number;
   submittedCount: number;
+  returnedCount?: number;
   excusedCount?: number;
   targetStudentCount?: number;
   completionRate: number;
@@ -1247,6 +1248,11 @@ export interface GradebookStudentRow {
       hasRubricScores?: boolean;
       gradeReleaseStatus?: GradeReleaseStatus;
       isDraftGrade?: boolean;
+      isLate?: boolean;
+      latePenaltyApplied?: number;
+      submittedAt?: string | null;
+      returnedAt?: string | null;
+      revisionCount?: number;
     }
   >;
   averageScore: number | null;
@@ -1256,6 +1262,8 @@ export interface GradebookStudentRow {
   effectiveWeights?: Record<string, number>;
   completionRate: number;
   gradedCount: number;
+  submittedCount?: number;
+  returnedCount?: number;
   excusedCount?: number;
   totalAssignments: number;
   masteryLevel: "excellent" | "proficient" | "developing" | "needs-support" | "no-data";
@@ -1404,6 +1412,151 @@ export interface GradebookResponse {
   statistics?: ScoreDistributionStats | null;
   scoreClusters?: number[][];
   weightConfig?: GradebookWeightConfig;
+}
+
+export type TermReportCardStatus = "draft" | "published" | "recalled";
+export type TermReportCardTermType = "midterm" | "final" | "monthly" | "custom";
+
+export interface TermReportCardAttendanceSnapshot {
+  present: number;
+  late: number;
+  absent: number;
+  excused: number;
+  total: number;
+  rate: number;
+}
+
+export interface TermReportCardBehaviorSnapshot {
+  positiveCount: number;
+  needsSupportCount: number;
+  totalPoints: number;
+}
+
+export interface TermReportCardScoreEntry {
+  assignmentId: string;
+  titleZh: string;
+  titleEn: string;
+  assignmentType: AssignmentCategory | string;
+  maxScore: number;
+  score: number | null;
+  percent: number | null;
+  status: string;
+  isLate?: boolean;
+  latePenaltyApplied?: number;
+}
+
+export interface TermReportCardSnapshot {
+  studentName: string;
+  studentNameEn: string;
+  className: string;
+  classNameEn: string;
+  subject: string;
+  schoolName: string;
+  weightedAverageScore: number | null;
+  equalAverageScore: number | null;
+  averagePercent: number | null;
+  masteryLevel: string;
+  categoryAverages: Record<string, number>;
+  effectiveWeights?: Record<string, number>;
+  completionRate: number;
+  totalAssignments: number;
+  submittedCount: number;
+  gradedCount: number;
+  excusedCount: number;
+  returnedCount: number;
+  attendanceSummary: TermReportCardAttendanceSnapshot;
+  behaviorSummary: TermReportCardBehaviorSnapshot;
+  weakKnowledgePoints: string[];
+  recentScores: TermReportCardScoreEntry[];
+  generatedAt: string;
+}
+
+export interface TermReportCardRecord {
+  id: string;
+  schoolId: string;
+  classId: string;
+  className: string;
+  classNameEn: string;
+  subject: string;
+  schoolName: string;
+  studentId: string;
+  studentName: string;
+  studentNameEn: string;
+  termName: string;
+  termType: TermReportCardTermType;
+  periodStart?: string | null;
+  periodEnd?: string | null;
+  status: TermReportCardStatus;
+  snapshot: TermReportCardSnapshot;
+  teacherCommentZh: string;
+  teacherCommentEn: string;
+  strengthsZh: string;
+  growthSuggestionsZh: string;
+  createdByUserId: string;
+  updatedByUserId?: string | null;
+  publishedByUserId?: string | null;
+  publishedByName?: string | null;
+  publishedAt?: string | null;
+  recalledAt?: string | null;
+  parentAcknowledgedAt?: string | null;
+  parentAcknowledgedByUserId?: string | null;
+  parentAcknowledgedByName?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TermReportCardProgressSummary {
+  total: number;
+  draft: number;
+  published: number;
+  recalled: number;
+  acknowledged: number;
+}
+
+export interface ClassTermReportCardsResponse {
+  classId: string;
+  termName: string;
+  reportCards: TermReportCardRecord[];
+  summary: TermReportCardProgressSummary;
+  updatedCount?: number;
+  skippedPublished?: number;
+}
+
+export interface GenerateTermReportCardsPayload {
+  termName: string;
+  termType?: TermReportCardTermType;
+  periodStart?: string | null;
+  periodEnd?: string | null;
+  studentId?: string;
+}
+
+export interface UpdateTermReportCardCommentPayload {
+  teacherCommentZh: string;
+  teacherCommentEn: string;
+  strengthsZh: string;
+  growthSuggestionsZh: string;
+}
+
+export interface DraftTermReportCardCommentResponse {
+  draft: {
+    teacherCommentZh: string;
+    teacherCommentEn: string;
+    strengthsZh: string;
+    growthSuggestionsZh: string;
+    source: "ai" | "template";
+  };
+}
+
+export interface PublishTermReportCardsPayload {
+  cardIds?: string[];
+  termName?: string;
+}
+
+export interface PublishTermReportCardsResponse {
+  publishedCount: number;
+  publishedCards: TermReportCardRecord[];
+  reportCards: TermReportCardRecord[];
+  summary: TermReportCardProgressSummary;
 }
 
 export type DayOfWeek = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";

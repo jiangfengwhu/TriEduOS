@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	expectedMigrationCount = 82
-	latestMigrationFile    = "0082_lesson_plan_sharing_and_pacing.sql"
+	expectedMigrationCount = 83
+	latestMigrationFile    = "0083_term_report_cards.sql"
 )
 
 var forbiddenSQLitePatterns = []struct {
@@ -211,6 +211,7 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"paper_scan_pages",
 		"print_worksheet_batches",
 		"user_identities",
+		"term_report_cards",
 		"schema_migrations",
 	}
 	for _, table := range requiredTables {

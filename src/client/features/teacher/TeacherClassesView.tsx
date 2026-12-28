@@ -164,6 +164,7 @@ import {
   BehaviorLogEncouragementBadge,
   StudentProfile360LoopbackCard,
 } from "./StudentProfile360LoopbackCard";
+import { TermReportCardDrawer } from "./TermReportCardDrawer";
 
 export function getCurrentAcademicYear(now: Date = new Date()): string {
   const year = now.getFullYear();
@@ -371,6 +372,7 @@ export function TeacherClassesView({
   const [profile360Open, setProfile360Open] = useState(false);
   const [profile360Student, setProfile360Student] = useState<ClassStudentSummary | null>(null);
   const [profile360Data, setProfile360Data] = useState<StudentProfile360Response | null>(null);
+  const [profile360ReportCardOpen, setProfile360ReportCardOpen] = useState(false);
   const [loadingProfile360, setLoadingProfile360] = useState(false);
 
   const openStudentProfile360 = useCallback(
@@ -3192,6 +3194,16 @@ export function TeacherClassesView({
               <Mail className="size-4" />
               <span>发送家校私信</span>
             </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="profile360-term-report-card-btn"
+              onClick={() => setProfile360ReportCardOpen(true)}
+            >
+              <BookOpenCheck className="size-4" />
+              <span>学期报告单</span>
+            </Button>
             {profile360Data ? (
               <Badge variant="outline" className="ml-auto text-xs">
                 {profile360Data.hasLinkedParent
@@ -3223,6 +3235,16 @@ export function TeacherClassesView({
                 recentPositiveLogs={profile360Data.behavior?.recentLogs ?? []}
                 studentName={profile360Data.student.displayName}
               />
+
+              {selectedClassId ? (
+                <TermReportCardDrawer
+                  open={profile360ReportCardOpen}
+                  onOpenChange={setProfile360ReportCardOpen}
+                  classId={selectedClassId}
+                  className={profile360Data.className || "当前班级"}
+                  initialStudentId={profile360Data.student.studentId}
+                />
+              ) : null}
 
               {/* 2. 近期作业成绩与班级均分对照 */}
               <Paper stock="paper" seed="profile360-scores" className="space-y-3 p-4">

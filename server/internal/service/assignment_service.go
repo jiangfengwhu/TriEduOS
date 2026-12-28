@@ -3408,6 +3408,7 @@ type gradebookAssignmentCol struct {
 	AverageScore       *float64         `json:"averageScore"`
 	GradedCount        int              `json:"gradedCount"`
 	SubmittedCount     int              `json:"submittedCount"`
+	ReturnedCount      int              `json:"returnedCount"`
 	ExcusedCount       int              `json:"excusedCount"`
 	TargetStudentCount int              `json:"targetStudentCount"`
 	CompletionRate     float64          `json:"completionRate"`
@@ -3425,6 +3426,11 @@ type gradebookCellData struct {
 	HasRubricScores    bool     `json:"hasRubricScores,omitempty"`
 	GradeReleaseStatus string   `json:"gradeReleaseStatus,omitempty"`
 	IsDraftGrade       bool     `json:"isDraftGrade,omitempty"`
+	IsLate             bool     `json:"isLate,omitempty"`
+	LatePenaltyApplied float64  `json:"latePenaltyApplied,omitempty"`
+	SubmittedAt        *string  `json:"submittedAt,omitempty"`
+	ReturnedAt         *string  `json:"returnedAt,omitempty"`
+	RevisionCount      int      `json:"revisionCount,omitempty"`
 	KnowledgeGaps      []string `json:"-"`
 }
 
@@ -3456,6 +3462,7 @@ func computeGradebookTargetedMatrixWithRules(
 		gradedCnt := 0
 		draftGradedCnt := 0
 		subCnt := 0
+		returnedCnt := 0
 		excusedCnt := 0
 		targetCnt := 0
 		below60Cnt := 0
@@ -3477,8 +3484,11 @@ func computeGradebookTargetedMatrixWithRules(
 			}
 			targetCnt++
 			if hasSub {
-				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" {
+				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" || c.Status == "returned" {
 					subCnt++
+				}
+				if c.Status == "returned" {
+					returnedCnt++
 				}
 				if c.Status == "graded" && (c.IsDraftGrade || !IsSubmissionGradeReleased(c.GradeReleaseStatus)) {
 					draftGradedCnt++
@@ -3501,6 +3511,7 @@ func computeGradebookTargetedMatrixWithRules(
 		a.GradedCount = gradedCnt
 		a.DraftGradedCount = draftGradedCnt
 		a.SubmittedCount = subCnt
+		a.ReturnedCount = returnedCnt
 		a.ExcusedCount = excusedCnt
 		a.TargetStudentCount = targetCnt
 		totalExpectedCells += targetCnt
@@ -3543,6 +3554,7 @@ func computeGradebookTargetedMatrixWithRules(
 		catPercents := make(map[string][]float64)
 		assignedCount := 0
 		submittedCount := 0
+		returnedCount := 0
 		gradedCount := 0
 		excusedCount := 0
 		for _, a := range asgList {
@@ -3569,8 +3581,11 @@ func computeGradebookTargetedMatrixWithRules(
 					continue
 				}
 				assignedCount++
-				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" {
+				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" || c.Status == "returned" {
 					submittedCount++
+				}
+				if c.Status == "returned" {
+					returnedCount++
 				}
 				if c.Score != nil && !isDraft && a.MaxScore > 0 {
 					gradedCount++
@@ -3645,6 +3660,7 @@ func computeGradebookTargetedMatrixWithRules(
 			"excusedCount":         excusedCount,
 			"totalAssignments":     assignedCount,
 			"submittedCount":       submittedCount,
+			"returnedCount":        returnedCount,
 			"masteryLevel":         classifyMasteryLevel(primaryAvg),
 			"trend":                trend,
 		})
@@ -3738,6 +3754,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 			        knowledge_points_json, target_student_ids_json, textbook_id, chapter_id
 			 FROM assignments
 			 WHERE class_id = $1 AND deleted_at IS NULL AND status != 'draft'
+			   AND (publish_at IS NULL OR publish_at <= NOW())
 			 ORDER BY due_at ASC`,
 			classID,
 		)
@@ -3774,7 +3791,11 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 	if len(asgIDs) > 0 {
 		sRows, err := s.repo.Pool().Query(
 			ctx,
-			`SELECT id, assignment_id, student_user_id, status, score, feedback, grade_note, COALESCE(is_offline_entry, FALSE), rubric_scores_json, ai_feedback_json, COALESCE(grade_release_status, 'released')
+			`SELECT id, assignment_id, student_user_id, status, score, feedback, grade_note,
+			        COALESCE(is_offline_entry, FALSE), rubric_scores_json, ai_feedback_json,
+			        COALESCE(grade_release_status, 'released'),
+			        COALESCE(is_late, FALSE), COALESCE(late_penalty_applied, 0),
+			        submitted_at, returned_at, COALESCE(revision_count, 0)
 			 FROM submissions WHERE assignment_id = ANY($1)`,
 			asgIDs,
 		)
@@ -3783,8 +3804,15 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 				var sid, aid, uid, st, releaseSt string
 				var sc *float64
 				var fb, gradeNote, rubJSON, aiFBJSON *string
-				var isOffline bool
-				if sRows.Scan(&sid, &aid, &uid, &st, &sc, &fb, &gradeNote, &isOffline, &rubJSON, &aiFBJSON, &releaseSt) == nil {
+				var isOffline, isLate bool
+				var latePenalty float64
+				var submittedAt, returnedAt *time.Time
+				var revisionCount int
+				if sRows.Scan(
+					&sid, &aid, &uid, &st, &sc, &fb, &gradeNote,
+					&isOffline, &rubJSON, &aiFBJSON, &releaseSt,
+					&isLate, &latePenalty, &submittedAt, &returnedAt, &revisionCount,
+				) == nil {
 					if subMatrix[uid] == nil {
 						subMatrix[uid] = make(map[string]gradebookCellData)
 					}
@@ -3810,6 +3838,11 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 						HasRubricScores:    hasRub,
 						GradeReleaseStatus: normRel,
 						IsDraftGrade:       isDraft,
+						IsLate:             isLate || st == "late",
+						LatePenaltyApplied: latePenalty,
+						SubmittedAt:        repository.FormatISOPtr(submittedAt),
+						ReturnedAt:         repository.FormatISOPtr(returnedAt),
+						RevisionCount:      revisionCount,
 						KnowledgeGaps:      gaps,
 					}
 				}
