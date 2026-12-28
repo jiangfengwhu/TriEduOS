@@ -556,12 +556,12 @@ func (r *runtimeRepo) listWorkflowRuns(ctx context.Context, workflowID string, l
 func (r *runtimeRepo) loadWorkflowOwnerUser(ctx context.Context, userID, schoolID string) (*auth.AuthUser, error) {
 	var u auth.AuthUser
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, school_id, email, display_name, role, COALESCE(preferred_locale, 'zh-CN')
+		SELECT id, school_id, email, display_name, role, COALESCE(preferred_locale, 'zh-CN'), COALESCE(is_demo, FALSE)
 		FROM users
 		WHERE id = $1 AND school_id = $2 AND status = 'active'
 		LIMIT 1`,
 		userID, schoolID,
-	).Scan(&u.ID, &u.SchoolID, &u.Email, &u.DisplayName, &u.Role, &u.PreferredLocale)
+	).Scan(&u.ID, &u.SchoolID, &u.Email, &u.DisplayName, &u.Role, &u.PreferredLocale, &u.IsDemo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

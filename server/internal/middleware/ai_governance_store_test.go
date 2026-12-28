@@ -236,7 +236,7 @@ func TestAIGovernor_ConcurrencyRejectedDoesNotConsumeRPMAndLeaseTTLExpires(t *te
 	})
 
 	// 先由后台任务占满该用户的 1 个并发槽（模拟异步任务未主动释放）
-	_, err := gov.AcquireBackgroundAdmission(context.Background(), "sch_ttl", "usr_ttl", "teacher")
+	_, _, err := gov.AcquireBackgroundAdmission(context.Background(), "sch_ttl", "usr_ttl", "teacher", false)
 	if err != nil {
 		t.Fatalf("AcquireBackgroundAdmission failed: %v", err)
 	}
@@ -313,6 +313,9 @@ func (failingGovernanceStore) ConsumeRateBudget(context.Context, string, int64, 
 func (failingGovernanceStore) AddRateUsage(context.Context, string, int64, time.Duration, time.Time) error {
 	return errors.New("db unavailable")
 }
+func (failingGovernanceStore) AdjustRateUsage(context.Context, string, int64, time.Duration, time.Time) error {
+	return errors.New("db unavailable")
+}
 func (failingGovernanceStore) ReserveDailyTokens(context.Context, string, string, time.Time, int64, int64, int64, time.Duration, time.Time) (string, bool, error) {
 	return "", false, errors.New("db unavailable")
 }
@@ -343,7 +346,7 @@ func TestAIGovernor_StoreFailureDegradesForegroundAndFailClosesBackground(t *tes
 	}
 
 	// 后台定时任务必须 fail-closed
-	if _, err := gov.AcquireBackgroundAdmission(context.Background(), "sch_fb", "usr_fb", "teacher"); err == nil {
+	if _, _, err := gov.AcquireBackgroundAdmission(context.Background(), "sch_fb", "usr_fb", "teacher", false); err == nil {
 		t.Fatalf("expected background admission to fail closed when shared store errors")
 	}
 }
@@ -425,20 +428,20 @@ func TestPostgresGovernanceStore_DualReplicaSharedState(t *testing.T) {
 	})
 
 	// 1. 副本 A 后台任务预留 3000 tokens（2000+3000=5000 达上限）并占用 1 并发槽
-	relA, err := govA.AcquireBackgroundAdmission(ctx, "sch_dual", "usr_dual_1", "teacher")
+	relA, _, err := govA.AcquireBackgroundAdmission(ctx, "sch_dual", "usr_dual_1", "teacher", false)
 	if err != nil {
 		t.Fatalf("Replica A AcquireBackgroundAdmission failed: %v", err)
 	}
 
 	// 2. 副本 B 同校另一用户的后台任务应被共享日配额预留拦截
-	if _, err := govB.AcquireBackgroundAdmission(ctx, "sch_dual", "usr_dual_2", "teacher"); err == nil {
+	if _, _, err := govB.AcquireBackgroundAdmission(ctx, "sch_dual", "usr_dual_2", "teacher", false); err == nil {
 		t.Fatalf("expected Replica B to be blocked by Replica A shared daily reservation")
 	}
 
 	// 3. 副本 A 释放后，副本 B 可获取；随后测试跨副本共享并发租约与 RPM
 	relA()
 
-	relB, err := govB.AcquireBackgroundAdmission(ctx, "sch_dual", "usr_dual_1", "teacher")
+	relB, _, err := govB.AcquireBackgroundAdmission(ctx, "sch_dual", "usr_dual_1", "teacher", false)
 	if err != nil {
 		t.Fatalf("Replica B AcquireBackgroundAdmission after release failed: %v", err)
 	}
@@ -450,7 +453,7 @@ func TestPostgresGovernanceStore_DualReplicaSharedState(t *testing.T) {
 	govA.InvalidateDailyPlatformTokens("sch_dual")
 	govB.InvalidateDailyPlatformTokens("sch_dual")
 
-	if _, err := govA.AcquireBackgroundAdmission(ctx, "sch_dual", "usr_dual_1", "teacher"); err == nil || !strings.Contains(err.Error(), "AI_RPM_LIMITED") {
+	if _, _, err := govA.AcquireBackgroundAdmission(ctx, "sch_dual", "usr_dual_1", "teacher", false); err == nil || !strings.Contains(err.Error(), "AI_RPM_LIMITED") {
 		t.Fatalf("expected Replica A 3rd call to hit shared AI_RPM_LIMITED, got %v", err)
 	}
 }
@@ -487,6 +490,10 @@ func (s *spyGovernanceStore) ConsumeRateBudget(ctx context.Context, scopeKey str
 
 func (s *spyGovernanceStore) AddRateUsage(ctx context.Context, scopeKey string, delta int64, window time.Duration, now time.Time) error {
 	return s.inner.AddRateUsage(ctx, scopeKey, delta, window, now)
+}
+
+func (s *spyGovernanceStore) AdjustRateUsage(ctx context.Context, scopeKey string, delta int64, window time.Duration, bucketTime time.Time) error {
+	return s.inner.AdjustRateUsage(ctx, scopeKey, delta, window, bucketTime)
 }
 
 func (s *spyGovernanceStore) ReserveDailyTokens(ctx context.Context, schoolID, role string, date time.Time, usedTokens, dailyLimit, reserveTokens int64, ttl time.Duration, now time.Time) (string, bool, error) {
@@ -545,7 +552,7 @@ func TestAIGovernor_SingleAcquireAdmissionCallRegressionGuard(t *testing.T) {
 	}
 
 	// 后台准入同样必须走单次 AcquireAdmission
-	rel, err := gov.AcquireBackgroundAdmission(context.Background(), "sch_spy", "usr_spy_2", "teacher")
+	rel, _, err := gov.AcquireBackgroundAdmission(context.Background(), "sch_spy", "usr_spy_2", "teacher", false)
 	if err != nil {
 		t.Fatalf("AcquireBackgroundAdmission failed: %v", err)
 	}
@@ -855,12 +862,24 @@ func TestPostgresGovernanceStore_SingleTxAtomicAdmissionReadOnlyLockFreeAndClean
 	if err != nil || !expiredRes.Allowed {
 		t.Fatalf("AcquireAdmission(past) failed: res=%+v err=%v", expiredRes, err)
 	}
-	leasesDel, ratesDel, err := store.CleanupExpired(ctx, now, 100)
+	// 插入跨日过期预留行与未过期预留行，验证 CleanupExpired 跨 usage_date 清理且保留未过期行
+	yesterday := now.Add(-24 * time.Hour)
+	if _, ok, rErr := store.ReserveDailyTokens(ctx, "sch_exp", "*", yesterday, 0, 10000, 1000, time.Minute, past); rErr != nil || !ok {
+		t.Fatalf("ReserveDailyTokens(yesterday expired) failed: ok=%v err=%v", ok, rErr)
+	}
+	if _, ok, rErr := store.ReserveDailyTokens(ctx, "sch_exp", "*", now, 0, 10000, 1000, 10*time.Minute, now); rErr != nil || !ok {
+		t.Fatalf("ReserveDailyTokens(today active) failed: ok=%v err=%v", ok, rErr)
+	}
+
+	leasesDel, ratesDel, resDel, err := store.CleanupExpired(ctx, now, 100)
 	if err != nil {
 		t.Fatalf("CleanupExpired failed: %v", err)
 	}
-	if leasesDel < 2 || ratesDel < 1 {
-		t.Fatalf("expected CleanupExpired to remove expired lease & rate rows, got leases=%d rates=%d", leasesDel, ratesDel)
+	if leasesDel < 2 || ratesDel < 1 || resDel < 1 {
+		t.Fatalf("expected CleanupExpired to remove expired lease, rate, and daily reservation rows, got leases=%d rates=%d reservations=%d", leasesDel, ratesDel, resDel)
+	}
+	if activeRes, rErr := store.GetActiveDailyReservedTokens(ctx, "sch_exp", "*", now, now); rErr != nil || activeRes != 1000 {
+		t.Fatalf("expected non-expired daily reservation to remain intact (1000), got %d err=%v", activeRes, rErr)
 	}
 
 	loopCtx, loopCancel := context.WithCancel(ctx)

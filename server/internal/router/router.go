@@ -140,6 +140,7 @@ func New(deps Dependencies) *gin.Engine {
 	if aiRegistry == nil {
 		aiRegistry = ai.NewRegistry(deps.Config.AI, nil)
 	}
+	aiRegistry.SetDemoForceMock(deps.Config.AI.DemoForceMock)
 
 	dbHealth := deps.DBHealth
 	if dbHealth == nil && deps.DB != nil {
@@ -369,6 +370,7 @@ func New(deps Dependencies) *gin.Engine {
 			TextbookSvc:           textbookSvc,
 			AssignmentSvc:         asgSvc,
 			MistakeSvc:            mistakeSvc,
+			AIRepo:                aiRepo,
 			AISvc:                 aiSvc,
 			CustomInstructionsSvc: aiCustomInstrSvc,
 			TeacherWorkflowSvc:    twSvc,

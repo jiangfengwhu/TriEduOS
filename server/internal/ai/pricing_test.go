@@ -234,3 +234,46 @@ func TestPricingCatalog_MissWarnPropagatesContextAndRateLimitsByProviderModel(t 
 		t.Fatalf("unexpected third miss log after window: %+v", entries[2])
 	}
 }
+
+func TestPricingCatalog_CustomGatewayBareModelsAndEnvOverridePrecedence(t *testing.T) {
+	cat := DefaultPricingCatalog()
+
+	cases := []struct {
+		model        string
+		wantInputMin int64
+	}{
+		{"gpt-4o-mini", 150_000},
+		{"gpt-4o", 2_500_000},
+		{"o3-mini", 1_100_000},
+		{"o4-mini", 1_100_000},
+		{"o1-preview", 15_000_000},
+		{"claude-3-5-sonnet-latest", 3_000_000},
+		{"gemini-2.5-flash", 300_000},
+		{"deepseek-chat", 270_000},
+		{"qwen-max", 1_600_000},
+		{"qwq-32b", 200_000},
+		{"glm-4-plus", 700_000},
+		{"doubao-1.5-pro", 110_000},
+	}
+
+	for _, tc := range cases {
+		rule, ok := cat.Lookup(ProviderCustom, tc.model)
+		if !ok {
+			t.Fatalf("expected custom gateway bare model %q to match built-in pricing", tc.model)
+		}
+		if rule.InputMicrosPer1M != tc.wantInputMin {
+			t.Fatalf("custom %q: expected InputMicrosPer1M=%d, got %d", tc.model, tc.wantInputMin, rule.InputMicrosPer1M)
+		}
+	}
+
+	// Verify AI_MODEL_PRICING_JSON override for custom provider ALWAYS takes precedence over inferred vendor rules
+	t.Setenv("AI_MODEL_PRICING_JSON", `[{"provider":"custom","modelPattern":"gpt-4o-mini*","inputMicrosPer1M":999000,"outputMicrosPer1M":1999000}]`)
+	overridden := newDefaultPricingCatalog()
+	rule, ok := overridden.Lookup(ProviderCustom, "gpt-4o-mini")
+	if !ok {
+		t.Fatalf("expected overridden custom gpt-4o-mini to match")
+	}
+	if rule.InputMicrosPer1M != 999_000 || rule.OutputMicrosPer1M != 1_999_000 {
+		t.Fatalf("expected AI_MODEL_PRICING_JSON custom override to win, got %+v", rule)
+	}
+}

@@ -41,9 +41,9 @@ var workflowSchedulerScanHook atomic.Pointer[func(ctx context.Context, s *Runtim
 type WorkflowQuotaChecker func(ctx context.Context, schoolID, role string) error
 
 // WorkflowAdmissionController enforces unified background admission (RPM, concurrency,
-// and daily platform token quota with in-flight reservation) and returns a release callback
-// that MUST be invoked when the scheduled run completes or aborts.
-type WorkflowAdmissionController func(ctx context.Context, schoolID, userID, role string) (func(), error)
+// and daily platform token quota with in-flight reservation), applies demo isolation,
+// and returns a release callback plus forceMock flag.
+type WorkflowAdmissionController func(ctx context.Context, schoolID, userID, role string, isDemo bool) (func(), bool, error)
 
 // SetWorkflowQuotaChecker attaches a school AI quota checker for scheduled background workflows.
 func (s *RuntimeService) SetWorkflowQuotaChecker(checker WorkflowQuotaChecker) {
@@ -413,8 +413,9 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 	}
 
 	// Unified background admission & reservation (school/user RPM, concurrency, daily token quota + in-flight estimate).
+	forceMock := false
 	if admission := s.getWorkflowAdmissionController(); admission != nil {
-		rel, admErr := admission(ctx, owner.SchoolID, owner.ID, owner.Role)
+		rel, admForceMock, admErr := admission(ctx, owner.SchoolID, owner.ID, owner.Role, owner.IsDemo)
 		if admErr != nil {
 			_, errCode, errMsg := ExtractErrorInfo(admErr)
 			runStatus := "skipped_quota"
@@ -431,6 +432,7 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 			return workflowProcessSkipped
 		}
 		releaseGovSlot = rel
+		forceMock = admForceMock
 	} else if quotaChecker := s.getWorkflowQuotaChecker(); quotaChecker != nil {
 		if qErr := quotaChecker(ctx, owner.SchoolID, owner.Role); qErr != nil {
 			_, errCode, errMsg := ExtractErrorInfo(qErr)
@@ -456,16 +458,21 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 		_ = s.repo.updateWorkflowRunRecord(ctx, wfRunID, "running", nil, nil, nil, nil)
 		_ = s.repo.updateWorkflowLastRun(ctx, wf.ID, now, "running", nil, nil, nil)
 		handedOff = true
-		s.scheduleParentWeeklyReportWorkflow(wf, wfRunID, owner, studentID, combinedRelease)
+		s.scheduleParentWeeklyReportWorkflow(wf, wfRunID, owner, studentID, forceMock, combinedRelease)
 		return workflowProcessDispatched
 	}
 
 	execOpts := RunExecutionOptions{
 		AllowFallback: true,
 		AgentContext:  buildWorkflowAgentContext(wfItem),
+		ForceMock:     forceMock,
 		Endpoint:      AgentRunEndpointWorkflowScheduled,
 	}
-	created, err := s.createRunForWorkflow(ctx, owner, wfItem, execOpts)
+	createCtx := ctx
+	if forceMock {
+		createCtx = ai.WithForceMock(createCtx)
+	}
+	created, err := s.createRunForWorkflow(createCtx, owner, wfItem, execOpts)
 	if err != nil {
 		_, errCode, errMsg := ExtractErrorInfo(err)
 		if errCode == "" {
@@ -491,6 +498,7 @@ func (s *RuntimeService) scheduleParentWeeklyReportWorkflow(
 	wfRunID string,
 	owner *auth.AuthUser,
 	studentID string,
+	forceMock bool,
 	release func(),
 ) {
 	baseCtx := s.baseCtx
@@ -509,6 +517,18 @@ func (s *RuntimeService) scheduleParentWeeklyReportWorkflow(
 		}
 		runCtx, cancel := context.WithTimeout(baseCtx, 90*time.Second)
 		defer cancel()
+		if owner != nil {
+			runCtx = ai.WithCallMeta(runCtx, ai.CallMeta{
+				SchoolID: owner.SchoolID,
+				UserID:   owner.ID,
+				Role:     owner.Role,
+				Endpoint: AgentRunEndpointWorkflowScheduled,
+				IsDemo:   owner.IsDemo,
+			})
+		}
+		if forceMock {
+			runCtx = ai.WithForceMock(runCtx)
+		}
 
 		report, err := s.executeParentWeeklyReportPersistence(runCtx, owner, studentID)
 		completedAt := time.Now().UTC()

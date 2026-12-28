@@ -99,6 +99,16 @@ type GovernanceStore interface {
 		now time.Time,
 	) error
 
+	// AdjustRateUsage 对指定时间桶的滑动窗口速率计数执行正/负差额校正（用于后台 TPM 预占对账与失败回冲），
+	// 并发负向调整时保证桶计数不小于 0。
+	AdjustRateUsage(
+		ctx context.Context,
+		scopeKey string,
+		delta int64,
+		window time.Duration,
+		bucketTime time.Time,
+	) error
+
 	// ReserveDailyTokens 原子校验（已用 Token + 有效在途预留 < 日限额）并写入带 TTL 的预留记录。
 	ReserveDailyTokens(
 		ctx context.Context,
@@ -475,6 +485,96 @@ func (m *MemoryGovernanceStore) AddRateUsage(
 	return nil
 }
 
+func (m *MemoryGovernanceStore) AdjustRateUsage(
+	ctx context.Context,
+	scopeKey string,
+	delta int64,
+	window time.Duration,
+	bucketTime time.Time,
+) error {
+	if delta == 0 || strings.TrimSpace(scopeKey) == "" {
+		return nil
+	}
+	if delta > 0 {
+		return m.AddRateUsage(ctx, scopeKey, delta, window, bucketTime)
+	}
+	aligned := alignRateBucket(bucketTime.UTC())
+	bucketKey := aligned.Unix()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	buckets := m.rateBuckets[scopeKey]
+	if buckets == nil {
+		return nil
+	}
+	b, ok := buckets[bucketKey]
+	if !ok {
+		return nil
+	}
+	b.count += delta
+	if b.count < 0 {
+		b.count = 0
+	}
+	return nil
+}
+
+// CleanupExpired 按行数上限批量清理内存存储中已过期的并发租约、速率计数桶与跨日配额预留。
+func (m *MemoryGovernanceStore) CleanupExpired(now time.Time, batchSize int) (int64, int64, int64) {
+	if m == nil {
+		return 0, 0, 0
+	}
+	if batchSize <= 0 {
+		batchSize = defaultGovernanceCleanupBatchSize
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var leasesDeleted, ratesDeleted, reservationsDeleted int64
+	for id, l := range m.leases {
+		if leasesDeleted >= int64(batchSize) {
+			break
+		}
+		if !l.expiresAt.After(now) {
+			delete(m.leases, id)
+			leasesDeleted++
+		}
+	}
+	for scopeKey, buckets := range m.rateBuckets {
+		for bk, b := range buckets {
+			if ratesDeleted >= int64(batchSize) {
+				break
+			}
+			if !b.expiresAt.After(now) {
+				delete(buckets, bk)
+				ratesDeleted++
+			}
+		}
+		if len(buckets) == 0 {
+			delete(m.rateBuckets, scopeKey)
+		}
+		if ratesDeleted >= int64(batchSize) {
+			break
+		}
+	}
+	for id, res := range m.reservations {
+		if reservationsDeleted >= int64(batchSize) {
+			break
+		}
+		if !res.expiresAt.After(now) {
+			delete(m.reservations, id)
+			reservationsDeleted++
+		}
+	}
+	return leasesDeleted, ratesDeleted, reservationsDeleted
+}
+
 func (m *MemoryGovernanceStore) ReserveDailyTokens(
 	_ context.Context,
 	schoolID, role string,
@@ -821,6 +921,18 @@ WITH doomed AS (
 DELETE FROM ai_governance_rate_counters t
 USING doomed d
 WHERE t.scope_key = d.scope_key AND t.bucket_start = d.bucket_start`
+
+	sqlCleanupExpiredDailyReservationsBatch = `
+WITH doomed AS (
+	SELECT reservation_id
+	FROM ai_governance_daily_reservations
+	WHERE expires_at <= $1::timestamptz
+	ORDER BY expires_at
+	LIMIT $2::int
+)
+DELETE FROM ai_governance_daily_reservations t
+USING doomed d
+WHERE t.reservation_id = d.reservation_id`
 )
 
 // buildAdmissionLockKeys 按固定防死锁顺序收集单事务原子准入所需的写作用域咨询锁键：
@@ -880,10 +992,10 @@ func NewPostgresGovernanceStore(pool *pgxpool.Pool) *PostgresGovernanceStore {
 	return &PostgresGovernanceStore{pool: pool}
 }
 
-// CleanupExpired 按行数上限批量清理已过期的并发租约与速率计数桶，避免长事务锁表。
-func (p *PostgresGovernanceStore) CleanupExpired(ctx context.Context, now time.Time, batchSize int) (int64, int64, error) {
+// CleanupExpired 按行数上限批量清理已过期的并发租约、速率计数桶与跨日配额预留行，避免长事务锁表。
+func (p *PostgresGovernanceStore) CleanupExpired(ctx context.Context, now time.Time, batchSize int) (int64, int64, int64, error) {
 	if p == nil || p.pool == nil {
-		return 0, 0, nil
+		return 0, 0, 0, nil
 	}
 	if batchSize <= 0 {
 		batchSize = defaultGovernanceCleanupBatchSize
@@ -899,13 +1011,17 @@ func (p *PostgresGovernanceStore) CleanupExpired(ctx context.Context, now time.T
 
 	leaseTag, err := p.pool.Exec(qCtx, sqlCleanupExpiredLeasesBatch, now, batchSize)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	rateTag, err := p.pool.Exec(qCtx, sqlCleanupExpiredRateCountersBatch, now, batchSize)
 	if err != nil {
-		return leaseTag.RowsAffected(), 0, err
+		return leaseTag.RowsAffected(), 0, 0, err
 	}
-	return leaseTag.RowsAffected(), rateTag.RowsAffected(), nil
+	resTag, err := p.pool.Exec(qCtx, sqlCleanupExpiredDailyReservationsBatch, now, batchSize)
+	if err != nil {
+		return leaseTag.RowsAffected(), rateTag.RowsAffected(), 0, err
+	}
+	return leaseTag.RowsAffected(), rateTag.RowsAffected(), resTag.RowsAffected(), nil
 }
 
 // StartCleanupLoop 启动绑定服务生命周期 context 的低频后台过期行清理协程。
@@ -945,15 +1061,16 @@ func (p *PostgresGovernanceStore) StartCleanupLoop(parent context.Context, inter
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				leasesDeleted, ratesDeleted, err := p.CleanupExpired(ctx, time.Now().UTC(), batchSize)
+				leasesDeleted, ratesDeleted, reservationsDeleted, err := p.CleanupExpired(ctx, time.Now().UTC(), batchSize)
 				if err != nil && ctx.Err() == nil {
 					slog.WarnContext(ctx, "ai_governance_expired_cleanup_failed",
 						slog.String("error", err.Error()),
 					)
-				} else if leasesDeleted > 0 || ratesDeleted > 0 {
+				} else if leasesDeleted > 0 || ratesDeleted > 0 || reservationsDeleted > 0 {
 					slog.DebugContext(ctx, "ai_governance_expired_cleanup_completed",
 						slog.Int64("leases_deleted", leasesDeleted),
 						slog.Int64("rate_counters_deleted", ratesDeleted),
+						slog.Int64("daily_reservations_deleted", reservationsDeleted),
 					)
 				}
 			}
@@ -1338,6 +1455,32 @@ func (p *PostgresGovernanceStore) AddRateUsage(
 		 DO UPDATE SET count_value = ai_governance_rate_counters.count_value + EXCLUDED.count_value,
 		               expires_at = GREATEST(ai_governance_rate_counters.expires_at, EXCLUDED.expires_at)`,
 		scopeKey, bucketStart, delta, bucketExpires,
+	)
+	return err
+}
+
+func (p *PostgresGovernanceStore) AdjustRateUsage(
+	ctx context.Context,
+	scopeKey string,
+	delta int64,
+	window time.Duration,
+	bucketTime time.Time,
+) error {
+	if p == nil || p.pool == nil || delta == 0 || strings.TrimSpace(scopeKey) == "" {
+		return nil
+	}
+	if delta > 0 {
+		return p.AddRateUsage(ctx, scopeKey, delta, window, bucketTime)
+	}
+	bucketStart := alignRateBucket(bucketTime.UTC())
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	_, err := p.pool.Exec(qCtx,
+		`UPDATE ai_governance_rate_counters
+		 SET count_value = GREATEST(0, count_value + $3)
+		 WHERE scope_key = $1 AND bucket_start = $2`,
+		scopeKey, bucketStart, delta,
 	)
 	return err
 }

@@ -105,14 +105,27 @@ type MultiStepConfig struct {
 	MaxDuplicateCalls int `json:"maxDuplicateCalls,omitempty"`
 }
 
+// SystemMessageKind classifies server-internal system messages for K12 guardrail routing.
+// It is never serialized to upstream LLM APIs (`json:"-"`).
+type SystemMessageKind string
+
+const (
+	SystemKindNone                   SystemMessageKind = ""
+	SystemKindAuthoritativeGuardrail SystemMessageKind = "authoritative_guardrail"
+	SystemKindWorkspaceContext       SystemMessageKind = "workspace_context"
+	SystemKindCustomInstructions     SystemMessageKind = "custom_instructions"
+	SystemKindSpecializedPrompt      SystemMessageKind = "specialized_prompt"
+)
+
 type Message struct {
-	Role          string     `json:"role"` // "system" | "user" | "assistant" | "tool"
-	Content       string     `json:"content"`
-	ImageDataURL  string     `json:"imageDataUrl,omitempty"`
-	ImageDataURLs []string   `json:"imageDataUrls,omitempty"`
-	ToolCallID    string     `json:"toolCallId,omitempty"`
-	ToolName      string     `json:"toolName,omitempty"`
-	ToolCalls     []ToolCall `json:"toolCalls,omitempty"`
+	Role          string            `json:"role"` // "system" | "user" | "assistant" | "tool"
+	Content       string            `json:"content"`
+	ImageDataURL  string            `json:"imageDataUrl,omitempty"`
+	ImageDataURLs []string          `json:"imageDataUrls,omitempty"`
+	ToolCallID    string            `json:"toolCallId,omitempty"`
+	ToolName      string            `json:"toolName,omitempty"`
+	ToolCalls     []ToolCall        `json:"toolCalls,omitempty"`
+	SystemKind    SystemMessageKind `json:"-"`
 }
 
 // EffectiveImageDataURLs returns all unique, non-empty image data URLs attached to the message,
