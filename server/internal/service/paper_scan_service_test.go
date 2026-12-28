@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -615,5 +619,553 @@ func TestPaperScanService_RecoverStaleProcessingBatchesAndGracefulShutdown(t *te
 	shutBatch, _ := memStore.GetPaperScanBatch(context.Background(), detail.Batch.ID)
 	if shutBatch.Status != "draft" || shutBatch.OCRMode != "fallback_manual" {
 		t.Fatalf("expected shutdown batch -> draft/fallback_manual, got %+v", shutBatch)
+	}
+}
+
+func TestPaperScanService_AsyncGovernanceSlotLifecycleAndPanicSafety(t *testing.T) {
+	roster := []repository.ClassStudentSummary{
+		{StudentID: "stu_1", DisplayName: "林一鸣", StudentNo: "20260801"},
+	}
+	teacher := &auth.AuthUser{ID: "usr_t1", SchoolID: "sch_01", Role: "teacher"}
+
+	t.Run("early validation error releases slot immediately", func(t *testing.T) {
+		memStore := newMemPaperScanStore()
+		svc := newTestPaperScanService(memStore, roster)
+		defer func() { _ = svc.Shutdown(context.Background()) }()
+
+		var released atomic.Int64
+		_, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{}, func() {
+			released.Add(1)
+		})
+		if err == nil {
+			t.Fatalf("expected validation error for empty files")
+		}
+		if released.Load() != 1 {
+			t.Fatalf("expected governance slot released once on early error, got %d", released.Load())
+		}
+	})
+
+	t.Run("cross-tenant prefix error releases slot immediately", func(t *testing.T) {
+		memStore := newMemPaperScanStore()
+		svc := newTestPaperScanService(memStore, roster)
+		defer func() { _ = svc.Shutdown(context.Background()) }()
+
+		var released atomic.Int64
+		_, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
+			Files: []PaperScanFileInput{{FileKey: "schools/other_school/p1.jpg", Filename: "p1.jpg", ContentType: "image/jpeg"}},
+		}, func() {
+			released.Add(1)
+		})
+		if err == nil {
+			t.Fatalf("expected forbidden error for cross-tenant fileKey")
+		}
+		if released.Load() != 1 {
+			t.Fatalf("expected governance slot released once on prefix error, got %d", released.Load())
+		}
+	})
+
+	t.Run("non-async fallback path releases slot immediately", func(t *testing.T) {
+		memStore := newMemPaperScanStore()
+		svc := newTestPaperScanService(memStore, roster)
+		defer func() { _ = svc.Shutdown(context.Background()) }()
+		svc.canRunVisionFn = func(context.Context) bool { return false }
+
+		var released atomic.Int64
+		detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
+			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/p1.jpg", Filename: "p1.jpg", ContentType: "image/jpeg"}},
+		}, func() {
+			released.Add(1)
+		})
+		if err != nil {
+			t.Fatalf("CreatePaperScanBatchWithGovRelease failed: %v", err)
+		}
+		if detail.Batch.Status != "draft" || detail.Batch.OCRMode != "fallback_manual" {
+			t.Fatalf("expected draft/fallback_manual, got %+v", detail.Batch)
+		}
+		if released.Load() != 1 {
+			t.Fatalf("expected governance slot released once on non-async path, got %d", released.Load())
+		}
+	})
+
+	t.Run("async batch holds slot until completion and rejects UpdatePaperScanBatchPages while processing", func(t *testing.T) {
+		memStore := newMemPaperScanStore()
+		svc := newTestPaperScanService(memStore, roster)
+		defer func() { _ = svc.Shutdown(context.Background()) }()
+		svc.canRunVisionFn = func(context.Context) bool { return true }
+
+		started := make(chan struct{}, 1)
+		proceed := make(chan struct{})
+		svc.extractOCRFn = func(_ context.Context, _, _ string) (string, string, string, bool) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-proceed
+			return "学号：20260801 姓名：林一鸣", "20260801", "林一鸣", true
+		}
+
+		var released atomic.Int64
+		detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
+			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/p1.jpg", Filename: "p1.jpg", ContentType: "image/jpeg"}},
+		}, func() {
+			released.Add(1)
+		})
+		if err != nil {
+			t.Fatalf("CreatePaperScanBatchWithGovRelease failed: %v", err)
+		}
+
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for async worker to start")
+		}
+
+		if released.Load() != 0 {
+			t.Fatalf("expected slot to remain held while async OCR is running, got released=%d", released.Load())
+		}
+		if _, err := svc.UpdatePaperScanBatchPages(context.Background(), teacher, detail.Batch.ID, UpdatePaperScanPagesInput{
+			Pages: []UpdatePaperScanPageInput{{PageID: detail.Pages[0].ID, Skipped: true}},
+		}); err == nil {
+			t.Fatalf("expected UpdatePaperScanBatchPages to reject while batch is processing")
+		}
+
+		close(proceed)
+		finalBatch := waitForBatchDraft(t, memStore, detail.Batch.ID, 3*time.Second)
+		if finalBatch.Status != "draft" || finalBatch.MatchedCount != 1 {
+			t.Fatalf("unexpected final batch: %+v", finalBatch)
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && released.Load() == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if released.Load() != 1 {
+			t.Fatalf("expected governance slot released exactly once after async completion, got %d", released.Load())
+		}
+	})
+
+	t.Run("panic inside async OCR worker is recovered and still releases slot", func(t *testing.T) {
+		memStore := newMemPaperScanStore()
+		svc := newTestPaperScanService(memStore, roster)
+		defer func() { _ = svc.Shutdown(context.Background()) }()
+		svc.SetOCRConfig(PaperScanOCRConfig{
+			Concurrency:            1,
+			PageTimeout:            2 * time.Second,
+			CircuitBreakerFailures: 1,
+		})
+		svc.canRunVisionFn = func(context.Context) bool { return true }
+		svc.extractOCRFn = func(_ context.Context, _, _ string) (string, string, string, bool) {
+			panic("simulated vision decoder panic")
+		}
+
+		var released atomic.Int64
+		detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
+			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/panic.jpg", Filename: "panic.jpg", ContentType: "image/jpeg"}},
+		}, func() {
+			released.Add(1)
+		})
+		if err != nil {
+			t.Fatalf("CreatePaperScanBatchWithGovRelease failed: %v", err)
+		}
+
+		finalBatch := waitForBatchDraft(t, memStore, detail.Batch.ID, 3*time.Second)
+		if finalBatch.Status != "draft" || finalBatch.OCRMode != "fallback_manual" {
+			t.Fatalf("expected panicked batch to converge to draft/fallback_manual, got %+v", finalBatch)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && released.Load() == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if released.Load() != 1 {
+			t.Fatalf("expected governance slot released exactly once after worker panic, got %d", released.Load())
+		}
+	})
+
+	t.Run("service already closing finalizes batch and releases slot immediately", func(t *testing.T) {
+		memStore := newMemPaperScanStore()
+		svc := newTestPaperScanService(memStore, roster)
+		svc.canRunVisionFn = func(context.Context) bool { return true }
+		if err := svc.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown failed: %v", err)
+		}
+
+		var released atomic.Int64
+		detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
+			Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/closing.jpg", Filename: "closing.jpg", ContentType: "image/jpeg"}},
+		}, func() {
+			released.Add(1)
+		})
+		if err != nil {
+			t.Fatalf("CreatePaperScanBatchWithGovRelease while closing failed: %v", err)
+		}
+		finalBatch, _ := memStore.GetPaperScanBatch(context.Background(), detail.Batch.ID)
+		if finalBatch.Status != "draft" || finalBatch.OCRMode != "fallback_manual" {
+			t.Fatalf("expected closing batch finalized to draft/fallback_manual, got %+v", finalBatch)
+		}
+		if released.Load() != 1 {
+			t.Fatalf("expected governance slot released once when closing, got %d", released.Load())
+		}
+	})
+}
+
+func TestPaperScanService_CallMetaPropagationMeteringAndMaxTokens(t *testing.T) {
+	t.Cleanup(ai.EnableLoopbackForTest())
+
+	var (
+		reqMu        sync.Mutex
+		capturedMaxT int
+	)
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		reqMu.Lock()
+		capturedMaxT = payload.MaxTokens
+		reqMu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"studentNo\":\"20260801\",\"studentName\":\"林一鸣\",\"headerText\":\"学号：20260801 姓名：林一鸣\"}"}}],"usage":{"prompt_tokens":120,"completion_tokens":28,"total_tokens":148}}`))
+	}))
+	defer aiSrv.Close()
+
+	reg := ai.NewRegistry(config.AIConfig{
+		DefaultProvider: string(ai.ProviderOpenAI),
+		OpenAIAPIKey:    "sk-test-platform-vision",
+		OpenAIBaseURL:   aiSrv.URL,
+	}, aiSrv.Client())
+
+	var (
+		evMu   sync.Mutex
+		events []ai.UsageEvent
+	)
+	reg.SetUsageHook(func(_ context.Context, ev ai.UsageEvent) {
+		evMu.Lock()
+		events = append(events, ev)
+		evMu.Unlock()
+	})
+
+	localStore, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+	pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+	key := "schools/sch_01/homework/scan_meta.png"
+	if _, err := localStore.Put(context.Background(), key, pngBytes, "image/png", "scan_meta.png"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	roster := []repository.ClassStudentSummary{
+		{StudentID: "stu_1", DisplayName: "林一鸣", StudentNo: "20260801"},
+	}
+	memStore := newMemPaperScanStore()
+	svc := newTestPaperScanService(memStore, roster)
+	svc.aiRegistry = reg
+	svc.store = localStore
+	defer func() { _ = svc.Shutdown(context.Background()) }()
+
+	teacher := &auth.AuthUser{ID: "usr_teacher_42", SchoolID: "sch_01", Role: "teacher"}
+	// Cancel the HTTP request context immediately after Create returns to verify detached context propagation.
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	detail, err := svc.CreatePaperScanBatchWithGovRelease(reqCtx, teacher, "asg_01", CreatePaperScanBatchInput{
+		Files: []PaperScanFileInput{{FileKey: key, Filename: "scan_meta.png", ContentType: "image/png"}},
+	}, nil)
+	cancelReq()
+	if err != nil {
+		t.Fatalf("CreatePaperScanBatchWithGovRelease failed: %v", err)
+	}
+
+	finalBatch := waitForBatchDraft(t, memStore, detail.Batch.ID, 3*time.Second)
+	if finalBatch.Status != "draft" || finalBatch.OCRMode != "vision" || finalBatch.MatchedCount != 1 {
+		t.Fatalf("expected vision OCR match, got %+v", finalBatch)
+	}
+
+	reqMu.Lock()
+	gotMaxTokens := capturedMaxT
+	reqMu.Unlock()
+	if gotMaxTokens != paperScanVisionMaxTokens {
+		t.Fatalf("expected outbound max_tokens=%d, got %d", paperScanVisionMaxTokens, gotMaxTokens)
+	}
+
+	evMu.Lock()
+	defer evMu.Unlock()
+	if len(events) != 1 {
+		t.Fatalf("expected 1 usage event, got %d", len(events))
+	}
+	ev := events[0]
+	if ev.SchoolID != "sch_01" || ev.UserID != "usr_teacher_42" || ev.Role != "teacher" || ev.Endpoint != "teacher.paper_scan.batch" {
+		t.Fatalf("unexpected usage event CallMeta attribution: %+v", ev)
+	}
+}
+
+func TestPaperScanService_SchoolBYOKVisionRoutingWhenPlatformMock(t *testing.T) {
+	t.Cleanup(ai.EnableLoopbackForTest())
+
+	var byokCalls atomic.Int64
+	byokSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sk-school-byok-vision" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		byokCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"studentNo\":\"20260802\",\"studentName\":\"周雨晴\",\"headerText\":\"学号：20260802 姓名：周雨晴\"}"}}],"usage":{"prompt_tokens":90,"completion_tokens":20,"total_tokens":110}}`))
+	}))
+	defer byokSrv.Close()
+
+	// Platform default is Mock (no platform API keys).
+	reg := ai.NewRegistry(config.AIConfig{
+		DefaultProvider: string(ai.ProviderMock),
+	}, byokSrv.Client())
+
+	reg.SetSchoolConfigResolver(func(_ context.Context, schoolID string) (*ai.SchoolAIConfig, error) {
+		if schoolID == "sch_byok" {
+			return &ai.SchoolAIConfig{
+				SchoolID: "sch_byok",
+				Provider: ai.ProviderOpenAI,
+				BaseURL:  byokSrv.URL,
+				Model:    "gpt-4o-mini",
+				APIKey:   "sk-school-byok-vision",
+			}, nil
+		}
+		return nil, nil
+	})
+
+	var (
+		evMu   sync.Mutex
+		events []ai.UsageEvent
+	)
+	reg.SetUsageHook(func(_ context.Context, ev ai.UsageEvent) {
+		evMu.Lock()
+		events = append(events, ev)
+		evMu.Unlock()
+	})
+
+	localStore, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+	pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+	key := "schools/sch_byok/homework/byok_scan.png"
+	if _, err := localStore.Put(context.Background(), key, pngBytes, "image/png", "byok_scan.png"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	roster := []repository.ClassStudentSummary{
+		{StudentID: "stu_2", DisplayName: "周雨晴", StudentNo: "20260802"},
+	}
+	memStore := newMemPaperScanStore()
+	svc := newTestPaperScanService(memStore, roster)
+	svc.aiRegistry = reg
+	svc.store = localStore
+	defer func() { _ = svc.Shutdown(context.Background()) }()
+
+	teacher := &auth.AuthUser{ID: "usr_byok_t", SchoolID: "sch_byok", Role: "teacher"}
+	detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
+		Files: []PaperScanFileInput{{FileKey: key, Filename: "byok_scan.png", ContentType: "image/png"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("CreatePaperScanBatchWithGovRelease failed: %v", err)
+	}
+	if detail.Batch.Status != "processing" || detail.Batch.OCRMode != "vision" {
+		t.Fatalf("expected school BYOK batch to enter processing/vision, got %+v", detail.Batch)
+	}
+
+	finalBatch := waitForBatchDraft(t, memStore, detail.Batch.ID, 3*time.Second)
+	if finalBatch.Status != "draft" || finalBatch.OCRMode != "vision" || finalBatch.MatchedCount != 1 {
+		t.Fatalf("expected BYOK vision OCR match, got %+v", finalBatch)
+	}
+	if byokCalls.Load() != 1 {
+		t.Fatalf("expected 1 school BYOK vision call, got %d", byokCalls.Load())
+	}
+
+	evMu.Lock()
+	defer evMu.Unlock()
+	if len(events) != 1 || events[0].SchoolID != "sch_byok" || events[0].Role != "teacher" || events[0].Endpoint != "teacher.paper_scan.batch" || events[0].KeySource != ai.KeySourceBYOK {
+		t.Fatalf("expected BYOK usage event for sch_byok, got %+v", events)
+	}
+}
+
+func TestPaperScanService_DemoForceMockIsolation(t *testing.T) {
+	t.Cleanup(ai.EnableLoopbackForTest())
+
+	var externalCalls atomic.Int64
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		externalCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"studentNo\":\"20260801\",\"studentName\":\"林一鸣\",\"headerText\":\"\"}"}}]}`))
+	}))
+	defer aiSrv.Close()
+
+	reg := ai.NewRegistry(config.AIConfig{
+		DefaultProvider: string(ai.ProviderOpenAI),
+		OpenAIAPIKey:    "sk-real-platform-key",
+		OpenAIBaseURL:   aiSrv.URL,
+	}, aiSrv.Client())
+
+	localStore, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+	pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+	key := "schools/sch_demo/homework/demo_scan.png"
+	if _, err := localStore.Put(context.Background(), key, pngBytes, "image/png", "demo_scan.png"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	memStore := newMemPaperScanStore()
+	svc := newTestPaperScanService(memStore, nil)
+	svc.aiRegistry = reg
+	svc.store = localStore
+	defer func() { _ = svc.Shutdown(context.Background()) }()
+
+	demoTeacher := &auth.AuthUser{ID: "usr_demo_t", SchoolID: "sch_demo", Role: "teacher", IsDemo: true}
+	reqCtx := ai.WithForceMock(ai.WithCallMeta(context.Background(), ai.CallMeta{
+		SchoolID: "sch_demo",
+		UserID:   "usr_demo_t",
+		Role:     "teacher",
+		Endpoint: "teacher.paper_scan.batch",
+		IsDemo:   true,
+	}))
+
+	var released atomic.Int64
+	detail, err := svc.CreatePaperScanBatchWithGovRelease(reqCtx, demoTeacher, "asg_01", CreatePaperScanBatchInput{
+		Files: []PaperScanFileInput{{FileKey: key, Filename: "demo_scan.png", ContentType: "image/png"}},
+	}, func() {
+		released.Add(1)
+	})
+	if err != nil {
+		t.Fatalf("CreatePaperScanBatchWithGovRelease failed: %v", err)
+	}
+	if detail.Batch.Status != "draft" || detail.Batch.OCRMode != "fallback_manual" {
+		t.Fatalf("expected demo ForceMock batch to degrade immediately to draft/fallback_manual, got %+v", detail.Batch)
+	}
+	if released.Load() != 1 {
+		t.Fatalf("expected governance slot released immediately for demo ForceMock batch, got %d", released.Load())
+	}
+
+	// Defense-in-depth: direct extractHeaderWithVisionOCR with ForceMock context must also hit Mock with 0 external calls.
+	if _, _, _, ok := svc.extractHeaderWithVisionOCR(reqCtx, key, "image/png"); ok {
+		t.Fatalf("expected extractHeaderWithVisionOCR to return ok=false under ForceMock")
+	}
+	if externalCalls.Load() != 0 {
+		t.Fatalf("expected 0 external vision calls under ForceMock, got %d", externalCalls.Load())
+	}
+}
+
+func fillHighEntropyRGBA(width, height int, seed uint32) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	pix := img.Pix
+	state := seed
+	for i := 0; i < len(pix); i += 4 {
+		state ^= state << 13
+		state ^= state >> 17
+		state ^= state << 5
+		pix[i] = uint8(state)
+		pix[i+1] = uint8(state >> 8)
+		pix[i+2] = uint8(state >> 16)
+		pix[i+3] = 255
+	}
+	return img
+}
+
+func generateLargeHighEntropyPNG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	img := fillHighEntropyRGBA(width, height, 0x12345678)
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := enc.Encode(&buf, img); err != nil {
+		t.Fatalf("encode large PNG: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func generateLargeHighEntropyJPEG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	img := fillHighEntropyRGBA(width, height, 0x9e3779b9)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 100}); err != nil {
+		t.Fatalf("encode large JPEG: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestPaperScanService_LargeImageCompressionAndDecompressionBombGuard(t *testing.T) {
+	t.Cleanup(ai.EnableLoopbackForTest())
+
+	largePNG := generateLargeHighEntropyPNG(t, 1800, 1100)
+	if len(largePNG) <= 5<<20 || int64(len(largePNG)) >= maxPaperScanHeaderImageBytes {
+		t.Fatalf("expected test PNG between 5 MiB and 10 MiB, got %d bytes", len(largePNG))
+	}
+
+	dataURL, ok := encodeSanitizedImageDataURL(largePNG, "image/png")
+	if !ok {
+		t.Fatalf("expected >5 MiB PNG (%d bytes) to be auto-compressed and accepted", len(largePNG))
+	}
+	if !strings.HasPrefix(dataURL, "data:image/jpeg;base64,") {
+		t.Fatalf("expected compressed output to be JPEG data URL, got prefix %q", dataURL[:min(32, len(dataURL))])
+	}
+	if len(dataURL) > ai.MaxChatImageDataURLBytes {
+		t.Fatalf("expected compressed data URL <= %d bytes, got %d", ai.MaxChatImageDataURLBytes, len(dataURL))
+	}
+	if _, err := ai.SanitizeImageDataURL(dataURL); err != nil {
+		t.Fatalf("compressed PNG data URL failed ai.SanitizeImageDataURL: %v", err)
+	}
+
+	largeJPEG := generateLargeHighEntropyJPEG(t, 2600, 1800)
+	if len(largeJPEG) <= 5<<20 || int64(len(largeJPEG)) >= maxPaperScanHeaderImageBytes {
+		t.Fatalf("expected test JPEG between 5 MiB and 10 MiB, got %d bytes", len(largeJPEG))
+	}
+	jpegDataURL, ok := encodeSanitizedImageDataURL(largeJPEG, "image/jpeg")
+	if !ok {
+		t.Fatalf("expected >5 MiB JPEG (%d bytes) to be auto-compressed and accepted", len(largeJPEG))
+	}
+	if len(jpegDataURL) > ai.MaxChatImageDataURLBytes {
+		t.Fatalf("expected compressed JPEG data URL <= %d bytes, got %d", ai.MaxChatImageDataURLBytes, len(jpegDataURL))
+	}
+	if _, err := ai.SanitizeImageDataURL(jpegDataURL); err != nil {
+		t.Fatalf("compressed JPEG data URL failed ai.SanitizeImageDataURL: %v", err)
+	}
+
+	// End-to-end extractHeaderWithVisionOCR with the >5 MiB PNG succeeds.
+	var aiCalls atomic.Int64
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		aiCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"studentNo\":\"20260801\",\"studentName\":\"林一鸣\",\"headerText\":\"学号：20260801 姓名：林一鸣\"}"}}]}`))
+	}))
+	defer aiSrv.Close()
+
+	reg := ai.NewRegistry(config.AIConfig{
+		DefaultProvider: string(ai.ProviderOpenAI),
+		OpenAIAPIKey:    "sk-test-large-img",
+		OpenAIBaseURL:   aiSrv.URL,
+	}, aiSrv.Client())
+	localStore, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+	key := "schools/sch_01/homework/large_scan.png"
+	if _, err := localStore.Put(context.Background(), key, largePNG, "image/png", "large_scan.png"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	svc := &PaperScanService{aiRegistry: reg, store: localStore}
+	raw, stuNo, stuName, ok := svc.extractHeaderWithVisionOCR(context.Background(), key, "image/png")
+	if !ok || stuNo != "20260801" || stuName != "林一鸣" || raw == "" {
+		t.Fatalf("expected >5 MiB PNG OCR to succeed after compression, got ok=%v no=%q name=%q raw=%q", ok, stuNo, stuName, raw)
+	}
+	if aiCalls.Load() != 1 {
+		t.Fatalf("expected 1 vision call for compressed large PNG, got %d", aiCalls.Load())
+	}
+
+	// Decompression bomb dimension guard checks.
+	if validatePaperScanImageDimensions(20000, 1000) {
+		t.Fatalf("expected width > maxPaperScanImageDimension to be rejected")
+	}
+	if validatePaperScanImageDimensions(10000, 5000) {
+		t.Fatalf("expected total pixels 50M > 40M to be rejected")
+	}
+	if !validatePaperScanImageDimensions(4000, 3000) {
+		t.Fatalf("expected normal 4000x3000 scan dimensions to be accepted")
 	}
 }
