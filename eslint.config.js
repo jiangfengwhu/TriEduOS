@@ -182,10 +182,6 @@ export default defineConfig([
   },
   {
     files: ["src/client/**/*.{ts,tsx}", "src/shared/**/*.{ts,tsx}"],
-    ignores: [
-      "src/client/components/ui/**/*.{ts,tsx}",
-      "src/client/lib/ink/**/*.{ts,tsx}",
-    ],
     languageOptions: {
       parserOptions: {
         project: "./tsconfig.client.json",

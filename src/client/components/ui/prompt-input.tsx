@@ -69,7 +69,7 @@ type PromptInputProps = Omit<PaperProps, "as" | "onSubmit" | "children" | "ref">
   Omit<React.ComponentProps<"form">, "onSubmit" | "className" | "style" | "children" | "ref" | "defaultValue"> & {
     ref?: React.Ref<HTMLFormElement>
     children?: React.ReactNode
-    onSubmit?: (value: string, event: React.FormEvent<HTMLFormElement>) => void
+    onSubmit?: (value: string, event: React.SubmitEvent<HTMLFormElement>) => void
     value?: string
     defaultValue?: string
     onValueChange?: (value: string) => void
@@ -180,7 +180,7 @@ function PromptInput({
     [value, setValue, status, busy, disabled, allowEmpty, lockWhileStreaming, submitOn, flight, submit, stop, focus, trigger, replaceTrigger, dismissTrigger, listId, list, activeId]
   )
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (disabled || busy) return
     if (!allowEmpty && !value.trim()) return
@@ -321,7 +321,7 @@ function PromptInputTextarea({
       onKeyDown={(e) => {
         onKeyDown?.(e)
         if (e.defaultPrevented) return
-        if (e.nativeEvent.isComposing || c.composing.current || e.keyCode === 229) return
+        if (e.nativeEvent.isComposing || c.composing.current || e.key === "Process") return
         if (optionsOpen) {
           if (e.key === "ArrowDown") return void (e.preventDefault(), move(1))
           if (e.key === "ArrowUp") return void (e.preventDefault(), move(-1))
