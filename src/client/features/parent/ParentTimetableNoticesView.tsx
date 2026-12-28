@@ -80,6 +80,7 @@ import {
   useParentNoticeAck,
   useParentSandboxWriteGuard,
 } from "./shared";
+import { ParentConferenceSection } from "./ParentConferenceSection";
 
 export const LEAVE_TYPE_OPTIONS: Array<{ value: LeaveType; label: string }> = [
   { value: "sick", label: "病假" },
@@ -884,6 +885,12 @@ export function ParentTimetableNoticesView({
           </div>
         )}
       </Paper>
+
+      {/* 家长会与教师答疑预约（卡片列表、实时余量、自助选档与截止前原子改约） */}
+      <ParentConferenceSection
+        studentId={activeChild.studentId}
+        studentName={activeChild.displayName}
+      />
 
       {/* 学校与班级通知列表（Tabs 筛选 + 一键全部确认已读回执） */}
       <Paper stock="paper" seed="parent-notices-sheet" className="space-y-4 p-5 sm:p-6">

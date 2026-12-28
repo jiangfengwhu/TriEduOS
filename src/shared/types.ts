@@ -4277,4 +4277,178 @@ export interface TranslateMessageResponse {
   provider?: string;
 }
 
+// ==================== Parent Conference & Office Hours Booking ====================
+
+export type ParentConferenceEventType = "conference" | "office_hours";
+export type ParentConferenceEventStatus = "open" | "closed" | "cancelled";
+export type ParentConferenceSlotAvailability = "available" | "full" | "booked_by_me" | "cancelled";
+
+export interface ParentConferenceEvent {
+  id: string;
+  schoolId: string;
+  classId: string;
+  className: string;
+  classNameEn: string;
+  teacherUserId: string;
+  teacherName: string;
+  teacherNameEn: string;
+  title: string;
+  description: string;
+  eventType: ParentConferenceEventType;
+  eventDate: string;
+  startTime: string;
+  endTime: string;
+  slotDurationMinutes: number;
+  slotCapacity: number;
+  location: string;
+  meetingLink: string;
+  status: ParentConferenceEventStatus;
+  changeDeadlineAt?: string | null;
+  remindBeforeMinutes: number;
+  lastRemindedAt?: string | null;
+  totalSlots: number;
+  openSlots: number;
+  totalCapacity: number;
+  bookedCount: number;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GeneratedConferenceSlot {
+  slotIndex: number;
+  startAt: string;
+  endAt: string;
+  startTime: string;
+  endTime: string;
+  capacity: number;
+}
+
+export interface ConferenceSlotPreviewRequest {
+  classId: string;
+  eventDate: string;
+  startTime: string;
+  endTime: string;
+  slotDurationMinutes: 10 | 15 | 20 | 30;
+  slotCapacity: number;
+}
+
+export interface ConferenceSlotPreviewResponse {
+  eventDate: string;
+  dayOfWeek: string;
+  slots: GeneratedConferenceSlot[];
+  conflicts: TimetableConflict[];
+}
+
+export interface CreateConferenceEventRequest {
+  classId: string;
+  title: string;
+  description?: string;
+  eventType?: ParentConferenceEventType;
+  eventDate: string;
+  startTime: string;
+  endTime: string;
+  slotDurationMinutes: 10 | 15 | 20 | 30;
+  slotCapacity?: number;
+  location?: string;
+  meetingLink?: string;
+  changeDeadlineAt?: string | null;
+  remindBeforeMinutes?: number;
+}
+
+export interface UpdateConferenceEventRequest {
+  title?: string;
+  description?: string;
+  location?: string;
+  meetingLink?: string;
+  status?: ParentConferenceEventStatus;
+  changeDeadlineAt?: string | null;
+  remindBeforeMinutes?: number;
+}
+
+export interface TeacherConferenceSlotBooking {
+  bookingId: string;
+  slotId: string;
+  startTime: string;
+  endTime: string;
+  studentId: string;
+  studentName: string;
+  studentNameEn: string;
+  parentId: string;
+  parentName: string;
+  parentNameEn: string;
+  note: string;
+  bookedAt: string;
+}
+
+export interface TeacherConferenceSlot {
+  id: string;
+  eventId: string;
+  slotIndex: number;
+  startAt: string;
+  endAt: string;
+  startTime: string;
+  endTime: string;
+  capacity: number;
+  bookedCount: number;
+  remaining: number;
+  status: "open" | "cancelled";
+  cancelReason?: string;
+  bookings: TeacherConferenceSlotBooking[];
+}
+
+export interface UnbookedConferenceStudent {
+  studentId: string;
+  studentName: string;
+  studentNameEn: string;
+  parentIds: string[];
+  parentNames: string[];
+}
+
+export interface TeacherConferenceDetailResponse {
+  event: ParentConferenceEvent;
+  slots: TeacherConferenceSlot[];
+  bookedStudents: TeacherConferenceSlotBooking[];
+  unbookedStudents: UnbookedConferenceStudent[];
+}
+
+export interface ParentConferenceSlotView {
+  id: string;
+  eventId: string;
+  slotIndex: number;
+  startAt: string;
+  endAt: string;
+  startTime: string;
+  endTime: string;
+  capacity: number;
+  bookedCount: number;
+  remaining: number;
+  status: "open" | "cancelled";
+  availability: ParentConferenceSlotAvailability;
+  isBookedByMe: boolean;
+}
+
+export interface ParentConferenceMyBooking {
+  id: string;
+  eventId: string;
+  slotId: string;
+  studentId: string;
+  startAt: string;
+  endAt: string;
+  startTime: string;
+  endTime: string;
+  note: string;
+  status: string;
+  canModify: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ParentConferenceEventView {
+  event: ParentConferenceEvent;
+  slots: ParentConferenceSlotView[];
+  myBooking?: ParentConferenceMyBooking | null;
+}
+
+
 

@@ -41,8 +41,9 @@ type Dependencies struct {
 	AIMeteringStore       repository.AIMeteringStore        // Optional override for AI metering & quota store testing.
 	OnAIMeteringReady      func(*service.AIMeteringService)        // Optional hook to capture AIMeteringService for graceful shutdown.
 	OnGovernanceStoreReady func(*middleware.PostgresGovernanceStore) // Optional hook to capture PostgresGovernanceStore for background TTL cleanup & graceful shutdown.
-	OnAssignmentReady     func(*service.AssignmentService)  // Optional hook to capture AssignmentService for background auto-reminders & graceful shutdown.
-	OnRecycleBinReady         func(*service.RecycleBinService)         // Optional hook to capture RecycleBinService for 30-day TTL cleanup & graceful shutdown.
+	OnAssignmentReady         func(*service.AssignmentService)          // Optional hook to capture AssignmentService for background auto-reminders & graceful shutdown.
+	OnParentConferenceReady   func(*service.ParentConferenceService)    // Optional hook to capture ParentConferenceService for pre-meeting reminders & graceful shutdown.
+	OnRecycleBinReady         func(*service.RecycleBinService)          // Optional hook to capture RecycleBinService for 30-day TTL cleanup & graceful shutdown.
 	OnPaperScanReady          func(*service.PaperScanService)          // Optional hook to capture PaperScanService for stale batch recovery & graceful shutdown.
 	OnVoiceTranscriptionReady func(*service.VoiceTranscriptionService) // Optional hook to capture VoiceTranscriptionService for graceful shutdown.
 	OnStaffReady              func(*service.StaffService)              // Optional hook to capture StaffService for batch mail graceful shutdown.
@@ -172,6 +173,7 @@ func New(deps Dependencies) *gin.Engine {
 
 	// Phase 2B repositories
 	commRepo := repository.NewCommunicationRepository(deps.DB)
+	parentConferenceRepo := repository.NewParentConferenceRepository(deps.DB)
 	classCommentRepo := repository.NewClassCommentRepository(deps.DB)
 	textbookRepo := repository.NewTextbookRepository(deps.DB)
 	asgRepo := repository.NewAssignmentRepository(deps.DB)
@@ -220,6 +222,11 @@ func New(deps Dependencies) *gin.Engine {
 	commSvc := service.NewCommunicationService(commRepo, classRepo, authRepo)
 	commSvc.SetTimetableRepository(ttRepo)
 	commSvc.SetVoiceTranscriptionService(voiceTranscriptionSvc)
+	parentConferenceSvc := service.NewParentConferenceService(parentConferenceRepo, classRepo, ttRepo)
+	parentConferenceSvc.SetErrorRecorder(obsSvc)
+	if deps.OnParentConferenceReady != nil {
+		deps.OnParentConferenceReady(parentConferenceSvc)
+	}
 	classCommentSvc := service.NewClassCommentService(classCommentRepo)
 	classCommentSvc.SetAuditService(auditSvc)
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
@@ -373,6 +380,10 @@ func New(deps Dependencies) *gin.Engine {
 	if deps.BatchSendRateLimiter != nil {
 		commHandler.SetBatchSendRateLimiter(deps.BatchSendRateLimiter)
 	}
+	parentConferenceHandler := handler.NewParentConferenceHandler(parentConferenceSvc, deps.Authenticator, isProd)
+	if deps.BatchSendRateLimiter != nil {
+		parentConferenceHandler.SetRemindRateLimiter(deps.BatchSendRateLimiter)
+	}
 	textbookHandler := handler.NewTextbookHandler(textbookSvc, deps.Authenticator, isProd)
 	asgHandler := handler.NewAssignmentHandler(asgSvc, deps.Authenticator, isProd)
 	mistakeHandler := handler.NewMistakeHandler(mistakeSvc, deps.Authenticator, isProd)
@@ -466,6 +477,7 @@ func New(deps Dependencies) *gin.Engine {
 		ttHandler.RegisterRoutes(api)
 		behaviorHandler.RegisterRoutes(api)
 		commHandler.RegisterRoutes(api)
+		parentConferenceHandler.RegisterRoutes(api)
 		classCommentHandler.RegisterRoutes(api)
 		textbookHandler.RegisterRoutes(api)
 		asgHandler.RegisterRoutes(api)

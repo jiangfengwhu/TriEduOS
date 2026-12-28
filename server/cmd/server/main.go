@@ -99,6 +99,7 @@ func main() {
 	var obsService *service.ObservabilityService
 	var aiMeteringService *service.AIMeteringService
 	var assignmentService *service.AssignmentService
+	var parentConferenceService *service.ParentConferenceService
 	var recycleBinService *service.RecycleBinService
 	var paperScanService *service.PaperScanService
 	var voiceTranscriptionService *service.VoiceTranscriptionService
@@ -124,6 +125,9 @@ func main() {
 		},
 		OnAssignmentReady: func(asg *service.AssignmentService) {
 			assignmentService = asg
+		},
+		OnParentConferenceReady: func(pc *service.ParentConferenceService) {
+			parentConferenceService = pc
 		},
 		OnRecycleBinReady: func(rb *service.RecycleBinService) {
 			recycleBinService = rb
@@ -160,6 +164,12 @@ func main() {
 		assignmentService.StartAutoRemindLoop(ctx, cfg.AssignmentAutoRemindInterval)
 		logger.Info("assignment auto-reminder scheduler started",
 			slog.String("interval", cfg.AssignmentAutoRemindInterval.String()),
+		)
+	}
+	if parentConferenceService != nil {
+		parentConferenceService.StartReminderLoop(ctx, 2*time.Minute)
+		logger.Info("parent conference pre-meeting reminder scheduler started",
+			slog.String("interval", (2*time.Minute).String()),
 		)
 	}
 	if recycleBinService != nil {
@@ -219,6 +229,13 @@ func main() {
 			logger.Error("voice transcription service graceful shutdown failed", slog.String("error", err.Error()))
 		}
 		vtCancel()
+	}
+	if parentConferenceService != nil {
+		pcCtx, pcCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := parentConferenceService.Shutdown(pcCtx); err != nil {
+			logger.Error("parent conference service graceful shutdown failed", slog.String("error", err.Error()))
+		}
+		pcCancel()
 	}
 	if recycleBinService != nil {
 		rbCtx, rbCancel := context.WithTimeout(context.Background(), 3*time.Second)

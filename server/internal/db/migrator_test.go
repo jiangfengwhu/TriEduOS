@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	expectedMigrationCount = 83
-	latestMigrationFile    = "0083_term_report_cards.sql"
+	expectedMigrationCount = 84
+	latestMigrationFile    = "0084_parent_conference_booking.sql"
 )
 
 var forbiddenSQLitePatterns = []struct {

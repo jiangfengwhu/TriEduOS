@@ -134,4 +134,23 @@ export interface TranslationDictionary {
     offboardSuccessorRequiredWarning: string;
     offboardConfirmBtn: string;
   };
+  conference: {
+    tabTitle: string;
+    createBtn: string;
+    previewBtn: string;
+    publishBtn: string;
+    remindUnbookedBtn: string;
+    printRosterBtn: string;
+    bookedTab: string;
+    unbookedTab: string;
+    conflictWarning: string;
+    bookBtn: string;
+    rescheduleBtn: string;
+    cancelBookingBtn: string;
+    statusOpen: string;
+    statusClosed: string;
+    statusFull: string;
+    statusBookedByMe: string;
+    statusCancelled: string;
+  };
 }

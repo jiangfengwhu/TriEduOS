@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   BellRing,
+  CalendarClock,
   CheckCheck,
   Mail,
   Megaphone,
@@ -86,6 +87,7 @@ import {
   type TeacherViewAssistantContextInput,
 } from "./useTeacherViewAssistantContext";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
+import { TeacherConferencePanel } from "./TeacherConferencePanel";
 
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
@@ -196,7 +198,7 @@ export function TeacherMessagesView({
   });
 
   // Active sub-tab & unified inline compose card + Module Recycle Bin
-  const [activeSubTab, setActiveSubTab] = useState<"letters" | "announcements" | "class-qa">("letters");
+  const [activeSubTab, setActiveSubTab] = useState<"letters" | "announcements" | "class-qa" | "conferences">("letters");
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeMode, setComposeMode] = useState<"announcement" | "batch_dm">("announcement");
   const [recycleBinOpen, setRecycleBinOpen] = useState(false);
@@ -660,7 +662,7 @@ export function TeacherMessagesView({
     <div className="flex flex-col gap-6">
       <Tabs
         value={activeSubTab}
-        onValueChange={(v) => setActiveSubTab(v as "letters" | "announcements" | "class-qa")}
+        onValueChange={(v) => setActiveSubTab(v as "letters" | "announcements" | "class-qa" | "conferences")}
         className="w-full"
       >
         <TabsList layout="scroll" className="w-full max-w-full sm:w-fit">
@@ -675,6 +677,10 @@ export function TeacherMessagesView({
           <TabsTrigger value="class-qa" className="gap-1.5" data-testid="teacher-class-qa-tab">
             <MessageSquare className="size-4" />
             <span>班级答疑区</span>
+          </TabsTrigger>
+          <TabsTrigger value="conferences" className="gap-1.5" data-testid="teacher-conferences-tab">
+            <CalendarClock className="size-4" />
+            <span>家长会与答疑</span>
           </TabsTrigger>
         </TabsList>
 
@@ -1182,6 +1188,14 @@ export function TeacherMessagesView({
               请先选择或创建班级后再查看班级答疑讨论区。
             </Paper>
           )}
+        </TabsContent>
+
+        {/* 家长会与答疑预约管理 */}
+        <TabsContent value="conferences" className="mt-4">
+          <TeacherConferencePanel
+            classes={classes}
+            selectedClassId={activeClass?.id ?? selectedClassId}
+          />
         </TabsContent>
       </Tabs>
 
