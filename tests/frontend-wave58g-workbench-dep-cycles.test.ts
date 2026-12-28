@@ -316,7 +316,7 @@ vi.mock("@/components/ui/textarea", () => ({ Textarea: passthrough("textarea") }
 
 import { TeacherLessonPrepView } from "@/features/teacher/TeacherLessonPrepView";
 import { TeacherMessagesView } from "@/features/teacher/TeacherMessagesView";
-import { StudentTutorView } from "@/features/student/StudentTutorView";
+import { useStudentSocraticTutor } from "@/features/agent/useStudentSocraticTutor";
 
 type Listener = (event: Record<string, unknown>) => void;
 
@@ -1091,8 +1091,69 @@ describe("Wave 58G：解除三个工作台视图的 useCallback/useEffect 选中
     });
   });
 
-  describe("3. StudentTutorView：首屏仅请求 1 次列表，切换/新建/删除会话零重载，详情防竞态", () => {
-    it("在受控 activeSessionId 联动下挂载仅拉 1 次列表，切换、新建与删除会话均不重拉 listTutorSessions", async () => {
+  describe("3. useStudentSocraticTutor：首屏仅请求 1 次列表，切换/新建/删除会话零重载，详情防竞态", () => {
+    function SocraticHookHarness({ enabled = true }: { enabled?: boolean }) {
+      const socratic = useStudentSocraticTutor({ enabled, examLocked: false });
+      const [historyOpen, setHistoryOpen] = useState(false);
+      return createElement(
+        "div",
+        null,
+        createElement(
+          "button",
+          {
+            type: "button",
+            "data-testid": "tutor-history-btn",
+            onClick: () => setHistoryOpen((v) => !v),
+          },
+          "历史会话",
+        ),
+        createElement(
+          "button",
+          {
+            type: "button",
+            "data-testid": "tutor-new-session-btn",
+            onClick: () => void socratic.handleCreateSession(),
+          },
+          "新话题",
+        ),
+        historyOpen
+          ? createElement(
+              "div",
+              { "data-testid": "socratic-history-list" },
+              socratic.sessions.map((sess) =>
+                createElement(
+                  "div",
+                  { key: sess.id },
+                  createElement(
+                    "button",
+                    {
+                      type: "button",
+                      onClick: () => void socratic.handleSelectSession(sess),
+                    },
+                    sess.title,
+                  ),
+                  createElement(
+                    "button",
+                    {
+                      type: "button",
+                      "aria-label": `删除对话 ${sess.title}`,
+                      onClick: () => void socratic.handleDeleteSession(sess.id),
+                    },
+                    "删除",
+                  ),
+                ),
+              ),
+            )
+          : null,
+        createElement(
+          "div",
+          { "data-testid": "socratic-messages" },
+          socratic.messages.map((m) => createElement("p", { key: m.id }, m.content)),
+        ),
+      );
+    }
+
+    it("挂载仅拉 1 次列表，切换、新建与删除会话均不重拉 listTutorSessions", async () => {
       const sess1 = makeTutorSession({ id: "sess-1", title: "数学 · 二次函数最值" });
       const sess2 = makeTutorSession({ id: "sess-2", title: "物理 · 欧姆定律分压", subject: "物理" });
       const sess3 = makeTutorSession({ id: "sess-3", title: "数学启发自习" });
@@ -1118,18 +1179,8 @@ describe("Wave 58G：解除三个工作台视图的 useCallback/useEffect 选中
       });
       mockDeleteTutorSession.mockResolvedValue({ ok: true });
 
-      // 模拟 StudentWorkbench 对 activeSessionId / onActiveSessionChange 的受控回传
-      function ControlledTutorHarness() {
-        const [activeId, setActiveId] = useState<string | null>(null);
-        return createElement(StudentTutorView, {
-          variant: "page",
-          activeSessionId: activeId,
-          onActiveSessionChange: setActiveId,
-        });
-      }
-
       await act(async () => {
-        root?.render(createElement(ControlledTutorHarness));
+        root?.render(createElement(SocraticHookHarness));
         await flushMicrotasks();
       });
 
@@ -1139,7 +1190,7 @@ describe("Wave 58G：解除三个工作台视图的 useCallback/useEffect 选中
       expect(mockFetchTutorSessionDetail).toHaveBeenCalledWith("sess-1");
       expect(container.textContent).toContain("首条会话引导内容");
 
-      // 打开历史会话抽屉并切换到 sess-2
+      // 打开历史会话并切换到 sess-2
       const historyBtn = container.findByAttr("data-testid", "tutor-history-btn");
       expect(historyBtn).not.toBeNull();
       await act(async () => {
@@ -1173,10 +1224,7 @@ describe("Wave 58G：解除三个工作台视图的 useCallback/useEffect 选中
       expect(mockCreateTutorSession).toHaveBeenCalledTimes(1);
       expect(mockListTutorSessions).toHaveBeenCalledTimes(1);
 
-      // 打开历史抽屉删除当前会话 sess-3：listTutorSessions 仍严格为 1
-      await act(async () => {
-        getReactProps(container.findByAttr("data-testid", "tutor-history-btn")).onClick?.({});
-      });
+      // 删除当前会话 sess-3：listTutorSessions 仍严格为 1
       const deleteSess3Btn = container.findByAttr("aria-label", "删除对话 数学启发自习");
       expect(deleteSess3Btn).not.toBeNull();
 
@@ -1209,7 +1257,7 @@ describe("Wave 58G：解除三个工作台视图的 useCallback/useEffect 选中
       });
 
       await act(async () => {
-        root?.render(createElement(StudentTutorView, { variant: "page" }));
+        root?.render(createElement(SocraticHookHarness));
         await flushMicrotasks();
       });
 
@@ -1247,7 +1295,7 @@ describe("Wave 58G：解除三个工作台视图的 useCallback/useEffect 选中
     const ROOT = resolve(process.cwd());
     const readClient = (relPath: string) => readFileSync(resolve(ROOT, "src/client", relPath), "utf8");
 
-    it("三个视图的 loadData/loadSessions 依赖数组中不包含选中态", () => {
+    it("三个工作台模块的 loadData/loadSessions 依赖数组中不包含选中态", () => {
       const lessonPrepSrc = readClient("features/teacher/TeacherLessonPrepView.tsx");
       const lessonPrepLoadMatch = lessonPrepSrc.match(
         /const loadData = useCallback\(async \(\) => \{[\s\S]*?\}, \[([^\]]*)\]\);/,
@@ -1262,9 +1310,9 @@ describe("Wave 58G：解除三个工作台视图的 useCallback/useEffect 选中
       expect(messagesLoadMatch).not.toBeNull();
       expect(messagesLoadMatch?.[1]).not.toContain("activeContact");
 
-      const tutorSrc = readClient("features/student/StudentTutorView.tsx");
-      const tutorLoadMatch = tutorSrc.match(
-        /const loadSessions = useCallback\(async \(\) => \{[\s\S]*?\}, \[([^\]]*)\]\);/,
+      const tutorHookSrc = readClient("features/agent/useStudentSocraticTutor.ts");
+      const tutorLoadMatch = tutorHookSrc.match(
+        /const loadSessions = useCallback\(async \([^)]*\) => \{[\s\S]*?\}, \[([^\]]*)\]\);/,
       );
       expect(tutorLoadMatch).not.toBeNull();
       expect(tutorLoadMatch?.[1]).not.toContain("activeSession");

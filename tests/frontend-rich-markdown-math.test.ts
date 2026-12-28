@@ -203,11 +203,10 @@ describe("RichMarkdownMath 懒加载公式与 Markdown 富文本渲染组件", (
       expect(userHtml).toContain("$x^2 + 2x$ 怎么配方？");
     });
 
-    it("4 处核心 AI 展示组件均已接入懒加载 RichMarkdownMath 且未直接导入 core 或 katex", () => {
+    it("3 处核心 AI 展示组件均已接入懒加载 RichMarkdownMath 且未直接导入 core 或 katex", () => {
       for (const relPath of [
         "src/client/features/agent/AgentMessageBubble.tsx",
         "src/client/features/agent/GlobalPersonalAssistant.tsx",
-        "src/client/features/student/StudentTutorView.tsx",
         "src/client/features/student/TextbookInlineAnalysisCard.tsx",
       ]) {
         const src = readFileSync(resolve(ROOT, relPath), "utf-8");

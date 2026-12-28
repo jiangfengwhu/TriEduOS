@@ -19,7 +19,11 @@ import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import {
+  openGlobalAssistant,
+  useRegisterAssistantContext,
+} from "@/features/agent/GlobalAssistantContext";
+import { toast } from "@/components/ui/sonner";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { StudentOverviewView } from "@/features/student/StudentOverviewView";
@@ -60,17 +64,11 @@ const StudentTextbooksView = lazy(() =>
     default: m.StudentTextbooksView,
   })),
 );
-const StudentTutorView = lazy(() =>
-  import("@/features/student/StudentTutorView").then((m) => ({
-    default: m.StudentTutorView,
-  })),
-);
 
 const TAB_LABELS: Record<string, string> = {
   overview: "学习书桌",
   assignments: "活页作业",
   mistakes: "错题与学情",
-  tutor: "苏格拉底助教",
   textbooks: "教材阅读台",
   schedule: "课表与公告",
 };
@@ -218,8 +216,6 @@ export function StudentWorkbench({
   const [pendingMistakeMode, setPendingMistakeMode] = useState<
     "catalog" | "review" | "knowledge" | undefined
   >(undefined);
-  const [tutorLaunchCtx, setTutorLaunchCtx] = useState<TutorLaunchContext | null>(null);
-  const [activeTutorSessionId, setActiveTutorSessionId] = useState<string | null>(null);
   const [viewExamLocked, setViewExamLocked] = useState(false);
   const [examLockTickMs, setExamLockTickMs] = useState<number>(() => Date.now());
   const [joinClassOpen, setJoinClassOpen] = useState(false);
@@ -385,9 +381,26 @@ export function StudentWorkbench({
     return workspace?.announcements ?? [];
   }, [hub?.announcements, workspace?.announcements]);
 
-  const normalizedTab = activeTab === "knowledge-graph" ? "mistakes" : activeTab;
+  const normalizedTab =
+    activeTab === "knowledge-graph"
+      ? "mistakes"
+      : activeTab === "tutor" || activeTab === "ai-tutor"
+        ? "overview"
+        : activeTab;
   const activeTabLabel = TAB_LABELS[normalizedTab] ?? "学习书桌";
   const examLocked = hasActiveTimedQuiz || (normalizedTab === "assignments" && viewExamLocked);
+
+  // 兼容路由回退：历史状态传入 tutor / ai-tutor 自动落回学习书桌并原位展开右侧苏格拉底导学模式
+  useEffect(() => {
+    if (activeTab === "tutor" || activeTab === "ai-tutor") {
+      onSelectTab("overview");
+      if (examLocked) {
+        toast.warning("限时测验进行中，交卷前 AI 助教已锁定。");
+      } else {
+        openGlobalAssistant({ mode: "socratic" });
+      }
+    }
+  }, [activeTab, examLocked, onSelectTab]);
 
   const handleNavigateTab = useCallback(
     (tab: StudentTabId) => {
@@ -421,17 +434,23 @@ export function StudentWorkbench({
 
   const handleLaunchTutor = useCallback(
     (ctx?: TutorLaunchContext) => {
-      if (examLocked) return;
-      if (ctx) {
-        setTutorLaunchCtx({
-          ...ctx,
-          sourceTab: ctx.sourceTab ?? normalizedTab,
-          sourceLabel: ctx.sourceLabel ?? activeTabLabel,
-        });
+      if (examLocked) {
+        toast.warning("限时测验进行中，交卷前 AI 助教已锁定。");
+        return;
       }
-      onSelectTab("tutor");
+      const enrichedCtx: TutorLaunchContext = {
+        ...(ctx ?? {}),
+        sourceTab: ctx?.sourceTab ?? normalizedTab,
+        sourceLabel: ctx?.sourceLabel ?? activeTabLabel,
+      };
+      openGlobalAssistant({
+        mode: "socratic",
+        tutorContext: enrichedCtx,
+        prompt: ctx?.prompt,
+        autoSend: false,
+      });
     },
-    [activeTabLabel, examLocked, normalizedTab, onSelectTab],
+    [activeTabLabel, examLocked, normalizedTab],
   );
 
   const handleRefreshAll = useCallback(() => {
@@ -700,19 +719,9 @@ export function StudentWorkbench({
               onNavigateTab={handleNavigateTab}
               onRefreshHub={handleRefreshAll}
             />
-          ) : normalizedTab === "tutor" ? (
-            <StudentTutorView
-              variant="page"
-              activeTab={normalizedTab}
-              activeTabLabel={activeTabLabel}
-              examLocked={examLocked}
-              launchContext={tutorLaunchCtx}
-              onClearLaunchContext={() => setTutorLaunchCtx(null)}
-              activeSessionId={activeTutorSessionId}
-              onActiveSessionChange={setActiveTutorSessionId}
-            />
           ) : normalizedTab === "textbooks" ? (
             <StudentTextbooksView
+              isExamLocked={examLocked}
               onLaunchTutor={handleLaunchTutor}
               pendingEntityFocus={pendingEntityFocus}
               onClearEntityFocus={onClearEntityFocus}
@@ -735,6 +744,7 @@ export function StudentWorkbench({
               hub={hub}
               encouragements={encouragements}
               focusMode={focusMode}
+              isExamLocked={examLocked}
               onEnterFocusMode={() => handleSetFocusMode(true)}
               onNavigateTab={handleNavigateTab}
               onOpenAssignment={handleOpenAssignment}

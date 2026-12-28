@@ -185,10 +185,6 @@ describe("Wave 71A：简体中文默认语言、K12 术语治理与暗黑模式�
       });
       expect(stampRes.svg).toContain(">活页纸墨</text>");
 
-      const tutorSrc = readClient("features/student/StudentTutorView.tsx");
-      expect(tutorSrc).toContain('text="答疑"');
-      expect(tutorSrc).not.toContain('text="Q&A"');
-
       const parentOverviewSrc = readClient("features/parent/ParentOverviewView.tsx");
       expect(parentOverviewSrc).toContain('text="温暖"');
       expect(parentOverviewSrc).not.toContain('text="WARM"');

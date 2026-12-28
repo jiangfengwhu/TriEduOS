@@ -239,24 +239,25 @@ describe("多模态拍照传题与语音交互能力（StudentTutorView & Global
     });
   });
 
-  describe("4. StudentTutorView 与 GlobalPersonalAssistant 多模态与朗读接入校验", () => {
-    it("StudentTutorView 完整接入图片附件上传/拍照/拖拽/粘贴、语音提问、朗读按钮与考试锁禁用", () => {
-      const src = readClient("features/student/StudentTutorView.tsx");
-      expect(src).toContain("prepareChatImageAttachment");
-      expect(src).toContain("extractImageFilesFromDataTransfer");
-      expect(src).toContain("buildMultimodalRequestFields");
-      expect(src).toContain('getDefaultImagePrompt("tutor", "zh-CN")');
-      expect(src).toContain('capture="environment"');
-      expect(src).toContain("allowEmpty={attachments.length > 0}");
-      expect(src).toContain("PromptInputAttachments");
-      expect(src).toContain("useSpeechRecognition");
-      expect(src).toContain("<ReadAloudButton");
-      expect(src).toContain("requestStopReadAloud()");
-      expect(src).toContain('data-testid="tutor-upload-image-btn"');
-      expect(src).toContain('data-testid="tutor-camera-image-btn"');
-      expect(src).toContain('data-testid="tutor-voice-input-btn"');
-      expect(src).toContain('data-testid="tutor-image-lightbox"');
-      expect(src).toContain("effectiveExamLocked");
+  describe("4. GlobalPersonalAssistant（含苏格拉底导学模式）多模态与朗读接入校验", () => {
+    it("苏格拉底导学模式（GlobalPersonalAssistant + useStudentSocraticTutor）完整接入图片附件、语音提问、朗读按钮与考试锁禁用", () => {
+      const gpaSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
+      const hookSrc = readClient("features/agent/useStudentSocraticTutor.ts");
+      expect(gpaSrc).toContain("prepareChatImageAttachment");
+      expect(gpaSrc).toContain("extractImageFilesFromDataTransfer");
+      expect(hookSrc).toContain("buildMultimodalRequestFields");
+      expect(hookSrc).toContain('getDefaultImagePrompt("tutor", "zh-CN")');
+      expect(gpaSrc).toContain('capture="environment"');
+      expect(gpaSrc).toContain("allowEmpty={attachments.length > 0}");
+      expect(gpaSrc).toContain("PromptInputAttachments");
+      expect(gpaSrc).toContain("useSpeechRecognition");
+      expect(gpaSrc).toContain("<ReadAloudButton");
+      expect(gpaSrc).toContain("requestStopReadAloud()");
+      expect(gpaSrc).toContain('data-testid="assistant-upload-image-btn"');
+      expect(gpaSrc).toContain('data-testid="assistant-camera-image-btn"');
+      expect(gpaSrc).toContain('data-testid="assistant-voice-input-btn"');
+      expect(gpaSrc).toContain('data-testid="assistant-image-lightbox"');
+      expect(hookSrc).toContain("effectiveExamLocked");
     });
 
     it("GlobalPersonalAssistant 完整接入图片透传、历史附件展示、语音输入、朗读按钮与视觉报错防降级", () => {

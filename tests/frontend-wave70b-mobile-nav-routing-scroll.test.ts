@@ -65,7 +65,6 @@ describe("Wave 70B：统一路由白名单、旧链别名兼容与移动端侧�
         "overview",
         "assignments",
         "mistakes",
-        "tutor",
         "textbooks",
         "schedule",
       ]) {
@@ -131,12 +130,13 @@ describe("Wave 70B：统一路由白名单、旧链别名兼容与移动端侧�
 
       // Student legacy aliases
       expect(normalizeTabForRole("student", "homework")).toBe("assignments");
-      expect(normalizeTabForRole("student", "ai-tutor")).toBe("tutor");
+      expect(normalizeTabForRole("student", "tutor")).toBe("overview");
+      expect(normalizeTabForRole("student", "ai-tutor")).toBe("overview");
       expect(normalizeTabForRole("student", "timetable")).toBe("schedule");
       expect(normalizeTabForRole("student", "knowledge-graph")).toBe("mistakes");
       expect(normalizeTabForRole("student", "progress")).toBe("mistakes");
       expect(resolveNotificationNavigation("student", "homework").tab).toBe("assignments");
-      expect(resolveNotificationNavigation("student", "ai-tutor").tab).toBe("tutor");
+      expect(resolveNotificationNavigation("student", "ai-tutor").tab).toBe("overview");
 
       // Parent legacy aliases
       expect(normalizeTabForRole("parent", "weekly-reports")).toBe("weekly-report");

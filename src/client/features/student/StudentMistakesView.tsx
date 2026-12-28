@@ -1666,6 +1666,7 @@ export function StudentMistakesView({
                 type="button"
                 size="sm"
                 variant="outline"
+                disabled={isExamLocked}
                 data-testid="mistakes-launch-tutor-btn"
                 onClick={() => {
                   const target = dueQueue[0] ?? mistakes[0];
@@ -2766,8 +2767,9 @@ export function StudentMistakesView({
                             <button
                               type="button"
                               role="menuitem"
+                              disabled={isExamLocked}
                               data-testid={`mistake-ask-tutor-btn-${item.id}`}
-                              className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink hover:bg-paper-shade"
+                              className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink hover:bg-paper-shade disabled:opacity-50"
                               onClick={() => {
                                 setOpenCardMenuId(null);
                                 onLaunchTutor({
@@ -2879,6 +2881,7 @@ export function StudentMistakesView({
                             type="button"
                             size="sm"
                             variant="ghost"
+                            disabled={isExamLocked}
                             data-testid="review-front-ask-tutor"
                             onClick={(e) => {
                               e.stopPropagation();
@@ -2943,6 +2946,7 @@ export function StudentMistakesView({
                             type="button"
                             size="sm"
                             variant="ghost"
+                            disabled={isExamLocked}
                             data-testid="review-back-ask-tutor"
                             onClick={(e) => {
                               e.stopPropagation();
@@ -3075,6 +3079,7 @@ export function StudentMistakesView({
             <Suspense fallback={<StudentSectionSkeleton rows={3} />}>
               <StudentKnowledgeGraphView
                 embedded
+                isExamLocked={isExamLocked}
                 onNavigateMistakes={() => setMode("catalog")}
                 onLaunchTutor={onLaunchTutor}
               />

@@ -119,6 +119,7 @@ import {
 
 export interface StudentTextbooksViewProps {
   userRole?: UserRole;
+  isExamLocked?: boolean;
   onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
   pendingEntityFocus?: PendingEntityFocus | null;
   onClearEntityFocus?: () => void;
@@ -263,6 +264,7 @@ function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
 }
 
 export function StudentTextbooksView({
+  isExamLocked = false,
   onLaunchTutor,
   pendingEntityFocus,
   onClearEntityFocus,
@@ -1216,6 +1218,7 @@ export function StudentTextbooksView({
                 type="button"
                 size="sm"
                 variant="outline"
+                disabled={isExamLocked}
                 data-testid="textbook-launch-tutor-btn"
                 onClick={() =>
                   onLaunchTutor({
@@ -1285,6 +1288,7 @@ export function StudentTextbooksView({
                           type="button"
                           size="sm"
                           variant="ghost"
+                          disabled={isExamLocked}
                           className="h-7 px-2 text-xs"
                           data-testid="selection-ask-tutor-btn"
                           onClick={() => {
@@ -1521,31 +1525,6 @@ export function StudentTextbooksView({
                           data-testid="selected-excerpt-preview"
                         >
                           <p>摘录：「{selectedExcerpt.slice(0, 70)}」</p>
-                          {onLaunchTutor ? (
-                            <div className="flex justify-end">
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 px-2 text-xs"
-                                data-testid="textbook-excerpt-launch-tutor-btn"
-                                onClick={() =>
-                                  onLaunchTutor({
-                                    subject: activeBook.subjectZh || undefined,
-                                    knowledgePoint: activeChapter?.titleZh || activeBook.titleZh,
-                                    sourceTab: "textbooks",
-                                    sourceLabel: `${activeBook.titleZh} · 第 ${currentPage} 页`,
-                                    excerpt: selectedExcerpt,
-                                    pageContext: pageTextForCompanion,
-                                    prompt: `请结合我划选的这段教材内容，用启发式提问帮我理解其中的关键概念。`,
-                                  })
-                                }
-                              >
-                                <Sparkles className="size-3.5 text-marker" />
-                                <span>携选段唤起助教</span>
-                              </Button>
-                            </div>
-                          ) : null}
                         </div>
                       ) : null}
 

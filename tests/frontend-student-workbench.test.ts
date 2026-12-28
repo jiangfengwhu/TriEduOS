@@ -123,13 +123,6 @@ vi.mock("@/features/student/StudentMistakesView", () => ({
     });
   },
 }));
-vi.mock("@/features/student/StudentTutorView", () => ({
-  StudentTutorView: ({ examLocked }: { examLocked?: boolean }) =>
-    createElement("div", {
-      "data-testid": "mock-tutor-view",
-      "data-exam-locked": String(Boolean(examLocked)),
-    }),
-}));
 vi.mock("@/features/student/StudentTextbooksView", () => ({
   StudentTextbooksView: () => createElement("div", { "data-testid": "mock-textbooks-view" }),
 }));
@@ -436,12 +429,12 @@ function ExamLockObserver({ registerFalseViewPatch = false }: { registerFalseVie
   });
 }
 
-describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 AI 架构", () => {
-  it("App.tsx 与 StudentWorkbench.tsx 对齐 6 个学生端顶层导航入口（保留专项苏格拉底助教空间）与语义标识", () => {
+describe("学生端工作台（StudentWorkbench）5 大核心场景与统一右侧全局助手架构", () => {
+  it("App.tsx 与 StudentWorkbench.tsx 对齐 5 个学生端顶层导航入口（裁撤独立 tutor）与语义标识", () => {
     const appSrc = readClient("App.tsx");
     const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
 
-    const expectedTabs = ["overview", "assignments", "mistakes", "tutor", "textbooks", "schedule"];
+    const expectedTabs = ["overview", "assignments", "mistakes", "textbooks", "schedule"];
     for (const tab of expectedTabs) {
       expect(appSrc, `App.tsx 学生导航缺少入口: ${tab}`).toContain(`id: "${tab}"`);
     }
@@ -450,7 +443,7 @@ describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 
     expect(wbSrc).toContain("StudentOverviewView");
     expect(wbSrc).toContain("StudentAssignmentsView");
     expect(wbSrc).toContain("StudentMistakesView");
-    expect(wbSrc).toContain("StudentTutorView");
+    expect(wbSrc).not.toContain("StudentTutorView");
     expect(wbSrc).not.toContain("StudentTutorDrawer");
     expect(wbSrc).toContain("StudentTextbooksView");
     expect(wbSrc).toContain("StudentScheduleNoticesView");
@@ -462,7 +455,6 @@ describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 
       ["features/student/StudentAssignmentsView.tsx", 'data-student-view="assignments"'],
       ["features/student/StudentMistakesView.tsx", 'data-student-view="mistakes"'],
       ["features/student/StudentKnowledgeGraphView.tsx", 'data-student-view="knowledge-graph"'],
-      ["features/student/StudentTutorView.tsx", 'data-student-view="tutor"'],
       ["features/student/StudentTextbooksView.tsx", 'data-student-view="textbooks"'],
       ["features/student/StudentScheduleNoticesView.tsx", 'data-student-view="schedule"'],
     ];
@@ -477,7 +469,7 @@ describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 
     expect(textbooksSrc).toContain('data-student-view="textbook-reader"');
   });
 
-  it("学生端学习视图零残留 InlineContextualAgentBar，保留 StudentTutorView 专项空间并接入全局个人助手上下文与考试锁定", () => {
+  it("学生端学习视图零残留 InlineContextualAgentBar，统一接入全局个人助手苏格拉底模式上下文与考试锁定", () => {
     const studentViews = [
       "features/student/StudentOverviewView.tsx",
       "features/student/StudentAssignmentsView.tsx",
@@ -495,7 +487,8 @@ describe("学生端工作台（StudentWorkbench）6 大核心场景与两分法 
     const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
     expect(wbSrc).toContain("useRegisterAssistantContext");
     expect(wbSrc).toContain("handleStudentAgentCardAction");
-    expect(wbSrc).toContain("<StudentTutorView");
+    expect(wbSrc).toContain('mode: "socratic"');
+    expect(wbSrc).not.toContain("<StudentTutorView");
     expect(wbSrc).not.toContain("StudentTutorDrawer");
 
     const assignmentsSrc = readClient("features/student/StudentAssignmentsView.tsx");
@@ -669,13 +662,13 @@ describe("Wave 73B：工作台级跨页签考试锁、上下文防覆盖与教�
     examBtn?.click();
     expect(mockStreamAIStructuredDraft).not.toHaveBeenCalled();
 
-    // 3. 切换至错题页与导学页：锁态持续透传
+    // 3. 切换至错题页与旧 tutor 路由回退：锁态持续透传且不渲染独立 tutor 视图
     await renderWorkbench("mistakes", true);
     expect(container.findByTestId("mock-mistakes-view")?.getAttribute("data-exam-locked")).toBe("true");
     expect(container.findByTestId("exam-lock-observer")?.getAttribute("data-locked")).toBe("true");
 
     await renderWorkbench("tutor", true);
-    expect(container.findByTestId("mock-tutor-view")?.getAttribute("data-exam-locked")).toBe("true");
+    expect(container.findByTestId("mock-overview-view")).not.toBeNull();
     expect(container.findByTestId("exam-lock-observer")?.getAttribute("data-locked")).toBe("true");
 
     // 4. 倒计时自然归零（推进 6 秒）：工作台自动解除锁定，教材原位解析按钮恢复可用

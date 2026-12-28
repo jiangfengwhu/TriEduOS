@@ -277,18 +277,18 @@ describe("Wave 54A：前后端流式生命周期加固与 HITL 审批卡片原�
     });
   });
 
-  describe("3. StudentTextbooksView 统一伴学入口与 StudentTutorView 卸载中止清理契约", () => {
-    it("StudentTextbooksView 移除独立 InlineReadingCompanionOverlay 并改由统一 onLaunchTutor 唤起苏格拉底助教", () => {
+  describe("3. StudentTextbooksView 统一伴学入口与 useStudentSocraticTutor 卸载中止清理契约", () => {
+    it("StudentTextbooksView 移除独立 InlineReadingCompanionOverlay 及冗余批注表单导学按钮，改由统一 onLaunchTutor 唤起苏格拉底助教", () => {
       const src = readClient("features/student/StudentTextbooksView.tsx");
       expect(src).not.toContain("InlineReadingCompanionOverlay");
       expect(src).not.toContain("streamContextualAIChat");
       expect(src).toContain('data-testid="textbook-launch-tutor-btn"');
-      expect(src).toContain('data-testid="textbook-excerpt-launch-tutor-btn"');
+      expect(src).not.toContain('data-testid="textbook-excerpt-launch-tutor-btn"');
       expect(src).toContain("onLaunchTutor");
     });
 
-    it("StudentTutorView 在组件卸载时中止 abortRef", () => {
-      const src = readClient("features/student/StudentTutorView.tsx");
+    it("useStudentSocraticTutor 在组件卸载时中止 abortRef", () => {
+      const src = readClient("features/agent/useStudentSocraticTutor.ts");
       expect(src).toMatch(/useEffect\(\(\)\s*=>\s*\{\s*return\s*\(\)\s*=>\s*\{\s*abortRef\.current\?\.abort\(\);/s);
     });
   });

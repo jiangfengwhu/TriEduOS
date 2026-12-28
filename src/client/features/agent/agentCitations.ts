@@ -67,7 +67,6 @@ const VALID_TABS_BY_ROLE: Record<WorkspaceRole, ReadonlySet<string>> = {
     "assignments",
     "mistakes",
     "knowledge-graph",
-    "tutor",
     "textbooks",
     "schedule",
   ]),
@@ -109,8 +108,9 @@ export function resolveRoleSafeTargetTab(
       if (candidate === "grading") return "assignments";
       if (candidate === "admin") return "messages";
     }
-    if (role === "student" && candidate === "timetable") {
-      return "schedule";
+    if (role === "student") {
+      if (candidate === "timetable") return "schedule";
+      if (candidate === "tutor" || candidate === "ai-tutor") return "overview";
     }
     if (role === "parent") {
       const canonical = normalizeTabAliasForRole("parent", candidate);
@@ -135,7 +135,7 @@ export function resolveRoleSafeTargetTab(
     if (et === "mistake") return "mistakes";
     if (et === "knowledge_node") return "knowledge-graph";
     if (et === "announcement" || et === "timetable") return "schedule";
-    if (et === "tutor" || et === "socratic") return "tutor";
+    if (et === "tutor" || et === "socratic") return "overview";
     return undefined;
   }
 
