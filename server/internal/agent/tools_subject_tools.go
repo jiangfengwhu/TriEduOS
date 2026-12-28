@@ -83,14 +83,18 @@ func SubjectToolTools() []*ToolDefinition {
 					return ToolHandlerResult{}, NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 				}
 
-				// 学生端苏格拉底防泄题护栏：对标题、引导说明、提问及初始状态中的文本标签进行严格防泄题清洗。
+				// 学生端苏格拉底防泄题护栏：对标题、引导说明、提问及初始状态中的文本/表达式/元素字段进行严格防泄题清洗并落库审计。
 				guardTriggered := false
 				if execCtx != nil && execCtx.User != nil && execCtx.User.Role == "student" {
 					var refAnswers []string
 					if execCtx.Services != nil && execCtx.Services.Pool != nil && execCtx.AgentContext != nil {
 						refAnswers = service.LoadAgentContextReferenceAnswers(ctx, execCtx.Services.Pool, execCtx.User.ID, execCtx.AgentContext)
 					}
-					sanitized, guardTriggered = service.GuardSubjectToolPayloadForStudent(ctx, sanitized, execCtx.User.ID, execCtx.User.SchoolID, execCtx.Locale, refAnswers, nil)
+					var onEvent service.GuardrailEventSink
+					if execCtx.Services != nil && execCtx.Services.AISvc != nil {
+						onEvent = execCtx.Services.AISvc.RecordGuardrailEvent
+					}
+					sanitized, guardTriggered = service.GuardSubjectToolPayloadForStudent(ctx, sanitized, execCtx.User.ID, execCtx.User.SchoolID, execCtx.Locale, refAnswers, onEvent)
 				}
 
 				userRole := "teacher"

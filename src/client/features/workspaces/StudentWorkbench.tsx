@@ -22,6 +22,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import { StudentOverviewView } from "@/features/student/StudentOverviewView";
 import {
+  collectActiveTimedQuizzes,
+  deriveClockOffsetFromAssignments,
+} from "@/lib/timed-quiz-guard";
+import {
   handleStudentAgentCardAction,
   JoinClassDialog,
   shouldRefreshOnStudentActionUpdate,
@@ -202,7 +206,8 @@ export function StudentWorkbench({
   >(undefined);
   const [tutorLaunchCtx, setTutorLaunchCtx] = useState<TutorLaunchContext | null>(null);
   const [activeTutorSessionId, setActiveTutorSessionId] = useState<string | null>(null);
-  const [examLocked, setExamLocked] = useState(false);
+  const [viewExamLocked, setViewExamLocked] = useState(false);
+  const [examLockTickMs, setExamLockTickMs] = useState<number>(() => Date.now());
   const [joinClassOpen, setJoinClassOpen] = useState(false);
 
   // 兼容路由回退：历史状态传入 knowledge-graph 自动落入 mistakes 的「知识掌握」子页签
@@ -212,13 +217,6 @@ export function StudentWorkbench({
       onSelectTab("mistakes");
     }
   }, [activeTab, onSelectTab]);
-
-  // 离开作业页时释放局部测验锁状态
-  useEffect(() => {
-    if (activeTab !== "assignments" && examLocked) {
-      setExamLocked(false);
-    }
-  }, [activeTab, examLocked]);
 
   const loadStudentData = useCallback(async () => {
     const [hubRes, encRes, notifRes] = await Promise.allSettled([
@@ -262,6 +260,40 @@ export function StudentWorkbench({
     return fallbackAssignmentsFromWorkspace(workspace);
   }, [hub?.assignments, workspace]);
 
+  // 工作台级活跃限时测验锁真源：在拉取到最新作业列表时校准服务端时钟偏移，
+  // 并在倒计时进行期间每秒重算，确保跨页签保持锁定、交卷或倒计时归零后自动解锁。
+  const { clockOffsetMs, assignmentsSyncedAtMs } = useMemo(() => {
+    const syncedAt = Date.now();
+    return {
+      clockOffsetMs: deriveClockOffsetFromAssignments(effectiveAssignments, syncedAt) ?? 0,
+      assignmentsSyncedAtMs: syncedAt,
+    };
+  }, [effectiveAssignments]);
+
+  const effectiveExamNowMs = Math.max(examLockTickMs, assignmentsSyncedAtMs);
+
+  const hasActiveTimedQuiz = useMemo(
+    () =>
+      collectActiveTimedQuizzes({
+        assignments: effectiveAssignments,
+        startedAtMap: {},
+        deadlineAtMap: {},
+        clockOffsetMs,
+        localNowMs: effectiveExamNowMs,
+      }).some((entry) => entry.remainingSec > 0),
+    [clockOffsetMs, effectiveAssignments, effectiveExamNowMs],
+  );
+
+  useEffect(() => {
+    if (!hasActiveTimedQuiz) return;
+    const timer = window.setInterval(() => {
+      setExamLockTickMs(Date.now());
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [hasActiveTimedQuiz]);
+
   const effectiveAnnouncements = useMemo(() => {
     if (hub?.announcements && hub.announcements.length > 0) return hub.announcements;
     return workspace?.announcements ?? [];
@@ -269,6 +301,7 @@ export function StudentWorkbench({
 
   const normalizedTab = activeTab === "knowledge-graph" ? "mistakes" : activeTab;
   const activeTabLabel = TAB_LABELS[normalizedTab] ?? "学习书桌";
+  const examLocked = hasActiveTimedQuiz || (normalizedTab === "assignments" && viewExamLocked);
 
   const handleNavigateTab = useCallback(
     (tab: StudentTabId) => {
@@ -403,6 +436,7 @@ export function StudentWorkbench({
         sublabel: a.className,
       })),
       contextSummary: `${currentClassName ?? "我的班级"} · 当前共 ${effectiveAssignments.length} 份作业`,
+      isExamLocked: examLocked,
       onCardAction: (
         card: Parameters<typeof handleStudentAgentCardAction>[0],
         action: Parameters<typeof handleStudentAgentCardAction>[1],
@@ -419,6 +453,7 @@ export function StudentWorkbench({
       currentStudentName,
       currentUserId,
       effectiveAssignments,
+      examLocked,
       handleNavigateTab,
       handleOpenAssignment,
       handleRefreshAll,
@@ -528,13 +563,14 @@ export function StudentWorkbench({
               onNavigateTab={handleNavigateTab}
               onNavigateMistakes={() => onSelectTab("mistakes")}
               onLaunchTutor={handleLaunchTutor}
-              onExamLockChange={setExamLocked}
+              onExamLockChange={setViewExamLocked}
             />
           ) : normalizedTab === "mistakes" ? (
             <StudentMistakesView
               userId={currentUserId}
               studentId={currentUserId}
               studentName={currentStudentName}
+              isExamLocked={examLocked}
               initialMode={pendingMistakeMode}
               onClearInitialMode={() => setPendingMistakeMode(undefined)}
               onLaunchTutor={handleLaunchTutor}

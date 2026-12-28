@@ -683,6 +683,37 @@ describe("StudentAssignmentsView 限时测验倒计时叶子隔离与防重入�
     expect(mockSubmitStudentAssignment).toHaveBeenCalledTimes(1);
   });
 
+  it("卸载 StudentAssignmentsView（切离作业页签）时不再无条件回调 onExamLockChange(false)", async () => {
+    const nowMs = Date.UTC(2026, 11, 27, 10, 0, 0);
+    vi.setSystemTime(nowMs);
+    const assignment = createTimedQuizFixture({
+      startedAt: new Date(nowMs - 60_000).toISOString(),
+      serverNow: new Date(nowMs).toISOString(),
+      timeLimitMinutes: 10,
+    });
+    const onExamLockChange = vi.fn();
+
+    await act(async () => {
+      root?.render(
+        createElement(StudentAssignmentsView, {
+          assignments: [assignment],
+          initialAssignmentId: assignment.id,
+          onExamLockChange,
+        }),
+      );
+    });
+
+    expect(onExamLockChange).toHaveBeenCalledWith(true);
+    onExamLockChange.mockClear();
+
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+
+    expect(onExamLockChange).not.toHaveBeenCalledWith(false);
+  });
+
   it("架构守卫：StudentAssignmentsView 顶层不含每秒倒计时状态与定时器，保留核心语义标记", () => {
     const src = readFileSync(
       resolve(process.cwd(), "src/client/features/student/StudentAssignmentsView.tsx"),

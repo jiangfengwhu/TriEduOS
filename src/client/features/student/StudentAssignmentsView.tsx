@@ -724,9 +724,6 @@ export function StudentAssignmentsView({
 
   useEffect(() => {
     onExamLockChange?.(isExamLocked);
-    return () => {
-      onExamLockChange?.(false);
-    };
   }, [isExamLocked, onExamLockChange]);
 
   // Latest submission snapshot for stable onExpire auto-submit callback
