@@ -29,7 +29,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { toast } from "@/components/ui/sonner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { classifyLessonAIError } from "@/lib/lesson-plan-ai";
+import { classifyAIError } from "@/lib/ai-error-presenter";
+import { useGlobalAssistantState } from "./GlobalAssistantContext";
 
 export interface InlineTextAssistPreset {
   id: string;
@@ -231,6 +232,7 @@ export interface InlineTextAssistTriggerProps {
   scenario: InlineTextAssistScenario;
   value: string;
   onChange: (nextValue: string) => void;
+  userId?: string | null;
   contextHint?: string;
   presets?: readonly InlineTextAssistPreset[];
   disabled?: boolean;
@@ -243,13 +245,15 @@ export interface InlineTextAssistTriggerProps {
  * 通用输入框原位「AI 起草 / 润色」轻量触发器：
  * - 无多轮聊天气泡、无居中弹窗，流式生成的纯文本直接写入目标输入框；
  * - 提供紧凑操作条「采纳 / 重写 / 撤销」，撤销即恢复触发前原文；
- * - 自动遵守只读沙盒与考试防作弊锁禁用门禁。
+ * - 用户在原位写入后若手动编辑偏离 AI 快照，自动收起撤销栏以防误覆写；
+ * - 自动遵守只读沙盒、按账号 userId 隔离密钥与考试防作弊锁禁用门禁。
  */
 export function InlineTextAssistTrigger({
-  role: _role,
+  role,
   scenario,
   value,
   onChange,
+  userId,
   contextHint,
   presets,
   disabled = false,
@@ -258,6 +262,8 @@ export function InlineTextAssistTrigger({
   className = "",
 }: InlineTextAssistTriggerProps) {
   const isSandbox = useIsSandbox();
+  const { context: assistantContext } = useGlobalAssistantState();
+  const effectiveUserId = userId ?? assistantContext.userId ?? null;
   const effectivePresets = useMemo(
     () => (presets && presets.length > 0 ? presets : INLINE_TEXT_ASSIST_PRESETS[scenario]),
     [presets, scenario],
@@ -267,6 +273,7 @@ export function InlineTextAssistTrigger({
   const [hasPendingReview, setHasPendingReview] = useState(false);
   const [lastPreset, setLastPreset] = useState<InlineTextAssistPreset | null>(null);
   const previousValueRef = useRef<string>("");
+  const lastGeneratedValueRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -275,6 +282,20 @@ export function InlineTextAssistTrigger({
       abortRef.current = null;
     };
   }, []);
+
+  // 当用户在 AI 写入后手动编辑输入框内容导致偏离 AI 快照时，自动关闭撤销栏，避免误撤销覆写手改内容
+  useEffect(() => {
+    if (
+      hasPendingReview &&
+      !streaming &&
+      lastGeneratedValueRef.current !== null &&
+      value !== lastGeneratedValueRef.current
+    ) {
+      lastGeneratedValueRef.current = null;
+      setHasPendingReview(false);
+      setLastPreset(null);
+    }
+  }, [hasPendingReview, streaming, value]);
 
   const blockedReason = useMemo(() => {
     if (examLocked) return "考试防作弊锁定期间已禁用 AI 起草与润色";
@@ -305,12 +326,13 @@ export function InlineTextAssistTrigger({
       setLastPreset(preset);
       setStreaming(true);
       setHasPendingReview(false);
+      lastGeneratedValueRef.current = null;
 
       const action = resolveInlineAssistAction(preset.id);
       const effectiveText =
         sourceText.trim() || contextHint?.trim() || `${preset.label}（${preset.description}）`;
       const effectiveHint = [contextHint?.trim(), preset.label].filter(Boolean).join(" · ");
-      const aiCfg = getActiveProviderRequestConfig(loadClientAISettings());
+      const aiCfg = getActiveProviderRequestConfig(loadClientAISettings(effectiveUserId));
       let streamedText = "";
 
       try {
@@ -337,26 +359,37 @@ export function InlineTextAssistTrigger({
         );
         const finalText = (streamedText || res.reply || "").trim();
         if (finalText) {
+          lastGeneratedValueRef.current = finalText;
           onChange(finalText);
           setHasPendingReview(true);
         } else {
+          lastGeneratedValueRef.current = null;
           onChange(previousValueRef.current);
           toast.error("AI 未返回可用文本，已保留原文");
         }
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") {
           if (streamedText.trim()) {
+            lastGeneratedValueRef.current = streamedText;
             setHasPendingReview(true);
           } else {
+            lastGeneratedValueRef.current = null;
             onChange(previousValueRef.current);
           }
           return;
         }
+        lastGeneratedValueRef.current = null;
         onChange(previousValueRef.current);
-        const presented = classifyLessonAIError(err, "zh-CN");
-        toast.error(presented.message);
+        const presented = classifyAIError(err, { role, scenario, locale: "zh-CN" });
         if (presented.offerPersonalKey) {
-          openAISettingsModal("personal");
+          toast.error(presented.message, {
+            action: {
+              label: presented.actionLabel ?? "配置个人 AI Key",
+              onClick: () => openAISettingsModal("personal"),
+            },
+          });
+        } else {
+          toast.error(presented.message);
         }
       } finally {
         if (abortRef.current === controller) {
@@ -365,7 +398,7 @@ export function InlineTextAssistTrigger({
         setStreaming(false);
       }
     },
-    [blockedReason, contextHint, onChange, scenario, value],
+    [blockedReason, contextHint, effectiveUserId, onChange, role, scenario, value],
   );
 
   const handleStop = () => {
@@ -373,6 +406,7 @@ export function InlineTextAssistTrigger({
   };
 
   const handleAccept = () => {
+    lastGeneratedValueRef.current = null;
     setHasPendingReview(false);
     setLastPreset(null);
     toast.success("已采纳 AI 生成内容");
@@ -386,6 +420,7 @@ export function InlineTextAssistTrigger({
 
   const handleUndo = () => {
     abortRef.current?.abort();
+    lastGeneratedValueRef.current = null;
     onChange(previousValueRef.current);
     setHasPendingReview(false);
     setLastPreset(null);
