@@ -32,7 +32,9 @@ func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 	// Lesson Plans
 	api.GET("/teacher/lesson-plans", teacherOrAdmin, h.listLessonPlans)
+	api.GET("/teacher/lesson-plans/pacing", teacherOrAdmin, h.getLessonPlanPacing)
 	api.POST("/teacher/lesson-plans", teacherOrAdmin, h.createLessonPlan)
+	api.POST("/teacher/lesson-plans/:id/clone", teacherOrAdmin, h.cloneLessonPlan)
 	api.PUT("/teacher/lesson-plans/:id", teacherOrAdmin, h.updateLessonPlan)
 	api.DELETE("/teacher/lesson-plans/:id", teacherOrAdmin, h.deleteLessonPlan)
 
@@ -89,8 +91,24 @@ func (h *AssignmentHandler) getWorkspace(c *gin.Context) {
 
 func (h *AssignmentHandler) listLessonPlans(c *gin.Context) {
 	user := h.currentUser(c)
-	items, err := h.svc.ListLessonPlans(c.Request.Context(), user, c.Query("classId"))
+	items, err := h.svc.ListLessonPlans(c.Request.Context(), user, c.Query("classId"), c.Query("scope"))
 	h.writeJSON(c, http.StatusOK, gin.H{"lessonPlans": items}, err)
+}
+
+func (h *AssignmentHandler) getLessonPlanPacing(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.GetLessonPlanPacing(c.Request.Context(), user, c.Query("classId"), c.Query("textbookId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) cloneLessonPlan(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.CloneLessonPlanInput
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	cloned, err := h.svc.CloneLessonPlan(c.Request.Context(), user, c.Param("id"), in)
+	h.writeJSON(c, http.StatusCreated, gin.H{"lessonPlan": cloned}, err)
 }
 
 func (h *AssignmentHandler) createLessonPlan(c *gin.Context) {

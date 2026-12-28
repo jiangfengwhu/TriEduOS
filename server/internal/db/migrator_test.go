@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	expectedMigrationCount = 81
-	latestMigrationFile    = "0081_school_billing_orders_and_family_packs.sql"
+	expectedMigrationCount = 82
+	latestMigrationFile    = "0082_lesson_plan_sharing_and_pacing.sql"
 )
 
 var forbiddenSQLitePatterns = []struct {
@@ -904,6 +904,38 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		).Scan(&colExists); err != nil || !colExists {
 			t.Fatalf("expected %s.%s column to exist after migration 0080 (exists=%v, err=%v)", tc.table, tc.col, colExists, err)
 		}
+	}
+
+	// Verify 0082 added sharing visibility, source_plan_id, and pacing columns to lesson_plans.
+	for _, colName := range []string{"visibility", "source_plan_id", "scheduled_date", "pacing_week", "pacing_status"} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = 'lesson_plans' AND column_name = $2
+			)`,
+			schemaName,
+			colName,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected lesson_plans.%s column to exist after migration 0082 (exists=%v, err=%v)", colName, colExists, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO lesson_plans (id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic, visibility, scheduled_date, pacing_week, pacing_status)
+		VALUES ('lp_mig82_1', 'sch_triedu_01', $1, 'usr_teacher_01', 'middle', 8, '数学', '0082 迁移验证教案', 'school', '2026-09-07', 2, 'ready')
+	`, seededClassID); err != nil {
+		t.Fatalf("expected valid lesson_plans insert with 0082 columns to succeed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE lesson_plans SET visibility = 'invalid_vis' WHERE id = 'lp_mig82_1'
+	`); err == nil {
+		t.Fatalf("expected invalid lesson_plans.visibility to fail CHECK constraint after migration 0082")
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE lesson_plans SET pacing_status = 'invalid_status' WHERE id = 'lp_mig82_1'
+	`); err == nil {
+		t.Fatalf("expected invalid lesson_plans.pacing_status to fail CHECK constraint after migration 0082")
 	}
 
 	// Second run: must be completely idempotent (0 applied, all skipped).

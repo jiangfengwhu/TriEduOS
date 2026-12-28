@@ -269,10 +269,108 @@ type LessonPlanInput struct {
 	ChapterID               *string                           `json:"chapterId"`
 	AIProvider              *string                           `json:"aiProvider"`
 	AIModel                 *string                           `json:"aiModel"`
+	Visibility              *string                           `json:"visibility"`
+	ScheduledDate           *string                           `json:"scheduledDate"`
+	PacingWeek              *int                              `json:"pacingWeek"`
+	PacingStatus            *string                           `json:"pacingStatus"`
 }
 
-func (s *AssignmentService) ListLessonPlans(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.LessonPlanItem, error) {
-	return s.repo.ListLessonPlans(ctx, user, classID)
+type CloneLessonPlanInput struct {
+	ClassID       *string `json:"classId"`
+	Topic         *string `json:"topic"`
+	ScheduledDate *string `json:"scheduledDate"`
+	PacingWeek    *int    `json:"pacingWeek"`
+}
+
+func normalizeLessonPlanVisibility(raw *string, fallback string) (string, error) {
+	if raw == nil {
+		if fallback == "" {
+			return "private", nil
+		}
+		return fallback, nil
+	}
+	v := strings.ToLower(strings.TrimSpace(*raw))
+	if v == "" {
+		if fallback == "" {
+			return "private", nil
+		}
+		return fallback, nil
+	}
+	if v != "private" && v != "class" && v != "school" {
+		return "", apierror.BadRequest("VALIDATION_ERROR", "visibility must be private, class, or school")
+	}
+	return v, nil
+}
+
+func normalizeLessonPlanPacingStatus(raw *string, fallback string) (string, error) {
+	if raw == nil {
+		if fallback == "" {
+			return "planned", nil
+		}
+		return fallback, nil
+	}
+	v := strings.ToLower(strings.TrimSpace(*raw))
+	if v == "" {
+		if fallback == "" {
+			return "planned", nil
+		}
+		return fallback, nil
+	}
+	if v != "planned" && v != "ready" && v != "taught" {
+		return "", apierror.BadRequest("VALIDATION_ERROR", "pacingStatus must be planned, ready, or taught")
+	}
+	return v, nil
+}
+
+func parseOptionalDateOnly(raw *string) (*string, bool, error) {
+	if raw == nil {
+		return nil, false, nil
+	}
+	s := strings.TrimSpace(*raw)
+	if s == "" {
+		return nil, true, nil
+	}
+	if _, err := time.Parse("2006-01-02", s); err != nil {
+		return nil, false, apierror.BadRequest("VALIDATION_ERROR", "scheduledDate must be YYYY-MM-DD")
+	}
+	return &s, true, nil
+}
+
+func normalizeOptionalPacingWeek(raw *int) (*int, bool, error) {
+	if raw == nil {
+		return nil, false, nil
+	}
+	if *raw <= 0 {
+		return nil, true, nil
+	}
+	if *raw > 52 {
+		return nil, false, apierror.BadRequest("VALIDATION_ERROR", "pacingWeek must be between 1 and 52")
+	}
+	w := *raw
+	return &w, true, nil
+}
+
+func (s *AssignmentService) ListLessonPlans(ctx context.Context, user *auth.AuthUser, classID string, scope string) ([]repository.LessonPlanItem, error) {
+	return s.repo.ListLessonPlans(ctx, user, classID, scope)
+}
+
+func (s *AssignmentService) CanViewLessonPlan(ctx context.Context, user *auth.AuthUser, lp *repository.LessonPlanItem) (bool, error) {
+	if user == nil || lp == nil {
+		return false, nil
+	}
+	if lp.SchoolID != user.SchoolID {
+		return false, nil
+	}
+	if user.Role == "admin" || lp.TeacherUserID == user.ID {
+		return true, nil
+	}
+	if lp.Visibility == "school" {
+		return true, nil
+	}
+	if lp.Visibility == "class" && lp.ClassID != nil && strings.TrimSpace(*lp.ClassID) != "" {
+		return s.classRepo.IsTeacherOfClass(ctx, user, *lp.ClassID)
+	}
+	return false, nil
 }
 
 func (s *AssignmentService) CreateLessonPlan(ctx context.Context, user *auth.AuthUser, in LessonPlanInput) (*repository.LessonPlanItem, error) {
@@ -298,6 +396,23 @@ func (s *AssignmentService) CreateLessonPlan(ctx context.Context, user *auth.Aut
 		if err != nil || !owns {
 			return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 		}
+	}
+
+	visibility, err := normalizeLessonPlanVisibility(in.Visibility, "private")
+	if err != nil {
+		return nil, err
+	}
+	pacingStatus, err := normalizeLessonPlanPacingStatus(in.PacingStatus, "planned")
+	if err != nil {
+		return nil, err
+	}
+	scheduledDate, _, err := parseOptionalDateOnly(in.ScheduledDate)
+	if err != nil {
+		return nil, err
+	}
+	pacingWeek, _, err := normalizeOptionalPacingWeek(in.PacingWeek)
+	if err != nil {
+		return nil, err
 	}
 
 	validatedAttachmentKeys, err := s.validateLessonPlanAttachmentKeys(ctx, user, in.AttachmentKeys, "", nil)
@@ -330,12 +445,15 @@ func (s *AssignmentService) CreateLessonPlan(ctx context.Context, user *auth.Aut
 		   id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
 		   duration_minutes, objectives_json, key_points_json, difficult_points_json,
 		   teaching_flow_json, differentiated_exercises_json, layered_plan_json, attachment_keys_json,
-		   notes, textbook_id, chapter_id, ai_provider, ai_model, created_at, updated_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $22)`,
+		   notes, textbook_id, chapter_id, ai_provider, ai_model,
+		   visibility, scheduled_date, pacing_week, pacing_status,
+		   created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $26)`,
 		id, user.SchoolID, in.ClassID, user.ID, stage, grade, subj, topic, dur,
 		mustJSON(in.Objectives, "[]"), mustJSON(in.KeyPoints, "[]"), mustJSON(in.DifficultPoints, "[]"),
 		mustJSON(in.TeachingFlow, "[]"), mustJSON(in.DifferentiatedExercises, "[]"), layeredJSON, mustJSON(validatedAttachmentKeys, "[]"),
-		in.Notes, in.TextbookID, in.ChapterID, in.AIProvider, in.AIModel, now,
+		in.Notes, in.TextbookID, in.ChapterID, in.AIProvider, in.AIModel,
+		visibility, scheduledDate, pacingWeek, pacingStatus, now,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to create lesson plan")
@@ -397,6 +515,28 @@ func (s *AssignmentService) UpdateLessonPlan(ctx context.Context, user *auth.Aut
 	if in.Notes != "" {
 		notes = in.Notes
 	}
+
+	visibility, err := normalizeLessonPlanVisibility(in.Visibility, existing.Visibility)
+	if err != nil {
+		return nil, err
+	}
+	pacingStatus, err := normalizeLessonPlanPacingStatus(in.PacingStatus, existing.PacingStatus)
+	if err != nil {
+		return nil, err
+	}
+	scheduledDate := existing.ScheduledDate
+	if parsedDate, provided, err := parseOptionalDateOnly(in.ScheduledDate); err != nil {
+		return nil, err
+	} else if provided {
+		scheduledDate = parsedDate
+	}
+	pacingWeek := existing.PacingWeek
+	if parsedWeek, provided, err := normalizeOptionalPacingWeek(in.PacingWeek); err != nil {
+		return nil, err
+	} else if provided {
+		pacingWeek = parsedWeek
+	}
+
 	pickJSON := func(next any, cur any) string {
 		if next != nil {
 			b, err := json.Marshal(next)
@@ -436,8 +576,10 @@ func (s *AssignmentService) UpdateLessonPlan(ctx context.Context, user *auth.Aut
 		   class_id = $1, stage = $2, grade_level = $3, subject = $4, topic = $5,
 		   duration_minutes = $6, objectives_json = $7, key_points_json = $8, difficult_points_json = $9,
 		   teaching_flow_json = $10, differentiated_exercises_json = $11, layered_plan_json = $12, attachment_keys_json = $13,
-		   notes = $14, textbook_id = $15, chapter_id = $16, updated_at = NOW()
-		 WHERE id = $17`,
+		   notes = $14, textbook_id = $15, chapter_id = $16,
+		   visibility = $17, scheduled_date = $18, pacing_week = $19, pacing_status = $20,
+		   updated_at = NOW()
+		 WHERE id = $21`,
 		classID, stage, grade, subj, topic, dur,
 		pickJSON(in.Objectives, existing.Objectives),
 		pickJSON(in.KeyPoints, existing.KeyPoints),
@@ -446,12 +588,108 @@ func (s *AssignmentService) UpdateLessonPlan(ctx context.Context, user *auth.Aut
 		pickJSON(in.DifferentiatedExercises, existing.DifferentiatedExercises),
 		layeredJSON,
 		pickJSON(nextAttachmentKeys, existing.AttachmentKeys),
-		notes, tbID, chID, id,
+		notes, tbID, chID,
+		visibility, scheduledDate, pacingWeek, pacingStatus,
+		id,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to update lesson plan")
 	}
 	return s.repo.GetLessonPlanByID(ctx, id)
+}
+
+func (s *AssignmentService) CloneLessonPlan(ctx context.Context, user *auth.AuthUser, sourceID string, in CloneLessonPlanInput) (*repository.LessonPlanItem, error) {
+	source, err := s.repo.GetLessonPlanByID(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	canView, err := s.CanViewLessonPlan(ctx, user, source)
+	if err != nil {
+		return nil, apierror.Internal("Failed to verify lesson plan access")
+	}
+	if !canView {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to clone this lesson plan")
+	}
+
+	var targetClassID *string
+	if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
+		cid := strings.TrimSpace(*in.ClassID)
+		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, cid)
+		if err != nil || !owns {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not manage the target class")
+		}
+		targetClassID = &cid
+	}
+
+	scheduledDate, _, err := parseOptionalDateOnly(in.ScheduledDate)
+	if err != nil {
+		return nil, err
+	}
+	pacingWeek, _, err := normalizeOptionalPacingWeek(in.PacingWeek)
+	if err != nil {
+		return nil, err
+	}
+
+	topic := source.Topic
+	if in.Topic != nil && strings.TrimSpace(*in.Topic) != "" {
+		topic = strings.TrimSpace(*in.Topic)
+	}
+
+	mustJSON := func(v any, def string) string {
+		if v == nil {
+			return def
+		}
+		b, err := json.Marshal(v)
+		if err != nil || string(b) == "null" {
+			return def
+		}
+		return string(b)
+	}
+	var layeredJSON *string
+	if source.LayeredPlan != nil {
+		if b, err := json.Marshal(source.LayeredPlan); err == nil && string(b) != "null" {
+			str := string(b)
+			layeredJSON = &str
+		}
+	}
+
+	newID := auth.NewID("lp", 10)
+	now := time.Now().UTC()
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`INSERT INTO lesson_plans (
+		   id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
+		   duration_minutes, objectives_json, key_points_json, difficult_points_json,
+		   teaching_flow_json, differentiated_exercises_json, layered_plan_json, attachment_keys_json,
+		   notes, textbook_id, chapter_id, ai_provider, ai_model,
+		   visibility, source_plan_id, scheduled_date, pacing_week, pacing_status,
+		   created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, '[]', $16, $17, $18, $19, $20, 'private', $21, $22, $23, 'planned', $24, $24)`,
+		newID, user.SchoolID, targetClassID, user.ID, source.Stage, source.GradeLevel, source.Subject, topic, source.DurationMinutes,
+		mustJSON(source.Objectives, "[]"), mustJSON(source.KeyPoints, "[]"), mustJSON(source.DifficultPoints, "[]"),
+		mustJSON(source.TeachingFlow, "[]"), mustJSON(source.DifferentiatedExercises, "[]"), layeredJSON,
+		source.Notes, source.TextbookID, source.ChapterID, source.AIProvider, source.AIModel,
+		source.ID, scheduledDate, pacingWeek, now,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to clone lesson plan")
+	}
+	return s.repo.GetLessonPlanByID(ctx, newID)
+}
+
+func (s *AssignmentService) GetLessonPlanPacing(ctx context.Context, user *auth.AuthUser, classID string, textbookID string) (*repository.LessonPlanPacingResult, error) {
+	tbID := strings.TrimSpace(textbookID)
+	if tbID == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "textbookId is required")
+	}
+	cid := strings.TrimSpace(classID)
+	if cid != "" && user.Role != "admin" {
+		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, cid)
+		if err != nil || !owns {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+		}
+	}
+	return s.repo.GetLessonPlanPacing(ctx, user.SchoolID, cid, tbID)
 }
 
 func (s *AssignmentService) DeleteLessonPlan(ctx context.Context, user *auth.AuthUser, id string) error {

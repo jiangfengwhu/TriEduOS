@@ -123,6 +123,8 @@ export function resolveManualChunk(id: string): string | undefined {
   }
   if (id.includes("node_modules/pdfjs-dist")) return "vendor-pdfjs";
   if (id.includes("node_modules/mammoth")) return "vendor-mammoth";
+  if (id.includes("node_modules/docx")) return "vendor-docx";
+  if (id.includes("node_modules/pptxgenjs")) return "vendor-pptxgenjs";
   return undefined;
 }
 

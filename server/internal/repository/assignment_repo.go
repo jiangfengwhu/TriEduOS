@@ -43,6 +43,8 @@ type LessonPlanItem struct {
 	SchoolID                string                 `json:"schoolId"`
 	ClassID                 *string                `json:"classId"`
 	TeacherUserID           string                 `json:"teacherUserId"`
+	TeacherName             string                 `json:"teacherName,omitempty"`
+	TeacherNameEn           string                 `json:"teacherNameEn,omitempty"`
 	Stage                   string                 `json:"stage"`
 	GradeLevel              int                    `json:"gradeLevel"`
 	Subject                 string                 `json:"subject"`
@@ -60,24 +62,57 @@ type LessonPlanItem struct {
 	ChapterID               *string                `json:"chapterId"`
 	AIProvider              *string                `json:"aiProvider"`
 	AIModel                 *string                `json:"aiModel"`
+	Visibility              string                 `json:"visibility"`
+	SourcePlanID            *string                `json:"sourcePlanId,omitempty"`
+	ScheduledDate           *string                `json:"scheduledDate,omitempty"`
+	PacingWeek              *int                   `json:"pacingWeek,omitempty"`
+	PacingStatus            string                 `json:"pacingStatus"`
 	CreatedAt               string                 `json:"createdAt"`
 	UpdatedAt               string                 `json:"updatedAt"`
 }
+
+const lessonPlanSelectBase = `
+	SELECT lp.id, lp.school_id, lp.class_id, lp.teacher_user_id,
+	       COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
+	       lp.stage, lp.grade_level, lp.subject, lp.topic,
+	       lp.duration_minutes, lp.objectives_json, lp.key_points_json, lp.difficult_points_json,
+	       lp.teaching_flow_json, lp.differentiated_exercises_json, lp.layered_plan_json, lp.attachment_keys_json,
+	       lp.notes, lp.textbook_id, lp.chapter_id, lp.ai_provider, lp.ai_model,
+	       COALESCE(lp.visibility, 'private'), lp.source_plan_id, lp.scheduled_date, lp.pacing_week, COALESCE(lp.pacing_status, 'planned'),
+	       lp.created_at, lp.updated_at
+	FROM lesson_plans lp
+	LEFT JOIN users u ON u.id = lp.teacher_user_id
+`
 
 func scanLessonPlan(row pgx.Row) (*LessonPlanItem, error) {
 	var (
 		lp                                               LessonPlanItem
 		objJSON, kpJSON, dpJSON, tfJSON, deJSON, attJSON string
 		layeredJSON                                      *string
+		scheduledDate                                    *time.Time
 		ca, ua                                           time.Time
 	)
 	if err := row.Scan(
-		&lp.ID, &lp.SchoolID, &lp.ClassID, &lp.TeacherUserID, &lp.Stage, &lp.GradeLevel,
+		&lp.ID, &lp.SchoolID, &lp.ClassID, &lp.TeacherUserID,
+		&lp.TeacherName, &lp.TeacherNameEn,
+		&lp.Stage, &lp.GradeLevel,
 		&lp.Subject, &lp.Topic, &lp.DurationMinutes,
 		&objJSON, &kpJSON, &dpJSON, &tfJSON, &deJSON, &layeredJSON, &attJSON,
-		&lp.Notes, &lp.TextbookID, &lp.ChapterID, &lp.AIProvider, &lp.AIModel, &ca, &ua,
+		&lp.Notes, &lp.TextbookID, &lp.ChapterID, &lp.AIProvider, &lp.AIModel,
+		&lp.Visibility, &lp.SourcePlanID, &scheduledDate, &lp.PacingWeek, &lp.PacingStatus,
+		&ca, &ua,
 	); err != nil {
 		return nil, err
+	}
+	if lp.Visibility == "" {
+		lp.Visibility = "private"
+	}
+	if lp.PacingStatus == "" {
+		lp.PacingStatus = "planned"
+	}
+	if scheduledDate != nil {
+		formatted := scheduledDate.Format("2006-01-02")
+		lp.ScheduledDate = &formatted
 	}
 	lp.Objectives = make([]string, 0)
 	_ = json.Unmarshal([]byte(objJSON), &lp.Objectives)
@@ -102,32 +137,132 @@ func scanLessonPlan(row pgx.Row) (*LessonPlanItem, error) {
 	return &lp, nil
 }
 
-func (r *AssignmentRepository) ListLessonPlans(ctx context.Context, user *auth.AuthUser, classID string) ([]LessonPlanItem, error) {
+func (r *AssignmentRepository) ListLessonPlans(ctx context.Context, user *auth.AuthUser, classID string, scope string) ([]LessonPlanItem, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
+	normalizedScope := strings.ToLower(strings.TrimSpace(scope))
+	if normalizedScope == "" {
+		normalizedScope = "mine"
+	}
+	classID = strings.TrimSpace(classID)
+
 	var (
 		rows pgx.Rows
 		err  error
 	)
-	base := `
-		SELECT id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
-		       duration_minutes, objectives_json, key_points_json, difficult_points_json,
-		       teaching_flow_json, differentiated_exercises_json, layered_plan_json, attachment_keys_json,
-		       notes, textbook_id, chapter_id, ai_provider, ai_model, created_at, updated_at
-		FROM lesson_plans
+
+	const classCollaboratorCond = `
+		EXISTS (
+			SELECT 1 FROM grades_classes gc
+			WHERE gc.id = lp.class_id
+			  AND gc.school_id = $1
+			  AND (
+			    gc.homeroom_teacher_id = $2
+			    OR EXISTS (
+			      SELECT 1 FROM class_teachers ct
+			      WHERE ct.class_id = gc.id AND ct.teacher_user_id = $2
+			    )
+			  )
+		)
 	`
-	if user.Role == "admin" {
-		if classID != "" {
-			rows, err = r.pool.Query(ctx, base+` WHERE school_id = $1 AND class_id = $2 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 80`, user.SchoolID, classID)
+
+	switch normalizedScope {
+	case "school":
+		rows, err = r.pool.Query(
+			ctx,
+			lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.visibility = 'school' AND lp.deleted_at IS NULL ORDER BY lp.updated_at DESC LIMIT 80`,
+			user.SchoolID,
+		)
+	case "class":
+		if user.Role == "admin" {
+			if classID != "" {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.class_id = $2 AND lp.visibility IN ('class', 'school') AND lp.deleted_at IS NULL ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID, classID,
+				)
+			} else {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.class_id IS NOT NULL AND lp.visibility IN ('class', 'school') AND lp.deleted_at IS NULL ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID,
+				)
+			}
 		} else {
-			rows, err = r.pool.Query(ctx, base+` WHERE school_id = $1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 80`, user.SchoolID)
+			if classID != "" {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.class_id = $3 AND lp.visibility IN ('class', 'school') AND lp.deleted_at IS NULL AND `+classCollaboratorCond+` ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID, user.ID, classID,
+				)
+			} else {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.class_id IS NOT NULL AND lp.visibility IN ('class', 'school') AND lp.deleted_at IS NULL AND `+classCollaboratorCond+` ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID, user.ID,
+				)
+			}
 		}
-	} else {
-		if classID != "" {
-			rows, err = r.pool.Query(ctx, base+` WHERE teacher_user_id = $1 AND class_id = $2 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 80`, user.ID, classID)
+	case "all":
+		if user.Role == "admin" {
+			if classID != "" {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.class_id = $2 AND lp.deleted_at IS NULL ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID, classID,
+				)
+			} else {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.deleted_at IS NULL ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID,
+				)
+			}
 		} else {
-			rows, err = r.pool.Query(ctx, base+` WHERE teacher_user_id = $1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 80`, user.ID)
+			if classID != "" {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.class_id = $3 AND lp.deleted_at IS NULL AND (lp.teacher_user_id = $2 OR lp.visibility = 'school' OR (lp.visibility = 'class' AND lp.class_id IS NOT NULL AND `+classCollaboratorCond+`)) ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID, user.ID, classID,
+				)
+			} else {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.deleted_at IS NULL AND (lp.teacher_user_id = $2 OR lp.visibility = 'school' OR (lp.visibility = 'class' AND lp.class_id IS NOT NULL AND `+classCollaboratorCond+`)) ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID, user.ID,
+				)
+			}
+		}
+	default: // "mine"
+		if user.Role == "admin" {
+			if classID != "" {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.class_id = $2 AND lp.deleted_at IS NULL ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID, classID,
+				)
+			} else {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.deleted_at IS NULL ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID,
+				)
+			}
+		} else {
+			if classID != "" {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.teacher_user_id = $2 AND lp.class_id = $3 AND lp.deleted_at IS NULL ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID, user.ID, classID,
+				)
+			} else {
+				rows, err = r.pool.Query(
+					ctx,
+					lessonPlanSelectBase+` WHERE lp.school_id = $1 AND lp.teacher_user_id = $2 AND lp.deleted_at IS NULL ORDER BY lp.updated_at DESC LIMIT 80`,
+					user.SchoolID, user.ID,
+				)
+			}
 		}
 	}
 	if err != nil {
@@ -150,11 +285,7 @@ func (r *AssignmentRepository) GetLessonPlanByID(ctx context.Context, id string)
 	}
 	lp, err := scanLessonPlan(r.pool.QueryRow(
 		ctx,
-		`SELECT id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
-		        duration_minutes, objectives_json, key_points_json, difficult_points_json,
-		        teaching_flow_json, differentiated_exercises_json, layered_plan_json, attachment_keys_json,
-		        notes, textbook_id, chapter_id, ai_provider, ai_model, created_at, updated_at
-		 FROM lesson_plans WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+		lessonPlanSelectBase+` WHERE lp.id = $1 AND lp.deleted_at IS NULL LIMIT 1`,
 		id,
 	))
 	if err != nil {
@@ -164,6 +295,252 @@ func (r *AssignmentRepository) GetLessonPlanByID(ctx context.Context, id string)
 		return nil, apierror.Internal("Failed to load lesson plan")
 	}
 	return lp, nil
+}
+
+type LessonPlanPacingPlanSummary struct {
+	ID            string  `json:"id"`
+	Topic         string  `json:"topic"`
+	TeacherUserID string  `json:"teacherUserId"`
+	TeacherName   string  `json:"teacherName"`
+	Visibility    string  `json:"visibility"`
+	ScheduledDate *string `json:"scheduledDate,omitempty"`
+	PacingWeek    *int    `json:"pacingWeek,omitempty"`
+	PacingStatus  string  `json:"pacingStatus"`
+	UpdatedAt     string  `json:"updatedAt"`
+}
+
+type LessonPlanPacingChapterItem struct {
+	ChapterID       string                        `json:"chapterId"`
+	ParentID        *string                       `json:"parentId"`
+	NodeType        string                        `json:"nodeType"`
+	SortOrder       int                           `json:"sortOrder"`
+	Code            string                        `json:"code"`
+	TitleZh         string                        `json:"titleZh"`
+	TitleEn         string                        `json:"titleEn"`
+	LessonPlanCount int                           `json:"lessonPlanCount"`
+	AssignmentCount int                           `json:"assignmentCount"`
+	PrimaryPlanID   *string                       `json:"primaryPlanId,omitempty"`
+	ScheduledDate   *string                       `json:"scheduledDate,omitempty"`
+	PacingWeek      *int                          `json:"pacingWeek,omitempty"`
+	PacingStatus    string                        `json:"pacingStatus"`
+	LessonPlans     []LessonPlanPacingPlanSummary `json:"lessonPlans"`
+}
+
+type LessonPlanPacingSummary struct {
+	TotalChapters    int `json:"totalChapters"`
+	PlannedCount     int `json:"plannedCount"`
+	ReadyCount       int `json:"readyCount"`
+	TaughtCount      int `json:"taughtCount"`
+	TotalLessonPlans int `json:"totalLessonPlans"`
+	TotalAssignments int `json:"totalAssignments"`
+}
+
+type LessonPlanPacingResult struct {
+	TextbookID string                        `json:"textbookId"`
+	ClassID    string                        `json:"classId"`
+	Summary    LessonPlanPacingSummary       `json:"summary"`
+	Chapters   []LessonPlanPacingChapterItem `json:"chapters"`
+}
+
+func (r *AssignmentRepository) GetLessonPlanPacing(
+	ctx context.Context,
+	schoolID string,
+	classID string,
+	textbookID string,
+) (*LessonPlanPacingResult, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+
+	chapterRows, err := r.pool.Query(
+		ctx,
+		`SELECT id, parent_id, node_type, sort_order, code, title_zh, title_en
+		 FROM textbook_chapters
+		 WHERE textbook_id = $1
+		 ORDER BY sort_order ASC, id ASC`,
+		textbookID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load textbook chapters for pacing")
+	}
+	defer chapterRows.Close()
+
+	chapters := make([]LessonPlanPacingChapterItem, 0)
+	chapterIdx := make(map[string]int)
+	for chapterRows.Next() {
+		var item LessonPlanPacingChapterItem
+		if err := chapterRows.Scan(
+			&item.ChapterID, &item.ParentID, &item.NodeType, &item.SortOrder,
+			&item.Code, &item.TitleZh, &item.TitleEn,
+		); err != nil {
+			continue
+		}
+		item.PacingStatus = "planned"
+		item.LessonPlans = make([]LessonPlanPacingPlanSummary, 0)
+		chapterIdx[item.ChapterID] = len(chapters)
+		chapters = append(chapters, item)
+	}
+
+	var (
+		lpRows pgx.Rows
+	)
+	if classID != "" {
+		lpRows, err = r.pool.Query(
+			ctx,
+			`SELECT lp.id, lp.chapter_id, lp.topic, lp.teacher_user_id, COALESCE(u.display_name, ''),
+			        COALESCE(lp.visibility, 'private'), lp.scheduled_date, lp.pacing_week,
+			        COALESCE(lp.pacing_status, 'planned'), lp.updated_at
+			 FROM lesson_plans lp
+			 LEFT JOIN users u ON u.id = lp.teacher_user_id
+			 WHERE lp.school_id = $1
+			   AND lp.textbook_id = $2
+			   AND lp.class_id = $3
+			   AND lp.chapter_id IS NOT NULL
+			   AND lp.deleted_at IS NULL
+			 ORDER BY lp.updated_at DESC`,
+			schoolID, textbookID, classID,
+		)
+	} else {
+		lpRows, err = r.pool.Query(
+			ctx,
+			`SELECT lp.id, lp.chapter_id, lp.topic, lp.teacher_user_id, COALESCE(u.display_name, ''),
+			        COALESCE(lp.visibility, 'private'), lp.scheduled_date, lp.pacing_week,
+			        COALESCE(lp.pacing_status, 'planned'), lp.updated_at
+			 FROM lesson_plans lp
+			 LEFT JOIN users u ON u.id = lp.teacher_user_id
+			 WHERE lp.school_id = $1
+			   AND lp.textbook_id = $2
+			   AND lp.chapter_id IS NOT NULL
+			   AND lp.deleted_at IS NULL
+			 ORDER BY lp.updated_at DESC`,
+			schoolID, textbookID,
+		)
+	}
+	if err != nil {
+		return nil, apierror.Internal("Failed to load lesson plans for pacing")
+	}
+	defer lpRows.Close()
+
+	totalLessonPlans := 0
+	for lpRows.Next() {
+		var (
+			id, chID, topic, teacherID, teacherName, vis, status string
+			sched                                                *time.Time
+			week                                                 *int
+			ua                                                   time.Time
+		)
+		if err := lpRows.Scan(&id, &chID, &topic, &teacherID, &teacherName, &vis, &sched, &week, &status, &ua); err != nil {
+			continue
+		}
+		idx, ok := chapterIdx[chID]
+		if !ok {
+			continue
+		}
+		var schedStr *string
+		if sched != nil {
+			s := sched.Format("2006-01-02")
+			schedStr = &s
+		}
+		if status == "" {
+			status = "planned"
+		}
+		summary := LessonPlanPacingPlanSummary{
+			ID:            id,
+			Topic:         topic,
+			TeacherUserID: teacherID,
+			TeacherName:   teacherName,
+			Visibility:    vis,
+			ScheduledDate: schedStr,
+			PacingWeek:    week,
+			PacingStatus:  status,
+			UpdatedAt:     FormatISO(ua),
+		}
+		chapters[idx].LessonPlans = append(chapters[idx].LessonPlans, summary)
+		chapters[idx].LessonPlanCount++
+		totalLessonPlans++
+		if chapters[idx].PrimaryPlanID == nil {
+			planID := id
+			chapters[idx].PrimaryPlanID = &planID
+			chapters[idx].ScheduledDate = schedStr
+			chapters[idx].PacingWeek = week
+			chapters[idx].PacingStatus = status
+		}
+	}
+
+	var asgRows pgx.Rows
+	if classID != "" {
+		asgRows, err = r.pool.Query(
+			ctx,
+			`SELECT a.chapter_id, COUNT(*)
+			 FROM assignments a
+			 JOIN grades_classes gc ON gc.id = a.class_id
+			 WHERE gc.school_id = $1
+			   AND a.textbook_id = $2
+			   AND a.class_id = $3
+			   AND a.chapter_id IS NOT NULL
+			   AND a.deleted_at IS NULL
+			 GROUP BY a.chapter_id`,
+			schoolID, textbookID, classID,
+		)
+	} else {
+		asgRows, err = r.pool.Query(
+			ctx,
+			`SELECT a.chapter_id, COUNT(*)
+			 FROM assignments a
+			 JOIN grades_classes gc ON gc.id = a.class_id
+			 WHERE gc.school_id = $1
+			   AND a.textbook_id = $2
+			   AND a.chapter_id IS NOT NULL
+			   AND a.deleted_at IS NULL
+			 GROUP BY a.chapter_id`,
+			schoolID, textbookID,
+		)
+	}
+	if err != nil {
+		return nil, apierror.Internal("Failed to aggregate assignments for pacing")
+	}
+	defer asgRows.Close()
+
+	totalAssignments := 0
+	for asgRows.Next() {
+		var (
+			chID  string
+			count int
+		)
+		if err := asgRows.Scan(&chID, &count); err != nil {
+			continue
+		}
+		if idx, ok := chapterIdx[chID]; ok {
+			chapters[idx].AssignmentCount = count
+			totalAssignments += count
+		}
+	}
+
+	summary := LessonPlanPacingSummary{
+		TotalChapters:    len(chapters),
+		TotalLessonPlans: totalLessonPlans,
+		TotalAssignments: totalAssignments,
+	}
+	for _, ch := range chapters {
+		if ch.NodeType == "unit" && ch.LessonPlanCount == 0 {
+			continue
+		}
+		switch ch.PacingStatus {
+		case "taught":
+			summary.TaughtCount++
+		case "ready":
+			summary.ReadyCount++
+		default:
+			summary.PlannedCount++
+		}
+	}
+
+	return &LessonPlanPacingResult{
+		TextbookID: textbookID,
+		ClassID:    classID,
+		Summary:    summary,
+		Chapters:   chapters,
+	}, nil
 }
 
 // ==================== Assignments & Submissions ====================
