@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   BookOpenCheck,
   CalendarClock,
   CalendarHeart,
@@ -7,6 +8,7 @@ import {
   ClipboardCheck,
   Plus,
   Printer,
+  RefreshCw,
   Share2,
   Sparkles,
   Trash2,
@@ -23,6 +25,8 @@ import {
   type ParentWeeklyReportWithChecklist,
 } from "@/api";
 import { useI18n } from "@/core";
+import { normalizePercentage0To100 } from "@/lib/parent-hub";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -67,6 +71,8 @@ import { formatShortDay, useParentSandboxWriteGuard } from "./shared";
 export interface ParentWeeklyReportViewProps {
   activeChild: LinkedChildSummary;
   reports: ParentWeeklyReportWithChecklist[];
+  reportsError?: string | null;
+  onRetryReports?: () => void;
   onReportsChanged?: (reports: ParentWeeklyReportWithChecklist[]) => void;
 }
 
@@ -100,6 +106,7 @@ export function formatWeeklyReportSubtitlePeriod(
 }
 
 export type AutoWeeklyReportMode = "friday" | "sunday" | "off";
+export type AutoWorkflowLoadStatus = "loading" | "loaded" | "error";
 
 export const AUTO_WEEKLY_REPORT_CRON = {
   friday: "0 19 * * 5",
@@ -110,13 +117,18 @@ const AUTO_REPORT_COPY = {
   "zh-CN": {
     badgeActive: "自动周报已开启",
     badgeOff: "自动周报已关闭",
+    badgeLoading: "读取配置中...",
+    badgeError: "配置加载失败",
     title: "每周自动成长周报",
     descFriday: "每周五 19:00 自动汇总本周出勤、作业进展与家庭微建议并存入成长周报。",
     descSunday: "每周日 19:00 自动汇总本周出勤、作业进展与家庭微建议并存入成长周报。",
     descOff: "当前仅手动生成周报；开启后系统将按时自动印制并温和提醒您查收。",
+    descLoading: "正在读取当前孩子的自动成长周报配置，请稍候...",
+    descError: "自动周报配置加载失败，可能是网络波动所致，请重试加载后再调整开关。",
     optionFriday: "每周五 19:00",
     optionSunday: "每周日 19:00",
     optionOff: "关闭",
+    retry: "重试加载配置",
     saving: "保存中...",
     guardAction: "调整自动成长周报推送周期",
     toastFriday: "已设为每周五 19:00 自动生成成长周报",
@@ -127,13 +139,18 @@ const AUTO_REPORT_COPY = {
   en: {
     badgeActive: "Auto Report On",
     badgeOff: "Auto Report Off",
+    badgeLoading: "Loading...",
+    badgeError: "Load Failed",
     title: "Automatic Weekly Growth Report",
     descFriday: "Automatically generated every Friday at 19:00 with highlights and gentle home tips.",
     descSunday: "Automatically generated every Sunday at 19:00 with highlights and gentle home tips.",
     descOff: "Manual generation only. Turn on to receive a weekly growth report automatically.",
+    descLoading: "Loading this child's automatic weekly report schedule...",
+    descError: "Could not load the automatic report schedule. Please retry before changing settings.",
     optionFriday: "Fridays 19:00",
     optionSunday: "Sundays 19:00",
     optionOff: "Off",
+    retry: "Retry",
     saving: "Saving...",
     guardAction: "update automatic weekly report schedule",
     toastFriday: "Automatic weekly report set to Fridays at 19:00",
@@ -144,14 +161,37 @@ const AUTO_REPORT_COPY = {
 } as const;
 
 /**
+ * 严格按 studentId 匹配当前孩子的自动成长周报工作流，禁止跨子女回退命中其他孩子规则。
+ */
+export function findChildAutoWeeklyReportWorkflow(
+  workflows: readonly AgentWorkflowItem[],
+  studentId: string,
+): AgentWorkflowItem | null {
+  const targetId = studentId.trim();
+  if (!targetId) return null;
+  return (
+    workflows.find(
+      (wf) =>
+        wf.templateType === "parent_weekly_growth_brief" &&
+        wf.studentId === targetId,
+    ) ?? null
+  );
+}
+
+/**
  * 解析当前孩子对应的自动成长周报模式（每周五 19:00 / 每周日 19:00 / 关闭）。
+ * 当加载状态不是 `"loaded"`（或兼容布尔值 `false`）时返回 `null`，避免未确认服务端状态时误判。
  */
 export function resolveAutoWeeklyReportMode(
   workflow: Pick<AgentWorkflowItem, "enabled" | "cronExpr"> | null,
-  loaded = true,
-): AutoWeeklyReportMode {
+  status: AutoWorkflowLoadStatus | boolean = "loaded",
+): AutoWeeklyReportMode | null {
+  const isLoaded = status === true || status === "loaded";
+  if (!isLoaded) {
+    return null;
+  }
   if (!workflow) {
-    return loaded ? "off" : "friday";
+    return "off";
   }
   if (!workflow.enabled) {
     return "off";
@@ -162,6 +202,8 @@ export function resolveAutoWeeklyReportMode(
 export function ParentWeeklyReportView({
   activeChild,
   reports,
+  reportsError,
+  onRetryReports,
   onReportsChanged,
 }: ParentWeeklyReportViewProps) {
   const { locale } = useI18n();
@@ -171,7 +213,8 @@ export function ParentWeeklyReportView({
   const [generating, setGenerating] = useState(false);
   const [checklistOverrides, setChecklistOverrides] = useState<Record<string, string[]>>({});
   const [autoWorkflow, setAutoWorkflow] = useState<AgentWorkflowItem | null>(null);
-  const [autoWorkflowLoaded, setAutoWorkflowLoaded] = useState(false);
+  const [autoWorkflowStatus, setAutoWorkflowStatus] = useState<AutoWorkflowLoadStatus>("loading");
+  const [autoWorkflowRetryNonce, setAutoWorkflowRetryNonce] = useState(0);
   const [savingAutoMode, setSavingAutoMode] = useState(false);
   const [weeklyDraftNonce, setWeeklyDraftNonce] = useState(0);
   const [childMistakeItems, setChildMistakeItems] = useState<PrintWorksheetItemSnapshot[]>([]);
@@ -190,38 +233,35 @@ export function ParentWeeklyReportView({
     let active = true;
     const controller = new AbortController();
     setAutoWorkflow(null);
-    setAutoWorkflowLoaded(false);
+    setAutoWorkflowStatus("loading");
 
     void listAgentWorkflowsApi({ studentId: activeChild.studentId }, controller.signal)
       .then((res) => {
         if (!active) return;
-        const matched =
-          res.workflows.find(
-            (wf) =>
-              wf.templateType === "parent_weekly_growth_brief" &&
-              wf.studentId === activeChild.studentId,
-          ) ??
-          res.workflows.find((wf) => wf.templateType === "parent_weekly_growth_brief") ??
-          null;
+        const matched = findChildAutoWeeklyReportWorkflow(
+          res.workflows ?? [],
+          activeChild.studentId,
+        );
         setAutoWorkflow(matched);
-        setAutoWorkflowLoaded(true);
+        setAutoWorkflowStatus("loaded");
       })
       .catch(() => {
-        if (!active) return;
-        // 沙盒或离线降级时保持默认温和展示态，不打扰家长阅读周报
-        setAutoWorkflowLoaded(false);
+        if (!active || controller.signal.aborted) return;
+        setAutoWorkflow(null);
+        setAutoWorkflowStatus("error");
       });
 
     return () => {
       active = false;
       controller.abort();
     };
-  }, [activeChild.studentId]);
+  }, [activeChild.studentId, autoWorkflowRetryNonce]);
 
-  const autoMode = resolveAutoWeeklyReportMode(autoWorkflow, autoWorkflowLoaded);
+  const autoMode = resolveAutoWeeklyReportMode(autoWorkflow, autoWorkflowStatus);
+  const isAutoControlsDisabled = savingAutoMode || autoWorkflowStatus !== "loaded";
 
   const handleSelectAutoMode = async (nextMode: AutoWeeklyReportMode) => {
-    if (savingAutoMode || nextMode === autoMode) return;
+    if (savingAutoMode || autoWorkflowStatus !== "loaded" || nextMode === autoMode) return;
     if (!guardWrite(autoCopy.guardAction)) return;
 
     setSavingAutoMode(true);
@@ -231,7 +271,7 @@ export function ParentWeeklyReportView({
           const res = await toggleAgentWorkflowApi(autoWorkflow.id, false);
           setAutoWorkflow(res.workflow);
         }
-        setAutoWorkflowLoaded(true);
+        setAutoWorkflowStatus("loaded");
         toast.success(autoCopy.toastOff);
         return;
       }
@@ -255,7 +295,7 @@ export function ParentWeeklyReportView({
         });
         setAutoWorkflow(res.workflow);
       }
-      setAutoWorkflowLoaded(true);
+      setAutoWorkflowStatus("loaded");
       toast.success(nextMode === "sunday" ? autoCopy.toastSunday : autoCopy.toastFriday);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : autoCopy.toastFailed);
@@ -264,12 +304,25 @@ export function ParentWeeklyReportView({
     }
   };
 
+  const autoBadgeLabel =
+    autoWorkflowStatus === "loading"
+      ? autoCopy.badgeLoading
+      : autoWorkflowStatus === "error"
+        ? autoCopy.badgeError
+        : autoMode === "off"
+          ? autoCopy.badgeOff
+          : autoCopy.badgeActive;
+
   const autoDescription =
-    autoMode === "friday"
-      ? autoCopy.descFriday
-      : autoMode === "sunday"
-        ? autoCopy.descSunday
-        : autoCopy.descOff;
+    autoWorkflowStatus === "loading"
+      ? autoCopy.descLoading
+      : autoWorkflowStatus === "error"
+        ? autoCopy.descError
+        : autoMode === "friday"
+          ? autoCopy.descFriday
+          : autoMode === "sunday"
+            ? autoCopy.descSunday
+            : autoCopy.descOff;
 
   const autoScheduleBar = (
     <Paper
@@ -277,13 +330,24 @@ export function ParentWeeklyReportView({
       seed={`weekly-report-auto-bar-${activeChild.studentId}`}
       className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between print:hidden"
       data-testid="weekly-report-auto-schedule-bar"
+      data-auto-workflow-status={autoWorkflowStatus}
     >
       <div className="min-w-0 space-y-1 sm:flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <CalendarClock className="size-4 shrink-0 text-green" />
           <span className="font-hand text-sm font-bold text-ink">{autoCopy.title}</span>
-          <Badge variant={autoMode === "off" ? "outline" : "secondary"} className="text-xs">
-            {autoMode === "off" ? autoCopy.badgeOff : autoCopy.badgeActive}
+          <Badge
+            variant={
+              autoWorkflowStatus === "error"
+                ? "destructive"
+                : autoWorkflowStatus === "loading" || autoMode === "off"
+                  ? "outline"
+                  : "secondary"
+            }
+            className="text-xs"
+            data-testid="weekly-report-auto-status-badge"
+          >
+            {autoBadgeLabel}
           </Badge>
         </div>
         <p className="text-xs leading-relaxed text-ink-soft">{autoDescription}</p>
@@ -294,11 +358,23 @@ export function ParentWeeklyReportView({
         role="group"
         aria-label={autoCopy.title}
       >
+        {autoWorkflowStatus === "error" ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="weekly-report-auto-retry"
+            onClick={() => setAutoWorkflowRetryNonce((n) => n + 1)}
+          >
+            <RefreshCw className="size-3.5" />
+            <span>{autoCopy.retry}</span>
+          </Button>
+        ) : null}
         <Button
           type="button"
           size="sm"
           variant={autoMode === "friday" ? "default" : "outline"}
-          disabled={savingAutoMode}
+          disabled={isAutoControlsDisabled}
           aria-pressed={autoMode === "friday"}
           data-testid="weekly-report-auto-friday"
           onClick={() => void handleSelectAutoMode("friday")}
@@ -309,7 +385,7 @@ export function ParentWeeklyReportView({
           type="button"
           size="sm"
           variant={autoMode === "sunday" ? "default" : "outline"}
-          disabled={savingAutoMode}
+          disabled={isAutoControlsDisabled}
           aria-pressed={autoMode === "sunday"}
           data-testid="weekly-report-auto-sunday"
           onClick={() => void handleSelectAutoMode("sunday")}
@@ -320,7 +396,7 @@ export function ParentWeeklyReportView({
           type="button"
           size="sm"
           variant={autoMode === "off" ? "default" : "outline"}
-          disabled={savingAutoMode}
+          disabled={isAutoControlsDisabled}
           aria-pressed={autoMode === "off"}
           data-testid="weekly-report-auto-off"
           onClick={() => void handleSelectAutoMode("off")}
@@ -365,19 +441,19 @@ export function ParentWeeklyReportView({
       return [
         {
           week: formatShortDay(prev.weekStart).slice(5),
-          attendancePct: Math.round((prev.attendanceRate ?? 0.95) * 100),
+          attendancePct: normalizePercentage0To100(prev.attendanceRate, 95) ?? 95,
           completionPct: prevComp,
         },
         {
           week: formatShortDay(cur.weekStart).slice(5),
-          attendancePct: Math.round(cur.metricsSnapshot.attendanceRate * 100),
+          attendancePct: normalizePercentage0To100(cur.metricsSnapshot.attendanceRate, 0) ?? 0,
           completionPct: curComp,
         },
       ];
     }
     return ordered.map((r) => ({
       week: formatShortDay(r.weekStart).slice(5),
-      attendancePct: Math.round(r.metricsSnapshot.attendanceRate * 100),
+      attendancePct: normalizePercentage0To100(r.metricsSnapshot.attendanceRate, 0) ?? 0,
       completionPct:
         r.metricsSnapshot.totalAssignments > 0
           ? Math.round(
@@ -555,7 +631,7 @@ export function ParentWeeklyReportView({
       `孩子姓名：${activeChild.displayName}`,
       `所在班级：${activeChild.className}`,
       metrics
-        ? `本周出勤率：${Math.round(metrics.attendanceRate * 100)}%，作业完成：${metrics.completedAssignments}/${metrics.totalAssignments}，错题已掌握：${metrics.masteredMistakes}/${metrics.totalMistakes}`
+        ? `本周出勤率：${normalizePercentage0To100(metrics.attendanceRate, 0) ?? 0}%，作业完成：${metrics.completedAssignments}/${metrics.totalAssignments}，错题已掌握：${metrics.masteredMistakes}/${metrics.totalMistakes}`
         : `近期作业完成：${activeChild.completedAssignments ?? 0}/${activeChild.totalAssignments ?? 0}`,
       activeReport?.highlights?.length
         ? `已有课堂亮点参考：${activeReport.highlights.slice(0, 3).join("；")}`
@@ -633,7 +709,7 @@ export function ParentWeeklyReportView({
           studyHabits: [],
           parentTips: draft.companionshipTips.map((s) => s.trim()).filter(Boolean),
           metricsSnapshot: {
-            attendanceRate: activeChild.attendanceRate ?? 1,
+            attendanceRate: normalizePercentage0To100(activeChild.attendanceRate, 100) ?? 100,
             presentCount: 5,
             lateCount: 0,
             absentCount: 0,
@@ -856,45 +932,75 @@ export function ParentWeeklyReportView({
     />
   );
 
+  const reportsErrorBanner = reportsError ? (
+    <Alert
+      variant="destructive"
+      seed={`parent-reports-error-${activeChild.studentId}`}
+      data-testid="parent-reports-error-alert"
+      className="print:hidden"
+    >
+      <AlertCircle className="size-4" />
+      <AlertTitle>成长周报暂时未能加载</AlertTitle>
+      <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-3">
+        <span>{reportsError}</span>
+        {onRetryReports ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="parent-reports-retry-btn"
+            onClick={onRetryReports}
+          >
+            <RefreshCw className="size-3.5" />
+            <span>重新加载</span>
+          </Button>
+        ) : null}
+      </AlertDescription>
+    </Alert>
+  ) : null;
+
   if (!activeReport) {
     return (
       <div className="flex flex-col gap-6" data-parent-view="weekly-report">
+        {reportsErrorBanner}
         {autoScheduleBar}
         {parentWorksheetCard}
         {weeklyReportDraftShell}
-        <Paper stock="paper" rules="ruled" seed="parent-report-empty-sheet" className="p-6 sm:p-8">
-          <Empty>
-            <EmptyMedia doodle="sprout" size={78} seed="parent-report-empty-doodle" />
-            <EmptyHeader>
-              <EmptyTitle>{activeChild.displayName} 尚未生成成长周报</EmptyTitle>
-              <EmptyDescription>
-                点击下方按钮，AI 助教将结合本周出勤、作业与课堂闪光点，为您印制一封温暖的活页成长周报。
-              </EmptyDescription>
-            </EmptyHeader>
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                data-testid="parent-ai-weekly-draft-btn"
-                onClick={() => setWeeklyDraftNonce((n) => n + 1)}
-              >
-                <Sparkles className="size-4 text-marker" />
-                <span>AI 生成本周学习周报</span>
-              </Button>
-              <Button type="button" disabled={generating} onClick={() => void handleGenerateReport()}>
-                <Sparkles className="size-4" />
-                <span>{generating ? "正在印制周报..." : "生成本周成长周报"}</span>
-              </Button>
-            </div>
-          </Empty>
-        </Paper>
+        {!reportsError ? (
+          <Paper stock="paper" rules="ruled" seed="parent-report-empty-sheet" className="p-6 sm:p-8">
+            <Empty>
+              <EmptyMedia doodle="sprout" size={78} seed="parent-report-empty-doodle" />
+              <EmptyHeader>
+                <EmptyTitle>{activeChild.displayName} 尚未生成成长周报</EmptyTitle>
+                <EmptyDescription>
+                  点击下方按钮，AI 助教将结合本周出勤、作业与课堂闪光点，为您印制一封温暖的活页成长周报。
+                </EmptyDescription>
+              </EmptyHeader>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="parent-ai-weekly-draft-btn"
+                  onClick={() => setWeeklyDraftNonce((n) => n + 1)}
+                >
+                  <Sparkles className="size-4 text-marker" />
+                  <span>AI 生成本周学习周报</span>
+                </Button>
+                <Button type="button" disabled={generating} onClick={() => void handleGenerateReport()}>
+                  <Sparkles className="size-4" />
+                  <span>{generating ? "正在印制周报..." : "生成本周成长周报"}</span>
+                </Button>
+              </div>
+            </Empty>
+          </Paper>
+        ) : null}
         {parentWorksheetDialogs}
       </div>
     );
   }
 
   const m = activeReport.metricsSnapshot;
-  const attendancePct = Math.round(m.attendanceRate * 100);
+  const attendancePct = normalizePercentage0To100(m.attendanceRate, 0) ?? 0;
   const completionPct =
     m.totalAssignments > 0 ? Math.round((m.completedAssignments / m.totalAssignments) * 100) : 100;
   const mistakePct =
@@ -902,6 +1008,7 @@ export function ParentWeeklyReportView({
 
   return (
     <div className="flex flex-col gap-6" data-parent-view="weekly-report">
+      {reportsErrorBanner}
       {autoScheduleBar}
       {parentWorksheetCard}
       {/* 历史周报切换与操作栏 */}

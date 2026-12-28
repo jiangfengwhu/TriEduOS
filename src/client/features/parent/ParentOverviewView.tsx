@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   ArrowRight,
   Award,
   Bell,
@@ -12,6 +13,7 @@ import {
   Heart,
   MessageCircleHeart,
   Pin,
+  RefreshCw,
   Sparkles,
 } from "lucide-react";
 import type {
@@ -30,7 +32,8 @@ import {
 } from "@/api";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
-import { scopeParentHubForChild } from "@/lib/parent-hub";
+import { normalizePercentage0To100, scopeParentHubForChild } from "@/lib/parent-hub";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -67,6 +70,8 @@ export interface ParentOverviewViewProps {
   workspace: WorkspaceDashboardResponse | null;
   activeChild: LinkedChildSummary;
   hub: ParentChildHubResponse | null;
+  hubError?: string | null;
+  onRetryHub?: () => void;
   onNavigateTab: (tab: ParentTabId) => void;
   onRefreshChildHub?: () => void;
 }
@@ -82,6 +87,8 @@ export function ParentOverviewView({
   workspace,
   activeChild,
   hub,
+  hubError,
+  onRetryHub,
   onNavigateTab,
   onRefreshChildHub,
 }: ParentOverviewViewProps) {
@@ -111,13 +118,18 @@ export function ParentOverviewView({
     [activeChild.studentId, hub],
   );
 
+  const matchedChildSummary =
+    workspace?.childSummary?.studentId === activeChild.studentId ? workspace.childSummary : null;
+  const hasHubErrorWithoutData = Boolean(hubError) && !scopedHub;
+
   const assignmentSummary = scopedHub?.assignmentSummary ?? {
-    total: activeChild.totalAssignments ?? workspace?.childSummary?.totalAssignments ?? 0,
-    completed: activeChild.completedAssignments ?? workspace?.childSummary?.completedAssignments ?? 0,
+    total: activeChild.totalAssignments ?? matchedChildSummary?.totalAssignments ?? 0,
+    completed: activeChild.completedAssignments ?? matchedChildSummary?.completedAssignments ?? 0,
     graded: 0,
     pending: Math.max(
       0,
-      (activeChild.totalAssignments ?? 0) - (activeChild.completedAssignments ?? 0),
+      (activeChild.totalAssignments ?? matchedChildSummary?.totalAssignments ?? 0) -
+        (activeChild.completedAssignments ?? matchedChildSummary?.completedAssignments ?? 0),
     ),
     averageScore: null,
   };
@@ -127,12 +139,14 @@ export function ParentOverviewView({
       ? Math.round((assignmentSummary.completed / assignmentSummary.total) * 100)
       : 100;
 
-  const attendanceRate = Math.round(
-    (scopedHub?.attendanceSummary?.rate ??
-      activeChild.attendanceRate ??
-      workspace?.childSummary?.attendanceRate ??
-      1) * 100,
-  );
+  const attendanceRate = hasHubErrorWithoutData
+    ? null
+    : normalizePercentage0To100(
+        scopedHub?.attendanceSummary?.rate ??
+          activeChild.attendanceRate ??
+          matchedChildSummary?.attendanceRate ??
+          null,
+      );
 
   const mistakesSummary = scopedHub?.mistakesSummary ?? {
     total: 0,
@@ -143,10 +157,11 @@ export function ParentOverviewView({
     bySubject: [],
   };
 
-  const mistakePercent =
-    mistakesSummary.total > 0
-      ? Math.round((mistakesSummary.mastered / mistakesSummary.total) * 100)
-      : Math.round((mistakesSummary.masteryRate ?? 0) * 100);
+  const mistakePercent = hasHubErrorWithoutData
+    ? null
+    : mistakesSummary.total > 0
+      ? (normalizePercentage0To100((mistakesSummary.mastered / mistakesSummary.total) * 100, 0) ?? 0)
+      : (normalizePercentage0To100(mistakesSummary.masteryRate, 0) ?? 0);
 
   const highlights: ClassroomHighlightItem[] = useMemo(() => {
     return scopedHub?.classroomHighlights?.items ?? [];
@@ -281,6 +296,33 @@ export function ParentOverviewView({
 
   return (
     <div className="flex flex-col gap-6" data-parent-view="overview">
+      {hubError ? (
+        <Alert
+          variant="destructive"
+          seed={`parent-hub-error-${activeChild.studentId}`}
+          data-testid="parent-hub-error-alert"
+          className="print:hidden"
+        >
+          <AlertCircle className="size-4" />
+          <AlertTitle>伴学概况暂时未能加载</AlertTitle>
+          <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-3">
+            <span>{hubError}</span>
+            {onRetryHub ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="parent-hub-retry-btn"
+                onClick={onRetryHub}
+              >
+                <RefreshCw className="size-3.5" />
+                <span>重新加载</span>
+              </Button>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {/* 顶部横线活页欢迎纸眉 */}
       <Paper stock="paper" rules="ruled" seed={`parent-hero-${activeChild.studentId}`} className="p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -371,12 +413,19 @@ export function ParentOverviewView({
             </IndexCardHeader>
             <IndexCardContent className="space-y-2.5">
               <div className="flex items-baseline gap-2">
-                <span className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">{attendanceRate}%</span>
+                <span
+                  className="ll-num font-hand text-3xl font-bold tabular-nums text-ink"
+                  data-testid="parent-overview-attendance-rate"
+                >
+                  {attendanceRate !== null ? `${attendanceRate}%` : "—"}
+                </span>
                 <span className="ll-num text-xs tabular-nums text-ink-muted">
-                  正常出勤 {scopedHub?.attendanceSummary?.present ?? 0} 次
+                  {hasHubErrorWithoutData
+                    ? "出勤数据待重新加载"
+                    : `正常出勤 ${scopedHub?.attendanceSummary?.present ?? 0} 次`}
                 </span>
               </div>
-              <Progress value={attendanceRate} aria-label="出勤率" />
+              <Progress value={attendanceRate ?? 0} aria-label="出勤率" />
             </IndexCardContent>
             <IndexCardFooter className="flex items-center justify-between text-xs text-ink-muted">
               <span className="ll-num tabular-nums">请假 {scopedHub?.attendanceSummary?.excused ?? 0} 次</span>
@@ -412,9 +461,15 @@ export function ParentOverviewView({
                 <span className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
                   {mistakesSummary.mastered}/{mistakesSummary.total}
                 </span>
-                <span className="ll-num text-xs tabular-nums text-ink-muted">巩固中 {mistakesSummary.reviewing} 题</span>
+                <span
+                  className="ll-num text-xs tabular-nums text-ink-muted"
+                  data-testid="parent-overview-mistake-rate"
+                >
+                  巩固中 {mistakesSummary.reviewing} 题 · 掌握率{" "}
+                  {mistakePercent !== null ? `${mistakePercent}%` : "—"}
+                </span>
               </div>
-              <Progress value={mistakePercent} aria-label="错题巩固率" />
+              <Progress value={mistakePercent ?? 0} aria-label="错题巩固率" />
             </IndexCardContent>
             <IndexCardFooter className="text-xs text-ink-muted">
               每一次错题复盘，都是在为下一次自信答题铺路

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ShieldCheck, UserPlus, Users } from "lucide-react";
+import { AlertCircle, RefreshCw, ShieldCheck, UserPlus, Users } from "lucide-react";
 import type {
   HomeSchoolContactTeacher,
   LeaveRequest,
@@ -77,6 +77,27 @@ const INITIAL_SLICE_LOADING: SliceLoadingState = {
   threads: false,
 };
 
+export interface ParentSliceErrorState {
+  hub: string | null;
+  reports: string | null;
+  leaveRequests: string | null;
+  threads: string | null;
+}
+
+const INITIAL_SLICE_ERRORS: ParentSliceErrorState = {
+  hub: null,
+  reports: null,
+  leaveRequests: null,
+  threads: null,
+};
+
+const SLICE_ERROR_MESSAGES: Record<keyof ParentSliceErrorState, string> = {
+  hub: "孩子近期伴学概况加载失败，可能是网络波动所致，请点击重新加载。",
+  reports: "成长周报列表加载失败，可能是网络波动所致，请点击重新加载。",
+  leaveRequests: "请假记录加载失败，可能是网络波动所致，请点击重新加载。",
+  threads: "家校沟通联系人加载失败，可能是网络波动所致，请点击重新加载。",
+};
+
 export function getRequiredSlicesForParentTab(tab: ParentTabId): readonly ParentDataSlice[] {
   switch (tab) {
     case "weekly-report":
@@ -136,6 +157,7 @@ export function ParentWorkbench({
   const [unreadByChild, setUnreadByChild] = useState<Record<string, number>>({});
   const [dataStudentId, setDataStudentId] = useState<string>("");
   const [loadingSlices, setLoadingSlices] = useState<SliceLoadingState>(INITIAL_SLICE_LOADING);
+  const [sliceErrors, setSliceErrors] = useState<ParentSliceErrorState>(INITIAL_SLICE_ERRORS);
   const [hub, setHub] = useState<ParentChildHubResponse | null>(null);
   const [reports, setReports] = useState<ParentWeeklyReportWithChecklist[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
@@ -191,6 +213,7 @@ export function ParentWorkbench({
       const sliceSeq = ++sliceSeqRef.current.hub;
       inFlightSlicesRef.current.add("hub");
 
+      setSliceErrors((prev) => (prev.hub ? { ...prev, hub: null } : prev));
       if (!background) {
         setLoadingSlices((prev) => (prev.hub ? prev : { ...prev, hub: true }));
       }
@@ -203,14 +226,14 @@ export function ParentWorkbench({
         }
         setDataStudentId(studentId);
         setHub(scopeParentHubForChild(hubValue, studentId));
+        setSliceErrors((prev) => (prev.hub ? { ...prev, hub: null } : prev));
         loadedSlicesRef.current.add("hub");
       } catch {
-        if (
-          !background &&
-          !isStaleChildRequest(seq, studentId) &&
-          sliceSeq === sliceSeqRef.current.hub
-        ) {
-          setHub(null);
+        if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.hub) {
+          setSliceErrors((prev) => ({ ...prev, hub: SLICE_ERROR_MESSAGES.hub }));
+          if (!background) {
+            setHub(null);
+          }
         }
       } finally {
         if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.hub) {
@@ -230,6 +253,7 @@ export function ParentWorkbench({
       const sliceSeq = ++sliceSeqRef.current.reports;
       inFlightSlicesRef.current.add("reports");
 
+      setSliceErrors((prev) => (prev.reports ? { ...prev, reports: null } : prev));
       if (!background) {
         setLoadingSlices((prev) => (prev.reports ? prev : { ...prev, reports: true }));
       }
@@ -241,14 +265,14 @@ export function ParentWorkbench({
         }
         setDataStudentId(studentId);
         setReports(res.reports ?? []);
+        setSliceErrors((prev) => (prev.reports ? { ...prev, reports: null } : prev));
         loadedSlicesRef.current.add("reports");
       } catch {
-        if (
-          !background &&
-          !isStaleChildRequest(seq, studentId) &&
-          sliceSeq === sliceSeqRef.current.reports
-        ) {
-          setReports([]);
+        if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.reports) {
+          setSliceErrors((prev) => ({ ...prev, reports: SLICE_ERROR_MESSAGES.reports }));
+          if (!background) {
+            setReports([]);
+          }
         }
       } finally {
         if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.reports) {
@@ -268,6 +292,7 @@ export function ParentWorkbench({
       const sliceSeq = ++sliceSeqRef.current.leaveRequests;
       inFlightSlicesRef.current.add("leaveRequests");
 
+      setSliceErrors((prev) => (prev.leaveRequests ? { ...prev, leaveRequests: null } : prev));
       if (!background) {
         setLoadingSlices((prev) => (prev.leaveRequests ? prev : { ...prev, leaveRequests: true }));
       }
@@ -279,14 +304,20 @@ export function ParentWorkbench({
         }
         setDataStudentId(studentId);
         setLeaveRequests(res.leaveRequests ?? []);
+        setSliceErrors((prev) => (prev.leaveRequests ? { ...prev, leaveRequests: null } : prev));
         loadedSlicesRef.current.add("leaveRequests");
       } catch {
         if (
-          !background &&
           !isStaleChildRequest(seq, studentId) &&
           sliceSeq === sliceSeqRef.current.leaveRequests
         ) {
-          setLeaveRequests([]);
+          setSliceErrors((prev) => ({
+            ...prev,
+            leaveRequests: SLICE_ERROR_MESSAGES.leaveRequests,
+          }));
+          if (!background) {
+            setLeaveRequests([]);
+          }
         }
       } finally {
         if (
@@ -311,6 +342,7 @@ export function ParentWorkbench({
       const sliceSeq = ++sliceSeqRef.current.threads;
       inFlightSlicesRef.current.add("threads");
 
+      setSliceErrors((prev) => (prev.threads ? { ...prev, threads: null } : prev));
       if (!background) {
         setLoadingSlices((prev) => (prev.threads ? prev : { ...prev, threads: true }));
       }
@@ -322,14 +354,14 @@ export function ParentWorkbench({
         }
         setDataStudentId(studentId);
         setTeachers(res.teachers ?? []);
+        setSliceErrors((prev) => (prev.threads ? { ...prev, threads: null } : prev));
         loadedSlicesRef.current.add("threads");
       } catch {
-        if (
-          !background &&
-          !isStaleChildRequest(seq, studentId) &&
-          sliceSeq === sliceSeqRef.current.threads
-        ) {
-          setTeachers([]);
+        if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.threads) {
+          setSliceErrors((prev) => ({ ...prev, threads: SLICE_ERROR_MESSAGES.threads }));
+          if (!background) {
+            setTeachers([]);
+          }
         }
       } finally {
         if (!isStaleChildRequest(seq, studentId) && sliceSeq === sliceSeqRef.current.threads) {
@@ -408,6 +440,7 @@ export function ParentWorkbench({
       setLeaveRequests([]);
       setTeachers([]);
       setLoadingSlices(INITIAL_SLICE_LOADING);
+      setSliceErrors(INITIAL_SLICE_ERRORS);
       return;
     }
 
@@ -417,6 +450,7 @@ export function ParentWorkbench({
     setLeaveRequests([]);
     setTeachers([]);
     setLoadingSlices(INITIAL_SLICE_LOADING);
+    setSliceErrors(INITIAL_SLICE_ERRORS);
 
     return () => {
       requestSeqRef.current += 1;
@@ -443,6 +477,7 @@ export function ParentWorkbench({
       setLeaveRequests([]);
       setTeachers([]);
       setLoadingSlices(INITIAL_SLICE_LOADING);
+      setSliceErrors(INITIAL_SLICE_ERRORS);
     }
   }, []);
 
@@ -477,6 +512,30 @@ export function ParentWorkbench({
     if (!activeStudentId) return;
     void loadHub(activeStudentId, { background: true });
   }, [activeStudentId, loadHub]);
+
+  const handleRetryHub = useCallback(() => {
+    if (!activeStudentId) return;
+    loadedSlicesRef.current.delete("hub");
+    void loadHub(activeStudentId, { background: false });
+  }, [activeStudentId, loadHub]);
+
+  const handleRetryReports = useCallback(() => {
+    if (!activeStudentId) return;
+    loadedSlicesRef.current.delete("reports");
+    void loadReports(activeStudentId, { background: false });
+  }, [activeStudentId, loadReports]);
+
+  const handleRetryLeaveRequests = useCallback(() => {
+    if (!activeStudentId) return;
+    loadedSlicesRef.current.delete("leaveRequests");
+    void loadLeaveRequests(activeStudentId, { background: false });
+  }, [activeStudentId, loadLeaveRequests]);
+
+  const handleRetryThreads = useCallback(() => {
+    if (!activeStudentId) return;
+    loadedSlicesRef.current.delete("threads");
+    void loadThreads(activeStudentId, { background: false });
+  }, [activeStudentId, loadThreads]);
 
   const handleRefreshThreads = useCallback(() => {
     if (!activeStudentId) return;
@@ -705,31 +764,111 @@ export function ParentWorkbench({
                     key={activeChild.studentId}
                     activeChild={activeChild}
                     reports={scopedReports}
+                    reportsError={sliceErrors.reports}
+                    onRetryReports={handleRetryReports}
                     onReportsChanged={handleReportsChanged}
                   />
                 ) : safeTab === "timetable" ? (
-                  <ParentTimetableNoticesView
-                    key={activeChild.studentId}
-                    activeChild={activeChild}
-                    hub={scopedHub}
-                    leaveRequests={scopedLeaveRequests}
-                    onLeaveRequestsChanged={handleLeaveRequestsChanged}
-                    onRefreshChildHub={handleRefreshHub}
-                  />
+                  <div className="flex flex-col gap-4">
+                    {sliceErrors.hub ? (
+                      <Alert
+                        variant="destructive"
+                        seed={`parent-timetable-hub-error-${activeChild.studentId}`}
+                        data-testid="parent-timetable-hub-error-alert"
+                        className="print:hidden"
+                      >
+                        <AlertCircle className="size-4" />
+                        <AlertTitle>课表与班级通知暂时未能加载</AlertTitle>
+                        <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-3">
+                          <span>{sliceErrors.hub}</span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="parent-timetable-hub-retry-btn"
+                            onClick={handleRetryHub}
+                          >
+                            <RefreshCw className="size-3.5" />
+                            <span>重新加载</span>
+                          </Button>
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
+                    {sliceErrors.leaveRequests ? (
+                      <Alert
+                        variant="destructive"
+                        seed={`parent-leave-requests-error-${activeChild.studentId}`}
+                        data-testid="parent-leave-requests-error-alert"
+                        className="print:hidden"
+                      >
+                        <AlertCircle className="size-4" />
+                        <AlertTitle>请假记录暂时未能加载</AlertTitle>
+                        <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-3">
+                          <span>{sliceErrors.leaveRequests}</span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="parent-leave-requests-retry-btn"
+                            onClick={handleRetryLeaveRequests}
+                          >
+                            <RefreshCw className="size-3.5" />
+                            <span>重新加载</span>
+                          </Button>
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
+                    <ParentTimetableNoticesView
+                      key={activeChild.studentId}
+                      activeChild={activeChild}
+                      hub={scopedHub}
+                      leaveRequests={scopedLeaveRequests}
+                      onLeaveRequestsChanged={handleLeaveRequestsChanged}
+                      onRefreshChildHub={handleRefreshHub}
+                    />
+                  </div>
                 ) : safeTab === "messages" ? (
-                  <ParentMessagesView
-                    key={activeChild.studentId}
-                    activeChild={activeChild}
-                    currentUserId={workspace?.currentUser.id ?? ""}
-                    teachers={scopedTeachers}
-                    onRefreshThreads={handleRefreshThreads}
-                  />
+                  <div className="flex flex-col gap-4">
+                    {sliceErrors.threads ? (
+                      <Alert
+                        variant="destructive"
+                        seed={`parent-threads-error-${activeChild.studentId}`}
+                        data-testid="parent-threads-error-alert"
+                        className="print:hidden"
+                      >
+                        <AlertCircle className="size-4" />
+                        <AlertTitle>家校沟通联系人暂时未能加载</AlertTitle>
+                        <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-3">
+                          <span>{sliceErrors.threads}</span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="parent-threads-retry-btn"
+                            onClick={handleRetryThreads}
+                          >
+                            <RefreshCw className="size-3.5" />
+                            <span>重新加载</span>
+                          </Button>
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
+                    <ParentMessagesView
+                      key={activeChild.studentId}
+                      activeChild={activeChild}
+                      currentUserId={workspace?.currentUser.id ?? ""}
+                      teachers={scopedTeachers}
+                      onRefreshThreads={handleRefreshThreads}
+                    />
+                  </div>
                 ) : (
                   <ParentOverviewView
                     key={activeChild.studentId}
                     workspace={workspace}
                     activeChild={activeChild}
                     hub={scopedHub}
+                    hubError={sliceErrors.hub}
+                    onRetryHub={handleRetryHub}
                     onNavigateTab={handleNavigateTab}
                     onRefreshChildHub={handleRefreshHub}
                   />

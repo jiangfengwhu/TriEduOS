@@ -15,6 +15,10 @@ const {
   mockAcknowledgeAnnouncement,
   mockFetchParentThreadMessages,
   mockSendParentThreadMessageApi,
+  mockListAgentWorkflowsApi,
+  mockCreateAgentWorkflowApi,
+  mockUpdateAgentWorkflowApi,
+  mockToggleAgentWorkflowApi,
 } = vi.hoisted(() => ({
   mockFetchParentChildHub: vi.fn(),
   mockListParentWeeklyReports: vi.fn(),
@@ -25,6 +29,10 @@ const {
   mockAcknowledgeAnnouncement: vi.fn(),
   mockFetchParentThreadMessages: vi.fn(),
   mockSendParentThreadMessageApi: vi.fn(),
+  mockListAgentWorkflowsApi: vi.fn(),
+  mockCreateAgentWorkflowApi: vi.fn(),
+  mockUpdateAgentWorkflowApi: vi.fn(),
+  mockToggleAgentWorkflowApi: vi.fn(),
 }));
 
 vi.mock("@/api", async (importOriginal) => {
@@ -40,6 +48,10 @@ vi.mock("@/api", async (importOriginal) => {
     acknowledgeAnnouncement: (...args: unknown[]) => mockAcknowledgeAnnouncement(...args),
     fetchParentThreadMessages: (...args: unknown[]) => mockFetchParentThreadMessages(...args),
     sendParentThreadMessageApi: (...args: unknown[]) => mockSendParentThreadMessageApi(...args),
+    listAgentWorkflowsApi: (...args: unknown[]) => mockListAgentWorkflowsApi(...args),
+    createAgentWorkflowApi: (...args: unknown[]) => mockCreateAgentWorkflowApi(...args),
+    updateAgentWorkflowApi: (...args: unknown[]) => mockUpdateAgentWorkflowApi(...args),
+    toggleAgentWorkflowApi: (...args: unknown[]) => mockToggleAgentWorkflowApi(...args),
   };
 });
 
@@ -118,10 +130,12 @@ vi.mock("@/features/agent/InlineTextAssistTrigger", () => ({
   InlineTextAssistTrigger: () => null,
 }));
 
+import { toast } from "@/components/ui/sonner";
 import { SandboxProvider } from "../src/client/context/SandboxContext";
 import { ParentOverviewView } from "../src/client/features/parent/ParentOverviewView";
 import { ParentTimetableNoticesView } from "../src/client/features/parent/ParentTimetableNoticesView";
 import {
+  findChildAutoWeeklyReportWorkflow,
   formatWeeklyReportSubtitlePeriod,
   ParentWeeklyReportView,
   resolveAutoWeeklyReportMode,
@@ -141,11 +155,14 @@ import {
   getDayOfWeekFromDateKey,
   getWeekDateKeys,
   mergeTimetableSlotsWithOverrides,
+  normalizePercentage0To100,
+  normalizePercentRate,
   resolveParentTodayDateKey,
   scopeParentHubForChild,
 } from "../src/client/lib/parent-hub";
 import type { ParentWeeklyReportWithChecklist } from "../src/client/api";
 import type {
+  AgentWorkflowItem,
   HomeSchoolContactTeacher,
   HomeSchoolThreadMessage,
   LinkedChildSummary,
@@ -739,11 +756,14 @@ describe("Wave 50C：周报趋势空态引导、同日结束日期去重与跨�
   });
 
   it("Wave 53D：ParentWeeklyReportView 展示自动成长周报状态条（周五/周日/关闭）并保留手动生成入口", () => {
-    expect(resolveAutoWeeklyReportMode(null, false)).toBe("friday");
+    expect(resolveAutoWeeklyReportMode(null, false)).toBeNull();
+    expect(resolveAutoWeeklyReportMode(null, "loading")).toBeNull();
+    expect(resolveAutoWeeklyReportMode(null, "error")).toBeNull();
     expect(resolveAutoWeeklyReportMode(null, true)).toBe("off");
-    expect(resolveAutoWeeklyReportMode({ enabled: false, cronExpr: "0 19 * * 5" }, true)).toBe("off");
-    expect(resolveAutoWeeklyReportMode({ enabled: true, cronExpr: "0 19 * * 5" }, true)).toBe("friday");
-    expect(resolveAutoWeeklyReportMode({ enabled: true, cronExpr: "0 19 * * 0" }, true)).toBe("sunday");
+    expect(resolveAutoWeeklyReportMode(null, "loaded")).toBe("off");
+    expect(resolveAutoWeeklyReportMode({ enabled: false, cronExpr: "0 19 * * 5" }, "loaded")).toBe("off");
+    expect(resolveAutoWeeklyReportMode({ enabled: true, cronExpr: "0 19 * * 5" }, "loaded")).toBe("friday");
+    expect(resolveAutoWeeklyReportMode({ enabled: true, cronExpr: "0 19 * * 0" }, "loaded")).toBe("sunday");
 
     const child = createMockChild("stu_auto", "林小满", "初二(1)班");
     const emptyHtml = renderToStaticMarkup(
@@ -1230,6 +1250,7 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
     mockFetchParentLeaveRequests.mockResolvedValue({ leaveRequests: [] });
     mockFetchParentThreads.mockResolvedValue({ teachers: [] });
     mockFetchParentUnreadSummary.mockResolvedValue({ unreadByChild: {} });
+    mockListAgentWorkflowsApi.mockResolvedValue({ workflows: [] });
   });
 
   afterEach(async () => {
@@ -1688,5 +1709,388 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
     expect(mockListParentWeeklyReports).toHaveBeenCalledTimes(0);
     expect(mockFetchParentLeaveRequests).toHaveBeenCalledTimes(0);
     expect(mockFetchParentThreads).toHaveBeenCalledTimes(0);
+  });
+
+  it("4 个懒加载切片（hub/reports/leaveRequests/threads）接口失败时展示中文错误提示与单切片重试并恢复", async () => {
+    const childA = createMockChild("stu_a", "林小满", "初二(1)班");
+    const ws = createParentWorkspaceFixture([childA]);
+    const hubA = createMockHub("stu_a", "林小满", "2026-12-23", {
+      attendanceSummary: { total: 3, present: 2, late: 0, absent: 1, excused: 0, rate: 67 },
+    });
+
+    await import("../src/client/features/parent/ParentWeeklyReportView");
+    await import("../src/client/features/parent/ParentTimetableNoticesView");
+    await import("../src/client/features/parent/ParentMessagesView");
+
+    const renderTab = async (tab: string) => {
+      await act(async () => {
+        root?.render(
+          createElement(SandboxProvider, {
+            isSandbox: false,
+            onUpgradeToAuth: () => {},
+            children: createElement(ParentWorkbench, {
+              workspace: ws,
+              activeTab: tab,
+              onSelectTab: () => {},
+            }),
+          }),
+        );
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    };
+
+    // 1. hub 失败：overview 展示错误条与重试按钮，且不静默回退 100%
+    mockFetchParentChildHub
+      .mockRejectedValueOnce(new Error("HTTP 500 /api/parent/children/stu_a/hub"))
+      .mockResolvedValueOnce(hubA);
+
+    await renderTab("overview");
+    expect(container.findByAttr("data-testid", "parent-hub-error-alert")).toBeTruthy();
+    expect(container.textContent).toContain("伴学概况暂时未能加载");
+    expect(container.textContent).not.toContain("HTTP 500");
+    expect(container.textContent).not.toContain("/api/parent/");
+    expect(container.findByAttr("data-testid", "parent-overview-attendance-rate")?.textContent).toBe("—");
+
+    const retryHubBtn = container.findByAttr("data-testid", "parent-hub-retry-btn");
+    expect(retryHubBtn).toBeTruthy();
+    await act(async () => {
+      getMiniReactProps(retryHubBtn).onClick?.();
+      await Promise.resolve();
+    });
+    expect(container.findByAttr("data-testid", "parent-hub-error-alert")).toBeNull();
+    expect(container.findByAttr("data-testid", "parent-overview-attendance-rate")?.textContent).toBe("67%");
+
+    // 2. reports 失败：weekly-report 展示错误条与重试按钮
+    mockListParentWeeklyReports
+      .mockRejectedValueOnce(new Error("500 Internal Server Error"))
+      .mockResolvedValueOnce({ reports: [] });
+
+    await renderTab("weekly-report");
+    expect(container.findByAttr("data-testid", "parent-reports-error-alert")).toBeTruthy();
+    expect(container.textContent).toContain("成长周报暂时未能加载");
+    expect(container.textContent).not.toContain("尚未生成成长周报");
+    const retryReportsBtn = container.findByAttr("data-testid", "parent-reports-retry-btn");
+    expect(retryReportsBtn).toBeTruthy();
+    await act(async () => {
+      getMiniReactProps(retryReportsBtn).onClick?.();
+      await Promise.resolve();
+    });
+    expect(container.findByAttr("data-testid", "parent-reports-error-alert")).toBeNull();
+
+    // 3. leaveRequests 失败：timetable 展示请假记录错误条与重试按钮
+    mockFetchParentLeaveRequests
+      .mockRejectedValueOnce(new Error("Network error"))
+      .mockResolvedValueOnce({ leaveRequests: [] });
+
+    await renderTab("timetable");
+    expect(container.findByAttr("data-testid", "parent-leave-requests-error-alert")).toBeTruthy();
+    expect(container.textContent).toContain("请假记录暂时未能加载");
+    const retryLeaveBtn = container.findByAttr("data-testid", "parent-leave-requests-retry-btn");
+    expect(retryLeaveBtn).toBeTruthy();
+    await act(async () => {
+      getMiniReactProps(retryLeaveBtn).onClick?.();
+      await Promise.resolve();
+    });
+    expect(container.findByAttr("data-testid", "parent-leave-requests-error-alert")).toBeNull();
+
+    // 4. threads 失败：messages 展示联系人错误条与重试按钮
+    mockFetchParentThreads
+      .mockRejectedValueOnce(new Error("502 Bad Gateway"))
+      .mockResolvedValueOnce({ teachers: [] });
+
+    await renderTab("messages");
+    expect(container.findByAttr("data-testid", "parent-threads-error-alert")).toBeTruthy();
+    expect(container.textContent).toContain("家校沟通联系人暂时未能加载");
+    const retryThreadsBtn = container.findByAttr("data-testid", "parent-threads-retry-btn");
+    expect(retryThreadsBtn).toBeTruthy();
+    await act(async () => {
+      getMiniReactProps(retryThreadsBtn).onClick?.();
+      await Promise.resolve();
+    });
+    expect(container.findByAttr("data-testid", "parent-threads-error-alert")).toBeNull();
+  });
+
+  it("自动周报工作流加载失败时禁用切换、阻止关闭伪成功提示，并支持重试加载恢复；多子女严格隔离不串扰", async () => {
+    const childB = createMockChild("stu_b", "林小夏", "初一(3)班");
+    const wfA: AgentWorkflowItem = {
+      id: "wf_child_a",
+      schoolId: "sch_01",
+      userId: "u_parent_58h",
+      role: "parent",
+      studentId: "stu_a",
+      classId: null,
+      name: "林小满每周成长周报",
+      templateType: "parent_weekly_growth_brief",
+      cronExpr: "0 19 * * 5",
+      timezone: "Asia/Shanghai",
+      customPrompt: "",
+      enabled: true,
+      lastRunAt: null,
+      lastRunStatus: null,
+      lastRunId: null,
+      lastSessionId: null,
+      lastErrorMessage: null,
+      nextRunAt: null,
+      createdAt: "2026-12-20T00:00:00Z",
+      updatedAt: "2026-12-20T00:00:00Z",
+    };
+
+    // 1. 模拟工作流列表接口失败
+    mockListAgentWorkflowsApi
+      .mockRejectedValueOnce(new Error("net::ERR_ABORTED"))
+      .mockResolvedValueOnce({ workflows: [wfA] });
+
+    await act(async () => {
+      root?.render(
+        createElement(SandboxProvider, {
+          isSandbox: false,
+          onUpgradeToAuth: () => {},
+          children: createElement(ParentWeeklyReportView, {
+            activeChild: childB,
+            reports: [],
+          }),
+        }),
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const bar = container.findByAttr("data-testid", "weekly-report-auto-schedule-bar");
+    expect(bar?.getAttribute("data-auto-workflow-status")).toBe("error");
+    expect(container.textContent).toContain("配置加载失败");
+    const offBtn = container.findByAttr("data-testid", "weekly-report-auto-off");
+    expect(offBtn?.hasAttribute("disabled") || Boolean(getMiniReactProps(offBtn).disabled)).toBe(true);
+
+    // 即使强行触发关闭按钮 onClick，也严禁弹出伪成功提示或调用接口
+    await act(async () => {
+      await getMiniReactProps(offBtn).onClick?.();
+    });
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(mockToggleAgentWorkflowApi).not.toHaveBeenCalled();
+
+    // 2. 点击重试加载配置：服务端误返回子女 A 的工作流，子女 B 必须严格忽略并显示「已关闭」
+    const retryBtn = container.findByAttr("data-testid", "weekly-report-auto-retry");
+    expect(retryBtn).toBeTruthy();
+    await act(async () => {
+      getMiniReactProps(retryBtn).onClick?.();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      container
+        .findByAttr("data-testid", "weekly-report-auto-schedule-bar")
+        ?.getAttribute("data-auto-workflow-status"),
+    ).toBe("loaded");
+    expect(container.textContent).toContain("自动周报已关闭");
+
+    // 为子女 B 开启周五周报时，必须调用 createAgentWorkflowApi（studentId: stu_b），绝不改动 wf_child_a
+    mockCreateAgentWorkflowApi.mockResolvedValueOnce({
+      workflow: { ...wfA, id: "wf_child_b", studentId: "stu_b" },
+    });
+    const fridayBtn = container.findByAttr("data-testid", "weekly-report-auto-friday");
+    expect(fridayBtn?.hasAttribute("disabled") || Boolean(getMiniReactProps(fridayBtn).disabled)).toBe(false);
+    await act(async () => {
+      await getMiniReactProps(fridayBtn).onClick?.();
+    });
+    expect(mockUpdateAgentWorkflowApi).not.toHaveBeenCalled();
+    expect(mockCreateAgentWorkflowApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        templateType: "parent_weekly_growth_brief",
+        studentId: "stu_b",
+        cronExpr: "0 19 * * 5",
+        enabled: true,
+      }),
+    );
+  });
+});
+
+describe("家长端百分制归一化、错题掌握率边界与多子女自动周报严格匹配", () => {
+  it("normalizePercentage0To100 与 normalizePercentRate 准确处理 0-100 标度与边界值", () => {
+    expect(normalizePercentage0To100(67)).toBe(67);
+    expect(normalizePercentage0To100(66.7)).toBe(67);
+    expect(normalizePercentage0To100(100)).toBe(100);
+    expect(normalizePercentage0To100(0)).toBe(0);
+    expect(normalizePercentage0To100(1)).toBe(1);
+    expect(normalizePercentage0To100(-8)).toBe(0);
+    expect(normalizePercentage0To100(135)).toBe(100);
+    expect(normalizePercentage0To100(null)).toBeNull();
+    expect(normalizePercentage0To100(undefined, 95)).toBe(95);
+    expect(normalizePercentage0To100(Number.NaN, 0)).toBe(0);
+
+    expect(normalizePercentRate(0.67)).toBe(67);
+    expect(normalizePercentRate(67)).toBe(67);
+    expect(normalizePercentRate(100)).toBe(100);
+    expect(normalizePercentRate(null, 0.95)).toBe(95);
+  });
+
+  it("ParentOverviewView 按 0-100 标度展示出勤率 67% 与空错题掌握率 100%，并在 hubError 时不泄漏首位孩子摘要", () => {
+    const childA: LinkedChildSummary = {
+      ...createMockChild("stu_a", "林小满", "初二(1)班"),
+      attendanceRate: 98,
+    };
+    const childB: LinkedChildSummary = {
+      ...createMockChild("stu_b", "林小夏", "初一(3)班"),
+      attendanceRate: 67,
+    };
+    const hubB = createMockHub("stu_b", "林小夏", "2026-12-23", {
+      attendanceSummary: { total: 3, present: 2, late: 0, absent: 1, excused: 0, rate: 66.7 },
+      mistakesSummary: {
+        total: 0,
+        mastered: 0,
+        reviewing: 0,
+        unmastered: 0,
+        masteryRate: 100,
+        bySubject: [],
+      },
+    });
+    const wsWithChildASummary = {
+      ...createParentWorkspaceFixture([childA, childB]),
+      childSummary: {
+        studentId: "stu_a",
+        displayName: "林小满",
+        displayNameEn: "Lin A",
+        className: "初二(1)班",
+        classNameEn: "Grade 8 Class 1",
+        attendanceRate: 98,
+        completedAssignments: 10,
+        totalAssignments: 10,
+        averageScore: 95,
+      },
+    } as unknown as WorkspaceDashboardResponse;
+
+    const normalHtml = renderToStaticMarkup(
+      createElement(SandboxProvider, {
+        isSandbox: false,
+        onUpgradeToAuth: () => {},
+        children: createElement(ParentOverviewView, {
+          workspace: wsWithChildASummary,
+          activeChild: childB,
+          hub: hubB,
+          onNavigateTab: () => {},
+        }),
+      }),
+    );
+
+    expect(normalHtml).toContain("67%");
+    expect(normalHtml).not.toContain("6700%");
+    expect(normalHtml).toContain("掌握率 100%");
+    expect(normalHtml).not.toContain("10000%");
+
+    // hubError 时禁止回退 100% 且展示错误提示与重试按钮
+    const errorHtml = renderToStaticMarkup(
+      createElement(SandboxProvider, {
+        isSandbox: false,
+        onUpgradeToAuth: () => {},
+        children: createElement(ParentOverviewView, {
+          workspace: wsWithChildASummary,
+          activeChild: childB,
+          hub: null,
+          hubError: "孩子近期伴学概况加载失败，请点击重新加载。",
+          onRetryHub: () => {},
+          onNavigateTab: () => {},
+        }),
+      }),
+    );
+
+    expect(errorHtml).toContain('data-testid="parent-hub-error-alert"');
+    expect(errorHtml).toContain('data-testid="parent-hub-retry-btn"');
+    expect(errorHtml).toContain("出勤数据待重新加载");
+    expect(errorHtml).not.toContain("6700%");
+  });
+
+  it("ParentWeeklyReportView 指标卡显示 67% 而非 6700%，且 findChildAutoWeeklyReportWorkflow 严格按 studentId 匹配", () => {
+    const child = { ...createMockChild("stu_rep", "林小满", "初二(1)班"), attendanceRate: 67 };
+    const report67: ParentWeeklyReportWithChecklist = {
+      id: "rep_67",
+      studentUserId: "stu_rep",
+      parentUserId: "u_parent",
+      locale: "zh-CN",
+      weekStart: "2026-12-17",
+      weekEnd: "2026-12-23",
+      title: "林小满第 16 周成长周报",
+      summary: "本周稳步前进。",
+      highlights: ["课堂专注度提升"],
+      weakPoints: [],
+      studyHabits: [],
+      parentTips: [],
+      metricsSnapshot: {
+        attendanceRate: 66.7,
+        presentCount: 2,
+        lateCount: 0,
+        absentCount: 1,
+        excusedCount: 0,
+        averageScore: null,
+        completedAssignments: 4,
+        totalAssignments: 5,
+        gradedAssignments: 4,
+        totalMistakes: 2,
+        masteredMistakes: 2,
+        reviewingMistakes: 0,
+        unmasteredMistakes: 0,
+        previousPeriod: {
+          weekStart: "2026-12-10",
+          weekEnd: "2026-12-16",
+          attendanceRate: 80,
+          attendanceRecordsCount: 5,
+          completedAssignments: 4,
+          totalAssignments: 5,
+          averageScore: null,
+          totalMistakes: 2,
+          masteredMistakes: 1,
+        },
+      },
+      aiProvider: null,
+      aiModel: null,
+      usedFallback: false,
+      createdAt: "2026-12-23",
+      checklistState: [],
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(SandboxProvider, {
+        isSandbox: false,
+        onUpgradeToAuth: () => {},
+        children: createElement(ParentWeeklyReportView, {
+          activeChild: child,
+          reports: [report67],
+        }),
+      }),
+    );
+
+    expect(html).toContain("67%");
+    expect(html).not.toContain("6700%");
+    expect(html).not.toContain("8000%");
+
+    const wfA: AgentWorkflowItem = {
+      id: "wf_a",
+      schoolId: "sch_01",
+      userId: "u_parent",
+      role: "parent",
+      studentId: "stu_a",
+      classId: null,
+      name: "A 自动周报",
+      templateType: "parent_weekly_growth_brief",
+      cronExpr: "0 19 * * 5",
+      timezone: "Asia/Shanghai",
+      customPrompt: "",
+      enabled: true,
+      lastRunAt: null,
+      lastRunStatus: null,
+      lastRunId: null,
+      lastSessionId: null,
+      lastErrorMessage: null,
+      nextRunAt: null,
+      createdAt: "2026-12-20T00:00:00Z",
+      updatedAt: "2026-12-20T00:00:00Z",
+    };
+    expect(findChildAutoWeeklyReportWorkflow([wfA], "stu_a")?.id).toBe("wf_a");
+    expect(findChildAutoWeeklyReportWorkflow([wfA], "stu_b")).toBeNull();
+    expect(findChildAutoWeeklyReportWorkflow([wfA], "")).toBeNull();
   });
 });
