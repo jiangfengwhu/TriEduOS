@@ -9,8 +9,10 @@ import {
   ChevronRight,
   FileUp,
   ListTree,
+  Loader2,
   MessageSquarePlus,
   Plus,
+  ScanText,
   Sparkles,
   Trash2,
   ZoomIn,
@@ -46,10 +48,12 @@ import {
   mergeChunksIntoPageCache,
   mergeOcrResponseIntoPageCache,
   openBuiltinTextbookReaderLightApi,
+  submitDocumentOcrPageLightApi,
   type DocumentOcrPageLightResponse,
   type LightweightDocumentDetailResponse,
   type PageChunkCache,
 } from "@/lib/textbook-chunks-api";
+import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
@@ -105,6 +109,12 @@ import {
 } from "./shared";
 import { CustomTextbookWizardDialog } from "./CustomTextbookWizardDialog";
 import { TextbookInlineAnalysisCard } from "./TextbookInlineAnalysisCard";
+import {
+  buildHighlightedTextSegments,
+  buildTextbookAssistantContext,
+  canTriggerTextbookPageOcr,
+  shouldOpenTextbookPdfReader,
+} from "./textbook-reader-utils";
 
 export interface StudentTextbooksViewProps {
   userRole?: UserRole;
@@ -116,6 +126,13 @@ const ANNOTATION_COLOR_MAP: Record<AnnotationColor, "yellow" | "green" | "blue" 
   green: "green",
   blue: "blue",
   pink: "pink",
+};
+
+const HIGHLIGHT_MARK_CLASS_MAP: Record<"yellow" | "green" | "blue" | "pink", string> = {
+  yellow: "bg-amber-200/80 text-ink hover:bg-amber-300/85 ring-amber-400/70",
+  green: "bg-emerald-200/75 text-ink hover:bg-emerald-300/85 ring-emerald-400/70",
+  blue: "bg-sky-200/75 text-ink hover:bg-sky-300/85 ring-sky-400/70",
+  pink: "bg-rose-200/75 text-ink hover:bg-rose-300/85 ring-rose-400/70",
 };
 
 function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
@@ -161,12 +178,24 @@ export function StudentTextbooksView({
   const [annotations, setAnnotations] = useState<TextbookAnnotationItem[]>([]);
   const [pageChunkCache, setPageChunkCache] = useState<PageChunkCache>({});
   const [chunkLoadingPage, setChunkLoadingPage] = useState<number | null>(null);
+  const [ocrLoadingPage, setOcrLoadingPage] = useState<number | null>(null);
+  const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
+  const readerAbortRef = useRef<AbortController | null>(null);
   const chunkAbortRef = useRef<AbortController | null>(null);
+  const ocrAbortRef = useRef<AbortController | null>(null);
   const pageChunkCacheRef = useRef<PageChunkCache>({});
+  const annotationCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
     pageChunkCacheRef.current = pageChunkCache;
   }, [pageChunkCache]);
+
+  const abortPendingReaderOpen = useCallback(() => {
+    if (readerAbortRef.current) {
+      readerAbortRef.current.abort();
+      readerAbortRef.current = null;
+    }
+  }, []);
 
   const abortPendingChunkFetch = useCallback(() => {
     if (chunkAbortRef.current) {
@@ -175,11 +204,25 @@ export function StudentTextbooksView({
     }
   }, []);
 
+  const abortPendingOcrFetch = useCallback(() => {
+    if (ocrAbortRef.current) {
+      ocrAbortRef.current.abort();
+      ocrAbortRef.current = null;
+    }
+    setOcrLoadingPage(null);
+  }, []);
+
+  const abortAllReaderRequests = useCallback(() => {
+    abortPendingReaderOpen();
+    abortPendingChunkFetch();
+    abortPendingOcrFetch();
+  }, [abortPendingChunkFetch, abortPendingOcrFetch, abortPendingReaderOpen]);
+
   useEffect(() => {
     return () => {
-      abortPendingChunkFetch();
+      abortAllReaderRequests();
     };
-  }, [abortPendingChunkFetch]);
+  }, [abortAllReaderRequests]);
 
   // Reader toolbar state
   const [currentPage, setCurrentPage] = useState(1);
@@ -286,7 +329,10 @@ export function StudentTextbooksView({
   };
 
   const handleOpenReader = async (book: TextbookSummary) => {
-    abortPendingChunkFetch();
+    abortAllReaderRequests();
+    const controller = new AbortController();
+    readerAbortRef.current = controller;
+
     setActiveBook(book);
     setReaderLoading(true);
     setCurrentPage(1);
@@ -294,26 +340,65 @@ export function StudentTextbooksView({
     setZoom(100);
     setNotesTab("page");
     setSelectedExcerpt("");
+    setFocusedAnnotationId(null);
+    setDocDetail(null);
+    setAnnotations([]);
     setPageChunkCache({});
     pageChunkCacheRef.current = {};
     setChunkLoadingPage(null);
+
     try {
-      const [detailRes, progRes, readerRes] = await Promise.allSettled([
+      const knownHasPdf = book.hasPdf === true;
+      const [detailRes, progRes, initialReaderRes] = await Promise.allSettled([
         fetchTextbookDetail(book.id),
         fetchStudentTextbookProgress(book.id),
-        openBuiltinTextbookReaderLightApi(book.id, { includeChunks: false }),
+        knownHasPdf
+          ? openBuiltinTextbookReaderLightApi(book.id, { includeChunks: false }, controller.signal)
+          : Promise.resolve<LightweightDocumentDetailResponse | null>(null),
       ]);
+
+      if (controller.signal.aborted) return;
+
+      let detailHasPdf: boolean | undefined;
       if (detailRes.status === "fulfilled") {
         setChapters(detailRes.value.chapters ?? []);
+        if (detailRes.value.textbook) {
+          detailHasPdf = detailRes.value.textbook.hasPdf;
+          setActiveBook(detailRes.value.textbook);
+        }
       }
       if (progRes.status === "fulfilled") {
         setChapterProgress(progRes.value.chapters ?? {});
       }
-      if (readerRes.status === "fulfilled") {
-        setDocDetail(readerRes.value);
-        setAnnotations(readerRes.value.annotations ?? []);
-        if (readerRes.value.chunks && readerRes.value.chunks.length > 0) {
-          const seeded = mergeChunksIntoPageCache({}, 1, readerRes.value.chunks);
+
+      let readerDetail: LightweightDocumentDetailResponse | null = null;
+      if (knownHasPdf) {
+        if (initialReaderRes.status === "fulfilled") {
+          readerDetail = initialReaderRes.value;
+        }
+      } else if (
+        book.hasPdf === undefined &&
+        shouldOpenTextbookPdfReader(book.hasPdf, detailHasPdf)
+      ) {
+        try {
+          readerDetail = await openBuiltinTextbookReaderLightApi(
+            book.id,
+            { includeChunks: false },
+            controller.signal,
+          );
+        } catch (err) {
+          if (controller.signal.aborted || isAbortError(err)) return;
+          readerDetail = null;
+        }
+      }
+
+      if (controller.signal.aborted) return;
+
+      if (readerDetail) {
+        setDocDetail(readerDetail);
+        setAnnotations(readerDetail.annotations ?? []);
+        if (readerDetail.chunks && readerDetail.chunks.length > 0) {
+          const seeded = mergeChunksIntoPageCache({}, 1, readerDetail.chunks);
           pageChunkCacheRef.current = seeded;
           setPageChunkCache(seeded);
         }
@@ -322,7 +407,12 @@ export function StudentTextbooksView({
         setAnnotations([]);
       }
     } finally {
-      setReaderLoading(false);
+      if (readerAbortRef.current === controller) {
+        readerAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setReaderLoading(false);
+      }
     }
   };
 
@@ -375,7 +465,8 @@ export function StudentTextbooksView({
 
   // 逐页 OCR 完成后增量写回当前页缓存与文档元数据，不重新拉取全本分块
   const applyOcrPageResponse = useCallback(
-    (ocrRes: DocumentOcrPageLightResponse) => {
+    (ocrRes: DocumentOcrPageLightResponse, targetPageOverride?: number) => {
+      const targetPage = targetPageOverride ?? currentPage;
       setDocDetail((prev) => {
         if (!prev) return prev;
         return {
@@ -385,14 +476,63 @@ export function StudentTextbooksView({
         };
       });
       setPageChunkCache((prev) => {
-        const updated = mergeOcrResponseIntoPageCache(prev, ocrRes, currentPage);
+        const updated = mergeOcrResponseIntoPageCache(prev, ocrRes, targetPage);
         pageChunkCacheRef.current = updated;
         return updated;
       });
     },
     [currentPage],
   );
-  void applyOcrPageResponse;
+
+  // 翻页时自动中止尚未完成的旧页 OCR 请求，防止旧页结果串写到新页
+  useEffect(() => {
+    abortPendingOcrFetch();
+    setFocusedAnnotationId(null);
+  }, [currentPage, abortPendingOcrFetch]);
+
+  const handleRunPageOcr = useCallback(async () => {
+    const docId = docDetail?.document?.id;
+    if (!docId) return;
+    if (!guardWrite("触发扫描页 OCR 补识")) return;
+
+    abortPendingOcrFetch();
+    const controller = new AbortController();
+    ocrAbortRef.current = controller;
+    const targetPage = currentPage;
+    setOcrLoadingPage(targetPage);
+
+    try {
+      const ocrRes = await submitDocumentOcrPageLightApi(
+        docId,
+        { pageNumber: targetPage },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      applyOcrPageResponse(ocrRes, targetPage);
+      toast.success(`已完成第 ${targetPage} 页 OCR 文本补识`);
+    } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) return;
+      toast.error(err instanceof Error ? err.message : "单页 OCR 补识失败，请稍后重试");
+    } finally {
+      if (ocrAbortRef.current === controller) {
+        ocrAbortRef.current = null;
+      }
+      setOcrLoadingPage((p) => (p === targetPage ? null : p));
+    }
+  }, [abortPendingOcrFetch, applyOcrPageResponse, currentPage, docDetail?.document?.id, guardWrite]);
+
+  const handleFocusAnnotation = useCallback((annotationId: string) => {
+    setNotesTab("page");
+    setFocusedAnnotationId(annotationId);
+    if (typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        annotationCardRefs.current[annotationId]?.scrollIntoView({
+          behavior: "smooth",
+          block: "nearest",
+        });
+      });
+    }
+  }, []);
 
   const flatChapters = useMemo(() => flattenChapters(chapters), [chapters]);
   const totalPages = Math.max(
@@ -483,6 +623,7 @@ export function StudentTextbooksView({
         await deleteDocumentAnnotationApi(docDetail.document.id, ann.id);
       }
       setAnnotations((prev) => prev.filter((item) => item.id !== ann.id));
+      setFocusedAnnotationId((prev) => (prev === ann.id ? null : prev));
       toast.success("已撕下该批注便签");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "删除批注失败");
@@ -527,8 +668,67 @@ export function StudentTextbooksView({
     return shelfItems.filter((item) => item.textbook.subjectZh === subjectTab);
   }, [shelfItems, subjectTab]);
 
+  // 向全局个人助手注册教材阅读器 / 书架上下文（scope="view"）
+  const textbookAssistantContext = useMemo(
+    () =>
+      buildTextbookAssistantContext({
+        activeBook,
+        activeChapter,
+        currentPage,
+        totalPages,
+        selectedExcerpt,
+        shelfCount: shelfItems.length,
+        subjectTab,
+      }),
+    [activeBook, activeChapter, currentPage, totalPages, selectedExcerpt, shelfItems.length, subjectTab],
+  );
+  useRegisterAssistantContext(textbookAssistantContext, "view");
+
+  const renderHighlightedText = useCallback(
+    (rawText: string) => {
+      const segments = buildHighlightedTextSegments(rawText, pageAnnotations);
+      return segments.map((seg, idx) => {
+        if (!seg.annotationId || !seg.color) {
+          return <span key={`plain-${idx}`}>{seg.text}</span>;
+        }
+        const mappedColor = ANNOTATION_COLOR_MAP[seg.color] ?? "yellow";
+        const isFocused = focusedAnnotationId === seg.annotationId;
+        return (
+          <mark
+            key={`hl-${seg.annotationId}-${idx}`}
+            role="button"
+            tabIndex={0}
+            data-testid={`textbook-inline-highlight-${seg.annotationId}`}
+            data-highlight-color={mappedColor}
+            onClick={() => handleFocusAnnotation(seg.annotationId!)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                handleFocusAnnotation(seg.annotationId!);
+              }
+            }}
+            className={`cursor-pointer rounded-xs px-0.5 transition-colors ${HIGHLIGHT_MARK_CLASS_MAP[mappedColor]} ${isFocused ? "ring-2 ring-offset-1" : ""}`}
+            title="点击定位对应页边批注便签"
+          >
+            {seg.text}
+          </mark>
+        );
+      });
+    },
+    [focusedAnnotationId, handleFocusAnnotation, pageAnnotations],
+  );
+
   // =================== 无干扰 PDF 批注阅读器 ===================
   if (activeBook) {
+    const isChapterReadingMode = activeBook.hasPdf !== true && !docDetail?.document?.id;
+    const isCurrentPageScanned = Boolean(docDetail?.document?.scannedPages?.includes(currentPage));
+    const showPageOcrAction = canTriggerTextbookPageOcr({
+      docDetail,
+      currentPage,
+      activeChunk,
+      chunkLoadingPage,
+    });
+    const isOcrRunning = ocrLoadingPage === currentPage;
     const pageTextForCompanion =
       activeChunk?.content ||
       activeChapter?.learningObjectives ||
@@ -550,7 +750,7 @@ export function StudentTextbooksView({
               size="sm"
               variant="ghost"
               onClick={() => {
-                abortPendingChunkFetch();
+                abortAllReaderRequests();
                 setActiveBook(null);
               }}
             >
@@ -565,6 +765,15 @@ export function StudentTextbooksView({
             <span className="max-w-52 truncate font-hand text-base font-bold text-ink">
               {activeBook.titleZh}
             </span>
+            {isChapterReadingMode ? (
+              <Badge
+                variant="secondary"
+                data-testid="textbook-chapter-reading-mode-badge"
+                className="text-xs"
+              >
+                章节精读模式
+              </Badge>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -626,6 +835,24 @@ export function StudentTextbooksView({
             >
               <ZoomIn className="size-4" />
             </Button>
+
+            {showPageOcrAction ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isOcrRunning}
+                data-testid="textbook-ocr-page-btn"
+                onClick={() => void handleRunPageOcr()}
+              >
+                {isOcrRunning ? (
+                  <Loader2 className="size-4 animate-spin text-marker" />
+                ) : (
+                  <ScanText className="size-4 text-ink-you" />
+                )}
+                <span>{isOcrRunning ? "正在 OCR 补识..." : "OCR 补识本页"}</span>
+              </Button>
+            ) : null}
 
             {onLaunchTutor ? (
               <Button
@@ -699,26 +926,83 @@ export function StudentTextbooksView({
                         正在按页加载第 {currentPage} 页教材内容...
                       </p>
                     ) : activeChunk?.content ? (
-                      <p className="whitespace-pre-wrap">{activeChunk.content}</p>
+                      <div className="space-y-3">
+                        {isCurrentPageScanned ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-soft">
+                            <span>本页标记为扫描页，可按需重新执行单页 OCR 补识提升排版准确度。</span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isOcrRunning}
+                              data-testid="textbook-canvas-ocr-page-btn"
+                              onClick={() => void handleRunPageOcr()}
+                              className="h-7 gap-1 px-2 text-xs"
+                            >
+                              {isOcrRunning ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <ScanText className="size-3.5" />
+                              )}
+                              <span>{isOcrRunning ? "识别中..." : "OCR 补识本页"}</span>
+                            </Button>
+                          </div>
+                        ) : null}
+                        <p className="whitespace-pre-wrap">
+                          {renderHighlightedText(activeChunk.content)}
+                        </p>
+                      </div>
                     ) : (
                       <div className="space-y-4">
+                        {showPageOcrAction ? (
+                          <div
+                            data-testid="textbook-scanned-page-ocr-banner"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3.5 py-2.5 text-xs text-ink-soft"
+                          >
+                            <span>
+                              {isCurrentPageScanned
+                                ? "当前页为扫描图像页，尚未提取正文文本，可点击触发单页 OCR 补识。"
+                                : "当前页暂无解析分块文本，可尝试触发单页 OCR 补识本页正文。"}
+                            </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isOcrRunning}
+                              data-testid="textbook-canvas-ocr-page-btn"
+                              onClick={() => void handleRunPageOcr()}
+                              className="h-7 gap-1 px-2.5 text-xs"
+                            >
+                              {isOcrRunning ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <ScanText className="size-3.5" />
+                              )}
+                              <span>{isOcrRunning ? "正在 OCR 补识..." : "OCR 补识本页"}</span>
+                            </Button>
+                          </div>
+                        ) : null}
                         <p>
                           <strong>本节学习目标：</strong>
-                          {activeChapter?.learningObjectives ||
-                            "理解本节核心定义与推导方法，能够结合例题独立完成迁移应用。"}
+                          {renderHighlightedText(
+                            activeChapter?.learningObjectives ||
+                              "理解本节核心定义与推导方法，能够结合例题独立完成迁移应用。",
+                          )}
                         </p>
                         {activeChapter?.keyPoints?.length ? (
                           <div className="space-y-1.5">
                             <p className="font-bold">核心知识点梳理：</p>
                             <ul className="list-disc space-y-1 pl-5">
                               {activeChapter.keyPoints.map((kp, i) => (
-                                <li key={i}>{kp}</li>
+                                <li key={i}>{renderHighlightedText(kp)}</li>
                               ))}
                             </ul>
                           </div>
                         ) : (
                           <p>
-                            请结合课堂板书与例题推导，用鼠标划选本页任意文字即可贴上荧光便签批注，或点击右上角「页边伴学」随时提问。
+                            {renderHighlightedText(
+                              "请结合课堂板书与例题推导，用鼠标划选本页任意文字即可贴上荧光便签批注，或点击右上角「页边伴学」随时提问。",
+                            )}
                           </p>
                         )}
                       </div>
@@ -841,32 +1125,45 @@ export function StudentTextbooksView({
                       </p>
                     ) : (
                       pageAnnotations.map((ann) => (
-                        <StickyNote
+                        <div
                           key={ann.id}
-                          color={ANNOTATION_COLOR_MAP[ann.color] ?? "yellow"}
-                          seed={`pdf-ann-${ann.id}`}
-                          tilt={false}
+                          ref={(el) => {
+                            annotationCardRefs.current[ann.id] = el;
+                          }}
+                          data-testid={`annotation-card-${ann.id}`}
+                          data-focused={focusedAnnotationId === ann.id ? "true" : undefined}
+                          className={
+                            focusedAnnotationId === ann.id
+                              ? "rounded-sm ring-2 ring-marker ring-offset-2 transition-shadow"
+                              : "rounded-sm transition-shadow"
+                          }
                         >
-                          <StickyNoteTitle className="flex items-center justify-between text-xs font-bold">
-                            <span className="truncate">{ann.highlightText || `P.${ann.pageNumber}`}</span>
-                            <Button
-                              type="button"
-                              size="icon"
-                              variant="ghost"
-                              className="size-6"
-                              aria-label="删除批注"
-                              onClick={() => void handleDeleteAnnotation(ann)}
-                            >
-                              <Trash2 className="size-3.5 text-red" />
-                            </Button>
-                          </StickyNoteTitle>
-                          <StickyNoteContent className="text-sm leading-relaxed">
-                            {ann.noteContent}
-                          </StickyNoteContent>
-                          <StickyNoteFooter className="text-xs text-ink-muted">
-                            第 {ann.pageNumber} 页批注
-                          </StickyNoteFooter>
-                        </StickyNote>
+                          <StickyNote
+                            color={ANNOTATION_COLOR_MAP[ann.color] ?? "yellow"}
+                            seed={`pdf-ann-${ann.id}`}
+                            tilt={false}
+                          >
+                            <StickyNoteTitle className="flex items-center justify-between text-xs font-bold">
+                              <span className="truncate">{ann.highlightText || `P.${ann.pageNumber}`}</span>
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="size-6"
+                                aria-label="删除批注"
+                                onClick={() => void handleDeleteAnnotation(ann)}
+                              >
+                                <Trash2 className="size-3.5 text-red" />
+                              </Button>
+                            </StickyNoteTitle>
+                            <StickyNoteContent className="text-sm leading-relaxed">
+                              {ann.noteContent}
+                            </StickyNoteContent>
+                            <StickyNoteFooter className="text-xs text-ink-muted">
+                              第 {ann.pageNumber} 页批注
+                            </StickyNoteFooter>
+                          </StickyNote>
+                        </div>
                       ))
                     )}
                   </div>
