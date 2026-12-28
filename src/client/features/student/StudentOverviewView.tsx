@@ -1,15 +1,19 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
+  AlertCircle,
   ArrowRight,
   Bell,
   BookMarked,
   CalendarDays,
+  Focus,
   Heart,
   NotebookPen,
   Sparkles,
   Target,
 } from "lucide-react";
 import type {
+  AssignmentItem,
+  StudentAssignmentDetail,
   StudentEncouragementsResponse,
   StudentHubResponse,
   WorkspaceDashboardResponse,
@@ -38,8 +42,10 @@ import {
 import { Tally } from "@/components/ui/tally";
 import {
   ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
+  evaluateTimetableSchedule,
   masteryBandLabel,
   resolveEncouragementFocusTarget,
+  useMinuteClock,
   type EncouragementFocusResolution,
   type StudentNotificationFocus,
   type StudentTabId,
@@ -53,10 +59,34 @@ export {
   type StudentNotificationFocus,
 };
 
+export type OverviewPendingAssignment = Pick<AssignmentItem, "id" | "titleZh"> & {
+  subject?: string;
+  submissionStatus?: StudentAssignmentDetail["submissionStatus"];
+  returnReason?: string | null;
+};
+
+/** 过滤待处理作业并将教师打回待订正（returned）固定排在普通待交（pending）之前 */
+export function sortPendingAssignments<T extends OverviewPendingAssignment>(
+  assignments: T[],
+): T[] {
+  const returned: T[] = [];
+  const pending: T[] = [];
+  for (const item of assignments) {
+    if (item.submissionStatus === "returned") {
+      returned.push(item);
+    } else if (!item.submissionStatus || item.submissionStatus === "pending") {
+      pending.push(item);
+    }
+  }
+  return [...returned, ...pending];
+}
+
 export interface StudentOverviewViewProps {
   workspace: WorkspaceDashboardResponse | null;
   hub: StudentHubResponse | null;
   encouragements: StudentEncouragementsResponse | null;
+  focusMode?: boolean;
+  onEnterFocusMode?: () => void;
   onNavigateTab: (tab: StudentTabId) => void;
   onOpenAssignment: (assignmentId: string) => void;
   onOpenMistakeReview: () => void;
@@ -64,27 +94,22 @@ export interface StudentOverviewViewProps {
   onLaunchTutor: (ctx?: TutorLaunchContext) => void;
 }
 
-const WEEKDAY_KEYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
-const WEEKDAY_LABELS: Record<string, string> = {
-  Mon: "周一",
-  Tue: "周二",
-  Wed: "周三",
-  Thu: "周四",
-  Fri: "周五",
-  Sat: "周六",
-  Sun: "周日",
-};
-
 export function StudentOverviewView({
   workspace,
   hub,
   encouragements,
+  focusMode = false,
+  onEnterFocusMode,
   onNavigateTab,
   onOpenAssignment,
   onOpenMistakeReview,
   onOpenKnowledgeMastery,
   onLaunchTutor,
 }: StudentOverviewViewProps) {
+  const [autoFocusOnNoteOpen, setAutoFocusOnNoteOpen] = useState(true);
+  const [showMondayPreview, setShowMondayPreview] = useState(false);
+  const now = useMinuteClock();
+
   const studentName = workspace?.currentUser.displayName ?? "同学";
   const schoolName = workspace?.school.name ?? "三元示范学校";
   const className =
@@ -93,14 +118,22 @@ export function StudentOverviewView({
   const hubAssignments = useMemo(() => hub?.assignments ?? [], [hub?.assignments]);
   const fallbackAssignments = useMemo(() => workspace?.assignments ?? [], [workspace?.assignments]);
 
-  const pendingAssignments = useMemo(() => {
+  const pendingAssignments = useMemo<OverviewPendingAssignment[]>(() => {
     if (hubAssignments.length > 0) {
-      return hubAssignments.filter(
-        (a) => a.submissionStatus === "pending" || a.submissionStatus === "returned",
-      );
+      return sortPendingAssignments(hubAssignments);
     }
-    return fallbackAssignments;
+    return sortPendingAssignments(fallbackAssignments);
   }, [fallbackAssignments, hubAssignments]);
+
+  const returnedAssignments = useMemo(
+    () => pendingAssignments.filter((a) => a.submissionStatus === "returned"),
+    [pendingAssignments],
+  );
+  const regularPendingAssignments = useMemo(
+    () => pendingAssignments.filter((a) => a.submissionStatus !== "returned"),
+    [pendingAssignments],
+  );
+  const topReturnedAssignment = returnedAssignments[0] ?? null;
 
   const dueMistakesCount =
     hub?.mistakesSummary?.dueCount ??
@@ -115,14 +148,16 @@ export function StudentOverviewView({
       .slice(0, 3);
   }, [hub?.knowledgeMastery?.nodes]);
 
-  const todayKey = WEEKDAY_KEYS[new Date().getDay()] ?? "Mon";
-  const todaySlots = useMemo(() => {
-    const slots = hub?.timetable ?? [];
-    const matched = slots.filter((s) => s.dayOfWeek === todayKey);
-    return (matched.length > 0 ? matched : slots.slice(0, 4)).sort((a, b) =>
-      a.startTime.localeCompare(b.startTime),
-    );
-  }, [hub?.timetable, todayKey]);
+  const schedule = useMemo(
+    () => evaluateTimetableSchedule(hub?.timetable ?? [], now),
+    [hub?.timetable, now],
+  );
+
+  const maybeEnterFocusMode = () => {
+    if (autoFocusOnNoteOpen && !focusMode) {
+      onEnterFocusMode?.();
+    }
+  };
 
   const allAnnouncements = useMemo(
     () => (hub?.announcements?.length ? hub.announcements : workspace?.announcements ?? []),
@@ -208,19 +243,75 @@ export function StudentOverviewView({
                 </div>
                 <Progress value={dailyGoalPercent} />
               </div>
-              <div className="flex items-center gap-2 text-xs text-ink-muted">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
                 <span>今日正字打卡</span>
                 <Tally
-                  count={Math.max(1, dailyGoal.completed)}
+                  count={dailyGoal.completed}
                   size="sm"
                   tone="blue"
                   seed="student-daily-tally"
+                  data-testid="student-daily-tally"
+                  className={dailyGoal.completed === 0 ? "sr-only" : undefined}
                 />
+                {dailyGoal.completed === 0 ? (
+                  <>
+                    <span
+                      data-testid="student-daily-tally-zero"
+                      aria-hidden="true"
+                      className="inline-flex size-6 items-center justify-center rounded border border-dashed border-ink-muted/50 bg-paper-shade/40 font-mono text-xs text-ink-muted"
+                    >
+                      0
+                    </span>
+                    <span>今日 0 笔 · 完成首项点亮</span>
+                  </>
+                ) : (
+                  <span className="ll-num tabular-nums">今日已点亮 {dailyGoal.completed} 笔</span>
+                )}
               </div>
             </div>
           </>
         ) : null}
       </Paper>
+
+      {/* 1.5 打回待订正置顶提醒横幅 */}
+      {topReturnedAssignment ? (
+        <Paper
+          stock="slip"
+          seed="student-returned-homework-alert"
+          data-testid="overview-returned-homework-banner"
+          className="flex flex-wrap items-center justify-between gap-3 border-red/45 bg-red/5 px-4 py-3"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <Badge variant="destructive" className="shrink-0 gap-1">
+              <AlertCircle className="size-3" />
+              <span>打回待订正</span>
+            </Badge>
+            <p className="min-w-0 truncate text-sm font-bold text-ink">
+              {topReturnedAssignment.subject ? `${topReturnedAssignment.subject} · ` : ""}
+              {topReturnedAssignment.titleZh}
+              <span className="font-normal text-ink-muted">
+                {returnedAssignments.length > 1
+                  ? `（共 ${returnedAssignments.length} 份作业被老师批注退回，请优先订正）`
+                  : "（老师已批注退回，请优先订正）"}
+              </span>
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="overview-returned-banner-cta"
+            className="shrink-0 border-red/50 bg-paper text-red hover:bg-red/10"
+            onClick={() => {
+              maybeEnterFocusMode();
+              onOpenAssignment(topReturnedAssignment.id);
+            }}
+          >
+            <span>立即订正</span>
+            <ArrowRight className="size-3.5" />
+          </Button>
+        </Paper>
+      ) : null}
 
       {/* 2. 今日待办便签软木板 */}
       <Paper stock="kraft" seed="student-todo-corkboard" className="p-5 sm:p-6">
@@ -231,15 +322,33 @@ export function StudentOverviewView({
               三件事按轻重缓急贴好，点开便签即可进入沉浸专注模式
             </p>
           </div>
-          <Stamp
-            text="TODAY"
-            shape="rect"
-            ink="ink"
-            w={74}
-            h={28}
-            tilt={-2}
-            seed="student-today-stamp"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="overview-auto-focus-toggle"
+              aria-pressed={autoFocusOnNoteOpen}
+              className={
+                autoFocusOnNoteOpen
+                  ? "border-green/50 bg-paper/90 text-green hover:bg-paper"
+                  : "bg-paper/70 text-ink-muted hover:bg-paper"
+              }
+              onClick={() => setAutoFocusOnNoteOpen((prev) => !prev)}
+            >
+              <Focus className="size-3.5" />
+              <span>{autoFocusOnNoteOpen ? "点开便签自动专注：开" : "点开便签自动专注：关"}</span>
+            </Button>
+            <Stamp
+              text="TODAY"
+              shape="rect"
+              ink="ink"
+              w={74}
+              h={28}
+              tilt={-2}
+              seed="student-today-stamp"
+            />
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -249,37 +358,19 @@ export function StudentOverviewView({
               <span>今日到期记忆复习</span>
             </StickyNoteTitle>
             <StickyNoteContent className="space-y-2 text-sm leading-relaxed">
-              <p>
-                今日共有 <strong className="ll-num font-hand text-lg tabular-nums text-ink">{dueMistakesCount}</strong>{" "}
-                道错题进入最佳巩固窗口，建议花 5 分钟完成翻卡自测。
-              </p>
-            </StickyNoteContent>
-            <StickyNoteFooter className="pt-2">
-              <Button type="button" size="sm" variant="outline" onClick={onOpenMistakeReview}>
-                <span>开始翻卡复习</span>
-                <ArrowRight className="size-3.5" />
-              </Button>
-            </StickyNoteFooter>
-          </StickyNote>
-
-          <StickyNote color="blue" seed="student-note-assignments" tilt>
-            <StickyNoteTitle className="flex items-center gap-1.5 text-base font-bold">
-              <NotebookPen className="size-4 text-ink-you" />
-              <span>待交活页作业</span>
-            </StickyNoteTitle>
-            <StickyNoteContent className="space-y-1.5 text-sm leading-relaxed">
-              {pendingAssignments.length > 0 ? (
-                <>
-                  <p>
-                    当前有 <strong className="ll-num font-hand text-lg tabular-nums text-ink">{pendingAssignments.length}</strong>{" "}
-                    份待完成作业，最近一份：
-                  </p>
-                  <p className="line-clamp-2 font-bold text-ink">
-                    {pendingAssignments[0]?.titleZh}
-                  </p>
-                </>
+              {dueMistakesCount > 0 ? (
+                <p>
+                  今日共有{" "}
+                  <strong className="ll-num font-hand text-lg tabular-nums text-ink">
+                    {dueMistakesCount}
+                  </strong>{" "}
+                  道错题进入最佳巩固窗口，建议花 5 分钟完成翻卡自测。
+                </p>
               ) : (
-                <p>当前所有作业均已提交，真棒！可以去错题本或教材阅读台自由探索。</p>
+                <p data-testid="overview-due-mistakes-zero">
+                  今日到期错题 <strong className="ll-num font-hand text-lg tabular-nums text-ink">0</strong>{" "}
+                  道，记忆保持得很稳！可以随时去错题本整理或抽查旧题。
+                </p>
               )}
             </StickyNoteContent>
             <StickyNoteFooter className="pt-2">
@@ -287,7 +378,86 @@ export function StudentOverviewView({
                 type="button"
                 size="sm"
                 variant="outline"
+                data-testid="overview-note-review-btn"
                 onClick={() => {
+                  maybeEnterFocusMode();
+                  onOpenMistakeReview();
+                }}
+              >
+                <span>{dueMistakesCount > 0 ? "开始翻卡复习" : "浏览错题本"}</span>
+                <ArrowRight className="size-3.5" />
+              </Button>
+            </StickyNoteFooter>
+          </StickyNote>
+
+          <StickyNote color="blue" seed="student-note-assignments" tilt>
+            <StickyNoteTitle className="flex flex-wrap items-center justify-between gap-1.5 text-base font-bold">
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <NotebookPen className="size-4 shrink-0 text-ink-you" />
+                <span>待交活页作业</span>
+              </span>
+              {returnedAssignments.length > 0 ? (
+                <Badge
+                  variant="destructive"
+                  data-testid="overview-note-returned-badge"
+                  className="shrink-0 text-xs"
+                >
+                  含 {returnedAssignments.length} 份打回
+                </Badge>
+              ) : null}
+            </StickyNoteTitle>
+            <StickyNoteContent className="space-y-2 text-sm leading-relaxed">
+              {topReturnedAssignment ? (
+                <>
+                  <div
+                    data-testid="overview-note-returned-item"
+                    className="rounded-sm border-l-2 border-red bg-paper/85 px-2.5 py-1.5 text-xs font-bold text-red"
+                  >
+                    {topReturnedAssignment.subject ? `${topReturnedAssignment.subject} · ` : ""}
+                    {topReturnedAssignment.titleZh}
+                  </div>
+                  {regularPendingAssignments.length > 0 ? (
+                    <p className="text-xs text-ink-soft">
+                      另有{" "}
+                      <strong className="ll-num font-hand text-base tabular-nums text-ink">
+                        {regularPendingAssignments.length}
+                      </strong>{" "}
+                      份待完成作业，最近一份：{regularPendingAssignments[0]?.titleZh}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-ink-soft">
+                      完成这份退回订正后，当前待交作业就全部清零啦！
+                    </p>
+                  )}
+                </>
+              ) : pendingAssignments.length > 0 ? (
+                <>
+                  <p>
+                    当前有{" "}
+                    <strong className="ll-num font-hand text-lg tabular-nums text-ink">
+                      {pendingAssignments.length}
+                    </strong>{" "}
+                    份待完成作业，最近一份：
+                  </p>
+                  <p className="line-clamp-2 font-bold text-ink">
+                    {pendingAssignments[0]?.titleZh}
+                  </p>
+                </>
+              ) : (
+                <p data-testid="overview-pending-assignments-zero">
+                  当前待交作业 <strong className="ll-num font-hand text-lg tabular-nums text-ink">0</strong>{" "}
+                  份，已全部提交，真棒！可以去错题本或教材阅读台自由探索。
+                </p>
+              )}
+            </StickyNoteContent>
+            <StickyNoteFooter className="pt-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="overview-note-assignments-btn"
+                onClick={() => {
+                  maybeEnterFocusMode();
                   const first = pendingAssignments[0];
                   if (first) {
                     onOpenAssignment(first.id);
@@ -296,7 +466,13 @@ export function StudentOverviewView({
                   }
                 }}
               >
-                <span>{pendingAssignments.length > 0 ? "去写作业" : "查看作业本"}</span>
+                <span>
+                  {topReturnedAssignment
+                    ? "优先去订正"
+                    : pendingAssignments.length > 0
+                      ? "去写作业"
+                      : "查看作业本"}
+                </span>
                 <ArrowRight className="size-3.5" />
               </Button>
             </StickyNoteFooter>
@@ -317,12 +493,14 @@ export function StudentOverviewView({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() =>
+                data-testid="overview-note-tutor-btn"
+                onClick={() => {
+                  maybeEnterFocusMode();
                   onLaunchTutor({
                     sourceTab: "overview",
                     sourceLabel: "学习书桌",
-                  })
-                }
+                  });
+                }}
               >
                 <span>进入导学空间</span>
                 <ArrowRight className="size-3.5" />
@@ -437,13 +615,28 @@ export function StudentOverviewView({
       {/* 4. 今日课表摘要 + 未读公告/鼓励摘要入口卡片（完整回执与鼓励墙归口「课表与公告」） */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
-          <Paper stock="graph" rules="graph" seed="student-today-schedule" className="h-full p-5">
+          <Paper
+            stock="graph"
+            rules="graph"
+            seed="student-today-schedule"
+            data-testid="overview-today-schedule-card"
+            className="h-full p-5"
+          >
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <CalendarDays className="size-4 text-ink-you" />
+              <div className="flex flex-wrap items-center gap-2">
+                <CalendarDays className="size-4 text-green" />
                 <h2 className="font-hand text-lg font-bold text-ink">
-                  今日课表摘要（{WEEKDAY_LABELS[todayKey] ?? "今日"}）
+                  今日课表摘要（{schedule.todayLabel}）
                 </h2>
+                {schedule.ongoingSlot ? (
+                  <Badge variant="secondary" className="border-green/40 bg-green/15 text-green">
+                    正在上课：{schedule.ongoingSlot.subject}
+                  </Badge>
+                ) : schedule.nextSlot ? (
+                  <Badge variant="outline">
+                    下一节：{schedule.nextSlot.subject}
+                  </Badge>
+                ) : null}
               </div>
               <Button
                 type="button"
@@ -456,38 +649,140 @@ export function StudentOverviewView({
               </Button>
             </div>
 
-            {todaySlots.length === 0 ? (
-              <p className="text-sm text-ink-muted">今日暂无排课，适合自主复习和整理笔记。</p>
+            {schedule.todaySlots.length === 0 ? (
+              <div className="space-y-3" data-testid="overview-schedule-empty-state">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-dashed border-line-soft bg-paper/75 px-4 py-3">
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-bold text-ink">
+                      {schedule.isWeekend
+                        ? `今日周末无排课（${schedule.todayLabel}）`
+                        : "今日暂无排课"}
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      {schedule.isWeekend
+                        ? "好好放松或安排一段轻量的错题翻卡复习吧。"
+                        : "适合自主复习和整理笔记。"}
+                    </p>
+                  </div>
+                  {schedule.mondayPreviewSlots.length > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="overview-preview-monday-btn"
+                      onClick={() => setShowMondayPreview((prev) => !prev)}
+                    >
+                      {showMondayPreview ? "收起周一课表预览" : "预览周一课表"}
+                    </Button>
+                  ) : null}
+                </div>
+
+                {showMondayPreview && schedule.mondayPreviewSlots.length > 0 ? (
+                  <div className="space-y-2" data-testid="overview-monday-preview-list">
+                    <p className="text-xs font-medium text-ink-muted">
+                      周一课表预览（非今日，仅供提前准备书本）：
+                    </p>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {schedule.mondayPreviewSlots.slice(0, 4).map((slot) => (
+                        <Paper
+                          key={slot.id}
+                          stock="slip"
+                          seed={`monday-preview-slot-${slot.id}`}
+                          className="flex items-center justify-between gap-2 p-3 opacity-90"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-hand text-base font-bold text-ink">
+                              {slot.periodLabel} · {slot.subject}
+                            </p>
+                            <p className="truncate text-xs text-ink-muted">
+                              周一 {slot.startTime}-{slot.endTime} · {slot.room || "本班教室"}
+                            </p>
+                          </div>
+                          <Badge variant="outline" className="shrink-0 text-xs">
+                            周一预览
+                          </Badge>
+                        </Paper>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
             ) : (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {todaySlots.slice(0, 4).map((slot) => (
-                  <Paper
-                    key={slot.id}
-                    stock="slip"
-                    seed={`today-slot-${slot.id}`}
-                    className="flex items-center justify-between gap-2 p-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate font-hand text-base font-bold text-ink">
-                        {slot.periodLabel} · {slot.subject}
-                      </p>
-                      <p className="truncate text-xs text-ink-muted">
-                        {slot.startTime}-{slot.endTime} · {slot.room || "本班教室"}
-                      </p>
-                    </div>
-                    {slot.overrideType ? (
-                      <Stamp
-                        text={slot.overrideType === "cancelled" ? "CANCEL" : "SHIFT"}
-                        shape="rect"
-                        ink="red"
-                        w={56}
-                        h={24}
-                        tilt={-3}
-                        seed={`slot-ovr-${slot.id}`}
-                      />
-                    ) : null}
-                  </Paper>
-                ))}
+                {schedule.todaySlots.slice(0, 4).map((slot) => {
+                  const meta = schedule.slotStatusMap.get(slot.id);
+                  const isOngoing = meta?.phase === "ongoing";
+                  const isNext = meta?.phase === "next";
+                  const isFinished = meta?.phase === "finished";
+                  return (
+                    <Paper
+                      key={slot.id}
+                      stock="slip"
+                      seed={`today-slot-${slot.id}`}
+                      data-testid={`overview-today-slot-${slot.id}`}
+                      data-slot-status={meta?.phase ?? "upcoming"}
+                      className={`flex flex-col gap-1.5 p-3 transition-colors ${
+                        isOngoing
+                          ? "border-l-4 border-l-green bg-green/10"
+                          : isNext
+                            ? "border-l-4 border-l-ink-you/60 bg-paper"
+                            : isFinished
+                              ? "opacity-70"
+                              : ""
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate font-hand text-base font-bold text-ink">
+                            {slot.periodLabel} · {slot.subject}
+                          </p>
+                          <p className="truncate text-xs text-ink-muted">
+                            {slot.startTime}-{slot.endTime} · {slot.room || "本班教室"}
+                          </p>
+                        </div>
+                        {slot.overrideType ? (
+                          <Stamp
+                            text={slot.overrideType === "cancelled" ? "CANCEL" : "SHIFT"}
+                            shape="rect"
+                            ink="red"
+                            w={56}
+                            h={24}
+                            tilt={-3}
+                            seed={`slot-ovr-${slot.id}`}
+                          />
+                        ) : isOngoing ? (
+                          <Badge
+                            variant="secondary"
+                            className="shrink-0 border-green/40 bg-green/20 text-green"
+                          >
+                            正在上课
+                          </Badge>
+                        ) : isNext ? (
+                          <Badge variant="outline" className="shrink-0 text-ink-you">
+                            下一节
+                          </Badge>
+                        ) : isFinished ? (
+                          <span className="shrink-0 text-xs text-ink-muted">已结束</span>
+                        ) : null}
+                      </div>
+                      {(isOngoing || isNext) && meta?.detail ? (
+                        <div className="space-y-1">
+                          <p className={`text-xs font-medium ${isOngoing ? "text-green" : "text-ink-muted"}`}>
+                            {meta.detail}
+                          </p>
+                          {isOngoing && typeof meta.progressPercent === "number" ? (
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-green/15">
+                              <div
+                                className="h-full rounded-full bg-green transition-[width] duration-300"
+                                style={{ width: `${meta.progressPercent}%` }}
+                              />
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </Paper>
+                  );
+                })}
               </div>
             )}
           </Paper>

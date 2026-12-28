@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Lock, School, Ticket as TicketIcon } from "lucide-react";
 import type {
   AgentPendingActionItem,
@@ -6,6 +6,7 @@ import type {
   AgentResultCardAction,
   ClassroomHighlightItem,
   ParentEncouragementItem,
+  StudentTimetableSlot,
 } from "@shared/types";
 import { joinClassByCode } from "@/api";
 import { useIsSandbox } from "@/core";
@@ -159,6 +160,227 @@ export function masteryBandLabel(band: "mastered" | "developing" | "weak"): stri
   if (band === "mastered") return "已掌握";
   if (band === "developing") return "巩固中";
   return "待加强";
+}
+
+export const STUDENT_FOCUS_MODE_STORAGE_KEY = "trieduos:student-focus-mode";
+export const STUDENT_FOCUS_MODE_EVENT = "trieduos:student-focus-mode";
+
+export function readStudentFocusMode(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(STUDENT_FOCUS_MODE_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writeStudentFocusMode(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STUDENT_FOCUS_MODE_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // 忽略隐私模式下 localStorage 写入失败
+  }
+  try {
+    window.dispatchEvent(
+      new CustomEvent<{ enabled: boolean }>(STUDENT_FOCUS_MODE_EVENT, {
+        detail: { enabled },
+      }),
+    );
+  } catch {
+    // 忽略非浏览器测试环境中 CustomEvent 不可用
+  }
+}
+
+export type TimetableWeekdayKey = "Sun" | "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat";
+
+export const TIMETABLE_WEEKDAY_KEYS: readonly TimetableWeekdayKey[] = [
+  "Sun",
+  "Mon",
+  "Tue",
+  "Wed",
+  "Thu",
+  "Fri",
+  "Sat",
+] as const;
+
+export const TIMETABLE_WEEKDAY_LABELS: Record<TimetableWeekdayKey, string> = {
+  Mon: "周一",
+  Tue: "周二",
+  Wed: "周三",
+  Thu: "周四",
+  Fri: "周五",
+  Sat: "周六",
+  Sun: "周日",
+};
+
+export type TimetableSlotPhase = "ongoing" | "next" | "upcoming" | "finished" | "other_day";
+
+export interface TimetableSlotLiveMeta {
+  phase: TimetableSlotPhase;
+  label?: string;
+  detail?: string;
+  progressPercent?: number;
+  remainingMinutes?: number;
+  minutesUntilStart?: number;
+}
+
+export interface EvaluatedTimetableSchedule {
+  todayKey: TimetableWeekdayKey;
+  todayLabel: string;
+  isWeekend: boolean;
+  todaySlots: StudentTimetableSlot[];
+  mondayPreviewSlots: StudentTimetableSlot[];
+  ongoingSlot: StudentTimetableSlot | null;
+  nextSlot: StudentTimetableSlot | null;
+  slotStatusMap: Map<string, TimetableSlotLiveMeta>;
+}
+
+export function parseTimeToMinutes(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const match = value.trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (
+    !Number.isFinite(hours) ||
+    !Number.isFinite(minutes) ||
+    hours < 0 ||
+    hours > 23 ||
+    minutes < 0 ||
+    minutes > 59
+  ) {
+    return null;
+  }
+  return hours * 60 + minutes;
+}
+
+function formatDurationMinutesZh(totalMinutes: number): string {
+  const mins = Math.max(1, Math.round(totalMinutes));
+  if (mins < 60) return `${mins} 分钟`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h} 小时 ${m} 分钟` : `${h} 小时`;
+}
+
+export function evaluateTimetableSchedule(
+  slots: StudentTimetableSlot[],
+  now: Date = new Date(),
+): EvaluatedTimetableSchedule {
+  const todayKey = TIMETABLE_WEEKDAY_KEYS[now.getDay()] ?? "Mon";
+  const todayLabel = TIMETABLE_WEEKDAY_LABELS[todayKey];
+  const isWeekend = todayKey === "Sat" || todayKey === "Sun";
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+  const sortByStart = (list: StudentTimetableSlot[]) =>
+    [...list].sort((a, b) => {
+      const aMin = parseTimeToMinutes(a.startTime);
+      const bMin = parseTimeToMinutes(b.startTime);
+      if (aMin !== null && bMin !== null && aMin !== bMin) return aMin - bMin;
+      return a.startTime.localeCompare(b.startTime);
+    });
+
+  const todaySlots = sortByStart(slots.filter((s) => s.dayOfWeek === todayKey));
+  const mondayPreviewSlots = sortByStart(slots.filter((s) => s.dayOfWeek === "Mon"));
+  const slotStatusMap = new Map<string, TimetableSlotLiveMeta>();
+
+  let ongoingSlot: StudentTimetableSlot | null = null;
+  let nextSlot: StudentTimetableSlot | null = null;
+
+  for (const slot of slots) {
+    if (slot.dayOfWeek !== todayKey) {
+      slotStatusMap.set(slot.id, { phase: "other_day" });
+    }
+  }
+
+  for (const slot of todaySlots) {
+    const isCancelled = slot.overrideType === "cancelled" || Boolean(slot.isCancelled);
+    const startMin = parseTimeToMinutes(slot.startTime);
+    const endMin = parseTimeToMinutes(slot.endTime);
+
+    if (isCancelled || startMin === null || endMin === null || endMin <= startMin) {
+      slotStatusMap.set(slot.id, { phase: "other_day" });
+      continue;
+    }
+
+    if (nowMinutes >= startMin && nowMinutes < endMin) {
+      const remainingMinutes = Math.max(1, endMin - nowMinutes);
+      const duration = Math.max(1, endMin - startMin);
+      const progressPercent = Math.min(
+        100,
+        Math.max(0, Math.round(((nowMinutes - startMin) / duration) * 100)),
+      );
+      if (!ongoingSlot) {
+        ongoingSlot = slot;
+      }
+      slotStatusMap.set(slot.id, {
+        phase: "ongoing",
+        label: "正在上课",
+        detail: `距下课还有 ${formatDurationMinutesZh(remainingMinutes)}`,
+        progressPercent,
+        remainingMinutes,
+      });
+    } else if (nowMinutes < startMin) {
+      const minutesUntilStart = startMin - nowMinutes;
+      if (!nextSlot) {
+        nextSlot = slot;
+        slotStatusMap.set(slot.id, {
+          phase: "next",
+          label: "下一节",
+          detail: `${formatDurationMinutesZh(minutesUntilStart)}后开始`,
+          minutesUntilStart,
+        });
+      } else {
+        slotStatusMap.set(slot.id, {
+          phase: "upcoming",
+          detail: `${formatDurationMinutesZh(minutesUntilStart)}后开始`,
+          minutesUntilStart,
+        });
+      }
+    } else {
+      slotStatusMap.set(slot.id, {
+        phase: "finished",
+        label: "已结束",
+      });
+    }
+  }
+
+  return {
+    todayKey,
+    todayLabel,
+    isWeekend,
+    todaySlots,
+    mondayPreviewSlots,
+    ongoingSlot,
+    nextSlot,
+    slotStatusMap,
+  };
+}
+
+/** 按分钟边界平滑刷新当前本地时间，避免每秒高频重渲染 */
+export function useMinuteClock(): Date {
+  const [now, setNow] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let intervalId: number | null = null;
+    const msUntilNextMinute = Math.max(1000, 60_000 - (Date.now() % 60_000));
+    const timeoutId = window.setTimeout(() => {
+      setNow(new Date());
+      intervalId = window.setInterval(() => {
+        setNow(new Date());
+      }, 60_000);
+    }, msUntilNextMinute);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
+    };
+  }, []);
+
+  return now;
 }
 
 export function StudentSectionSkeleton({ rows = 3 }: { rows?: number }) {

@@ -2057,11 +2057,27 @@ export function StudentMistakesView({
                     今日复习进度：已完成 {reviewedToday} 题，剩余 {dueQueue.length} 题
                   </span>
                   <Tally
-                    count={Math.max(1, reviewedToday)}
+                    count={reviewedToday}
                     size="sm"
                     tone="blue"
                     seed="review-today-tally"
+                    data-testid="review-today-tally"
+                    className={reviewedToday === 0 ? "sr-only" : undefined}
                   />
+                  {reviewedToday === 0 ? (
+                    <span
+                      data-testid="review-today-tally-zero"
+                      className="inline-flex items-center gap-1.5 text-xs text-ink-muted"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex size-5 items-center justify-center rounded border border-dashed border-ink-muted/50 bg-paper-shade/40 font-mono text-xs"
+                      >
+                        0
+                      </span>
+                      <span>今日 0 笔 · 翻转首张卡片点亮</span>
+                    </span>
+                  ) : null}
                 </div>
                 {lastUndo ? (
                   <Button

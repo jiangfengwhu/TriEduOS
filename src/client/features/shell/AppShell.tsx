@@ -8,6 +8,7 @@ import {
   ChevronsUpDown,
   Command as CommandIcon,
   Eye,
+  Focus,
   Globe,
   GraduationCap,
   HeartHandshake,
@@ -175,6 +176,36 @@ export function isShellNavItemActive(item: ShellNavItem, activeTab: string): boo
 const SECONDARY_TAB_LABELS: Record<string, string> = {
   gradebook: "教务成绩册",
 };
+
+const STUDENT_FOCUS_MODE_STORAGE_KEY = "trieduos:student-focus-mode";
+const STUDENT_FOCUS_MODE_EVENT = "trieduos:student-focus-mode";
+
+function readStoredStudentFocusMode(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(STUDENT_FOCUS_MODE_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function broadcastStudentFocusMode(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STUDENT_FOCUS_MODE_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // 忽略隐私模式下 localStorage 写入失败
+  }
+  try {
+    window.dispatchEvent(
+      new CustomEvent<{ enabled: boolean }>(STUDENT_FOCUS_MODE_EVENT, {
+        detail: { enabled },
+      }),
+    );
+  } catch {
+    // 忽略非浏览器环境
+  }
+}
 
 function getInitials(name: string): string {
   const trimmed = name.trim();
@@ -367,7 +398,13 @@ function AppShellInner({
   const isSandbox = useIsSandbox();
   const { onUpgradeToAuth } = useSandbox();
   const { isMobile, setOpenMobile } = useSidebar();
+  const { open: sidebarOpen, setOpen: setSidebarOpen } = useSidebar();
   const { toggleOpen: toggleAssistantOpen } = useGlobalAssistantActions();
+  const [studentFocusMode, setStudentFocusMode] = useState<boolean>(() =>
+    role === "student" ? readStoredStudentFocusMode() : false,
+  );
+  const sidebarOpenBeforeFocusRef = useRef<boolean | null>(null);
+  const isFocusModeActive = role === "student" && studentFocusMode;
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandHasOpened, setCommandHasOpened] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -449,6 +486,62 @@ function AppShellInner({
     [isMobile, onSelectTab, setOpenMobile],
   );
 
+  // 同步学生端全局专注模式状态（跨组件自定义事件与 localStorage）
+  useEffect(() => {
+    if (role !== "student") {
+      setStudentFocusMode(false);
+      return;
+    }
+    setStudentFocusMode(readStoredStudentFocusMode());
+
+    const handleFocusEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === "boolean") {
+        setStudentFocusMode(detail.enabled);
+      } else {
+        setStudentFocusMode(readStoredStudentFocusMode());
+      }
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === STUDENT_FOCUS_MODE_STORAGE_KEY) {
+        setStudentFocusMode(event.newValue === "1");
+      }
+    };
+    window.addEventListener(STUDENT_FOCUS_MODE_EVENT, handleFocusEvent);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener(STUDENT_FOCUS_MODE_EVENT, handleFocusEvent);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, [role]);
+
+  // 学生端开启专注模式时自动收起侧边目录栏，退出时恢复之前展开状态
+  useEffect(() => {
+    if (role !== "student") return;
+    if (studentFocusMode) {
+      if (sidebarOpenBeforeFocusRef.current === null) {
+        sidebarOpenBeforeFocusRef.current = sidebarOpen;
+      }
+      if (!isMobile && sidebarOpen) {
+        setSidebarOpen(false);
+      }
+      if (isMobile) {
+        setOpenMobile(false);
+      }
+    } else if (sidebarOpenBeforeFocusRef.current !== null) {
+      const shouldRestore = sidebarOpenBeforeFocusRef.current;
+      sidebarOpenBeforeFocusRef.current = null;
+      if (!isMobile && shouldRestore) {
+        setSidebarOpen(true);
+      }
+    }
+  }, [isMobile, role, setOpenMobile, setSidebarOpen, sidebarOpen, studentFocusMode]);
+
+  const handleExitStudentFocusMode = useCallback(() => {
+    setStudentFocusMode(false);
+    broadcastStudentFocusMode(false);
+  }, []);
+
   // Ensure mobile navigation drawer closes whenever activeTab changes (e.g., via command palette or notifications)
   useEffect(() => {
     if (isMobile) {
@@ -511,7 +604,7 @@ function AppShellInner({
                           {item.icon}
                           <span>{item.label}</span>
                         </SidebarMenuButton>
-                        {item.badge && item.badge > 0 ? (
+                        {!isFocusModeActive && item.badge && item.badge > 0 ? (
                           <SidebarMenuBadge>{item.badge}</SidebarMenuBadge>
                         ) : null}
                       </SidebarMenuItem>
@@ -708,6 +801,7 @@ function AppShellInner({
               ref={headerRef}
               data-testid="app-shell-header"
               data-role={role}
+              data-focus-mode={isFocusModeActive ? "true" : "false"}
               className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-line-soft bg-paper px-4 py-2.5 sm:px-6"
             >
               <div className="flex min-w-0 items-center gap-2.5">
@@ -718,19 +812,43 @@ function AppShellInner({
                     {headerTitle}
                   </h1>
                 </div>
-                <Stamp
-                  text={ROLE_LABELS[role]}
-                  shape="rect"
-                  ink={ROLE_STAMP_INK[role]}
-                  w={76}
-                  h={28}
-                  tilt={-2}
-                  seed={`header-role-stamp-${role}`}
-                  className="hidden sm:inline-block"
-                />
+                {!isFocusModeActive ? (
+                  <Stamp
+                    text={ROLE_LABELS[role]}
+                    shape="rect"
+                    ink={ROLE_STAMP_INK[role]}
+                    w={76}
+                    h={28}
+                    tilt={-2}
+                    seed={`header-role-stamp-${role}`}
+                    className="hidden sm:inline-block"
+                  />
+                ) : (
+                  <span
+                    data-testid="app-shell-focus-indicator"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-green/40 bg-green/10 px-2.5 py-0.5 text-xs font-medium text-green"
+                  >
+                    <span className="size-1.5 rounded-full bg-green" />
+                    <span>专注降噪中</span>
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {isFocusModeActive ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="app-shell-exit-focus-btn"
+                    className="border-green/50 bg-green/10 text-green hover:bg-green/20"
+                    onClick={handleExitStudentFocusMode}
+                  >
+                    <Focus className="size-3.5" />
+                    <span>退出专注</span>
+                  </Button>
+                ) : null}
+
                 {/* ⌘J Global Personal Assistant Trigger (All 3 Roles) */}
                 <AppShellAssistantTrigger />
 
@@ -754,82 +872,86 @@ function AppShellInner({
                 </Button>
 
                 {/* Unified Notification Inbox Trigger (All Roles) */}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="relative"
-                      data-testid="app-shell-notifications-trigger"
-                      aria-expanded={notificationsOpen}
-                      aria-label={
-                        unreadNotifications > 0
-                          ? `打开通知收件箱（${unreadNotifications > 99 ? "99+" : unreadNotifications} 条未读）`
-                          : "打开通知收件箱"
-                      }
-                      onClick={() => {
-                        setNotificationsHasOpened(true);
-                        setNotificationsOpen(true);
-                      }}
-                    >
-                      <Bell className="size-4" />
-                      {unreadNotifications > 0 ? (
-                        <span
-                          data-testid="app-shell-notifications-badge"
-                          className="inline-flex min-w-5 items-center justify-center rounded-full bg-red px-1.5 text-xs font-bold leading-5 text-paper"
-                        >
-                          {unreadNotifications > 99 ? "99+" : unreadNotifications}
-                        </span>
-                      ) : null}
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {unreadNotifications > 0
-                      ? `通知收件箱（${unreadNotifications > 99 ? "99+" : unreadNotifications} 条未读）`
-                      : "通知收件箱与免打扰设置"}
-                  </TooltipContent>
-                </Tooltip>
+                {!isFocusModeActive ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="relative"
+                        data-testid="app-shell-notifications-trigger"
+                        aria-expanded={notificationsOpen}
+                        aria-label={
+                          unreadNotifications > 0
+                            ? `打开通知收件箱（${unreadNotifications > 99 ? "99+" : unreadNotifications} 条未读）`
+                            : "打开通知收件箱"
+                        }
+                        onClick={() => {
+                          setNotificationsHasOpened(true);
+                          setNotificationsOpen(true);
+                        }}
+                      >
+                        <Bell className="size-4" />
+                        {unreadNotifications > 0 ? (
+                          <span
+                            data-testid="app-shell-notifications-badge"
+                            className="inline-flex min-w-5 items-center justify-center rounded-full bg-red px-1.5 text-xs font-bold leading-5 text-paper"
+                          >
+                            {unreadNotifications > 99 ? "99+" : unreadNotifications}
+                          </span>
+                        ) : null}
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {unreadNotifications > 0
+                        ? `通知收件箱（${unreadNotifications > 99 ? "99+" : unreadNotifications} 条未读）`
+                        : "通知收件箱与免打扰设置"}
+                    </TooltipContent>
+                  </Tooltip>
+                ) : null}
 
                 {/* Topbar Language Switcher (All Roles) */}
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="app-shell-locale-trigger"
-                      aria-label={locale === "en" ? "Switch language" : "切换界面语言"}
-                    >
-                      <Globe className="size-4" />
-                      <span className="hidden lg:inline">
-                        {locale === "en" ? "EN (Beta)" : "中文"}
-                      </span>
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-56">
-                    <DropdownMenuLabel className="text-xs text-ink-muted">
-                      界面语言 / Language
-                    </DropdownMenuLabel>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      data-testid="app-shell-locale-zh"
-                      className="flex items-center justify-between gap-2 whitespace-nowrap"
-                      onSelect={() => setLocale("zh-CN")}
-                    >
-                      <span>简体中文（默认）</span>
-                      {locale === "zh-CN" ? <Check className="size-4 text-green" /> : null}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      data-testid="app-shell-locale-en"
-                      className="flex items-center justify-between gap-2 whitespace-nowrap"
-                      onSelect={() => setLocale("en")}
-                    >
-                      <span>English（Beta 实验版）</span>
-                      {locale === "en" ? <Check className="size-4 text-green" /> : null}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                {!isFocusModeActive ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="app-shell-locale-trigger"
+                        aria-label={locale === "en" ? "Switch language" : "切换界面语言"}
+                      >
+                        <Globe className="size-4" />
+                        <span className="hidden lg:inline">
+                          {locale === "en" ? "EN (Beta)" : "中文"}
+                        </span>
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-56">
+                      <DropdownMenuLabel className="text-xs text-ink-muted">
+                        界面语言 / Language
+                      </DropdownMenuLabel>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        data-testid="app-shell-locale-zh"
+                        className="flex items-center justify-between gap-2 whitespace-nowrap"
+                        onSelect={() => setLocale("zh-CN")}
+                      >
+                        <span>简体中文（默认）</span>
+                        {locale === "zh-CN" ? <Check className="size-4 text-green" /> : null}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        data-testid="app-shell-locale-en"
+                        className="flex items-center justify-between gap-2 whitespace-nowrap"
+                        onSelect={() => setLocale("en")}
+                      >
+                        <span>English（Beta 实验版）</span>
+                        {locale === "en" ? <Check className="size-4 text-green" /> : null}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : null}
 
                 {showTopbarStaffControls ? (
                   <>
@@ -853,7 +975,7 @@ function AppShellInner({
                   </>
                 ) : null}
 
-                {onRefresh ? (
+                {onRefresh && !isFocusModeActive ? (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
