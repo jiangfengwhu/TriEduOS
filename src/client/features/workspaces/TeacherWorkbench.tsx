@@ -169,9 +169,15 @@ export function resolveTeacherPrefillRoute(
   const normalizedTab =
     rawTab === "grading"
       ? "assignments"
-      : rawTab === "admin"
+      : rawTab === "admin" || rawTab === "communication"
         ? "messages"
-        : rawTab;
+        : rawTab === "textbooks"
+          ? "lesson-prep"
+          : rawTab === "attendance" ||
+              rawTab === "classes:attendance" ||
+              rawTab === "classes:timetable"
+            ? "timetable"
+            : rawTab;
 
   if (VALID_TEACHER_ROUTE_TABS.has(normalizedTab as TeacherTabId)) {
     return {

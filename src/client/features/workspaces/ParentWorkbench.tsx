@@ -96,6 +96,7 @@ export interface ParentWorkbenchProps {
   activeTab: string;
   onSelectTab: (tab: string) => void;
   onRefreshWorkspace?: () => void;
+  focusedChildStudentId?: { studentId: string; nonce: number } | null;
 }
 
 export function ParentWorkbench({
@@ -103,6 +104,7 @@ export function ParentWorkbench({
   activeTab,
   onSelectTab,
   onRefreshWorkspace,
+  focusedChildStudentId,
 }: ParentWorkbenchProps) {
   const childrenList = useMemo<LinkedChildSummary[]>(() => {
     if (workspace?.linkedChildren && workspace.linkedChildren.length > 0) {
@@ -443,6 +445,15 @@ export function ParentWorkbench({
       setLoadingSlices(INITIAL_SLICE_LOADING);
     }
   }, []);
+
+  // 来自顶栏通知收件箱或 Cmd+K 全局搜索的子女上下文深链同步
+  useEffect(() => {
+    const targetId = focusedChildStudentId?.studentId?.trim();
+    if (!targetId) return;
+    if (childrenList.some((c) => c.studentId === targetId)) {
+      handleSelectChild(targetId);
+    }
+  }, [childrenList, focusedChildStudentId, handleSelectChild]);
 
   const handleReportsChanged = useCallback(
     (nextReports: ParentWeeklyReportWithChecklist[]) => {

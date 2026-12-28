@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type {
   AuthUser,
+  NotificationItem,
   SavedAccountItem,
   WorkspaceDashboardResponse,
   WorkspaceRole,
@@ -32,6 +33,7 @@ import {
   setUnauthorizedHandler,
   startSandboxTour,
   switchSavedAccount,
+  type GlobalSearchItem,
 } from "@/api";
 import {
   broadcastAccountSyncEvent,
@@ -213,10 +215,16 @@ function AppContent() {
   const [activeTab, setActiveTab] = useState("overview");
   const [toolkitTriggerNonce, setToolkitTriggerNonce] = useState(0);
   const [unreadMessages, setUnreadMessages] = useState(0);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [notificationSyncNonce, setNotificationSyncNonce] = useState(0);
   const [teacherCommandGroups, setTeacherCommandGroups] = useState<ShellCommandGroup[]>([]);
   const [notificationFocus, setNotificationFocus] = useState<{
     targetEntityId: string | null;
     category?: string | null;
+    nonce: number;
+  } | null>(null);
+  const [parentFocusedChild, setParentFocusedChild] = useState<{
+    studentId: string;
     nonce: number;
   } | null>(null);
   const mountedRef = useRef(true);
@@ -282,6 +290,7 @@ function AppContent() {
       }
       if (badges.status === "fulfilled") {
         setUnreadMessages(badges.value.unreadMessages ?? 0);
+        setUnreadNotifications(badges.value.unreadNotifications ?? 0);
       }
     } finally {
       if (mountedRef.current) {
@@ -300,6 +309,7 @@ function AppContent() {
       setUser(null);
       setWorkspace(null);
       setUnreadMessages(0);
+      setUnreadNotifications(0);
       setActiveFeatureFlagUserId(null);
       setAuthNotice("登录状态已过期，请重新登录。");
     });
@@ -346,6 +356,7 @@ function AppContent() {
             if (userChanged) {
               setWorkspace(null);
               setUnreadMessages(0);
+              setUnreadNotifications(0);
               setActiveTab("overview");
             }
             setUser(s.user);
@@ -358,6 +369,7 @@ function AppContent() {
             setUser(null);
             setWorkspace(null);
             setUnreadMessages(0);
+            setUnreadNotifications(0);
             setActiveFeatureFlagUserId(null);
           }
         })
@@ -378,6 +390,7 @@ function AppContent() {
       activeUserIdRef.current = nextUser.id;
       setWorkspace(null);
       setUnreadMessages(0);
+      setUnreadNotifications(0);
       setUser(nextUser);
       setAuthNotice(null);
       setActiveTab("overview");
@@ -412,6 +425,7 @@ function AppContent() {
           activeUserIdRef.current = nextUser.id;
           setWorkspace(null);
           setUnreadMessages(0);
+          setUnreadNotifications(0);
           setUser(nextUser);
           setAuthNotice(null);
           setActiveTab("overview");
@@ -429,6 +443,7 @@ function AppContent() {
           setUser(null);
           setWorkspace(null);
           setUnreadMessages(0);
+          setUnreadNotifications(0);
           setActiveFeatureFlagUserId(null);
           broadcastAccountSyncEvent({
             type: "ACCOUNT_REMOVED",
@@ -476,6 +491,7 @@ function AppContent() {
     setUser(null);
     setWorkspace(null);
     setUnreadMessages(0);
+    setUnreadNotifications(0);
     setActiveFeatureFlagUserId(null);
     broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
     toast.success("已安全退出当前账号");
@@ -493,6 +509,7 @@ function AppContent() {
     setUser(null);
     setWorkspace(null);
     setUnreadMessages(0);
+    setUnreadNotifications(0);
     setActiveFeatureFlagUserId(null);
     broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
     toast.success("已退出全部已保存账号");
@@ -658,6 +675,206 @@ function AppContent() {
     setNotificationFocus(null);
   }, []);
 
+  const handleNotificationsMutated = useCallback(() => {
+    setNotificationSyncNonce((n) => n + 1);
+  }, []);
+
+  const handleStudentStripNotificationRead = useCallback(() => {
+    setUnreadNotifications((prev) => Math.max(0, prev - 1));
+  }, []);
+
+  const handleSelectNotification = useCallback(
+    (item: NotificationItem) => {
+      const rawView = (item.targetView ?? "").trim().toLowerCase();
+      if (role === "teacher") {
+        let targetTab = "overview";
+        if (rawView === "grading" || rawView === "assignments") {
+          targetTab = "assignments";
+        } else if (rawView === "gradebook") {
+          targetTab = "gradebook";
+        } else if (
+          rawView === "attendance" ||
+          rawView === "classes:attendance" ||
+          rawView === "classes:timetable" ||
+          rawView === "timetable"
+        ) {
+          targetTab = "timetable";
+        } else if (rawView === "communication" || rawView === "messages" || rawView === "admin") {
+          targetTab = "messages";
+        } else if (rawView === "lesson-prep" || rawView === "textbooks") {
+          targetTab = "lesson-prep";
+        } else if (rawView === "classes") {
+          targetTab = item.category === "attendance" ? "timetable" : "classes";
+        } else if (rawView === "system") {
+          targetTab = "system";
+        } else if (item.category === "assignment" || item.category === "grade") {
+          targetTab = "assignments";
+        } else if (item.category === "attendance") {
+          targetTab = "timetable";
+        } else if (item.category === "announcement" || item.category === "message") {
+          targetTab = "messages";
+        }
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent<AgentWorkspaceActionEventDetail>(AGENT_WORKSPACE_ACTION_EVENT, {
+              detail: {
+                kind: "notification_jump",
+                role: "teacher",
+                actionId: `notif-${item.id}`,
+                label: item.title,
+                payload: {
+                  tab: targetTab,
+                  assignmentId:
+                    item.category === "assignment" && item.targetEntityId
+                      ? item.targetEntityId
+                      : undefined,
+                  entityId: item.targetEntityId ?? undefined,
+                  entityLabel: item.title,
+                },
+              },
+            }),
+          );
+        } else {
+          handleSelectTab(targetTab);
+        }
+        return;
+      }
+
+      if (role === "parent") {
+        let targetTab = "overview";
+        if (rawView === "weekly-report" || rawView === "weekly-reports" || rawView === "reports") {
+          targetTab = "weekly-report";
+        } else if (rawView === "timetable" || rawView === "attendance" || rawView === "schedule") {
+          targetTab = "timetable";
+        } else if (rawView === "messages" || rawView === "communication") {
+          targetTab = "messages";
+        } else if (item.category === "attendance" || item.category === "announcement") {
+          targetTab = "timetable";
+        } else if (item.category === "message") {
+          targetTab = "messages";
+        }
+        if (item.childStudentId) {
+          setParentFocusedChild({ studentId: item.childStudentId, nonce: Date.now() });
+        }
+        setActiveTab(targetTab);
+        return;
+      }
+
+      // student
+      let targetTab = "overview";
+      if (rawView === "assignments" || rawView === "homework") {
+        targetTab = "assignments";
+      } else if (rawView === "mistakes" || rawView === "knowledge-graph" || rawView === "progress") {
+        targetTab = "mistakes";
+      } else if (rawView === "tutor" || rawView === "ai-tutor") {
+        targetTab = "tutor";
+      } else if (rawView === "textbooks") {
+        targetTab = "textbooks";
+      } else if (rawView === "schedule" || rawView === "timetable" || rawView === "attendance") {
+        targetTab = "schedule";
+      } else if (item.category === "assignment" || item.category === "grade") {
+        targetTab = "assignments";
+      } else if (
+        item.category === "announcement" ||
+        item.category === "attendance" ||
+        item.category === "message"
+      ) {
+        targetTab = "schedule";
+      }
+      setNotificationFocus({
+        targetEntityId: item.targetEntityId ?? null,
+        category: item.category,
+        nonce: Date.now(),
+      });
+      setActiveTab(targetTab);
+    },
+    [handleSelectTab, role],
+  );
+
+  const handleSelectSearchResult = useCallback(
+    (item: GlobalSearchItem) => {
+      const rawTab = (item.targetTab ?? "").trim().toLowerCase();
+
+      if (role === "teacher") {
+        const normalizedTab =
+          rawTab === "textbooks"
+            ? "lesson-prep"
+            : rawTab === "grading"
+              ? "assignments"
+              : rawTab === "admin" || rawTab === "communication"
+                ? "messages"
+                : rawTab || "overview";
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent<AgentWorkspaceActionEventDetail>(AGENT_WORKSPACE_ACTION_EVENT, {
+              detail: {
+                kind: "global_search_jump",
+                role: "teacher",
+                actionId: `search-${item.entityType}-${item.id}`,
+                label: item.title,
+                payload: {
+                  tab: normalizedTab,
+                  classId: item.classId || (item.entityType === "class" ? item.id : undefined),
+                  assignmentId: item.entityType === "assignment" ? item.id : undefined,
+                  entityId: item.id,
+                  entityLabel: item.title,
+                },
+              },
+            }),
+          );
+        } else {
+          handleSelectTab(normalizedTab);
+        }
+        return;
+      }
+
+      if (role === "parent") {
+        const normalizedTab =
+          rawTab === "attendance" || rawTab === "timetable" || rawTab === "schedule"
+            ? "timetable"
+            : rawTab === "weekly-reports" || rawTab === "reports" || rawTab === "weekly-report"
+              ? "weekly-report"
+              : rawTab === "communication" || rawTab === "messages"
+                ? "messages"
+                : "overview";
+        const targetChildId =
+          item.childStudentId?.trim() || (item.entityType === "student" ? item.id : "");
+        if (targetChildId) {
+          setParentFocusedChild({ studentId: targetChildId, nonce: Date.now() });
+        }
+        setActiveTab(normalizedTab);
+        const matched = navItems.find((nav) => nav.id === normalizedTab);
+        toast.info(`已切换至「${matched?.label ?? "伴学手账"}」（${item.title}）`);
+        return;
+      }
+
+      // student
+      const normalizedTab =
+        rawTab === "homework" || rawTab === "assignments"
+          ? "assignments"
+          : rawTab === "timetable" || rawTab === "schedule" || item.entityType === "announcement"
+            ? "schedule"
+            : rawTab === "knowledge-graph" || rawTab === "mistakes"
+              ? "mistakes"
+              : rawTab === "textbooks"
+                ? "textbooks"
+                : rawTab === "tutor" || rawTab === "ai-tutor"
+                  ? "tutor"
+                  : "overview";
+      if (item.entityType === "assignment" || item.entityType === "announcement") {
+        setNotificationFocus({
+          targetEntityId: item.id,
+          category: item.entityType,
+          nonce: Date.now(),
+        });
+      }
+      setActiveTab(normalizedTab);
+      const matched = navItems.find((nav) => nav.id === normalizedTab);
+      toast.info(`已切换至「${matched?.label ?? "学习书桌"}」（${item.title}）`);
+    },
+    [handleSelectTab, navItems, role],
+  );
+
   return (
     <InkProvider
       defs
@@ -713,6 +930,11 @@ function AppContent() {
               onRefresh={handleRefreshCurrentWorkspace}
               isRefreshing={loadingWorkspace}
               commandGroups={role === "teacher" ? teacherCommandGroups : undefined}
+              unreadNotifications={unreadNotifications}
+              onUnreadNotificationsChange={setUnreadNotifications}
+              onNotificationsMutated={handleNotificationsMutated}
+              onSelectNotification={handleSelectNotification}
+              onSelectSearchResult={handleSelectSearchResult}
             >
               <Suspense fallback={<WorkbenchFallback />}>
                 <Reveal key={`${user.id}-${role}`} effect="soak" threshold={0.01}>
@@ -733,6 +955,8 @@ function AppContent() {
                       onRefreshWorkspace={handleRefreshCurrentWorkspace}
                       notificationFocus={notificationFocus}
                       onClearNotificationFocus={handleClearNotificationFocus}
+                      notificationSyncNonce={notificationSyncNonce}
+                      onNotificationRead={handleStudentStripNotificationRead}
                     />
                   </ErrorBoundary>
                 ) : role === "parent" ? (
@@ -750,6 +974,7 @@ function AppContent() {
                       activeTab={activeTab}
                       onSelectTab={setActiveTab}
                       onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                      focusedChildStudentId={parentFocusedChild}
                     />
                   </ErrorBoundary>
                 ) : (
