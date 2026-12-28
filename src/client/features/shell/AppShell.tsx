@@ -76,6 +76,10 @@ import {
   useGlobalAssistantActions,
   useGlobalAssistantState,
 } from "@/features/agent/GlobalAssistantContext";
+import {
+  OPEN_SUBJECT_TOOL_WORKBENCH_EVENT,
+  type SubjectToolWorkbenchLaunchPayload,
+} from "@/features/subject-tools/workbench-bus";
 
 import type { ShellCommandGroup, ShellCommandItem, ShellNavItem } from "./types";
 
@@ -90,6 +94,12 @@ const AccountSecurityDialog = lazy(() =>
 const GlobalPersonalAssistant = lazy(() =>
   import("@/features/agent/GlobalPersonalAssistant").then((m) => ({
     default: m.GlobalPersonalAssistant,
+  })),
+);
+
+const SubjectToolWorkbenchDialog = lazy(() =>
+  import("@/features/subject-tools/SubjectToolWorkbenchDialog").then((m) => ({
+    default: m.SubjectToolWorkbenchDialog,
   })),
 );
 const ShellCommandPalette = lazy(() =>
@@ -921,6 +931,42 @@ function AppShellInner({
   );
 }
 
+function AppShellSubjectToolWorkbenchSlot() {
+  const [open, setOpen] = useState(false);
+  const [hasOpened, setHasOpened] = useState(false);
+  const [launchSeq, setLaunchSeq] = useState(0);
+  const [payload, setPayload] = useState<SubjectToolWorkbenchLaunchPayload | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleOpen = (event: Event) => {
+      const detail = (event as CustomEvent<SubjectToolWorkbenchLaunchPayload>).detail;
+      if (!detail || !detail.toolId) return;
+      setPayload(detail);
+      setLaunchSeq((seq) => seq + 1);
+      setHasOpened(true);
+      setOpen(true);
+    };
+    window.addEventListener(OPEN_SUBJECT_TOOL_WORKBENCH_EVENT, handleOpen);
+    return () => {
+      window.removeEventListener(OPEN_SUBJECT_TOOL_WORKBENCH_EVENT, handleOpen);
+    };
+  }, []);
+
+  if (!hasOpened) return null;
+
+  return (
+    <Suspense fallback={null}>
+      <SubjectToolWorkbenchDialog
+        open={open}
+        onOpenChange={setOpen}
+        payload={payload}
+        launchSeq={launchSeq}
+      />
+    </Suspense>
+  );
+}
+
 export function AppShell(props: AppShellProps) {
   const activeNav =
     props.navItems.find((item) => isShellNavItemActive(item, props.activeTab)) ?? props.navItems[0];
@@ -935,6 +981,7 @@ export function AppShell(props: AppShellProps) {
       userId={props.user.id}
     >
       <AppShellInner {...props} />
+      <AppShellSubjectToolWorkbenchSlot />
     </GlobalAssistantProvider>
   );
 }

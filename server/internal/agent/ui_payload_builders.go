@@ -10,6 +10,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/subjecttool"
 )
 
 const (
@@ -28,6 +29,7 @@ const (
 	UIComponentCompanionOverview        = "companion_overview"
 	UIComponentBehaviorPraise           = "behavior_praise"
 	UIComponentTimetableOverrides       = "timetable_overrides"
+	UIComponentSubjectTool              = "subject_tool"
 
 	maxPayloadTimetableSlots     = 40
 	maxPayloadTimetableConflicts = 24
@@ -2109,6 +2111,79 @@ func BuildTimetableOverridesPayload(
 		UIComponent:   UIComponentTimetableOverrides,
 		UIPayload:     SanitizeUIPayload(rawPayload),
 		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildSubjectToolCardPayload 构建学科互动教具 GenUI 卡片载荷（uiComponent = "subject_tool"）。
+func BuildSubjectToolCardPayload(payload subjecttool.SanitizedPayload, userRole string) GenerativeUIArtifact {
+	rawPayload := map[string]any{
+		"toolId":       payload.ToolID,
+		"title":        payload.Title,
+		"subject":      payload.Subject,
+		"initialState": payload.InitialState,
+		"mode":         payload.Mode,
+	}
+	if payload.Caption != "" {
+		rawPayload["caption"] = payload.Caption
+	}
+	if payload.GuidingQuestion != "" {
+		rawPayload["guidingQuestion"] = payload.GuidingQuestion
+	}
+
+	var chips []ResultCardFollowUpChip
+	switch payload.ToolID {
+	case subjecttool.ToolPeriodicTable:
+		if userRole == "student" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-pt-trend", Label: "对比同主族元素规律", Prompt: "请结合刚才的元素周期表，用苏格拉底提问引导我比较同主族元素的金属性变化规律。"},
+				{ID: "st-pt-shell", Label: "理解最外层电子数", Prompt: "能结合元素周期表上的高亮元素，一步步启发我理解最外层电子数和化合价的关系吗？"},
+			}
+		} else if userRole == "parent" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-pt-parent", Label: "亲子趣味记忆法", Prompt: "今晚在家怎么用元素周期表和孩子做 10 分钟的趣味元素互动问答？"},
+			}
+		} else {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-pt-teach", Label: "设计课堂探究问题", Prompt: "请基于当前高亮元素，为课堂演示设计 2 道递进式周期律探究提问。"},
+			}
+		}
+	case subjecttool.ToolGeometryFunctionBoard:
+		if userRole == "student" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-geo-param", Label: "探究参数变化影响", Prompt: "我拖动了画板里的参数滑块，能通过提问帮我总结参数变化对图像对称轴和开口的影响吗？"},
+				{ID: "st-geo-check", Label: "检验关键特征点", Prompt: "如何结合坐标系里的关键点，自己验证我的推导步骤是否合理？"},
+			}
+		} else if userRole == "parent" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-geo-parent", Label: "家长直观引导话术", Prompt: "如何用画板里的图像变化，用通俗温和的方式陪孩子理解函数参数的作用？"},
+			}
+		} else {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-geo-teach", Label: "生成变式演示建议", Prompt: "请结合当前函数/几何画板，推荐 2 组适合课堂对比演示的参数组合。"},
+			}
+		}
+	case subjecttool.ToolCircuitLab:
+		if userRole == "student" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-cir-ohm", Label: "探究电阻变化规律", Prompt: "请结合刚才的电路实验台，一步步启发我分析增大电阻时电流和分压为什么会这样变。"},
+				{ID: "st-cir-switch", Label: "分析开关通断影响", Prompt: "如果断开支路开关，干路电流和另一个元件的亮度会怎么变化？先别告诉我答案，引导我分析。"},
+			}
+		} else if userRole == "parent" {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-cir-parent", Label: "生活类比讲解电路", Prompt: "怎样结合这个直流电路实验台，用生活里的水流类比陪孩子轻松理解串并联？"},
+			}
+		} else {
+			chips = []ResultCardFollowUpChip{
+				{ID: "st-cir-teach", Label: "设计实验观察记录表", Prompt: "请围绕当前电路拓扑设计一份简短的课堂实验观察与猜想引导单。"},
+			}
+		}
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentSubjectTool,
+		UIPayload:     SanitizeUIPayload(rawPayload),
 		FollowUpChips: chips,
 	}
 }

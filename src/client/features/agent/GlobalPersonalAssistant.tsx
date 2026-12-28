@@ -625,6 +625,8 @@ export interface AssistantTurnItemProps {
   onSelectSource: (source: AgentSourcePillItem) => void;
   onCopyReply: (content: string) => void;
   onEditAndResend: (promptText: string) => void;
+  onFollowUp?: (prompt: string) => void;
+  onCardAction?: (card: AgentResultCard, action: AgentResultCardAction) => void;
 }
 
 export const AssistantTurnItem = memo(function AssistantTurnItem({
@@ -642,6 +644,8 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   onSelectSource,
   onCopyReply,
   onEditAndResend,
+  onFollowUp,
+  onCardAction,
 }: AssistantTurnItemProps) {
   const showReplyActions =
     turn.role === "assistant" && Boolean(turn.content.trim()) && !isStreaming;
@@ -699,6 +703,19 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
             )}
             {turn.role === "assistant" && turnSources.length > 0 ? (
               <AgentSourcesBar sources={turnSources} onSelectSource={onSelectSource} />
+            ) : null}
+            {turn.role === "assistant" &&
+            !isLatestAssistant &&
+            turn.resultCards &&
+            turn.resultCards.length > 0 ? (
+              <div className="mt-2.5" data-testid="assistant-turn-history-cards">
+                <AgentGenUICards
+                  cards={turn.resultCards}
+                  role={role}
+                  onFollowUp={onFollowUp}
+                  onCardAction={onCardAction}
+                />
+              </div>
             ) : null}
             {showReplyActions ? (
               <div
@@ -2470,6 +2487,8 @@ export function GlobalPersonalAssistant({
                     onSelectSource={handleSelectSource}
                     onCopyReply={handleCopyReply}
                     onEditAndResend={handleEditAndResend}
+                    onFollowUp={handleFollowUp}
+                    onCardAction={handleGenUICardAction}
                   />
                 );
               })}

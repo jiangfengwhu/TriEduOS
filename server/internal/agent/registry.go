@@ -375,6 +375,7 @@ func NewDefaultToolRegistry() *ToolRegistry {
 	reg.RegisterMany(TimetableAnnouncementTools())
 	reg.RegisterMany(TeacherWorkflowTools())
 	reg.RegisterMany(TeacherWave56DTools())
+	reg.RegisterMany(SubjectToolTools())
 	return reg
 }
 

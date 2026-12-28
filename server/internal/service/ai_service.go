@@ -2290,10 +2290,11 @@ func (s *AIService) CreateTutorSession(ctx context.Context, student *auth.AuthUs
 }
 
 // TutorMessageWithAttachments extends repository.TutorMessageItem with optional persisted
-// multimodal image thumbnails without modifying repository/ai_repo.go.
+// multimodal image thumbnails and structured GenUI resultCards without modifying repository/ai_repo.go.
 type TutorMessageWithAttachments struct {
 	repository.TutorMessageItem
 	Attachments []ai.ImageAttachment `json:"attachments,omitempty"`
+	ResultCards []map[string]any     `json:"resultCards,omitempty"`
 }
 
 // TutorSessionDetailWithAttachments mirrors repository.TutorSessionDetail on the wire
@@ -2313,11 +2314,13 @@ func (s *AIService) GetTutorSessionDetail(ctx context.Context, student *auth.Aut
 	}
 	decorateTutorDetail(detail)
 	attMap, _ := s.aiRepo.GetTutorSessionAttachments(ctx, sessionID)
+	cardMap, _ := s.aiRepo.GetTutorSessionResultCards(ctx, sessionID)
 	msgs := make([]TutorMessageWithAttachments, 0, len(detail.Messages))
 	for _, m := range detail.Messages {
 		msgs = append(msgs, TutorMessageWithAttachments{
 			TutorMessageItem: m,
 			Attachments:      attMap[m.ID],
+			ResultCards:      cardMap[m.ID],
 		})
 	}
 	return &TutorSessionDetailWithAttachments{
@@ -2615,6 +2618,7 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 	if turn.PIISanitizer != nil {
 		reply = turn.PIISanitizer.Restore(reply)
 	}
+	var resultCards []map[string]any
 	if safety := EvaluateMinorSafetyOutput(reply, "student", turn.Locale); safety.Blocked {
 		EmitGuardrailEvent(ctx, s.recordGuardrailEvent, GuardrailEventRecord{
 			SchoolID:      student.SchoolID,
@@ -2627,6 +2631,18 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 		})
 		reply = safety.SafeResponse
 	} else {
+		reply, resultCards = ExtractAndBuildTutorSubjectToolCards(
+			ctx,
+			reply,
+			turn.Input.Subject,
+			turn.Content,
+			aiRes.Provider,
+			student.ID,
+			student.SchoolID,
+			turn.Locale,
+			turn.ReferenceAnswers,
+			s.recordGuardrailEvent,
+		)
 		soc := GuardSocraticOutput(reply, SocraticGuardOptions{
 			Ctx:              ctx,
 			Role:             "student",
@@ -2647,6 +2663,12 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 	sess, uMsg, aMsg, err := s.appendTutorMessagesWithAttachments(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model, turn.PersistedAttachments)
 	if err != nil {
 		return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
+	}
+	if len(resultCards) > 0 {
+		aMsg.ResultCards = resultCards
+		if s.aiRepo != nil && strings.TrimSpace(aMsg.ID) != "" {
+			_ = s.aiRepo.SaveTutorMessageResultCards(ctx, aMsg.ID, resultCards)
+		}
 	}
 	return SendTutorMessageResponse{
 		Session:          sess,
@@ -2745,11 +2767,37 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 		}
 		return SendTutorMessageResponse{}, gwErr
 	}
-	guardedReply := guard.Finalize(aiRes.Reply)
+	rawFinal := aiRes.Reply
+	if turn.PIISanitizer != nil {
+		rawFinal = turn.PIISanitizer.Restore(rawFinal)
+	}
+	cleanFinal, resultCards := ExtractAndBuildTutorSubjectToolCards(
+		ctx,
+		rawFinal,
+		turn.Input.Subject,
+		turn.Content,
+		aiRes.Provider,
+		student.ID,
+		student.SchoolID,
+		turn.Locale,
+		turn.ReferenceAnswers,
+		s.recordGuardrailEvent,
+	)
+	guardedReply := guard.Finalize(cleanFinal)
+	// 若最终流式护栏触发了未成年人安全拦截，避免同时下发教具卡片
+	if safety := EvaluateMinorSafetyOutput(rawFinal, "student", turn.Locale); safety.Blocked {
+		resultCards = nil
+	}
 
 	sess, uMsg, aMsg, err := s.appendTutorMessagesWithAttachments(ctx, student.ID, turn.SessionID, turn.Content, guardedReply, turn.HintLevel, string(aiRes.Provider), aiRes.Model, turn.PersistedAttachments)
 	if err != nil {
 		return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
+	}
+	if len(resultCards) > 0 {
+		aMsg.ResultCards = resultCards
+		if s.aiRepo != nil && strings.TrimSpace(aMsg.ID) != "" {
+			_ = s.aiRepo.SaveTutorMessageResultCards(ctx, aMsg.ID, resultCards)
+		}
 	}
 	return SendTutorMessageResponse{
 		Session:          sess,

@@ -2126,6 +2126,7 @@ export interface TutorMessageItem {
   role: "user" | "assistant";
   content: string;
   attachments?: ChatImageAttachmentPayload[];
+  resultCards?: AgentResultCard[];
   hintLevel: number;
   aiProvider: string | null;
   aiModel: string | null;

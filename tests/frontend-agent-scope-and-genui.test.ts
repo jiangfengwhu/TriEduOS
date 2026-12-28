@@ -25,8 +25,8 @@ function readClient(relPath: string): string {
 
 describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作用域硬隔离", () => {
   describe("1. 12 类 uiComponent 声明式卡片注册表完整覆盖与 uiPayload 消费验证", () => {
-    it("注册表精确覆盖后端定义的全部 12 类 uiComponent，未知类型返回 null 并降级渲染", () => {
-      expect(REGISTERED_UI_COMPONENTS).toHaveLength(12);
+    it("注册表精确覆盖后端定义的全部 13 类 uiComponent，未知类型返回 null 并降级渲染", () => {
+      expect(REGISTERED_UI_COMPONENTS).toHaveLength(13);
       expect(Object.keys(AGENT_CARD_REGISTRY).sort()).toEqual(
         [...REGISTERED_UI_COMPONENTS].sort(),
       );

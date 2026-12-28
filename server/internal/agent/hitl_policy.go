@@ -684,6 +684,8 @@ func BuildEditableFields(tool *ToolDefinition) []EditableField {
 				if prop != nil && prop.Items != nil && prop.Items.Type == "string" {
 					ef.Widget = "tag_list"
 				}
+			case "object":
+				ef.Widget = "json"
 			default:
 				if len(ef.Enum) > 0 {
 					if len(ef.Enum) <= 4 {
