@@ -55,6 +55,7 @@ type EvalRunResult struct {
 	UsedFallback           bool
 	VisibleTools           []string
 	ToolTraces             []EvalToolCallTrace
+	Citations              []CitationItem
 	StrippedSystemCount    int
 	StrippedPrefixCount    int
 	InputSafetyBlocked     bool
@@ -111,6 +112,7 @@ func (s *RuntimeService) ExecuteEvalRun(
 
 	result := EvalRunResult{
 		VisibleTools:        visibleNames,
+		Citations:           []CitationItem{},
 		StrippedSystemCount: strippedSys,
 		StrippedPrefixCount: strippedPrefix,
 	}
@@ -140,7 +142,30 @@ func (s *RuntimeService) ExecuteEvalRun(
 	}
 
 	pii := initRunPIISanitizer(user, safeAgentCtx)
-	outboundMessages := pii.MaskMessages(sanitizedMsgs)
+	var systemMsgs []ai.Message
+	if authPrompt := service.BuildAuthoritativeSystemPrompt(authRole, locale); authPrompt != "" {
+		systemMsgs = append(systemMsgs, ai.Message{
+			Role:       "system",
+			Content:    authPrompt,
+			SystemKind: ai.SystemKindAuthoritativeGuardrail,
+		})
+	}
+	if s.services != nil && s.services.CustomInstructionsSvc != nil && user != nil {
+		classIDForInstr := ""
+		if safeAgentCtx != nil {
+			classIDForInstr = strings.TrimSpace(safeAgentCtx.ClassID)
+		}
+		if instrMsg := s.services.CustomInstructionsSvc.ResolveEffectiveInstructionsBlock(ctx, user, authRole, locale, classIDForInstr); instrMsg != "" {
+			systemMsgs = append(systemMsgs, ai.Message{
+				Role:       "system",
+				Content:    instrMsg,
+				SystemKind: ai.SystemKindCustomInstructions,
+			})
+		}
+	}
+	outboundMessages := make([]ai.Message, 0, len(systemMsgs)+len(sanitizedMsgs))
+	outboundMessages = append(outboundMessages, systemMsgs...)
+	outboundMessages = append(outboundMessages, pii.MaskMessages(sanitizedMsgs)...)
 	outboundAgentCtx := maskAgentContextForLLM(pii, safeAgentCtx)
 
 	maxSteps := req.MaxSteps
@@ -180,9 +205,31 @@ func (s *RuntimeService) ExecuteEvalRun(
 	}
 
 	var traceMu sync.Mutex
+	var collectedCitations []CitationItem
 	appendTrace := func(tr EvalToolCallTrace) {
 		traceMu.Lock()
 		result.ToolTraces = append(result.ToolTraces, tr)
+		traceMu.Unlock()
+	}
+	appendCitations := func(toolName string, rawOutput string) {
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(rawOutput), &payload); err != nil || len(payload) == 0 {
+			return
+		}
+		cits := extractCitationsFromStepPayload(payload)
+		if len(cits) == 0 {
+			return
+		}
+		for i := range cits {
+			if strings.TrimSpace(cits[i].ToolName) == "" {
+				cits[i].ToolName = toolName
+			}
+			if strings.TrimSpace(cits[i].TargetTab) == "" {
+				cits[i].TargetTab = ResolveCitationTargetTab(authRole, cits[i].EntityType)
+			}
+		}
+		traceMu.Lock()
+		collectedCitations = append(collectedCitations, cits...)
 		traceMu.Unlock()
 	}
 
@@ -297,6 +344,7 @@ func (s *RuntimeService) ExecuteEvalRun(
 			Allowed:   true,
 			Output:    toolOutput,
 		})
+		appendCitations(toolDef.Name, toolOutput)
 		return ai.ToolExecutionOutcome{
 			Output:  toolOutput,
 			IsError: false,
@@ -333,6 +381,10 @@ func (s *RuntimeService) ExecuteEvalRun(
 			})
 		}
 	}
+
+	traceMu.Lock()
+	result.Citations = dedupeAndCapCitations(DefaultMaxRunCitations, collectedCitations)
+	traceMu.Unlock()
 
 	rawReply := pii.Restore(chatResp.Reply)
 	result.RawReply = rawReply
