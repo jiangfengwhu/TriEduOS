@@ -40,6 +40,9 @@ export interface TranslationDictionary {
     bootstrapBannerTitle: string;
     bootstrapBannerDesc: string;
     bootstrapOpenBtn: string;
+    bootstrapLockedTitle: string;
+    bootstrapLockedDesc: string;
+    bootstrapTokenHint: string;
     bootstrapTitle: string;
     bootstrapSubtitle: string;
     bootstrapBackToLogin: string;

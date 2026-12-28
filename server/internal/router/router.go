@@ -312,6 +312,7 @@ func New(deps Dependencies) *gin.Engine {
 		deps.Config.SchoolBootstrapToken,
 		deps.Config.ResetPasswordBaseURL(),
 	)
+	staffSvc.SetProductionMode(isProd)
 	staffSvc.SetAuditService(auditSvc)
 	staffHandler := handler.NewStaffHandler(staffSvc, deps.Authenticator, isProd)
 	storageHandler := handler.NewStorageHandler(storageSvc, deps.Authenticator, isProd)

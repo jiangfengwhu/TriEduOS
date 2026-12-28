@@ -189,7 +189,7 @@ func Load() Config {
 	schoolBootstrapToken := strings.TrimSpace(os.Getenv("SCHOOL_BOOTSTRAP_TOKEN"))
 	isProd := strings.EqualFold(strings.TrimSpace(appEnv), "production") || strings.EqualFold(ginMode, "release")
 	enableDemoLogin := parseBool(os.Getenv("ENABLE_DEMO_LOGIN"), !isProd)
-	enableSandboxTour := parseBool(os.Getenv("ENABLE_SANDBOX_TOUR"), !isProd)
+	enableSandboxTour := parseBool(os.Getenv("ENABLE_SANDBOX_TOUR"), true)
 	trustedProxies := parseCSV(os.Getenv("TRUSTED_PROXIES"))
 
 	corsOrigins := parseCSV(os.Getenv("CORS_ALLOW_ORIGINS"))

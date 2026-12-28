@@ -253,9 +253,17 @@ func TestValidateProductionSecurityAndFlags(t *testing.T) {
 	if prodDefaultCfg.EnableDemoLogin {
 		t.Fatalf("expected EnableDemoLogin=false in production by default")
 	}
-	if prodDefaultCfg.EnableSandboxTour {
-		t.Fatalf("expected EnableSandboxTour=false in production by default")
+	if !prodDefaultCfg.EnableSandboxTour {
+		t.Fatalf("expected EnableSandboxTour=true in production by default")
 	}
+
+	// 2b. Production with explicit ENABLE_SANDBOX_TOUR=false -> disables sandbox tour
+	t.Setenv("ENABLE_SANDBOX_TOUR", "false")
+	prodDisabledSandboxCfg := Load()
+	if prodDisabledSandboxCfg.EnableSandboxTour {
+		t.Fatalf("expected ENABLE_SANDBOX_TOUR=false to disable sandbox tour in production")
+	}
+	t.Setenv("ENABLE_SANDBOX_TOUR", "")
 
 	// 3. Production with short (<32 bytes) JWT_SECRET -> must fail
 	t.Setenv("JWT_SECRET", "too-short-secret-123")

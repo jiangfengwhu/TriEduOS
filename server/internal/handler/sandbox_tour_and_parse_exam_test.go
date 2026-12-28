@@ -46,7 +46,23 @@ func TestSandboxTourAndReadOnlyMiddleware(t *testing.T) {
 		c.JSON(http.StatusOK, gin.H{"deleted": true})
 	})
 
-	// 1. In production default, recovery-status reports sandboxTourEnabled=false and POST /api/auth/sandbox-tour returns 403 SANDBOX_TOUR_DISABLED
+	// 1. In production default, recovery-status reports sandboxTourEnabled=true while demoLoginEnabled=false.
+	recDefaultStatus := httptest.NewRecorder()
+	engine.ServeHTTP(recDefaultStatus, httptest.NewRequest(http.MethodGet, "/api/auth/recovery-status", nil))
+	if recDefaultStatus.Code != http.StatusOK {
+		t.Fatalf("expected 200 for recovery-status, got %d", recDefaultStatus.Code)
+	}
+	var defaultStatusBody map[string]any
+	_ = json.Unmarshal(recDefaultStatus.Body.Bytes(), &defaultStatusBody)
+	if enabled, _ := defaultStatusBody["sandboxTourEnabled"].(bool); !enabled {
+		t.Fatalf("expected sandboxTourEnabled=true in production default, got %+v", defaultStatusBody)
+	}
+	if demoEnabled, _ := defaultStatusBody["demoLoginEnabled"].(bool); demoEnabled {
+		t.Fatalf("expected demoLoginEnabled=false in production")
+	}
+
+	// 1b. When explicitly disabled (ENABLE_SANDBOX_TOUR=false), recovery-status reports false and POST returns 403 SANDBOX_TOUR_DISABLED.
+	authHandler.SetSandboxTourEnabled(false)
 	recStatus := httptest.NewRecorder()
 	engine.ServeHTTP(recStatus, httptest.NewRequest(http.MethodGet, "/api/auth/recovery-status", nil))
 	if recStatus.Code != http.StatusOK {
@@ -55,10 +71,7 @@ func TestSandboxTourAndReadOnlyMiddleware(t *testing.T) {
 	var statusBody map[string]any
 	_ = json.Unmarshal(recStatus.Body.Bytes(), &statusBody)
 	if enabled, _ := statusBody["sandboxTourEnabled"].(bool); enabled {
-		t.Fatalf("expected sandboxTourEnabled=false in production default, got %+v", statusBody)
-	}
-	if demoEnabled, _ := statusBody["demoLoginEnabled"].(bool); demoEnabled {
-		t.Fatalf("expected demoLoginEnabled=false in production")
+		t.Fatalf("expected sandboxTourEnabled=false when explicitly disabled, got %+v", statusBody)
 	}
 
 	recBlockedStart := httptest.NewRecorder()
@@ -66,7 +79,7 @@ func TestSandboxTourAndReadOnlyMiddleware(t *testing.T) {
 	reqBlockedStart.Header.Set("Content-Type", "application/json")
 	engine.ServeHTTP(recBlockedStart, reqBlockedStart)
 	if recBlockedStart.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 when sandbox tour is disabled in production, got %d: %s", recBlockedStart.Code, recBlockedStart.Body.String())
+		t.Fatalf("expected 403 when sandbox tour is explicitly disabled, got %d: %s", recBlockedStart.Code, recBlockedStart.Body.String())
 	}
 	if !bytes.Contains(recBlockedStart.Body.Bytes(), []byte("SANDBOX_TOUR_DISABLED")) {
 		t.Fatalf("expected SANDBOX_TOUR_DISABLED error code, got: %s", recBlockedStart.Body.String())
@@ -75,7 +88,7 @@ func TestSandboxTourAndReadOnlyMiddleware(t *testing.T) {
 		t.Fatalf("expected no Set-Cookie when sandbox tour is disabled, got %q", recBlockedStart.Header().Get("Set-Cookie"))
 	}
 
-	// 2. Explicitly enable sandbox tour and verify recovery-status + isolated SandboxSchoolID token issuance
+	// 2. Re-enable sandbox tour and verify recovery-status + isolated SandboxSchoolID token issuance
 	authHandler.SetSandboxTourEnabled(true)
 	recStatusEnabled := httptest.NewRecorder()
 	engine.ServeHTTP(recStatusEnabled, httptest.NewRequest(http.MethodGet, "/api/auth/recovery-status", nil))

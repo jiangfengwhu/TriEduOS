@@ -743,6 +743,75 @@ func TestStaffService_SchoolBootstrapAndLockout(t *testing.T) {
 	}
 }
 
+func TestStaffService_ProductionBootstrapRequiresTokenFailClosed(t *testing.T) {
+	store := newFakeStaffStore()
+	svc := NewStaffService(store, store, &fakeStaffMailer{}, "", "https://school.example.edu")
+	svc.SetProductionMode(true)
+
+	// 1. Production with empty SCHOOL_BOOTSTRAP_TOKEN: onboarding status reports token required & bootstrap disabled.
+	status, err := svc.GetOnboardingStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetOnboardingStatus failed: %v", err)
+	}
+	if status.Initialized || !status.RequiresBootstrapToken || status.BootstrapEnabled {
+		t.Fatalf("expected initialized=false requiresBootstrapToken=true bootstrapEnabled=false in prod without token, got %+v", status)
+	}
+
+	// 2. Submitting bootstrap in production without configured token must fail closed with 403 BOOTSTRAP_TOKEN_REQUIRED.
+	_, _, err = svc.BootstrapSchool(context.Background(), BootstrapSchoolInput{
+		SchoolName:    "公网匿名抢注学校",
+		SchoolCode:    "ANON-2026",
+		AdminName:     "匿名访客",
+		AdminEmail:    "anon@attacker.example",
+		AdminPassword: "StrongPass123!",
+	})
+	assertStaffAPIErrorCode(t, err, "BOOTSTRAP_TOKEN_REQUIRED")
+
+	// 3. Production with configured token reports bootstrapEnabled=true and requires matching token.
+	svcWithToken := NewStaffService(store, store, &fakeStaffMailer{}, "prod-secret-token-2026", "https://school.example.edu")
+	svcWithToken.SetProductionMode(true)
+	statusReady, err := svcWithToken.GetOnboardingStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetOnboardingStatus with token failed: %v", err)
+	}
+	if statusReady.Initialized || !statusReady.RequiresBootstrapToken || !statusReady.BootstrapEnabled {
+		t.Fatalf("expected initialized=false requiresBootstrapToken=true bootstrapEnabled=true in prod with token, got %+v", statusReady)
+	}
+
+	_, _, err = svcWithToken.BootstrapSchool(context.Background(), BootstrapSchoolInput{
+		SchoolName:     "星河实验中学",
+		SchoolCode:     "XHSY-2026",
+		AdminName:      "张校长",
+		AdminEmail:     "principal@xhsy.edu.cn",
+		AdminPassword:  "StrongPass123!",
+		BootstrapToken: "wrong-token",
+	})
+	assertStaffAPIErrorCode(t, err, "INVALID_BOOTSTRAP_TOKEN")
+
+	res, token, err := svcWithToken.BootstrapSchool(context.Background(), BootstrapSchoolInput{
+		SchoolName:     "星河实验中学",
+		SchoolCode:     "XHSY-2026",
+		AdminName:      "张校长",
+		AdminEmail:     "principal@xhsy.edu.cn",
+		AdminPassword:  "StrongPass123!",
+		BootstrapToken: "prod-secret-token-2026",
+	})
+	if err != nil {
+		t.Fatalf("BootstrapSchool with valid production token failed: %v", err)
+	}
+	if res.School == nil || res.User == nil || token == "" {
+		t.Fatalf("expected valid school/user/token after production bootstrap")
+	}
+
+	statusDone, err := svcWithToken.GetOnboardingStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetOnboardingStatus after bootstrap failed: %v", err)
+	}
+	if !statusDone.Initialized || statusDone.BootstrapEnabled {
+		t.Fatalf("expected initialized=true bootstrapEnabled=false after bootstrap, got %+v", statusDone)
+	}
+}
+
 func TestStaffService_ProvisionBatchCSVAndSingleUseActivation(t *testing.T) {
 	store := newFakeStaffStore()
 	mailer := &fakeStaffMailer{configured: true}
