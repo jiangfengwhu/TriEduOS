@@ -88,9 +88,9 @@ func TestPaperScanConfirm_OverwriteConflictGuardAndSkip(t *testing.T) {
 		OCRMode:       "vision",
 	}
 	baseStore.pages[batchID] = []repository.PaperScanPageRecord{
-		{ID: "p1", BatchID: batchID, PageIndex: 0, FileKey: "homework/usr_t1/p1.jpg", Filename: "p1.jpg", MatchedStudentID: &stu1, MatchStatus: "auto_matched"},
-		{ID: "p2", BatchID: batchID, PageIndex: 1, FileKey: "homework/usr_t1/p2.jpg", Filename: "p2.jpg", MatchedStudentID: &stu1, MatchStatus: "auto_matched"},
-		{ID: "p3", BatchID: batchID, PageIndex: 2, FileKey: "homework/usr_t1/p3.jpg", Filename: "p3.jpg", MatchedStudentID: &stu2, MatchStatus: "auto_matched"},
+		{ID: "p1", BatchID: batchID, PageIndex: 0, FileKey: "schools/sch_1/homework/usr_t1/p1.jpg", Filename: "p1.jpg", MatchedStudentID: &stu1, MatchStatus: "auto_matched"},
+		{ID: "p2", BatchID: batchID, PageIndex: 1, FileKey: "schools/sch_1/homework/usr_t1/p2.jpg", Filename: "p2.jpg", MatchedStudentID: &stu1, MatchStatus: "auto_matched"},
+		{ID: "p3", BatchID: batchID, PageIndex: 2, FileKey: "schools/sch_1/homework/usr_t1/p3.jpg", Filename: "p3.jpg", MatchedStudentID: &stu2, MatchStatus: "auto_matched"},
 	}
 
 	svc := &PaperScanService{

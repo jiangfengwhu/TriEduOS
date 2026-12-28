@@ -216,6 +216,7 @@ func New(deps Dependencies) *gin.Engine {
 	classCommentSvc := service.NewClassCommentService(classCommentRepo)
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
 	paperScanSvc := service.NewPaperScanService(paperScanWorksheetRepo, asgRepo, classRepo, aiRegistry, deps.Storage)
+	paperScanSvc.SetStorageAuthRepository(storageAuthRepo)
 	paperScanSvc.SetErrorRecorder(obsSvc)
 	if deps.OnPaperScanReady != nil {
 		deps.OnPaperScanReady(paperScanSvc)

@@ -170,4 +170,54 @@ func TestStorageAuthRepository_PostgresQueries(t *testing.T) {
 	if err != nil || wrongSchool {
 		t.Fatalf("expected cls_mid_8a not in sch_other, got (%v, %v)", wrongSchool, err)
 	}
+
+	// Verify paper_scan_pages occupancy is surfaced by FindAttachmentBindingsByKey.
+	scanKey := "schools/sch_triedu_01/homework/usr_teacher_01/1700000099-scan.jpg"
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO paper_scan_batches (id, school_id, class_id, assignment_id, teacher_user_id, status, total_pages, ocr_mode)
+		VALUES ('psb_storage_auth_1', 'sch_triedu_01', 'cls_mid_8a', 'asg_storage_auth_1', 'usr_teacher_01', 'draft', 1, 'fallback_manual')
+		ON CONFLICT (id) DO NOTHING
+	`); err != nil {
+		t.Fatalf("seed paper_scan_batch: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO paper_scan_pages (id, batch_id, school_id, page_index, file_key, filename, content_type, match_status)
+		VALUES ('psp_storage_auth_1', 'psb_storage_auth_1', 'sch_triedu_01', 0, $1, 'scan.jpg', 'image/jpeg', 'unmatched')
+		ON CONFLICT (id) DO UPDATE SET file_key = EXCLUDED.file_key
+	`, scanKey); err != nil {
+		t.Fatalf("seed paper_scan_page: %v", err)
+	}
+	scanBindings, err := repo.FindAttachmentBindingsByKey(ctx, scanKey)
+	if err != nil || len(scanBindings) != 1 || scanBindings[0].EntityType != AttachmentEntityPaperScanPage || scanBindings[0].OwnerUserID != "usr_teacher_01" || scanBindings[0].SchoolID != "sch_triedu_01" {
+		t.Fatalf("FindAttachmentBindingsByKey(scanKey) failed: bindings=%+v err=%v", scanBindings, err)
+	}
+}
+
+func TestBuildIsSubstituteTeacherForLessonPlanTodaySQL_OwnershipGuards(t *testing.T) {
+	sql := buildIsSubstituteTeacherForLessonPlanTodaySQL()
+	requiredClauses := []string{
+		"JOIN lesson_plans lp",
+		"lp.school_id = tdo.school_id",
+		"lp.deleted_at IS NULL",
+		"lp.class_id IS NULL OR BTRIM(lp.class_id) = '' OR lp.class_id = tdo.class_id",
+		"lp.teacher_user_id = tdo.created_by",
+		"creator.role = 'admin'",
+		"lp.teacher_user_id = bs.teacher_user_id",
+	}
+	for _, clause := range requiredClauses {
+		if !containsSubstring(sql, clause) {
+			t.Fatalf("expected IsSubstituteTeacherForLessonPlanToday SQL to contain %q, got:\n%s", clause, sql)
+		}
+	}
+}
+
+func containsSubstring(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && func() bool {
+		for i := 0; i <= len(s)-len(sub); i++ {
+			if s[i:i+len(sub)] == sub {
+				return true
+			}
+		}
+		return false
+	}())
 }

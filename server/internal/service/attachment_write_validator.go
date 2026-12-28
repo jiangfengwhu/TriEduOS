@@ -22,10 +22,11 @@ type attachmentWritePolicy struct {
 	EntityType                repository.AttachmentEntityType
 	EntityID                  string
 	ExistingKeys              []string
-	AllowSameOwnerReuse       bool
-	AllowAdminSameEntityReuse bool
-	AllowCrossEntitySameOwner []repository.AttachmentEntityType
-	AllowClassScopeMatch      bool
+	AllowSameOwnerReuse             bool
+	AllowAdminSameEntityReuse       bool
+	AllowCrossEntitySameOwner       []repository.AttachmentEntityType
+	AllowAdminCrossEntitySameSchool bool
+	AllowClassScopeMatch            bool
 	Finder                    attachmentBindingFinder
 	ClassAuth                 classAuthChecker
 }
@@ -120,8 +121,13 @@ func validateAttachmentKeyForWrite(
 				}
 				return "", apierror.Forbidden("FORBIDDEN", "Attachment key is already bound to another record")
 			}
-			if slices.Contains(policy.AllowCrossEntitySameOwner, b.EntityType) && b.OwnerUserID == policy.User.ID {
-				continue
+			if slices.Contains(policy.AllowCrossEntitySameOwner, b.EntityType) {
+				if b.OwnerUserID == policy.User.ID {
+					continue
+				}
+				if policy.AllowAdminCrossEntitySameSchool && policy.User.Role == "admin" && b.SchoolID == policy.User.SchoolID {
+					continue
+				}
 			}
 			return "", apierror.Forbidden("FORBIDDEN", "Attachment key is already bound to another resource")
 		}

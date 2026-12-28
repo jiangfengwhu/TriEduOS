@@ -30,6 +30,7 @@ func (r *TimetableRepository) Pool() *pgxpool.Pool {
 
 type TimetableSlot struct {
 	ID            string `json:"id"`
+	SchoolID      string `json:"schoolId,omitempty"`
 	ClassID       string `json:"classId"`
 	ClassName     string `json:"className,omitempty"`
 	ClassNameEn   string `json:"classNameEn,omitempty"`
@@ -340,12 +341,12 @@ func (r *TimetableRepository) FindSlotByID(ctx context.Context, slotID string) (
 	)
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT id, class_id, teacher_user_id, day_of_week, period_label,
+		`SELECT id, school_id, class_id, teacher_user_id, day_of_week, period_label,
 		        start_time, end_time, subject, room, note, created_at, updated_at
 		 FROM class_timetable_slots WHERE id = $1 LIMIT 1`,
 		slotID,
 	).Scan(
-		&s.ID, &s.ClassID, &s.TeacherUserID, &s.DayOfWeek, &s.PeriodLabel,
+		&s.ID, &s.SchoolID, &s.ClassID, &s.TeacherUserID, &s.DayOfWeek, &s.PeriodLabel,
 		&s.StartTime, &s.EndTime, &s.Subject, &s.Room, &s.Note, &createdAt, &updatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -809,23 +810,68 @@ func (r *TimetableRepository) DeleteDateOverride(ctx context.Context, overrideID
 	return err
 }
 
-// ValidateSchoolLessonPlan 校验指定教案是否属于当前学校且未被删除。
-func (r *TimetableRepository) ValidateSchoolLessonPlan(ctx context.Context, schoolID, lessonPlanID string) (bool, error) {
-	if strings.TrimSpace(schoolID) == "" || strings.TrimSpace(lessonPlanID) == "" {
+// LessonPlanOverrideValidationInput 封装排课覆盖绑定教案时的归属与班级校验参数。
+type LessonPlanOverrideValidationInput struct {
+	SchoolID          string
+	ClassID           string
+	LessonPlanID      string
+	ActorUserID       string
+	ActorRole         string
+	BaseSlotTeacherID string
+}
+
+func buildValidateSchoolLessonPlanQuery(in LessonPlanOverrideValidationInput) (string, []any, bool) {
+	schoolID := strings.TrimSpace(in.SchoolID)
+	classID := strings.TrimSpace(in.ClassID)
+	lessonPlanID := strings.TrimSpace(in.LessonPlanID)
+	actorUserID := strings.TrimSpace(in.ActorUserID)
+	actorRole := strings.TrimSpace(in.ActorRole)
+	baseSlotTeacherID := strings.TrimSpace(in.BaseSlotTeacherID)
+
+	if schoolID == "" || classID == "" || lessonPlanID == "" || actorUserID == "" || actorRole == "" {
+		return "", nil, false
+	}
+
+	if actorRole == "admin" {
+		sql := `SELECT EXISTS(
+			SELECT 1 FROM lesson_plans
+			WHERE id = $1
+			  AND school_id = $2
+			  AND deleted_at IS NULL
+			  AND BTRIM(COALESCE(teacher_user_id, '')) <> ''
+			  AND (class_id IS NULL OR BTRIM(class_id) = '' OR class_id = $3)
+			  AND (
+			    class_id = $3
+			    OR teacher_user_id = $4
+			    OR ($5 <> '' AND teacher_user_id = $5)
+			  )
+		)`
+		return sql, []any{lessonPlanID, schoolID, classID, actorUserID, baseSlotTeacherID}, true
+	}
+
+	sql := `SELECT EXISTS(
+		SELECT 1 FROM lesson_plans
+		WHERE id = $1
+		  AND school_id = $2
+		  AND deleted_at IS NULL
+		  AND BTRIM(COALESCE(teacher_user_id, '')) <> ''
+		  AND teacher_user_id = $4
+		  AND (class_id IS NULL OR BTRIM(class_id) = '' OR class_id = $3)
+	)`
+	return sql, []any{lessonPlanID, schoolID, classID, actorUserID}, true
+}
+
+// ValidateSchoolLessonPlan 校验指定教案是否属于当前学校、未软删除，且符合调用方的归属与班级范围约束。
+func (r *TimetableRepository) ValidateSchoolLessonPlan(ctx context.Context, in LessonPlanOverrideValidationInput) (bool, error) {
+	sql, args, ok := buildValidateSchoolLessonPlanQuery(in)
+	if !ok {
 		return false, nil
 	}
 	if err := RequirePool(r.pool); err != nil {
 		return false, err
 	}
 	var exists bool
-	err := r.pool.QueryRow(
-		ctx,
-		`SELECT EXISTS(
-			SELECT 1 FROM lesson_plans
-			WHERE id = $1 AND school_id = $2 AND deleted_at IS NULL
-		)`,
-		lessonPlanID, schoolID,
-	).Scan(&exists)
+	err := r.pool.QueryRow(ctx, sql, args...).Scan(&exists)
 	if err != nil {
 		return false, err
 	}
@@ -876,44 +922,135 @@ func (r *TimetableRepository) ListSchoolTeacherSubjects(ctx context.Context, sch
 	return out, rows.Err()
 }
 
-// FindLessonPlanForHandover 按优先顺序加载交接包教案：显式关联教案 > 同班同学科最新教案 > 同班最新教案。
+// HandoverLessonPlanQuery 封装交接包加载教案所需的学校、班级、学科、原节次与覆盖创建者上下文。
+type HandoverLessonPlanQuery struct {
+	SchoolID             string
+	ClassID              string
+	Subject              string
+	ExplicitLessonPlanID *string
+	BaseSlotID           *string
+	CreatedBy            string
+}
+
+const handoverLessonPlanSelect = `
+		SELECT lp.id, lp.school_id, lp.class_id, lp.teacher_user_id, lp.stage, lp.grade_level, lp.subject, lp.topic,
+		       lp.duration_minutes, lp.objectives_json, lp.key_points_json, lp.difficult_points_json,
+		       lp.teaching_flow_json, lp.differentiated_exercises_json, lp.layered_plan_json, lp.attachment_keys_json,
+		       lp.notes, lp.textbook_id, lp.chapter_id, lp.ai_provider, lp.ai_model, lp.created_at, lp.updated_at
+		FROM lesson_plans lp
+		LEFT JOIN class_timetable_slots bs
+		  ON ($4 <> '' AND bs.id = $4 AND bs.school_id = $2 AND bs.class_id = $3)
+		LEFT JOIN users creator
+		  ON (creator.id = $5 AND creator.school_id = $2)`
+
+func buildHandoverExplicitLessonPlanQuery(q HandoverLessonPlanQuery) (string, []any, bool) {
+	schoolID := strings.TrimSpace(q.SchoolID)
+	classID := strings.TrimSpace(q.ClassID)
+	createdBy := strings.TrimSpace(q.CreatedBy)
+	if schoolID == "" || classID == "" || createdBy == "" || q.ExplicitLessonPlanID == nil {
+		return "", nil, false
+	}
+	explicitID := strings.TrimSpace(*q.ExplicitLessonPlanID)
+	if explicitID == "" {
+		return "", nil, false
+	}
+	baseSlotID := ""
+	if q.BaseSlotID != nil {
+		baseSlotID = strings.TrimSpace(*q.BaseSlotID)
+	}
+	sql := handoverLessonPlanSelect + `
+		WHERE lp.id = $1
+		  AND lp.school_id = $2
+		  AND lp.deleted_at IS NULL
+		  AND BTRIM(COALESCE(lp.teacher_user_id, '')) <> ''
+		  AND (lp.class_id IS NULL OR BTRIM(lp.class_id) = '' OR lp.class_id = $3)
+		  AND (
+		    lp.teacher_user_id = $5
+		    OR (
+		      creator.role = 'admin'
+		      AND (
+		        lp.class_id = $3
+		        OR (bs.teacher_user_id IS NOT NULL AND BTRIM(bs.teacher_user_id) <> '' AND lp.teacher_user_id = bs.teacher_user_id)
+		      )
+		    )
+		  )
+		LIMIT 1`
+	return sql, []any{explicitID, schoolID, classID, baseSlotID, createdBy}, true
+}
+
+func buildHandoverFallbackLessonPlanQuery(q HandoverLessonPlanQuery, includeSubject bool) (string, []any, bool) {
+	schoolID := strings.TrimSpace(q.SchoolID)
+	classID := strings.TrimSpace(q.ClassID)
+	createdBy := strings.TrimSpace(q.CreatedBy)
+	if schoolID == "" || classID == "" || createdBy == "" {
+		return "", nil, false
+	}
+	baseSlotID := ""
+	if q.BaseSlotID != nil {
+		baseSlotID = strings.TrimSpace(*q.BaseSlotID)
+	}
+	subject := strings.TrimSpace(q.Subject)
+	if includeSubject && subject == "" {
+		return "", nil, false
+	}
+
+	subjectClause := ""
+	args := []any{subject, schoolID, classID, baseSlotID, createdBy}
+	if includeSubject {
+		subjectClause = " AND LOWER(TRIM(lp.subject)) = LOWER($1)"
+	}
+
+	sql := handoverLessonPlanSelect + `
+		WHERE lp.school_id = $2
+		  AND lp.class_id = $3
+		  AND lp.deleted_at IS NULL
+		  AND BTRIM(COALESCE(lp.teacher_user_id, '')) <> ''` + subjectClause + `
+		  AND (
+		    lp.teacher_user_id = $5
+		    OR (
+		      creator.role = 'admin'
+		      AND bs.teacher_user_id IS NOT NULL
+		      AND BTRIM(bs.teacher_user_id) <> ''
+		      AND lp.teacher_user_id = bs.teacher_user_id
+		    )
+		  )
+		ORDER BY lp.updated_at DESC
+		LIMIT 1`
+	return sql, args, true
+}
+
+// FindLessonPlanForHandover 按优先顺序加载交接包教案：显式关联教案 > 同班同学科最新教案 > 同班最新教案，
+// 并严格校验学校、班级一致性与覆盖创建者/原任课教师归属关系，防止越权访问他人私有教案。
 // 返回值第二个 bool 表示是否为自动回退匹配（isFallback）。
 func (r *TimetableRepository) FindLessonPlanForHandover(
 	ctx context.Context,
-	schoolID, classID, subject string,
-	explicitLessonPlanID *string,
+	q HandoverLessonPlanQuery,
 ) (*LessonPlanItem, bool, error) {
+	if strings.TrimSpace(q.SchoolID) == "" || strings.TrimSpace(q.ClassID) == "" || strings.TrimSpace(q.CreatedBy) == "" {
+		return nil, false, nil
+	}
 	if err := RequirePool(r.pool); err != nil {
 		return nil, false, err
 	}
-	const baseSelect = `
-		SELECT id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
-		       duration_minutes, objectives_json, key_points_json, difficult_points_json,
-		       teaching_flow_json, differentiated_exercises_json, layered_plan_json, attachment_keys_json,
-		       notes, textbook_id, chapter_id, ai_provider, ai_model, created_at, updated_at
-		FROM lesson_plans`
 
-	if explicitLessonPlanID != nil && strings.TrimSpace(*explicitLessonPlanID) != "" {
-		lp, err := scanLessonPlan(r.pool.QueryRow(
-			ctx,
-			baseSelect+` WHERE id = $1 AND school_id = $2 AND deleted_at IS NULL LIMIT 1`,
-			strings.TrimSpace(*explicitLessonPlanID), schoolID,
-		))
+	if q.ExplicitLessonPlanID != nil && strings.TrimSpace(*q.ExplicitLessonPlanID) != "" {
+		sql, args, ok := buildHandoverExplicitLessonPlanQuery(q)
+		if !ok {
+			return nil, false, nil
+		}
+		lp, err := scanLessonPlan(r.pool.QueryRow(ctx, sql, args...))
 		if err == nil && lp != nil {
 			return lp, false, nil
 		}
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, false, err
+		if errors.Is(err, pgx.ErrNoRows) {
+			// 显式关联的教案不存在或归属校验不通过时，禁止静默回退暴露其他教案。
+			return nil, false, nil
 		}
+		return nil, false, err
 	}
 
-	trimmedSubject := strings.TrimSpace(subject)
-	if trimmedSubject != "" {
-		lp, err := scanLessonPlan(r.pool.QueryRow(
-			ctx,
-			baseSelect+` WHERE school_id = $1 AND class_id = $2 AND LOWER(TRIM(subject)) = LOWER($3) AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1`,
-			schoolID, classID, trimmedSubject,
-		))
+	if sql, args, ok := buildHandoverFallbackLessonPlanQuery(q, true); ok {
+		lp, err := scanLessonPlan(r.pool.QueryRow(ctx, sql, args...))
 		if err == nil && lp != nil {
 			return lp, true, nil
 		}
@@ -922,11 +1059,11 @@ func (r *TimetableRepository) FindLessonPlanForHandover(
 		}
 	}
 
-	lp, err := scanLessonPlan(r.pool.QueryRow(
-		ctx,
-		baseSelect+` WHERE school_id = $1 AND class_id = $2 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1`,
-		schoolID, classID,
-	))
+	sql, args, ok := buildHandoverFallbackLessonPlanQuery(q, false)
+	if !ok {
+		return nil, false, nil
+	}
+	lp, err := scanLessonPlan(r.pool.QueryRow(ctx, sql, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
