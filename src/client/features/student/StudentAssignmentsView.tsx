@@ -102,6 +102,7 @@ import { Paper } from "@/components/ui/paper";
 import { Progress } from "@/components/ui/progress";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
@@ -2718,28 +2719,34 @@ export function StudentAssignmentsView({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Tabs value={filter} onValueChange={(v) => setFilter(v as StatusFilter)}>
-            <TabsList>
-              <TabsTrigger value="all">全部 ({assignments.length})</TabsTrigger>
-              <TabsTrigger value="pending">
-                待完成 (
-                {
-                  assignments.filter(
-                    (a) => a.submissionStatus === "pending" || a.submissionStatus === "returned",
-                  ).length
-                }
-                )
-              </TabsTrigger>
-              <TabsTrigger value="submitted">
-                已提交 ({assignments.filter((a) => a.submissionStatus === "submitted").length})
-              </TabsTrigger>
-              <TabsTrigger value="graded">
-                已批改 ({assignments.filter((a) => a.submissionStatus === "graded").length})
-              </TabsTrigger>
-              <TabsTrigger value="overdue">
-                已逾期 ({assignments.filter((a) => a.isOverdue).length})
-              </TabsTrigger>
-            </TabsList>
+          <Tabs
+            value={filter}
+            onValueChange={(v) => setFilter(v as StatusFilter)}
+            className="min-w-0 max-w-full"
+          >
+            <ScrollCueContainer direction="horizontal" className="max-w-full">
+              <TabsList className="max-w-none overflow-x-visible">
+                <TabsTrigger value="all">全部 ({assignments.length})</TabsTrigger>
+                <TabsTrigger value="pending">
+                  待完成 (
+                  {
+                    assignments.filter(
+                      (a) => a.submissionStatus === "pending" || a.submissionStatus === "returned",
+                    ).length
+                  }
+                  )
+                </TabsTrigger>
+                <TabsTrigger value="submitted">
+                  已提交 ({assignments.filter((a) => a.submissionStatus === "submitted").length})
+                </TabsTrigger>
+                <TabsTrigger value="graded">
+                  已批改 ({assignments.filter((a) => a.submissionStatus === "graded").length})
+                </TabsTrigger>
+                <TabsTrigger value="overdue">
+                  已逾期 ({assignments.filter((a) => a.isOverdue).length})
+                </TabsTrigger>
+              </TabsList>
+            </ScrollCueContainer>
           </Tabs>
 
           <Input

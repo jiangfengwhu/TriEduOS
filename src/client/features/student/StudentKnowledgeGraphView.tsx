@@ -233,13 +233,17 @@ export function StudentKnowledgeGraphView({
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <Paper stock="slip" seed="kg-kpi-mastered" className="flex items-center justify-between p-3.5">
-            <div>
+          <Paper
+            stock="slip"
+            seed="kg-kpi-mastered"
+            className="flex min-w-0 items-center justify-between gap-2 overflow-hidden p-3.5"
+          >
+            <div className="shrink-0">
               <p className="text-xs text-ink-muted">已扎实掌握</p>
               <p className="font-hand text-2xl font-bold text-green">{summary.mastered} 个</p>
             </div>
             {summary.mastered > 0 ? (
-              <Tally count={summary.mastered} size="sm" tone="green" seed="kg-t-1" />
+              <Tally count={summary.mastered} maxCount={15} size="sm" tone="green" seed="kg-t-1" />
             ) : (
               <span
                 className="ll-num text-sm font-medium tabular-nums text-ink-muted"
@@ -249,13 +253,17 @@ export function StudentKnowledgeGraphView({
               </span>
             )}
           </Paper>
-          <Paper stock="slip" seed="kg-kpi-dev" className="flex items-center justify-between p-3.5">
-            <div>
+          <Paper
+            stock="slip"
+            seed="kg-kpi-dev"
+            className="flex min-w-0 items-center justify-between gap-2 overflow-hidden p-3.5"
+          >
+            <div className="shrink-0">
               <p className="text-xs text-ink-muted">稳步巩固中</p>
               <p className="font-hand text-2xl font-bold text-ink-you">{summary.developing} 个</p>
             </div>
             {summary.developing > 0 ? (
-              <Tally count={summary.developing} size="sm" tone="blue" seed="kg-t-2" />
+              <Tally count={summary.developing} maxCount={15} size="sm" tone="blue" seed="kg-t-2" />
             ) : (
               <span
                 className="ll-num text-sm font-medium tabular-nums text-ink-muted"
@@ -265,13 +273,17 @@ export function StudentKnowledgeGraphView({
               </span>
             )}
           </Paper>
-          <Paper stock="slip" seed="kg-kpi-weak" className="flex items-center justify-between p-3.5">
-            <div>
+          <Paper
+            stock="slip"
+            seed="kg-kpi-weak"
+            className="flex min-w-0 items-center justify-between gap-2 overflow-hidden p-3.5"
+          >
+            <div className="shrink-0">
               <p className="text-xs text-ink-muted">优先待加强</p>
               <p className="font-hand text-2xl font-bold text-red">{summary.weak} 个</p>
             </div>
             {summary.weak > 0 ? (
-              <Tally count={summary.weak} size="sm" tone="red" seed="kg-t-3" />
+              <Tally count={summary.weak} maxCount={15} size="sm" tone="red" seed="kg-t-3" />
             ) : (
               <span
                 className="ll-num text-sm font-medium tabular-nums text-ink-muted"
