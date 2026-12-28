@@ -73,6 +73,8 @@ export interface TranslationDictionary {
     bootstrapBannerDesc: string;
     bootstrapOpenBtn: string;
     bootstrapLockedTitle: string;
+    bootstrapLockedSummary: string;
+    bootstrapAdminHintToggle: string;
     bootstrapLockedDesc: string;
     bootstrapTokenHint: string;
     bootstrapTitle: string;

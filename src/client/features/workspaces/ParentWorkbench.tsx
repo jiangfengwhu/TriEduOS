@@ -922,7 +922,7 @@ export function ParentWorkbench({
                     type="button"
                     size="sm"
                     variant="ghost"
-                    className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
+                    className="min-h-9 shrink-0 whitespace-nowrap text-ink-muted hover:text-ink sm:min-h-0"
                     data-testid="parent-manage-child-button"
                     onClick={() => setManageChildTarget(activeChild)}
                   >
@@ -934,7 +934,7 @@ export function ParentWorkbench({
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="shrink-0 whitespace-nowrap"
+                  className="min-h-9 shrink-0 whitespace-nowrap sm:min-h-0"
                   data-testid="parent-link-child-button"
                   onClick={() => setLinkDialogOpen(true)}
                 >
@@ -975,7 +975,7 @@ export function ParentWorkbench({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="h-7 px-2 text-xs text-ink-muted hover:text-ink"
+                  className="min-h-9 px-2.5 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-7 sm:px-2"
                   data-testid="parent-manage-child-button"
                   onClick={() => setManageChildTarget(activeChild)}
                 >
@@ -986,7 +986,7 @@ export function ParentWorkbench({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="h-7 px-2 text-xs text-ink-muted hover:text-ink"
+                  className="min-h-9 px-2.5 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-7 sm:px-2"
                   data-testid="parent-link-child-button"
                   onClick={() => setLinkDialogOpen(true)}
                 >

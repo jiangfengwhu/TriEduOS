@@ -3326,13 +3326,24 @@ export function TeacherAssignmentsView({
           <Badge variant="secondary">只读视图</Badge>
         </Paper>
       ) : (
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-start gap-2 sm:justify-end">
+          <Button
+            type="button"
+            size="sm"
+            className="min-h-9 sm:min-h-0"
+            data-testid="open-assignment-create-drawer-btn"
+            onClick={() => openUnifiedCreateDrawer("none")}
+          >
+            <Plus className="size-4" />
+            <span>新建作业</span>
+          </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
+                className="min-h-9 sm:min-h-0"
                 data-testid="assignments-more-menu-btn"
               >
                 <MoreHorizontal className="size-4" />
@@ -3357,15 +3368,6 @@ export function TeacherAssignmentsView({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <Button
-            type="button"
-            size="sm"
-            data-testid="open-assignment-create-drawer-btn"
-            onClick={() => openUnifiedCreateDrawer("none")}
-          >
-            <Plus className="size-4" />
-            <span>新建作业</span>
-          </Button>
         </div>
       )}
 

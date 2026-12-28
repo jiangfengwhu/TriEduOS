@@ -372,7 +372,7 @@ export function ParentWeeklyReportView({
         data-testid="weekly-report-auto-settings-trigger"
         data-auto-workflow-status={autoWorkflowStatus}
         onClick={() => setAutoSettingsOpen((prev) => !prev)}
-        className="gap-1.5"
+        className="min-h-9 gap-1.5 sm:min-h-0"
       >
         <span
           aria-hidden="true"
@@ -429,6 +429,7 @@ export function ParentWeeklyReportView({
                 type="button"
                 size="sm"
                 variant="outline"
+                className="min-h-9 sm:min-h-0"
                 data-testid="weekly-report-auto-retry"
                 onClick={() => setAutoWorkflowRetryNonce((n) => n + 1)}
               >
@@ -440,6 +441,7 @@ export function ParentWeeklyReportView({
               type="button"
               size="sm"
               variant={autoMode === "friday" ? "default" : "outline"}
+              className="min-h-9 sm:min-h-0"
               disabled={isAutoControlsDisabled}
               aria-pressed={autoMode === "friday"}
               data-testid="weekly-report-auto-friday"
@@ -451,6 +453,7 @@ export function ParentWeeklyReportView({
               type="button"
               size="sm"
               variant={autoMode === "sunday" ? "default" : "outline"}
+              className="min-h-9 sm:min-h-0"
               disabled={isAutoControlsDisabled}
               aria-pressed={autoMode === "sunday"}
               data-testid="weekly-report-auto-sunday"
@@ -462,6 +465,7 @@ export function ParentWeeklyReportView({
               type="button"
               size="sm"
               variant={autoMode === "off" ? "default" : "outline"}
+              className="min-h-9 sm:min-h-0"
               disabled={isAutoControlsDisabled}
               aria-pressed={autoMode === "off"}
               data-testid="weekly-report-auto-off"
@@ -783,7 +787,7 @@ export function ParentWeeklyReportView({
                       size="sm"
                       variant="ghost"
                       aria-label="移除该亮点"
-                      className="h-7 px-2 text-ink-muted hover:text-red"
+                      className="min-h-9 min-w-9 px-2 text-ink-muted hover:text-red sm:min-h-0 sm:min-w-0 sm:h-7"
                       onClick={() =>
                         updateDraft((prev) => ({
                           ...prev,
@@ -836,7 +840,7 @@ export function ParentWeeklyReportView({
                       size="sm"
                       variant="ghost"
                       aria-label="移除该薄弱项"
-                      className="h-7 px-2 text-ink-muted hover:text-red"
+                      className="min-h-9 min-w-9 px-2 text-ink-muted hover:text-red sm:min-h-0 sm:min-w-0 sm:h-7"
                       onClick={() =>
                         updateDraft((prev) => ({
                           ...prev,
@@ -1020,6 +1024,7 @@ export function ParentWeeklyReportView({
           <Button
             type="button"
             size="sm"
+            className="min-h-9 sm:min-h-0"
             disabled={generating}
             data-testid="weekly-report-generate-btn"
             onClick={() => void handleGenerateReport()}
@@ -1071,7 +1076,7 @@ export function ParentWeeklyReportView({
               variant="outline"
               data-testid="parent-ai-weekly-draft-btn"
               onClick={() => setWeeklyDraftNonce((n) => n + 1)}
-              className="print:hidden"
+              className="min-h-9 print:hidden sm:min-h-0"
             >
               <Pencil className="size-3.5 text-marker" />
               <span>微调编辑</span>

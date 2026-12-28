@@ -280,7 +280,7 @@ function ScrollCueContainer({
             aria-label="向左滚动查看更多"
             disabled={!cueState.left}
             onClick={() => handleHorizontalStep("left")}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-ink transition hover:bg-paper-shade active:scale-95 disabled:pointer-events-none disabled:opacity-35"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-sm text-ink transition hover:bg-paper-shade active:scale-95 disabled:pointer-events-none disabled:opacity-35 sm:size-6"
           >
             <ChevronLeft className="size-3.5" />
           </button>
@@ -302,7 +302,7 @@ function ScrollCueContainer({
             aria-label="向右滚动查看更多"
             disabled={!cueState.right}
             onClick={() => handleHorizontalStep("right")}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-ink transition hover:bg-paper-shade active:scale-95 disabled:pointer-events-none disabled:opacity-35"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-sm text-ink transition hover:bg-paper-shade active:scale-95 disabled:pointer-events-none disabled:opacity-35 sm:size-6"
           >
             <ChevronRight className="size-3.5" />
           </button>
@@ -345,7 +345,7 @@ function ScrollCueContainer({
             data-slot="scroll-cue-prev"
             aria-label="向左滚动查看更多"
             onClick={() => handleHorizontalStep("left")}
-            className="z-10 inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
+            className="z-10 inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95 sm:size-7"
           >
             <ChevronLeft className="size-3.5" />
           </button>
@@ -376,7 +376,7 @@ function ScrollCueContainer({
             data-slot="scroll-cue-next"
             aria-label="向右滚动查看更多"
             onClick={() => handleHorizontalStep("right")}
-            className="z-10 inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
+            className="z-10 inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95 sm:size-7"
           >
             <ChevronRight className="size-3.5" />
           </button>

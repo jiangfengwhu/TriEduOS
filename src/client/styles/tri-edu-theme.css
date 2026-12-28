@@ -815,5 +815,19 @@
   animation: paper-scan-indeterminate 1.4s ease-in-out infinite;
 }
 
+/* 防止 ll-paper 的 position: relative 覆盖 Sonner 原生定位并导致移动端 Toast 高度膨胀 */
+[data-sonner-toaster] [data-sonner-toast].ll-paper {
+  position: absolute;
+}
+
+@media (max-width: 639px) {
+  [data-sonner-toaster] [data-sonner-toast].ll-paper {
+    padding: 0.625rem 0.75rem;
+    gap: 0.5rem;
+    min-height: 0;
+  }
+}
+
+
 
 
