@@ -1,19 +1,24 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   BookMarked,
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
   Edit3,
   Filter,
+  Loader2,
   Lock,
+  PenTool,
   Plus,
   Printer,
   RotateCcw,
   Sparkles,
   Trash2,
   Undo2,
+  X,
 } from "lucide-react";
 import type {
   FsrsRating,
@@ -24,15 +29,27 @@ import type {
   MistakeReviewStats,
 } from "@shared/types";
 import {
+  ApiError,
   createStudentMistake,
   deleteStudentMistake,
+  generateStudentMistakePractice,
+  getActiveProviderRequestConfig,
   getStudentMistakeReviewStats,
   listDueStudentMistakes,
   listStudentMistakes,
+  loadClientAISettings,
+  recognizeStudentMistakePhoto,
   reviewStudentMistake,
+  submitStudentPracticeSession,
   undoStudentMistakeReview,
   updateStudentMistake,
+  type StudentPracticeQuestionItem,
+  type StudentPracticeSession,
+  type SubmitStudentPracticeResponse,
 } from "@/api";
+import { isAbortError } from "@/lib/abort";
+import type { ProcessedPhotoResult } from "@/lib/image-preprocess";
+import { MistakePhotoCropper } from "./MistakePhotoCropper";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -130,6 +147,60 @@ interface LastUndoRecord {
   reviewLogId: string;
   previousSnapshot: MistakePreviousFsrsSnapshot;
   mistakeTitle: string;
+}
+
+interface CardPracticeState {
+  open: boolean;
+  loading: boolean;
+  submitting: boolean;
+  session: StudentPracticeSession | null;
+  answers: Record<string, string>;
+  result: SubmitStudentPracticeResponse | null;
+  error: string | null;
+  showHintIds: Record<string, boolean>;
+}
+
+export function computeReviewedTodayCount(
+  serverReviewedToday: number | null | undefined,
+  reviewedInSession: number,
+): number {
+  return Math.max(0, (serverReviewedToday ?? 0) + reviewedInSession);
+}
+
+export function formatStudentAIErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    if (err.code === "CONTENT_SAFETY_BLOCKED") {
+      return err.message || "内容触发未成年人学习安全护栏，请调整题目内容后重试。";
+    }
+    if (err.code === "EXAM_LOCKED" || err.code === "EXAM_AI_LOCKED" || err.status === 423) {
+      return err.message || "考试锁定期间已暂停该智能功能，交卷后自动恢复。";
+    }
+    return err.message || fallback;
+  }
+  if (err && typeof err === "object") {
+    const candidate = err as { code?: unknown; message?: unknown };
+    if (candidate.code === "CONTENT_SAFETY_BLOCKED") {
+      return typeof candidate.message === "string" && candidate.message.trim()
+        ? candidate.message
+        : "内容触发未成年人学习安全护栏，请调整题目内容后重试。";
+    }
+    if (candidate.code === "EXAM_LOCKED" || candidate.code === "EXAM_AI_LOCKED") {
+      return typeof candidate.message === "string" && candidate.message.trim()
+        ? candidate.message
+        : "考试锁定期间已暂停该智能功能，交卷后自动恢复。";
+    }
+  }
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
+function isObjectivePracticeQuestion(q: StudentPracticeQuestionItem): boolean {
+  if (Array.isArray(q.options) && q.options.length > 0) return true;
+  return (
+    q.type === "multiple-choice" ||
+    q.type === "single_choice" ||
+    q.type === "multiple_choice" ||
+    q.type === "true_false"
+  );
 }
 
 const DIFFICULTY_LABELS: Record<MistakeDifficulty, string> = {
@@ -356,6 +427,7 @@ export function StudentMistakesView({
   initialMode,
   onClearInitialMode,
   onLaunchTutor,
+  onRefreshHub,
 }: StudentMistakesViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
   const assistantExamLocked = useGlobalAssistantExamLocked();
@@ -402,6 +474,27 @@ export function StudentMistakesView({
   // Inline AI mistake diagnosis trigger state per card
   const [diagnoseNonceMap, setDiagnoseNonceMap] = useState<Record<string, number>>({});
 
+  // Photo crop & vision recognition state in create dialog
+  const [createInputMode, setCreateInputMode] = useState<"photo" | "text">("photo");
+  const [recognizingPhoto, setRecognizingPhoto] = useState(false);
+  const [photoStatusNote, setPhotoStatusNote] = useState<string | null>(null);
+  const [photoGuardNotice, setPhotoGuardNotice] = useState<string | null>(null);
+  const photoAbortRef = useRef<AbortController | null>(null);
+
+  // In-card variant practice state keyed by mistake id
+  const [practiceMap, setPracticeMap] = useState<Record<string, CardPracticeState>>({});
+  const practiceAbortMapRef = useRef<Record<string, AbortController>>({});
+
+  useEffect(() => {
+    return () => {
+      photoAbortRef.current?.abort();
+      for (const ctrl of Object.values(practiceAbortMapRef.current)) {
+        ctrl.abort();
+      }
+      practiceAbortMapRef.current = {};
+    };
+  }, []);
+
   // Form fields
   const [formSubject, setFormSubject] = useState("数学");
   const [formKnowledgePoint, setFormKnowledgePoint] = useState("");
@@ -439,6 +532,8 @@ export function StudentMistakesView({
       }
       if (statsRes.status === "fulfilled") {
         setStats(statsRes.value);
+        // 服务端 stats.reviewedToday 已包含本轮已落库评分，刷新成功时必须归零本地会话增量，避免撤销后双倍虚增
+        setReviewedInSession(0);
       }
     } finally {
       setLoading(false);
@@ -469,11 +564,12 @@ export function StudentMistakesView({
         setReviewedInSession((n) => Math.max(0, n - 1));
         toast.success(`已撤销「${record.mistakeTitle}」的上一次复习评分`);
         void loadData();
+        onRefreshHub?.();
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "撤销复习评分失败");
       }
     },
-    [guardWrite, loadData],
+    [guardWrite, loadData, onRefreshHub],
   );
 
   const handleRateCard = useCallback(
@@ -501,6 +597,7 @@ export function StudentMistakesView({
         setMistakes((prev) =>
           prev.map((m) => (m.id === activeReviewCard.id ? res.mistake : m)),
         );
+        onRefreshHub?.();
 
         const ratingLabel = RATING_META.find((r) => r.rating === rating)?.label ?? "已评分";
         toast.success(`已记录「${ratingLabel}」，系统已规划下次记忆巩固时间`, {
@@ -517,7 +614,7 @@ export function StudentMistakesView({
         setReviewing(false);
       }
     },
-    [activeReviewCard, guardWrite, handleUndoReview, reviewing],
+    [activeReviewCard, guardWrite, handleUndoReview, onRefreshHub, reviewing],
   );
 
   // Full keyboard review flow: Space to flip, 1-4 to rate, Ctrl/Cmd+Z to undo (ignored on inputs/dialogs)
@@ -581,7 +678,13 @@ export function StudentMistakesView({
   );
 
   const openCreateDialog = (prefillStem = "") => {
+    photoAbortRef.current?.abort();
+    photoAbortRef.current = null;
     setEditingItem(null);
+    setCreateInputMode(prefillStem.trim() || effectiveExamLocked ? "text" : "photo");
+    setRecognizingPhoto(false);
+    setPhotoStatusNote(null);
+    setPhotoGuardNotice(null);
     setFormSubjectTouched(false);
     setFormKpTouched(false);
     const inferred = prefillStem.trim() ? inferMistakeFieldsFromStem(prefillStem) : null;
@@ -602,7 +705,13 @@ export function StudentMistakesView({
   };
 
   const openEditDialog = (item: MistakeNotebookItem) => {
+    photoAbortRef.current?.abort();
+    photoAbortRef.current = null;
     setEditingItem(item);
+    setCreateInputMode("text");
+    setRecognizingPhoto(false);
+    setPhotoStatusNote(null);
+    setPhotoGuardNotice(null);
     setFormSubjectTouched(true);
     setFormKpTouched(true);
     setAutoDetectedHint(null);
@@ -615,6 +724,250 @@ export function StudentMistakesView({
     setFormDifficulty(item.difficulty);
     setFormNotes(item.notes);
     setFormOpen(true);
+  };
+
+  const handleRecognizePhoto = async (processed: ProcessedPhotoResult) => {
+    if (effectiveExamLocked) {
+      toast.error("考试锁定期间已暂停拍照识题，交卷后自动恢复。");
+      return;
+    }
+    if (!guardWrite("拍照识题预填")) return;
+
+    photoAbortRef.current?.abort();
+    const controller = new AbortController();
+    photoAbortRef.current = controller;
+
+    setRecognizingPhoto(true);
+    setPhotoStatusNote("正在识别裁剪后的错题内容并预填右侧表单...");
+    setPhotoGuardNotice(null);
+
+    try {
+      const providerCfg = getActiveProviderRequestConfig(loadClientAISettings(userId));
+      const res = await recognizeStudentMistakePhoto(
+        {
+          ...providerCfg,
+          imageDataUrl: processed.dataUrl,
+          subject: formSubjectTouched ? formSubject.trim() || undefined : undefined,
+        },
+        { signal: controller.signal },
+      );
+
+      if (!res.recognized || !res.draft) {
+        const msg = res.reason || "未能识别出清晰题目，请重新框选单道错题或开启去阴影增强后重试";
+        setPhotoStatusNote(msg);
+        toast.error(msg);
+        return;
+      }
+
+      const draft = res.draft;
+      if (draft.questionText?.trim()) {
+        setFormQuestionText(draft.questionText.trim());
+      }
+      if (draft.subject?.trim()) {
+        setFormSubject(draft.subject.trim());
+        setFormSubjectTouched(true);
+      }
+      if (draft.knowledgePoint?.trim()) {
+        setFormKnowledgePoint(draft.knowledgePoint.trim());
+        setFormKpTouched(true);
+      }
+      if (draft.studentAnswer?.trim()) {
+        setFormStudentAnswer(draft.studentAnswer.trim());
+      }
+      if (draft.correctAnswer?.trim()) {
+        setFormCorrectAnswer(draft.correctAnswer.trim());
+      }
+      if (draft.errorReason?.trim()) {
+        setFormErrorReason(draft.errorReason.trim());
+      }
+
+      const detectedSummary = [draft.subject?.trim(), draft.knowledgePoint?.trim()]
+        .filter(Boolean)
+        .join(" · ");
+      if (detectedSummary) {
+        setAutoDetectedHint(detectedSummary);
+      }
+
+      if (draft.answerGuardTriggered || draft.isBlankQuestion) {
+        setPhotoGuardNotice(
+          "检测到空白原题，已启用防抄作业引导模式：系统已为你提取题干与知识点，但不会直接给出参考答案。请先补充自己的思考过程，或向苏格拉底助教求助。",
+        );
+      } else {
+        setPhotoGuardNotice(null);
+      }
+
+      const compressedKb = Math.max(1, Math.round(processed.compressedBytes / 1024));
+      setPhotoStatusNote(`识题完成（已压缩至 ${compressedKb} KB），请核对右侧表单后保存错题卡`);
+      toast.success("已自动识别错题并预填至右侧表单");
+    } catch (err) {
+      if (isAbortError(err)) return;
+      const msg = formatStudentAIErrorMessage(err, "拍照识题失败，请重试");
+      setPhotoStatusNote(msg);
+      toast.error(msg);
+    } finally {
+      if (photoAbortRef.current === controller) {
+        photoAbortRef.current = null;
+      }
+      setRecognizingPhoto(false);
+    }
+  };
+
+  const handleOpenOrTogglePractice = async (item: MistakeNotebookItem, forceRegenerate = false) => {
+    if (effectiveExamLocked) {
+      toast.error("考试锁定期间已暂停变式巩固练习，交卷后自动恢复。");
+      return;
+    }
+
+    const existing = practiceMap[item.id];
+    if (!forceRegenerate && existing?.session) {
+      setPracticeMap((prev) => ({
+        ...prev,
+        [item.id]: { ...existing, open: !existing.open },
+      }));
+      return;
+    }
+
+    if (!guardWrite("生成错题变式巩固练习")) return;
+
+    practiceAbortMapRef.current[item.id]?.abort();
+    const controller = new AbortController();
+    practiceAbortMapRef.current[item.id] = controller;
+
+    setPracticeMap((prev) => ({
+      ...prev,
+      [item.id]: {
+        open: true,
+        loading: true,
+        submitting: false,
+        session: forceRegenerate ? null : prev[item.id]?.session ?? null,
+        answers: {},
+        result: null,
+        error: null,
+        showHintIds: {},
+      },
+    }));
+
+    try {
+      const providerCfg = getActiveProviderRequestConfig(loadClientAISettings(userId));
+      const res = await generateStudentMistakePractice(
+        item.id,
+        {
+          ...providerCfg,
+          knowledgePoint: item.knowledgePoint,
+          questionCount: 2,
+          textbookId: item.textbookId ?? undefined,
+          chapterId: item.chapterId ?? undefined,
+        },
+        { signal: controller.signal },
+      );
+
+      setPracticeMap((prev) => ({
+        ...prev,
+        [item.id]: {
+          open: true,
+          loading: false,
+          submitting: false,
+          session: res.session,
+          answers: {},
+          result: null,
+          error: null,
+          showHintIds: {},
+        },
+      }));
+    } catch (err) {
+      if (isAbortError(err)) return;
+      const msg = formatStudentAIErrorMessage(err, "生成变式巩固题失败，请稍后重试");
+      setPracticeMap((prev) => ({
+        ...prev,
+        [item.id]: {
+          open: true,
+          loading: false,
+          submitting: false,
+          session: null,
+          answers: {},
+          result: null,
+          error: msg,
+          showHintIds: {},
+        },
+      }));
+      toast.error(msg);
+    } finally {
+      if (practiceAbortMapRef.current[item.id] === controller) {
+        delete practiceAbortMapRef.current[item.id];
+      }
+    }
+  };
+
+  const handleSubmitPractice = async (item: MistakeNotebookItem) => {
+    const state = practiceMap[item.id];
+    if (!state?.session || state.submitting) return;
+    if (effectiveExamLocked) {
+      toast.error("考试锁定期间已暂停提交变式巩固练习，交卷后自动恢复。");
+      return;
+    }
+    if (!guardWrite("提交变式巩固作答")) return;
+
+    const answersPayload = state.session.questions.map((q) => ({
+      questionId: q.id,
+      answer: (state.answers[q.id] ?? "").trim(),
+    }));
+    const hasAnyAnswer = answersPayload.some((a) => a.answer.length > 0);
+    if (!hasAnyAnswer) {
+      toast.error("请至少作答一题后再提交批改");
+      return;
+    }
+
+    practiceAbortMapRef.current[item.id]?.abort();
+    const controller = new AbortController();
+    practiceAbortMapRef.current[item.id] = controller;
+
+    setPracticeMap((prev) => ({
+      ...prev,
+      [item.id]: { ...prev[item.id], submitting: true, error: null },
+    }));
+
+    try {
+      const providerCfg = getActiveProviderRequestConfig(loadClientAISettings(userId));
+      const res = await submitStudentPracticeSession(
+        state.session.id,
+        {
+          ...providerCfg,
+          answers: answersPayload,
+        },
+        { signal: controller.signal },
+      );
+
+      setPracticeMap((prev) => ({
+        ...prev,
+        [item.id]: {
+          ...prev[item.id],
+          submitting: false,
+          session: res.session ?? prev[item.id].session,
+          result: res,
+          error: null,
+        },
+      }));
+
+      if (res.updatedMistake) {
+        const updated = res.updatedMistake;
+        setMistakes((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+        setDueQueue((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+      }
+      onRefreshHub?.();
+      toast.success("变式巩固已批改，已同步更新记忆曲线与下次复习时间");
+    } catch (err) {
+      if (isAbortError(err)) return;
+      const msg = formatStudentAIErrorMessage(err, "提交变式巩固失败，请重试");
+      setPracticeMap((prev) => ({
+        ...prev,
+        [item.id]: { ...prev[item.id], submitting: false, error: msg },
+      }));
+      toast.error(msg);
+    } finally {
+      if (practiceAbortMapRef.current[item.id] === controller) {
+        delete practiceAbortMapRef.current[item.id];
+      }
+    }
   };
 
   const startInlineReflectionEdit = (item: MistakeNotebookItem) => {
@@ -701,6 +1054,7 @@ export function StudentMistakesView({
         setMistakes((prev) => [res.mistake, ...prev]);
         toast.success("已将新错题收录进活页错题本");
       }
+      onRefreshHub?.();
       setFormOpen(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "保存错题失败");
@@ -716,6 +1070,7 @@ export function StudentMistakesView({
     try {
       const res = await updateStudentMistake(item.id, { masteryStatus: nextStatus });
       setMistakes((prev) => prev.map((m) => (m.id === item.id ? res.mistake : m)));
+      onRefreshHub?.();
       toast.success(nextStatus === "mastered" ? "已盖章标记为「已掌握」" : "已重新放回复习队列");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "更新状态失败");
@@ -895,6 +1250,7 @@ export function StudentMistakesView({
       await deleteStudentMistake(deleteTarget.id);
       setMistakes((prev) => prev.filter((m) => m.id !== deleteTarget.id));
       setDueQueue((prev) => prev.filter((m) => m.id !== deleteTarget.id));
+      onRefreshHub?.();
       toast.success("已从错题本移除该卡片");
       setDeleteTarget(null);
     } catch (err) {
@@ -929,7 +1285,7 @@ export function StudentMistakesView({
     return source.map(mistakeItemToWorksheetSnapshot);
   }, [mistakes, worksheetPreset, filteredMistakes]);
 
-  const reviewedToday = (stats?.reviewedToday ?? 0) + reviewedInSession;
+  const reviewedToday = computeReviewedTodayCount(stats?.reviewedToday, reviewedInSession);
   const reviewTotalTarget = Math.max(1, reviewedToday + dueQueue.length);
   const reviewPercent = Math.min(100, Math.round((reviewedToday / reviewTotalTarget) * 100));
 
@@ -1241,9 +1597,317 @@ export function StudentMistakesView({
                           <Edit3 className="mt-0.5 size-3 shrink-0 opacity-60 group-hover:opacity-100" />
                         </Button>
                       )}
-                      <p className="text-xs text-ink-muted">
+                      <p className="text-xs text-ink-muted" data-testid={`mistake-next-review-${item.id}`}>
                         下次复习：{formatShortDate(item.dueAt || item.fsrs?.dueAt)}
                       </p>
+
+                      {/* 卡内变式巩固练习区 */}
+                      {practiceMap[item.id]?.open ? (
+                        <Paper
+                          stock="slip"
+                          seed={`mistake-practice-${item.id}`}
+                          className="space-y-3 p-3.5"
+                          data-testid={`mistake-practice-panel-${item.id}`}
+                        >
+                          {(() => {
+                            const pState = practiceMap[item.id];
+                            if (!pState) return null;
+                            if (pState.loading) {
+                              return (
+                                <div className="flex items-center gap-2 py-3 text-xs text-ink-muted">
+                                  <Loader2 className="size-4 animate-spin text-green" />
+                                  <span>正在结合本题薄弱知识点生成变式巩固题...</span>
+                                </div>
+                              );
+                            }
+                            if (pState.error && !pState.session) {
+                              return (
+                                <div className="space-y-2 text-xs">
+                                  <div className="flex items-start gap-2 text-red">
+                                    <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                                    <span>{pState.error}</span>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => void handleOpenOrTogglePractice(item, true)}
+                                    >
+                                      重新生成
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() =>
+                                        setPracticeMap((prev) => ({
+                                          ...prev,
+                                          [item.id]: { ...prev[item.id], open: false },
+                                        }))
+                                      }
+                                    >
+                                      收起
+                                    </Button>
+                                  </div>
+                                </div>
+                              );
+                            }
+                            const session = pState.session;
+                            if (!session) return null;
+                            const graded = pState.result;
+                            const gradedAnswers = graded?.session?.answers ?? session.answers ?? [];
+                            const answerByQ = new Map(
+                              gradedAnswers.map((a) => [a.questionId, a]),
+                            );
+                            const scoreValue = graded?.session?.score ?? session.score ?? 0;
+                            const maxScoreValue = graded?.session?.maxScore ?? session.maxScore ?? 100;
+                            const accuracyPct =
+                              maxScoreValue > 0
+                                ? Math.round((scoreValue / maxScoreValue) * 100)
+                                : 0;
+
+                            return (
+                              <>
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="space-y-0.5">
+                                    <p className="font-hand text-sm font-bold text-ink">
+                                      {session.title || `变式巩固 · ${item.knowledgePoint}`}
+                                    </p>
+                                    <p className="text-xs text-ink-muted">
+                                      共 {session.questions.length} 题 · 作答提交后自动同步间隔复习排期
+                                    </p>
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    aria-label="收起变式巩固"
+                                    onClick={() =>
+                                      setPracticeMap((prev) => ({
+                                        ...prev,
+                                        [item.id]: { ...prev[item.id], open: false },
+                                      }))
+                                    }
+                                  >
+                                    <X className="size-3.5" />
+                                  </Button>
+                                </div>
+
+                                {pState.error ? (
+                                  <div className="flex items-start gap-2 rounded-sm border border-red/40 bg-red/5 px-2.5 py-1.5 text-xs text-red">
+                                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                                    <span>{pState.error}</span>
+                                  </div>
+                                ) : null}
+
+                                {graded ? (
+                                  <div
+                                    className="space-y-1 rounded-sm border border-green/40 bg-green/10 px-3 py-2 text-xs text-ink"
+                                    data-testid={`mistake-practice-summary-${item.id}`}
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                                      <span>
+                                        批改得分：{scoreValue} / {maxScoreValue}（正确率 {accuracyPct}%）
+                                      </span>
+                                      {graded.updatedMistake ? (
+                                        <Badge variant="outline" className="border-green text-green">
+                                          下次复习：{formatShortDate(graded.updatedMistake.dueAt || graded.updatedMistake.fsrs?.dueAt)}
+                                        </Badge>
+                                      ) : null}
+                                    </div>
+                                    <p className="text-ink-muted">
+                                      已根据本次变式巩固表现同步更新记忆曲线与掌握进度。
+                                    </p>
+                                  </div>
+                                ) : null}
+
+                                <div className="space-y-3">
+                                  {session.questions.map((q, qIdx) => {
+                                    const currentAns = pState.answers[q.id] ?? "";
+                                    const gradedItem = answerByQ.get(q.id);
+                                    const isObjective = isObjectivePracticeQuestion(q);
+                                    const options =
+                                      Array.isArray(q.options) && q.options.length > 0
+                                        ? q.options
+                                        : q.type === "true_false"
+                                          ? ["正确", "错误"]
+                                          : [];
+
+                                    return (
+                                      <div
+                                        key={q.id}
+                                        className="space-y-2 rounded-sm border border-line-soft bg-paper p-2.5 text-xs"
+                                        data-testid={`mistake-practice-question-${item.id}-${q.id}`}
+                                      >
+                                        <div className="flex items-start justify-between gap-2">
+                                          <div className="min-w-0 flex-1 space-y-1">
+                                            <span className="font-semibold text-ink-you">
+                                              变式 {qIdx + 1}（{q.points || 10} 分）
+                                            </span>
+                                            <RichMarkdownMath
+                                              content={q.prompt}
+                                              compact
+                                              className="text-xs leading-relaxed text-ink"
+                                            />
+                                          </div>
+                                          {q.hint && !graded ? (
+                                            <Button
+                                              type="button"
+                                              size="sm"
+                                              variant="ghost"
+                                              className="h-7 shrink-0 px-2 text-xs text-ink-muted"
+                                              onClick={() =>
+                                                setPracticeMap((prev) => ({
+                                                  ...prev,
+                                                  [item.id]: {
+                                                    ...prev[item.id],
+                                                    showHintIds: {
+                                                      ...prev[item.id].showHintIds,
+                                                      [q.id]: !prev[item.id].showHintIds[q.id],
+                                                    },
+                                                  },
+                                                }))
+                                              }
+                                            >
+                                              {pState.showHintIds[q.id] ? "隐藏提示" : "思路提示"}
+                                            </Button>
+                                          ) : null}
+                                        </div>
+
+                                        {pState.showHintIds[q.id] && q.hint && !graded ? (
+                                          <p className="rounded-sm border border-dashed border-line bg-paper-shade/40 px-2 py-1 text-xs text-ink-muted">
+                                            提示：{q.hint}
+                                          </p>
+                                        ) : null}
+
+                                        {isObjective && options.length > 0 ? (
+                                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                            {options.map((opt, optIdx) => {
+                                              const selected = currentAns === opt;
+                                              return (
+                                                <Button
+                                                  key={`${q.id}-opt-${optIdx}`}
+                                                  type="button"
+                                                  size="sm"
+                                                  variant="outline"
+                                                  disabled={Boolean(graded) || pState.submitting}
+                                                  aria-pressed={selected}
+                                                  data-testid={`practice-opt-${item.id}-${q.id}-${optIdx}`}
+                                                  className={
+                                                    selected
+                                                      ? "h-auto justify-start border-green bg-green/10 px-2.5 py-1.5 text-left text-xs font-semibold whitespace-normal text-ink"
+                                                      : "h-auto justify-start px-2.5 py-1.5 text-left text-xs font-normal whitespace-normal text-ink"
+                                                  }
+                                                  onClick={() =>
+                                                    setPracticeMap((prev) => ({
+                                                      ...prev,
+                                                      [item.id]: {
+                                                        ...prev[item.id],
+                                                        answers: {
+                                                          ...prev[item.id].answers,
+                                                          [q.id]: opt,
+                                                        },
+                                                      },
+                                                    }))
+                                                  }
+                                                >
+                                                  {opt}
+                                                </Button>
+                                              );
+                                            })}
+                                          </div>
+                                        ) : (
+                                          <Textarea
+                                            rows={2}
+                                            disabled={Boolean(graded) || pState.submitting}
+                                            value={currentAns}
+                                            data-testid={`practice-input-${item.id}-${q.id}`}
+                                            placeholder="写下你的解题步骤或结论..."
+                                            className="text-xs"
+                                            onChange={(e) =>
+                                              setPracticeMap((prev) => ({
+                                                ...prev,
+                                                [item.id]: {
+                                                  ...prev[item.id],
+                                                  answers: {
+                                                    ...prev[item.id].answers,
+                                                    [q.id]: e.target.value,
+                                                  },
+                                                },
+                                              }))
+                                            }
+                                          />
+                                        )}
+
+                                        {gradedItem ? (
+                                          <div
+                                            className={
+                                              gradedItem.isCorrect
+                                                ? "space-y-1 rounded-sm border border-green/40 bg-green/10 px-2.5 py-1.5 text-xs"
+                                                : "space-y-1 rounded-sm border border-red/40 bg-red/5 px-2.5 py-1.5 text-xs"
+                                            }
+                                            data-testid={`practice-feedback-${item.id}-${q.id}`}
+                                          >
+                                            <div className="flex items-center justify-between gap-2 font-semibold">
+                                              <span
+                                                className={
+                                                  gradedItem.isCorrect ? "text-green" : "text-red"
+                                                }
+                                              >
+                                                {gradedItem.isCorrect ? "回答正确" : "仍需巩固"}
+                                              </span>
+                                              <span className="text-ink-muted">
+                                                +{gradedItem.earnedPoints} / {gradedItem.maxPoints} 分
+                                              </span>
+                                            </div>
+                                            {gradedItem.feedback ? (
+                                              <p className="text-ink">{gradedItem.feedback}</p>
+                                            ) : null}
+                                            {q.explanation ? (
+                                              <p className="text-ink-muted">解析：{q.explanation}</p>
+                                            ) : null}
+                                          </div>
+                                        ) : null}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-end gap-2">
+                                  {graded ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => void handleOpenOrTogglePractice(item, true)}
+                                    >
+                                      再来一组变式
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      disabled={pState.submitting || effectiveExamLocked}
+                                      data-testid={`mistake-practice-submit-${item.id}`}
+                                      onClick={() => void handleSubmitPractice(item)}
+                                    >
+                                      {pState.submitting ? (
+                                        <Loader2 className="size-3.5 animate-spin" />
+                                      ) : (
+                                        <CheckCircle2 className="size-3.5" />
+                                      )}
+                                      <span>
+                                        {pState.submitting ? "批改同步中..." : "提交并同步记忆曲线"}
+                                      </span>
+                                    </Button>
+                                  )}
+                                </div>
+                              </>
+                            );
+                          })()}
+                        </Paper>
+                      ) : null}
 
                       {/* 原位 AI 错因诊断结构化草稿区（无聊天气泡） */}
                       <InlineStructuredDraftShell<MistakeDiagnosisDraft>
@@ -1279,6 +1943,26 @@ export function StudentMistakesView({
 
                     <IndexCardFooter className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={effectiveExamLocked}
+                          data-testid={`mistake-practice-btn-${item.id}`}
+                          title={
+                            effectiveExamLocked
+                              ? "考试锁定期间已暂停变式巩固，交卷后自动恢复"
+                              : "生成同知识点变式题并在卡内作答批改"
+                          }
+                          onClick={() => void handleOpenOrTogglePractice(item)}
+                        >
+                          {effectiveExamLocked ? (
+                            <Lock className="size-3.5 text-ink-muted" />
+                          ) : (
+                            <PenTool className="size-3.5 text-green" />
+                          )}
+                          <span>变式巩固</span>
+                        </Button>
                         <Button
                           type="button"
                           size="sm"
@@ -1620,8 +2304,24 @@ export function StudentMistakesView({
       </Paper>
 
       {/* 新增 / 编辑错题 Dialog */}
-      <Dialog open={formOpen} onOpenChange={setFormOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+      <Dialog
+        open={formOpen}
+        onOpenChange={(open) => {
+          if (!open) {
+            photoAbortRef.current?.abort();
+            photoAbortRef.current = null;
+            setRecognizingPhoto(false);
+          }
+          setFormOpen(open);
+        }}
+      >
+        <DialogContent
+          className={
+            !editingItem && createInputMode === "photo"
+              ? "max-h-[92vh] overflow-y-auto sm:max-w-4xl"
+              : "max-h-[90vh] overflow-y-auto sm:max-w-lg"
+          }
+        >
           <DialogHeader>
             <DialogTitle className="font-hand text-xl">
               {editingItem ? "编辑错题活页卡" : "新增错题活页卡"}
@@ -1629,158 +2329,251 @@ export function StudentMistakesView({
             <DialogDescription>
               写清题干、错因与反思便签，系统会自动为你安排后续的间隔复习节奏。
             </DialogDescription>
+            {!editingItem ? (
+              <div
+                className="mt-2 inline-flex w-fit items-center gap-1 rounded-md border border-line bg-paper-shade/60 p-1"
+                role="tablist"
+                aria-label="错题录入方式"
+              >
+                <Button
+                  type="button"
+                  role="tab"
+                  size="sm"
+                  variant={createInputMode === "photo" ? "default" : "ghost"}
+                  aria-selected={createInputMode === "photo"}
+                  disabled={effectiveExamLocked}
+                  data-testid="mistake-mode-photo"
+                  title={
+                    effectiveExamLocked
+                      ? "考试锁定期间已暂停拍照识题，交卷后自动恢复"
+                      : "拍照或选图后自由裁剪、去阴影并智能预填"
+                  }
+                  className={
+                    createInputMode === "photo"
+                      ? "h-7 px-3 text-xs font-semibold"
+                      : "h-7 px-3 text-xs text-ink-muted"
+                  }
+                  onClick={() => setCreateInputMode("photo")}
+                >
+                  {effectiveExamLocked ? (
+                    <Lock className="size-3.5" />
+                  ) : (
+                    <Camera className="size-3.5" />
+                  )}
+                  <span>拍照裁剪识题</span>
+                </Button>
+                <Button
+                  type="button"
+                  role="tab"
+                  size="sm"
+                  variant={createInputMode === "text" ? "default" : "ghost"}
+                  aria-selected={createInputMode === "text"}
+                  data-testid="mistake-mode-text"
+                  className={
+                    createInputMode === "text"
+                      ? "h-7 px-3 text-xs font-semibold"
+                      : "h-7 px-3 text-xs text-ink-muted"
+                  }
+                  onClick={() => setCreateInputMode("text")}
+                >
+                  <span>纯文本录入</span>
+                </Button>
+              </div>
+            ) : null}
           </DialogHeader>
 
-          <form onSubmit={(e) => void handleSaveMistake(e)} className="space-y-3.5">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label htmlFor="mistake-q">
-                  原题题干{!editingItem ? "（粘贴或输入后自动识别学科与知识点）" : ""}
-                </Label>
-                {!editingItem && autoDetectedHint ? (
-                  <Badge variant="secondary" className="text-xs" data-testid="stem-prefill-hint">
-                    已智能预填：{autoDetectedHint}
-                  </Badge>
+          <form onSubmit={(e) => void handleSaveMistake(e)} className="space-y-4">
+            <div
+              className={
+                !editingItem && createInputMode === "photo"
+                  ? "grid grid-cols-1 gap-5 md:grid-cols-12"
+                  : "space-y-3.5"
+              }
+            >
+              {!editingItem && createInputMode === "photo" ? (
+                <div className="md:col-span-5">
+                  <MistakePhotoCropper
+                    examLocked={effectiveExamLocked}
+                    recognizing={recognizingPhoto}
+                    statusNote={photoStatusNote}
+                    onRecognize={handleRecognizePhoto}
+                    onError={(msg) => {
+                      setPhotoStatusNote(msg);
+                      toast.error(msg);
+                    }}
+                  />
+                </div>
+              ) : null}
+
+              <div
+                className={
+                  !editingItem && createInputMode === "photo"
+                    ? "space-y-3.5 md:col-span-7"
+                    : "space-y-3.5"
+                }
+              >
+                {photoGuardNotice ? (
+                  <div
+                    className="flex items-start gap-2 rounded-md border border-dashed border-marker bg-paper-shade/55 px-3 py-2 text-xs leading-relaxed text-ink"
+                    role="status"
+                    data-testid="photo-answer-guard-banner"
+                  >
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0 text-marker" />
+                    <span>{photoGuardNotice}</span>
+                  </div>
                 ) : null}
-              </div>
-              <Textarea
-                id="mistake-q"
-                rows={3}
-                value={formQuestionText}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setFormQuestionText(val);
-                  if (!editingItem) {
-                    applyStemPrefill(val);
-                  }
-                }}
-                onPaste={(e) => {
-                  if (editingItem) return;
-                  const pasted = e.clipboardData?.getData("text");
-                  if (pasted) {
-                    applyStemPrefill(pasted, true);
-                  }
-                }}
-                placeholder="粘贴或输入原题内容，例如：【物理】质量为 2kg 的物体在水平拉力下做匀加速直线运动..."
-              />
-            </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="mistake-subject">学科</Label>
-                <Input
-                  id="mistake-subject"
-                  value={formSubject}
-                  onChange={(e) => {
-                    setFormSubjectTouched(true);
-                    setFormSubject(e.target.value);
-                  }}
-                  placeholder="数学 / 物理 / 英语"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="mistake-difficulty">难度</Label>
-                <Select
-                  value={formDifficulty}
-                  onValueChange={(v) => setFormDifficulty(v as MistakeDifficulty)}
-                >
-                  <SelectTrigger id="mistake-difficulty">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="easy">基础</SelectItem>
-                    <SelectItem value="medium">中等</SelectItem>
-                    <SelectItem value="hard">进阶</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor="mistake-q">
+                      原题题干{!editingItem ? "（粘贴或输入后自动识别学科与知识点）" : ""}
+                    </Label>
+                    {!editingItem && autoDetectedHint ? (
+                      <Badge variant="secondary" className="text-xs" data-testid="stem-prefill-hint">
+                        已智能预填：{autoDetectedHint}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <Textarea
+                    id="mistake-q"
+                    rows={3}
+                    value={formQuestionText}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFormQuestionText(val);
+                      if (!editingItem) {
+                        applyStemPrefill(val);
+                      }
+                    }}
+                    onPaste={(e) => {
+                      if (editingItem) return;
+                      const pasted = e.clipboardData?.getData("text");
+                      if (pasted) {
+                        applyStemPrefill(pasted, true);
+                      }
+                    }}
+                    placeholder="粘贴或输入原题内容，例如：【物理】质量为 2kg 的物体在水平拉力下做匀加速直线运动..."
+                  />
+                </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="mistake-kp">知识点</Label>
-              <Input
-                id="mistake-kp"
-                value={formKnowledgePoint}
-                onChange={(e) => {
-                  setFormKpTouched(true);
-                  setFormKnowledgePoint(e.target.value);
-                }}
-                placeholder="例如：二次函数顶点式与配方法"
-              />
-            </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="mistake-subject">学科</Label>
+                    <Input
+                      id="mistake-subject"
+                      value={formSubject}
+                      onChange={(e) => {
+                        setFormSubjectTouched(true);
+                        setFormSubject(e.target.value);
+                      }}
+                      placeholder="数学 / 物理 / 英语"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="mistake-difficulty">难度</Label>
+                    <Select
+                      value={formDifficulty}
+                      onValueChange={(v) => setFormDifficulty(v as MistakeDifficulty)}
+                    >
+                      <SelectTrigger id="mistake-difficulty">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="easy">基础</SelectItem>
+                        <SelectItem value="medium">中等</SelectItem>
+                        <SelectItem value="hard">进阶</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="mistake-my-ans">当时作答</Label>
-                <Textarea
-                  id="mistake-my-ans"
-                  rows={2}
-                  value={formStudentAnswer}
-                  onChange={(e) => setFormStudentAnswer(e.target.value)}
-                  placeholder="记录当时写错的思路"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="mistake-correct-ans">参考正解</Label>
-                <Textarea
-                  id="mistake-correct-ans"
-                  rows={2}
-                  value={formCorrectAnswer}
-                  onChange={(e) => setFormCorrectAnswer(e.target.value)}
-                  placeholder="写下正确推导与结论"
-                />
-              </div>
-            </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="mistake-kp">知识点</Label>
+                  <Input
+                    id="mistake-kp"
+                    value={formKnowledgePoint}
+                    onChange={(e) => {
+                      setFormKpTouched(true);
+                      setFormKnowledgePoint(e.target.value);
+                    }}
+                    placeholder="例如：二次函数顶点式与配方法"
+                  />
+                </div>
 
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label htmlFor="mistake-reason">错因分析</Label>
-                <InlineStructuredDraftShell<MistakeDiagnosisDraft>
-                  title="AI 错因诊断草稿"
-                  description="微调后点击确认，直接填入错因分析与避坑反思笔记"
-                  triggerLabel="AI 错因诊断"
-                  confirmLabel="确认填入表单"
-                  loadingLabel="正在剖析错因与知识点标签..."
-                  disabled={!formQuestionText.trim()}
-                  examLocked={effectiveExamLocked}
-                  examLockedHint="考试锁定期间已暂停 AI 错因诊断"
-                  seed="mistake-dialog-diagnosis"
-                  testIdPrefix="mistake-dialog-diagnosis"
-                  onGenerate={(helpers) =>
-                    requestMistakeDiagnosisDraft(
-                      {
-                        subject: formSubject,
-                        knowledgePoint: formKnowledgePoint,
-                        questionText: formQuestionText,
-                        studentAnswer: formStudentAnswer,
-                        correctAnswer: formCorrectAnswer,
-                      },
-                      helpers,
-                    )
-                  }
-                  onConfirm={handleConfirmDialogDiagnosis}
-                  renderDraft={(draft, updateDraft) =>
-                    renderDiagnosisDraftEditor(draft, updateDraft, "dialog-diag")
-                  }
-                />
-              </div>
-              <Input
-                id="mistake-reason"
-                value={formErrorReason}
-                onChange={(e) => setFormErrorReason(e.target.value)}
-                placeholder="例如：配方时漏乘二次项系数"
-              />
-            </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="mistake-my-ans">当时作答</Label>
+                    <Textarea
+                      id="mistake-my-ans"
+                      rows={2}
+                      value={formStudentAnswer}
+                      onChange={(e) => setFormStudentAnswer(e.target.value)}
+                      placeholder="记录当时写错的思路"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="mistake-correct-ans">参考正解</Label>
+                    <Textarea
+                      id="mistake-correct-ans"
+                      rows={2}
+                      value={formCorrectAnswer}
+                      onChange={(e) => setFormCorrectAnswer(e.target.value)}
+                      placeholder="写下正确推导与结论"
+                    />
+                  </div>
+                </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="mistake-notes">考前避坑反思笔记</Label>
-              <Textarea
-                id="mistake-notes"
-                rows={2}
-                value={formNotes}
-                onChange={(e) => setFormNotes(e.target.value)}
-                placeholder="提醒下次做同类题要注意什么..."
-              />
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor="mistake-reason">错因分析</Label>
+                    <InlineStructuredDraftShell<MistakeDiagnosisDraft>
+                      title="AI 错因诊断草稿"
+                      description="微调后点击确认，直接填入错因分析与避坑反思笔记"
+                      triggerLabel="AI 错因诊断"
+                      confirmLabel="确认填入表单"
+                      loadingLabel="正在剖析错因与知识点标签..."
+                      disabled={!formQuestionText.trim()}
+                      examLocked={effectiveExamLocked}
+                      examLockedHint="考试锁定期间已暂停 AI 错因诊断"
+                      seed="mistake-dialog-diagnosis"
+                      testIdPrefix="mistake-dialog-diagnosis"
+                      onGenerate={(helpers) =>
+                        requestMistakeDiagnosisDraft(
+                          {
+                            subject: formSubject,
+                            knowledgePoint: formKnowledgePoint,
+                            questionText: formQuestionText,
+                            studentAnswer: formStudentAnswer,
+                            correctAnswer: formCorrectAnswer,
+                          },
+                          helpers,
+                        )
+                      }
+                      onConfirm={handleConfirmDialogDiagnosis}
+                      renderDraft={(draft, updateDraft) =>
+                        renderDiagnosisDraftEditor(draft, updateDraft, "dialog-diag")
+                      }
+                    />
+                  </div>
+                  <Input
+                    id="mistake-reason"
+                    value={formErrorReason}
+                    onChange={(e) => setFormErrorReason(e.target.value)}
+                    placeholder="例如：配方时漏乘二次项系数"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="mistake-notes">考前避坑反思笔记</Label>
+                  <Textarea
+                    id="mistake-notes"
+                    rows={2}
+                    value={formNotes}
+                    onChange={(e) => setFormNotes(e.target.value)}
+                    placeholder="提醒下次做同类题要注意什么..."
+                  />
+                </div>
+              </div>
             </div>
 
             <Separator />
@@ -1851,6 +2644,7 @@ export function StudentMistakesView({
         initialBatch={activeBackfillBatch}
         onBackfilled={() => {
           void loadData();
+          onRefreshHub?.();
         }}
       />
     </div>

@@ -118,6 +118,8 @@ import type {
   ParentThreadsResponse,
   ParentUnreadSummaryResponse,
   ParentWeeklyReportItem,
+  PracticeAnswerResult,
+  PracticeQuestionItem,
   QuestionScoreItem,
   QuizAnswerItem,
   RegisterParseDocumentRequest,
@@ -2129,6 +2131,142 @@ export function deleteStudentMistake(id: string): Promise<{ deleted: boolean }> 
   return requestJson<{ deleted: boolean }>(`/student/mistakes/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
+}
+
+export interface RecognizeStudentMistakePhotoRequest extends AIRequestProviderConfig {
+  imageDataUrl: string;
+  imageKey?: string;
+  subject?: string;
+}
+
+export interface RecognizedMistakeDraft {
+  subject: string;
+  knowledgePoint: string;
+  questionText: string;
+  studentAnswer: string;
+  correctAnswer: string;
+  errorReason: string;
+  isBlankQuestion?: boolean;
+  guidanceMode?: string;
+  answerGuardTriggered?: boolean;
+}
+
+export interface RecognizeStudentMistakePhotoResponse {
+  recognized: boolean;
+  reason?: string;
+  draft: RecognizedMistakeDraft | null;
+}
+
+export interface StudentPracticeQuestionItem extends Omit<PracticeQuestionItem, "type"> {
+  type: PracticeQuestionItem["type"] | "single_choice" | "multiple_choice" | "true_false" | string;
+}
+
+export interface StudentPracticeSession {
+  id: string;
+  schoolId: string;
+  studentUserId: string;
+  mistakeId: string | null;
+  tutorSessionId?: string | null;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  subject: string;
+  knowledgePoint: string;
+  title: string;
+  questions: StudentPracticeQuestionItem[];
+  answers: PracticeAnswerResult[];
+  score: number | null;
+  maxScore: number;
+  status: string;
+  aiProvider?: string | null;
+  aiModel?: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface GenerateStudentMistakePracticeRequest extends AIRequestProviderConfig {
+  knowledgePoint?: string;
+  questionCount?: number;
+  textbookId?: string;
+  chapterId?: string;
+}
+
+export interface GenerateStudentMistakePracticeResponse {
+  session: StudentPracticeSession;
+  provider?: string;
+  model?: string;
+  usedFallback?: boolean;
+  degraded?: boolean;
+  degradeReason?: string;
+}
+
+export interface SubmitStudentPracticeRequest extends AIRequestProviderConfig {
+  answers: Array<{
+    questionId: string;
+    answer: string;
+  }>;
+}
+
+export interface SubmitStudentPracticeResponse {
+  session: StudentPracticeSession;
+  alreadyCompleted?: boolean;
+  updatedMistake?: MistakeNotebookItem;
+  masteryUpdate?: Record<string, unknown>;
+}
+
+export function recognizeStudentMistakePhoto(
+  payload: RecognizeStudentMistakePhotoRequest,
+  options?: { signal?: AbortSignal },
+): Promise<RecognizeStudentMistakePhotoResponse> {
+  return requestJson<RecognizeStudentMistakePhotoResponse>(
+    appendTimezoneParam("/student/mistakes/recognize-photo"),
+    {
+      method: "POST",
+      headers: {
+        "X-Timezone": getBrowserTimezone(),
+      },
+      body: JSON.stringify(payload),
+      signal: options?.signal,
+      timeoutMs: 45_000,
+    },
+  );
+}
+
+export function generateStudentMistakePractice(
+  mistakeId: string,
+  payload: GenerateStudentMistakePracticeRequest = {},
+  options?: { signal?: AbortSignal },
+): Promise<GenerateStudentMistakePracticeResponse> {
+  return requestJson<GenerateStudentMistakePracticeResponse>(
+    appendTimezoneParam(`/student/mistakes/${encodeURIComponent(mistakeId)}/practice`),
+    {
+      method: "POST",
+      headers: {
+        "X-Timezone": getBrowserTimezone(),
+      },
+      body: JSON.stringify(payload),
+      signal: options?.signal,
+      timeoutMs: 45_000,
+    },
+  );
+}
+
+export function submitStudentPracticeSession(
+  sessionId: string,
+  payload: SubmitStudentPracticeRequest,
+  options?: { signal?: AbortSignal },
+): Promise<SubmitStudentPracticeResponse> {
+  return requestJson<SubmitStudentPracticeResponse>(
+    appendTimezoneParam(`/student/practice/${encodeURIComponent(sessionId)}/submit`),
+    {
+      method: "POST",
+      headers: {
+        "X-Timezone": getBrowserTimezone(),
+      },
+      body: JSON.stringify(payload),
+      signal: options?.signal,
+      timeoutMs: 45_000,
+    },
+  );
 }
 
 export function listTutorSessions(): Promise<{ sessions: TutorSessionItem[] }> {
