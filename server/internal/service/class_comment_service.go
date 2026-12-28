@@ -62,13 +62,60 @@ type UpdateClassCommentInput struct {
 	IsResolved *bool `json:"isResolved"`
 }
 
+type classCommentAuditStore interface {
+	GetCommentByID(ctx context.Context, id string) (*repository.ClassCommentRecord, error)
+	UpdateCommentModeration(ctx context.Context, id string, isPinned bool, isResolved bool, resolvedBy *string) (*repository.ClassCommentItem, error)
+	SoftDeleteComment(ctx context.Context, id, deletedBy string) error
+	CanTeacherReadClass(ctx context.Context, user *auth.AuthUser, classID string, allowAdmin bool) (bool, error)
+	GetAnnouncementCommentContext(ctx context.Context, annID string) (*repository.AnnouncementCommentContext, error)
+}
+
 // ClassCommentService 实现作业公开答疑、提交私密评论、公告追问与班级答疑讨论区业务逻辑。
 type ClassCommentService struct {
-	repo *repository.ClassCommentRepository
+	repo       *repository.ClassCommentRepository
+	auditStore classCommentAuditStore
+	auditSvc   *AuditService
 }
 
 func NewClassCommentService(repo *repository.ClassCommentRepository) *ClassCommentService {
 	return &ClassCommentService{repo: repo}
+}
+
+// SetAuditService attaches the school-scoped security audit service.
+func (s *ClassCommentService) SetAuditService(auditSvc *AuditService) {
+	if s == nil {
+		return
+	}
+	s.auditSvc = auditSvc
+}
+
+func classCommentAuditBeforeSnapshot(rec *repository.ClassCommentRecord) map[string]any {
+	if rec == nil {
+		return nil
+	}
+	trimmedBody := strings.TrimSpace(rec.Body)
+	snap := map[string]any{
+		"commentId":    rec.ID,
+		"targetType":   rec.TargetType,
+		"targetId":     rec.TargetID,
+		"visibility":   rec.Visibility,
+		"authorUserId": rec.AuthorUserID,
+		"authorRole":   rec.AuthorRole,
+		"isPinned":     rec.IsPinned,
+		"isResolved":   rec.IsResolved,
+		"bodyPreview":  textutil.TruncateRunesAppendEllipsis(trimmedBody, 60),
+		"bodyLength":   utf8.RuneCountInString(trimmedBody),
+	}
+	if rec.ClassID != nil && strings.TrimSpace(*rec.ClassID) != "" {
+		snap["classId"] = strings.TrimSpace(*rec.ClassID)
+	}
+	if rec.ParentCommentID != nil && strings.TrimSpace(*rec.ParentCommentID) != "" {
+		snap["parentCommentId"] = strings.TrimSpace(*rec.ParentCommentID)
+	}
+	if rec.ResolvedBy != nil && strings.TrimSpace(*rec.ResolvedBy) != "" {
+		snap["resolvedBy"] = strings.TrimSpace(*rec.ResolvedBy)
+	}
+	return snap
 }
 
 // ValidateCommentBody 执行评论正文空白与 1000 字符上限校验。
@@ -745,12 +792,23 @@ func (s *ClassCommentService) canManageCommentRecord(ctx context.Context, user *
 		return false, nil
 	}
 	if rec.ClassID != nil && strings.TrimSpace(*rec.ClassID) != "" {
+		if s.auditStore != nil {
+			return s.auditStore.CanTeacherReadClass(ctx, user, *rec.ClassID, false)
+		}
 		return s.repo.Scope().CanTeacherReadClass(ctx, user, *rec.ClassID, false)
 	}
 	// 全校公告下的评论：公告作者或管理员可管理
 	if rec.TargetType == repository.CommentTargetAnnouncement {
-		ac, err := s.repo.GetAnnouncementCommentContext(ctx, rec.TargetID)
-		if err == nil && ac.AuthorUserID == user.ID {
+		var (
+			ac  *repository.AnnouncementCommentContext
+			err error
+		)
+		if s.auditStore != nil {
+			ac, err = s.auditStore.GetAnnouncementCommentContext(ctx, rec.TargetID)
+		} else {
+			ac, err = s.repo.GetAnnouncementCommentContext(ctx, rec.TargetID)
+		}
+		if err == nil && ac != nil && ac.AuthorUserID == user.ID {
 			return true, nil
 		}
 	}
@@ -764,7 +822,15 @@ func (s *ClassCommentService) UpdateCommentModeration(
 	commentID string,
 	in UpdateClassCommentInput,
 ) (*repository.ClassCommentItem, error) {
-	rec, err := s.repo.GetCommentByID(ctx, commentID)
+	var (
+		rec *repository.ClassCommentRecord
+		err error
+	)
+	if s.auditStore != nil {
+		rec, err = s.auditStore.GetCommentByID(ctx, commentID)
+	} else {
+		rec, err = s.repo.GetCommentByID(ctx, commentID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -790,9 +856,39 @@ func (s *ClassCommentService) UpdateCommentModeration(
 		resolvedBy = &uid
 	}
 
-	updated, err := s.repo.UpdateCommentModeration(ctx, commentID, nextPinned, nextResolved, resolvedBy)
+	beforeSnap := classCommentAuditBeforeSnapshot(rec)
+	var updated *repository.ClassCommentItem
+	if s.auditStore != nil {
+		updated, err = s.auditStore.UpdateCommentModeration(ctx, commentID, nextPinned, nextResolved, resolvedBy)
+	} else {
+		updated, err = s.repo.UpdateCommentModeration(ctx, commentID, nextPinned, nextResolved, resolvedBy)
+	}
 	if err != nil {
 		return nil, err
+	}
+	if s.auditSvc != nil {
+		afterSnap := map[string]any{
+			"commentId":       updated.ID,
+			"isPinned":        updated.IsPinned,
+			"isResolved":      updated.IsResolved,
+			"pinnedChanged":   rec.IsPinned != updated.IsPinned,
+			"resolvedChanged": rec.IsResolved != updated.IsResolved,
+		}
+		if updated.ResolvedBy != nil && strings.TrimSpace(*updated.ResolvedBy) != "" {
+			afterSnap["resolvedBy"] = strings.TrimSpace(*updated.ResolvedBy)
+		}
+		if auditErr := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       rec.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "class_comment.moderate",
+			ResourceType:   "class_comment",
+			ResourceID:     rec.ID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot:  afterSnap,
+		}); auditErr != nil {
+			return nil, auditErr
+		}
 	}
 	updated.CanManage = true
 	updated.CanDelete = true
@@ -801,7 +897,15 @@ func (s *ClassCommentService) UpdateCommentModeration(
 
 // DeleteComment 软删除指定评论（教师/校管可删除本班不当评论，作者可撤回自己的评论）。
 func (s *ClassCommentService) DeleteComment(ctx context.Context, user *auth.AuthUser, commentID string) error {
-	rec, err := s.repo.GetCommentByID(ctx, commentID)
+	var (
+		rec *repository.ClassCommentRecord
+		err error
+	)
+	if s.auditStore != nil {
+		rec, err = s.auditStore.GetCommentByID(ctx, commentID)
+	} else {
+		rec, err = s.repo.GetCommentByID(ctx, commentID)
+	}
 	if err != nil {
 		return err
 	}
@@ -815,7 +919,42 @@ func (s *ClassCommentService) DeleteComment(ctx context.Context, user *auth.Auth
 	if !CanDeleteClassComment(user, rec.AuthorUserID, canManage) {
 		return apierror.Forbidden("FORBIDDEN", "无权删除他人的评论")
 	}
-	return s.repo.SoftDeleteComment(ctx, commentID, user.ID)
+	beforeSnap := classCommentAuditBeforeSnapshot(rec)
+	if s.auditStore != nil {
+		err = s.auditStore.SoftDeleteComment(ctx, commentID, user.ID)
+	} else {
+		err = s.repo.SoftDeleteComment(ctx, commentID, user.ID)
+	}
+	if err != nil {
+		return err
+	}
+	if s.auditSvc != nil {
+		isSelfDelete := user.ID == rec.AuthorUserID
+		deleteMode := "moderator_delete"
+		if isSelfDelete {
+			deleteMode = "self_retract"
+		}
+		if auditErr := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       rec.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "class_comment.delete",
+			ResourceType:   "class_comment",
+			ResourceID:     rec.ID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot: map[string]any{
+				"commentId":     rec.ID,
+				"deleted":       true,
+				"deletedBy":     user.ID,
+				"deletedByRole": user.Role,
+				"isSelfDelete":  isSelfDelete,
+				"deleteMode":    deleteMode,
+			},
+		}); auditErr != nil {
+			return auditErr
+		}
+	}
+	return nil
 }
 
 // ==================== 站内通知联动 ====================

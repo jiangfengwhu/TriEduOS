@@ -397,7 +397,11 @@ func (s *TextbookService) DeleteCustomTextbook(ctx context.Context, user *auth.A
 		return apierror.BadRequest("VALIDATION_ERROR", "textbookId is required")
 	}
 
-	ownerSchoolID, createdBy, err := s.repo.GetTextbookOwnership(ctx, tid)
+	store := s.effectiveCustomDeleteStore()
+	if store == nil {
+		return apierror.Internal("Textbook repository is not configured")
+	}
+	ownerSchoolID, createdBy, err := store.GetTextbookOwnership(ctx, tid)
 	if err != nil {
 		return err
 	}
@@ -410,7 +414,41 @@ func (s *TextbookService) DeleteCustomTextbook(ctx context.Context, user *auth.A
 	if user.Role != "admin" && createdBy != nil && strings.TrimSpace(*createdBy) != "" && strings.TrimSpace(*createdBy) != user.ID {
 		return apierror.Forbidden("FORBIDDEN", "Only the creator or school admin can delete this custom textbook")
 	}
-	return s.repo.DeleteCustomTextbook(ctx, user.SchoolID, tid)
+	var beforeSnap map[string]any
+	if s.auditSvc != nil {
+		if snap, snapErr := store.GetCustomTextbookAuditSnapshot(ctx, tid); snapErr == nil && len(snap) > 0 {
+			beforeSnap = snap
+		} else {
+			beforeSnap = map[string]any{
+				"textbookId": tid,
+				"schoolId":   strings.TrimSpace(*ownerSchoolID),
+			}
+			if createdBy != nil && strings.TrimSpace(*createdBy) != "" {
+				beforeSnap["createdByUserId"] = strings.TrimSpace(*createdBy)
+			}
+		}
+	}
+	if err := store.DeleteCustomTextbook(ctx, user.SchoolID, tid); err != nil {
+		return err
+	}
+	if s.auditSvc != nil {
+		if auditErr := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       user.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "textbook.custom.delete",
+			ResourceType:   "custom_textbook",
+			ResourceID:     tid,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot: map[string]any{
+				"deleted":    true,
+				"textbookId": tid,
+			},
+		}); auditErr != nil {
+			return auditErr
+		}
+	}
+	return nil
 }
 
 func normalizeChapterDraftInputs(
