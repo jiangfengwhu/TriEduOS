@@ -197,6 +197,12 @@ describe("家长端工作台（ParentWorkbench）4 大核心场景与冷启动�
     expect(wbSrc).toContain("ParentMessagesView");
 
     expect(normalizeParentTab("textbooks")).toEqual({
+      tab: "textbooks",
+      degradedFromTextbooks: false,
+    });
+    expect(
+      normalizeParentTab("textbooks", { featureFlags: { enableParentTextbooksNav: false } }),
+    ).toEqual({
       tab: "overview",
       degradedFromTextbooks: true,
     });

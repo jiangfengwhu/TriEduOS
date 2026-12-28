@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -74,7 +74,15 @@ export interface ParentOverviewViewProps {
   onRetryHub?: () => void;
   onNavigateTab: (tab: ParentTabId) => void;
   onRefreshChildHub?: () => void;
+  notificationFocus?: {
+    targetEntityId: string | null;
+    category?: string | null;
+    nonce: number;
+  } | null;
+  onClearNotificationFocus?: () => void;
 }
+
+const FOCUS_HIGHLIGHT_DURATION_MS = 4500;
 
 const STICKY_COLORS: Array<"yellow" | "green" | "blue" | "pink"> = [
   "yellow",
@@ -91,6 +99,8 @@ export function ParentOverviewView({
   onRetryHub,
   onNavigateTab,
   onRefreshChildHub,
+  notificationFocus,
+  onClearNotificationFocus,
 }: ParentOverviewViewProps) {
   const { guardWrite } = useParentSandboxWriteGuard();
   const [sendingId, setSendingId] = useState<string | null>(null);
@@ -102,6 +112,10 @@ export function ParentOverviewView({
   const [ackedNoticeIds, setAckedNoticeIds] = useState<Record<string, boolean>>({});
   const [ackingNoticeId, setAckingNoticeId] = useState<string | null>(null);
   const [batchAckingNotices, setBatchAckingNotices] = useState(false);
+  const [highlightedAssignmentId, setHighlightedAssignmentId] = useState<string | null>(null);
+  const [highlightedHighlightId, setHighlightedHighlightId] = useState<string | null>(null);
+  const assignmentRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const highlightRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
     setSendingId(null);
@@ -111,6 +125,8 @@ export function ParentOverviewView({
     setAckedNoticeIds({});
     setAckingNoticeId(null);
     setBatchAckingNotices(false);
+    setHighlightedAssignmentId(null);
+    setHighlightedHighlightId(null);
   }, [activeChild.studentId]);
 
   const scopedHub = useMemo(
@@ -180,15 +196,107 @@ export function ParentOverviewView({
   }, [ackedNoticeIds, announcements]);
 
   const gradedFeedbackAssignments = useMemo(() => {
-    return (scopedHub?.assignments ?? [])
-      .filter(
-        (asg) =>
-          asg.submissionStatus === "graded" &&
-          !asg.gradePendingRelease &&
-          (Boolean(asg.feedback?.trim()) || Boolean(asg.voiceFeedbackKey)),
-      )
-      .slice(0, 4);
-  }, [scopedHub?.assignments]);
+    const allGraded = (scopedHub?.assignments ?? []).filter(
+      (asg) =>
+        asg.submissionStatus === "graded" &&
+        !asg.gradePendingRelease &&
+        (Boolean(asg.feedback?.trim()) || Boolean(asg.voiceFeedbackKey)),
+    );
+    const sliced = allGraded.slice(0, 4);
+    const targetId = notificationFocus?.targetEntityId?.trim();
+    if (targetId && !sliced.some((asg) => asg.id === targetId)) {
+      const focused = allGraded.find((asg) => asg.id === targetId);
+      if (focused) {
+        return [focused, ...sliced];
+      }
+    }
+    return sliced;
+  }, [notificationFocus?.targetEntityId, scopedHub?.assignments]);
+
+  const visibleHighlights = useMemo(() => {
+    const sliced = highlights.slice(0, 6);
+    const targetId = notificationFocus?.targetEntityId?.trim();
+    if (targetId && !sliced.some((item) => item.id === targetId)) {
+      const focused = highlights.find((item) => item.id === targetId);
+      if (focused) {
+        return [focused, ...sliced];
+      }
+    }
+    return sliced;
+  }, [highlights, notificationFocus?.targetEntityId]);
+
+  // 深链与通知聚焦：等待新子女 scopedHub 加载完成后精准滚动并短暂高亮目标作业或课堂表扬
+  useEffect(() => {
+    const targetId = notificationFocus?.targetEntityId?.trim();
+    if (!targetId || !scopedHub) return;
+
+    const matchedAssignment = gradedFeedbackAssignments.find((asg) => asg.id === targetId);
+    if (matchedAssignment) {
+      setHighlightedAssignmentId(targetId);
+      setHighlightedHighlightId(null);
+
+      const scrollTarget = () => {
+        const node = assignmentRefs.current[targetId];
+        if (node && typeof node.scrollIntoView === "function") {
+          node.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      };
+      const rafId =
+        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame(scrollTarget)
+          : null;
+      if (rafId === null) scrollTarget();
+
+      const timer = setTimeout(() => {
+        setHighlightedAssignmentId(null);
+        onClearNotificationFocus?.();
+      }, FOCUS_HIGHLIGHT_DURATION_MS);
+
+      return () => {
+        if (rafId !== null && typeof window !== "undefined") {
+          window.cancelAnimationFrame(rafId);
+        }
+        clearTimeout(timer);
+      };
+    }
+
+    const matchedHighlight = visibleHighlights.find((item) => item.id === targetId);
+    if (matchedHighlight) {
+      setHighlightedHighlightId(targetId);
+      setHighlightedAssignmentId(null);
+
+      const scrollTarget = () => {
+        const node = highlightRefs.current[targetId];
+        if (node && typeof node.scrollIntoView === "function") {
+          node.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      };
+      const rafId =
+        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame(scrollTarget)
+          : null;
+      if (rafId === null) scrollTarget();
+
+      const timer = setTimeout(() => {
+        setHighlightedHighlightId(null);
+        onClearNotificationFocus?.();
+      }, FOCUS_HIGHLIGHT_DURATION_MS);
+
+      return () => {
+        if (rafId !== null && typeof window !== "undefined") {
+          window.cancelAnimationFrame(rafId);
+        }
+        clearTimeout(timer);
+      };
+    }
+    return undefined;
+  }, [
+    gradedFeedbackAssignments,
+    notificationFocus,
+    onClearNotificationFocus,
+    scopedHub,
+    visibleHighlights,
+  ]);
 
   const weeklyPraiseCount =
     scopedHub?.classroomHighlights?.weeklyPraiseCount ?? highlights.length;
@@ -495,14 +603,28 @@ export function ParentOverviewView({
             <Badge variant="outline">{gradedFeedbackAssignments.length} 份已批改</Badge>
           </div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {gradedFeedbackAssignments.map((asg) => (
-              <StickyNote
-                key={asg.id}
-                color="yellow"
-                seed={`parent-asg-fb-${asg.id}`}
-                tilt={false}
-                className="w-full max-w-none"
-              >
+            {gradedFeedbackAssignments.map((asg) => {
+              const isHighlighted = highlightedAssignmentId === asg.id;
+              return (
+                <div
+                  key={asg.id}
+                  ref={(el) => {
+                    assignmentRefs.current[asg.id] = el;
+                  }}
+                  data-assignment-id={asg.id}
+                  data-highlighted={isHighlighted ? "true" : undefined}
+                  className={
+                    isHighlighted
+                      ? "rounded-sm ring-2 ring-marker ring-offset-2 ring-offset-paper"
+                      : undefined
+                  }
+                >
+                  <StickyNote
+                    color="yellow"
+                    seed={`parent-asg-fb-${asg.id}`}
+                    tilt={false}
+                    className="w-full max-w-none"
+                  >
                 <StickyNoteTitle className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold">
                   <span className="truncate">{asg.titleZh}</span>
                   <div className="flex items-center gap-1.5">
@@ -532,11 +654,13 @@ export function ParentOverviewView({
                     />
                   ) : null}
                 </StickyNoteContent>
-                <StickyNoteFooter className="text-xs text-ink-muted">
-                  {asg.courseNameZh} · {formatParentDate(asg.gradedAt)}
-                </StickyNoteFooter>
-              </StickyNote>
-            ))}
+                    <StickyNoteFooter className="text-xs text-ink-muted">
+                      {asg.courseNameZh} · {formatParentDate(asg.gradedAt)}
+                    </StickyNoteFooter>
+                  </StickyNote>
+                </div>
+              );
+            })}
           </div>
         </Paper>
       ) : null}
@@ -577,22 +701,35 @@ export function ParentOverviewView({
           </Paper>
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {highlights.slice(0, 6).map((item, idx) => {
+            {visibleHighlights.map((item, idx) => {
               const color = STICKY_COLORS[idx % STICKY_COLORS.length];
               const opt = optimisticReactions[item.id];
               const flowerCount = opt?.flower ?? item.encouragement.flowerCount;
               const clapCount = opt?.clap ?? item.encouragement.clapCount;
               const heartCount = opt?.heart ?? item.encouragement.heartCount;
               const myNote = opt?.note ?? item.encouragement.myNote;
+              const isHighlighted = highlightedHighlightId === item.id;
 
               return (
-                <StickyNote
+                <div
                   key={item.id}
-                  color={color}
-                  seed={`praise-note-${item.id}`}
-                  tilt={idx % 2 === 0}
-                  className="w-full max-w-none"
+                  ref={(el) => {
+                    highlightRefs.current[item.id] = el;
+                  }}
+                  data-highlight-id={item.id}
+                  data-highlighted={isHighlighted ? "true" : undefined}
+                  className={
+                    isHighlighted
+                      ? "rounded-sm ring-2 ring-marker ring-offset-2 ring-offset-paper"
+                      : undefined
+                  }
                 >
+                  <StickyNote
+                    color={color}
+                    seed={`praise-note-${item.id}`}
+                    tilt={idx % 2 === 0}
+                    className="w-full max-w-none"
+                  >
                   <StickyNoteTitle className="flex items-center justify-between gap-2 text-base font-bold">
                     <span>{item.labelZh}</span>
                     <Badge variant="secondary">+{Math.abs(item.delta || 1)}</Badge>
@@ -716,6 +853,7 @@ export function ParentOverviewView({
                     ) : null}
                   </StickyNoteFooter>
                 </StickyNote>
+                </div>
               );
             })}
           </div>

@@ -58,9 +58,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster, toast } from "@/components/ui/sonner";
 import type { ShellCommandGroup, ShellNavItem } from "@/features/shell/types";
 import {
+  isTabReachableForRole,
   normalizeTabAliasForRole,
+  resolveNotificationNavigation,
   WORKSPACE_TAB_IDS_BY_ROLE,
 } from "@/lib/notification-router";
+import { useFeatureFlags } from "@/lib/featureFlags";
 import { normalizeTabForRole, parseWorkspaceUrl } from "@/lib/url-routing";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
@@ -114,10 +117,16 @@ type RoleNavItem<R extends WorkspaceRole> = ShellNavItem & {
   id: (typeof WORKSPACE_TAB_IDS_BY_ROLE)[R][number];
 };
 
+export interface BuildNavItemsOptions {
+  unreadAnnouncements?: number;
+  enableParentTextbooksNav?: boolean;
+}
+
 export function buildNavItems(
   role: WorkspaceRole,
   unreadMessages: number,
   userRole?: AuthUser["role"],
+  options?: BuildNavItemsOptions,
 ): ShellNavItem[] {
   if (role === "student") {
     return [
@@ -130,10 +139,18 @@ export function buildNavItems(
     ];
   }
   if (role === "parent") {
-    return [
+    const unreadAnnouncements = options?.unreadAnnouncements ?? 0;
+    const showTextbooks =
+      options?.enableParentTextbooksNav ?? isTabReachableForRole("parent", "textbooks");
+    const parentItems: RoleNavItem<"parent">[] = [
       { id: "overview", label: "伴学手账", icon: <HeartHandshake className="size-4" /> },
       { id: "weekly-report", label: "成长周报", icon: <FileSpreadsheet className="size-4" /> },
-      { id: "timetable", label: "课表与通知", icon: <CalendarDays className="size-4" /> },
+      {
+        id: "timetable",
+        label: "课表与通知",
+        icon: <CalendarDays className="size-4" />,
+        badge: unreadAnnouncements > 0 ? unreadAnnouncements : undefined,
+      },
       {
         id: "messages",
         label: "家校信箱",
@@ -141,6 +158,14 @@ export function buildNavItems(
         badge: unreadMessages > 0 ? unreadMessages : undefined,
       },
     ];
+    if (showTextbooks) {
+      parentItems.push({
+        id: "textbooks",
+        label: "教材与学情标准",
+        icon: <BookOpen className="size-4" />,
+      });
+    }
+    return parentItems;
   }
   const teacherItems: RoleNavItem<"teacher">[] = [
     { id: "overview", label: "教学书桌", icon: <LayoutGrid className="size-4" /> },
@@ -226,6 +251,7 @@ function AppContent() {
   const [toolkitTriggerNonce, setToolkitTriggerNonce] = useState(0);
   const [unreadMessages, setUnreadMessages] = useState(0);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [unreadAnnouncements, setUnreadAnnouncements] = useState(0);
   const [notificationSyncNonce, setNotificationSyncNonce] = useState(0);
   const [teacherCommandGroups, setTeacherCommandGroups] = useState<ShellCommandGroup[]>([]);
   const [notificationFocus, setNotificationFocus] = useState<{
@@ -242,6 +268,7 @@ function AppContent() {
 
   const role: WorkspaceRole = user ? toWorkspaceRole(user.role) : "teacher";
   const isSandbox = Boolean(user?.isSandbox);
+  const parentFeatureFlags = useFeatureFlags("parent", user?.id);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -315,11 +342,24 @@ function AppContent() {
       if (badges.status === "fulfilled") {
         setUnreadMessages(badges.value.unreadMessages ?? 0);
         setUnreadNotifications(badges.value.unreadNotifications ?? 0);
+        setUnreadAnnouncements(badges.value.unreadAnnouncements ?? 0);
       }
     } finally {
       if (mountedRef.current) {
         setLoadingWorkspace(false);
       }
+    }
+  }, []);
+
+  const refreshBadgeCounts = useCallback(async () => {
+    try {
+      const badges = await fetchBadgeSummary({ skipMessages: false });
+      if (!mountedRef.current) return;
+      setUnreadMessages(badges.unreadMessages ?? 0);
+      setUnreadNotifications(badges.unreadNotifications ?? 0);
+      setUnreadAnnouncements(badges.unreadAnnouncements ?? 0);
+    } catch {
+      // ignore transient badge refresh errors
     }
   }, []);
 
@@ -334,6 +374,7 @@ function AppContent() {
       setWorkspace(null);
       setUnreadMessages(0);
       setUnreadNotifications(0);
+      setUnreadAnnouncements(0);
       setActiveFeatureFlagUserId(null);
       setAuthNotice("登录状态已过期，请重新登录。");
     });
@@ -381,6 +422,7 @@ function AppContent() {
               setWorkspace(null);
               setUnreadMessages(0);
               setUnreadNotifications(0);
+              setUnreadAnnouncements(0);
               setActiveTab("overview");
             }
             setUser(s.user);
@@ -394,6 +436,7 @@ function AppContent() {
             setWorkspace(null);
             setUnreadMessages(0);
             setUnreadNotifications(0);
+            setUnreadAnnouncements(0);
             setActiveFeatureFlagUserId(null);
           }
         })
@@ -415,6 +458,7 @@ function AppContent() {
       setWorkspace(null);
       setUnreadMessages(0);
       setUnreadNotifications(0);
+      setUnreadAnnouncements(0);
       setUser(nextUser);
       setAuthNotice(null);
       setActiveTab("overview");
@@ -450,6 +494,7 @@ function AppContent() {
           setWorkspace(null);
           setUnreadMessages(0);
           setUnreadNotifications(0);
+          setUnreadAnnouncements(0);
           setUser(nextUser);
           setAuthNotice(null);
           setActiveTab("overview");
@@ -468,6 +513,7 @@ function AppContent() {
           setWorkspace(null);
           setUnreadMessages(0);
           setUnreadNotifications(0);
+          setUnreadAnnouncements(0);
           setActiveFeatureFlagUserId(null);
           broadcastAccountSyncEvent({
             type: "ACCOUNT_REMOVED",
@@ -516,6 +562,7 @@ function AppContent() {
     setWorkspace(null);
     setUnreadMessages(0);
     setUnreadNotifications(0);
+    setUnreadAnnouncements(0);
     setActiveFeatureFlagUserId(null);
     broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
     toast.success("已安全退出当前账号");
@@ -534,6 +581,7 @@ function AppContent() {
     setWorkspace(null);
     setUnreadMessages(0);
     setUnreadNotifications(0);
+    setUnreadAnnouncements(0);
     setActiveFeatureFlagUserId(null);
     broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
     toast.success("已退出全部已保存账号");
@@ -567,8 +615,30 @@ function AppContent() {
       window.location.search,
       window.location.hash,
     );
-    if (!parsed.tab) return;
     const userWorkspaceRole = toWorkspaceRole(user.role);
+    if (userWorkspaceRole === "parent") {
+      if (parsed.childId) {
+        setParentFocusedChild({ studentId: parsed.childId, nonce: Date.now() });
+      }
+      if (parsed.entityId) {
+        setNotificationFocus({
+          targetEntityId: parsed.entityId,
+          category: parsed.entityType ?? null,
+          nonce: Date.now(),
+        });
+      }
+      if (parsed.tab) {
+        setActiveTab(
+          normalizeTabForRole("parent", parsed.tab, {
+            featureFlags: parentFeatureFlags,
+            userId: user.id,
+            userRole: user.role,
+          }),
+        );
+      }
+      return;
+    }
+    if (!parsed.tab) return;
     if (userWorkspaceRole === "teacher") {
       const resolved = resolveTeacherTabWithFallback(parsed.tab, user.role, "overview");
       setActiveTab(resolved.tab);
@@ -586,11 +656,21 @@ function AppContent() {
         userRole: user.role,
       }),
     );
-  }, [user]);
+  }, [parentFeatureFlags, user]);
 
   const navItems = useMemo(
-    () => buildNavItems(role, unreadMessages, user?.role),
-    [role, unreadMessages, user?.role],
+    () =>
+      buildNavItems(role, unreadMessages, user?.role, {
+        unreadAnnouncements,
+        enableParentTextbooksNav: parentFeatureFlags.enableParentTextbooksNav,
+      }),
+    [
+      parentFeatureFlags.enableParentTextbooksNav,
+      role,
+      unreadAnnouncements,
+      unreadMessages,
+      user?.role,
+    ],
   );
 
   useEffect(() => {
@@ -623,6 +703,46 @@ function AppContent() {
               : "";
           toast.info(resolved.notice ?? `已切换至「${matched.label}」${entityLabel}`);
         }
+        return;
+      }
+
+      if (role === "parent") {
+        const canonicalTab = normalizeTabForRole("parent", normalizeTabAliasForRole("parent", rawTab), {
+          featureFlags: parentFeatureFlags,
+          userId: user?.id,
+          userRole: user?.role,
+        });
+        const targetChildId =
+          (typeof detail.payload.childStudentId === "string" &&
+            detail.payload.childStudentId.trim()) ||
+          (typeof detail.payload.studentId === "string" && detail.payload.studentId.trim()) ||
+          "";
+        if (targetChildId) {
+          setParentFocusedChild({ studentId: targetChildId, nonce: Date.now() });
+        }
+        const focusEntityId =
+          (typeof detail.payload.textbookId === "string" && detail.payload.textbookId.trim()) ||
+          (typeof detail.payload.assignmentId === "string" && detail.payload.assignmentId.trim()) ||
+          (typeof detail.payload.entityId === "string" && detail.payload.entityId.trim()) ||
+          null;
+        const focusCategory =
+          typeof detail.payload.entityType === "string" && detail.payload.entityType.trim()
+            ? detail.payload.entityType.trim()
+            : null;
+        if (focusEntityId) {
+          setNotificationFocus({
+            targetEntityId: focusEntityId,
+            category: focusCategory,
+            nonce: Date.now(),
+          });
+        }
+        setActiveTab(canonicalTab);
+        const matched = navItems.find((item) => item.id === canonicalTab);
+        const entityLabel =
+          typeof detail.payload.entityLabel === "string" && detail.payload.entityLabel.trim()
+            ? `（${detail.payload.entityLabel.trim()}）`
+            : "";
+        toast.info(`已切换至「${matched?.label ?? "伴学手账"}」${entityLabel}`);
         return;
       }
 
@@ -659,7 +779,7 @@ function AppContent() {
     return () => {
       window.removeEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleWorkspaceAction);
     };
-  }, [activeTab, navItems, role, user?.role]);
+  }, [activeTab, navItems, parentFeatureFlags, role, user?.id, user?.role]);
 
   const handleUpgradeToAuth = useCallback(() => {
     void handleLogout();
@@ -772,22 +892,33 @@ function AppContent() {
       }
 
       if (role === "parent") {
-        let targetTab = "overview";
-        if (rawView === "weekly-report" || rawView === "weekly-reports" || rawView === "reports") {
-          targetTab = "weekly-report";
-        } else if (rawView === "timetable" || rawView === "attendance" || rawView === "schedule") {
-          targetTab = "timetable";
-        } else if (rawView === "messages" || rawView === "communication") {
-          targetTab = "messages";
-        } else if (item.category === "attendance" || item.category === "announcement") {
-          targetTab = "timetable";
-        } else if (item.category === "message") {
-          targetTab = "messages";
+        const inferredView =
+          rawView ||
+          (item.category === "attendance" || item.category === "announcement"
+            ? "timetable"
+            : item.category === "message"
+              ? "messages"
+              : "overview");
+        const navTarget = resolveNotificationNavigation(
+          "parent",
+          inferredView,
+          item.childStudentId,
+          item,
+          {
+            featureFlags: parentFeatureFlags,
+            userId: user?.id,
+            userRole: user?.role,
+          },
+        );
+        if (navTarget.childStudentId) {
+          setParentFocusedChild({ studentId: navTarget.childStudentId, nonce: Date.now() });
         }
-        if (item.childStudentId) {
-          setParentFocusedChild({ studentId: item.childStudentId, nonce: Date.now() });
-        }
-        setActiveTab(targetTab);
+        setNotificationFocus({
+          targetEntityId: navTarget.targetEntityId,
+          category: navTarget.category,
+          nonce: Date.now(),
+        });
+        setActiveTab(navTarget.tab);
         return;
       }
 
@@ -819,7 +950,7 @@ function AppContent() {
       });
       setActiveTab(targetTab);
     },
-    [handleSelectTab, role],
+    [handleSelectTab, parentFeatureFlags, role, user?.id, user?.role],
   );
 
   const handleSelectSearchResult = useCallback(
@@ -860,18 +991,33 @@ function AppContent() {
       }
 
       if (role === "parent") {
-        const normalizedTab =
-          rawTab === "attendance" || rawTab === "timetable" || rawTab === "schedule"
+        const inferredRawTab =
+          rawTab ||
+          (item.entityType === "announcement"
             ? "timetable"
-            : rawTab === "weekly-reports" || rawTab === "reports" || rawTab === "weekly-report"
-              ? "weekly-report"
-              : rawTab === "communication" || rawTab === "messages"
-                ? "messages"
-                : "overview";
+            : item.entityType === "textbook"
+              ? "textbooks"
+              : "overview");
+        const normalizedTab = normalizeTabForRole("parent", inferredRawTab, {
+          featureFlags: parentFeatureFlags,
+          userId: user?.id,
+          userRole: user?.role,
+        });
         const targetChildId =
           item.childStudentId?.trim() || (item.entityType === "student" ? item.id : "");
         if (targetChildId) {
           setParentFocusedChild({ studentId: targetChildId, nonce: Date.now() });
+        }
+        if (
+          item.entityType === "announcement" ||
+          item.entityType === "assignment" ||
+          item.entityType === "textbook"
+        ) {
+          setNotificationFocus({
+            targetEntityId: item.id,
+            category: item.entityType,
+            nonce: Date.now(),
+          });
         }
         setActiveTab(normalizedTab);
         const matched = navItems.find((nav) => nav.id === normalizedTab);
@@ -903,7 +1049,7 @@ function AppContent() {
       const matched = navItems.find((nav) => nav.id === normalizedTab);
       toast.info(`已切换至「${matched?.label ?? "学习书桌"}」（${item.title}）`);
     },
-    [handleSelectTab, navItems, role],
+    [handleSelectTab, navItems, parentFeatureFlags, role, user?.id, user?.role],
   );
 
   return (
@@ -1006,6 +1152,9 @@ function AppContent() {
                       onSelectTab={setActiveTab}
                       onRefreshWorkspace={handleRefreshCurrentWorkspace}
                       focusedChildStudentId={parentFocusedChild}
+                      notificationFocus={notificationFocus}
+                      onClearNotificationFocus={handleClearNotificationFocus}
+                      onRefreshBadges={refreshBadgeCounts}
                     />
                   </ErrorBoundary>
                 ) : (

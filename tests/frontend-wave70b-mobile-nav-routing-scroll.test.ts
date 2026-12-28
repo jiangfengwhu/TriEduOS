@@ -147,10 +147,10 @@ describe("Wave 70B：统一路由白名单、旧链别名兼容与移动端侧�
       expect(resolveNotificationNavigation("parent", "communication").tab).toBe("messages");
       expect(resolveNotificationNavigation("parent", "messages").tab).toBe("messages");
 
-      // Parent textbooks remains feature-flag gated
-      expect(normalizeTabForRole("parent", "textbooks")).toBe("overview");
-      setFeatureFlagOverrides({ enableParentTextbooksNav: true });
+      // Parent textbooks is default-on (Wave 72D) and remains feature-flag gated when explicitly disabled
       expect(normalizeTabForRole("parent", "textbooks")).toBe("textbooks");
+      setFeatureFlagOverrides({ enableParentTextbooksNav: false });
+      expect(normalizeTabForRole("parent", "textbooks")).toBe("overview");
 
       // Unknown / cross-role tabs fall back safely to overview
       expect(normalizeTabForRole("teacher", "nonexistent-tab")).toBe("overview");

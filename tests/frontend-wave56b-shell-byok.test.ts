@@ -99,12 +99,14 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
     });
 
     it("notification-router.ts 仍保持对 enableParentTextbooksNav 的兼容跳转逻辑", () => {
-      expect(isTabReachableForRole("parent", "textbooks")).toBe(false);
-      expect(resolveNotificationNavigation("parent", "textbooks").tab).toBe("overview");
-
-      setFeatureFlagOverrides({ enableParentTextbooksNav: true });
+      // Wave 72D: 家长端只读教材默认开启
       expect(isTabReachableForRole("parent", "textbooks")).toBe(true);
       expect(resolveNotificationNavigation("parent", "textbooks").tab).toBe("textbooks");
+
+      // 显式关闭开关时仍安全降级回 overview
+      setFeatureFlagOverrides({ enableParentTextbooksNav: false });
+      expect(isTabReachableForRole("parent", "textbooks")).toBe(false);
+      expect(resolveNotificationNavigation("parent", "textbooks").tab).toBe("overview");
     });
   });
 
