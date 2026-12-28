@@ -96,7 +96,7 @@ import {
   type StudentTabId,
   type TutorLaunchContext,
 } from "./shared";
-import { useGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
+import { useGlobalAssistantExamLocked } from "@/features/agent/GlobalAssistantContext";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
 import {
   formatMistakeDiagnosisForRecord,
@@ -357,8 +357,8 @@ export function StudentMistakesView({
   onLaunchTutor,
 }: StudentMistakesViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
-  const { context: assistantContext } = useGlobalAssistant();
-  const effectiveExamLocked = Boolean(isExamLocked ?? assistantContext.isExamLocked);
+  const assistantExamLocked = useGlobalAssistantExamLocked();
+  const effectiveExamLocked = Boolean(isExamLocked ?? assistantExamLocked);
   const [mode, setMode] = useState<"catalog" | "review" | "knowledge">(initialMode ?? "catalog");
   const [loading, setLoading] = useState(true);
   const [mistakes, setMistakes] = useState<MistakeNotebookItem[]>([]);

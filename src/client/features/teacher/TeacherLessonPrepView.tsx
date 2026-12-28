@@ -44,7 +44,10 @@ import {
   fetchDocumentChunksApi,
   openBuiltinTextbookReaderLightApi,
 } from "@/lib/textbook-chunks-api";
-import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import {
+  useRegisterAssistantContext,
+  type AssistantContextPatch,
+} from "@/features/agent/GlobalAssistantContext";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
 import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
 import { Badge } from "@/components/ui/badge";
@@ -127,6 +130,37 @@ export function hasTextbookPdf(textbook: TextbookSummary | null | undefined): bo
   return Boolean(textbook.pdfUrl?.trim() || textbook.pdfFilename?.trim());
 }
 
+export const LESSON_PREP_CONTEXT_DEBOUNCE_MS = 280;
+
+function areLessonPrepAssistantContextsEqual(
+  prev: AssistantContextPatch,
+  next: AssistantContextPatch,
+): boolean {
+  if (prev === next) return true;
+  if (prev.sectionLabel !== next.sectionLabel || prev.contextSummary !== next.contextSummary) {
+    return false;
+  }
+  const prevEntities = prev.entities ?? [];
+  const nextEntities = next.entities ?? [];
+  if (prevEntities.length !== nextEntities.length) return false;
+  for (let i = 0; i < prevEntities.length; i += 1) {
+    if (
+      prevEntities[i].type !== nextEntities[i].type ||
+      prevEntities[i].id !== nextEntities[i].id ||
+      prevEntities[i].label !== nextEntities[i].label
+    ) {
+      return false;
+    }
+  }
+  const prevPrompts = prev.quickPrompts ?? [];
+  const nextPrompts = next.quickPrompts ?? [];
+  if (prevPrompts.length !== nextPrompts.length) return false;
+  for (let i = 0; i < prevPrompts.length; i += 1) {
+    if (prevPrompts[i] !== nextPrompts[i]) return false;
+  }
+  return true;
+}
+
 export function TeacherLessonPrepView({
   classes,
   selectedClassId,
@@ -189,8 +223,9 @@ export function TeacherLessonPrepView({
   const [saving, setSaving] = useState(false);
   const [generatingAI, setGeneratingAI] = useState(false);
   const [printTimestamp, setPrintTimestamp] = useState("");
+  const [isPrintMounted, setIsPrintMounted] = useState(false);
 
-  const lessonPrepAssistantContext = useMemo(
+  const lessonPrepAssistantContext = useMemo<AssistantContextPatch>(
     () => ({
       sectionLabel: "活页备课",
       entities: [
@@ -209,7 +244,25 @@ export function TeacherLessonPrepView({
     }),
     [activeClass, activePlanId, duration, subject, topic],
   );
-  useRegisterAssistantContext(lessonPrepAssistantContext, "view");
+
+  const [debouncedAssistantContext, setDebouncedAssistantContext] =
+    useState<AssistantContextPatch>(() => lessonPrepAssistantContext);
+
+  useEffect(() => {
+    if (areLessonPrepAssistantContextsEqual(debouncedAssistantContext, lessonPrepAssistantContext)) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedAssistantContext((prev) =>
+        areLessonPrepAssistantContextsEqual(prev, lessonPrepAssistantContext)
+          ? prev
+          : lessonPrepAssistantContext,
+      );
+    }, LESSON_PREP_CONTEXT_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [debouncedAssistantContext, lessonPrepAssistantContext]);
+
+  useRegisterAssistantContext(debouncedAssistantContext, "view");
 
   const loadData = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -451,7 +504,8 @@ export function TeacherLessonPrepView({
     [plans, activePlanId],
   );
 
-  const printSource = useMemo<LessonPlanPrintSource>(() => {
+  const printSource = useMemo<LessonPlanPrintSource | null>(() => {
+    if (!isPrintMounted) return null;
     const parsedObjectives = objectivesText
       .split(/\r?\n/)
       .map((s) => s.trim())
@@ -510,6 +564,7 @@ export function TeacherLessonPrepView({
     activeClass?.subject,
     activePlan,
     duration,
+    isPrintMounted,
     keyPointsText,
     objectivesText,
     subject,
@@ -716,11 +771,34 @@ export function TeacherLessonPrepView({
     toast.success(`已摘录《${activeChapter.titleZh}》到「${TIER_META[tierTab].label}」`);
   };
 
-  const printModel = useMemo(() => buildLessonPlanPrintModel(printSource), [printSource]);
+  const printModel = useMemo(
+    () => (printSource ? buildLessonPlanPrintModel(printSource) : null),
+    [printSource],
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleBeforePrint = () => {
+      flushSync(() => {
+        setPrintTimestamp(new Date().toLocaleDateString("zh-CN"));
+        setIsPrintMounted(true);
+      });
+    };
+    const handleAfterPrint = () => {
+      setIsPrintMounted(false);
+    };
+    window.addEventListener("beforeprint", handleBeforePrint);
+    window.addEventListener("afterprint", handleAfterPrint);
+    return () => {
+      window.removeEventListener("beforeprint", handleBeforePrint);
+      window.removeEventListener("afterprint", handleAfterPrint);
+    };
+  }, []);
 
   const handlePrintLessonPlan = () => {
     flushSync(() => {
       setPrintTimestamp(new Date().toLocaleDateString("zh-CN"));
+      setIsPrintMounted(true);
     });
     if (typeof window !== "undefined" && typeof window.print === "function") {
       window.print();
@@ -811,6 +889,7 @@ export function TeacherLessonPrepView({
                   tilt={-2}
                   seed="lesson-status-stamp"
                 />
+                <span className="sr-only">{activePlanId ? "已保存教案" : "草稿快照"}</span>
               </div>
             </div>
 
@@ -1354,7 +1433,8 @@ export function TeacherLessonPrepView({
       />
       </div>
 
-      {/* 专属打印讲义视图：屏幕态隐藏，@media print 下高对比度无损输出 */}
+      {/* 专属打印讲义视图：仅在打印按钮或 beforeprint 触发时按需挂载，afterprint 后释放 */}
+      {isPrintMounted && printModel ? (
       <article
         className="lesson-plan-print-only"
         data-testid="lesson-plan-print-only"
@@ -1502,6 +1582,7 @@ export function TeacherLessonPrepView({
           <span>{printTimestamp ? `打印日期：${printTimestamp}` : "A4 讲义打印视图"}</span>
         </footer>
       </article>
+      ) : null}
     </div>
   );
 }
