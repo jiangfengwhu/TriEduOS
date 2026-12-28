@@ -102,7 +102,7 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	// OIDC/OAuth2 SSO & External Identity Binding
 	api.GET("/auth/oauth/providers", h.ListOAuthProviders)
 	api.GET("/auth/oauth/:provider/start", h.authenticator.OptionalAuth(), h.StartOAuth)
-	api.GET("/auth/oauth/:provider/callback", h.HandleOAuthCallback)
+	api.GET("/auth/oauth/:provider/callback", h.authenticator.OptionalAuth(), h.HandleOAuthCallback)
 	api.GET("/auth/identities", h.authenticator.RequireAuth(), h.ListUserIdentities)
 	api.POST("/auth/identities/:provider/bind/start", h.authenticator.RequireAuth(), h.StartOAuthBind)
 	api.DELETE("/auth/identities/:provider", h.authenticator.RequireAuth(), h.UnbindUserIdentity)

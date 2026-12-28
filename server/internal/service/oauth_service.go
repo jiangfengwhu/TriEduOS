@@ -19,6 +19,8 @@ type OAuthIdentityStore interface {
 	CreateUserIdentity(ctx context.Context, row repository.UserIdentityRow) error
 	DeleteUserIdentity(ctx context.Context, userID, provider string) (bool, error)
 	HasPasswordCredential(ctx context.Context, userID string) (bool, error)
+	DeleteUserCredentials(ctx context.Context, userID string) (bool, error)
+	RevokeUserSessions(ctx context.Context, userID, exceptTokenHash string, now time.Time) error
 	FindActiveUserByID(ctx context.Context, userID string) (*auth.AuthUser, error)
 	FindActiveUserByEmail(ctx context.Context, lowerEmail string) (*auth.AuthUser, error)
 }
@@ -45,9 +47,11 @@ type UserIdentitiesResponse struct {
 }
 
 type OAuthStartResult struct {
-	Provider string `json:"provider"`
-	AuthURL  string `json:"authUrl"`
-	State    string `json:"-"`
+	Provider           string `json:"provider"`
+	AuthURL            string `json:"authUrl"`
+	State              string `json:"-"`
+	BindingToken       string `json:"-"`
+	StateMaxAgeSeconds int    `json:"-"`
 }
 
 type OAuthCallbackResult struct {
@@ -136,15 +140,18 @@ func (s *OAuthService) StartAuth(
 	authURL := p.BuildAuthURL(issued.Entry.State, issued.Entry.Nonce, issued.CodeChallenge, redirectURL)
 
 	return &OAuthStartResult{
-		Provider: p.ID(),
-		AuthURL:  authURL,
-		State:    issued.Entry.State,
+		Provider:           p.ID(),
+		AuthURL:            authURL,
+		State:              issued.Entry.State,
+		BindingToken:       issued.BindingToken,
+		StateMaxAgeSeconds: issued.MaxAgeSeconds,
 	}, nil
 }
 
 func (s *OAuthService) HandleCallback(
 	ctx context.Context,
-	providerID, code, state string,
+	providerID, code, state, bindingToken string,
+	currentUser *auth.AuthUser,
 ) (*OAuthCallbackResult, error) {
 	if s == nil || s.registry == nil || s.identityStore == nil {
 		return nil, apierror.NotFound("OAUTH_PROVIDER_DISABLED", "未配置第三方免登服务")
@@ -157,9 +164,15 @@ func (s *OAuthService) HandleCallback(
 		return nil, apierror.BadRequest("OAUTH_CODE_MISSING", "授权回调缺少授权码，请重新发起登录")
 	}
 
-	entry, err := s.stateStore.Consume(state, p.ID())
+	entry, err := s.stateStore.Consume(state, p.ID(), bindingToken)
 	if err != nil {
 		return nil, apierror.BadRequest("OAUTH_STATE_INVALID", "登录状态已失效或已被使用，请重新发起第三方登录")
+	}
+
+	if entry.Mode == oauth.ModeBind {
+		if err := validateBindActor(entry, currentUser); err != nil {
+			return nil, err
+		}
 	}
 
 	redirectURL := p.RedirectURL(s.registry.CallbackBaseURL())
@@ -174,19 +187,33 @@ func (s *OAuthService) HandleCallback(
 	now := s.now()
 
 	if entry.Mode == oauth.ModeBind {
-		return s.completeBindFlow(ctx, entry, extIdent, now)
+		return s.completeBindFlow(ctx, entry, currentUser, extIdent, now)
 	}
 	return s.completeLoginFlow(ctx, entry, extIdent, now)
+}
+
+func validateBindActor(entry *oauth.StateEntry, currentUser *auth.AuthUser) error {
+	if entry == nil || strings.TrimSpace(entry.BindUserID) == "" || currentUser == nil || strings.TrimSpace(currentUser.ID) == "" {
+		return apierror.Unauthorized("OAUTH_BIND_SESSION_REQUIRED", "当前登录状态已失效，请重新登录后再发起第三方账号绑定")
+	}
+	if currentUser.ID != entry.BindUserID {
+		return apierror.Forbidden("OAUTH_BIND_USER_MISMATCH", "当前登录账号与发起绑定的账号不一致，请确认账号后重新发起绑定")
+	}
+	if currentUser.IsDemo || auth.IsDemoUserID(currentUser.ID) || currentUser.IsSandbox {
+		return apierror.Forbidden("DEMO_ACCOUNT_READONLY", "演示账号或沙盒账号为只读模式，禁止绑定第三方账号")
+	}
+	return nil
 }
 
 func (s *OAuthService) completeBindFlow(
 	ctx context.Context,
 	entry *oauth.StateEntry,
+	currentUser *auth.AuthUser,
 	extIdent *oauth.ExternalIdentity,
 	now time.Time,
 ) (*OAuthCallbackResult, error) {
-	if entry.BindUserID == "" {
-		return nil, apierror.Unauthorized("UNAUTHORIZED", "绑定会话缺少用户信息，请重新登录后重试")
+	if err := validateBindActor(entry, currentUser); err != nil {
+		return nil, err
 	}
 	user, err := s.identityStore.FindActiveUserByID(ctx, entry.BindUserID)
 	if err != nil {
@@ -195,8 +222,8 @@ func (s *OAuthService) completeBindFlow(
 	if user == nil {
 		return nil, apierror.Unauthorized("UNAUTHORIZED", "当前账号不存在或已被停用")
 	}
-	if user.IsDemo || auth.IsDemoUserID(user.ID) {
-		return nil, apierror.Forbidden("DEMO_ACCOUNT_READONLY", "演示账号为只读模式，禁止绑定第三方账号")
+	if user.IsDemo || auth.IsDemoUserID(user.ID) || user.IsSandbox {
+		return nil, apierror.Forbidden("DEMO_ACCOUNT_READONLY", "演示账号或沙盒账号为只读模式，禁止绑定第三方账号")
 	}
 
 	existing, err := s.identityStore.FindUserIdentity(ctx, extIdent.Provider, extIdent.Subject)
@@ -281,6 +308,8 @@ func (s *OAuthService) completeLoginFlow(
 
 	var targetUser *auth.AuthUser
 	autoLinked := false
+	sessionsRevoked := false
+	localPasswordInvalidated := false
 
 	if existing != nil {
 		targetUser, err = s.identityStore.FindActiveUserByID(ctx, existing.UserID)
@@ -297,7 +326,7 @@ func (s *OAuthService) completeLoginFlow(
 			if findErr != nil {
 				return nil, findErr
 			}
-			if candidate != nil && !candidate.IsDemo && !auth.IsDemoUserID(candidate.ID) {
+			if candidate != nil && !candidate.IsDemo && !auth.IsDemoUserID(candidate.ID) && !candidate.IsSandbox {
 				row := repository.UserIdentityRow{
 					ID:              auth.NewID("uid", 12),
 					UserID:          candidate.ID,
@@ -312,6 +341,16 @@ func (s *OAuthService) completeLoginFlow(
 				if err := s.identityStore.CreateUserIdentity(ctx, row); err != nil {
 					return nil, err
 				}
+				// Revoke all existing sessions and invalidate any unverified local password before issuing the new session.
+				if err := s.identityStore.RevokeUserSessions(ctx, candidate.ID, "", now); err != nil {
+					return nil, err
+				}
+				sessionsRevoked = true
+				passwordCleared, err := s.identityStore.DeleteUserCredentials(ctx, candidate.ID)
+				if err != nil {
+					return nil, err
+				}
+				localPasswordInvalidated = passwordCleared
 				targetUser = candidate
 				autoLinked = true
 			}
@@ -335,21 +374,24 @@ func (s *OAuthService) completeLoginFlow(
 
 	if s.auditSvc != nil {
 		action := "auth.oauth_login"
+		afterSnapshot := map[string]any{
+			"provider":   extIdent.Provider,
+			"autoLinked": autoLinked,
+			"loginAt":    repository.FormatISO(now),
+		}
 		if autoLinked {
 			action = "auth.oauth_auto_link_login"
+			afterSnapshot["priorLoginsRevoked"] = sessionsRevoked
+			afterSnapshot["localAuthCleared"] = localPasswordInvalidated
 		}
 		if err := s.auditSvc.Record(ctx, AuditRecordInput{
-			SchoolID:     targetUser.SchoolID,
-			ActorID:      targetUser.ID,
-			ActorRole:    targetUser.Role,
-			Action:       action,
-			ResourceType: "user_account",
-			ResourceID:   targetUser.ID,
-			AfterSnapshot: map[string]any{
-				"provider":   extIdent.Provider,
-				"autoLinked": autoLinked,
-				"loginAt":    repository.FormatISO(now),
-			},
+			SchoolID:      targetUser.SchoolID,
+			ActorID:       targetUser.ID,
+			ActorRole:     targetUser.Role,
+			Action:        action,
+			ResourceType:  "user_account",
+			ResourceID:    targetUser.ID,
+			AfterSnapshot: afterSnapshot,
 		}); err != nil {
 			return nil, err
 		}

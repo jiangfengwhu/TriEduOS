@@ -3,7 +3,9 @@ package oauth
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"sync"
@@ -19,27 +21,31 @@ const (
 )
 
 var (
-	ErrStateInvalid  = errors.New("oauth state is missing, invalid, or already consumed")
-	ErrStateExpired  = errors.New("oauth state has expired")
-	ErrStateMismatch = errors.New("oauth state provider mismatch")
+	ErrStateInvalid         = errors.New("oauth state is missing, invalid, or already consumed")
+	ErrStateExpired         = errors.New("oauth state has expired")
+	ErrStateMismatch        = errors.New("oauth state provider mismatch")
+	ErrStateBindingMismatch = errors.New("oauth state browser binding mismatch")
 )
 
-// StateEntry stores one-time CSRF state, OIDC nonce, PKCE code_verifier, and flow metadata.
+// StateEntry stores one-time CSRF state, browser binding digest, OIDC nonce, PKCE code_verifier, and flow metadata.
 type StateEntry struct {
-	State        string
-	Provider     string
-	Nonce        string
-	CodeVerifier string
-	Mode         string // "login" or "bind"
-	BindUserID   string
-	ReturnTo     string
-	ExpiresAt    time.Time
+	State            string
+	Provider         string
+	Nonce            string
+	CodeVerifier     string
+	BindingTokenHash string
+	Mode             string // "login" or "bind"
+	BindUserID       string
+	ReturnTo         string
+	ExpiresAt        time.Time
 }
 
-// IssuedState is returned by StateStore.Issue with the public PKCE code_challenge.
+// IssuedState is returned by StateStore.Issue with the public PKCE code_challenge and HttpOnly browser binding token.
 type IssuedState struct {
 	Entry         StateEntry
 	CodeChallenge string
+	BindingToken  string
+	MaxAgeSeconds int
 }
 
 // StateStore manages bounded, one-time-use OAuth/OIDC authorization states.
@@ -62,7 +68,7 @@ func NewStateStore(ttl time.Duration) *StateStore {
 	}
 }
 
-// Issue creates a cryptographically random state, nonce, and PKCE S256 verifier/challenge pair.
+// Issue creates a cryptographically random state, browser binding token, nonce, and PKCE S256 verifier/challenge pair.
 func (s *StateStore) Issue(provider, mode, bindUserID, returnTo string) (*IssuedState, error) {
 	state, err := randomURLToken(32)
 	if err != nil {
@@ -76,17 +82,26 @@ func (s *StateStore) Issue(provider, mode, bindUserID, returnTo string) (*Issued
 	if err != nil {
 		return nil, err
 	}
+	bindingToken, err := randomURLToken(32)
+	if err != nil {
+		return nil, err
+	}
 
 	now := s.currentTime()
+	ttl := s.ttl
+	if ttl <= 0 {
+		ttl = defaultStateTTL
+	}
 	entry := StateEntry{
-		State:        state,
-		Provider:     strings.ToLower(strings.TrimSpace(provider)),
-		Nonce:        nonce,
-		CodeVerifier: verifier,
-		Mode:         normalizeMode(mode),
-		BindUserID:   strings.TrimSpace(bindUserID),
-		ReturnTo:     SanitizeReturnTo(returnTo),
-		ExpiresAt:    now.Add(s.ttl),
+		State:            state,
+		Provider:         strings.ToLower(strings.TrimSpace(provider)),
+		Nonce:            nonce,
+		CodeVerifier:     verifier,
+		BindingTokenHash: HashBindingToken(bindingToken),
+		Mode:             normalizeMode(mode),
+		BindUserID:       strings.TrimSpace(bindUserID),
+		ReturnTo:         SanitizeReturnTo(returnTo),
+		ExpiresAt:        now.Add(ttl),
 	}
 
 	s.mu.Lock()
@@ -110,14 +125,17 @@ func (s *StateStore) Issue(provider, mode, bindUserID, returnTo string) (*Issued
 	}
 	s.entries[state] = entry
 
+	maxAgeSeconds := max(int(ttl.Seconds()), 1)
 	return &IssuedState{
 		Entry:         entry,
 		CodeChallenge: ComputePKCEChallenge(verifier),
+		BindingToken:  bindingToken,
+		MaxAgeSeconds: maxAgeSeconds,
 	}, nil
 }
 
-// Consume atomically validates and deletes a one-time state entry, preventing CSRF and replay attacks.
-func (s *StateStore) Consume(state, expectedProvider string) (*StateEntry, error) {
+// Consume atomically validates and deletes a one-time state entry, verifying the browser-bound anti-CSRF token in constant time.
+func (s *StateStore) Consume(state, expectedProvider, bindingToken string) (*StateEntry, error) {
 	trimmedState := strings.TrimSpace(state)
 	if trimmedState == "" {
 		return nil, ErrStateInvalid
@@ -139,7 +157,21 @@ func (s *StateStore) Consume(state, expectedProvider string) (*StateEntry, error
 	if strings.ToLower(strings.TrimSpace(expectedProvider)) != entry.Provider {
 		return nil, ErrStateMismatch
 	}
+	trimmedBindingToken := strings.TrimSpace(bindingToken)
+	if trimmedBindingToken == "" || entry.BindingTokenHash == "" {
+		return nil, ErrStateBindingMismatch
+	}
+	actualHash := HashBindingToken(trimmedBindingToken)
+	if subtle.ConstantTimeCompare([]byte(actualHash), []byte(entry.BindingTokenHash)) != 1 {
+		return nil, ErrStateBindingMismatch
+	}
 	return &entry, nil
+}
+
+// HashBindingToken computes the lowercase SHA-256 hex digest for a browser-bound anti-CSRF token.
+func HashBindingToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 // ComputePKCEChallenge computes the RFC 7636 S256 code_challenge for a code_verifier.

@@ -99,3 +99,40 @@ func TestBuildSessionCookies(t *testing.T) {
 		t.Fatalf("unexpected clear cookie: %q", clearCookie)
 	}
 }
+
+func TestBuildOAuthStateCookies(t *testing.T) {
+	httpReq := httptest.NewRequest(http.MethodGet, "http://localhost:8080/api/auth/oauth/google/start", nil)
+	cookie := BuildOAuthStateCookie("bind_tok_123", 300, httpReq)
+	for _, want := range []string{
+		DefaultOAuthStateCookieName + "=bind_tok_123",
+		"Path=" + OAuthCallbackCookiePath,
+		"HttpOnly",
+		"SameSite=Lax",
+		"Max-Age=300",
+	} {
+		if !strings.Contains(cookie, want) {
+			t.Fatalf("expected %q in oauth state cookie %q", want, cookie)
+		}
+	}
+	if strings.Contains(cookie, "Secure") {
+		t.Fatalf("did not expect Secure on plain HTTP: %q", cookie)
+	}
+
+	httpsReq := httptest.NewRequest(http.MethodPost, "http://internal/api/auth/identities/google/bind/start", nil)
+	httpsReq.Header.Set("X-Forwarded-Proto", "https")
+	secureCookie := BuildOAuthStateCookie("bind_tok_https", 600, httpsReq)
+	if !strings.Contains(secureCookie, "Secure") || !strings.Contains(secureCookie, "Max-Age=600") {
+		t.Fatalf("expected Secure and Max-Age=600, got %q", secureCookie)
+	}
+
+	clearCookie := BuildClearOAuthStateCookie(httpsReq)
+	if !strings.Contains(clearCookie, DefaultOAuthStateCookieName+"=") || !strings.Contains(clearCookie, "Path="+OAuthCallbackCookiePath) || !strings.Contains(clearCookie, "Max-Age=0") || !strings.Contains(clearCookie, "Secure") {
+		t.Fatalf("unexpected clear oauth cookie: %q", clearCookie)
+	}
+
+	cbReq := httptest.NewRequest(http.MethodGet, "https://example.edu/api/auth/oauth/google/callback", nil)
+	cbReq.AddCookie(&http.Cookie{Name: DefaultOAuthStateCookieName, Value: "bind_tok_123"})
+	if got := ReadOAuthStateCookie(cbReq); got != "bind_tok_123" {
+		t.Fatalf("expected ReadOAuthStateCookie=bind_tok_123, got %q", got)
+	}
+}
