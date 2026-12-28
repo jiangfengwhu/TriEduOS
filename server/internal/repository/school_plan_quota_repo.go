@@ -22,6 +22,11 @@ type SchoolPlan struct {
 	DefaultDailyTokenLimit int64   `json:"defaultDailyTokenLimit"`
 	TrialEndsAt            *string `json:"trialEndsAt,omitempty"`
 	Status                 string  `json:"status"` // "active" | "trialing" | "expired" | "suspended"
+	BillingCycle           string  `json:"billingCycle,omitempty"` // "monthly" | "annual"
+	CurrentPeriodStart     *string `json:"currentPeriodStart,omitempty"`
+	CurrentPeriodEnd       *string `json:"currentPeriodEnd,omitempty"`
+	UnitPriceCents         int     `json:"unitPriceCents,omitempty"`
+	Currency               string  `json:"currency,omitempty"`
 	IsDefault              bool    `json:"isDefault,omitempty"`
 	UpdatedBy              *string `json:"updatedBy,omitempty"`
 	CreatedAt              string  `json:"createdAt,omitempty"`
@@ -36,6 +41,11 @@ type UpsertSchoolPlanInput struct {
 	DefaultDailyTokenLimit int64
 	TrialEndsAt            *time.Time
 	Status                 string
+	BillingCycle           string
+	CurrentPeriodStart     *time.Time
+	CurrentPeriodEnd       *time.Time
+	UnitPriceCents         int
+	Currency               string
 	UpdatedBy              string
 }
 
@@ -111,17 +121,19 @@ func (r *AIRepository) GetSchoolPlan(ctx context.Context, schoolID string) (*Sch
 	}
 
 	var p SchoolPlan
-	var trialEndsAt *time.Time
+	var trialEndsAt, periodStart, periodEnd *time.Time
 	var createdAt, updatedAt time.Time
 	err := r.pool.QueryRow(ctx,
 		`SELECT school_id, plan_code, plan_name, max_seats, default_daily_token_limit,
-		        trial_ends_at, status, updated_by, created_at, updated_at
+		        trial_ends_at, status, billing_cycle, current_period_start, current_period_end,
+		        unit_price_cents, currency, updated_by, created_at, updated_at
 		 FROM school_plans
 		 WHERE school_id = $1`,
 		sid,
 	).Scan(
 		&p.SchoolID, &p.PlanCode, &p.PlanName, &p.MaxSeats, &p.DefaultDailyTokenLimit,
-		&trialEndsAt, &p.Status, &p.UpdatedBy, &createdAt, &updatedAt,
+		&trialEndsAt, &p.Status, &p.BillingCycle, &periodStart, &periodEnd,
+		&p.UnitPriceCents, &p.Currency, &p.UpdatedBy, &createdAt, &updatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -132,6 +144,14 @@ func (r *AIRepository) GetSchoolPlan(ctx context.Context, schoolID string) (*Sch
 	if trialEndsAt != nil {
 		ts := trialEndsAt.UTC().Format(time.RFC3339)
 		p.TrialEndsAt = &ts
+	}
+	if periodStart != nil {
+		ts := periodStart.UTC().Format(time.RFC3339)
+		p.CurrentPeriodStart = &ts
+	}
+	if periodEnd != nil {
+		ts := periodEnd.UTC().Format(time.RFC3339)
+		p.CurrentPeriodEnd = &ts
 	}
 	p.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
@@ -151,14 +171,24 @@ func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlan
 		updatedBy = &ub
 	}
 
+	billingCycle := strings.TrimSpace(in.BillingCycle)
+	if billingCycle != "annual" {
+		billingCycle = "monthly"
+	}
+	currency := strings.TrimSpace(in.Currency)
+	if currency == "" {
+		currency = "CNY"
+	}
+
 	var p SchoolPlan
-	var trialEndsAt *time.Time
+	var trialEndsAt, periodStart, periodEnd *time.Time
 	var createdAt, updatedAt time.Time
 	err := r.pool.QueryRow(ctx,
 		`INSERT INTO school_plans (
 			school_id, plan_code, plan_name, max_seats, default_daily_token_limit,
-			trial_ends_at, status, updated_by, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+			trial_ends_at, status, billing_cycle, current_period_start, current_period_end,
+			unit_price_cents, currency, updated_by, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
 		ON CONFLICT (school_id) DO UPDATE SET
 			plan_code = EXCLUDED.plan_code,
 			plan_name = EXCLUDED.plan_name,
@@ -166,10 +196,16 @@ func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlan
 			default_daily_token_limit = EXCLUDED.default_daily_token_limit,
 			trial_ends_at = EXCLUDED.trial_ends_at,
 			status = EXCLUDED.status,
+			billing_cycle = EXCLUDED.billing_cycle,
+			current_period_start = COALESCE(EXCLUDED.current_period_start, school_plans.current_period_start),
+			current_period_end = COALESCE(EXCLUDED.current_period_end, school_plans.current_period_end),
+			unit_price_cents = EXCLUDED.unit_price_cents,
+			currency = EXCLUDED.currency,
 			updated_by = EXCLUDED.updated_by,
 			updated_at = NOW()
 		RETURNING school_id, plan_code, plan_name, max_seats, default_daily_token_limit,
-		          trial_ends_at, status, updated_by, created_at, updated_at`,
+		          trial_ends_at, status, billing_cycle, current_period_start, current_period_end,
+		          unit_price_cents, currency, updated_by, created_at, updated_at`,
 		sid,
 		strings.TrimSpace(in.PlanCode),
 		strings.TrimSpace(in.PlanName),
@@ -177,10 +213,16 @@ func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlan
 		in.DefaultDailyTokenLimit,
 		in.TrialEndsAt,
 		strings.TrimSpace(in.Status),
+		billingCycle,
+		in.CurrentPeriodStart,
+		in.CurrentPeriodEnd,
+		in.UnitPriceCents,
+		currency,
 		updatedBy,
 	).Scan(
 		&p.SchoolID, &p.PlanCode, &p.PlanName, &p.MaxSeats, &p.DefaultDailyTokenLimit,
-		&trialEndsAt, &p.Status, &p.UpdatedBy, &createdAt, &updatedAt,
+		&trialEndsAt, &p.Status, &p.BillingCycle, &periodStart, &periodEnd,
+		&p.UnitPriceCents, &p.Currency, &p.UpdatedBy, &createdAt, &updatedAt,
 	)
 	if err != nil {
 		return nil, apierror.Internal("保存学校套餐配置失败")
@@ -188,6 +230,14 @@ func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlan
 	if trialEndsAt != nil {
 		ts := trialEndsAt.UTC().Format(time.RFC3339)
 		p.TrialEndsAt = &ts
+	}
+	if periodStart != nil {
+		ts := periodStart.UTC().Format(time.RFC3339)
+		p.CurrentPeriodStart = &ts
+	}
+	if periodEnd != nil {
+		ts := periodEnd.UTC().Format(time.RFC3339)
+		p.CurrentPeriodEnd = &ts
 	}
 	p.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)

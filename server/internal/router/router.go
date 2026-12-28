@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -179,6 +180,9 @@ func New(deps Dependencies) *gin.Engine {
 
 	// Phase 3A repository
 	aiRepo := repository.NewAIRepository(deps.DB)
+	billingRepo := repository.NewBillingRepository(deps.DB)
+	seatGuardSvc := service.NewSchoolSeatGuardService(aiRepo)
+	billingSvc := service.NewBillingService(billingRepo, service.NewMockSignedPaymentGateway(deps.Config.JWTSecret))
 
 	// Wave 1 teacher workflows repository
 	twRepo := repository.NewTeacherWorkflowRepository(deps.DB)
@@ -196,6 +200,7 @@ func New(deps Dependencies) *gin.Engine {
 	authSvc.SetClaimCodeCipher(claimCodeCipher)
 	classSvc := service.NewClassService(classRepo)
 	classSvc.SetAuditService(auditSvc)
+	classSvc.SetSeatGuardService(seatGuardSvc)
 	classSvc.SetClaimCodeCipher(claimCodeCipher)
 	attSvc := service.NewAttendanceService(attRepo, classRepo, authRepo)
 	attSvc.SetTimetableRepository(ttRepo)
@@ -267,6 +272,7 @@ func New(deps Dependencies) *gin.Engine {
 	aiMeteringSvc := service.NewAIMeteringService(aiMeteringStore)
 	aiMeteringSvc.SetAuditService(auditSvc)
 	aiMeteringSvc.SetErrorRecorder(obsSvc)
+	billingSvc.SetAuditService(auditSvc)
 	if !aiRegistry.HasUsageHook() {
 		aiRegistry.SetUsageHook(aiMeteringSvc.UsageHook())
 	}
@@ -292,6 +298,10 @@ func New(deps Dependencies) *gin.Engine {
 			}
 			return cfg != nil && strings.TrimSpace(cfg.APIKey) != "", nil
 		},
+		FamilyBonusChecker: func(ctx context.Context, schoolID, userID, role string, now time.Time) (int64, error) {
+			rem, _, err := billingSvc.GetUserActiveFamilyPackSummary(ctx, schoolID, userID, role, now)
+			return rem, err
+		},
 		ExamLockChecker: func(ctx context.Context, user *auth.AuthUser) error {
 			return service.CheckStudentActiveTimedQuizLock(ctx, deps.DB, user)
 		},
@@ -308,6 +318,7 @@ func New(deps Dependencies) *gin.Engine {
 		aiGovernor.InvalidateDailyPlatformTokens,
 	)
 	aiMeteringSvc.SetTPMUsageCallback(aiGovernor.RecordTPMUsage)
+	billingSvc.SetQuotaChangedCallback(aiGovernor.InvalidateQuotaPolicy)
 
 	mailer := deps.Mailer
 	if mailer == nil {
@@ -337,6 +348,7 @@ func New(deps Dependencies) *gin.Engine {
 	)
 	staffSvc.SetProductionMode(isProd)
 	staffSvc.SetAuditService(auditSvc)
+	staffSvc.SetSeatGuardService(seatGuardSvc)
 	staffSvc.SetErrorRecorder(obsSvc)
 	if deps.OnStaffReady != nil {
 		deps.OnStaffReady(staffSvc)
@@ -377,8 +389,10 @@ func New(deps Dependencies) *gin.Engine {
 	aiHandler.SetCustomInstructionsService(aiCustomInstrSvc)
 	aiHandler.SetMeteringStore(aiMeteringStore)
 	aiHandler.SetMeteringService(aiMeteringSvc)
+	aiHandler.SetBillingService(billingSvc)
 	aiHandler.SetErrorRecorder(obsSvc)
 	aiAdminHandler := handler.NewAIAdminHandler(aiMeteringSvc, deps.Authenticator, isProd)
+	aiAdminHandler.SetBillingService(billingSvc)
 
 	// Phase 3B Agent runtime & handler
 	agentRuntime := deps.AgentRuntime

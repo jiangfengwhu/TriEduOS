@@ -15,13 +15,20 @@ import (
 // AIAdminHandler exposes school-isolated AI cost analytics and quota policy management APIs for administrators.
 type AIAdminHandler struct {
 	baseHandler
-	svc *service.AIMeteringService
+	svc        *service.AIMeteringService
+	billingSvc *service.BillingService
 }
 
 func NewAIAdminHandler(svc *service.AIMeteringService, authenticator *auth.Authenticator, isProd bool) *AIAdminHandler {
 	return &AIAdminHandler{
 		baseHandler: newBaseHandler(authenticator, isProd),
 		svc:         svc,
+	}
+}
+
+func (h *AIAdminHandler) SetBillingService(billingSvc *service.BillingService) {
+	if h != nil {
+		h.billingSvc = billingSvc
 	}
 }
 
@@ -37,7 +44,22 @@ func (h *AIAdminHandler) RegisterRoutes(api *gin.RouterGroup) {
 		g.PUT("/plan", h.upsertSchoolPlan)
 		g.GET("/quota-requests", h.listQuotaExpansionRequests)
 		g.PATCH("/quota-requests/:id", h.reviewQuotaExpansionRequest)
+
+		// 校园透明定价、双轨结账、发票抬头与凭证中心
+		g.GET("/billing/catalog", h.getBillingCatalog)
+		g.GET("/billing/orders", h.listBillingOrders)
+		g.POST("/billing/checkout", h.createOnlineCheckout)
+		g.POST("/billing/orders/:id/pay", h.completeOnlineOrder)
+		g.POST("/billing/po", h.createCorporatePO)
+		g.POST("/billing/orders/:id/proof", h.submitCorporateProof)
+		g.POST("/billing/orders/:id/confirm", h.confirmCorporateOrder)
+		g.GET("/billing/orders/:id/voucher", h.getOrderVoucher)
+		g.GET("/billing/invoice-profile", h.getInvoiceProfile)
+		g.PUT("/billing/invoice-profile", h.upsertInvoiceProfile)
 	}
+
+	// 可插拔支付通道签名回调（HMAC 签名校验）
+	api.POST("/billing/webhook/:provider", h.handlePaymentWebhook)
 }
 
 func parseOptionalTimeOrDate(raw string, endOfDay bool) (*time.Time, error) {
@@ -156,5 +178,144 @@ func (h *AIAdminHandler) reviewQuotaExpansionRequest(c *gin.Context) {
 		return
 	}
 	res, err := h.svc.ReviewQuotaExpansionRequest(c.Request.Context(), admin, requestID, in)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIAdminHandler) requireBillingSvc(c *gin.Context) bool {
+	if h == nil || h.billingSvc == nil {
+		h.writeError(c, apierror.ServiceUnavailable("BILLING_UNAVAILABLE", "校园账单服务暂未启用"))
+		return false
+	}
+	return true
+}
+
+func (h *AIAdminHandler) getBillingCatalog(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{
+		"tiers":    service.DefaultSchoolPricingCatalog(),
+		"currency": "CNY",
+	})
+}
+
+func (h *AIAdminHandler) listBillingOrders(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	reqSchool := firstNonEmptyQuery(c, "schoolId", "school_id")
+	orders, err := h.billingSvc.ListSchoolBillingOrders(c.Request.Context(), admin, reqSchool)
+	h.writeJSON(c, http.StatusOK, gin.H{"orders": orders}, err)
+}
+
+func (h *AIAdminHandler) createOnlineCheckout(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	var in service.CreateSchoolCheckoutInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.billingSvc.CreateOnlineCheckoutOrder(c.Request.Context(), admin, in)
+	h.writeJSON(c, http.StatusCreated, res, err)
+}
+
+func (h *AIAdminHandler) completeOnlineOrder(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	var in service.ConfirmBillingOrderInput
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	res, err := h.billingSvc.CompleteOnlineOrder(c.Request.Context(), admin, strings.TrimSpace(c.Param("id")), in)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIAdminHandler) createCorporatePO(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	var in service.CreateCorporatePOInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.billingSvc.CreateCorporatePOOrder(c.Request.Context(), admin, in)
+	h.writeJSON(c, http.StatusCreated, res, err)
+}
+
+func (h *AIAdminHandler) submitCorporateProof(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	var in service.SubmitCorporateProofInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	order, err := h.billingSvc.SubmitCorporatePaymentProof(c.Request.Context(), admin, strings.TrimSpace(c.Param("id")), in)
+	h.writeJSON(c, http.StatusOK, gin.H{"order": order}, err)
+}
+
+func (h *AIAdminHandler) confirmCorporateOrder(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	var in service.ConfirmBillingOrderInput
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	res, err := h.billingSvc.ConfirmCorporateOrder(c.Request.Context(), admin, strings.TrimSpace(c.Param("id")), in)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIAdminHandler) getOrderVoucher(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	reqSchool := firstNonEmptyQuery(c, "schoolId", "school_id")
+	voucher, order, profile, err := h.billingSvc.GetOrderVoucher(c.Request.Context(), admin, reqSchool, strings.TrimSpace(c.Param("id")))
+	h.writeJSON(c, http.StatusOK, gin.H{
+		"voucher":        voucher,
+		"order":          order,
+		"invoiceProfile": profile,
+	}, err)
+}
+
+func (h *AIAdminHandler) getInvoiceProfile(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	reqSchool := firstNonEmptyQuery(c, "schoolId", "school_id")
+	profile, err := h.billingSvc.GetInvoiceProfile(c.Request.Context(), admin, reqSchool)
+	h.writeJSON(c, http.StatusOK, gin.H{"invoiceProfile": profile}, err)
+}
+
+func (h *AIAdminHandler) upsertInvoiceProfile(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	var in service.UpsertInvoiceProfileRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	profile, err := h.billingSvc.UpsertInvoiceProfile(c.Request.Context(), admin, in)
+	h.writeJSON(c, http.StatusOK, gin.H{"invoiceProfile": profile}, err)
+}
+
+func (h *AIAdminHandler) handlePaymentWebhook(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	var in service.PaymentWebhookInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.billingSvc.HandlePaymentWebhook(c.Request.Context(), strings.TrimSpace(c.Param("provider")), in)
 	h.writeJSON(c, http.StatusOK, res, err)
 }

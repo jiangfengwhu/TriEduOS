@@ -849,7 +849,23 @@ func (s *AIMeteringService) GetSchoolPlanOverview(
 	}, nil
 }
 
-// UpsertSchoolPlan 允许学校管理员更新本校轻量套餐档位与容量参数，并写入审计日志。
+func planTierRank(planCode string) int {
+	switch strings.TrimSpace(planCode) {
+	case "free":
+		return 0
+	case "trial":
+		return 1
+	case "campus_standard":
+		return 2
+	case "campus_pro":
+		return 3
+	default:
+		return 0
+	}
+}
+
+// UpsertSchoolPlan 仅允许学校管理员在已购套餐档位与席位上限内调整校内默认日配额，或主动降级至免费版；
+// 禁止绕过结账流程直接提档、突破已购席位上限或私自激活已过期/暂停套餐。
 func (s *AIMeteringService) UpsertSchoolPlan(
 	ctx context.Context,
 	admin *auth.AuthUser,
@@ -863,28 +879,91 @@ func (s *AIMeteringService) UpsertSchoolPlan(
 		return nil, apierror.Internal("学校套餐存储未就绪")
 	}
 
+	currentPlan := DefaultSchoolPlan(schoolID)
+	beforePlan, err := s.planStore.GetSchoolPlan(ctx, schoolID)
+	if err != nil {
+		return nil, err
+	}
+	if beforePlan != nil {
+		currentPlan = *beforePlan
+	}
+
 	planCode := strings.TrimSpace(req.PlanCode)
+	if planCode == "" {
+		planCode = currentPlan.PlanCode
+	}
 	switch planCode {
 	case "free", "trial", "campus_standard", "campus_pro":
 	default:
 		return nil, apierror.BadRequest("INVALID_PLAN_CODE", "套餐代码仅支持 free、trial、campus_standard、campus_pro")
 	}
 
+	// 严禁绕过结账提档或切换至付费档位
+	if planTierRank(planCode) > planTierRank(currentPlan.PlanCode) {
+		return nil, apierror.WithDetails(
+			403,
+			"PLAN_UPGRADE_REQUIRES_CHECKOUT",
+			"升级至付费套餐或更高档位必须通过「套餐与账单中心」完成自助结账或对公采购流程，不能直接修改套餐档位。",
+			map[string]any{
+				"currentPlanCode":   currentPlan.PlanCode,
+				"requestedPlanCode": planCode,
+				"checkoutRequired":  true,
+			},
+		)
+	}
+
+	// 严禁在已过期或已暂停状态下通过直改接口恢复为生效中（仅允许主动降级至免费版）
+	reqStatus := strings.TrimSpace(req.Status)
+	if (currentPlan.Status == "expired" || currentPlan.Status == "suspended") && planCode != "free" {
+		return nil, apierror.WithDetails(
+			403,
+			"PLAN_UPGRADE_REQUIRES_CHECKOUT",
+			"当前学校套餐已过期或已暂停，请通过「套餐与账单中心」续费结账恢复服务，或选择降级至校园免费版。",
+			map[string]any{
+				"currentStatus":    currentPlan.Status,
+				"checkoutRequired": true,
+			},
+		)
+	}
+
 	defName, defSeats, defLimit, defStatus := defaultPlanSpec(planCode)
 	planName := strings.TrimSpace(req.PlanName)
 	if planName == "" {
-		planName = defName
+		if planCode == currentPlan.PlanCode && strings.TrimSpace(currentPlan.PlanName) != "" {
+			planName = currentPlan.PlanName
+		} else {
+			planName = defName
+		}
 	}
 	if len([]rune(planName)) > 64 {
 		return nil, apierror.BadRequest("INVALID_PLAN", "套餐名称长度不能超过 64 个字符")
 	}
+
+	// 已购席位上限护栏：不能突破当前已购 maxSeats（降级到 free 时上限为 free 默认 60）
+	allowedMaxSeats := currentPlan.MaxSeats
+	if planCode == "free" {
+		allowedMaxSeats = defSeats
+	}
 	maxSeats := req.MaxSeats
 	if maxSeats == 0 {
-		maxSeats = defSeats
+		maxSeats = allowedMaxSeats
 	}
 	if maxSeats < 1 || maxSeats > 100000 {
 		return nil, apierror.BadRequest("INVALID_PLAN", "最大席位数必须在 1 到 100000 之间")
 	}
+	if maxSeats > allowedMaxSeats {
+		return nil, apierror.WithDetails(
+			403,
+			"PLAN_UPGRADE_REQUIRES_CHECKOUT",
+			fmt.Sprintf("已购席位上限为 %d，超出部分请前往「套餐与账单中心」增购席位。", allowedMaxSeats),
+			map[string]any{
+				"currentMaxSeats":   allowedMaxSeats,
+				"requestedMaxSeats": maxSeats,
+				"checkoutRequired":  true,
+			},
+		)
+	}
+
 	dailyLimit := req.DefaultDailyTokenLimit
 	if dailyLimit < 0 {
 		return nil, apierror.BadRequest("INVALID_PLAN", "默认每日 Token 额度不能为负数")
@@ -892,33 +971,41 @@ func (s *AIMeteringService) UpsertSchoolPlan(
 	if dailyLimit == 0 && req.MaxSeats == 0 {
 		dailyLimit = defLimit
 	}
-	status := strings.TrimSpace(req.Status)
+
+	// 不允许管理员通过直改接口伪造状态或延长试用期
+	status := currentPlan.Status
+	if planCode == "free" {
+		status = "active"
+	} else if reqStatus != "" && reqStatus != currentPlan.Status {
+		if reqStatus == "active" && currentPlan.Status != "active" {
+			return nil, apierror.WithDetails(
+				403,
+				"PLAN_UPGRADE_REQUIRES_CHECKOUT",
+				"不能直接将套餐状态修改为生效中，请通过账单结账或对公采购确认激活。",
+				map[string]any{
+					"currentStatus":    currentPlan.Status,
+					"requestedStatus":  reqStatus,
+					"checkoutRequired": true,
+				},
+			)
+		}
+		switch reqStatus {
+		case "active", "trialing", "expired", "suspended":
+			status = reqStatus
+		default:
+			return nil, apierror.BadRequest("INVALID_PLAN_STATUS", "套餐状态仅支持 active、trialing、expired、suspended")
+		}
+	}
 	if status == "" {
 		status = defStatus
 	}
-	switch status {
-	case "active", "trialing", "expired", "suspended":
-	default:
-		return nil, apierror.BadRequest("INVALID_PLAN_STATUS", "套餐状态仅支持 active、trialing、expired、suspended")
-	}
 
 	var trialEndsAt *time.Time
-	if req.TrialEndsAt != nil && strings.TrimSpace(*req.TrialEndsAt) != "" {
-		raw := strings.TrimSpace(*req.TrialEndsAt)
-		if t, parseErr := time.Parse(time.RFC3339, raw); parseErr == nil {
+	if currentPlan.TrialEndsAt != nil && strings.TrimSpace(*currentPlan.TrialEndsAt) != "" && planCode == "trial" {
+		if t, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(*currentPlan.TrialEndsAt)); parseErr == nil {
 			u := t.UTC()
 			trialEndsAt = &u
-		} else if t, parseErr := time.Parse("2006-01-02", raw); parseErr == nil {
-			u := t.UTC()
-			trialEndsAt = &u
-		} else {
-			return nil, apierror.BadRequest("INVALID_TIME_RANGE", "试用截止时间格式无效，请使用 RFC3339 或 YYYY-MM-DD")
 		}
-	}
-
-	var beforePlan *repository.SchoolPlan
-	if s.auditSvc != nil {
-		beforePlan, _ = s.planStore.GetSchoolPlan(ctx, schoolID)
 	}
 
 	updated, err := s.planStore.UpsertSchoolPlan(ctx, repository.UpsertSchoolPlanInput{
@@ -929,6 +1016,9 @@ func (s *AIMeteringService) UpsertSchoolPlan(
 		DefaultDailyTokenLimit: dailyLimit,
 		TrialEndsAt:            trialEndsAt,
 		Status:                 status,
+		BillingCycle:           currentPlan.BillingCycle,
+		UnitPriceCents:         currentPlan.UnitPriceCents,
+		Currency:               currentPlan.Currency,
 		UpdatedBy:              admin.ID,
 	})
 	if err != nil {

@@ -31,12 +31,19 @@ type ClassService struct {
 	classRepo           *repository.ClassRepository
 	studentPasswordRepo classStudentPasswordStore
 	auditSvc            *AuditService
+	seatGuard           *SchoolSeatGuardService
 	claimCipher         *auth.ClaimCodeCipher
 	now                 func() time.Time
 }
 
 func (s *ClassService) SetAuditService(auditSvc *AuditService) {
 	s.auditSvc = auditSvc
+}
+
+func (s *ClassService) SetSeatGuardService(guard *SchoolSeatGuardService) {
+	if s != nil {
+		s.seatGuard = guard
+	}
 }
 
 func (s *ClassService) SetClaimCodeCipher(cipher *auth.ClaimCodeCipher) {
@@ -395,11 +402,30 @@ func (s *ClassService) JoinClassByCode(ctx context.Context, student *auth.AuthUs
 		return nil, apierror.BadRequest("INVITE_LIMIT_REACHED", "Invite code usage limit reached")
 	}
 
-	alreadyEnrolled, err := s.classRepo.EnrollStudentByInvite(ctx, auth.NewID("enr", 10), invite.ClassID, student.ID, invite.ID, code)
-	if err != nil {
-		if errors.Is(err, repository.ErrCrossSchoolEnrollment) {
-			return nil, apierror.NotFound("INVALID_INVITE_CODE", "Invite code is invalid or expired")
+	var alreadyEnrolled bool
+	enrollFn := func() error {
+		var eErr error
+		alreadyEnrolled, eErr = s.classRepo.EnrollStudentByInvite(ctx, auth.NewID("enr", 10), invite.ClassID, student.ID, invite.ID, code)
+		if eErr != nil {
+			if errors.Is(eErr, repository.ErrCrossSchoolEnrollment) {
+				return apierror.NotFound("INVALID_INVITE_CODE", "Invite code is invalid or expired")
+			}
+			return eErr
 		}
+		return nil
+	}
+	if s.seatGuard != nil {
+		enrolledSet, _ := s.classRepo.ListEnrolledStudentIDs(ctx, invite.ClassID)
+		if _, exists := enrolledSet[student.ID]; exists {
+			if err := enrollFn(); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := s.seatGuard.WithSchoolSeatLock(ctx, student.SchoolID, 1, enrollFn); err != nil {
+				return nil, err
+			}
+		}
+	} else if err := enrollFn(); err != nil {
 		return nil, err
 	}
 
@@ -785,16 +811,24 @@ func (s *ClassService) BatchImportClassStudentRows(ctx context.Context, user *au
 		unclaimedCreated = append(unclaimedCreated, summary)
 	}
 
-	if err := s.classRepo.BatchEnrollStudents(ctx, classID, toInsertIDs); err != nil {
-		return nil, err
+	var preInvited []repository.ClassStudentPreInvite
+	commitImportFn := func() error {
+		if err := s.classRepo.BatchEnrollStudents(ctx, classID, toInsertIDs); err != nil {
+			return err
+		}
+		if err := s.classRepo.CreateUnclaimedStudentsAndEnroll(ctx, user.SchoolID, classID, unclaimedToCreate); err != nil {
+			return err
+		}
+		var pErr error
+		preInvited, pErr = s.classRepo.UpsertClassPreInvites(ctx, user.SchoolID, classID, user.ID, preInviteInputs)
+		return pErr
 	}
-
-	if err := s.classRepo.CreateUnclaimedStudentsAndEnroll(ctx, user.SchoolID, classID, unclaimedToCreate); err != nil {
-		return nil, err
-	}
-
-	preInvited, err := s.classRepo.UpsertClassPreInvites(ctx, user.SchoolID, classID, user.ID, preInviteInputs)
-	if err != nil {
+	if s.seatGuard != nil && (len(unclaimedToCreate) > 0 || len(preInviteInputs) > 0 || len(toInsertIDs) > 0) {
+		requestedSeats := len(unclaimedToCreate) + len(preInviteInputs)
+		if err := s.seatGuard.WithSchoolSeatLock(ctx, user.SchoolID, requestedSeats, commitImportFn); err != nil {
+			return nil, err
+		}
+	} else if err := commitImportFn(); err != nil {
 		return nil, err
 	}
 
