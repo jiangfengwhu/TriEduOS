@@ -57,7 +57,11 @@ import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster, toast } from "@/components/ui/sonner";
 import type { ShellCommandGroup, ShellNavItem } from "@/features/shell/types";
-import { parseWorkspaceUrl } from "@/lib/url-routing";
+import {
+  normalizeTabAliasForRole,
+  WORKSPACE_TAB_IDS_BY_ROLE,
+} from "@/lib/notification-router";
+import { normalizeTabForRole, parseWorkspaceUrl } from "@/lib/url-routing";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
   type AgentWorkspaceActionEventDetail,
@@ -106,6 +110,10 @@ function toWorkspaceRole(role: AuthUser["role"]): WorkspaceRole {
   return "teacher";
 }
 
+type RoleNavItem<R extends WorkspaceRole> = ShellNavItem & {
+  id: (typeof WORKSPACE_TAB_IDS_BY_ROLE)[R][number];
+};
+
 export function buildNavItems(
   role: WorkspaceRole,
   unreadMessages: number,
@@ -134,7 +142,7 @@ export function buildNavItems(
       },
     ];
   }
-  const teacherItems: ShellNavItem[] = [
+  const teacherItems: RoleNavItem<"teacher">[] = [
     { id: "overview", label: "教学书桌", icon: <LayoutGrid className="size-4" /> },
     { id: "classes", label: "班级花名册", icon: <Users className="size-4" /> },
     { id: "lesson-prep", label: "活页备课", icon: <NotebookPen className="size-4" /> },
@@ -170,7 +178,7 @@ export interface LegacyTeacherTabResolution {
 }
 
 /**
- * 兼容旧书签与深链接（toolkit / system / grading）：
+ * 兼容旧书签与深链接（toolkit / system / grading 等）：
  * - toolkit 平滑回退至当前页或教学书桌，并自动打开全局课堂工具抽屉；
  * - 非管理员访问 system 时平滑回退至教学书桌并提示个人 AI 与模块内回收站入口；
  * - 管理员访问 system 正常放行至独立管理员运维台。
@@ -182,8 +190,8 @@ export function resolveTeacherTabWithFallback(
 ): LegacyTeacherTabResolution {
   const trimmed = rawTab.trim();
   if (!trimmed) return { tab: "overview" };
-  if (trimmed === "grading") return { tab: "assignments" };
-  if (trimmed === "toolkit") {
+  const lower = trimmed.toLowerCase();
+  if (lower === "toolkit") {
     const safeFallback =
       fallbackTab && fallbackTab !== "toolkit" && fallbackTab !== "system"
         ? fallbackTab
@@ -194,13 +202,14 @@ export function resolveTeacherTabWithFallback(
       notice: "课堂工具箱已升级为顶部常驻抽屉，已为您自动打开。",
     };
   }
-  if (trimmed === "system" && userRole !== "admin") {
+  const canonical = normalizeTabAliasForRole("teacher", lower);
+  if (canonical === "system" && userRole !== "admin") {
     return {
       tab: "overview",
       notice: "个人 AI 设置请点击顶栏「个人 AI」，回收站已收纳至教案、作业与家校书信模块内。",
     };
   }
-  return { tab: trimmed };
+  return { tab: normalizeTabForRole("teacher", canonical, { userRole }) };
 }
 
 function AppContent() {
@@ -548,7 +557,7 @@ function AppContent() {
     [activeTab, role, user?.role],
   );
 
-  // Sync legacy URL bookmarks / deep links (e.g. /teacher/toolkit or ?tab=system) on initial login
+  // Sync URL bookmarks / deep links across all three roles on initial login
   const initialDeepLinkHandledRef = useRef(false);
   useEffect(() => {
     if (!user || initialDeepLinkHandledRef.current || typeof window === "undefined") return;
@@ -569,7 +578,14 @@ function AppContent() {
       if (resolved.notice) {
         toast.info(resolved.notice);
       }
+      return;
     }
+    setActiveTab(
+      normalizeTabForRole(userWorkspaceRole, parsed.tab, {
+        userId: user.id,
+        userRole: user.role,
+      }),
+    );
   }, [user]);
 
   const navItems = useMemo(

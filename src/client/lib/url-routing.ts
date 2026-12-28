@@ -1,5 +1,9 @@
 import type { WorkspaceRole } from "../../shared/types";
-import { VALID_TABS_BY_ROLE } from "./notification-router";
+import {
+  isTabReachableForRole,
+  normalizeTabAliasForRole,
+  type TabReachabilityOptions,
+} from "./notification-router";
 
 const VALID_ROLES = new Set<WorkspaceRole>(["teacher", "student", "parent"]);
 
@@ -36,15 +40,16 @@ export interface WorkspaceUrlState {
 }
 
 /**
- * 校验并规范化角色对应的页签，避免无效或跨角色页签落入空白工作台。
+ * 校验并规范化角色对应的页签（含历史旧链别名兼容），避免无效或跨角色页签落入空白工作台。
  */
 export function normalizeTabForRole(
   role: WorkspaceRole,
   tab: string | null | undefined,
+  options?: TabReachabilityOptions,
 ): string {
-  const normalized = (tab ?? "").trim();
-  if (!normalized) return "overview";
-  return VALID_TABS_BY_ROLE[role].has(normalized) ? normalized : "overview";
+  const canonical = normalizeTabAliasForRole(role, tab);
+  if (!canonical) return "overview";
+  return isTabReachableForRole(role, canonical, options) ? canonical : "overview";
 }
 
 function parseRoleSegment(segment: string | undefined): WorkspaceRole | undefined {

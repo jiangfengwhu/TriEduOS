@@ -1,51 +1,110 @@
-import type { NotificationItem } from "../../shared/types";
+import type { AuthUser, NotificationItem } from "../../shared/types";
 import { getFeatureFlags, type FeatureFlags } from "./featureFlags";
 
 export type NotificationWorkspaceRole = "teacher" | "student" | "parent";
 
 export type TabReachabilityFeatureFlags = Pick<FeatureFlags, "enableParentTextbooksNav">;
 
-export const VALID_TABS_BY_ROLE: Record<NotificationWorkspaceRole, ReadonlySet<string>> = {
-  teacher: new Set([
+export interface TabReachabilityOptions {
+  featureFlags?: TabReachabilityFeatureFlags | null;
+  userId?: string | null;
+  userRole?: AuthUser["role"] | null;
+}
+
+/**
+ * 三端工作台现行权威页签注册表（单一真相源）。
+ * 由 App.tsx、notification-router.ts 与 url-routing.ts 共同引用，防止三端路由漂移。
+ */
+export const WORKSPACE_TAB_IDS_BY_ROLE = {
+  teacher: [
     "overview",
-    "textbooks",
-    "lesson-prep",
     "classes",
-    "grading",
-    "admin",
+    "lesson-prep",
+    "assignments",
+    "gradebook",
+    "timetable",
     "messages",
-    "recycle-bin",
-  ]),
-  student: new Set([
+    "system",
+  ] as const,
+  student: [
     "overview",
-    "textbooks",
-    "homework",
+    "assignments",
     "mistakes",
-    "ai-tutor",
-    "progress",
-  ]),
-  parent: new Set([
-    "overview",
+    "tutor",
     "textbooks",
-    "weekly-reports",
-    "attendance",
-    "communication",
-  ]),
+    "schedule",
+  ] as const,
+  parent: [
+    "overview",
+    "weekly-report",
+    "timetable",
+    "messages",
+    "textbooks",
+  ] as const,
+} as const;
+
+export const VALID_TABS_BY_ROLE: Record<NotificationWorkspaceRole, ReadonlySet<string>> = {
+  teacher: new Set<string>(WORKSPACE_TAB_IDS_BY_ROLE.teacher),
+  student: new Set<string>(WORKSPACE_TAB_IDS_BY_ROLE.student),
+  parent: new Set<string>(WORKSPACE_TAB_IDS_BY_ROLE.parent),
+};
+
+const LEGACY_TAB_ALIASES_BY_ROLE: Record<NotificationWorkspaceRole, Readonly<Record<string, string>>> = {
+  teacher: {
+    grading: "assignments",
+    homework: "assignments",
+    attendance: "timetable",
+    "classes:attendance": "timetable",
+    "classes:timetable": "timetable",
+    communication: "messages",
+    notices: "messages",
+    admin: "messages",
+    textbooks: "lesson-prep",
+  },
+  student: {
+    homework: "assignments",
+    "ai-tutor": "tutor",
+    timetable: "schedule",
+    attendance: "schedule",
+    notices: "schedule",
+    "knowledge-graph": "mistakes",
+    progress: "mistakes",
+  },
+  parent: {
+    "weekly-reports": "weekly-report",
+    reports: "weekly-report",
+    attendance: "timetable",
+    schedule: "timetable",
+    notices: "timetable",
+    communication: "messages",
+  },
 };
 
 /**
- * 统一角色标签可达性守卫：联动当前生效的功能开关，避免禁用模块路由（如家长端 textbooks）落入空白页。
+ * 在白名单校验前统一将历史旧链或别名规范化为三端现行目标页签 ID。
+ */
+export function normalizeTabAliasForRole(
+  role: NotificationWorkspaceRole,
+  rawTab: string | null | undefined,
+): string {
+  const normalized = (rawTab ?? "").trim().toLowerCase();
+  if (!normalized) return "";
+  return LEGACY_TAB_ALIASES_BY_ROLE[role][normalized] ?? normalized;
+}
+
+/**
+ * 统一角色标签可达性守卫：联动当前生效的功能开关与管理员权限，避免禁用或越权模块落入空白页。
  */
 export function isTabReachableForRole(
   role: NotificationWorkspaceRole,
   tab: string,
-  options?: {
-    featureFlags?: TabReachabilityFeatureFlags | null;
-    userId?: string | null;
-  },
+  options?: TabReachabilityOptions,
 ): boolean {
-  const normalized = tab.trim();
+  const normalized = tab.trim().toLowerCase();
   if (!normalized || !VALID_TABS_BY_ROLE[role].has(normalized)) {
+    return false;
+  }
+  if (role === "teacher" && normalized === "system" && options?.userRole && options.userRole !== "admin") {
     return false;
   }
   if (role === "parent" && normalized === "textbooks") {
@@ -58,11 +117,16 @@ export function isTabReachableForRole(
 
 export function getReachableTabsForRole(
   role: NotificationWorkspaceRole,
-  options?: {
-    featureFlags?: TabReachabilityFeatureFlags | null;
-    userId?: string | null;
-  },
+  options?: TabReachabilityOptions,
 ): ReadonlySet<string> {
+  if (role === "teacher") {
+    if (options?.userRole && options.userRole !== "admin") {
+      const filtered = new Set(VALID_TABS_BY_ROLE.teacher);
+      filtered.delete("system");
+      return filtered;
+    }
+    return VALID_TABS_BY_ROLE.teacher;
+  }
   if (role !== "parent") {
     return VALID_TABS_BY_ROLE[role];
   }
@@ -91,49 +155,23 @@ export function resolveNotificationNavigation(
   targetView: string | null | undefined,
   childStudentId?: string | null,
   item?: Pick<NotificationItem, "targetEntityId" | "childStudentId" | "category">,
-  options?: {
-    featureFlags?: TabReachabilityFeatureFlags | null;
-    userId?: string | null;
-  },
+  options?: TabReachabilityOptions,
 ): NotificationNavigationTarget {
-  const normalized = (targetView ?? "").trim();
+  const raw = (targetView ?? "").trim().toLowerCase();
   const entityId = item?.targetEntityId ?? null;
   const resolvedChildId = childStudentId ?? item?.childStudentId ?? null;
   const category = item?.category ?? null;
 
   if (role === "teacher") {
-    if (
-      normalized === "attendance" ||
-      normalized === "classes:attendance" ||
-      (normalized === "classes" && category === "attendance")
-    ) {
-      return {
-        tab: "classes",
-        classesSubtab: "attendance",
-        targetEntityId: entityId,
-        childStudentId: null,
-        category,
-      };
-    }
-    if (normalized === "classes:timetable" || normalized === "timetable") {
-      return {
-        tab: "classes",
-        classesSubtab: "timetable",
-        targetEntityId: entityId,
-        childStudentId: null,
-        category,
-      };
-    }
-    if (normalized === "communication" || normalized === "notices") {
-      return {
-        tab: "messages",
-        targetEntityId: entityId,
-        childStudentId: null,
-        category,
-      };
-    }
+    const canonical =
+      raw === "classes" && category === "attendance"
+        ? "timetable"
+        : normalizeTabAliasForRole("teacher", raw);
+    const resolvedTab = isTabReachableForRole("teacher", canonical, options)
+      ? canonical
+      : "overview";
     return {
-      tab: isTabReachableForRole(role, normalized, options) ? normalized : "overview",
+      tab: resolvedTab,
       targetEntityId: entityId,
       childStudentId: null,
       category,
@@ -141,32 +179,12 @@ export function resolveNotificationNavigation(
   }
 
   if (role === "parent") {
-    if (normalized === "reports") {
-      return {
-        tab: "weekly-reports",
-        targetEntityId: entityId,
-        childStudentId: resolvedChildId,
-        category,
-      };
-    }
-    if (normalized === "messages") {
-      return {
-        tab: "communication",
-        targetEntityId: entityId,
-        childStudentId: resolvedChildId,
-        category,
-      };
-    }
-    if (normalized === "timetable" || normalized === "notices") {
-      return {
-        tab: "timetable",
-        targetEntityId: entityId,
-        childStudentId: resolvedChildId,
-        category,
-      };
-    }
+    const canonical = normalizeTabAliasForRole("parent", raw);
+    const resolvedTab = isTabReachableForRole("parent", canonical, options)
+      ? canonical
+      : "overview";
     return {
-      tab: isTabReachableForRole("parent", normalized, options) ? normalized : "overview",
+      tab: resolvedTab,
       targetEntityId: entityId,
       childStudentId: resolvedChildId,
       category,
@@ -174,24 +192,12 @@ export function resolveNotificationNavigation(
   }
 
   // student
-  if (normalized === "assignments") {
-    return {
-      tab: "homework",
-      targetEntityId: entityId,
-      childStudentId: null,
-      category,
-    };
-  }
-  if (normalized === "schedule" || normalized === "notices") {
-    return {
-      tab: "schedule",
-      targetEntityId: entityId,
-      childStudentId: null,
-      category,
-    };
-  }
+  const canonical = normalizeTabAliasForRole("student", raw);
+  const resolvedTab = isTabReachableForRole("student", canonical, options)
+    ? canonical
+    : "overview";
   return {
-    tab: isTabReachableForRole(role, normalized, options) ? normalized : "overview",
+    tab: resolvedTab,
     targetEntityId: entityId,
     childStudentId: null,
     category,

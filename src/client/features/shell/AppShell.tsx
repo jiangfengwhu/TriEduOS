@@ -68,6 +68,7 @@ import {
   SidebarRail,
   SidebarSeparator,
   SidebarTrigger,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { Stamp } from "@/components/ui/stamp";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -340,6 +341,7 @@ function AppShellInner({
   const { theme, setTheme, density, setDensity } = useTheme();
   const isSandbox = useIsSandbox();
   const { onUpgradeToAuth } = useSandbox();
+  const { isMobile, setOpenMobile } = useSidebar();
   const { toggleOpen: toggleAssistantOpen } = useGlobalAssistantActions();
   const [commandOpen, setCommandOpen] = useState(false);
   const [commandHasOpened, setCommandHasOpened] = useState(false);
@@ -412,6 +414,23 @@ function AppShellInner({
     return () => window.removeEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
   }, [openPersonalAISettings]);
 
+  const handleSelectNavTab = useCallback(
+    (tabId: string) => {
+      onSelectTab(tabId);
+      if (isMobile) {
+        setOpenMobile(false);
+      }
+    },
+    [isMobile, onSelectTab, setOpenMobile],
+  );
+
+  // Ensure mobile navigation drawer closes whenever activeTab changes (e.g., via command palette or notifications)
+  useEffect(() => {
+    if (isMobile) {
+      setOpenMobile(false);
+    }
+  }, [activeTab, isMobile, setOpenMobile]);
+
   const primaryNavItems = navItems.filter((item) => item.group !== "admin");
   const adminNavItems = navItems.filter((item) => item.group === "admin");
   const activeNav =
@@ -419,8 +438,7 @@ function AppShellInner({
   const headerTitle = SECONDARY_TAB_LABELS[activeTab] ?? activeNav?.label ?? ROLE_LABELS[role];
 
   return (
-    <TooltipProvider>
-      <SidebarProvider data-role={role}>
+    <>
         <Sidebar collapsible="icon" data-testid="app-shell-sidebar">
           <SidebarHeader className="p-3">
             <div className="flex items-center gap-2.5 overflow-hidden">
@@ -463,7 +481,7 @@ function AppShellInner({
                           tooltip={item.label}
                           data-testid={`nav-item-${role}-${item.id}`}
                           data-nav-id={item.id}
-                          onClick={() => onSelectTab(item.id)}
+                          onClick={() => handleSelectNavTab(item.id)}
                         >
                           {item.icon}
                           <span>{item.label}</span>
@@ -493,7 +511,7 @@ function AppShellInner({
                               tooltip={item.label}
                               data-testid={`nav-item-admin-${item.id}`}
                               data-nav-id={item.id}
-                              onClick={() => onSelectTab(item.id)}
+                              onClick={() => handleSelectNavTab(item.id)}
                             >
                               {item.icon}
                               <span>{item.label}</span>
@@ -926,8 +944,7 @@ function AppShellInner({
             />
           </Suspense>
         ) : null}
-      </SidebarProvider>
-    </TooltipProvider>
+    </>
   );
 }
 
@@ -968,19 +985,24 @@ function AppShellSubjectToolWorkbenchSlot() {
 }
 
 export function AppShell(props: AppShellProps) {
+  const { role } = props;
   const activeNav =
     props.navItems.find((item) => isShellNavItemActive(item, props.activeTab)) ?? props.navItems[0];
   const sectionLabel =
-    SECONDARY_TAB_LABELS[props.activeTab] ?? activeNav?.label ?? ROLE_LABELS[props.role];
+    SECONDARY_TAB_LABELS[props.activeTab] ?? activeNav?.label ?? ROLE_LABELS[role];
 
   return (
     <GlobalAssistantProvider
-      role={props.role}
+      role={role}
       activeTab={props.activeTab}
       sectionLabel={sectionLabel}
       userId={props.user.id}
     >
-      <AppShellInner {...props} />
+      <TooltipProvider>
+        <SidebarProvider data-role={role}>
+          <AppShellInner {...props} />
+        </SidebarProvider>
+      </TooltipProvider>
       <AppShellSubjectToolWorkbenchSlot />
     </GlobalAssistantProvider>
   );

@@ -103,8 +103,17 @@ class MiniElement extends MiniNode {
   scrollWidth = 400;
   clientHeight = 300;
   scrollHeight = 300;
+  scrollByCalls: Array<ScrollToOptions> = [];
   listenerOptions: Array<{ type: string; options?: AddEventListenerOptions | boolean }> = [];
   private listeners = new Map<string, Set<Listener>>();
+
+  scrollBy(options: ScrollToOptions): void {
+    this.scrollByCalls.push(options);
+    const deltaX = typeof options.left === "number" ? options.left : 0;
+    const maxScrollLeft = Math.max(0, this.scrollWidth - this.clientWidth);
+    this.scrollLeft = Math.max(0, Math.min(maxScrollLeft, this.scrollLeft + deltaX));
+    this.dispatchEvent({ type: "scroll" });
+  }
 
   constructor(tag: string, ownerDocument: MiniDocument, ns = "http://www.w3.org/1999/xhtml") {
     super(1, ownerDocument);
@@ -212,6 +221,7 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
   let container: MiniElement;
   let root: Root | null = null;
   let resizeCallbacks: Array<() => void> = [];
+  let mutationCallbacks: Array<() => void> = [];
   let rafQueue: Array<FrameRequestCallback> = [];
   let rafNextId = 1;
 
@@ -224,6 +234,7 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
 
   beforeEach(() => {
     resizeCallbacks = [];
+    mutationCallbacks = [];
     rafQueue = [];
     rafNextId = 1;
 
@@ -250,6 +261,18 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
       }
     }
 
+    class MockMutationObserver {
+      private cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+        mutationCallbacks.push(cb);
+      }
+      observe() {}
+      disconnect() {
+        mutationCallbacks = mutationCallbacks.filter((fn) => fn !== this.cb);
+      }
+    }
+
     const g = globalThis as unknown as Record<string, unknown>;
     g.window = miniWindow;
     g.document = miniDoc;
@@ -259,6 +282,7 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
     g.HTMLIFrameElement = class {};
     g.IS_REACT_ACT_ENVIRONMENT = true;
     g.ResizeObserver = MockResizeObserver;
+    g.MutationObserver = MockMutationObserver;
     g.requestAnimationFrame = (cb: FrameRequestCallback) => {
       rafQueue.push(cb);
       return rafNextId++;
@@ -286,6 +310,7 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
     delete g.HTMLIFrameElement;
     delete g.IS_REACT_ACT_ENVIRONMENT;
     delete g.ResizeObserver;
+    delete g.MutationObserver;
     delete g.requestAnimationFrame;
     delete g.cancelAnimationFrame;
   });
@@ -409,5 +434,129 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
 
     expect(viewport.getAttribute("data-can-scroll-top")).toBe("true");
     expect(viewport.getAttribute("data-can-scroll-bottom")).toBe("false");
+  });
+
+  it("动态追加与删除多个子元素后实时刷新 data-can-scroll-right 与 data-can-scroll-bottom", async () => {
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "both" },
+          createElement("div", { key: "1" }, "条目 1"),
+        ),
+      );
+    });
+
+    const viewport = container.findByAttr("data-slot", "scroll-cue-viewport")!;
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("false");
+    expect(viewport.getAttribute("data-can-scroll-bottom")).toBe("false");
+
+    // 模拟异步加载追加多个子项导致横向与纵向同时溢出
+    viewport.clientWidth = 320;
+    viewport.scrollWidth = 840;
+    viewport.clientHeight = 200;
+    viewport.scrollHeight = 520;
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "both" },
+          createElement("div", { key: "1" }, "条目 1"),
+          createElement("div", { key: "2" }, "条目 2"),
+          createElement("div", { key: "3" }, "条目 3"),
+        ),
+      );
+      for (const cb of mutationCallbacks) cb();
+      flushRaf();
+    });
+
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(viewport.getAttribute("data-can-scroll-bottom")).toBe("true");
+
+    // 模拟筛选删除子项后不再溢出
+    viewport.scrollWidth = 320;
+    viewport.scrollHeight = 180;
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "both" },
+          createElement("div", { key: "1" }, "条目 1"),
+        ),
+      );
+      for (const cb of mutationCallbacks) cb();
+      flushRaf();
+    });
+
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("false");
+    expect(viewport.getAttribute("data-can-scroll-bottom")).toBe("false");
+  });
+
+  it("点击左右翻页按钮可平滑滚动 scrollLeft 并按边界显隐按钮", async () => {
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "horizontal" },
+          createElement("div", null, "宽卡片条"),
+        ),
+      );
+    });
+
+    const viewport = container.findByAttr("data-slot", "scroll-cue-viewport")!;
+    viewport.clientWidth = 300;
+    viewport.scrollWidth = 760;
+    viewport.scrollLeft = 0;
+
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb();
+      flushRaf();
+    });
+
+    // 起点仅显示右翻按钮
+    expect(container.findByAttr("data-slot", "scroll-cue-prev")).toBeNull();
+    const nextBtn = container.findByAttr("data-slot", "scroll-cue-next");
+    expect(nextBtn).not.toBeNull();
+    expect(nextBtn?.getAttribute("aria-label")).toBe("向右滚动查看更多");
+
+    // 通过 React props 触发点击右翻按钮
+    const clickPropKey = Object.keys(nextBtn as unknown as Record<string, unknown>).find((k) =>
+      k.startsWith("__reactProps$"),
+    );
+    const nextProps = clickPropKey
+      ? ((nextBtn as unknown as Record<string, { onClick?: () => void }>)[clickPropKey])
+      : undefined;
+
+    await act(async () => {
+      nextProps?.onClick?.();
+      flushRaf();
+    });
+
+    expect(viewport.scrollByCalls.length).toBe(1);
+    expect(viewport.scrollByCalls[0]).toEqual({ left: 216, behavior: "smooth" });
+    expect(viewport.scrollLeft).toBe(216);
+    expect(viewport.getAttribute("data-can-scroll-left")).toBe("true");
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("true");
+
+    // 中间位置同时显示左翻与右翻按钮
+    const prevBtn = container.findByAttr("data-slot", "scroll-cue-prev");
+    expect(prevBtn).not.toBeNull();
+    expect(prevBtn?.getAttribute("aria-label")).toBe("向左滚动查看更多");
+
+    const prevPropKey = Object.keys(prevBtn as unknown as Record<string, unknown>).find((k) =>
+      k.startsWith("__reactProps$"),
+    );
+    const prevProps = prevPropKey
+      ? ((prevBtn as unknown as Record<string, { onClick?: () => void }>)[prevPropKey])
+      : undefined;
+
+    await act(async () => {
+      prevProps?.onClick?.();
+      flushRaf();
+    });
+
+    expect(viewport.scrollByCalls[1]).toEqual({ left: -216, behavior: "smooth" });
+    expect(viewport.scrollLeft).toBe(0);
+    expect(container.findByAttr("data-slot", "scroll-cue-prev")).toBeNull();
   });
 });
