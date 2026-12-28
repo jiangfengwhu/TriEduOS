@@ -1,10 +1,13 @@
-import { useMemo } from "react";
-import { Trash2 } from "lucide-react";
+import { lazy, Suspense, useMemo } from "react";
+import { Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { parseSubjectToolBlocks, type SubjectToolBlockMatch } from "./block-codec";
-import { SubjectToolHost } from "./SubjectToolHost";
 import type { SubjectToolMode, SubjectToolOpenInWorkbenchPayload } from "./types";
+
+const LazySubjectToolHost = lazy(() =>
+  import("./SubjectToolHost").then((m) => ({ default: m.SubjectToolHost })),
+);
 
 export interface SubjectToolContentRendererProps {
   /** 包含普通文本与 ```subject-tool``` 围栏块的活页正文 */
@@ -64,33 +67,45 @@ export function SubjectToolContentRenderer({
 
         const { match } = seg;
         return (
-          <SubjectToolHost
+          <Suspense
             key={`tool-${match.block.toolId}-${match.index}`}
-            toolId={match.block.toolId}
-            title={match.block.title}
-            subject={subject}
-            mode={mode}
-            initialState={match.block.state}
-            onStateChange={
-              onBlockStateChange ? (nextState) => onBlockStateChange(match, nextState) : undefined
+            fallback={
+              <div
+                data-testid={`subject-tool-host-loading-${match.block.toolId}`}
+                className="flex min-h-24 items-center justify-center gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 p-4 text-xs text-ink-muted"
+              >
+                <Loader2 className="size-4 animate-spin text-ink-you motion-reduce:animate-none" />
+                <span>正在按需加载历史教具视图...</span>
+              </div>
             }
-            onOpenInWorkbench={onOpenInWorkbench}
-            headerActions={
-              onRemoveBlock ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  data-testid={`subject-tool-remove-block-${match.index}`}
-                  onClick={() => onRemoveBlock(match)}
-                  className="h-7 gap-1 px-2 text-xs text-red"
-                >
-                  <Trash2 className="size-3.5" />
-                  <span>移除教具块</span>
-                </Button>
-              ) : null
-            }
-          />
+          >
+            <LazySubjectToolHost
+              toolId={match.block.toolId}
+              title={match.block.title}
+              subject={subject}
+              mode={mode}
+              initialState={match.block.state}
+              onStateChange={
+                onBlockStateChange ? (nextState) => onBlockStateChange(match, nextState) : undefined
+              }
+              onOpenInWorkbench={onOpenInWorkbench}
+              headerActions={
+                onRemoveBlock ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid={`subject-tool-remove-block-${match.index}`}
+                    onClick={() => onRemoveBlock(match)}
+                    className="h-7 gap-1 px-2 text-xs text-red"
+                  >
+                    <Trash2 className="size-3.5" />
+                    <span>移除教具块</span>
+                  </Button>
+                ) : null
+              }
+            />
+          </Suspense>
         );
       })}
     </div>

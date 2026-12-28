@@ -54,8 +54,7 @@ describe("教师端批改工作台富文本、数学公式与互动教具只读�
       expect(html).toContain('data-testid="grading-submission-rich-content"');
       expect(html).toContain('data-testid="subject-tool-content-renderer"');
       expect(html).toContain("二次函数顶点式");
-      expect(html).toContain("只读查看");
-      expect(html).toContain('data-testid="subject-tool-loading-geometry-function-board"');
+      expect(html).toContain('data-testid="subject-tool-host-loading-geometry-function-board"');
       expect(html).not.toContain("移除教具块");
       expect(html).not.toContain("```subject-tool");
     });
@@ -228,9 +227,9 @@ describe("教师端批改工作台富文本、数学公式与互动教具只读�
       expect(src).not.toContain("rich-markdown-math-core");
       expect(src).not.toContain("katex/dist/katex.min.css");
 
-      // 批改台使用 readonly 模式，布置作业抽屉保留 embedded 模式
+      // 批改台与布置作业历史块预览均使用 readonly 模式，不再新增自研教具编辑入口
       expect(src).toContain('mode="readonly"');
-      expect(src).toContain('mode="embedded"');
+      expect(src).not.toContain('mode="embedded"');
 
       // 历史版本快照支持展开与重置
       expect(src).toContain("expandedVersionIds");

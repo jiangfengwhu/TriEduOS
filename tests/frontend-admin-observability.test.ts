@@ -13,7 +13,7 @@ import {
   OBSERVABILITY_PAGE_SIZE,
   OBSERVABILITY_SEARCH_DEBOUNCE_MS,
   resolveObservabilityDisplayScope,
-} from "../src/client/features/teacher/TeacherSystemSettingsView";
+} from "../src/client/features/ops/AdminObservabilityWorkbench";
 
 interface SymbolicateModule {
   decodeVLQ: (segment: string) => number[];
@@ -46,14 +46,35 @@ interface SymbolicateModule {
 }
 
 const ROOT = resolve(process.cwd());
+const OBSERVABILITY_WORKBENCH_PATH = resolve(
+  ROOT,
+  "src/client/features/ops/AdminObservabilityWorkbench.tsx",
+);
 const SETTINGS_VIEW_PATH = resolve(
   ROOT,
   "src/client/features/teacher/TeacherSystemSettingsView.tsx",
 );
+const APP_TSX_PATH = resolve(ROOT, "src/client/App.tsx");
 
-describe("管理员可观测性处置工作台（TeacherSystemSettingsView）", () => {
-  it("移除 limit: 10 与 slice(0, 5) 截断及 errorGroups.length 失真，完整接入全部 4 个后端诊断 API", () => {
-    const src = readFileSync(SETTINGS_VIEW_PATH, "utf8");
+describe("平台运维可观测性工作台（AdminObservabilityWorkbench）", () => {
+  it("从校级系统设置彻底剥离至独立 /ops/observability 懒加载路由，并保留全部诊断与用户反馈治理 API", () => {
+    const src = readFileSync(OBSERVABILITY_WORKBENCH_PATH, "utf8");
+    const settingsSrc = readFileSync(SETTINGS_VIEW_PATH, "utf8");
+    const appSrc = readFileSync(APP_TSX_PATH, "utf8");
+
+    // 校级系统设置不再耦合运维台与异常 KPI
+    expect(settingsSrc).not.toContain("AdminObservabilityWorkbench");
+    expect(settingsSrc).not.toContain("fetchObservabilityErrorGroupsApi");
+    expect(settingsSrc).not.toContain("admin-kpi-open-errors");
+
+    // 独立平台运维路由通过 React.lazy 按需加载
+    expect(appSrc).toContain("isPlatformObservabilityPath");
+    expect(appSrc).toContain("/ops/observability");
+    expect(appSrc).toContain('import("@/features/ops/PlatformObservabilityPage")');
+
+    // 保留 PR #456 用户反馈工单治理子视图
+    expect(src).toContain("fetchObservabilityFeedbackApi");
+    expect(src).toContain("updateObservabilityFeedbackStatusApi");
 
     // 禁止残留旧版截断与计数失真
     expect(src).not.toContain("errorGroups.slice(0, 5)");

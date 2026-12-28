@@ -229,13 +229,13 @@ func parseObservabilityStatus(raw string) (string, error) {
 func (h *ObservabilityHandler) requireAdminAccess(c *gin.Context) (user *auth.AuthUser, schoolID string, canSystem bool, ok bool) {
 	user = h.currentUser(c)
 	if user == nil || user.Role != "admin" {
-		h.writeError(c, apierror.Forbidden("FORBIDDEN", "Only school administrators can access observability diagnostics"))
+		h.writeError(c, apierror.Forbidden("FORBIDDEN", "仅平台运维白名单账号可访问研发错误观测接口"))
 		return nil, "", false, false
 	}
 	schoolID = strings.TrimSpace(user.SchoolID)
 	canSystem = h.canAccessSystemScope(user)
-	if schoolID == "" && !canSystem {
-		h.writeError(c, apierror.Forbidden("FORBIDDEN", "Administrator school scope is required"))
+	if !canSystem {
+		h.writeError(c, apierror.Forbidden("PLATFORM_OPS_FORBIDDEN", "当前账号未在平台运维白名单中，拒绝访问研发错误观测接口"))
 		return nil, "", false, false
 	}
 	return user, schoolID, canSystem, true

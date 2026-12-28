@@ -88,10 +88,6 @@ import {
   OPEN_FAMILY_AI_PACK_EVENT,
   type OpenFamilyAIPackEventDetail,
 } from "@/features/agent/FamilyAIPackDialog";
-import {
-  OPEN_SUBJECT_TOOL_WORKBENCH_EVENT,
-  type SubjectToolWorkbenchLaunchPayload,
-} from "@/features/subject-tools/workbench-bus";
 
 import type { ShellCommandGroup, ShellCommandItem, ShellNavItem } from "./types";
 import type { HelpFeedbackTab } from "./HelpFeedbackDrawer";
@@ -116,11 +112,6 @@ const GlobalPersonalAssistant = lazy(() =>
   })),
 );
 
-const SubjectToolWorkbenchDialog = lazy(() =>
-  import("@/features/subject-tools/SubjectToolWorkbenchDialog").then((m) => ({
-    default: m.SubjectToolWorkbenchDialog,
-  })),
-);
 const ShellCommandPalette = lazy(() =>
   import("./ShellCommandPalette").then((m) => ({ default: m.ShellCommandPalette })),
 );
@@ -1358,56 +1349,6 @@ function AppShellInner({
   );
 }
 
-function AppShellSubjectToolWorkbenchSlot({
-  userId,
-  role,
-}: {
-  userId: string;
-  role: WorkspaceRole;
-}) {
-  const [open, setOpen] = useState(false);
-  const [hasOpened, setHasOpened] = useState(false);
-  const [launchSeq, setLaunchSeq] = useState(0);
-  const [payload, setPayload] = useState<SubjectToolWorkbenchLaunchPayload | null>(null);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const handleOpen = (event: Event) => {
-      const detail = (event as CustomEvent<SubjectToolWorkbenchLaunchPayload>).detail;
-      if (!detail || !detail.toolId) return;
-      setPayload(detail);
-      setLaunchSeq((seq) => seq + 1);
-      setHasOpened(true);
-      setOpen(true);
-    };
-    window.addEventListener(OPEN_SUBJECT_TOOL_WORKBENCH_EVENT, handleOpen);
-    return () => {
-      window.removeEventListener(OPEN_SUBJECT_TOOL_WORKBENCH_EVENT, handleOpen);
-    };
-  }, []);
-
-  if (!hasOpened) return null;
-
-  return (
-    <ErrorBoundary
-      scope="subject-tool-workbench"
-      variant="section"
-      resetKeys={[userId, role, open, launchSeq, payload?.toolId]}
-      homeLabel="关闭教具"
-      onGoHome={() => setOpen(false)}
-    >
-      <Suspense fallback={null}>
-        <SubjectToolWorkbenchDialog
-          open={open}
-          onOpenChange={setOpen}
-          payload={payload}
-          launchSeq={launchSeq}
-        />
-      </Suspense>
-    </ErrorBoundary>
-  );
-}
-
 export function AppShell(props: AppShellProps) {
   const { role } = props;
   const activeNav =
@@ -1427,7 +1368,6 @@ export function AppShell(props: AppShellProps) {
           <AppShellInner {...props} />
         </SidebarProvider>
       </TooltipProvider>
-      <AppShellSubjectToolWorkbenchSlot userId={props.user.id} role={role} />
     </GlobalAssistantProvider>
   );
 }

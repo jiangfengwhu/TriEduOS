@@ -203,26 +203,15 @@ import {
   StickyNoteFooter,
   StickyNoteTitle,
 } from "@/components/ui/sticky-note";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
 import {
   extractSubjectToolBlocks,
-  filterSubjectToolSlashCommands,
-  getSubjectTagLabel,
   removeSubjectToolBlockAt,
-  replaceSubjectToolBlockAt,
-  serializeSubjectToolBlock,
   stripSubjectToolBlocksForSpeech,
-  SubjectToolContentRenderer,
   type SubjectToolBlockMatch,
-  type SubjectToolPlugin,
-} from "@/features/subject-tools";
-import {
-  applyLessonInlineDraft,
-  detectSlashCommandTrigger,
-  type SlashTriggerState,
-} from "./LessonInlineEditor";
+} from "@/features/subject-tools/block-codec";
+import { SubjectToolContentRenderer } from "@/features/subject-tools/SubjectToolContentRenderer";
 import {
   formatShortDate,
   LooseleafSectionSkeleton,
@@ -2791,13 +2780,32 @@ export function TeacherAssignmentsView({
               </span>
               <Tally count={Math.min(pendingCount, 20)} size="sm" tone="red" seed="grading-pending-tally" />
             </div>
-            <Tabs value={subFilter} onValueChange={(v) => setSubFilter(v as typeof subFilter)}>
-              <TabsList className="h-8">
-                <TabsTrigger value="all" className="text-xs">全部</TabsTrigger>
-                <TabsTrigger value="pending" className="text-xs">待批({pendingCount})</TabsTrigger>
-                <TabsTrigger value="graded" className="text-xs">已批</TabsTrigger>
-              </TabsList>
-            </Tabs>
+            <div
+              role="group"
+              aria-label="按批改状态筛选提交"
+              data-testid="teacher-grading-submission-filter"
+              className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/60 p-0.5"
+            >
+              {(
+                [
+                  { value: "all" as const, label: "全部" },
+                  { value: "pending" as const, label: `待批(${pendingCount})` },
+                  { value: "graded" as const, label: "已批" },
+                ] as const
+              ).map((item) => (
+                <Button
+                  key={item.value}
+                  type="button"
+                  size="sm"
+                  variant={subFilter === item.value ? "default" : "ghost"}
+                  aria-pressed={subFilter === item.value}
+                  onClick={() => setSubFilter(item.value)}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  {item.label}
+                </Button>
+              ))}
+            </div>
           </div>
 
           <ScrollArea className="mt-3 max-h-36">
@@ -3475,14 +3483,33 @@ export function TeacherAssignmentsView({
             </div>
 
             {assignmentViewMode === "list" ? (
-              <Tabs value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
-                <TabsList>
-                  <TabsTrigger value="all">全部 ({filteredAssignments.length})</TabsTrigger>
-                  <TabsTrigger value="published">已发布</TabsTrigger>
-                  {!isSubstituteReadOnly ? <TabsTrigger value="draft">草稿</TabsTrigger> : null}
-                  <TabsTrigger value="closed">已截止</TabsTrigger>
-                </TabsList>
-              </Tabs>
+              <div
+                role="group"
+                aria-label="按作业状态筛选"
+                data-testid="teacher-assignments-status-filter"
+                className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/60 p-1"
+              >
+                {(
+                  [
+                    { value: "all" as const, label: `全部 (${filteredAssignments.length})` },
+                    { value: "published" as const, label: "已发布" },
+                    ...(!isSubstituteReadOnly ? [{ value: "draft" as const, label: "草稿" }] : []),
+                    { value: "closed" as const, label: "已截止" },
+                  ] as const
+                ).map((item) => (
+                  <Button
+                    key={item.value}
+                    type="button"
+                    size="sm"
+                    variant={statusFilter === item.value ? "default" : "ghost"}
+                    aria-pressed={statusFilter === item.value}
+                    onClick={() => setStatusFilter(item.value)}
+                    className="h-7 px-2.5 text-xs"
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
             ) : null}
           </div>
         </div>
@@ -3811,9 +3838,6 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   const [advancedConfigExpanded, setAdvancedConfigExpanded] = useState(false);
   const [formTitle, setFormTitle] = useState("");
   const [formDesc, setFormDesc] = useState("");
-  const [descSlashState, setDescSlashState] = useState<SlashTriggerState | null>(null);
-  const [descCaretPos, setDescCaretPos] = useState(0);
-  const descTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [formDueAt, setFormDueAt] = useState(() => buildDefaultAssignmentDueAt());
   const [formMaxScore, setFormMaxScore] = useState("100");
   const [formStatus, setFormStatus] = useState<"draft" | "published" | "closed">("published");
@@ -4732,22 +4756,6 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                       type="button"
                       size="sm"
                       variant="outline"
-                      data-testid="assignment-insert-subject-tool-btn"
-                      onClick={() => {
-                        const pos = descTextareaRef.current?.selectionEnd ?? formDesc.length;
-                        setDescCaretPos(pos);
-                        setDescSlashState((prev) =>
-                          prev ? null : { start: pos, end: pos, query: "" },
-                        );
-                      }}
-                    >
-                      <Wrench className="size-3.5 text-ink-you" />
-                      <span>/ 插入互动教具</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
                       data-testid="assignment-ai-split-questions-btn"
                       onClick={() => setQuestionDraftNonce((n) => n + 1)}
                     >
@@ -4757,89 +4765,13 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   </div>
                 </div>
 
-                {descSlashState ? (
-                  <Paper
-                    stock="index-card"
-                    seed="assignment-desc-slash-tools"
-                    data-testid="assignment-subject-tool-slash-menu"
-                    className="space-y-1.5 p-2.5"
-                  >
-                    <div className="flex items-center justify-between px-1">
-                      <span className="text-xs font-medium text-ink-you">
-                        / 插入学科互动教具块（学生端作答时可按状态交互渲染）
-                      </span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setDescSlashState(null)}
-                        className="h-6 px-1.5 text-xs text-ink-muted"
-                      >
-                        关闭
-                      </Button>
-                    </div>
-                    <div className="grid grid-cols-1 gap-1 sm:grid-cols-3">
-                      {filterSubjectToolSlashCommands(
-                        descSlashState.query,
-                        activeClass?.subject,
-                        "teacher",
-                      ).map((plugin: SubjectToolPlugin) => (
-                        <Button
-                          key={plugin.id}
-                          type="button"
-                          variant="ghost"
-                          data-testid={`assignment-slash-tool-${plugin.id}`}
-                          onClick={() => {
-                            const blockText = serializeSubjectToolBlock({
-                              toolId: plugin.id,
-                              title: plugin.name,
-                              state: plugin.createDefaultState() as Record<string, unknown>,
-                            });
-                            const next = applyLessonInlineDraft({
-                              source: formDesc,
-                              generated: blockText,
-                              mode: "insert",
-                              selectionRange: null,
-                              slashRange: descSlashState,
-                              caretPos: descCaretPos,
-                            });
-                            setFormDesc(next);
-                            setDescSlashState(null);
-                            toast.success(`已在作业中插入「${plugin.name}」互动教具块`);
-                          }}
-                          className="h-auto w-full flex-col items-start justify-start gap-0.5 rounded-sm border border-line-soft bg-paper/70 px-2.5 py-2 text-left font-normal whitespace-normal hover:border-ink-you hover:bg-paper-shade/60"
-                        >
-                          <span className="flex flex-wrap items-center gap-1 text-xs font-bold text-ink">
-                            <span>/{plugin.name}</span>
-                            {plugin.subjects.map((tag) => (
-                              <Badge key={tag} variant="outline" className="text-xs font-normal">
-                                {getSubjectTagLabel(tag)}
-                              </Badge>
-                            ))}
-                          </span>
-                          <span className="line-clamp-2 text-xs text-ink-muted">
-                            {plugin.description}
-                          </span>
-                        </Button>
-                      ))}
-                    </div>
-                  </Paper>
-                ) : null}
-
                 <Textarea
-                  ref={descTextareaRef}
                   id="asg-desc"
                   data-testid="assignment-desc-input"
                   rows={6}
                   value={formDesc}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    const pos = e.target.selectionStart ?? nextVal.length;
-                    setFormDesc(nextVal);
-                    setDescCaretPos(pos);
-                    setDescSlashState(detectSlashCommandTrigger(nextVal, pos));
-                  }}
-                  placeholder="填写解题步骤要求、输入 / 插入学科互动教具块、直接粘贴题干点击「AI 结构化拆题」..."
+                  onChange={(e) => setFormDesc(e.target.value)}
+                  placeholder="填写解题步骤要求、直接粘贴题干点击「AI 结构化拆题」..."
                 />
 
                 {extractSubjectToolBlocks(formDesc).length > 0 ? (
@@ -4849,20 +4781,16 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   >
                     <span className="flex items-center gap-1.5 text-xs font-bold text-ink">
                       <Wrench className="size-3.5 text-ink-you" />
-                      <span>作业已嵌入的互动教具（调整后自动保存初始状态）</span>
+                      <span>历史作业教具块（只读兼容展示）</span>
                     </span>
                     <SubjectToolContentRenderer
                       content={formDesc}
                       subject={activeClass?.subject}
-                      mode="embedded"
+                      mode="readonly"
                       toolsOnly
-                      onBlockStateChange={(match: SubjectToolBlockMatch, nextState: unknown) => {
-                        const updated = replaceSubjectToolBlockAt(formDesc, match, nextState);
-                        if (updated !== formDesc) setFormDesc(updated);
-                      }}
                       onRemoveBlock={(match: SubjectToolBlockMatch) => {
                         setFormDesc(removeSubjectToolBlockAt(formDesc, match));
-                        toast.info("已移除作业中的互动教具块");
+                        toast.info("已移除作业中的历史教具块");
                       }}
                     />
                   </div>

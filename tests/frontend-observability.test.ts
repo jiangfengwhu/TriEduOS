@@ -458,17 +458,17 @@ describe("前端可观测性与错误捕获底座 (Wave 50A)", () => {
         "unified-preferences",
         "ai-settings",
         "family-ai-pack",
-        "subject-tool-workbench",
       ];
 
       expect(shellSrc).toContain('import { ErrorBoundary } from "@/components/ErrorBoundary"');
       for (const scope of requiredScopes) {
         expect(shellSrc).toContain(`scope="${scope}"`);
       }
+      expect(shellSrc).not.toContain("AppShellSubjectToolWorkbenchSlot");
       const sectionMatches = shellSrc.match(/<ErrorBoundary[\s\S]*?variant="section"/g) ?? [];
-      expect(sectionMatches.length).toBeGreaterThanOrEqual(7);
+      expect(sectionMatches.length).toBeGreaterThanOrEqual(6);
       const resetKeysMatches = shellSrc.match(/<ErrorBoundary[\s\S]*?resetKeys=\{\[/g) ?? [];
-      expect(resetKeysMatches.length).toBeGreaterThanOrEqual(7);
+      expect(resetKeysMatches.length).toBeGreaterThanOrEqual(6);
     });
 
     it("SubjectToolErrorBoundary 捕获崩溃后脱敏上报并输出追踪号，切换 toolId 时自动复位", () => {

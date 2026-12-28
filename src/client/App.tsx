@@ -94,6 +94,16 @@ const ParentWorkbench = lazy(() =>
 const PublicSharePage = lazy(() =>
   import("@/features/share/PublicSharePage").then((m) => ({ default: m.PublicSharePage })),
 );
+const PlatformObservabilityPage = lazy(() =>
+  import("@/features/ops/PlatformObservabilityPage").then((m) => ({
+    default: m.PlatformObservabilityPage,
+  })),
+);
+
+export function isPlatformObservabilityPath(pathname: string): boolean {
+  const normalized = (pathname || "").trim().replace(/\/+$/, "").toLowerCase();
+  return normalized === "/ops/observability";
+}
 
 function ShellFallback() {
   return (
@@ -1453,11 +1463,15 @@ export function App() {
   const [publicShareToken, setPublicShareToken] = useState<string | null>(() =>
     typeof window !== "undefined" ? extractPublicShareToken(window.location.pathname) : null,
   );
+  const [platformOpsRoute, setPlatformOpsRoute] = useState<boolean>(() =>
+    typeof window !== "undefined" ? isPlatformObservabilityPath(window.location.pathname) : false,
+  );
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handlePopState = () => {
       setPublicShareToken(extractPublicShareToken(window.location.pathname));
+      setPlatformOpsRoute(isPlatformObservabilityPath(window.location.pathname));
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -1468,6 +1482,13 @@ export function App() {
       window.history.pushState(null, "", "/");
     }
     setPublicShareToken(null);
+  }, []);
+
+  const handleLeavePlatformOps = useCallback(() => {
+    if (typeof window !== "undefined") {
+      window.history.pushState(null, "", "/");
+    }
+    setPlatformOpsRoute(false);
   }, []);
 
   return (
@@ -1481,6 +1502,13 @@ export function App() {
                   token={publicShareToken}
                   onBackToLogin={handleLeavePublicShare}
                 />
+              </Suspense>
+              <Toaster position="bottom-right" />
+            </InkProvider>
+          ) : platformOpsRoute ? (
+            <InkProvider defs textures deferTextures>
+              <Suspense fallback={<ShellFallback />}>
+                <PlatformObservabilityPage onBackToWorkspace={handleLeavePlatformOps} />
               </Suspense>
               <Toaster position="bottom-right" />
             </InkProvider>

@@ -129,7 +129,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import {
@@ -2970,26 +2969,47 @@ export function StudentAssignmentsView({
             </div>
 
             {viewMode === "list" ? (
-              <Tabs
-                value={filter}
-                onValueChange={(v) => setFilter(v as StatusFilter)}
-                className="min-w-0 max-w-full"
-              >
-                <ScrollCueContainer direction="horizontal" className="max-w-full">
-                  <TabsList className="max-w-none overflow-x-visible" data-testid="assignments-status-tabs">
-                    <TabsTrigger value="pending" data-testid="assignments-tab-pending">
-                      待完成 ({tabCounts.pending}
-                      {tabCounts.overdue > 0 ? ` · ${tabCounts.overdue} 逾期` : ""})
-                    </TabsTrigger>
-                    <TabsTrigger value="submitted" data-testid="assignments-tab-submitted">
-                      已提交 ({tabCounts.submitted})
-                    </TabsTrigger>
-                    <TabsTrigger value="graded" data-testid="assignments-tab-graded">
-                      已批改 ({tabCounts.graded})
-                    </TabsTrigger>
-                  </TabsList>
-                </ScrollCueContainer>
-              </Tabs>
+              <ScrollCueContainer direction="horizontal" className="max-w-full">
+                <div
+                  role="group"
+                  aria-label="按作业状态筛选"
+                  data-testid="assignments-status-tabs"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-line-soft bg-paper-shade/60 p-1"
+                >
+                  {(
+                    [
+                      {
+                        value: "pending" as const,
+                        testId: "assignments-tab-pending",
+                        label: `待完成 (${tabCounts.pending}${tabCounts.overdue > 0 ? ` · ${tabCounts.overdue} 逾期` : ""})`,
+                      },
+                      {
+                        value: "submitted" as const,
+                        testId: "assignments-tab-submitted",
+                        label: `已提交 (${tabCounts.submitted})`,
+                      },
+                      {
+                        value: "graded" as const,
+                        testId: "assignments-tab-graded",
+                        label: `已批改 (${tabCounts.graded})`,
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <Button
+                      key={item.value}
+                      type="button"
+                      size="sm"
+                      variant={filter === item.value ? "default" : "ghost"}
+                      aria-pressed={filter === item.value}
+                      data-testid={item.testId}
+                      onClick={() => setFilter(item.value)}
+                      className="h-8 rounded-full px-3 text-xs whitespace-nowrap"
+                    >
+                      {item.label}
+                    </Button>
+                  ))}
+                </div>
+              </ScrollCueContainer>
             ) : null}
           </div>
 

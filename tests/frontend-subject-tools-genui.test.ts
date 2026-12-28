@@ -86,13 +86,13 @@ describe("学科互动教具插件系统（第二阶段）：GenUI 卡片协议�
 
     const html = renderToStaticMarkup(createElement(AgentGenUICards, { cards }));
     expect(html).toContain('data-genui-component="subject_tool"');
-    expect(html).toContain('data-subject-tool-id="periodic-table"');
-    expect(html).toContain('data-subject-tool-id="geometry-function-board"');
-    expect(html).toContain('data-subject-tool-id="circuit-lab"');
-    expect(html).toContain("碱金属与卤素元素对比");
+    expect(html).toContain('data-subject-tool-card-id="periodic-table"');
+    expect(html).toContain('data-subject-tool-card-id="geometry-function-board"');
+    expect(html).toContain('data-subject-tool-card-id="circuit-lab"');
+    expect(html).toContain("正在按需加载历史教具只读视图...");
     expect(html).toContain("点击高亮元素观察最外层电子数变化规律。");
     expect(html).toContain("同主族元素从上到下金属性如何变化？");
-    expect(html).toContain("在工作台打开");
+    expect(html).not.toContain("在工作台打开");
   });
 
   it("2. 未知 toolId 优雅降级为安全提示而不崩溃", () => {
@@ -184,11 +184,11 @@ describe("学科互动教具插件系统（第二阶段）：GenUI 卡片协议�
     expect((received[0].state as { voltageV?: number }).voltageV).toBe(18);
     expect((received[0].state as { presetId?: string }).presetId).toBe("parallel");
 
-    // 验证 SubjectToolGenUICard 通过 SubjectToolHost 的 onOpenInWorkbench 将最新交互态无损传入工作台总线
+    // 验证 SubjectToolGenUICard 改为按需懒加载只读兼容，不再主动弹出全局自研教具工作台
     const registrySrc = readClientFile("features/agent/AgentCardRegistry.tsx");
-    expect(registrySrc).toContain("openSubjectToolWorkbench");
-    expect(registrySrc).toContain("onOpenInWorkbench");
-    expect(registrySrc).toContain("state: workbenchPayload.state");
+    expect(registrySrc).toContain("LazySubjectToolHost");
+    expect(registrySrc).toContain('mode="readonly"');
+    expect(registrySrc).not.toContain("openSubjectToolWorkbench");
 
     // 验证 SubjectToolWorkbenchDialog 以 interactive 模式渲染 SubjectToolHost 且不崩溃
     const closedHtml = renderToStaticMarkup(
@@ -258,9 +258,10 @@ describe("学科互动教具插件系统（第二阶段）：GenUI 卡片协议�
       expect(src, `${rel} 不应包含非纸面的 bg-white`).not.toMatch(/\bbg-white\b/);
     }
 
-    // 验证 AppShell 仅以 lazy() 按需加载全局教具工作台弹窗，绝不静态导入插件实现
+    // 验证 AppShell 已彻底剥离全局自研教具工作台弹窗与任何插件引用
     const appShellSrc = readClientFile("features/shell/AppShell.tsx");
-    expect(appShellSrc).toContain('import("@/features/subject-tools/SubjectToolWorkbenchDialog")');
+    expect(appShellSrc).not.toContain("SubjectToolWorkbenchDialog");
+    expect(appShellSrc).not.toContain("AppShellSubjectToolWorkbenchSlot");
     expect(appShellSrc).not.toContain("PeriodicTablePlugin");
     expect(appShellSrc).not.toContain("GeometryFunctionBoardPlugin");
     expect(appShellSrc).not.toContain("CircuitLabPlugin");
