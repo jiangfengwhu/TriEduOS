@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { BookPlus, CheckCircle2, FileUp, ListTree, Plus, Trash2 } from "lucide-react";
+import { AlertCircle, BookPlus, CheckCircle2, FileUp, ListTree, Plus, Trash2 } from "lucide-react";
 import type {
   CustomTextbookChapterDraft,
   K12Stage,
@@ -8,11 +8,13 @@ import type {
 } from "@shared/types";
 import {
   createCustomTextbookApi,
+  deleteCustomTextbookApi,
   fetchTextbookDetail,
   registerAndParseDocumentApi,
   updateTextbookChaptersApi,
   uploadStorageFile,
 } from "@/api";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -125,8 +127,11 @@ export function CustomTextbookWizardDialog({
 
   const [submitting, setSubmitting] = useState(false);
   const [savingChapters, setSavingChapters] = useState(false);
+  const [cleaningUp, setCleaningUp] = useState(false);
   const [createdBook, setCreatedBook] = useState<TextbookSummary | null>(null);
   const [chapterDrafts, setChapterDrafts] = useState<CustomTextbookChapterDraft[]>([]);
+  const [stepError, setStepError] = useState<string | null>(null);
+  const completedRef = useRef(false);
 
   const resetWizard = () => {
     setStep(1);
@@ -134,7 +139,30 @@ export function CustomTextbookWizardDialog({
     setSelectedFile(null);
     setCreatedBook(null);
     setChapterDrafts([]);
+    setStepError(null);
+    completedRef.current = false;
     if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const handleCloseWithCleanup = async () => {
+    if (cleaningUp || submitting || savingChapters) return;
+    const pendingBook = createdBook;
+    if (pendingBook && !completedRef.current) {
+      setCleaningUp(true);
+      try {
+        await deleteCustomTextbookApi(pendingBook.id);
+      } catch (err) {
+        toast.error(
+          err instanceof Error
+            ? `清理未完成教材失败：${err.message}`
+            : "清理未完成教材失败，请稍后手动删除",
+        );
+      } finally {
+        setCleaningUp(false);
+      }
+    }
+    resetWizard();
+    onOpenChange(false);
   };
 
   const handleStageChange = (nextStage: K12Stage) => {
@@ -161,21 +189,25 @@ export function CustomTextbookWizardDialog({
     if (guardWrite && !guardWrite("上传校本 PDF 新建教材")) return;
 
     setSubmitting(true);
+    setStepError(null);
     try {
-      const created = await createCustomTextbookApi({
-        stage,
-        schoolSystem: stage === "high" ? "unified" : "6-3",
-        gradeLevel,
-        semester,
-        subjectCode,
-        titleZh: titleZh.trim(),
-        editionName: editionName.trim() || "校本版",
-        publisher: publisher.trim() || "本校教研组",
-        addToWorkbench: true,
-      });
-
-      const book = created.textbook;
-      setCreatedBook(book);
+      let book = createdBook;
+      if (!book) {
+        const created = await createCustomTextbookApi({
+          stage,
+          schoolSystem: stage === "high" ? "unified" : "6-3",
+          gradeLevel,
+          semester,
+          subjectCode,
+          titleZh: titleZh.trim(),
+          editionName: editionName.trim() || "校本版",
+          publisher: publisher.trim() || "本校教研组",
+          addToWorkbench: true,
+        });
+        book = created.textbook;
+        setCreatedBook(book);
+        completedRef.current = false;
+      }
 
       let drafts: CustomTextbookChapterDraft[] = [];
       if (selectedFile) {
@@ -221,7 +253,9 @@ export function CustomTextbookWizardDialog({
           : "已创建校本教材，请确认章节目录",
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "创建校本教材失败");
+      const msg = err instanceof Error ? err.message : "创建校本教材失败";
+      setStepError(msg);
+      toast.error(msg);
     } finally {
       setSubmitting(false);
     }
@@ -267,6 +301,7 @@ export function CustomTextbookWizardDialog({
     setSavingChapters(true);
     try {
       const res = await updateTextbookChaptersApi(createdBook.id, { chapters: valid });
+      completedRef.current = true;
       toast.success(
         `已同步 ${res.flatChapters.length} 个章节与知识节点，回填 ${res.reassignedChunks} 个章节 RAG 分片`,
       );
@@ -284,8 +319,11 @@ export function CustomTextbookWizardDialog({
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) resetWizard();
-        onOpenChange(nextOpen);
+        if (!nextOpen) {
+          void handleCloseWithCleanup();
+        } else {
+          onOpenChange(true);
+        }
       }}
     >
       <DialogContent
@@ -442,12 +480,39 @@ export function CustomTextbookWizardDialog({
               ) : null}
             </Paper>
 
+            {stepError ? (
+              <Alert variant="destructive" data-testid="custom-tb-error-alert">
+                <AlertCircle className="size-4" />
+                <AlertTitle>{createdBook ? "PDF 上传或解析未完成" : "创建校本教材失败"}</AlertTitle>
+                <AlertDescription className="text-xs">
+                  {stepError}
+                  {createdBook
+                    ? "（已保留本次建书记录，直接重试将复用该教材继续上传解析；点击取消将自动清理未完成的空教材。）"
+                    : ""}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
             <DialogFooter className="gap-2">
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                取消
+              <Button
+                type="button"
+                variant="outline"
+                disabled={submitting || cleaningUp}
+                data-testid="custom-tb-cancel-btn"
+                onClick={() => void handleCloseWithCleanup()}
+              >
+                {cleaningUp ? "正在清理未完成教材..." : "取消"}
               </Button>
-              <Button type="submit" disabled={submitting} data-testid="custom-tb-submit-btn">
-                {submitting ? "建书并解析目录中..." : "创建教材并识别章节"}
+              <Button
+                type="submit"
+                disabled={submitting || cleaningUp}
+                data-testid="custom-tb-submit-btn"
+              >
+                {submitting
+                  ? "建书并解析目录中..."
+                  : createdBook
+                    ? "重试上传并解析章节"
+                    : "创建教材并识别章节"}
               </Button>
             </DialogFooter>
           </form>
@@ -568,7 +633,9 @@ export function CustomTextbookWizardDialog({
               <Button
                 type="button"
                 variant="outline"
+                disabled={savingChapters || cleaningUp}
                 onClick={() => {
+                  completedRef.current = true;
                   if (createdBook) onCreated?.(createdBook);
                   resetWizard();
                   onOpenChange(false);

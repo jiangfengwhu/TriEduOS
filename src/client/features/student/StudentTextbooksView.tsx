@@ -24,6 +24,7 @@ import type {
   TextbookAnnotationItem,
   TextbookChapterNode,
   TextbookSummary,
+  UserRole,
   WorkbenchTextbookItem,
 } from "@shared/types";
 import {
@@ -106,6 +107,7 @@ import { CustomTextbookWizardDialog } from "./CustomTextbookWizardDialog";
 import { TextbookInlineAnalysisCard } from "./TextbookInlineAnalysisCard";
 
 export interface StudentTextbooksViewProps {
+  userRole?: UserRole;
   onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
 }
 
@@ -127,8 +129,12 @@ function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
   return result;
 }
 
-export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProps = {}) {
+export function StudentTextbooksView({
+  userRole = "student",
+  onLaunchTutor,
+}: StudentTextbooksViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
+  const canCreateCustomTextbook = userRole === "teacher" || userRole === "admin";
   const [loading, setLoading] = useState(true);
   const [shelfItems, setShelfItems] = useState<WorkbenchTextbookItem[]>([]);
   const [subjectTab, setSubjectTab] = useState("all");
@@ -1000,19 +1006,26 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {canCreateCustomTextbook ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="open-custom-textbook-wizard-btn"
+                onClick={() => setCustomWizardOpen(true)}
+              >
+                <BookPlus className="size-4" />
+                <span>上传校本 PDF 新建教材</span>
+              </Button>
+            ) : null}
             <Button
               type="button"
               size="sm"
-              variant="outline"
-              data-testid="open-custom-textbook-wizard-btn"
-              onClick={() => setCustomWizardOpen(true)}
+              data-testid="open-add-textbook-dialog-btn"
+              onClick={() => void openAddDialog()}
             >
-              <BookPlus className="size-4" />
-              <span>上传校本 PDF 新建教材</span>
-            </Button>
-            <Button type="button" size="sm" onClick={() => void openAddDialog()}>
               <Plus className="size-4" />
-              <span>添加 / 上传教材</span>
+              <span>{canCreateCustomTextbook ? "添加 / 上传教材" : "添加教材"}</span>
             </Button>
           </div>
         </div>
@@ -1038,7 +1051,9 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
             <EmptyHeader>
               <EmptyTitle>书架上还没有摆放教材</EmptyTitle>
               <EmptyDescription>
-                点击右上角「添加 / 上传教材」，从校本教材库挑选课本或上传你的个人 PDF 讲义。
+                {canCreateCustomTextbook
+                  ? "点击右上角「添加 / 上传教材」，从校本教材库挑选课本或上传校本 PDF 讲义。"
+                  : "点击右上角「添加教材」，从学校教材库挑选课本加入你的个人书架。"}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -1254,17 +1269,20 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
           </div>
 
           <DialogFooter className="flex-wrap justify-between gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setAddDialogOpen(false);
-                setCustomWizardOpen(true);
-              }}
-            >
-              <BookPlus className="size-4" />
-              <span>上传校本 PDF 新建教材</span>
-            </Button>
+            {canCreateCustomTextbook ? (
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="dialog-open-custom-textbook-wizard-btn"
+                onClick={() => {
+                  setAddDialogOpen(false);
+                  setCustomWizardOpen(true);
+                }}
+              >
+                <BookPlus className="size-4" />
+                <span>上传校本 PDF 新建教材</span>
+              </Button>
+            ) : null}
             <Button type="button" variant="outline" onClick={() => setAddDialogOpen(false)}>
               完成
             </Button>
@@ -1272,14 +1290,16 @@ export function StudentTextbooksView({ onLaunchTutor }: StudentTextbooksViewProp
         </DialogContent>
       </Dialog>
 
-      <CustomTextbookWizardDialog
-        open={customWizardOpen}
-        onOpenChange={setCustomWizardOpen}
-        guardWrite={guardWrite}
-        onCreated={() => {
-          void loadShelf();
-        }}
-      />
+      {canCreateCustomTextbook ? (
+        <CustomTextbookWizardDialog
+          open={customWizardOpen}
+          onOpenChange={setCustomWizardOpen}
+          guardWrite={guardWrite}
+          onCreated={() => {
+            void loadShelf();
+          }}
+        />
+      ) : null}
     </div>
   );
 }

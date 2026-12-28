@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   BookmarkCheck,
   BookmarkPlus,
   History,
   Lightbulb,
   Lock,
   Plus,
+  RotateCcw,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -102,6 +104,54 @@ export interface StudentTutorViewProps {
 
 const SUBJECT_OPTIONS = ["数学", "物理", "化学", "语文", "英语", "历史", "地理", "生物"] as const;
 
+const SUBJECT_ALIAS_MAP: Record<string, (typeof SUBJECT_OPTIONS)[number]> = {
+  math: "数学",
+  mathematics: "数学",
+  algebra: "数学",
+  geometry: "数学",
+  calculus: "数学",
+  数学: "数学",
+  physics: "物理",
+  物理: "物理",
+  chemistry: "化学",
+  化学: "化学",
+  chinese: "语文",
+  literature: "语文",
+  语文: "语文",
+  english: "英语",
+  英语: "英语",
+  history: "历史",
+  历史: "历史",
+  geography: "地理",
+  地理: "地理",
+  biology: "生物",
+  生物学: "生物",
+  生物: "生物",
+};
+
+/**
+ * 将后端学科编码、课程名或班级名规范化为学科下拉框的有效中文标签；
+ * 未知但非空的学科名将被保留并动态挂载至下拉选项，避免 Select 空白渲染。
+ */
+export function normalizeTutorSubject(rawSubject?: string | null): string {
+  const trimmed = (rawSubject ?? "").trim();
+  if (!trimmed) return "数学";
+  const lower = trimmed.toLowerCase();
+  const exact = SUBJECT_ALIAS_MAP[lower];
+  if (exact) return exact;
+  for (const canonical of SUBJECT_OPTIONS) {
+    if (trimmed.includes(canonical)) {
+      return canonical;
+    }
+  }
+  for (const [alias, canonical] of Object.entries(SUBJECT_ALIAS_MAP)) {
+    if (/^[a-z]+$/.test(alias) && lower.includes(alias)) {
+      return canonical;
+    }
+  }
+  return trimmed;
+}
+
 const SCAFFOLD_STAGES: Array<{ id: TutorScaffoldStage; label: string }> = [
   { id: "understand", label: "1. 审题理解" },
   { id: "plan", label: "2. 思路规划" },
@@ -135,6 +185,8 @@ export function StudentTutorView({
   onActiveSessionChangeRef.current = onActiveSessionChange;
   const loadSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
+  const isolatedByLaunchContextRef = useRef(false);
+  const lastRequestHintRef = useRef(false);
   const [messages, setMessages] = useState<TutorMessageItem[]>([]);
 
   const setActiveSessionSync = useCallback((next: TutorSessionItem | null) => {
@@ -152,9 +204,18 @@ export function StudentTutorView({
   const [serverExamLocked, setServerExamLocked] = useState(false);
   const [draft, setDraft] = useState("");
   const [status, setStatus] = useState<"ready" | "submitted" | "streaming" | "error">("ready");
+  const [lastStreamError, setLastStreamError] = useState<string | null>(null);
   const [savedNotes, setSavedNotes] = useState<Record<string, boolean>>({});
   const abortRef = useRef<AbortController | null>(null);
   const effectiveExamLocked = examLocked || serverExamLocked;
+
+  const subjectSelectOptions = useMemo(() => {
+    const options: string[] = [...SUBJECT_OPTIONS];
+    if (subject && !options.includes(subject)) {
+      options.unshift(subject);
+    }
+    return options;
+  }, [subject]);
 
   const loadSessions = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -163,13 +224,13 @@ export function StudentTutorView({
       if (seq !== loadSeqRef.current) return;
       const list = res.sessions ?? [];
       setSessions(list);
-      if (list.length > 0 && !activeSessionRef.current) {
+      if (list.length > 0 && !activeSessionRef.current && !isolatedByLaunchContextRef.current) {
         const preferredId = activeSessionIdRef.current;
         const preferred =
           (preferredId ? list.find((s) => s.id === preferredId) : null) ?? list[0];
         setActiveSessionSync(preferred);
         onActiveSessionChangeRef.current?.(preferred.id);
-        setSubject(preferred.subject || "数学");
+        setSubject(normalizeTutorSubject(preferred.subject));
         setKnowledgePoint(preferred.knowledgePoint || "");
         const detailSeq = ++detailSeqRef.current;
         const detail = await fetchTutorSessionDetail(preferred.id);
@@ -199,19 +260,40 @@ export function StudentTutorView({
   // Handle cross-view launch context (e.g. from Overview / Assignments / Mistakes / Knowledge Mastery / Textbooks)
   useEffect(() => {
     if (!launchContext) return;
-    if (launchContext.subject) setSubject(launchContext.subject);
-    if (launchContext.knowledgePoint) setKnowledgePoint(launchContext.knowledgePoint);
-    if (launchContext.sourceLabel) setContextSourceLabel(launchContext.sourceLabel);
-    if (launchContext.excerpt) setContextExcerpt(launchContext.excerpt);
-    if (launchContext.pageContext) setContextPageSnippet(launchContext.pageContext);
+    const hasExplicitContext = Boolean(
+      launchContext.subject ||
+        launchContext.sourceLabel ||
+        launchContext.knowledgePoint ||
+        launchContext.sourceTab,
+    );
+    if (hasExplicitContext) {
+      isolatedByLaunchContextRef.current = true;
+      detailSeqRef.current += 1;
+      setActiveSessionSync(null);
+      onActiveSessionChangeRef.current?.(null);
+      setMessages([]);
+      setScaffoldStage("understand");
+      setLastStreamError(null);
+    }
+    if (launchContext.subject) setSubject(normalizeTutorSubject(launchContext.subject));
+    if (launchContext.knowledgePoint !== undefined) {
+      setKnowledgePoint(launchContext.knowledgePoint);
+    }
+    if (launchContext.sourceLabel !== undefined) {
+      setContextSourceLabel(launchContext.sourceLabel);
+    }
+    if (launchContext.excerpt !== undefined) setContextExcerpt(launchContext.excerpt);
+    if (launchContext.pageContext !== undefined) setContextPageSnippet(launchContext.pageContext);
     if (launchContext.prompt) setDraft(launchContext.prompt);
     onClearLaunchContext?.();
-  }, [launchContext, onClearLaunchContext]);
+  }, [launchContext, onClearLaunchContext, setActiveSessionSync]);
 
   const handleSelectSession = async (session: TutorSessionItem) => {
+    isolatedByLaunchContextRef.current = false;
+    setLastStreamError(null);
     setActiveSessionSync(session);
     onActiveSessionChange?.(session.id);
-    setSubject(session.subject || "数学");
+    setSubject(normalizeTutorSubject(session.subject));
     setKnowledgePoint(session.knowledgePoint || "");
     setHistoryOpen(false);
     const detailSeq = ++detailSeqRef.current;
@@ -243,6 +325,8 @@ export function StudentTutorView({
         knowledgePoint: knowledgePoint.trim() || undefined,
         locale: "zh-CN",
       });
+      isolatedByLaunchContextRef.current = false;
+      setLastStreamError(null);
       detailSeqRef.current += 1;
       setActiveSessionSync(detail.session);
       onActiveSessionChange?.(detail.session.id);
@@ -292,15 +376,21 @@ export function StudentTutorView({
     }
     if (!guardWrite("向苏格拉底助教发送提问")) return;
 
+    const prevDraft = content;
+    const prevExcerpt = contextExcerpt;
+    const prevPageSnippet = contextPageSnippet;
+    lastRequestHintRef.current = requestHint;
+    setLastStreamError(null);
+
     const contextLines: string[] = [];
     if (contextSourceLabel) {
       contextLines.push(`学习来源：${contextSourceLabel}（${activeTabLabel || activeTab}）`);
     }
-    if (contextExcerpt) {
-      contextLines.push(`选中摘录：「${contextExcerpt.slice(0, 240)}」`);
+    if (prevExcerpt) {
+      contextLines.push(`选中摘录：「${prevExcerpt.slice(0, 240)}」`);
     }
-    if (contextPageSnippet) {
-      contextLines.push(`页面上下文参考：${contextPageSnippet.slice(0, 420)}`);
+    if (prevPageSnippet) {
+      contextLines.push(`页面上下文参考：${prevPageSnippet.slice(0, 420)}`);
     }
     const payloadContent =
       contextLines.length > 0 ? `${contextLines.join("\n")}\n\n${content}` : content;
@@ -310,7 +400,34 @@ export function StudentTutorView({
     abortRef.current = controller;
     setStatus("streaming");
 
-    let targetSession = activeSession;
+    let targetSession = activeSessionRef.current;
+    let tempUserId: string | null = null;
+    let tempAssistantId: string | null = null;
+    let receivedAssistantDelta = false;
+
+    const rollbackFailedTurn = () => {
+      if (tempAssistantId) {
+        const assistantIdToClean = tempAssistantId;
+        const userIdToClean = tempUserId;
+        setMessages((prev) =>
+          prev.filter((m) => {
+            if (m.id === assistantIdToClean) {
+              return receivedAssistantDelta && m.content.trim().length > 0;
+            }
+            if (!receivedAssistantDelta && userIdToClean && m.id === userIdToClean) {
+              return false;
+            }
+            return true;
+          }),
+        );
+      }
+      if (!receivedAssistantDelta) {
+        setDraft(prevDraft);
+        setContextExcerpt(prevExcerpt);
+        setContextPageSnippet(prevPageSnippet);
+      }
+    };
+
     try {
       if (!targetSession) {
         const created = await createTutorSession({
@@ -324,20 +441,21 @@ export function StudentTutorView({
           locale: "zh-CN",
         });
         targetSession = created.session;
+        isolatedByLaunchContextRef.current = false;
         detailSeqRef.current += 1;
         setActiveSessionSync(created.session);
         onActiveSessionChange?.(created.session.id);
         setSessions((prev) => [created.session, ...prev]);
       }
 
-      const tempUserId = `temp-u-${Date.now()}`;
-      const tempAssistantId = `temp-a-${Date.now() + 1}`;
+      tempUserId = `temp-u-${Date.now()}`;
+      tempAssistantId = `temp-a-${Date.now() + 1}`;
       const nowIso = new Date().toISOString();
 
       setMessages((prev) => [
         ...prev,
         {
-          id: tempUserId,
+          id: tempUserId!,
           sessionId: targetSession!.id,
           role: "user",
           content,
@@ -347,7 +465,7 @@ export function StudentTutorView({
           createdAt: nowIso,
         },
         {
-          id: tempAssistantId,
+          id: tempAssistantId!,
           sessionId: targetSession!.id,
           role: "assistant",
           content: "",
@@ -372,6 +490,9 @@ export function StudentTutorView({
         {
           signal: controller.signal,
           onDelta: (delta) => {
+            if (delta) {
+              receivedAssistantDelta = true;
+            }
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === tempAssistantId ? { ...m, content: m.content + delta } : m,
@@ -380,6 +501,16 @@ export function StudentTutorView({
           },
         },
       );
+
+      const finalAssistantContent = res?.assistantMessage?.content?.trim() ?? "";
+      if (!receivedAssistantDelta && !finalAssistantContent) {
+        rollbackFailedTurn();
+        const emptyMsg = "苏格拉底助教未返回有效回复，已为你保留提问草稿，请重试。";
+        setLastStreamError(emptyMsg);
+        setStatus("error");
+        toast.error(emptyMsg);
+        return;
+      }
 
       if (res?.assistantMessage) {
         setMessages((prev) =>
@@ -394,17 +525,22 @@ export function StudentTutorView({
       setStatus("ready");
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
+        rollbackFailedTurn();
         setStatus("ready");
         return;
       }
       if (isExamInProgressAILockedError(err)) {
+        rollbackFailedTurn();
         setServerExamLocked(true);
         setStatus("ready");
         toast.warning("限时测验进行中，AI 助教已锁定。");
         return;
       }
+      rollbackFailedTurn();
+      const errMsg = err instanceof Error ? err.message : "苏格拉底助教暂时无法连接";
+      setLastStreamError(errMsg);
       setStatus("error");
-      toast.error(err instanceof Error ? err.message : "苏格拉底助教暂时无法连接");
+      toast.error(errMsg);
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
     }
@@ -529,12 +665,12 @@ export function StudentTutorView({
 
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
           <div className="sm:col-span-3">
-            <Select value={subject} onValueChange={setSubject}>
-              <SelectTrigger aria-label="选择提问学科">
+            <Select value={subject} onValueChange={(v) => setSubject(normalizeTutorSubject(v))}>
+              <SelectTrigger aria-label="选择提问学科" data-testid="tutor-subject-select">
                 <SelectValue placeholder="选择学科" />
               </SelectTrigger>
               <SelectContent>
-                {SUBJECT_OPTIONS.map((sub) => (
+                {subjectSelectOptions.map((sub) => (
                   <SelectItem key={sub} value={sub}>
                     {sub}
                   </SelectItem>
@@ -695,6 +831,27 @@ export function StudentTutorView({
             )}
 
             <Separator />
+
+            {lastStreamError ? (
+              <Alert variant="destructive" data-testid="tutor-stream-error-alert">
+                <AlertCircle className="size-4" />
+                <AlertTitle>发送失败，已保留你的输入草稿</AlertTitle>
+                <AlertDescription className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span>{lastStreamError}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={status === "streaming" || effectiveExamLocked || !draft.trim()}
+                    data-testid="tutor-retry-send-btn"
+                    onClick={() => void handleSend(draft, lastRequestHintRef.current)}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    <span>重新发送</span>
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            ) : null}
 
             <PromptInput
               value={draft}

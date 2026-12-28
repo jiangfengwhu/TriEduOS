@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   BookMarked,
   CheckCircle2,
@@ -8,6 +9,7 @@ import {
   Clock,
   FileUp,
   Lock,
+  Play,
   RotateCcw,
   Save,
   Send,
@@ -16,6 +18,7 @@ import {
 } from "lucide-react";
 import type {
   AssignmentQuestion,
+  StartAssignmentResponse,
   StudentAssignmentDetail,
 } from "@shared/types";
 import {
@@ -326,13 +329,17 @@ export function StudentAssignmentsView({
   const [importingMistakes, setImportingMistakes] = useState(false);
 
   // Timed quiz state (countdown ticks live inside ExamCountdownBadge leaf)
+  const [startedQuizById, setStartedQuizById] = useState<Record<string, StartAssignmentResponse>>(
+    {},
+  );
+  const [startingQuiz, setStartingQuiz] = useState(false);
+  const [startQuizError, setStartQuizError] = useState<string | null>(null);
   const [quizTiming, setQuizTiming] = useState<{
     deadlineMs: number;
     clockOffsetMs: number;
   } | null>(null);
   const [tabSwitchWarnings, setTabSwitchWarnings] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const fallbackQuizStartRef = useRef<Record<string, number>>({});
   const autoSubmittedKeyRef = useRef<string | null>(null);
   const autoSubmitInFlightRef = useRef(false);
 
@@ -347,6 +354,26 @@ export function StudentAssignmentsView({
     () => assignments.find((a) => a.id === activeId) ?? null,
     [activeId, assignments],
   );
+
+  const startedQuizSession = activeAssignment ? startedQuizById[activeAssignment.id] ?? null : null;
+  const effectiveStartedAt = activeAssignment?.startedAt ?? startedQuizSession?.startedAt ?? null;
+  const effectiveServerNow = startedQuizSession?.serverNow ?? activeAssignment?.serverNow ?? null;
+  const effectiveTimeLimitMinutes =
+    startedQuizSession?.timeLimitMinutes ?? activeAssignment?.timeLimitMinutes ?? null;
+
+  const isEditable =
+    activeAssignment !== null &&
+    (activeAssignment.submissionStatus === "pending" ||
+      activeAssignment.submissionStatus === "returned");
+
+  const needsQuizStartGate = Boolean(
+    activeAssignment &&
+      activeAssignment.assignmentType === "quiz" &&
+      activeAssignment.submissionStatus === "pending" &&
+      !effectiveStartedAt,
+  );
+
+  const canEditAnswers = isEditable && !needsQuizStartGate;
 
   // Hydrate form state when opening an assignment
   useEffect(() => {
@@ -368,41 +395,54 @@ export function StudentAssignmentsView({
     setDraftDirtyVersion(0);
     setStemBarOpen(isStemAssignment(activeAssignment));
     setTabSwitchWarnings(0);
+    setStartQuizError(null);
     setActiveQuestionId(activeAssignment.questions?.[0]?.id ?? null);
-
-    // Compute stable deadline for timed quiz leaf component
-    const canEdit =
-      activeAssignment.submissionStatus === "pending" ||
-      activeAssignment.submissionStatus === "returned";
-    if (activeAssignment.assignmentType === "quiz" && activeAssignment.timeLimitMinutes && canEdit) {
-      const nowMs = Date.now();
-      const serverNowMs = activeAssignment.serverNow
-        ? new Date(activeAssignment.serverNow).getTime()
-        : Number.NaN;
-      const clockOffsetMs = Number.isFinite(serverNowMs) ? serverNowMs - nowMs : 0;
-      const parsedStartedMs = activeAssignment.startedAt
-        ? new Date(activeAssignment.startedAt).getTime()
-        : Number.NaN;
-      const startedMs = Number.isFinite(parsedStartedMs)
-        ? parsedStartedMs
-        : (fallbackQuizStartRef.current[activeAssignment.id] ??= nowMs + clockOffsetMs);
-      const deadlineMs = startedMs + activeAssignment.timeLimitMinutes * 60 * 1000;
-      setQuizTiming((prev) =>
-        prev && prev.deadlineMs === deadlineMs && prev.clockOffsetMs === clockOffsetMs
-          ? prev
-          : { deadlineMs, clockOffsetMs },
-      );
-    } else {
-      setQuizTiming((prev) => (prev === null ? prev : null));
-    }
   }, [activeAssignment]);
 
-  const isEditable =
-    activeAssignment !== null &&
-    (activeAssignment.submissionStatus === "pending" ||
-      activeAssignment.submissionStatus === "returned");
+  // Compute stable deadline for timed quiz leaf component strictly from server startedAt
+  useEffect(() => {
+    if (
+      activeAssignment &&
+      activeAssignment.assignmentType === "quiz" &&
+      effectiveTimeLimitMinutes &&
+      canEditAnswers &&
+      effectiveStartedAt
+    ) {
+      const nowMs = Date.now();
+      const serverNowMs = effectiveServerNow
+        ? new Date(effectiveServerNow).getTime()
+        : Number.NaN;
+      const clockOffsetMs = Number.isFinite(serverNowMs) ? serverNowMs - nowMs : 0;
+      const parsedDeadlineMs = startedQuizSession?.deadlineAt
+        ? new Date(startedQuizSession.deadlineAt).getTime()
+        : Number.NaN;
+      const parsedStartedMs = new Date(effectiveStartedAt).getTime();
+      const deadlineMs = Number.isFinite(parsedDeadlineMs)
+        ? parsedDeadlineMs
+        : Number.isFinite(parsedStartedMs)
+          ? parsedStartedMs + effectiveTimeLimitMinutes * 60 * 1000
+          : Number.NaN;
 
-  // Strict exam anti-spoiler lock when taking an active quiz
+      if (Number.isFinite(deadlineMs)) {
+        setQuizTiming((prev) =>
+          prev && prev.deadlineMs === deadlineMs && prev.clockOffsetMs === clockOffsetMs
+            ? prev
+            : { deadlineMs, clockOffsetMs },
+        );
+        return;
+      }
+    }
+    setQuizTiming((prev) => (prev === null ? prev : null));
+  }, [
+    activeAssignment,
+    canEditAnswers,
+    effectiveServerNow,
+    effectiveStartedAt,
+    effectiveTimeLimitMinutes,
+    startedQuizSession?.deadlineAt,
+  ]);
+
+  // Strict exam anti-spoiler lock when taking or preparing to start an active quiz
   const isExamLocked = Boolean(
     activeAssignment && activeAssignment.assignmentType === "quiz" && isEditable,
   );
@@ -534,9 +574,9 @@ export function StudentAssignmentsView({
       });
   }, []);
 
-  // Anti-tab-switch awareness during active timed quiz
+  // Anti-tab-switch awareness during active timed quiz (only after confirmed start)
   useEffect(() => {
-    if (!isExamLocked || typeof document === "undefined") return;
+    if (!isExamLocked || needsQuizStartGate || typeof document === "undefined") return;
     const handleVisibility = () => {
       if (document.hidden) {
         setTabSwitchWarnings((n) => n + 1);
@@ -544,24 +584,37 @@ export function StudentAssignmentsView({
     };
     document.addEventListener("visibilitychange", handleVisibility);
     return () => document.removeEventListener("visibilitychange", handleVisibility);
-  }, [isExamLocked]);
+  }, [isExamLocked, needsQuizStartGate]);
 
-  const handleOpenAssignment = async (asg: StudentAssignmentDetail) => {
+  const handleOpenAssignment = (asg: StudentAssignmentDetail) => {
+    setStartQuizError(null);
     setActiveId(asg.id);
-    if (
-      asg.assignmentType === "quiz" &&
-      !asg.startedAt &&
-      asg.submissionStatus === "pending" &&
-      !isSandbox
-    ) {
-      try {
-        await startStudentAssignment(asg.id);
-        onRefreshHub?.();
-      } catch {
-        // non-blocking if already started
-      }
-    }
   };
+
+  const handleStartQuiz = useCallback(async () => {
+    if (!activeAssignment || startingQuiz) return;
+    if (!guardWrite("开始限时测验")) return;
+    setStartingQuiz(true);
+    setStartQuizError(null);
+    try {
+      const res = await startStudentAssignment(activeAssignment.id);
+      if (!res?.startedAt) {
+        throw new Error("开考时间同步失败，请重试");
+      }
+      setStartedQuizById((prev) => ({
+        ...prev,
+        [activeAssignment.id]: res,
+      }));
+      toast.success("已同步开考时间，限时倒计时正式开始");
+      onRefreshHub?.();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "开考失败，请检查网络后重试";
+      setStartQuizError(msg);
+      toast.error(msg);
+    } finally {
+      setStartingQuiz(false);
+    }
+  }, [activeAssignment, guardWrite, onRefreshHub, startingQuiz]);
 
   const markDraftDirty = useCallback(() => {
     draftDirtyVersionRef.current += 1;
@@ -570,7 +623,7 @@ export function StudentAssignmentsView({
 
   const handleSaveDraft = useCallback(
     async (silent = false) => {
-      if (!activeAssignment || !isEditable) return;
+      if (!activeAssignment || !canEditAnswers) return;
       if (isSandbox) {
         if (!silent) guardWrite("保存作业草稿");
         return;
@@ -598,14 +651,14 @@ export function StudentAssignmentsView({
         }
       }
     },
-    [activeAssignment, answerText, attachmentKey, guardWrite, isEditable, isSandbox, quizAnswers],
+    [activeAssignment, answerText, attachmentKey, canEditAnswers, guardWrite, isSandbox, quizAnswers],
   );
 
-  // 区分初始 hydrate 与用户编辑：用户修改答案/附件停顿 1.5 秒后静默自动保存（沙箱只读态静默跳过）
+  // 区分初始 hydrate 与用户编辑：用户修改答案/附件停顿 1.5 秒后静默自动保存（沙箱只读态及未开考门禁态静默跳过）
   useEffect(() => {
     if (
       !activeAssignment ||
-      !isEditable ||
+      !canEditAnswers ||
       isSandbox ||
       submitting ||
       autoSubmitInFlightRef.current ||
@@ -617,10 +670,10 @@ export function StudentAssignmentsView({
       void handleSaveDraft(true);
     }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [activeAssignment, draftDirtyVersion, handleSaveDraft, isEditable, isSandbox, submitting]);
+  }, [activeAssignment, canEditAnswers, draftDirtyVersion, handleSaveDraft, isSandbox, submitting]);
 
   const handleInsertSymbol = (symbol: string) => {
-    if (!isEditable) return;
+    if (!canEditAnswers) return;
     if (activeQuestionId && activeAssignment?.questions?.length) {
       setQuizAnswers((prev) => ({
         ...prev,
@@ -671,7 +724,7 @@ export function StudentAssignmentsView({
   );
 
   const handleConfirmSubmit = async () => {
-    if (!activeAssignment || submitting || autoSubmitInFlightRef.current) return;
+    if (!activeAssignment || !canEditAnswers || submitting || autoSubmitInFlightRef.current) return;
     if (!guardWrite("提交作业")) {
       setSubmitConfirmOpen(false);
       return;
@@ -802,12 +855,15 @@ export function StudentAssignmentsView({
             </AlertTitle>
             <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span>
-                为保证测验公平与真实检测效果，交卷前已自动锁定全局个人 AI 助手，请独立完成作答。
-                {tabSwitchWarnings > 0
-                  ? `（已检测到 ${tabSwitchWarnings} 次切屏提醒，请保持专注）`
-                  : ""}
+                {needsQuizStartGate
+                  ? "请先阅读下方测验说明并点击「确认开始测验」，开考后系统将同步服务端时间并正式启动倒计时。"
+                  : `为保证测验公平与真实检测效果，交卷前已自动锁定全局个人 AI 助手，请独立完成作答。${
+                      tabSwitchWarnings > 0
+                        ? `（已检测到 ${tabSwitchWarnings} 次切屏提醒，请保持专注）`
+                        : ""
+                    }`}
               </span>
-              {quizTiming !== null ? (
+              {!needsQuizStartGate && quizTiming !== null ? (
                 <ExamCountdownBadge
                   deadlineMs={quizTiming.deadlineMs}
                   clockOffsetMs={quizTiming.clockOffsetMs}
@@ -911,7 +967,7 @@ export function StudentAssignmentsView({
           </div>
 
           {/* 作答进度与自动草稿指示 */}
-          {isEditable ? (
+          {canEditAnswers ? (
             <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
                 <span>作答完成度：{progressPct}%</span>
@@ -1083,8 +1139,78 @@ export function StudentAssignmentsView({
 
           <Separator />
 
+          {/* 限时测验开考前确认门禁 */}
+          {needsQuizStartGate ? (
+            <Paper
+              stock="index-card"
+              seed={`quiz-start-gate-${activeAssignment.id}`}
+              data-testid="quiz-start-gate-card"
+              className="space-y-4 p-5 sm:p-6"
+            >
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Lock className="size-4 text-red" />
+                  <h3 className="font-hand text-xl font-bold text-ink">限时测验开考前确认</h3>
+                  {effectiveTimeLimitMinutes ? (
+                    <Badge variant="destructive">限时 {effectiveTimeLimitMinutes} 分钟</Badge>
+                  ) : null}
+                </div>
+                <p className="text-sm leading-relaxed text-ink-soft">
+                  本测验共 {questions.length} 道题，满分 {activeAssignment.maxScore} 分。点击下方「确认开始测验」后，系统将向服务端登记正式开考时间并启动倒计时，答题期间将保持防作弊锁定，时间截止后自动交卷。
+                </p>
+              </div>
+
+              {startQuizError ? (
+                <Alert variant="destructive" data-testid="start-quiz-error-alert">
+                  <AlertCircle className="size-4" />
+                  <AlertTitle>无法开始测验</AlertTitle>
+                  <AlertDescription className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span>{startQuizError}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={startingQuiz}
+                      data-testid="retry-start-quiz-btn"
+                      onClick={() => void handleStartQuiz()}
+                    >
+                      <RotateCcw className="size-3.5" />
+                      <span>重试开考</span>
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <p className="text-xs text-ink-muted">
+                  未确认开考前不会消耗测验时长，也无法保存草稿或交卷。
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setActiveId(null)}
+                  >
+                    暂不开考
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={startingQuiz}
+                    data-testid="confirm-start-quiz-btn"
+                    onClick={() => void handleStartQuiz()}
+                  >
+                    <Play className="size-4" />
+                    <span>{startingQuiz ? "正在同步开考..." : "确认开始测验"}</span>
+                  </Button>
+                </div>
+              </div>
+            </Paper>
+          ) : null}
+
           {/* STEM 公式快捷符号栏（理科默认展开，非理科默认收起） */}
-          {isEditable ? (
+          {canEditAnswers ? (
             <div className="space-y-2" data-testid="stem-toolbar-section">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-bold text-ink-muted">
@@ -1126,8 +1252,8 @@ export function StudentAssignmentsView({
             </div>
           ) : null}
 
-          {/* 题目列表 */}
-          {questions.length > 0 ? (
+          {/* 题目列表与作答区（未开考门禁态隐藏作答输入与交卷入口） */}
+          {!needsQuizStartGate && questions.length > 0 ? (
             <div className="space-y-5">
               {questions.map((q, idx) => {
                 const currentVal = quizAnswers[q.id] ?? "";
@@ -1166,7 +1292,7 @@ export function StudentAssignmentsView({
                           setQuizAnswers((prev) => ({ ...prev, [q.id]: val }));
                           markDraftDirty();
                         }}
-                        disabled={!isEditable}
+                        disabled={!canEditAnswers}
                         className="space-y-2"
                       >
                         {q.options.map((opt, oIdx) => {
@@ -1191,7 +1317,7 @@ export function StudentAssignmentsView({
                               <Checkbox
                                 id={`${q.id}-${optKey}`}
                                 checked={checked}
-                                disabled={!isEditable}
+                                disabled={!canEditAnswers}
                                 onCheckedChange={(nextChecked) => {
                                   setActiveQuestionId(q.id);
                                   const nextSet = new Set(selectedMulti);
@@ -1219,7 +1345,7 @@ export function StudentAssignmentsView({
                           setQuizAnswers((prev) => ({ ...prev, [q.id]: val }));
                           markDraftDirty();
                         }}
-                        disabled={!isEditable}
+                        disabled={!canEditAnswers}
                         className="flex flex-wrap gap-6"
                       >
                         <div className="flex items-center gap-2">
@@ -1239,7 +1365,7 @@ export function StudentAssignmentsView({
                           setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
                           markDraftDirty();
                         }}
-                        disabled={!isEditable}
+                        disabled={!canEditAnswers}
                         rows={3}
                         placeholder="在此写下你的解题步骤与答案..."
                       />
@@ -1255,76 +1381,78 @@ export function StudentAssignmentsView({
           ) : null}
 
           {/* 综合主观作答区与拍照附件上传 */}
-          <div className="space-y-3">
-            <Label htmlFor="student-assignment-essay" className="font-hand text-base font-bold text-ink">
-              {questions.length > 0 ? "补充解答过程 / 纸质作业说明" : "活页作答区"}
-            </Label>
-            <Textarea
-              id="student-assignment-essay"
-              value={answerText}
-              onFocus={() => setActiveQuestionId(null)}
-              onChange={(e) => {
-                setAnswerText(e.target.value);
-                markDraftDirty();
-              }}
-              disabled={!isEditable}
-              rows={5}
-              placeholder="在这里写出你的解题思路、推导过程或作业心得..."
-            />
+          {!needsQuizStartGate ? (
+            <div className="space-y-3">
+              <Label htmlFor="student-assignment-essay" className="font-hand text-base font-bold text-ink">
+                {questions.length > 0 ? "补充解答过程 / 纸质作业说明" : "活页作答区"}
+              </Label>
+              <Textarea
+                id="student-assignment-essay"
+                value={answerText}
+                onFocus={() => setActiveQuestionId(null)}
+                onChange={(e) => {
+                  setAnswerText(e.target.value);
+                  markDraftDirty();
+                }}
+                disabled={!canEditAnswers}
+                rows={5}
+                placeholder="在这里写出你的解题思路、推导过程或作业心得..."
+              />
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*,.pdf"
-                  className="hidden"
-                  onChange={(e) => void handleFileChange(e)}
-                />
-                {isEditable ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={uploading}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    <FileUp className="size-4" />
-                    <span>{uploading ? "上传中..." : "上传拍照/手写附件"}</span>
-                  </Button>
-                ) : null}
-                {attachmentKey ? (
-                  <Badge variant="secondary">已附手写附件：{attachmentKey.split("/").pop()}</Badge>
-                ) : null}
-              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*,.pdf"
+                    className="hidden"
+                    onChange={(e) => void handleFileChange(e)}
+                  />
+                  {canEditAnswers ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={uploading}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <FileUp className="size-4" />
+                      <span>{uploading ? "上传中..." : "上传拍照/手写附件"}</span>
+                    </Button>
+                  ) : null}
+                  {attachmentKey ? (
+                    <Badge variant="secondary">已附手写附件：{attachmentKey.split("/").pop()}</Badge>
+                  ) : null}
+                </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {activeAssignment.submissionStatus === "submitted" ? (
-                  <Button type="button" variant="outline" size="sm" onClick={() => void handleUnsubmit()}>
-                    <RotateCcw className="size-4" />
-                    <span>撤回修改</span>
-                  </Button>
-                ) : null}
-                {isEditable ? (
-                  <Button
-                    type="button"
-                    data-testid="submit-assignment-btn"
-                    disabled={submitting}
-                    onClick={() => {
-                      if (canDirectSubmit) {
-                        void handleConfirmSubmit();
-                      } else {
-                        setSubmitConfirmOpen(true);
-                      }
-                    }}
-                  >
-                    <Send className="size-4" />
-                    <span>{submitting ? "正在提交..." : "提交活页答卷"}</span>
-                  </Button>
-                ) : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeAssignment.submissionStatus === "submitted" ? (
+                    <Button type="button" variant="outline" size="sm" onClick={() => void handleUnsubmit()}>
+                      <RotateCcw className="size-4" />
+                      <span>撤回修改</span>
+                    </Button>
+                  ) : null}
+                  {canEditAnswers ? (
+                    <Button
+                      type="button"
+                      data-testid="submit-assignment-btn"
+                      disabled={submitting}
+                      onClick={() => {
+                        if (canDirectSubmit) {
+                          void handleConfirmSubmit();
+                        } else {
+                          setSubmitConfirmOpen(true);
+                        }
+                      }}
+                    >
+                      <Send className="size-4" />
+                      <span>{submitting ? "正在提交..." : "提交活页答卷"}</span>
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             </div>
-          </div>
+          ) : null}
         </Paper>
 
         {/* 提交前二次确认 AlertDialog（存在未作答题或限时测验手动交卷时提示） */}
@@ -1491,7 +1619,7 @@ export function StudentAssignmentsView({
                         ? "default"
                         : "outline"
                     }
-                    onClick={() => void handleOpenAssignment(asg)}
+                    onClick={() => handleOpenAssignment(asg)}
                   >
                     {asg.submissionStatus === "graded"
                       ? "查看红笔批改"

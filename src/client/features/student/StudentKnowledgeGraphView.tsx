@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   ArrowRight,
   BookMarked,
   Compass,
   GitBranch,
+  RotateCcw,
   Sparkles,
   TrendingUp,
 } from "lucide-react";
@@ -13,6 +15,7 @@ import type {
   StudentProgressResponse,
 } from "@shared/types";
 import { fetchStudentKnowledgeGraph, fetchStudentProgress } from "@/api";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -91,10 +94,14 @@ export function StudentKnowledgeGraphView({
   const [subject, setSubject] = useState<string>("all");
   const [graph, setGraph] = useState<KnowledgeGraphResponse | null>(null);
   const [progress, setProgress] = useState<StudentProgressResponse | null>(null);
+  const [graphError, setGraphError] = useState<string | null>(null);
+  const [progressError, setProgressError] = useState<string | null>(null);
   const [selectedNode, setSelectedNode] = useState<KnowledgeGraphNode | null>(null);
 
   const loadData = useCallback(async (selectedSubject: string) => {
     setLoading(true);
+    setGraphError(null);
+    setProgressError(null);
     try {
       const [graphRes, progRes] = await Promise.allSettled([
         fetchStudentKnowledgeGraph(selectedSubject === "all" ? undefined : selectedSubject),
@@ -102,9 +109,21 @@ export function StudentKnowledgeGraphView({
       ]);
       if (graphRes.status === "fulfilled") {
         setGraph(graphRes.value);
+      } else {
+        setGraph(null);
+        setGraphError(
+          graphRes.reason instanceof Error ? graphRes.reason.message : "加载知识图谱失败，请稍后重试",
+        );
       }
       if (progRes.status === "fulfilled") {
         setProgress(progRes.value);
+      } else {
+        setProgress(null);
+        setProgressError(
+          progRes.reason instanceof Error
+            ? progRes.reason.message
+            : "加载学习成长数据失败，请稍后重试",
+        );
       }
     } finally {
       setLoading(false);
@@ -140,12 +159,7 @@ export function StudentKnowledgeGraphView({
   const trendData = useMemo(() => {
     const raw = progress?.scoreTrend ?? [];
     if (raw.length === 0) {
-      return [
-        { label: "第1周", percent: 76 },
-        { label: "第2周", percent: 81 },
-        { label: "第3周", percent: 84 },
-        { label: "本周", percent: 89 },
-      ];
+      return [];
     }
     return raw.slice(-8).map((pt, idx) => ({
       label: pt.titleZh.slice(0, 6) || `测验${idx + 1}`,
@@ -156,11 +170,7 @@ export function StudentKnowledgeGraphView({
   const subjectMasteryData = useMemo(() => {
     const raw = progress?.subjectMastery ?? [];
     if (raw.length === 0) {
-      return [
-        { subject: "数学", masteryPercent: 82 },
-        { subject: "物理", masteryPercent: 78 },
-        { subject: "英语", masteryPercent: 88 },
-      ];
+      return [];
     }
     return raw.map((item) => ({
       subject: item.subject,
@@ -228,21 +238,48 @@ export function StudentKnowledgeGraphView({
               <p className="text-xs text-ink-muted">已扎实掌握</p>
               <p className="font-hand text-2xl font-bold text-green">{summary.mastered} 个</p>
             </div>
-            <Tally count={Math.max(1, summary.mastered)} size="sm" tone="green" seed="kg-t-1" />
+            {summary.mastered > 0 ? (
+              <Tally count={summary.mastered} size="sm" tone="green" seed="kg-t-1" />
+            ) : (
+              <span
+                className="ll-num text-sm font-medium tabular-nums text-ink-muted"
+                data-testid="kg-kpi-mastered-zero"
+              >
+                0
+              </span>
+            )}
           </Paper>
           <Paper stock="slip" seed="kg-kpi-dev" className="flex items-center justify-between p-3.5">
             <div>
               <p className="text-xs text-ink-muted">稳步巩固中</p>
               <p className="font-hand text-2xl font-bold text-ink-you">{summary.developing} 个</p>
             </div>
-            <Tally count={Math.max(1, summary.developing)} size="sm" tone="blue" seed="kg-t-2" />
+            {summary.developing > 0 ? (
+              <Tally count={summary.developing} size="sm" tone="blue" seed="kg-t-2" />
+            ) : (
+              <span
+                className="ll-num text-sm font-medium tabular-nums text-ink-muted"
+                data-testid="kg-kpi-developing-zero"
+              >
+                0
+              </span>
+            )}
           </Paper>
           <Paper stock="slip" seed="kg-kpi-weak" className="flex items-center justify-between p-3.5">
             <div>
               <p className="text-xs text-ink-muted">优先待加强</p>
               <p className="font-hand text-2xl font-bold text-red">{summary.weak} 个</p>
             </div>
-            <Tally count={Math.max(1, summary.weak)} size="sm" tone="red" seed="kg-t-3" />
+            {summary.weak > 0 ? (
+              <Tally count={summary.weak} size="sm" tone="red" seed="kg-t-3" />
+            ) : (
+              <span
+                className="ll-num text-sm font-medium tabular-nums text-ink-muted"
+                data-testid="kg-kpi-weak-zero"
+              >
+                0
+              </span>
+            )}
           </Paper>
         </div>
       </Paper>
@@ -269,7 +306,25 @@ export function StudentKnowledgeGraphView({
             </div>
           </div>
 
-          {nodes.length === 0 ? (
+          {graphError ? (
+            <Alert variant="destructive" data-testid="kg-graph-error-alert">
+              <AlertCircle className="size-4" />
+              <AlertTitle>知识图谱加载失败</AlertTitle>
+              <AlertDescription className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span>{graphError}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="kg-graph-retry-btn"
+                  onClick={() => void loadData(subject)}
+                >
+                  <RotateCcw className="size-3.5" />
+                  <span>重新加载</span>
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : nodes.length === 0 ? (
             <Empty>
               <EmptyMedia pose="search" size={84} seed="student-kg-empty-mascot" />
               <EmptyHeader>
@@ -356,6 +411,26 @@ export function StudentKnowledgeGraphView({
       )}
 
       {/* 学习成长曲线与薄弱点建议卡 */}
+      {progressError ? (
+        <Alert variant="destructive" data-testid="kg-progress-error-alert">
+          <AlertCircle className="size-4" />
+          <AlertTitle>学习成长数据加载失败</AlertTitle>
+          <AlertDescription className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span>{progressError}</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="kg-progress-retry-btn"
+              onClick={() => void loadData(subject)}
+            >
+              <RotateCcw className="size-3.5" />
+              <span>重新加载</span>
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
           <IndexCard seed="student-growth-curve" hole className="h-full">
@@ -366,15 +441,27 @@ export function StudentKnowledgeGraphView({
               </IndexCardTitle>
             </IndexCardHeader>
             <IndexCardContent>
-              <ChartContainer config={TREND_CHART_CONFIG} className="h-56 w-full">
-                <AreaChart
-                  data={trendData}
-                  xKey="label"
-                  series={["percent"]}
-                  showGrid
-                  label="近期作业与测验得分率变化"
-                />
-              </ChartContainer>
+              {trendData.length === 0 ? (
+                <Empty data-testid="kg-trend-empty">
+                  <EmptyMedia pose="write" size={72} seed="student-kg-trend-empty" />
+                  <EmptyHeader>
+                    <EmptyTitle>暂无成绩趋势记录</EmptyTitle>
+                    <EmptyDescription>
+                      完成作业或测验批改后，这里会自动绘制你的真实得分率变化曲线。
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <ChartContainer config={TREND_CHART_CONFIG} className="h-56 w-full">
+                  <AreaChart
+                    data={trendData}
+                    xKey="label"
+                    series={["percent"]}
+                    showGrid
+                    label="近期作业与测验得分率变化"
+                  />
+                </ChartContainer>
+              )}
             </IndexCardContent>
           </IndexCard>
         </div>
@@ -387,16 +474,28 @@ export function StudentKnowledgeGraphView({
               </IndexCardTitle>
             </IndexCardHeader>
             <IndexCardContent>
-              <ChartContainer config={SUBJECT_CHART_CONFIG} className="h-44 w-full">
-                <BarChart
-                  data={subjectMasteryData}
-                  xKey="subject"
-                  series={["masteryPercent"]}
-                  showValues
-                  showGrid
-                  label="各学科掌握度柱状图"
-                />
-              </ChartContainer>
+              {subjectMasteryData.length === 0 ? (
+                <Empty data-testid="kg-subject-mastery-empty">
+                  <EmptyMedia pose="search" size={64} seed="student-kg-mastery-empty" />
+                  <EmptyHeader>
+                    <EmptyTitle>暂无学科掌握度数据</EmptyTitle>
+                    <EmptyDescription>
+                      完成学科作业或错题复盘后，各学科真实掌握度分布将在此呈现。
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <ChartContainer config={SUBJECT_CHART_CONFIG} className="h-44 w-full">
+                  <BarChart
+                    data={subjectMasteryData}
+                    xKey="subject"
+                    series={["masteryPercent"]}
+                    showValues
+                    showGrid
+                    label="各学科掌握度柱状图"
+                  />
+                </ChartContainer>
+              )}
             </IndexCardContent>
           </IndexCard>
 
