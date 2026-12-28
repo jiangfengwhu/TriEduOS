@@ -110,7 +110,7 @@ describe("Wave 71A：简体中文默认语言、K12 术语治理与暗黑模式�
       expect(personalAiSrc).toContain("本地密钥");
       expect(personalAiSrc).not.toContain("SANDBOX_READ_ONLY");
 
-      const textbookSrc = readClient("features/student/CustomTextbookWizardDialog.tsx");
+      const textbookSrc = readClient("features/shared/CustomTextbookWizardDialog.tsx");
       expect(textbookSrc).not.toContain("RAG 索引");
       expect(textbookSrc).toContain("章节知识检索");
 

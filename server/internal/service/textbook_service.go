@@ -1223,6 +1223,11 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 
 	// Materialize two-level chapter tree & knowledge_nodes for custom textbooks (or textbooks with no chapters yet),
 	// then align chapter page ranges and backfill chunkRows[i].ChapterID for chapter-level Textbook RAG.
+	outlineSource := "bookmark"
+	outlineFallback := len(parsed.Outline) == 0
+	if outlineFallback {
+		outlineSource = "fallback"
+	}
 	var materializedChapters []repository.TextbookChapter
 	if in.TextbookID != nil && strings.TrimSpace(*in.TextbookID) != "" && s.repo != nil && s.repo.Pool() != nil {
 		tbID := strings.TrimSpace(*in.TextbookID)
@@ -1235,9 +1240,14 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 			_ = s.repo.UpdateTextbookPDFSource(ctx, user.SchoolID, tbID, "storage", r2Key, filename, fileSize)
 		}
 		if sourceType == "textbook" && (isCustom || len(existingFlat) == 0) {
-			candidateOutline := parsed.Outline
-			if len(candidateOutline) == 0 {
-				candidateOutline = ExtractOutlineHeuristicFromChunks(parsed.Chunks, tbItem.TitleZh, parsed.PageCount)
+			var candidateOutline []DocumentOutlineItem
+			candidateOutline, outlineSource, outlineFallback = ResolveTextbookParseOutline(
+				parsed.Outline,
+				parsed.Chunks,
+				tbItem.TitleZh,
+				parsed.PageCount,
+			)
+			if outlineSource != "bookmark" {
 				parsed.Outline = candidateOutline
 				outlineJSON, _ = json.Marshal(parsed.Outline)
 			}
@@ -1364,6 +1374,11 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 	if err != nil {
 		return nil, err
 	}
+	detail["parseStatus"] = parseStatus
+	detail["isScanned"] = parsed.IsScanned
+	detail["scannedPages"] = parsed.ScannedPages
+	detail["outlineFallback"] = outlineFallback
+	detail["outlineSource"] = outlineSource
 	if len(materializedChapters) > 0 {
 		detail["materializedChapters"] = materializedChapters
 	}

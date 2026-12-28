@@ -344,6 +344,7 @@ describe("AppShell 顶栏统一通知收件箱、免打扰设置与 Cmd+K 全局
         tab: "lesson-prep",
         classId: "cls-1",
         assignmentId: undefined,
+        lessonPrepAction: "open-textbooks",
         formKey: undefined,
       });
       expect(resolveTeacherPrefillRoute({ tab: "classes:attendance" })?.tab).toBe("timetable");

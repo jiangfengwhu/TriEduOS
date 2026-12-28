@@ -4,7 +4,6 @@ import {
   Bookmark,
   BookmarkCheck,
   BookOpen,
-  BookPlus,
   ChevronLeft,
   ChevronRight,
   FileUp,
@@ -107,7 +106,6 @@ import {
   useStudentSandboxWriteGuard,
   type TutorLaunchContext,
 } from "./shared";
-import { CustomTextbookWizardDialog } from "./CustomTextbookWizardDialog";
 import { TextbookInlineAnalysisCard } from "./TextbookInlineAnalysisCard";
 import {
   buildHighlightedTextSegments,
@@ -147,18 +145,15 @@ function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
 }
 
 export function StudentTextbooksView({
-  userRole = "student",
   onLaunchTutor,
 }: StudentTextbooksViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
-  const canCreateCustomTextbook = userRole === "teacher" || userRole === "admin";
   const [loading, setLoading] = useState(true);
   const [shelfItems, setShelfItems] = useState<WorkbenchTextbookItem[]>([]);
   const [subjectTab, setSubjectTab] = useState("all");
 
-  // Add / Upload textbook Dialog
+  // Add textbook Dialog
   const [addDialogOpen, setAddDialogOpen] = useState(false);
-  const [customWizardOpen, setCustomWizardOpen] = useState(false);
   const [catalogBooks, setCatalogBooks] = useState<TextbookSummary[]>([]);
   const [catalogQuery, setCatalogQuery] = useState("");
   const [catalogStage, setCatalogStage] = useState<string>("all");
@@ -1303,18 +1298,6 @@ export function StudentTextbooksView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {canCreateCustomTextbook ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="open-custom-textbook-wizard-btn"
-                onClick={() => setCustomWizardOpen(true)}
-              >
-                <BookPlus className="size-4" />
-                <span>上传校本 PDF 新建教材</span>
-              </Button>
-            ) : null}
             <Button
               type="button"
               size="sm"
@@ -1322,7 +1305,7 @@ export function StudentTextbooksView({
               onClick={() => void openAddDialog()}
             >
               <Plus className="size-4" />
-              <span>{canCreateCustomTextbook ? "添加 / 上传教材" : "添加教材"}</span>
+              <span>添加教材</span>
             </Button>
           </div>
         </div>
@@ -1348,9 +1331,7 @@ export function StudentTextbooksView({
             <EmptyHeader>
               <EmptyTitle>书架上还没有摆放教材</EmptyTitle>
               <EmptyDescription>
-                {canCreateCustomTextbook
-                  ? "点击右上角「添加 / 上传教材」，从校本教材库挑选课本或上传校本 PDF 讲义。"
-                  : "点击右上角「添加教材」，从学校教材库挑选课本加入你的个人书架。"}
+                点击右上角「添加教材」，从学校教材库挑选课本加入你的个人书架。
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -1565,38 +1546,13 @@ export function StudentTextbooksView({
             </ScrollCueContainer>
           </div>
 
-          <DialogFooter className="flex-wrap justify-between gap-2">
-            {canCreateCustomTextbook ? (
-              <Button
-                type="button"
-                variant="outline"
-                data-testid="dialog-open-custom-textbook-wizard-btn"
-                onClick={() => {
-                  setAddDialogOpen(false);
-                  setCustomWizardOpen(true);
-                }}
-              >
-                <BookPlus className="size-4" />
-                <span>上传校本 PDF 新建教材</span>
-              </Button>
-            ) : null}
+          <DialogFooter className="flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => setAddDialogOpen(false)}>
               完成
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {canCreateCustomTextbook ? (
-        <CustomTextbookWizardDialog
-          open={customWizardOpen}
-          onOpenChange={setCustomWizardOpen}
-          guardWrite={guardWrite}
-          onCreated={() => {
-            void loadShelf();
-          }}
-        />
-      ) : null}
     </div>
   );
 }
