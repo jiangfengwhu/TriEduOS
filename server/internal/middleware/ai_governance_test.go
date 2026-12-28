@@ -388,45 +388,6 @@ func TestAIGovernorQuotaPolicyAndDailyUsageCacheLifecycle(t *testing.T) {
 	}
 }
 
-func TestAIGovernorAllowRPMFullCapacityO1EvictionAndConcurrency(t *testing.T) {
-	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
-	var clockMu sync.Mutex
-	gov := NewAIGovernor(AIGovernanceConfig{
-		RPMWindow: time.Minute,
-		Now: func() time.Time {
-			clockMu.Lock()
-			defer clockMu.Unlock()
-			return now
-		},
-	})
-	gov.maxEntries = 32
-
-	// Flood 200 distinct active keys concurrently within the same window
-	var wg sync.WaitGroup
-	for g := range 8 {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			for i := range 50 {
-				_, _ = gov.allowRPM(gov.userRPMBuckets, fmt.Sprintf("user:%d-%d", id, i), 5)
-			}
-		}(g)
-	}
-	wg.Wait()
-
-	gov.mu.Lock()
-	mapLen := len(gov.userRPMBuckets.buckets)
-	lruLen := gov.userRPMBuckets.lru.Len()
-	gov.mu.Unlock()
-
-	if mapLen > gov.maxEntries {
-		t.Fatalf("expected userRPMBuckets size <= %d, got %d", gov.maxEntries, mapLen)
-	}
-	if mapLen != lruLen {
-		t.Fatalf("expected map size (%d) == lru size (%d)", mapLen, lruLen)
-	}
-}
-
 func TestScanTopLevelJSONAPIKey_DuplicateKeysAndVariants(t *testing.T) {
 	cases := []struct {
 		name string

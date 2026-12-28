@@ -65,30 +65,8 @@ type GovernanceStore interface {
 	// 任一维度超限时整事务回滚并返回完全一致的错误码、提示文案和建议重试间隔。
 	AcquireAdmission(ctx context.Context, req AdmissionRequest) (AdmissionResult, error)
 
-	// AcquireConcurrencyLease 原子校验用户与学校在途并发租约并写入新租约。
-	AcquireConcurrencyLease(
-		ctx context.Context,
-		userKey string,
-		userLimit int,
-		schoolID string,
-		schoolLimit int,
-		ttl time.Duration,
-		now time.Time,
-	) (leaseID string, rejectedCode string, rejectedMsg string, err error)
-
 	// ReleaseConcurrencyLease 主动释放已获取的并发租约（幂等）。
 	ReleaseConcurrencyLease(ctx context.Context, leaseID string) error
-
-	// ConsumeRateBudget 原子检查并扣减滑动窗口速率预算（适用于 RPM 与预检 TPM）。
-	// 当超出上限时不扣减计数，并返回建议重试间隔。
-	ConsumeRateBudget(
-		ctx context.Context,
-		scopeKey string,
-		delta int64,
-		limit int64,
-		window time.Duration,
-		now time.Time,
-	) (allowed bool, retryAfter time.Duration, err error)
 
 	// AddRateUsage 在真实模型调用完成后将实际消耗的 Token 数计入滑动窗口（用于 TPM 后置精确计量）。
 	AddRateUsage(
@@ -322,53 +300,6 @@ func (m *MemoryGovernanceStore) AcquireAdmission(_ context.Context, req Admissio
 	}, nil
 }
 
-func (m *MemoryGovernanceStore) AcquireConcurrencyLease(
-	_ context.Context,
-	userKey string,
-	userLimit int,
-	schoolID string,
-	schoolLimit int,
-	ttl time.Duration,
-	now time.Time,
-) (string, string, string, error) {
-	if ttl <= 0 {
-		ttl = defaultGovernanceLeaseTTL
-	}
-	now = now.UTC()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.pruneExpiredLeasesLocked(now)
-
-	userActive := 0
-	schoolActive := 0
-	for _, rec := range m.leases {
-		if userKey != "" && rec.userKey == userKey {
-			userActive++
-		}
-		if schoolID != "" && rec.schoolID == schoolID {
-			schoolActive++
-		}
-	}
-
-	if userKey != "" && userLimit > 0 && userActive >= userLimit {
-		return "", "AI_CONCURRENCY_LIMITED", "您当前同时进行的 AI 请求过多，请等待上一请求完成后再试。", nil
-	}
-	if schoolID != "" && schoolLimit > 0 && schoolActive >= schoolLimit {
-		return "", "AI_SCHOOL_CONCURRENCY_LIMITED", "当前学校正在处理的 AI 请求已达并发上限，请稍后再试。", nil
-	}
-
-	leaseID := newGovernanceTokenID("govl")
-	m.leases[leaseID] = &memLeaseRecord{
-		leaseID:   leaseID,
-		userKey:   userKey,
-		schoolID:  schoolID,
-		expiresAt: now.Add(ttl),
-	}
-	return leaseID, "", "", nil
-}
-
 func (m *MemoryGovernanceStore) ReleaseConcurrencyLease(_ context.Context, leaseID string) error {
 	if strings.TrimSpace(leaseID) == "" {
 		return nil
@@ -377,75 +308,6 @@ func (m *MemoryGovernanceStore) ReleaseConcurrencyLease(_ context.Context, lease
 	delete(m.leases, leaseID)
 	m.mu.Unlock()
 	return nil
-}
-
-func (m *MemoryGovernanceStore) ConsumeRateBudget(
-	_ context.Context,
-	scopeKey string,
-	delta int64,
-	limit int64,
-	window time.Duration,
-	now time.Time,
-) (bool, time.Duration, error) {
-	if limit <= 0 || strings.TrimSpace(scopeKey) == "" {
-		return true, 0, nil
-	}
-	if window <= 0 {
-		window = time.Minute
-	}
-	now = now.UTC()
-	cutoff := now.Add(-window)
-	bucketTime := alignRateBucket(now)
-	bucketKey := bucketTime.Unix()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	buckets := m.rateBuckets[scopeKey]
-	var total int64
-	var earliest time.Time
-	for k, b := range buckets {
-		if !b.expiresAt.After(now) || !b.bucketStart.Add(time.Duration(rateCounterSubBucketSeconds)*time.Second).After(cutoff) {
-			delete(buckets, k)
-			continue
-		}
-		if b.count <= 0 {
-			delete(buckets, k)
-			continue
-		}
-		total += b.count
-		if earliest.IsZero() || b.bucketStart.Before(earliest) {
-			earliest = b.bucketStart
-		}
-	}
-
-	if delta > 0 && total+delta > limit || (delta <= 0 && total >= limit) {
-		retryAfter := time.Second
-		if !earliest.IsZero() {
-			if d := earliest.Add(window).Sub(now); d > retryAfter {
-				retryAfter = d
-			}
-		}
-		return false, retryAfter, nil
-	}
-
-	if delta > 0 {
-		if buckets == nil {
-			buckets = make(map[int64]*memRateBucket)
-			m.rateBuckets[scopeKey] = buckets
-		}
-		b, ok := buckets[bucketKey]
-		if !ok {
-			b = &memRateBucket{
-				bucketStart: bucketTime,
-				expiresAt:   bucketTime.Add(window + time.Duration(rateCounterSubBucketSeconds)*time.Second),
-			}
-			buckets[bucketKey] = b
-		}
-		b.count += delta
-		b.expiresAt = bucketTime.Add(window + time.Duration(rateCounterSubBucketSeconds)*time.Second)
-	}
-	return true, 0, nil
 }
 
 func (m *MemoryGovernanceStore) AddRateUsage(
@@ -665,85 +527,6 @@ const (
 SELECT pg_advisory_xact_lock(hashtext(k))
 FROM unnest($1::text[]) WITH ORDINALITY AS t(k, ord)
 ORDER BY ord`
-
-	sqlAcquireConcurrencyLeaseCTE = `
-WITH lease_counts AS (
-	SELECT
-		CASE WHEN $2::text <> '' THEN (
-			SELECT COUNT(*)::int
-			FROM ai_governance_concurrency_leases
-			WHERE scope_type = 'user' AND scope_key = $2::text AND expires_at > $6::timestamptz
-		) ELSE 0 END AS user_active,
-		CASE WHEN $1::text <> '' THEN (
-			SELECT COUNT(*)::int
-			FROM ai_governance_concurrency_leases
-			WHERE scope_type = 'school' AND scope_key = $1::text AND expires_at > $6::timestamptz
-		) ELSE 0 END AS school_active
-),
-decision AS (
-	SELECT
-		($2::text <> '' AND $3::int > 0 AND lc.user_active >= $3::int) AS user_rejected,
-		($1::text <> '' AND $4::int > 0 AND lc.school_active >= $4::int) AS school_rejected,
-		(
-			NOT ($2::text <> '' AND $3::int > 0 AND lc.user_active >= $3::int)
-			AND NOT ($1::text <> '' AND $4::int > 0 AND lc.school_active >= $4::int)
-		) AS allowed
-	FROM lease_counts lc
-),
-ins_leases AS (
-	INSERT INTO ai_governance_concurrency_leases (lease_id, scope_type, scope_key, school_id, expires_at, created_at)
-	SELECT v.lease_id, v.scope_type, v.scope_key, $1::text, $7::timestamptz, $6::timestamptz
-	FROM decision d
-	CROSS JOIN (
-		VALUES
-			($5::text || ':u', 'user', $2::text),
-			($5::text || ':s', 'school', $1::text)
-	) AS v(lease_id, scope_type, scope_key)
-	WHERE d.allowed AND v.scope_key <> ''
-	RETURNING 1
-)
-SELECT d.allowed, d.user_rejected, d.school_rejected
-FROM decision d`
-
-	sqlRateBudgetReadOnly = `
-SELECT COALESCE(SUM(count_value), 0)::bigint, MIN(bucket_start)
-FROM ai_governance_rate_counters
-WHERE scope_key = $1::text
-  AND bucket_start > $2::timestamptz
-  AND expires_at > $3::timestamptz
-  AND count_value > 0`
-
-	sqlRateBudgetConsumeCTE = `
-WITH agg AS (
-	SELECT
-		COALESCE(SUM(count_value), 0)::bigint AS total,
-		MIN(bucket_start) AS earliest
-	FROM ai_governance_rate_counters
-	WHERE scope_key = $1::text
-	  AND bucket_start > $2::timestamptz
-	  AND expires_at > $3::timestamptz
-	  AND count_value > 0
-),
-decision AS (
-	SELECT
-		total,
-		earliest,
-		(total + $4::bigint <= $5::bigint) AS allowed
-	FROM agg
-),
-ins AS (
-	INSERT INTO ai_governance_rate_counters (scope_key, bucket_start, count_value, expires_at)
-	SELECT $1::text, $6::timestamptz, $4::bigint, $7::timestamptz
-	FROM decision d
-	WHERE d.allowed
-	ON CONFLICT (scope_key, bucket_start)
-	DO UPDATE SET
-		count_value = ai_governance_rate_counters.count_value + EXCLUDED.count_value,
-		expires_at = GREATEST(ai_governance_rate_counters.expires_at, EXCLUDED.expires_at)
-	RETURNING 1
-)
-SELECT d.allowed, d.earliest
-FROM decision d`
 
 	sqlAcquireAdmissionReadOnly = `
 WITH rate_specs AS (
@@ -1287,64 +1070,6 @@ func (p *PostgresGovernanceStore) AcquireAdmission(ctx context.Context, req Admi
 	}, nil
 }
 
-func (p *PostgresGovernanceStore) AcquireConcurrencyLease(
-	ctx context.Context,
-	userKey string,
-	userLimit int,
-	schoolID string,
-	schoolLimit int,
-	ttl time.Duration,
-	now time.Time,
-) (string, string, string, error) {
-	if p == nil || p.pool == nil {
-		return "", "", "", fmt.Errorf("postgres governance store pool is nil")
-	}
-	if ttl <= 0 {
-		ttl = defaultGovernanceLeaseTTL
-	}
-	now = now.UTC()
-	expiresAt := now.Add(ttl)
-
-	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	tx, err := p.pool.Begin(qCtx)
-	if err != nil {
-		return "", "", "", err
-	}
-	defer func() { _ = tx.Rollback(qCtx) }()
-
-	// 按固定顺序加事务级咨询锁（先 school 后 user），避免跨实例死锁。
-	lockKeys := buildAdmissionLockKeys(userKey, schoolID, nil)
-	if len(lockKeys) > 0 {
-		if _, err := tx.Exec(qCtx, sqlAcquireAdvisoryLocksBatch, lockKeys); err != nil {
-			return "", "", "", err
-		}
-	}
-
-	leaseBase := newGovernanceTokenID("govl")
-	var allowed, userRejected, schoolRejected bool
-	if err := tx.QueryRow(
-		qCtx,
-		sqlAcquireConcurrencyLeaseCTE,
-		schoolID, userKey, userLimit, schoolLimit, leaseBase, now, expiresAt,
-	).Scan(&allowed, &userRejected, &schoolRejected); err != nil {
-		return "", "", "", err
-	}
-
-	if !allowed {
-		if userRejected {
-			return "", "AI_CONCURRENCY_LIMITED", "您当前同时进行的 AI 请求过多，请等待上一请求完成后再试。", nil
-		}
-		return "", "AI_SCHOOL_CONCURRENCY_LIMITED", "当前学校正在处理的 AI 请求已达并发上限，请稍后再试。", nil
-	}
-
-	if err := tx.Commit(qCtx); err != nil {
-		return "", "", "", err
-	}
-	return leaseBase, "", "", nil
-}
-
 func (p *PostgresGovernanceStore) ReleaseConcurrencyLease(ctx context.Context, leaseID string) error {
 	if p == nil || p.pool == nil || strings.TrimSpace(leaseID) == "" {
 		return nil
@@ -1356,76 +1081,6 @@ func (p *PostgresGovernanceStore) ReleaseConcurrencyLease(ctx context.Context, l
 		leaseID+":u", leaseID+":s",
 	)
 	return err
-}
-
-func (p *PostgresGovernanceStore) ConsumeRateBudget(
-	ctx context.Context,
-	scopeKey string,
-	delta int64,
-	limit int64,
-	window time.Duration,
-	now time.Time,
-) (bool, time.Duration, error) {
-	if p == nil || p.pool == nil {
-		return false, 0, fmt.Errorf("postgres governance store pool is nil")
-	}
-	if limit <= 0 || strings.TrimSpace(scopeKey) == "" {
-		return true, 0, nil
-	}
-	if window <= 0 {
-		window = time.Minute
-	}
-	now = now.UTC()
-	subBucketDur := time.Duration(rateCounterSubBucketSeconds) * time.Second
-	minBucketStart := now.Add(-window).Add(-subBucketDur)
-
-	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	// 只读预检分支（delta <= 0）：免事务、免咨询锁、免 DELETE，直接走主键范围索引查询活跃桶聚合值。
-	if delta <= 0 {
-		var total int64
-		var earliest *time.Time
-		if err := p.pool.QueryRow(qCtx, sqlRateBudgetReadOnly, scopeKey, minBucketStart, now).Scan(&total, &earliest); err != nil {
-			return false, 0, err
-		}
-		if total >= limit {
-			return false, computeRateRetryAfter(earliest, window, now), nil
-		}
-		return true, 0, nil
-	}
-
-	bucketStart := alignRateBucket(now)
-	bucketExpires := bucketStart.Add(window + subBucketDur)
-
-	tx, err := p.pool.Begin(qCtx)
-	if err != nil {
-		return false, 0, err
-	}
-	defer func() { _ = tx.Rollback(qCtx) }()
-
-	if _, err := tx.Exec(qCtx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "gov_rate:"+scopeKey); err != nil {
-		return false, 0, err
-	}
-
-	var allowed bool
-	var earliest *time.Time
-	if err := tx.QueryRow(
-		qCtx,
-		sqlRateBudgetConsumeCTE,
-		scopeKey, minBucketStart, now, delta, limit, bucketStart, bucketExpires,
-	).Scan(&allowed, &earliest); err != nil {
-		return false, 0, err
-	}
-
-	if !allowed {
-		return false, computeRateRetryAfter(earliest, window, now), nil
-	}
-
-	if err := tx.Commit(qCtx); err != nil {
-		return false, 0, err
-	}
-	return true, 0, nil
 }
 
 func (p *PostgresGovernanceStore) AddRateUsage(
