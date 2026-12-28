@@ -16,7 +16,7 @@ type LooseleafToasterProps = ToasterProps & {
 }
 
 const SLIP = cn(
-  "ll-paper ll-tooth-fine ll-stock-slip ll-sheet-slip pointer-events-auto flex w-(--width) items-center gap-3 p-4 font-hand text-[15px] text-foreground compact:p-3.5 calm:p-3",
+  "ll-paper ll-tooth-fine ll-stock-slip ll-sheet-slip pointer-events-auto flex w-(--width) items-center gap-2 px-3 py-2.5 font-hand text-sm text-foreground sm:gap-3 sm:p-4 sm:text-[15px] compact:p-3.5 calm:p-3",
   "data-[type=success]:ll-stock-check data-[type=success]:ll-sheet-check data-[type=success]:[--ll-tilt:-0.5deg]",
   "data-[type=error]:ll-stock-sticky-pink data-[type=error]:ll-sheet-sticky data-[type=error]:[--ll-tilt:0.9deg]",
   "data-[type=warning]:ll-stock-sticky-yellow data-[type=warning]:ll-sheet-sticky data-[type=warning]:[--ll-tilt:-0.8deg]",
@@ -34,8 +34,8 @@ const PIN =
 const BASE: ToastClassNames = {
   toast: SLIP,
   content: "flex min-w-0 flex-1 flex-col gap-0.5",
-  title: "text-[15px] leading-snug font-bold",
-  description: "text-sm leading-snug text-muted-foreground",
+  title: "text-sm leading-snug font-bold sm:text-[15px]",
+  description: "text-xs leading-snug text-muted-foreground sm:text-sm",
   icon: "relative flex size-5 shrink-0 items-center justify-center text-ink",
   loader: "text-ink",
   actionButton:

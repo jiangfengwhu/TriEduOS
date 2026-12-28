@@ -1522,24 +1522,22 @@ export function TeacherLessonPrepView({
           </Button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-start gap-2 sm:justify-end">
         <Button
           type="button"
           size="sm"
-          variant="outline"
-          data-testid="lesson-prep-library-btn"
-          onClick={() => {
-            setLibraryTab("plans");
-            setLibraryOpen(true);
-          }}
+          className="min-h-9 sm:min-h-0"
+          disabled={saving || Boolean(viewingSharedPlan)}
+          onClick={() => void handleSavePlan()}
         >
-          <FolderOpen className="size-4" />
-          <span>教案库与教材 ({plans.length})</span>
+          <Save className="size-4" />
+          <span>{saving ? "保存中..." : "保存活页"}</span>
         </Button>
         <Button
           type="button"
           size="sm"
           variant="secondary"
+          className="min-h-9 sm:min-h-0"
           data-testid="lesson-prep-to-assignment-btn"
           onClick={handleConvertPlanToAssignment}
         >
@@ -1549,11 +1547,16 @@ export function TeacherLessonPrepView({
         <Button
           type="button"
           size="sm"
-          disabled={saving || Boolean(viewingSharedPlan)}
-          onClick={() => void handleSavePlan()}
+          variant="outline"
+          className="min-h-9 sm:min-h-0"
+          data-testid="lesson-prep-library-btn"
+          onClick={() => {
+            setLibraryTab("plans");
+            setLibraryOpen(true);
+          }}
         >
-          <Save className="size-4" />
-          <span>{saving ? "保存中..." : "保存活页"}</span>
+          <FolderOpen className="size-4" />
+          <span>教案库与教材 ({plans.length})</span>
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -1561,6 +1564,7 @@ export function TeacherLessonPrepView({
               type="button"
               size="sm"
               variant="outline"
+              className="min-h-9 sm:min-h-0"
               data-testid="lesson-prep-more-menu-btn"
               aria-label="更多备课操作"
             >
@@ -1628,7 +1632,7 @@ export function TeacherLessonPrepView({
               type="button"
               size="sm"
               variant="ghost"
-              className="h-7 px-2 text-xs text-ink-muted"
+              className="min-h-9 px-2 text-xs text-ink-muted sm:min-h-0 sm:h-7"
               onClick={() => {
                 setRemediationNotes("");
                 setRemediationSourceLabel("");
@@ -1709,7 +1713,7 @@ export function TeacherLessonPrepView({
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="text-xs text-ink-muted">AI 活页备课工作室 · 三孔教案纸</p>
-                <NotebookTitle className="font-hand text-xl font-bold leading-snug text-ink sm:text-2xl">
+                <NotebookTitle className="break-words font-hand text-xl font-bold leading-snug text-ink sm:text-2xl">
                   {topic || "未命名教案"}
                 </NotebookTitle>
               </div>
@@ -1717,6 +1721,7 @@ export function TeacherLessonPrepView({
                 <Button
                   type="button"
                   size="sm"
+                  className="min-h-9 sm:min-h-0"
                   disabled={generatingAI}
                   onClick={() => void handleAIGenerateFull()}
                 >

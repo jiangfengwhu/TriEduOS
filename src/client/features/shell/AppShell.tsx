@@ -224,6 +224,7 @@ function AppShellAssistantTrigger() {
           type="button"
           variant={assistantOpen ? "default" : "outline"}
           size="sm"
+          className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
           data-testid="app-shell-assistant-trigger"
           aria-expanded={assistantOpen}
           aria-label="打开或收起全局个人助手（⌘J）"
@@ -894,6 +895,7 @@ function AppShellInner({
                   type="button"
                   variant="outline"
                   size="sm"
+                  className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
                   data-testid="app-shell-command-trigger"
                   onClick={() => {
                     setCommandHasOpened(true);
@@ -903,7 +905,7 @@ function AppShellInner({
                 >
                   <CommandIcon className="size-3.5" />
                   <span className="hidden sm:inline">全局搜索</span>
-                  <kbd className="rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs text-ink-muted">
+                  <kbd className="hidden rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs text-ink-muted sm:inline-flex">
                     ⌘K
                   </kbd>
                 </Button>
@@ -916,7 +918,7 @@ function AppShellInner({
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="relative"
+                        className="relative min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
                         data-testid="app-shell-notifications-trigger"
                         aria-expanded={notificationsOpen}
                         aria-label={
@@ -957,6 +959,7 @@ function AppShellInner({
                           type="button"
                           variant="outline"
                           size="sm"
+                          className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
                           data-testid="app-shell-topbar-ai-settings"
                           onClick={() => openPersonalAISettings("quota")}
                           aria-label="打开个人模型密钥与配额配置"
@@ -977,6 +980,7 @@ function AppShellInner({
                         type="button"
                         variant="ghost"
                         size="sm"
+                        className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
                         disabled={isRefreshing}
                         onClick={onRefresh}
                         aria-label="刷新工作台数据"

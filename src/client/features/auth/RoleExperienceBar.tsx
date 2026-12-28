@@ -64,7 +64,7 @@ export function RoleExperienceBar({
                   type="button"
                   size="xs"
                   variant="ghost"
-                  className="h-auto shrink-0 px-2 py-1 text-xs font-medium text-ink-you"
+                  className="min-h-9 shrink-0 px-2 py-1 text-xs font-medium text-ink-you sm:min-h-0 sm:h-auto"
                   data-testid="auth-demo-accounts-toggle"
                   disabled={isBusy}
                   onClick={() => setPreferredMode("demo")}
@@ -80,7 +80,7 @@ export function RoleExperienceBar({
                 type="button"
                 size="sm"
                 variant="secondary"
-                className="flex-1 shrink-0 whitespace-nowrap"
+                className="min-h-9 flex-1 shrink-0 whitespace-nowrap sm:min-h-0"
                 data-testid="auth-sandbox-teacher"
                 disabled={isBusy}
                 onClick={() => onStartSandbox("teacher")}
@@ -92,7 +92,7 @@ export function RoleExperienceBar({
                 type="button"
                 size="sm"
                 variant="secondary"
-                className="flex-1 shrink-0 whitespace-nowrap"
+                className="min-h-9 flex-1 shrink-0 whitespace-nowrap sm:min-h-0"
                 data-testid="auth-sandbox-student"
                 disabled={isBusy}
                 onClick={() => onStartSandbox("student")}
@@ -104,7 +104,7 @@ export function RoleExperienceBar({
                 type="button"
                 size="sm"
                 variant="secondary"
-                className="flex-1 shrink-0 whitespace-nowrap"
+                className="min-h-9 flex-1 shrink-0 whitespace-nowrap sm:min-h-0"
                 data-testid="auth-sandbox-parent"
                 disabled={isBusy}
                 onClick={() => onStartSandbox("parent")}
@@ -145,7 +145,7 @@ export function RoleExperienceBar({
               type="button"
               size="xs"
               variant="ghost"
-              className="h-auto shrink-0 px-2 py-1 text-xs font-medium text-ink-you"
+              className="min-h-9 shrink-0 px-2 py-1 text-xs font-medium text-ink-you sm:min-h-0 sm:h-auto"
               data-testid="auth-sandbox-mode-toggle"
               disabled={isBusy}
               onClick={() => setPreferredMode("sandbox")}
@@ -161,7 +161,7 @@ export function RoleExperienceBar({
             type="button"
             variant="outline"
             size="sm"
-            className="shrink-0 whitespace-nowrap"
+            className="min-h-9 shrink-0 whitespace-nowrap sm:min-h-0"
             data-testid="auth-demo-teacher"
             disabled={isBusy}
             onClick={() => onDemoLogin("teacher")}
@@ -173,7 +173,7 @@ export function RoleExperienceBar({
             type="button"
             variant="outline"
             size="sm"
-            className="shrink-0 whitespace-nowrap"
+            className="min-h-9 shrink-0 whitespace-nowrap sm:min-h-0"
             data-testid="auth-demo-student"
             disabled={isBusy}
             onClick={() => onDemoLogin("student")}
@@ -185,7 +185,7 @@ export function RoleExperienceBar({
             type="button"
             variant="outline"
             size="sm"
-            className="shrink-0 whitespace-nowrap"
+            className="min-h-9 shrink-0 whitespace-nowrap sm:min-h-0"
             data-testid="auth-demo-parent"
             disabled={isBusy}
             onClick={() => onDemoLogin("parent")}

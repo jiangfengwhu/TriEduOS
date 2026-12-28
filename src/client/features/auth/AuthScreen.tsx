@@ -164,6 +164,7 @@ export function AuthScreen({
 
   // Shell UI state
   const [showMobileHighlights, setShowMobileHighlights] = useState(false);
+  const [showBootstrapAdminHint, setShowBootstrapAdminHint] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -496,6 +497,7 @@ export function AuthScreen({
                   type="button"
                   variant="outline"
                   size="sm"
+                  className="min-h-9 sm:min-h-0"
                   data-testid="auth-locale-trigger"
                   aria-label={locale === "en" ? "Switch language" : "切换界面语言"}
                 >
@@ -530,6 +532,7 @@ export function AuthScreen({
               type="button"
               variant="outline"
               size="sm"
+              className="min-h-9 sm:min-h-0"
               data-testid="auth-theme-toggle"
               onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
               aria-label={theme === "dark" ? "切换到日间暖纸模式" : "切换到夜间暖炭模式"}
@@ -602,13 +605,39 @@ export function AuthScreen({
                   </Alert>
                 ) : (
                   <Alert
-                    className="mb-4 border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/30"
+                    className="mb-4 border-line bg-paper-soft/70"
                     data-testid="auth-school-bootstrap-locked-banner"
                   >
                     <ShieldAlert className="size-4" />
                     <AlertTitle>{t.staffOnboarding.bootstrapLockedTitle}</AlertTitle>
-                    <AlertDescription>
-                      <p>{t.staffOnboarding.bootstrapLockedDesc}</p>
+                    <AlertDescription className="space-y-2">
+                      <p className="text-xs leading-relaxed text-ink-soft">
+                        {t.staffOnboarding.bootstrapLockedSummary}
+                      </p>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-9 -ml-2 px-2 text-xs font-medium text-ink-you sm:min-h-0 sm:h-7"
+                        data-testid="auth-bootstrap-admin-hint-toggle"
+                        aria-expanded={showBootstrapAdminHint}
+                        onClick={() => setShowBootstrapAdminHint((prev) => !prev)}
+                      >
+                        <span>{t.staffOnboarding.bootstrapAdminHintToggle}</span>
+                        {showBootstrapAdminHint ? (
+                          <ChevronUp className="size-3.5" />
+                        ) : (
+                          <ChevronDown className="size-3.5" />
+                        )}
+                      </Button>
+                      {showBootstrapAdminHint ? (
+                        <p
+                          data-testid="auth-bootstrap-admin-hint-detail"
+                          className="rounded-sm border border-line-soft bg-paper px-3 py-2 text-xs leading-relaxed text-ink-muted"
+                        >
+                          {t.staffOnboarding.bootstrapLockedDesc}
+                        </p>
+                      ) : null}
                     </AlertDescription>
                   </Alert>
                 )
@@ -659,12 +688,12 @@ export function AuthScreen({
                     setErrorCode(null);
                   }}
                 >
-                  <TabsList className="mb-4 w-full">
-                    <TabsTrigger value="login" className="flex-1" data-testid="auth-tab-login">
+                  <TabsList className="mb-4 grid w-full grid-cols-2 overflow-x-visible">
+                    <TabsTrigger value="login" className="min-w-0 flex-1" data-testid="auth-tab-login">
                       <LogIn className="size-4" />
                       <span>账号登录</span>
                     </TabsTrigger>
-                    <TabsTrigger value="register" className="flex-1" data-testid="auth-tab-register">
+                    <TabsTrigger value="register" className="min-w-0 flex-1" data-testid="auth-tab-register">
                       <UserPlus className="size-4" />
                       <span>新用户注册</span>
                     </TabsTrigger>
@@ -701,7 +730,7 @@ export function AuthScreen({
                                 type="button"
                                 variant="link"
                                 size="xs"
-                                className="h-auto p-0 text-xs font-normal text-ink-muted underline underline-offset-2"
+                                className="min-h-9 px-2 py-1 text-xs font-normal text-ink-muted underline underline-offset-2 sm:min-h-0 sm:h-auto sm:p-0"
                                 onClick={() => {
                                   setClassCode("");
                                   setShowOptionalClassCode(false);
@@ -734,7 +763,7 @@ export function AuthScreen({
                             type="button"
                             variant="link"
                             size="xs"
-                            className="h-auto shrink-0 p-0 text-xs font-medium text-ink-you underline underline-offset-2"
+                            className="min-h-9 shrink-0 px-2 py-1 text-xs font-medium text-ink-you underline underline-offset-2 sm:min-h-0 sm:h-auto sm:p-0"
                             data-testid="auth-toggle-optional-class-code"
                             onClick={() => setShowOptionalClassCode(true)}
                           >
@@ -750,7 +779,7 @@ export function AuthScreen({
                             type="button"
                             variant="link"
                             size="xs"
-                            className="h-auto p-0 text-xs font-medium text-ink-you underline underline-offset-2"
+                            className="min-h-9 px-2 py-1 text-xs font-medium text-ink-you underline underline-offset-2 sm:min-h-0 sm:h-auto sm:p-0"
                             data-testid="auth-forgot-password-trigger"
                             disabled={isBusy}
                             onClick={() => {
@@ -833,7 +862,7 @@ export function AuthScreen({
                         type="button"
                         variant="link"
                         size="xs"
-                        className="h-auto shrink-0 gap-1 p-0 text-xs font-medium text-ink-you underline underline-offset-2"
+                        className="min-h-9 shrink-0 gap-1 px-2 py-1 text-xs font-medium text-ink-you underline underline-offset-2 sm:min-h-0 sm:h-auto sm:p-0"
                         data-testid="auth-tab-claim"
                         disabled={isBusy}
                         onClick={() => {
@@ -882,6 +911,7 @@ export function AuthScreen({
                                 type="button"
                                 size="xs"
                                 variant="ghost"
+                                className="min-h-9 sm:min-h-0"
                                 data-testid="auth-clear-parent-link-btn"
                                 onClick={() => {
                                   clearPendingCodeFromBrowser("link");
@@ -994,7 +1024,7 @@ export function AuthScreen({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="w-full justify-between"
+                className="min-h-10 w-full justify-between sm:min-h-0"
                 data-testid="auth-mobile-highlights-toggle"
                 aria-expanded={showMobileHighlights}
                 onClick={() => setShowMobileHighlights((prev) => !prev)}
@@ -1038,9 +1068,9 @@ export function AuthScreen({
                     <BubbleContent className="text-sm">
                       <span className="inline-flex items-center gap-1.5 font-bold text-ink">
                         <Sparkles className="size-4 text-marker" />
-                        嵌入式纸条 AI 助教：
+                        全局个人 AI 助手（⌘J）：
                       </span>{" "}
-                      不遮挡视线、不悬浮打扰，在当前活页旁随时提供备课灵感、苏格拉底追问与成长解读。
+                      随时在当前活页右侧展开，自动感知上下文，提供备课灵感、苏格拉底追问与成长解读。
                     </BubbleContent>
                   </Bubble>
 

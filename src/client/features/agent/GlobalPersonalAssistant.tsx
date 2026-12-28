@@ -1311,7 +1311,7 @@ export const AssistantComposer = memo(
                       type="button"
                       size="icon"
                       variant="ghost"
-                      className="size-6 shrink-0 text-ink-muted hover:text-red"
+                      className="size-9 shrink-0 text-ink-muted hover:text-red sm:size-6"
                       data-testid="assistant-remove-attachment-btn"
                       aria-label={locale === "en" ? `Remove ${att.name}` : `移除图片 ${att.name}`}
                       onClick={() => handleRemoveAttachment(att.id)}
@@ -1358,7 +1358,7 @@ export const AssistantComposer = memo(
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-6 px-2 text-xs text-ink-you"
+                className="min-h-9 px-2 text-xs text-ink-you sm:min-h-0 sm:h-6"
                 onClick={speech.stop}
               >
                 {locale === "en" ? "Stop" : "结束口述"}
@@ -1376,7 +1376,7 @@ export const AssistantComposer = memo(
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-6 px-1.5 text-xs"
+                className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-6 sm:px-1.5"
                 onClick={speech.clearError}
               >
                 {locale === "en" ? "Got it" : "知道了"}
@@ -1776,7 +1776,7 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                  className="min-h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-6 sm:px-1.5"
                   data-testid="assistant-copy-reply-btn"
                   onClick={() => void onCopyReply(turn.content)}
                 >
@@ -1788,7 +1788,7 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-ink"
+                    className="min-h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-6 sm:px-1.5"
                     data-testid="assistant-edit-resend-btn"
                     disabled={isExamLocked}
                     onClick={() => onEditAndResend(precedingUserPrompt)}
@@ -3815,7 +3815,7 @@ export function GlobalPersonalAssistant({
               variant={!isSocraticMode ? "default" : "ghost"}
               aria-selected={!isSocraticMode}
               data-testid="assistant-mode-general"
-              className="h-7 px-2.5 text-xs"
+              className="min-h-9 px-2.5 text-xs sm:min-h-0 sm:h-7"
               onClick={() => {
                 requestStopReadAloud();
                 setAssistantMode("general");
@@ -3830,7 +3830,7 @@ export function GlobalPersonalAssistant({
               variant={isSocraticMode ? "default" : "ghost"}
               aria-selected={isSocraticMode}
               data-testid="assistant-mode-socratic"
-              className="h-7 gap-1 px-2.5 text-xs"
+              className="min-h-9 gap-1 px-2.5 text-xs sm:min-h-0 sm:h-7"
               onClick={() => {
                 requestStopReadAloud();
                 setAssistantMode("socratic");
@@ -3847,7 +3847,7 @@ export function GlobalPersonalAssistant({
               variant="outline"
               disabled={effectiveExamLocked}
               data-testid="tutor-new-session-btn"
-              className="h-7 gap-1 px-2 text-xs"
+              className="min-h-9 gap-1 px-2 text-xs sm:min-h-0 sm:h-7"
               onClick={() => void socratic.handleCreateSession()}
             >
               <Plus className="size-3.5" />
@@ -3871,7 +3871,7 @@ export function GlobalPersonalAssistant({
               type="button"
               variant="ghost"
               size="sm"
-              className="h-6 px-1.5 text-xs"
+              className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-6 sm:px-1.5"
               onClick={() => setHistoryOpen(false)}
             >
               收起
@@ -3884,7 +3884,7 @@ export function GlobalPersonalAssistant({
                 size="sm"
                 variant={historyScope === "general" ? "secondary" : "ghost"}
                 data-testid="assistant-history-tab-general"
-                className="h-6 px-2 text-xs"
+                className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-6"
                 onClick={() => setHistoryScope("general")}
               >
                 通用会话 ({historySessions.length})
@@ -3894,7 +3894,7 @@ export function GlobalPersonalAssistant({
                 size="sm"
                 variant={historyScope === "socratic" ? "secondary" : "ghost"}
                 data-testid="assistant-history-tab-socratic"
-                className="h-6 px-2 text-xs"
+                className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-6"
                 onClick={() => setHistoryScope("socratic")}
               >
                 苏格拉底会话 ({socratic.sessions.length})
@@ -3944,7 +3944,7 @@ export function GlobalPersonalAssistant({
                         type="button"
                         variant="ghost"
                         size="icon"
-                        className="size-6 shrink-0 text-ink-muted hover:text-red"
+                        className="size-9 shrink-0 text-ink-muted hover:text-red sm:size-6"
                         aria-label={`删除对话 ${sess.title}`}
                         onClick={() => void socratic.handleDeleteSession(sess.id)}
                       >
@@ -3989,7 +3989,7 @@ export function GlobalPersonalAssistant({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-6 shrink-0 gap-1 px-1.5 text-xs"
+                      className="min-h-9 shrink-0 gap-1 px-2 text-xs sm:min-h-0 sm:h-6 sm:px-1.5"
                       data-testid="global-assistant-history-export-md"
                       disabled={isExporting}
                       onClick={() => void handleExportHistorySessionMarkdown(sess)}
@@ -4036,7 +4036,7 @@ export function GlobalPersonalAssistant({
                 type="button"
                 variant="link"
                 size="xs"
-                className="h-auto shrink-0 p-0 text-xs font-normal text-ink-muted underline"
+                className="min-h-9 shrink-0 px-2 text-xs font-normal text-ink-muted underline sm:min-h-0 sm:h-auto sm:p-0"
                 onClick={socratic.clearContextExcerpt}
               >
                 清除
