@@ -33,6 +33,8 @@ export interface UseSpeechSynthesisReturn {
   stop: () => void;
 }
 
+let activeSpeechOwnerToken: symbol | null = null;
+
 export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthesisReturn {
   const isSupported = isSpeechSynthesisSupported();
   const [status, setStatus] = useState<SpeechStatus>("idle");
@@ -41,19 +43,38 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
   const currentTextRef = useRef<string>("");
   const currentIdRef = useRef<string | null>(null);
   const rateRef = useRef<SpeechRate>(initialRate);
+  const statusRef = useRef<SpeechStatus>("idle");
+  const pendingRateRestartRef = useRef<boolean>(false);
+  const utteranceSeqRef = useRef<number>(0);
+  const ownerTokenRef = useRef<symbol | null>(null);
+  if (ownerTokenRef.current === null) {
+    ownerTokenRef.current = Symbol("speech-synthesis-owner");
+  }
+
+  const updateStatus = useCallback((next: SpeechStatus) => {
+    statusRef.current = next;
+    setStatus(next);
+  }, []);
 
   const stop = useCallback(() => {
     if (!isSupported) return;
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // Ignore browser speechSynthesis cancellation errors
+    pendingRateRestartRef.current = false;
+    utteranceSeqRef.current += 1;
+    if (activeSpeechOwnerToken === ownerTokenRef.current || statusRef.current !== "idle") {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore browser speechSynthesis cancellation errors
+      }
+      if (activeSpeechOwnerToken === ownerTokenRef.current) {
+        activeSpeechOwnerToken = null;
+      }
     }
-    setStatus("idle");
+    updateStatus("idle");
     setActiveId(null);
     currentTextRef.current = "";
     currentIdRef.current = null;
-  }, [isSupported]);
+  }, [isSupported, updateStatus]);
 
   const speakWithRate = useCallback(
     (rawText: string, nextRate: SpeechRate, id?: string) => {
@@ -61,7 +82,12 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
       const cleaned = rawText.trim();
       if (!cleaned) return;
 
+      const seq = utteranceSeqRef.current + 1;
+      utteranceSeqRef.current = seq;
+      pendingRateRestartRef.current = false;
+
       try {
+        activeSpeechOwnerToken = ownerTokenRef.current;
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(cleaned);
         const lang = detectSpeechLang(cleaned);
@@ -88,33 +114,47 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
         currentIdRef.current = resolvedId;
 
         utterance.onstart = () => {
-          setStatus("speaking");
+          if (utteranceSeqRef.current !== seq) return;
+          updateStatus("speaking");
           setActiveId(resolvedId);
         };
         utterance.onpause = () => {
-          setStatus("paused");
+          if (utteranceSeqRef.current !== seq) return;
+          updateStatus("paused");
         };
         utterance.onresume = () => {
-          setStatus("speaking");
+          if (utteranceSeqRef.current !== seq) return;
+          updateStatus("speaking");
         };
         utterance.onend = () => {
-          setStatus("idle");
+          if (utteranceSeqRef.current !== seq) return;
+          if (activeSpeechOwnerToken === ownerTokenRef.current) {
+            activeSpeechOwnerToken = null;
+          }
+          updateStatus("idle");
           setActiveId(null);
         };
         utterance.onerror = () => {
-          setStatus("idle");
+          if (utteranceSeqRef.current !== seq) return;
+          if (activeSpeechOwnerToken === ownerTokenRef.current) {
+            activeSpeechOwnerToken = null;
+          }
+          updateStatus("idle");
           setActiveId(null);
         };
 
-        setStatus("speaking");
+        updateStatus("speaking");
         setActiveId(resolvedId);
         window.speechSynthesis.speak(utterance);
       } catch {
-        setStatus("idle");
+        if (activeSpeechOwnerToken === ownerTokenRef.current) {
+          activeSpeechOwnerToken = null;
+        }
+        updateStatus("idle");
         setActiveId(null);
       }
     },
-    [isSupported],
+    [isSupported, updateStatus],
   );
 
   const speak = useCallback(
@@ -128,31 +168,39 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
     if (!isSupported) return;
     try {
       window.speechSynthesis.pause();
-      setStatus("paused");
+      updateStatus("paused");
     } catch {
       // Ignore
     }
-  }, [isSupported]);
+  }, [isSupported, updateStatus]);
 
   const resume = useCallback(() => {
     if (!isSupported) return;
+    if (pendingRateRestartRef.current && currentTextRef.current) {
+      pendingRateRestartRef.current = false;
+      speakWithRate(currentTextRef.current, rateRef.current, currentIdRef.current ?? undefined);
+      return;
+    }
     try {
       window.speechSynthesis.resume();
-      setStatus("speaking");
+      updateStatus("speaking");
     } catch {
       // Ignore
     }
-  }, [isSupported]);
+  }, [isSupported, speakWithRate, updateStatus]);
 
   const setRate = useCallback(
     (nextRate: SpeechRate) => {
       rateRef.current = nextRate;
       setRateState(nextRate);
-      if (status === "speaking" && currentTextRef.current) {
+      if (!currentTextRef.current) return;
+      if (statusRef.current === "speaking") {
         speakWithRate(currentTextRef.current, nextRate, currentIdRef.current ?? undefined);
+      } else if (statusRef.current === "paused") {
+        pendingRateRestartRef.current = true;
       }
     },
-    [speakWithRate, status],
+    [speakWithRate],
   );
 
   const cycleRate = useCallback((): SpeechRate => {
@@ -163,8 +211,10 @@ export function useSpeechSynthesis(initialRate: SpeechRate = 1): UseSpeechSynthe
   }, [setRate]);
 
   useEffect(() => {
+    const token = ownerTokenRef.current;
     return () => {
-      if (isSupported) {
+      if (isSupported && activeSpeechOwnerToken === token) {
+        activeSpeechOwnerToken = null;
         try {
           window.speechSynthesis.cancel();
         } catch {

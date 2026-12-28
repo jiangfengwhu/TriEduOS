@@ -54,11 +54,42 @@ export function validateClassCommentDraft(raw: string): { ok: true; text: string
   return { ok: true, text: trimmed };
 }
 
+export interface ClassCommentListParams {
+  limit?: number;
+  before?: string | null;
+  offset?: number;
+}
+
+export interface PaginatedClassCommentListResponse extends ClassCommentListResponse {
+  hasMore?: boolean;
+  total?: number;
+  nextBefore?: string | null;
+}
+
+export function buildClassCommentListQuery(params?: ClassCommentListParams): string {
+  if (!params) return "";
+  const sp = new URLSearchParams();
+  if (typeof params.limit === "number" && Number.isFinite(params.limit) && params.limit > 0) {
+    sp.set("limit", String(Math.floor(params.limit)));
+  }
+  if (params.before && params.before.trim()) {
+    sp.set("before", params.before.trim());
+  }
+  if (typeof params.offset === "number" && Number.isFinite(params.offset) && params.offset > 0) {
+    sp.set("offset", String(Math.floor(params.offset)));
+  }
+  const qs = sp.toString();
+  return qs ? `?${qs}` : "";
+}
+
 // ==================== 作业公开评论 ====================
 
-export function listAssignmentCommentsApi(assignmentId: string): Promise<ClassCommentListResponse> {
-  return commentRequestJson<ClassCommentListResponse>(
-    `/assignments/${encodeURIComponent(assignmentId)}/comments`,
+export function listAssignmentCommentsApi(
+  assignmentId: string,
+  params?: ClassCommentListParams,
+): Promise<PaginatedClassCommentListResponse> {
+  return commentRequestJson<PaginatedClassCommentListResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/comments${buildClassCommentListQuery(params)}`,
   );
 }
 
@@ -90,9 +121,12 @@ export function setAssignmentCommentsSettingApi(
 
 // ==================== 作业提交私密评论 ====================
 
-export function listSubmissionCommentsApi(submissionId: string): Promise<ClassCommentListResponse> {
-  return commentRequestJson<ClassCommentListResponse>(
-    `/submissions/${encodeURIComponent(submissionId)}/comments`,
+export function listSubmissionCommentsApi(
+  submissionId: string,
+  params?: ClassCommentListParams,
+): Promise<PaginatedClassCommentListResponse> {
+  return commentRequestJson<PaginatedClassCommentListResponse>(
+    `/submissions/${encodeURIComponent(submissionId)}/comments${buildClassCommentListQuery(params)}`,
   );
 }
 
@@ -111,9 +145,12 @@ export function createSubmissionCommentApi(
 
 // ==================== 班级公告评论 ====================
 
-export function listAnnouncementCommentsApi(announcementId: string): Promise<ClassCommentListResponse> {
-  return commentRequestJson<ClassCommentListResponse>(
-    `/announcements/${encodeURIComponent(announcementId)}/comments`,
+export function listAnnouncementCommentsApi(
+  announcementId: string,
+  params?: ClassCommentListParams,
+): Promise<PaginatedClassCommentListResponse> {
+  return commentRequestJson<PaginatedClassCommentListResponse>(
+    `/announcements/${encodeURIComponent(announcementId)}/comments${buildClassCommentListQuery(params)}`,
   );
 }
 
@@ -132,9 +169,12 @@ export function createAnnouncementCommentApi(
 
 // ==================== 班级答疑讨论区 ====================
 
-export function listClassQACommentsApi(classId: string): Promise<ClassCommentListResponse> {
-  return commentRequestJson<ClassCommentListResponse>(
-    `/classes/${encodeURIComponent(classId)}/qa-comments`,
+export function listClassQACommentsApi(
+  classId: string,
+  params?: ClassCommentListParams,
+): Promise<PaginatedClassCommentListResponse> {
+  return commentRequestJson<PaginatedClassCommentListResponse>(
+    `/classes/${encodeURIComponent(classId)}/qa-comments${buildClassCommentListQuery(params)}`,
   );
 }
 

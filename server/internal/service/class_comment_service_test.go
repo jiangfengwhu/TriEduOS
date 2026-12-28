@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
 func TestValidateCommentBody(t *testing.T) {
@@ -63,5 +64,34 @@ func TestTruncateCommentPreview(t *testing.T) {
 	long := truncateCommentPreview(strings.Repeat("字", 80), 60)
 	if len([]rune(long)) != 61 || !strings.HasSuffix(long, "…") {
 		t.Fatalf("expected 60 runes + ellipsis, got %q", long)
+	}
+}
+
+func TestAnnouncementCommentTargetView(t *testing.T) {
+	cases := []struct {
+		role string
+		want string
+	}{
+		{role: "parent", want: "timetable"},
+		{role: "teacher", want: "messages"},
+		{role: "admin", want: "messages"},
+		{role: "student", want: "schedule"},
+		{role: "", want: "schedule"},
+	}
+	for _, tc := range cases {
+		if got := announcementCommentTargetView(tc.role); got != tc.want {
+			t.Fatalf("announcementCommentTargetView(%q) = %q, want %q", tc.role, got, tc.want)
+		}
+	}
+}
+
+func TestResolveListCommentsOptions(t *testing.T) {
+	def := resolveListCommentsOptions(nil)
+	if def.Limit != 200 || def.Offset != 0 || def.Before != "" {
+		t.Fatalf("unexpected default options: %+v", def)
+	}
+	custom := resolveListCommentsOptions([]repository.ListCommentsOptions{{Limit: 30, Offset: -5, Before: "  2026-12-27T10:00:00Z|cmt_1  "}})
+	if custom.Limit != 30 || custom.Offset != 0 || custom.Before != "2026-12-27T10:00:00Z|cmt_1" {
+		t.Fatalf("unexpected normalized custom options: %+v", custom)
 	}
 }

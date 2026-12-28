@@ -120,6 +120,7 @@ export function VoiceRecorderBar({
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const elapsedRef = useRef<number>(0);
+  const unmountedRef = useRef<boolean>(false);
   const mimeChoiceRef = useRef<RecorderMimeChoice>({
     recorderMime: "audio/webm",
     canonicalMime: "audio/webm",
@@ -140,7 +141,9 @@ export function VoiceRecorderBar({
   }, []);
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         try {
           mediaRecorderRef.current.stop();
@@ -195,6 +198,12 @@ export function VoiceRecorderBar({
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (unmountedRef.current) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        return;
+      }
       streamRef.current = stream;
 
       const choice = pickSupportedRecorderMime() ?? {
@@ -220,6 +229,10 @@ export function VoiceRecorderBar({
 
       recorder.onstop = () => {
         stopTracks();
+        if (unmountedRef.current) {
+          chunksRef.current = [];
+          return;
+        }
         const rawBlob = new Blob(chunksRef.current, {
           type: mimeChoiceRef.current.canonicalMime,
         });

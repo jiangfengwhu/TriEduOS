@@ -13,7 +13,7 @@ import (
 // MaxClassCommentRunes 规定单条评论纯文本上限为 1000 字符。
 const MaxClassCommentRunes = 1000
 
-// ClassCommentListResponse 封装评论列表与当前用户的交互权限标志。
+// ClassCommentListResponse 封装评论列表、分页元数据与当前用户的交互权限标志。
 type ClassCommentListResponse struct {
 	TargetType    string                        `json:"targetType"`
 	TargetID      string                        `json:"targetId"`
@@ -22,6 +22,30 @@ type ClassCommentListResponse struct {
 	CanPost       bool                          `json:"canPost"`
 	CanManage     bool                          `json:"canManage"`
 	Comments      []repository.ClassCommentItem `json:"comments"`
+	HasMore       bool                          `json:"hasMore"`
+	Total         int                           `json:"total"`
+	NextBefore    *string                       `json:"nextBefore,omitempty"`
+}
+
+func resolveListCommentsOptions(opts []repository.ListCommentsOptions) repository.ListCommentsOptions {
+	if len(opts) > 0 {
+		return repository.NormalizeListCommentsOptions(opts[0])
+	}
+	return repository.NormalizeListCommentsOptions(repository.ListCommentsOptions{
+		Limit: repository.MaxClassCommentPageSize,
+	})
+}
+
+// announcementCommentTargetView 返回公告评论回复通知在三端对应的合法视图标识。
+func announcementCommentTargetView(role string) string {
+	switch strings.TrimSpace(role) {
+	case "parent":
+		return "timetable"
+	case "teacher", "admin":
+		return "messages"
+	default:
+		return "schedule"
+	}
 }
 
 // CreateClassCommentInput 封装发布评论请求体。
@@ -171,12 +195,20 @@ func (s *ClassCommentService) ListAssignmentComments(
 	ctx context.Context,
 	user *auth.AuthUser,
 	assignmentID string,
+	opts ...repository.ListCommentsOptions,
 ) (ClassCommentListResponse, error) {
 	ac, canPost, canManage, err := s.resolveAssignmentAccess(ctx, user, assignmentID)
 	if err != nil {
 		return ClassCommentListResponse{}, err
 	}
-	items, err := s.repo.ListComments(ctx, ac.SchoolID, repository.CommentTargetAssignment, ac.AssignmentID, repository.CommentVisibilityPublic)
+	page, err := s.repo.ListCommentsPage(
+		ctx,
+		ac.SchoolID,
+		repository.CommentTargetAssignment,
+		ac.AssignmentID,
+		repository.CommentVisibilityPublic,
+		resolveListCommentsOptions(opts),
+	)
 	if err != nil {
 		return ClassCommentListResponse{}, err
 	}
@@ -187,7 +219,10 @@ func (s *ClassCommentService) ListAssignmentComments(
 		AllowComments: ac.AllowComments,
 		CanPost:       canPost,
 		CanManage:     canManage,
-		Comments:      s.decorateCommentPermissions(items, user, canManage),
+		Comments:      s.decorateCommentPermissions(page.Comments, user, canManage),
+		HasMore:       page.HasMore,
+		Total:         page.Total,
+		NextBefore:    page.NextBefore,
 	}, nil
 }
 
@@ -314,12 +349,20 @@ func (s *ClassCommentService) ListSubmissionComments(
 	ctx context.Context,
 	user *auth.AuthUser,
 	submissionID string,
+	opts ...repository.ListCommentsOptions,
 ) (ClassCommentListResponse, error) {
 	sc, canPost, canManage, err := s.resolveSubmissionAccess(ctx, user, submissionID)
 	if err != nil {
 		return ClassCommentListResponse{}, err
 	}
-	items, err := s.repo.ListComments(ctx, sc.SchoolID, repository.CommentTargetSubmission, sc.SubmissionID, repository.CommentVisibilityPrivate)
+	page, err := s.repo.ListCommentsPage(
+		ctx,
+		sc.SchoolID,
+		repository.CommentTargetSubmission,
+		sc.SubmissionID,
+		repository.CommentVisibilityPrivate,
+		resolveListCommentsOptions(opts),
+	)
 	if err != nil {
 		return ClassCommentListResponse{}, err
 	}
@@ -330,7 +373,10 @@ func (s *ClassCommentService) ListSubmissionComments(
 		AllowComments: true,
 		CanPost:       canPost,
 		CanManage:     canManage,
-		Comments:      s.decorateCommentPermissions(items, user, canManage),
+		Comments:      s.decorateCommentPermissions(page.Comments, user, canManage),
+		HasMore:       page.HasMore,
+		Total:         page.Total,
+		NextBefore:    page.NextBefore,
 	}, nil
 }
 
@@ -448,12 +494,20 @@ func (s *ClassCommentService) ListAnnouncementComments(
 	ctx context.Context,
 	user *auth.AuthUser,
 	announcementID string,
+	opts ...repository.ListCommentsOptions,
 ) (ClassCommentListResponse, error) {
 	ac, canPost, canManage, err := s.resolveAnnouncementAccess(ctx, user, announcementID)
 	if err != nil {
 		return ClassCommentListResponse{}, err
 	}
-	items, err := s.repo.ListComments(ctx, ac.SchoolID, repository.CommentTargetAnnouncement, ac.AnnouncementID, repository.CommentVisibilityPublic)
+	page, err := s.repo.ListCommentsPage(
+		ctx,
+		ac.SchoolID,
+		repository.CommentTargetAnnouncement,
+		ac.AnnouncementID,
+		repository.CommentVisibilityPublic,
+		resolveListCommentsOptions(opts),
+	)
 	if err != nil {
 		return ClassCommentListResponse{}, err
 	}
@@ -464,7 +518,10 @@ func (s *ClassCommentService) ListAnnouncementComments(
 		AllowComments: ac.AllowComments,
 		CanPost:       canPost,
 		CanManage:     canManage,
-		Comments:      s.decorateCommentPermissions(items, user, canManage),
+		Comments:      s.decorateCommentPermissions(page.Comments, user, canManage),
+		HasMore:       page.HasMore,
+		Total:         page.Total,
+		NextBefore:    page.NextBefore,
 	}, nil
 }
 
@@ -568,12 +625,20 @@ func (s *ClassCommentService) ListClassQAComments(
 	ctx context.Context,
 	user *auth.AuthUser,
 	classID string,
+	opts ...repository.ListCommentsOptions,
 ) (ClassCommentListResponse, error) {
 	qc, canPost, canManage, err := s.resolveClassQAAccess(ctx, user, classID)
 	if err != nil {
 		return ClassCommentListResponse{}, err
 	}
-	items, err := s.repo.ListComments(ctx, qc.SchoolID, repository.CommentTargetClassQA, qc.ClassID, repository.CommentVisibilityPublic)
+	page, err := s.repo.ListCommentsPage(
+		ctx,
+		qc.SchoolID,
+		repository.CommentTargetClassQA,
+		qc.ClassID,
+		repository.CommentVisibilityPublic,
+		resolveListCommentsOptions(opts),
+	)
 	if err != nil {
 		return ClassCommentListResponse{}, err
 	}
@@ -584,7 +649,10 @@ func (s *ClassCommentService) ListClassQAComments(
 		AllowComments: true,
 		CanPost:       canPost,
 		CanManage:     canManage,
-		Comments:      s.decorateCommentPermissions(items, user, canManage),
+		Comments:      s.decorateCommentPermissions(page.Comments, user, canManage),
+		HasMore:       page.HasMore,
+		Total:         page.Total,
+		NextBefore:    page.NextBefore,
 	}, nil
 }
 
@@ -916,11 +984,8 @@ func (s *ClassCommentService) notifyOnAnnouncementComment(
 	} else if author.Role == "teacher" || author.Role == "admin" {
 		notified := make(map[string]struct{})
 		if parentID != nil {
-			if parent, err := s.repo.GetCommentByID(ctx, *parentID); err == nil && (parent.AuthorRole == "student" || parent.AuthorRole == "parent") && parent.AuthorUserID != author.ID {
-				targetView := "schedule"
-				if parent.AuthorRole == "parent" {
-					targetView = "notices"
-				}
+			if parent, err := s.repo.GetCommentByID(ctx, *parentID); err == nil && parent.AuthorUserID != author.ID {
+				targetView := announcementCommentTargetView(parent.AuthorRole)
 				notified[parent.AuthorUserID] = struct{}{}
 				notifs = append(notifs, repository.NotificationInput{
 					SchoolID:       ac.SchoolID,
@@ -946,10 +1011,7 @@ func (s *ClassCommentService) notifyOnAnnouncementComment(
 				if _, seen := notified[p.UserID]; seen {
 					continue
 				}
-				targetView := "schedule"
-				if p.Role == "parent" {
-					targetView = "notices"
-				}
+				targetView := announcementCommentTargetView(p.Role)
 				notified[p.UserID] = struct{}{}
 				notifs = append(notifs, repository.NotificationInput{
 					SchoolID:       ac.SchoolID,

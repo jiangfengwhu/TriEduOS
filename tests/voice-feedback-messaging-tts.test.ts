@@ -263,4 +263,39 @@ describe("批改与家校语音消息及教材/评语朗读辅助", () => {
       expect(html).toContain("概念拆解");
     });
   });
+
+  describe("语音播放重试、录音卸载守卫与多朗读实例隔离契约", () => {
+    it("VoiceAudioBubble 错误态提供手动重试播放按钮，VoiceRecorderBar 具备卸载守卫防 ObjectURL 泄漏", async () => {
+      const { readFileSync } = await import("node:fs");
+      const { resolve } = await import("node:path");
+      const bubbleSrc = readFileSync(
+        resolve(process.cwd(), "src/client/features/shared/VoiceAudioBubble.tsx"),
+        "utf8",
+      );
+      expect(bubbleSrc).toContain("handleRetryPlay");
+      expect(bubbleSrc).toContain("audio.load()");
+      expect(bubbleSrc).toContain("retry-btn");
+      expect(bubbleSrc).toContain("重试播放");
+
+      const recorderSrc = readFileSync(
+        resolve(process.cwd(), "src/client/features/shared/VoiceRecorderBar.tsx"),
+        "utf8",
+      );
+      expect(recorderSrc).toContain("unmountedRef.current = true");
+      expect(recorderSrc).toMatch(/recorder\.onstop\s*=\s*\(\)\s*=>\s*\{[\s\S]*?if\s*\(unmountedRef\.current\)/);
+    });
+
+    it("useSpeechSynthesis 维护模块级活跃实例 token 且支持暂停态调速在恢复后生效", async () => {
+      const { readFileSync } = await import("node:fs");
+      const { resolve } = await import("node:path");
+      const hookSrc = readFileSync(
+        resolve(process.cwd(), "src/client/hooks/useSpeechSynthesis.ts"),
+        "utf8",
+      );
+      expect(hookSrc).toContain("activeSpeechOwnerToken");
+      expect(hookSrc).toContain("if (isSupported && activeSpeechOwnerToken === token)");
+      expect(hookSrc).toContain("pendingRateRestartRef");
+      expect(hookSrc).toMatch(/statusRef\.current === "paused"[\s\S]*?pendingRateRestartRef\.current = true/);
+    });
+  });
 });

@@ -5,9 +5,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { NotificationItem, StudentAssignmentDetail } from "@shared/types";
 import {
+  buildClassCommentListQuery,
   MAX_CLASS_COMMENT_CHARS,
   validateClassCommentDraft,
 } from "../src/client/lib/class-comments-api";
+import { resolveNotificationNavigation } from "../src/client/lib/notification-router";
 import { ClassCommentThread } from "../src/client/features/shared/ClassCommentThread";
 import {
   canOpenStudentPrivateComments,
@@ -337,5 +339,42 @@ describe("PR #356 班级问答与私密批改评论前端交互缺陷回归测�
     );
     expect(studentAssignmentsSrc).toContain("key={`assignment-${activeAssignment.id}`}");
     expect(studentAssignmentsSrc).toContain("key={`submission-${activeAssignment.submissionId}`}");
+  });
+
+  it("5. buildClassCommentListQuery 正确编码 limit/before/offset 分页参数，且空参数向后兼容", () => {
+    expect(buildClassCommentListQuery()).toBe("");
+    expect(buildClassCommentListQuery({})).toBe("");
+    expect(
+      buildClassCommentListQuery({
+        limit: 50,
+        before: "2026-12-27T10:00:00Z|cmt_1",
+        offset: 10,
+      }),
+    ).toBe("?limit=50&before=2026-12-27T10%3A00%3A00Z%7Ccmt_1&offset=10");
+  });
+
+  it("6. ClassCommentThread 区分加载失败与空态、支持加载更早评论、删除二次确认及点击回复聚焦滚动", () => {
+    const threadSrc = readFileSync(
+      resolve(ROOT, "src/client/features/shared/ClassCommentThread.tsx"),
+      "utf8",
+    );
+    expect(threadSrc).toContain("loadError && comments.length === 0");
+    expect(threadSrc).toContain("`${tid}-error`");
+    expect(threadSrc).toContain("`${tid}-retry`");
+    expect(threadSrc).toContain("`${tid}-load-more`");
+    expect(threadSrc).toContain("加载更早评论");
+    expect(threadSrc).toContain("comment-delete-confirm-");
+    expect(threadSrc).toContain("pendingDeleteId");
+    expect(threadSrc).toContain("inputRef");
+    expect(threadSrc).toContain("scrollIntoView");
+  });
+
+  it("7. notification-router 三端公告评论通知对齐 timetable/messages/schedule 并兼容历史 notices", () => {
+    expect(resolveNotificationNavigation("parent", "timetable").tab).toBe("timetable");
+    expect(resolveNotificationNavigation("parent", "notices").tab).toBe("timetable");
+    expect(resolveNotificationNavigation("teacher", "messages").tab).toBe("messages");
+    expect(resolveNotificationNavigation("teacher", "notices").tab).toBe("messages");
+    expect(resolveNotificationNavigation("student", "schedule").tab).toBe("schedule");
+    expect(resolveNotificationNavigation("student", "notices").tab).toBe("schedule");
   });
 });

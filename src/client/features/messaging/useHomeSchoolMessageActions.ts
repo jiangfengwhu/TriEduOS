@@ -29,6 +29,8 @@ export interface UseHomeSchoolMessageActionsOptions {
   recallGuardLabel?: string;
   recallSuccessMessage?: string;
   recallErrorMessage?: string;
+  recallConfirmMessage?: string;
+  confirmRecall?: (messageId: string) => boolean | Promise<boolean>;
 }
 
 export interface UseHomeSchoolMessageActionsResult {
@@ -40,6 +42,16 @@ export interface UseHomeSchoolMessageActionsResult {
   resetVoiceComposer: () => void;
   handleSendVoiceMessage: () => Promise<void>;
   handleRecallMessage: (messageId: string) => Promise<void>;
+}
+
+function revokeRecordedVoicePreview(voice: RecordedVoicePayload | null | undefined) {
+  if (
+    voice?.previewUrl &&
+    typeof URL !== "undefined" &&
+    typeof URL.revokeObjectURL === "function"
+  ) {
+    URL.revokeObjectURL(voice.previewUrl);
+  }
 }
 
 export function useHomeSchoolMessageActions({
@@ -55,24 +67,56 @@ export function useHomeSchoolMessageActions({
   recallGuardLabel = "撤回家校消息",
   recallSuccessMessage = "已撤回消息",
   recallErrorMessage = "撤回失败",
+  recallConfirmMessage = "确定要撤回这条消息吗？撤回后对方将无法查看。",
+  confirmRecall,
 }: UseHomeSchoolMessageActionsOptions): UseHomeSchoolMessageActionsResult {
   const [showVoiceRecorder, setShowVoiceRecorder] = useState(false);
-  const [recordedVoice, setRecordedVoice] = useState<RecordedVoicePayload | null>(null);
+  const [recordedVoice, setRecordedVoiceState] = useState<RecordedVoicePayload | null>(null);
   const [sendingVoice, setSendingVoice] = useState(false);
   const activeThreadKeyRef = useRef<string | null>(threadKey);
+  const recordedVoiceRef = useRef<RecordedVoicePayload | null>(null);
+
+  const setRecordedVoice: Dispatch<SetStateAction<RecordedVoicePayload | null>> = useCallback(
+    (next) => {
+      setRecordedVoiceState((prev) => {
+        const resolved = typeof next === "function" ? next(prev) : next;
+        recordedVoiceRef.current = resolved;
+        return resolved;
+      });
+    },
+    [],
+  );
+
+  const clearRecordedVoiceWithRevoke = useCallback(() => {
+    const current = recordedVoiceRef.current;
+    if (current) {
+      revokeRecordedVoicePreview(current);
+      recordedVoiceRef.current = null;
+    }
+    setRecordedVoiceState(null);
+  }, []);
 
   const resetVoiceComposer = useCallback(() => {
     setShowVoiceRecorder(false);
-    setRecordedVoice(null);
+    clearRecordedVoiceWithRevoke();
     setSendingVoice(false);
-  }, []);
+  }, [clearRecordedVoiceWithRevoke]);
 
   useEffect(() => {
     activeThreadKeyRef.current = threadKey;
     setShowVoiceRecorder(false);
-    setRecordedVoice(null);
+    clearRecordedVoiceWithRevoke();
     setSendingVoice(false);
-  }, [threadKey]);
+  }, [clearRecordedVoiceWithRevoke, threadKey]);
+
+  useEffect(() => {
+    return () => {
+      if (recordedVoiceRef.current) {
+        revokeRecordedVoicePreview(recordedVoiceRef.current);
+        recordedVoiceRef.current = null;
+      }
+    };
+  }, []);
 
   const handleSendVoiceMessage = useCallback(async () => {
     if (sendingVoice || !recordedVoice || !threadKey) return;
@@ -97,9 +141,13 @@ export function useHomeSchoolMessageActions({
         attachmentSize: uploaded.object.size || voiceSnapshot.file.size,
       });
       const isCurrentThread = activeThreadKeyRef.current === targetThreadKey;
+      revokeRecordedVoicePreview(voiceSnapshot);
       if (isCurrentThread) {
         setMessages((prev) => [...prev, res.message]);
-        setRecordedVoice(null);
+        if (recordedVoiceRef.current === voiceSnapshot) {
+          recordedVoiceRef.current = null;
+        }
+        setRecordedVoiceState(null);
         setShowVoiceRecorder(false);
       }
       onVoiceSent?.({ message: res.message, isCurrentThread });
@@ -128,6 +176,13 @@ export function useHomeSchoolMessageActions({
   const handleRecallMessage = useCallback(
     async (messageId: string) => {
       if (!guardWrite(recallGuardLabel)) return;
+      const confirmed = confirmRecall
+        ? await confirmRecall(messageId)
+        : typeof window !== "undefined" && typeof window.confirm === "function"
+          ? window.confirm(recallConfirmMessage)
+          : true;
+      if (!confirmed) return;
+
       const targetThreadKey = activeThreadKeyRef.current;
       try {
         await recallMessageApi(messageId);
@@ -153,7 +208,15 @@ export function useHomeSchoolMessageActions({
         toast.error(err instanceof Error ? err.message : recallErrorMessage);
       }
     },
-    [guardWrite, recallErrorMessage, recallGuardLabel, recallSuccessMessage, setMessages],
+    [
+      confirmRecall,
+      guardWrite,
+      recallConfirmMessage,
+      recallErrorMessage,
+      recallGuardLabel,
+      recallSuccessMessage,
+      setMessages,
+    ],
   );
 
   return {

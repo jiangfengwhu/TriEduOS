@@ -216,12 +216,21 @@ type BootstrapSchoolResult struct {
 	User   *auth.AuthUser           `json:"user"`
 }
 
+type SchoolStaffSummary struct {
+	Total       int `json:"total"`
+	Active      int `json:"active"`
+	Unclaimed   int `json:"unclaimed"`
+	Deactivated int `json:"deactivated"`
+	ActiveAdmin int `json:"activeAdmin"`
+}
+
 type StaffListResponse struct {
 	Staff          []repository.StaffMemberSummary `json:"staff"`
 	Total          int                             `json:"total"`
 	Limit          int                             `json:"limit"`
 	Offset         int                             `json:"offset"`
 	MailConfigured bool                            `json:"mailConfigured"`
+	Summary        *SchoolStaffSummary             `json:"summary,omitempty"`
 }
 
 type ProvisionTeacherInput struct {
@@ -533,13 +542,68 @@ func (s *StaffService) ListStaff(
 	if err != nil {
 		return nil, apierror.Internal("Failed to list school staff")
 	}
+	summary := s.computeSchoolStaffSummary(ctx, actor.SchoolID, filter, items, total)
 	return &StaffListResponse{
 		Staff:          items,
 		Total:          total,
 		Limit:          filter.Limit,
 		Offset:         filter.Offset,
 		MailConfigured: s.isMailConfigured(),
+		Summary:        summary,
 	}, nil
+}
+
+func summarizeStaffItems(items []repository.StaffMemberSummary) *SchoolStaffSummary {
+	summary := &SchoolStaffSummary{
+		Total: len(items),
+	}
+	for _, m := range items {
+		switch m.Status {
+		case "active":
+			summary.Active++
+			if m.Role == "admin" {
+				summary.ActiveAdmin++
+			}
+		case "unclaimed":
+			summary.Unclaimed++
+		default:
+			summary.Deactivated++
+		}
+	}
+	return summary
+}
+
+func (s *StaffService) computeSchoolStaffSummary(
+	ctx context.Context,
+	schoolID string,
+	filter repository.StaffListFilter,
+	items []repository.StaffMemberSummary,
+	total int,
+) *SchoolStaffSummary {
+	isUnfiltered := strings.TrimSpace(filter.Query) == "" &&
+		(filter.Status == "" || filter.Status == "all") &&
+		(filter.Role == "" || filter.Role == "all")
+	if isUnfiltered && filter.Offset == 0 && len(items) == total {
+		return summarizeStaffItems(items)
+	}
+
+	const pageSize = 200
+	const maxPages = 10
+	all := make([]repository.StaffMemberSummary, 0, pageSize)
+	for page := 0; page < maxPages; page++ {
+		pageItems, pageTotal, err := s.store.ListSchoolStaff(ctx, schoolID, repository.StaffListFilter{
+			Limit:  pageSize,
+			Offset: page * pageSize,
+		})
+		if err != nil {
+			return nil
+		}
+		all = append(all, pageItems...)
+		if len(all) >= pageTotal || len(pageItems) < pageSize {
+			break
+		}
+	}
+	return summarizeStaffItems(all)
 }
 
 func (s *StaffService) deliverActivationInvite(

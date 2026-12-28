@@ -124,7 +124,7 @@ export function resolveNotificationNavigation(
         category,
       };
     }
-    if (normalized === "communication") {
+    if (normalized === "communication" || normalized === "notices") {
       return {
         tab: "messages",
         targetEntityId: entityId,
@@ -157,6 +157,14 @@ export function resolveNotificationNavigation(
         category,
       };
     }
+    if (normalized === "timetable" || normalized === "notices") {
+      return {
+        tab: "timetable",
+        targetEntityId: entityId,
+        childStudentId: resolvedChildId,
+        category,
+      };
+    }
     return {
       tab: isTabReachableForRole("parent", normalized, options) ? normalized : "overview",
       targetEntityId: entityId,
@@ -169,6 +177,14 @@ export function resolveNotificationNavigation(
   if (normalized === "assignments") {
     return {
       tab: "homework",
+      targetEntityId: entityId,
+      childStudentId: null,
+      category,
+    };
+  }
+  if (normalized === "schedule" || normalized === "notices") {
+    return {
+      tab: "schedule",
       targetEntityId: entityId,
       childStudentId: null,
       category,
