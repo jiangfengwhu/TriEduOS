@@ -3735,6 +3735,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	visibleAnnotationsJSON := p.AnnotationsJSON
 	visibleGradedAt := p.GradedAt
 	visibleAISuggested := p.AISuggestedScore
+	visibleImportedMistakeCount := p.ImportedMistakeCount
 	if gradePendingRelease {
 		visibleScore = nil
 		visibleFeedback = nil
@@ -3745,6 +3746,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 		visibleAnnotationsJSON = nil
 		visibleGradedAt = nil
 		visibleAISuggested = nil
+		visibleImportedMistakeCount = 0
 	}
 	item["score"] = visibleScore
 	item["feedback"] = visibleFeedback
@@ -3760,7 +3762,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	item["startedAt"] = repository.FormatISOPtr(p.StartedAt)
 	item["aiSuggestedScore"] = visibleAISuggested
 	item["isOverdue"] = st == "pending" && p.Assignment.DueAt.Before(now)
-	item["importedMistakeCount"] = p.ImportedMistakeCount
+	item["importedMistakeCount"] = visibleImportedMistakeCount
 	latePenalty := 0.0
 	if p.LatePenaltyApplied != nil {
 		latePenalty = *p.LatePenaltyApplied
