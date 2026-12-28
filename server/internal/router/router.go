@@ -44,6 +44,7 @@ type Dependencies struct {
 	OnRecycleBinReady         func(*service.RecycleBinService)         // Optional hook to capture RecycleBinService for 30-day TTL cleanup & graceful shutdown.
 	OnPaperScanReady          func(*service.PaperScanService)          // Optional hook to capture PaperScanService for stale batch recovery & graceful shutdown.
 	OnVoiceTranscriptionReady func(*service.VoiceTranscriptionService) // Optional hook to capture VoiceTranscriptionService for graceful shutdown.
+	OnStaffReady              func(*service.StaffService)              // Optional hook to capture StaffService for batch mail graceful shutdown.
 	SchoolAISettingsStore repository.SchoolAISettingsStore  // Optional override for school AI settings testing.
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
@@ -262,6 +263,7 @@ func New(deps Dependencies) *gin.Engine {
 	var govStore middleware.GovernanceStore
 	if deps.DB != nil {
 		pgGovStore := middleware.NewPostgresGovernanceStore(deps.DB)
+		pgGovStore.SetErrorRecorder(obsSvc)
 		govStore = pgGovStore
 		if deps.OnGovernanceStoreReady != nil {
 			deps.OnGovernanceStoreReady(pgGovStore)
@@ -322,6 +324,10 @@ func New(deps Dependencies) *gin.Engine {
 	)
 	staffSvc.SetProductionMode(isProd)
 	staffSvc.SetAuditService(auditSvc)
+	staffSvc.SetErrorRecorder(obsSvc)
+	if deps.OnStaffReady != nil {
+		deps.OnStaffReady(staffSvc)
+	}
 	staffHandler := handler.NewStaffHandler(staffSvc, deps.Authenticator, isProd)
 	storageHandler := handler.NewStorageHandler(storageSvc, deps.Authenticator, isProd)
 	classHandler := handler.NewClassHandler(classSvc, deps.Authenticator, isProd)

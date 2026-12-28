@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/draw"
 	"image/jpeg"
@@ -16,8 +17,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -648,6 +647,9 @@ func enrichPaperScanAIContext(baseCtx, reqCtx context.Context, user *auth.AuthUs
 		meta.Endpoint = paperScanBatchEndpoint
 	}
 	out := ai.WithCallMeta(baseCtx, meta)
+	if reqID := observability.RequestIDFromContext(reqCtx); reqID != "" {
+		out = observability.WithRequestID(out, reqID)
+	}
 	if ai.IsForceMock(reqCtx) {
 		out = ai.WithForceMock(out)
 	}
@@ -676,9 +678,37 @@ func (s *PaperScanService) launchAsyncBatchOCR(
 	if s.closing {
 		s.lifecycleMu.Unlock()
 		defer releaseSlot()
-		finalizeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		baseFinalizeCtx := context.Background()
+		if reqCtx != nil {
+			baseFinalizeCtx = context.WithoutCancel(reqCtx)
+		}
+		finalizeCtx, cancel := context.WithTimeout(baseFinalizeCtx, 5*time.Second)
 		defer cancel()
-		_ = s.repo.FinalizePaperScanBatchOCR(finalizeCtx, batch.ID, nil, "draft", "fallback_manual")
+		if err := s.repo.FinalizePaperScanBatchOCR(finalizeCtx, batch.ID, nil, "draft", "fallback_manual"); err != nil {
+			safeErr := observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes)
+			slog.ErrorContext(finalizeCtx, "paper_scan_async_ocr_closing_finalize_failed",
+				slog.String("batch_id", batch.ID),
+				slog.String("school_id", batch.SchoolID),
+				slog.String("error", safeErr),
+			)
+			if rec := s.getErrorRecorder(); rec != nil {
+				rec.RecordBackendError(finalizeCtx, observability.ServerErrorRecord{
+					SchoolID:       batch.SchoolID,
+					RequestID:      observability.RequestIDFromContext(finalizeCtx),
+					ErrorType:      "PaperScanOCRFinalizeFailed",
+					Message:        safeErr,
+					Route:          "goroutine/paper_scan_async_ocr",
+					Role:           "system",
+					ReleaseVersion: observability.CurrentReleaseVersion(),
+					Metadata: map[string]any{
+						"batch_id":       batch.ID,
+						"school_id":      batch.SchoolID,
+						"final_ocr_mode": "fallback_manual",
+						"closing":        true,
+					},
+				})
+			}
+		}
 		return
 	}
 	parentCtx := s.bgCtx
@@ -741,18 +771,47 @@ func (s *PaperScanService) runAsyncBatchOCR(
 	}
 
 	recordFailure := func() {
+		justTripped := false
+		failures := 0
 		mu.Lock()
 		if !tripped {
 			consecutiveFailures++
+			failures = consecutiveFailures
 			if consecutiveFailures >= cfg.CircuitBreakerFailures {
 				tripped = true
+				justTripped = true
 				batchCancel()
 			}
 		}
 		mu.Unlock()
+		if justTripped {
+			slog.ErrorContext(parentCtx, "paper_scan_async_ocr_circuit_breaker_tripped",
+				slog.String("batch_id", batch.ID),
+				slog.String("school_id", batch.SchoolID),
+				slog.Int("consecutive_failures", failures),
+				slog.Int("threshold", cfg.CircuitBreakerFailures),
+			)
+			if rec := s.getErrorRecorder(); rec != nil {
+				rec.RecordBackendError(parentCtx, observability.ServerErrorRecord{
+					SchoolID:       batch.SchoolID,
+					RequestID:      observability.RequestIDFromContext(parentCtx),
+					ErrorType:      "PaperScanOCRCircuitBreakerTripped",
+					Message:        fmt.Sprintf("paper scan async OCR circuit breaker tripped after %d consecutive failures", failures),
+					Route:          "goroutine/paper_scan_async_ocr",
+					Role:           "system",
+					ReleaseVersion: observability.CurrentReleaseVersion(),
+					Metadata: map[string]any{
+						"batch_id":             batch.ID,
+						"school_id":            batch.SchoolID,
+						"consecutive_failures": failures,
+						"threshold":            cfg.CircuitBreakerFailures,
+					},
+				})
+			}
+		}
 	}
 
-	var eg errgroup.Group
+	eg := observability.NewSafeGroup(batchCtx, "paper_scan_async_ocr_pages").SetRecorder(s.getErrorRecorder())
 	eg.SetLimit(cfg.Concurrency)
 
 	for _, page := range targets {
@@ -814,11 +873,11 @@ func (s *PaperScanService) runAsyncBatchOCR(
 			mu.Unlock()
 
 			if len(toFlush) > 0 {
-				flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				flushCtx, flushCancel := context.WithTimeout(context.WithoutCancel(batchCtx), 10*time.Second)
 				if err := s.repo.ApplyPaperScanOCRPageUpdates(flushCtx, batch.ID, toFlush); err != nil {
 					slog.WarnContext(flushCtx, "paper_scan_async_ocr_progress_flush_failed",
 						slog.String("batch_id", batch.ID),
-						slog.String("error", err.Error()),
+						slog.String("error", observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes)),
 					)
 				}
 				flushCancel()
@@ -840,14 +899,32 @@ func (s *PaperScanService) runAsyncBatchOCR(
 		finalOCRMode = "fallback_manual"
 	}
 
-	finalizeCtx, finalizeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	finalizeCtx, finalizeCancel := context.WithTimeout(context.WithoutCancel(parentCtx), 10*time.Second)
 	defer finalizeCancel()
 	if err := s.repo.FinalizePaperScanBatchOCR(finalizeCtx, batch.ID, remaining, "draft", finalOCRMode); err != nil {
+		safeErr := observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes)
 		slog.ErrorContext(finalizeCtx, "paper_scan_async_ocr_finalize_failed",
 			slog.String("batch_id", batch.ID),
+			slog.String("school_id", batch.SchoolID),
 			slog.String("final_ocr_mode", finalOCRMode),
-			slog.String("error", err.Error()),
+			slog.String("error", safeErr),
 		)
+		if rec := s.getErrorRecorder(); rec != nil {
+			rec.RecordBackendError(finalizeCtx, observability.ServerErrorRecord{
+				SchoolID:       batch.SchoolID,
+				RequestID:      observability.RequestIDFromContext(finalizeCtx),
+				ErrorType:      "PaperScanOCRFinalizeFailed",
+				Message:        safeErr,
+				Route:          "goroutine/paper_scan_async_ocr",
+				Role:           "system",
+				ReleaseVersion: observability.CurrentReleaseVersion(),
+				Metadata: map[string]any{
+					"batch_id":       batch.ID,
+					"school_id":      batch.SchoolID,
+					"final_ocr_mode": finalOCRMode,
+				},
+			})
+		}
 	}
 }
 
@@ -1177,6 +1254,14 @@ func (s *PaperScanService) extractHeaderWithVisionOCR(ctx context.Context, fileK
 	}
 	obj, err := storage.ReadBoundedValidated(ctx, s.store, fileKey, maxPaperScanHeaderImageBytes, paperScanHeaderAllowedMIMEs)
 	if err != nil || obj == nil || len(obj.Body) == 0 {
+		errMsg := "empty_object"
+		if err != nil {
+			errMsg = observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes)
+		}
+		slog.WarnContext(ctx, "paper_scan_vision_ocr_storage_read_failed",
+			slog.String("file_key", fileKey),
+			slog.String("error", errMsg),
+		)
 		return "", "", "", false
 	}
 	ct := strings.TrimSpace(contentType)
@@ -1184,10 +1269,20 @@ func (s *PaperScanService) extractHeaderWithVisionOCR(ctx context.Context, fileK
 		ct = obj.ContentType
 	}
 	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		slog.WarnContext(ctx, "paper_scan_vision_ocr_image_invalid",
+			slog.String("file_key", fileKey),
+			slog.String("content_type", ct),
+			slog.String("reason", "non_image_content_type"),
+		)
 		return "", "", "", false
 	}
 	sanitized, valid := encodeSanitizedImageDataURL(obj.Body, ct)
 	if !valid {
+		slog.WarnContext(ctx, "paper_scan_vision_ocr_image_invalid",
+			slog.String("file_key", fileKey),
+			slog.String("content_type", ct),
+			slog.String("reason", "sanitize_encode_failed"),
+		)
 		return "", "", "", false
 	}
 	resp, err := s.aiRegistry.Chat(ctx, ai.ChatRequest{
@@ -1209,6 +1304,16 @@ func (s *PaperScanService) extractHeaderWithVisionOCR(ctx context.Context, fileK
 		},
 	})
 	if err != nil || resp.UsedFallback || resp.Provider == ai.ProviderMock {
+		errMsg := ""
+		if err != nil {
+			errMsg = observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes)
+		}
+		slog.WarnContext(ctx, "paper_scan_vision_ocr_model_failed",
+			slog.String("file_key", fileKey),
+			slog.String("provider", string(resp.Provider)),
+			slog.Bool("used_fallback", resp.UsedFallback),
+			slog.String("error", errMsg),
+		)
 		return "", "", "", false
 	}
 	var parsed struct {

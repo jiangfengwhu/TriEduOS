@@ -73,3 +73,56 @@ func TestRuntimeServiceRecordsBackgroundFailure(t *testing.T) {
 		t.Fatalf("unexpected metadata: %+v", rec.Metadata)
 	}
 }
+
+func TestScheduleRunWithSlotRecoversPreRunDBLookupPanicAndReleasesSlot(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	spy := &spyErrorRecorder{}
+	rt.SetErrorRecorder(spy)
+	rt.runTimeoutLoader = func(_ context.Context, _ string) (time.Time, error) {
+		panic("pre-run timeout db lookup panic with sk-agent-secret-1234567890")
+	}
+
+	slotReleased := make(chan struct{})
+	user := &auth.AuthUser{
+		ID:       "usr_teacher_panic_1",
+		Role:     "teacher",
+		SchoolID: "sch_panic",
+	}
+	rt.ScheduleRunWithSlot("run_pre_panic_001", user, RunExecutionOptions{
+		RequestID: "req-agent-pre-panic-001",
+		Provider:  "openai",
+	}, func() {
+		close(slotReleased)
+	})
+
+	select {
+	case <-slotReleased:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for releaseSlot to execute after pre-run panic")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(spy.snapshot()) > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	recs := spy.snapshot()
+	if len(recs) != 1 {
+		t.Fatalf("expected 1 recorded AgentBackgroundPanic error, got %d: %+v", len(recs), recs)
+	}
+	rec := recs[0]
+	if rec.ErrorType != "AgentBackgroundPanic" {
+		t.Fatalf("expected ErrorType=AgentBackgroundPanic, got %q", rec.ErrorType)
+	}
+	if rec.RequestID != "req-agent-pre-panic-001" || rec.SchoolID != "sch_panic" || rec.Role != "teacher" {
+		t.Fatalf("unexpected panic record context fields: %+v", rec)
+	}
+	if rec.Metadata["run_id"] != "run_pre_panic_001" {
+		t.Fatalf("unexpected panic record metadata: %+v", rec.Metadata)
+	}
+}

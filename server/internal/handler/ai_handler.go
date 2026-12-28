@@ -31,9 +31,15 @@ const (
 	defaultAIRateWindow    = time.Minute
 )
 
+type aiTutorStreamer interface {
+	PrepareTutorTurn(ctx context.Context, student *auth.AuthUser, sessionID string, in service.SendTutorMessageInput) (*service.PreparedTutorTurn, error)
+	SendTutorMessageStream(ctx context.Context, student *auth.AuthUser, turn *service.PreparedTutorTurn, onDelta ai.DeltaCallback) (service.SendTutorMessageResponse, error)
+}
+
 type AIHandler struct {
 	baseHandler
 	svc                   *service.AIService
+	tutorStreamer         aiTutorStreamer
 	schoolSettingsSvc     *service.SchoolAISettingsService
 	customInstructionsSvc *service.AICustomInstructionsService
 	meteringStore         repository.AIMeteringStore
@@ -48,9 +54,10 @@ type AIHandler struct {
 
 func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isProd bool) *AIHandler {
 	h := &AIHandler{
-		baseHandler: newBaseHandler(authenticator, isProd),
-		svc:         svc,
-		now:         func() time.Time { return time.Now().UTC() },
+		baseHandler:   newBaseHandler(authenticator, isProd),
+		svc:           svc,
+		tutorStreamer: svc,
+		now:           func() time.Time { return time.Now().UTC() },
 	}
 	h.testLimiter.Store(middleware.NewBoundedRateLimiter(defaultAITestRateLimit, defaultAIRateWindow, middleware.DefaultMaxRateLimitEntries))
 	h.chatLimiter.Store(middleware.NewBoundedRateLimiter(defaultAIChatRateLimit, defaultAIRateWindow, middleware.DefaultMaxRateLimitEntries))
@@ -298,8 +305,15 @@ func mapAISecurityError(err error) error {
 // (e.g. BYOK_REQUIRED, AI_DAILY_QUOTA_EXCEEDED, QUOTA_EXCEEDED, EXAM_IN_PROGRESS_AI_LOCKED,
 // EXAM_LOCKED) and sanitizes any leaked caller API key before emitting SSE `event: error`.
 func resolveSSEStreamError(err error, apiKey string) (string, string) {
+	code, msg, _ := resolveSSEStreamErrorDetail(err, apiKey)
+	return code, msg
+}
+
+const prodAISSEInternalErrorMessage = "AI 服务暂时不可用，请稍后重试。"
+
+func resolveSSEStreamErrorDetail(err error, apiKey string) (code string, msg string, isInternal bool) {
 	if err == nil {
-		return "AI_ERROR", ""
+		return "AI_ERROR", "", true
 	}
 	rawMsg := ai.SanitizeSecret(err.Error(), apiKey)
 
@@ -310,30 +324,38 @@ func resolveSSEStreamError(err error, apiKey string) (string, string) {
 			msg = rawMsg
 		}
 		if code != "" {
-			return code, msg
+			internal := appErr.Status == 0 || appErr.Status >= http.StatusInternalServerError
+			return code, msg, internal
 		}
 	}
 
 	switch {
 	case errors.Is(err, ai.ErrBYOKRequired):
-		return "BYOK_REQUIRED", "当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。"
+		return "BYOK_REQUIRED", "当前学校或角色今日平台 AI Token 配额已用尽，请明日再试或在设置中配置自有 API Key（BYOK）。", false
 	case strings.Contains(rawMsg, "BYOK_REQUIRED"):
-		return "BYOK_REQUIRED", rawMsg
+		return "BYOK_REQUIRED", rawMsg, false
 	case strings.Contains(rawMsg, service.ErrCodeExamInProgressAILocked):
-		return service.ErrCodeExamInProgressAILocked, rawMsg
+		return service.ErrCodeExamInProgressAILocked, rawMsg, false
 	case strings.Contains(rawMsg, "EXAM_LOCKED"):
-		return "EXAM_LOCKED", rawMsg
+		return "EXAM_LOCKED", rawMsg, false
 	case strings.Contains(rawMsg, ai.ErrCodeBYOKRequired):
-		return ai.ErrCodeBYOKRequired, rawMsg
+		return ai.ErrCodeBYOKRequired, rawMsg, false
 	case strings.Contains(rawMsg, "QUOTA_EXCEEDED"):
-		return "QUOTA_EXCEEDED", rawMsg
+		return "QUOTA_EXCEEDED", rawMsg, false
 	case errors.Is(err, ai.ErrCustomEndpointRequiresAPIKey) || strings.Contains(rawMsg, ai.ErrCodeCustomEndpointRequiresAPIKey):
-		return ai.ErrCodeCustomEndpointRequiresAPIKey, "Custom baseUrl requires an explicit apiKey"
+		return ai.ErrCodeCustomEndpointRequiresAPIKey, "Custom baseUrl requires an explicit apiKey", false
 	case errors.Is(err, ai.ErrInvalidBaseURL) || strings.Contains(rawMsg, ai.ErrCodeInvalidBaseURL):
-		return ai.ErrCodeInvalidBaseURL, "Invalid or restricted baseUrl"
+		return ai.ErrCodeInvalidBaseURL, "Invalid or restricted baseUrl", false
 	default:
-		return "AI_ERROR", rawMsg
+		return "AI_ERROR", rawMsg, true
 	}
+}
+
+func (h *AIHandler) sseClientErrorMessage(safeMsg string, isInternal bool) string {
+	if h != nil && h.isProduction && isInternal {
+		return prodAISSEInternalErrorMessage
+	}
+	return safeMsg
 }
 
 func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
@@ -848,14 +870,14 @@ func (h *AIHandler) chat(c *gin.Context) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
-			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
+			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
 			reqID, safeMsg := h.reportSSEError(c, "ai_chat_stream_error", errCode, errMsg, map[string]any{
 				"provider": strings.TrimSpace(string(in.Provider)),
 				"model":    strings.TrimSpace(in.Model),
 			})
 			sse.send("error", gin.H{"error": gin.H{
 				"code":      errCode,
-				"message":   safeMsg,
+				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
 				"requestId": reqID,
 			}})
 			return
@@ -895,7 +917,7 @@ func (h *AIHandler) inlinePolish(c *gin.Context) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
-			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
+			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
 			reqID, safeMsg := h.reportSSEError(c, "ai_inline_polish_stream_error", errCode, errMsg, map[string]any{
 				"provider": strings.TrimSpace(string(in.Provider)),
 				"model":    strings.TrimSpace(in.Model),
@@ -904,7 +926,7 @@ func (h *AIHandler) inlinePolish(c *gin.Context) {
 			})
 			sse.send("error", gin.H{"error": gin.H{
 				"code":      errCode,
-				"message":   safeMsg,
+				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
 				"requestId": reqID,
 			}})
 			return
@@ -944,7 +966,7 @@ func (h *AIHandler) structuredDraft(c *gin.Context) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
-			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
+			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
 			reqID, safeMsg := h.reportSSEError(c, "ai_structured_draft_stream_error", errCode, errMsg, map[string]any{
 				"provider": strings.TrimSpace(string(in.Provider)),
 				"model":    strings.TrimSpace(in.Model),
@@ -953,7 +975,7 @@ func (h *AIHandler) structuredDraft(c *gin.Context) {
 			})
 			sse.send("error", gin.H{"error": gin.H{
 				"code":      errCode,
-				"message":   safeMsg,
+				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
 				"requestId": reqID,
 			}})
 			return
@@ -1187,7 +1209,11 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 		in.ImageDataURL = ""
 	}
 
-	turn, err := h.svc.PrepareTutorTurn(c.Request.Context(), user, c.Param("id"), in)
+	tutorSvc := h.tutorStreamer
+	if tutorSvc == nil {
+		tutorSvc = h.svc
+	}
+	turn, err := tutorSvc.PrepareTutorTurn(c.Request.Context(), user, c.Param("id"), in)
 	if err != nil {
 		h.writeError(c, mapAISecurityError(err))
 		return
@@ -1196,11 +1222,11 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 	if wantsSSEStream(c, in.Stream) {
 		sse := h.beginSSE(c)
 		defer sse.Close()
-		resp, err := h.svc.SendTutorMessageStream(c.Request.Context(), user, turn, func(delta string) {
+		resp, err := tutorSvc.SendTutorMessageStream(c.Request.Context(), user, turn, func(delta string) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
-			errCode, errMsg := resolveSSEStreamError(err, in.APIKey)
+			errCode, errMsg, isInternal := resolveSSEStreamErrorDetail(err, in.APIKey)
 			partialSaved := false
 			if interrupted, ok := errors.AsType[*service.TutorStreamInterruptedError](err); ok && interrupted != nil && interrupted.PartialSaved {
 				partialSaved = true
@@ -1212,7 +1238,7 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 			})
 			errPayload := gin.H{
 				"code":      errCode,
-				"message":   safeMsg,
+				"message":   h.sseClientErrorMessage(safeMsg, isInternal),
 				"requestId": reqID,
 			}
 			if partialSaved {

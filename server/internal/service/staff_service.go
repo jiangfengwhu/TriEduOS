@@ -18,6 +18,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -103,6 +104,8 @@ type StaffService struct {
 	mailQueue          chan batchMailTask
 	mailClosed         bool
 	mailWg             sync.WaitGroup
+	recorderMu         sync.RWMutex
+	errorRecorder      observability.ErrorRecorder
 }
 
 func NewStaffService(
@@ -127,6 +130,27 @@ func NewStaffService(
 
 func (s *StaffService) SetAuditService(auditSvc *AuditService) {
 	s.auditSvc = auditSvc
+}
+
+func (s *StaffService) SetErrorRecorder(recorder observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.recorderMu.Lock()
+	s.errorRecorder = recorder
+	s.recorderMu.Unlock()
+}
+
+func (s *StaffService) getErrorRecorder() observability.ErrorRecorder {
+	if s != nil {
+		s.recorderMu.RLock()
+		rec := s.errorRecorder
+		s.recorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 func (s *StaffService) SetProductionMode(isProd bool) {
@@ -1093,7 +1117,13 @@ func (s *StaffService) ensureBatchMailPoolLocked() {
 	s.mailQueue = queue
 	for range workers {
 		s.mailWg.Add(1)
-		go s.runBatchMailWorker(queue)
+		observability.SafeGo(context.Background(), "staff_batch_mail_worker", observability.ErrorRecorderFunc(func(recCtx context.Context, rec observability.ServerErrorRecord) {
+			if r := s.getErrorRecorder(); r != nil {
+				r.RecordBackendError(recCtx, rec)
+			}
+		}), func() {
+			s.runBatchMailWorker(queue)
+		})
 	}
 }
 
@@ -1171,6 +1201,9 @@ func (s *StaffService) processBatchMailTask(task batchMailTask, timeout time.Dur
 	var sendErr error
 	defer func() {
 		if r := recover(); r != nil {
+			observability.RecordRecoveredPanic(task.baseCtx, "staff_batch_mail_task", s.getErrorRecorder(), r,
+				slog.String("recipient", mail.MaskEmail(task.recipient)),
+			)
 			sendErr = errors.New("mailer panic")
 		}
 		if task.progress != nil {

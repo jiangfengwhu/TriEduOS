@@ -46,6 +46,7 @@ func TestRunGracefulShutdownOrderAndIndependentObsTimeout(t *testing.T) {
 	agentRt := &stubShutdownable{name: "agent", mu: &mu, order: &order, delay: 40 * time.Millisecond}
 	metering := &stubShutdownable{name: "ai_metering", mu: &mu, order: &order}
 	asg := &stubShutdownable{name: "assignment", mu: &mu, order: &order}
+	staff := &stubShutdownable{name: "staff", mu: &mu, order: &order}
 	obs := &stubShutdownable{name: "observability", mu: &mu, order: &order}
 
 	// Give business shutdown a very short 30ms budget so it expires before obs runs,
@@ -58,10 +59,11 @@ func TestRunGracefulShutdownOrderAndIndependentObsTimeout(t *testing.T) {
 		agentRt,
 		metering,
 		asg,
+		staff,
 		obs,
 	)
 
-	wantOrder := []string{"http", "agent", "ai_metering", "assignment", "observability"}
+	wantOrder := []string{"http", "agent", "ai_metering", "assignment", "staff", "observability"}
 	if !slices.Equal(order, wantOrder) {
 		t.Fatalf("unexpected shutdown order: got %v, want %v", order, wantOrder)
 	}

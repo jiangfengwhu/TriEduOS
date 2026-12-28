@@ -829,3 +829,86 @@ func TestIsSensitiveKey_TokenCountWhitelistPreservesMetricsAndRedactsSecrets(t *
 		}
 	}
 }
+
+func TestRedactAdjacentPhoneIDCardNewPatternsAndStudentNoMasked(t *testing.T) {
+	t.Run("adjacent CN mobile numbers separated by single delimiter", func(t *testing.T) {
+		got := RedactString("phones=13800138000,13900139000/13700137000", 0)
+		for _, raw := range []string{"13800138000", "13900139000", "13700137000"} {
+			if strings.Contains(got, raw) {
+				t.Fatalf("expected phone %q to be redacted, got %q", raw, got)
+			}
+		}
+		if got != "phones=[REDACTED_PHONE],[REDACTED_PHONE]/[REDACTED_PHONE]" {
+			t.Fatalf("unexpected redacted phones output: %q", got)
+		}
+	})
+
+	t.Run("adjacent CN ID cards separated by single delimiter", func(t *testing.T) {
+		got := RedactString("ids=110101201001011234/110101201001015678,11010120100101999X", 0)
+		for _, raw := range []string{"110101201001011234", "110101201001015678", "11010120100101999X"} {
+			if strings.Contains(got, raw) {
+				t.Fatalf("expected ID card %q to be redacted, got %q", raw, got)
+			}
+		}
+		if got != "ids=[REDACTED_IDCARD]/[REDACTED_IDCARD],[REDACTED_IDCARD]" {
+			t.Fatalf("unexpected redacted ID cards output: %q", got)
+		}
+	})
+
+	t.Run("labeled Chinese and English person names", func(t *testing.T) {
+		raw := "姓名:张三, 学生:李四, student_name=John Doe role=student"
+		got := RedactString(raw, 0)
+		for _, forbidden := range []string{"张三", "李四", "John", "Doe"} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("expected name %q to be redacted, got %q", forbidden, got)
+			}
+		}
+		if !strings.Contains(got, "role=student") {
+			t.Fatalf("expected trailing non-name attribute preserved, got %q", got)
+		}
+	})
+
+	t.Run("extended API key prefixes", func(t *testing.T) {
+		raw := "gh=ghp_1234567890abcdef pat=github_pat_1234567890abcdef aws=AKIAIOSFODNN7EXAMPLE slack=xoxb-123456789012-abcdef"
+		got := RedactString(raw, 0)
+		for _, forbidden := range []string{
+			"ghp_1234567890abcdef",
+			"github_pat_1234567890abcdef",
+			"AKIAIOSFODNN7EXAMPLE",
+			"xoxb-123456789012-abcdef",
+		} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("expected key %q to be redacted, got %q", forbidden, got)
+			}
+		}
+	})
+
+	t.Run("new sensitive keys and student_no_masked whitelist", func(t *testing.T) {
+		for _, sensitive := range []string{"session_id", "invite_code", "verification_code", "parent_bind_code", "student_no"} {
+			if !IsSensitiveKey(sensitive) {
+				t.Fatalf("expected IsSensitiveKey(%q) == true", sensitive)
+			}
+		}
+		for _, allowed := range []string{"student_no_masked", "student-no-masked", "studentNoMasked"} {
+			if IsSensitiveKey(allowed) {
+				t.Fatalf("expected IsSensitiveKey(%q) == false", allowed)
+			}
+		}
+
+		m := RedactMap(map[string]any{
+			"invite_code":       "INV-998877",
+			"session_id":        "sess_123456",
+			"verification_code": "654321",
+			"parent_bind_code":  "BIND-1122",
+			"student_no_masked": "2026****01",
+		}, 4)
+		for _, k := range []string{"invite_code", "session_id", "verification_code", "parent_bind_code"} {
+			if m[k] != RedactedPlaceholder {
+				t.Fatalf("expected %q masked in RedactMap, got %v", k, m[k])
+			}
+		}
+		if m["student_no_masked"] != "2026****01" {
+			t.Fatalf("expected student_no_masked preserved, got %v", m["student_no_masked"])
+		}
+	})
+}
