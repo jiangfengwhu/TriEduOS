@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { API_ERROR_CODE_SET } from "../src/shared/error-codes";
@@ -9,6 +9,15 @@ const ROOT = resolve(process.cwd());
 
 function readClient(relPath: string): string {
   return readFileSync(resolve(ROOT, "src/client", relPath), "utf8");
+}
+
+function readClientDir(relDir: string): string {
+  const dirPath = resolve(ROOT, "src/client", relDir);
+  return readdirSync(dirPath)
+    .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+    .sort()
+    .map((name) => readFileSync(resolve(dirPath, name), "utf8"))
+    .join("\n");
 }
 
 describe("每生一次性高熵认领码与统一认领错误响应前端闭环", () => {
@@ -28,7 +37,7 @@ describe("每生一次性高熵认领码与统一认领错误响应前端闭环"
   });
 
   it("AuthScreen.tsx 渲染必填专属认领码输入框（自动去空格转大写）并适配 CLAIM_VERIFICATION_FAILED", () => {
-    const src = readClient("features/auth/AuthScreen.tsx");
+    const src = readClientDir("features/auth");
     expect(src).toContain('id="auth-claim-personal-code"');
     expect(src).toContain('data-testid="auth-claim-personal-code-input"');
     expect(src).toContain("claimCode: normalizedPersonalCode");

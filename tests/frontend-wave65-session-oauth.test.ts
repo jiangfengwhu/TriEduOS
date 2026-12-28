@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -131,7 +131,12 @@ describe("Wave 65：设备会话元数据、单设备精准下线与标准 OIDC/
 
   it("修复验证：TeacherOverviewView 移除硬编码 98%，AuthScreen 统一 8 位密码与沙盒按钮单行防裁切", () => {
     const teacherOverviewSrc = readClient("features/teacher/TeacherOverviewView.tsx");
-    const authSrc = readClient("features/auth/AuthScreen.tsx");
+    const authDir = resolve(ROOT, "src/client/features/auth");
+    const authSrc = readdirSync(authDir)
+      .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+      .sort()
+      .map((name) => readFileSync(resolve(authDir, name), "utf8"))
+      .join("\n");
 
     expect(teacherOverviewSrc).not.toContain('?? "98%"');
     expect(teacherOverviewSrc).toContain('stats?.tertiaryValue ?? "--"');

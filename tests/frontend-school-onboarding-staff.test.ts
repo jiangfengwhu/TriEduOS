@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { API_ERROR_CODE_SET } from "../src/shared/error-codes";
@@ -100,7 +100,12 @@ describe("首次建校初始化向导与教职工开通/激活/离职交接闭�
 
   describe("4. 前端核心界面挂载与关键交互契约", () => {
     it("AuthScreen 集成未初始化建校提示、建校向导表单、教师激活页与管理员开通提示", () => {
-      const src = readClient("features/auth/AuthScreen.tsx");
+      const authDir = resolve(ROOT, "src/client/features/auth");
+      const src = readdirSync(authDir)
+        .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+        .sort()
+        .map((name) => readFileSync(resolve(authDir, name), "utf8"))
+        .join("\n");
       expect(src).toContain("getSchoolOnboardingStatus");
       expect(src).toContain("bootstrapSchool");
       expect(src).toContain("inspectTeacherActivationToken");
