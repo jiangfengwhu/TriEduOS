@@ -42,6 +42,7 @@ import {
   EXAM_IN_PROGRESS_AI_LOCKED_CODE,
   EXAM_LOCK_ERROR_MESSAGES,
 } from "@shared/error-codes";
+import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import {
   AI_CUSTOM_PROMPTS_UPDATED_EVENT,
   cancelAgentRunApi,
@@ -662,7 +663,13 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
           shape={turn.role === "user" ? "cloud" : "note"}
         >
           <BubbleContent>
-            <div>{turn.content || "正在结合当前活页上下文思考..."}</div>
+            {turn.role === "assistant" && turn.content.trim().length > 0 ? (
+              <RichMarkdownMath content={turn.content} />
+            ) : (
+              <div className="whitespace-pre-wrap">
+                {turn.content || "正在结合当前活页上下文思考..."}
+              </div>
+            )}
             {turn.role === "assistant" && turnSources.length > 0 ? (
               <AgentSourcesBar sources={turnSources} onSelectSource={onSelectSource} />
             ) : null}
