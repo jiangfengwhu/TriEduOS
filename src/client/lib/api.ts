@@ -85,6 +85,7 @@ import type {
   GenerateLessonPlanRequest,
   GenerateLessonPlanResponse,
   GenerateParentWeeklyReportRequest,
+  UpdateParentWeeklyReportRequest,
   GradebookCsvImportCommitResponse,
   GradebookCsvImportPayload,
   GradebookCsvImportPreview,
@@ -2222,9 +2223,25 @@ export function generateParentWeeklyReportApi(
   payload: GenerateParentWeeklyReportRequest,
 ): Promise<{ report: ParentWeeklyReportWithChecklist }> {
   return requestJson<{ report: ParentWeeklyReportWithChecklist }>(
-    `/parent/children/${encodeURIComponent(studentId)}/reports/generate`,
+    appendParentTimezoneParams(
+      `/parent/children/${encodeURIComponent(studentId)}/reports/generate`,
+    ),
     {
       method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateParentWeeklyReportApi(
+  studentId: string,
+  reportId: string,
+  payload: UpdateParentWeeklyReportRequest,
+): Promise<{ report: ParentWeeklyReportWithChecklist }> {
+  return requestJson<{ report: ParentWeeklyReportWithChecklist }>(
+    `/parent/children/${encodeURIComponent(studentId)}/reports/${encodeURIComponent(reportId)}`,
+    {
+      method: "PATCH",
       body: JSON.stringify(payload),
     },
   );

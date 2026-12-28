@@ -89,6 +89,7 @@ type AIService struct {
 	getCumulativeMistakeCountsFn func(ctx context.Context, studentID string) (int, int, error)
 	saveParentWeeklyReportFn     func(ctx context.Context, schoolID, studentID, parentID, locale, weekStart, weekEnd string, metrics ai.ParentWeeklyReportMetrics, aiRes ai.ParentWeeklyReportAIResult) (repository.ParentWeeklyReportItem, error)
 	createTutorSessionFn         func(ctx context.Context, in repository.CreateTutorSessionRowInput) (*repository.TutorSessionDetail, error)
+	nowFn                        func() time.Time
 }
 
 // SetStorage 注入对象存储实例，用于读取学生作业拍照附件。
@@ -3239,8 +3240,11 @@ func (s *AIService) GenerateWeakPointPractice(
 
 type GenerateWeeklyReportInput struct {
 	ai.RequestProviderConfig
-	WeekStart string `json:"weekStart,omitempty"`
-	WeekEnd   string `json:"weekEnd,omitempty"`
+	WeekStart  string `json:"weekStart,omitempty"`
+	WeekEnd    string `json:"weekEnd,omitempty"`
+	Timezone   string `json:"timezone,omitempty"`
+	ClientDate string `json:"clientDate,omitempty"`
+	TzOffset   *int   `json:"tzOffset,omitempty"`
 }
 
 func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth.AuthUser, studentID string, in GenerateWeeklyReportInput) (repository.ParentWeeklyReportItem, error) {
@@ -3262,9 +3266,22 @@ func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth
 		return repository.ParentWeeklyReportItem{}, err
 	}
 
-	now := time.Now().UTC()
-	endDate := now.Format("2006-01-02")
-	startDate := now.AddDate(0, 0, -6).Format("2006-01-02")
+	nowUTC := time.Now().UTC()
+	if s.nowFn != nil {
+		nowUTC = s.nowFn().UTC()
+	}
+	todayDateKey, _ := ResolveParentTodayDateKey(nowUTC, ParentTimezoneContext{
+		Timezone:   in.Timezone,
+		ClientDate: in.ClientDate,
+		TzOffset:   in.TzOffset,
+	})
+	endDate := todayDateKey
+	todayParsed, err := time.Parse("2006-01-02", todayDateKey)
+	if err != nil {
+		todayParsed = nowUTC
+		endDate = nowUTC.Format("2006-01-02")
+	}
+	startDate := todayParsed.AddDate(0, 0, -6).Format("2006-01-02")
 
 	if strings.TrimSpace(in.WeekStart) != "" {
 		if _, err := time.Parse("2006-01-02", strings.TrimSpace(in.WeekStart)); err != nil {

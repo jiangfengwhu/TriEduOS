@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -593,6 +594,102 @@ func TestStudentPracticeAndMistakePhoto_PIISanitizationAndRestore(t *testing.T) 
 			if !strings.Contains(combinedDraft, placeholder) {
 				t.Fatalf("expected RecognizeMistakePhoto draft to contain pseudonym placeholder %q, got: %s", placeholder, combinedDraft)
 			}
+		}
+	})
+}
+
+func TestGenerateParentWeeklyReport_DefaultWeekRangeRespectsParentTimezone(t *testing.T) {
+	// 2026-12-28T02:00:00Z is:
+	// - 2026-12-27 18:00 in America/Los_Angeles (UTC-8)
+	// - 2026-12-28 10:00 in Asia/Shanghai (UTC+8)
+	fixedUTC := time.Date(2026, 12, 28, 2, 0, 0, 0, time.UTC)
+
+	parent := &auth.AuthUser{
+		ID:            "usr_parent_tz",
+		SchoolID:      "sch_tz_01",
+		Role:          "parent",
+		DisplayName:   "张家长",
+		DisplayNameEn: "Parent Zhang",
+	}
+
+	runCase := func(t *testing.T, in GenerateWeeklyReportInput) (string, string) {
+		t.Helper()
+		reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+		svc := NewAIService(reg, nil, nil, nil, nil)
+		svc.nowFn = func() time.Time { return fixedUTC }
+		svc.ensureParentLinkedToChildFn = func(_ context.Context, _ *auth.AuthUser, _ string) (string, string, string, error) {
+			return "sch_tz_01", "张小满", "Xiaoman Zhang", nil
+		}
+		svc.getStudentEnrolledClassesFn = func(_ context.Context, _ string) ([]string, []string, error) {
+			return []string{"cls_01"}, []string{"初二(1)班"}, nil
+		}
+		svc.aggregateWeeklyPeriodDataFn = func(_ context.Context, _ string, _ []string, _, _, _ string) (repository.PeriodAggregation, error) {
+			return repository.PeriodAggregation{
+				AttendanceRate:       100,
+				PresentCount:         5,
+				TotalAssignments:     4,
+				CompletedAssignments: 4,
+			}, nil
+		}
+		svc.getCumulativeMistakeCountsFn = func(_ context.Context, _ string) (int, int, error) {
+			return 2, 1, nil
+		}
+
+		var gotStart, gotEnd string
+		svc.saveParentWeeklyReportFn = func(_ context.Context, _, studentID, parentID, locale, weekStart, weekEnd string, _ ai.ParentWeeklyReportMetrics, aiRes ai.ParentWeeklyReportAIResult) (repository.ParentWeeklyReportItem, error) {
+			gotStart = weekStart
+			gotEnd = weekEnd
+			return repository.ParentWeeklyReportItem{
+				ID:            "pwr_tz_01",
+				StudentUserID: studentID,
+				ParentUserID:  parentID,
+				Locale:        locale,
+				WeekStart:     weekStart,
+				WeekEnd:       weekEnd,
+				Title:         aiRes.Title,
+				Summary:       aiRes.Summary,
+			}, nil
+		}
+
+		rep, err := svc.GenerateParentWeeklyReport(context.Background(), parent, "usr_stu_tz", in)
+		if err != nil {
+			t.Fatalf("GenerateParentWeeklyReport failed: %v", err)
+		}
+		if rep.WeekStart != gotStart || rep.WeekEnd != gotEnd {
+			t.Fatalf("returned range (%s..%s) != saved range (%s..%s)", rep.WeekStart, rep.WeekEnd, gotStart, gotEnd)
+		}
+		return gotStart, gotEnd
+	}
+
+	t.Run("America/Los_Angeles resolves to local Dec 27", func(t *testing.T) {
+		start, end := runCase(t, GenerateWeeklyReportInput{Timezone: "America/Los_Angeles"})
+		if start != "2026-12-21" || end != "2026-12-27" {
+			t.Fatalf("expected 2026-12-21..2026-12-27 for America/Los_Angeles, got %s..%s", start, end)
+		}
+	})
+
+	t.Run("Asia/Shanghai resolves to local Dec 28", func(t *testing.T) {
+		start, end := runCase(t, GenerateWeeklyReportInput{Timezone: "Asia/Shanghai"})
+		if start != "2026-12-22" || end != "2026-12-28" {
+			t.Fatalf("expected 2026-12-22..2026-12-28 for Asia/Shanghai, got %s..%s", start, end)
+		}
+	})
+
+	t.Run("invalid timezone safely falls back to Asia/Shanghai", func(t *testing.T) {
+		start, end := runCase(t, GenerateWeeklyReportInput{Timezone: "Invalid/Zone_Name"})
+		if start != "2026-12-22" || end != "2026-12-28" {
+			t.Fatalf("expected fallback 2026-12-22..2026-12-28, got %s..%s", start, end)
+		}
+	})
+
+	t.Run("explicit weekStart and weekEnd override timezone default", func(t *testing.T) {
+		start, end := runCase(t, GenerateWeeklyReportInput{
+			Timezone:  "America/Los_Angeles",
+			WeekStart: "2026-12-01",
+			WeekEnd:   "2026-12-07",
+		})
+		if start != "2026-12-01" || end != "2026-12-07" {
+			t.Fatalf("expected explicit 2026-12-01..2026-12-07, got %s..%s", start, end)
 		}
 	})
 }

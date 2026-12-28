@@ -1278,6 +1278,16 @@ func (h *AIHandler) generateParentWeeklyReport(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
+	tzCtx := extractParentTimezoneContext(c)
+	if strings.TrimSpace(in.Timezone) == "" {
+		in.Timezone = tzCtx.Timezone
+	}
+	if strings.TrimSpace(in.ClientDate) == "" {
+		in.ClientDate = tzCtx.ClientDate
+	}
+	if in.TzOffset == nil {
+		in.TzOffset = tzCtx.TzOffset
+	}
 	report, err := h.svc.GenerateParentWeeklyReport(c.Request.Context(), user, c.Param("studentId"), in)
 	h.writeJSON(c, http.StatusCreated, gin.H{"report": report}, mapAISecurityError(err))
 }

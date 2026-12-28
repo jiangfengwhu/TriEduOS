@@ -2683,6 +2683,15 @@ export interface ParentWeeklyReportItem {
 export interface GenerateParentWeeklyReportRequest extends AIRequestProviderConfig {
   weekStart?: string;
   weekEnd?: string;
+  timezone?: string;
+}
+
+export interface UpdateParentWeeklyReportRequest {
+  title: string;
+  summary: string;
+  highlights: string[];
+  weakPoints: string[];
+  parentTips: string[];
 }
 
 export interface HomeSchoolContactTeacher {

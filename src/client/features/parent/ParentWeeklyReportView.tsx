@@ -14,13 +14,19 @@ import {
   Trash2,
   TrendingUp,
 } from "lucide-react";
-import type { AgentWorkflowItem, LinkedChildSummary } from "@shared/types";
+import type {
+  AgentWorkflowItem,
+  LinkedChildSummary,
+  UpdateParentWeeklyReportRequest,
+} from "@shared/types";
 import {
   createAgentWorkflowApi,
   generateParentWeeklyReportApi,
+  getBrowserTimezone,
   listAgentWorkflowsApi,
   toggleAgentWorkflowApi,
   updateAgentWorkflowApi,
+  updateParentWeeklyReportApi,
   updateParentWeeklyReportChecklist,
   type ParentWeeklyReportWithChecklist,
 } from "@/api";
@@ -278,10 +284,11 @@ export function ParentWeeklyReportView({
 
       const cronExpr =
         nextMode === "sunday" ? AUTO_WEEKLY_REPORT_CRON.sunday : AUTO_WEEKLY_REPORT_CRON.friday;
+      const browserTimezone = getBrowserTimezone();
       if (autoWorkflow) {
         const res = await updateAgentWorkflowApi(autoWorkflow.id, {
           cronExpr,
-          timezone: "Asia/Shanghai",
+          timezone: browserTimezone,
           enabled: true,
         });
         setAutoWorkflow(res.workflow);
@@ -290,7 +297,7 @@ export function ParentWeeklyReportView({
           templateType: "parent_weekly_growth_brief",
           studentId: activeChild.studentId,
           cronExpr,
-          timezone: "Asia/Shanghai",
+          timezone: browserTimezone,
           enabled: true,
         });
         setAutoWorkflow(res.workflow);
@@ -466,11 +473,7 @@ export function ParentWeeklyReportView({
   const subjectChartData = useMemo(() => {
     const subjects = activeReport?.metricsSnapshot.subjectBreakdown ?? [];
     if (subjects.length === 0) {
-      return [
-        { subject: "数学", completionPct: 92 },
-        { subject: "语文", completionPct: 96 },
-        { subject: "英语", completionPct: 90 },
-      ];
+      return [];
     }
     return subjects.slice(0, 6).map((s) => ({
       subject: s.subjectZh || s.subjectEn || "学科",
@@ -675,65 +678,41 @@ export function ParentWeeklyReportView({
 
   const handleConfirmWeeklyDraft = async (draft: ParentWeeklyReportDraft) => {
     if (!guardWrite("保存本周学习周报")) return;
-    const nowIso = new Date().toISOString();
-    const weekStartIso = new Date(Date.now() - 6 * 86400_000).toISOString();
 
-    let baseReport: ParentWeeklyReportWithChecklist | null = null;
+    const payload: UpdateParentWeeklyReportRequest = {
+      title:
+        draft.title.trim() ||
+        activeReport?.title ||
+        `${activeChild.displayName} 本周学习周报`,
+      summary:
+        draft.summary.trim() ||
+        activeReport?.summary ||
+        `${activeChild.displayName} 本周学习节奏稳步推进。`,
+      highlights: draft.highlights.map((s) => s.trim()).filter(Boolean),
+      weakPoints: draft.weakPoints.map((s) => s.trim()).filter(Boolean),
+      parentTips: draft.companionshipTips.map((s) => s.trim()).filter(Boolean),
+    };
+
     try {
-      const res = await generateParentWeeklyReportApi(activeChild.studentId, {});
-      baseReport = res.report;
-    } catch {
-      baseReport = activeReport;
+      let targetReportId = activeReport?.id ?? "";
+      if (!targetReportId) {
+        const generated = await generateParentWeeklyReportApi(activeChild.studentId, {});
+        targetReportId = generated.report.id;
+      }
+
+      const res = await updateParentWeeklyReportApi(
+        activeChild.studentId,
+        targetReportId,
+        payload,
+      );
+      const updated = [res.report, ...reports.filter((r) => r.id !== res.report.id)];
+      onReportsChanged?.(updated);
+      setSelectedReportId(res.report.id);
+      toast.success("已保存本周学习周报");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "保存本周学习周报失败，请稍后重试");
+      throw err;
     }
-
-    const savedReport: ParentWeeklyReportWithChecklist = baseReport
-      ? {
-          ...baseReport,
-          title: draft.title.trim() || baseReport.title,
-          summary: draft.summary.trim() || baseReport.summary,
-          highlights: draft.highlights.map((s) => s.trim()).filter(Boolean),
-          weakPoints: draft.weakPoints.map((s) => s.trim()).filter(Boolean),
-          parentTips: draft.companionshipTips.map((s) => s.trim()).filter(Boolean),
-        }
-      : {
-          id: `weekly-draft-${Date.now()}`,
-          studentUserId: activeChild.studentId,
-          parentUserId: "",
-          locale,
-          weekStart: weekStartIso,
-          weekEnd: nowIso,
-          title: draft.title.trim() || `${activeChild.displayName} 本周学习周报`,
-          summary: draft.summary.trim(),
-          highlights: draft.highlights.map((s) => s.trim()).filter(Boolean),
-          weakPoints: draft.weakPoints.map((s) => s.trim()).filter(Boolean),
-          studyHabits: [],
-          parentTips: draft.companionshipTips.map((s) => s.trim()).filter(Boolean),
-          metricsSnapshot: {
-            attendanceRate: normalizePercentage0To100(activeChild.attendanceRate, 100) ?? 100,
-            presentCount: 5,
-            lateCount: 0,
-            absentCount: 0,
-            excusedCount: 0,
-            totalAssignments: activeChild.totalAssignments ?? 0,
-            completedAssignments: activeChild.completedAssignments ?? 0,
-            gradedAssignments: activeChild.completedAssignments ?? 0,
-            averageScore: null,
-            totalMistakes: 0,
-            masteredMistakes: 0,
-            reviewingMistakes: 0,
-            unmasteredMistakes: 0,
-          },
-          aiProvider: "inline-draft",
-          aiModel: "structured-draft",
-          usedFallback: false,
-          createdAt: nowIso,
-          checklistState: [],
-        };
-
-    const updated = [savedReport, ...reports.filter((r) => r.id !== savedReport.id)];
-    onReportsChanged?.(updated);
-    setSelectedReportId(savedReport.id);
-    toast.success("已保存本周学习周报草稿");
   };
 
   const weeklyReportDraftShell = (
@@ -1005,6 +984,11 @@ export function ParentWeeklyReportView({
     m.totalAssignments > 0 ? Math.round((m.completedAssignments / m.totalAssignments) * 100) : 100;
   const mistakePct =
     m.totalMistakes > 0 ? Math.round((m.masteredMistakes / m.totalMistakes) * 100) : 100;
+  const prevPeriod = m.previousPeriod;
+  const mistakeWowDelta =
+    m.totalMistakes > 0 && prevPeriod && prevPeriod.totalMistakes > 0
+      ? mistakePct - Math.round((prevPeriod.masteredMistakes / prevPeriod.totalMistakes) * 100)
+      : null;
 
   return (
     <div className="flex flex-col gap-6" data-parent-view="weekly-report">
@@ -1156,8 +1140,29 @@ export function ParentWeeklyReportView({
                 <span>错题巩固率</span>
               </IndexCardTitle>
             </IndexCardHeader>
-            <IndexCardContent className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
-              {mistakePct}%
+            <IndexCardContent className="flex flex-wrap items-baseline gap-2">
+              <span className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
+                {mistakePct}%
+              </span>
+              {mistakeWowDelta !== null ? (
+                <Badge
+                  variant={mistakeWowDelta > 0 ? "secondary" : "outline"}
+                  data-testid="weekly-report-mistake-wow"
+                  className={`ll-num text-xs tabular-nums ${
+                    mistakeWowDelta > 0
+                      ? "text-green"
+                      : mistakeWowDelta < 0
+                        ? "text-ink-soft"
+                        : "text-ink-muted"
+                  }`}
+                >
+                  {mistakeWowDelta > 0
+                    ? `较上周 +${mistakeWowDelta}%`
+                    : mistakeWowDelta < 0
+                      ? `较上周 ${mistakeWowDelta}%`
+                      : "与上周持平"}
+                </Badge>
+              ) : null}
             </IndexCardContent>
             <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
               已掌握 {m.masteredMistakes} · 复习中 {m.reviewingMistakes}
@@ -1228,16 +1233,33 @@ export function ParentWeeklyReportView({
                 </IndexCardTitle>
               </IndexCardHeader>
               <IndexCardContent>
-                <ChartContainer config={SUBJECT_CHART_CONFIG} className="h-56 w-full">
-                  <BarChart
-                    data={subjectChartData}
-                    xKey="subject"
-                    series={["completionPct"]}
-                    showValues
-                    showGrid
-                    label="各学科作业完成率"
-                  />
-                </ChartContainer>
+                {subjectChartData.length > 0 ? (
+                  <ChartContainer config={SUBJECT_CHART_CONFIG} className="h-56 w-full">
+                    <BarChart
+                      data={subjectChartData}
+                      xKey="subject"
+                      series={["completionPct"]}
+                      showValues
+                      showGrid
+                      label="各学科作业完成率"
+                    />
+                  </ChartContainer>
+                ) : (
+                  <div
+                    className="flex min-h-56 items-center justify-center px-3 py-4"
+                    data-testid="weekly-report-subject-empty"
+                  >
+                    <Empty className="py-2">
+                      <EmptyMedia doodle="sprout" size={52} seed="parent-report-subject-empty-doodle" />
+                      <EmptyHeader>
+                        <EmptyTitle>本周暂无分科作业统计</EmptyTitle>
+                        <EmptyDescription>
+                          孩子完成本周各科作业或测验后，将在此自动汇总各学科真实进度；您也可以在有新记录后点击右上角「生成新一期周报」刷新统计。
+                        </EmptyDescription>
+                      </EmptyHeader>
+                    </Empty>
+                  </div>
+                )}
               </IndexCardContent>
             </IndexCard>
           </div>
@@ -1292,48 +1314,65 @@ export function ParentWeeklyReportView({
             </div>
 
             {m.parentActionItems && m.parentActionItems.length > 0 ? (
-              <div className="space-y-2.5">
-                {m.parentActionItems.map((action) => {
-                  const checked = checkedActionIds.includes(action.id);
-                  return (
-                    <Paper
-                      key={action.id}
-                      stock="slip"
-                      seed={`report-action-${action.id}`}
-                      className="flex items-start gap-3 p-3.5"
-                    >
-                      <Checkbox
-                        id={`checklist-${action.id}`}
-                        checked={checked}
-                        onCheckedChange={() => void handleToggleChecklist(action.id)}
-                        className="mt-0.5"
-                      />
-                      <label
-                        htmlFor={`checklist-${action.id}`}
-                        className="min-w-0 flex-1 cursor-pointer space-y-1"
+              <div className="space-y-3">
+                <div className="space-y-2.5">
+                  {m.parentActionItems.map((action) => {
+                    const checked = checkedActionIds.includes(action.id);
+                    return (
+                      <Paper
+                        key={action.id}
+                        stock="slip"
+                        seed={`report-action-${action.id}`}
+                        className="flex items-start gap-3 p-3.5"
                       >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`font-hand text-sm font-bold ${
-                              checked ? "text-ink-muted line-through" : "text-ink"
-                            }`}
-                          >
-                            {action.title}
-                          </span>
-                          <Badge variant="outline" className="text-xs">
-                            约 {action.durationMinutes} 分钟
-                          </Badge>
-                        </div>
-                        <p className="text-xs leading-relaxed text-ink-soft">
-                          开场白参考：「{action.openingScript}」
-                        </p>
-                      </label>
-                    </Paper>
-                  );
-                })}
+                        <Checkbox
+                          id={`checklist-${action.id}`}
+                          checked={checked}
+                          onCheckedChange={() => void handleToggleChecklist(action.id)}
+                          className="mt-0.5"
+                        />
+                        <label
+                          htmlFor={`checklist-${action.id}`}
+                          className="min-w-0 flex-1 cursor-pointer space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`font-hand text-sm font-bold ${
+                                checked ? "text-ink-muted line-through" : "text-ink"
+                              }`}
+                            >
+                              {action.title}
+                            </span>
+                            <Badge variant="outline" className="text-xs">
+                              约 {action.durationMinutes} 分钟
+                            </Badge>
+                          </div>
+                          <p className="text-xs leading-relaxed text-ink-soft">
+                            开场白参考：「{action.openingScript}」
+                          </p>
+                        </label>
+                      </Paper>
+                    );
+                  })}
+                </div>
+                {activeReport.parentTips.length > 0 ? (
+                  <div className="space-y-2 pt-1" data-testid="weekly-report-parent-tips">
+                    <p className="font-hand text-sm font-bold text-ink">家长陪伴建议备注</p>
+                    {activeReport.parentTips.map((tip, idx) => (
+                      <Paper
+                        key={idx}
+                        stock="slip"
+                        seed={`report-tip-${idx}`}
+                        className="p-3 text-sm text-ink-soft"
+                      >
+                        {tip}
+                      </Paper>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-2" data-testid="weekly-report-parent-tips">
                 {activeReport.parentTips.map((tip, idx) => (
                   <Paper key={idx} stock="slip" seed={`report-tip-${idx}`} className="p-3 text-sm text-ink-soft">
                     {tip}

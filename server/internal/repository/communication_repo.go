@@ -2027,6 +2027,65 @@ func (r *CommunicationRepository) UpdateWeeklyReportChecklist(
 	return actionIDs, nil
 }
 
+func (r *CommunicationRepository) UpdateWeeklyReportContent(
+	ctx context.Context,
+	schoolID, parentID, studentID, reportID string,
+	title, summary string,
+	highlights, weakPoints, parentTips []string,
+) (*ParentWeeklyReportItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if highlights == nil {
+		highlights = make([]string, 0)
+	}
+	if weakPoints == nil {
+		weakPoints = make([]string, 0)
+	}
+	if parentTips == nil {
+		parentTips = make([]string, 0)
+	}
+	hiJSON, err := json.Marshal(highlights)
+	if err != nil {
+		return nil, apierror.Internal("Failed to encode weekly report highlights")
+	}
+	wpJSON, err := json.Marshal(weakPoints)
+	if err != nil {
+		return nil, apierror.Internal("Failed to encode weekly report weak points")
+	}
+	ptJSON, err := json.Marshal(parentTips)
+	if err != nil {
+		return nil, apierror.Internal("Failed to encode weekly report parent tips")
+	}
+
+	rep, err := scanWeeklyReport(r.pool.QueryRow(
+		ctx,
+		`UPDATE parent_weekly_reports
+		 SET title = $1,
+		     summary = $2,
+		     highlights_json = $3,
+		     weak_points_json = $4,
+		     parent_tips_json = $5
+		 WHERE id = $6
+		   AND student_user_id = $7
+		   AND parent_user_id = $8
+		   AND school_id = $9
+		 RETURNING id, student_user_id, parent_user_id, locale, week_start, week_end,
+		           title, summary, highlights_json, weak_points_json, study_habits_json,
+		           parent_tips_json, COALESCE(checklist_state_json, '[]'), metrics_snapshot_json,
+		           ai_provider, ai_model, used_fallback, created_at`,
+		title, summary, string(hiJSON), string(wpJSON), string(ptJSON),
+		reportID, studentID, parentID, schoolID,
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Weekly report not found")
+		}
+		return nil, apierror.Internal("Failed to update weekly report")
+	}
+	return rep, nil
+}
+
 // ==================== Teacher Batch Messaging ====================
 
 type MessageBatchRecord struct {
