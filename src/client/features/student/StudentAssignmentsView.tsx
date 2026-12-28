@@ -30,6 +30,10 @@ import {
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
+import {
+  stripSubjectToolBlocksForSpeech,
+  SubjectToolContentRenderer,
+} from "@/features/subject-tools";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -877,7 +881,10 @@ export function StudentAssignmentsView({
                   {activeAssignment.titleZh}
                 </h2>
                 <ReadAloudButton
-                  text={[activeAssignment.titleZh, activeAssignment.descriptionZh]
+                  text={[
+                    activeAssignment.titleZh,
+                    stripSubjectToolBlocksForSpeech(activeAssignment.descriptionZh),
+                  ]
                     .filter(Boolean)
                     .join("。")}
                   label="朗读题干"
@@ -885,9 +892,11 @@ export function StudentAssignmentsView({
                 />
               </div>
               {activeAssignment.descriptionZh ? (
-                <p className="text-sm leading-relaxed text-ink-soft">
-                  {activeAssignment.descriptionZh}
-                </p>
+                <SubjectToolContentRenderer
+                  content={activeAssignment.descriptionZh}
+                  subject={activeAssignment.className}
+                  mode={isEditable ? "interactive" : "readonly"}
+                />
               ) : null}
             </div>
 
@@ -1452,7 +1461,8 @@ export function StudentAssignmentsView({
 
                 <IndexCardContent className="space-y-2 pt-2 text-sm text-ink-soft">
                   <p className="line-clamp-2">
-                    {asg.descriptionZh || "请按要求完成本题单并在截止时间前提交。"}
+                    {stripSubjectToolBlocksForSpeech(asg.descriptionZh) ||
+                      "请按要求完成本题单并在截止时间前提交。"}
                   </p>
                   <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
                     <span>截止：{formatShortDate(asg.dueAt)}</span>

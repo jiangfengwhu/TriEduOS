@@ -1,5 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Award, Dices, Pause, Play, RotateCcw, Search, Shuffle, Sparkles, Timer, Users } from "lucide-react";
+import {
+  Award,
+  ChevronDown,
+  ChevronRight,
+  Dices,
+  ExternalLink,
+  Pause,
+  Play,
+  RotateCcw,
+  Search,
+  Shuffle,
+  Sparkles,
+  Timer,
+  Users,
+  Wrench,
+} from "lucide-react";
 import type {
   ClassBehaviorSummaryResponse,
   ClassStudentSummary,
@@ -10,8 +25,27 @@ import {
   fetchClassBehaviorSummary,
   listClassStudents,
 } from "@/api";
+import {
+  getSubjectTagLabel,
+  partitionSubjectToolPluginsBySubject,
+  SubjectToolHost,
+  type SubjectToolId,
+  type SubjectToolPlugin,
+} from "@/features/subject-tools";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { FlipCard, FlipCardBack, FlipCardFront } from "@/components/ui/flip-card";
 import {
   IndexCard,
@@ -82,6 +116,51 @@ export function TeacherClassroomToolkit({
   const [totalSeconds, setTotalSeconds] = useState(180);
   const [remainingSeconds, setRemainingSeconds] = useState(180);
   const [running, setRunning] = useState(false);
+
+  // 学科互动教具插件抽屉状态
+  const [activeSubjectToolId, setActiveSubjectToolId] = useState<SubjectToolId | null>(null);
+  const [otherToolsExpanded, setOtherToolsExpanded] = useState(false);
+
+  const partitionedSubjectTools = useMemo(
+    () => partitionSubjectToolPluginsBySubject(activeClass?.subject, "teacher"),
+    [activeClass?.subject],
+  );
+
+  const renderSubjectToolButton = (plugin: SubjectToolPlugin, pinned: boolean) => {
+    const Icon = plugin.icon;
+    return (
+      <button
+        key={plugin.id}
+        type="button"
+        data-testid={`toolkit-subject-tool-${plugin.id}`}
+        onClick={() => setActiveSubjectToolId(plugin.id)}
+        className="flex w-full items-start justify-between gap-2.5 rounded-sm border border-line-soft bg-paper/80 p-3 text-left transition-colors motion-reduce:transition-none hover:border-ink-you hover:bg-paper-shade/60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-you"
+      >
+        <div className="flex min-w-0 items-start gap-2.5">
+          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-sm border border-line-soft bg-paper-shade text-ink-you">
+            <Icon className="size-4" />
+          </span>
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-hand text-sm font-bold text-ink">{plugin.name}</span>
+              {plugin.subjects.map((tag) => (
+                <Badge key={tag} variant="outline" className="text-xs">
+                  {getSubjectTagLabel(tag)}
+                </Badge>
+              ))}
+              {pinned ? (
+                <Badge variant="secondary" className="text-xs">
+                  当前学科置顶
+                </Badge>
+              ) : null}
+            </div>
+            <p className="line-clamp-2 text-xs text-ink-muted">{plugin.description}</p>
+          </div>
+        </div>
+        <ExternalLink className="mt-1 size-3.5 shrink-0 text-ink-muted" />
+      </button>
+    );
+  };
 
   const loadClassData = useCallback(async (classId: string) => {
     if (!classId) return;
@@ -171,6 +250,71 @@ export function TeacherClassroomToolkit({
 
   return (
     <div className="flex flex-col gap-6">
+      {/* 学科互动教具插件面板（按当前班级学科自动置顶，其余学科折叠归类） */}
+      <Paper
+        stock="paper"
+        seed="toolkit-subject-tools"
+        data-testid="toolkit-subject-tools-section"
+        className="space-y-3 p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
+              <Wrench className="size-4 text-ink-you" />
+              <span>学科互动教具</span>
+            </h3>
+            <p className="text-xs text-ink-muted">
+              {partitionedSubjectTools.normalizedSubject
+                ? `已根据当前班级学科「${activeClass?.subject ?? getSubjectTagLabel(partitionedSubjectTools.normalizedSubject)}」置顶推荐教具，点击即开课堂演示。`
+                : "点击任意教具一键打开课堂交互演示。"}
+            </p>
+          </div>
+          {activeClass?.subject ? (
+            <Badge variant="secondary" className="text-xs">
+              当前学科：{activeClass.subject}
+            </Badge>
+          ) : null}
+        </div>
+
+        {partitionedSubjectTools.matched.length > 0 ? (
+          <div className="grid grid-cols-1 gap-2.5" data-testid="toolkit-subject-tools-matched">
+            {partitionedSubjectTools.matched.map((plugin) =>
+              renderSubjectToolButton(plugin, Boolean(partitionedSubjectTools.normalizedSubject)),
+            )}
+          </div>
+        ) : (
+          <p className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-muted">
+            当前学科暂无专属置顶教具，可展开下方其他学科教具选用。
+          </p>
+        )}
+
+        {partitionedSubjectTools.others.length > 0 ? (
+          <Collapsible open={otherToolsExpanded} onOpenChange={setOtherToolsExpanded}>
+            <CollapsibleTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="toolkit-other-subject-tools-toggle"
+                className="h-7 w-full justify-between px-2 text-xs text-ink-muted"
+              >
+                <span>其他学科教具（{partitionedSubjectTools.others.length} 款）</span>
+                {otherToolsExpanded ? (
+                  <ChevronDown className="size-3.5" />
+                ) : (
+                  <ChevronRight className="size-3.5" />
+                )}
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="mt-2 space-y-2" data-testid="toolkit-subject-tools-others">
+              {partitionedSubjectTools.others.map((plugin) =>
+                renderSubjectToolButton(plugin, false),
+              )}
+            </CollapsibleContent>
+          </Collapsible>
+        ) : null}
+      </Paper>
+
       <div className={compact ? "flex flex-col gap-5" : "grid grid-cols-1 gap-6 lg:grid-cols-12"}>
         {/* 随机点名抽签活页纸 + FlipCard */}
         <div className={compact ? "" : "lg:col-span-6"}>
@@ -396,6 +540,30 @@ export function TeacherClassroomToolkit({
           </div>
         )}
       </Paper>
+
+      {/* 学科互动教具全尺寸交互演示弹窗 */}
+      <Dialog
+        open={activeSubjectToolId !== null}
+        onOpenChange={(open) => {
+          if (!open) setActiveSubjectToolId(null);
+        }}
+      >
+        <DialogContent className="max-h-[90vh] max-w-5xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>课堂互动教具演示台</DialogTitle>
+            <DialogDescription>
+              支持课堂实时交互演示；调整的参数与实验状态可随时在活页备课中通过 / 斜杠命令嵌入保存。
+            </DialogDescription>
+          </DialogHeader>
+          {activeSubjectToolId ? (
+            <SubjectToolHost
+              toolId={activeSubjectToolId}
+              subject={activeClass?.subject}
+              mode="interactive"
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -414,8 +582,8 @@ export function TeacherClassroomToolkitSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="flex w-full flex-col sm:max-w-xl">
         <SheetHeader>
-          <SheetTitle>课堂工具箱与表扬印章</SheetTitle>
-          <SheetDescription>随机翻牌点名、讨论倒计时、即席分组与小红花表扬印章。</SheetDescription>
+          <SheetTitle>课堂工具箱与学科教具</SheetTitle>
+          <SheetDescription>学科互动教具、随机翻牌点名、讨论倒计时、即席分组与小红花表扬印章。</SheetDescription>
         </SheetHeader>
         <ScrollCueContainer direction="vertical" className="mt-4 flex-1 min-h-0" viewportClassName="h-full">
           <TeacherClassroomToolkit
