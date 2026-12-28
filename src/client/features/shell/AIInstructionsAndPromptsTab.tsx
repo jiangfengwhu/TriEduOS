@@ -29,16 +29,6 @@ import {
   type AICustomInstructionItem,
   type AIPromptTemplateItem,
 } from "@/api";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,6 +48,8 @@ export interface AIInstructionsAndPromptsTabProps {
   userRole: UserRole;
   isSandbox: boolean;
   onDirtyChange?: (dirty: boolean) => void;
+  prefillTemplateContent?: string | null;
+  onConsumePrefillTemplate?: () => void;
 }
 
 interface TemplateFormState {
@@ -84,6 +76,8 @@ export function AIInstructionsAndPromptsTab({
   userRole,
   isSandbox,
   onDirtyChange,
+  prefillTemplateContent = null,
+  onConsumePrefillTemplate,
 }: AIInstructionsAndPromptsTabProps) {
   const canManageClassInstructions = userRole === "teacher" || userRole === "admin";
   const isStudent = userRole === "student";
@@ -138,6 +132,21 @@ export function AIInstructionsAndPromptsTab({
       onDirtyChange?.(false);
     };
   }, [onDirtyChange]);
+
+  // 响应从对话消息工具栏「存为 / 模板」触发的预填创建
+  useEffect(() => {
+    const trimmed = prefillTemplateContent?.trim();
+    if (!trimmed) return;
+    const clipped = Array.from(trimmed).slice(0, MAX_PROMPT_TEMPLATE_LENGTH).join("");
+    const titleHint = Array.from(trimmed.replace(/\s+/g, " ")).slice(0, 16).join("");
+    setForm({
+      ...EMPTY_TEMPLATE_FORM,
+      title: titleHint,
+      content: clipped,
+    });
+    setFormOpen(true);
+    onConsumePrefillTemplate?.();
+  }, [prefillTemplateContent, onConsumePrefillTemplate]);
 
   const loadAll = useCallback(async () => {
     if (isSandbox) {
@@ -587,6 +596,37 @@ export function AIInstructionsAndPromptsTab({
                     ))}
                   </SelectContent>
                 </Select>
+                {pendingClassSwitchId !== null ? (
+                  <div
+                    role="alert"
+                    data-testid="ai-class-switch-dirty-inline"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-marker/50 bg-paper-shade/60 px-2.5 py-2 text-xs"
+                  >
+                    <span className="text-ink">
+                      「{selectedClassName || "当前班级"}」教学人设有未保存修改，切换将丢弃更改。
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        data-testid="ai-class-switch-cancel-btn"
+                        onClick={() => setPendingClassSwitchId(null)}
+                      >
+                        留在当前班级
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="xs"
+                        data-testid="ai-class-switch-confirm-btn"
+                        onClick={handleConfirmClassSwitch}
+                      >
+                        放弃并切换
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
 
               <Textarea
@@ -887,76 +927,43 @@ export function AIInstructionsAndPromptsTab({
                 </div>
               </div>
             ))}
+            {deletingTemplate !== null ? (
+              <div
+                role="alert"
+                data-testid="ai-delete-template-inline-confirm"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-red/40 bg-paper-shade/60 px-3 py-2 text-xs"
+              >
+                <span className="text-ink">
+                  确认删除模板「{deletingTemplate.title}」（
+                  <span className="font-mono">/{deletingTemplate.command}</span>）？删除后不可恢复。
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={deletingTemplateBusy}
+                    data-testid="ai-delete-template-cancel-btn"
+                    onClick={() => setDeletingTemplate(null)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="xs"
+                    disabled={deletingTemplateBusy}
+                    data-testid="ai-delete-template-confirm-btn"
+                    onClick={() => void handleDeleteTemplate(deletingTemplate)}
+                  >
+                    {deletingTemplateBusy ? "删除中..." : "确认删除"}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </div>
         )}
       </section>
-
-      {/* 切换班级前未保存修改二次确认 */}
-      <AlertDialog
-        open={pendingClassSwitchId !== null}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) setPendingClassSwitchId(null);
-        }}
-      >
-        <AlertDialogContent data-testid="ai-class-switch-dirty-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle>放弃当前班级未保存的修改？</AlertDialogTitle>
-            <AlertDialogDescription>
-              您对「{selectedClassName || "当前班级"}」的教学人设仍有未保存的编辑内容。切换班级后，未保存修改将被丢弃。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="ai-class-switch-cancel-btn">
-              留在当前班级
-            </AlertDialogCancel>
-            <AlertDialogAction
-              data-testid="ai-class-switch-confirm-btn"
-              onClick={handleConfirmClassSwitch}
-            >
-              放弃并切换
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      {/* 删除自定义提示词模板二次确认 */}
-      <AlertDialog
-        open={deletingTemplate !== null}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen && !deletingTemplateBusy) setDeletingTemplate(null);
-        }}
-      >
-        <AlertDialogContent tone="danger" data-testid="ai-delete-template-confirm-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle>确认删除该提示词模板？</AlertDialogTitle>
-            <AlertDialogDescription>
-              即将永久删除模板「{deletingTemplate?.title}」（斜杠指令{" "}
-              <span className="font-mono">/{deletingTemplate?.command}</span>
-              ），删除后无法恢复。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel
-              disabled={deletingTemplateBusy}
-              data-testid="ai-delete-template-cancel-btn"
-            >
-              取消
-            </AlertDialogCancel>
-            <AlertDialogAction
-              disabled={deletingTemplateBusy}
-              data-testid="ai-delete-template-confirm-btn"
-              onClick={(e) => {
-                e.preventDefault();
-                if (deletingTemplate) {
-                  void handleDeleteTemplate(deletingTemplate);
-                }
-              }}
-            >
-              {deletingTemplateBusy ? "删除中..." : "确认删除"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }

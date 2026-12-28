@@ -412,10 +412,10 @@ describe("学生端日常学习动线精细化升级（专注模式、实时课�
       expect(appShellSrc).toContain("setSidebarOpen(false)");
       expect(appShellSrc).toContain("!isFocusModeActive && item.badge");
 
-      expect(wbSrc).toContain('data-testid="student-workbench-focus-toggle-btn"');
-      expect(wbSrc).toContain('data-testid="student-focus-status-pill"');
+      expect(wbSrc).not.toContain('data-testid="student-workbench-utility-bar"');
       expect(wbSrc).toContain("topNotification && topNotificationAction && !focusMode");
       expect(wbSrc).toContain("onEnterFocusMode");
+      expect(wbSrc).toContain("handleToggleFocusMode");
 
       // 确保三处 Tally 均已彻底移除 Math.max(1, ...) 钳制
       expect(overviewSrc).not.toContain("Math.max(1, dailyGoal.completed)");

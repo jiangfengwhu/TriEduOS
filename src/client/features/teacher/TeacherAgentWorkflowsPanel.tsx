@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Globe,
   History,
@@ -32,6 +33,11 @@ import {
 import { useGlobalAssistantActions } from "@/features/agent/GlobalAssistantContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -65,6 +71,39 @@ import { formatShortDate, useSandboxWriteGuard } from "./shared";
 
 const ALL_CLASSES_SCOPE = "__all_classes__";
 export const DEFAULT_TEACHER_WORKFLOW_TIMEZONE = "Asia/Shanghai";
+
+export function detectBrowserTimezone(): string {
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim();
+    if (resolved) return resolved;
+  } catch {
+    // 非标准 Intl 环境安全回退至北京时间
+  }
+  return DEFAULT_TEACHER_WORKFLOW_TIMEZONE;
+}
+
+export interface TeacherSchedulePreset {
+  id: string;
+  label: string;
+  cadence: string;
+  time: string;
+}
+
+export const TEACHER_WORKFLOW_SCHEDULE_PRESETS: Record<
+  "teacher_daily_missing_homework" | "teacher_weekly_weakness_brief",
+  readonly TeacherSchedulePreset[]
+> = {
+  teacher_daily_missing_homework: [
+    { id: "weekdays-1700", label: "每个工作日 17:00", cadence: "weekdays", time: "17:00" },
+    { id: "everyday-2000", label: "每晚 20:00", cadence: "everyday", time: "20:00" },
+    { id: "everyday-2100", label: "每天 21:00", cadence: "everyday", time: "21:00" },
+  ],
+  teacher_weekly_weakness_brief: [
+    { id: "fri-1700", label: "每周五 17:00", cadence: "5", time: "17:00" },
+    { id: "fri-1800", label: "每周五 18:00", cadence: "5", time: "18:00" },
+    { id: "sun-2000", label: "每周日 20:00", cadence: "0", time: "20:00" },
+  ],
+};
 
 export interface TeacherScheduleOption {
   value: string;
@@ -473,6 +512,7 @@ export interface TeacherAgentWorkflowsPanelProps {
   onSelectClassId?: (classId: string) => void;
   onRefreshWorkspace?: () => void;
   onCloseSheet?: () => void;
+  onFocusInAssistant?: (target: { sessionId?: string; runId?: string }) => void;
   initialWorkflows?: AgentWorkflowItem[];
   initialTemplates?: AgentWorkflowTemplateInfo[];
   initialRunsByWorkflowId?: Record<string, AgentWorkflowRunItem[]>;
@@ -484,6 +524,7 @@ export function TeacherAgentWorkflowsPanel({
   selectedClassId,
   onRefreshWorkspace,
   onCloseSheet,
+  onFocusInAssistant,
   initialWorkflows,
   initialTemplates,
   initialRunsByWorkflowId,
@@ -513,6 +554,8 @@ export function TeacherAgentWorkflowsPanel({
     initialRunsByWorkflowId ?? {},
   );
   const [loadingRunsId, setLoadingRunsId] = useState<string | null>(null);
+  const [advancedOpenByType, setAdvancedOpenByType] = useState<Record<string, boolean>>({});
+  const defaultLocalTimezone = useMemo(() => detectBrowserTimezone(), []);
 
   useEffect(() => {
     if (selectedClassId && scopeClassId === ALL_CLASSES_SCOPE && classes.length > 0) {
@@ -568,7 +611,7 @@ export function TeacherAgentWorkflowsPanel({
       const base = parseTeacherWorkflowSchedule(
         tpl.templateType,
         workflow?.cronExpr ?? tpl.defaultCronExpr,
-        workflow?.timezone ?? tpl.defaultTimezone,
+        workflow?.timezone ?? tpl.defaultTimezone ?? defaultLocalTimezone,
       );
       const draft = scheduleDrafts[tpl.templateType];
       if (!draft) return base;
@@ -579,7 +622,7 @@ export function TeacherAgentWorkflowsPanel({
         isCustomFallback: false,
       };
     },
-    [scheduleDrafts],
+    [defaultLocalTimezone, scheduleDrafts],
   );
 
   const upsertWorkflowInState = useCallback((updated: AgentWorkflowItem) => {
@@ -614,13 +657,20 @@ export function TeacherAgentWorkflowsPanel({
 
   const handleOpenFocusTarget = useCallback(
     (action: WorkflowFocusAction) => {
+      if (onFocusInAssistant) {
+        onFocusInAssistant({
+          sessionId: action.sessionId,
+          runId: action.runId,
+        });
+        return;
+      }
       openWithFocusTarget({
         sessionId: action.sessionId,
         runId: action.runId,
       });
       onCloseSheet?.();
     },
-    [onCloseSheet, openWithFocusTarget],
+    [onCloseSheet, onFocusInAssistant, openWithFocusTarget],
   );
 
   const handleUpdateSchedule = async (
@@ -1035,83 +1085,152 @@ export function TeacherAgentWorkflowsPanel({
 
                   <p className="text-xs leading-relaxed text-ink-soft">{tpl.descriptionZh}</p>
 
-                  {/* 紧凑自定义调度配置行（周期 / 时刻 / 时区） */}
+                  {/* K12 本土自然语言频率预设胶囊 + 可折叠高级时间与时区设置 */}
                   <div
                     className="space-y-2 rounded-sm border border-line-soft bg-paper-warm/25 px-3 py-2.5"
                     data-testid={`teacher-workflow-schedule-${tpl.templateType}`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-ink">调度设置</span>
+                      <span className="text-xs font-medium text-ink">调度设置（快捷节奏）</span>
                       {effectiveSchedule.isCustomFallback ? (
                         <span className="text-xs text-ink-muted">
-                          当前为自定义节奏，调整下方选项将覆盖为新计划
+                          当前为自定义节奏，点击预设或展开高级设置可调整
                         </span>
                       ) : null}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Select
-                        value={effectiveSchedule.cadence}
-                        disabled={isSavingSchedule || isToggling || isTriggering || isSandbox}
-                        onValueChange={(value) => void handleUpdateSchedule(tpl, { cadence: value })}
-                      >
-                        <SelectTrigger
-                          className="h-8 w-32 text-xs"
-                          aria-label={`选择${tpl.titleZh}执行周期`}
-                        >
-                          <SelectValue placeholder="执行周期" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {cadenceOptions.map((opt) => (
-                            <SelectItem key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-
-                      <Select
-                        value={effectiveSchedule.time}
-                        disabled={isSavingSchedule || isToggling || isTriggering || isSandbox}
-                        onValueChange={(value) => void handleUpdateSchedule(tpl, { time: value })}
-                      >
-                        <SelectTrigger
-                          className="h-8 w-24 text-xs"
-                          aria-label={`选择${tpl.titleZh}触发时刻`}
-                        >
-                          <SelectValue placeholder="触发时刻" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {timeOptions.map((opt) => (
-                            <SelectItem key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-
-                      <Select
-                        value={effectiveSchedule.timezone}
-                        disabled={isSavingSchedule || isToggling || isTriggering || isSandbox}
-                        onValueChange={(value) =>
-                          void handleUpdateSchedule(tpl, { timezone: value })
-                        }
-                      >
-                        <SelectTrigger
-                          className="h-8 w-44 text-xs"
-                          aria-label={`选择${tpl.titleZh}时区`}
-                        >
-                          <Globe className="size-3 shrink-0 text-ink-muted" />
-                          <SelectValue placeholder="选择时区" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {timezoneOptions.map((opt) => (
-                            <SelectItem key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      data-testid={`teacher-workflow-presets-${tpl.templateType}`}
+                    >
+                      {(
+                        TEACHER_WORKFLOW_SCHEDULE_PRESETS[
+                          tpl.templateType as keyof typeof TEACHER_WORKFLOW_SCHEDULE_PRESETS
+                        ] ?? TEACHER_WORKFLOW_SCHEDULE_PRESETS.teacher_daily_missing_homework
+                      ).map((preset) => {
+                        const isActivePreset =
+                          !effectiveSchedule.isCustomFallback &&
+                          effectiveSchedule.cadence === preset.cadence &&
+                          effectiveSchedule.time === preset.time;
+                        return (
+                          <Button
+                            key={preset.id}
+                            type="button"
+                            size="xs"
+                            variant={isActivePreset ? "default" : "outline"}
+                            disabled={isSavingSchedule || isToggling || isTriggering || isSandbox}
+                            data-testid={`teacher-workflow-preset-${tpl.templateType}-${preset.id}`}
+                            aria-pressed={isActivePreset}
+                            className="h-7 rounded-full px-2.5 text-xs"
+                            onClick={() =>
+                              void handleUpdateSchedule(tpl, {
+                                cadence: preset.cadence,
+                                time: preset.time,
+                                timezone: workflow?.timezone || defaultLocalTimezone,
+                              })
+                            }
+                          >
+                            {preset.label}
+                          </Button>
+                        );
+                      })}
                     </div>
+
+                    <Collapsible
+                      open={Boolean(advancedOpenByType[tpl.templateType])}
+                      onOpenChange={(open) =>
+                        setAdvancedOpenByType((prev) => ({
+                          ...prev,
+                          [tpl.templateType]: open,
+                        }))
+                      }
+                    >
+                      <CollapsibleTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          data-testid={`teacher-workflow-advanced-schedule-toggle-${tpl.templateType}`}
+                          className="h-6 gap-1 px-1 text-xs text-ink-muted hover:text-ink"
+                        >
+                          <ChevronDown
+                            className={`size-3 transition-transform ${
+                              advancedOpenByType[tpl.templateType] ? "rotate-180" : ""
+                            }`}
+                          />
+                          <span>高级时间设置</span>
+                        </Button>
+                      </CollapsibleTrigger>
+                      <CollapsibleContent className="pt-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Select
+                            value={effectiveSchedule.cadence}
+                            disabled={isSavingSchedule || isToggling || isTriggering || isSandbox}
+                            onValueChange={(value) =>
+                              void handleUpdateSchedule(tpl, { cadence: value })
+                            }
+                          >
+                            <SelectTrigger
+                              className="h-8 w-32 text-xs"
+                              aria-label={`选择${tpl.titleZh}执行周期`}
+                            >
+                              <SelectValue placeholder="执行周期" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {cadenceOptions.map((opt) => (
+                                <SelectItem key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+
+                          <Select
+                            value={effectiveSchedule.time}
+                            disabled={isSavingSchedule || isToggling || isTriggering || isSandbox}
+                            onValueChange={(value) =>
+                              void handleUpdateSchedule(tpl, { time: value })
+                            }
+                          >
+                            <SelectTrigger
+                              className="h-8 w-24 text-xs"
+                              aria-label={`选择${tpl.titleZh}触发时刻`}
+                            >
+                              <SelectValue placeholder="触发时刻" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {timeOptions.map((opt) => (
+                                <SelectItem key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+
+                          <Select
+                            value={effectiveSchedule.timezone}
+                            disabled={isSavingSchedule || isToggling || isTriggering || isSandbox}
+                            onValueChange={(value) =>
+                              void handleUpdateSchedule(tpl, { timezone: value })
+                            }
+                          >
+                            <SelectTrigger
+                              className="h-8 w-44 text-xs"
+                              aria-label={`选择${tpl.titleZh}时区`}
+                            >
+                              <Globe className="size-3 shrink-0 text-ink-muted" />
+                              <SelectValue placeholder="选择时区" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {timezoneOptions.map((opt) => (
+                                <SelectItem key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </CollapsibleContent>
+                    </Collapsible>
                   </div>
 
                   <div className="flex flex-wrap items-start justify-between gap-2 rounded-sm border border-line-soft bg-paper-warm/40 px-3 py-2.5 text-xs">

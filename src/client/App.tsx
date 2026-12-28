@@ -272,7 +272,7 @@ function AppContent() {
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [unreadAnnouncements, setUnreadAnnouncements] = useState(0);
   const [notificationSyncNonce, setNotificationSyncNonce] = useState(0);
-  const [teacherCommandGroups, setTeacherCommandGroups] = useState<ShellCommandGroup[]>([]);
+  const [workbenchCommandGroups, setWorkbenchCommandGroups] = useState<ShellCommandGroup[]>([]);
   const [activeTeacherClassRole, setActiveTeacherClassRole] = useState<
     SchoolClassSummary["myRole"] | null
   >(null);
@@ -298,6 +298,7 @@ function AppContent() {
   useEffect(() => {
     setPendingAgentPrefill(null);
     setPendingEntityFocus(null);
+    setWorkbenchCommandGroups([]);
   }, [role, user?.id]);
 
   useEffect(() => {
@@ -1337,7 +1338,7 @@ function AppContent() {
               onLogoutAll={handleLogoutAllSync}
               onRefresh={handleRefreshCurrentWorkspace}
               isRefreshing={loadingWorkspace}
-              commandGroups={role === "teacher" ? teacherCommandGroups : undefined}
+              commandGroups={workbenchCommandGroups}
               unreadNotifications={unreadNotifications}
               onUnreadNotificationsChange={setUnreadNotifications}
               onNotificationsMutated={handleNotificationsMutated}
@@ -1361,6 +1362,7 @@ function AppContent() {
                       activeTab={activeTab}
                       onSelectTab={setActiveTab}
                       onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                      onCommandGroupsChange={setWorkbenchCommandGroups}
                       notificationFocus={notificationFocus}
                       onClearNotificationFocus={handleClearNotificationFocus}
                       notificationSyncNonce={notificationSyncNonce}
@@ -1390,6 +1392,7 @@ function AppContent() {
                       activeTab={activeTab}
                       onSelectTab={setActiveTab}
                       onRefreshWorkspace={handleRefreshCurrentWorkspace}
+                      onCommandGroupsChange={setWorkbenchCommandGroups}
                       focusedChildStudentId={parentFocusedChild}
                       notificationFocus={notificationFocus}
                       onClearNotificationFocus={handleClearNotificationFocus}
@@ -1419,7 +1422,7 @@ function AppContent() {
                       activeTab={activeTab}
                       onSelectTab={handleSelectTab}
                       onRefreshWorkspace={handleRefreshCurrentWorkspace}
-                      onCommandGroupsChange={setTeacherCommandGroups}
+                      onCommandGroupsChange={setWorkbenchCommandGroups}
                       onActiveClassRoleChange={setActiveTeacherClassRole}
                       openToolkitNonce={toolkitTriggerNonce}
                       pendingAgentPrefill={

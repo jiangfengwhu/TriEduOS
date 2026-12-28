@@ -214,7 +214,11 @@ function getInitials(name: string): string {
 }
 
 function AppShellAssistantTrigger() {
-  const { open: assistantOpen, context: assistantContext } = useGlobalAssistantState();
+  const {
+    open: assistantOpen,
+    pendingActionCount,
+    context: assistantContext,
+  } = useGlobalAssistantState();
   const { toggleOpen: toggleAssistantOpen } = useGlobalAssistantActions();
 
   return (
@@ -227,20 +231,31 @@ function AppShellAssistantTrigger() {
           className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
           data-testid="app-shell-assistant-trigger"
           aria-expanded={assistantOpen}
-          aria-label="打开或收起全局个人助手（⌘J）"
+          aria-label={
+            pendingActionCount > 0
+              ? `打开或收起全局个人助手（${pendingActionCount} 条待审批）`
+              : "打开或收起全局个人助手"
+          }
           onClick={toggleAssistantOpen}
         >
           <Sparkles className="size-3.5" />
           <span className="hidden sm:inline">AI 助手</span>
-          <kbd className="hidden rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs text-ink-muted md:inline">
-            ⌘J
-          </kbd>
+          {pendingActionCount > 0 ? (
+            <span
+              data-testid="app-shell-assistant-pending-badge"
+              className="inline-flex min-w-5 items-center justify-center rounded-full bg-red px-1.5 text-xs font-bold leading-5 text-paper tabular-nums"
+            >
+              {pendingActionCount > 99 ? "99+" : pendingActionCount}
+            </span>
+          ) : null}
         </Button>
       </TooltipTrigger>
       <TooltipContent>
         {assistantContext.isExamLocked
           ? "限时测验进行中，AI 助手已锁定"
-          : "全局个人助手（跨页连续会话 · ⌘J）"}
+          : pendingActionCount > 0
+            ? `全局个人助手（${pendingActionCount} 条自动化/操作待审批）`
+            : "全局个人助手（跨页连续会话）"}
       </TooltipContent>
     </Tooltip>
   );
@@ -337,7 +352,7 @@ function AppShellCommandPaletteSlot({
   onOpenAISettings: () => void;
   onOpenPreferences: (section?: PreferenceCenterSection) => void;
 }) {
-  const { open: assistantOpen } = useGlobalAssistantState();
+  const { open: assistantOpen, context: assistantContext } = useGlobalAssistantState();
   const { toggleOpen: toggleAssistantOpen, openWithPrompt } = useGlobalAssistantActions();
 
   return (
@@ -352,6 +367,7 @@ function AppShellCommandPaletteSlot({
         <ShellCommandPalette
           open={open}
           onOpenChange={onOpenChange}
+          userId={userId}
           role={role}
           userRole={userRole}
           navItems={navItems}
@@ -360,6 +376,7 @@ function AppShellCommandPaletteSlot({
           commandGroups={commandGroups}
           onSelectSearchResult={onSelectSearchResult}
           assistantOpen={assistantOpen}
+          isExamLocked={Boolean(assistantContext.isExamLocked)}
           onToggleAssistant={toggleAssistantOpen}
           onOpenAssistantWithPrompt={openWithPrompt}
           theme={theme}
@@ -403,7 +420,7 @@ function AppShellInner({
   const { onUpgradeToAuth } = useSandbox();
   const { isMobile, setOpenMobile } = useSidebar();
   const { open: sidebarOpen, setOpen: setSidebarOpen } = useSidebar();
-  const { toggleOpen: toggleAssistantOpen } = useGlobalAssistantActions();
+  const { toggleOpen: toggleAssistantOpen, openWithSubview } = useGlobalAssistantActions();
   const [studentFocusMode, setStudentFocusMode] = useState<boolean>(() =>
     role === "student" ? readStoredStudentFocusMode() : false,
   );
@@ -436,8 +453,6 @@ function AppShellInner({
     setAiSettingsRequestId((prev) => prev + 1);
     setAiSettingsOpen(true);
   }, []);
-
-  const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);
 
   // Sync top utility bar height to CSS variable for desktop GlobalPersonalAssistant sticky offset
   useEffect(() => {
@@ -484,13 +499,17 @@ function AppShellInner({
     function handleOpenAISettings(event: Event) {
       const customEvent = event as CustomEvent<{ tab?: AISettingsModalTab }>;
       const tab = customEvent.detail?.tab ?? "personal";
+      if (tab === "instructions" && (role === "teacher" || user.role === "admin")) {
+        openWithSubview("instructions");
+        return;
+      }
       if (tab === "personal" || tab === "instructions") {
-        openPersonalAISettings(tab === "instructions" ? "instructions" : "quota");
+        openPersonalAISettings("quota");
       }
     }
     window.addEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
     return () => window.removeEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
-  }, [openPersonalAISettings]);
+  }, [openPersonalAISettings, openWithSubview, role, user.role]);
 
   // Global OPEN_FAMILY_AI_PACK_EVENT listener (parent role only)
   useEffect(() => {
@@ -901,13 +920,10 @@ function AppShellInner({
                     setCommandHasOpened(true);
                     setCommandOpen(true);
                   }}
-                  aria-label="打开全局搜索与快捷命令面板（⌘K）"
+                  aria-label="打开全局搜索与快捷命令面板"
                 >
                   <CommandIcon className="size-3.5" />
                   <span className="hidden sm:inline">全局搜索</span>
-                  <kbd className="hidden rounded bg-paper-shade px-1.5 py-0.5 font-mono text-xs text-ink-muted sm:inline-flex">
-                    ⌘K
-                  </kbd>
                 </Button>
 
                 {/* Unified Notification Inbox Trigger (All Roles) */}
@@ -948,29 +964,6 @@ function AppShellInner({
                         : "通知收件箱与免打扰设置"}
                     </TooltipContent>
                   </Tooltip>
-                ) : null}
-
-                {showTopbarStaffControls ? (
-                  <>
-                    {/* Topbar Personal AI Settings Trigger (Teacher / Admin only) */}
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
-                          data-testid="app-shell-topbar-ai-settings"
-                          onClick={() => openPersonalAISettings("quota")}
-                          aria-label="打开个人模型密钥与配额配置"
-                        >
-                          <Bot className="size-4" />
-                          <span className="hidden lg:inline">个人 AI</span>
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>个人模型密钥与配额</TooltipContent>
-                    </Tooltip>
-                  </>
                 ) : null}
 
                 {onRefresh && !isFocusModeActive ? (

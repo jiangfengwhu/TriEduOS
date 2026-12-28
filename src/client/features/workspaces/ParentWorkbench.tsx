@@ -2,8 +2,10 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   AlertCircle,
   ArrowRight,
+  BellRing,
   BookOpenCheck,
   CalendarHeart,
+  FileSpreadsheet,
   RefreshCw,
   Settings2,
   ShieldCheck,
@@ -43,6 +45,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
+import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { ParentOverviewView } from "@/features/parent/ParentOverviewView";
@@ -153,6 +156,7 @@ export interface ParentWorkbenchProps {
   activeTab: string;
   onSelectTab: (tab: string) => void;
   onRefreshWorkspace?: () => void;
+  onCommandGroupsChange?: (groups: ShellCommandGroup[]) => void;
   focusedChildStudentId?: { studentId: string; nonce: number } | null;
   notificationFocus?: {
     targetEntityId: string | null;
@@ -172,6 +176,7 @@ export function ParentWorkbench({
   activeTab,
   onSelectTab,
   onRefreshWorkspace,
+  onCommandGroupsChange,
   focusedChildStudentId,
   notificationFocus,
   onClearNotificationFocus,
@@ -755,6 +760,111 @@ export function ParentWorkbench({
     },
     [onSelectTab],
   );
+
+  const parentCommandGroups = useMemo<ShellCommandGroup[]>(() => {
+    if (childrenList.length === 0) {
+      return [
+        {
+          id: "parent-actions",
+          heading: "家校伴学快捷动作",
+          items: [
+            {
+              id: "parent-link-child",
+              label: "关联孩子账号",
+              description: "输入学生绑定码或学籍信息，开启伴学手账与成长周报",
+              keywords: ["link", "child", "绑定", "关联", "孩子"],
+              icon: <UserPlus className="size-4 text-green" />,
+              shortcut: "绑定",
+              onSelect: () => setLinkDialogOpen(true),
+            },
+          ],
+        },
+      ];
+    }
+
+    const actionsGroup: ShellCommandGroup = {
+      id: "parent-actions",
+      heading: "家校伴学快捷动作",
+      items: [
+        {
+          id: "parent-unread-notices",
+          label:
+            totalUnreadAllChildren > 0
+              ? `查看 / 签收未读通知（${totalUnreadAllChildren} 条）`
+              : "查看班级通知与回执",
+          description: "直达课表与通知页，阅读最新班级公告并完成签收确认",
+          keywords: ["notice", "announcement", "ack", "通知", "公告", "签收", "未读"],
+          icon: <BellRing className="size-4 text-marker" />,
+          shortcut: "通知",
+          onSelect: () => onSelectTab("timetable"),
+        },
+        {
+          id: "parent-request-leave",
+          label: "发起孩子请假申请",
+          description: "前往课表与通知页填写请假事由与时段并提交班主任审批",
+          keywords: ["leave", "absence", "请假", "病假", "事假", "申请"],
+          icon: <CalendarHeart className="size-4 text-ink-you" />,
+          shortcut: "请假",
+          onSelect: () => onSelectTab("timetable"),
+        },
+        {
+          id: "parent-weekly-report",
+          label: "查看本周成长周报",
+          description: "查阅学习亮点、出勤与作业表现及居家鼓励建议",
+          keywords: ["weekly", "report", "周报", "成长", "学习报告"],
+          icon: <FileSpreadsheet className="size-4 text-green" />,
+          shortcut: "周报",
+          onSelect: () => onSelectTab("weekly-report"),
+        },
+      ],
+    };
+
+    const groups: ShellCommandGroup[] = [actionsGroup];
+
+    if (childrenList.length > 1) {
+      groups.push({
+        id: "parent-children",
+        heading: "切换伴学子女",
+        items: [
+          {
+            id: "parent-switch-all-children",
+            label: "切换至「全部孩子」聚合总览",
+            description: `同屏查看 ${childrenList.length} 名子女的伴学动态与未读提醒`,
+            keywords: ["all", "children", "全部孩子", "切换", "多子女"],
+            icon: <Users className="size-4 text-green" />,
+            shortcut: isAllChildrenView ? "当前" : undefined,
+            onSelect: () => {
+              setSelectedChildId(ALL_CHILDREN_TAB_VALUE);
+              onSelectTab("overview");
+            },
+          },
+          ...childrenList.slice(0, 3).map((child) => ({
+            id: `parent-switch-child-${child.studentId}`,
+            label: `切换孩子：${child.displayName}`,
+            description: child.className || relationshipLabel(child.relationship),
+            keywords: ["child", "switch", "切换", "孩子", child.displayName, child.className || ""],
+            icon: <Users className="size-4" />,
+            shortcut: !isAllChildrenView && activeChild?.studentId === child.studentId ? "当前" : undefined,
+            onSelect: () => {
+              setSelectedChildId(child.studentId);
+            },
+          })),
+        ],
+      });
+    }
+
+    return groups;
+  }, [activeChild?.studentId, childrenList, isAllChildrenView, onSelectTab, totalUnreadAllChildren]);
+
+  useEffect(() => {
+    onCommandGroupsChange?.(parentCommandGroups);
+  }, [onCommandGroupsChange, parentCommandGroups]);
+
+  useEffect(() => {
+    return () => {
+      onCommandGroupsChange?.([]);
+    };
+  }, [onCommandGroupsChange]);
 
   const parentAssistantContext = useMemo(
     () => ({

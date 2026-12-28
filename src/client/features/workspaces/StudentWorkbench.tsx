@@ -1,5 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { Bell, Focus, Heart, Lock, MessageSquare, Plus, Settings2 } from "lucide-react";
+import {
+  Bell,
+  BookMarked,
+  BookOpen,
+  Heart,
+  Lock,
+  MessageSquare,
+  NotebookPen,
+  Sparkles,
+} from "lucide-react";
 import type {
   NotificationItem,
   StudentAssignmentDetail,
@@ -12,7 +21,6 @@ import {
   fetchStudentEncouragements,
   fetchStudentHub,
   markNotificationReadApi,
-  openAISettingsModal,
 } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,6 +31,7 @@ import {
   openGlobalAssistant,
   useRegisterAssistantContext,
 } from "@/features/agent/GlobalAssistantContext";
+import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { toast } from "@/components/ui/sonner";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
@@ -156,6 +165,7 @@ export interface StudentWorkbenchProps {
   activeTab: string;
   onSelectTab: (tab: string) => void;
   onRefreshWorkspace?: () => void;
+  onCommandGroupsChange?: (groups: ShellCommandGroup[]) => void;
   notificationFocus?: StudentNotificationFocus | null;
   onClearNotificationFocus?: () => void;
   notificationSyncNonce?: number;
@@ -198,6 +208,7 @@ export function StudentWorkbench({
   activeTab,
   onSelectTab,
   onRefreshWorkspace,
+  onCommandGroupsChange,
   notificationFocus,
   onClearNotificationFocus,
   notificationSyncNonce = 0,
@@ -525,8 +536,101 @@ export function StudentWorkbench({
   const currentStudentName = workspace?.currentUser?.displayName ?? null;
   const currentClassId = workspace?.currentUser?.classId ?? null;
   const currentClassName = workspace?.currentUser?.className ?? undefined;
-  const className =
-    hub?.enrolledClasses?.[0]?.className ?? workspace?.currentUser.className ?? "我的学习班级";
+
+  const firstUnfinishedAssignment = useMemo(
+    () =>
+      effectiveAssignments.find(
+        (asg) => asg.submissionStatus === "returned" || asg.submissionStatus === "pending",
+      ) ?? null,
+    [effectiveAssignments],
+  );
+
+  const studentCommandGroups = useMemo<ShellCommandGroup[]>(() => {
+    const items: ShellCommandGroup["items"] = [
+      {
+        id: "student-continue-assignment",
+        label: firstUnfinishedAssignment
+          ? `继续作业：${firstUnfinishedAssignment.titleZh}`
+          : "查看活页作业",
+        description: firstUnfinishedAssignment
+          ? firstUnfinishedAssignment.submissionStatus === "returned"
+            ? "教师已退回待订正，立即进入修改"
+            : "继续完成尚未提交的活页作业"
+          : "前往活页作业列表查看待办与批改反馈",
+        keywords: ["homework", "assignment", "作业", "继续", "未完成", "订正"],
+        icon: <NotebookPen className="size-4" />,
+        shortcut: "作业",
+        onSelect: () => {
+          if (firstUnfinishedAssignment) {
+            handleOpenAssignment(firstUnfinishedAssignment.id);
+          } else {
+            onSelectTab("assignments");
+          }
+        },
+      },
+      {
+        id: "student-mistake-review",
+        label: "开始今日错题复习",
+        description: "打开错题本与间隔复习卡片，巩固薄弱知识点",
+        keywords: ["mistake", "review", "错题", "复习", "巩固"],
+        icon: <BookMarked className="size-4" />,
+        shortcut: "错题",
+        onSelect: handleOpenMistakeReview,
+      },
+      {
+        id: "student-open-textbooks",
+        label: "打开教材阅读台",
+        description: "阅读班级电子教材、标注重点与同步查阅章节",
+        keywords: ["textbook", "book", "教材", "阅读", "课本"],
+        icon: <BookOpen className="size-4" />,
+        shortcut: "教材",
+        onSelect: () => onSelectTab("textbooks"),
+      },
+    ];
+
+    if (!examLocked) {
+      items.push({
+        id: "student-socratic-tutor",
+        label: "打开苏格拉底导学 / 拍题解题",
+        description: "原位展开右侧 AI 导学助手，启发式讲题或拍照识题",
+        keywords: ["tutor", "socratic", "ai", "photo", "苏格拉底", "导学", "拍题", "解题"],
+        icon: <Sparkles className="size-4 text-marker" />,
+        shortcut: "导学",
+        onSelect: () =>
+          handleLaunchTutor({
+            sourceTab: normalizedTab,
+            sourceLabel: activeTabLabel,
+          }),
+      });
+    }
+
+    return [
+      {
+        id: "student-actions",
+        heading: "学习快捷命令",
+        items,
+      },
+    ];
+  }, [
+    activeTabLabel,
+    examLocked,
+    firstUnfinishedAssignment,
+    handleLaunchTutor,
+    handleOpenAssignment,
+    handleOpenMistakeReview,
+    normalizedTab,
+    onSelectTab,
+  ]);
+
+  useEffect(() => {
+    onCommandGroupsChange?.(studentCommandGroups);
+  }, [onCommandGroupsChange, studentCommandGroups]);
+
+  useEffect(() => {
+    return () => {
+      onCommandGroupsChange?.([]);
+    };
+  }, [onCommandGroupsChange]);
 
   const studentAssistantContext = useMemo(
     () => ({
@@ -574,76 +678,30 @@ export function StudentWorkbench({
       data-focus-mode={focusMode ? "true" : "false"}
       data-student-workbench="looseleaf-m3"
     >
-      {/* 学生端统一固定快捷操作栏：单一入口承载专注模式开关、加入班级与个人 AI 配置 */}
-      <Paper
-        stock="slip"
-        seed="student-workbench-utility-bar"
-        data-testid="student-workbench-utility-bar"
-        className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5"
-      >
-        <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
-          <Badge variant="outline">{className}</Badge>
-          <span
-            data-testid="student-focus-status-pill"
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
-              focusMode
-                ? "border-green bg-green/15 text-green"
-                : "border-green/35 bg-green/5 text-green"
-            }`}
-          >
-            <span className="size-1.5 rounded-full bg-green" />
-            <span>{focusMode ? "沉浸专注中" : "沉浸降噪可用"}</span>
-          </span>
-          <span>当前：{activeTabLabel}</span>
-          {examLocked ? (
-            <Badge variant="destructive" data-testid="student-exam-lock-badge" className="gap-1">
-              <Lock className="size-3" />
-              <span>测验防作弊锁已开启</span>
-            </Badge>
-          ) : null}
+      {/* 限时测验防作弊锁定横幅（跨所有学生页签保持醒目提示） */}
+      {examLocked ? (
+        <div
+          role="alert"
+          data-testid="student-exam-lock-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red/40 bg-red/5 px-4 py-3 text-sm text-ink"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <Lock className="mt-0.5 size-4 shrink-0 text-red" aria-hidden="true" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2 font-bold text-ink">
+                <span>限时测验进行中，AI 导学与快捷搜题已锁定</span>
+                <Badge variant="destructive" data-testid="student-exam-lock-badge" className="gap-1">
+                  <Lock className="size-3" />
+                  <span>测验防作弊锁已开启</span>
+                </Badge>
+              </div>
+              <p className="text-xs text-ink-muted">
+                交卷或测验倒计时结束后将自动恢复右侧苏格拉底导学与拍题功能，请专心作答。
+              </p>
+            </div>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant={focusMode ? "default" : "outline"}
-            data-testid="student-workbench-focus-toggle-btn"
-            aria-pressed={focusMode}
-            title="一键切换沉浸专注模式（快捷键 Alt+Shift+F）"
-            className={
-              focusMode
-                ? "bg-green text-paper hover:bg-green/90"
-                : "border-green/60 bg-green/5 text-green hover:bg-green/15"
-            }
-            onClick={handleToggleFocusMode}
-          >
-            <Focus className="size-3.5" />
-            <span>{focusMode ? "退出专注" : "专注模式"}</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="student-workbench-join-class-btn"
-            className={focusMode ? "opacity-70 hover:opacity-100" : undefined}
-            onClick={() => setJoinClassOpen(true)}
-          >
-            <Plus className="size-4" />
-            <span>加入班级</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="student-workbench-ai-settings-btn"
-            className={focusMode ? "opacity-70 hover:opacity-100" : undefined}
-            onClick={() => openAISettingsModal("personal")}
-          >
-            <Settings2 className="size-4" />
-            <span>个人 AI 配置</span>
-          </Button>
-        </div>
-      </Paper>
+      ) : null}
 
       {topNotification && topNotificationAction && !focusMode ? (
         <Paper
@@ -746,6 +804,7 @@ export function StudentWorkbench({
               focusMode={focusMode}
               isExamLocked={examLocked}
               onEnterFocusMode={() => handleSetFocusMode(true)}
+              onOpenJoinClass={() => setJoinClassOpen(true)}
               onNavigateTab={handleNavigateTab}
               onOpenAssignment={handleOpenAssignment}
               onOpenMistakeReview={handleOpenMistakeReview}

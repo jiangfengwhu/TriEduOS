@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import {
+  ArrowUpRight,
   Bot,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Clock,
   KeyRound,
   Lock,
@@ -21,18 +20,8 @@ import {
   type MyAIQuotaResponse,
   type QuotaExpansionRequestItem,
 } from "@/api";
-import { AIInstructionsAndPromptsTab } from "./AIInstructionsAndPromptsTab";
 import { useIsSandbox } from "@/core";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { openGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -79,12 +68,15 @@ export function getDefaultModelForProvider(provider: ExternalBYOKProvider): stri
   return BYOK_PROVIDERS.find((p) => p.id === provider)?.defaultModel ?? "gpt-4o-mini";
 }
 
+/**
+ * 默认仅向校级管理员开放个人 BYOK 模型密钥配置，减轻一线教师与学生/家长的心智负担。
+ */
 export function canRoleConfigurePersonalByok(role?: UserRole | string): boolean {
-  return role === "teacher" || role === "admin";
+  return role === "admin";
 }
 
 function formatQuotaResetTime(resetAt?: string): string {
-  if (!resetAt) return "明日 00:00（UTC）";
+  if (!resetAt) return "明日 00:00";
   const d = new Date(resetAt);
   if (Number.isNaN(d.getTime())) return resetAt;
   return d.toLocaleString("zh-CN", {
@@ -115,6 +107,7 @@ export function PersonalAISettingsDialog({
   const isSandbox = useIsSandbox();
   const canUseByok = canRoleConfigurePersonalByok(userRole);
   const isStudentOrParent = userRole === "student" || userRole === "parent";
+  const canManageAssistantInstructions = userRole === "teacher" || userRole === "admin";
 
   const [provider, setProvider] = useState<ExternalBYOKProvider>("openai");
   const [model, setModel] = useState("gpt-4o-mini");
@@ -122,29 +115,23 @@ export function PersonalAISettingsDialog({
   const [baseUrl, setBaseUrl] = useState("");
   const [testing, setTesting] = useState(false);
   const [quota, setQuota] = useState<MyAIQuotaResponse | null>(null);
-  const [showTeacherByok, setShowTeacherByok] = useState(userRole === "admin");
-  const [activeTab, setActiveTab] = useState<"quota" | "instructions">(initialTab);
-  const [instructionsDirty, setInstructionsDirty] = useState(false);
-  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
 
   // 扩容申请状态
   const [expansionReason, setExpansionReason] = useState("");
   const [submittingExpansion, setSubmittingExpansion] = useState(false);
   const [pendingRequest, setPendingRequest] = useState<QuotaExpansionRequestItem | null>(null);
 
-  // 由外部目标页签与递增请求序号直接驱动页签切换（包括弹窗已打开时的即时切换）
+  // 若旧入口以 initialTab="instructions" 打开且为教师/管理员，自动收编跳转至右侧全局助手「指令与模板」子视图
   useEffect(() => {
     if (!open) return;
-    setActiveTab(initialTab === "instructions" ? "instructions" : "quota");
-  }, [open, initialTab, tabRequestId]);
+    if (initialTab === "instructions" && canManageAssistantInstructions) {
+      onOpenChange(false);
+      openGlobalAssistant({ subview: "instructions" });
+    }
+  }, [open, initialTab, tabRequestId, canManageAssistantInstructions, onOpenChange]);
 
   useEffect(() => {
-    if (!open) {
-      setCloseConfirmOpen(false);
-      setInstructionsDirty(false);
-      return;
-    }
-    setShowTeacherByok(userRole === "admin");
+    if (!open) return;
     setExpansionReason("");
 
     if (canUseByok) {
@@ -167,20 +154,6 @@ export function PersonalAISettingsDialog({
         // optional quota endpoint
       });
   }, [open, userId, userRole, canUseByok]);
-
-  const handleRequestOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen && instructionsDirty) {
-      setCloseConfirmOpen(true);
-      return;
-    }
-    onOpenChange(nextOpen);
-  };
-
-  const handleConfirmDiscardAndClose = () => {
-    setCloseConfirmOpen(false);
-    setInstructionsDirty(false);
-    onOpenChange(false);
-  };
 
   const handleProviderChange = (next: ExternalBYOKProvider) => {
     setProvider(next);
@@ -271,6 +244,11 @@ export function PersonalAISettingsDialog({
     }
   };
 
+  const handleOpenAssistantInstructions = () => {
+    onOpenChange(false);
+    openGlobalAssistant({ subview: "instructions" });
+  };
+
   const usedTokens = quota?.todayPlatformTokens ?? 0;
   const dailyLimit = quota?.dailyTokenLimit ?? 0;
   const usagePercent =
@@ -279,90 +257,36 @@ export function PersonalAISettingsDialog({
       : 0;
   const schoolPlanName = quota?.schoolPlan?.planName || "校园试用版";
 
+  const k12StatusHeadline = quota?.unlimited
+    ? "当前状态：校园不限额，可随时使用 AI 辅导"
+    : quota?.exceeded
+      ? "当前状态：今日已达上限，将于明日自动重置"
+      : usagePercent >= 80
+        ? "当前状态：今日额度即将用完，建议合理安排提问"
+        : "当前状态：正常可用，可放心向 AI 助教提问";
+
   return (
-    <>
-      <Dialog open={open} onOpenChange={handleRequestOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
+        className="max-h-[88vh] overflow-y-auto sm:max-w-lg"
         data-testid="personal-ai-settings-dialog"
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-hand text-xl">
             <Bot className="size-5 text-ink-you" />
-            <span>
-              {isStudentOrParent ? "学校 AI 额度与个性化设置" : "个人 AI 配额、指令与提示词"}
-            </span>
+            <span>{isStudentOrParent ? "AI 辅导可用状态" : "学校 AI 配额与模型配置"}</span>
           </DialogTitle>
           <DialogDescription>
             {isStudentOrParent
-              ? "查看今日学校 AI 额度、申请扩容，或配置个人学习偏好与自定义 / 快捷提示词。"
-              : "查看所属学校套餐与今日 AI 配额，配置个人与班级级教学人设、自定义 / 提示词库或个人密钥。"}
+              ? "查看今日校园 AI 辅导是否可用；若额度紧张，可一键向学校申请支持。"
+              : canUseByok
+                ? "查看所属学校套餐与今日配额，并可按需配置校级管理员个人模型密钥。"
+                : "查看所属学校套餐与今日教学 AI 配额；教学人设与自定义 / 模板已收编至右侧全局助手内管理。"}
           </DialogDescription>
         </DialogHeader>
 
-        {/* 页签切换：配额与模型 / 指令与提示词 */}
-        <div
-          className="flex items-center gap-1.5 rounded-sm border border-line-soft bg-paper-shade/40 p-1"
-          role="tablist"
-          aria-label="AI 设置页签"
-        >
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            role="tab"
-            aria-selected={activeTab === "quota"}
-            data-testid="ai-dialog-tab-quota"
-            onClick={() => setActiveTab("quota")}
-            className={
-              activeTab === "quota"
-                ? "flex h-auto flex-1 items-center justify-center gap-1.5 rounded-sm bg-paper px-3 py-1.5 text-xs font-medium text-ink shadow-xs"
-                : "flex h-auto flex-1 items-center justify-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-normal text-ink-muted hover:text-ink"
-            }
-          >
-            <Sparkles className="size-3.5" />
-            <span>配额与模型</span>
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            role="tab"
-            aria-selected={activeTab === "instructions"}
-            data-testid="ai-dialog-tab-instructions"
-            onClick={() => setActiveTab("instructions")}
-            className={
-              activeTab === "instructions"
-                ? "flex h-auto flex-1 items-center justify-center gap-1.5 rounded-sm bg-paper px-3 py-1.5 text-xs font-medium text-ink shadow-xs"
-                : "flex h-auto flex-1 items-center justify-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-normal text-ink-muted hover:text-ink"
-            }
-          >
-            <SlidersHorizontal className="size-3.5" />
-            <span>指令与提示词</span>
-          </Button>
-        </div>
-
-        {/* 页签内容保活：通过 CSS hidden 切换显隐，避免切页卸载导致未保存指令丢失 */}
-        <div
-          className={activeTab === "instructions" ? "block" : "hidden"}
-          aria-hidden={activeTab !== "instructions"}
-          data-testid="ai-dialog-panel-instructions"
-        >
-          {open ? (
-            <AIInstructionsAndPromptsTab
-              userRole={userRole}
-              isSandbox={isSandbox}
-              onDirtyChange={setInstructionsDirty}
-            />
-          ) : null}
-        </div>
-
-        <div
-          className={activeTab === "quota" ? "space-y-4" : "hidden"}
-          aria-hidden={activeTab !== "quota"}
-          data-testid="ai-dialog-panel-quota"
-        >
-          {/* 全角色透明额度进度条与所属学校套餐 */}
+        <div className="space-y-4" data-testid="ai-dialog-panel-quota">
+          {/* 额度摘要卡：学生与家长展示通俗中文状态，教师与管理员展示配额进度 */}
           <div
             className="space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/40 px-3.5 py-3 text-xs"
             data-testid="ai-dialog-quota-summary"
@@ -370,7 +294,9 @@ export function PersonalAISettingsDialog({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Sparkles className="size-4 text-ink-you" />
-                <span className="font-hand text-sm font-bold text-ink">今日学校 AI 配额</span>
+                <span className="font-hand text-sm font-bold text-ink">
+                  {isStudentOrParent ? "今日 AI 辅导状态" : "今日学校 AI 配额"}
+                </span>
               </div>
               <div className="flex items-center gap-1.5">
                 <Badge variant="outline" data-testid="ai-dialog-school-plan-badge">
@@ -378,7 +304,7 @@ export function PersonalAISettingsDialog({
                 </Badge>
                 <Badge variant={quota?.exceeded ? "destructive" : "secondary"}>
                   {quota?.unlimited
-                    ? "无限额度"
+                    ? "不限额"
                     : quota?.exceeded
                       ? "今日已达上限"
                       : "正常可用"}
@@ -386,36 +312,51 @@ export function PersonalAISettingsDialog({
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-ink-muted tabular-nums">
-                <span>
-                  今日已用 <strong className="font-mono text-ink">{usedTokens.toLocaleString()}</strong> Tokens
-                </span>
-                <span>
-                  {quota?.unlimited
-                    ? "不限额"
-                    : `上限 ${dailyLimit.toLocaleString()} Tokens (${usagePercent}%)`}
-                </span>
-              </div>
-              {quota && !quota.unlimited && dailyLimit > 0 ? (
-                <div className="h-2 w-full overflow-hidden rounded-full bg-paper-shade">
-                  <div
-                    className={
-                      usagePercent >= 95
-                        ? "h-full rounded-full bg-red"
-                        : usagePercent >= 75
-                          ? "h-full rounded-full bg-marker"
-                          : "h-full rounded-full bg-green"
-                    }
-                    style={{ width: `${usagePercent}%` }}
-                  />
+            {isStudentOrParent ? (
+              <div className="space-y-1.5" data-testid="ai-dialog-k12-friendly-status">
+                <p className="text-sm font-medium text-ink">{k12StatusHeadline}</p>
+                <p className="leading-relaxed text-ink-muted">
+                  AI 辅导额度由学校统一提供，每日自动恢复。离线浏览作业、错题本与课表不受影响。
+                </p>
+                <div className="flex items-center gap-1.5 text-ink-muted">
+                  <Clock className="size-3.5 shrink-0" />
+                  <span>下次自动恢复：{formatQuotaResetTime(quota?.resetAt)}</span>
                 </div>
-              ) : null}
-              <div className="flex items-center gap-1.5 text-ink-muted">
-                <Clock className="size-3.5 shrink-0" />
-                <span>下次自动重置：{formatQuotaResetTime(quota?.resetAt)}</span>
               </div>
-            </div>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-ink-muted tabular-nums">
+                  <span>
+                    今日已用{" "}
+                    <strong className="font-mono text-ink">{usedTokens.toLocaleString()}</strong>{" "}
+                    Tokens
+                  </span>
+                  <span>
+                    {quota?.unlimited
+                      ? "不限额"
+                      : `上限 ${dailyLimit.toLocaleString()} Tokens (${usagePercent}%)`}
+                  </span>
+                </div>
+                {quota && !quota.unlimited && dailyLimit > 0 ? (
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-paper-shade">
+                    <div
+                      className={
+                        usagePercent >= 95
+                          ? "h-full rounded-full bg-red"
+                          : usagePercent >= 75
+                            ? "h-full rounded-full bg-marker"
+                            : "h-full rounded-full bg-green"
+                      }
+                      style={{ width: `${usagePercent}%` }}
+                    />
+                  </div>
+                ) : null}
+                <div className="flex items-center gap-1.5 text-ink-muted">
+                  <Clock className="size-3.5 shrink-0" />
+                  <span>下次自动重置：{formatQuotaResetTime(quota?.resetAt)}</span>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 校内扩容申请区块（学生/家长/教师） */}
@@ -425,7 +366,9 @@ export function PersonalAISettingsDialog({
               data-testid="ai-dialog-expansion-section"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-hand text-sm font-bold text-ink">向学校申请扩容</span>
+                <span className="font-hand text-sm font-bold text-ink">
+                  {isStudentOrParent ? "需要更多 AI 辅导额度？" : "向学校申请扩容"}
+                </span>
                 {pendingRequest ? (
                   <Badge variant="secondary" data-testid="ai-dialog-pending-request-badge">
                     今日已提交 · 待管理员审批
@@ -435,7 +378,9 @@ export function PersonalAISettingsDialog({
 
               {pendingRequest ? (
                 <p className="leading-relaxed text-ink-muted">
-                  已通知学校管理员（申请单号 <span className="font-mono">{pendingRequest.id}</span>）。审批通过后额度将实时生效，在此之前您可先继续离线浏览作业与教材。
+                  已通知学校管理员（申请单号{" "}
+                  <span className="font-mono">{pendingRequest.id}</span>
+                  ）。审批通过后将实时生效，在此之前您可先继续离线浏览作业与教材。
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -444,7 +389,7 @@ export function PersonalAISettingsDialog({
                     onChange={(e) => setExpansionReason(e.target.value)}
                     placeholder={
                       isStudentOrParent
-                        ? "选填说明（例如：期末复习需要更多错题辅导额度）"
+                        ? "选填说明（例如：期末复习需要更多错题讲解帮助）"
                         : "选填说明（例如：期中备课与作文批改高峰期需要临时提额）"
                     }
                     maxLength={200}
@@ -465,126 +410,133 @@ export function PersonalAISettingsDialog({
             </div>
           ) : null}
 
-          {/* 仅教师与管理员可见个人 BYOK 配置；学生与家长彻底收口隐藏底层凭据 */}
+          {/* 教师与管理员快捷跳转入口：前往右侧全局助手内管理指令与 / 模板 */}
+          {canManageAssistantInstructions ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper px-3.5 py-2.5 text-xs">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="flex items-center gap-1.5 font-medium text-ink">
+                  <SlidersHorizontal className="size-3.5 text-ink-you" />
+                  <span>教学指令、班级人设与自定义 / 模板</span>
+                </p>
+                <p className="text-ink-muted">
+                  已收编至右侧全局个人助手「指令与模板」子视图，支持对话中一键沉淀并同步至 ⌘K。
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="ai-dialog-go-assistant-instructions"
+                onClick={handleOpenAssistantInstructions}
+              >
+                <span>前往助手管理</span>
+                <ArrowUpRight className="size-3.5" />
+              </Button>
+            </div>
+          ) : null}
+
+          {/* 个人 BYOK 配置默认仅向校级管理员开放 */}
           {canUseByok ? (
             <div className="space-y-3" data-testid="ai-dialog-byok-section">
-              {userRole === "teacher" ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="flex h-auto w-full items-center justify-between rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-left text-xs font-medium text-ink"
-                  onClick={() => setShowTeacherByok((prev) => !prev)}
-                  data-testid="ai-dialog-teacher-byok-toggle"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <KeyRound className="size-3.5 text-ink-muted" />
-                    <span>高级设置：个人模型密钥（仅存本机，选填）</span>
-                  </span>
-                  {showTeacherByok ? (
-                    <ChevronUp className="size-4 text-ink-muted" />
-                  ) : (
-                    <ChevronDown className="size-4 text-ink-muted" />
-                  )}
-                </Button>
-              ) : null}
+              <Separator />
+              <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                <KeyRound className="size-3.5 text-ink-muted" />
+                <span>校级管理员个人模型密钥（仅存本机，选填）</span>
+              </div>
 
-              {showTeacherByok ? (
-                <div className="space-y-3">
+              <div className="space-y-3">
+                <div className="space-y-2">
+                  <Label htmlFor="global-ai-provider">模型提供商</Label>
+                  <Select
+                    value={provider}
+                    onValueChange={(v) => handleProviderChange(v as ExternalBYOKProvider)}
+                  >
+                    <SelectTrigger id="global-ai-provider">
+                      <SelectValue placeholder="选择 AI 提供商" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {BYOK_PROVIDERS.map((p) => (
+                        <SelectItem key={p.id} value={p.id}>
+                          {p.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-2">
-                    <Label htmlFor="global-ai-provider">模型提供商</Label>
-                    <Select
-                      value={provider}
-                      onValueChange={(v) => handleProviderChange(v as ExternalBYOKProvider)}
-                    >
-                      <SelectTrigger id="global-ai-provider">
-                        <SelectValue placeholder="选择 AI 提供商" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {BYOK_PROVIDERS.map((p) => (
-                          <SelectItem key={p.id} value={p.id}>
-                            {p.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="global-ai-model">模型名称</Label>
-                      <Input
-                        id="global-ai-model"
-                        value={model}
-                        onChange={(e) => setModel(e.target.value)}
-                        placeholder="例如：gpt-4o-mini"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="global-ai-key">个人 API Key（选填）</Label>
-                      <Input
-                        id="global-ai-key"
-                        type="password"
-                        value={apiKey}
-                        onChange={(e) => setApiKey(e.target.value)}
-                        placeholder="sk-..."
-                        autoComplete="off"
-                      />
-                    </div>
-                  </div>
-
-                  {provider === "custom" ? (
-                    <div className="space-y-2">
-                      <Label htmlFor="global-ai-baseurl">自定义 Base URL</Label>
-                      <Input
-                        id="global-ai-baseurl"
-                        value={baseUrl}
-                        onChange={(e) => setBaseUrl(e.target.value)}
-                        placeholder="https://api.deepseek.com/v1"
-                      />
-                    </div>
-                  ) : null}
-
-                  <Separator />
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Stamp
-                      text="本地密钥"
-                      shape="rect"
-                      ink="green"
-                      w={88}
-                      h={26}
-                      tilt={-2}
-                      seed="global-byok-stamp"
+                    <Label htmlFor="global-ai-model">模型名称</Label>
+                    <Input
+                      id="global-ai-model"
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      placeholder="例如：gpt-4o-mini"
                     />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={testing}
-                      onClick={() => void handleTest()}
-                    >
-                      <KeyRound className="size-3.5" />
-                      <span>{testing ? "正在测试..." : "测试连通性"}</span>
-                    </Button>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="global-ai-key">个人 API Key（选填）</Label>
+                    <Input
+                      id="global-ai-key"
+                      type="password"
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                      placeholder="sk-..."
+                      autoComplete="off"
+                    />
                   </div>
                 </div>
-              ) : null}
+
+                {provider === "custom" ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="global-ai-baseurl">自定义 Base URL</Label>
+                    <Input
+                      id="global-ai-baseurl"
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      placeholder="https://api.deepseek.com/v1"
+                    />
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Stamp
+                    text="本地密钥"
+                    shape="rect"
+                    ink="green"
+                    w={88}
+                    h={26}
+                    tilt={-2}
+                    seed="global-byok-stamp"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={testing}
+                    onClick={() => void handleTest()}
+                  >
+                    <KeyRound className="size-3.5" />
+                    <span>{testing ? "正在测试..." : "测试连通性"}</span>
+                  </Button>
+                </div>
+              </div>
             </div>
           ) : null}
 
           {isSandbox ? (
             <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-muted">
               <Lock className="size-3.5 shrink-0" />
-              <span>只读沙盒模式下可预览额度界面，远程连通性测试与扩容提交已暂停。</span>
+              <span>只读沙盒模式下可预览状态界面，远程连通性测试与扩容提交已暂停。</span>
             </div>
           ) : null}
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => handleRequestOpenChange(false)}>
-            {activeTab === "instructions" ? "关闭" : isStudentOrParent ? "返回继续学习" : "取消"}
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            {isStudentOrParent ? "返回继续学习" : "关闭"}
           </Button>
-          {activeTab === "quota" && canUseByok && showTeacherByok ? (
+          {canUseByok ? (
             <Button type="button" onClick={handleSave}>
               <CheckCircle2 className="size-4" />
               <span>保存个人配置</span>
@@ -593,28 +545,5 @@ export function PersonalAISettingsDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-
-    <AlertDialog open={closeConfirmOpen} onOpenChange={setCloseConfirmOpen}>
-      <AlertDialogContent data-testid="ai-settings-dirty-close-dialog">
-        <AlertDialogHeader>
-          <AlertDialogTitle>放弃未保存的指令修改？</AlertDialogTitle>
-          <AlertDialogDescription>
-            您在「指令与提示词」页签中仍有未保存的编辑内容。关闭弹窗后这些更改将会丢失。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel data-testid="ai-settings-dirty-close-cancel">
-            继续编辑
-          </AlertDialogCancel>
-          <AlertDialogAction
-            data-testid="ai-settings-dirty-close-confirm"
-            onClick={handleConfirmDiscardAndClose}
-          >
-            放弃并关闭
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-    </>
   );
 }

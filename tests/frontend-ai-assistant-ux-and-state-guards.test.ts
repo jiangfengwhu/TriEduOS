@@ -267,24 +267,26 @@ describe("AI 助手体验与状态护栏回归测试", () => {
     });
   });
 
-  describe("5. 个人 AI 设置弹窗保活与未保存/删除二次确认护栏", () => {
-    it("PersonalAISettingsDialog 使用 CSS hidden 保活并拦截未保存关闭", () => {
-      const src = readClient("features/shell/PersonalAISettingsDialog.tsx");
-      expect(src).toContain("initialTab");
-      expect(src).toContain("tabRequestId");
-      expect(src).toContain('activeTab === "instructions" ? "block" : "hidden"');
-      expect(src).toContain('activeTab === "quota" ? "space-y-4" : "hidden"');
-      expect(src).toContain("ai-settings-dirty-close-dialog");
-      expect(src).toContain("onDirtyChange={setInstructionsDirty}");
+  describe("5. 助手子视图保活与指令/模板内联二次确认护栏", () => {
+    it("GlobalPersonalAssistant 使用 CSS hidden 保活对话态，PersonalAISettingsDialog 收口至配额与直达入口", () => {
+      const assistantSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
+      const dialogSrc = readClient("features/shell/PersonalAISettingsDialog.tsx");
+      expect(assistantSrc).toContain('data-testid="assistant-subview-bar"');
+      expect(assistantSrc).toContain('data-testid="assistant-subview-panel-chat"');
+      expect(assistantSrc).toContain('!canUseStaffSubviews || activeSubview === "chat"');
+      expect(assistantSrc).toContain(': "hidden"');
+      expect(dialogSrc).toContain("ai-dialog-go-assistant-instructions");
+      expect(dialogSrc).toContain("ai-dialog-k12-friendly-status");
     });
 
-    it("AIInstructionsAndPromptsTab 具备切换班级未保存拦截与模板删除 AlertDialog 确认", () => {
+    it("AIInstructionsAndPromptsTab 具备切换班级未保存内联拦截与模板删除内联确认（零嵌套 AlertDialog）", () => {
       const src = readClient("features/shell/AIInstructionsAndPromptsTab.tsx");
       expect(src).toContain("isClassDirty");
       expect(src).toContain("isPersonalDirty");
-      expect(src).toContain("ai-class-switch-dirty-dialog");
-      expect(src).toContain("ai-delete-template-confirm-dialog");
+      expect(src).toContain("ai-class-switch-dirty-inline");
+      expect(src).toContain("ai-delete-template-inline-confirm");
       expect(src).toContain("ai-delete-template-confirm-btn");
+      expect(src).not.toContain("AlertDialog");
     });
   });
 

@@ -32,6 +32,7 @@ const BASE_DISABLED_FLAGS: FeatureFlags = {
 
 /**
  * 按角色默认配置：
+ * - ⌘K 全局命令面板已面向教师、学生、家长三端正式开放（由各端工作台按角色注入语义化命令组，不再受开发开关限制）。
  * - 仅保留当前实际被消费的家长端「教材与学情标准」导航开关，默认关闭。
  */
 export const DEFAULT_FEATURE_FLAGS_BY_ROLE: Record<FeatureFlagRole, FeatureFlags> = {

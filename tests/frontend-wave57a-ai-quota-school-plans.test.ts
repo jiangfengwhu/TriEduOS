@@ -104,10 +104,10 @@ describe("Wave 57A：按角色差异化 AI 额度引导与学校套餐/扩容申
   });
 
   describe("2. PersonalAISettingsDialog 按角色隔离个人 BYOK 与额度透明化", () => {
-    it("canRoleConfigurePersonalByok 仅允许 teacher 与 admin 配置个人 BYOK", () => {
+    it("canRoleConfigurePersonalByok 默认仅允许 admin 配置个人 BYOK", () => {
       expect(canRoleConfigurePersonalByok("student")).toBe(false);
       expect(canRoleConfigurePersonalByok("parent")).toBe(false);
-      expect(canRoleConfigurePersonalByok("teacher")).toBe(true);
+      expect(canRoleConfigurePersonalByok("teacher")).toBe(false);
       expect(canRoleConfigurePersonalByok("admin")).toBe(true);
     });
 

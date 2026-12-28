@@ -26,28 +26,24 @@ describe("Wave 54B: 教师高频教务原位直编与动作型 ⌘K 命令中心
       expect(paletteSrc).toContain("data-testid={`command-group-${group.id}`}");
       expect(paletteSrc).toContain("data-testid={`command-item-${item.id}`}");
 
-      // 仅教师端注入动态命令，学生端与家长端保持 undefined
-      expect(appSrc).toContain('commandGroups={role === "teacher" ? teacherCommandGroups : undefined}');
-      expect(appSrc).toContain("onCommandGroupsChange={setTeacherCommandGroups}");
+      // 三端统一通过 workbenchCommandGroups 注入角色隔离命令
+      expect(appSrc).toContain("commandGroups={workbenchCommandGroups}");
+      expect(appSrc).toContain("onCommandGroupsChange={setWorkbenchCommandGroups}");
     });
 
-    it("TeacherWorkbench 注入高频教务动作、切班列表、本班学生与作业检索分组", () => {
+    it("TeacherWorkbench 注入高频教务动作与精简切班列表，移除静态学生/作业平铺列表", () => {
       const wbSrc = readClient("features/workspaces/TeacherWorkbench.tsx");
 
       expect(wbSrc).toContain('id: "teacher-actions"');
       expect(wbSrc).toContain('id: "teacher-classes"');
-      expect(wbSrc).toContain('id: "teacher-students"');
-      expect(wbSrc).toContain('id: "teacher-assignments"');
+      expect(wbSrc).not.toContain('id: "teacher-students"');
+      expect(wbSrc).not.toContain('id: "teacher-assignments"');
 
       // 四项高频快捷动作
       expect(wbSrc).toContain("新建作业 / 发布作业");
       expect(wbSrc).toContain("新增排课 / 登记调代课");
       expect(wbSrc).toContain("查看待审请假");
       expect(wbSrc).toContain("新建分层小组");
-
-      // 使用按班级缓存的轻量学生索引，避免按键高并发请求
-      expect(wbSrc).toContain("studentCacheRef");
-      expect(wbSrc).toContain("listClassStudents");
     });
   });
 

@@ -102,7 +102,7 @@ describe("Wave 71A：简体中文默认语言、K12 术语治理与暗黑模式�
       expect(shellSrc).not.toContain("原版 Looseleaf");
       expect(shellSrc).not.toContain("role.toUpperCase()");
       expect(shellSrc).toContain("ROLE_LABELS[role]");
-      expect(shellSrc).toContain("个人模型密钥与配额");
+      expect(shellSrc).toContain("个人 AI 配置与配额");
 
       const personalAiSrc = readClient("features/shell/PersonalAISettingsDialog.tsx");
       expect(personalAiSrc).not.toContain("BYOK LOCAL");
