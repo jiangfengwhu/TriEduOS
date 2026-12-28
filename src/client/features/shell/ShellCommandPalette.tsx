@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  BellRing,
   BookMarked,
   BookOpen,
   Bot,
@@ -12,6 +13,8 @@ import {
   Megaphone,
   MessageSquare,
   Moon,
+  Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -38,6 +41,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import type { ShellCommandGroup, ShellNavItem } from "./types";
+import type { PreferenceCenterSection } from "./UnifiedPreferencesDrawer";
 
 export const GLOBAL_SEARCH_DEBOUNCE_MS = 250;
 export const MAX_GLOBAL_SEARCH_QUERY_LENGTH = 100;
@@ -175,6 +179,7 @@ export interface ShellCommandPaletteProps {
   onSetDensity: (density: VisualDensity) => void;
   densityOptions: ReadonlyArray<{ value: VisualDensity; label: string; hint: string }>;
   onOpenAISettings: () => void;
+  onOpenPreferences?: (section?: PreferenceCenterSection) => void;
 }
 
 export function ShellCommandPalette({
@@ -196,6 +201,7 @@ export function ShellCommandPalette({
   onSetDensity,
   densityOptions,
   onOpenAISettings,
+  onOpenPreferences,
 }: ShellCommandPaletteProps) {
   const { locale, setLocale } = useI18n();
   const isSandbox = useIsSandbox();
@@ -499,6 +505,19 @@ export function ShellCommandPalette({
         </CommandGroup>
         <CommandSeparator />
         <CommandGroup heading="纸面与排版偏好">
+          {onOpenPreferences ? (
+            <CommandItem
+              data-testid="command-palette-open-preferences"
+              value="打开偏好设置中心 外观 语言 通知 安全 settings preferences"
+              onSelect={() => {
+                onOpenChange(false);
+                onOpenPreferences("appearance");
+              }}
+            >
+              <Settings className="size-4" />
+              <span>打开偏好设置中心（外观、语言、通知与安全）</span>
+            </CommandItem>
+          ) : null}
           <CommandItem
             onSelect={() => {
               onSetTheme(theme === "dark" ? "light" : "dark");
@@ -545,6 +564,32 @@ export function ShellCommandPalette({
             <span>界面语言：English（Beta 实验版）</span>
             {locale === "en" ? <CommandShortcut>当前</CommandShortcut> : null}
           </CommandItem>
+          {onOpenPreferences ? (
+            <>
+              <CommandItem
+                data-testid="command-palette-notification-preferences"
+                value="通知与免打扰设置 提醒 静默时段 notifications quiet hours"
+                onSelect={() => {
+                  onOpenChange(false);
+                  onOpenPreferences("notifications");
+                }}
+              >
+                <BellRing className="size-4" />
+                <span>通知与免打扰设置</span>
+              </CommandItem>
+              <CommandItem
+                data-testid="command-palette-account-security"
+                value="账号安全与登录设备 修改密码 第三方绑定 设备下线 security password devices"
+                onSelect={() => {
+                  onOpenChange(false);
+                  onOpenPreferences("security");
+                }}
+              >
+                <ShieldCheck className="size-4" />
+                <span>账号安全与登录设备</span>
+              </CommandItem>
+            </>
+          ) : null}
           {canConfigurePersonalModelKey ? (
             <CommandItem
               data-testid="command-palette-personal-ai-settings"

@@ -18,7 +18,6 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -198,17 +197,17 @@ const ALERT_TOGGLE_ITEMS: ReadonlyArray<{
   },
 ];
 
-export interface NotificationPreferencesDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  role: WorkspaceRole;
+export interface NotificationPreferencesPanelProps {
+  active: boolean;
+  onCancel?: () => void;
+  onSaved?: () => void;
 }
 
-export function NotificationPreferencesDialog({
-  open,
-  onOpenChange,
-  role,
-}: NotificationPreferencesDialogProps) {
+export function NotificationPreferencesPanel({
+  active,
+  onCancel,
+  onSaved,
+}: NotificationPreferencesPanelProps) {
   const { t } = useI18n();
   const isSandbox = useIsSandbox();
 
@@ -238,9 +237,9 @@ export function NotificationPreferencesDialog({
   }, [t]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!active) return;
     void loadPreferences();
-  }, [open, loadPreferences]);
+  }, [active, loadPreferences]);
 
   const handleSubmit = useCallback(
     async (e: SyntheticEvent<HTMLFormElement>) => {
@@ -266,7 +265,7 @@ export function NotificationPreferencesDialog({
           setForm(mapPreferencesToForm(res.preferences));
         }
         toast.success("通知偏好与免打扰设置已保存");
-        onOpenChange(false);
+        onSaved?.();
       } catch (err) {
         const info = getLocalizedErrorInfo(err, t, "保存通知偏好失败，请稍后重试。");
         setValidationError(info.message);
@@ -275,9 +274,271 @@ export function NotificationPreferencesDialog({
         setSaving(false);
       }
     },
-    [form, isSandbox, onOpenChange, t],
+    [form, isSandbox, onSaved, t],
   );
 
+  if (loading) {
+    return (
+      <div className="space-y-3 py-4" data-testid="notification-prefs-loading">
+        <Skeleton className="h-10 w-full" />
+        <Skeleton className="h-10 w-full" />
+        <Skeleton className="h-10 w-full" />
+        <Skeleton className="h-20 w-full" />
+      </div>
+    );
+  }
+
+  return (
+    <form
+      onSubmit={(e) => void handleSubmit(e)}
+      className="space-y-4"
+      data-testid="notification-preferences-panel"
+    >
+      {loadError ? (
+        <Alert variant="destructive">
+          <ShieldAlert className="size-4" aria-hidden="true" />
+          <AlertTitle>未能读取最新配置</AlertTitle>
+          <AlertDescription>{loadError}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {isSandbox ? (
+        <Alert>
+          <Moon className="size-4" aria-hidden="true" />
+          <AlertTitle>只读沙盒预览</AlertTitle>
+          <AlertDescription>
+            当前为只读演示模式，您可以预览通知分类与免打扰时段配置，保存操作将在登录正式账号后生效。
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {/* Six Category Toggles */}
+      <div className="space-y-2.5">
+        <p className="text-xs font-bold text-ink-muted">通知分类开关</p>
+        <div className="space-y-2">
+          {ALERT_TOGGLE_ITEMS.map((item) => {
+            const checked = form[item.key];
+            return (
+              <div
+                key={item.key}
+                className="rounded-md border border-line-soft bg-paper px-3.5 py-2.5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <Label
+                      htmlFor={`notif-pref-${item.key}`}
+                      className="text-sm font-bold text-ink"
+                    >
+                      {item.label}
+                    </Label>
+                    <p className="text-xs text-ink-muted">{item.description}</p>
+                  </div>
+                  <Switch
+                    id={`notif-pref-${item.key}`}
+                    data-testid={`notif-pref-switch-${item.key}`}
+                    checked={checked}
+                    onCheckedChange={(next) => {
+                      setValidationError(null);
+                      setForm((prev) => ({ ...prev, [item.key]: next }));
+                    }}
+                    aria-label={item.label}
+                  />
+                </div>
+
+                {item.key === "enableGradeAlerts" && form.enableGradeAlerts ? (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-2.5">
+                    <Label
+                      htmlFor="notif-pref-grade-threshold"
+                      className="text-xs text-ink-muted"
+                    >
+                      低分成绩预警阈值（0–100 分，默认 75）
+                    </Label>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        id="notif-pref-grade-threshold"
+                        data-testid="notif-pref-grade-threshold"
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={form.gradeThreshold}
+                        onChange={(e) => {
+                          setValidationError(null);
+                          setForm((prev) => ({ ...prev, gradeThreshold: e.target.value }));
+                        }}
+                        className="h-8 w-20 text-right text-sm"
+                        aria-label="低分成绩预警阈值"
+                      />
+                      <span className="text-xs text-ink-muted">分</span>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <Separator />
+
+      {/* Quiet Hours Section */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <Moon className="size-4 text-ink" aria-hidden="true" />
+              <Label
+                htmlFor="notif-pref-quiet-hours-toggle"
+                className="text-sm font-bold text-ink"
+              >
+                免打扰时段（Quiet Hours）
+              </Label>
+              <Badge variant="outline" className="text-xs">
+                Asia/Shanghai
+              </Badge>
+            </div>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              时段内非紧急通知将按静默标记投递；紧急提醒（urgent）仍会高亮穿透。
+            </p>
+          </div>
+          <Switch
+            id="notif-pref-quiet-hours-toggle"
+            data-testid="notif-pref-quiet-hours-toggle"
+            checked={form.quietHoursEnabled}
+            onCheckedChange={(next) => {
+              setValidationError(null);
+              setForm((prev) => ({ ...prev, quietHoursEnabled: next }));
+            }}
+            aria-label="开启免打扰时段"
+          />
+        </div>
+
+        {form.quietHoursEnabled ? (
+          <div className="space-y-3 rounded-md border border-line-soft bg-paper-shade/50 p-3.5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="notif-pref-quiet-start" className="text-xs text-ink-muted">
+                  开始时间（HH:MM）
+                </Label>
+                <Input
+                  id="notif-pref-quiet-start"
+                  data-testid="notif-pref-quiet-start"
+                  type="time"
+                  value={form.quietHoursStart}
+                  onChange={(e) => {
+                    setValidationError(null);
+                    setForm((prev) => ({ ...prev, quietHoursStart: e.target.value }));
+                  }}
+                  className="h-9 text-sm"
+                  aria-label="免打扰开始时间"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="notif-pref-quiet-end" className="text-xs text-ink-muted">
+                  结束时间（HH:MM）
+                </Label>
+                <Input
+                  id="notif-pref-quiet-end"
+                  data-testid="notif-pref-quiet-end"
+                  type="time"
+                  value={form.quietHoursEnd}
+                  onChange={(e) => {
+                    setValidationError(null);
+                    setForm((prev) => ({ ...prev, quietHoursEnd: e.target.value }));
+                  }}
+                  className="h-9 text-sm"
+                  aria-label="免打扰结束时间"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="flex items-center gap-1 text-xs text-ink-muted">
+                <Clock className="size-3.5" aria-hidden="true" />
+                快捷预设：
+              </span>
+              {QUIET_HOURS_PRESETS.map((preset) => (
+                <Button
+                  key={preset.id}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid={`notif-pref-preset-${preset.id}`}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => {
+                    setValidationError(null);
+                    setForm((prev) => ({
+                      ...prev,
+                      quietHoursEnabled: true,
+                      quietHoursStart: preset.start,
+                      quietHoursEnd: preset.end,
+                    }));
+                  }}
+                >
+                  {preset.label}
+                </Button>
+              ))}
+            </div>
+
+            <p className="text-xs text-ink-muted">
+              支持跨午夜时段（如 21:00 至次日 07:30），按 Asia/Shanghai 时区生效；紧急安全提醒不受静默限制。
+            </p>
+          </div>
+        ) : null}
+      </div>
+
+      {validationError ? (
+        <p
+          role="alert"
+          data-testid="notif-pref-validation-error"
+          className="text-xs font-bold text-red"
+        >
+          {validationError}
+        </p>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+        {onCancel ? (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onCancel}
+            disabled={saving}
+          >
+            取消
+          </Button>
+        ) : null}
+        <Button
+          type="submit"
+          disabled={saving}
+          data-testid="notif-pref-save-btn"
+        >
+          {saving ? (
+            <>
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+              <span>保存中...</span>
+            </>
+          ) : (
+            <span>保存设置</span>
+          )}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+export interface NotificationPreferencesDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  role: WorkspaceRole;
+}
+
+export function NotificationPreferencesDialog({
+  open,
+  onOpenChange,
+  role,
+}: NotificationPreferencesDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -295,246 +556,11 @@ export function NotificationPreferencesDialog({
             按分类管理站内提醒开关，并配置夜间或非工作时段的免打扰静默窗口。
           </DialogDescription>
         </DialogHeader>
-
-        {loading ? (
-          <div className="space-y-3 py-4" data-testid="notification-prefs-loading">
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-20 w-full" />
-          </div>
-        ) : (
-          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-            {loadError ? (
-              <Alert variant="destructive">
-                <ShieldAlert className="size-4" aria-hidden="true" />
-                <AlertTitle>未能读取最新配置</AlertTitle>
-                <AlertDescription>{loadError}</AlertDescription>
-              </Alert>
-            ) : null}
-
-            {isSandbox ? (
-              <Alert>
-                <Moon className="size-4" aria-hidden="true" />
-                <AlertTitle>只读沙盒预览</AlertTitle>
-                <AlertDescription>
-                  当前为只读演示模式，您可以预览通知分类与免打扰时段配置，保存操作将在登录正式账号后生效。
-                </AlertDescription>
-              </Alert>
-            ) : null}
-
-            {/* Six Category Toggles */}
-            <div className="space-y-2.5">
-              <p className="text-xs font-bold text-ink-muted">通知分类开关</p>
-              <div className="space-y-2">
-                {ALERT_TOGGLE_ITEMS.map((item) => {
-                  const checked = form[item.key];
-                  return (
-                    <div
-                      key={item.key}
-                      className="rounded-md border border-line-soft bg-paper px-3.5 py-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <Label
-                            htmlFor={`notif-pref-${item.key}`}
-                            className="text-sm font-bold text-ink"
-                          >
-                            {item.label}
-                          </Label>
-                          <p className="text-xs text-ink-muted">{item.description}</p>
-                        </div>
-                        <Switch
-                          id={`notif-pref-${item.key}`}
-                          data-testid={`notif-pref-switch-${item.key}`}
-                          checked={checked}
-                          onCheckedChange={(next) => {
-                            setValidationError(null);
-                            setForm((prev) => ({ ...prev, [item.key]: next }));
-                          }}
-                          aria-label={item.label}
-                        />
-                      </div>
-
-                      {item.key === "enableGradeAlerts" && form.enableGradeAlerts ? (
-                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-2.5">
-                          <Label
-                            htmlFor="notif-pref-grade-threshold"
-                            className="text-xs text-ink-muted"
-                          >
-                            低分成绩预警阈值（0–100 分，默认 75）
-                          </Label>
-                          <div className="flex items-center gap-1.5">
-                            <Input
-                              id="notif-pref-grade-threshold"
-                              data-testid="notif-pref-grade-threshold"
-                              type="number"
-                              inputMode="numeric"
-                              min={0}
-                              max={100}
-                              step={1}
-                              value={form.gradeThreshold}
-                              onChange={(e) => {
-                                setValidationError(null);
-                                setForm((prev) => ({ ...prev, gradeThreshold: e.target.value }));
-                              }}
-                              className="h-8 w-20 text-right text-sm"
-                              aria-label="低分成绩预警阈值"
-                            />
-                            <span className="text-xs text-ink-muted">分</span>
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            <Separator />
-
-            {/* Quiet Hours Section */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <Moon className="size-4 text-ink" aria-hidden="true" />
-                    <Label
-                      htmlFor="notif-pref-quiet-hours-toggle"
-                      className="text-sm font-bold text-ink"
-                    >
-                      免打扰时段（Quiet Hours）
-                    </Label>
-                    <Badge variant="outline" className="text-xs">
-                      Asia/Shanghai
-                    </Badge>
-                  </div>
-                  <p className="mt-0.5 text-xs text-ink-muted">
-                    时段内非紧急通知将按静默标记投递；紧急提醒（urgent）仍会高亮穿透。
-                  </p>
-                </div>
-                <Switch
-                  id="notif-pref-quiet-hours-toggle"
-                  data-testid="notif-pref-quiet-hours-toggle"
-                  checked={form.quietHoursEnabled}
-                  onCheckedChange={(next) => {
-                    setValidationError(null);
-                    setForm((prev) => ({ ...prev, quietHoursEnabled: next }));
-                  }}
-                  aria-label="开启免打扰时段"
-                />
-              </div>
-
-              {form.quietHoursEnabled ? (
-                <div className="space-y-3 rounded-md border border-line-soft bg-paper-shade/50 p-3.5">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <Label htmlFor="notif-pref-quiet-start" className="text-xs text-ink-muted">
-                        开始时间（HH:MM）
-                      </Label>
-                      <Input
-                        id="notif-pref-quiet-start"
-                        data-testid="notif-pref-quiet-start"
-                        type="time"
-                        value={form.quietHoursStart}
-                        onChange={(e) => {
-                          setValidationError(null);
-                          setForm((prev) => ({ ...prev, quietHoursStart: e.target.value }));
-                        }}
-                        className="h-9 text-sm"
-                        aria-label="免打扰开始时间"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label htmlFor="notif-pref-quiet-end" className="text-xs text-ink-muted">
-                        结束时间（HH:MM）
-                      </Label>
-                      <Input
-                        id="notif-pref-quiet-end"
-                        data-testid="notif-pref-quiet-end"
-                        type="time"
-                        value={form.quietHoursEnd}
-                        onChange={(e) => {
-                          setValidationError(null);
-                          setForm((prev) => ({ ...prev, quietHoursEnd: e.target.value }));
-                        }}
-                        className="h-9 text-sm"
-                        aria-label="免打扰结束时间"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="flex items-center gap-1 text-xs text-ink-muted">
-                      <Clock className="size-3.5" aria-hidden="true" />
-                      快捷预设：
-                    </span>
-                    {QUIET_HOURS_PRESETS.map((preset) => (
-                      <Button
-                        key={preset.id}
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        data-testid={`notif-pref-preset-${preset.id}`}
-                        className="h-7 px-2 text-xs"
-                        onClick={() => {
-                          setValidationError(null);
-                          setForm((prev) => ({
-                            ...prev,
-                            quietHoursEnabled: true,
-                            quietHoursStart: preset.start,
-                            quietHoursEnd: preset.end,
-                          }));
-                        }}
-                      >
-                        {preset.label}
-                      </Button>
-                    ))}
-                  </div>
-
-                  <p className="text-xs text-ink-muted">
-                    支持跨午夜时段（如 21:00 至次日 07:30），按 Asia/Shanghai 时区生效；紧急安全提醒不受静默限制。
-                  </p>
-                </div>
-              ) : null}
-            </div>
-
-            {validationError ? (
-              <p
-                role="alert"
-                data-testid="notif-pref-validation-error"
-                className="text-xs font-bold text-red"
-              >
-                {validationError}
-              </p>
-            ) : null}
-
-            <DialogFooter className="gap-2 pt-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => onOpenChange(false)}
-                disabled={saving}
-              >
-                取消
-              </Button>
-              <Button
-                type="submit"
-                disabled={saving}
-                data-testid="notif-pref-save-btn"
-              >
-                {saving ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                    <span>保存中...</span>
-                  </>
-                ) : (
-                  <span>保存设置</span>
-                )}
-              </Button>
-            </DialogFooter>
-          </form>
-        )}
+        <NotificationPreferencesPanel
+          active={open}
+          onCancel={() => onOpenChange(false)}
+          onSaved={() => onOpenChange(false)}
+        />
       </DialogContent>
     </Dialog>
   );

@@ -145,7 +145,7 @@ describe("Wave 57A：按角色差异化 AI 额度引导与学校套餐/扩容申
       expect(html).toContain("成员扩容申请审批队列");
     });
 
-    it("教师视角展示个人额度与一键向学校申请扩容入口，不展示管理员审批队列", () => {
+    it("非管理员教师视角不渲染不可达的校级配额与扩容面板（返回空视图）", () => {
       const html = renderToStaticMarkup(
         createElement(ThemeProvider, {
           children: createElement(SchoolPlanAndQuotaPanel, {
@@ -154,8 +154,8 @@ describe("Wave 57A：按角色差异化 AI 额度引导与学校套餐/扩容申
           }),
         }),
       );
-      expect(html).toContain('data-testid="teacher-quota-expansion-card"');
-      expect(html).toContain('data-testid="teacher-submit-expansion-btn"');
+      expect(html).toBe("");
+      expect(html).not.toContain('data-testid="teacher-quota-expansion-card"');
       expect(html).not.toContain('data-testid="admin-quota-requests-card"');
     });
   });

@@ -449,15 +449,15 @@ describe("前端可观测性与错误捕获底座 (Wave 50A)", () => {
       });
     });
 
-    it("AppShell 7 个全局浮层均包裹局部 ErrorBoundary（section 变体、明确 scope、resetKeys 与关闭回调）", () => {
+    it("AppShell 全局浮层均包裹局部 ErrorBoundary（section 变体、明确 scope、resetKeys 与关闭回调）", () => {
       const shellSrc = readFileSync(resolve(CLIENT_DIR, "features/shell/AppShell.tsx"), "utf8");
       const requiredScopes = [
         "global-assistant",
         "command-palette",
         "notification-inbox",
-        "notification-preferences",
+        "unified-preferences",
         "ai-settings",
-        "account-security",
+        "family-ai-pack",
         "subject-tool-workbench",
       ];
 

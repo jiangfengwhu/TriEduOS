@@ -10,7 +10,6 @@ import {
   Printer,
   Receipt,
   RefreshCw,
-  Send,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -29,10 +28,8 @@ import {
   fetchAdminOrderVoucher,
   fetchAdminQuotaExpansionRequests,
   fetchAdminSchoolPlan,
-  fetchMyQuotaExpansionRequests,
   reviewAdminQuotaExpansionRequest,
   submitAdminCorporateProof,
-  submitQuotaExpansionRequest,
   upsertAdminInvoiceProfile,
   upsertAdminSchoolPlan,
   type AIQuotaPolicy,
@@ -84,6 +81,8 @@ import {
 } from "@/components/ui/table";
 import { formatShortDate } from "./shared";
 
+export type SchoolGovernancePanelSection = "all" | "plans" | "expansions";
+
 export interface SchoolPlanAndQuotaPanelProps {
   userRole: UserRole;
   myQuota: MyAIQuotaResponse | null;
@@ -91,6 +90,8 @@ export interface SchoolPlanAndQuotaPanelProps {
   quotas: AIQuotaPolicy[];
   guardWrite: (actionLabel: string) => boolean;
   onRefreshParent: () => Promise<void>;
+  /** 按子视图按需渲染：plans（套餐与发票）、expansions（扩容审批）或 all（全量兼容） */
+  section?: SchoolGovernancePanelSection;
   /** 仅用于测试或离线首屏预注入初始套餐概览 */
   initialPlanOverview?: SchoolPlanOverviewResponse | null;
   /** 仅用于测试或离线首屏预注入初始订单 */
@@ -304,15 +305,17 @@ function formatEstimatedUsd(micros?: number): string {
 
 export function SchoolPlanAndQuotaPanel({
   userRole,
-  myQuota,
   usageReport,
   quotas,
   guardWrite,
   onRefreshParent,
+  section = "all",
   initialPlanOverview = null,
   initialOrders = [],
 }: SchoolPlanAndQuotaPanelProps) {
   const isAdmin = userRole === "admin";
+  const showPlansSection = section === "all" || section === "plans";
+  const showExpansionsSection = section === "all" || section === "expansions";
 
   // Admin plan & billing state
   const [planOverview, setPlanOverview] = useState<SchoolPlanOverviewResponse | null>(
@@ -364,56 +367,46 @@ export function SchoolPlanAndQuotaPanel({
   const [loadingRequests, setLoadingRequests] = useState(false);
   const [reviewingId, setReviewingId] = useState<string | null>(null);
 
-  // Teacher (non-admin) state
-  const [myRequests, setMyRequests] = useState<QuotaExpansionRequestItem[]>([]);
-  const [teacherReason, setTeacherReason] = useState("");
-  const [teacherExtraTokens, setTeacherExtraTokens] = useState("100000");
-  const [submittingRequest, setSubmittingRequest] = useState(false);
-
   const loadData = useCallback(async () => {
+    if (!isAdmin) return;
     setLoadingRequests(true);
     try {
-      if (isAdmin) {
-        const [planRes, reqRes, catalogRes, ordersRes, invoiceRes] = await Promise.allSettled([
-          fetchAdminSchoolPlan(),
-          fetchAdminQuotaExpansionRequests("all"),
-          fetchAdminBillingCatalog(),
-          fetchAdminBillingOrders(),
-          fetchAdminInvoiceProfile(),
-        ]);
-        if (planRes.status === "fulfilled") {
-          setPlanOverview(planRes.value);
-          setInPlanDailyLimit(String(planRes.value.plan.defaultDailyTokenLimit));
-        }
-        if (reqRes.status === "fulfilled") {
-          setRequests(reqRes.value.requests ?? []);
-        }
-        if (catalogRes.status === "fulfilled" && catalogRes.value.tiers?.length) {
-          setPricingTiers(catalogRes.value.tiers);
-        }
-        if (ordersRes.status === "fulfilled") {
-          setOrders(ordersRes.value.orders ?? []);
-        }
-        if (invoiceRes.status === "fulfilled" && invoiceRes.value.invoiceProfile) {
-          const prof = invoiceRes.value.invoiceProfile;
-          setInvoiceTitle(prof.title || "");
-          setInvoiceTaxId(prof.taxId || "");
-          setInvoiceType(prof.invoiceType || "vat_normal");
-          setInvoiceBankName(prof.bankName || "");
-          setInvoiceBankAccount(prof.bankAccount || "");
-          setInvoiceAddressPhone(prof.addressPhone || "");
-          setInvoiceEmail(prof.recipientEmail || "");
-        }
-      } else {
-        const res = await fetchMyQuotaExpansionRequests();
-        setMyRequests(res.requests ?? []);
+      const [planRes, reqRes, catalogRes, ordersRes, invoiceRes] = await Promise.allSettled([
+        showPlansSection ? fetchAdminSchoolPlan() : Promise.resolve(null),
+        fetchAdminQuotaExpansionRequests("all"),
+        showPlansSection ? fetchAdminBillingCatalog() : Promise.resolve(null),
+        showPlansSection ? fetchAdminBillingOrders() : Promise.resolve(null),
+        showPlansSection ? fetchAdminInvoiceProfile() : Promise.resolve(null),
+      ]);
+      if (planRes.status === "fulfilled" && planRes.value) {
+        setPlanOverview(planRes.value);
+        setInPlanDailyLimit(String(planRes.value.plan.defaultDailyTokenLimit));
+      }
+      if (reqRes.status === "fulfilled") {
+        setRequests(reqRes.value.requests ?? []);
+      }
+      if (catalogRes.status === "fulfilled" && catalogRes.value?.tiers?.length) {
+        setPricingTiers(catalogRes.value.tiers);
+      }
+      if (ordersRes.status === "fulfilled" && ordersRes.value) {
+        setOrders(ordersRes.value.orders ?? []);
+      }
+      if (invoiceRes.status === "fulfilled" && invoiceRes.value?.invoiceProfile) {
+        const prof = invoiceRes.value.invoiceProfile;
+        setInvoiceTitle(prof.title || "");
+        setInvoiceTaxId(prof.taxId || "");
+        setInvoiceType(prof.invoiceType || "vat_normal");
+        setInvoiceBankName(prof.bankName || "");
+        setInvoiceBankAccount(prof.bankAccount || "");
+        setInvoiceAddressPhone(prof.addressPhone || "");
+        setInvoiceEmail(prof.recipientEmail || "");
       }
     } catch {
       // 容忍初始化加载失败，保留界面可用
     } finally {
       setLoadingRequests(false);
     }
-  }, [isAdmin]);
+  }, [isAdmin, showPlansSection]);
 
   useEffect(() => {
     void loadData();
@@ -639,155 +632,9 @@ export function SchoolPlanAndQuotaPanel({
     }
   };
 
-  const handleTeacherSubmitRequest = async () => {
-    if (!guardWrite("提交学校 AI 扩容申请")) return;
-    const extra = Number.parseInt(teacherExtraTokens, 10);
-    setSubmittingRequest(true);
-    try {
-      const res = await submitQuotaExpansionRequest({
-        requestedExtraTokens: Number.isInteger(extra) && extra >= 1000 ? extra : 100000,
-        reason: teacherReason.trim() || undefined,
-      });
-      if (res.deduplicated) {
-        toast.info("您今日已提交过扩容申请，管理员正在处理中。");
-      } else {
-        toast.success("扩容申请已提交并通知学校管理员");
-      }
-      setTeacherReason("");
-      await loadData();
-      await onRefreshParent();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "提交扩容申请失败");
-    } finally {
-      setSubmittingRequest(false);
-    }
-  };
-
-  // ==================== 非管理员教师视图：我的套餐额度与一键扩容申请 ====================
+  // 校级套餐与审批仅面向学校管理员；全角色个人扩容申请统一由 PersonalAISettingsDialog 提交
   if (!isAdmin) {
-    const used = myQuota?.todayPlatformTokens ?? 0;
-    const limit = myQuota?.dailyTokenLimit ?? 0;
-    const pct =
-      myQuota && !myQuota.unlimited && limit > 0
-        ? Math.min(100, Math.round((used / limit) * 100))
-        : 0;
-    const hasPendingToday = Boolean(myQuota?.pendingExpansionRequest);
-
-    return (
-      <Paper
-        stock="paper"
-        seed="teacher-quota-expansion-paper"
-        className="space-y-4 p-5"
-        data-testid="teacher-quota-expansion-card"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="flex items-center gap-1.5 font-hand text-xl font-bold text-ink">
-              <Sparkles className="size-5 text-ink-you" />
-              <span>学校套餐与教师 AI 扩容申请</span>
-            </h3>
-            <p className="text-xs text-ink-muted">
-              备课或作业批改高峰期额度紧张时，可一键向学校管理员申请临时提升当日 AI 额度
-            </p>
-          </div>
-          <Badge variant="outline">
-            {myQuota?.schoolPlan?.planName || "校园试用版"}
-          </Badge>
-        </div>
-
-        {myQuota && !myQuota.unlimited && limit > 0 ? (
-          <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3 text-xs">
-            <div className="flex items-center justify-between tabular-nums">
-              <span className="text-ink-muted">今日已用 {used.toLocaleString()} Tokens</span>
-              <span className="font-mono text-ink">
-                上限 {limit.toLocaleString()} Tokens ({pct}%)
-              </span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-paper-shade">
-              <div
-                className={
-                  pct >= 95
-                    ? "h-full rounded-full bg-red"
-                    : pct >= 75
-                      ? "h-full rounded-full bg-marker"
-                      : "h-full rounded-full bg-green"
-                }
-                style={{ width: `${pct}%` }}
-              />
-            </div>
-          </div>
-        ) : null}
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="teacher-extra-tokens">期望新增每日额度（Tokens）</Label>
-            <Input
-              id="teacher-extra-tokens"
-              type="number"
-              min={1000}
-              step={50000}
-              value={teacherExtraTokens}
-              onChange={(e) => setTeacherExtraTokens(e.target.value)}
-            />
-          </div>
-          <div className="space-y-1.5 sm:col-span-2">
-            <Label htmlFor="teacher-expansion-reason">申请说明（选填）</Label>
-            <Input
-              id="teacher-expansion-reason"
-              value={teacherReason}
-              onChange={(e) => setTeacherReason(e.target.value)}
-              placeholder="例如：期中试卷解析与批量作文评语生成需要临时扩容"
-              maxLength={200}
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            disabled={submittingRequest || hasPendingToday}
-            data-testid="teacher-submit-expansion-btn"
-            onClick={() => void handleTeacherSubmitRequest()}
-          >
-            <Send className="size-3.5" />
-            <span>
-              {hasPendingToday
-                ? "今日已提交扩容申请 · 待审批"
-                : submittingRequest
-                  ? "正在提交..."
-                  : "一键向管理员申请扩容"}
-            </span>
-          </Button>
-        </div>
-
-        {myRequests.length > 0 ? (
-          <div className="space-y-2 pt-2">
-            <Separator />
-            <h4 className="font-hand text-sm font-bold text-ink">我的近期扩容申请记录</h4>
-            <div className="space-y-2">
-              {myRequests.slice(0, 5).map((req) => (
-                <div
-                  key={req.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-xs"
-                >
-                  <div className="space-y-0.5">
-                    <p className="font-medium text-ink">
-                      申请增加 +{req.requestedExtraTokens.toLocaleString()} Tokens · {req.reason}
-                    </p>
-                    <p className="text-ink-muted">
-                      提交于 {formatShortDate(req.createdAt)}
-                      {req.reviewerNote ? ` · 审批备注：${req.reviewerNote}` : ""}
-                    </p>
-                  </div>
-                  {requestStatusBadge(req.status)}
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-      </Paper>
-    );
+    return null;
   }
 
   // ==================== 学校管理员视图：套餐与计费账单中心 + 扩容审批队列 ====================
@@ -806,7 +653,9 @@ export function SchoolPlanAndQuotaPanel({
 
   return (
     <div className="space-y-5">
-      {/* 1. 学校套餐与容量概览卡片 */}
+      {showPlansSection ? (
+        <>
+          {/* 1. 学校套餐与容量概览卡片 */}
       <Paper
         stock="paper"
         seed="admin-school-plan-paper"
@@ -1301,8 +1150,11 @@ export function SchoolPlanAndQuotaPanel({
           </div>
         </div>
       </Paper>
+        </>
+      ) : null}
 
       {/* 4. 成员扩容申请审批卡片 */}
+      {showExpansionsSection ? (
       <Paper
         stock="ledger"
         rules="ledger"
@@ -1428,8 +1280,11 @@ export function SchoolPlanAndQuotaPanel({
           </div>
         ) : null}
       </Paper>
+      ) : null}
 
       {/* 双轨结账对话框（在线结账 / 对公采购报价单） */}
+      {showPlansSection ? (
+        <>
       <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>
         <DialogContent className="max-w-lg" data-testid="school-checkout-dialog">
           <DialogHeader>
@@ -1655,6 +1510,8 @@ export function SchoolPlanAndQuotaPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+        </>
+      ) : null}
     </div>
   );
 }
