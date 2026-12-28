@@ -26,7 +26,7 @@ export interface ScrollCueContainerProps extends React.ComponentProps<"div"> {
   onScrollStateChange?: (state: ScrollCueState) => void;
 }
 
-const EDGE_EPSILON = 2;
+const EDGE_EPSILON = 8;
 
 const EMPTY_STATE: ScrollCueState = {
   left: false,
@@ -259,10 +259,26 @@ function ScrollCueContainer({
       data-can-scroll-right={cueState.right ? "true" : "false"}
       data-can-scroll-top={cueState.top ? "true" : "false"}
       data-can-scroll-bottom={cueState.bottom ? "true" : "false"}
-      className={cn("relative min-w-0", className)}
+      className={cn(
+        "relative min-w-0",
+        isHorizontalTrack && showScrollButtons && "flex items-center gap-1",
+        className,
+      )}
       style={fadeVars}
       {...props}
     >
+      {showPrevButton ? (
+        <button
+          type="button"
+          data-slot="scroll-cue-prev"
+          aria-label="向左滚动查看更多"
+          onClick={() => handleHorizontalStep("left")}
+          className="z-10 inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
+        >
+          <ChevronLeft className="size-3.5" />
+        </button>
+      ) : null}
+
       <div
         ref={mergedViewportRef}
         data-slot="scroll-cue-viewport"
@@ -274,6 +290,7 @@ function ScrollCueContainer({
         data-has-y-mask={hasYMask ? "true" : "false"}
         className={cn(
           "ll-scroll-cue-viewport min-w-0",
+          isHorizontalTrack && showScrollButtons && "flex-1 self-stretch",
           overflowClass,
           viewportClassName,
         )}
@@ -281,25 +298,13 @@ function ScrollCueContainer({
         {children}
       </div>
 
-      {showPrevButton ? (
-        <button
-          type="button"
-          data-slot="scroll-cue-prev"
-          aria-label="向左滚动查看更多"
-          onClick={() => handleHorizontalStep("left")}
-          className="absolute top-1/2 left-1.5 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
-        >
-          <ChevronLeft className="size-3.5" />
-        </button>
-      ) : null}
-
       {showNextButton ? (
         <button
           type="button"
           data-slot="scroll-cue-next"
           aria-label="向右滚动查看更多"
           onClick={() => handleHorizontalStep("right")}
-          className="absolute top-1/2 right-1.5 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
+          className="z-10 inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-paper/95 text-ink shadow-xs transition hover:bg-paper active:scale-95"
         >
           <ChevronRight className="size-3.5" />
         </button>

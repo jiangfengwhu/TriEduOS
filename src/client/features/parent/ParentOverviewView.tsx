@@ -1,19 +1,25 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
   Award,
   Bell,
   BookOpenCheck,
+  CalendarClock,
+  CalendarDays,
   CalendarHeart,
   CheckCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Flower2,
   HandHeart,
   Heart,
   MessageCircleHeart,
   Pin,
   RefreshCw,
+  RotateCcw,
   Sparkles,
 } from "lucide-react";
 import type {
@@ -21,6 +27,7 @@ import type {
   ClassroomHighlightItem,
   EncouragementReactionType,
   LinkedChildSummary,
+  ParentChildAssignmentItem,
   ParentChildHubResponse,
   ParentTimelineEvent,
   WorkspaceDashboardResponse,
@@ -30,9 +37,18 @@ import {
   buildStorageDownloadUrl,
   sendParentEncouragement,
 } from "@/api";
+import { useI18n } from "@/core";
+import { useGlobalAssistantActions } from "@/features/agent/GlobalAssistantContext";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
-import { normalizePercentage0To100, scopeParentHubForChild } from "@/lib/parent-hub";
+import {
+  buildHomeworkTutoringContext,
+  buildTodayCompanionSummary,
+  groupAndFilterAssignments,
+  isAssignmentOverdue,
+  normalizePercentage0To100,
+  scopeParentHubForChild,
+} from "@/lib/parent-hub";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -102,6 +118,8 @@ export function ParentOverviewView({
   notificationFocus,
   onClearNotificationFocus,
 }: ParentOverviewViewProps) {
+  const { locale } = useI18n();
+  const { setViewContext, openWithPrompt } = useGlobalAssistantActions();
   const { guardWrite } = useParentSandboxWriteGuard();
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [optimisticReactions, setOptimisticReactions] = useState<
@@ -114,6 +132,8 @@ export function ParentOverviewView({
   const [batchAckingNotices, setBatchAckingNotices] = useState(false);
   const [highlightedAssignmentId, setHighlightedAssignmentId] = useState<string | null>(null);
   const [highlightedHighlightId, setHighlightedHighlightId] = useState<string | null>(null);
+  const [selectedSubject, setSelectedSubject] = useState<string>("all");
+  const [showCompletedAssignments, setShowCompletedAssignments] = useState(false);
   const assignmentRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const highlightRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -127,11 +147,62 @@ export function ParentOverviewView({
     setBatchAckingNotices(false);
     setHighlightedAssignmentId(null);
     setHighlightedHighlightId(null);
-  }, [activeChild.studentId]);
+    setSelectedSubject("all");
+    setShowCompletedAssignments(false);
+    setViewContext(null);
+    return () => {
+      setViewContext(null);
+    };
+  }, [activeChild.studentId, setViewContext]);
 
   const scopedHub = useMemo(
     () => scopeParentHubForChild(hub, activeChild.studentId),
     [activeChild.studentId, hub],
+  );
+
+  const todaySummary = useMemo(
+    () => (scopedHub ? buildTodayCompanionSummary(scopedHub) : null),
+    [scopedHub],
+  );
+
+  const groupedAssignments = useMemo(
+    () => groupAndFilterAssignments(scopedHub?.assignments ?? [], selectedSubject),
+    [scopedHub?.assignments, selectedSubject],
+  );
+
+  const handleOpenHomeworkTutoring = useCallback(
+    (asg: ParentChildAssignmentItem) => {
+      const { prompt, entity } = buildHomeworkTutoringContext(
+        asg,
+        activeChild.displayName,
+        locale,
+      );
+      setViewContext({
+        studentId: activeChild.studentId,
+        studentName: activeChild.displayName,
+        classNameLabel: activeChild.className || undefined,
+        entities: [
+          {
+            type: "student",
+            id: activeChild.studentId,
+            label: activeChild.displayName,
+            sublabel: activeChild.className || relationshipLabel(activeChild.relationship),
+          },
+          entity,
+        ],
+        contextSummary: `当前伴学子女：${activeChild.displayName} · 聚焦作业：《${entity.label}》（${entity.sublabel ?? ""}）`,
+      });
+      openWithPrompt(prompt, { autoSend: false });
+    },
+    [
+      activeChild.className,
+      activeChild.displayName,
+      activeChild.relationship,
+      activeChild.studentId,
+      locale,
+      openWithPrompt,
+      setViewContext,
+    ],
   );
 
   const matchedChildSummary =
@@ -403,7 +474,7 @@ export function ParentOverviewView({
   };
 
   return (
-    <div className="flex flex-col gap-6" data-parent-view="overview">
+    <div className="@container flex flex-col gap-6" data-parent-view="overview">
       {hubError ? (
         <Alert
           variant="destructive"
@@ -441,7 +512,12 @@ export function ParentOverviewView({
             </p>
             <h2 className="font-hand text-2xl font-bold text-ink sm:text-3xl">
               {workspace?.currentUser.displayName ?? "家长"}，看看{" "}
-              <Highlight tone="yellow" cover="under" seed="parent-child-name-hi">
+              <Highlight
+                tone="yellow"
+                cover="under"
+                seed="parent-child-name-hi"
+                className="whitespace-nowrap"
+              >
                 {activeChild.displayName}
               </Highlight>{" "}
               这周的闪光足迹
@@ -475,8 +551,11 @@ export function ParentOverviewView({
 
         <Separator className="my-5" />
 
-        {/* 今日伴学快照 3 张 IndexCard */}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        {/* 今日伴学快照 3 张 IndexCard（容器查询自适应，避免展开右侧 AI 抽屉时挤压压字） */}
+        <div
+          className="grid grid-cols-1 gap-4 @[560px]:grid-cols-2 @[820px]:grid-cols-3"
+          data-testid="parent-overview-kpi-grid"
+        >
           <IndexCard seed="parent-kpi-assignments" hole>
             <IndexCardHeader>
               <IndexCardTitle className="flex items-center justify-between text-sm text-ink-muted">
@@ -536,13 +615,15 @@ export function ParentOverviewView({
               </div>
               <Progress value={attendanceRate ?? 0} aria-label="出勤率" />
             </IndexCardContent>
-            <IndexCardFooter className="flex items-center justify-between text-xs text-ink-muted">
-              <span className="ll-num tabular-nums">请假 {scopedHub?.attendanceSummary?.excused ?? 0} 次</span>
+            <IndexCardFooter className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+              <span className="ll-num whitespace-nowrap tabular-nums">
+                请假 {scopedHub?.attendanceSummary?.excused ?? 0} 次
+              </span>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-6 px-2 text-xs"
+                className="h-6 px-2 text-xs whitespace-nowrap"
                 onClick={() => onNavigateTab("timetable")}
               >
                 去课表/请假
@@ -566,7 +647,7 @@ export function ParentOverviewView({
               </IndexCardTitle>
             </IndexCardHeader>
             <IndexCardContent className="space-y-2.5">
-              <div className="flex items-baseline gap-2">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                 <span className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
                   {mistakesSummary.mastered}/{mistakesSummary.total}
                 </span>
@@ -586,6 +667,463 @@ export function ParentOverviewView({
           </IndexCard>
         </div>
       </Paper>
+
+      {/* 今日伴学一屏看：今日课表与放学时间、今日考勤、以及按紧急度分组的作业伴学清单 */}
+      {todaySummary ? (
+        <Paper
+          stock="paper"
+          rules="ruled"
+          seed={`parent-today-companion-${activeChild.studentId}`}
+          data-testid="parent-today-companion-section"
+          className="space-y-5 p-5 sm:p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <h3 className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
+                <CalendarClock className="size-5 text-green" />
+                <span>今日伴学一屏看</span>
+              </h3>
+              <p className="ll-num text-xs tabular-nums text-ink-muted">
+                {todaySummary.todayDateKey} · 掌握今日行程、出勤与晚间作业优先顺序
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {todaySummary.schoolEndTime ? (
+                <Badge
+                  variant="secondary"
+                  data-testid="parent-today-school-end-time"
+                  className="ll-num gap-1 whitespace-nowrap tabular-nums"
+                >
+                  <Clock className="size-3.5 text-green" />
+                  <span>预计放学 {todaySummary.schoolEndTime}</span>
+                </Badge>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2.5 text-xs print:hidden"
+                data-testid="parent-today-full-timetable-btn"
+                onClick={() => onNavigateTab("timetable")}
+              >
+                <CalendarDays className="size-3.5" />
+                <span>查看完整周课表</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-5 @[760px]:grid-cols-12">
+            {/* 左栏：今日考勤与作业紧急度摘要 + 今日课表预览 */}
+            <div className="space-y-4 @[760px]:col-span-5">
+              <IndexCard
+                seed={`parent-today-schedule-${activeChild.studentId}`}
+                hole
+                className="space-y-3"
+                data-testid="parent-today-schedule-card"
+              >
+                <IndexCardHeader>
+                  <IndexCardTitle className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-ink">
+                    <span>今日考勤与行程</span>
+                    {todaySummary.todayAttendance ? (
+                      <Badge
+                        variant={
+                          todaySummary.todayAttendance.status === "absent" ||
+                          todaySummary.todayAttendance.status === "late"
+                            ? "outline"
+                            : "secondary"
+                        }
+                        data-testid="parent-today-attendance-badge"
+                        className={
+                          todaySummary.todayAttendance.status === "absent" ||
+                          todaySummary.todayAttendance.status === "late"
+                            ? "border-marker text-xs text-marker"
+                            : "text-xs text-green"
+                        }
+                      >
+                        {todaySummary.todayAttendance.status === "absent"
+                          ? "今日缺勤提醒"
+                          : todaySummary.todayAttendance.status === "late"
+                            ? "今日迟到提醒"
+                            : todaySummary.todayAttendance.status === "excused"
+                              ? "今日已请假"
+                              : "今日出勤平稳"}
+                      </Badge>
+                    ) : (
+                      <Badge
+                        variant="outline"
+                        data-testid="parent-today-attendance-badge"
+                        className="text-xs text-ink-muted"
+                      >
+                        今日出勤平稳
+                      </Badge>
+                    )}
+                  </IndexCardTitle>
+                </IndexCardHeader>
+                <IndexCardContent className="space-y-3">
+                  {todaySummary.todayAttendanceAnomalies.length > 0 ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-marker/40 bg-paper-shade/50 px-3 py-2 text-xs text-ink-soft">
+                      <span>
+                        今日记录有{" "}
+                        <strong className="text-ink">
+                          {todaySummary.todayAttendanceAnomalies.length}
+                        </strong>{" "}
+                        条考勤异常，可查看详情或补办请假说明
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => onNavigateTab("timetable")}
+                      >
+                        去课表/请假
+                      </Button>
+                    </div>
+                  ) : null}
+
+                  {/* 作业紧急度紧凑计数徽章 */}
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    data-testid="parent-today-homework-counts"
+                  >
+                    <Badge
+                      variant={todaySummary.overdueCount > 0 ? "secondary" : "outline"}
+                      className="ll-num text-xs tabular-nums"
+                    >
+                      已逾期 {todaySummary.overdueCount}
+                    </Badge>
+                    <Badge variant="outline" className="ll-num text-xs tabular-nums">
+                      今日截止 {todaySummary.dueTodayCount}
+                    </Badge>
+                    <Badge
+                      variant={todaySummary.returnedCount > 0 ? "secondary" : "outline"}
+                      className="ll-num text-xs tabular-nums"
+                    >
+                      待订正 {todaySummary.returnedCount}
+                    </Badge>
+                    <Badge variant="outline" className="ll-num text-xs tabular-nums">
+                      待提交 {todaySummary.pendingCount}
+                    </Badge>
+                  </div>
+
+                  <Separator />
+
+                  {/* 今日课表列表 */}
+                  {todaySummary.todaySlots.length === 0 ? (
+                    <div
+                      className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/30 p-3 text-xs text-ink-muted"
+                      data-testid="parent-today-timetable-empty"
+                    >
+                      <p>今日暂无安排课程，可陪伴孩子轻松阅读或安排户外放松。</p>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => onNavigateTab("timetable")}
+                      >
+                        查看完整周课表
+                      </Button>
+                    </div>
+                  ) : (
+                    <ul className="space-y-2" data-testid="parent-today-timetable-list">
+                      {todaySummary.todaySlots.map((slot) => (
+                        <li
+                          key={slot.id}
+                          data-testid={`parent-today-slot-${slot.id}`}
+                          data-cancelled={slot.isCancelled ? "true" : "false"}
+                          className={`flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper px-3 py-2 text-xs ${
+                            slot.isCancelled ? "opacity-60" : ""
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`font-hand text-sm font-bold ${
+                                  slot.isCancelled ? "text-ink-muted line-through" : "text-ink"
+                                }`}
+                              >
+                                {slot.subject}
+                              </span>
+                              {slot.isCancelled ? (
+                                <Badge variant="outline" className="px-1.5 py-0 text-xs">
+                                  停课
+                                </Badge>
+                              ) : slot.overrideType ? (
+                                <Badge
+                                  variant="secondary"
+                                  className="px-1.5 py-0 text-xs text-marker"
+                                >
+                                  {slot.overrideType === "substitute" ? "代课" : "调课"}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            <p className="truncate text-ink-muted">
+                              {slot.periodLabel}
+                              {slot.room ? ` · ${slot.room}` : ""}
+                            </p>
+                          </div>
+                          <span className="ll-num shrink-0 whitespace-nowrap tabular-nums text-ink-soft">
+                            {slot.startTime}-{slot.endTime}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </IndexCardContent>
+              </IndexCard>
+            </div>
+
+            {/* 右栏：作业伴学清单（学科筛选 + 待办逾期 / 退回待订正 / 已完成 + AI 伴学辅导） */}
+            <div className="space-y-4 @[760px]:col-span-7" data-testid="parent-homework-companion-list">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="flex items-center gap-1.5 font-hand text-lg font-bold text-ink">
+                  <BookOpenCheck className="size-4 text-ink-you" />
+                  <span>作业伴学清单</span>
+                </h4>
+
+                {/* 学科筛选胶囊 */}
+                {groupedAssignments.subjects.length > 0 ? (
+                  <div
+                    className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5"
+                    role="group"
+                    aria-label="按学科筛选作业"
+                    data-testid="parent-homework-subject-filters"
+                  >
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={selectedSubject === "all" ? "default" : "outline"}
+                      data-testid="parent-homework-filter-all"
+                      aria-pressed={selectedSubject === "all"}
+                      className="shrink-0 whitespace-nowrap"
+                      onClick={() => setSelectedSubject("all")}
+                    >
+                      全部学科
+                    </Button>
+                    {groupedAssignments.subjects.map((sub) => (
+                      <Button
+                        key={sub.key}
+                        type="button"
+                        size="xs"
+                        variant={selectedSubject === sub.key ? "default" : "outline"}
+                        data-testid={`parent-homework-filter-${sub.key}`}
+                        aria-pressed={selectedSubject === sub.key}
+                        className="shrink-0 whitespace-nowrap"
+                        onClick={() => setSelectedSubject(sub.key)}
+                      >
+                        <span>{sub.labelZh}</span>
+                        <span className="ll-num tabular-nums opacity-75">({sub.count})</span>
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              {groupedAssignments.pendingAndOverdue.length === 0 &&
+              groupedAssignments.returned.length === 0 &&
+              groupedAssignments.completed.length === 0 ? (
+                <Paper stock="slip" seed="parent-homework-empty" className="p-4 text-center">
+                  <p className="font-hand text-base font-bold text-ink">
+                    当前学科暂无待办作业，节奏保持得很稳！
+                  </p>
+                  <p className="mt-1 text-xs text-ink-muted">
+                    新布置的课后作业与老师退回订正提醒会自动按优先级整理在这里。
+                  </p>
+                </Paper>
+              ) : (
+                <div className="space-y-4">
+                  {/* 1. 待办与逾期 */}
+                  {groupedAssignments.pendingAndOverdue.length > 0 ? (
+                    <div className="space-y-2" data-testid="parent-homework-group-pending">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-ink-soft">
+                          待办与逾期（{groupedAssignments.pendingAndOverdue.length}）
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {groupedAssignments.pendingAndOverdue.map((asg) => {
+                          const overdue = isAssignmentOverdue(asg);
+                          return (
+                            <Paper
+                              key={asg.id}
+                              stock="slip"
+                              seed={`p-asg-pending-${asg.id}`}
+                              data-testid={`parent-homework-card-${asg.id}`}
+                              className="flex flex-wrap items-start justify-between gap-3 p-3.5"
+                            >
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge variant="outline" className="text-xs">
+                                    {asg.courseNameZh || asg.className}
+                                  </Badge>
+                                  {overdue ? (
+                                    <Badge
+                                      variant="outline"
+                                      className="border-marker text-xs text-marker"
+                                    >
+                                      已逾期 · 建议优先完成
+                                    </Badge>
+                                  ) : (
+                                    <Badge variant="secondary" className="text-xs">
+                                      待提交
+                                    </Badge>
+                                  )}
+                                </div>
+                                <p className="font-hand text-sm font-bold text-ink">
+                                  {asg.titleZh || asg.titleEn}
+                                </p>
+                                <p className="ll-num text-xs tabular-nums text-ink-muted">
+                                  截止：{formatParentDate(asg.dueAt)}
+                                </p>
+                              </div>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                data-testid={`parent-homework-ai-tutor-${asg.id}`}
+                                className="shrink-0 whitespace-nowrap print:hidden"
+                                onClick={() => handleOpenHomeworkTutoring(asg)}
+                              >
+                                <Sparkles className="size-3.5 text-marker" />
+                                <span>AI 伴学辅导</span>
+                              </Button>
+                            </Paper>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* 2. 退回待订正 */}
+                  {groupedAssignments.returned.length > 0 ? (
+                    <div className="space-y-2" data-testid="parent-homework-group-returned">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1 text-xs font-bold text-ink-soft">
+                          <RotateCcw className="size-3.5 text-marker" />
+                          <span>退回待订正（{groupedAssignments.returned.length}）</span>
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {groupedAssignments.returned.map((asg) => (
+                          <Paper
+                            key={asg.id}
+                            stock="slip"
+                            seed={`p-asg-returned-${asg.id}`}
+                            data-testid={`parent-homework-card-${asg.id}`}
+                            className="flex flex-wrap items-start justify-between gap-3 p-3.5"
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant="outline" className="text-xs">
+                                  {asg.courseNameZh || asg.className}
+                                </Badge>
+                                <Badge
+                                  variant="outline"
+                                  className="border-marker text-xs text-marker"
+                                >
+                                  待订正
+                                </Badge>
+                              </div>
+                              <p className="font-hand text-sm font-bold text-ink">
+                                {asg.titleZh || asg.titleEn}
+                              </p>
+                              {asg.feedback?.trim() ? (
+                                <p className="line-clamp-2 text-xs text-ink-soft">
+                                  老师评语：{asg.feedback}
+                                </p>
+                              ) : null}
+                              <p className="ll-num text-xs tabular-nums text-ink-muted">
+                                截止：{formatParentDate(asg.dueAt)}
+                              </p>
+                            </div>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              data-testid={`parent-homework-ai-tutor-${asg.id}`}
+                              className="shrink-0 whitespace-nowrap print:hidden"
+                              onClick={() => handleOpenHomeworkTutoring(asg)}
+                            >
+                              <Sparkles className="size-3.5 text-marker" />
+                              <span>AI 伴学辅导</span>
+                            </Button>
+                          </Paper>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* 3. 已完成（默认折叠以保护移动端首屏节奏） */}
+                  {groupedAssignments.completed.length > 0 ? (
+                    <div className="space-y-2" data-testid="parent-homework-group-completed">
+                      <button
+                        type="button"
+                        aria-expanded={showCompletedAssignments}
+                        data-testid="parent-homework-toggle-completed"
+                        onClick={() => setShowCompletedAssignments((prev) => !prev)}
+                        className="flex w-full items-center justify-between rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2 text-xs font-medium text-ink-soft transition-colors hover:bg-paper-shade/70"
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <CheckCircle2 className="size-3.5 text-green" />
+                          <span>已完成作业（{groupedAssignments.completed.length}）</span>
+                        </span>
+                        {showCompletedAssignments ? (
+                          <ChevronUp className="size-3.5" />
+                        ) : (
+                          <ChevronDown className="size-3.5" />
+                        )}
+                      </button>
+
+                      {showCompletedAssignments ? (
+                        <div className="space-y-2">
+                          {groupedAssignments.completed.map((asg) => (
+                            <Paper
+                              key={asg.id}
+                              stock="slip"
+                              seed={`p-asg-done-${asg.id}`}
+                              data-testid={`parent-homework-card-${asg.id}`}
+                              className="flex flex-wrap items-start justify-between gap-3 p-3"
+                            >
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge variant="outline" className="text-xs">
+                                    {asg.courseNameZh || asg.className}
+                                  </Badge>
+                                  <Badge variant="secondary" className="text-xs text-green">
+                                    {asg.submissionStatus === "graded" ? "已批改" : "已提交"}
+                                  </Badge>
+                                  {asg.score !== null && !asg.gradePendingRelease ? (
+                                    <Badge variant="outline" className="ll-num text-xs tabular-nums">
+                                      {asg.score}/{asg.maxScore}
+                                    </Badge>
+                                  ) : null}
+                                </div>
+                                <p className="font-hand text-sm font-bold text-ink">
+                                  {asg.titleZh || asg.titleEn}
+                                </p>
+                              </div>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                data-testid={`parent-homework-ai-tutor-${asg.id}`}
+                                className="shrink-0 whitespace-nowrap print:hidden"
+                                onClick={() => handleOpenHomeworkTutoring(asg)}
+                              >
+                                <Sparkles className="size-3.5 text-marker" />
+                                <span>AI 伴学辅导</span>
+                              </Button>
+                            </Paper>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          </div>
+        </Paper>
+      ) : null}
 
       {/* 近期作业批改与老师语音/文字评语（低焦虑家长卡片） */}
       {gradedFeedbackAssignments.length > 0 ? (

@@ -391,12 +391,12 @@ export function NotificationInboxDrawer({
         stock="paper"
         seed={`notification-inbox-${role}`}
         data-testid="notification-inbox-drawer"
-        className="flex w-full flex-col gap-0 p-0 sm:max-w-md"
+        className="flex w-full max-w-full flex-col gap-0 overflow-x-hidden p-0 sm:max-w-md"
       >
-        <SheetHeader className="space-y-2 px-5 pt-5 pb-3 pr-12">
+        <SheetHeader className="space-y-2 px-4 pt-5 pb-3 pr-12 sm:px-5 sm:pr-12">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Bell className="size-4 text-ink" aria-hidden="true" />
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Bell className="size-4 shrink-0 text-ink" aria-hidden="true" />
               <SheetTitle className="font-hand text-lg font-bold text-ink">
                 通知收件箱
               </SheetTitle>
@@ -413,12 +413,20 @@ export function NotificationInboxDrawer({
         </SheetHeader>
 
         {/* Top Controls: All/Unread toggle + Mark all read + Settings */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-5 pb-3">
-          <div className="flex items-center gap-1.5" role="group" aria-label="通知已读状态筛选">
+        <div
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-4 pb-3 sm:px-5"
+          data-testid="notification-drawer-controls"
+        >
+          <div
+            className="flex min-w-0 flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label="通知已读状态筛选"
+          >
             <Button
               type="button"
               size="sm"
               variant={!unreadOnly ? "default" : "outline"}
+              className="px-2.5 text-xs"
               data-testid="notification-filter-all"
               aria-pressed={!unreadOnly}
               onClick={() => setUnreadOnly(false)}
@@ -429,6 +437,7 @@ export function NotificationInboxDrawer({
               type="button"
               size="sm"
               variant={unreadOnly ? "default" : "outline"}
+              className="px-2.5 text-xs"
               data-testid="notification-filter-unread"
               aria-pressed={unreadOnly}
               onClick={() => setUnreadOnly(true)}
@@ -437,11 +446,12 @@ export function NotificationInboxDrawer({
             </Button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
             <Button
               type="button"
               size="sm"
               variant="outline"
+              className="px-2.5 text-xs"
               disabled={markingAll || (unreadCount === 0 && !isSandbox)}
               data-testid="notification-mark-all-read"
               aria-label="将全部通知标记为已读"
@@ -456,7 +466,7 @@ export function NotificationInboxDrawer({
             </Button>
             <Button
               type="button"
-              size="sm"
+              size="icon-sm"
               variant="ghost"
               data-testid="notification-open-preferences-btn"
               aria-label="打开通知与免打扰设置"
@@ -466,9 +476,10 @@ export function NotificationInboxDrawer({
             </Button>
             <Button
               type="button"
-              size="sm"
+              size="icon-sm"
               variant="ghost"
               disabled={loading}
+              data-testid="notification-refresh-btn"
               aria-label="刷新通知列表"
               onClick={() => void loadNotifications({ append: false, offset: 0 })}
             >
