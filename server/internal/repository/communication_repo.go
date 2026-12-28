@@ -217,6 +217,82 @@ func DefaultNotificationPreferences(userID string) NotificationPreferences {
 	}
 }
 
+const (
+	notificationColumns = `id, school_id, user_id, role, category, severity, title, title_en, body, body_en,
+		target_view, target_entity_id, child_student_id, is_read, is_silent, read_at, created_at`
+
+	announcementBaseColumns = `a.id, a.class_id, gc.class_name, gc.class_name_en, a.author_user_id,
+		a.title_zh, a.title_en, a.body_zh, a.body_en, a.audience, a.priority,
+		u.display_name, u.display_name_en, a.published_at, a.is_pinned, COALESCE(a.allow_comments, TRUE),
+		a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at`
+
+	announcementWithAckBaseSelect = `
+		SELECT ` + announcementBaseColumns + `,
+		       ar.acknowledged_at
+		FROM announcements a
+		JOIN users u ON u.id = a.author_user_id
+		LEFT JOIN grades_classes gc ON gc.id = a.class_id
+		LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = $1
+	`
+)
+
+func scanNotificationItem(s rowScanner) (NotificationItem, error) {
+	var (
+		it          NotificationItem
+		isReadInt   int
+		isSilentInt int
+		readAt      *time.Time
+		createdAt   time.Time
+	)
+	if err := s.Scan(
+		&it.ID, &it.SchoolID, &it.UserID, &it.Role, &it.Category, &it.Severity,
+		&it.Title, &it.TitleEn, &it.Body, &it.BodyEn, &it.TargetView, &it.TargetEntityID, &it.ChildStudentID,
+		&isReadInt, &isSilentInt, &readAt, &createdAt,
+	); err != nil {
+		return NotificationItem{}, err
+	}
+	it.IsRead = isReadInt == 1
+	it.IsSilent = isSilentInt == 1
+	it.ReadAt = FormatISOPtr(readAt)
+	it.CreatedAt = FormatISO(createdAt)
+	return it, nil
+}
+
+func scanAnnouncementItem(s rowScanner, includeAck bool) (AnnouncementItem, error) {
+	var (
+		it             AnnouncementItem
+		authorID       string
+		pubAt          time.Time
+		isPinnedInt    int
+		updatedAt      *time.Time
+		lastRemindedAt *time.Time
+		ackAt          *time.Time
+	)
+	dests := make([]any, 0, 22)
+	dests = append(dests,
+		&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
+		&it.TitleZh, &it.TitleEn, &it.BodyZh, &it.BodyEn, &it.Audience, &it.Priority,
+		&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt, &it.AllowComments,
+		&it.AttachmentKey, &it.AttachmentName, &it.AttachmentMime, &updatedAt, &lastRemindedAt,
+	)
+	if includeAck {
+		dests = append(dests, &ackAt)
+	}
+	if err := s.Scan(dests...); err != nil {
+		return AnnouncementItem{}, err
+	}
+	it.AuthorUserID = &authorID
+	it.PublishedAt = FormatISO(pubAt)
+	it.IsPinned = isPinnedInt == 1
+	it.UpdatedAt = FormatISOPtr(updatedAt)
+	it.LastRemindedAt = FormatISOPtr(lastRemindedAt)
+	if includeAck {
+		it.AcknowledgedByMe = ackAt != nil
+		it.AcknowledgedAt = FormatISOPtr(ackAt)
+	}
+	return it, nil
+}
+
 func (r *CommunicationRepository) ListNotifications(
 	ctx context.Context,
 	userID string,
@@ -256,13 +332,12 @@ func (r *CommunicationRepository) ListNotifications(
 	}
 
 	query := fmt.Sprintf(`
-		SELECT id, school_id, user_id, role, category, severity, title, title_en, body, body_en,
-		       target_view, target_entity_id, child_student_id, is_read, is_silent, read_at, created_at
+		SELECT %s
 		FROM notifications
 		WHERE %s
 		ORDER BY created_at DESC, id DESC
 		LIMIT $%d OFFSET $%d
-	`, whereClause, argIdx, argIdx+1)
+	`, notificationColumns, whereClause, argIdx, argIdx+1)
 	args = append(args, limit, offset)
 
 	rows, err := r.pool.Query(ctx, query, args...)
@@ -273,25 +348,14 @@ func (r *CommunicationRepository) ListNotifications(
 
 	items := make([]NotificationItem, 0)
 	for rows.Next() {
-		var (
-			it          NotificationItem
-			isReadInt   int
-			isSilentInt int
-			readAt      *time.Time
-			createdAt   time.Time
-		)
-		if err := rows.Scan(
-			&it.ID, &it.SchoolID, &it.UserID, &it.Role, &it.Category, &it.Severity,
-			&it.Title, &it.TitleEn, &it.Body, &it.BodyEn, &it.TargetView, &it.TargetEntityID, &it.ChildStudentID,
-			&isReadInt, &isSilentInt, &readAt, &createdAt,
-		); err != nil {
+		it, err := scanNotificationItem(rows)
+		if err != nil {
 			return NotificationListResponse{}, apierror.Internal("Failed to scan notification")
 		}
-		it.IsRead = isReadInt == 1
-		it.IsSilent = isSilentInt == 1
-		it.ReadAt = FormatISOPtr(readAt)
-		it.CreatedAt = FormatISO(createdAt)
 		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return NotificationListResponse{}, apierror.Internal("Failed to list notifications")
 	}
 
 	return NotificationListResponse{
@@ -320,36 +384,20 @@ func (r *CommunicationRepository) MarkNotificationRead(ctx context.Context, user
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var (
-		it          NotificationItem
-		isReadInt   int
-		isSilentInt int
-		readAt      *time.Time
-		createdAt   time.Time
-	)
-	err := r.pool.QueryRow(
+	it, err := scanNotificationItem(r.pool.QueryRow(
 		ctx,
 		`UPDATE notifications
 		 SET is_read = 1, read_at = COALESCE(read_at, NOW())
 		 WHERE id = $1 AND user_id = $2
-		 RETURNING id, school_id, user_id, role, category, severity, title, title_en, body, body_en,
-		           target_view, target_entity_id, child_student_id, is_read, is_silent, read_at, created_at`,
+		 RETURNING `+notificationColumns,
 		notificationID, userID,
-	).Scan(
-		&it.ID, &it.SchoolID, &it.UserID, &it.Role, &it.Category, &it.Severity,
-		&it.Title, &it.TitleEn, &it.Body, &it.BodyEn, &it.TargetView, &it.TargetEntityID, &it.ChildStudentID,
-		&isReadInt, &isSilentInt, &readAt, &createdAt,
-	)
+	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apierror.NotFound("NOT_FOUND", "Notification not found")
 		}
 		return nil, apierror.Internal("Failed to mark notification read")
 	}
-	it.IsRead = isReadInt == 1
-	it.IsSilent = isSilentInt == 1
-	it.ReadAt = FormatISOPtr(readAt)
-	it.CreatedAt = FormatISO(createdAt)
 	return &it, nil
 }
 
@@ -547,17 +595,7 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 		query string
 		args  []any
 	)
-	baseSelect := `
-		SELECT a.id, a.class_id, gc.class_name, gc.class_name_en, a.author_user_id,
-		       a.title_zh, a.title_en, a.body_zh, a.body_en, a.audience, a.priority,
-		       u.display_name, u.display_name_en, a.published_at, a.is_pinned, COALESCE(a.allow_comments, TRUE),
-		       a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
-		       ar.acknowledged_at
-		FROM announcements a
-		JOIN users u ON u.id = a.author_user_id
-		LEFT JOIN grades_classes gc ON gc.id = a.class_id
-		LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = $1
-	`
+	baseSelect := announcementWithAckBaseSelect
 
 	if classID != "" {
 		query = baseSelect + `
@@ -623,32 +661,14 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 
 	items := make([]AnnouncementItem, 0)
 	for rows.Next() {
-		var (
-			it             AnnouncementItem
-			authorID       string
-			pubAt          time.Time
-			isPinnedInt    int
-			updatedAt      *time.Time
-			lastRemindedAt *time.Time
-			ackAt          *time.Time
-		)
-		if err := rows.Scan(
-			&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
-			&it.TitleZh, &it.TitleEn, &it.BodyZh, &it.BodyEn, &it.Audience, &it.Priority,
-			&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt, &it.AllowComments,
-			&it.AttachmentKey, &it.AttachmentName, &it.AttachmentMime, &updatedAt, &lastRemindedAt,
-			&ackAt,
-		); err != nil {
+		it, err := scanAnnouncementItem(rows, true)
+		if err != nil {
 			return nil, apierror.Internal("Failed to scan announcement")
 		}
-		it.AuthorUserID = &authorID
-		it.PublishedAt = FormatISO(pubAt)
-		it.IsPinned = isPinnedInt == 1
-		it.UpdatedAt = FormatISOPtr(updatedAt)
-		it.LastRemindedAt = FormatISOPtr(lastRemindedAt)
-		it.AcknowledgedByMe = ackAt != nil
-		it.AcknowledgedAt = FormatISOPtr(ackAt)
 		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to list announcements")
 	}
 
 	// For teachers/admins, enrich with acknowledgedCount
@@ -689,17 +709,7 @@ func (r *CommunicationRepository) ListAnnouncementsForClasses(ctx context.Contex
 		return nil, err
 	}
 
-	baseSelect := `
-		SELECT a.id, a.class_id, gc.class_name, gc.class_name_en, a.author_user_id,
-		       a.title_zh, a.title_en, a.body_zh, a.body_en, a.audience, a.priority,
-		       u.display_name, u.display_name_en, a.published_at, a.is_pinned, COALESCE(a.allow_comments, TRUE),
-		       a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
-		       ar.acknowledged_at
-		FROM announcements a
-		JOIN users u ON u.id = a.author_user_id
-		LEFT JOIN grades_classes gc ON gc.id = a.class_id
-		LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = $1
-	`
+	baseSelect := announcementWithAckBaseSelect
 
 	var (
 		query string
@@ -733,32 +743,14 @@ func (r *CommunicationRepository) ListAnnouncementsForClasses(ctx context.Contex
 
 	items := make([]AnnouncementItem, 0)
 	for rows.Next() {
-		var (
-			it             AnnouncementItem
-			authorID       string
-			pubAt          time.Time
-			isPinnedInt    int
-			updatedAt      *time.Time
-			lastRemindedAt *time.Time
-			ackAt          *time.Time
-		)
-		if err := rows.Scan(
-			&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
-			&it.TitleZh, &it.TitleEn, &it.BodyZh, &it.BodyEn, &it.Audience, &it.Priority,
-			&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt, &it.AllowComments,
-			&it.AttachmentKey, &it.AttachmentName, &it.AttachmentMime, &updatedAt, &lastRemindedAt,
-			&ackAt,
-		); err != nil {
+		it, err := scanAnnouncementItem(rows, true)
+		if err != nil {
 			return nil, apierror.Internal("Failed to scan announcement")
 		}
-		it.AuthorUserID = &authorID
-		it.PublishedAt = FormatISO(pubAt)
-		it.IsPinned = isPinnedInt == 1
-		it.UpdatedAt = FormatISOPtr(updatedAt)
-		it.LastRemindedAt = FormatISOPtr(lastRemindedAt)
-		it.AcknowledgedByMe = ackAt != nil
-		it.AcknowledgedAt = FormatISOPtr(ackAt)
 		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to list class announcements")
 	}
 	return items, nil
 }
@@ -837,39 +829,21 @@ func (r *CommunicationRepository) UpdateAnnouncement(
 		return nil, apierror.Internal("Failed to update announcement")
 	}
 
-	var (
-		it             AnnouncementItem
-		authorID       string
-		pubAt          time.Time
-		isPinnedInt    int
-		updatedAt      *time.Time
-		lastRemindedAt *time.Time
-	)
-	err = r.pool.QueryRow(
+	it, err := scanAnnouncementItem(r.pool.QueryRow(
 		ctx,
-		`SELECT a.id, a.class_id, gc.class_name, gc.class_name_en, a.author_user_id,
-		        a.title_zh, a.title_en, a.body_zh, a.body_en, a.audience, a.priority,
-		        u.display_name, u.display_name_en, a.published_at, a.is_pinned, COALESCE(a.allow_comments, TRUE),
-		        a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at
+		`SELECT `+announcementBaseColumns+`
 		 FROM announcements a
 		 JOIN users u ON u.id = a.author_user_id
 		 LEFT JOIN grades_classes gc ON gc.id = a.class_id
 		 WHERE a.id = $1 AND a.deleted_at IS NULL LIMIT 1`,
 		id,
-	).Scan(
-		&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
-		&it.TitleZh, &it.TitleEn, &it.BodyZh, &it.BodyEn, &it.Audience, &it.Priority,
-		&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt, &it.AllowComments,
-		&it.AttachmentKey, &it.AttachmentName, &it.AttachmentMime, &updatedAt, &lastRemindedAt,
-	)
+	), false)
 	if err != nil {
-		return nil, apierror.NotFound("NOT_FOUND", "Announcement not found")
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Announcement not found")
+		}
+		return nil, apierror.Internal("Failed to scan announcement")
 	}
-	it.AuthorUserID = &authorID
-	it.PublishedAt = FormatISO(pubAt)
-	it.IsPinned = isPinnedInt == 1
-	it.UpdatedAt = FormatISOPtr(updatedAt)
-	it.LastRemindedAt = FormatISOPtr(lastRemindedAt)
 	return &it, nil
 }
 

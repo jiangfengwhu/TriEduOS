@@ -206,22 +206,42 @@ func (r *AuthRepository) CreateUserWithCredentials(
 	})
 }
 
-func (r *AuthRepository) FindUserWithCredentialsByPhone(ctx context.Context, normalizedPhone string) (*UserWithCredentials, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
+const (
+	userAuthColumns = `id, school_id, email, COALESCE(phone, ''), COALESCE(avatar_key, ''),
+		display_name, display_name_en, role, preferred_locale`
+
+	userWithStatusColumns = `u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
+		u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status`
+
+	userWithCredentialsColumns = userWithStatusColumns + `, c.password_hash, c.password_salt, c.iterations`
+
+	parentLinkCodeColumns = `id, student_user_id, code, is_used, max_uses, use_count, expires_at, created_at`
+
+	sessionRowColumns = `id, token_hash,
+		COALESCE(device_type, ''), COALESCE(browser_name, ''), COALESCE(os_name, ''),
+		COALESCE(client_ip, ''), COALESCE(user_agent_summary, ''),
+		last_active_at, created_at, expires_at`
+
+	userIdentityColumns = `id, user_id, provider, provider_subject,
+		COALESCE(email, ''), email_verified, COALESCE(display_name, ''),
+		created_at, updated_at`
+)
+
+func scanAuthUser(s rowScanner) (auth.AuthUser, error) {
+	var u auth.AuthUser
+	if err := s.Scan(
+		&u.ID, &u.SchoolID, &u.Email, &u.Phone, &u.AvatarKey,
+		&u.DisplayName, &u.DisplayNameEn, &u.Role, &u.PreferredLocale,
+	); err != nil {
+		return auth.AuthUser{}, err
 	}
+	u.IsDemo = auth.IsDemoUserID(u.ID)
+	return u, nil
+}
+
+func scanUserWithCredentials(s rowScanner) (UserWithCredentials, error) {
 	var res UserWithCredentials
-	err := r.pool.QueryRow(
-		ctx,
-		`SELECT u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
-		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
-		        c.password_hash, c.password_salt, c.iterations
-		 FROM users u
-		 JOIN user_credentials c ON c.user_id = u.id
-		 WHERE u.phone = $1
-		 LIMIT 1`,
-		normalizedPhone,
-	).Scan(
+	if err := s.Scan(
 		&res.User.ID,
 		&res.User.SchoolID,
 		&res.User.Email,
@@ -235,14 +255,77 @@ func (r *AuthRepository) FindUserWithCredentialsByPhone(ctx context.Context, nor
 		&res.PasswordHash,
 		&res.PasswordSalt,
 		&res.Iterations,
+	); err != nil {
+		return UserWithCredentials{}, err
+	}
+	res.User.IsDemo = auth.IsDemoUserID(res.User.ID)
+	return res, nil
+}
+
+func scanParentLinkCodeInfo(s rowScanner) (ParentLinkCodeInfo, error) {
+	var (
+		item      ParentLinkCodeInfo
+		isUsedInt int
+		expiresAt time.Time
+		createdAt time.Time
 	)
+	if err := s.Scan(
+		&item.ID, &item.StudentUserID, &item.Code, &isUsedInt,
+		&item.MaxUses, &item.UseCount, &expiresAt, &createdAt,
+	); err != nil {
+		return ParentLinkCodeInfo{}, err
+	}
+	item.IsUsed = isUsedInt == 1 || item.UseCount >= item.MaxUses
+	item.RemainingUses = max(item.MaxUses-item.UseCount, 0)
+	item.ExpiresAt = FormatISO(expiresAt)
+	item.CreatedAt = FormatISO(createdAt)
+	return item, nil
+}
+
+func scanSessionRow(s rowScanner) (SessionRow, error) {
+	var row SessionRow
+	if err := s.Scan(
+		&row.ID, &row.TokenHash,
+		&row.DeviceType, &row.BrowserName, &row.OSName,
+		&row.ClientIP, &row.UserAgentSummary,
+		&row.LastActiveAt, &row.CreatedAt, &row.ExpiresAt,
+	); err != nil {
+		return SessionRow{}, err
+	}
+	return row, nil
+}
+
+func scanUserIdentityRow(s rowScanner) (UserIdentityRow, error) {
+	var row UserIdentityRow
+	if err := s.Scan(
+		&row.ID, &row.UserID, &row.Provider, &row.ProviderSubject,
+		&row.Email, &row.EmailVerified, &row.DisplayName,
+		&row.CreatedAt, &row.UpdatedAt,
+	); err != nil {
+		return UserIdentityRow{}, err
+	}
+	return row, nil
+}
+
+func (r *AuthRepository) FindUserWithCredentialsByPhone(ctx context.Context, normalizedPhone string) (*UserWithCredentials, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	res, err := scanUserWithCredentials(r.pool.QueryRow(
+		ctx,
+		`SELECT `+userWithCredentialsColumns+`
+		 FROM users u
+		 JOIN user_credentials c ON c.user_id = u.id
+		 WHERE u.phone = $1
+		 LIMIT 1`,
+		normalizedPhone,
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	res.User.IsDemo = auth.IsDemoUserID(res.User.ID)
 	return &res, nil
 }
 
@@ -459,20 +542,15 @@ func (r *AuthRepository) ClaimUnclaimedStudentAccountWithCode(
 			return err
 		}
 
-		var u auth.AuthUser
-		if err := tx.QueryRow(
+		u, err := scanAuthUser(tx.QueryRow(
 			ctx,
-			`SELECT id, school_id, email, COALESCE(phone, ''), COALESCE(avatar_key, ''),
-			        display_name, display_name_en, role, preferred_locale
+			`SELECT `+userAuthColumns+`
 			 FROM users WHERE id = $1`,
 			userID,
-		).Scan(
-			&u.ID, &u.SchoolID, &u.Email, &u.Phone, &u.AvatarKey,
-			&u.DisplayName, &u.DisplayNameEn, &u.Role, &u.PreferredLocale,
-		); err != nil {
+		))
+		if err != nil {
 			return err
 		}
-		u.IsDemo = auth.IsDemoUserID(u.ID)
 		claimed = &u
 		return nil
 	})
@@ -747,21 +825,21 @@ func (r *AuthRepository) ClaimUnclaimedStudentAccount(
 			return err
 		}
 
-		return tx.QueryRow(
+		u, err := scanAuthUser(tx.QueryRow(
 			ctx,
-			`SELECT id, school_id, email, COALESCE(phone, ''), COALESCE(avatar_key, ''),
-			        display_name, display_name_en, role, preferred_locale
+			`SELECT `+userAuthColumns+`
 			 FROM users WHERE id = $1`,
 			userID,
-		).Scan(
-			&claimed.ID, &claimed.SchoolID, &claimed.Email, &claimed.Phone, &claimed.AvatarKey,
-			&claimed.DisplayName, &claimed.DisplayNameEn, &claimed.Role, &claimed.PreferredLocale,
-		)
+		))
+		if err != nil {
+			return err
+		}
+		claimed = u
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	claimed.IsDemo = auth.IsDemoUserID(claimed.ID)
 	return &claimed, nil
 }
 
@@ -769,39 +847,21 @@ func (r *AuthRepository) FindUserWithCredentialsByEmail(ctx context.Context, low
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var res UserWithCredentials
-	err := r.pool.QueryRow(
+	res, err := scanUserWithCredentials(r.pool.QueryRow(
 		ctx,
-		`SELECT u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
-		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
-		        c.password_hash, c.password_salt, c.iterations
+		`SELECT `+userWithCredentialsColumns+`
 		 FROM users u
 		 JOIN user_credentials c ON c.user_id = u.id
 		 WHERE LOWER(u.email) = $1
 		 LIMIT 1`,
 		lowerEmail,
-	).Scan(
-		&res.User.ID,
-		&res.User.SchoolID,
-		&res.User.Email,
-		&res.User.Phone,
-		&res.User.AvatarKey,
-		&res.User.DisplayName,
-		&res.User.DisplayNameEn,
-		&res.User.Role,
-		&res.User.PreferredLocale,
-		&res.Status,
-		&res.PasswordHash,
-		&res.PasswordSalt,
-		&res.Iterations,
-	)
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	res.User.IsDemo = auth.IsDemoUserID(res.User.ID)
 	return &res, nil
 }
 
@@ -814,12 +874,9 @@ func (r *AuthRepository) FindStudentWithCredentialsByStudentNoInClass(
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var res UserWithCredentials
-	err := r.pool.QueryRow(
+	res, err := scanUserWithCredentials(r.pool.QueryRow(
 		ctx,
-		`SELECT u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
-		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
-		        c.password_hash, c.password_salt, c.iterations
+		`SELECT `+userWithCredentialsColumns+`
 		 FROM class_invite_codes ic
 		 JOIN grades_classes gc ON gc.id = ic.class_id
 		 JOIN class_enrollments ce ON ce.class_id = gc.id
@@ -835,28 +892,13 @@ func (r *AuthRepository) FindStudentWithCredentialsByStudentNoInClass(
 		 LIMIT 1`,
 		strings.TrimSpace(upperClassCode),
 		strings.TrimSpace(studentNo),
-	).Scan(
-		&res.User.ID,
-		&res.User.SchoolID,
-		&res.User.Email,
-		&res.User.Phone,
-		&res.User.AvatarKey,
-		&res.User.DisplayName,
-		&res.User.DisplayNameEn,
-		&res.User.Role,
-		&res.User.PreferredLocale,
-		&res.Status,
-		&res.PasswordHash,
-		&res.PasswordSalt,
-		&res.Iterations,
-	)
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	res.User.IsDemo = auth.IsDemoUserID(res.User.ID)
 	return &res, nil
 }
 
@@ -869,12 +911,9 @@ func (r *AuthRepository) FindStudentWithCredentialsByStudentNoInSchool(
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var res UserWithCredentials
-	err := r.pool.QueryRow(
+	res, err := scanUserWithCredentials(r.pool.QueryRow(
 		ctx,
-		`SELECT u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
-		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
-		        c.password_hash, c.password_salt, c.iterations
+		`SELECT `+userWithCredentialsColumns+`
 		 FROM schools sc
 		 JOIN users u ON u.school_id = sc.id
 		 JOIN role_profiles rp ON rp.user_id = u.id
@@ -885,28 +924,13 @@ func (r *AuthRepository) FindStudentWithCredentialsByStudentNoInSchool(
 		 LIMIT 1`,
 		strings.TrimSpace(upperSchoolCode),
 		strings.TrimSpace(studentNo),
-	).Scan(
-		&res.User.ID,
-		&res.User.SchoolID,
-		&res.User.Email,
-		&res.User.Phone,
-		&res.User.AvatarKey,
-		&res.User.DisplayName,
-		&res.User.DisplayNameEn,
-		&res.User.Role,
-		&res.User.PreferredLocale,
-		&res.Status,
-		&res.PasswordHash,
-		&res.PasswordSalt,
-		&res.Iterations,
-	)
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	res.User.IsDemo = auth.IsDemoUserID(res.User.ID)
 	return &res, nil
 }
 
@@ -925,9 +949,7 @@ func (r *AuthRepository) FindStudentsWithCredentialsByStudentNo(
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
-		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
-		        c.password_hash, c.password_salt, c.iterations
+		`SELECT `+userWithCredentialsColumns+`
 		 FROM users u
 		 JOIN role_profiles rp ON rp.user_id = u.id
 		 JOIN user_credentials c ON c.user_id = u.id
@@ -945,25 +967,10 @@ func (r *AuthRepository) FindStudentsWithCredentialsByStudentNo(
 
 	results := make([]UserWithCredentials, 0, limit)
 	for rows.Next() {
-		var res UserWithCredentials
-		if err := rows.Scan(
-			&res.User.ID,
-			&res.User.SchoolID,
-			&res.User.Email,
-			&res.User.Phone,
-			&res.User.AvatarKey,
-			&res.User.DisplayName,
-			&res.User.DisplayNameEn,
-			&res.User.Role,
-			&res.User.PreferredLocale,
-			&res.Status,
-			&res.PasswordHash,
-			&res.PasswordSalt,
-			&res.Iterations,
-		); err != nil {
+		res, err := scanUserWithCredentials(rows)
+		if err != nil {
 			return nil, err
 		}
-		res.User.IsDemo = auth.IsDemoUserID(res.User.ID)
 		results = append(results, res)
 	}
 	return results, rows.Err()
@@ -973,26 +980,20 @@ func (r *AuthRepository) FindActiveUserByEmail(ctx context.Context, lowerEmail s
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var u auth.AuthUser
-	err := r.pool.QueryRow(
+	u, err := scanAuthUser(r.pool.QueryRow(
 		ctx,
-		`SELECT id, school_id, email, COALESCE(phone, ''), COALESCE(avatar_key, ''),
-		        display_name, display_name_en, role, preferred_locale
+		`SELECT `+userAuthColumns+`
 		 FROM users
 		 WHERE LOWER(email) = $1 AND status = 'active'
 		 LIMIT 1`,
 		lowerEmail,
-	).Scan(
-		&u.ID, &u.SchoolID, &u.Email, &u.Phone, &u.AvatarKey,
-		&u.DisplayName, &u.DisplayNameEn, &u.Role, &u.PreferredLocale,
-	)
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	u.IsDemo = auth.IsDemoUserID(u.ID)
 	return &u, nil
 }
 
@@ -1000,24 +1001,18 @@ func (r *AuthRepository) FindUserByID(ctx context.Context, userID string) (*auth
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var u auth.AuthUser
-	err := r.pool.QueryRow(
+	u, err := scanAuthUser(r.pool.QueryRow(
 		ctx,
-		`SELECT id, school_id, email, COALESCE(phone, ''), COALESCE(avatar_key, ''),
-		        display_name, display_name_en, role, preferred_locale
+		`SELECT `+userAuthColumns+`
 		 FROM users WHERE id = $1 LIMIT 1`,
 		userID,
-	).Scan(
-		&u.ID, &u.SchoolID, &u.Email, &u.Phone, &u.AvatarKey,
-		&u.DisplayName, &u.DisplayNameEn, &u.Role, &u.PreferredLocale,
-	)
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	u.IsDemo = auth.IsDemoUserID(u.ID)
 	return &u, nil
 }
 
@@ -1025,26 +1020,20 @@ func (r *AuthRepository) FindActiveUserByID(ctx context.Context, userID string) 
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var u auth.AuthUser
-	err := r.pool.QueryRow(
+	u, err := scanAuthUser(r.pool.QueryRow(
 		ctx,
-		`SELECT id, school_id, email, COALESCE(phone, ''), COALESCE(avatar_key, ''),
-		        display_name, display_name_en, role, preferred_locale
+		`SELECT `+userAuthColumns+`
 		 FROM users
 		 WHERE id = $1 AND status = 'active'
 		 LIMIT 1`,
 		userID,
-	).Scan(
-		&u.ID, &u.SchoolID, &u.Email, &u.Phone, &u.AvatarKey,
-		&u.DisplayName, &u.DisplayNameEn, &u.Role, &u.PreferredLocale,
-	)
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	u.IsDemo = auth.IsDemoUserID(u.ID)
 	return &u, nil
 }
 
@@ -1124,25 +1113,16 @@ func (r *AuthRepository) RevokeSessionByID(ctx context.Context, userID, sessionI
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var s SessionRow
-	err := r.pool.QueryRow(
+	s, err := scanSessionRow(r.pool.QueryRow(
 		ctx,
 		`UPDATE user_sessions
 		 SET revoked_at = $1
 		 WHERE id = $2
 		   AND user_id = $3
 		   AND revoked_at IS NULL
-		 RETURNING id, token_hash,
-		           COALESCE(device_type, ''), COALESCE(browser_name, ''), COALESCE(os_name, ''),
-		           COALESCE(client_ip, ''), COALESCE(user_agent_summary, ''),
-		           last_active_at, created_at, expires_at`,
+		 RETURNING `+sessionRowColumns,
 		now.UTC(), sessionID, userID,
-	).Scan(
-		&s.ID, &s.TokenHash,
-		&s.DeviceType, &s.BrowserName, &s.OSName,
-		&s.ClientIP, &s.UserAgentSummary,
-		&s.LastActiveAt, &s.CreatedAt, &s.ExpiresAt,
-	)
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -1192,10 +1172,7 @@ func (r *AuthRepository) ListActiveSessions(ctx context.Context, userID string, 
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT id, token_hash,
-		        COALESCE(device_type, ''), COALESCE(browser_name, ''), COALESCE(os_name, ''),
-		        COALESCE(client_ip, ''), COALESCE(user_agent_summary, ''),
-		        last_active_at, created_at, expires_at
+		`SELECT `+sessionRowColumns+`
 		 FROM user_sessions
 		 WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > $2
 		 ORDER BY COALESCE(last_active_at, created_at) DESC, created_at DESC`,
@@ -1208,13 +1185,8 @@ func (r *AuthRepository) ListActiveSessions(ctx context.Context, userID string, 
 
 	var result []SessionRow
 	for rows.Next() {
-		var s SessionRow
-		if err := rows.Scan(
-			&s.ID, &s.TokenHash,
-			&s.DeviceType, &s.BrowserName, &s.OSName,
-			&s.ClientIP, &s.UserAgentSummary,
-			&s.LastActiveAt, &s.CreatedAt, &s.ExpiresAt,
-		); err != nil {
+		s, err := scanSessionRow(rows)
+		if err != nil {
 			return nil, err
 		}
 		result = append(result, s)
@@ -1232,8 +1204,7 @@ func (r *AuthRepository) ResolveVaultSessionsByHashes(ctx context.Context, token
 	rows, err := r.pool.Query(
 		ctx,
 		`SELECT s.token_hash, s.expires_at, s.revoked_at,
-		        u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
-		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
+		        `+userWithStatusColumns+`,
 		        COALESCE(sc.name, ''), COALESCE(sc.name_en, '')
 		 FROM user_sessions s
 		 JOIN users u ON u.id = s.user_id
@@ -1529,15 +1500,9 @@ func (r *AuthRepository) FindReusableParentLinkCode(
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var (
-		item      ParentLinkCodeInfo
-		isUsedInt int
-		expiresAt time.Time
-		createdAt time.Time
-	)
-	err := r.pool.QueryRow(
+	item, err := scanParentLinkCodeInfo(r.pool.QueryRow(
 		ctx,
-		`SELECT id, student_user_id, code, is_used, max_uses, use_count, expires_at, created_at
+		`SELECT `+parentLinkCodeColumns+`
 		 FROM parent_link_codes
 		 WHERE student_user_id = $1
 		   AND is_used = 0
@@ -1547,18 +1512,13 @@ func (r *AuthRepository) FindReusableParentLinkCode(
 		 ORDER BY created_at DESC
 		 LIMIT 1`,
 		studentUserID, maxUses, now.UTC(),
-	).Scan(&item.ID, &item.StudentUserID, &item.Code, &isUsedInt, &item.MaxUses, &item.UseCount, &expiresAt, &createdAt)
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	item.IsUsed = isUsedInt == 1 || item.UseCount >= item.MaxUses
-	rem := max(item.MaxUses-item.UseCount, 0)
-	item.RemainingUses = rem
-	item.ExpiresAt = FormatISO(expiresAt)
-	item.CreatedAt = FormatISO(createdAt)
 	return &item, nil
 }
 
@@ -1600,7 +1560,7 @@ func (r *AuthRepository) FindReusableParentLinkCodesByStudents(
 	rows, err := r.pool.Query(
 		ctx,
 		`SELECT DISTINCT ON (student_user_id)
-		        id, student_user_id, code, is_used, max_uses, use_count, expires_at, created_at
+		        `+parentLinkCodeColumns+`
 		 FROM parent_link_codes
 		 WHERE student_user_id = ANY($1)
 		   AND is_used = 0
@@ -1616,22 +1576,10 @@ func (r *AuthRepository) FindReusableParentLinkCodesByStudents(
 	defer rows.Close()
 
 	for rows.Next() {
-		var (
-			item      ParentLinkCodeInfo
-			isUsedInt int
-			expiresAt time.Time
-			createdAt time.Time
-		)
-		if err := rows.Scan(
-			&item.ID, &item.StudentUserID, &item.Code, &isUsedInt,
-			&item.MaxUses, &item.UseCount, &expiresAt, &createdAt,
-		); err != nil {
+		item, err := scanParentLinkCodeInfo(rows)
+		if err != nil {
 			return nil, err
 		}
-		item.IsUsed = isUsedInt == 1 || item.UseCount >= item.MaxUses
-		item.RemainingUses = max(item.MaxUses-item.UseCount, 0)
-		item.ExpiresAt = FormatISO(expiresAt)
-		item.CreatedAt = FormatISO(createdAt)
 		cp := item
 		result[cp.StudentUserID] = &cp
 	}
@@ -1675,7 +1623,7 @@ func (r *AuthRepository) BatchCreateParentLinkCodes(
 		`INSERT INTO parent_link_codes (id, student_user_id, code, created_by, is_used, max_uses, use_count, expires_at)
 		 SELECT t.id, t.student_user_id, t.code, $1, 0, $2, 0, $3
 		 FROM UNNEST($4::text[], $5::text[], $6::text[]) AS t(id, student_user_id, code)
-		 RETURNING id, student_user_id, code, is_used, max_uses, use_count, expires_at, created_at`,
+		 RETURNING `+parentLinkCodeColumns,
 		createdBy, maxUses, expiresAt.UTC(), ids, studentUserIDs, codes,
 	)
 	if err != nil {
@@ -1685,22 +1633,10 @@ func (r *AuthRepository) BatchCreateParentLinkCodes(
 
 	out := make([]ParentLinkCodeInfo, 0, len(items))
 	for rows.Next() {
-		var (
-			item      ParentLinkCodeInfo
-			isUsedInt int
-			expAt     time.Time
-			createdAt time.Time
-		)
-		if err := rows.Scan(
-			&item.ID, &item.StudentUserID, &item.Code, &isUsedInt,
-			&item.MaxUses, &item.UseCount, &expAt, &createdAt,
-		); err != nil {
+		item, err := scanParentLinkCodeInfo(rows)
+		if err != nil {
 			return nil, err
 		}
-		item.IsUsed = isUsedInt == 1 || item.UseCount >= item.MaxUses
-		item.RemainingUses = max(item.MaxUses-item.UseCount, 0)
-		item.ExpiresAt = FormatISO(expAt)
-		item.CreatedAt = FormatISO(createdAt)
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -1719,7 +1655,7 @@ func (r *AuthRepository) ListActiveParentLinkCodes(
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT id, student_user_id, code, is_used, max_uses, use_count, expires_at, created_at
+		`SELECT `+parentLinkCodeColumns+`
 		 FROM parent_link_codes
 		 WHERE student_user_id = $1 AND is_used = 0 AND use_count < max_uses AND expires_at > $2
 		 ORDER BY created_at DESC
@@ -1733,20 +1669,10 @@ func (r *AuthRepository) ListActiveParentLinkCodes(
 
 	result := make([]ParentLinkCodeInfo, 0)
 	for rows.Next() {
-		var (
-			item      ParentLinkCodeInfo
-			isUsedInt int
-			expiresAt time.Time
-			createdAt time.Time
-		)
-		if err := rows.Scan(&item.ID, &item.StudentUserID, &item.Code, &isUsedInt, &item.MaxUses, &item.UseCount, &expiresAt, &createdAt); err != nil {
+		item, err := scanParentLinkCodeInfo(rows)
+		if err != nil {
 			return nil, err
 		}
-		item.IsUsed = isUsedInt == 1 || item.UseCount >= item.MaxUses
-		rem := max(item.MaxUses-item.UseCount, 0)
-		item.RemainingUses = rem
-		item.ExpiresAt = FormatISO(expiresAt)
-		item.CreatedAt = FormatISO(createdAt)
 		result = append(result, item)
 	}
 	return result, rows.Err()
@@ -2275,22 +2201,15 @@ func (r *AuthRepository) FindUserIdentity(ctx context.Context, provider, provide
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	var row UserIdentityRow
-	err := r.pool.QueryRow(
+	row, err := scanUserIdentityRow(r.pool.QueryRow(
 		ctx,
-		`SELECT id, user_id, provider, provider_subject,
-		        COALESCE(email, ''), email_verified, COALESCE(display_name, ''),
-		        created_at, updated_at
+		`SELECT `+userIdentityColumns+`
 		 FROM user_identities
 		 WHERE provider = $1 AND provider_subject = $2
 		 LIMIT 1`,
 		strings.ToLower(strings.TrimSpace(provider)),
 		strings.TrimSpace(providerSubject),
-	).Scan(
-		&row.ID, &row.UserID, &row.Provider, &row.ProviderSubject,
-		&row.Email, &row.EmailVerified, &row.DisplayName,
-		&row.CreatedAt, &row.UpdatedAt,
-	)
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -2306,9 +2225,7 @@ func (r *AuthRepository) ListUserIdentities(ctx context.Context, userID string) 
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT id, user_id, provider, provider_subject,
-		        COALESCE(email, ''), email_verified, COALESCE(display_name, ''),
-		        created_at, updated_at
+		`SELECT `+userIdentityColumns+`
 		 FROM user_identities
 		 WHERE user_id = $1
 		 ORDER BY created_at ASC`,
@@ -2321,12 +2238,8 @@ func (r *AuthRepository) ListUserIdentities(ctx context.Context, userID string) 
 
 	var result []UserIdentityRow
 	for rows.Next() {
-		var row UserIdentityRow
-		if err := rows.Scan(
-			&row.ID, &row.UserID, &row.Provider, &row.ProviderSubject,
-			&row.Email, &row.EmailVerified, &row.DisplayName,
-			&row.CreatedAt, &row.UpdatedAt,
-		); err != nil {
+		row, err := scanUserIdentityRow(rows)
+		if err != nil {
 			return nil, err
 		}
 		result = append(result, row)
