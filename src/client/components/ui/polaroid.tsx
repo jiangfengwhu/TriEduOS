@@ -43,7 +43,7 @@ function PolaroidImage({ className, children, scene, date, develop, label, seed,
       {scene ? node : null}
       {children}
       {date ? (
-        <span aria-hidden="true" className="pointer-events-none absolute end-2.5 bottom-2 z-(--ll-z-ink) font-mono text-[11px] tracking-wider text-tangerine [text-shadow:0_0_2px_rgb(var(--ll-shade)/0.7),0_0_6px_rgb(var(--ll-shade)/0.45)] calm:[text-shadow:none]">
+        <span aria-hidden="true" className="pointer-events-none absolute end-2.5 bottom-2 z-(--ll-z-ink) font-mono text-xs tracking-wider text-tangerine [text-shadow:0_0_2px_rgb(var(--ll-shade)/0.7),0_0_6px_rgb(var(--ll-shade)/0.45)] calm:[text-shadow:none]">
           {date}
         </span>
       ) : null}

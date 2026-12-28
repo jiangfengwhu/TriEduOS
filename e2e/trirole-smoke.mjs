@@ -727,6 +727,69 @@ async function auditGlobalAssistantContinuity(page, roleSpec, timeoutMs, settleM
   };
 }
 
+/**
+ * 减弱动效（prefers-reduced-motion: reduce）护栏校验：
+ * - 验证媒体查询匹配、根元素 scroll-behavior 降级为 auto；
+ * - 验证桌面端全局 AI 助手抽屉在关闭态保持 aria-hidden="true" 与 inert 且不触发横向溢出；
+ * - 验证减弱动效模式下过渡时长收口（transition-duration 为 0s 或 <= 10ms）。
+ */
+export async function auditReducedMotionCompliance(page, _roleSpec, _timeoutMs) {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForTimeout(120);
+  try {
+    const metrics = await page.evaluate((panelSelector) => {
+      const mediaMatches = Boolean(
+        window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
+      );
+      const rootStyle = window.getComputedStyle(document.documentElement);
+      const scrollBehavior = rootStyle.scrollBehavior || "auto";
+      const aside = document.querySelector(panelSelector);
+      let assistantClosedAccessible = true;
+      let transitionCollapsed = true;
+
+      if (aside) {
+        const state = aside.getAttribute("data-state");
+        const ariaHidden = aside.getAttribute("aria-hidden");
+        const isInert = Boolean(aside.inert) || aside.hasAttribute("inert");
+        const asideStyle = window.getComputedStyle(aside);
+        const rawDurations = (asideStyle.transitionDuration || "0s")
+          .split(",")
+          .map((d) => d.trim());
+        transitionCollapsed = rawDurations.every((d) => {
+          if (d.endsWith("ms")) return Number.parseFloat(d) <= 10;
+          if (d.endsWith("s")) return Number.parseFloat(d) <= 0.01;
+          return true;
+        });
+        if (state === "closed") {
+          assistantClosedAccessible = ariaHidden === "true" && isInert;
+        }
+      }
+
+      const noHorizontalOverflow =
+        document.documentElement.scrollWidth <= window.innerWidth + 2;
+
+      return {
+        mediaMatches,
+        scrollBehavior,
+        assistantClosedAccessible,
+        transitionCollapsed,
+        noHorizontalOverflow,
+      };
+    }, GLOBAL_ASSISTANT_PANEL_SELECTOR);
+
+    const passed =
+      metrics.mediaMatches &&
+      metrics.scrollBehavior === "auto" &&
+      metrics.assistantClosedAccessible &&
+      metrics.transitionCollapsed &&
+      metrics.noHorizontalOverflow;
+
+    return { passed, ...metrics };
+  } finally {
+    await page.emulateMedia({ reducedMotion: "no-preference" }).catch(() => {});
+  }
+}
+
 async function auditMobileLayout(page, role, tabId) {
   if (!MOBILE_GUARDRAIL_TABS_BY_ROLE[role]?.has(tabId)) {
     return { checked: false, passed: true, violations: [] };
@@ -1628,6 +1691,29 @@ async function runRoleWithRetry({
           entries[0].navigationError =
             entries[0].navigationError ||
             `Global Personal Assistant continuity check failed on ${roleSpec.role}: ${JSON.stringify(continuity)}`;
+          entries[0].runtimePassed = false;
+          entries[0].passed = false;
+        }
+
+        // 验证 prefers-reduced-motion: reduce 减弱动效护栏
+        const reducedMotionAudit = await auditReducedMotionCompliance(
+          page,
+          roleSpec,
+          timeoutMs,
+        ).catch((err) => ({
+          passed: false,
+          mediaMatches: false,
+          scrollBehavior: "unknown",
+          assistantClosedAccessible: false,
+          transitionCollapsed: false,
+          noHorizontalOverflow: false,
+          error: err?.message || String(err),
+        }));
+        entries[0].reducedMotionAudit = reducedMotionAudit;
+        if (!reducedMotionAudit.passed) {
+          entries[0].navigationError =
+            entries[0].navigationError ||
+            `Reduced-motion compliance check failed on ${roleSpec.role}: ${JSON.stringify(reducedMotionAudit)}`;
           entries[0].runtimePassed = false;
           entries[0].passed = false;
         }

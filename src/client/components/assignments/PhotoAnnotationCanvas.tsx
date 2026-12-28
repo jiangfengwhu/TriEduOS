@@ -43,6 +43,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 import { buildStorageDownloadUrl, uploadStorageFile } from "@/lib/api";
 
@@ -1170,28 +1171,31 @@ export function PhotoAnnotationCanvas({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1" role="group" aria-label="画笔颜色">
               {COLOR_SWATCHES.map((swatch) => (
                 <button
                   key={swatch.value}
                   type="button"
-                  aria-label={swatch.label}
+                  aria-label={`选择画笔颜色：${swatch.label}`}
+                  aria-pressed={color === swatch.value}
                   title={swatch.label}
                   onClick={() => setColor(swatch.value)}
-                  className={`size-5 rounded-full border-2 transition ${
+                  className={`size-5 rounded-full border-2 transition-[transform,border-color] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                     color === swatch.value ? "scale-110 border-ink" : "border-transparent"
                   }`}
                   style={{ backgroundColor: swatch.value }}
                 />
               ))}
             </div>
-            <div className="flex items-center gap-0.5 rounded-sm border border-line-soft bg-paper px-1 py-0.5">
+            <div className="flex items-center gap-0.5 rounded-sm border border-line-soft bg-paper px-1 py-0.5" role="group" aria-label="画笔粗细">
               {WIDTH_PRESETS.map((preset) => (
                 <button
                   key={preset.label}
                   type="button"
+                  aria-label={`选择画笔粗细：${preset.label}`}
+                  aria-pressed={strokeWidth === preset.value}
                   onClick={() => setStrokeWidth(preset.value)}
-                  className={`rounded-sm px-1.5 py-0.5 text-xs ${
+                  className={`rounded-sm px-1.5 py-0.5 text-xs transition-[background-color,color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                     strokeWidth === preset.value
                       ? "bg-ink text-paper"
                       : "text-ink-muted hover:text-ink"
@@ -1257,7 +1261,12 @@ export function PhotoAnnotationCanvas({
       {renderCanvasStage(false)}
 
       {attachmentKeys.length > 1 ? (
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        <ScrollCueContainer
+          direction="horizontal"
+          viewportClassName="flex items-center gap-2 pb-1"
+          role="group"
+          aria-label="答卷页面缩略图"
+        >
           {attachmentKeys.map((key, idx) => {
             const active = idx === safePageIndex;
             const thumbPdf = isPdfAttachmentKey(key);
@@ -1266,12 +1275,14 @@ export function PhotoAnnotationCanvas({
               <button
                 key={`${key}-${idx}`}
                 type="button"
+                aria-label={`切换到第 ${idx + 1} 页${pageCount > 0 ? `（含 ${pageCount} 处红笔批注）` : ""}`}
+                aria-pressed={active}
                 onClick={() => {
                   setPageIndex(idx);
                   setShowSavedComposite(false);
                 }}
                 data-testid={`photo-page-thumb-${idx}`}
-                className={`relative flex h-14 w-12 shrink-0 flex-col items-center justify-center overflow-hidden rounded-sm border transition ${
+                className={`relative flex h-14 w-12 shrink-0 flex-col items-center justify-center overflow-hidden rounded-sm border transition-[opacity,border-color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                   active
                     ? "border-red ring-2 ring-red/30"
                     : "border-line-soft opacity-80 hover:opacity-100"
@@ -1287,14 +1298,14 @@ export function PhotoAnnotationCanvas({
                     className="size-full object-cover"
                   />
                 )}
-                <span className="absolute right-0 bottom-0 left-0 bg-ink/85 text-center text-xs font-bold text-paper">
+                <span className="absolute right-0 bottom-0 left-0 bg-ink/85 text-center text-xs font-bold tabular-nums text-paper">
                   P{idx + 1}
                   {pageCount > 0 ? `·${pageCount}` : ""}
                 </span>
               </button>
             );
           })}
-        </div>
+        </ScrollCueContainer>
       ) : null}
 
       <Dialog open={fullscreenOpen} onOpenChange={setFullscreenOpen}>
@@ -1431,11 +1442,12 @@ export function StudentAnnotatedPhotoComparison({
               </p>
               <button
                 type="button"
+                aria-label={`放大查看原始答卷第 ${safeIdx + 1} 页`}
                 onClick={() => {
                   setLightboxUrl(currentOriginalUrl);
                   setLightboxTitle(`原始答卷 · 第 ${safeIdx + 1} 页`);
                 }}
-                className="block w-full overflow-hidden rounded-sm border border-line-soft bg-paper-soft p-2 text-center hover:border-ink-you"
+                className="block w-full overflow-hidden rounded-sm border border-line-soft bg-paper-soft p-2 text-center transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
               >
                 <img
                   src={currentOriginalUrl}
@@ -1448,11 +1460,12 @@ export function StudentAnnotatedPhotoComparison({
               <p className="text-xs font-medium text-red">老师红笔批改图</p>
               <button
                 type="button"
+                aria-label="放大查看老师红笔批改图"
                 onClick={() => {
                   setLightboxUrl(annotatedUrl);
                   setLightboxTitle("老师红笔批改图");
                 }}
-                className="block w-full overflow-hidden rounded-sm border border-red/30 bg-paper-soft p-2 text-center hover:border-red"
+                className="block w-full overflow-hidden rounded-sm border border-red/30 bg-paper-soft p-2 text-center transition-[border-color,transform] hover:border-red active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
               >
                 <img
                   src={annotatedUrl}
@@ -1465,11 +1478,12 @@ export function StudentAnnotatedPhotoComparison({
         ) : hasAnnotated && viewMode === "annotated" && annotatedUrl ? (
           <button
             type="button"
+            aria-label="放大查看老师红笔批改图"
             onClick={() => {
               setLightboxUrl(annotatedUrl);
               setLightboxTitle("老师红笔批改图");
             }}
-            className="block w-full overflow-hidden rounded-sm border border-red/25 bg-paper-soft p-2 text-center hover:border-red"
+            className="block w-full overflow-hidden rounded-sm border border-red/25 bg-paper-soft p-2 text-center transition-[border-color,transform] hover:border-red active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
           >
             <img
               src={annotatedUrl}
@@ -1480,11 +1494,12 @@ export function StudentAnnotatedPhotoComparison({
         ) : currentOriginalUrl ? (
           <button
             type="button"
+            aria-label={`放大查看原始答卷第 ${safeIdx + 1} 页`}
             onClick={() => {
               setLightboxUrl(currentOriginalUrl);
               setLightboxTitle(`原始答卷 · 第 ${safeIdx + 1} 页`);
             }}
-            className="block w-full overflow-hidden rounded-sm border border-line-soft bg-paper-soft p-2 text-center hover:border-ink-you"
+            className="block w-full overflow-hidden rounded-sm border border-line-soft bg-paper-soft p-2 text-center transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
           >
             <img
               src={currentOriginalUrl}
@@ -1496,20 +1511,26 @@ export function StudentAnnotatedPhotoComparison({
 
         {safeOriginalKeys.length > 1 && (!hasAnnotated || viewMode !== "annotated") ? (
           <div className="flex items-center justify-between gap-2 pt-1">
-            <div className="flex items-center gap-1.5 overflow-x-auto">
+            <ScrollCueContainer
+              direction="horizontal"
+              className="max-w-full"
+              viewportClassName="flex items-center gap-1.5"
+              role="group"
+              aria-label="原始答卷页码切换"
+            >
               {safeOriginalKeys.map((key, idx) => (
                 <Button
                   key={`${key}-${idx}`}
                   type="button"
                   size="sm"
                   variant={idx === safeIdx ? "default" : "outline"}
-                  className="h-7 px-2.5 text-xs"
+                  className="h-7 shrink-0 px-2.5 text-xs"
                   onClick={() => setPageIdx(idx)}
                 >
                   第 {idx + 1} 页
                 </Button>
               ))}
-            </div>
+            </ScrollCueContainer>
           </div>
         ) : null}
       </Paper>

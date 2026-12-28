@@ -98,9 +98,10 @@ export function StudentSubjectToolsDrawer({
       <button
         key={plugin.id}
         type="button"
+        aria-pressed={isSelected}
         data-testid={`student-subject-tool-option-${plugin.id}`}
         onClick={() => setSelectedToolId(plugin.id)}
-        className={`flex w-full items-start gap-2.5 rounded-sm border p-2.5 text-left transition-colors ${
+        className={`flex w-full items-start gap-2.5 rounded-sm border p-2.5 text-left transition-[background-color,border-color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
           isSelected
             ? "border-ink-you bg-paper-shade text-ink"
             : "border-line-soft bg-paper hover:bg-paper-shade/60 text-ink"

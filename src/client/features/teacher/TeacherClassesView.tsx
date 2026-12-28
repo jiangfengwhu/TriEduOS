@@ -2459,7 +2459,7 @@ export function TeacherClassesView({
                             type="button"
                             data-testid={`roster-student-profile360-name-${stu.studentId}`}
                             onClick={() => void openStudentProfile360(stu)}
-                            className="text-left underline-offset-4 hover:text-ink-you hover:underline"
+                            className="rounded-sm text-left underline-offset-4 transition-[color,transform] hover:text-ink-you hover:underline active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                           >
                             {stu.displayName}
                           </button>
@@ -2885,7 +2885,7 @@ export function TeacherClassesView({
                   <button
                     type="button"
                     aria-label="清除已选文件"
-                    className="text-ink-muted hover:text-ink"
+                    className="rounded-sm text-ink-muted transition-[color,transform] hover:text-ink active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                     onClick={resetStudentImportState}
                   >
                     <X className="size-3.5" />
@@ -3306,6 +3306,7 @@ export function TeacherClassesView({
           ) : !profile360Data ? (
             <Empty seed="profile360-empty">
               <EmptyHeader>
+                <EmptyMedia doodle="book" size={56} />
                 <EmptyTitle>暂未获取到 360° 学情数据</EmptyTitle>
                 <EmptyDescription>请稍后重试，或确认该生已加入当前班级。</EmptyDescription>
               </EmptyHeader>

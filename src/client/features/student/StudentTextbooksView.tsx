@@ -56,6 +56,7 @@ import {
 } from "@/lib/textbook-chunks-api";
 import { useRegisterAssistantContext } from "@/features/agent/GlobalAssistantContext";
 import type { PendingEntityFocus } from "@/lib/agent-store";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
@@ -696,8 +697,9 @@ export function StudentTextbooksView({
     setFocusedAnnotationId(annotationId);
     if (typeof window !== "undefined") {
       window.requestAnimationFrame(() => {
-        annotationCardRefs.current[annotationId]?.scrollIntoView({
-          behavior: "smooth",
+        const node = annotationCardRefs.current[annotationId];
+        node?.scrollIntoView({
+          behavior: getScrollBehavior(node),
           block: "nearest",
         });
       });
@@ -1268,7 +1270,7 @@ export function StudentTextbooksView({
                           title={opt.label}
                           data-testid={`selection-highlight-${opt.color}`}
                           onClick={() => void handleQuickHighlightFromSelection(opt.color)}
-                          className={`size-5 rounded-full border transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none ${opt.swatchClass}`}
+                          className={`size-5 rounded-full border transition-transform hover:scale-110 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none ${opt.swatchClass}`}
                         />
                       ))}
                       <Separator orientation="vertical" className="mx-0.5 h-4" />

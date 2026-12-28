@@ -192,7 +192,7 @@ export function MessageTimelineBubbleList({
                                         name: msg.attachmentName?.trim() || "图片附件",
                                       })
                                     }
-                                    className="group block max-w-60 overflow-hidden rounded-sm border border-line-soft bg-paper text-left transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+                                    className="group block max-w-60 overflow-hidden rounded-sm border border-line-soft bg-paper text-left transition-[opacity,transform] hover:opacity-95 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
                                   >
                                     <img
                                       src={attachmentInlineUrl}

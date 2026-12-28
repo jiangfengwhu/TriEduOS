@@ -855,6 +855,22 @@
   animation: paper-scan-indeterminate 1.4s ease-in-out infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .paper-scan-indeterminate-bar {
+    width: 100%;
+    animation: none;
+    transform: none;
+    opacity: 0.72;
+  }
+}
+
+[data-motion="reduced"] .paper-scan-indeterminate-bar {
+  width: 100%;
+  animation: none;
+  transform: none;
+  opacity: 0.72;
+}
+
 /* 防止 ll-paper 的 position: relative 覆盖 Sonner 原生定位并导致移动端 Toast 高度膨胀 */
 [data-sonner-toaster] [data-sonner-toast].ll-paper {
   position: absolute;

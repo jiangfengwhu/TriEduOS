@@ -39,6 +39,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 
@@ -561,7 +562,7 @@ export function NotificationInboxDrawer({
                 </p>
               </div>
             ) : (
-              <>
+              <Reveal effect="soak" threshold={0.01} className="space-y-2.5">
                 {items.map((item) => {
                   const isUrgent = item.severity === "urgent";
                   const isWarning = item.severity === "warning";
@@ -581,7 +582,7 @@ export function NotificationInboxDrawer({
                       data-severity={item.severity}
                       data-silent={isSilent ? "true" : "false"}
                       onClick={() => void handleClickItem(item)}
-                      className={`group w-full rounded-md border border-line-soft bg-paper p-3.5 text-left transition-colors hover:bg-paper-shade focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${borderClass} ${
+                      className={`group w-full rounded-md border border-line-soft bg-paper p-3.5 text-left transition-[background-color,transform] hover:bg-paper-shade active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink ${borderClass} ${
                         item.isRead ? "opacity-80" : ""
                       }`}
                     >
@@ -666,7 +667,7 @@ export function NotificationInboxDrawer({
                     </Button>
                   </div>
                 ) : null}
-              </>
+              </Reveal>
             )}
           </div>
         </ScrollArea>

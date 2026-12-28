@@ -2997,7 +2997,7 @@ export function TeacherAssignmentsView({
                               [v.id]: !prev[v.id],
                             }))
                           }
-                          className="flex w-full items-center justify-between gap-2 text-left text-xs text-ink hover:text-ink-you"
+                          className="flex w-full items-center justify-between gap-2 rounded-sm text-left text-xs text-ink transition-[color,transform] hover:text-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                         >
                           <span className="flex flex-wrap items-center gap-1.5">
                             <span className="font-bold">V{v.versionNumber}</span>
@@ -3252,6 +3252,7 @@ export function TeacherAssignmentsView({
             ) : !questionAnalyticsData || questionAnalyticsData.questions.length === 0 ? (
               <Empty seed="question-analytics-empty">
                 <EmptyHeader>
+                  <EmptyMedia doodle="light-bulb" size={56} />
                   <EmptyTitle>暂无结构化逐题分析数据</EmptyTitle>
                   <EmptyDescription>
                     该作业尚未包含结构化题目或暂无已批改答卷，完成逐题打分后即可查看得分率与干扰项分布。

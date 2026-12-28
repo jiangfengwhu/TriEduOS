@@ -14,6 +14,7 @@ import {
 } from "@/lib/class-role-capabilities";
 import { Badge } from "@/components/ui/badge";
 import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
 import {
   Select,
   SelectContent,
@@ -229,18 +230,20 @@ export function ClassContextBar({
 
 export function LooseleafSectionSkeleton({ rows = 3 }: { rows?: number }) {
   return (
-    <Paper stock="paper" seed="teacher-skeleton-sheet" className="space-y-4 p-6">
-      <Skeleton className="h-7 w-52" />
-      <Skeleton className="h-4 w-80 max-w-full" />
-      <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2 lg:grid-cols-3">
-        {Array.from({ length: rows }).map((_, i) => (
-          <div key={i} className="space-y-2.5 rounded-sm border border-line-soft p-4">
-            <Skeleton className="h-5 w-36" />
-            <Skeleton className="h-4 w-full" />
-            <Skeleton className="h-4 w-2/3" />
-          </div>
-        ))}
-      </div>
-    </Paper>
+    <Reveal effect="soak" threshold={0.01}>
+      <Paper stock="paper" seed="teacher-skeleton-sheet" className="space-y-4 p-6">
+        <Skeleton className="h-7 w-52" />
+        <Skeleton className="h-4 w-80 max-w-full" />
+        <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2 lg:grid-cols-3">
+          {Array.from({ length: rows }).map((_, i) => (
+            <div key={i} className="space-y-2.5 rounded-sm border border-line-soft p-4">
+              <Skeleton className="h-5 w-36" />
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-2/3" />
+            </div>
+          ))}
+        </div>
+      </Paper>
+    </Reveal>
   );
 }

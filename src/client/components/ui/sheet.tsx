@@ -4,6 +4,7 @@ import * as React from "react"
 import { Dialog as SheetPrimitive } from "radix-ui"
 
 import { Paper, type PaperProps } from "@/components/ui/paper"
+import { useI18n } from "@/i18n/context"
 import { useInk, useInkScope, useInkSeed } from "@/lib/ink/react"
 import { closeMarkRecipe } from "@/lib/ink/recipes/overlay-ink"
 import { sheetBindingRecipe, type BindingEdge, type BindingKind } from "@/lib/ink/recipes/sheet-ink"
@@ -67,6 +68,7 @@ function SheetBinding({ edge, kind, seed }: { edge: BindingEdge; kind: BindingKi
 }
 
 function SheetCloseMark({ className, seed }: { className?: string; seed?: string }) {
+  const { locale } = useI18n()
   const { hostRef, hostProps, node } = useInk({ recipe: closeMarkRecipe, params: {}, kind: "close", size: [32, 32], seed })
   return (
     <SheetPrimitive.Close
@@ -80,7 +82,7 @@ function SheetCloseMark({ className, seed }: { className?: string; seed?: string
       <span aria-hidden="true" className="hidden font-hand text-xl leading-none forced-colors:block">
         ×
       </span>
-      <span className="sr-only">Close</span>
+      <span className="sr-only">{locale === "en" ? "Close" : "关闭"}</span>
     </SheetPrimitive.Close>
   )
 }

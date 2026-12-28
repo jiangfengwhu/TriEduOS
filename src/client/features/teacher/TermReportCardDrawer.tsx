@@ -25,7 +25,7 @@ import {
 } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
@@ -463,6 +463,7 @@ export function TermReportCardDrawer({
           ) : cards.length === 0 ? (
             <Empty seed="trc-empty">
               <EmptyHeader>
+                <EmptyMedia doodle="pencil" size={56} />
                 <EmptyTitle>尚未生成本学期评语报告单</EmptyTitle>
                 <EmptyDescription>
                   点击上方「生成全班草稿」，系统将自动聚合成绩册加权总评、考勤与课堂表现生成每生报告单。
@@ -483,8 +484,9 @@ export function TermReportCardDrawer({
                         key={card.id}
                         type="button"
                         data-testid={`trc-student-item-${card.studentId}`}
+                        aria-pressed={active}
                         onClick={() => setSelectedCardId(card.id)}
-                        className={`flex w-full items-center justify-between gap-2 rounded-sm border px-2.5 py-2 text-left text-xs transition-colors ${
+                        className={`flex w-full items-center justify-between gap-2 rounded-sm border px-2.5 py-2 text-left text-xs transition-[background-color,border-color,transform] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 ${
                           active
                             ? "border-ink-you bg-paper-soft font-bold text-ink"
                             : "border-line-soft bg-paper hover:bg-paper-soft/60 text-ink-soft"

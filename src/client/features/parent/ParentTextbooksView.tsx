@@ -17,6 +17,7 @@ import type {
   WorkbenchTextbookItem,
 } from "@shared/types";
 import { fetchTextbookDetail, fetchWorkbenchTextbooks } from "@/api";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
   fetchDocumentChunksApi,
   isAbortError,
@@ -360,7 +361,7 @@ export function ParentTextbooksView({
       const scrollCard = () => {
         const node = bookCardRefs.current[matched.textbook.id];
         if (node && typeof node.scrollIntoView === "function") {
-          node.scrollIntoView({ behavior: "smooth", block: "center" });
+          node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
         }
       };
       const rafId =

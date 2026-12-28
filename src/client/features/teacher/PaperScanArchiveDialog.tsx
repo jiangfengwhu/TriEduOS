@@ -857,7 +857,7 @@ export function PaperScanArchiveDialog({
                                   rotation: 0,
                                 })
                               }
-                              className="group relative h-16 w-12 shrink-0 overflow-hidden rounded-sm border border-line-soft bg-paper-soft transition hover:border-ink-you"
+                              className="group relative h-16 w-12 shrink-0 overflow-hidden rounded-sm border border-line-soft bg-paper-soft transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                             >
                               {thumbFailed ? (
                                 <span className="flex size-full flex-col items-center justify-center text-ink-muted">

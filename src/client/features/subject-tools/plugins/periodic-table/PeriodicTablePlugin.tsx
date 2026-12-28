@@ -155,7 +155,7 @@ export function PeriodicTablePlugin({
           gridColumnStart: el.displayCol,
           gridRowStart: el.displayRow <= 7 ? el.displayRow : undefined,
         }}
-        className={`relative flex min-h-14 flex-col items-center justify-center rounded-sm border px-1 py-1 text-center transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-you ${
+        className={`relative flex min-h-14 flex-col items-center justify-center rounded-sm border px-1 py-1 text-center transition-[background-color,border-color,transform] active:scale-[0.98] motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink-you ${
           catMeta.cellClass
         } ${matched ? "opacity-100" : "opacity-25"} ${
           isSelected

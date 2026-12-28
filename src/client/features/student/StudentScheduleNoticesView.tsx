@@ -12,6 +12,7 @@ import type {
   StudentTimetableSlot,
 } from "@shared/types";
 import { acknowledgeAnnouncement } from "@/api";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -117,7 +118,7 @@ export function StudentScheduleNoticesView({
         node = encouragementWallRef.current;
       }
       if (node && typeof node.scrollIntoView === "function") {
-        node.scrollIntoView({ behavior: "smooth", block: "center" });
+        node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
       }
     };
 
@@ -156,7 +157,7 @@ export function StudentScheduleNoticesView({
       setHighlightedTarget(resolved);
       const node = encouragementWallRef.current;
       if (node && typeof node.scrollIntoView === "function") {
-        node.scrollIntoView({ behavior: "smooth", block: "center" });
+        node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
       }
     }
     onClearEntityFocus?.();

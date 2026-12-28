@@ -29,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { Separator } from "@/components/ui/separator";
+import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { classifyAIError } from "@/lib/ai-error-presenter";
@@ -555,7 +556,9 @@ export function TextbookInlineAnalysisCard({
 
       {/* 结构化知识卡片输出 */}
       {analysis ? (
-        <div
+        <Reveal
+          effect="soak"
+          threshold={0.01}
           className="space-y-3 rounded-sm border border-line-soft bg-paper/80 p-3.5"
           data-testid="textbook-structured-knowledge-card"
         >
@@ -619,7 +622,7 @@ export function TextbookInlineAnalysisCard({
               />
             </div>
           ) : null}
-        </div>
+        </Reveal>
       ) : null}
 
       {/* 轻量转至全局助手入口（非内联多轮聊天） */}
