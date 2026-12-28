@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { parseSubjectToolBlocks, type SubjectToolBlockMatch } from "./block-codec";
 import { SubjectToolHost } from "./SubjectToolHost";
 import type { SubjectToolMode, SubjectToolOpenInWorkbenchPayload } from "./types";
@@ -53,12 +54,11 @@ export function SubjectToolContentRenderer({
           const trimmed = seg.text.trim();
           if (!trimmed) return null;
           return (
-            <p
+            <RichMarkdownMath
               key={`txt-${idx}`}
-              className="whitespace-pre-wrap text-sm leading-relaxed text-ink-soft"
-            >
-              {trimmed}
-            </p>
+              content={trimmed}
+              className="text-ink-soft"
+            />
           );
         }
 

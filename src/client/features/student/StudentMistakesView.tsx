@@ -66,6 +66,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import { Progress } from "@/components/ui/progress";
 import { Seal } from "@/components/ui/seal";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
@@ -1439,14 +1440,20 @@ export function StudentMistakesView({
                       </div>
                     </div>
 
-                    <div className="my-auto space-y-3 py-2">
-                      <p className="font-hand text-xl font-bold leading-snug text-ink">
-                        {activeReviewCard.questionText}
-                      </p>
+                    <div className="my-auto w-full space-y-3 py-2">
+                      <RichMarkdownMath
+                        content={activeReviewCard.questionText}
+                        className="font-hand text-xl font-bold leading-snug text-ink"
+                      />
                       {activeReviewCard.errorReason ? (
-                        <p className="text-sm text-ink-muted">
-                          上次错因提示：{activeReviewCard.errorReason}
-                        </p>
+                        <div className="flex flex-wrap items-baseline gap-1 text-sm text-ink-muted">
+                          <span className="shrink-0">上次错因提示：</span>
+                          <RichMarkdownMath
+                            content={activeReviewCard.errorReason}
+                            compact
+                            className="min-w-0 flex-1 text-sm text-ink-muted"
+                          />
+                        </div>
                       ) : null}
                     </div>
 
@@ -1497,23 +1504,34 @@ export function StudentMistakesView({
                       </div>
                     </div>
 
-                    <div className="my-auto space-y-3 py-2 text-sm">
+                    <div className="my-auto w-full space-y-3 py-2 text-sm">
                       <div>
                         <p className="text-xs font-bold text-green">参考正解</p>
-                        <p className="mt-0.5 leading-relaxed text-ink">
-                          {activeReviewCard.correctAnswer || "请结合课堂笔记与公式推导核对步骤。"}
-                        </p>
+                        <RichMarkdownMath
+                          content={
+                            activeReviewCard.correctAnswer || "请结合课堂笔记与公式推导核对步骤。"
+                          }
+                          className="mt-0.5 leading-relaxed text-ink"
+                        />
                       </div>
                       {activeReviewCard.studentAnswer ? (
                         <div>
                           <p className="text-xs font-bold text-red">当时的作答</p>
-                          <p className="mt-0.5 text-ink-soft">{activeReviewCard.studentAnswer}</p>
+                          <RichMarkdownMath
+                            content={activeReviewCard.studentAnswer}
+                            compact
+                            className="mt-0.5 text-sm text-ink-soft"
+                          />
                         </div>
                       ) : null}
                       {activeReviewCard.notes ? (
                         <div>
                           <p className="text-xs font-bold text-ink-muted">我的避坑便签</p>
-                          <p className="mt-0.5 text-ink-soft">{activeReviewCard.notes}</p>
+                          <RichMarkdownMath
+                            content={activeReviewCard.notes}
+                            compact
+                            className="mt-0.5 text-sm text-ink-soft"
+                          />
                         </div>
                       ) : null}
                     </div>
