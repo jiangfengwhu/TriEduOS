@@ -38,8 +38,10 @@ import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import type { PendingEntityFocus } from "@/lib/agent-store";
 import {
   ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
+  evaluateTimetableSchedule,
   formatShortDate,
   resolveEncouragementFocusTarget,
+  useMinuteClock,
   useStudentSandboxWriteGuard,
   type EncouragementFocusResolution,
   type StudentNotificationFocus,
@@ -77,6 +79,7 @@ export function StudentScheduleNoticesView({
   onRefreshHub,
 }: StudentScheduleNoticesViewProps) {
   const { guardWrite } = useStudentSandboxWriteGuard();
+  const now = useMinuteClock();
   const [ackedIds, setAckedIds] = useState<Record<string, boolean>>({});
   const [highlightedTarget, setHighlightedTarget] = useState<EncouragementFocusResolution | null>(
     null,
@@ -179,6 +182,12 @@ export function StudentScheduleNoticesView({
     return map;
   }, [timetable]);
 
+  const liveSchedule = useMemo(
+    () => evaluateTimetableSchedule(timetable, now),
+    [now, timetable],
+  );
+  const weeklyPraiseCount = encouragements?.weeklyPraiseCount ?? 0;
+
   const handleAck = async (id: string) => {
     if (!guardWrite("确认公告已读回执")) return;
     try {
@@ -209,7 +218,26 @@ export function StudentScheduleNoticesView({
       {/* 五日方格纸周课表 */}
       <Paper stock="graph" rules="graph" seed="student-weekly-timetable" className="space-y-4 p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-hand text-xl font-bold text-ink">周一至周五课程表</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-hand text-xl font-bold text-ink">周一至周五课程表</h2>
+            {liveSchedule.isWeekend ? (
+              <Badge variant="outline" data-testid="schedule-weekend-badge">
+                今天是{liveSchedule.todayLabel} · 周末无排课
+              </Badge>
+            ) : liveSchedule.ongoingSlot ? (
+              <Badge
+                variant="secondary"
+                data-testid="schedule-live-status-badge"
+                className="border-green/40 bg-green/15 text-green"
+              >
+                正在上课：{liveSchedule.ongoingSlot.subject}
+              </Badge>
+            ) : liveSchedule.nextSlot ? (
+              <Badge variant="outline" data-testid="schedule-live-status-badge">
+                下一节：{liveSchedule.nextSlot.subject}（{liveSchedule.nextSlot.startTime}）
+              </Badge>
+            ) : null}
+          </div>
           <Stamp text="WEEKLY" shape="rect" ink="ink-you" w={78} h={28} tilt={-2} seed="week-stamp" />
         </div>
 
@@ -222,9 +250,29 @@ export function StudentScheduleNoticesView({
             <TableHeader>
               <TableRow>
                 <TableHead className="w-20">节次</TableHead>
-                {WEEKDAYS.map((day) => (
-                  <TableHead key={day.key}>{day.label}</TableHead>
-                ))}
+                {WEEKDAYS.map((day) => {
+                  const isToday = day.key === liveSchedule.todayKey;
+                  return (
+                    <TableHead
+                      key={day.key}
+                      data-testid={`timetable-head-${day.key}`}
+                      data-today-column={isToday ? "true" : "false"}
+                      className={isToday ? "bg-green/10 font-bold text-green" : undefined}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span>{day.label}</span>
+                        {isToday ? (
+                          <Badge
+                            variant="secondary"
+                            className="border-green/40 bg-green/20 px-1.5 py-0 text-xs text-green"
+                          >
+                            今天
+                          </Badge>
+                        ) : null}
+                      </div>
+                    </TableHead>
+                  );
+                })}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -232,17 +280,42 @@ export function StudentScheduleNoticesView({
                 <TableRow key={period}>
                   <TableCell className="font-hand font-bold">{period}</TableCell>
                   {WEEKDAYS.map((day) => {
+                    const isToday = day.key === liveSchedule.todayKey;
                     const slot = slotMap.get(`${day.key}-${period}`);
                     if (!slot) {
                       return (
-                        <TableCell key={day.key} className="text-xs text-ink-muted">
+                        <TableCell
+                          key={day.key}
+                          className={`text-xs text-ink-muted ${isToday ? "bg-green/5" : ""}`}
+                        >
                           —
                         </TableCell>
                       );
                     }
+                    const meta = liveSchedule.slotStatusMap.get(slot.id);
+                    const isOngoing = meta?.phase === "ongoing";
+                    const isNext = meta?.phase === "next";
+                    const isFinished = meta?.phase === "finished";
                     return (
-                      <TableCell key={day.key} className="min-w-32 align-top">
-                        <Paper stock="slip" seed={`cell-${slot.id}`} className="space-y-1 p-2.5">
+                      <TableCell
+                        key={day.key}
+                        className={`min-w-36 align-top ${isToday ? "bg-green/5" : ""}`}
+                      >
+                        <Paper
+                          stock="slip"
+                          seed={`cell-${slot.id}`}
+                          data-testid={`timetable-slot-${slot.id}`}
+                          data-slot-status={meta?.phase ?? "other_day"}
+                          className={`space-y-1 p-2.5 transition-colors ${
+                            isOngoing
+                              ? "border-l-4 border-l-green bg-green/10 ring-1 ring-green/40"
+                              : isNext
+                                ? "border-l-4 border-l-ink-you/65 bg-paper"
+                                : isFinished
+                                  ? "opacity-70"
+                                  : ""
+                          }`}
+                        >
                           <div className="flex items-start justify-between gap-1">
                             <span className="font-hand text-sm font-bold text-ink">
                               {slot.subject}
@@ -263,6 +336,17 @@ export function StudentScheduleNoticesView({
                                 tilt={-3}
                                 seed={`tt-ovr-${slot.id}`}
                               />
+                            ) : isOngoing ? (
+                              <Badge
+                                variant="secondary"
+                                className="shrink-0 border-green/40 bg-green/20 px-1.5 py-0 text-xs text-green"
+                              >
+                                正在上课
+                              </Badge>
+                            ) : isNext ? (
+                              <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-xs text-ink-you">
+                                下一节
+                              </Badge>
                             ) : null}
                           </div>
                           <p className="text-xs text-ink-muted">
@@ -272,6 +356,25 @@ export function StudentScheduleNoticesView({
                             {slot.overrideTeacherName || slot.teacherName || "任课老师"} ·{" "}
                             {slot.room || "本班"}
                           </p>
+                          {(isOngoing || isNext) && meta?.detail ? (
+                            <div className="space-y-1 pt-0.5">
+                              <p
+                                className={`text-xs font-medium ${
+                                  isOngoing ? "text-green" : "text-ink-muted"
+                                }`}
+                              >
+                                {meta.detail}
+                              </p>
+                              {isOngoing && typeof meta.progressPercent === "number" ? (
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-green/15">
+                                  <div
+                                    className="h-full rounded-full bg-green transition-[width] duration-300"
+                                    style={{ width: `${meta.progressPercent}%` }}
+                                  />
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </Paper>
                       </TableCell>
                     );
@@ -390,14 +493,28 @@ export function StudentScheduleNoticesView({
               />
             </div>
 
-            <div className="flex items-center gap-2 text-xs text-ink-muted">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
               <span>本周课堂表扬正字计数</span>
               <Tally
-                count={Math.max(1, encouragements?.weeklyPraiseCount ?? 1)}
+                count={weeklyPraiseCount}
                 size="sm"
                 tone="red"
                 seed="sched-praise-tally"
+                data-testid="sched-praise-tally"
+                className={weeklyPraiseCount === 0 ? "sr-only" : undefined}
               />
+              {weeklyPraiseCount === 0 ? (
+                <>
+                  <span
+                    data-testid="sched-praise-tally-zero"
+                    aria-hidden="true"
+                    className="inline-flex size-6 items-center justify-center rounded border border-dashed border-ink-muted/50 bg-paper-shade/40 font-mono text-xs text-ink-muted"
+                  >
+                    0
+                  </span>
+                  <span>本周 0 笔 · 积极发言点亮首笔</span>
+                </>
+              ) : null}
             </div>
 
             <div className="space-y-3">

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { Bell, Heart, Lock, MessageSquare, Plus, Settings2 } from "lucide-react";
+import { Bell, Focus, Heart, Lock, MessageSquare, Plus, Settings2 } from "lucide-react";
 import type {
   NotificationItem,
   StudentAssignmentDetail,
@@ -30,7 +30,11 @@ import {
 import {
   handleStudentAgentCardAction,
   JoinClassDialog,
+  readStudentFocusMode,
   shouldRefreshOnStudentActionUpdate,
+  STUDENT_FOCUS_MODE_EVENT,
+  STUDENT_FOCUS_MODE_STORAGE_KEY,
+  writeStudentFocusMode,
   type StudentNotificationFocus,
   type StudentTabId,
   type TutorLaunchContext,
@@ -219,6 +223,54 @@ export function StudentWorkbench({
   const [viewExamLocked, setViewExamLocked] = useState(false);
   const [examLockTickMs, setExamLockTickMs] = useState<number>(() => Date.now());
   const [joinClassOpen, setJoinClassOpen] = useState(false);
+  const [focusMode, setFocusMode] = useState<boolean>(() => readStudentFocusMode());
+
+  const handleSetFocusMode = useCallback((next: boolean) => {
+    setFocusMode(next);
+    writeStudentFocusMode(next);
+  }, []);
+
+  const handleToggleFocusMode = useCallback(() => {
+    setFocusMode((prev) => {
+      const next = !prev;
+      writeStudentFocusMode(next);
+      return next;
+    });
+  }, []);
+
+  // 与 AppShell 双向同步专注模式状态（含顶栏「退出专注」按钮与跨标签页存储事件）
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleFocusEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === "boolean") {
+        setFocusMode(detail.enabled);
+      } else {
+        setFocusMode(readStudentFocusMode());
+      }
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === STUDENT_FOCUS_MODE_STORAGE_KEY) {
+        setFocusMode(event.newValue === "1");
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!(event.altKey && event.shiftKey && event.key.toLowerCase() === "f")) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || target?.isContentEditable) return;
+      event.preventDefault();
+      handleToggleFocusMode();
+    };
+    window.addEventListener(STUDENT_FOCUS_MODE_EVENT, handleFocusEvent);
+    window.addEventListener("storage", handleStorage);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener(STUDENT_FOCUS_MODE_EVENT, handleFocusEvent);
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [handleToggleFocusMode]);
 
   // 兼容路由回退：历史状态传入 knowledge-graph 自动落入 mistakes 的「知识掌握」子页签
   useEffect(() => {
@@ -500,9 +552,10 @@ export function StudentWorkbench({
       className="flex w-full flex-col gap-5"
       data-testid="student-workbench"
       data-active-tab={normalizedTab}
+      data-focus-mode={focusMode ? "true" : "false"}
       data-student-workbench="looseleaf-m3"
     >
-      {/* 学生端统一固定快捷操作栏：单一入口承载加入班级与个人 AI 配置 */}
+      {/* 学生端统一固定快捷操作栏：单一入口承载专注模式开关、加入班级与个人 AI 配置 */}
       <Paper
         stock="slip"
         seed="student-workbench-utility-bar"
@@ -511,9 +564,20 @@ export function StudentWorkbench({
       >
         <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
           <Badge variant="outline">{className}</Badge>
+          <span
+            data-testid="student-focus-status-pill"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${
+              focusMode
+                ? "border-green bg-green/15 text-green"
+                : "border-green/35 bg-green/5 text-green"
+            }`}
+          >
+            <span className="size-1.5 rounded-full bg-green" />
+            <span>{focusMode ? "沉浸专注中" : "沉浸降噪可用"}</span>
+          </span>
           <span>当前：{activeTabLabel}</span>
           {examLocked ? (
-            <Badge variant="destructive" className="gap-1">
+            <Badge variant="destructive" data-testid="student-exam-lock-badge" className="gap-1">
               <Lock className="size-3" />
               <span>测验防作弊锁已开启</span>
             </Badge>
@@ -523,8 +587,26 @@ export function StudentWorkbench({
           <Button
             type="button"
             size="sm"
+            variant={focusMode ? "default" : "outline"}
+            data-testid="student-workbench-focus-toggle-btn"
+            aria-pressed={focusMode}
+            title="一键切换沉浸专注模式（快捷键 Alt+Shift+F）"
+            className={
+              focusMode
+                ? "bg-green text-paper hover:bg-green/90"
+                : "border-green/60 bg-green/5 text-green hover:bg-green/15"
+            }
+            onClick={handleToggleFocusMode}
+          >
+            <Focus className="size-3.5" />
+            <span>{focusMode ? "退出专注" : "专注模式"}</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
             variant="outline"
             data-testid="student-workbench-join-class-btn"
+            className={focusMode ? "opacity-70 hover:opacity-100" : undefined}
             onClick={() => setJoinClassOpen(true)}
           >
             <Plus className="size-4" />
@@ -535,6 +617,7 @@ export function StudentWorkbench({
             size="sm"
             variant="outline"
             data-testid="student-workbench-ai-settings-btn"
+            className={focusMode ? "opacity-70 hover:opacity-100" : undefined}
             onClick={() => openAISettingsModal("personal")}
           >
             <Settings2 className="size-4" />
@@ -543,7 +626,7 @@ export function StudentWorkbench({
         </div>
       </Paper>
 
-      {topNotification && topNotificationAction ? (
+      {topNotification && topNotificationAction && !focusMode ? (
         <Paper
           stock="slip"
           seed="student-encouragement-notif-strip"
@@ -651,6 +734,8 @@ export function StudentWorkbench({
               workspace={workspace}
               hub={hub}
               encouragements={encouragements}
+              focusMode={focusMode}
+              onEnterFocusMode={() => handleSetFocusMode(true)}
               onNavigateTab={handleNavigateTab}
               onOpenAssignment={handleOpenAssignment}
               onOpenMistakeReview={handleOpenMistakeReview}
