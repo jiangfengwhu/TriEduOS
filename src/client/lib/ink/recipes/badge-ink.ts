@@ -37,16 +37,40 @@ export const badgeRecipe = defineRecipe<BadgeParams>({
   id: 'badge',
   kind: 'chip',
   layers: ['rest', 'hover', 'focus'],
-  lazy: ['focus'],
+  lazy: ['hover', 'focus'],
   pad: 12,
   draw(ink, { w, h }, { variant, size, tone = 'marker', tally, hoverable }, ctx) {
     const r = h / 2
     const calm = ctx.calm
+    const labelBase = h / 2 + LABEL_PX[size] * 0.56
     ctx.lazy('focus', (fink) => focusRing(fink, 0, 0, w, h, { r }))
+    if (hoverable) {
+      ctx.lazy('hover', (hink) => {
+        if (variant === 'ghost') {
+          hink.part('swipe', () => highlight(hink, 2, h * 0.08, w - 4, h * 0.84, { k: 1 }), 'hl')
+          return
+        }
+        if (variant === 'link') {
+          hink.part('swipe', () => underline(hink, w * 0.08, labelBase, w * 0.84, { pen: 'blue.brush', kind: 'single' }), 'top')
+          return
+        }
+        if (variant === 'outline') wash(hink, pillPoly(0.5, 0.5, w - 1, h - 1), 'hi', { alpha: 0.5 })
+        if (calm) {
+          box(hink, 1, 1, w - 2, h - 2, {
+            pen: 'pencil.fine',
+            corner: r,
+            loose: 0.6,
+            opts: { alpha: 0.7, simple: true },
+          })
+          return
+        }
+        const d = 3 + h / 40
+        hink.lines([{ pts: [[r * 0.8 + d, h + d], [w - r * 0.7 + d, h + d]], o: RULER }], 'ink.fine', { width: 1.3 })
+      })
+    }
     if (ctx.lazyOnly) return
     const body = pillPoly(0.5, 0.5, w - 1, h - 1)
     const fillTone: PaintKey = tone === 'marker' ? 'marker' : tone
-    const labelBase = h / 2 + LABEL_PX[size] * 0.56
 
     ink.layer('rest', () => {
       const outlinePen = calm ? 'pencil.fine' : 'ink.fine'
@@ -74,30 +98,6 @@ export const badgeRecipe = defineRecipe<BadgeParams>({
         const t = tallyLines(ink.next('tally'), (w - tw) / 2 + 0.8, (h - gh) / 2, tally, gh)
         ink.lines(t.lines, h < 24 ? 'ink.fine' : 'ink', { width: 1.05 })
       }
-    })
-
-    if (!hoverable) return
-    ink.layer('hover', () => {
-      if (variant === 'ghost') {
-        ink.part('swipe', () => highlight(ink, 2, h * 0.08, w - 4, h * 0.84, { k: 1 }), 'hl')
-        return
-      }
-      if (variant === 'link') {
-        ink.part('swipe', () => underline(ink, w * 0.08, labelBase, w * 0.84, { pen: 'blue.brush', kind: 'single' }), 'top')
-        return
-      }
-      if (variant === 'outline') wash(ink, body, 'hi', { alpha: 0.5 })
-      if (calm) {
-        box(ink, 1, 1, w - 2, h - 2, {
-          pen: 'pencil.fine',
-          corner: r,
-          loose: 0.6,
-          opts: { alpha: 0.7, simple: true },
-        })
-        return
-      }
-      const d = 3 + h / 40
-      ink.lines([{ pts: [[r * 0.8 + d, h + d], [w - r * 0.7 + d, h + d]], o: RULER }], 'ink.fine', { width: 1.3 })
     })
   },
 })

@@ -678,7 +678,6 @@
     pointer-events: none;
     user-select: none;
     -webkit-user-select: none;
-    isolation: isolate;
   }
 
   :where([data-ink-host], .ll-ink-host) {
@@ -691,6 +690,12 @@
     visibility: hidden;
     transform-box: fill-box;
     transform-origin: 50% 50%;
+  }
+  :where(svg[data-ink] [data-layer="checked"], svg[data-ink] [data-layer="indeterminate"]) {
+    scale: 0.9;
+    rotate: -3deg;
+  }
+  :where(:is([data-ink-host], .ll-ink-host)[data-ink-interactive] > svg[data-ink] [data-layer]:not([data-layer="rest"])) {
     transition:
       opacity var(--ll-dur-press) var(--ll-ease-out),
       scale var(--ll-dur-press) var(--ll-ease-out),
@@ -698,19 +703,15 @@
       translate var(--ll-dur-press) var(--ll-ease-out),
       visibility 0s linear var(--ll-dur-press);
   }
-  :where(svg[data-ink] [data-layer="checked"], svg[data-ink] [data-layer="indeterminate"]) {
-    scale: 0.9;
-    rotate: -3deg;
-  }
-  :where(svg[data-ink] [data-hide-on]) {
+  :where(:is([data-ink-host], .ll-ink-host)[data-ink-interactive] > svg[data-ink] [data-hide-on]) {
     transition:
       opacity var(--ll-dur-fade) var(--ll-ease-out),
       visibility 0s;
   }
-  :where(svg[data-ink]) {
+  :where(:is([data-ink-host], .ll-ink-host)[data-ink-interactive] > svg[data-ink]) {
     transition: rotate var(--ll-dur-hover) var(--ll-ease-settle);
   }
-  :where(svg[data-ink] [data-part], svg[data-ink] [data-layer="rest"]) {
+  :where(:is([data-ink-host], .ll-ink-host)[data-ink-interactive] > svg[data-ink] [data-part], :is([data-ink-host], .ll-ink-host)[data-ink-interactive] > svg[data-ink] [data-layer="rest"]) {
     transition: translate var(--ll-dur-hover) var(--ll-ease-settle);
   }
   svg[data-ink]:not([data-has-rest]) :is([data-layer="disabled"], [data-layer="invalid"], [data-layer="checked"], [data-layer="indeterminate"], [data-layer="open"], [data-layer="busy"]) {
@@ -790,14 +791,14 @@
       visibility 0s linear var(--ll-dur-press);
   }
 
-  :is(:focus-visible, [data-focus-visible], :has(> :is(input, textarea, select):focus-visible), [data-ink-focus="within"]:has(:focus-visible)) > svg[data-ink] [data-layer="focus"] {
+  :is([data-ink-host], .ll-ink-host):is(:focus-visible, [data-focus-visible], :has(> :is(input, textarea, select):focus-visible), [data-ink-focus="within"]:has(:focus-visible)) > svg[data-ink] [data-layer="focus"] {
     opacity: 1;
     visibility: visible;
     transition:
       opacity var(--ll-dur-fade) var(--ll-ease-out),
       visibility 0s;
   }
-  :is(:focus-visible, [data-focus-visible], :has(> :is(input, textarea, select):focus-visible), [data-ink-focus="within"]:has(:focus-visible)) > svg[data-ink] [data-hide-on~="focus"] {
+  :is([data-ink-host], .ll-ink-host):is(:focus-visible, [data-focus-visible], :has(> :is(input, textarea, select):focus-visible), [data-ink-focus="within"]:has(:focus-visible)) > svg[data-ink] [data-hide-on~="focus"] {
     opacity: 0;
     visibility: hidden;
     transition:
@@ -805,14 +806,14 @@
       visibility 0s linear var(--ll-dur-press);
   }
 
-  :is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]), :has(> :is(input, textarea, select, button):disabled)) > svg[data-ink] [data-layer="disabled"] {
+  :is([data-ink-host], .ll-ink-host):is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]), :has(> :is(input, textarea, select, button):disabled)) > svg[data-ink] [data-layer="disabled"] {
     opacity: 1;
     visibility: visible;
     transition:
       opacity var(--ll-dur-fade) var(--ll-ease-out),
       visibility 0s;
   }
-  :is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]), :has(> :is(input, textarea, select, button):disabled)) > svg[data-ink] [data-hide-on~="disabled"] {
+  :is([data-ink-host], .ll-ink-host):is(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]), :has(> :is(input, textarea, select, button):disabled)) > svg[data-ink] [data-hide-on~="disabled"] {
     opacity: 0;
     visibility: hidden;
     transition:
@@ -820,14 +821,14 @@
       visibility 0s linear var(--ll-dur-press);
   }
 
-  :is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"], :has(> :is(input, textarea, select)[aria-invalid="true"])) > svg[data-ink] [data-layer="invalid"] {
+  :is([data-ink-host], .ll-ink-host):is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"], :has(> :is(input, textarea, select)[aria-invalid="true"])) > svg[data-ink] [data-layer="invalid"] {
     opacity: 1;
     visibility: visible;
     transition:
       opacity var(--ll-dur-fade) var(--ll-ease-out),
       visibility 0s;
   }
-  :is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"], :has(> :is(input, textarea, select)[aria-invalid="true"])) > svg[data-ink] [data-hide-on~="invalid"] {
+  :is([data-ink-host], .ll-ink-host):is([data-invalid]:not([data-invalid="false"]), [aria-invalid="true"], :has(> :is(input, textarea, select)[aria-invalid="true"])) > svg[data-ink] [data-hide-on~="invalid"] {
     opacity: 0;
     visibility: hidden;
     transition:
@@ -835,7 +836,7 @@
       visibility 0s linear var(--ll-dur-press);
   }
 
-  :is([data-state="checked"], [data-state="on"], [data-state="active"], [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"], [data-checked]:not([data-checked="false"]), [data-selected]:not([data-selected="false"]), :has(> input:checked)) > svg[data-ink] [data-layer="checked"] {
+  :is([data-ink-host], .ll-ink-host):is([data-state="checked"], [data-state="on"], [data-state="active"], [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"], [data-checked]:not([data-checked="false"]), [data-selected]:not([data-selected="false"]), :has(> input:checked)) > svg[data-ink] [data-layer="checked"] {
     opacity: 1;
     visibility: visible;
     scale: none;
@@ -846,7 +847,7 @@
       rotate var(--ll-dur-pop) var(--ll-ease-pop),
       visibility 0s;
   }
-  :is([data-state="checked"], [data-state="on"], [data-state="active"], [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"], [data-checked]:not([data-checked="false"]), [data-selected]:not([data-selected="false"]), :has(> input:checked)) > svg[data-ink] [data-hide-on~="checked"] {
+  :is([data-ink-host], .ll-ink-host):is([data-state="checked"], [data-state="on"], [data-state="active"], [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"], [data-checked]:not([data-checked="false"]), [data-selected]:not([data-selected="false"]), :has(> input:checked)) > svg[data-ink] [data-hide-on~="checked"] {
     opacity: 0;
     visibility: hidden;
     transition:
@@ -854,7 +855,7 @@
       visibility 0s linear var(--ll-dur-press);
   }
 
-  :is([data-state="indeterminate"], [aria-checked="mixed"], :has(> input:indeterminate)) > svg[data-ink] [data-layer="indeterminate"] {
+  :is([data-ink-host], .ll-ink-host):is([data-state="indeterminate"], [aria-checked="mixed"], :has(> input:indeterminate)) > svg[data-ink] [data-layer="indeterminate"] {
     opacity: 1;
     visibility: visible;
     scale: none;
@@ -865,7 +866,7 @@
       rotate var(--ll-dur-pop) var(--ll-ease-pop),
       visibility 0s;
   }
-  :is([data-state="indeterminate"], [aria-checked="mixed"], :has(> input:indeterminate)) > svg[data-ink] [data-hide-on~="indeterminate"] {
+  :is([data-ink-host], .ll-ink-host):is([data-state="indeterminate"], [aria-checked="mixed"], :has(> input:indeterminate)) > svg[data-ink] [data-hide-on~="indeterminate"] {
     opacity: 0;
     visibility: hidden;
     transition:
@@ -911,7 +912,7 @@
       rotate var(--ll-dur-sheet) var(--ll-ease-settle),
       visibility 0s linear var(--ll-dur-press);
   }
-  :is([data-state="checked"], [data-state="on"], [data-state="active"], [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"], [data-checked]:not([data-checked="false"]), [data-selected]:not([data-selected="false"]), :has(> input:checked)) > [data-slot="paper-face"][data-layer="checked"],
+  :is([data-ink-host], .ll-ink-host):is([data-state="checked"], [data-state="on"], [data-state="active"], [aria-checked="true"], [aria-pressed="true"], [aria-selected="true"], [data-checked]:not([data-checked="false"]), [data-selected]:not([data-selected="false"]), :has(> input:checked)) > [data-slot="paper-face"][data-layer="checked"],
   :is([data-state="open"], [aria-expanded="true"]) > [data-slot="paper-face"][data-layer="open"] {
     opacity: 1;
     visibility: visible;

@@ -44,7 +44,8 @@ export function svgMaskDefs(o: MaskDefsOptions = {}): string {
   const p = idPrefix(o.prefix)
   const region = o.region ?? DEFAULT_REGION
   const maskAttrs = region === 'bbox' ? BBOX_MASK_ATTRS : `maskUnits="userSpaceOnUse" x="${region.x}" y="${region.y}" width="${region.width}" height="${region.height}"`
-  const fill = region === 'bbox' ? { x: -4000, y: -4000, width: 9000, height: 9000 } : region
+  const fill: { x: number | string; y: number | string; width: number | string; height: number | string } =
+    region === 'bbox' ? { x: '-15%', y: '-15%', width: '130%', height: '130%' } : region
   let s = ''
   for (const kind of kinds) {
     const t = GRAIN_TILES[kind]

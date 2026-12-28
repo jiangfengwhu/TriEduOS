@@ -3,6 +3,7 @@
 import * as React from "react"
 
 import type { Knobs } from "@/lib/ink/builder"
+import { hashSeed } from "@/lib/ink/rng"
 import type { Tier } from "@/lib/ink/types"
 import { ensureInkDefs } from "@/lib/ink/react/defs"
 import { inkFrame, type Frame } from "@/lib/ink/react/cache"
@@ -50,9 +51,12 @@ export const useInkKnobs = (): Knobs => React.useContext(InkContext).knobs
 
 export const useInkScope = (): InkScopeProps => React.useContext(InkContext).scope ?? NO_SCOPE
 
+export const INK_SEED_POOL_SIZE = 8
+
 export function useInkSeed(seed?: string | number): string {
   const id = React.useId()
-  return seed === undefined ? id : String(seed)
+  if (seed !== undefined) return String(seed)
+  return `pool-${hashSeed(id) % INK_SEED_POOL_SIZE}`
 }
 
 type AnyRef<T> = React.Ref<T> | undefined
@@ -243,6 +247,7 @@ export interface InkHostProps {
   "data-ink-host": ""
   "data-ink-ready"?: ""
   "data-ink-focus-layer"?: ""
+  "data-ink-interactive"?: ""
 }
 
 export interface UseInkCore {
@@ -261,6 +266,17 @@ const HOST_PROPS_READY_FOCUS: InkHostProps = {
   "data-ink-host": "",
   "data-ink-ready": "",
   "data-ink-focus-layer": "",
+}
+const HOST_PROPS_READY_INTERACTIVE: InkHostProps = {
+  "data-ink-host": "",
+  "data-ink-ready": "",
+  "data-ink-interactive": "",
+}
+const HOST_PROPS_READY_FOCUS_INTERACTIVE: InkHostProps = {
+  "data-ink-host": "",
+  "data-ink-ready": "",
+  "data-ink-focus-layer": "",
+  "data-ink-interactive": "",
 }
 
 const TRIGGERS: Partial<Record<InkLayerName, readonly string[]>> = {
@@ -348,10 +364,19 @@ export function useInkCore<P>(o: UseInkOptions<P>): UseInkCore {
   )
   const still = o.still ?? (ctx.density === "calm" || ctx.motion === "reduced")
   const hasFocusLayer = Boolean(frame && frame.layers.includes("focus"))
+  const interactive = Boolean(
+    frame &&
+      !still &&
+      (recipe.lazy.length > 0 || frame.layers.some((l) => l !== "rest")),
+  )
   const hostProps: InkHostProps = frame
     ? hasFocusLayer
-      ? HOST_PROPS_READY_FOCUS
-      : HOST_PROPS_READY
+      ? interactive
+        ? HOST_PROPS_READY_FOCUS_INTERACTIVE
+        : HOST_PROPS_READY_FOCUS
+      : interactive
+        ? HOST_PROPS_READY_INTERACTIVE
+        : HOST_PROPS_READY
     : HOST_PROPS_IDLE
   return { hostRef, hostProps, frame, box, seed, still }
 }

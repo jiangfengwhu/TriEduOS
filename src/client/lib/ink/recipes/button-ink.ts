@@ -24,7 +24,7 @@ export const buttonRecipe = defineRecipe<ButtonParams>({
   id: 'button',
   kind: 'button',
   layers: ['rest', 'hover', 'pressed', 'focus', 'disabled'],
-  lazy: ['focus', 'pressed'],
+  lazy: ['hover', 'focus', 'pressed'],
   pad: 12,
   draw(ink, { w, h }, { variant, size, disabled, shape }, ctx) {
     ink.lean()
@@ -55,6 +55,30 @@ export const buttonRecipe = defineRecipe<ButtonParams>({
       return
     }
 
+    ctx.lazy('hover', (hink) => {
+      hink.lean()
+      const d = 3.6 + h / 40
+      if (variant === 'ghost') {
+        hink.part('swipe', () => highlight(hink, 6, h * 0.22, w - 12, h * 0.56, { k: 1 }), 'hl')
+        return
+      }
+      if (variant === 'link') {
+        hink.part('swipe', () => underline(hink, w * 0.06, underlineY + 0.5, w * 0.88, { pen: 'blue.brush', kind: 'single' }), 'top')
+        return
+      }
+      if (variant === 'outline') wash(hink, body, 'hi', { alpha: 0.5 })
+      if (calm) {
+        box(hink, 1.2, 1.2, w - 2.4, h - 2.4, { pen: outlinePen, corner: r, loose: 0.6, opts: { alpha: 0.7, simple: true } })
+        return
+      }
+      hink.lines(
+        [
+          { pts: chain([[r + d + 2, h + d], [w + d, h + d], [w + d, r + d + 2]], [0.25, -0.2], Math.max(2.5, r + 1), hink.next('drop')), o: { start: 'soft', end: 'soft', wobble: 0.25, dry: 0 } },
+        ],
+        'ink.fine',
+        { width: 1.35, simple: wide },
+      )
+    })
     ctx.lazy('focus', (fink) => focusRing(fink, 0, 0, w, h, { r }))
     ctx.lazy('pressed', (pink) => {
       if (variant === 'ghost') highlight(pink, 6, h * 0.22, w - 12, h * 0.56, { k: 1, pen: 'm_lemon' })
@@ -84,30 +108,6 @@ export const buttonRecipe = defineRecipe<ButtonParams>({
       } else {
         box(ink, 0, 0, w, h, { pen: outlinePen, corner: r, ...outline })
       }
-    })
-
-    ink.layer('hover', () => {
-      const d = 3.6 + h / 40
-      if (variant === 'ghost') {
-        ink.part('swipe', () => highlight(ink, 6, h * 0.22, w - 12, h * 0.56, { k: 1 }), 'hl')
-        return
-      }
-      if (variant === 'link') {
-        ink.part('swipe', () => underline(ink, w * 0.06, underlineY + 0.5, w * 0.88, { pen: 'blue.brush', kind: 'single' }), 'top')
-        return
-      }
-      if (variant === 'outline') wash(ink, body, 'hi', { alpha: 0.5 })
-      if (calm) {
-        box(ink, 1.2, 1.2, w - 2.4, h - 2.4, { pen: outlinePen, corner: r, loose: 0.6, opts: { alpha: 0.7, simple: true } })
-        return
-      }
-      ink.lines(
-        [
-          { pts: chain([[r + d + 2, h + d], [w + d, h + d], [w + d, r + d + 2]], [0.25, -0.2], Math.max(2.5, r + 1), ink.next('drop')), o: { start: 'soft', end: 'soft', wobble: 0.25, dry: 0 } },
-        ],
-        'ink.fine',
-        { width: 1.35, simple: wide },
-      )
     })
   },
 })

@@ -9,6 +9,8 @@ export const GRAINS: readonly GrainKind[] = ['felt', 'marker', 'graphite', 'waxy
 
 export const MASK_VARIANTS = 6
 
+export const SMALL_CONTROL_MASK_THRESHOLD = 48
+
 export function maskId(grain: GrainKind, variant: number): string {
   return `ll-${grain}-${((variant % MASK_VARIANTS) + MASK_VARIANTS) % MASK_VARIANTS}`
 }
@@ -102,6 +104,7 @@ export class Ink {
   readonly calm: boolean
   readonly knobs: Knobs
   readonly variant: number
+  private readonly explicitGrain: boolean
   private readonly tag: string
   private count = 0
   private defCount = 0
@@ -115,6 +118,7 @@ export class Ink {
     this.seed = this.rng.seed
     this.calm = opts.calm ?? false
     this.tier = this.calm ? 'lo' : (opts.tier ?? 'lo')
+    this.explicitGrain = opts.grain === true
     this.grain = opts.grain ?? true
     this.knobs = { wobble: 1, misreg: 1, bleed: 1, width: 1, ...opts.knobs }
     if (this.calm) {
@@ -395,30 +399,33 @@ export class Ink {
     return out.map((nd) => (nd.t === 'grp' ? { ...nd, kids: Ink.join(nd.kids) } : nd))
   }
 
-  private print(nodes: Piece[]): string {
+  private print(nodes: Piece[], skipMask = false): string {
     let out = ''
     for (const nd of nodes) {
       if (nd.t === 'raw') out += nd.s
-      else if (nd.t === 'grp') out += `${nd.pre}${nd.open}${this.print(nd.kids)}</g>`
+      else if (nd.t === 'grp') out += `${nd.pre}${nd.open}${this.print(nd.kids, skipMask)}</g>`
       else {
-        const mask = nd.grain ? ` mask="url(#${maskId(nd.grain, this.variant)})"` : ''
+        const useMask = Boolean(nd.grain) && (!skipMask || nd.grain === 'stamp')
+        const mask = useMask ? ` mask="url(#${maskId(nd.grain!, this.variant)})"` : ''
         const style = nd.blend ? ` style="mix-blend-mode:${BLEND}"` : ''
-        out += `<g${mask}${style}>${this.print(nd.kids)}</g>`
+        if (!mask && !style) out += this.print(nd.kids, skipMask)
+        else out += `<g${mask}${style}>${this.print(nd.kids, skipMask)}</g>`
       }
     }
     return out
   }
 
-  private emitScope(scope: Scope): string {
+  private emitScope(scope: Scope, skipMask = false): string {
     let nodes = this.scopeNodes(scope)
     if (this.leaned && this.grain) nodes = this.leanMerge(nodes)
-    return this.print(Ink.join(nodes))
+    return this.print(Ink.join(nodes), skipMask)
   }
 
   toSvg(o: { w: number; h: number; pad?: number; layers?: LayerName[] }): InkResult {
     const names = [...this.roots.keys()].filter((k) => !o.layers || o.layers.includes(k))
+    const skipMask = !this.explicitGrain && (o.w < SMALL_CONTROL_MASK_THRESHOLD || o.h < SMALL_CONTROL_MASK_THRESHOLD)
     const parts: Partial<Record<LayerName, string>> = {}
-    for (const name of names) parts[name] = this.emitScope(this.roots.get(name) as Scope)
+    for (const name of names) parts[name] = this.emitScope(this.roots.get(name) as Scope, skipMask)
     const b = this.bb
     const fin = (v: number): number => (Number.isFinite(v) ? v : 0)
     const bbox: BBox = [fin(b[0]), fin(b[1]), fin(b[2]), fin(b[3])]
