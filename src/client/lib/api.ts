@@ -956,11 +956,77 @@ export function streamAIChat(
   return streamSSEPost<AIChatResponse>("/ai/chat", { ...payload, stream: true }, options);
 }
 
+export type AIInlinePolishExtendedActionId =
+  | AIInlinePolishRequest["action"]
+  | "draft"
+  | "add_details"
+  | "quiz"
+  | "layered_objectives"
+  | "board_points"
+  | "full_outline"
+  | "lead_in"
+  | "key_difficult_breakthrough"
+  | "summary_board"
+  | "layered_homework";
+
+export type AIInlinePolishExtendedScenarioId =
+  | AIInlinePolishRequest["scenario"]
+  | "parent_message"
+  | "leave_reason";
+
+export type AIInlinePolishPayload = Omit<AIInlinePolishRequest, "action" | "scenario"> & {
+  action: AIInlinePolishExtendedActionId;
+  scenario: AIInlinePolishExtendedScenarioId;
+};
+
+export type AIStructuredDraftScenarioId =
+  | "student_mistake_diagnosis"
+  | "student_textbook_analysis"
+  | "teacher_exam_split"
+  | "teacher_rubric_draft"
+  | "parent_weekly_report";
+
+export interface AIStructuredDraftRequest {
+  scenario: AIStructuredDraftScenarioId;
+  mode?: string;
+  input: string;
+  contextHint?: string;
+  language?: "zh" | "en";
+  locale?: AIChatRequest["locale"];
+  studentId?: string;
+  classId?: string;
+  agentContext?: AIChatRequest["agentContext"];
+  provider?: AIChatRequest["provider"];
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  temperature?: number;
+  maxTokens?: number;
+  allowFallback?: boolean;
+  stream?: boolean;
+}
+
 export function streamAIInlinePolish(
-  payload: AIInlinePolishRequest,
+  payload: AIInlinePolishPayload,
   options?: { signal?: AbortSignal; onDelta?: (delta: string) => void },
 ): Promise<AIChatResponse> {
   return streamSSEPost<AIChatResponse>("/ai/inline-polish", { ...payload, stream: true }, options);
+}
+
+export function sendAIStructuredDraft(
+  payload: AIStructuredDraftRequest,
+): Promise<AIChatResponse> {
+  return requestJson<AIChatResponse>("/ai/structured-draft", {
+    method: "POST",
+    body: JSON.stringify({ ...payload, stream: false }),
+  });
+}
+
+export function streamAIStructuredDraft(
+  payload: AIStructuredDraftRequest,
+  options?: { signal?: AbortSignal; onDelta?: (delta: string) => void },
+): Promise<AIChatResponse> {
+  return streamSSEPost<AIChatResponse>("/ai/structured-draft", { ...payload, stream: true }, options);
 }
 
 export async function testAIConnection(

@@ -566,14 +566,14 @@ export function ParentWeeklyReportView({
 
     return requestStructuredAIDraft<ParentWeeklyReportDraft>({
       role: "parent",
+      scenario: "parent_weekly_report",
       activeTab: "weekly-report",
       tabLabel: "本周学习周报",
       studentId: activeChild.studentId,
       signal,
       onProgress: setProgressText,
-      systemPrompt:
-        '你是一位温暖、善于鼓励的家校沟通顾问。请为家长生成结构化的本周学习周报草稿，严禁出现排名、百分比对比或专业技术术语，全程用温和鼓励的简体中文。严格返回 JSON：{"title":"周报标题","summary":"80字以内温暖总评","highlights":["本周亮点1","本周亮点2"],"weakPoints":["待关注薄弱项1","待关注薄弱项2"],"companionshipTips":["下周家庭陪伴建议1","下周家庭陪伴建议2","下周家庭陪伴建议3"]}。',
-      userPrompt: `${contextParts}\n请直接输出结构化周报草稿 JSON（务必包含 3 条具体可落地的下周家庭陪伴建议）。`,
+      contextHint: `孩子:${activeChild.displayName} · 班级:${activeChild.className}`,
+      input: contextParts,
       parse: (raw) => parseParentWeeklyReportDraft(raw, activeChild.displayName, activeReport),
     });
   };

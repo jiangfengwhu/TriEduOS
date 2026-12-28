@@ -15,7 +15,7 @@ import {
   getActiveProviderRequestConfig,
   loadClientAISettings,
   openAISettingsModal,
-  streamAIChat,
+  streamAIStructuredDraft,
 } from "@/api";
 import { openGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
@@ -220,30 +220,36 @@ export function TextbookInlineAnalysisCard({
       setRawStream("");
       setAnalysis(null);
 
-      const modeInstruction =
-        mode === "concept"
-          ? "请对以下教材内容进行「概念拆解」，严格输出一个 JSON 对象，包含字段：title（概念名称）、coreDefinition（通俗准确的核心定义，2-3句）、pitfalls（字符串数组，2-3条学生最常见易错点）、examTags（字符串数组，2-4个简短考点标签）、exampleHint（1条典型例题或思考角度提示）。不要输出任何多余文字。"
-          : "请对以下教材内容进行「考点提炼」，严格输出一个 JSON 对象，包含字段：title（考点专题名）、coreDefinition（核心命题规律与必背结论，2-3句）、pitfalls（字符串数组，2-3条常见失分陷阱）、examTags（字符串数组，2-4个高频考点标签）、exampleHint（1道简短典型考题思路提示，不直接泄题）。不要输出任何多余文字。";
-
-      const prompt = [
-        modeInstruction,
+      const structuredInput = [
         `教材：《${textbookTitle}》（${subject}）`,
         chapterTitle ? `章节：${chapterTitle}` : "",
         `页码：第 ${currentPage} 页`,
-        `待解析内容：\n---\n${targetSnippet.slice(0, 1200)}\n---`,
+        `待解析内容：\n${targetSnippet.slice(0, 1200)}`,
       ]
         .filter(Boolean)
         .join("\n");
+      const contextHint = [
+        `教材:《${textbookTitle}》`,
+        subject ? `学科:${subject}` : "",
+        chapterTitle ? `章节:${chapterTitle}` : "",
+        `第${currentPage}页`,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+        .slice(0, 190);
 
       const aiCfg = getActiveProviderRequestConfig(loadClientAISettings());
       let accumulated = "";
 
       try {
-        const res = await streamAIChat(
+        const res = await streamAIStructuredDraft(
           {
-            role: "student",
+            scenario: "student_textbook_analysis",
+            mode,
+            input: structuredInput,
+            contextHint,
+            language: "zh",
             locale: "zh-CN",
-            messages: [{ role: "user", content: prompt }],
             ...(aiCfg.provider ? { provider: aiCfg.provider } : {}),
             ...(aiCfg.model ? { model: aiCfg.model } : {}),
             ...(aiCfg.apiKey ? { apiKey: aiCfg.apiKey } : {}),

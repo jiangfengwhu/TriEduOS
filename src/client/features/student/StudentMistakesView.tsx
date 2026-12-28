@@ -739,15 +739,15 @@ export function StudentMistakesView({
     }
     return requestStructuredAIDraft<MistakeDiagnosisDraft>({
       role: "student",
+      scenario: "student_mistake_diagnosis",
       activeTab: "mistakes",
       tabLabel: "错题本错因诊断",
       userId,
       studentId,
       signal: helpers.signal,
       onProgress: helpers.setProgressText,
-      systemPrompt:
-        '你是中学学科诊断助教。请针对学生的错题直接输出结构化错因诊断 JSON，不要寒暄或展开对话。严格返回 JSON：{"errorType":"概念混淆|计算疏漏|审题偏差|思路断层|表达不规范","rootCause":"80字以内的根因剖析","knowledgeTags":["核心知识点1","核心知识点2"],"reviewSuggestions":"具体可执行的复习与变式练习建议"}。',
-      userPrompt: `学科：${params.subject || "综合"}\n知识点：${params.knowledgePoint || "未标注"}\n原题题干：${params.questionText}\n当时作答：${params.studentAnswer || "未填写"}\n参考正解：${params.correctAnswer || "未填写"}`,
+      contextHint: `学科:${params.subject || "综合"} · 知识点:${params.knowledgePoint || "未标注"}`,
+      input: `学科：${params.subject || "综合"}\n知识点：${params.knowledgePoint || "未标注"}\n原题题干：${params.questionText}\n当时作答：${params.studentAnswer || "未填写"}\n参考正解：${params.correctAnswer || "未填写"}`,
       parse: (raw) =>
         parseMistakeDiagnosisDraft(raw, {
           subject: params.subject,

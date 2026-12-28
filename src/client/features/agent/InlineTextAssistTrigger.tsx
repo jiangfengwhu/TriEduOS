@@ -14,7 +14,8 @@ import {
   getActiveProviderRequestConfig,
   loadClientAISettings,
   openAISettingsModal,
-  streamAIChat,
+  streamAIInlinePolish,
+  type AIInlinePolishExtendedActionId,
 } from "@/api";
 import { useIsSandbox } from "@/core";
 import { Button } from "@/components/ui/button";
@@ -189,6 +190,25 @@ export const INLINE_TEXT_ASSIST_PRESETS: Record<
   ],
 };
 
+function resolveInlineAssistAction(presetId: string): AIInlinePolishExtendedActionId {
+  switch (presetId) {
+    case "draft_warm":
+    case "draft_announcement":
+    case "draft_batch":
+    case "draft_parent_letter":
+    case "draft_leave":
+      return "draft";
+    case "warmer_tone":
+      return "parent_tone";
+    case "concise_points":
+      return "concise";
+    case "add_time_place":
+      return "add_details";
+    default:
+      return "polish";
+  }
+}
+
 export function buildInlineTextAssistPrompt(params: {
   preset: InlineTextAssistPreset;
   currentValue: string;
@@ -226,7 +246,7 @@ export interface InlineTextAssistTriggerProps {
  * - 自动遵守只读沙盒与考试防作弊锁禁用门禁。
  */
 export function InlineTextAssistTrigger({
-  role,
+  role: _role,
   scenario,
   value,
   onChange,
@@ -286,20 +306,22 @@ export function InlineTextAssistTrigger({
       setStreaming(true);
       setHasPendingReview(false);
 
-      const prompt = buildInlineTextAssistPrompt({
-        preset,
-        currentValue: sourceText,
-        contextHint,
-      });
+      const action = resolveInlineAssistAction(preset.id);
+      const effectiveText =
+        sourceText.trim() || contextHint?.trim() || `${preset.label}（${preset.description}）`;
+      const effectiveHint = [contextHint?.trim(), preset.label].filter(Boolean).join(" · ");
       const aiCfg = getActiveProviderRequestConfig(loadClientAISettings());
       let streamedText = "";
 
       try {
-        const res = await streamAIChat(
+        const res = await streamAIInlinePolish(
           {
-            role,
+            action,
+            scenario,
+            text: effectiveText,
+            ...(effectiveHint ? { contextHint: effectiveHint } : {}),
+            language: "zh",
             locale: "zh-CN",
-            messages: [{ role: "user", content: prompt }],
             ...(aiCfg.provider ? { provider: aiCfg.provider } : {}),
             ...(aiCfg.model ? { model: aiCfg.model } : {}),
             ...(aiCfg.apiKey ? { apiKey: aiCfg.apiKey } : {}),
@@ -343,7 +365,7 @@ export function InlineTextAssistTrigger({
         setStreaming(false);
       }
     },
-    [blockedReason, contextHint, onChange, role, value],
+    [blockedReason, contextHint, onChange, scenario, value],
   );
 
   const handleStop = () => {

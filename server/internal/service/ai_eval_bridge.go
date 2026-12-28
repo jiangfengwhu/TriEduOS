@@ -309,7 +309,7 @@ func (s *AIService) EvaluateStructuredLessonPlan(
 				schoolID = teacher.SchoolID
 			}
 			if in.TextbookContext == nil && (tbID != "" || chID != "") {
-				if tbCtx, err := rag.GetTextbookChapterContext(ctx, tbID, chID); err == nil && tbCtx != nil {
+				if tbCtx, err := rag.GetTextbookChapterContext(ctx, schoolID, tbID, chID); err == nil && tbCtx != nil {
 					in.TextbookContext = tbCtx
 					if in.Stage == "" {
 						in.Stage = tbCtx.Stage
@@ -359,7 +359,7 @@ func (s *AIService) EvaluateStructuredAssignment(
 				schoolID = teacher.SchoolID
 			}
 			if in.TextbookContext == nil && (tbID != "" || chID != "") {
-				if tbCtx, err := rag.GetTextbookChapterContext(ctx, tbID, chID); err == nil && tbCtx != nil {
+				if tbCtx, err := rag.GetTextbookChapterContext(ctx, schoolID, tbID, chID); err == nil && tbCtx != nil {
 					in.TextbookContext = tbCtx
 					if in.GradeLevel <= 0 {
 						in.GradeLevel = tbCtx.GradeLevel

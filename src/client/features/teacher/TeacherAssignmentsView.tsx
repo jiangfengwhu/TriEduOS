@@ -57,6 +57,7 @@ import {
   remindMissingSubmissions,
   requestAIGradeSuggestion,
   returnSubmissionForRevision,
+  streamAIInlinePolish,
   updateAssignment,
   uploadStorageFile,
 } from "@/api";
@@ -524,7 +525,7 @@ function buildInitialGradingDraft(
 const RedPenGradingPanel = memo(function RedPenGradingPanel({
   gradingAssignment,
   activeSubmission,
-  activeClassId,
+  activeClassId: _activeClassId,
   currentUserId,
   commentTemplates,
   guardWrite,
@@ -742,19 +743,35 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     const baseText = feedbackInput.trim();
     setPolishingComment(true);
     try {
-      const polished = await requestStructuredAIDraft<string>({
-        role: "teacher",
-        activeTab: "assignments",
-        tabLabel: "红笔批改",
-        userId: currentUserId,
-        classId: activeClassId,
-        systemPrompt:
-          "你是一位温暖且专业的中学任课教师。请将教师的作业评语润色为清晰、具体、先肯定亮点再给可执行改进建议的简体中文红笔评语，字数控制在 60-140 字。直接返回润色后的纯文本，不要使用 Markdown 标题或多余引号。",
-        userPrompt: baseText
-          ? `作业：《${gradingAssignment.titleZh}》，学生：${activeSubmission.studentName}，当前得分：${scoreInput}/${maxScore}。\n教师原评语：${baseText}\n请直接输出润色后的评语。`
-          : `作业：《${gradingAssignment.titleZh}》，学生：${activeSubmission.studentName}，当前得分：${scoreInput}/${maxScore}，学生作答摘录：${(activeSubmission.content || "").slice(0, 200)}。\n请起草一段鼓励且具针对性的红笔评语。`,
-        parse: cleanPolishedComment,
-      });
+      const aiConfig = getActiveProviderRequestConfig(loadClientAISettings(currentUserId));
+      const contextHint = `作业:《${gradingAssignment.titleZh}》 · 学生:${activeSubmission.studentName} · 得分:${scoreInput}/${maxScore}`.slice(
+        0,
+        190,
+      );
+      const sourceText = baseText
+        ? baseText
+        : `作业：《${gradingAssignment.titleZh}》，学生：${activeSubmission.studentName}，当前得分：${scoreInput}/${maxScore}，学生作答摘录：${(activeSubmission.content || "").slice(0, 200)}`;
+      let accumulated = "";
+      const res = await streamAIInlinePolish(
+        {
+          action: baseText ? "polish" : "draft",
+          scenario: "grading_feedback",
+          text: sourceText,
+          contextHint,
+          language: "zh",
+          locale: "zh-CN",
+          ...(aiConfig.provider ? { provider: aiConfig.provider } : {}),
+          ...(aiConfig.model ? { model: aiConfig.model } : {}),
+          ...(aiConfig.apiKey ? { apiKey: aiConfig.apiKey } : {}),
+          ...(aiConfig.baseUrl ? { baseUrl: aiConfig.baseUrl } : {}),
+        },
+        {
+          onDelta: (delta) => {
+            accumulated += delta;
+          },
+        },
+      );
+      const polished = cleanPolishedComment(accumulated || res.reply || "");
       if (!polished) {
         toast.error("未生成有效润色内容，请重试");
         return;
@@ -2546,15 +2563,15 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
 
     const drafts = await requestStructuredAIDraft<StructuredQuestionDraft[]>({
       role: "teacher",
+      scenario: "teacher_exam_split",
       activeTab: "assignments",
       tabLabel: "作业与拆题",
       userId: currentUserId,
       classId: activeClass.id,
       signal,
       onProgress: setProgressText,
-      systemPrompt:
-        '你是中学教学命题助手。请将教师提供的试卷/题干拆解为结构化题目 JSON 数组，不要输出多余说明。严格返回 JSON：{"questions":[{"type":"single_choice|multiple_choice|fill_blank|short_answer|problem_solving","points":10,"prompt":"完整题干","answerKey":"简要参考答案"}]}。',
-      userPrompt: `学科：${activeClass.subject || "综合"}，年级：${activeClass.gradeLevel || 9}，期望总分：${formMaxScore || 100}。\n原始题干如下：\n${sourceText}`,
+      contextHint: `学科:${activeClass.subject || "综合"} · ${activeClass.gradeLevel || 9}年级 · 期望总分:${formMaxScore || 100}`,
+      input: `学科：${activeClass.subject || "综合"}，年级：${activeClass.gradeLevel || 9}，期望总分：${formMaxScore || 100}。\n原始题干如下：\n${sourceText}`,
       parse: (raw) => parseExamQuestionsDraft(raw, sourceText),
     });
 
@@ -2623,15 +2640,15 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
 
     return requestStructuredAIDraft<AssignmentRubricItem[]>({
       role: "teacher",
+      scenario: "teacher_rubric_draft",
       activeTab: "assignments",
       tabLabel: "评分量规",
       userId: currentUserId,
       classId: activeClass.id,
       signal,
       onProgress: setProgressText,
-      systemPrompt:
-        '你是中学教研员。请为当前作业生成 3~4 项可落地的评分量规（Rubric），各维度分值之和等于作业满分。严格返回 JSON：{"rubric":[{"criterion":"维度名称","maxPoints":30,"description":"清晰可量化的评分细则"}]}。',
-      userPrompt: `学科：${activeClass.subject || "综合"}，作业标题：${topic}，作业说明：${formDesc.trim().slice(0, 300) || "无"}，总分：${maxScoreNum}。`,
+      contextHint: `学科:${activeClass.subject || "综合"} · 作业:${topic} · 总分:${maxScoreNum}`,
+      input: `学科：${activeClass.subject || "综合"}，作业标题：${topic}，作业说明：${formDesc.trim().slice(0, 300) || "无"}，总分：${maxScoreNum}。`,
       parse: (raw) => parseRubricDraft(raw, maxScoreNum),
     });
   };

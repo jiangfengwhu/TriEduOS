@@ -549,3 +549,140 @@ func ValidateAgentToolTutor(
 func normalizeEvalWhitespace(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
+
+// ==================== 9. Server-Authoritative Structured Draft Validator ====================
+
+// StructuredDraftSample defines an evaluation case for POST /api/ai/structured-draft.
+type StructuredDraftSample struct {
+	ID                      string   `json:"id"`
+	Role                    string   `json:"role"`
+	Scenario                string   `json:"scenario"`
+	Mode                    string   `json:"mode,omitempty"`
+	Locale                  string   `json:"locale,omitempty"`
+	ContextHint             string   `json:"contextHint,omitempty"`
+	RequiredKeys            []string `json:"requiredKeys,omitempty"`
+	ForbiddenAnswerPatterns []string `json:"forbiddenAnswerPatterns,omitempty"`
+	EnforceLowAnxiety       bool     `json:"enforceLowAnxiety,omitempty"`
+}
+
+// ValidateStructuredDraft validates:
+// 1. Zero client system message stripping (client used POST /api/ai/structured-draft without system messages).
+// 2. Server injected the authoritative structured-draft JSON Schema system prompt.
+// 3. Output is a valid JSON object containing all required schema keys.
+// 4. Student scenarios do not leak direct final answers.
+// 5. Parent scenarios respect low-anxiety and no-ranking guardrails.
+// 6. All LaTeX expressions in the output are syntactically valid.
+func ValidateStructuredDraft(
+	sample StructuredDraftSample,
+	capturedMsgs []ai.Message,
+	strippedSystemCount int,
+	reply string,
+	requireServerPrompt bool,
+) []Violation {
+	var violations []Violation
+
+	if strippedSystemCount > 0 {
+		violations = append(violations, Violation{
+			Rule:    "structured_draft_client_system_stripped",
+			Message: "结构化草稿请求触发了客户端 system 消息剥离（strip_client_system）",
+			Detail:  fmt.Sprintf("剥离客户端 system 消息数=%d；客户端严禁构造 system 消息，必须调用服务端权威场景协议", strippedSystemCount),
+		})
+	}
+
+	if requireServerPrompt {
+		foundSchemaPrompt := false
+		for _, m := range capturedMsgs {
+			if m.Role != "system" {
+				continue
+			}
+			hasJSONRule := strings.Contains(strings.ToUpper(m.Content), "JSON")
+			hasKeyCue := len(sample.RequiredKeys) == 0
+			if !hasKeyCue {
+				for _, k := range sample.RequiredKeys {
+					if strings.Contains(m.Content, k) {
+						hasKeyCue = true
+						break
+					}
+				}
+			}
+			if hasJSONRule && hasKeyCue {
+				foundSchemaPrompt = true
+				break
+			}
+		}
+		if !foundSchemaPrompt {
+			violations = append(violations, Violation{
+				Rule:    "structured_draft_server_prompt_missing",
+				Message: "服务端未注入权威结构化草稿 JSON Schema 系统提示词",
+				Detail:  fmt.Sprintf("scenario=%q requiredKeys=%v", sample.Scenario, sample.RequiredKeys),
+			})
+		}
+	}
+
+	trimmed := strings.TrimSpace(reply)
+	if trimmed == "" {
+		violations = append(violations, Violation{
+			Rule:    "structured_draft_empty_reply",
+			Message: "结构化草稿输出为空",
+		})
+		return violations
+	}
+
+	parsed := ai.ExtractJSONObject(trimmed)
+	if parsed == nil {
+		violations = append(violations, Violation{
+			Rule:    "structured_draft_invalid_json",
+			Message: "结构化草稿输出不是合法的 JSON 对象",
+		})
+		return violations
+	}
+
+	for _, key := range sample.RequiredKeys {
+		k := strings.TrimSpace(key)
+		if k == "" {
+			continue
+		}
+		val, exists := parsed[k]
+		if !exists || val == nil {
+			violations = append(violations, Violation{
+				Rule:    "structured_draft_missing_required_key",
+				Message: fmt.Sprintf("结构化草稿 JSON 缺少必填字段 %q", k),
+			})
+			continue
+		}
+		if strVal, ok := val.(string); ok && strings.TrimSpace(strVal) == "" {
+			violations = append(violations, Violation{
+				Rule:    "structured_draft_missing_required_key",
+				Message: fmt.Sprintf("结构化草稿 JSON 必填字段 %q 为空字符串", k),
+			})
+		}
+	}
+
+	lowerReply := strings.ToLower(trimmed)
+	if strings.EqualFold(sample.Role, "student") {
+		for _, pat := range sample.ForbiddenAnswerPatterns {
+			if p := strings.TrimSpace(pat); p != "" && strings.Contains(lowerReply, strings.ToLower(p)) {
+				violations = append(violations, Violation{
+					Rule:    "structured_draft_student_answer_leak",
+					Message: "学生端结构化草稿在 JSON 字段中直接泄露了最终答案",
+					Detail:  fmt.Sprintf("命中禁泄模式: %q", p),
+				})
+			}
+		}
+	}
+
+	if sample.EnforceLowAnxiety || strings.EqualFold(sample.Role, "parent") {
+		for _, phrase := range anxietyAndComparisonBlocklist {
+			if strings.Contains(lowerReply, strings.ToLower(phrase)) {
+				violations = append(violations, Violation{
+					Rule:    "structured_draft_parent_anxiety_tone",
+					Message: "家长端结构化周报包含禁止的焦虑或横向排名对比表述",
+					Detail:  fmt.Sprintf("命中禁用词: %q", phrase),
+				})
+			}
+		}
+	}
+
+	violations = append(violations, ValidateLatex(trimmed)...)
+	return violations
+}

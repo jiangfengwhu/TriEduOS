@@ -94,7 +94,8 @@ func (r *AIRepository) RecordAIUsage(ctx context.Context, in RecordAIUsageInput)
 
 // ==================== Textbook & Courseware Context ====================
 
-func (r *AIRepository) GetTextbookChapterContext(ctx context.Context, textbookID, chapterID string) (*ai.TextbookContextSummary, error) {
+func (r *AIRepository) GetTextbookChapterContext(ctx context.Context, schoolID, textbookID, chapterID string) (*ai.TextbookContextSummary, error) {
+	normSchoolID := strings.TrimSpace(schoolID)
 	tbID := strings.TrimSpace(textbookID)
 	chID := strings.TrimSpace(chapterID)
 	if tbID == "" && chID == "" {
@@ -112,18 +113,53 @@ func (r *AIRepository) GetTextbookChapterContext(ctx context.Context, textbookID
 	}
 	hasChapter := false
 	if chID != "" {
-		err := r.pool.QueryRow(ctx,
-			`SELECT id, textbook_id, code, title_zh, title_en, learning_objectives, key_points_json
-			 FROM textbook_chapters WHERE id = $1 LIMIT 1`,
-			chID,
-		).Scan(&chRow.ID, &chRow.TextbookID, &chRow.Code, &chRow.TitleZh, &chRow.TitleEn, &chRow.LearningObjectives, &chRow.KeyPointsJSON)
-		if err == nil {
-			hasChapter = true
-			if tbID == "" {
-				tbID = chRow.TextbookID
-			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+		var (
+			chQuery string
+			chArgs  []any
+		)
+		switch {
+		case normSchoolID != "" && tbID != "":
+			chQuery = `SELECT tc.id, tc.textbook_id, tc.code, tc.title_zh, tc.title_en, tc.learning_objectives, tc.key_points_json
+			 FROM textbook_chapters tc
+			 JOIN textbooks tb ON tb.id = tc.textbook_id
+			 WHERE tc.id = $1 AND tc.textbook_id = $2 AND (tb.school_id IS NULL OR tb.school_id = $3)
+			 LIMIT 1`
+			chArgs = []any{chID, tbID, normSchoolID}
+		case normSchoolID != "":
+			chQuery = `SELECT tc.id, tc.textbook_id, tc.code, tc.title_zh, tc.title_en, tc.learning_objectives, tc.key_points_json
+			 FROM textbook_chapters tc
+			 JOIN textbooks tb ON tb.id = tc.textbook_id
+			 WHERE tc.id = $1 AND (tb.school_id IS NULL OR tb.school_id = $2)
+			 LIMIT 1`
+			chArgs = []any{chID, normSchoolID}
+		case tbID != "":
+			chQuery = `SELECT tc.id, tc.textbook_id, tc.code, tc.title_zh, tc.title_en, tc.learning_objectives, tc.key_points_json
+			 FROM textbook_chapters tc
+			 JOIN textbooks tb ON tb.id = tc.textbook_id
+			 WHERE tc.id = $1 AND tc.textbook_id = $2 AND tb.school_id IS NULL
+			 LIMIT 1`
+			chArgs = []any{chID, tbID}
+		default:
+			chQuery = `SELECT tc.id, tc.textbook_id, tc.code, tc.title_zh, tc.title_en, tc.learning_objectives, tc.key_points_json
+			 FROM textbook_chapters tc
+			 JOIN textbooks tb ON tb.id = tc.textbook_id
+			 WHERE tc.id = $1 AND tb.school_id IS NULL
+			 LIMIT 1`
+			chArgs = []any{chID}
+		}
+
+		err := r.pool.QueryRow(ctx, chQuery, chArgs...).Scan(
+			&chRow.ID, &chRow.TextbookID, &chRow.Code, &chRow.TitleZh, &chRow.TitleEn, &chRow.LearningObjectives, &chRow.KeyPointsJSON,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
 			return nil, err
+		}
+		hasChapter = true
+		if tbID == "" {
+			tbID = chRow.TextbookID
 		}
 	}
 
@@ -131,15 +167,30 @@ func (r *AIRepository) GetTextbookChapterContext(ctx context.Context, textbookID
 		return nil, nil
 	}
 
-	var out ai.TextbookContextSummary
-	err := r.pool.QueryRow(ctx,
-		`SELECT tb.id, cr.name_zh, tb.title_zh, tb.title_en, tb.edition_name, tb.publisher,
+	var (
+		tbQuery string
+		tbArgs  []any
+	)
+	if normSchoolID != "" {
+		tbQuery = `SELECT tb.id, cr.name_zh, tb.title_zh, tb.title_en, tb.edition_name, tb.publisher,
 		        tb.school_system, tb.stage, tb.grade_level, tb.subject_code, tb.subject_zh, tb.subject_en
 		 FROM textbooks tb
 		 JOIN curriculum_regions cr ON cr.code = tb.region_code
-		 WHERE tb.id = $1 LIMIT 1`,
-		tbID,
-	).Scan(
+		 WHERE tb.id = $1 AND (tb.school_id IS NULL OR tb.school_id = $2)
+		 LIMIT 1`
+		tbArgs = []any{tbID, normSchoolID}
+	} else {
+		tbQuery = `SELECT tb.id, cr.name_zh, tb.title_zh, tb.title_en, tb.edition_name, tb.publisher,
+		        tb.school_system, tb.stage, tb.grade_level, tb.subject_code, tb.subject_zh, tb.subject_en
+		 FROM textbooks tb
+		 JOIN curriculum_regions cr ON cr.code = tb.region_code
+		 WHERE tb.id = $1 AND tb.school_id IS NULL
+		 LIMIT 1`
+		tbArgs = []any{tbID}
+	}
+
+	var out ai.TextbookContextSummary
+	err := r.pool.QueryRow(ctx, tbQuery, tbArgs...).Scan(
 		&out.TextbookID, &out.RegionNameZh, &out.TitleZh, &out.TitleEn,
 		&out.EditionName, &out.Publisher, &out.SchoolSystem, &out.Stage,
 		&out.GradeLevel, &out.SubjectCode, &out.SubjectZh, &out.SubjectEn,
@@ -984,7 +1035,7 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 		chID = *sess.ChapterID
 	}
 	if tbID != "" || chID != "" {
-		if tbCtx, err := r.GetTextbookChapterContext(ctx, tbID, chID); err == nil && tbCtx != nil {
+		if tbCtx, err := r.GetTextbookChapterContext(ctx, schoolID, tbID, chID); err == nil && tbCtx != nil {
 			coreParts = append(coreParts, fmt.Sprintf("Regional Textbook: %s %s (%s, %s, %s)", tbCtx.RegionNameZh, tbCtx.TitleZh, tbCtx.EditionName, tbCtx.Publisher, tbCtx.SchoolSystem))
 			if tbCtx.ChapterTitleZh != "" {
 				coreParts = append(coreParts, fmt.Sprintf("Textbook Chapter: %s %s", tbCtx.ChapterCode, tbCtx.ChapterTitleZh))
