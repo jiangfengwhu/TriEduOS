@@ -36,6 +36,7 @@ import type {
 import {
   buildStorageDownloadUrl,
   importMistakeFromSubmission,
+  isOfflineQueuedError,
   listSubmissionVersions,
   saveAssignmentDraft,
   startStudentAssignment,
@@ -1305,6 +1306,11 @@ export function StudentAssignmentsView({
       setSubmitConfirmOpen(false);
       onRefreshHub?.();
     } catch (err) {
+      if (isOfflineQueuedError(err)) {
+        setSubmitConfirmOpen(false);
+        toast.info(err.message);
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "提交作业失败");
     } finally {
       setSubmitting(false);

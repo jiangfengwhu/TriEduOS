@@ -194,7 +194,14 @@ import type { StorageCategory } from "../../shared/upload-rules";
 import { readSSEStream } from "../core/sse";
 import { createAbortError, isAbortError } from "./abort";
 import { API_BASE, notifyUnauthorized, setUnauthorizedHandler } from "./api-config";
+import { recordLastApiRequestId } from "./diagnostics-context";
 import { reportApiError } from "./errorReporter";
+import {
+  generateIdempotencyKey,
+  OfflineQueuedError,
+  offlineWriteQueue,
+  type OfflineQueueRequestOptions,
+} from "./offline-queue";
 
 export { API_BASE, setUnauthorizedHandler };
 
@@ -208,6 +215,7 @@ export interface RequestJsonInit extends RequestInit {
   timeoutMs?: number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
+  offlineQueue?: OfflineQueueRequestOptions;
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
@@ -304,7 +312,7 @@ function extractResponseRequestId(
   details?: Record<string, unknown>,
 ): string | undefined {
   const headerId =
-    response.headers.get("X-Request-ID") || response.headers.get("x-request-id");
+    response.headers?.get?.("X-Request-ID") || response.headers?.get?.("x-request-id");
   if (headerId && headerId.trim()) {
     return headerId.trim();
   }
@@ -336,6 +344,7 @@ async function buildAndReportHttpError(
     options.fallbackMessage ?? `Request failed with status ${response.status}`;
   const { message, code, details } = parseErrorPayload(text, fallbackMessage);
   const requestId = extractResponseRequestId(response, details);
+  recordLastApiRequestId(requestId);
   const apiErr = new ApiError(response.status, message, code, details, requestId);
 
   if (response.status >= 500) {
@@ -493,8 +502,36 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
     maxRetries: _maxRetries,
     retryBaseDelayMs: _retryBaseDelayMs,
     signal: _externalSignal,
+    offlineQueue,
     ...fetchInit
   } = init ?? {};
+
+  const canOfflineQueue =
+    Boolean(offlineQueue?.enabled) &&
+    !isIdempotentGet &&
+    typeof fetchInit.body === "string" &&
+    offlineWriteQueue.getScope() !== null;
+  const idempotencyKey =
+    offlineQueue?.enabled && !isIdempotentGet
+      ? offlineQueue.idempotencyKey?.trim() || generateIdempotencyKey()
+      : undefined;
+
+  if (
+    canOfflineQueue &&
+    offlineQueue &&
+    typeof navigator !== "undefined" &&
+    navigator.onLine === false
+  ) {
+    const entry = await offlineWriteQueue.enqueue({
+      path,
+      method,
+      body: fetchInit.body as string,
+      label: offlineQueue.label,
+      category: offlineQueue.category,
+      idempotencyKey,
+    });
+    throw new OfflineQueuedError(entry);
+  }
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (externalSignal?.aborted) {
@@ -530,13 +567,17 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
 
     let response: Response;
     try {
+      const requestHeaders: Record<string, string> = {
+        "Content-Type": "application/json",
+        ...((fetchInit.headers as Record<string, string> | undefined) ?? {}),
+      };
+      if (idempotencyKey && !requestHeaders["Idempotency-Key"]) {
+        requestHeaders["Idempotency-Key"] = idempotencyKey;
+      }
       response = await fetch(`${API_BASE}${path}`, {
         credentials: "include",
         ...fetchInit,
-        headers: {
-          "Content-Type": "application/json",
-          ...(fetchInit.headers ?? {}),
-        },
+        headers: requestHeaders,
         signal: attemptController.signal,
       });
     } catch (err) {
@@ -557,6 +598,17 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
       if (externalSignal?.aborted || isAbortError(err)) {
         throw err;
       }
+      if (canOfflineQueue && offlineQueue) {
+        const entry = await offlineWriteQueue.enqueue({
+          path,
+          method,
+          body: fetchInit.body as string,
+          label: offlineQueue.label,
+          category: offlineQueue.category,
+          idempotencyKey,
+        });
+        throw new OfflineQueuedError(entry);
+      }
       if (isIdempotentGet && attempt < maxRetries) {
         await sleepWithAbort(retryBaseDelayMs * 2 ** attempt, externalSignal);
         continue;
@@ -572,6 +624,7 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
     }
 
     cleanupAttempt();
+    recordLastApiRequestId(extractResponseRequestId(response));
 
     if (!response.ok) {
       if (isIdempotentGet && RETRYABLE_GET_STATUSES.has(response.status) && attempt < maxRetries) {
@@ -1784,12 +1837,18 @@ export function gradeSubmission(
     rubricScores?: RubricScoreItem[];
     questionScores?: QuestionScoreItem[];
   },
+  options?: { offlineLabel?: string },
 ): Promise<{ submission: SubmissionItem }> {
   return requestJson<{ submission: SubmissionItem }>(
     `/submissions/${encodeURIComponent(submissionId)}/grade`,
     {
       method: "PUT",
       body: JSON.stringify(payload),
+      offlineQueue: {
+        enabled: true,
+        label: options?.offlineLabel || "作业批改打分",
+        category: "grading",
+      },
     },
   );
 }
@@ -2122,12 +2181,18 @@ export function startStudentAssignment(
 export function submitStudentAssignment(
   assignmentId: string,
   payload: StudentSubmitAssignmentRequest,
+  options?: { offlineLabel?: string },
 ): Promise<{ submission: SubmissionItem & { quizAnswers?: QuizAnswerItem[] } }> {
   return requestJson<{ submission: SubmissionItem & { quizAnswers?: QuizAnswerItem[] } }>(
     `/assignments/${encodeURIComponent(assignmentId)}/submit`,
     {
       method: "POST",
       body: JSON.stringify(payload),
+      offlineQueue: {
+        enabled: true,
+        label: options?.offlineLabel || "提交作业答案",
+        category: "submission",
+      },
     },
   );
 }
@@ -2534,12 +2599,18 @@ export function sendParentThreadMessageApi(
   studentId: string,
   teacherId: string,
   payload: SendHomeSchoolThreadMessageRequest,
+  options?: { offlineLabel?: string },
 ): Promise<{ message: HomeSchoolThreadMessage }> {
   return requestJson<{ message: HomeSchoolThreadMessage }>(
     `/parent/children/${encodeURIComponent(studentId)}/threads/${encodeURIComponent(teacherId)}/messages`,
     {
       method: "POST",
       body: JSON.stringify(payload),
+      offlineQueue: {
+        enabled: true,
+        label: options?.offlineLabel || "发送家校留言",
+        category: "message",
+      },
     },
   );
 }
@@ -2565,12 +2636,18 @@ export function sendTeacherThreadMessageApi(
   studentId: string,
   parentId: string,
   payload: SendHomeSchoolThreadMessageRequest,
+  options?: { offlineLabel?: string },
 ): Promise<{ message: HomeSchoolThreadMessage }> {
   return requestJson<{ message: HomeSchoolThreadMessage }>(
     `/teacher/messages/threads/${encodeURIComponent(studentId)}/${encodeURIComponent(parentId)}`,
     {
       method: "POST",
       body: JSON.stringify(payload),
+      offlineQueue: {
+        enabled: true,
+        label: options?.offlineLabel || "发送家校书信",
+        category: "message",
+      },
     },
   );
 }
@@ -3532,12 +3609,18 @@ export function upsertGradebookCellApi(
   assignmentId: string,
   studentId: string,
   payload: UpsertGradebookCellPayload,
+  options?: { offlineLabel?: string },
 ): Promise<UpsertGradebookCellResponse> {
   return requestJson<UpsertGradebookCellResponse>(
     `/classes/${encodeURIComponent(classId)}/assignments/${encodeURIComponent(assignmentId)}/students/${encodeURIComponent(studentId)}/grade`,
     {
       method: "PUT",
       body: JSON.stringify(payload),
+      offlineQueue: {
+        enabled: true,
+        label: options?.offlineLabel || "成绩册打分录入",
+        category: "grading",
+      },
     },
   );
 }
@@ -3968,3 +4051,101 @@ export function remindAnnouncementFormUnsubmitted(
 export function buildAnnouncementFormCsvExportUrl(announcementId: string): string {
   return `/api/announcements/${encodeURIComponent(announcementId)}/form/export`;
 }
+
+// -------------------- User Feedback & Admin Feedback Triage --------------------
+
+export type UserFeedbackCategory = "bug" | "suggestion" | "network_sync";
+export type UserFeedbackStatus = "open" | "in_progress" | "resolved" | "closed";
+
+export interface UserFeedbackTicket {
+  id: string;
+  receiptCode: string;
+  schoolId: string;
+  userId: string;
+  userRole: string;
+  userDisplayName: string;
+  category: UserFeedbackCategory;
+  description: string;
+  status: UserFeedbackStatus;
+  diagnostics?: Record<string, unknown>;
+  requestId?: string;
+  resolutionNote?: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubmitUserFeedbackPayload {
+  category: UserFeedbackCategory;
+  description: string;
+  diagnostics?: Record<string, unknown>;
+}
+
+export interface SubmitUserFeedbackResponse {
+  feedback: UserFeedbackTicket;
+  receiptCode: string;
+}
+
+export interface ObservabilityFeedbackSummary {
+  total: number;
+  open: number;
+  inProgress: number;
+  resolved: number;
+  closed: number;
+}
+
+export interface ObservabilityFeedbackListResponse {
+  items: UserFeedbackTicket[];
+  total: number;
+  limit: number;
+  offset: number;
+  summary: ObservabilityFeedbackSummary;
+}
+
+export function submitUserFeedbackApi(
+  payload: SubmitUserFeedbackPayload,
+): Promise<SubmitUserFeedbackResponse> {
+  return requestJson<SubmitUserFeedbackResponse>("/v1/feedback", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchObservabilityFeedbackApi(
+  query?: {
+    status?: UserFeedbackStatus | "all";
+    category?: UserFeedbackCategory | "all";
+    role?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal,
+): Promise<ObservabilityFeedbackListResponse> {
+  const params = new URLSearchParams();
+  if (query?.status && query.status !== "all") params.set("status", query.status);
+  if (query?.category && query.category !== "all") params.set("category", query.category);
+  if (query?.role && query.role !== "all") params.set("role", query.role);
+  if (query?.q?.trim()) params.set("q", query.q.trim());
+  if (typeof query?.limit === "number") params.set("limit", String(query.limit));
+  if (typeof query?.offset === "number") params.set("offset", String(query.offset));
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return requestJson<ObservabilityFeedbackListResponse>(`/v1/observability/feedback${qs}`, {
+    signal,
+  });
+}
+
+export function updateObservabilityFeedbackStatusApi(
+  feedbackId: string,
+  payload: { status: UserFeedbackStatus; resolutionNote?: string },
+): Promise<{ feedback: UserFeedbackTicket }> {
+  return requestJson<{ feedback: UserFeedbackTicket }>(
+    `/v1/observability/feedback/${encodeURIComponent(feedbackId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+

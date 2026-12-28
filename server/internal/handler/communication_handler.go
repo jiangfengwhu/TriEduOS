@@ -19,6 +19,7 @@ type CommunicationHandler struct {
 	svc              *service.CommunicationService
 	auditSvc         *service.AuditService
 	batchSendLimiter *middleware.BoundedRateLimiter
+	idempotencyMW    gin.HandlerFunc
 }
 
 func NewCommunicationHandler(svc *service.CommunicationService, authenticator *auth.Authenticator, isProd bool) *CommunicationHandler {
@@ -37,6 +38,17 @@ func (h *CommunicationHandler) SetBatchSendRateLimiter(limiter *middleware.Bound
 	if limiter != nil {
 		h.batchSendLimiter = limiter
 	}
+}
+
+func (h *CommunicationHandler) SetIdempotencyMiddleware(mw gin.HandlerFunc) {
+	h.idempotencyMW = mw
+}
+
+func (h *CommunicationHandler) withIdempotency(authMW gin.HandlerFunc, target gin.HandlerFunc) []gin.HandlerFunc {
+	if h.idempotencyMW != nil {
+		return []gin.HandlerFunc{authMW, h.idempotencyMW, target}
+	}
+	return []gin.HandlerFunc{authMW, target}
 }
 
 func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
@@ -71,15 +83,15 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/announcements/:id/form/remind", teacherOrAdmin, h.remindUnsubmittedFormParents)
 
 	// Home-School Messaging
-	api.POST("/messages", anyAuth, h.sendDirectMessage)
+	api.POST("/messages", h.withIdempotency(anyAuth, h.sendDirectMessage)...)
 	api.DELETE("/messages/:messageId/recall", msgRoles, h.recallMessage)
 	api.GET("/parent/unread-summary", parentOrAdmin, h.getParentUnreadSummary)
 	api.GET("/parent/children/:studentId/threads", parentOnly, h.listParentThreads)
 	api.GET("/parent/children/:studentId/threads/:teacherId/messages", parentOnly, h.getParentThreadMessages)
-	api.POST("/parent/children/:studentId/threads/:teacherId/messages", parentOnly, h.sendParentThreadMessage)
+	api.POST("/parent/children/:studentId/threads/:teacherId/messages", h.withIdempotency(parentOnly, h.sendParentThreadMessage)...)
 	api.GET("/teacher/messages/threads", teacherOrAdmin, h.listTeacherThreads)
 	api.GET("/teacher/messages/threads/:studentId/:parentId", teacherOrAdmin, h.getTeacherThreadMessages)
-	api.POST("/teacher/messages/threads/:studentId/:parentId", teacherOrAdmin, h.sendTeacherThreadMessage)
+	api.POST("/teacher/messages/threads/:studentId/:parentId", h.withIdempotency(teacherOrAdmin, h.sendTeacherThreadMessage)...)
 	api.POST("/teacher/messages/batch", teacherOrAdmin, h.batchSendRateLimitMiddleware(), h.sendTeacherBatchMessages)
 
 	// Parent Child Overview, Hub, Unified Feed & Weekly Reports

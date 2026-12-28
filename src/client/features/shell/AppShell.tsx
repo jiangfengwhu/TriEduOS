@@ -10,7 +10,9 @@ import {
   Focus,
   GraduationCap,
   HeartHandshake,
+  HelpCircle,
   LogOut,
+  MessageSquarePlus,
   RefreshCw,
   Settings,
   ShoppingBag,
@@ -25,10 +27,16 @@ import type {
   WorkspaceRole,
 } from "@shared/types";
 import {
+  OFFLINE_QUEUE_SYNCED_EVENT,
   OPEN_AI_SETTINGS_EVENT,
+  setOfflineQueueScope,
   type AISettingsModalTab,
   type GlobalSearchItem,
+  type OfflineQueueSyncedDetail,
 } from "@/api";
+import { useNetworkStatus } from "@/hooks/useNetworkStatus";
+import { useOfflineQueue } from "@/hooks/useOfflineQueue";
+import { toast } from "@/components/ui/sonner";
 import {
   useIsSandbox,
   useSandbox,
@@ -86,9 +94,15 @@ import {
 } from "@/features/subject-tools/workbench-bus";
 
 import type { ShellCommandGroup, ShellCommandItem, ShellNavItem } from "./types";
+import type { HelpFeedbackTab } from "./HelpFeedbackDrawer";
+import { OfflineStatusBar } from "./OfflineStatusBar";
 import type { PreferenceCenterSection } from "./UnifiedPreferencesDrawer";
 
 export type { ShellCommandGroup, ShellCommandItem, ShellNavItem };
+
+const HelpFeedbackDrawer = lazy(() =>
+  import("./HelpFeedbackDrawer").then((m) => ({ default: m.HelpFeedbackDrawer })),
+);
 
 const PersonalAISettingsDialog = lazy(() =>
   import("./PersonalAISettingsDialog").then((m) => ({ default: m.PersonalAISettingsDialog })),
@@ -334,6 +348,7 @@ function AppShellCommandPaletteSlot({
   onSetDensity,
   onOpenAISettings,
   onOpenPreferences,
+  onOpenHelpFeedback,
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
@@ -351,6 +366,7 @@ function AppShellCommandPaletteSlot({
   onSetDensity: (next: VisualDensity) => void;
   onOpenAISettings: () => void;
   onOpenPreferences: (section?: PreferenceCenterSection) => void;
+  onOpenHelpFeedback: (tab?: HelpFeedbackTab) => void;
 }) {
   const { open: assistantOpen, context: assistantContext } = useGlobalAssistantState();
   const { toggleOpen: toggleAssistantOpen, openWithPrompt } = useGlobalAssistantActions();
@@ -386,6 +402,7 @@ function AppShellCommandPaletteSlot({
           densityOptions={DENSITY_OPTIONS}
           onOpenAISettings={onOpenAISettings}
           onOpenPreferences={onOpenPreferences}
+          onOpenHelpFeedback={onOpenHelpFeedback}
         />
       </Suspense>
     </ErrorBoundary>
@@ -439,8 +456,49 @@ function AppShellInner({
   const [aiSettingsRequestId, setAiSettingsRequestId] = useState(0);
   const [familyPackOpen, setFamilyPackOpen] = useState(false);
   const [familyPackStudentId, setFamilyPackStudentId] = useState<string | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [helpHasOpened, setHelpHasOpened] = useState(false);
+  const [helpTab, setHelpTab] = useState<HelpFeedbackTab>("guide");
+  const [helpRequestId, setHelpRequestId] = useState(0);
+  const { isOnline, justReconnected } = useNetworkStatus();
+  const { items: offlineQueueItems } = useOfflineQueue();
   const headerRef = useRef<HTMLElement | null>(null);
   const canUseParentFamilyPack = role === "parent" && user.role !== "student";
+
+  const openHelpFeedback = useCallback((initialTab: HelpFeedbackTab = "guide") => {
+    setHelpTab(initialTab);
+    setHelpRequestId((prev) => prev + 1);
+    setHelpHasOpened(true);
+    setHelpOpen(true);
+  }, []);
+
+  // 按当前登录账号与学校隔离绑定离线队列作用域（沙盒模式禁用离线写队列）
+  useEffect(() => {
+    if (isSandbox || !user.id) {
+      void setOfflineQueueScope(null);
+      return;
+    }
+    void setOfflineQueueScope({
+      userId: user.id,
+      schoolId: user.schoolId || "default",
+    });
+  }, [isSandbox, user.id, user.schoolId]);
+
+  // 离线队列重放成功后提示用户并刷新当前工作台
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleSynced = (event: Event) => {
+      const detail = (event as CustomEvent<OfflineQueueSyncedDetail>).detail;
+      if (detail?.label) {
+        toast.success(`离线操作已自动同步：${detail.label}`);
+      }
+      onRefresh?.();
+    };
+    window.addEventListener(OFFLINE_QUEUE_SYNCED_EVENT, handleSynced);
+    return () => {
+      window.removeEventListener(OFFLINE_QUEUE_SYNCED_EVENT, handleSynced);
+    };
+  }, [onRefresh]);
 
   const openPreferencesCenter = useCallback((section: PreferenceCenterSection = "appearance") => {
     setPreferencesSection(section);
@@ -476,7 +534,7 @@ function AppShellInner({
     };
   }, []);
 
-  // Global ⌘K / Ctrl+K & ⌘J / Ctrl+J shortcuts
+  // Global ⌘K / Ctrl+K, ⌘J / Ctrl+J & ⌘/ / Ctrl+/ shortcuts
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (!(e.metaKey || e.ctrlKey)) return;
@@ -488,11 +546,14 @@ function AppShellInner({
       } else if (key === "j") {
         e.preventDefault();
         toggleAssistantOpen();
+      } else if (key === "/" || key === "?") {
+        e.preventDefault();
+        openHelpFeedback("guide");
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [toggleAssistantOpen]);
+  }, [openHelpFeedback, toggleAssistantOpen]);
 
   // Global OPEN_AI_SETTINGS_EVENT listener (trieduos:open-ai-settings)
   useEffect(() => {
@@ -828,6 +889,21 @@ function AppShellInner({
                       : "个人 AI 配置与配额"}
                   </span>
                 </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  data-testid="app-shell-account-help"
+                  onSelect={() => openHelpFeedback("guide")}
+                >
+                  <HelpCircle className="size-4" />
+                  <span>帮助中心与快捷键</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="app-shell-account-feedback"
+                  onSelect={() => openHelpFeedback("feedback")}
+                >
+                  <MessageSquarePlus className="size-4" />
+                  <span>提交问题反馈</span>
+                </DropdownMenuItem>
 
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={onLogout}>
@@ -966,6 +1042,26 @@ function AppShellInner({
                   </Tooltip>
                 ) : null}
 
+                {/* Unified Help & Feedback Drawer Trigger (All Roles) */}
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
+                      data-testid="app-shell-help-trigger"
+                      aria-expanded={helpOpen}
+                      aria-label="打开帮助中心、快捷键速查与问题反馈"
+                      onClick={() => openHelpFeedback("guide")}
+                    >
+                      <HelpCircle className="size-4" />
+                      <span className="hidden md:inline">帮助</span>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>帮助中心、快捷键与问题反馈（⌘/）</TooltipContent>
+                </Tooltip>
+
                 {onRefresh && !isFocusModeActive ? (
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -986,6 +1082,13 @@ function AppShellInner({
                 ) : null}
               </div>
             </header>
+
+            {/* Global Offline Status Bar & Pending Sync Queue Drawer */}
+            <OfflineStatusBar
+              role={role}
+              isOnline={isOnline}
+              justReconnected={justReconnected}
+            />
 
             {/* Main Desk Content + Right-Docked Global Personal Assistant */}
             <div className="flex min-w-0 flex-1 items-start">
@@ -1121,6 +1224,7 @@ function AppShellInner({
             onSetDensity={setDensity}
             onOpenAISettings={() => openPersonalAISettings("quota")}
             onOpenPreferences={(section) => openPreferencesCenter(section ?? "appearance")}
+            onOpenHelpFeedback={(tab) => openHelpFeedback(tab ?? "guide")}
           />
         ) : null}
 
@@ -1197,6 +1301,34 @@ function AppShellInner({
                 userRole={user.role}
                 initialTab={aiSettingsTab}
                 tabRequestId={aiSettingsRequestId}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
+
+        {/* Unified Help Center & Feedback Drawer (lazy-loaded on first open) */}
+        {helpHasOpened || helpOpen ? (
+          <ErrorBoundary
+            scope="help-feedback"
+            variant="section"
+            resetKeys={[user.id, role, helpOpen, helpTab, helpRequestId]}
+            homeLabel="关闭帮助"
+            onGoHome={() => setHelpOpen(false)}
+          >
+            <Suspense fallback={null}>
+              <HelpFeedbackDrawer
+                open={helpOpen}
+                onOpenChange={setHelpOpen}
+                initialTab={helpTab}
+                tabRequestId={helpRequestId}
+                role={role}
+                user={user}
+                activeTab={activeTab}
+                onSelectTab={onSelectTab}
+                isSandbox={isSandbox}
+                onUpgradeToAuth={onUpgradeToAuth}
+                isOnline={isOnline}
+                offlineQueueCount={offlineQueueItems.length}
               />
             </Suspense>
           </ErrorBoundary>

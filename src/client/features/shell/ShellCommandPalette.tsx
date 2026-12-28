@@ -11,8 +11,11 @@ import {
   FileText,
   Globe,
   GraduationCap,
+  HelpCircle,
+  Keyboard,
   Megaphone,
   MessageSquare,
+  MessageSquarePlus,
   Moon,
   Pin,
   Send,
@@ -53,6 +56,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import type { ShellCommandGroup, ShellNavItem } from "./types";
+import type { HelpFeedbackTab } from "./HelpFeedbackDrawer";
 import type { PreferenceCenterSection } from "./UnifiedPreferencesDrawer";
 
 export const GLOBAL_SEARCH_DEBOUNCE_MS = 250;
@@ -293,6 +297,7 @@ export interface ShellCommandPaletteProps {
   densityOptions: ReadonlyArray<{ value: VisualDensity; label: string; hint: string }>;
   onOpenAISettings: () => void;
   onOpenPreferences?: (section?: PreferenceCenterSection) => void;
+  onOpenHelpFeedback?: (tab?: HelpFeedbackTab) => void;
 }
 
 export function ShellCommandPalette({
@@ -317,6 +322,7 @@ export function ShellCommandPalette({
   densityOptions,
   onOpenAISettings,
   onOpenPreferences,
+  onOpenHelpFeedback,
 }: ShellCommandPaletteProps) {
   const { locale, setLocale } = useI18n();
   const isSandbox = useIsSandbox();
@@ -1024,6 +1030,49 @@ export function ShellCommandPalette({
               </>
             ) : null}
           </CommandGroup>
+        ) : null}
+
+        {/* 帮助中心、快捷键速查与问题反馈 */}
+        {onOpenHelpFeedback ? (
+          <>
+            <CommandSeparator />
+            <CommandGroup heading="帮助与反馈">
+              <CommandItem
+                data-testid="command-palette-open-help-guide"
+                value="打开帮助中心 操作指南 FAQ 开班检查清单 新手引导 help guide"
+                onSelect={() => {
+                  onOpenChange(false);
+                  onOpenHelpFeedback("guide");
+                }}
+              >
+                <HelpCircle className="size-4" />
+                <span>打开帮助中心与操作指南</span>
+                <CommandShortcut>⌘/</CommandShortcut>
+              </CommandItem>
+              <CommandItem
+                data-testid="command-palette-open-shortcuts"
+                value="查看键盘快捷键速查 快捷键列表 keyboard shortcuts"
+                onSelect={() => {
+                  onOpenChange(false);
+                  onOpenHelpFeedback("shortcuts");
+                }}
+              >
+                <Keyboard className="size-4" />
+                <span>查看键盘快捷键速查</span>
+              </CommandItem>
+              <CommandItem
+                data-testid="command-palette-open-feedback"
+                value="提交问题反馈 报错 建议 网络同步 诊断摘要 feedback bug report"
+                onSelect={() => {
+                  onOpenChange(false);
+                  onOpenHelpFeedback("feedback");
+                }}
+              >
+                <MessageSquarePlus className="size-4" />
+                <span>提交问题反馈（附脱敏诊断上下文）</span>
+              </CommandItem>
+            </CommandGroup>
+          </>
         ) : null}
 
         {isSandbox && trimmedQuery ? (

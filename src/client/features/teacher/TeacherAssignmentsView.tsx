@@ -77,6 +77,7 @@ import {
   getActiveProviderRequestConfig,
   getAssignmentQuestionAnalyticsApi,
   gradeSubmission,
+  isOfflineQueuedError,
   listAssignmentSubmissions,
   listClassAssignments,
   listClassStudents,
@@ -1142,17 +1143,21 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
           ? buildQuestionScoresPayload(gradingAssignment.questions, questionScoresMap)
           : undefined;
 
-      const gradedRes = await gradeSubmission(activeSubmission.id, {
-        score: scoreInput,
-        feedback: feedbackInput.trim(),
-        voiceFeedbackKey,
-        voiceFeedbackMime,
-        voiceFeedbackDurationSec,
-        clearVoiceFeedback,
-        rubricScores: rubricPayload,
-        questionScores: questionScoresPayload,
-        wrongQuestionIds: wrongQuestionIds.length > 0 ? wrongQuestionIds : undefined,
-      });
+      const gradedRes = await gradeSubmission(
+        activeSubmission.id,
+        {
+          score: scoreInput,
+          feedback: feedbackInput.trim(),
+          voiceFeedbackKey,
+          voiceFeedbackMime,
+          voiceFeedbackDurationSec,
+          clearVoiceFeedback,
+          rubricScores: rubricPayload,
+          questionScores: questionScoresPayload,
+          wrongQuestionIds: wrongQuestionIds.length > 0 ? wrongQuestionIds : undefined,
+        },
+        { offlineLabel: `批改「${activeSubmission.studentName}」作业（${scoreInput} 分）` },
+      );
       const nextVoiceKey =
         gradedRes.submission?.voiceFeedbackKey !== undefined
           ? gradedRes.submission.voiceFeedbackKey
@@ -1189,6 +1194,10 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
       });
       toast.success(`已用红笔批改「${activeSubmission.studentName}」：${scoreInput} 分`);
     } catch (err) {
+      if (isOfflineQueuedError(err)) {
+        toast.info(err.message);
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "保存批改失败");
     } finally {
       setSavingGrade(false);
