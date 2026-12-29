@@ -3323,6 +3323,7 @@ export interface TextbookCatalogFacets {
 export interface TextbookDetailResponse {
   textbook: TextbookSummary;
   chapters: TextbookChapterNode[];
+  flatChapters?: TextbookChapterNode[];
 }
 
 export interface ClassTextbookBindingItem {

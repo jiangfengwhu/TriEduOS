@@ -8,18 +8,30 @@ import {
   buildPreGradeDraft,
   cleanPolishedComment,
   convertAssignmentQuestionsToDrafts,
+  convertDraftsToAssignmentQuestions,
+  convertSchoolQuestionsToAssignmentQuestions,
   extractJsonBlock,
+  formatAssignmentQuestionTypeLabel,
   formatMistakeDiagnosisForRecord,
   formatQuestionsToAssignmentDescription,
+  formatTextbookChapterOptionLabel,
   formatWeeklyReportDraftShareText,
+  mergeUniqueKnowledgePoints,
   parseExamQuestionsDraft,
   parseMistakeDiagnosisDraft,
   parseParentWeeklyReportDraft,
   parseRubricDraft,
+  resolveFlatTextbookChapters,
   type MistakeDiagnosisDraft,
   type ParentWeeklyReportDraft,
+  type StructuredQuestionDraft,
 } from "../src/client/features/agent/structuredDraftParsers";
-import type { AIGradeSuggestion, AssignmentQuestion } from "@shared/types";
+import type {
+  AIGradeSuggestion,
+  AssignmentQuestion,
+  SchoolQuestionItem,
+  TextbookChapterNode,
+} from "@shared/types";
 
 const ROOT = resolve(process.cwd());
 
@@ -89,6 +101,209 @@ describe("二期 B：业务表单与卡片的结构化数据原位生成", () =>
           answerKey: "14",
         },
       ]);
+    });
+
+    it("convertAssignmentQuestionsToDrafts 与 convertDraftsToAssignmentQuestions 双向无损保留选项、答案、题型与不冲突 ID", () => {
+      const apiQuestions: AssignmentQuestion[] = [
+        {
+          id: "q1",
+          prompt: "下列哪项是二次函数？",
+          points: 5,
+          type: "single_choice",
+          options: ["A. y=x+1", "B. y=x^2-2x+1", "C. y=1/x", "D. y=2^x"],
+          optionKeys: ["A", "B", "C", "D"],
+          allowMultiple: false,
+          answerKey: "B",
+        },
+        {
+          id: "q2",
+          prompt: "关于二次函数 y=x^2-4x+3，下列说法正确的有？",
+          points: 6,
+          type: "multiple_choice",
+          options: ["A. 开口向上", "B. 对称轴 x=2", "C. 顶点 (2, 1)", "D. 与 y 轴交于 (0, 3)"],
+          optionKeys: ["A", "B", "C", "D"],
+          allowMultiple: true,
+          answerKey: "ABD",
+        },
+        {
+          id: "q3",
+          prompt: "所有菱形都是平行四边形。",
+          points: 4,
+          type: "true_false",
+          options: ["正确", "错误"],
+          answerKey: "正确",
+        },
+      ];
+
+      const drafts = convertAssignmentQuestionsToDrafts(apiQuestions);
+      expect(drafts).toHaveLength(3);
+      expect(drafts[0]).toMatchObject({
+        id: "q1",
+        type: "single_choice",
+        options: ["A. y=x+1", "B. y=x^2-2x+1", "C. y=1/x", "D. y=2^x"],
+        optionKeys: ["A", "B", "C", "D"],
+        allowMultiple: false,
+        answerKey: "B",
+      });
+      expect(drafts[1]).toMatchObject({
+        id: "q2",
+        type: "multiple_choice",
+        allowMultiple: true,
+        answerKey: "ABD",
+      });
+      expect(drafts[2]).toMatchObject({
+        id: "q3",
+        type: "true_false",
+        options: ["正确", "错误"],
+        answerKey: "正确",
+      });
+
+      const extraDrafts: StructuredQuestionDraft[] = [
+        ...drafts,
+        {
+          id: "q4",
+          type: "problem_solving",
+          points: 15,
+          prompt: "求抛物线 y=x^2-4x+3 的顶点坐标",
+          answerKey: "(2, -1)",
+          knowledgePoints: ["二次函数顶点式"],
+        },
+        {
+          id: "q5",
+          type: "fill_blank",
+          points: 5,
+          prompt: "方程 x^2-5x+6=0 的两个根为 ____ 和 ____。",
+          answerKey: "2, 3",
+        },
+      ];
+
+      // 模拟已有 q1 ID，确保二次导入自动避让冲突
+      const converted = convertDraftsToAssignmentQuestions(extraDrafts, ["q1"]);
+      expect(converted).toHaveLength(5);
+      expect(converted[0].id).not.toBe("q1");
+      expect(converted[0].options).toEqual(["A. y=x+1", "B. y=x^2-2x+1", "C. y=1/x", "D. y=2^x"]);
+      expect(converted[0].optionKeys).toEqual(["A", "B", "C", "D"]);
+      expect(converted[0].answerKey).toBe("B");
+      expect(converted[1].allowMultiple).toBe(true);
+      expect(converted[2].type).toBe("true_false");
+      expect(converted[3].type).toBe("problem-solving");
+      expect(converted[4].type).toBe("short_answer");
+      expect(new Set(converted.map((q) => q.id)).size).toBe(5);
+      expect(formatAssignmentQuestionTypeLabel("problem-solving")).toBe("解答题");
+      expect(formatAssignmentQuestionTypeLabel("true_false")).toBe("判断题");
+    });
+
+    it("convertSchoolQuestionsToAssignmentQuestions 无损转换校本题库题目并去重合并知识点与防冲突 ID", () => {
+      const bankItems: SchoolQuestionItem[] = [
+        {
+          id: "bank-101",
+          schoolId: "s1",
+          creatorUserId: "t1",
+          subject: "数学",
+          questionType: "single_choice",
+          difficulty: "medium",
+          stem: "若 x^2 = 9，则 x = ?",
+          options: ["A. 3", "B. -3", "C. ±3", "D. 9"],
+          answerKey: "C",
+          explanation: "平方根有正负两个解",
+          knowledgePoints: ["一元二次方程", "平方根"],
+          defaultPoints: 5,
+          usageCount: 2,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "bank-102",
+          schoolId: "s1",
+          creatorUserId: "t1",
+          subject: "数学",
+          questionType: "multiple_choice",
+          difficulty: "hard",
+          stem: "以下哪些方程有两个不相等实数根？",
+          options: ["A. x^2-1=0", "B. x^2+1=0", "C. x^2-4x+3=0"],
+          answerKey: "AC",
+          explanation: "判别式 Δ > 0",
+          knowledgePoints: ["一元二次方程", "判别式"],
+          defaultPoints: 8,
+          usageCount: 1,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ];
+
+      const first = convertSchoolQuestionsToAssignmentQuestions(bankItems);
+      expect(first.questions).toHaveLength(2);
+      expect(first.questions[0]).toMatchObject({
+        id: "q-bank-bank-101",
+        type: "single_choice",
+        points: 5,
+        options: ["A. 3", "B. -3", "C. ±3", "D. 9"],
+        answerKey: "C",
+      });
+      expect(first.questions[1]).toMatchObject({
+        id: "q-bank-bank-102",
+        type: "multiple_choice",
+        points: 8,
+        allowMultiple: true,
+        answerKey: "AC",
+      });
+      expect(first.knowledgePoints).toEqual(["一元二次方程", "平方根", "判别式"]);
+
+      // 再次导入同一题库条目时自动生成不冲突 ID
+      const second = convertSchoolQuestionsToAssignmentQuestions(
+        [bankItems[0]],
+        first.questions.map((q) => q.id),
+      );
+      expect(second.questions[0].id).not.toBe("q-bank-bank-101");
+      expect(
+        mergeUniqueKnowledgePoints(["平方根", "二次函数"], first.knowledgePoints),
+      ).toEqual(["平方根", "二次函数", "一元二次方程", "判别式"]);
+    });
+
+    it("resolveFlatTextbookChapters 优先读取 flatChapters 并在缺失时递归展平嵌套子章节且区分层级缩进", () => {
+      const section11: TextbookChapterNode = {
+        id: "sec-1-1",
+        textbookId: "tb-1",
+        parentId: "unit-1",
+        sortOrder: 1,
+        nodeType: "section",
+        code: "1.1",
+        titleZh: "正数和负数",
+        titleEn: "Positive and Negative Numbers",
+        learningObjectives: "",
+        keyPoints: [],
+        curriculumStandard: "",
+        children: [],
+      };
+      const unit1: TextbookChapterNode = {
+        id: "unit-1",
+        textbookId: "tb-1",
+        parentId: null,
+        sortOrder: 1,
+        nodeType: "unit",
+        code: "第一章",
+        titleZh: "有理数",
+        titleEn: "Rational Numbers",
+        learningObjectives: "",
+        keyPoints: [],
+        curriculumStandard: "",
+        children: [section11],
+      };
+
+      // 1. 缺失 flatChapters 时递归展平 tree
+      const flattened = resolveFlatTextbookChapters({ chapters: [unit1] });
+      expect(flattened.map((c) => c.id)).toEqual(["unit-1", "sec-1-1"]);
+
+      // 2. 存在 flatChapters 时优先使用后端扁平列表
+      const fromFlat = resolveFlatTextbookChapters({
+        chapters: [unit1],
+        flatChapters: [unit1, section11],
+      });
+      expect(fromFlat.map((c) => c.id)).toEqual(["unit-1", "sec-1-1"]);
+
+      // 3. 下拉选项标签区分单元与子章节缩进
+      expect(formatTextbookChapterOptionLabel(unit1)).toBe("第一章 有理数");
+      expect(formatTextbookChapterOptionLabel(section11)).toBe("\u3000└ 1.1 正数和负数");
     });
 
     it("parseRubricDraft 解析量规 JSON 并在回退时按满分生成 3 项标准维度", () => {
@@ -254,6 +469,14 @@ describe("二期 B：业务表单与卡片的结构化数据原位生成", () =>
       expect(src).toContain('scenario="grading_feedback"');
       expect(src).toContain('testIdPrefix="grading-feedback-assist"');
       expect(src).toContain('data-testid="grading-comment-bank-trigger"');
+      // 结构化题目流转、快速微调面板、编辑保存透传与嵌套章节展平契约
+      expect(src).toContain("convertDraftsToAssignmentQuestions");
+      expect(src).toContain("convertSchoolQuestionsToAssignmentQuestions");
+      expect(src).toContain("resolveFlatTextbookChapters");
+      expect(src).toContain("formatTextbookChapterOptionLabel");
+      expect(src).toContain('data-testid="assignment-structured-questions-panel"');
+      expect(src).toContain('data-testid="assignment-structured-questions-clear-btn"');
+      expect(src).toMatch(/updateAssignment\(editingAsg\.id,\s*\{[\s\S]*?questions:\s*structuredQuestions[\s\S]*?knowledgePoints:\s*draftKnowledgePoints/);
     });
 
     it("学生错题本接入原位错因诊断草稿、确认落库与考试锁自动禁用", () => {

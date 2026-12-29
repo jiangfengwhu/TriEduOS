@@ -4,6 +4,9 @@ import type {
   AIRubricScoreSuggestion,
   AssignmentQuestion,
   AssignmentRubricItem,
+  SchoolQuestionItem,
+  TextbookChapterNode,
+  TextbookDetailResponse,
   WorkspaceRole,
 } from "@shared/types";
 import {
@@ -17,6 +20,7 @@ import {
 export type StructuredQuestionType =
   | "single_choice"
   | "multiple_choice"
+  | "true_false"
   | "fill_blank"
   | "short_answer"
   | "problem_solving";
@@ -27,6 +31,10 @@ export interface StructuredQuestionDraft {
   points: number;
   prompt: string;
   answerKey: string;
+  options?: string[];
+  optionKeys?: string[];
+  allowMultiple?: boolean;
+  knowledgePoints?: string[];
 }
 
 export interface MistakeDiagnosisDraft {
@@ -58,10 +66,25 @@ export interface PreGradeDraft {
 export const QUESTION_TYPE_LABELS: Record<StructuredQuestionType, string> = {
   single_choice: "单选题",
   multiple_choice: "多选题",
+  true_false: "判断题",
   fill_blank: "填空题",
   short_answer: "简答题",
   problem_solving: "解答题",
 };
+
+export function formatAssignmentQuestionTypeLabel(
+  rawType?: AssignmentQuestion["type"] | StructuredQuestionType | string | null,
+): string {
+  const val = (rawType ?? "").trim().toLowerCase();
+  if (val === "essay") return "作文/论述题";
+  if (val === "true_false" || val === "true-false") return QUESTION_TYPE_LABELS.true_false;
+  if (val === "single_choice") return QUESTION_TYPE_LABELS.single_choice;
+  if (val === "multiple_choice" || val === "multiple-choice") return QUESTION_TYPE_LABELS.multiple_choice;
+  if (val === "fill_blank") return QUESTION_TYPE_LABELS.fill_blank;
+  if (val === "problem_solving" || val === "problem-solving") return QUESTION_TYPE_LABELS.problem_solving;
+  if (val === "short_answer" || val === "short-answer") return QUESTION_TYPE_LABELS.short_answer;
+  return QUESTION_TYPE_LABELS[normalizeQuestionType(rawType)];
+}
 
 export const MISTAKE_ERROR_TYPE_OPTIONS = [
   "概念混淆",
@@ -73,6 +96,15 @@ export const MISTAKE_ERROR_TYPE_OPTIONS = [
 
 export function normalizeQuestionType(raw?: string | null): StructuredQuestionType {
   const val = (raw ?? "").trim().toLowerCase();
+  if (
+    val === "true_false" ||
+    val === "true-false" ||
+    val.includes("true_false") ||
+    val.includes("boolean") ||
+    val.includes("判断")
+  ) {
+    return "true_false";
+  }
   if (val.includes("multi") || val.includes("多选")) return "multiple_choice";
   if (val.includes("single") || val.includes("choice") || val.includes("单选") || val.includes("选择")) {
     return "single_choice";
@@ -146,6 +178,63 @@ function toStringArray(value: unknown): string[] {
   return [];
 }
 
+function cleanNonEmptyStrings(items?: string[] | null): string[] {
+  if (!Array.isArray(items)) return [];
+  return items.map((s) => (typeof s === "string" ? s.trim() : "")).filter(Boolean);
+}
+
+export function mergeUniqueKnowledgePoints(existing: string[], incoming: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of [...existing, ...incoming]) {
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+function allocateUniqueQuestionId(
+  preferredId: string | undefined,
+  usedIds: Set<string>,
+  fallbackPrefix: string,
+): string {
+  const base = (preferredId ?? "").trim();
+  if (base && !usedIds.has(base)) {
+    usedIds.add(base);
+    return base;
+  }
+  const prefix = base || fallbackPrefix;
+  let seq = 1;
+  while (usedIds.has(`${prefix}-${seq}`)) {
+    seq += 1;
+  }
+  const allocated = `${prefix}-${seq}`;
+  usedIds.add(allocated);
+  return allocated;
+}
+
+function mapDraftTypeToAssignmentQuestionType(
+  type: StructuredQuestionType,
+): AssignmentQuestion["type"] {
+  switch (type) {
+    case "single_choice":
+      return "single_choice";
+    case "multiple_choice":
+      return "multiple_choice";
+    case "true_false":
+      return "true_false";
+    case "fill_blank":
+      return "short_answer";
+    case "problem_solving":
+      return "problem-solving";
+    case "short_answer":
+    default:
+      return "short_answer";
+  }
+}
+
 /**
  * 将后端 parseExamToAssignmentApi 返回的 AssignmentQuestion[] 转为可编辑草稿列表。
  */
@@ -154,13 +243,142 @@ export function convertAssignmentQuestionsToDrafts(
 ): StructuredQuestionDraft[] {
   return questions
     .filter((q) => (q.prompt ?? "").trim().length > 0)
-    .map((q, idx) => ({
-      id: q.id || `q-draft-${idx + 1}`,
-      type: normalizeQuestionType(q.type),
-      points: Math.max(1, Math.round(Number(q.points) || 10)),
-      prompt: q.prompt.trim(),
-      answerKey: (q.answerKey ?? "").trim(),
-    }));
+    .map((q, idx) => {
+      const normalizedType =
+        q.type === "multiple-choice" && q.allowMultiple === false
+          ? "single_choice"
+          : normalizeQuestionType(q.type);
+      const options = cleanNonEmptyStrings(q.options);
+      const optionKeys = cleanNonEmptyStrings(q.optionKeys);
+      return {
+        id: q.id || `q-draft-${idx + 1}`,
+        type: normalizedType,
+        points: Math.max(1, Math.round(Number(q.points) || 10)),
+        prompt: q.prompt.trim(),
+        answerKey: (q.answerKey ?? "").trim(),
+        ...(options.length > 0 ? { options } : {}),
+        ...(optionKeys.length > 0 ? { optionKeys } : {}),
+        ...(typeof q.allowMultiple === "boolean" ? { allowMultiple: q.allowMultiple } : {}),
+      };
+    });
+}
+
+/**
+ * 将确认后的结构化草稿无损转为可持久化的 AssignmentQuestion[]（自动避免 ID 冲突）。
+ */
+export function convertDraftsToAssignmentQuestions(
+  drafts: StructuredQuestionDraft[],
+  existingIds: Iterable<string> = [],
+): AssignmentQuestion[] {
+  const usedIds = new Set<string>();
+  for (const id of existingIds) {
+    const trimmed = id.trim();
+    if (trimmed) usedIds.add(trimmed);
+  }
+
+  return drafts
+    .filter((q) => (q.prompt ?? "").trim().length > 0)
+    .map((q, idx) => {
+      const mappedType = mapDraftTypeToAssignmentQuestionType(q.type);
+      const options = cleanNonEmptyStrings(q.options);
+      const optionKeys = cleanNonEmptyStrings(q.optionKeys);
+      const answerKey = (q.answerKey ?? "").trim();
+      const allowMultiple =
+        mappedType === "multiple_choice"
+          ? true
+          : mappedType === "single_choice"
+            ? false
+            : typeof q.allowMultiple === "boolean"
+              ? q.allowMultiple
+              : undefined;
+      return {
+        id: allocateUniqueQuestionId(q.id, usedIds, `q-${idx + 1}`),
+        prompt: q.prompt.trim(),
+        points: Math.max(1, Math.round(Number(q.points) || 10)),
+        type: mappedType,
+        ...(options.length > 0 ? { options } : {}),
+        ...(optionKeys.length > 0 ? { optionKeys } : {}),
+        ...(typeof allowMultiple === "boolean" ? { allowMultiple } : {}),
+        ...(answerKey ? { answerKey } : {}),
+      };
+    });
+}
+
+/**
+ * 将校本题库选中的题目无损转为 AssignmentQuestion[] 并聚合去重知识点。
+ */
+export function convertSchoolQuestionsToAssignmentQuestions(
+  items: SchoolQuestionItem[],
+  existingIds: Iterable<string> = [],
+): { questions: AssignmentQuestion[]; knowledgePoints: string[] } {
+  const usedIds = new Set<string>();
+  for (const id of existingIds) {
+    const trimmed = id.trim();
+    if (trimmed) usedIds.add(trimmed);
+  }
+
+  const questions: AssignmentQuestion[] = [];
+  const rawKnowledgePoints: string[] = [];
+
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx];
+    const prompt = (item.stem ?? "").trim();
+    if (!prompt) continue;
+    const options = cleanNonEmptyStrings(item.options);
+    const answerKey = (item.answerKey ?? "").trim();
+    const preferredId = item.id ? `q-bank-${item.id}` : `q-bank-${idx + 1}`;
+    questions.push({
+      id: allocateUniqueQuestionId(preferredId, usedIds, `q-bank-${idx + 1}`),
+      prompt,
+      points: Math.max(1, Math.round(Number(item.defaultPoints) || 5)),
+      type: item.questionType,
+      ...(options.length > 0 ? { options } : {}),
+      ...(item.questionType === "multiple_choice" ? { allowMultiple: true } : {}),
+      ...(answerKey ? { answerKey } : {}),
+    });
+    if (Array.isArray(item.knowledgePoints)) {
+      rawKnowledgePoints.push(...item.knowledgePoints);
+    }
+  }
+
+  return {
+    questions,
+    knowledgePoints: mergeUniqueKnowledgePoints([], rawKnowledgePoints),
+  };
+}
+
+/**
+ * 递归展平教材章节树，优先使用后端返回的 flatChapters。
+ */
+export function resolveFlatTextbookChapters(
+  detail: Pick<TextbookDetailResponse, "chapters" | "flatChapters"> | null | undefined,
+): TextbookChapterNode[] {
+  if (!detail) return [];
+  if (Array.isArray(detail.flatChapters) && detail.flatChapters.length > 0) {
+    return detail.flatChapters;
+  }
+  const flatten = (nodes: TextbookChapterNode[]): TextbookChapterNode[] => {
+    const result: TextbookChapterNode[] = [];
+    for (const node of nodes) {
+      result.push(node);
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        result.push(...flatten(node.children));
+      }
+    }
+    return result;
+  };
+  return Array.isArray(detail.chapters) ? flatten(detail.chapters) : [];
+}
+
+/**
+ * 格式化教材章节下拉选项标签，区分顶层单元与缩进子章节。
+ */
+export function formatTextbookChapterOptionLabel(ch: TextbookChapterNode): string {
+  const code = (ch.code ?? "").trim();
+  const title = (ch.titleZh ?? "").trim();
+  const baseLabel = code && !title.startsWith(code) ? `${code} ${title}`.trim() : title || code;
+  const isChild = ch.nodeType === "section" || Boolean(ch.parentId);
+  return isChild ? `\u3000└ ${baseLabel}` : baseLabel;
 }
 
 /**
@@ -185,12 +403,23 @@ export function parseExamQuestionsDraft(
     const prompt = String(rec.prompt ?? rec.stem ?? rec.question ?? "").trim();
     if (!prompt) continue;
     const rawPoints = Number(rec.points ?? rec.score ?? 10);
+    const options = toStringArray(rec.options);
+    const optionKeys = toStringArray(rec.optionKeys);
+    const knowledgePoints = toStringArray(
+      rec.knowledgePoints ?? rec.knowledgeTags ?? rec.tags,
+    );
+    const allowMultiple =
+      typeof rec.allowMultiple === "boolean" ? rec.allowMultiple : undefined;
     fromJson.push({
       id: `q-draft-${i + 1}`,
       type: normalizeQuestionType(String(rec.type ?? rec.questionType ?? "")),
       points: Number.isFinite(rawPoints) && rawPoints > 0 ? Math.round(rawPoints) : 10,
       prompt,
       answerKey: String(rec.answerKey ?? rec.answer ?? rec.referenceAnswer ?? "").trim(),
+      ...(options.length > 0 ? { options } : {}),
+      ...(optionKeys.length > 0 ? { optionKeys } : {}),
+      ...(typeof allowMultiple === "boolean" ? { allowMultiple } : {}),
+      ...(knowledgePoints.length > 0 ? { knowledgePoints } : {}),
     });
   }
 
