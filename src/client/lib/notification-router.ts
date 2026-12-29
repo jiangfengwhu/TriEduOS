@@ -1,12 +1,8 @@
 import type { AuthUser, NotificationItem } from "../../shared/types";
-import { getFeatureFlags, type FeatureFlags } from "./featureFlags";
 
 export type NotificationWorkspaceRole = "teacher" | "student" | "parent";
 
-export type TabReachabilityFeatureFlags = Pick<FeatureFlags, "enableParentTextbooksNav">;
-
 export interface TabReachabilityOptions {
-  featureFlags?: TabReachabilityFeatureFlags | null;
   userId?: string | null;
   userRole?: AuthUser["role"] | null;
 }
@@ -38,7 +34,6 @@ export const WORKSPACE_TAB_IDS_BY_ROLE = {
     "weekly-report",
     "timetable",
     "messages",
-    "textbooks",
   ] as const,
 } as const;
 
@@ -77,6 +72,7 @@ const LEGACY_TAB_ALIASES_BY_ROLE: Record<NotificationWorkspaceRole, Readonly<Rec
     schedule: "timetable",
     notices: "timetable",
     communication: "messages",
+    textbooks: "overview",
   },
 };
 
@@ -106,11 +102,6 @@ export function isTabReachableForRole(
   }
   if (role === "teacher" && normalized === "system" && options?.userRole && options.userRole !== "admin") {
     return false;
-  }
-  if (role === "parent" && normalized === "textbooks") {
-    const flags =
-      options?.featureFlags ?? getFeatureFlags("parent", { userId: options?.userId });
-    return Boolean(flags.enableParentTextbooksNav);
   }
   return true;
 }

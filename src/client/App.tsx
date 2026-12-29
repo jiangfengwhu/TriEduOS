@@ -68,7 +68,6 @@ import {
   resolveNotificationNavigation,
   WORKSPACE_TAB_IDS_BY_ROLE,
 } from "@/lib/notification-router";
-import { useFeatureFlags } from "@/lib/featureFlags";
 import { normalizeTabForRole, parseWorkspaceUrl } from "@/lib/url-routing";
 import { extractPublicShareToken } from "@/lib/wechat-share";
 import {
@@ -144,7 +143,6 @@ type RoleNavItem<R extends WorkspaceRole> = ShellNavItem & {
 
 export interface BuildNavItemsOptions {
   unreadAnnouncements?: number;
-  enableParentTextbooksNav?: boolean;
   activeClassRole?: SchoolClassSummary["myRole"] | null;
 }
 
@@ -165,8 +163,6 @@ export function buildNavItems(
   }
   if (role === "parent") {
     const unreadAnnouncements = options?.unreadAnnouncements ?? 0;
-    const showTextbooks =
-      options?.enableParentTextbooksNav ?? isTabReachableForRole("parent", "textbooks");
     const parentItems: RoleNavItem<"parent">[] = [
       { id: "overview", label: "伴学手账", icon: <HeartHandshake className="size-4" /> },
       { id: "weekly-report", label: "成长周报", icon: <FileSpreadsheet className="size-4" /> },
@@ -183,13 +179,6 @@ export function buildNavItems(
         badge: unreadMessages > 0 ? unreadMessages : undefined,
       },
     ];
-    if (showTextbooks) {
-      parentItems.push({
-        id: "textbooks",
-        label: "教材与学情标准",
-        icon: <BookOpen className="size-4" />,
-      });
-    }
     return parentItems;
   }
   const activeClassRole = options?.activeClassRole ?? null;
@@ -318,7 +307,6 @@ function AppContent() {
 
   const role: WorkspaceRole = user ? toWorkspaceRole(user.role) : "teacher";
   const isSandbox = Boolean(user?.isSandbox);
-  const parentFeatureFlags = useFeatureFlags("parent", user?.id);
 
   useEffect(() => {
     setPendingAgentPrefill(null);
@@ -743,20 +731,20 @@ function AppContent() {
     );
     const userWorkspaceRole = toWorkspaceRole(user.role);
     if (userWorkspaceRole === "parent") {
+      const isLegacyTextbooksUrl = parsed.tab?.trim().toLowerCase() === "textbooks";
       if (parsed.childId) {
         setParentFocusedChild({ studentId: parsed.childId, nonce: Date.now() });
       }
-      if (parsed.entityId) {
+      if (parsed.entityId || isLegacyTextbooksUrl) {
         setNotificationFocus({
-          targetEntityId: parsed.entityId,
-          category: parsed.entityType ?? null,
+          targetEntityId: parsed.entityId ?? null,
+          category: parsed.entityType ?? (isLegacyTextbooksUrl ? "textbook" : null),
           nonce: Date.now(),
         });
       }
       if (parsed.tab) {
         setActiveTab(
           normalizeTabForRole("parent", parsed.tab, {
-            featureFlags: parentFeatureFlags,
             userId: user.id,
             userRole: user.role,
           }),
@@ -789,18 +777,16 @@ function AppContent() {
     ) {
       openGlobalAssistant({ mode: "socratic" });
     }
-  }, [parentFeatureFlags, user]);
+  }, [user]);
 
   const navItems = useMemo(
     () =>
       buildNavItems(role, unreadMessages, user?.role, {
         unreadAnnouncements,
-        enableParentTextbooksNav: parentFeatureFlags.enableParentTextbooksNav,
         activeClassRole: role === "teacher" ? activeTeacherClassRole : null,
       }),
     [
       activeTeacherClassRole,
-      parentFeatureFlags.enableParentTextbooksNav,
       role,
       unreadAnnouncements,
       unreadMessages,
@@ -971,32 +957,34 @@ function AppContent() {
             : formKey === "home_school_message"
               ? "messages"
               : rawTab;
+        const isLegacyTextbooksTarget =
+          (parentTabHint ?? "").trim().toLowerCase() === "textbooks" ||
+          Boolean(textbookId) ||
+          entityType === "textbook" ||
+          entityType === "chapter" ||
+          entityType === "courseware";
         const aliasedTab = normalizeTabAliasForRole("parent", parentTabHint);
         const canonicalTab = normalizeTabForRole("parent", aliasedTab, {
-          featureFlags: parentFeatureFlags,
           userId: user?.id,
           userRole: user?.role,
         });
-        const degradedFromTextbooks = aliasedTab === "textbooks" && canonicalTab !== "textbooks";
 
         if (childStudentId) {
           setParentFocusedChild({ studentId: childStudentId, nonce: nextNonce() });
         }
         const focusEntityId = textbookId || assignmentId || entityId || null;
-        if (focusEntityId && !degradedFromTextbooks) {
+        if (focusEntityId || isLegacyTextbooksTarget) {
           setNotificationFocus({
             targetEntityId: focusEntityId,
-            category: entityType ?? null,
+            category: entityType ?? (isLegacyTextbooksTarget ? "textbook" : null),
             nonce: nextNonce(),
           });
         }
         setActiveTab(canonicalTab);
-        if (!degradedFromTextbooks) {
-          commitPrefillAndFocus(canonicalTab);
-        }
+        commitPrefillAndFocus(canonicalTab);
         const matched = navItems.find((item) => item.id === canonicalTab);
-        if (degradedFromTextbooks) {
-          toast.info("电子教材阅读台当前未向家长端开放，已为您返回「伴学手账」");
+        if (isLegacyTextbooksTarget) {
+          toast.info(`已为您打开只读课本参考${entityLabelSuffix}`);
         } else if (isPrefill) {
           toast.info(`已载入「${prefillDisplayLabel}」草稿`);
         } else {
@@ -1052,7 +1040,7 @@ function AppContent() {
     return () => {
       window.removeEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleWorkspaceAction);
     };
-  }, [activeTab, navItems, parentFeatureFlags, role, user?.id, user?.role]);
+  }, [activeTab, navItems, role, user?.id, user?.role]);
 
   useAgentWorkspaceRefresh(
     ["notifications", "announcements", "messages"],
@@ -1191,6 +1179,7 @@ function AppContent() {
       }
 
       if (role === "parent") {
+        const isLegacyTextbooksNotification = rawView === "textbooks";
         const inferredView =
           rawView ||
           (item.category === "attendance" || item.category === "announcement"
@@ -1204,7 +1193,6 @@ function AppContent() {
           item.childStudentId,
           item,
           {
-            featureFlags: parentFeatureFlags,
             userId: user?.id,
             userRole: user?.role,
           },
@@ -1214,7 +1202,7 @@ function AppContent() {
         }
         setNotificationFocus({
           targetEntityId: navTarget.targetEntityId,
-          category: navTarget.category,
+          category: navTarget.category ?? (isLegacyTextbooksNotification ? "textbook" : null),
           nonce: Date.now(),
         });
         setActiveTab(navTarget.tab);
@@ -1254,7 +1242,7 @@ function AppContent() {
       });
       setActiveTab(targetTab);
     },
-    [activeTab, handleSelectTab, parentFeatureFlags, role, user?.id, user?.role],
+    [activeTab, handleSelectTab, role, user?.id, user?.role],
   );
 
   const handleSelectSearchResult = useCallback(
@@ -1299,11 +1287,8 @@ function AppContent() {
           rawTab ||
           (item.entityType === "announcement"
             ? "timetable"
-            : item.entityType === "textbook"
-              ? "textbooks"
-              : "overview");
+            : "overview");
         const normalizedTab = normalizeTabForRole("parent", inferredRawTab, {
-          featureFlags: parentFeatureFlags,
           userId: user?.id,
           userRole: user?.role,
         });
@@ -1325,7 +1310,11 @@ function AppContent() {
         }
         setActiveTab(normalizedTab);
         const matched = navItems.find((nav) => nav.id === normalizedTab);
-        toast.info(`已切换至「${matched?.label ?? "伴学手账"}」（${item.title}）`);
+        toast.info(
+          item.entityType === "textbook"
+            ? `已为您打开只读课本参考（${item.title}）`
+            : `已切换至「${matched?.label ?? "伴学手账"}」（${item.title}）`,
+        );
         return;
       }
 
@@ -1367,7 +1356,7 @@ function AppContent() {
       const matched = navItems.find((nav) => nav.id === normalizedTab);
       toast.info(`已切换至「${matched?.label ?? "学习书桌"}」（${item.title}）`);
     },
-    [activeTab, handleSelectTab, navItems, parentFeatureFlags, role, user?.id, user?.role],
+    [activeTab, handleSelectTab, navItems, role, user?.id, user?.role],
   );
 
   return (

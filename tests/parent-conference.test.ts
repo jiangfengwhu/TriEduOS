@@ -44,4 +44,17 @@ describe("家长会与答疑预约契约与视觉红线校验", () => {
       }
     }
   });
+
+  it("家长端预约与改约采用内联确认条（移除模态 Dialog）且保留取消预约 AlertDialog", () => {
+    const content = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/features/parent/ParentConferenceSection.tsx"),
+      "utf8",
+    );
+    expect(content).not.toMatch(/\bDialogContent\b/);
+    expect(content).not.toMatch(/from "@\/components\/ui\/dialog"/);
+    expect(content).toContain("parent-conference-inline-confirm");
+    expect(content).toContain("parent-conference-confirm-btn");
+    expect(content).toContain("parent-conference-cancel-selection-btn");
+    expect(content).toContain("AlertDialog");
+  });
 });

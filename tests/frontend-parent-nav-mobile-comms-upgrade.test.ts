@@ -195,8 +195,8 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
   });
 
   describe("1. 导航 4 核心收敛、按需教材抽屉与移动端底部导航角色隔离", () => {
-    it("enableParentTextbooksNav 默认关闭，buildNavItems 默认返回 4 项核心导航", () => {
-      expect(DEFAULT_FEATURE_FLAGS_BY_ROLE.parent.enableParentTextbooksNav).toBe(false);
+    it("家长端导航收口为 4 项核心导航，并支持未读公告与消息角标", () => {
+      expect(DEFAULT_FEATURE_FLAGS_BY_ROLE.parent).toEqual({});
       const navItems = buildNavItems("parent", 3, "parent", { unreadAnnouncements: 2 });
       expect(navItems.map((i) => i.id)).toEqual([
         "overview",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CalendarClock,
   CheckCircle2,
@@ -18,6 +18,7 @@ import {
   listParentConferencesForChildApi,
   rescheduleParentConferenceBookingApi,
 } from "@/api";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -30,14 +31,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
@@ -50,11 +43,21 @@ import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives
 export interface ParentConferenceSectionProps {
   studentId: string;
   studentName: string;
+  highlightedEventId?: string | null;
+  onOpenConferenceCountChange?: (count: number) => void;
+}
+
+interface PendingSlotSelection {
+  eventId: string;
+  slot: ParentConferenceSlotView;
+  mode: "book" | "reschedule";
 }
 
 export function ParentConferenceSection({
   studentId,
   studentName,
+  highlightedEventId = null,
+  onOpenConferenceCountChange,
 }: ParentConferenceSectionProps) {
   const { t } = useI18n();
   const { guardWrite } = useRoleSandboxWriteGuard("家长");
@@ -62,64 +65,103 @@ export function ParentConferenceSection({
   const [items, setItems] = useState<ParentConferenceEventView[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // 选档预约 / 改约弹窗状态
-  const [dialogMode, setDialogMode] = useState<"book" | "reschedule" | null>(null);
-  const [activeEventView, setActiveEventView] = useState<ParentConferenceEventView | null>(null);
-  const [selectedSlot, setSelectedSlot] = useState<ParentConferenceSlotView | null>(null);
+  // 原位选档预约 / 改约状态（展开在当前场次时段网格下方）
+  const [pendingSelection, setPendingSelection] = useState<PendingSlotSelection | null>(null);
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   // 取消预约确认弹窗
   const [cancelBookingId, setCancelBookingId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const eventRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  // 多子女切换时清空已选时段、备注与取消确认态，防止跨子女串台
+  useEffect(() => {
+    setPendingSelection(null);
+    setNote("");
+    setCancelBookingId(null);
+  }, [studentId]);
 
   const loadConferences = useCallback(async () => {
     if (!studentId) return;
     setLoading(true);
     try {
       const res = await listParentConferencesForChildApi(studentId);
-      setItems(res.conferences ?? []);
+      const nextItems = res.conferences ?? [];
+      setItems(nextItems);
+      onOpenConferenceCountChange?.(
+        nextItems.filter((item) => item.event.status === "open").length,
+      );
     } catch {
       setItems([]);
+      onOpenConferenceCountChange?.(0);
     } finally {
       setLoading(false);
     }
-  }, [studentId]);
+  }, [onOpenConferenceCountChange, studentId]);
 
   useEffect(() => {
     void loadConferences();
   }, [loadConferences]);
 
-  const openBookDialog = (evView: ParentConferenceEventView, slot: ParentConferenceSlotView) => {
-    setActiveEventView(evView);
-    setSelectedSlot(slot);
-    setNote(evView.myBooking?.note ?? "");
-    setDialogMode(evView.myBooking ? "reschedule" : "book");
+  useEffect(() => {
+    if (!highlightedEventId || typeof window === "undefined") return;
+    const rafId = window.requestAnimationFrame(() => {
+      const node = eventRefs.current[highlightedEventId];
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [highlightedEventId, items]);
+
+  const handleSelectSlot = (evView: ParentConferenceEventView, slot: ParentConferenceSlotView) => {
+    if (
+      pendingSelection &&
+      pendingSelection.eventId === evView.event.id &&
+      pendingSelection.slot.id === slot.id
+    ) {
+      setPendingSelection(null);
+      return;
+    }
+    const isSameEvent = pendingSelection?.eventId === evView.event.id;
+    setPendingSelection({
+      eventId: evView.event.id,
+      slot,
+      mode: evView.myBooking ? "reschedule" : "book",
+    });
+    if (!isSameEvent) {
+      setNote(evView.myBooking?.note ?? "");
+    }
   };
 
-  const handleConfirmBooking = async (e: React.SyntheticEvent<HTMLFormElement>) => {
+  const handleConfirmBooking = async (
+    e: React.SyntheticEvent<HTMLFormElement>,
+    evView: ParentConferenceEventView,
+  ) => {
     e.preventDefault();
-    if (!activeEventView || !selectedSlot || !dialogMode) return;
-    if (!guardWrite(dialogMode === "reschedule" ? "改约家长会时段" : "预约家长会时段")) return;
+    if (!pendingSelection || pendingSelection.eventId !== evView.event.id) return;
+    const { slot, mode } = pendingSelection;
+    if (!guardWrite(mode === "reschedule" ? "改约家长会时段" : "预约家长会时段")) return;
 
     setSubmitting(true);
     try {
-      if (dialogMode === "book") {
-        await bookParentConferenceSlotApi(activeEventView.event.id, {
-          slotId: selectedSlot.id,
+      if (mode === "book") {
+        await bookParentConferenceSlotApi(evView.event.id, {
+          slotId: slot.id,
           studentId,
           note: note.trim(),
         });
-        toast.success(`已为 ${studentName} 锁定 ${selectedSlot.startTime}–${selectedSlot.endTime} 面谈时段`);
-      } else if (activeEventView.myBooking) {
-        await rescheduleParentConferenceBookingApi(activeEventView.myBooking.id, {
-          newSlotId: selectedSlot.id,
+        toast.success(`已为 ${studentName} 锁定 ${slot.startTime}–${slot.endTime} 面谈时段`);
+      } else if (evView.myBooking) {
+        await rescheduleParentConferenceBookingApi(evView.myBooking.id, {
+          newSlotId: slot.id,
           note: note.trim(),
         });
-        toast.success(`已改约至 ${selectedSlot.startTime}–${selectedSlot.endTime}，原时段已自动释放`);
+        toast.success(`已改约至 ${slot.startTime}–${slot.endTime}，原时段已自动释放`);
       }
-      setDialogMode(null);
-      setSelectedSlot(null);
+      setPendingSelection(null);
+      setNote("");
       await loadConferences();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "操作失败，请刷新后重试");
@@ -191,9 +233,23 @@ export function ParentConferenceSection({
           {items.map((item) => {
             const { event, slots, myBooking } = item;
             const isOpen = event.status === "open";
+            const isHighlighted = highlightedEventId === event.id;
+            const activeSelection =
+              pendingSelection?.eventId === event.id ? pendingSelection : null;
             return (
-              <Paper
+              <div
                 key={event.id}
+                ref={(el) => {
+                  eventRefs.current[event.id] = el;
+                }}
+                data-highlighted={isHighlighted ? "true" : undefined}
+                className={
+                  isHighlighted
+                    ? "rounded-sm ring-2 ring-marker ring-offset-2 ring-offset-paper"
+                    : undefined
+                }
+              >
+              <Paper
                 stock="slip"
                 seed={`parent-conf-card-${event.id}`}
                 className="space-y-3 p-4"
@@ -295,6 +351,7 @@ export function ParentConferenceSection({
                     const isMine = sl.isBookedByMe;
                     const isAvailable = sl.availability === "available" && isOpen;
                     const canTap = isAvailable && (!myBooking || myBooking.canModify);
+                    const isSelected = activeSelection?.slot.id === sl.id;
                     const statusText = isMine
                       ? t.conference.statusBookedByMe
                       : sl.availability === "cancelled"
@@ -311,95 +368,113 @@ export function ParentConferenceSection({
                         type="button"
                         variant="ghost"
                         disabled={!canTap}
+                        aria-pressed={isSelected}
                         data-testid={`parent-conference-slot-${sl.id}`}
-                        onClick={() => openBookDialog(item, sl)}
+                        onClick={() => handleSelectSlot(item, sl)}
                         className={`h-auto flex-col items-start gap-0.5 rounded-sm border p-2.5 text-left font-normal transition-colors ${
-                          isMine
-                            ? "border-ink-you bg-paper-shade/80 text-ink"
-                            : canTap
-                              ? "border-line-soft bg-paper hover:border-ink-you hover:bg-paper-shade/50"
-                              : "border-line-soft/60 bg-paper-shade/30 text-ink-muted opacity-70"
+                          isSelected
+                            ? "border-ink-you bg-paper-shade/80 text-ink ring-2 ring-ink-you/60"
+                            : isMine
+                              ? "border-ink-you bg-paper-shade/80 text-ink"
+                              : canTap
+                                ? "border-line-soft bg-paper hover:border-ink-you hover:bg-paper-shade/50"
+                                : "border-line-soft/60 bg-paper-shade/30 text-ink-muted opacity-70"
                         }`}
                       >
                         <span className="ll-num text-xs font-semibold tabular-nums">
                           {sl.startTime}–{sl.endTime}
                         </span>
                         <span className="text-xs text-ink-soft">
-                          {myBooking && canTap ? `点击改约（${statusText}）` : statusText}
+                          {isSelected
+                            ? "已选中"
+                            : myBooking && canTap
+                              ? `点击改约（${statusText}）`
+                              : statusText}
                         </span>
                       </Button>
                     );
                   })}
                 </div>
+
+                {/* 原位预约 / 原子改约确认条（点击可约时段后展开在当前场次时段网格下方） */}
+                {activeSelection ? (
+                  <form
+                    onSubmit={(e) => void handleConfirmBooking(e, item)}
+                    data-testid="parent-conference-inline-confirm"
+                    className="space-y-3 rounded-sm border border-ink-you/50 bg-paper p-3.5 print:hidden"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
+                          <Badge variant="secondary" className="text-xs">
+                            {activeSelection.mode === "reschedule"
+                              ? t.conference.rescheduleBtn
+                              : t.conference.bookBtn}
+                          </Badge>
+                          <span className="ll-num font-semibold tabular-nums">
+                            {event.eventDate} {activeSelection.slot.startTime}–
+                            {activeSelection.slot.endTime}
+                          </span>
+                        </div>
+                        {activeSelection.mode === "reschedule" ? (
+                          <p className="text-xs text-ink-muted">
+                            改约在同一事务内完成，若新时段已被约满则原预约保持不变。
+                          </p>
+                        ) : null}
+                      </div>
+                      <span className="ll-num text-xs tabular-nums text-ink-muted">
+                        {note.length}/300
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label
+                        htmlFor={`parent-conf-note-${event.id}`}
+                        className="text-xs text-ink-soft"
+                      >
+                        给老师的简短备注（选填，仅您与老师可见）
+                      </Label>
+                      <Textarea
+                        id={`parent-conf-note-${event.id}`}
+                        rows={2}
+                        maxLength={300}
+                        value={note}
+                        onChange={(e) => setNote(e.target.value)}
+                        placeholder="例如：希望重点了解孩子近期数学解题思路与居家配合建议。"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid="parent-conference-cancel-selection-btn"
+                        onClick={() => setPendingSelection(null)}
+                      >
+                        取消选择
+                      </Button>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={submitting}
+                        data-testid="parent-conference-confirm-btn"
+                      >
+                        {submitting
+                          ? "提交中..."
+                          : activeSelection.mode === "reschedule"
+                            ? "确认原子改约"
+                            : "确认预约此时段"}
+                      </Button>
+                    </div>
+                  </form>
+                ) : null}
               </Paper>
+              </div>
             );
           })}
         </div>
       )}
-
-      {/* 预约 / 原子改约确认 Dialog */}
-      <Dialog
-        open={Boolean(dialogMode && activeEventView && selectedSlot)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setDialogMode(null);
-            setSelectedSlot(null);
-          }
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="font-hand text-xl">
-              {dialogMode === "reschedule" ? t.conference.rescheduleBtn : t.conference.bookBtn}
-            </DialogTitle>
-            <DialogDescription>
-              {activeEventView?.event.title} · {activeEventView?.event.eventDate}{" "}
-              {selectedSlot?.startTime}–{selectedSlot?.endTime}
-              {dialogMode === "reschedule"
-                ? "（改约在同一事务内完成，若新时段已被约满则原预约保持不变）"
-                : ""}
-            </DialogDescription>
-          </DialogHeader>
-
-          <form onSubmit={(e) => void handleConfirmBooking(e)} className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="parent-conf-note">给老师的简短备注（选填，仅您与老师可见）</Label>
-              <Textarea
-                id="parent-conf-note"
-                rows={3}
-                maxLength={300}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="例如：希望重点了解孩子近期数学解题思路与居家配合建议。"
-              />
-            </div>
-
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  setDialogMode(null);
-                  setSelectedSlot(null);
-                }}
-              >
-                取消
-              </Button>
-              <Button
-                type="submit"
-                disabled={submitting}
-                data-testid="parent-conference-confirm-btn"
-              >
-                {submitting
-                  ? "提交中..."
-                  : dialogMode === "reschedule"
-                    ? "确认原子改约"
-                    : "确认预约此时段"}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
 
       {/* 取消预约确认 AlertDialog */}
       <AlertDialog

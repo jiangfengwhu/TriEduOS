@@ -206,7 +206,7 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
     expect(multiChildHtml).toContain('data-testid="parent-link-child-button"');
   });
 
-  it("需求 2：总览页 5 列卡存在未读通知时展示前 3 条与一键全部确认已读，全部已读时呈现安稳空态", () => {
+  it("需求 2：总览页 5 列卡存在未读通知时展示紧凑条数摘要与「前往处理通知回执」直达入口，全部已读时呈现安稳空态", () => {
     const child = createMockChild("stu_a", "林小满", "初二(1)班");
     const unreadHub = createMockHub("stu_a", "林小满", {
       announcements: [
@@ -234,15 +234,16 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
     expect(unreadHtml).toContain('data-testid="parent-overview-notices-card"');
     expect(unreadHtml).toContain('data-testid="parent-overview-unread-count"');
     expect(unreadHtml).toContain("4 条未读");
-    expect(unreadHtml).toContain('data-testid="parent-overview-ack-all-btn"');
-    expect(unreadHtml).toContain("一键全部确认已读");
+    expect(unreadHtml).toContain('data-testid="parent-overview-go-notices-btn"');
+    expect(unreadHtml).toContain("前往处理通知回执");
+    expect(unreadHtml).not.toContain('data-testid="parent-overview-ack-all-btn"');
+    expect(unreadHtml).not.toContain('data-testid="parent-overview-ack-ann_1"');
     expect(unreadHtml).toContain("期末家长会安排通知");
     expect(unreadHtml).toContain("冬季校服征订回执");
     expect(unreadHtml).toContain("元旦假期安全提示");
-    // 仅展示前 3 条，剩余提示可查看全部
+    // 仅展示前 3 条摘要标题，剩余提示另有条数
     expect(unreadHtml).not.toContain("第四条待回执通知");
-    expect(unreadHtml).toContain("还有 1 条待回执通知");
-    expect(unreadHtml).toContain('data-testid="parent-overview-ack-ann_1"');
+    expect(unreadHtml).toContain("另有 1 条待回执通知");
 
     const allClearHub = createMockHub("stu_a", "林小满", {
       announcements: [createMockAnnouncement("ann_5", "已确认的历史通知", true)],
@@ -265,7 +266,7 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
     expect(allClearHtml).toContain("暂无待回执通知");
     expect(allClearHtml).toContain("翻开本周成长周报");
     expect(allClearHtml).toContain("给班主任写信");
-    expect(allClearHtml).not.toContain('data-testid="parent-overview-ack-all-btn"');
+    expect(allClearHtml).not.toContain('data-testid="parent-overview-go-notices-btn"');
   });
 
   it("需求 2：课堂表扬便签墙移除全屏模态 Dialog，改为原地便签输入并经沙盒写保护与跨子女草稿重置", () => {
@@ -278,7 +279,7 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
     expect(overviewSrc).toContain("maxLength={200}");
     expect(overviewSrc).toContain("贴到书桌");
     expect(overviewSrc).toContain("setEditingNoteId(null)");
-    expect(overviewSrc).toContain("useParentNoticeAck");
+    expect(overviewSrc).not.toContain("ParentNoticeAckCardList");
     expect(sharedSrc).toContain("setLocalAckedIds({})");
     expect(sharedSrc).toContain('guardWrite("确认班级通知已读回执")');
     expect(sharedSrc).toContain('guardWrite("一键确认全部通知已读回执")');
@@ -371,12 +372,16 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
     expect(html).toContain('data-testid="timetable-slot-leave-Wed-slot_pm"');
     expect(html).toContain('data-leave-slot="afternoon"');
 
-    // 通知区块头部提供一键全部确认已读按钮
-    expect(html).toContain('data-testid="timetable-ack-all-notices-btn"');
-    expect(html).toContain("一键全部确认已读 (2)");
+    // 顶部三段任务视图与实时未读通知角标
+    expect(html).toContain('data-testid="parent-timetable-section-tabs"');
+    expect(html).toContain('data-testid="parent-timetable-tab-schedule"');
+    expect(html).toContain('data-testid="parent-timetable-tab-conference"');
+    expect(html).toContain('data-testid="parent-timetable-tab-notices"');
+    expect(html).toContain('data-testid="parent-timetable-badge-unread-notices"');
 
-    // 源码结构校验：分段胶囊用于请假类型/时段、多班时提供班级 Select、快捷事由芯片、沙盒写保护、无本地 new Date(
+    // 源码结构校验：分段胶囊用于请假类型/时段、多班时提供班级 Select、快捷事由芯片、通知回执分段内一键全部已读、沙盒写保护、无本地 new Date(
     const timetableSrc = readClient("features/parent/ParentTimetableNoticesView.tsx");
+    expect(timetableSrc).toContain('data-testid="timetable-ack-all-notices-btn"');
     expect(timetableSrc).toContain('data-testid="leave-class-select"');
     expect(timetableSrc).toContain('data-testid="leave-type-segmented"');
     expect(timetableSrc).toContain('data-testid="leave-slot-segmented"');

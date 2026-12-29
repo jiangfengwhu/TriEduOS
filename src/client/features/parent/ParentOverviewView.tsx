@@ -8,8 +8,6 @@ import {
   BookOpenCheck,
   CalendarClock,
   CalendarDays,
-  CalendarHeart,
-  CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -63,7 +61,6 @@ import {
   buildTodayCompanionSummary,
   groupAndFilterAssignments,
   isAssignmentOverdue,
-  normalizePercentage0To100,
   scopeParentHubForChild,
 } from "@/lib/parent-hub";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -79,7 +76,6 @@ import {
   IndexCardTitle,
 } from "@/components/ui/index-card";
 import { Paper } from "@/components/ui/paper";
-import { Progress } from "@/components/ui/progress";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Seal } from "@/components/ui/seal";
 import { getScrollBehavior } from "@/lib/scroll-behavior";
@@ -92,17 +88,15 @@ import {
   StickyNoteFooter,
   StickyNoteTitle,
 } from "@/components/ui/sticky-note";
-import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import {
-  ParentNoticeAckCardList,
   ParentReadonlyTextbooksDrawer,
   relationshipLabel,
-  useParentNoticeAck,
   type ParentTabId,
 } from "./shared";
+import type { ParentTimetableSection } from "./ParentTimetableNoticesView";
 
 export interface ParentOverviewViewProps {
   workspace: WorkspaceDashboardResponse | null;
@@ -111,6 +105,10 @@ export interface ParentOverviewViewProps {
   hubError?: string | null;
   onRetryHub?: () => void;
   onNavigateTab: (tab: ParentTabId) => void;
+  onNavigateTimetableSection?: (
+    section: ParentTimetableSection,
+    options?: { openLeaveDialog?: boolean },
+  ) => void;
   onRefreshChildHub?: () => void;
   sharedAckedNoticeIds?: Record<string, boolean>;
   onMarkAckedNoticeIds?: (ids: string[]) => void;
@@ -138,9 +136,8 @@ export function ParentOverviewView({
   hubError,
   onRetryHub,
   onNavigateTab,
-  onRefreshChildHub,
+  onNavigateTimetableSection,
   sharedAckedNoticeIds,
-  onMarkAckedNoticeIds,
   notificationFocus,
   onClearNotificationFocus,
 }: ParentOverviewViewProps) {
@@ -295,51 +292,6 @@ export function ParentOverviewView({
     ],
   );
 
-  const matchedChildSummary =
-    workspace?.childSummary?.studentId === activeChild.studentId ? workspace.childSummary : null;
-  const hasHubErrorWithoutData = Boolean(hubError) && !scopedHub;
-
-  const assignmentSummary = scopedHub?.assignmentSummary ?? {
-    total: activeChild.totalAssignments ?? matchedChildSummary?.totalAssignments ?? 0,
-    completed: activeChild.completedAssignments ?? matchedChildSummary?.completedAssignments ?? 0,
-    graded: 0,
-    pending: Math.max(
-      0,
-      (activeChild.totalAssignments ?? matchedChildSummary?.totalAssignments ?? 0) -
-        (activeChild.completedAssignments ?? matchedChildSummary?.completedAssignments ?? 0),
-    ),
-    averageScore: null,
-  };
-
-  const assignmentPercent =
-    assignmentSummary.total > 0
-      ? Math.round((assignmentSummary.completed / assignmentSummary.total) * 100)
-      : 100;
-
-  const attendanceRate = hasHubErrorWithoutData
-    ? null
-    : normalizePercentage0To100(
-        scopedHub?.attendanceSummary?.rate ??
-          activeChild.attendanceRate ??
-          matchedChildSummary?.attendanceRate ??
-          null,
-      );
-
-  const mistakesSummary = scopedHub?.mistakesSummary ?? {
-    total: 0,
-    mastered: 0,
-    reviewing: 0,
-    unmastered: 0,
-    masteryRate: 0,
-    bySubject: [],
-  };
-
-  const mistakePercent = hasHubErrorWithoutData
-    ? null
-    : mistakesSummary.total > 0
-      ? (normalizePercentage0To100((mistakesSummary.mastered / mistakesSummary.total) * 100, 0) ?? 0)
-      : (normalizePercentage0To100(mistakesSummary.masteryRate, 0) ?? 0);
-
   const highlights: ClassroomHighlightItem[] = useMemo(() => {
     return scopedHub?.classroomHighlights?.items ?? [];
   }, [scopedHub?.classroomHighlights?.items]);
@@ -348,21 +300,21 @@ export function ParentOverviewView({
     return scopedHub?.announcements ?? [];
   }, [scopedHub?.announcements]);
 
-  const {
-    ackingNoticeId,
-    batchAckingNotices,
-    unreadAnnouncements,
-    isAnnouncementAcked,
-    handleAckSingleNotice,
-    handleAckAllNotices,
-  } = useParentNoticeAck({
-    studentId: activeChild.studentId,
-    announcements,
-    guardWrite,
-    onRefreshChildHub,
-    sharedAckedIds: sharedAckedNoticeIds,
-    onMarkAckedIds: onMarkAckedNoticeIds,
-  });
+  const unreadAnnouncements = useMemo(
+    () => announcements.filter((ann) => !ann.acknowledgedByMe && !sharedAckedNoticeIds?.[ann.id]),
+    [announcements, sharedAckedNoticeIds],
+  );
+
+  const navigateToTimetableSection = useCallback(
+    (section: ParentTimetableSection, options?: { openLeaveDialog?: boolean }) => {
+      if (onNavigateTimetableSection) {
+        onNavigateTimetableSection(section, options);
+      } else {
+        onNavigateTab("timetable");
+      }
+    },
+    [onNavigateTab, onNavigateTimetableSection],
+  );
 
   const gradedFeedbackAssignments = useMemo(() => {
     const allGraded = (scopedHub?.assignments ?? []).filter(
@@ -662,147 +614,6 @@ export function ParentOverviewView({
             />
           </div>
         </div>
-
-        <Separator className="my-5" />
-
-        {/* 今日伴学快照 3 张 IndexCard（容器查询自适应，避免展开右侧 AI 抽屉时挤压压字） */}
-        <div
-          className="grid grid-cols-1 gap-4 @[560px]:grid-cols-2 @[820px]:grid-cols-3"
-          data-testid="parent-overview-kpi-grid"
-        >
-          <IndexCard seed="parent-kpi-assignments" hole>
-            <IndexCardHeader>
-              <IndexCardTitle className="flex items-center justify-between text-sm text-ink-muted">
-                <span className="flex items-center gap-1.5">
-                  <BookOpenCheck className="size-4 text-ink-you" />
-                  <span>作业与批改进度</span>
-                </span>
-                <Badge variant="secondary" className="ll-num tabular-nums">{assignmentPercent}%</Badge>
-              </IndexCardTitle>
-            </IndexCardHeader>
-            <IndexCardContent className="space-y-2.5">
-              <div className="flex items-baseline gap-2">
-                <span className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
-                  {assignmentSummary.completed}/{assignmentSummary.total}
-                </span>
-                <span className="ll-num text-xs tabular-nums text-ink-muted">
-                  已批改 {assignmentSummary.graded} 份
-                </span>
-              </div>
-              <Progress value={assignmentPercent} aria-label="作业完成进度" />
-            </IndexCardContent>
-            <IndexCardFooter className="text-xs text-ink-muted">
-              {assignmentSummary.pending > 0
-                ? `还有 ${assignmentSummary.pending} 项作业待完成，可温和提醒`
-                : "本周作业已全部按时完成，节奏很稳！"}
-            </IndexCardFooter>
-          </IndexCard>
-
-          <IndexCard seed="parent-kpi-attendance" hole>
-            <IndexCardHeader>
-              <IndexCardTitle className="flex items-center justify-between text-sm text-ink-muted">
-                <span className="flex items-center gap-1.5">
-                  <CalendarHeart className="size-4 text-green" />
-                  <span>近期出勤状态</span>
-                </span>
-                <Tally
-                  count={Math.max(1, Math.min(15, scopedHub?.attendanceSummary?.present ?? 5))}
-                  size="sm"
-                  tone="green"
-                  seed="parent-attendance-tally"
-                />
-              </IndexCardTitle>
-            </IndexCardHeader>
-            <IndexCardContent className="space-y-2.5">
-              <div className="flex items-baseline gap-2">
-                <span
-                  className="ll-num font-hand text-3xl font-bold tabular-nums text-ink"
-                  data-testid="parent-overview-attendance-rate"
-                >
-                  {attendanceRate !== null ? `${attendanceRate}%` : "—"}
-                </span>
-                <span className="ll-num text-xs tabular-nums text-ink-muted">
-                  {hasHubErrorWithoutData
-                    ? "出勤数据待重新加载"
-                    : `正常出勤 ${scopedHub?.attendanceSummary?.present ?? 0} 次`}
-                </span>
-              </div>
-              <Progress value={attendanceRate ?? 0} aria-label="出勤率" />
-            </IndexCardContent>
-            <IndexCardFooter className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-              <span className="ll-num whitespace-nowrap tabular-nums">
-                请假 {scopedHub?.attendanceSummary?.excused ?? 0} 次
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2 text-xs whitespace-nowrap"
-                onClick={() => onNavigateTab("timetable")}
-              >
-                去课表/请假
-              </Button>
-            </IndexCardFooter>
-          </IndexCard>
-
-          <IndexCard seed="parent-kpi-mistakes" hole>
-            <IndexCardHeader>
-              <IndexCardTitle className="flex items-center justify-between text-sm text-ink-muted">
-                <span className="flex items-center gap-1.5">
-                  <Sparkles className="size-4 text-marker" />
-                  <span>错题巩固进度</span>
-                </span>
-                <Tally
-                  count={Math.max(0, Math.min(15, mistakesSummary.mastered))}
-                  size="sm"
-                  tone="blue"
-                  seed="parent-mistakes-tally"
-                />
-              </IndexCardTitle>
-            </IndexCardHeader>
-            <IndexCardContent className="space-y-2.5">
-              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                <span className="ll-num font-hand text-3xl font-bold tabular-nums text-ink">
-                  {mistakesSummary.mastered}/{mistakesSummary.total}
-                </span>
-                <span
-                  className="ll-num text-xs tabular-nums text-ink-muted"
-                  data-testid="parent-overview-mistake-rate"
-                >
-                  巩固中 {mistakesSummary.reviewing} 题 · 掌握率{" "}
-                  {mistakePercent !== null ? `${mistakePercent}%` : "—"}
-                </span>
-              </div>
-              <Progress value={mistakePercent ?? 0} aria-label="错题巩固率" />
-            </IndexCardContent>
-            <IndexCardFooter
-              className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted print:hidden"
-              data-testid="parent-mistake-worksheet-card"
-            >
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={loadingChildMistakes}
-                data-testid="parent-print-mistakes-worksheet-btn"
-                onClick={() => void handleOpenChildMistakeWorksheet()}
-              >
-                <Printer className="size-3.5 text-marker" />
-                <span>{loadingChildMistakes ? "整理中..." : "打印错题巩固卷"}</span>
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                data-testid="parent-backfill-worksheet-btn"
-                onClick={() => setBackfillDialogOpen(true)}
-              >
-                <ClipboardCheck className="size-3.5 text-green" />
-                <span>登记纸面重做</span>
-              </Button>
-            </IndexCardFooter>
-          </IndexCard>
-        </div>
       </Paper>
 
       {/* 今日伴学一屏看：今日课表与放学时间、今日考勤、以及按紧急度分组的作业伴学清单 */}
@@ -841,7 +652,7 @@ export function ParentOverviewView({
                 variant="outline"
                 className="h-7 px-2.5 text-xs print:hidden"
                 data-testid="parent-today-full-timetable-btn"
-                onClick={() => onNavigateTab("timetable")}
+                onClick={() => navigateToTimetableSection("schedule")}
               >
                 <CalendarDays className="size-3.5" />
                 <span>查看完整周课表</span>
@@ -904,15 +715,18 @@ export function ParentOverviewView({
                         <strong className="text-ink">
                           {todaySummary.todayAttendanceAnomalies.length}
                         </strong>{" "}
-                        条考勤异常，可查看详情或补办请假说明
+                        条考勤异常，可补办请假说明
                       </span>
                       <Button
                         type="button"
                         size="xs"
-                        variant="ghost"
-                        onClick={() => onNavigateTab("timetable")}
+                        variant="outline"
+                        data-testid="parent-today-attendance-leave-btn"
+                        onClick={() =>
+                          navigateToTimetableSection("schedule", { openLeaveDialog: true })
+                        }
                       >
-                        去课表/请假
+                        补办请假
                       </Button>
                     </div>
                   ) : null}
@@ -951,14 +765,6 @@ export function ParentOverviewView({
                       data-testid="parent-today-timetable-empty"
                     >
                       <p>今日暂无安排课程，可陪伴孩子轻松阅读或安排户外放松。</p>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={() => onNavigateTab("timetable")}
-                      >
-                        查看完整周课表
-                      </Button>
                     </div>
                   ) : (
                     <ul className="space-y-2" data-testid="parent-today-timetable-list">
@@ -1006,6 +812,32 @@ export function ParentOverviewView({
                     </ul>
                   )}
                 </IndexCardContent>
+                <IndexCardFooter
+                  className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft/70 pt-3 text-xs text-ink-muted print:hidden"
+                  data-testid="parent-mistake-worksheet-card"
+                >
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={loadingChildMistakes}
+                    data-testid="parent-print-mistakes-worksheet-btn"
+                    onClick={() => void handleOpenChildMistakeWorksheet()}
+                  >
+                    <Printer className="size-3.5 text-marker" />
+                    <span>{loadingChildMistakes ? "整理中..." : "打印错题巩固卷"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    data-testid="parent-backfill-worksheet-btn"
+                    onClick={() => setBackfillDialogOpen(true)}
+                  >
+                    <ClipboardCheck className="size-3.5 text-green" />
+                    <span>登记纸面重做</span>
+                  </Button>
+                </IndexCardFooter>
               </IndexCard>
             </div>
 
@@ -1613,48 +1445,38 @@ export function ParentOverviewView({
                         {unreadAnnouncements.length} 条未读
                       </Badge>
                     </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="h-7 px-2.5 text-xs print:hidden"
-                      data-testid="parent-overview-ack-all-btn"
-                      disabled={batchAckingNotices}
-                      onClick={() => void handleAckAllNotices()}
-                    >
-                      <CheckCheck className="size-3.5" />
-                      <span>{batchAckingNotices ? "确认中..." : "一键全部确认已读"}</span>
-                    </Button>
                   </IndexCardTitle>
                 </IndexCardHeader>
-                <IndexCardContent className="space-y-2.5">
-                  <ParentNoticeAckCardList
-                    items={unreadAnnouncements.slice(0, 3)}
-                    variant="compact"
-                    isAcked={isAnnouncementAcked}
-                    ackingNoticeId={ackingNoticeId}
-                    batchAckingNotices={batchAckingNotices}
-                    onAckSingle={handleAckSingleNotice}
-                    ackTestIdPrefix="parent-overview-ack"
-                    studentUserId={activeChild.studentId}
-                    onFormSubmitted={onRefreshChildHub}
-                  />
-                  {unreadAnnouncements.length > 3 ? (
-                    <p className="text-xs text-ink-muted">
-                      还有 {unreadAnnouncements.length - 3} 条待回执通知，可点击下方查看全部。
+                <IndexCardContent className="space-y-3">
+                  <div className="rounded-sm border border-marker/40 bg-paper-shade/40 p-3 text-sm text-ink-soft">
+                    <p className="font-medium text-ink">
+                      当前有 {unreadAnnouncements.length} 条学校或班级通知待确认回执
                     </p>
-                  ) : null}
-                </IndexCardContent>
-                <IndexCardFooter className="flex flex-wrap items-center justify-between gap-2 print:hidden">
+                    <ul className="mt-2 space-y-1 text-xs text-ink-muted">
+                      {unreadAnnouncements.slice(0, 3).map((ann) => (
+                        <li key={ann.id} className="truncate">
+                          · {ann.titleZh || ann.titleEn || "班级通知"}
+                        </li>
+                      ))}
+                    </ul>
+                    {unreadAnnouncements.length > 3 ? (
+                      <p className="mt-1.5 text-xs text-ink-muted">
+                        另有 {unreadAnnouncements.length - 3} 条待回执通知…
+                      </p>
+                    ) : null}
+                  </div>
                   <Button
                     type="button"
                     size="sm"
-                    variant="ghost"
-                    className="h-7 px-2 text-xs"
-                    onClick={() => onNavigateTab("timetable")}
+                    className="w-full print:hidden"
+                    data-testid="parent-overview-go-notices-btn"
+                    onClick={() => navigateToTimetableSection("notices")}
                   >
-                    <span>查看全部通知</span>
-                    <ArrowRight className="size-3.5" />
+                    <span>前往处理通知回执</span>
+                    <ArrowRight className="size-4" />
                   </Button>
+                </IndexCardContent>
+                <IndexCardFooter className="flex flex-wrap items-center justify-end gap-2 print:hidden">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Button
                       type="button"

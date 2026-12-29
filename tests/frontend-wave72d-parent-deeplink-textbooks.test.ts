@@ -7,7 +7,6 @@ import { buildNavItems } from "@/App";
 import {
   DEFAULT_FEATURE_FLAGS_BY_ROLE,
   resetFeatureFlagOverrides,
-  setFeatureFlagOverrides,
 } from "@/lib/featureFlags";
 import {
   resolveNotificationNavigation,
@@ -47,7 +46,7 @@ describe("Wave 72D：家长端统一深链聚焦、课表未读公告角标与�
       expect(VALID_PARENT_TABS.has("weekly-report")).toBe(true);
       expect(VALID_PARENT_TABS.has("timetable")).toBe(true);
       expect(VALID_PARENT_TABS.has("messages")).toBe(true);
-      expect(VALID_PARENT_TABS.has("textbooks")).toBe(true);
+      expect(VALID_PARENT_TABS.has("textbooks")).toBe(false);
       expect(VALID_PARENT_TABS.has("weekly-reports")).toBe(false);
       expect(VALID_PARENT_TABS.has("attendance")).toBe(false);
       expect(VALID_PARENT_TABS.has("communication")).toBe(false);
@@ -61,50 +60,29 @@ describe("Wave 72D：家长端统一深链聚焦、课表未读公告角标与�
         ["schedule", "timetable"],
         ["notices", "timetable"],
         ["communication", "messages"],
+        ["textbooks", "overview"],
       ];
 
       for (const [legacy, canonical] of aliasCases) {
         expect(resolveParentNotificationTab(legacy)).toBe(canonical);
         expect(normalizeParentTab(legacy)).toEqual({
           tab: canonical,
-          degradedFromTextbooks: false,
         });
         expect(resolveNotificationNavigation("parent", legacy).tab).toBe(canonical);
       }
-
-      // 默认关闭独立教材导航时，textbooks 安全降级回 overview；显式开启时归一化为 textbooks
-      expect(resolveParentNotificationTab("textbooks")).toBe("overview");
-      expect(normalizeParentTab("textbooks")).toEqual({
-        tab: "overview",
-        degradedFromTextbooks: true,
-      });
-      setFeatureFlagOverrides({ enableParentTextbooksNav: true });
-      expect(resolveParentNotificationTab("textbooks")).toBe("textbooks");
-      expect(normalizeParentTab("textbooks")).toEqual({
-        tab: "textbooks",
-        degradedFromTextbooks: false,
-      });
     });
 
-    it("enableParentTextbooksNav 默认收敛为关闭并安全降级回 overview，显式开启时可直达 textbooks", () => {
-      expect(DEFAULT_FEATURE_FLAGS_BY_ROLE.parent.enableParentTextbooksNav).toBe(false);
+    it("历史 textbooks 深链统一收敛回 overview 并由工作台拉起只读教材弹窗", () => {
+      expect(DEFAULT_FEATURE_FLAGS_BY_ROLE.parent).toEqual({});
       expect(normalizeParentTab("textbooks")).toEqual({
         tab: "overview",
-        degradedFromTextbooks: true,
       });
       expect(resolveParentNotificationTab("textbooks")).toBe("overview");
-
-      setFeatureFlagOverrides({ enableParentTextbooksNav: true });
-      expect(normalizeParentTab("textbooks")).toEqual({
-        tab: "textbooks",
-        degradedFromTextbooks: false,
-      });
-      expect(resolveParentNotificationTab("textbooks")).toBe("textbooks");
     });
   });
 
   describe("2. 家长侧边栏未读公告角标与 4 核心导航收敛", () => {
-    it("buildNavItems 默认展示 4 个核心导航并在存在未读公告时于 timetable 展示数字角标，显式开启开关时展示 textbooks", () => {
+    it("buildNavItems 固定展示 4 个核心导航并在存在未读公告时于 timetable 展示数字角标", () => {
       const items = buildNavItems("parent", 2, "parent", {
         unreadAnnouncements: 4,
       });
@@ -128,34 +106,21 @@ describe("Wave 72D：家长端统一深链聚焦、课表未读公告角标与�
       });
       expect(zeroBadgeItems.find((i) => i.id === "timetable")?.badge).toBeUndefined();
       expect(zeroBadgeItems.find((i) => i.id === "messages")?.badge).toBeUndefined();
-
-      // 显式开启开关时展示 textbooks 导航入口
-      const enabledItems = buildNavItems("parent", 0, "parent", {
-        unreadAnnouncements: 0,
-        enableParentTextbooksNav: true,
-      });
-      const enabledTextbooks = enabledItems.find((i) => i.id === "textbooks");
-      expect(enabledTextbooks).toBeDefined();
-      expect(enabledTextbooks?.label).toBe("教材与学情标准");
     });
   });
 
   describe("3. AI 引用白名单与家长教材深链可达性", () => {
-    it("resolveRoleSafeTargetTab 默认关闭教材独立导航时回退 overview，显式开启开关时直达 textbooks", () => {
+    it("resolveRoleSafeTargetTab 将家长端教材类引用统一收口至 overview", () => {
       expect(resolveRoleSafeTargetTab("parent", "textbooks", "textbook")).toBe("overview");
+      expect(resolveRoleSafeTargetTab("parent", undefined, "textbook")).toBe("overview");
       expect(resolveRoleSafeTargetTab("parent", undefined, "chapter")).toBe("overview");
+      expect(resolveRoleSafeTargetTab("parent", undefined, "courseware")).toBe("overview");
       expect(resolveRoleSafeTargetTab("parent", "attendance", "announcement")).toBe("timetable");
       expect(resolveRoleSafeTargetTab("parent", "notices", "announcement")).toBe("timetable");
       expect(resolveRoleSafeTargetTab("parent", "weekly-reports", "weekly_report")).toBe(
         "weekly-report",
       );
       expect(resolveRoleSafeTargetTab("parent", "communication", "message")).toBe("messages");
-
-      setFeatureFlagOverrides({ enableParentTextbooksNav: true });
-      expect(resolveRoleSafeTargetTab("parent", "textbooks", "textbook")).toBe("textbooks");
-      expect(resolveRoleSafeTargetTab("parent", undefined, "textbook")).toBe("textbooks");
-      expect(resolveRoleSafeTargetTab("parent", undefined, "chapter")).toBe("textbooks");
-      expect(resolveRoleSafeTargetTab("parent", undefined, "courseware")).toBe("textbooks");
     });
 
     it("parseWorkspaceUrl 正确解析家长端 childId、entityId 与旧页签别名", () => {
@@ -209,8 +174,30 @@ describe("Wave 72D：家长端统一深链聚焦、课表未读公告角标与�
       expect(src).not.toContain("createCustomTextbookApi");
     });
 
-    it("App.tsx 与 ParentWorkbench 完整透传 notificationFocus、onRefreshBadges 与 ParentTextbooksView", () => {
-      expect(getRequiredSlicesForParentTab("textbooks")).toEqual([]);
+    it("ParentTextbooksView 在 embedded 模式下跳过内部重复纸眉与 READ ONLY 印章，并支持 initialSubject 透传", () => {
+      const embeddedHtml = renderToStaticMarkup(
+        createElement(ParentTextbooksView, {
+          activeChild: sampleChild,
+          initialSubject: "数学",
+          embedded: true,
+        }),
+      );
+      expect(embeddedHtml).toContain('data-parent-view="textbooks"');
+      expect(embeddedHtml).toContain('data-readonly="true"');
+      expect(embeddedHtml).not.toContain("林小宇 的教材与学情标准");
+      expect(embeddedHtml).not.toContain("READ ONLY");
+
+      const sharedSrc = readClient("features/parent/shared.tsx");
+      expect(sharedSrc).toContain("initialSubject={subjectHint}");
+      expect(sharedSrc).toContain("embedded={true}");
+      expect(sharedSrc).toContain('data-layout-mode="workspace"');
+      expect(sharedSrc).toContain("max-w-[min(96vw,1280px)]");
+      expect(sharedSrc).toContain('data-testid="parent-readonly-textbooks-badge"');
+    });
+
+    it("App.tsx 与 ParentWorkbench 完整透传 notificationFocus、onRefreshBadges 与 ParentReadonlyTextbooksDrawer", () => {
+      expect(getRequiredSlicesForParentTab("overview")).toEqual(["hub", "unreadSummary"]);
+      expect(getRequiredSlicesForParentTab("timetable")).toEqual(["hub", "leaveRequests"]);
 
       const appSrc = readClient("App.tsx");
       expect(appSrc).toContain("unreadAnnouncements");
@@ -221,7 +208,7 @@ describe("Wave 72D：家长端统一深链聚焦、课表未读公告角标与�
       expect(appSrc).toContain("parsed.entityId");
 
       const wbSrc = readClient("features/workspaces/ParentWorkbench.tsx");
-      expect(wbSrc).toContain("ParentTextbooksView");
+      expect(wbSrc).toContain("ParentReadonlyTextbooksDrawer");
       expect(wbSrc).toContain("onClearNotificationFocus");
       expect(wbSrc).toContain("onRefreshBadges");
 

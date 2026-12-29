@@ -8,7 +8,6 @@ import type {
   WorkspaceRole,
 } from "@shared/types";
 import {
-  isTabReachableForRole,
   normalizeTabAliasForRole,
 } from "@/lib/notification-router";
 
@@ -70,7 +69,7 @@ const VALID_TABS_BY_ROLE: Record<WorkspaceRole, ReadonlySet<string>> = {
     "textbooks",
     "schedule",
   ]),
-  parent: new Set(["overview", "weekly-report", "timetable", "messages", "textbooks"]),
+  parent: new Set(["overview", "weekly-report", "timetable", "messages"]),
 };
 
 const ENTITY_KIND_LABELS: Record<string, string> = {
@@ -114,9 +113,6 @@ export function resolveRoleSafeTargetTab(
     }
     if (role === "parent") {
       const canonical = normalizeTabAliasForRole("parent", candidate);
-      if (canonical === "textbooks") {
-        return isTabReachableForRole("parent", "textbooks") ? "textbooks" : "overview";
-      }
       if (validTabs.has(canonical)) {
         return canonical;
       }
@@ -144,7 +140,7 @@ export function resolveRoleSafeTargetTab(
     if (et === "weekly_report") return "weekly-report";
     if (et === "message") return "messages";
     if (et === "textbook" || et === "chapter" || et === "courseware") {
-      return isTabReachableForRole("parent", "textbooks") ? "textbooks" : "overview";
+      return "overview";
     }
     if (
       et === "assignment" ||

@@ -47,6 +47,8 @@ import type { PendingEntityFocus } from "@/lib/agent-store";
 
 export interface ParentTextbooksViewProps {
   activeChild: LinkedChildSummary;
+  initialSubject?: string | null;
+  embedded?: boolean;
   notificationFocus?: {
     targetEntityId: string | null;
     category?: string | null;
@@ -72,6 +74,8 @@ function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
 
 export function ParentTextbooksView({
   activeChild,
+  initialSubject = null,
+  embedded = false,
   notificationFocus,
   onClearNotificationFocus,
   pendingEntityFocus,
@@ -101,6 +105,7 @@ export function ParentTextbooksView({
   const chunkAbortRef = useRef<AbortController | null>(null);
   const pageChunkCacheRef = useRef<PageChunkCache>({});
   const bookCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const lastAppliedSubjectKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     pageChunkCacheRef.current = pageChunkCache;
@@ -158,6 +163,7 @@ export function ParentTextbooksView({
     setPageChunkCache({});
     setCurrentPage(1);
     setSubjectTab("all");
+    lastAppliedSubjectKeyRef.current = null;
     setHighlightedTextbookId(null);
     setReaderError(null);
     setDataStudentId("");
@@ -269,7 +275,14 @@ export function ParentTextbooksView({
   const pendingChapterIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!pendingEntityFocus || pendingEntityFocus.tab !== "textbooks") return;
+    if (!pendingEntityFocus) return;
+    const isTextbookFocus =
+      pendingEntityFocus.tab === "textbooks" ||
+      Boolean(pendingEntityFocus.textbookId) ||
+      pendingEntityFocus.entityType === "textbook" ||
+      pendingEntityFocus.entityType === "chapter" ||
+      pendingEntityFocus.entityType === "courseware";
+    if (!isTextbookFocus) return;
     const targetStudentId = (
       pendingEntityFocus.childStudentId ||
       pendingEntityFocus.studentId ||
@@ -447,6 +460,23 @@ export function ParentTextbooksView({
     }
     return Array.from(set);
   }, [shelfItems]);
+
+  // 书架加载完成后，根据透传的 initialSubject 自动匹配学科页签（无匹配回退 "all"）
+  useEffect(() => {
+    if (loading || dataStudentId !== activeChild.studentId) return;
+    const normalizedHint = initialSubject?.trim() ?? "";
+    const applyKey = `${activeChild.studentId}::${normalizedHint}`;
+    if (lastAppliedSubjectKeyRef.current === applyKey) return;
+    lastAppliedSubjectKeyRef.current = applyKey;
+    if (!normalizedHint) {
+      setSubjectTab("all");
+      return;
+    }
+    const matchedSubject =
+      subjects.find((sub) => sub === normalizedHint) ??
+      subjects.find((sub) => sub.includes(normalizedHint) || normalizedHint.includes(sub));
+    setSubjectTab(matchedSubject ?? "all");
+  }, [activeChild.studentId, dataStudentId, initialSubject, loading, subjects]);
 
   const filteredShelf = useMemo(() => {
     if (subjectTab === "all") return shelfItems;
@@ -672,40 +702,42 @@ export function ParentTextbooksView({
       data-testid="parent-textbooks-view"
       data-readonly="true"
     >
-      <Paper
-        stock="paper"
-        rules="ruled"
-        seed={`parent-textbooks-header-${activeChild.studentId}`}
-        className="p-5 sm:p-6"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5">
-            <h2 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
-              <BookOpen className="size-5 text-green" />
-              <span>{activeChild.displayName} 的教材与学情标准</span>
-            </h2>
-            <p className="text-sm text-ink-soft">
-              同步展示孩子所在班级当前使用的教材目录、章节课标要点与只读正文预览，方便在家温和辅导，不涉及任何编辑或批注写入。
-            </p>
-          </div>
+      {!embedded ? (
+        <Paper
+          stock="paper"
+          rules="ruled"
+          seed={`parent-textbooks-header-${activeChild.studentId}`}
+          className="p-5 sm:p-6"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1.5">
+              <h2 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
+                <BookOpen className="size-5 text-green" />
+                <span>{activeChild.displayName} 的教材与学情标准</span>
+              </h2>
+              <p className="text-sm text-ink-soft">
+                同步展示孩子所在班级当前使用的教材目录、章节课标要点与只读正文预览，方便在家温和辅导，不涉及任何编辑或批注写入。
+              </p>
+            </div>
 
-          <div className="flex items-center gap-2">
-            <Badge variant="secondary" className="gap-1">
-              <Lock className="size-3.5" />
-              <span>只读伴学参考</span>
-            </Badge>
-            <Stamp
-              text="READ ONLY"
-              shape="rect"
-              ink="green"
-              w={92}
-              h={28}
-              tilt={-2}
-              seed="parent-textbooks-readonly-stamp"
-            />
+            <div className="flex items-center gap-2">
+              <Badge variant="secondary" className="gap-1">
+                <Lock className="size-3.5" />
+                <span>只读伴学参考</span>
+              </Badge>
+              <Stamp
+                text="READ ONLY"
+                shape="rect"
+                ink="green"
+                w={92}
+                h={28}
+                tilt={-2}
+                seed="parent-textbooks-readonly-stamp"
+              />
+            </div>
           </div>
-        </div>
-      </Paper>
+        </Paper>
+      ) : null}
 
       {loadError ? (
         <Alert

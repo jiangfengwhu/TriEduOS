@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
+  CalendarClock,
   CalendarDays,
   CheckCheck,
   ClipboardPlus,
@@ -20,6 +21,7 @@ import type {
 import {
   cancelParentLeaveRequestApi,
   createParentLeaveRequestApi,
+  listParentConferencesForChildApi,
 } from "@/api";
 import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
@@ -72,7 +74,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
@@ -126,6 +128,14 @@ export function applyLeaveReasonChip(currentReason: string, chip: string): strin
   return `${trimmed}，${chip}`;
 }
 
+export type ParentTimetableSection = "schedule" | "conference" | "notices";
+
+export interface ParentTimetableSectionRequest {
+  section: ParentTimetableSection;
+  openLeaveDialog?: boolean;
+  nonce: number;
+}
+
 export interface ParentTimetableNoticesViewProps {
   activeChild: LinkedChildSummary;
   hub: ParentChildHubResponse | null;
@@ -135,6 +145,8 @@ export interface ParentTimetableNoticesViewProps {
   onRefreshChildHub?: () => void;
   sharedAckedNoticeIds?: Record<string, boolean>;
   onMarkAckedNoticeIds?: (ids: string[]) => void;
+  requestedSection?: ParentTimetableSectionRequest | null;
+  onClearRequestedSection?: () => void;
   notificationFocus?: {
     targetEntityId: string | null;
     category?: string | null;
@@ -176,6 +188,8 @@ export function ParentTimetableNoticesView({
   onRefreshChildHub,
   sharedAckedNoticeIds,
   onMarkAckedNoticeIds,
+  requestedSection,
+  onClearRequestedSection,
   notificationFocus,
   onClearNotificationFocus,
   pendingAgentPrefill,
@@ -199,6 +213,9 @@ export function ParentTimetableNoticesView({
   const todayDay = useMemo(() => getDayOfWeekFromDateKey(todayDateKey), [todayDateKey]);
   const weekDateKeys = useMemo(() => getWeekDateKeys(todayDateKey), [todayDateKey]);
 
+  const [activeSection, setActiveSection] = useState<ParentTimetableSection>("schedule");
+  const [openConferenceCount, setOpenConferenceCount] = useState<number>(0);
+  const [highlightedConferenceId, setHighlightedConferenceId] = useState<string | null>(null);
   const [noticeFilter, setNoticeFilter] = useState<"all" | "unread" | "pinned">("all");
   const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
   const [selectedClassId, setSelectedClassId] = useState<string>(
@@ -217,9 +234,18 @@ export function ParentTimetableNoticesView({
   const [highlightedLeaveId, setHighlightedLeaveId] = useState<string | null>(null);
   const noticeRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const leaveRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const lastConsumedSectionNonceRef = useRef<number | null>(null);
 
-  // 切换子女时清空未提交请假弹窗、筛选与回执勾选状态，防止跨子女串台
+  const pendingLeaveCount = useMemo(
+    () => leaveRequests.filter((req) => req.status === "pending").length,
+    [leaveRequests],
+  );
+
+  // 切换子女时清空分段、未提交请假弹窗、筛选与高亮状态，防止跨子女串台
   useEffect(() => {
+    setActiveSection("schedule");
+    setOpenConferenceCount(0);
+    setHighlightedConferenceId(null);
     setNoticeFilter("all");
     setLeaveDialogOpen(false);
     setSelectedClassId("");
@@ -231,6 +257,24 @@ export function ParentTimetableNoticesView({
     setCancelTarget(null);
     setHighlightedNoticeId(null);
     setHighlightedLeaveId(null);
+  }, [activeChild.studentId]);
+
+  // 预拉取当前子女可预约家长会场次数，用于顶部「家长会预约」分段实时角标
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeChild.studentId) return;
+    listParentConferencesForChildApi(activeChild.studentId)
+      .then((res) => {
+        if (cancelled) return;
+        const count = (res.conferences ?? []).filter((item) => item.event.status === "open").length;
+        setOpenConferenceCount(count);
+      })
+      .catch(() => {
+        if (!cancelled) setOpenConferenceCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [activeChild.studentId]);
 
   useEffect(() => {
@@ -371,6 +415,7 @@ export function ParentTimetableNoticesView({
       const nextReason = readStr("reason") || readStr("note") || readStr("body");
       const targetClassId = (pendingAgentPrefill.classId || readStr("classId")).trim();
 
+      setActiveSection("schedule");
       setLeaveType(nextLeaveType);
       setDurationSlot(nextDuration);
       if (/^\d{4}-\d{2}-\d{2}$/.test(nextStartDate)) {
@@ -392,27 +437,19 @@ export function ParentTimetableNoticesView({
       return;
     }
 
-    // announcement_ack: 聚焦到待确认公告区并高亮目标公告
+    // announcement_ack: 自动切换至「通知回执」分段并高亮目标公告
+    setActiveSection("notices");
     const targetAnnouncementId = readStr("announcementId") || readStr("entityId");
     if (targetAnnouncementId) {
       setNoticeFilter("all");
       setHighlightedNoticeId(targetAnnouncementId);
-      if (typeof window !== "undefined") {
-        window.requestAnimationFrame(() => {
-          const node = noticeRefs.current[targetAnnouncementId];
-          node?.scrollIntoView({
-            behavior: getScrollBehavior(node),
-            block: "center",
-          });
-        });
-      }
     } else {
       setNoticeFilter("unread");
     }
     onClearPendingPrefill?.();
   }, [activeChild.studentId, enrolledClasses, onClearPendingPrefill, pendingAgentPrefill]);
 
-  // 消费来自 Agent 卡片/引用的实体聚焦（公告或请假记录）
+  // 消费来自 Agent 卡片/引用的实体聚焦（公告、请假记录或家长会场次）
   useEffect(() => {
     if (!pendingEntityFocus || pendingEntityFocus.tab !== "timetable") return;
     const targetStudentId = (
@@ -427,107 +464,96 @@ export function ParentTimetableNoticesView({
     lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
 
     const targetId = pendingEntityFocus.entityId?.trim();
-    if (targetId) {
-      if (
-        pendingEntityFocus.entityType === "leave" ||
-        leaveRequests.some((item) => item.id === targetId)
-      ) {
+    const entityType = (pendingEntityFocus.entityType ?? "").trim().toLowerCase();
+    if (entityType === "conference") {
+      setActiveSection("conference");
+      setHighlightedConferenceId(targetId || null);
+      setHighlightedLeaveId(null);
+      setHighlightedNoticeId(null);
+    } else if (
+      entityType === "leave" ||
+      entityType === "leave_request" ||
+      (targetId && leaveRequests.some((item) => item.id === targetId))
+    ) {
+      setActiveSection("schedule");
+      if (targetId) {
         setHighlightedLeaveId(targetId);
-        if (typeof window !== "undefined") {
-          window.requestAnimationFrame(() => {
-            const node = leaveRefs.current[targetId];
-            node?.scrollIntoView({
-              behavior: getScrollBehavior(node),
-              block: "center",
-            });
-          });
-        }
-      } else {
-        setNoticeFilter("all");
-        setHighlightedNoticeId(targetId);
-        if (typeof window !== "undefined") {
-          window.requestAnimationFrame(() => {
-            const node = noticeRefs.current[targetId];
-            node?.scrollIntoView({
-              behavior: getScrollBehavior(node),
-              block: "center",
-            });
-          });
-        }
       }
+      setHighlightedNoticeId(null);
+      setHighlightedConferenceId(null);
+    } else if (targetId) {
+      setActiveSection("notices");
+      setNoticeFilter("all");
+      setHighlightedNoticeId(targetId);
+      setHighlightedLeaveId(null);
+      setHighlightedConferenceId(null);
     }
     onClearEntityFocus?.();
   }, [activeChild.studentId, leaveRequests, onClearEntityFocus, pendingEntityFocus]);
 
   useEffect(() => {
-    const targetId = notificationFocus?.targetEntityId?.trim();
-    if (!targetId) return;
+    if (!notificationFocus) return;
+    const targetId = notificationFocus.targetEntityId?.trim();
+    const category = (notificationFocus.category ?? "").trim().toLowerCase();
+
+    if (category === "conference") {
+      setActiveSection("conference");
+      setHighlightedConferenceId(targetId || null);
+      setHighlightedNoticeId(null);
+      setHighlightedLeaveId(null);
+      const timer = setTimeout(() => {
+        setHighlightedConferenceId(null);
+        onClearNotificationFocus?.();
+      }, FOCUS_HIGHLIGHT_DURATION_MS);
+      return () => clearTimeout(timer);
+    }
+
+    if (!targetId) {
+      if (category === "announcement") {
+        setActiveSection("notices");
+        onClearNotificationFocus?.();
+      } else if (category === "attendance" || category === "leave") {
+        setActiveSection("schedule");
+        onClearNotificationFocus?.();
+      }
+      return undefined;
+    }
 
     const matchedNotice = scopedHub ? announcements.find((ann) => ann.id === targetId) : undefined;
-    if (matchedNotice) {
+    if (matchedNotice || category === "announcement") {
+      setActiveSection("notices");
       const isVisible = filteredAnnouncements.some((ann) => ann.id === targetId);
-      if (!isVisible && noticeFilter !== "all") {
+      if (matchedNotice && !isVisible && noticeFilter !== "all") {
         setNoticeFilter("all");
         return;
       }
       setHighlightedNoticeId(targetId);
       setHighlightedLeaveId(null);
-
-      const scrollTarget = () => {
-        const node = noticeRefs.current[targetId];
-        if (node && typeof node.scrollIntoView === "function") {
-          node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
-        }
-      };
-      const rafId =
-        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
-          ? window.requestAnimationFrame(scrollTarget)
-          : null;
-      if (rafId === null) scrollTarget();
+      setHighlightedConferenceId(null);
 
       const timer = setTimeout(() => {
         setHighlightedNoticeId(null);
         onClearNotificationFocus?.();
       }, FOCUS_HIGHLIGHT_DURATION_MS);
 
-      return () => {
-        if (rafId !== null && typeof window !== "undefined") {
-          window.cancelAnimationFrame(rafId);
-        }
-        clearTimeout(timer);
-      };
+      return () => clearTimeout(timer);
     }
 
     const matchedLeave = !leaveRequestsLoading
       ? leaveRequests.find((req) => req.id === targetId)
       : undefined;
-    if (matchedLeave) {
+    if (matchedLeave || category === "attendance" || category === "leave") {
+      setActiveSection("schedule");
       setHighlightedLeaveId(targetId);
       setHighlightedNoticeId(null);
-
-      const scrollTarget = () => {
-        const node = leaveRefs.current[targetId];
-        if (node && typeof node.scrollIntoView === "function") {
-          node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
-        }
-      };
-      const rafId =
-        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
-          ? window.requestAnimationFrame(scrollTarget)
-          : null;
-      if (rafId === null) scrollTarget();
+      setHighlightedConferenceId(null);
 
       const timer = setTimeout(() => {
         setHighlightedLeaveId(null);
         onClearNotificationFocus?.();
       }, FOCUS_HIGHLIGHT_DURATION_MS);
 
-      return () => {
-        if (rafId !== null && typeof window !== "undefined") {
-          window.cancelAnimationFrame(rafId);
-        }
-        clearTimeout(timer);
-      };
+      return () => clearTimeout(timer);
     }
     return undefined;
   }, [
@@ -541,23 +567,61 @@ export function ParentTimetableNoticesView({
     scopedHub,
   ]);
 
-  const openLeaveDialogForDate = (
-    dateKey: string,
-    slot: LeaveDurationSlot,
-    targetClassId?: string | null,
-  ) => {
-    setStartDate(dateKey);
-    setEndDate(dateKey);
-    setStartDateDirty(true);
-    setEndDateDirty(true);
-    setDurationSlot(slot);
-    if (targetClassId && enrolledClasses.some((cls) => cls.id === targetClassId)) {
-      setSelectedClassId(targetClassId);
-    } else if (!selectedClassId && enrolledClasses[0]?.id) {
-      setSelectedClassId(enrolledClasses[0].id);
+  // 切换至目标分段并渲染后，自动将高亮的公告或请假卡片滚动到可视区域中央
+  useEffect(() => {
+    if (activeSection !== "notices" || !highlightedNoticeId || typeof window === "undefined") {
+      return;
     }
-    setLeaveDialogOpen(true);
-  };
+    const rafId = window.requestAnimationFrame(() => {
+      const node = noticeRefs.current[highlightedNoticeId];
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeSection, filteredAnnouncements, highlightedNoticeId]);
+
+  useEffect(() => {
+    if (activeSection !== "schedule" || !highlightedLeaveId || typeof window === "undefined") {
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      const node = leaveRefs.current[highlightedLeaveId];
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeSection, highlightedLeaveId, leaveRequests]);
+
+  const openLeaveDialogForDate = useCallback(
+    (dateKey: string, slot: LeaveDurationSlot, targetClassId?: string | null) => {
+      setStartDate(dateKey);
+      setEndDate(dateKey);
+      setStartDateDirty(true);
+      setEndDateDirty(true);
+      setDurationSlot(slot);
+      if (targetClassId && enrolledClasses.some((cls) => cls.id === targetClassId)) {
+        setSelectedClassId(targetClassId);
+      } else if (!selectedClassId && enrolledClasses[0]?.id) {
+        setSelectedClassId(enrolledClasses[0].id);
+      }
+      setLeaveDialogOpen(true);
+    },
+    [enrolledClasses, selectedClassId],
+  );
+
+  // 消费来自伴学手账总览的直达分段请求（例如点击「前往处理通知回执」或「补办请假」）
+  useEffect(() => {
+    if (!requestedSection) return;
+    if (lastConsumedSectionNonceRef.current === requestedSection.nonce) return;
+    lastConsumedSectionNonceRef.current = requestedSection.nonce;
+    setActiveSection(requestedSection.section);
+    if (requestedSection.openLeaveDialog) {
+      openLeaveDialogForDate(todayDateKey, "full_day");
+    }
+    onClearRequestedSection?.();
+  }, [onClearRequestedSection, openLeaveDialogForDate, requestedSection, todayDateKey]);
 
   const handleCreateLeave = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -641,13 +705,63 @@ export function ParentTimetableNoticesView({
         </div>
       </Paper>
 
-      {/* 五日方格纸周课表（支持点击表头/课程单元格快速请假） */}
-      <Paper
-        stock="graph"
-        rules="graph"
-        seed={`parent-graph-timetable-${activeChild.studentId}`}
-        className="space-y-4 p-5 sm:p-6"
+      {/* 顶部三段任务切换：课表与请假 / 家长会预约 / 通知回执 */}
+      <Tabs
+        value={activeSection}
+        onValueChange={(value) => setActiveSection(value as ParentTimetableSection)}
+        data-testid="parent-timetable-section-tabs"
+        className="flex flex-col gap-5"
       >
+        <TabsList className="print:hidden">
+          <TabsTrigger value="schedule" data-testid="parent-timetable-tab-schedule">
+            <CalendarDays className="size-4" />
+            <span>课表与请假</span>
+            {pendingLeaveCount > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-timetable-badge-pending-leaves"
+              >
+                {pendingLeaveCount}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+          <TabsTrigger value="conference" data-testid="parent-timetable-tab-conference">
+            <CalendarClock className="size-4" />
+            <span>家长会预约</span>
+            {openConferenceCount > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-timetable-badge-open-conferences"
+              >
+                {openConferenceCount}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+          <TabsTrigger value="notices" data-testid="parent-timetable-tab-notices">
+            <Bell className="size-4" />
+            <span>通知回执</span>
+            {unreadAnnouncements.length > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-timetable-badge-unread-notices"
+              >
+                {unreadAnnouncements.length}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="schedule" className="flex flex-col gap-6">
+          {/* 五日方格纸周课表（支持点击表头/课程单元格快速请假） */}
+          <Paper
+            stock="graph"
+            rules="graph"
+            seed={`parent-graph-timetable-${activeChild.studentId}`}
+            className="space-y-4 p-5 sm:p-6"
+          >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">
             <h3 className="font-hand text-xl font-bold text-ink">周一至周五方格纸课表</h3>
@@ -925,16 +1039,22 @@ export function ParentTimetableNoticesView({
             })}
           </div>
         )}
-      </Paper>
+          </Paper>
+        </TabsContent>
 
-      {/* 家长会与教师答疑预约（卡片列表、实时余量、自助选档与截止前原子改约） */}
-      <ParentConferenceSection
-        studentId={activeChild.studentId}
-        studentName={activeChild.displayName}
-      />
+        <TabsContent value="conference" className="flex flex-col gap-6">
+          {/* 家长会与教师答疑预约（卡片列表、实时余量、原位选档与截止前原子改约） */}
+          <ParentConferenceSection
+            studentId={activeChild.studentId}
+            studentName={activeChild.displayName}
+            highlightedEventId={highlightedConferenceId}
+            onOpenConferenceCountChange={setOpenConferenceCount}
+          />
+        </TabsContent>
 
-      {/* 学校与班级通知列表（Tabs 筛选 + 一键全部确认已读回执） */}
-      <Paper stock="paper" seed="parent-notices-sheet" className="space-y-4 p-5 sm:p-6">
+        <TabsContent value="notices" className="flex flex-col gap-6">
+          {/* 学校与班级通知列表（Tabs 筛选 + 一键全部确认已读回执） */}
+          <Paper stock="paper" seed="parent-notices-sheet" className="space-y-4 p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
             <Bell className="size-5 text-marker" />
@@ -1010,7 +1130,9 @@ export function ParentTimetableNoticesView({
             )}
           />
         )}
-      </Paper>
+          </Paper>
+        </TabsContent>
+      </Tabs>
 
       {/* 发起请假申请 Dialog */}
       <Dialog open={leaveDialogOpen} onOpenChange={setLeaveDialogOpen}>

@@ -30,7 +30,6 @@ import {
 } from "../src/client/lib/notification-router";
 import {
   resetFeatureFlagOverrides,
-  setFeatureFlagOverrides,
 } from "../src/client/lib/featureFlags";
 
 const ROOT = resolve(process.cwd());
@@ -136,15 +135,9 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       expect(prefsSrc).toContain('data-testid={`app-shell-density-${opt.value}`}');
     });
 
-    it("notification-router.ts 仍保持对 enableParentTextbooksNav 的兼容跳转逻辑", () => {
-      // 默认收敛为 4 核心导航，textbooks 降级回 overview
+    it("notification-router.ts 将家长历史 textbooks 通知统一映射至 overview", () => {
       expect(isTabReachableForRole("parent", "textbooks")).toBe(false);
       expect(resolveNotificationNavigation("parent", "textbooks").tab).toBe("overview");
-
-      // 显式开启开关时支持直达 textbooks
-      setFeatureFlagOverrides({ enableParentTextbooksNav: true });
-      expect(isTabReachableForRole("parent", "textbooks")).toBe(true);
-      expect(resolveNotificationNavigation("parent", "textbooks").tab).toBe("textbooks");
     });
   });
 

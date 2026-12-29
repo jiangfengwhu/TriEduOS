@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildNavItems, resolveTeacherTabWithFallback } from "@/App";
 import {
   resetFeatureFlagOverrides,
-  setFeatureFlagOverrides,
 } from "@/lib/featureFlags";
 import {
   isTabReachableForRole,
@@ -147,12 +146,9 @@ describe("Wave 70B：统一路由白名单、旧链别名兼容与移动端侧�
       expect(resolveNotificationNavigation("parent", "communication").tab).toBe("messages");
       expect(resolveNotificationNavigation("parent", "messages").tab).toBe("messages");
 
-      // Parent textbooks defaults to off (4-tab convergence) and remains feature-flag gated when explicitly enabled
+      // Parent textbooks legacy alias always maps to overview (opened via ParentReadonlyTextbooksDrawer)
       expect(normalizeTabForRole("parent", "textbooks")).toBe("overview");
-      setFeatureFlagOverrides({ enableParentTextbooksNav: true });
-      expect(normalizeTabForRole("parent", "textbooks")).toBe("textbooks");
-      setFeatureFlagOverrides({ enableParentTextbooksNav: false });
-      expect(normalizeTabForRole("parent", "textbooks")).toBe("overview");
+      expect(resolveNotificationNavigation("parent", "textbooks").tab).toBe("overview");
 
       // Unknown / cross-role tabs fall back safely to overview
       expect(normalizeTabForRole("teacher", "nonexistent-tab")).toBe("overview");
