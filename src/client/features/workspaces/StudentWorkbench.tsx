@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   BookMarked,
@@ -82,6 +82,89 @@ const TAB_LABELS: Record<string, string> = {
   textbooks: "教材阅读台",
   schedule: "课表与公告",
 };
+
+const MAX_TIMEOUT_DELAY_MS = 2_147_483_647;
+
+interface TimedQuizLockMonitorProps {
+  assignments: StudentAssignmentDetail[];
+  clockOffsetMs: number;
+  latestDeadlineMs: number | null;
+  onDeadlineExpired: (deadlineMs: number) => void;
+}
+
+/**
+ * 限时测验锁独立叶子监听边界：
+ * 仅在叶子内部按最晚截止时刻调度到期检测（含切回前台 visibilitychange 补检），
+ * 仅当活跃测验真正到期导致布尔锁状态跳变时回调工作台，消除 1Hz 根状态全树重渲染。
+ */
+const TimedQuizLockMonitor = memo(function TimedQuizLockMonitor({
+  assignments,
+  clockOffsetMs,
+  latestDeadlineMs,
+  onDeadlineExpired,
+}: TimedQuizLockMonitorProps) {
+  const onDeadlineExpiredRef = useRef(onDeadlineExpired);
+  onDeadlineExpiredRef.current = onDeadlineExpired;
+
+  useEffect(() => {
+    if (latestDeadlineMs === null) return;
+
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const clearTimer = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const checkAndSchedule = () => {
+      if (cancelled) return;
+      const nowMs = Date.now();
+      const stillActive = collectActiveTimedQuizzes({
+        assignments,
+        startedAtMap: {},
+        deadlineAtMap: {},
+        clockOffsetMs,
+        localNowMs: nowMs,
+      }).some((entry) => entry.remainingSec > 0);
+
+      if (!stillActive) {
+        clearTimer();
+        onDeadlineExpiredRef.current(latestDeadlineMs);
+        return;
+      }
+
+      const remainingMs = latestDeadlineMs - (nowMs + clockOffsetMs);
+      const delayMs = Math.min(Math.max(remainingMs, 100), MAX_TIMEOUT_DELAY_MS);
+      clearTimer();
+      timerId = setTimeout(checkAndSchedule, delayMs);
+    };
+
+    checkAndSchedule();
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        checkAndSchedule();
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
+    return () => {
+      cancelled = true;
+      clearTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+    };
+  }, [assignments, clockOffsetMs, latestDeadlineMs]);
+
+  return null;
+});
 
 function StudentViewFallback() {
   return (
@@ -229,7 +312,7 @@ export function StudentWorkbench({
     "catalog" | "review" | "knowledge" | undefined
   >(undefined);
   const [viewExamLocked, setViewExamLocked] = useState(false);
-  const [examLockTickMs, setExamLockTickMs] = useState<number>(() => Date.now());
+  const [expiredDeadlineMs, setExpiredDeadlineMs] = useState<number | null>(null);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
   const [workflowsSheetOpen, setWorkflowsSheetOpen] = useState(false);
   const [focusMode, setFocusMode] = useState<boolean>(() => readStudentFocusMode());
@@ -355,39 +438,37 @@ export function StudentWorkbench({
     return fallbackAssignmentsFromWorkspace(workspace);
   }, [hub?.assignments, workspace]);
 
-  // 工作台级活跃限时测验锁真源：在拉取到最新作业列表时校准服务端时钟偏移，
-  // 并在倒计时进行期间每秒重算，确保跨页签保持锁定、交卷或倒计时归零后自动解锁。
-  const { clockOffsetMs, assignmentsSyncedAtMs } = useMemo(() => {
+  // 工作台级活跃限时测验锁真源：在拉取到最新作业列表时校准服务端时钟偏移并提取最晚截止时刻，
+  // 到期监测下沉至 TimedQuizLockMonitor 叶子边界，仅在布尔锁状态发生真实跳变时更新工作台。
+  const { clockOffsetMs, initialHasActiveTimedQuiz, latestActiveDeadlineMs } = useMemo(() => {
     const syncedAt = Date.now();
+    const offset = deriveClockOffsetFromAssignments(effectiveAssignments, syncedAt) ?? 0;
+    const activeEntries = collectActiveTimedQuizzes({
+      assignments: effectiveAssignments,
+      startedAtMap: {},
+      deadlineAtMap: {},
+      clockOffsetMs: offset,
+      localNowMs: syncedAt,
+    }).filter((entry) => entry.remainingSec > 0);
+    const maxDeadlineMs = activeEntries.reduce(
+      (max, entry) => Math.max(max, entry.deadlineMs),
+      0,
+    );
     return {
-      clockOffsetMs: deriveClockOffsetFromAssignments(effectiveAssignments, syncedAt) ?? 0,
-      assignmentsSyncedAtMs: syncedAt,
+      clockOffsetMs: offset,
+      initialHasActiveTimedQuiz: activeEntries.length > 0,
+      latestActiveDeadlineMs: maxDeadlineMs > 0 ? maxDeadlineMs : null,
     };
   }, [effectiveAssignments]);
 
-  const effectiveExamNowMs = Math.max(examLockTickMs, assignmentsSyncedAtMs);
+  const handleTimedQuizDeadlineExpired = useCallback((deadlineMs: number) => {
+    setExpiredDeadlineMs((prev) => (prev === deadlineMs ? prev : deadlineMs));
+  }, []);
 
-  const hasActiveTimedQuiz = useMemo(
-    () =>
-      collectActiveTimedQuizzes({
-        assignments: effectiveAssignments,
-        startedAtMap: {},
-        deadlineAtMap: {},
-        clockOffsetMs,
-        localNowMs: effectiveExamNowMs,
-      }).some((entry) => entry.remainingSec > 0),
-    [clockOffsetMs, effectiveAssignments, effectiveExamNowMs],
-  );
-
-  useEffect(() => {
-    if (!hasActiveTimedQuiz) return;
-    const timer = window.setInterval(() => {
-      setExamLockTickMs(Date.now());
-    }, 1000);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [hasActiveTimedQuiz]);
+  const hasActiveTimedQuiz =
+    initialHasActiveTimedQuiz &&
+    latestActiveDeadlineMs !== null &&
+    expiredDeadlineMs !== latestActiveDeadlineMs;
 
   const effectiveAnnouncements = useMemo(() => {
     if (hub?.announcements && hub.announcements.length > 0) return hub.announcements;
@@ -434,6 +515,14 @@ export function StudentWorkbench({
     },
     [onSelectTab],
   );
+
+  const handleClearInitialAssignment = useCallback(() => {
+    setPendingAssignmentId(null);
+  }, []);
+
+  const handleNavigateMistakes = useCallback(() => {
+    onSelectTab("mistakes");
+  }, [onSelectTab]);
 
   const handleOpenMistakeReview = useCallback(() => {
     setPendingMistakeMode("review");
@@ -689,6 +778,14 @@ export function StudentWorkbench({
       data-focus-mode={focusMode ? "true" : "false"}
       data-student-workbench="looseleaf-m3"
     >
+      {/* 限时测验锁到期监听叶子组件（无 UI，仅在到期跳变时通知工作台） */}
+      <TimedQuizLockMonitor
+        assignments={effectiveAssignments}
+        clockOffsetMs={clockOffsetMs}
+        latestDeadlineMs={hasActiveTimedQuiz ? latestActiveDeadlineMs : null}
+        onDeadlineExpired={handleTimedQuizDeadlineExpired}
+      />
+
       {/* 限时测验防作弊锁定横幅（跨所有学生页签保持醒目提示） */}
       {examLocked ? (
         <div
@@ -763,12 +860,12 @@ export function StudentWorkbench({
               studentId={currentUserId}
               studentName={currentStudentName}
               initialAssignmentId={pendingAssignmentId}
-              onClearInitialAssignment={() => setPendingAssignmentId(null)}
+              onClearInitialAssignment={handleClearInitialAssignment}
               pendingEntityFocus={pendingEntityFocus}
               onClearEntityFocus={onClearEntityFocus}
               onRefreshHub={handleRefreshAll}
               onNavigateTab={handleNavigateTab}
-              onNavigateMistakes={() => onSelectTab("mistakes")}
+              onNavigateMistakes={handleNavigateMistakes}
               onLaunchTutor={handleLaunchTutor}
               onExamLockChange={setViewExamLocked}
             />

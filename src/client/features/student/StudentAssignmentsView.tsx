@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -311,6 +311,7 @@ const STEM_LATEX_TEMPLATES: readonly StemLatexTemplate[] = [
 type StemEditorMode = "split" | "edit" | "preview";
 
 const PREVIEW_DEBOUNCE_MS = 200;
+const SUBJECTIVE_DRAFT_COMMIT_MS = 300;
 
 function safeBuildStorageUrl(key: string, disposition: "inline" | "attachment"): string {
   if (typeof buildStorageDownloadUrl === "function") {
@@ -419,7 +420,391 @@ function isSingleChoiceQuestion(q: AssignmentQuestion): boolean {
   return q.type === "single_choice" || (q.type === "multiple-choice" && !q.allowMultiple);
 }
 
-export function StudentAssignmentsView({
+export interface QuizSubjectiveQuestionHandle {
+  applyExternalValue: (value: string) => void;
+}
+
+type QuestionGradeRecord = NonNullable<StudentAssignmentDetail["questionGrades"]>[number];
+
+export interface QuizQuestionCardProps {
+  question: AssignmentQuestion;
+  index: number;
+  answer: string;
+  prevAnswer: string;
+  isReturned: boolean;
+  showRevisionCompare: boolean;
+  canEditAnswers: boolean;
+  canUseSubjectTools: boolean;
+  stemBarOpen: boolean;
+  assignmentSubject: string;
+  grade?: QuestionGradeRecord;
+  hydrationKey: string;
+  onDraftMirrorChange: (questionId: string, value: string) => void;
+  onCommitAnswer: (questionId: string, value: string) => void;
+  onQuestionFocus: (questionId: string) => void;
+  onRegisterTextarea: (questionId: string, el: HTMLTextAreaElement | null) => void;
+  onRegisterSubjectiveHandle: (
+    questionId: string,
+    handle: QuizSubjectiveQuestionHandle | null,
+  ) => void;
+}
+
+/**
+ * 试卷单题独立作答卡片（React.memo 隔离边界）：
+ * - 单选/多选/判断题直接提交稳定按题回调，避免影响其他兄弟题目卡片；
+ * - 主观题内部维护本地草稿态（按键即时上屏），同步更新父级 ref 镜像供交卷与自动保存读取，
+ *   通过节流/失焦同步回父级状态，并使用 useDeferredValue 延迟公式与教具预览渲染。
+ */
+export const QuizQuestionCard = memo(function QuizQuestionCard({
+  question: q,
+  index: idx,
+  answer,
+  prevAnswer,
+  isReturned,
+  showRevisionCompare,
+  canEditAnswers,
+  canUseSubjectTools,
+  stemBarOpen,
+  assignmentSubject,
+  grade,
+  hydrationKey,
+  onDraftMirrorChange,
+  onCommitAnswer,
+  onQuestionFocus,
+  onRegisterTextarea,
+  onRegisterSubjectiveHandle,
+}: QuizQuestionCardProps) {
+  const isSingleChoice = isSingleChoiceQuestion(q) && Boolean(q.options && q.options.length > 0);
+  const isMultipleChoice =
+    !isSingleChoice && isMultipleChoiceQuestion(q) && Boolean(q.options && q.options.length > 0);
+  const isTrueFalse = !isSingleChoice && !isMultipleChoice && q.type === "true_false";
+  const isSubjectiveQuestion = !isSingleChoice && !isMultipleChoice && !isTrueFalse;
+
+  const [localValue, setLocalValue] = useState<string>(answer);
+  const localValueRef = useRef<string>(answer);
+  const lastCommittedRef = useRef<string>(answer);
+  const prevHydrationKeyRef = useRef<string>(hydrationKey);
+  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearCommitTimer = useCallback(() => {
+    if (commitTimerRef.current !== null) {
+      clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isSubjectiveQuestion) {
+      localValueRef.current = answer;
+      lastCommittedRef.current = answer;
+      prevHydrationKeyRef.current = hydrationKey;
+      return;
+    }
+    if (prevHydrationKeyRef.current !== hydrationKey) {
+      prevHydrationKeyRef.current = hydrationKey;
+      clearCommitTimer();
+      localValueRef.current = answer;
+      lastCommittedRef.current = answer;
+      setLocalValue(answer);
+      return;
+    }
+    if (answer !== lastCommittedRef.current) {
+      clearCommitTimer();
+      localValueRef.current = answer;
+      lastCommittedRef.current = answer;
+      setLocalValue(answer);
+    }
+  }, [answer, clearCommitTimer, hydrationKey, isSubjectiveQuestion]);
+
+  useEffect(() => {
+    if (!isSubjectiveQuestion) return;
+    const handle: QuizSubjectiveQuestionHandle = {
+      applyExternalValue: (nextVal: string) => {
+        clearCommitTimer();
+        localValueRef.current = nextVal;
+        lastCommittedRef.current = nextVal;
+        setLocalValue(nextVal);
+      },
+    };
+    onRegisterSubjectiveHandle(q.id, handle);
+    return () => {
+      clearCommitTimer();
+      onRegisterSubjectiveHandle(q.id, null);
+    };
+  }, [clearCommitTimer, isSubjectiveQuestion, onRegisterSubjectiveHandle, q.id]);
+
+  const deferredSubjectiveValue = useDeferredValue(localValue);
+
+  const handleTextareaRef = useCallback(
+    (el: HTMLTextAreaElement | null) => {
+      onRegisterTextarea(q.id, el);
+    },
+    [onRegisterTextarea, q.id],
+  );
+
+  const handleTextareaFocus = useCallback(() => {
+    onQuestionFocus(q.id);
+  }, [onQuestionFocus, q.id]);
+
+  const handleSubjectiveChange = useCallback(
+    (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      const next = e.target.value;
+      localValueRef.current = next;
+      setLocalValue(next);
+      onDraftMirrorChange(q.id, next);
+      clearCommitTimer();
+      commitTimerRef.current = setTimeout(() => {
+        commitTimerRef.current = null;
+        const latest = localValueRef.current;
+        if (latest !== lastCommittedRef.current) {
+          lastCommittedRef.current = latest;
+          onCommitAnswer(q.id, latest);
+        }
+      }, SUBJECTIVE_DRAFT_COMMIT_MS);
+    },
+    [clearCommitTimer, onCommitAnswer, onDraftMirrorChange, q.id],
+  );
+
+  const handleSubjectiveBlur = useCallback(() => {
+    clearCommitTimer();
+    const latest = localValueRef.current;
+    if (latest !== lastCommittedRef.current) {
+      lastCommittedRef.current = latest;
+      onCommitAnswer(q.id, latest);
+    }
+  }, [clearCommitTimer, onCommitAnswer, q.id]);
+
+  const handleBlockStateChange = useCallback(
+    (match: SubjectToolBlockMatch, nextState: unknown) => {
+      const next = replaceSubjectToolBlockAt(localValueRef.current, match, nextState);
+      if (next === localValueRef.current) return;
+      clearCommitTimer();
+      localValueRef.current = next;
+      lastCommittedRef.current = next;
+      setLocalValue(next);
+      onDraftMirrorChange(q.id, next);
+      onCommitAnswer(q.id, next);
+    },
+    [clearCommitTimer, onCommitAnswer, onDraftMirrorChange, q.id],
+  );
+
+  const handleRemoveBlock = useCallback(
+    (match: SubjectToolBlockMatch) => {
+      const next = removeSubjectToolBlockAt(localValueRef.current, match);
+      if (next === localValueRef.current) return;
+      clearCommitTimer();
+      localValueRef.current = next;
+      lastCommittedRef.current = next;
+      setLocalValue(next);
+      onDraftMirrorChange(q.id, next);
+      onCommitAnswer(q.id, next);
+    },
+    [clearCommitTimer, onCommitAnswer, onDraftMirrorChange, q.id],
+  );
+
+  const effectiveVal = isSubjectiveQuestion ? localValue : answer;
+  const isQuestionModified = isReturned && effectiveVal.trim() !== prevAnswer.trim();
+  const selectedMulti = useMemo(
+    () =>
+      answer
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [answer],
+  );
+  const showQuestionFormulaPreview =
+    isSubjectiveQuestion &&
+    deferredSubjectiveValue.trim().length > 0 &&
+    (deferredSubjectiveValue.includes("$") ||
+      deferredSubjectiveValue.includes("```subject-tool") ||
+      stemBarOpen);
+
+  return (
+    <Paper
+      stock="slip"
+      seed={`question-${q.id}`}
+      className="space-y-3 p-4"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-baseline gap-1 font-hand text-base font-bold text-ink">
+          <span className="shrink-0">第 {idx + 1} 题：</span>
+          <RichMarkdownMath
+            content={q.prompt}
+            className="min-w-0 flex-1 font-hand text-base font-bold text-ink"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {isQuestionModified ? (
+            <Badge
+              variant="secondary"
+              data-testid={`question-modified-badge-${q.id}`}
+            >
+              已修改
+            </Badge>
+          ) : null}
+          <Badge variant="outline">{q.points} 分</Badge>
+          {grade ? (
+            <Badge variant={grade.isCorrect ? "secondary" : "destructive"}>
+              {grade.earnedPoints ?? 0} / {grade.maxPoints} 分
+            </Badge>
+          ) : null}
+        </div>
+      </div>
+
+      {isReturned && showRevisionCompare ? (
+        <div
+          data-testid={`question-prev-answer-${q.id}`}
+          className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-soft"
+        >
+          <span className="font-bold text-ink-muted">上次原答案：</span>
+          {prevAnswer.trim() ? (
+            <RichMarkdownMath
+              content={prevAnswer}
+              compact
+              className="mt-1 text-ink-soft"
+            />
+          ) : (
+            <span className="text-ink-muted">（上次未作答）</span>
+          )}
+        </div>
+      ) : null}
+
+      {isSingleChoice && q.options ? (
+        <RadioGroup
+          value={answer}
+          onValueChange={(val) => {
+            onQuestionFocus(q.id);
+            onCommitAnswer(q.id, val);
+          }}
+          disabled={!canEditAnswers}
+          className="space-y-2"
+        >
+          {q.options.map((opt, oIdx) => {
+            const optKey = q.optionKeys?.[oIdx] ?? String.fromCharCode(65 + oIdx);
+            return (
+              <div key={optKey} className="flex items-start gap-2.5">
+                <RadioGroupItem
+                  value={optKey}
+                  id={`${q.id}-${optKey}`}
+                  className="mt-0.5"
+                />
+                <Label
+                  htmlFor={`${q.id}-${optKey}`}
+                  className="flex min-w-0 flex-1 cursor-pointer items-start gap-1.5 text-sm leading-relaxed"
+                >
+                  <span className="shrink-0 font-bold">{optKey}.</span>
+                  <RichMarkdownMath
+                    content={opt}
+                    compact
+                    className="min-w-0 flex-1 text-sm"
+                  />
+                </Label>
+              </div>
+            );
+          })}
+        </RadioGroup>
+      ) : isMultipleChoice && q.options ? (
+        <div className="space-y-2">
+          {q.options.map((opt, oIdx) => {
+            const optKey = q.optionKeys?.[oIdx] ?? String.fromCharCode(65 + oIdx);
+            const checked = selectedMulti.includes(optKey);
+            return (
+              <div key={optKey} className="flex items-start gap-2.5">
+                <Checkbox
+                  id={`${q.id}-${optKey}`}
+                  checked={checked}
+                  disabled={!canEditAnswers}
+                  className="mt-0.5"
+                  onCheckedChange={(nextChecked) => {
+                    onQuestionFocus(q.id);
+                    const nextSet = new Set(selectedMulti);
+                    if (nextChecked) nextSet.add(optKey);
+                    else nextSet.delete(optKey);
+                    onCommitAnswer(q.id, Array.from(nextSet).sort().join(","));
+                  }}
+                />
+                <Label
+                  htmlFor={`${q.id}-${optKey}`}
+                  className="flex min-w-0 flex-1 cursor-pointer items-start gap-1.5 text-sm leading-relaxed"
+                >
+                  <span className="shrink-0 font-bold">{optKey}.</span>
+                  <RichMarkdownMath
+                    content={opt}
+                    compact
+                    className="min-w-0 flex-1 text-sm"
+                  />
+                </Label>
+              </div>
+            );
+          })}
+        </div>
+      ) : isTrueFalse ? (
+        <RadioGroup
+          value={answer}
+          onValueChange={(val) => {
+            onQuestionFocus(q.id);
+            onCommitAnswer(q.id, val);
+          }}
+          disabled={!canEditAnswers}
+          className="flex flex-wrap gap-6"
+        >
+          <div className="flex items-center gap-2">
+            <RadioGroupItem value="true" id={`${q.id}-true`} />
+            <Label htmlFor={`${q.id}-true`}>正确（√）</Label>
+          </div>
+          <div className="flex items-center gap-2">
+            <RadioGroupItem value="false" id={`${q.id}-false`} />
+            <Label htmlFor={`${q.id}-false`}>错误（×）</Label>
+          </div>
+        </RadioGroup>
+      ) : (
+        <div className="space-y-2">
+          <Textarea
+            ref={handleTextareaRef}
+            data-testid={`question-textarea-${q.id}`}
+            value={localValue}
+            onFocus={handleTextareaFocus}
+            onChange={handleSubjectiveChange}
+            onBlur={handleSubjectiveBlur}
+            disabled={!canEditAnswers}
+            rows={3}
+            placeholder="在此写下你的解题步骤与答案（支持 $LaTeX$ 公式）..."
+          />
+          {showQuestionFormulaPreview ? (
+            <div
+              data-testid={`question-live-preview-${q.id}`}
+              className="rounded-sm border border-line-soft bg-paper-shade/30 p-3"
+            >
+              <p className="mb-1.5 text-xs font-bold text-ink-muted">
+                {canEditAnswers ? "实时公式与教具预览" : "已提交作答预览"}
+              </p>
+              <SubjectToolContentRenderer
+                content={deferredSubjectiveValue}
+                subject={assignmentSubject}
+                mode={canUseSubjectTools ? "interactive" : "readonly"}
+                onBlockStateChange={canUseSubjectTools ? handleBlockStateChange : undefined}
+                onRemoveBlock={canUseSubjectTools ? handleRemoveBlock : undefined}
+              />
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      {grade?.comment ? (
+        <div className="flex flex-wrap items-baseline gap-1 text-xs text-red">
+          <span className="shrink-0 font-bold">老师批注：</span>
+          <RichMarkdownMath
+            content={grade.comment}
+            compact
+            className="min-w-0 flex-1 text-xs text-red"
+          />
+        </div>
+      ) : null}
+    </Paper>
+  );
+});
+
+export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   assignments,
   userId,
   studentId,
@@ -506,7 +891,13 @@ export function StudentAssignmentsView({
     Array<{ id: string; file: File; error: string }>
   >([]);
   const [rubricPreviewOpen, setRubricPreviewOpen] = useState(false);
-  const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
+  const activeQuestionIdRef = useRef<string | null>(null);
+  const latestQuizAnswersRef = useRef<Record<string, string>>({});
+  const subjectiveQuestionHandlesRef = useRef<Record<string, QuizSubjectiveQuestionHandle | null>>(
+    {},
+  );
+  const hydrationSeqRef = useRef(0);
+  const [hydrationKey, setHydrationKey] = useState<string>("init:0");
   const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [localDraftRecovered, setLocalDraftRecovered] = useState(false);
@@ -668,6 +1059,12 @@ export function StudentAssignmentsView({
       }
     }
 
+    hydrationSeqRef.current += 1;
+    setHydrationKey(`${activeAssignmentId}:${hydrationSeqRef.current}`);
+    latestQuizAnswersRef.current = { ...nextQuizAnswers };
+    latestDraftRef.current.quizAnswers = latestQuizAnswersRef.current;
+    latestAutoSubmitContextRef.current.quizAnswers = latestQuizAnswersRef.current;
+
     setAnswerText(nextAnswerText);
     setDebouncedAnswerPreview(nextAnswerText);
     setQuizAnswers(nextQuizAnswers);
@@ -707,7 +1104,7 @@ export function StudentAssignmentsView({
       setFailedUploads([]);
       setTabSwitchWarnings(0);
       setStartQuizError(null);
-      setActiveQuestionId(asg.questions?.[0]?.id ?? null);
+      activeQuestionIdRef.current = asg.questions?.[0]?.id ?? null;
     }
 
     hydratedAssignmentIdRef.current = activeAssignmentId;
@@ -858,7 +1255,7 @@ export function StudentAssignmentsView({
     activeAssignment,
     effectiveUserId,
     answerText,
-    quizAnswers,
+    quizAnswers: latestQuizAnswersRef.current,
     attachmentKeys,
     isExamLocked,
     isSandbox,
@@ -873,7 +1270,7 @@ export function StudentAssignmentsView({
       activeAssignment,
       effectiveUserId,
       answerText,
-      quizAnswers,
+      quizAnswers: latestQuizAnswersRef.current,
       attachmentKeys,
       isExamLocked,
       isSandbox,
@@ -916,10 +1313,12 @@ export function StudentAssignmentsView({
     autoSubmitInFlightRef.current = true;
     setSubmitConfirmOpen(false);
     setSubmitting(true);
-    const formattedQuizAnswers = Object.entries(ctx.quizAnswers).map(([questionId, answer]) => ({
-      questionId,
-      answer,
-    }));
+    const formattedQuizAnswers = Object.entries(latestQuizAnswersRef.current).map(
+      ([questionId, answer]) => ({
+        questionId,
+        answer,
+      }),
+    );
     void submitStudentAssignment(assignmentId, {
       content: ctx.answerText.trim(),
       quizAnswers: formattedQuizAnswers.length > 0 ? formattedQuizAnswers : undefined,
@@ -988,7 +1387,7 @@ export function StudentAssignmentsView({
     assignmentId: activeAssignment?.id ?? null,
     effectiveUserId,
     answerText,
-    quizAnswers,
+    quizAnswers: latestQuizAnswersRef.current,
     attachmentKeys,
     canEditAnswers,
     isSandbox,
@@ -999,7 +1398,7 @@ export function StudentAssignmentsView({
     assignmentId: activeAssignment?.id ?? null,
     effectiveUserId,
     answerText,
-    quizAnswers,
+    quizAnswers: latestQuizAnswersRef.current,
     attachmentKeys,
     canEditAnswers,
     isSandbox,
@@ -1030,6 +1429,46 @@ export function StudentAssignmentsView({
     draftDirtyVersionRef.current += 1;
     setDraftDirtyVersion(draftDirtyVersionRef.current);
   }, []);
+
+  const handleQuestionDraftMirrorChange = useCallback((questionId: string, value: string) => {
+    const nextMap = { ...latestQuizAnswersRef.current, [questionId]: value };
+    latestQuizAnswersRef.current = nextMap;
+    latestDraftRef.current.quizAnswers = nextMap;
+    latestAutoSubmitContextRef.current.quizAnswers = nextMap;
+    draftDirtyVersionRef.current += 1;
+  }, []);
+
+  const handleCommitQuestionAnswer = useCallback(
+    (questionId: string, value: string) => {
+      const nextMap = { ...latestQuizAnswersRef.current, [questionId]: value };
+      latestQuizAnswersRef.current = nextMap;
+      latestDraftRef.current.quizAnswers = nextMap;
+      latestAutoSubmitContextRef.current.quizAnswers = nextMap;
+      setQuizAnswers((prev) =>
+        prev[questionId] === value ? prev : { ...prev, [questionId]: value },
+      );
+      markDraftDirty();
+    },
+    [markDraftDirty],
+  );
+
+  const handleQuestionFocus = useCallback((questionId: string) => {
+    activeQuestionIdRef.current = questionId;
+  }, []);
+
+  const handleRegisterQuestionTextarea = useCallback(
+    (questionId: string, el: HTMLTextAreaElement | null) => {
+      questionTextareaRefs.current[questionId] = el;
+    },
+    [],
+  );
+
+  const handleRegisterSubjectiveHandle = useCallback(
+    (questionId: string, handle: QuizSubjectiveQuestionHandle | null) => {
+      subjectiveQuestionHandlesRef.current[questionId] = handle;
+    },
+    [],
+  );
 
   const handleSaveDraft = useCallback(
     async (
@@ -1190,10 +1629,12 @@ export function StudentAssignmentsView({
   const insertSnippetAtCursor = useCallback(
     (snippet: string, selectPlaceholder?: string) => {
       if (!canEditAnswers) return;
-      const isQuestionTarget = Boolean(activeQuestionId && activeAssignment?.questions?.length);
-      const targetEl = isQuestionTarget && activeQuestionId
-        ? questionTextareaRefs.current[activeQuestionId] ?? null
-        : essayTextareaRef.current;
+      const targetQuestionId = activeQuestionIdRef.current;
+      const isQuestionTarget = Boolean(targetQuestionId && activeAssignment?.questions?.length);
+      const targetEl =
+        isQuestionTarget && targetQuestionId
+          ? questionTextareaRefs.current[targetQuestionId] ?? null
+          : essayTextareaRef.current;
 
       const computeNext = (prev: string): { next: string; selStart: number; selEnd: number } => {
         const start =
@@ -1223,12 +1664,20 @@ export function StudentAssignmentsView({
       };
 
       let rangeToSelect: { start: number; end: number } | null = null;
-      if (isQuestionTarget && activeQuestionId) {
-        setQuizAnswers((prev) => {
-          const computed = computeNext(prev[activeQuestionId] ?? "");
-          rangeToSelect = { start: computed.selStart, end: computed.selEnd };
-          return { ...prev, [activeQuestionId]: computed.next };
-        });
+      if (isQuestionTarget && targetQuestionId) {
+        const prevVal = latestQuizAnswersRef.current[targetQuestionId] ?? "";
+        const computed = computeNext(prevVal);
+        rangeToSelect = { start: computed.selStart, end: computed.selEnd };
+        const nextMap = { ...latestQuizAnswersRef.current, [targetQuestionId]: computed.next };
+        latestQuizAnswersRef.current = nextMap;
+        latestDraftRef.current.quizAnswers = nextMap;
+        latestAutoSubmitContextRef.current.quizAnswers = nextMap;
+        subjectiveQuestionHandlesRef.current[targetQuestionId]?.applyExternalValue(computed.next);
+        setQuizAnswers((prev) =>
+          prev[targetQuestionId] === computed.next
+            ? prev
+            : { ...prev, [targetQuestionId]: computed.next },
+        );
       } else {
         setAnswerText((prev) => {
           const computed = computeNext(prev);
@@ -1255,7 +1704,7 @@ export function StudentAssignmentsView({
         }
       }
     },
-    [activeAssignment?.questions?.length, activeQuestionId, canEditAnswers, markDraftDirty],
+    [activeAssignment?.questions?.length, canEditAnswers, markDraftDirty],
   );
 
   const handleInsertSymbol = (symbol: string) => {
@@ -1469,10 +1918,12 @@ export function StudentAssignmentsView({
     const allowUndoToast = !isExamLocked;
     setSubmitting(true);
     try {
-      const formattedQuizAnswers = Object.entries(quizAnswers).map(([questionId, answer]) => ({
-        questionId,
-        answer,
-      }));
+      const formattedQuizAnswers = Object.entries(latestQuizAnswersRef.current).map(
+        ([questionId, answer]) => ({
+          questionId,
+          answer,
+        }),
+      );
       await submitStudentAssignment(submittedAssignmentId, {
         content: answerText.trim(),
         quizAnswers: formattedQuizAnswers.length > 0 ? formattedQuizAnswers : undefined,
@@ -1593,6 +2044,10 @@ export function StudentAssignmentsView({
     );
     const rubricScores = activeAssignment.rubricScores ?? [];
     const questionGrades = activeAssignment.questionGrades ?? [];
+    const questionGradeMap: Record<string, QuestionGradeRecord> = {};
+    for (const g of questionGrades) {
+      questionGradeMap[g.questionId] = g;
+    }
     const hasEssayOrAttachment = answerText.trim().length > 0 || attachmentKeys.length > 0;
     const answeredCount = questions.filter((q) => (quizAnswers[q.id] ?? "").trim().length > 0).length;
     const unansweredCount =
@@ -1607,7 +2062,6 @@ export function StudentAssignmentsView({
         : hasEssayOrAttachment
           ? 100
           : 0;
-    const canDirectSubmit = progressPct === 100 && unansweredCount === 0 && !isExamLocked;
     const isReturned = activeAssignment.submissionStatus === "returned";
     const hasTeacherFeedbackBlock =
       activeAssignment.submissionStatus === "graded" ||
@@ -2586,248 +3040,28 @@ export function StudentAssignmentsView({
           {/* 题目列表与作答区（未开考门禁态隐藏作答输入与交卷入口） */}
           {!needsQuizStartGate && questions.length > 0 ? (
             <div className="space-y-5">
-              {questions.map((q, idx) => {
-                const currentVal = quizAnswers[q.id] ?? "";
-                const prevVal = baselineQuizMap[q.id] ?? "";
-                const isQuestionModified =
-                  isReturned && currentVal.trim() !== prevVal.trim();
-                const grade = questionGrades.find((g) => g.questionId === q.id);
-                const selectedMulti = currentVal
-                  .split(",")
-                  .map((s) => s.trim())
-                  .filter(Boolean);
-                const isSubjectiveQuestion =
-                  !isSingleChoiceQuestion(q) &&
-                  !isMultipleChoiceQuestion(q) &&
-                  q.type !== "true_false";
-                const showQuestionFormulaPreview =
-                  isSubjectiveQuestion &&
-                  currentVal.trim().length > 0 &&
-                  (currentVal.includes("$") ||
-                    currentVal.includes("```subject-tool") ||
-                    stemBarOpen);
-
-                return (
-                  <Paper
-                    key={q.id}
-                    stock="slip"
-                    seed={`question-${q.id}`}
-                    className="space-y-3 p-4"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 items-baseline gap-1 font-hand text-base font-bold text-ink">
-                        <span className="shrink-0">第 {idx + 1} 题：</span>
-                        <RichMarkdownMath
-                          content={q.prompt}
-                          className="min-w-0 flex-1 font-hand text-base font-bold text-ink"
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {isQuestionModified ? (
-                          <Badge
-                            variant="secondary"
-                            data-testid={`question-modified-badge-${q.id}`}
-                          >
-                            已修改
-                          </Badge>
-                        ) : null}
-                        <Badge variant="outline">{q.points} 分</Badge>
-                        {grade ? (
-                          <Badge variant={grade.isCorrect ? "secondary" : "destructive"}>
-                            {grade.earnedPoints ?? 0} / {grade.maxPoints} 分
-                          </Badge>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    {isReturned && showRevisionCompare ? (
-                      <div
-                        data-testid={`question-prev-answer-${q.id}`}
-                        className="rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-soft"
-                      >
-                        <span className="font-bold text-ink-muted">上次原答案：</span>
-                        {prevVal.trim() ? (
-                          <RichMarkdownMath
-                            content={prevVal}
-                            compact
-                            className="mt-1 text-ink-soft"
-                          />
-                        ) : (
-                          <span className="text-ink-muted">（上次未作答）</span>
-                        )}
-                      </div>
-                    ) : null}
-
-                    {isSingleChoiceQuestion(q) && q.options && q.options.length > 0 ? (
-                      <RadioGroup
-                        value={currentVal}
-                        onValueChange={(val) => {
-                          setActiveQuestionId(q.id);
-                          setQuizAnswers((prev) => ({ ...prev, [q.id]: val }));
-                          markDraftDirty();
-                        }}
-                        disabled={!canEditAnswers}
-                        className="space-y-2"
-                      >
-                        {q.options.map((opt, oIdx) => {
-                          const optKey = q.optionKeys?.[oIdx] ?? String.fromCharCode(65 + oIdx);
-                          return (
-                            <div key={optKey} className="flex items-start gap-2.5">
-                              <RadioGroupItem
-                                value={optKey}
-                                id={`${q.id}-${optKey}`}
-                                className="mt-0.5"
-                              />
-                              <Label
-                                htmlFor={`${q.id}-${optKey}`}
-                                className="flex min-w-0 flex-1 cursor-pointer items-start gap-1.5 text-sm leading-relaxed"
-                              >
-                                <span className="shrink-0 font-bold">{optKey}.</span>
-                                <RichMarkdownMath
-                                  content={opt}
-                                  compact
-                                  className="min-w-0 flex-1 text-sm"
-                                />
-                              </Label>
-                            </div>
-                          );
-                        })}
-                      </RadioGroup>
-                    ) : isMultipleChoiceQuestion(q) && q.options && q.options.length > 0 ? (
-                      <div className="space-y-2">
-                        {q.options.map((opt, oIdx) => {
-                          const optKey = q.optionKeys?.[oIdx] ?? String.fromCharCode(65 + oIdx);
-                          const checked = selectedMulti.includes(optKey);
-                          return (
-                            <div key={optKey} className="flex items-start gap-2.5">
-                              <Checkbox
-                                id={`${q.id}-${optKey}`}
-                                checked={checked}
-                                disabled={!canEditAnswers}
-                                className="mt-0.5"
-                                onCheckedChange={(nextChecked) => {
-                                  setActiveQuestionId(q.id);
-                                  const nextSet = new Set(selectedMulti);
-                                  if (nextChecked) nextSet.add(optKey);
-                                  else nextSet.delete(optKey);
-                                  setQuizAnswers((prev) => ({
-                                    ...prev,
-                                    [q.id]: Array.from(nextSet).sort().join(","),
-                                  }));
-                                  markDraftDirty();
-                                }}
-                              />
-                              <Label
-                                htmlFor={`${q.id}-${optKey}`}
-                                className="flex min-w-0 flex-1 cursor-pointer items-start gap-1.5 text-sm leading-relaxed"
-                              >
-                                <span className="shrink-0 font-bold">{optKey}.</span>
-                                <RichMarkdownMath
-                                  content={opt}
-                                  compact
-                                  className="min-w-0 flex-1 text-sm"
-                                />
-                              </Label>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : q.type === "true_false" ? (
-                      <RadioGroup
-                        value={currentVal}
-                        onValueChange={(val) => {
-                          setActiveQuestionId(q.id);
-                          setQuizAnswers((prev) => ({ ...prev, [q.id]: val }));
-                          markDraftDirty();
-                        }}
-                        disabled={!canEditAnswers}
-                        className="flex flex-wrap gap-6"
-                      >
-                        <div className="flex items-center gap-2">
-                          <RadioGroupItem value="true" id={`${q.id}-true`} />
-                          <Label htmlFor={`${q.id}-true`}>正确（√）</Label>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <RadioGroupItem value="false" id={`${q.id}-false`} />
-                          <Label htmlFor={`${q.id}-false`}>错误（×）</Label>
-                        </div>
-                      </RadioGroup>
-                    ) : (
-                      <div className="space-y-2">
-                        <Textarea
-                          ref={(el) => {
-                            questionTextareaRefs.current[q.id] = el;
-                          }}
-                          value={currentVal}
-                          onFocus={() => setActiveQuestionId(q.id)}
-                          onChange={(e) => {
-                            setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
-                            markDraftDirty();
-                          }}
-                          disabled={!canEditAnswers}
-                          rows={3}
-                          placeholder="在此写下你的解题步骤与答案（支持 $LaTeX$ 公式）..."
-                        />
-                        {showQuestionFormulaPreview ? (
-                          <div
-                            data-testid={`question-live-preview-${q.id}`}
-                            className="rounded-sm border border-line-soft bg-paper-shade/30 p-3"
-                          >
-                            <p className="mb-1.5 text-xs font-bold text-ink-muted">
-                              {canEditAnswers ? "实时公式与教具预览" : "已提交作答预览"}
-                            </p>
-                            <SubjectToolContentRenderer
-                              content={currentVal}
-                              subject={assignmentSubject}
-                              mode={canUseSubjectTools ? "interactive" : "readonly"}
-                              onBlockStateChange={
-                                canUseSubjectTools
-                                  ? (match: SubjectToolBlockMatch, nextState: unknown) => {
-                                      setQuizAnswers((prev) => ({
-                                        ...prev,
-                                        [q.id]: replaceSubjectToolBlockAt(
-                                          prev[q.id] ?? "",
-                                          match,
-                                          nextState,
-                                        ),
-                                      }));
-                                      markDraftDirty();
-                                    }
-                                  : undefined
-                              }
-                              onRemoveBlock={
-                                canUseSubjectTools
-                                  ? (match: SubjectToolBlockMatch) => {
-                                      setQuizAnswers((prev) => ({
-                                        ...prev,
-                                        [q.id]: removeSubjectToolBlockAt(
-                                          prev[q.id] ?? "",
-                                          match,
-                                        ),
-                                      }));
-                                      markDraftDirty();
-                                    }
-                                  : undefined
-                              }
-                            />
-                          </div>
-                        ) : null}
-                      </div>
-                    )}
-
-                    {grade?.comment ? (
-                      <div className="flex flex-wrap items-baseline gap-1 text-xs text-red">
-                        <span className="shrink-0 font-bold">老师批注：</span>
-                        <RichMarkdownMath
-                          content={grade.comment}
-                          compact
-                          className="min-w-0 flex-1 text-xs text-red"
-                        />
-                      </div>
-                    ) : null}
-                  </Paper>
-                );
-              })}
+              {questions.map((q, idx) => (
+                <QuizQuestionCard
+                  key={q.id}
+                  question={q}
+                  index={idx}
+                  answer={quizAnswers[q.id] ?? ""}
+                  prevAnswer={baselineQuizMap[q.id] ?? ""}
+                  isReturned={isReturned}
+                  showRevisionCompare={showRevisionCompare}
+                  canEditAnswers={canEditAnswers}
+                  canUseSubjectTools={canUseSubjectTools}
+                  stemBarOpen={stemBarOpen}
+                  assignmentSubject={assignmentSubject}
+                  grade={questionGradeMap[q.id]}
+                  hydrationKey={hydrationKey}
+                  onDraftMirrorChange={handleQuestionDraftMirrorChange}
+                  onCommitAnswer={handleCommitQuestionAnswer}
+                  onQuestionFocus={handleQuestionFocus}
+                  onRegisterTextarea={handleRegisterQuestionTextarea}
+                  onRegisterSubjectiveHandle={handleRegisterSubjectiveHandle}
+                />
+              ))}
             </div>
           ) : null}
 
@@ -2952,7 +3186,9 @@ export function StudentAssignmentsView({
                       ref={essayTextareaRef}
                       id="student-assignment-essay"
                       value={answerText}
-                      onFocus={() => setActiveQuestionId(null)}
+                      onFocus={() => {
+                        activeQuestionIdRef.current = null;
+                      }}
                       onChange={(e) => {
                         setAnswerText(e.target.value);
                         markDraftDirty();
@@ -3022,7 +3258,9 @@ export function StudentAssignmentsView({
                       ref={essayTextareaRef}
                       id="student-assignment-essay"
                       value={answerText}
-                      onFocus={() => setActiveQuestionId(null)}
+                      onFocus={() => {
+                        activeQuestionIdRef.current = null;
+                      }}
                       onChange={(e) => {
                         setAnswerText(e.target.value);
                         markDraftDirty();
@@ -3267,9 +3505,21 @@ export function StudentAssignmentsView({
                       data-testid="submit-assignment-btn"
                       disabled={submitting}
                       onClick={() => {
-                        if (canDirectSubmit) {
+                        const latestAnsweredCount = questions.filter(
+                          (q) => (latestQuizAnswersRef.current[q.id] ?? "").trim().length > 0,
+                        ).length;
+                        const latestUnansweredCount =
+                          questions.length > 0
+                            ? Math.max(0, questions.length - latestAnsweredCount)
+                            : hasEssayOrAttachment
+                              ? 0
+                              : 1;
+                        const latestCanDirectSubmit =
+                          latestUnansweredCount === 0 && !isExamLocked;
+                        if (latestCanDirectSubmit) {
                           void handleConfirmSubmit();
                         } else {
+                          setQuizAnswers({ ...latestQuizAnswersRef.current });
                           setSubmitConfirmOpen(true);
                         }
                       }}
@@ -3581,4 +3831,4 @@ export function StudentAssignmentsView({
       )}
     </div>
   );
-}
+});
