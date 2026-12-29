@@ -90,7 +90,7 @@ import {
 } from "@/features/agent/FamilyAIPackDialog";
 
 import type { ShellCommandGroup, ShellCommandItem, ShellNavItem } from "./types";
-import type { HelpFeedbackTab } from "./HelpFeedbackDrawer";
+import type { HelpFeedbackSubView, HelpFeedbackTab } from "./HelpFeedbackDrawer";
 import { OfflineStatusBar } from "./OfflineStatusBar";
 import type { PreferenceCenterSection } from "./UnifiedPreferencesDrawer";
 
@@ -450,18 +450,41 @@ function AppShellInner({
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpHasOpened, setHelpHasOpened] = useState(false);
   const [helpTab, setHelpTab] = useState<HelpFeedbackTab>("guide");
+  const [helpFeedbackSubView, setHelpFeedbackSubView] =
+    useState<HelpFeedbackSubView>("submit");
+  const [helpHighlightedFeedbackId, setHelpHighlightedFeedbackId] = useState<string | null>(null);
   const [helpRequestId, setHelpRequestId] = useState(0);
   const { isOnline, justReconnected } = useNetworkStatus();
   const { items: offlineQueueItems } = useOfflineQueue();
   const headerRef = useRef<HTMLElement | null>(null);
   const canUseParentFamilyPack = role === "parent" && user.role !== "student";
 
-  const openHelpFeedback = useCallback((initialTab: HelpFeedbackTab = "guide") => {
-    setHelpTab(initialTab);
-    setHelpRequestId((prev) => prev + 1);
-    setHelpHasOpened(true);
-    setHelpOpen(true);
-  }, []);
+  const openHelpFeedback = useCallback(
+    (
+      initialTab: HelpFeedbackTab = "guide",
+      subView: HelpFeedbackSubView = "submit",
+      highlightedId: string | null = null,
+    ) => {
+      setHelpTab(initialTab);
+      setHelpFeedbackSubView(subView);
+      setHelpHighlightedFeedbackId(highlightedId);
+      setHelpRequestId((prev) => prev + 1);
+      setHelpHasOpened(true);
+      setHelpOpen(true);
+    },
+    [],
+  );
+
+  const handleSelectShellNotification = useCallback(
+    (item: NotificationItem) => {
+      if ((item.targetView ?? "").trim().toLowerCase() === "feedback") {
+        openHelpFeedback("feedback", "mine", item.targetEntityId ?? null);
+        return;
+      }
+      onSelectNotification?.(item);
+    },
+    [onSelectNotification, openHelpFeedback],
+  );
 
   // 按当前登录账号与学校隔离绑定离线队列作用域（沙盒模式禁用离线写队列）
   useEffect(() => {
@@ -1236,7 +1259,7 @@ function AppShellInner({
                 unreadCount={unreadNotifications}
                 onUnreadCountChange={onUnreadNotificationsChange}
                 onNotificationsMutated={onNotificationsMutated}
-                onSelectNotification={onSelectNotification}
+                onSelectNotification={handleSelectShellNotification}
                 onOpenPreferences={() => {
                   setNotificationsOpen(false);
                   openPreferencesCenter("notifications");
@@ -1311,6 +1334,8 @@ function AppShellInner({
                 open={helpOpen}
                 onOpenChange={setHelpOpen}
                 initialTab={helpTab}
+                initialFeedbackSubView={helpFeedbackSubView}
+                highlightedFeedbackId={helpHighlightedFeedbackId}
                 tabRequestId={helpRequestId}
                 role={role}
                 user={user}

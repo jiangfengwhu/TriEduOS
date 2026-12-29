@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Image as ImageIcon,
   RefreshCw,
   RotateCcw,
   Search,
@@ -16,6 +17,7 @@ import {
   fetchObservabilityFeedbackApi,
   updateObservabilityErrorGroupStatusApi,
   updateObservabilityFeedbackStatusApi,
+  type FeedbackAttachment,
   type ObservabilityErrorEvent,
   type ObservabilityErrorGroup,
   type ObservabilityErrorGroupDetailResponse,
@@ -41,6 +43,13 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/code-block";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -271,6 +280,8 @@ export function AdminObservabilityWorkbench({
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackReloadNonce, setFeedbackReloadNonce] = useState(0);
   const [selectedFeedback, setSelectedFeedback] = useState<UserFeedbackTicket | null>(null);
+  const [previewFeedbackAttachment, setPreviewFeedbackAttachment] =
+    useState<FeedbackAttachment | null>(null);
   const [feedbackNoteInput, setFeedbackNoteInput] = useState("");
   const [mutatingFeedbackId, setMutatingFeedbackId] = useState<string | null>(null);
 
@@ -1427,11 +1438,19 @@ export function AdminObservabilityWorkbench({
                         </TableCell>
                         <TableCell className="max-w-md">
                           <p className="line-clamp-2 text-xs text-ink">{ticket.description}</p>
-                          {ticket.requestId ? (
-                            <p className="mt-0.5 font-mono text-xs text-ink-muted">
-                              req: {ticket.requestId}
-                            </p>
-                          ) : null}
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                            {ticket.attachments && ticket.attachments.length > 0 ? (
+                              <Badge variant="outline" className="gap-1 text-xs tabular-nums">
+                                <ImageIcon className="size-3" aria-hidden="true" />
+                                <span>{ticket.attachments.length} 张截图</span>
+                              </Badge>
+                            ) : null}
+                            {ticket.requestId ? (
+                              <span className="font-mono text-xs text-ink-muted">
+                                req: {ticket.requestId}
+                              </span>
+                            ) : null}
+                          </div>
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-xs text-ink-muted">
                           {formatShortDate(ticket.createdAt)}
@@ -1522,6 +1541,35 @@ export function AdminObservabilityWorkbench({
                     {selectedFeedback.description}
                   </div>
                 </div>
+
+                {selectedFeedback.attachments && selectedFeedback.attachments.length > 0 ? (
+                  <div className="space-y-2" data-testid="admin-feedback-attachments">
+                    <Label className="text-xs text-ink-muted">
+                      截图附件（{selectedFeedback.attachments.length} 张，已自动剥离 EXIF）
+                    </Label>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {selectedFeedback.attachments.map((att) => (
+                        <button
+                          key={att.id}
+                          type="button"
+                          data-testid={`admin-feedback-att-${att.id}`}
+                          onClick={() => setPreviewFeedbackAttachment(att)}
+                          className="overflow-hidden rounded-md border border-line-soft bg-paper-shade text-left hover:border-ink"
+                        >
+                          <img
+                            src={att.url}
+                            alt={att.filename}
+                            loading="lazy"
+                            className="h-24 w-full object-cover"
+                          />
+                          <div className="truncate px-2 py-1 text-xs text-ink-muted">
+                            {att.filename}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
 
                 {selectedFeedback.requestId ? (
                   <div className="flex items-center justify-between rounded-md border border-dashed border-line px-3 py-2 text-xs">
@@ -1903,6 +1951,32 @@ export function AdminObservabilityWorkbench({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* 反馈截图附件安全预览弹窗 */}
+      <Dialog
+        open={Boolean(previewFeedbackAttachment)}
+        onOpenChange={(open) => {
+          if (!open) setPreviewFeedbackAttachment(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>反馈截图附件预览</DialogTitle>
+            <DialogDescription className="truncate text-xs">
+              {previewFeedbackAttachment?.filename}
+            </DialogDescription>
+          </DialogHeader>
+          {previewFeedbackAttachment ? (
+            <div className="flex max-h-[70vh] items-center justify-center overflow-auto rounded-md border border-line-soft bg-paper-shade p-2">
+              <img
+                src={previewFeedbackAttachment.url}
+                alt={previewFeedbackAttachment.filename}
+                className="max-h-[65vh] w-auto max-w-full rounded object-contain"
+              />
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

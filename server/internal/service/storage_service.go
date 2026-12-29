@@ -32,9 +32,10 @@ var (
 		storage.CategoryTextbookDocs:     {},
 		storage.CategoryAvatars:          {},
 		storage.CategoryAnnouncements:    {},
-		storage.CategoryMistakePhotos:    {},
-		storage.CategoryLeaveAttachments: {},
-		storage.CategoryMessages:         {},
+		storage.CategoryMistakePhotos:       {},
+		storage.CategoryLeaveAttachments:    {},
+		storage.CategoryMessages:            {},
+		storage.CategoryFeedbackAttachments: {},
 	}
 
 	allowedMultipartMIMETypes = map[string]struct{}{
@@ -469,6 +470,11 @@ func validateMIMEAndExtension(
 			return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("mistake-photos only allows PNG, JPEG, or WebP images (detected %s)", detectedBase))
 		}
 	}
+	if category == storage.CategoryFeedbackAttachments {
+		if _, ok := imageOnlyMIMETypes[detectedBase]; !ok {
+			return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("feedback-attachments only allows PNG, JPEG, or WebP images (detected %s)", detectedBase))
+		}
+	}
 	if category == storage.CategoryLeaveAttachments {
 		if _, ok := leaveAttachmentMIMETypes[detectedBase]; !ok {
 			return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("leave-attachments only allows JPEG, PNG, WebP, or PDF files (detected %s)", detectedBase))
@@ -698,6 +704,11 @@ func (s *StorageService) Download(ctx context.Context, user *auth.AuthUser, key,
 		case storage.CategoryMistakePhotos:
 			if user.Role != "admin" && parsed.ScopeID != user.ID {
 				return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access another student's mistake photo")
+			}
+
+		case storage.CategoryFeedbackAttachments:
+			if user.Role != "admin" && parsed.ScopeID != user.ID {
+				return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to access another user's feedback attachment")
 			}
 
 		case storage.CategoryLeaveAttachments:
