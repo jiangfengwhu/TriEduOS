@@ -85,6 +85,71 @@ function sameScrollState(a: ScrollCueState, b: ScrollCueState): boolean {
   );
 }
 
+interface ScrollCueSyncTask {
+  read: () => ScrollCueState | null;
+  write: (next: ScrollCueState) => void;
+}
+
+const pendingSyncTasks = new Set<ScrollCueSyncTask>();
+let sharedRafId: number | null = null;
+let sharedRafToken = 0;
+
+function flushPendingSyncTasks(): void {
+  sharedRafId = null;
+  if (pendingSyncTasks.size === 0) return;
+
+  const tasks = Array.from(pendingSyncTasks);
+  pendingSyncTasks.clear();
+
+  // Phase 1: Batch all DOM geometry reads before any state writes
+  const measurements: Array<{
+    task: ScrollCueSyncTask;
+    next: ScrollCueState;
+  }> = [];
+
+  for (const task of tasks) {
+    const next = task.read();
+    if (next) {
+      measurements.push({ task, next });
+    }
+  }
+
+  // Phase 2: Batch all React state writes and change callbacks
+  for (const { task, next } of measurements) {
+    task.write(next);
+  }
+}
+
+function scheduleScrollCueTask(task: ScrollCueSyncTask): void {
+  if (typeof requestAnimationFrame !== "function") {
+    const next = task.read();
+    if (next) {
+      task.write(next);
+    }
+    return;
+  }
+
+  pendingSyncTasks.add(task);
+  if (sharedRafId === null) {
+    const token = ++sharedRafToken;
+    sharedRafId = requestAnimationFrame(() => {
+      if (token !== sharedRafToken) return;
+      flushPendingSyncTasks();
+    });
+  }
+}
+
+function cancelScrollCueTask(task: ScrollCueSyncTask): void {
+  pendingSyncTasks.delete(task);
+  if (pendingSyncTasks.size === 0 && sharedRafId !== null) {
+    sharedRafToken += 1;
+    if (typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(sharedRafId);
+    }
+    sharedRafId = null;
+  }
+}
+
 function ScrollCueContainer({
   direction = "horizontal",
   showHorizontalHint = false,
@@ -110,44 +175,45 @@ function ScrollCueContainer({
     React.useState(false);
 
   const stateRef = React.useRef<ScrollCueState>(EMPTY_STATE);
+  const hasScrolledHorizontalRef = React.useRef(false);
   const onChangeRef = React.useRef(onScrollStateChange);
   onChangeRef.current = onScrollStateChange;
-
-  const syncNow = React.useCallback(() => {
-    const el = internalViewportRef.current;
-    if (!el) return;
-    const next = computeScrollCueState(el, direction);
-    if (el.scrollLeft > EDGE_EPSILON) {
-      setHasScrolledHorizontal(true);
-    }
-    if (!sameScrollState(stateRef.current, next)) {
-      stateRef.current = next;
-      setCueState(next);
-      onChangeRef.current?.(next);
-    }
-  }, [direction]);
+  const scheduleSyncRef = React.useRef<(() => void) | null>(null);
 
   React.useEffect(() => {
     const el = internalViewportRef.current;
     if (!el) return;
 
-    let rafId: number | null = null;
+    let disposed = false;
 
-    const sync = () => {
-      rafId = null;
-      syncNow();
+    const syncTask: ScrollCueSyncTask = {
+      read: () => {
+        if (disposed) return null;
+        const currentEl = internalViewportRef.current;
+        if (!currentEl) return null;
+        return computeScrollCueState(currentEl, direction);
+      },
+      write: (next) => {
+        if (disposed) return;
+        if (next.left && !hasScrolledHorizontalRef.current) {
+          hasScrolledHorizontalRef.current = true;
+          setHasScrolledHorizontal(true);
+        }
+        if (!sameScrollState(stateRef.current, next)) {
+          stateRef.current = next;
+          setCueState(next);
+          onChangeRef.current?.(next);
+        }
+      },
     };
 
     const scheduleSync = () => {
-      if (rafId !== null) return;
-      if (typeof requestAnimationFrame === "function") {
-        rafId = requestAnimationFrame(sync);
-      } else {
-        sync();
-      }
+      if (disposed) return;
+      scheduleScrollCueTask(syncTask);
     };
 
-    sync();
+    scheduleSyncRef.current = scheduleSync;
+    scheduleSync();
 
     el.addEventListener("scroll", scheduleSync, { passive: true });
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
@@ -186,10 +252,14 @@ function ScrollCueContainer({
         syncObservedChildren();
         scheduleSync();
       });
-      mo.observe(el, { childList: true, subtree: true });
+      mo.observe(el, { childList: true, subtree: false });
     }
 
     return () => {
+      disposed = true;
+      if (scheduleSyncRef.current === scheduleSync) {
+        scheduleSyncRef.current = null;
+      }
       el.removeEventListener("scroll", scheduleSync);
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
         window.removeEventListener("resize", scheduleSync);
@@ -201,37 +271,39 @@ function ScrollCueContainer({
         ro.disconnect();
       }
       observedChildren.clear();
-      if (rafId !== null && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(rafId);
-      }
+      cancelScrollCueTask(syncTask);
     };
-  }, [direction, syncNow]);
+  }, [direction]);
 
-  // Re-evaluate overflow state when React children change (covers dynamic list updates even without MutationObserver)
+  // Fallback for environments lacking ResizeObserver or MutationObserver:
+  // still routes through RAF batching instead of synchronous layout reads.
   React.useEffect(() => {
-    syncNow();
-  }, [children, syncNow]);
+    if (
+      typeof ResizeObserver === "function" &&
+      typeof MutationObserver === "function"
+    ) {
+      return;
+    }
+    scheduleSyncRef.current?.();
+  }, [children]);
 
-  const handleHorizontalStep = React.useCallback(
-    (dir: "left" | "right") => {
-      const el = internalViewportRef.current;
-      if (!el) return;
-      const step = Math.max(160, Math.round(el.clientWidth * 0.72));
-      const delta = dir === "right" ? step : -step;
-      const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
-      const nextScrollLeft = Math.max(
-        0,
-        Math.min(maxScrollLeft, el.scrollLeft + delta),
-      );
-      if (typeof el.scrollBy === "function") {
-        el.scrollBy({ left: delta, behavior: getScrollBehavior(el) });
-      } else {
-        el.scrollLeft = nextScrollLeft;
-        syncNow();
-      }
-    },
-    [syncNow],
-  );
+  const handleHorizontalStep = React.useCallback((dir: "left" | "right") => {
+    const el = internalViewportRef.current;
+    if (!el) return;
+    const step = Math.max(160, Math.round(el.clientWidth * 0.72));
+    const delta = dir === "right" ? step : -step;
+    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    const nextScrollLeft = Math.max(
+      0,
+      Math.min(maxScrollLeft, el.scrollLeft + delta),
+    );
+    if (typeof el.scrollBy === "function") {
+      el.scrollBy({ left: delta, behavior: getScrollBehavior(el) });
+    } else {
+      el.scrollLeft = nextScrollLeft;
+      scheduleSyncRef.current?.();
+    }
+  }, []);
 
   const overflowClass =
     direction === "horizontal"

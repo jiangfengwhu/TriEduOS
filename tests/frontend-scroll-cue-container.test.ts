@@ -222,20 +222,30 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
   let root: Root | null = null;
   let resizeCallbacks: Array<() => void> = [];
   let mutationCallbacks: Array<() => void> = [];
-  let rafQueue: Array<FrameRequestCallback> = [];
+  let resizeObserveCalls: Array<unknown> = [];
+  let resizeUnobserveCalls: Array<unknown> = [];
+  let mutationObserveCalls: Array<{ target: unknown; options?: MutationObserverInit }> = [];
+  let windowResizeListeners: Set<() => void> = new Set();
+  let rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+  let cancelledRafIds: Array<number> = [];
   let rafNextId = 1;
 
   const flushRaf = () => {
-    const callbacks = rafQueue.splice(0, rafQueue.length);
-    for (const cb of callbacks) {
-      cb(16);
+    const entries = rafQueue.splice(0, rafQueue.length);
+    for (const entry of entries) {
+      entry.cb(16);
     }
   };
 
   beforeEach(() => {
     resizeCallbacks = [];
     mutationCallbacks = [];
+    resizeObserveCalls = [];
+    resizeUnobserveCalls = [];
+    mutationObserveCalls = [];
+    windowResizeListeners = new Set();
     rafQueue = [];
+    cancelledRafIds = [];
     rafNextId = 1;
 
     miniDoc = new MiniDocument();
@@ -243,8 +253,12 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
       document: miniDoc,
       navigator: { userAgent: "node-vitest" },
       HTMLIFrameElement: class {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
+      addEventListener: (type: string, fn: () => void) => {
+        if (type === "resize") windowResizeListeners.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        if (type === "resize") windowResizeListeners.delete(fn);
+      },
     };
     miniDoc.defaultView = miniWindow;
 
@@ -254,8 +268,12 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
         this.cb = cb;
         resizeCallbacks.push(cb);
       }
-      observe() {}
-      unobserve() {}
+      observe(target: unknown) {
+        resizeObserveCalls.push(target);
+      }
+      unobserve(target: unknown) {
+        resizeUnobserveCalls.push(target);
+      }
       disconnect() {
         resizeCallbacks = resizeCallbacks.filter((fn) => fn !== this.cb);
       }
@@ -267,7 +285,9 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
         this.cb = cb;
         mutationCallbacks.push(cb);
       }
-      observe() {}
+      observe(target: unknown, options?: MutationObserverInit) {
+        mutationObserveCalls.push({ target, options });
+      }
       disconnect() {
         mutationCallbacks = mutationCallbacks.filter((fn) => fn !== this.cb);
       }
@@ -284,10 +304,13 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
     g.ResizeObserver = MockResizeObserver;
     g.MutationObserver = MockMutationObserver;
     g.requestAnimationFrame = (cb: FrameRequestCallback) => {
-      rafQueue.push(cb);
-      return rafNextId++;
+      const id = rafNextId++;
+      rafQueue.push({ id, cb });
+      return id;
     };
-    g.cancelAnimationFrame = () => {};
+    g.cancelAnimationFrame = (id: number) => {
+      cancelledRafIds.push(id);
+    };
 
     container = miniDoc.createElement("div");
     miniDoc.body.appendChild(container);
@@ -595,5 +618,353 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
     expect(nextBtn).not.toBeNull();
     expect(nextBtn?.getAttribute("class")).not.toContain("absolute");
     expect(nextBtn?.getAttribute("class")).toContain("shrink-0");
+  });
+
+  it("高频父组件重渲染与单帧内多次触发 scroll/ResizeObserver/resize 时，提交阶段 0 次同步布局读取且每帧最多测量 1 次", async () => {
+    const spyGeometryReads = (el: MiniElement) => {
+      let scrollWidthValue = el.scrollWidth;
+      let readCount = 0;
+      Object.defineProperty(el, "scrollWidth", {
+        configurable: true,
+        get() {
+          readCount += 1;
+          return scrollWidthValue;
+        },
+        set(val: number) {
+          scrollWidthValue = val;
+        },
+      });
+      return {
+        get count() {
+          return readCount;
+        },
+        reset() {
+          readCount = 0;
+        },
+      };
+    };
+
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "horizontal" },
+          createElement("div", null, "初始内容"),
+        ),
+      );
+    });
+
+    const viewport = container.findByAttr("data-slot", "scroll-cue-viewport")!;
+    // 挂载阶段仅排队 RAF，尚未 flush 前不应执行同步布局读取
+    expect(rafQueue.length).toBe(1);
+
+    const readSpy = spyGeometryReads(viewport);
+    await act(async () => {
+      flushRaf();
+    });
+    expect(readSpy.count).toBe(1);
+    readSpy.reset();
+
+    // 连续 5 次父组件重渲染（模拟输入打字或 AI 流式输出）：
+    // React 提交阶段同步读取次数必须为 0，且在具备 RO/MO 时不额外排队 RAF
+    for (let i = 1; i <= 5; i += 1) {
+      await act(async () => {
+        root?.render(
+          createElement(
+            ScrollCueContainer,
+            { direction: "horizontal" },
+            createElement("div", null, `流式片段 ${i}`),
+          ),
+        );
+      });
+    }
+    expect(readSpy.count).toBe(0);
+    expect(rafQueue.length).toBe(0);
+
+    // 同一帧内高频触发 scroll、ResizeObserver 与 window.resize
+    viewport.clientWidth = 300;
+    viewport.scrollWidth = 900;
+    viewport.scrollLeft = 100;
+
+    await act(async () => {
+      viewport.dispatchEvent({ type: "scroll" });
+      viewport.dispatchEvent({ type: "scroll" });
+      viewport.dispatchEvent({ type: "scroll" });
+      for (const cb of resizeCallbacks) {
+        cb();
+        cb();
+      }
+      for (const fn of windowResizeListeners) {
+        fn();
+        fn();
+      }
+    });
+
+    // flush 前仍为 0 次读取，且仅排队 1 个 RAF 帧任务
+    expect(readSpy.count).toBe(0);
+    expect(rafQueue.length).toBe(1);
+
+    await act(async () => {
+      flushRaf();
+    });
+
+    // 整个帧内合并为恰好 1 次几何测量
+    expect(readSpy.count).toBe(1);
+    expect(viewport.getAttribute("data-can-scroll-left")).toBe("true");
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("true");
+  });
+
+  it("MutationObserver 仅监听视口直接子元素（subtree: false），深层子树文本变更不重建观察集合", async () => {
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "vertical" },
+          createElement(
+            "div",
+            { key: "msg-1" },
+            createElement("span", null, "初始流式文本"),
+          ),
+        ),
+      );
+      flushRaf();
+    });
+
+    const viewport = container.findByAttr("data-slot", "scroll-cue-viewport")!;
+    expect(mutationObserveCalls.length).toBe(1);
+    expect(mutationObserveCalls[0]?.target).toBe(viewport);
+    expect(mutationObserveCalls[0]?.options).toEqual({
+      childList: true,
+      subtree: false,
+    });
+
+    const initialObserveCount = resizeObserveCalls.length;
+    const initialUnobserveCount = resizeUnobserveCalls.length;
+
+    // 深层文本节点更新：因为 subtree: false，MutationObserver 不会触发，也不会重建 ResizeObserver 观察集合
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "vertical" },
+          createElement(
+            "div",
+            { key: "msg-1" },
+            createElement("span", null, "初始流式文本 + 追加第 1 段 + 追加第 2 段"),
+          ),
+        ),
+      );
+    });
+
+    expect(resizeObserveCalls.length).toBe(initialObserveCount);
+    expect(resizeUnobserveCalls.length).toBe(initialUnobserveCount);
+
+    // 直接子元素增删时，shallow MutationObserver 触发并增量更新 ResizeObserver 观察集合
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "vertical" },
+          createElement(
+            "div",
+            { key: "msg-1" },
+            createElement("span", null, "初始流式文本 + 追加第 1 段 + 追加第 2 段"),
+          ),
+          createElement("div", { key: "msg-2" }, "新增直接子项"),
+        ),
+      );
+    });
+    await act(async () => {
+      for (const cb of mutationCallbacks) cb();
+      flushRaf();
+    });
+
+    expect(resizeObserveCalls.length).toBe(initialObserveCount + 1);
+  });
+
+  it("多实例同帧请求同步时模块级调度器先集中读取再集中写入，卸载后无残留回调执行", async () => {
+    const executionOrder: string[] = [];
+    const onStateA = vi.fn<(s: ScrollCueState) => void>(() => {
+      executionOrder.push("write:A");
+    });
+    const onStateB = vi.fn<(s: ScrollCueState) => void>(() => {
+      executionOrder.push("write:B");
+    });
+
+    const renderTwo = (showB: boolean) =>
+      createElement(
+        "div",
+        null,
+        createElement(
+          ScrollCueContainer,
+          {
+            direction: "horizontal",
+            id: "inst-a",
+            onScrollStateChange: onStateA,
+          },
+          createElement("div", null, "实例 A"),
+        ),
+        showB
+          ? createElement(
+              ScrollCueContainer,
+              {
+                direction: "horizontal",
+                id: "inst-b",
+                onScrollStateChange: onStateB,
+              },
+              createElement("div", null, "实例 B"),
+            )
+          : null,
+      );
+
+    await act(async () => {
+      root?.render(renderTwo(true));
+      flushRaf();
+    });
+
+    const instA = container.findByAttr("id", "inst-a")!;
+    const instB = container.findByAttr("id", "inst-b")!;
+    const viewportA = instA.findByAttr("data-slot", "scroll-cue-viewport")!;
+    const viewportB = instB.findByAttr("data-slot", "scroll-cue-viewport")!;
+
+    const hookRead = (el: MiniElement, label: string) => {
+      let widthVal = el.scrollWidth;
+      Object.defineProperty(el, "scrollWidth", {
+        configurable: true,
+        get() {
+          executionOrder.push(`read:${label}`);
+          return widthVal;
+        },
+        set(val: number) {
+          widthVal = val;
+        },
+      });
+    };
+
+    hookRead(viewportA, "A");
+    hookRead(viewportB, "B");
+    executionOrder.length = 0;
+
+    viewportA.clientWidth = 300;
+    viewportA.scrollWidth = 800;
+    viewportB.clientWidth = 300;
+    viewportB.scrollWidth = 900;
+
+    await act(async () => {
+      viewportA.dispatchEvent({ type: "scroll" });
+      viewportB.dispatchEvent({ type: "scroll" });
+    });
+
+    // 两个实例共享同一个模块级 RAF 调度
+    expect(rafQueue.length).toBe(1);
+
+    await act(async () => {
+      flushRaf();
+    });
+
+    // 严格先完成所有实例读操作，再执行所有实例写操作
+    expect(executionOrder).toEqual(["read:A", "read:B", "write:A", "write:B"]);
+    expect(onStateA).toHaveBeenCalledTimes(1);
+    expect(onStateB).toHaveBeenCalledTimes(1);
+
+    // 同帧内两个实例排队同步后，在 RAF 执行前卸载实例 B
+    executionOrder.length = 0;
+    viewportA.scrollLeft = 120;
+    viewportB.scrollLeft = 120;
+
+    await act(async () => {
+      viewportA.dispatchEvent({ type: "scroll" });
+      viewportB.dispatchEvent({ type: "scroll" });
+    });
+
+    await act(async () => {
+      root?.render(renderTwo(false));
+    });
+
+    await act(async () => {
+      flushRaf();
+    });
+
+    // 实例 B 已卸载，不得再触发读或写回调；实例 A 正常更新
+    expect(executionOrder).toEqual(["read:A", "write:A"]);
+    expect(onStateB).toHaveBeenCalledTimes(1);
+
+    // 当最后一个实例也卸载时，挂起的共享 RAF 应被取消
+    viewportA.scrollLeft = 200;
+    await act(async () => {
+      viewportA.dispatchEvent({ type: "scroll" });
+    });
+    const pendingRafId = rafQueue[0]?.id;
+    expect(pendingRafId).toBeDefined();
+
+    await act(async () => {
+      root?.unmount();
+      root = null;
+    });
+
+    expect(cancelledRafIds).toContain(pendingRafId);
+  });
+
+  it("在缺少 requestAnimationFrame 或 ResizeObserver/MutationObserver 的降级环境下仍能正确更新状态", async () => {
+    const g = globalThis as unknown as Record<string, unknown>;
+    const savedRaf = g.requestAnimationFrame;
+    const savedCancelRaf = g.cancelAnimationFrame;
+    const savedRO = g.ResizeObserver;
+    const savedMO = g.MutationObserver;
+
+    // 1. 无 ResizeObserver / MutationObserver 时，children 变化通过 RAF 合批更新
+    delete g.ResizeObserver;
+    delete g.MutationObserver;
+
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "horizontal" },
+          createElement("div", { key: "1" }, "项 1"),
+        ),
+      );
+      flushRaf();
+    });
+
+    const viewport = container.findByAttr("data-slot", "scroll-cue-viewport")!;
+    viewport.clientWidth = 300;
+    viewport.scrollWidth = 750;
+
+    await act(async () => {
+      root?.render(
+        createElement(
+          ScrollCueContainer,
+          { direction: "horizontal" },
+          createElement("div", { key: "1" }, "项 1"),
+          createElement("div", { key: "2" }, "项 2"),
+        ),
+      );
+    });
+
+    // 尚未 flush 前处于排队状态，flush 后正确更新
+    expect(rafQueue.length).toBe(1);
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("false");
+
+    await act(async () => {
+      flushRaf();
+    });
+    expect(viewport.getAttribute("data-can-scroll-right")).toBe("true");
+
+    // 2. 无 requestAnimationFrame 时同步回退
+    delete g.requestAnimationFrame;
+    delete g.cancelAnimationFrame;
+
+    viewport.scrollLeft = 200;
+    await act(async () => {
+      viewport.dispatchEvent({ type: "scroll" });
+    });
+    expect(viewport.getAttribute("data-can-scroll-left")).toBe("true");
+
+    // 恢复全局 mock
+    g.requestAnimationFrame = savedRaf;
+    g.cancelAnimationFrame = savedCancelRaf;
+    g.ResizeObserver = savedRO;
+    g.MutationObserver = savedMO;
   });
 });
