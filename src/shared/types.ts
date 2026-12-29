@@ -1442,6 +1442,27 @@ export type GradebookBatchColumnMode =
   | "zero_missing_overdue"
   | "excuse_missing";
 
+export interface BatchGradeAssignmentColumnPayload {
+  mode: GradebookBatchColumnMode;
+  score?: number | null;
+  gradeNote?: string | null;
+  overwriteGraded?: boolean;
+  overwriteExcused?: boolean;
+  notify?: boolean;
+}
+
+export interface BatchGradeAssignmentColumnResponse {
+  assignmentId: string;
+  classId: string;
+  mode: GradebookBatchColumnMode;
+  updatedCount: number;
+  skippedExcusedCount: number;
+  skippedGradedCount: number;
+  skippedSubmittedCount: number;
+  gradeReleasePolicy?: GradeReleasePolicy;
+  gradeReleaseStatus?: GradeReleaseStatus;
+}
+
 export interface UpsertGradebookCellPayload {
   score?: number | null;
   status?: "graded" | "excused" | "pending";
