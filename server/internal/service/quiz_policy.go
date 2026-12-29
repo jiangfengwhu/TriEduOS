@@ -15,7 +15,6 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
-	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
 const (
@@ -694,6 +693,7 @@ type CloudDraftInput struct {
 	AnswerText         string            `json:"answerText"`
 	QuizAnswers        map[string]string `json:"quizAnswers"`
 	AttachmentKey      *string           `json:"attachmentKey"`
+	AttachmentKeys     []string          `json:"attachmentKeys"`
 	FlaggedQuestionIDs []string          `json:"flaggedQuestionIds"`
 }
 
@@ -701,6 +701,7 @@ type CloudDraftPayload struct {
 	AnswerText         string            `json:"answerText"`
 	QuizAnswers        map[string]string `json:"quizAnswers"`
 	AttachmentKey      *string           `json:"attachmentKey"`
+	AttachmentKeys     []string          `json:"attachmentKeys"`
 	FlaggedQuestionIDs []string          `json:"flaggedQuestionIds"`
 	SavedAt            string            `json:"savedAt"`
 }
@@ -718,6 +719,32 @@ func parseCloudDraftJSON(raw *string, updatedAt *time.Time) *CloudDraftPayload {
 	}
 	if parsed.FlaggedQuestionIDs == nil {
 		parsed.FlaggedQuestionIDs = []string{}
+	}
+	if len(parsed.AttachmentKeys) > 0 {
+		seen := make(map[string]struct{}, len(parsed.AttachmentKeys))
+		cleaned := make([]string, 0, len(parsed.AttachmentKeys))
+		for _, k := range parsed.AttachmentKeys {
+			trimmed := strings.TrimSpace(k)
+			if trimmed == "" {
+				continue
+			}
+			if _, dup := seen[trimmed]; dup {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			cleaned = append(cleaned, trimmed)
+		}
+		parsed.AttachmentKeys = cleaned
+	} else {
+		parsed.AttachmentKeys = []string{}
+	}
+	if len(parsed.AttachmentKeys) == 0 && parsed.AttachmentKey != nil && strings.TrimSpace(*parsed.AttachmentKey) != "" {
+		trimmed := strings.TrimSpace(*parsed.AttachmentKey)
+		parsed.AttachmentKey = &trimmed
+		parsed.AttachmentKeys = []string{trimmed}
+	} else if len(parsed.AttachmentKeys) > 0 {
+		first := parsed.AttachmentKeys[0]
+		parsed.AttachmentKey = &first
 	}
 	if parsed.SavedAt == "" && updatedAt != nil {
 		parsed.SavedAt = repository.FormatISO(*updatedAt)
@@ -765,19 +792,15 @@ func (s *AssignmentService) SaveSubmissionDraft(ctx context.Context, student *au
 		return nil, timeLimitErr
 	}
 
-	var validatedAttachmentKey *string
-	if in.AttachmentKey != nil && strings.TrimSpace(*in.AttachmentKey) != "" {
-		validated, err := validateAttachmentKeyForWrite(ctx, *in.AttachmentKey, attachmentWritePolicy{
-			User:              student,
-			AllowedCategories: []storage.Category{storage.CategoryHomework},
-			EntityType:        repository.AttachmentEntitySubmission,
-			EntityID:          existingSubID,
-			Finder:            s.attachmentBindingFinder(),
-		})
-		if err != nil {
-			return nil, err
-		}
-		validatedAttachmentKey = &validated
+	validatedAttachmentKeys, validatedAttachmentKey, err := s.validateSubmissionAttachmentKeys(
+		ctx,
+		student,
+		existingSubID,
+		in.AttachmentKey,
+		in.AttachmentKeys,
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	quizAns := in.QuizAnswers
@@ -792,6 +815,7 @@ func (s *AssignmentService) SaveSubmissionDraft(ctx context.Context, student *au
 		AnswerText:         in.AnswerText,
 		QuizAnswers:        quizAns,
 		AttachmentKey:      validatedAttachmentKey,
+		AttachmentKeys:     validatedAttachmentKeys,
 		FlaggedQuestionIDs: flagged,
 		SavedAt:            repository.FormatISO(now),
 	}

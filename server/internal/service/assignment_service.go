@@ -1839,7 +1839,68 @@ func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *aut
 const (
 	MaxSubmissionAnnotationsBytes = 512 * 1024
 	MaxSubmissionAnnotationItems  = 500
+	MaxSubmissionAttachments      = 20
 )
+
+func (s *AssignmentService) validateSubmissionAttachmentKeys(
+	ctx context.Context,
+	student *auth.AuthUser,
+	existingSubID string,
+	singleKey *string,
+	keys []string,
+) ([]string, *string, error) {
+	candidates := make([]string, 0, len(keys)+1)
+	seen := make(map[string]struct{}, len(keys)+1)
+	addCandidate := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		candidates = append(candidates, trimmed)
+	}
+	for _, k := range keys {
+		addCandidate(k)
+	}
+	if len(candidates) == 0 && singleKey != nil {
+		addCandidate(*singleKey)
+	}
+	if len(candidates) > MaxSubmissionAttachments {
+		return nil, nil, apierror.BadRequest(
+			"VALIDATION_ERROR",
+			fmt.Sprintf("单次作业最多上传 %d 个附件", MaxSubmissionAttachments),
+		)
+	}
+	validatedKeys := make([]string, 0, len(candidates))
+	validatedSeen := make(map[string]struct{}, len(candidates))
+	policy := attachmentWritePolicy{
+		User:              student,
+		AllowedCategories: []storage.Category{storage.CategoryHomework},
+		EntityType:        repository.AttachmentEntitySubmission,
+		EntityID:          existingSubID,
+		Finder:            s.attachmentBindingFinder(),
+	}
+	for _, candidate := range candidates {
+		validated, err := validateAttachmentKeyForWrite(ctx, candidate, policy)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, dup := validatedSeen[validated]; dup {
+			continue
+		}
+		validatedSeen[validated] = struct{}{}
+		validatedKeys = append(validatedKeys, validated)
+	}
+	var primaryKey *string
+	if len(validatedKeys) > 0 {
+		first := validatedKeys[0]
+		primaryKey = &first
+	}
+	return validatedKeys, primaryKey, nil
+}
 
 func resolveSubmissionAttachmentKeys(singleKey *string, keysJSON *string) []string {
 	seen := make(map[string]struct{})
@@ -2348,6 +2409,7 @@ func ResolveSubmissionAnswers(quizAnswers, answers []map[string]any) ([]map[stri
 type SubmitAssignmentInput struct {
 	Content            string           `json:"content"`
 	AttachmentKey      *string          `json:"attachmentKey"`
+	AttachmentKeys     []string         `json:"attachmentKeys"`
 	Answers            []map[string]any `json:"answers"`
 	QuizAnswers        []map[string]any `json:"quizAnswers"`
 	FlaggedQuestionIDs []string         `json:"flaggedQuestionIds"`
@@ -2401,19 +2463,15 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		isLate = true
 	}
 
-	var validatedAttachmentKey *string
-	if in.AttachmentKey != nil && strings.TrimSpace(*in.AttachmentKey) != "" {
-		validated, err := validateAttachmentKeyForWrite(ctx, *in.AttachmentKey, attachmentWritePolicy{
-			User:              student,
-			AllowedCategories: []storage.Category{storage.CategoryHomework},
-			EntityType:        repository.AttachmentEntitySubmission,
-			EntityID:          existingSubID,
-			Finder:            s.attachmentBindingFinder(),
-		})
-		if err != nil {
-			return nil, err
-		}
-		validatedAttachmentKey = &validated
+	validatedAttachmentKeys, validatedAttachmentKey, err := s.validateSubmissionAttachmentKeys(
+		ctx,
+		student,
+		existingSubID,
+		in.AttachmentKey,
+		in.AttachmentKeys,
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	// Parse assignment questions for objective auto-grading
@@ -2432,7 +2490,7 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		}
 	}
 	trimmedContent := strings.TrimSpace(in.Content)
-	hasAttachment := validatedAttachmentKey != nil && *validatedAttachmentKey != ""
+	hasAttachment := len(validatedAttachmentKeys) > 0
 	if objectiveQuestionCount > 0 && trimmedContent == "" && !hasAttachment && len(ansByQID) == 0 {
 		slog.WarnContext(
 			ctx,
@@ -2527,8 +2585,8 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 				}
 			}
 			subAttachKeysJSON := "[]"
-			if validatedAttachmentKey != nil && strings.TrimSpace(*validatedAttachmentKey) != "" {
-				if rawKeys, mErr := json.Marshal([]string{strings.TrimSpace(*validatedAttachmentKey)}); mErr == nil {
+			if len(validatedAttachmentKeys) > 0 {
+				if rawKeys, mErr := json.Marshal(validatedAttachmentKeys); mErr == nil {
 					subAttachKeysJSON = string(rawKeys)
 				}
 			}
@@ -2702,7 +2760,8 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		"studentId":                student.ID,
 		"studentUserId":            student.ID,
 		"content":                  trimmedContent,
-		"attachmentKey":            in.AttachmentKey,
+		"attachmentKey":            validatedAttachmentKey,
+		"attachmentKeys":           validatedAttachmentKeys,
 		"answers":                  rawAnswers,
 		"quizAnswers":              rawAnswers,
 		"flaggedQuestionIds":       flaggedOut,
