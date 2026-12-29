@@ -334,7 +334,7 @@ export function CardActionButton({
       onClick={() => onCardAction?.(card, action, cardId)}
     >
       {isInvoking ? (
-        <Loader2 className="size-3.5 animate-spin" />
+        <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
       ) : isCompleted ? (
         <CheckCircle2 className="size-3.5 text-green" />
       ) : isAwaitingConfirmation ? (

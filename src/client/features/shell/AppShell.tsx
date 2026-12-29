@@ -80,6 +80,7 @@ import {
   GlobalAssistantProvider,
   useGlobalAssistantActions,
   useGlobalAssistantState,
+  useGlobalAssistantWorkspaceExpanded,
 } from "@/features/agent/GlobalAssistantContext";
 import {
   OPEN_FAMILY_AI_PACK_EVENT,
@@ -418,6 +419,7 @@ function AppShellInner({
   const { isMobile, setOpenMobile } = useSidebar();
   const { open: sidebarOpen, setOpen: setSidebarOpen } = useSidebar();
   const { toggleOpen: toggleAssistantOpen, openWithSubview } = useGlobalAssistantActions();
+  const isAssistantWorkspaceExpanded = useGlobalAssistantWorkspaceExpanded();
   const [studentFocusMode, setStudentFocusMode] = useState<boolean>(() =>
     role === "student" ? readStoredStudentFocusMode() : false,
   );
@@ -1079,6 +1081,8 @@ function AppShellInner({
             <div className="relative flex min-w-0 flex-1 items-start">
               <main
                 data-testid="app-shell-main"
+                inert={isAssistantWorkspaceExpanded}
+                aria-hidden={isAssistantWorkspaceExpanded || undefined}
                 className={
                   role === "parent"
                     ? "mx-auto flex min-w-0 w-full max-w-7xl flex-1 flex-col gap-6 px-4 pt-6 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pt-8 md:pb-8"

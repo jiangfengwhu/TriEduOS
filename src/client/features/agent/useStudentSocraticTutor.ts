@@ -59,6 +59,7 @@ export function useStudentSocraticTutor({
   const activeSessionRef = useRef<TutorSessionItem | null>(null);
   const loadSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
+  const streamSeqRef = useRef(0);
   const hasLoadedOnceRef = useRef(false);
   const isolatedByLaunchContextRef = useRef(false);
   const pendingResumeSessionIdRef = useRef<string | null>(null);
@@ -160,6 +161,14 @@ export function useStudentSocraticTutor({
     void loadSessions();
   }, [enabled, loadSessions]);
 
+  const abortActiveStream = useCallback(() => {
+    streamSeqRef.current += 1;
+    deltaBatcherRef.current?.cancel();
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStatus("ready");
+  }, []);
+
   // 组件卸载时中止可能仍在进行的流式助教请求、取消帧合批器并停止语音朗读
   useEffect(() => {
     return () => {
@@ -169,16 +178,17 @@ export function useStudentSocraticTutor({
       requestStopReadAloud();
       loadSeqRef.current += 1;
       detailSeqRef.current += 1;
+      streamSeqRef.current += 1;
     };
   }, []);
 
   const applyLaunchContext = useCallback(
     (launchContext: TutorLaunchContext | null | undefined) => {
       if (!launchContext) return;
+      abortActiveStream();
       const targetSessionId =
         typeof launchContext.sessionId === "string" ? launchContext.sessionId.trim() : "";
       if (targetSessionId) {
-        deltaBatcherRef.current?.cancel();
         requestStopReadAloud();
         isolatedByLaunchContextRef.current = false;
         pendingResumeSessionIdRef.current = targetSessionId;
@@ -243,7 +253,6 @@ export function useStudentSocraticTutor({
           launchContext.sourceTab,
       );
       if (hasExplicitContext) {
-        deltaBatcherRef.current?.cancel();
         isolatedByLaunchContextRef.current = true;
         detailSeqRef.current += 1;
         setActiveSessionSync(null);
@@ -268,7 +277,7 @@ export function useStudentSocraticTutor({
         setContextPageSnippet(launchContext.pageContext);
       }
     },
-    [setActiveSessionSync],
+    [abortActiveStream, setActiveSessionSync],
   );
 
   const clearContextExcerpt = useCallback(() => {
@@ -278,7 +287,7 @@ export function useStudentSocraticTutor({
 
   const handleSelectSession = useCallback(
     async (session: TutorSessionItem) => {
-      deltaBatcherRef.current?.cancel();
+      abortActiveStream();
       requestStopReadAloud();
       isolatedByLaunchContextRef.current = false;
       pendingResumeSessionIdRef.current = null;
@@ -298,7 +307,7 @@ export function useStudentSocraticTutor({
         toast.error(err instanceof Error ? err.message : "加载历史对话失败");
       }
     },
-    [setActiveSessionSync],
+    [abortActiveStream, setActiveSessionSync],
   );
 
   const handleCreateSession = useCallback(async () => {
@@ -307,7 +316,7 @@ export function useStudentSocraticTutor({
       return;
     }
     if (!guardWrite("新建苏格拉底启发对话")) return;
-    deltaBatcherRef.current?.cancel();
+    abortActiveStream();
     requestStopReadAloud();
     try {
       const detail = await createTutorSession({
@@ -320,7 +329,7 @@ export function useStudentSocraticTutor({
         knowledgePoint: knowledgePoint.trim() || undefined,
         locale: "zh-CN",
       });
-      deltaBatcherRef.current?.cancel();
+      abortActiveStream();
       isolatedByLaunchContextRef.current = false;
       pendingResumeSessionIdRef.current = null;
       setLastStreamError(null);
@@ -339,16 +348,28 @@ export function useStudentSocraticTutor({
       }
       toast.error(err instanceof Error ? err.message : "创建对话失败");
     }
-  }, [contextSourceLabel, effectiveExamLocked, guardWrite, knowledgePoint, setActiveSessionSync, subject]);
+  }, [
+    abortActiveStream,
+    contextSourceLabel,
+    effectiveExamLocked,
+    guardWrite,
+    knowledgePoint,
+    setActiveSessionSync,
+    subject,
+  ]);
 
   const handleDeleteSession = useCallback(
     async (sessionId: string) => {
       if (!guardWrite("删除历史启发对话")) return;
+      if (activeSessionRef.current?.id === sessionId) {
+        abortActiveStream();
+        requestStopReadAloud();
+      }
       try {
         await deleteTutorSession(sessionId);
         setSessions((prev) => prev.filter((s) => s.id !== sessionId));
         if (activeSessionRef.current?.id === sessionId) {
-          deltaBatcherRef.current?.cancel();
+          abortActiveStream();
           requestStopReadAloud();
           detailSeqRef.current += 1;
           setActiveSessionSync(null);
@@ -359,7 +380,7 @@ export function useStudentSocraticTutor({
         toast.error(err instanceof Error ? err.message : "删除对话失败");
       }
     },
-    [guardWrite, setActiveSessionSync],
+    [abortActiveStream, guardWrite, setActiveSessionSync],
   );
 
   const handleStop = useCallback(() => {
@@ -374,6 +395,7 @@ export function useStudentSocraticTutor({
       rawText: string,
       requestHint = false,
       incomingAttachments: ChatImageAttachment[] = [],
+      overrideContext?: TutorLaunchContext | null,
     ) => {
       const rawTrimmed = rawText.trim();
       if (!rawTrimmed && incomingAttachments.length === 0) return;
@@ -385,11 +407,29 @@ export function useStudentSocraticTutor({
 
       requestStopReadAloud();
 
+      const effectiveSubject = overrideContext?.subject
+        ? normalizeTutorSubject(overrideContext.subject)
+        : subject;
+      const effectiveKnowledgePoint =
+        overrideContext?.knowledgePoint !== undefined
+          ? overrideContext.knowledgePoint
+          : knowledgePoint;
+      const effectiveSourceLabel =
+        overrideContext?.sourceLabel !== undefined
+          ? overrideContext.sourceLabel
+          : contextSourceLabel;
+      const effectiveExcerpt =
+        overrideContext?.excerpt !== undefined ? overrideContext.excerpt : contextExcerpt;
+      const effectivePageSnippet =
+        overrideContext?.pageContext !== undefined
+          ? overrideContext.pageContext
+          : contextPageSnippet;
+
       const content = rawTrimmed || getDefaultImagePrompt("tutor", "zh-CN");
       const prevDraft = rawTrimmed;
       const prevAttachments = incomingAttachments;
-      const prevExcerpt = contextExcerpt;
-      const prevPageSnippet = contextPageSnippet;
+      const prevExcerpt = effectiveExcerpt;
+      const prevPageSnippet = effectivePageSnippet;
       lastRequestHintRef.current = requestHint;
       lastDraftRef.current = prevDraft;
       lastAttachmentsRef.current = prevAttachments;
@@ -397,8 +437,8 @@ export function useStudentSocraticTutor({
       setLastStreamErrorIsVision(false);
 
       const contextLines: string[] = [];
-      if (contextSourceLabel) {
-        contextLines.push(`学习来源：${contextSourceLabel}（${sectionLabel || activeTab}）`);
+      if (effectiveSourceLabel) {
+        contextLines.push(`学习来源：${effectiveSourceLabel}（${sectionLabel || activeTab}）`);
       }
       if (prevExcerpt) {
         contextLines.push(`选中摘录：「${prevExcerpt.slice(0, 240)}」`);
@@ -412,6 +452,7 @@ export function useStudentSocraticTutor({
       const optimisticAttachmentPayloads =
         incomingAttachments.length > 0 ? toAttachmentPayloads(incomingAttachments) : undefined;
 
+      const streamSeq = ++streamSeqRef.current;
       deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -423,7 +464,12 @@ export function useStudentSocraticTutor({
       let tempAssistantId: string | null = null;
       let receivedAssistantDelta = false;
 
+      const isStaleStream = () =>
+        streamSeqRef.current !== streamSeq ||
+        (targetSession !== null && activeSessionRef.current?.id !== targetSession.id);
+
       const rollbackFailedTurn = () => {
+        if (isStaleStream()) return;
         deltaBatcherRef.current?.cancel();
         if (tempAssistantId) {
           const assistantIdToClean = tempAssistantId;
@@ -449,22 +495,26 @@ export function useStudentSocraticTutor({
 
       try {
         if (!targetSession) {
+          const trimmedKp = effectiveKnowledgePoint.trim();
           const created = await createTutorSession({
-            title: knowledgePoint.trim()
-              ? `${subject} · ${knowledgePoint.trim()}`
-              : contextSourceLabel
-                ? `${subject} · ${contextSourceLabel}`
-                : `${subject}启发自习`,
-            subject,
-            knowledgePoint: knowledgePoint.trim() || undefined,
+            title: trimmedKp
+              ? `${effectiveSubject} · ${trimmedKp}`
+              : effectiveSourceLabel
+                ? `${effectiveSubject} · ${effectiveSourceLabel}`
+                : `${effectiveSubject}启发自习`,
+            subject: effectiveSubject,
+            knowledgePoint: trimmedKp || undefined,
             locale: "zh-CN",
           });
+          if (streamSeqRef.current !== streamSeq) return;
           targetSession = created.session;
           isolatedByLaunchContextRef.current = false;
           detailSeqRef.current += 1;
           setActiveSessionSync(created.session);
           setSessions((prev) => [created.session, ...prev]);
         }
+
+        if (isStaleStream()) return;
 
         tempUserId = `temp-u-${Date.now()}`;
         tempAssistantId = `temp-a-${Date.now() + 1}`;
@@ -495,8 +545,8 @@ export function useStudentSocraticTutor({
           },
         ]);
         onClearComposer?.();
-        setContextExcerpt(null);
-        setContextPageSnippet(null);
+        setContextExcerpt((prev) => (prev === effectiveExcerpt ? null : prev));
+        setContextPageSnippet((prev) => (prev === effectivePageSnippet ? null : prev));
 
         const batcher = getDeltaBatcher();
         const assistantId = tempAssistantId;
@@ -511,13 +561,14 @@ export function useStudentSocraticTutor({
           {
             signal: controller.signal,
             onDelta: (delta) => {
-              if (!delta) return;
+              if (!delta || isStaleStream()) return;
               receivedAssistantDelta = true;
               batcher.push(assistantId, delta);
             },
           },
         );
 
+        if (isStaleStream()) return;
         batcher.flush(assistantId);
 
         const finalAssistantContent = res?.assistantMessage?.content?.trim() ?? "";
@@ -550,6 +601,7 @@ export function useStudentSocraticTutor({
         if (res?.scaffoldStage) setScaffoldStage(res.scaffoldStage);
         setStatus("ready");
       } catch (err) {
+        if (isStaleStream()) return;
         deltaBatcherRef.current?.cancel();
         if (err instanceof Error && err.name === "AbortError") {
           rollbackFailedTurn();
