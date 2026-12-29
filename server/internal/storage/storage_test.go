@@ -855,3 +855,240 @@ func BenchmarkLocalStorageHead(b *testing.B) {
 		}
 	}
 }
+
+type failingReader struct {
+	prefix []byte
+	sent   bool
+	err    error
+}
+
+func (f *failingReader) Read(dst []byte) (int, error) {
+	if !f.sent && len(f.prefix) > 0 {
+		f.sent = true
+		n := copy(dst, f.prefix)
+		return n, nil
+	}
+	return 0, f.err
+}
+
+func TestLocalStoragePutEmptyBytesAndRawFilename(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage failed: %v", err)
+	}
+
+	key := "schools/sch_01/homework/cls_1/empty-marker.bin"
+	rawFilename := "实验 报告 (空).bin"
+	summary, err := store.Put(ctx, key, []byte{}, "", rawFilename)
+	if err != nil {
+		t.Fatalf("Put empty bytes failed: %v", err)
+	}
+	if summary.Size != 0 {
+		t.Fatalf("summary.Size = %d, want 0", summary.Size)
+	}
+	if summary.ContentType != "application/octet-stream" {
+		t.Fatalf("summary.ContentType = %q, want application/octet-stream", summary.ContentType)
+	}
+	if summary.Filename != rawFilename {
+		t.Fatalf("summary.Filename = %q, want raw filename %q", summary.Filename, rawFilename)
+	}
+
+	obj, err := store.Get(ctx, key)
+	if err != nil {
+		t.Fatalf("Get empty object failed: %v", err)
+	}
+	if len(obj.Body) != 0 || obj.Size != 0 {
+		t.Fatalf("expected empty body, got len=%d size=%d", len(obj.Body), obj.Size)
+	}
+	if obj.Filename != rawFilename || obj.ContentType != "application/octet-stream" {
+		t.Fatalf("unexpected persisted metadata: %+v", obj)
+	}
+	assertNoTempUploadFiles(t, store.BaseDir())
+}
+
+func TestLocalStoragePutStreamUnlimitedAndPrefixCheck(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage failed: %v", err)
+	}
+
+	// 1. Unlimited mode (maxBytes <= 0) writes multi-chunk payload and preserves raw filename.
+	unlimitedKey := "builtin-textbooks/unlimited_book.pdf"
+	payload := append([]byte("%PDF-1.7\n"), bytes.Repeat([]byte("A"), 96*1024)...)
+	rawFilename := "九年级 数学 上册.pdf"
+	summary, err := store.PutStream(
+		ctx,
+		unlimitedKey,
+		bytes.NewReader(payload),
+		0,
+		"",
+		rawFilename,
+		func(sample []byte) error {
+			if !bytes.HasPrefix(sample, []byte("%PDF-")) {
+				return errors.New("not a pdf")
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("PutStream unlimited failed: %v", err)
+	}
+	if summary.Size != int64(len(payload)) {
+		t.Fatalf("summary.Size = %d, want %d", summary.Size, len(payload))
+	}
+	if summary.Filename != rawFilename {
+		t.Fatalf("summary.Filename = %q, want %q", summary.Filename, rawFilename)
+	}
+	if summary.ContentType != "application/pdf" {
+		t.Fatalf("summary.ContentType = %q, want application/pdf", summary.ContentType)
+	}
+	assertNoTempUploadFiles(t, store.BaseDir())
+
+	// Seed an existing object to verify failed prefixCheck does not overwrite target or metadata.
+	existingKey := "builtin-textbooks/existing_book.pdf"
+	existingPayload := []byte("%PDF-1.4 original-content")
+	if _, err := store.Put(ctx, existingKey, existingPayload, "application/pdf", "orig.pdf"); err != nil {
+		t.Fatalf("seed Put failed: %v", err)
+	}
+	// Warm up index to also verify index is not mutated on failure.
+	if _, err := store.List(ctx, ""); err != nil {
+		t.Fatalf("List warmup failed: %v", err)
+	}
+
+	errBadMagic := errors.New("invalid magic header")
+	rejectMagic := func(sample []byte) error {
+		if !bytes.HasPrefix(sample, []byte("%PDF-")) {
+			return errBadMagic
+		}
+		return nil
+	}
+
+	// 2. prefixCheck rejection for stream >= 5 bytes.
+	if _, err := store.PutStream(
+		ctx,
+		existingKey,
+		strings.NewReader("<html>not a pdf</html>"),
+		1024,
+		"application/pdf",
+		"bad.pdf",
+		rejectMagic,
+	); !errors.Is(err, errBadMagic) {
+		t.Fatalf("PutStream bad magic (>=5B): expected %v, got %v", errBadMagic, err)
+	}
+
+	// 3. prefixCheck rejection for short stream (< 5 bytes) via EOF fallback.
+	if _, err := store.PutStream(
+		ctx,
+		existingKey,
+		strings.NewReader("abc"),
+		1024,
+		"application/pdf",
+		"short.pdf",
+		rejectMagic,
+	); !errors.Is(err, errBadMagic) {
+		t.Fatalf("PutStream bad magic (<5B EOF fallback): expected %v, got %v", errBadMagic, err)
+	}
+
+	// 4. Verify existing object, metadata, index, and temp files remain untouched.
+	got, err := store.Get(ctx, existingKey)
+	if err != nil {
+		t.Fatalf("Get existing after rejected PutStream: %v", err)
+	}
+	if !bytes.Equal(got.Body, existingPayload) || got.Filename != "orig.pdf" {
+		t.Fatalf("existing object was unexpectedly mutated: body=%q filename=%q", got.Body, got.Filename)
+	}
+	head, err := store.Head(ctx, existingKey)
+	if err != nil || head.Filename != "orig.pdf" || head.Size != int64(len(existingPayload)) {
+		t.Fatalf("existing index/head entry was unexpectedly mutated: %+v err=%v", head, err)
+	}
+
+	// 5. Rejecting on a brand-new key leaves neither target file, sidecar, nor index entry.
+	rejectedNewKey := "builtin-textbooks/rejected_new.pdf"
+	if _, err := store.PutStream(
+		ctx,
+		rejectedNewKey,
+		strings.NewReader("bad"),
+		1024,
+		"application/pdf",
+		"rejected.pdf",
+		rejectMagic,
+	); !errors.Is(err, errBadMagic) {
+		t.Fatalf("PutStream rejected new key: expected %v, got %v", errBadMagic, err)
+	}
+	if _, err := store.Head(ctx, rejectedNewKey); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for rejected new key, got %v", err)
+	}
+	metaPath := filepath.Join(store.BaseDir(), filepath.FromSlash(rejectedNewKey)) + metaFileSuffix
+	if _, err := os.Stat(metaPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no sidecar file for rejected key, stat err=%v", err)
+	}
+
+	// 6. Nil reader and empty stream return ErrEmptyFile without calling prefixCheck.
+	prefixCalled := false
+	if _, err := store.PutStream(ctx, rejectedNewKey, nil, 0, "", "", func([]byte) error {
+		prefixCalled = true
+		return nil
+	}); !errors.Is(err, ErrEmptyFile) {
+		t.Fatalf("PutStream nil reader: expected ErrEmptyFile, got %v", err)
+	}
+	if _, err := store.PutStream(ctx, rejectedNewKey, bytes.NewReader(nil), 0, "", "", func([]byte) error {
+		prefixCalled = true
+		return nil
+	}); !errors.Is(err, ErrEmptyFile) {
+		t.Fatalf("PutStream empty reader: expected ErrEmptyFile, got %v", err)
+	}
+	if prefixCalled {
+		t.Fatalf("prefixCheck should not be called for nil or empty streams")
+	}
+	assertNoTempUploadFiles(t, store.BaseDir())
+}
+
+func TestLocalStorageStreamReadErrorPrefixes(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage failed: %v", err)
+	}
+
+	underlyingErr := errors.New("simulated network reset")
+
+	_, uploadErr := store.UploadStream(ctx, UploadStreamInput{
+		SchoolID: "sch_01",
+		Category: CategoryHomework,
+		ScopeID:  "cls_1",
+		Filename: "broken.txt",
+		Body:     &failingReader{prefix: []byte("partial"), err: underlyingErr},
+	})
+	if uploadErr == nil {
+		t.Fatal("UploadStream expected error, got nil")
+	}
+	if !errors.Is(uploadErr, underlyingErr) {
+		t.Fatalf("UploadStream error should wrap underlyingErr, got: %v", uploadErr)
+	}
+	if !strings.HasPrefix(uploadErr.Error(), "read upload stream:") {
+		t.Fatalf("UploadStream error prefix = %q, want prefix %q", uploadErr.Error(), "read upload stream:")
+	}
+
+	_, putStreamErr := store.PutStream(
+		ctx,
+		"builtin-textbooks/broken.pdf",
+		&failingReader{prefix: []byte("%PDF-1.7"), err: underlyingErr},
+		1024,
+		"application/pdf",
+		"broken.pdf",
+		nil,
+	)
+	if putStreamErr == nil {
+		t.Fatal("PutStream expected error, got nil")
+	}
+	if !errors.Is(putStreamErr, underlyingErr) {
+		t.Fatalf("PutStream error should wrap underlyingErr, got: %v", putStreamErr)
+	}
+	if !strings.HasPrefix(putStreamErr.Error(), "read stream:") {
+		t.Fatalf("PutStream error prefix = %q, want prefix %q", putStreamErr.Error(), "read stream:")
+	}
+
+	assertNoTempUploadFiles(t, store.BaseDir())
+}
