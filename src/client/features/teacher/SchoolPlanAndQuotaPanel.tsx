@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Building2,
@@ -926,9 +926,13 @@ export function SchoolPlanAndQuotaPanel({
                   <Button
                     type="button"
                     size="sm"
-                    variant="outline"
+                    variant={scheduleDialogOpen ? "secondary" : "outline"}
                     data-testid="open-schedule-change-btn"
                     onClick={() => {
+                      if (scheduleDialogOpen) {
+                        setScheduleDialogOpen(false);
+                        return;
+                      }
                       setScheduleTargetTier(
                         currentPlanCode === "campus_pro" ? "campus_standard" : "free",
                       );
@@ -937,11 +941,90 @@ export function SchoolPlanAndQuotaPanel({
                     }}
                   >
                     <CalendarClock className="size-3.5" />
-                    <span>预约期末降级 / 取消续费</span>
+                    <span>{scheduleDialogOpen ? "收起预约降级" : "预约期末降级 / 取消续费"}</span>
                   </Button>
                 ) : null}
               </div>
             </div>
+
+            {/* 行内展开：预约周期末降级 / 取消续费 */}
+            {scheduleDialogOpen ? (
+              <div
+                data-testid="schedule-plan-change-inline"
+                className="space-y-3 rounded-sm border border-line bg-paper-soft/70 p-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h4 className="font-hand text-base font-bold text-ink">
+                      预约周期末降级 / 取消续费
+                    </h4>
+                    <p className="mt-0.5 text-xs text-ink-muted">
+                      变更将在当前付费周期结束（
+                      {planOverview?.plan.currentPeriodEnd
+                        ? formatShortMonthDayTime(planOverview.plan.currentPeriodEnd)
+                        : "本周期末"}
+                      ）时自动生效，期间不中断师生正常登录与教学。
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="schedule-target-tier" className="text-xs">
+                      周期末目标档位
+                    </Label>
+                    <Select
+                      value={scheduleTargetTier}
+                      onValueChange={(v) => setScheduleTargetTier(v as SchoolPlanCode)}
+                    >
+                      <SelectTrigger id="schedule-target-tier" className="h-9 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="free">校园免费版（停止自动续费）</SelectItem>
+                        {currentPlanCode === "campus_pro" ? (
+                          <SelectItem value="campus_standard">智慧校园标准版</SelectItem>
+                        ) : null}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {scheduleTargetTier !== "free" ? (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="schedule-target-seats" className="text-xs">
+                        周期末目标席位上限
+                      </Label>
+                      <Input
+                        id="schedule-target-seats"
+                        type="number"
+                        min={100}
+                        max={5000}
+                        value={scheduleTargetSeats}
+                        onChange={(e) => setScheduleTargetSeats(e.target.value)}
+                        className="h-9 text-xs"
+                      />
+                    </div>
+                  ) : null}
+                  <div className="flex flex-wrap items-center justify-end gap-2 sm:col-start-3">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setScheduleDialogOpen(false)}
+                    >
+                      取消
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={submittingSchedule}
+                      data-testid="confirm-schedule-change-btn"
+                      onClick={() => void handleSchedulePlanChange()}
+                    >
+                      {submittingSchedule ? "提交中..." : "确认预约变更"}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
 
             {/* 试用 ≤7 天到期倒计时横幅 */}
             {trialCountdownDays !== null ? (
@@ -1377,8 +1460,11 @@ export function SchoolPlanAndQuotaPanel({
                       const canCancel =
                         order.status === "pending_payment" || order.status === "quote_issued";
                       const canRefund = order.status === "paid";
+                      const isProofExpanded = proofOrder?.id === order.id;
+                      const isRefundExpanded = refundOrder?.id === order.id;
                       return (
-                        <TableRow key={order.id} data-testid={`billing-order-row-${order.id}`}>
+                        <Fragment key={order.id}>
+                        <TableRow data-testid={`billing-order-row-${order.id}`}>
                           <TableCell className="font-mono text-xs">
                             <div className="font-semibold text-ink">{order.orderNo}</div>
                             {order.quoteNo ? (
@@ -1447,17 +1533,22 @@ export function SchoolPlanAndQuotaPanel({
                                 <Button
                                   type="button"
                                   size="sm"
-                                  variant="outline"
+                                  variant={isProofExpanded ? "secondary" : "outline"}
                                   disabled={busy}
                                   data-testid={`upload-proof-btn-${order.id}`}
                                   onClick={() => {
+                                    if (isProofExpanded) {
+                                      setProofOrder(null);
+                                      return;
+                                    }
+                                    setRefundOrder(null);
                                     setProofOrder(order);
                                     setProofRef(order.paymentProofRef || "");
                                     setProofNote(order.paymentProofNote || "");
                                   }}
                                 >
                                   <Upload className="size-3.5" />
-                                  <span>上传回单</span>
+                                  <span>{isProofExpanded ? "收起回单" : "上传回单"}</span>
                                 </Button>
                               ) : null}
                               {order.status === "proof_submitted" &&
@@ -1490,16 +1581,21 @@ export function SchoolPlanAndQuotaPanel({
                                 <Button
                                   type="button"
                                   size="sm"
-                                  variant="outline"
+                                  variant={isRefundExpanded ? "secondary" : "outline"}
                                   disabled={busy}
                                   data-testid={`refund-order-btn-${order.id}`}
                                   onClick={() => {
+                                    if (isRefundExpanded) {
+                                      setRefundOrder(null);
+                                      return;
+                                    }
+                                    setProofOrder(null);
                                     setRefundOrder(order);
                                     setRefundReason("");
                                   }}
                                 >
                                   <RotateCcw className="size-3.5" />
-                                  <span>申请退款</span>
+                                  <span>{isRefundExpanded ? "收起退款" : "申请退款"}</span>
                                 </Button>
                               ) : null}
                               <Button
@@ -1516,6 +1612,121 @@ export function SchoolPlanAndQuotaPanel({
                             </div>
                           </TableCell>
                         </TableRow>
+                        {isProofExpanded ? (
+                          <TableRow
+                            data-testid="proof-order-inline-row"
+                            className="bg-paper-soft/70 hover:bg-paper-soft/70"
+                          >
+                            <TableCell colSpan={6} className="p-3.5">
+                              <div className="space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <span className="font-bold text-ink">
+                                    上传对公付款回单凭证 · 采购单 {order.orderNo}（应付{" "}
+                                    {formatCnyFromCents(order.totalCents)}）
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
+                                  <div className="space-y-1 sm:col-span-5">
+                                    <Label htmlFor={`po-proof-ref-${order.id}`} className="text-xs">
+                                      银行回单流水号 / 凭证编号 *
+                                    </Label>
+                                    <Input
+                                      id={`po-proof-ref-${order.id}`}
+                                      value={proofRef}
+                                      onChange={(e) => setProofRef(e.target.value)}
+                                      placeholder="例如：ICBC-20261228-998811"
+                                      className="h-8 text-xs"
+                                    />
+                                  </div>
+                                  <div className="space-y-1 sm:col-span-4">
+                                    <Label htmlFor={`po-proof-note-${order.id}`} className="text-xs">
+                                      备注说明（选填）
+                                    </Label>
+                                    <Input
+                                      id={`po-proof-note-${order.id}`}
+                                      value={proofNote}
+                                      onChange={(e) => setProofNote(e.target.value)}
+                                      placeholder="例如：学校财务处已完成公对公转账"
+                                      className="h-8 text-xs"
+                                    />
+                                  </div>
+                                  <div className="flex items-center justify-end gap-2 sm:col-span-3">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => setProofOrder(null)}
+                                    >
+                                      取消
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      disabled={submittingProof}
+                                      data-testid="confirm-proof-order-btn"
+                                      onClick={() => void handleSubmitCorporateProof()}
+                                    >
+                                      {submittingProof ? "提交中..." : "提交回单凭证"}
+                                    </Button>
+                                  </div>
+                                </div>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ) : null}
+                        {isRefundExpanded ? (
+                          <TableRow
+                            data-testid="refund-order-inline-row"
+                            className="bg-paper-soft/70 hover:bg-paper-soft/70"
+                          >
+                            <TableCell colSpan={6} className="p-3.5">
+                              <div className="space-y-2.5">
+                                <div className="text-xs text-ink-soft">
+                                  <span className="font-bold text-ink">
+                                    申请学校账单原路退款 · 订单 {order.orderNo}（实付{" "}
+                                    {formatCnyFromCents(order.totalCents)}）
+                                  </span>
+                                  ：退款完成后关联电子凭证将自动作废，且本校套餐将回退为基础版（存量师生登录与教学数据不受影响）。
+                                </div>
+                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
+                                  <div className="space-y-1 sm:col-span-8">
+                                    <Label htmlFor={`refund-order-reason-${order.id}`} className="text-xs">
+                                      退款原因说明
+                                    </Label>
+                                    <Input
+                                      id={`refund-order-reason-${order.id}`}
+                                      value={refundReason}
+                                      onChange={(e) => setRefundReason(e.target.value)}
+                                      placeholder="例如：采购计划调整，申请 7 天窗口内原路退款"
+                                      className="h-8 text-xs"
+                                    />
+                                  </div>
+                                  <div className="flex items-center justify-end gap-2 sm:col-span-4">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => setRefundOrder(null)}
+                                    >
+                                      取消
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="destructive"
+                                      disabled={submittingRefund}
+                                      data-testid="confirm-refund-order-btn"
+                                      onClick={() => void handleConfirmRefund()}
+                                    >
+                                      {submittingRefund ? "退款处理中..." : "确认发起原路退款"}
+                                    </Button>
+                                  </div>
+                                </div>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ) : null}
+                        </Fragment>
                       );
                     })}
                   </TableBody>
@@ -1905,154 +2116,6 @@ export function SchoolPlanAndQuotaPanel({
                         ? "创建沙盒待支付订单"
                         : "前往托管收银台"
                       : "生成对公采购报价单"}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-
-          {/* 预约期末降级 / 取消续费弹窗 */}
-          <Dialog open={scheduleDialogOpen} onOpenChange={setScheduleDialogOpen}>
-            <DialogContent className="max-w-md" data-testid="schedule-plan-change-dialog">
-              <DialogHeader>
-                <DialogTitle>预约周期末降级 / 取消续费</DialogTitle>
-                <DialogDescription>
-                  变更将在当前付费周期结束（
-                  {planOverview?.plan.currentPeriodEnd
-                    ? formatShortMonthDayTime(planOverview.plan.currentPeriodEnd)
-                    : "本周期末"}
-                  ）时自动生效，期间不中断师生正常登录与教学。
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="schedule-target-tier">周期末目标档位</Label>
-                  <Select
-                    value={scheduleTargetTier}
-                    onValueChange={(v) => setScheduleTargetTier(v as SchoolPlanCode)}
-                  >
-                    <SelectTrigger id="schedule-target-tier">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="free">校园免费版（停止自动续费）</SelectItem>
-                      {currentPlanCode === "campus_pro" ? (
-                        <SelectItem value="campus_standard">智慧校园标准版</SelectItem>
-                      ) : null}
-                    </SelectContent>
-                  </Select>
-                </div>
-                {scheduleTargetTier !== "free" ? (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="schedule-target-seats">周期末目标席位上限</Label>
-                    <Input
-                      id="schedule-target-seats"
-                      type="number"
-                      min={100}
-                      max={5000}
-                      value={scheduleTargetSeats}
-                      onChange={(e) => setScheduleTargetSeats(e.target.value)}
-                    />
-                  </div>
-                ) : null}
-              </div>
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setScheduleDialogOpen(false)}
-                >
-                  取消
-                </Button>
-                <Button
-                  type="button"
-                  disabled={submittingSchedule}
-                  data-testid="confirm-schedule-change-btn"
-                  onClick={() => void handleSchedulePlanChange()}
-                >
-                  {submittingSchedule ? "提交中..." : "确认预约变更"}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-
-          {/* 退款确认弹窗 */}
-          <Dialog
-            open={Boolean(refundOrder)}
-            onOpenChange={(open) => !open && setRefundOrder(null)}
-          >
-            <DialogContent className="max-w-md" data-testid="refund-order-dialog">
-              <DialogHeader>
-                <DialogTitle>申请学校账单原路退款</DialogTitle>
-                <DialogDescription>
-                  订单 {refundOrder?.orderNo} · 实付 {formatCnyFromCents(refundOrder?.totalCents)}
-                  。退款完成后关联电子凭证将自动作废，且本校套餐将回退为基础版（存量师生登录与教学数据不受影响）。
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-2">
-                <Label htmlFor="refund-order-reason">退款原因说明</Label>
-                <Input
-                  id="refund-order-reason"
-                  value={refundReason}
-                  onChange={(e) => setRefundReason(e.target.value)}
-                  placeholder="例如：采购计划调整，申请 7 天窗口内原路退款"
-                />
-              </div>
-              <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => setRefundOrder(null)}>
-                  取消
-                </Button>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  disabled={submittingRefund}
-                  data-testid="confirm-refund-order-btn"
-                  onClick={() => void handleConfirmRefund()}
-                >
-                  {submittingRefund ? "退款处理中..." : "确认发起原路退款"}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-
-          {/* 上传对公银行回单弹窗 */}
-          <Dialog open={Boolean(proofOrder)} onOpenChange={(open) => !open && setProofOrder(null)}>
-            <DialogContent className="max-w-md">
-              <DialogHeader>
-                <DialogTitle>上传对公付款回单凭证</DialogTitle>
-                <DialogDescription>
-                  采购单 {proofOrder?.orderNo} · 应付 {formatCnyFromCents(proofOrder?.totalCents)}
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="po-proof-ref">银行回单流水号 / 凭证编号</Label>
-                  <Input
-                    id="po-proof-ref"
-                    value={proofRef}
-                    onChange={(e) => setProofRef(e.target.value)}
-                    placeholder="例如：ICBC-20261228-998811"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="po-proof-note">备注说明（选填）</Label>
-                  <Input
-                    id="po-proof-note"
-                    value={proofNote}
-                    onChange={(e) => setProofNote(e.target.value)}
-                    placeholder="例如：学校财务处已完成公对公转账"
-                  />
-                </div>
-              </div>
-              <DialogFooter>
-                <Button type="button" variant="outline" onClick={() => setProofOrder(null)}>
-                  取消
-                </Button>
-                <Button
-                  type="button"
-                  disabled={submittingProof}
-                  onClick={() => void handleSubmitCorporateProof()}
-                >
-                  {submittingProof ? "提交中..." : "提交回单凭证"}
                 </Button>
               </DialogFooter>
             </DialogContent>

@@ -7,7 +7,6 @@ import {
   CheckCheck,
   ClipboardList,
   Clock,
-  Download,
   Mail,
   Megaphone,
   MessageSquare,
@@ -64,7 +63,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -73,13 +71,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -231,10 +222,10 @@ export function TeacherMessagesView({
   const [annAllowComments, setAnnAllowComments] = useState(true);
   const [savingAnn, setSavingAnn] = useState(false);
 
-  // Receipts Sheet
-  const [receiptsOpen, setReceiptsOpen] = useState(false);
+  // Unified Receipts & Form Progress View
+  const [summaryTargetAnn, setSummaryTargetAnn] = useState<AnnouncementItem | null>(null);
   const [receiptsData, setReceiptsData] = useState<AnnouncementReceiptsResponse | null>(null);
-  const [receiptsTitle, setReceiptsTitle] = useState("");
+  const [receiptsLoading, setReceiptsLoading] = useState(false);
   const [exportingReceipts, setExportingReceipts] = useState(false);
   const [shareTarget, setShareTarget] = useState<ShareLinkDialogTarget | null>(null);
 
@@ -263,10 +254,10 @@ export function TeacherMessagesView({
           }
         : null,
       activeReceipt:
-        receiptsOpen && receiptsData
+        summaryTargetAnn && receiptsData
           ? {
               announcementId: receiptsData.announcementId,
-              title: receiptsTitle || "班级公告",
+              title: summaryTargetAnn.titleZh || "班级公告",
               readCount: receiptsData.acknowledgedCount,
               unreadCount: receiptsData.unacknowledged?.length ?? 0,
             }
@@ -278,8 +269,7 @@ export function TeacherMessagesView({
     announcements.length,
     contacts,
     receiptsData,
-    receiptsOpen,
-    receiptsTitle,
+    summaryTargetAnn,
   ]);
   useTeacherViewAssistantContext(messagesAssistantInput);
 
@@ -652,7 +642,6 @@ export function TeacherMessagesView({
       optionsText: "参加\n不参加",
     },
   ]);
-  const [summaryTargetAnn, setSummaryTargetAnn] = useState<AnnouncementItem | null>(null);
 
   const handleSaveAnnouncement = async () => {
     if (!guardWrite(editingAnn ? "编辑班级公告" : "发布班级公告")) return;
@@ -770,15 +759,17 @@ export function TeacherMessagesView({
     }
   };
 
-  const openReceiptsSheet = async (ann: AnnouncementItem) => {
-    setReceiptsTitle(ann.titleZh);
-    setReceiptsOpen(true);
+  const openReceiptsProgressView = async (ann: AnnouncementItem) => {
+    setSummaryTargetAnn(ann);
     setReceiptsData(null);
+    setReceiptsLoading(true);
     try {
       const res = await fetchAnnouncementReceipts(ann.id);
       setReceiptsData(res);
     } catch {
       setReceiptsData(null);
+    } finally {
+      setReceiptsLoading(false);
     }
   };
 
@@ -1433,18 +1424,25 @@ export function TeacherMessagesView({
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {ann.form ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            data-testid={`announcement-form-summary-btn-${ann.id}`}
-                            onClick={() => setSummaryTargetAnn(ann)}
-                          >
-                            <BarChart3 className="size-3.5 text-ink-you" />
-                            <span>收集统计 ({ann.form.submissionCount ?? 0})</span>
-                          </Button>
-                        ) : null}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid={`announcement-form-summary-btn-${ann.id}`}
+                          onClick={() => void openReceiptsProgressView(ann)}
+                        >
+                          {ann.form ? (
+                            <>
+                              <BarChart3 className="size-3.5 text-ink-you" />
+                              <span>回执与填报 ({ann.form.submissionCount ?? 0})</span>
+                            </>
+                          ) : (
+                            <>
+                              <CheckCheck className="size-3.5" />
+                              <span>已读回执</span>
+                            </>
+                          )}
+                        </Button>
                         <Button
                           type="button"
                           size="sm"
@@ -1463,10 +1461,6 @@ export function TeacherMessagesView({
                         >
                           <Share2 className="size-3.5" />
                           <span>微信群分享</span>
-                        </Button>
-                        <Button type="button" size="sm" variant="outline" onClick={() => void openReceiptsSheet(ann)}>
-                          <CheckCheck className="size-3.5" />
-                          <span>已读回执</span>
                         </Button>
                         <Button type="button" size="sm" variant="ghost" onClick={() => void handleRemindUnread(ann.id)}>
                           <BellRing className="size-3.5" />
@@ -1565,110 +1559,6 @@ export function TeacherMessagesView({
         </TabsContent>
       </Tabs>
 
-      {/* 公告已读回执统计 Sheet */}
-      <Sheet open={receiptsOpen} onOpenChange={setReceiptsOpen}>
-        <SheetContent side="right" className="flex w-full flex-col sm:max-w-md">
-          <SheetHeader>
-            <SheetTitle>已读回执统计</SheetTitle>
-            <SheetDescription>{receiptsTitle}</SheetDescription>
-          </SheetHeader>
-          <ScrollCueContainer direction="vertical" className="mt-5 flex-1 min-h-0" viewportClassName="h-full space-y-4">
-            {!receiptsData ? (
-              <p className="text-sm text-ink-muted">正在加载已读回执明细...</p>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="secondary" className="tabular-nums">
-                      站内已读 {receiptsData.acknowledgedCount} / {receiptsData.targetParentCount}
-                    </Badge>
-                    {(receiptsData.publicReceiptCount ?? 0) > 0 ? (
-                      <Badge variant="outline" className="tabular-nums">
-                        微信链接回执 {receiptsData.publicReceiptCount}
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={exportingReceipts}
-                    data-testid="announcement-receipts-export-csv-btn"
-                    onClick={() => {
-                      setExportingReceipts(true);
-                      void exportAnnouncementReceiptsCsv(receiptsData.announcementId)
-                        .then(() => toast.success("已导出公告回执名单（Excel UTF-8 CSV）"))
-                        .catch((err) =>
-                          toast.error(err instanceof Error ? err.message : "导出回执失败"),
-                        )
-                        .finally(() => setExportingReceipts(false));
-                    }}
-                  >
-                    <Download className="size-3.5" />
-                    <span>{exportingReceipts ? "导出中..." : "导出 CSV"}</span>
-                  </Button>
-                </div>
-                <Separator />
-                {(receiptsData.publicReceipts ?? []).length > 0 ? (
-                  <>
-                    <div className="space-y-2">
-                      <p className="font-hand text-sm font-bold text-ink">
-                        微信链接免登录回执 ({receiptsData.publicReceipts?.length ?? 0})
-                      </p>
-                      {(receiptsData.publicReceipts ?? []).map((pr) => (
-                        <div key={pr.id} className="space-y-1 rounded-sm border border-line-soft px-3 py-2 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-medium text-ink">{pr.studentName}家长</span>
-                            <div className="flex items-center gap-1.5">
-                              <Badge variant="secondary">微信链接回执</Badge>
-                              <span className="text-ink-muted">{formatShortMonthDayTime(pr.confirmedAt)}</span>
-                            </div>
-                          </div>
-                          {pr.signerNote ? (
-                            <p className="text-ink-muted">备注：{pr.signerNote}</p>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
-                    <Separator />
-                  </>
-                ) : null}
-                <div className="space-y-2">
-                  <p className="font-hand text-sm font-bold text-ink">
-                    未读家长 ({receiptsData.unacknowledged?.length ?? 0})
-                  </p>
-                  {(receiptsData.unacknowledged ?? []).length === 0 ? (
-                    <p className="text-xs text-green">全班家长均已签收回执！</p>
-                  ) : (
-                    receiptsData.unacknowledged.map((u) => (
-                      <div key={u.parentId} className="flex items-center justify-between rounded-sm border border-line-soft px-3 py-2 text-xs">
-                        <span>{u.parentName}（{(u.studentNames ?? []).join("、")}家长）</span>
-                        <Badge variant="outline">未读</Badge>
-                      </div>
-                    ))
-                  )}
-                </div>
-                <Separator />
-                <div className="space-y-2">
-                  <p className="font-hand text-sm font-bold text-ink">
-                    站内已签收家长 ({receiptsData.acknowledged?.length ?? 0})
-                  </p>
-                  {(receiptsData.acknowledged ?? []).map((a) => (
-                    <div key={a.parentId} className="flex items-center justify-between gap-2 rounded-sm border border-line-soft px-3 py-2 text-xs">
-                      <span>{a.parentName}（{(a.studentNames ?? []).join("、")}家长）</span>
-                      <div className="flex items-center gap-1.5">
-                        <Badge variant="outline">站内已读</Badge>
-                        <span className="text-ink-muted">{formatShortMonthDayTime(a.acknowledgedAt)}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
-          </ScrollCueContainer>
-        </SheetContent>
-      </Sheet>
-
       {/* 公告模块内回收站抽屉 */}
       <TeacherRecycleBinSheet
         open={recycleBinOpen}
@@ -1690,15 +1580,34 @@ export function TeacherMessagesView({
         target={shareTarget}
       />
 
-      {/* 收集表统计 / CSV 导出 / 未填提醒抽屉 */}
+      {/* 统一公告回执与收集表填报进度视图 */}
       {summaryTargetAnn ? (
         <AnnouncementFormSummarySheet
           open={Boolean(summaryTargetAnn)}
           onOpenChange={(nextOpen) => {
-            if (!nextOpen) setSummaryTargetAnn(null);
+            if (!nextOpen) {
+              setSummaryTargetAnn(null);
+              setReceiptsData(null);
+            }
           }}
           announcementId={summaryTargetAnn.id}
           announcementTitle={summaryTargetAnn.titleZh}
+          hasForm={Boolean(summaryTargetAnn.form)}
+          defaultTab={summaryTargetAnn.form ? "form" : "receipts"}
+          receiptsData={receiptsData}
+          receiptsLoading={receiptsLoading}
+          exportingReceipts={exportingReceipts}
+          onExportReceiptsCsv={() => {
+            if (!summaryTargetAnn) return;
+            setExportingReceipts(true);
+            void exportAnnouncementReceiptsCsv(summaryTargetAnn.id)
+              .then(() => toast.success("已导出公告回执名单（Excel UTF-8 CSV）"))
+              .catch((err) =>
+                toast.error(err instanceof Error ? err.message : "导出回执失败"),
+              )
+              .finally(() => setExportingReceipts(false));
+          }}
+          onRemindUnread={() => void handleRemindUnread(summaryTargetAnn.id)}
         />
       ) : null}
     </div>

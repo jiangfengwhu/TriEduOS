@@ -74,10 +74,15 @@ describe("渐进式微信与 Excel 共存桥接（免登录分享、群文案与
       resolve(ROOT, "src/client/features/teacher/TeacherMessagesView.tsx"),
       "utf8",
     );
+    const formCardSrc = readFileSync(
+      resolve(ROOT, "src/client/features/shared/AnnouncementFormCard.tsx"),
+      "utf8",
+    );
     expect(msgSrc).toContain("ShareLinkDialog");
     expect(msgSrc).toContain("exportAnnouncementReceiptsCsv");
-    expect(msgSrc).toContain("微信链接回执");
-    expect(msgSrc).toContain("站内已读");
+    expect(msgSrc).toContain("AnnouncementFormSummarySheet");
+    expect(formCardSrc).toContain("微信链接回执");
+    expect(formCardSrc).toContain("站内已读");
 
     const attSrc = readFileSync(
       resolve(ROOT, "src/client/features/teacher/TeacherAttendanceTimetableView.tsx"),

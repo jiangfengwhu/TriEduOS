@@ -5,6 +5,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   BookOpen,
+  ChevronDown,
   Download,
   FileCheck2,
   FilePenLine,
@@ -60,6 +61,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BarChart, ChartContainer, type ChartConfig } from "@/components/ui/chart";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogContent,
@@ -95,14 +97,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
@@ -2374,7 +2368,26 @@ export function TeacherGradebookView({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2" data-testid="gradebook-top-toolbar">
+        <Button
+          type="button"
+          size="sm"
+          variant={weightsSheetOpen ? "default" : "outline"}
+          data-testid="gradebook-weights-trigger"
+          onClick={() => {
+            if (weightsSheetOpen) {
+              setWeightsSheetOpen(false);
+              return;
+            }
+            void openWeightsDrawer();
+          }}
+        >
+          <SlidersHorizontal className="size-4" />
+          <span>权重配置{isWeightedConfigured ? "（已启用）" : ""}</span>
+          <ChevronDown
+            className={`size-3.5 transition-transform ${weightsSheetOpen ? "rotate-180" : ""}`}
+          />
+        </Button>
         <Button
           type="button"
           size="sm"
@@ -2385,47 +2398,197 @@ export function TeacherGradebookView({
           <Flame className="size-4" />
           <span>{heatmapMode ? "关闭热力图" : "热力图视图"}</span>
         </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="gradebook-weights-trigger"
-          onClick={() => void openWeightsDrawer()}
-        >
-          <SlidersHorizontal className="size-4" />
-          <span>权重配置{isWeightedConfigured ? "（已启用）" : ""}</span>
-        </Button>
-        <Button type="button" size="sm" variant="outline" onClick={() => setCsvOpen(true)}>
-          <Upload className="size-4" />
-          <span>CSV 导入</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="gradebook-term-report-cards-trigger"
-          disabled={!activeClass?.id}
-          onClick={() => setReportCardDrawerOpen(true)}
-        >
-          <FileCheck2 className="size-4" />
-          <span>学期报告单</span>
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="gradebook-export-csv-btn"
-          disabled={!activeClass?.id || exportingCsv}
-          onClick={() => void handleExportCsv()}
-        >
-          <Download className="size-4" />
-          <span>{exportingCsv ? "导出中..." : "导出成绩册"}</span>
-        </Button>
         <Button type="button" size="sm" onClick={() => setReleaseDialogOpen(true)}>
           <Send className="size-4" />
           <span>一键发布草稿成绩</span>
         </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="gradebook-more-actions-btn"
+            >
+              <MoreVertical className="size-4" />
+              <span>更多操作</span>
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={() => setCsvOpen(true)}>
+              <Upload className="size-4" />
+              <span>CSV 导入</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              data-testid="gradebook-export-csv-btn"
+              disabled={!activeClass?.id || exportingCsv}
+              onClick={() => void handleExportCsv()}
+            >
+              <Download className="size-4" />
+              <span>{exportingCsv ? "导出中..." : "导出成绩册"}</span>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              data-testid="gradebook-term-report-cards-trigger"
+              disabled={!activeClass?.id}
+              onClick={() => setReportCardDrawerOpen(true)}
+            >
+              <FileCheck2 className="size-4" />
+              <span>学期报告单</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
+
+      {/* 成绩矩阵上方：宽幅可折叠加权总评内联配置条 */}
+      <Collapsible open={weightsSheetOpen} onOpenChange={setWeightsSheetOpen}>
+        <CollapsibleContent>
+          <Paper
+            stock="paper"
+            edge="cut"
+            tilt={false}
+            seed="gradebook-weights-inline"
+            data-testid="gradebook-weights-sheet"
+            className="space-y-4 p-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 font-hand text-lg font-bold text-ink">
+                  <SlidersHorizontal className="size-4 text-ink-you" />
+                  <span>成绩册加权总评配置</span>
+                </h3>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  按作业、测验、期中、期末与课堂参与设置权重（总和须为 100%），保存后立即重新计算下方成绩矩阵的加权总评。
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-ink">权重总和</span>
+                <Badge
+                  variant={Math.abs(totalWeightPercent - 100) <= 0.01 ? "secondary" : "destructive"}
+                  className="tabular-nums"
+                  data-testid="gradebook-weights-total-badge"
+                >
+                  {totalWeightPercent.toFixed(1)}%
+                </Badge>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-label="收起权重配置"
+                  onClick={() => setWeightsSheetOpen(false)}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </div>
+            </div>
+
+            {loadingWeights ? (
+              <div className="flex items-center justify-center gap-2 py-6 text-sm text-ink-muted">
+                <Loader2 className="size-4 animate-spin" />
+                <span>正在读取班级权重配置...</span>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+                  {GRADEBOOK_CATEGORY_META.map((cat) => (
+                    <div
+                      key={cat.key}
+                      className="space-y-2 rounded-sm border border-line-soft bg-paper-soft/60 p-2.5"
+                    >
+                      <Label
+                        htmlFor={`weight-${cat.key}`}
+                        className="block text-xs font-bold text-ink"
+                      >
+                        {cat.label}
+                      </Label>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs text-ink-muted">权重</span>
+                        <Input
+                          id={`weight-${cat.key}`}
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={5}
+                          data-testid={`gradebook-weight-input-${cat.key}`}
+                          value={weightInputs[cat.key]}
+                          onChange={(e) =>
+                            setWeightInputs((prev) => ({
+                              ...prev,
+                              [cat.key]: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="h-8 flex-1 text-right font-mono text-xs tabular-nums"
+                        />
+                        <span className="text-xs text-ink-muted">%</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-xs text-ink-muted">去最低分</span>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={5}
+                          aria-label={`${cat.label}去最低分数量`}
+                          value={dropLowestRules[cat.key] ?? 0}
+                          onChange={(e) =>
+                            setDropLowestRules((prev) => ({
+                              ...prev,
+                              [cat.key]: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="h-8 w-16 text-right font-mono text-xs tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-end justify-between gap-3 border-t border-line-soft pt-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Label className="text-xs font-bold text-ink">缺失分类成绩策略</Label>
+                    <Select
+                      value={missingCategoryPolicy}
+                      onValueChange={(v) =>
+                        setMissingCategoryPolicy(v as GradebookWeightMissingPolicy)
+                      }
+                    >
+                      <SelectTrigger
+                        className="h-8 w-64 text-xs"
+                        data-testid="gradebook-weight-policy-select"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="normalize">按已有分类等比例归一化（推荐）</SelectItem>
+                        <SelectItem value="zero">缺失分类按 0 分计入总评</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setWeightsSheetOpen(false)}
+                    >
+                      收起
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={savingWeights || loadingWeights}
+                      data-testid="gradebook-weights-save-btn"
+                      onClick={() => void handleSaveWeights()}
+                    >
+                      {savingWeights ? "保存中..." : "保存权重并刷新总评"}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </Paper>
+        </CollapsibleContent>
+      </Collapsible>
 
       {/* 教务账本主纸页 + 粘性首列成绩矩阵 */}
       <Paper stock="ledger" rules="ledger" seed="gradebook-ledger" className="p-5">
@@ -3024,126 +3187,6 @@ export function TeacherGradebookView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {/* 加权总评权重配置抽屉 */}
-      <Sheet open={weightsSheetOpen} onOpenChange={setWeightsSheetOpen}>
-        <SheetContent
-          side="right"
-          className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-md"
-          data-testid="gradebook-weights-sheet"
-        >
-          <SheetHeader>
-            <SheetTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
-              <SlidersHorizontal className="size-5 text-ink-you" />
-              <span>成绩册加权总评配置</span>
-            </SheetTitle>
-            <SheetDescription>
-              按作业、测验、期中、期末与课堂参与设置权重（总和须为 100%），保存后立即重新计算学生加权总评。
-            </SheetDescription>
-          </SheetHeader>
-
-          {loadingWeights ? (
-            <div className="flex items-center justify-center gap-2 py-8 text-sm text-ink-muted">
-              <Loader2 className="size-4 animate-spin" />
-              <span>正在读取班级权重配置...</span>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="space-y-3">
-                {GRADEBOOK_CATEGORY_META.map((cat) => (
-                  <div
-                    key={cat.key}
-                    className="grid grid-cols-12 items-center gap-2 rounded-sm border border-line-soft bg-paper-soft/60 p-2.5"
-                  >
-                    <Label htmlFor={`weight-${cat.key}`} className="col-span-4 text-xs font-bold text-ink">
-                      {cat.label}
-                    </Label>
-                    <div className="col-span-4 flex items-center gap-1">
-                      <Input
-                        id={`weight-${cat.key}`}
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={5}
-                        data-testid={`gradebook-weight-input-${cat.key}`}
-                        value={weightInputs[cat.key]}
-                        onChange={(e) =>
-                          setWeightInputs((prev) => ({
-                            ...prev,
-                            [cat.key]: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
-                          }))
-                        }
-                        className="h-8 text-right font-mono text-xs tabular-nums"
-                      />
-                      <span className="text-xs text-ink-muted">%</span>
-                    </div>
-                    <div className="col-span-4 flex items-center justify-end gap-1">
-                      <span className="text-xs text-ink-muted">去最低</span>
-                      <Input
-                        type="number"
-                        min={0}
-                        max={5}
-                        value={dropLowestRules[cat.key] ?? 0}
-                        onChange={(e) =>
-                          setDropLowestRules((prev) => ({
-                            ...prev,
-                            [cat.key]: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
-                          }))
-                        }
-                        className="h-8 w-14 text-right font-mono text-xs tabular-nums"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex items-center justify-between rounded-sm border border-line-soft px-3 py-2 text-xs">
-                <span className="font-bold text-ink">当前权重总和</span>
-                <Badge
-                  variant={Math.abs(totalWeightPercent - 100) <= 0.01 ? "secondary" : "destructive"}
-                  className="tabular-nums"
-                >
-                  {totalWeightPercent.toFixed(1)}%
-                </Badge>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-bold text-ink">缺失分类成绩策略</Label>
-                <Select
-                  value={missingCategoryPolicy}
-                  onValueChange={(v) => setMissingCategoryPolicy(v as GradebookWeightMissingPolicy)}
-                >
-                  <SelectTrigger data-testid="gradebook-weight-policy-select">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="normalize">按已有分类等比例归一化（推荐）</SelectItem>
-                    <SelectItem value="zero">缺失分类按 0 分计入总评</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-          )}
-
-          <SheetFooter className="mt-auto pt-4">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setWeightsSheetOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              disabled={savingWeights || loadingWeights}
-              data-testid="gradebook-weights-save-btn"
-              onClick={() => void handleSaveWeights()}
-            >
-              {savingWeights ? "保存中..." : "保存权重并刷新总评"}
-            </Button>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
 
       {activeClass?.id ? (
         <TermReportCardDrawer
