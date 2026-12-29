@@ -2,11 +2,11 @@ package service
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
+	"log/slog"
+	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
@@ -200,64 +200,73 @@ func findFamilyPackOffer(packCode string) (FamilyAIPackOffer, bool) {
 	return FamilyAIPackOffer{}, false
 }
 
-// ==================== 可插拔支付适配器接口与 HMAC 签名网关 ====================
-
-type PaymentCheckoutSession struct {
-	Provider        string `json:"provider"`
-	ProviderTradeNo string `json:"providerTradeNo"`
-	CheckoutURL     string `json:"checkoutUrl,omitempty"`
-	Signature       string `json:"signature,omitempty"`
-}
-
-// PaymentGateway 抽象可插拔支付通道（默认内置 HMAC 签名适配器，可替换为微信/支付宝/Stripe）。
-type PaymentGateway interface {
-	ProviderName() string
-	CreateCheckout(ctx context.Context, orderNo string, amountCents int, currency, subject string) (*PaymentCheckoutSession, error)
-	VerifyWebhookSignature(orderNo, tradeNo string, amountCents int, signature string) bool
-	SignWebhook(orderNo, tradeNo string, amountCents int) string
-}
-
-type MockSignedPaymentGateway struct {
-	provider string
-	secret   string
-}
-
-func NewMockSignedPaymentGateway(secret string) *MockSignedPaymentGateway {
-	sec := strings.TrimSpace(secret)
-	if sec == "" {
-		sec = "trieduos-billing-webhook-dev-secret"
-	}
-	return &MockSignedPaymentGateway{
-		provider: "mock_gateway",
-		secret:   sec,
-	}
-}
-
-func (g *MockSignedPaymentGateway) ProviderName() string {
-	return g.provider
-}
-
-func (g *MockSignedPaymentGateway) SignWebhook(orderNo, tradeNo string, amountCents int) string {
-	mac := hmac.New(sha256.New, []byte(g.secret))
-	_, _ = fmt.Fprintf(mac, "%s|%s|%d", strings.TrimSpace(orderNo), strings.TrimSpace(tradeNo), amountCents)
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-func (g *MockSignedPaymentGateway) VerifyWebhookSignature(orderNo, tradeNo string, amountCents int, signature string) bool {
-	expected := g.SignWebhook(orderNo, tradeNo, amountCents)
-	return hmac.Equal([]byte(expected), []byte(strings.TrimSpace(signature)))
-}
-
-func (g *MockSignedPaymentGateway) CreateCheckout(_ context.Context, orderNo string, amountCents int, _, _ string) (*PaymentCheckoutSession, error) {
-	tradeNo := "trd_" + ai.RandomHex(6)
-	return &PaymentCheckoutSession{
-		Provider:        g.provider,
-		ProviderTradeNo: tradeNo,
-		Signature:       g.SignWebhook(orderNo, tradeNo, amountCents),
-	}, nil
-}
-
 // ==================== BillingService 业务请求/响应模型 ====================
+
+type SchoolOrderPreviewInput struct {
+	SchoolID     string `json:"schoolId,omitempty"`
+	PlanCode     string `json:"planCode"`
+	BillingCycle string `json:"billingCycle"` // "monthly" | "annual"
+	SeatCount    int    `json:"seatCount"`
+}
+
+type SchoolOrderPreview struct {
+	PlanCode               string  `json:"planCode"`
+	PlanName               string  `json:"planName"`
+	BillingCycle           string  `json:"billingCycle"`
+	SeatCount              int     `json:"seatCount"`
+	DailyTokenLimit        int64   `json:"dailyTokenLimit"`
+	UnitPriceCents         int     `json:"unitPriceCents"`
+	SubtotalCents          int     `json:"subtotalCents"`
+	DiscountCents          int     `json:"discountCents"`
+	ProrationApplied       bool    `json:"prorationApplied"`
+	ProrationMode          string  `json:"prorationMode"` // "none" | "same_cycle_prorate" | "cycle_switch_credit"
+	ProrationCreditCents   int     `json:"prorationCreditCents"`
+	ProrationRemainingDays int     `json:"prorationRemainingDays"`
+	ProrationTotalDays     int     `json:"prorationTotalDays"`
+	CurrentPlanCode        string  `json:"currentPlanCode,omitempty"`
+	CurrentSeatCount       int     `json:"currentSeatCount,omitempty"`
+	CurrentPeriodEnd       *string `json:"currentPeriodEnd,omitempty"`
+	KeepPeriodEnd          bool    `json:"keepPeriodEnd"`
+	EstimatedPeriodStart   string  `json:"estimatedPeriodStart"`
+	EstimatedPeriodEnd     string  `json:"estimatedPeriodEnd"`
+	TotalCents             int     `json:"totalCents"`
+	Currency               string  `json:"currency"`
+	IsDowngradeHint        bool    `json:"isDowngradeHint,omitempty"`
+}
+
+type SchedulePlanChangeRequest struct {
+	SchoolID           string  `json:"schoolId,omitempty"`
+	CancelAtPeriodEnd  bool    `json:"cancelAtPeriodEnd"`
+	TargetPlanCode     *string `json:"targetPlanCode,omitempty"`
+	TargetSeatLimit    *int    `json:"targetSeatLimit,omitempty"`
+	TargetBillingCycle *string `json:"targetBillingCycle,omitempty"`
+}
+
+type CancelBillingOrderInput struct {
+	SchoolID string `json:"schoolId,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+type RefundBillingOrderRequest struct {
+	SchoolID string `json:"schoolId,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+type RefundFamilyPackRequest struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+type FamilyAIPackCheckoutResponse struct {
+	Pack    *repository.FamilyAIPack `json:"pack"`
+	Session *PaymentCheckoutSession  `json:"session,omitempty"`
+}
+
+type WebhookProcessResult struct {
+	Order      *repository.SchoolBillingOrder   `json:"order,omitempty"`
+	Plan       *repository.SchoolPlan           `json:"plan,omitempty"`
+	Voucher    *repository.SchoolBillingVoucher `json:"voucher,omitempty"`
+	FamilyPack *repository.FamilyAIPack         `json:"familyPack,omitempty"`
+}
 
 type CreateSchoolCheckoutInput struct {
 	SchoolID      string `json:"schoolId,omitempty"`
@@ -324,13 +333,19 @@ type NotifyParentFamilyPackResponse struct {
 	Message       string `json:"message"`
 }
 
-// BillingService 负责校园双轨结账、发票凭证中心、安全审计及家庭 AI 加量包闭环。
+// BillingService 负责校园双轨结账、按日折算、订阅周期变更、退款闭环及家庭 AI 加量包。
 type BillingService struct {
-	store           repository.BillingStore
-	gateway         PaymentGateway
-	auditSvc        *AuditService
-	onQuotaChanged  func(schoolID string)
-	now             func() time.Time
+	store                      repository.BillingStore
+	gateway                    PaymentGateway
+	auditSvc                   *AuditService
+	onQuotaChanged             func(schoolID string)
+	now                        func() time.Time
+	schoolRefundWindowDays     int
+	familyPackRefundWindowDays int
+
+	loopMu     sync.Mutex
+	loopCancel context.CancelFunc
+	loopDone   chan struct{}
 }
 
 func NewBillingService(store repository.BillingStore, gateway PaymentGateway) *BillingService {
@@ -338,9 +353,99 @@ func NewBillingService(store repository.BillingStore, gateway PaymentGateway) *B
 		gateway = NewMockSignedPaymentGateway("")
 	}
 	return &BillingService{
-		store:   store,
-		gateway: gateway,
-		now:     func() time.Time { return time.Now().UTC() },
+		store:                      store,
+		gateway:                    gateway,
+		now:                        func() time.Time { return time.Now().UTC() },
+		schoolRefundWindowDays:     7,
+		familyPackRefundWindowDays: 7,
+	}
+}
+
+func (s *BillingService) SetRefundWindowDays(schoolDays, familyPackDays int) {
+	if s == nil {
+		return
+	}
+	if schoolDays > 0 {
+		s.schoolRefundWindowDays = schoolDays
+	}
+	if familyPackDays > 0 {
+		s.familyPackRefundWindowDays = familyPackDays
+	}
+}
+
+func (s *BillingService) GatewayMeta() PaymentGatewayMeta {
+	if s == nil || s.gateway == nil {
+		return PaymentGatewayMeta{
+			Provider:              "unconfigured",
+			IsSandbox:             false,
+			OnlineCheckoutEnabled: false,
+		}
+	}
+	return PaymentGatewayMeta{
+		Provider:              s.gateway.ProviderName(),
+		IsSandbox:             s.gateway.IsSandbox(),
+		OnlineCheckoutEnabled: s.gateway.IsConfigured(),
+	}
+}
+
+// StartScheduledPlanSettlementLoop 启动周期到期预约变更结算定时任务。
+func (s *BillingService) StartScheduledPlanSettlementLoop(ctx context.Context, interval time.Duration) {
+	if s == nil || s.store == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = 5 * time.Minute
+	}
+	s.loopMu.Lock()
+	if s.loopCancel != nil {
+		s.loopMu.Unlock()
+		return
+	}
+	loopCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	s.loopCancel = cancel
+	s.loopDone = done
+	s.loopMu.Unlock()
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-ticker.C:
+				if _, err := s.ProcessDueScheduledPlanChanges(loopCtx); err != nil {
+					slog.Warn("billing_scheduled_plan_settlement_failed", slog.String("error", err.Error()))
+				}
+			}
+		}
+	}()
+}
+
+// Shutdown 优雅停止周期到期结算任务。
+func (s *BillingService) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.loopMu.Lock()
+	cancel := s.loopCancel
+	done := s.loopDone
+	s.loopCancel = nil
+	s.loopDone = nil
+	s.loopMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -398,6 +503,198 @@ func calculateSchoolOrderPricing(tier SchoolPlanPricingTier, billingCycle string
 	return cycle, unitPrice, subtotal, discount, total, dailyLimit, nil
 }
 
+type calculatedSchoolOrder struct {
+	preview     SchoolOrderPreview
+	periodStart time.Time
+	periodEnd   time.Time
+	detail      map[string]any
+}
+
+func (s *BillingService) computeSchoolOrderWithProration(
+	ctx context.Context,
+	schoolID string,
+	tier SchoolPlanPricingTier,
+	billingCycle string,
+	seatCount int,
+	now time.Time,
+) (*calculatedSchoolOrder, error) {
+	cycle, unitPrice, subtotal, discount, fullPeriodTotal, dailyLimit, err := calculateSchoolOrderPricing(tier, billingCycle, seatCount)
+	if err != nil {
+		return nil, err
+	}
+
+	now = now.UTC()
+	estStart := now
+	estEnd := now.AddDate(0, 1, 0)
+	if cycle == "annual" {
+		estEnd = now.AddDate(1, 0, 0)
+	}
+
+	preview := SchoolOrderPreview{
+		PlanCode:             tier.PlanCode,
+		PlanName:             tier.PlanName,
+		BillingCycle:         cycle,
+		SeatCount:            seatCount,
+		DailyTokenLimit:      dailyLimit,
+		UnitPriceCents:       unitPrice,
+		SubtotalCents:        subtotal,
+		DiscountCents:        discount,
+		ProrationApplied:     false,
+		ProrationMode:        "none",
+		KeepPeriodEnd:        false,
+		EstimatedPeriodStart: estStart.Format(time.RFC3339),
+		EstimatedPeriodEnd:   estEnd.Format(time.RFC3339),
+		TotalCents:           fullPeriodTotal,
+		Currency:             tier.Currency,
+	}
+
+	var currentPlan *repository.SchoolPlan
+	if s != nil && s.store != nil {
+		if cp, err := s.store.GetSchoolPlanForBilling(ctx, schoolID); err == nil && cp != nil {
+			currentPlan = cp
+		}
+	}
+
+	detail := map[string]any{
+		"prorationApplied": false,
+		"prorationMode":    "none",
+		"keepPeriodEnd":    false,
+	}
+
+	if currentPlan != nil &&
+		currentPlan.Status == "active" &&
+		(currentPlan.PlanCode == "campus_standard" || currentPlan.PlanCode == "campus_pro") &&
+		currentPlan.CurrentPeriodStart != nil &&
+		currentPlan.CurrentPeriodEnd != nil {
+		pStart, errS := time.Parse(time.RFC3339, *currentPlan.CurrentPeriodStart)
+		pEnd, errE := time.Parse(time.RFC3339, *currentPlan.CurrentPeriodEnd)
+		if errS == nil && errE == nil && pEnd.After(now) && pEnd.After(pStart) {
+			totalDays := max(1, int(math.Ceil(pEnd.Sub(pStart).Hours()/24.0)))
+			remDays := int(math.Ceil(pEnd.Sub(now).Hours() / 24.0))
+			if remDays < 0 {
+				remDays = 0
+			}
+			if remDays > totalDays {
+				remDays = totalDays
+			}
+
+			curCycle := strings.TrimSpace(currentPlan.BillingCycle)
+			if curCycle != "annual" {
+				curCycle = "monthly"
+			}
+			curMonths := 1
+			if curCycle == "annual" {
+				curMonths = 12
+			}
+			curUnit := currentPlan.UnitPriceCents
+			if curUnit <= 0 {
+				if curTier, ok := findPricingTier(currentPlan.PlanCode); ok {
+					if curCycle == "annual" {
+						curUnit = curTier.AnnualPricePerSeatCents
+					} else {
+						curUnit = curTier.MonthlyPricePerSeatCents
+					}
+				}
+			}
+			curPeriodTotal := curUnit * currentPlan.MaxSeats * curMonths
+			creditCents := int(math.Round(float64(curPeriodTotal) * float64(remDays) / float64(totalDays)))
+			if creditCents < 0 {
+				creditCents = 0
+			}
+
+			pEndStr := pEnd.UTC().Format(time.RFC3339)
+			preview.CurrentPlanCode = currentPlan.PlanCode
+			preview.CurrentSeatCount = currentPlan.MaxSeats
+			preview.CurrentPeriodEnd = &pEndStr
+			preview.ProrationRemainingDays = remDays
+			preview.ProrationTotalDays = totalDays
+
+			targetRank := planTierRank(tier.PlanCode)
+			currentRank := planTierRank(currentPlan.PlanCode)
+
+			if remDays > 0 && creditCents > 0 {
+				if curCycle == cycle {
+					// 同周期升档或增购席位：保持原到期日，按剩余天数比例计算新旧差价
+					if targetRank < currentRank || (targetRank == currentRank && seatCount <= currentPlan.MaxSeats) {
+						preview.IsDowngradeHint = true
+					}
+					proratedNewGross := int(math.Round(float64(fullPeriodTotal) * float64(remDays) / float64(totalDays)))
+					netPayable := max(0, proratedNewGross-creditCents)
+
+					preview.ProrationApplied = true
+					preview.ProrationMode = "same_cycle_prorate"
+					preview.ProrationCreditCents = creditCents
+					preview.KeepPeriodEnd = true
+					estEnd = pEnd.UTC()
+					preview.EstimatedPeriodEnd = estEnd.Format(time.RFC3339)
+					preview.SubtotalCents = proratedNewGross
+					preview.DiscountCents = 0
+					preview.TotalCents = netPayable
+				} else if curCycle == "monthly" && cycle == "annual" {
+					// 月付转年付：开启新 12 个月年付周期，原月付剩余残值全额抵扣新周期费用
+					appliedCredit := min(creditCents, fullPeriodTotal)
+					netPayable := max(0, fullPeriodTotal-appliedCredit)
+
+					preview.ProrationApplied = true
+					preview.ProrationMode = "cycle_switch_credit"
+					preview.ProrationCreditCents = appliedCredit
+					preview.KeepPeriodEnd = false
+					preview.TotalCents = netPayable
+				} else {
+					// 年付转月付：建议预约期末切换，但若立即下单则抵扣残值
+					preview.IsDowngradeHint = true
+					appliedCredit := min(creditCents, fullPeriodTotal)
+					preview.ProrationApplied = true
+					preview.ProrationMode = "cycle_switch_credit"
+					preview.ProrationCreditCents = appliedCredit
+					preview.KeepPeriodEnd = false
+					preview.TotalCents = max(0, fullPeriodTotal-appliedCredit)
+				}
+
+				detail = map[string]any{
+					"prorationApplied":       preview.ProrationApplied,
+					"prorationMode":          preview.ProrationMode,
+					"keepPeriodEnd":          preview.KeepPeriodEnd,
+					"prorationCreditCents":   preview.ProrationCreditCents,
+					"prorationRemainingDays": preview.ProrationRemainingDays,
+					"prorationTotalDays":     preview.ProrationTotalDays,
+					"currentPlanCode":        currentPlan.PlanCode,
+					"currentSeatCount":       currentPlan.MaxSeats,
+					"currentPeriodEnd":       pEndStr,
+				}
+			}
+		}
+	}
+
+	return &calculatedSchoolOrder{
+		preview:     preview,
+		periodStart: estStart,
+		periodEnd:   estEnd,
+		detail:      detail,
+	}, nil
+}
+
+// PreviewSchoolOrder 供管理员实时预览按日折算残值抵扣、剩余天数与应付实付金额（权威服务端计算）。
+func (s *BillingService) PreviewSchoolOrder(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	req SchoolOrderPreviewInput,
+) (*SchoolOrderPreview, error) {
+	schoolID, err := validateAdminSchoolScope(admin, req.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	tier, ok := findPricingTier(req.PlanCode)
+	if !ok {
+		return nil, apierror.BadRequest("INVALID_PLAN_CODE", "不支持的学校套餐档位")
+	}
+	calc, err := s.computeSchoolOrderWithProration(ctx, schoolID, tier, req.BillingCycle, req.SeatCount, s.now())
+	if err != nil {
+		return nil, err
+	}
+	return &calc.preview, nil
+}
+
 func (s *BillingService) CreateOnlineCheckoutOrder(
 	ctx context.Context,
 	admin *auth.AuthUser,
@@ -407,49 +704,65 @@ func (s *BillingService) CreateOnlineCheckoutOrder(
 	if err != nil {
 		return nil, err
 	}
-	if s == nil || s.store == nil {
+	if s == nil || s.store == nil || s.gateway == nil {
 		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	if !s.gateway.IsConfigured() {
+		return nil, apierror.ServiceUnavailable(
+			"ONLINE_PAYMENT_UNAVAILABLE",
+			"生产环境尚未配置在线支付通道密钥，已拒绝自动成单；请使用「对公采购报价单」流程完成采购。",
+		)
 	}
 	tier, ok := findPricingTier(req.PlanCode)
 	if !ok {
 		return nil, apierror.BadRequest("INVALID_PLAN_CODE", "不支持的学校套餐档位")
 	}
-	cycle, unitPrice, subtotal, discount, total, dailyLimit, err := calculateSchoolOrderPricing(tier, req.BillingCycle, req.SeatCount)
+	calc, err := s.computeSchoolOrderWithProration(ctx, schoolID, tier, req.BillingCycle, req.SeatCount, s.now())
 	if err != nil {
 		return nil, err
 	}
 
 	orderNo := fmt.Sprintf("ORD-%s-%s", s.now().UTC().Format("20060102"), strings.ToUpper(ai.RandomHex(4)))
+	session, err := s.gateway.CreateCheckout(ctx, orderNo, calc.preview.TotalCents, tier.Currency, tier.PlanName)
+	if err != nil {
+		if apiErr, ok := err.(*apierror.AppError); ok {
+			return nil, apiErr
+		}
+		return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付通道初始化失败，请稍后重试或改用对公采购单")
+	}
+
 	order, err := s.store.CreateBillingOrder(ctx, repository.CreateBillingOrderInput{
-		SchoolID:        schoolID,
-		OrderNo:         orderNo,
-		PlanCode:        tier.PlanCode,
-		PlanName:        tier.PlanName,
-		BillingCycle:    cycle,
-		SeatCount:       req.SeatCount,
-		DailyTokenLimit: dailyLimit,
-		UnitPriceCents:  unitPrice,
-		SubtotalCents:   subtotal,
-		DiscountCents:   discount,
-		TotalCents:      total,
-		Currency:        tier.Currency,
-		PaymentMethod:   "online",
-		PaymentProvider: s.gateway.ProviderName(),
-		Status:          "pending_payment",
-		BuyerUserID:     admin.ID,
-		BuyerName:       admin.DisplayName,
+		SchoolID:               schoolID,
+		OrderNo:                orderNo,
+		PlanCode:               tier.PlanCode,
+		PlanName:               tier.PlanName,
+		BillingCycle:           calc.preview.BillingCycle,
+		SeatCount:              req.SeatCount,
+		DailyTokenLimit:        calc.preview.DailyTokenLimit,
+		UnitPriceCents:         calc.preview.UnitPriceCents,
+		SubtotalCents:          calc.preview.SubtotalCents,
+		DiscountCents:          calc.preview.DiscountCents,
+		ProrationCreditCents:   calc.preview.ProrationCreditCents,
+		ProrationRemainingDays: calc.preview.ProrationRemainingDays,
+		ProrationDetail:        calc.detail,
+		TotalCents:             calc.preview.TotalCents,
+		Currency:               tier.Currency,
+		PaymentMethod:          "online",
+		PaymentProvider:        session.Provider,
+		ProviderTradeNo:        session.ProviderTradeNo,
+		CheckoutURL:            session.CheckoutURL,
+		Status:                 "pending_payment",
+		PeriodStart:            &calc.periodStart,
+		PeriodEnd:              &calc.periodEnd,
+		BuyerUserID:            admin.ID,
+		BuyerName:              admin.DisplayName,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	session, err := s.gateway.CreateCheckout(ctx, order.OrderNo, order.TotalCents, order.Currency, tier.PlanName)
-	if err != nil {
-		return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付通道初始化失败，请稍后重试")
-	}
-
-	// 支持自助结账一键完成（默认不自动完成，除非前端明确在测试/沙盒支付弹窗点击立即支付确认）
-	if req.AutoComplete != nil && *req.AutoComplete {
+	// 仅在开发/测试沙盒网关下才允许显式 autoComplete；生产/真实支付网关严禁绕过托管收银台与 Webhook 验签
+	if req.AutoComplete != nil && *req.AutoComplete && s.gateway.IsSandbox() {
 		completed, err := s.completeOrder(ctx, schoolID, order.ID, session.ProviderTradeNo, admin.ID, admin.Role, "billing.online_checkout_paid")
 		if err != nil {
 			return nil, err
@@ -478,7 +791,7 @@ func (s *BillingService) CompleteOnlineOrder(
 	if err != nil {
 		return nil, err
 	}
-	if s == nil || s.store == nil {
+	if s == nil || s.store == nil || s.gateway == nil {
 		return nil, apierror.Internal("账单服务存储未就绪")
 	}
 	order, err := s.store.GetBillingOrder(ctx, schoolID, orderID)
@@ -491,19 +804,33 @@ func (s *BillingService) CompleteOnlineOrder(
 	if order.PaymentMethod != "online" {
 		return nil, apierror.Conflict("INVALID_PAYMENT_METHOD", "对公采购单请通过凭证审核确认流程完成")
 	}
+
 	tradeNo := strings.TrimSpace(req.ProviderTradeNo)
+	if !s.gateway.IsSandbox() {
+		// 真实支付网关必须向支付商核验已支付状态，严禁直接人工置为 paid
+		gwStatus, qErr := s.gateway.QueryOrderStatus(ctx, order.OrderNo, order.ProviderTradeNo)
+		if qErr != nil || gwStatus == nil || gwStatus.Status != "paid" {
+			return nil, apierror.Conflict("PAYMENT_NOT_CONFIRMED", "支付网关尚未确认该订单已支付，请完成托管收银台付款并等待异步回调")
+		}
+		if gwStatus.ProviderTradeNo != "" {
+			tradeNo = gwStatus.ProviderTradeNo
+		}
+	}
+	if tradeNo == "" {
+		tradeNo = order.ProviderTradeNo
+	}
 	if tradeNo == "" {
 		tradeNo = "trd_" + ai.RandomHex(6)
 	}
 	return s.completeOrder(ctx, schoolID, order.ID, tradeNo, admin.ID, admin.Role, "billing.online_order_paid")
 }
 
-// HandlePaymentWebhook 校验支付通道 HMAC 签名与金额一致性后原子激活学校套餐。
+// HandlePaymentWebhook 校验支付通道签名与金额一致性后幂等激活学校套餐或家庭 AI 加量包。
 func (s *BillingService) HandlePaymentWebhook(
 	ctx context.Context,
 	provider string,
 	in PaymentWebhookInput,
-) (*repository.CompleteBillingOrderResult, error) {
+) (*WebhookProcessResult, error) {
 	if s == nil || s.store == nil || s.gateway == nil {
 		return nil, apierror.Internal("支付回调服务未就绪")
 	}
@@ -513,6 +840,56 @@ func (s *BillingService) HandlePaymentWebhook(
 	if !s.gateway.VerifyWebhookSignature(in.OrderNo, in.ProviderTradeNo, in.AmountCents, in.Signature) {
 		return nil, apierror.Forbidden("INVALID_WEBHOOK_SIGNATURE", "支付回调签名验证失败")
 	}
+
+	// 1. 家庭 AI 加量包订单（FAM- 前缀）
+	if strings.HasPrefix(strings.TrimSpace(in.OrderNo), "FAM-") {
+		pack, err := s.store.GetFamilyAIPackByNo(ctx, in.OrderNo)
+		if err != nil {
+			return nil, err
+		}
+		if pack == nil {
+			return nil, apierror.NotFound("ORDER_NOT_FOUND", "回调对应的家庭 AI 加量包订单不存在")
+		}
+		if pack.PriceCents != in.AmountCents {
+			return nil, apierror.Conflict("AMOUNT_MISMATCH", "支付金额与家庭加量包金额不一致")
+		}
+		validDays := 30
+		if offer, ok := findFamilyPackOffer(pack.PackCode); ok && offer.ValidDays > 0 {
+			validDays = offer.ValidDays
+		}
+		now := s.now().UTC()
+		activated, err := s.store.ActivateFamilyAIPack(ctx, repository.ActivateFamilyAIPackInput{
+			OrderNo:         pack.OrderNo,
+			ProviderTradeNo: strings.TrimSpace(in.ProviderTradeNo),
+			PaidAt:          now,
+			ExpiresAt:       now.AddDate(0, 0, validDays),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if s.onQuotaChanged != nil {
+			s.onQuotaChanged(activated.SchoolID)
+		}
+		if s.auditSvc != nil {
+			_ = s.auditSvc.Record(ctx, AuditRecordInput{
+				SchoolID:     activated.SchoolID,
+				ActorID:      "payment_webhook",
+				ActorRole:    "system",
+				Action:       "billing.family_ai_pack_activated",
+				ResourceType: "family_ai_pack",
+				ResourceID:   activated.ID,
+				AfterSnapshot: map[string]any{
+					"orderNo":         activated.OrderNo,
+					"providerTradeNo": activated.ProviderTradeNo,
+					"status":          activated.Status,
+					"totalTokens":     activated.TotalTokens,
+				},
+			})
+		}
+		return &WebhookProcessResult{FamilyPack: activated}, nil
+	}
+
+	// 2. 学校订阅账单订单
 	order, err := s.store.GetBillingOrderByNo(ctx, in.OrderNo)
 	if err != nil {
 		return nil, err
@@ -523,7 +900,15 @@ func (s *BillingService) HandlePaymentWebhook(
 	if order.TotalCents != in.AmountCents {
 		return nil, apierror.Conflict("AMOUNT_MISMATCH", "支付金额与订单金额不一致")
 	}
-	return s.completeOrder(ctx, order.SchoolID, order.ID, in.ProviderTradeNo, "payment_webhook", "system", "billing.webhook_paid")
+	completed, err := s.completeOrder(ctx, order.SchoolID, order.ID, in.ProviderTradeNo, "payment_webhook", "system", "billing.webhook_paid")
+	if err != nil {
+		return nil, err
+	}
+	return &WebhookProcessResult{
+		Order:   completed.Order,
+		Plan:    completed.Plan,
+		Voucher: completed.Voucher,
+	}, nil
 }
 
 func (s *BillingService) CreateCorporatePOOrder(
@@ -542,7 +927,7 @@ func (s *BillingService) CreateCorporatePOOrder(
 	if !ok {
 		return nil, apierror.BadRequest("INVALID_PLAN_CODE", "不支持的学校套餐档位")
 	}
-	cycle, unitPrice, subtotal, discount, total, dailyLimit, err := calculateSchoolOrderPricing(tier, req.BillingCycle, req.SeatCount)
+	calc, err := s.computeSchoolOrderWithProration(ctx, schoolID, tier, req.BillingCycle, req.SeatCount, s.now())
 	if err != nil {
 		return nil, err
 	}
@@ -552,24 +937,29 @@ func (s *BillingService) CreateCorporatePOOrder(
 	quoteNo := fmt.Sprintf("QT-%s-%s", nowStr, strings.ToUpper(ai.RandomHex(4)))
 
 	order, err := s.store.CreateBillingOrder(ctx, repository.CreateBillingOrderInput{
-		SchoolID:        schoolID,
-		OrderNo:         orderNo,
-		PlanCode:        tier.PlanCode,
-		PlanName:        tier.PlanName,
-		BillingCycle:    cycle,
-		SeatCount:       req.SeatCount,
-		DailyTokenLimit: dailyLimit,
-		UnitPriceCents:  unitPrice,
-		SubtotalCents:   subtotal,
-		DiscountCents:   discount,
-		TotalCents:      total,
-		Currency:        tier.Currency,
-		PaymentMethod:   "corporate_po",
-		PaymentProvider: "bank_transfer",
-		Status:          "quote_issued",
-		QuoteNo:         quoteNo,
-		BuyerUserID:     admin.ID,
-		BuyerName:       admin.DisplayName,
+		SchoolID:               schoolID,
+		OrderNo:                orderNo,
+		PlanCode:               tier.PlanCode,
+		PlanName:               tier.PlanName,
+		BillingCycle:           calc.preview.BillingCycle,
+		SeatCount:              req.SeatCount,
+		DailyTokenLimit:        calc.preview.DailyTokenLimit,
+		UnitPriceCents:         calc.preview.UnitPriceCents,
+		SubtotalCents:          calc.preview.SubtotalCents,
+		DiscountCents:          calc.preview.DiscountCents,
+		ProrationCreditCents:   calc.preview.ProrationCreditCents,
+		ProrationRemainingDays: calc.preview.ProrationRemainingDays,
+		ProrationDetail:        calc.detail,
+		TotalCents:             calc.preview.TotalCents,
+		Currency:               tier.Currency,
+		PaymentMethod:          "corporate_po",
+		PaymentProvider:        "bank_transfer",
+		Status:                 "quote_issued",
+		QuoteNo:                quoteNo,
+		PeriodStart:            &calc.periodStart,
+		PeriodEnd:              &calc.periodEnd,
+		BuyerUserID:            admin.ID,
+		BuyerName:              admin.DisplayName,
 	})
 	if err != nil {
 		return nil, err
@@ -712,9 +1102,16 @@ func (s *BillingService) completeOrder(
 	}
 
 	now := s.now().UTC()
+	periodStart := now
 	periodEnd := now.AddDate(0, 1, 0)
 	if order.BillingCycle == "annual" {
 		periodEnd = now.AddDate(1, 0, 0)
+	}
+	// 同周期升档/增席折算订单：保持原订阅到期日连续，不覆盖已付剩余周期
+	if keep, ok := order.ProrationDetail["keepPeriodEnd"].(bool); ok && keep && order.PeriodEnd != nil {
+		if parsedEnd, pErr := time.Parse(time.RFC3339, *order.PeriodEnd); pErr == nil && parsedEnd.After(now) {
+			periodEnd = parsedEnd.UTC()
+		}
 	}
 	voucherNo := fmt.Sprintf("VCH-%s-%s", now.Format("20060102"), strings.ToUpper(ai.RandomHex(4)))
 
@@ -724,7 +1121,7 @@ func (s *BillingService) completeOrder(
 		ProviderTradeNo: tradeNo,
 		ConfirmedBy:     actorID,
 		PaidAt:          now,
-		PeriodStart:     now,
+		PeriodStart:     periodStart,
 		PeriodEnd:       periodEnd,
 		VoucherNo:       voucherNo,
 	})
@@ -752,6 +1149,327 @@ func (s *BillingService) completeOrder(
 				"totalCents":     res.Order.TotalCents,
 				"voucherNo":      res.Voucher.VoucherNo,
 				"currentPeriodEnd": res.Plan.CurrentPeriodEnd,
+			},
+		})
+	}
+	return res, nil
+}
+
+func (s *BillingService) GetSchoolBillingOrder(ctx context.Context, admin *auth.AuthUser, requestedSchoolID, orderID string) (*repository.SchoolBillingOrder, error) {
+	schoolID, err := validateAdminSchoolScope(admin, requestedSchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	order, err := s.store.GetBillingOrder(ctx, schoolID, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order == nil {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	return order, nil
+}
+
+// SchedulePlanChange 预约在当前付费周期结束时降级档位/席位或停止自动续费。
+func (s *BillingService) SchedulePlanChange(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	req SchedulePlanChangeRequest,
+) (*repository.SchoolPlan, error) {
+	schoolID, err := validateAdminSchoolScope(admin, req.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	currentPlan, err := s.store.GetSchoolPlanForBilling(ctx, schoolID)
+	if err != nil {
+		return nil, err
+	}
+	if currentPlan == nil || currentPlan.Status != "active" ||
+		(currentPlan.PlanCode != "campus_standard" && currentPlan.PlanCode != "campus_pro") {
+		return nil, apierror.Conflict("PLAN_NOT_ACTIVE", "仅生效中的付费订阅支持预约期末降级或取消续费")
+	}
+
+	var targetTierPtr *string
+	var targetSeatPtr *int
+	var targetCyclePtr *string
+
+	if req.TargetPlanCode != nil && strings.TrimSpace(*req.TargetPlanCode) != "" {
+		code := strings.TrimSpace(*req.TargetPlanCode)
+		if code == "trial" {
+			return nil, apierror.BadRequest("INVALID_PLAN_CODE", "不支持预约切换至试用版")
+		}
+		tier, ok := findPricingTier(code)
+		if !ok {
+			return nil, apierror.BadRequest("INVALID_PLAN_CODE", "不支持的目标套餐档位")
+		}
+		if planTierRank(code) > planTierRank(currentPlan.PlanCode) {
+			return nil, apierror.BadRequest("PLAN_UPGRADE_REQUIRES_CHECKOUT", "升级至更高档位请通过结账流程立即按日折算生效")
+		}
+		targetTierPtr = &code
+		if code == "free" {
+			freeSeats := tier.MaxAllowedSeats
+			targetSeatPtr = &freeSeats
+		} else if req.TargetSeatLimit != nil {
+			seats := *req.TargetSeatLimit
+			if seats < tier.MinSeats || seats > tier.MaxAllowedSeats {
+				return nil, apierror.BadRequest("INVALID_SEAT_COUNT", fmt.Sprintf("%s 席位数需在 %d 至 %d 之间", tier.PlanName, tier.MinSeats, tier.MaxAllowedSeats))
+			}
+			targetSeatPtr = &seats
+		}
+		if req.TargetBillingCycle != nil && strings.TrimSpace(*req.TargetBillingCycle) != "" {
+			c := strings.TrimSpace(*req.TargetBillingCycle)
+			if c != "annual" {
+				c = "monthly"
+			}
+			targetCyclePtr = &c
+		}
+	}
+
+	cancelAtEnd := req.CancelAtPeriodEnd
+	if !cancelAtEnd && targetTierPtr == nil {
+		cancelAtEnd = true
+	}
+
+	updated, err := s.store.ScheduleSchoolPlanChange(ctx, repository.SchedulePlanChangeInput{
+		SchoolID:              schoolID,
+		CancelAtPeriodEnd:     cancelAtEnd,
+		ScheduledPlanTier:     targetTierPtr,
+		ScheduledSeatLimit:    targetSeatPtr,
+		ScheduledBillingCycle: targetCyclePtr,
+		RequestedBy:           admin.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     schoolID,
+			ActorID:      admin.ID,
+			ActorRole:    admin.Role,
+			Action:       "billing.plan_change_scheduled",
+			ResourceType: "school_plan",
+			ResourceID:   schoolID,
+			AfterSnapshot: map[string]any{
+				"cancelAtPeriodEnd":  updated.CancelAtPeriodEnd,
+				"scheduledPlanTier":  updated.ScheduledPlanTier,
+				"scheduledSeatLimit": updated.ScheduledSeatLimit,
+				"currentPeriodEnd":   updated.CurrentPeriodEnd,
+			},
+		})
+	}
+	return updated, nil
+}
+
+// RevokeScheduledPlanChange 在周期到期前撤销已预约的期末降级或取消续费。
+func (s *BillingService) RevokeScheduledPlanChange(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	requestedSchoolID string,
+) (*repository.SchoolPlan, error) {
+	schoolID, err := validateAdminSchoolScope(admin, requestedSchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	updated, err := s.store.RevokeSchoolPlanChange(ctx, schoolID, admin.ID)
+	if err != nil {
+		return nil, err
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     schoolID,
+			ActorID:      admin.ID,
+			ActorRole:    admin.Role,
+			Action:       "billing.plan_change_revoked",
+			ResourceType: "school_plan",
+			ResourceID:   schoolID,
+			AfterSnapshot: map[string]any{
+				"cancelAtPeriodEnd": false,
+			},
+		})
+	}
+	return updated, nil
+}
+
+// ProcessDueScheduledPlanChanges 执行到期预约变更结算（降级后不破坏存量师生登录与只读教学）。
+func (s *BillingService) ProcessDueScheduledPlanChanges(ctx context.Context) ([]repository.AppliedScheduledPlanChange, error) {
+	if s == nil || s.store == nil {
+		return nil, nil
+	}
+	applied, err := s.store.ApplyDueScheduledPlanChanges(ctx, s.now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range applied {
+		if s.onQuotaChanged != nil {
+			s.onQuotaChanged(item.SchoolID)
+		}
+		if s.auditSvc != nil {
+			_ = s.auditSvc.Record(ctx, AuditRecordInput{
+				SchoolID:     item.SchoolID,
+				ActorID:      "billing_scheduler",
+				ActorRole:    "system",
+				Action:       "billing.scheduled_plan_change_applied",
+				ResourceType: "school_plan",
+				ResourceID:   item.SchoolID,
+				AfterSnapshot: map[string]any{
+					"fromPlanCode": item.FromPlanCode,
+					"toPlanCode":   item.ToPlanCode,
+					"maxSeats":     item.MaxSeats,
+				},
+			})
+		}
+	}
+	return applied, nil
+}
+
+// CancelBillingOrder 取消 pending_payment 或 quote_issued 状态的学校账单订单。
+func (s *BillingService) CancelBillingOrder(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	orderID string,
+	req CancelBillingOrderInput,
+) (*repository.SchoolBillingOrder, error) {
+	schoolID, err := validateAdminSchoolScope(admin, req.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	order, err := s.store.GetBillingOrder(ctx, schoolID, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order == nil {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if order.Status != "pending_payment" && order.Status != "quote_issued" {
+		return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "仅待在线支付或待对公打款（报价单）状态的订单允许取消")
+	}
+	cancelled, err := s.store.CancelBillingOrder(ctx, schoolID, order.ID, admin.ID, strings.TrimSpace(req.Reason))
+	if err != nil {
+		return nil, err
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     schoolID,
+			ActorID:      admin.ID,
+			ActorRole:    admin.Role,
+			Action:       "billing.order_cancelled",
+			ResourceType: "school_billing_order",
+			ResourceID:   cancelled.ID,
+			AfterSnapshot: map[string]any{
+				"orderNo":      cancelled.OrderNo,
+				"status":       cancelled.Status,
+				"cancelReason": cancelled.CancelReason,
+			},
+		})
+	}
+	return cancelled, nil
+}
+
+// RefundBillingOrder 对符合退款窗口的已支付学校订单发起原路退款、作废关联电子凭证并回退套餐。
+func (s *BillingService) RefundBillingOrder(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	orderID string,
+	req RefundBillingOrderRequest,
+) (*repository.RefundBillingOrderResult, error) {
+	schoolID, err := validateAdminSchoolScope(admin, req.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("账单服务存储未就绪")
+	}
+	order, err := s.store.GetBillingOrder(ctx, schoolID, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order == nil {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if order.Status == "refunded" {
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "该订单已完成退款，请勿重复操作")
+	}
+	if order.Status != "paid" {
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "仅已支付生效的订单可发起原路退款")
+	}
+
+	now := s.now().UTC()
+	windowDays := s.schoolRefundWindowDays
+	if windowDays <= 0 {
+		windowDays = 7
+	}
+	if order.PaidAt != nil {
+		if paidAt, pErr := time.Parse(time.RFC3339, *order.PaidAt); pErr == nil {
+			if now.Sub(paidAt) > time.Duration(windowDays)*24*time.Hour {
+				return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", fmt.Sprintf("该订单已超过 %d 天无忧退款窗口，请联系专属客服处理", windowDays))
+			}
+		}
+	}
+
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "学校管理员申请原路退款"
+	}
+
+	var gatewayRefundID string
+	if order.PaymentMethod == "online" {
+		if s.gateway == nil {
+			return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付网关未就绪，无法发起原路退款")
+		}
+		refundRes, rErr := s.gateway.RefundPayment(ctx, order.OrderNo, order.ProviderTradeNo, order.TotalCents, reason)
+		if rErr != nil {
+			if apiErr, ok := rErr.(*apierror.AppError); ok {
+				return nil, apiErr
+			}
+			return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付通道原路退款失败，请稍后重试")
+		}
+		gatewayRefundID = refundRes.GatewayRefundID
+	} else {
+		gatewayRefundID = "rfnd_po_" + ai.RandomHex(6)
+	}
+
+	res, err := s.store.RefundBillingOrderAndRollbackPlan(ctx, repository.RefundBillingOrderInput{
+		SchoolID:          schoolID,
+		OrderID:           order.ID,
+		RefundedBy:        admin.ID,
+		RefundAmountCents: order.TotalCents,
+		RefundReason:      reason,
+		GatewayRefundID:   gatewayRefundID,
+		RefundedAt:        now,
+		RollbackToFree:    true,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if s.onQuotaChanged != nil {
+		s.onQuotaChanged(schoolID)
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     schoolID,
+			ActorID:      admin.ID,
+			ActorRole:    admin.Role,
+			Action:       "billing.order_refunded",
+			ResourceType: "school_billing_order",
+			ResourceID:   res.Order.ID,
+			AfterSnapshot: map[string]any{
+				"orderNo":           res.Order.OrderNo,
+				"refundAmountCents": res.Order.RefundAmountCents,
+				"gatewayRefundId":   res.Order.GatewayRefundID,
+				"refundReason":      res.Order.RefundReason,
 			},
 		})
 	}
@@ -853,11 +1571,12 @@ func (s *BillingService) GetOrderVoucher(ctx context.Context, admin *auth.AuthUs
 // ==================== 家庭 AI 加量包（严格 K-12 未成年人支付合规） ====================
 
 // PurchaseFamilyAIPack 严格仅允许家长角色购买，并校验绑定学生归属同校。
+// 下单后创建 pending 记录并返回托管收银台会话，仅在异步验签 Webhook 通过后变为 active。
 func (s *BillingService) PurchaseFamilyAIPack(
 	ctx context.Context,
 	user *auth.AuthUser,
 	req PurchaseFamilyPackInput,
-) (*repository.FamilyAIPack, error) {
+) (*FamilyAIPackCheckoutResponse, error) {
 	if user == nil || strings.TrimSpace(user.ID) == "" {
 		return nil, apierror.Unauthorized("UNAUTHORIZED", "请先登录后再购买家庭 AI 加量包")
 	}
@@ -868,8 +1587,11 @@ func (s *BillingService) PurchaseFamilyAIPack(
 	if schoolID == "" {
 		return nil, apierror.Forbidden("FORBIDDEN", "当前家长账号未绑定学校")
 	}
-	if s == nil || s.store == nil {
+	if s == nil || s.store == nil || s.gateway == nil {
 		return nil, apierror.Internal("家庭加量包存储未就绪")
+	}
+	if !s.gateway.IsConfigured() {
+		return nil, apierror.ServiceUnavailable("ONLINE_PAYMENT_UNAVAILABLE", "当前环境尚未配置在线支付通道，暂不支持购买家庭 AI 加量包")
 	}
 
 	offer, ok := findFamilyPackOffer(req.PackCode)
@@ -893,6 +1615,9 @@ func (s *BillingService) PurchaseFamilyAIPack(
 	orderNo := fmt.Sprintf("FAM-%s-%s", now.Format("20060102"), strings.ToUpper(ai.RandomHex(4)))
 	session, err := s.gateway.CreateCheckout(ctx, orderNo, offer.PriceCents, offer.Currency, offer.PackName)
 	if err != nil {
+		if apiErr, ok := err.(*apierror.AppError); ok {
+			return nil, apiErr
+		}
 		return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付通道暂不可用，请稍后重试")
 	}
 
@@ -909,23 +1634,21 @@ func (s *BillingService) PurchaseFamilyAIPack(
 		Currency:        offer.Currency,
 		PaymentProvider: session.Provider,
 		ProviderTradeNo: session.ProviderTradeNo,
-		Status:          "active",
-		PaidAt:          &now,
+		CheckoutURL:     session.CheckoutURL,
+		Status:          "pending",
+		PaidAt:          nil,
 		ExpiresAt:       expiresAt,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	if s.onQuotaChanged != nil {
-		s.onQuotaChanged(schoolID)
-	}
 	if s.auditSvc != nil {
 		_ = s.auditSvc.Record(ctx, AuditRecordInput{
 			SchoolID:     schoolID,
 			ActorID:      user.ID,
 			ActorRole:    user.Role,
-			Action:       "billing.family_ai_pack_purchased",
+			Action:       "billing.family_ai_pack_order_created",
 			ResourceType: "family_ai_pack",
 			ResourceID:   pack.ID,
 			AfterSnapshot: map[string]any{
@@ -934,10 +1657,144 @@ func (s *BillingService) PurchaseFamilyAIPack(
 				"totalTokens":   pack.TotalTokens,
 				"priceCents":    pack.PriceCents,
 				"studentUserId": pack.StudentUserID,
+				"status":        pack.Status,
 			},
 		})
 	}
-	return pack, nil
+	return &FamilyAIPackCheckoutResponse{
+		Pack:    pack,
+		Session: session,
+	}, nil
+}
+
+// ConfirmSandboxFamilyAIPack 仅在沙盒网关模式下允许家长确认模拟支付，内部严格走 Webhook 签名验证与幂等激活。
+func (s *BillingService) ConfirmSandboxFamilyAIPack(
+	ctx context.Context,
+	user *auth.AuthUser,
+	packID string,
+) (*repository.FamilyAIPack, error) {
+	if user == nil || strings.TrimSpace(user.Role) != "parent" {
+		return nil, apierror.Forbidden("MINOR_PAYMENT_FORBIDDEN", "依据 K-12 未成年人支付保护规范，仅限家长账号操作家庭 AI 加量包")
+	}
+	if s == nil || s.store == nil || s.gateway == nil {
+		return nil, apierror.Internal("家庭加量包服务未就绪")
+	}
+	if !s.gateway.IsSandbox() {
+		return nil, apierror.Forbidden("SANDBOX_ONLY", "生产环境仅支持通过托管收银台异步回调激活家庭 AI 加量包")
+	}
+	pack, err := s.store.GetFamilyAIPackByID(ctx, user.SchoolID, user.ID, packID)
+	if err != nil {
+		return nil, err
+	}
+	if pack == nil {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭 AI 加量包订单不存在")
+	}
+	tradeNo := pack.ProviderTradeNo
+	if tradeNo == "" {
+		tradeNo = "trd_" + ai.RandomHex(6)
+	}
+	sig := s.gateway.SignWebhook(pack.OrderNo, tradeNo, pack.PriceCents)
+	res, err := s.HandlePaymentWebhook(ctx, s.gateway.ProviderName(), PaymentWebhookInput{
+		OrderNo:         pack.OrderNo,
+		ProviderTradeNo: tradeNo,
+		AmountCents:     pack.PriceCents,
+		Signature:       sig,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.FamilyPack, nil
+}
+
+// RefundFamilyAIPack 仅限绑定家长对未使用（used_tokens == 0）且在退款窗口内的生效加量包发起原路退款。
+func (s *BillingService) RefundFamilyAIPack(
+	ctx context.Context,
+	user *auth.AuthUser,
+	packID string,
+	req RefundFamilyPackRequest,
+) (*repository.FamilyAIPack, error) {
+	if user == nil || strings.TrimSpace(user.ID) == "" {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "请先登录后再操作")
+	}
+	if strings.TrimSpace(user.Role) != "parent" {
+		return nil, apierror.Forbidden("MINOR_PAYMENT_FORBIDDEN", "依据 K-12 未成年人支付保护规范，仅限家长账号申请家庭 AI 加量包退款")
+	}
+	if s == nil || s.store == nil || s.gateway == nil {
+		return nil, apierror.Internal("家庭加量包服务未就绪")
+	}
+	pack, err := s.store.GetFamilyAIPackByID(ctx, user.SchoolID, user.ID, packID)
+	if err != nil {
+		return nil, err
+	}
+	if pack == nil {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭 AI 加量包记录不存在")
+	}
+	if pack.Status == "refunded" {
+		return nil, apierror.Conflict("ORDER_ALREADY_REFUNDED", "该家庭 AI 加量包已完成退款")
+	}
+	if pack.Status != "active" {
+		return nil, apierror.Conflict("FAMILY_PACK_REFUND_NOT_ALLOWED", "仅已生效的家庭 AI 加量包可申请原路退款")
+	}
+	if pack.UsedTokens > 0 {
+		return nil, apierror.Conflict("FAMILY_PACK_ALREADY_USED", "该家庭 AI 加量包已开始消耗额度，不支持原路退款")
+	}
+
+	now := s.now().UTC()
+	windowDays := s.familyPackRefundWindowDays
+	if windowDays <= 0 {
+		windowDays = 7
+	}
+	if pack.PaidAt != nil {
+		if paidAt, pErr := time.Parse(time.RFC3339, *pack.PaidAt); pErr == nil {
+			if now.Sub(paidAt) > time.Duration(windowDays)*24*time.Hour {
+				return nil, apierror.Conflict("REFUND_WINDOW_EXPIRED", fmt.Sprintf("已超过 %d 天退款窗口，无法自助退款", windowDays))
+			}
+		}
+	}
+
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "家长申请未消耗家庭 AI 加量包原路退款"
+	}
+	refundRes, rErr := s.gateway.RefundPayment(ctx, pack.OrderNo, pack.ProviderTradeNo, pack.PriceCents, reason)
+	if rErr != nil {
+		if apiErr, ok := rErr.(*apierror.AppError); ok {
+			return nil, apiErr
+		}
+		return nil, apierror.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "支付通道原路退款失败，请稍后重试")
+	}
+
+	refunded, err := s.store.RefundFamilyAIPack(ctx, repository.RefundFamilyAIPackInput{
+		SchoolID:        user.SchoolID,
+		ParentUserID:    user.ID,
+		PackID:          pack.ID,
+		RefundReason:    reason,
+		GatewayRefundID: refundRes.GatewayRefundID,
+		RefundedAt:      now,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if s.onQuotaChanged != nil {
+		s.onQuotaChanged(user.SchoolID)
+	}
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "billing.family_ai_pack_refunded",
+			ResourceType: "family_ai_pack",
+			ResourceID:   refunded.ID,
+			AfterSnapshot: map[string]any{
+				"orderNo":         refunded.OrderNo,
+				"gatewayRefundId": refunded.GatewayRefundID,
+				"refundReason":    refunded.RefundReason,
+			},
+		})
+	}
+	return refunded, nil
 }
 
 func (s *BillingService) ListMyFamilyAIPacks(ctx context.Context, user *auth.AuthUser) ([]repository.FamilyAIPack, error) {

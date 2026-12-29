@@ -58,7 +58,27 @@ const (
 	DefaultAIDemoMaxConcurrent          = 2
 	DefaultVoiceTranscriptionModel      = "whisper-1"
 	DefaultVoiceTranscriptionTimeout    = 25 * time.Second
+	DefaultBillingStripeAPIBaseURL      = "https://api.stripe.com"
+	DefaultBillingAlipayGatewayURL      = "https://openapi.alipay.com/gateway.do"
+	DefaultBillingRefundWindowDays      = 7
 )
+
+// BillingConfig holds pluggable payment gateway and refund policy configuration.
+type BillingConfig struct {
+	Provider                   string
+	AllowSandboxGateway        bool
+	ReturnBaseURL              string
+	WebhookSecret              string
+	StripeSecretKey            string
+	StripeWebhookSecret        string
+	StripeAPIBaseURL           string
+	AlipayAppID                string
+	AlipayPrivateKey           string
+	AlipayPublicKey            string
+	AlipayGatewayURL           string
+	SchoolRefundWindowDays     int
+	FamilyPackRefundWindowDays int
+}
 
 // VoiceTranscriptionConfig holds optional async speech-to-text transcription settings.
 type VoiceTranscriptionConfig struct {
@@ -206,6 +226,7 @@ type Config struct {
 	VoiceTranscription           VoiceTranscriptionConfig
 	Mail                         MailConfig
 	OAuth                        OAuthConfig
+	Billing                      BillingConfig
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -361,6 +382,23 @@ func Load() Config {
 		Timeout:  parsePositiveDuration(os.Getenv("VOICE_TRANSCRIPTION_TIMEOUT"), DefaultVoiceTranscriptionTimeout),
 	}
 
+	billingReturnBase := firstNonEmpty(os.Getenv("BILLING_RETURN_BASE_URL"), normalizeBaseURL(mailCfg.AppBaseURL, appDomain))
+	billingCfg := BillingConfig{
+		Provider:                   strings.ToLower(strings.TrimSpace(os.Getenv("BILLING_PAYMENT_PROVIDER"))),
+		AllowSandboxGateway:        parseBool(os.Getenv("BILLING_ALLOW_SANDBOX_GATEWAY"), !isProd),
+		ReturnBaseURL:              billingReturnBase,
+		WebhookSecret:              strings.TrimSpace(os.Getenv("BILLING_WEBHOOK_SECRET")),
+		StripeSecretKey:            strings.TrimSpace(os.Getenv("STRIPE_SECRET_KEY")),
+		StripeWebhookSecret:        strings.TrimSpace(os.Getenv("STRIPE_WEBHOOK_SECRET")),
+		StripeAPIBaseURL:           firstNonEmpty(os.Getenv("STRIPE_API_BASE_URL"), DefaultBillingStripeAPIBaseURL),
+		AlipayAppID:                strings.TrimSpace(os.Getenv("ALIPAY_APP_ID")),
+		AlipayPrivateKey:           strings.TrimSpace(os.Getenv("ALIPAY_PRIVATE_KEY")),
+		AlipayPublicKey:            strings.TrimSpace(os.Getenv("ALIPAY_PUBLIC_KEY")),
+		AlipayGatewayURL:           firstNonEmpty(os.Getenv("ALIPAY_GATEWAY_URL"), DefaultBillingAlipayGatewayURL),
+		SchoolRefundWindowDays:     parsePositiveIntWithWarn("BILLING_SCHOOL_REFUND_WINDOW_DAYS", os.Getenv("BILLING_SCHOOL_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
+		FamilyPackRefundWindowDays: parsePositiveIntWithWarn("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS", os.Getenv("BILLING_FAMILY_PACK_REFUND_WINDOW_DAYS"), DefaultBillingRefundWindowDays),
+	}
+
 	return Config{
 		ListenAddr:            listenAddr,
 		AppEnv:                appEnv,
@@ -398,6 +436,7 @@ func Load() Config {
 		VoiceTranscription:           voiceCfg,
 		Mail:                         mailCfg,
 		OAuth:                        oauthCfg,
+		Billing:                      billingCfg,
 	}
 }
 

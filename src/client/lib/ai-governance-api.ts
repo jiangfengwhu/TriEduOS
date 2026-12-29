@@ -24,9 +24,46 @@ export interface SchoolPlanRecord extends SchoolPlanSummary {
   currentPeriodEnd?: string | null;
   unitPriceCents?: number;
   currency?: string;
+  cancelAtPeriodEnd?: boolean;
+  scheduledPlanTier?: SchoolPlanCode | string | null;
+  scheduledSeatLimit?: number | null;
+  scheduledBillingCycle?: BillingCycle | string | null;
+  scheduledChangeRequestedAt?: string | null;
+  scheduledChangeRequestedBy?: string | null;
   updatedBy?: string | null;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface PaymentGatewayMeta {
+  provider: string;
+  isSandbox: boolean;
+  onlineCheckoutEnabled: boolean;
+}
+
+export interface SchoolOrderPreview {
+  planCode: SchoolPlanCode | string;
+  planName: string;
+  billingCycle: BillingCycle;
+  seatCount: number;
+  dailyTokenLimit: number;
+  unitPriceCents: number;
+  subtotalCents: number;
+  discountCents: number;
+  prorationApplied: boolean;
+  prorationMode: "none" | "same_cycle_prorate" | "cycle_switch_credit" | string;
+  prorationCreditCents: number;
+  prorationRemainingDays: number;
+  prorationTotalDays: number;
+  currentPlanCode?: string;
+  currentSeatCount?: number;
+  currentPeriodEnd?: string | null;
+  keepPeriodEnd: boolean;
+  estimatedPeriodStart: string;
+  estimatedPeriodEnd: string;
+  totalCents: number;
+  currency: string;
+  isDowngradeHint?: boolean;
 }
 
 export type BillingCycle = "monthly" | "annual";
@@ -69,11 +106,15 @@ export interface SchoolBillingOrder {
   unitPriceCents: number;
   subtotalCents: number;
   discountCents: number;
+  prorationCreditCents?: number;
+  prorationRemainingDays?: number;
+  prorationDetail?: Record<string, unknown>;
   totalCents: number;
   currency: string;
   paymentMethod: BillingPaymentMethod;
   paymentProvider: string;
   providerTradeNo?: string;
+  checkoutUrl?: string;
   status: BillingOrderStatus;
   quoteNo?: string;
   paymentProofRef?: string;
@@ -84,6 +125,14 @@ export interface SchoolBillingOrder {
   paidAt?: string | null;
   periodStart?: string | null;
   periodEnd?: string | null;
+  cancelledAt?: string | null;
+  cancelledBy?: string | null;
+  cancelReason?: string;
+  refundedAt?: string | null;
+  refundedBy?: string | null;
+  refundAmountCents?: number;
+  refundReason?: string;
+  gatewayRefundId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -112,7 +161,7 @@ export interface SchoolBillingVoucher {
   taxId: string;
   amountCents: number;
   currency: string;
-  status: "issued" | "void";
+  status: "issued" | "void" | "voided";
   issuedAt: string;
   payload?: Record<string, unknown>;
   createdAt: string;
@@ -127,6 +176,18 @@ export interface SchoolCheckoutResponse {
     providerTradeNo: string;
     checkoutUrl?: string;
     signature?: string;
+    mode?: "live" | "sandbox" | string;
+  } | null;
+}
+
+export interface FamilyAIPackCheckoutResponse {
+  pack: FamilyAIPackRecord;
+  session?: {
+    provider: string;
+    providerTradeNo: string;
+    checkoutUrl?: string;
+    signature?: string;
+    mode?: "live" | "sandbox" | string;
   } | null;
 }
 
@@ -157,9 +218,13 @@ export interface FamilyAIPackRecord {
   currency: string;
   paymentProvider: string;
   providerTradeNo?: string;
+  checkoutUrl?: string;
   status: "pending" | "active" | "exhausted" | "expired" | "refunded";
   paidAt?: string | null;
   expiresAt: string;
+  refundedAt?: string | null;
+  refundReason?: string;
+  gatewayRefundId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -538,14 +603,85 @@ export function reviewAdminQuotaExpansionRequest(
   );
 }
 
-/** 管理员获取校园透明定价目录。 */
+/** 管理员获取校园透明定价目录及支付网关能力元数据。 */
 export function fetchAdminBillingCatalog(
   signal?: AbortSignal,
-): Promise<{ tiers: SchoolPlanPricingTier[]; currency: string }> {
-  return requestJson<{ tiers: SchoolPlanPricingTier[]; currency: string }>(
+): Promise<{ tiers: SchoolPlanPricingTier[]; currency: string; gateway?: PaymentGatewayMeta }> {
+  return requestJson<{ tiers: SchoolPlanPricingTier[]; currency: string; gateway?: PaymentGatewayMeta }>(
     "/admin/ai/billing/catalog",
     { method: "GET", signal },
   );
+}
+
+/** 管理员实时预估升级/加购席位/切换计费周期的按日折算费用明细。 */
+export function previewAdminBillingCheckout(input: {
+  planCode: SchoolPlanCode;
+  billingCycle: BillingCycle;
+  seatCount: number;
+}): Promise<{ preview: SchoolOrderPreview }> {
+  return requestJson<{ preview: SchoolOrderPreview }>("/admin/ai/billing/preview", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** 管理员查询单个账单订单状态（用于托管收银台返回后的状态轮询）。 */
+export function fetchAdminBillingOrder(
+  orderId: string,
+  signal?: AbortSignal,
+): Promise<{ order: SchoolBillingOrder }> {
+  return requestJson<{ order: SchoolBillingOrder }>(
+    `/admin/ai/billing/orders/${encodeURIComponent(orderId)}`,
+    { method: "GET", signal },
+  );
+}
+
+/** 管理员取消待在线支付或待对公打款状态的账单订单。 */
+export function cancelAdminBillingOrder(
+  orderId: string,
+  reason?: string,
+): Promise<{ order: SchoolBillingOrder }> {
+  return requestJson<{ order: SchoolBillingOrder }>(
+    `/admin/ai/billing/orders/${encodeURIComponent(orderId)}/cancel`,
+    {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    },
+  );
+}
+
+/** 管理员对符合退款窗口的已支付订单发起原路退款并作废关联凭证。 */
+export function refundAdminBillingOrder(
+  orderId: string,
+  reason?: string,
+): Promise<{ order: SchoolBillingOrder; plan?: SchoolPlanRecord | null }> {
+  return requestJson<{ order: SchoolBillingOrder; plan?: SchoolPlanRecord | null }>(
+    `/admin/ai/billing/orders/${encodeURIComponent(orderId)}/refund`,
+    {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    },
+  );
+}
+
+/** 管理员预约在当前付费周期结束时降级档位/席位或停止续费。 */
+export function scheduleAdminPlanChange(input: {
+  cancelAtPeriodEnd: boolean;
+  targetPlanCode?: SchoolPlanCode;
+  targetSeatLimit?: number;
+  targetBillingCycle?: BillingCycle;
+}): Promise<{ plan: SchoolPlanRecord }> {
+  return requestJson<{ plan: SchoolPlanRecord }>("/admin/ai/plan/schedule-change", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** 管理员撤销已预约的期末降级或取消续费。 */
+export function revokeAdminPlanChange(): Promise<{ plan: SchoolPlanRecord }> {
+  return requestJson<{ plan: SchoolPlanRecord }>("/admin/ai/plan/schedule-change", {
+    method: "DELETE",
+  });
 }
 
 /** 管理员获取本校历史账单订单列表。 */
@@ -675,8 +811,8 @@ export function upsertAdminInvoiceProfile(input: {
 /** 获取家庭 AI 加量包透明定价目录（家长/学生可见）。 */
 export function fetchFamilyAIPackCatalog(
   signal?: AbortSignal,
-): Promise<{ packs: FamilyAIPackOffer[]; currency: string }> {
-  return requestJson<{ packs: FamilyAIPackOffer[]; currency: string }>(
+): Promise<{ packs: FamilyAIPackOffer[]; currency: string; gateway?: PaymentGatewayMeta }> {
+  return requestJson<{ packs: FamilyAIPackOffer[]; currency: string; gateway?: PaymentGatewayMeta }>(
     "/ai/family-packs/catalog",
     { method: "GET", signal },
   );
@@ -692,15 +828,39 @@ export function fetchMyFamilyAIPacks(
   });
 }
 
-/** 家长自助购买家庭 AI 加量包（严格限制仅家长角色可调用）。 */
+/** 家长自助购买家庭 AI 加量包（创建待支付订单并返回托管收银台会话，严格限制仅家长角色可调用）。 */
 export function purchaseFamilyAIPack(input: {
   packCode: string;
   studentId?: string;
-}): Promise<{ pack: FamilyAIPackRecord }> {
-  return requestJson<{ pack: FamilyAIPackRecord }>("/ai/family-packs/purchase", {
+}): Promise<FamilyAIPackCheckoutResponse> {
+  return requestJson<FamilyAIPackCheckoutResponse>("/ai/family-packs/purchase", {
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+/** 沙盒网关模式下由家长显式触发签名回调确认家庭 AI 加量包支付。 */
+export function confirmSandboxFamilyAIPack(
+  packId: string,
+): Promise<{ pack: FamilyAIPackRecord }> {
+  return requestJson<{ pack: FamilyAIPackRecord }>(
+    `/ai/family-packs/${encodeURIComponent(packId)}/confirm-sandbox`,
+    { method: "POST", body: JSON.stringify({}) },
+  );
+}
+
+/** 家长对未使用且在退款窗口内的家庭 AI 加量包发起原路退款。 */
+export function refundFamilyAIPack(
+  packId: string,
+  reason?: string,
+): Promise<{ pack: FamilyAIPackRecord }> {
+  return requestJson<{ pack: FamilyAIPackRecord }>(
+    `/ai/family-packs/${encodeURIComponent(packId)}/refund`,
+    {
+      method: "POST",
+      body: JSON.stringify(reason ? { reason } : {}),
+    },
+  );
 }
 
 /** 学生向绑定家长发送家庭 AI 加量包开通提醒（严禁学生端直接拉起支付）。 */

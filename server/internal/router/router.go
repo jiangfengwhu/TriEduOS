@@ -49,6 +49,7 @@ type Dependencies struct {
 	OnVoiceTranscriptionReady func(*service.VoiceTranscriptionService) // Optional hook to capture VoiceTranscriptionService for graceful shutdown.
 	OnStaffReady              func(*service.StaffService)              // Optional hook to capture StaffService for batch mail graceful shutdown.
 	OnWeeklyReportSchedulerReady func(*service.WeeklyReportSchedulerService) // Optional hook to capture WeeklyReportSchedulerService for background loop & graceful shutdown.
+	OnBillingReady               func(*service.BillingService)               // Optional hook to capture BillingService for scheduled plan settlement loop & graceful shutdown.
 	SchoolAISettingsStore repository.SchoolAISettingsStore  // Optional override for school AI settings testing.
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
@@ -188,7 +189,12 @@ func New(deps Dependencies) *gin.Engine {
 	aiRepo := repository.NewAIRepository(deps.DB)
 	billingRepo := repository.NewBillingRepository(deps.DB)
 	seatGuardSvc := service.NewSchoolSeatGuardService(aiRepo)
-	billingSvc := service.NewBillingService(billingRepo, service.NewMockSignedPaymentGateway(deps.Config.JWTSecret))
+	paymentGateway := service.NewPaymentGatewayFromConfig(deps.Config.Billing, deps.Config.JWTSecret, isProd)
+	billingSvc := service.NewBillingService(billingRepo, paymentGateway)
+	billingSvc.SetRefundWindowDays(deps.Config.Billing.SchoolRefundWindowDays, deps.Config.Billing.FamilyPackRefundWindowDays)
+	if deps.OnBillingReady != nil {
+		deps.OnBillingReady(billingSvc)
+	}
 
 	// Wave 1 teacher workflows repository
 	twRepo := repository.NewTeacherWorkflowRepository(deps.DB)
