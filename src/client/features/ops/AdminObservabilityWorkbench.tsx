@@ -67,7 +67,6 @@ import {
   PaginationPrevious,
 } from "@/components/ui/pagination";
 import { Paper } from "@/components/ui/paper";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
@@ -77,13 +76,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
@@ -1508,183 +1500,223 @@ export function AdminObservabilityWorkbench({
         )}
       </Paper>
 
-      {/* 用户反馈工单详情与处置抽屉 */}
-      <Sheet
+      {/* 用户反馈工单详情与处置宽工作区弹窗 */}
+      <Dialog
         open={Boolean(selectedFeedback)}
         onOpenChange={(open) => {
-          if (!open) setSelectedFeedback(null);
+          if (!open && !previewFeedbackAttachment) setSelectedFeedback(null);
         }}
       >
-        <SheetContent side="right" seed="obs-feedback-detail-sheet" className="w-full p-0 sm:max-w-xl">
-          <ScrollArea className="h-full">
-            {selectedFeedback ? (
-              <div className="space-y-4 p-5">
-                <SheetHeader className="p-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SheetTitle className="font-mono text-lg">{selectedFeedback.receiptCode}</SheetTitle>
-                    <Badge variant="outline">{formatFeedbackCategoryLabel(selectedFeedback.category)}</Badge>
-                    <Badge variant={selectedFeedback.status === "open" ? "destructive" : "secondary"}>
-                      {formatFeedbackStatusLabel(selectedFeedback.status)}
-                    </Badge>
-                  </div>
-                  <SheetDescription>
-                    提交人：{selectedFeedback.userDisplayName || selectedFeedback.userId}（{selectedFeedback.userRole}）
-                    · {formatShortMonthDayTime(selectedFeedback.createdAt)}
-                  </SheetDescription>
-                </SheetHeader>
-
-                <Separator />
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-ink-muted">问题描述</Label>
-                  <div className="whitespace-pre-wrap rounded-md border border-dashed border-line bg-paper/70 p-3 text-sm text-ink">
-                    {selectedFeedback.description}
-                  </div>
+        <DialogContent
+          seed="obs-feedback-detail-sheet"
+          data-testid="obs-feedback-detail-sheet"
+          data-layout-mode="workspace"
+          className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1200px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1200px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
+          onInteractOutside={(e) => {
+            if (previewFeedbackAttachment) e.preventDefault();
+          }}
+          onEscapeKeyDown={(e) => {
+            if (previewFeedbackAttachment) e.preventDefault();
+          }}
+        >
+          {selectedFeedback ? (
+            <>
+              <DialogHeader>
+                <div className="flex flex-wrap items-center gap-2">
+                  <DialogTitle className="font-mono text-lg">{selectedFeedback.receiptCode}</DialogTitle>
+                  <Badge variant="outline">{formatFeedbackCategoryLabel(selectedFeedback.category)}</Badge>
+                  <Badge variant={selectedFeedback.status === "open" ? "destructive" : "secondary"}>
+                    {formatFeedbackStatusLabel(selectedFeedback.status)}
+                  </Badge>
                 </div>
+                <DialogDescription>
+                  提交人：{selectedFeedback.userDisplayName || selectedFeedback.userId}（{selectedFeedback.userRole}）
+                  · {formatShortMonthDayTime(selectedFeedback.createdAt)}
+                </DialogDescription>
+              </DialogHeader>
 
-                {selectedFeedback.attachments && selectedFeedback.attachments.length > 0 ? (
-                  <div className="space-y-2" data-testid="admin-feedback-attachments">
-                    <Label className="text-xs text-ink-muted">
-                      截图附件（{selectedFeedback.attachments.length} 张，已自动剥离 EXIF）
-                    </Label>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                      {selectedFeedback.attachments.map((att) => (
-                        <button
-                          key={att.id}
-                          type="button"
-                          data-testid={`admin-feedback-att-${att.id}`}
-                          onClick={() => setPreviewFeedbackAttachment(att)}
-                          className="overflow-hidden rounded-md border border-line-soft bg-paper-shade text-left hover:border-ink"
-                        >
-                          <img
-                            src={att.url}
-                            alt={att.filename}
-                            loading="lazy"
-                            className="h-24 w-full object-cover"
-                          />
-                          <div className="truncate px-2 py-1 text-xs text-ink-muted">
-                            {att.filename}
-                          </div>
-                        </button>
-                      ))}
+              <Separator />
+
+              <ScrollCueContainer
+                direction="vertical"
+                className="min-h-0 flex-1"
+                viewportClassName="h-full pr-1 pb-2"
+              >
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+                  {/* 左栏：问题描述、截图附件、关联 Request ID 与 JSON 诊断上下文 */}
+                  <div className="min-w-0 space-y-4 lg:col-span-7">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs text-ink-muted">问题描述</Label>
+                      <div className="whitespace-pre-wrap rounded-md border border-dashed border-line bg-paper/70 p-3 text-sm text-ink">
+                        {selectedFeedback.description}
+                      </div>
                     </div>
+
+                    {selectedFeedback.attachments && selectedFeedback.attachments.length > 0 ? (
+                      <div className="space-y-2" data-testid="admin-feedback-attachments">
+                        <Label className="text-xs text-ink-muted">
+                          截图附件（{selectedFeedback.attachments.length} 张，已自动剥离 EXIF）
+                        </Label>
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                          {selectedFeedback.attachments.map((att) => (
+                            <button
+                              key={att.id}
+                              type="button"
+                              data-testid={`admin-feedback-att-${att.id}`}
+                              onClick={() => setPreviewFeedbackAttachment(att)}
+                              className="overflow-hidden rounded-md border border-line-soft bg-paper-shade text-left hover:border-ink"
+                            >
+                              <img
+                                src={att.url}
+                                alt={att.filename}
+                                loading="lazy"
+                                className="h-24 w-full object-cover"
+                              />
+                              <div className="truncate px-2 py-1 text-xs text-ink-muted">
+                                {att.filename}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {selectedFeedback.requestId ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-line px-3 py-2 text-xs">
+                        <span className="text-ink-muted">关联 Request ID</span>
+                        <span className="break-all font-mono text-ink">{selectedFeedback.requestId}</span>
+                      </div>
+                    ) : null}
+
+                    {selectedFeedback.diagnostics && Object.keys(selectedFeedback.diagnostics).length > 0 ? (
+                      <div className="space-y-1.5">
+                        <Label className="text-xs text-ink-muted">脱敏诊断上下文</Label>
+                        <CodeBlock code={JSON.stringify(selectedFeedback.diagnostics, null, 2)} language="json" />
+                      </div>
+                    ) : null}
                   </div>
-                ) : null}
 
-                {selectedFeedback.requestId ? (
-                  <div className="flex items-center justify-between rounded-md border border-dashed border-line px-3 py-2 text-xs">
-                    <span className="text-ink-muted">关联 Request ID</span>
-                    <span className="font-mono text-ink">{selectedFeedback.requestId}</span>
-                  </div>
-                ) : null}
-
-                {selectedFeedback.diagnostics && Object.keys(selectedFeedback.diagnostics).length > 0 ? (
-                  <div className="space-y-1.5">
-                    <Label className="text-xs text-ink-muted">脱敏诊断上下文</Label>
-                    <CodeBlock code={JSON.stringify(selectedFeedback.diagnostics, null, 2)} language="json" />
-                  </div>
-                ) : null}
-
-                <Separator />
-
-                <div className="space-y-2">
-                  <Label htmlFor="feedback-resolution-note" className="text-xs text-ink-muted">
-                    处置备注（可选）
-                  </Label>
-                  <Input
-                    id="feedback-resolution-note"
-                    value={feedbackNoteInput}
-                    onChange={(e) => setFeedbackNoteInput(e.target.value)}
-                    placeholder="记录排查结论或修复版本..."
-                  />
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={mutatingFeedbackId === selectedFeedback.id || selectedFeedback.status === "in_progress"}
-                      onClick={() =>
-                        void handleFeedbackStatusUpdate(selectedFeedback, "in_progress", feedbackNoteInput)
-                      }
-                    >
-                      标记处理中
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={mutatingFeedbackId === selectedFeedback.id || selectedFeedback.status === "resolved"}
-                      onClick={() =>
-                        void handleFeedbackStatusUpdate(selectedFeedback, "resolved", feedbackNoteInput)
-                      }
-                    >
-                      <CheckCircle2 className="size-3.5" />
-                      <span>标记已解决</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={mutatingFeedbackId === selectedFeedback.id || selectedFeedback.status === "closed"}
-                      onClick={() =>
-                        void handleFeedbackStatusUpdate(selectedFeedback, "closed", feedbackNoteInput)
-                      }
-                    >
-                      关闭工单
-                    </Button>
+                  {/* 右栏：工单处置备注与状态流转表单 */}
+                  <div className="min-w-0 lg:col-span-5">
+                    <Paper stock="slip" edge="cut" tilt={false} seed={`obs-fb-resolve-${selectedFeedback.id}`} className="space-y-3 p-4">
+                      <h4 className="font-hand text-base font-bold text-ink">工单处置与状态流转</h4>
+                      <div className="space-y-2">
+                        <Label htmlFor="feedback-resolution-note" className="text-xs text-ink-muted">
+                          处置备注（可选）
+                        </Label>
+                        <Input
+                          id="feedback-resolution-note"
+                          value={feedbackNoteInput}
+                          onChange={(e) => setFeedbackNoteInput(e.target.value)}
+                          placeholder="记录排查结论或修复版本..."
+                        />
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={mutatingFeedbackId === selectedFeedback.id || selectedFeedback.status === "in_progress"}
+                            onClick={() =>
+                              void handleFeedbackStatusUpdate(selectedFeedback, "in_progress", feedbackNoteInput)
+                            }
+                          >
+                            标记处理中
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={mutatingFeedbackId === selectedFeedback.id || selectedFeedback.status === "resolved"}
+                            onClick={() =>
+                              void handleFeedbackStatusUpdate(selectedFeedback, "resolved", feedbackNoteInput)
+                            }
+                          >
+                            <CheckCircle2 className="size-3.5" />
+                            <span>标记已解决</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={mutatingFeedbackId === selectedFeedback.id || selectedFeedback.status === "closed"}
+                            onClick={() =>
+                              void handleFeedbackStatusUpdate(selectedFeedback, "closed", feedbackNoteInput)
+                            }
+                          >
+                            关闭工单
+                          </Button>
+                        </div>
+                      </div>
+                    </Paper>
                   </div>
                 </div>
-              </div>
-            ) : null}
-          </ScrollArea>
-        </SheetContent>
-      </Sheet>
+              </ScrollCueContainer>
+            </>
+          ) : null}
+        </DialogContent>
+      </Dialog>
 
-      {/* 错误分组详情与堆栈样本抽屉 (Looseleaf Sheet) */}
-      <Sheet
+      {/* 错误分组详情与堆栈样本宽工作区弹窗 */}
+      <Dialog
         open={Boolean(activeGroupId)}
         onOpenChange={(open) => {
-          if (!open) setActiveGroupId(null);
+          if (!open && !resolveTarget) setActiveGroupId(null);
         }}
       >
-        <SheetContent side="right" seed="obs-detail-sheet" className="w-full p-0 sm:max-w-2xl">
-          <ScrollArea className="h-full">
-            <div className="space-y-5 p-5">
-              <SheetHeader className="p-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <SheetTitle className="font-hand text-xl">
-                    {detail?.group.errorType || "错误分组详情"}
-                  </SheetTitle>
-                  {detail?.group ? (
-                    <Stamp
-                      text={formatObservabilityStatusLabel(detail.group.status)}
-                      shape="rect"
-                      ink={
-                        detail.group.status === "resolved"
-                          ? "green"
-                          : detail.group.status === "ignored"
-                            ? "ink"
-                            : "red"
-                      }
-                      w={68}
-                      h={24}
-                      tilt={-2}
-                      seed={`obs-stamp-${detail.group.id}`}
-                    />
-                  ) : null}
-                </div>
-                <SheetDescription className="font-mono text-xs">
-                  {detail?.group.sampleMessage || detail?.group.normalizedMessage || "正在加载异常明细..."}
-                </SheetDescription>
-              </SheetHeader>
+        <DialogContent
+          seed="obs-detail-sheet"
+          data-testid="obs-detail-sheet"
+          data-layout-mode="workspace"
+          className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1200px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1200px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
+          onInteractOutside={(e) => {
+            if (resolveTarget) e.preventDefault();
+          }}
+          onEscapeKeyDown={(e) => {
+            if (resolveTarget) e.preventDefault();
+          }}
+        >
+          <DialogHeader>
+            <div className="flex flex-wrap items-center gap-2">
+              <DialogTitle className="font-hand text-xl">
+                {detail?.group.errorType || "错误分组详情"}
+              </DialogTitle>
+              {detail?.group ? (
+                <Stamp
+                  text={formatObservabilityStatusLabel(detail.group.status)}
+                  shape="rect"
+                  ink={
+                    detail.group.status === "resolved"
+                      ? "green"
+                      : detail.group.status === "ignored"
+                        ? "ink"
+                        : "red"
+                  }
+                  w={68}
+                  h={24}
+                  tilt={-2}
+                  seed={`obs-stamp-${detail.group.id}`}
+                />
+              ) : null}
+            </div>
+            <DialogDescription className="font-mono text-xs">
+              {detail?.group.sampleMessage || detail?.group.normalizedMessage || "正在加载异常明细..."}
+            </DialogDescription>
+          </DialogHeader>
 
-              {loadingDetail && !detail ? (
-                <p className="text-sm text-ink-muted">正在加载分组详情与采样事件...</p>
-              ) : detailError ? (
-                <Paper stock="slip" edge="cut" tilt={false} seed="obs-detail-err" className="p-4 text-sm text-red">
-                  {detailError}
-                </Paper>
-              ) : detail ? (
-                <>
+          <ScrollCueContainer
+            direction="vertical"
+            className="min-h-0 flex-1"
+            viewportClassName="h-full pr-1 pb-2"
+          >
+            {loadingDetail && !detail ? (
+              <p className="py-6 text-sm text-ink-muted">正在加载分组详情与采样事件...</p>
+            ) : detailError ? (
+              <Paper stock="slip" edge="cut" tilt={false} seed="obs-detail-err" className="p-4 text-sm text-red">
+                {detailError}
+              </Paper>
+            ) : detail ? (
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+                {/* 左栏：元信息卡片、状态流转按钮与分页采样事件明细 */}
+                <div className="min-w-0 space-y-4 lg:col-span-5">
                   {/* 元信息卡片 */}
                   <Paper stock="slip" edge="cut" tilt={false} seed={`obs-meta-${detail.group.id}`} className="space-y-2 p-4 text-xs">
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1698,9 +1730,9 @@ export function AdminObservabilityWorkbench({
                           {detail.group.occurrenceCount}
                         </strong>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <span className="text-ink-muted">路由：</span>
-                        <span className="font-mono text-ink">{detail.group.route || "/"}</span>
+                        <span className="break-all font-mono text-ink">{detail.group.route || "/"}</span>
                       </div>
                       <div>
                         <span className="text-ink-muted">发布版本：</span>
@@ -1797,42 +1829,6 @@ export function AdminObservabilityWorkbench({
                     ) : null}
                   </div>
 
-                  {/* 堆栈样本 */}
-                  <div className="space-y-2">
-                    <h4 className="font-hand text-base font-bold text-ink">堆栈样本 (sampleStack)</h4>
-                    {detail.group.sampleStack ? (
-                      <CodeBlock
-                        code={detail.group.sampleStack}
-                        filename="sampleStack.log"
-                        tone="paper"
-                        tape={false}
-                        wrap
-                        copyable
-                        seed={`obs-stack-${detail.group.id}`}
-                      />
-                    ) : (
-                      <p className="text-xs text-ink-muted">该错误分组未采集到堆栈样本。</p>
-                    )}
-                  </div>
-
-                  {/* React Component Stack */}
-                  {componentStack ? (
-                    <div className="space-y-2">
-                      <h4 className="font-hand text-base font-bold text-ink">
-                        组件树堆栈 (componentStack)
-                      </h4>
-                      <CodeBlock
-                        code={componentStack}
-                        filename="componentStack.txt"
-                        tone="paper"
-                        tape={false}
-                        wrap
-                        copyable
-                        seed={`obs-comp-stack-${detail.group.id}`}
-                      />
-                    </div>
-                  ) : null}
-
                   {/* 分页采样事件列表 */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
@@ -1875,7 +1871,7 @@ export function AdminObservabilityWorkbench({
                                 {formatShortMonthDayTime(ev.createdAt)}
                               </span>
                             </div>
-                            <p className="font-mono text-xs text-ink">{ev.message}</p>
+                            <p className="break-words font-mono text-xs text-ink">{ev.message}</p>
                             <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-ink-muted">
                               <span>route: {ev.route || "/"}</span>
                               {ev.eventId ? <span>eventId: {ev.eventId}</span> : null}
@@ -1913,12 +1909,51 @@ export function AdminObservabilityWorkbench({
                       </div>
                     ) : null}
                   </div>
-                </>
-              ) : null}
-            </div>
-          </ScrollArea>
-        </SheetContent>
-      </Sheet>
+                </div>
+
+                {/* 右栏：宽幅异常堆栈样本与组件树堆栈 */}
+                <div className="min-w-0 space-y-4 lg:col-span-7">
+                  {/* 堆栈样本 */}
+                  <div className="space-y-2">
+                    <h4 className="font-hand text-base font-bold text-ink">堆栈样本 (sampleStack)</h4>
+                    {detail.group.sampleStack ? (
+                      <CodeBlock
+                        code={detail.group.sampleStack}
+                        filename="sampleStack.log"
+                        tone="paper"
+                        tape={false}
+                        wrap
+                        copyable
+                        seed={`obs-stack-${detail.group.id}`}
+                      />
+                    ) : (
+                      <p className="text-xs text-ink-muted">该错误分组未采集到堆栈样本。</p>
+                    )}
+                  </div>
+
+                  {/* React Component Stack */}
+                  {componentStack ? (
+                    <div className="space-y-2">
+                      <h4 className="font-hand text-base font-bold text-ink">
+                        组件树堆栈 (componentStack)
+                      </h4>
+                      <CodeBlock
+                        code={componentStack}
+                        filename="componentStack.txt"
+                        tone="paper"
+                        tape={false}
+                        wrap
+                        copyable
+                        seed={`obs-comp-stack-${detail.group.id}`}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </ScrollCueContainer>
+        </DialogContent>
+      </Dialog>
 
       {/* 标记已解决确认弹窗（可填修复版本号） */}
       <AlertDialog

@@ -54,13 +54,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
@@ -708,24 +701,40 @@ export function TeacherConferencePanel({
         </DialogContent>
       </Dialog>
 
-      {/* 活动详情抽屉：已约 / 未约花名册、单档取消、一键催约、打印面谈清单 */}
-      <Sheet open={detailOpen} onOpenChange={setDetailOpen}>
-        <SheetContent className="w-full sm:max-w-2xl">
-          <SheetHeader>
-            <SheetTitle className="font-hand text-xl">
+      {/* 活动详情宽工作区弹窗：已约 / 未约花名册、单档取消、一键催约、打印面谈清单 */}
+      <Dialog
+        open={detailOpen}
+        onOpenChange={(open) => {
+          if (!open && cancelSlotTarget) return;
+          setDetailOpen(open);
+        }}
+      >
+        <DialogContent
+          data-testid="teacher-conference-detail-workspace"
+          data-layout-mode="workspace"
+          className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1152px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1152px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh] print:h-auto print:max-h-none print:max-w-none print:overflow-visible print:shadow-none"
+          onInteractOutside={(e) => {
+            if (cancelSlotTarget) e.preventDefault();
+          }}
+          onEscapeKeyDown={(e) => {
+            if (cancelSlotTarget) e.preventDefault();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="font-hand text-xl">
               {detailData?.event.title ?? "家长会预约花名册"}
-            </SheetTitle>
-            <SheetDescription>
+            </DialogTitle>
+            <DialogDescription>
               {detailData
                 ? `${detailData.event.className} · ${detailData.event.eventDate} ${detailData.event.startTime}–${detailData.event.endTime}`
                 : "正在加载活动详情..."}
-            </SheetDescription>
-          </SheetHeader>
+            </DialogDescription>
+          </DialogHeader>
 
           {detailLoading || !detailData ? (
             <div className="py-10 text-center text-sm text-ink-muted">正在加载预约数据...</div>
           ) : (
-            <div className="mt-4 flex h-[calc(100vh-140px)] flex-col gap-4">
+            <div className="flex min-h-0 flex-1 flex-col gap-4 print:h-auto print:overflow-visible">
               {/* 顶部操作栏 */}
               <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
                 <div className="flex flex-wrap items-center gap-2">
@@ -789,7 +798,7 @@ export function TeacherConferencePanel({
               <Tabs
                 value={detailTab}
                 onValueChange={(v) => setDetailTab(v as "booked" | "unbooked" | "slots")}
-                className="flex min-h-0 flex-1 flex-col"
+                className="flex min-h-0 flex-1 flex-col print:h-auto print:overflow-visible"
               >
                 <TabsList className="w-fit print:hidden">
                   <TabsTrigger value="booked">
@@ -803,8 +812,8 @@ export function TeacherConferencePanel({
                   </TabsTrigger>
                 </TabsList>
 
-                <TabsContent value="booked" className="mt-3 min-h-0 flex-1">
-                  <ScrollArea className="h-full pr-2">
+                <TabsContent value="booked" className="mt-3 min-h-0 flex-1 print:h-auto print:overflow-visible">
+                  <ScrollArea className="h-full pr-2 print:h-auto print:overflow-visible">
                     {detailData.bookedStudents.length === 0 ? (
                       <p className="py-8 text-center text-sm text-ink-muted">暂未收到家长预约。</p>
                     ) : (
@@ -825,7 +834,7 @@ export function TeacherConferencePanel({
                               </TableCell>
                               <TableCell className="font-medium">{b.studentName}</TableCell>
                               <TableCell>{b.parentName}</TableCell>
-                              <TableCell className="max-w-56 text-xs text-ink-soft">
+                              <TableCell className="max-w-md text-xs text-ink-soft">
                                 {b.note || "—"}
                               </TableCell>
                             </TableRow>
@@ -836,8 +845,8 @@ export function TeacherConferencePanel({
                   </ScrollArea>
                 </TabsContent>
 
-                <TabsContent value="unbooked" className="mt-3 min-h-0 flex-1">
-                  <ScrollArea className="h-full pr-2">
+                <TabsContent value="unbooked" className="mt-3 min-h-0 flex-1 print:h-auto print:overflow-visible">
+                  <ScrollArea className="h-full pr-2 print:h-auto print:overflow-visible">
                     {detailData.unbookedStudents.length === 0 ? (
                       <p className="py-8 text-center text-sm text-ink-you">全班学生均已完成预约！</p>
                     ) : (
@@ -863,15 +872,15 @@ export function TeacherConferencePanel({
                   </ScrollArea>
                 </TabsContent>
 
-                <TabsContent value="slots" className="mt-3 min-h-0 flex-1">
-                  <ScrollArea className="h-full pr-2">
-                    <div className="space-y-2">
+                <TabsContent value="slots" className="mt-3 min-h-0 flex-1 print:h-auto print:overflow-visible">
+                  <ScrollArea className="h-full pr-2 print:h-auto print:overflow-visible">
+                    <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
                       {detailData.slots.map((sl) => (
                         <div
                           key={sl.id}
                           className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper p-3"
                         >
-                          <div className="space-y-0.5">
+                          <div className="min-w-0 space-y-0.5">
                             <div className="flex items-center gap-2">
                               <span className="ll-num font-hand text-sm font-bold tabular-nums text-ink">
                                 {sl.startTime}–{sl.endTime}
@@ -919,8 +928,8 @@ export function TeacherConferencePanel({
               </Tabs>
             </div>
           )}
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
 
       {/* 取消单个时段确认 Dialog */}
       <Dialog

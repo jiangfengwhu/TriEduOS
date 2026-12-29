@@ -24,17 +24,18 @@ import { useI18n } from "@/core";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -357,162 +358,177 @@ export function AnnouncementFormSummarySheet({
       : 0;
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full overflow-y-auto sm:max-w-xl">
-        <SheetHeader>
-          <SheetTitle className="flex items-center gap-2">
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(96vw,1024px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1024px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
+        data-testid="announcement-form-summary-sheet"
+        data-layout-mode="workspace"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
             <BarChart3 className="h-4 w-4 text-primary" />
             {isEn ? "Form Responses & Summary" : "收集表汇总统计与催办"}
-          </SheetTitle>
-          <SheetDescription>
+          </DialogTitle>
+          <DialogDescription>
             {announcementTitle || (isEn ? "Real-time tallies, CSV export, and reminders" : "实时统计回收进度、明细导出与一键催办未填家长")}
-          </SheetDescription>
-        </SheetHeader>
+          </DialogDescription>
+        </DialogHeader>
 
-        {loading || !summary ? (
-          <div className="py-10 text-center text-sm text-ink-muted">
-            {loading ? (isEn ? "Loading summary..." : "正在加载汇总数据...") : (isEn ? "No data" : "暂无数据")}
-          </div>
-        ) : (
-          <div className="mt-5 space-y-5">
-            {/* KPI Summary + Actions */}
-            <div className="space-y-3 rounded-sm border border-line-soft bg-paper-soft/50 p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-sm font-medium text-ink">
-                  {isEn
-                    ? `Submitted ${summary.submittedCount} / ${summary.totalTargetParents} target parents (${completionPct}%)`
-                    : `已提交 ${summary.submittedCount} / ${summary.totalTargetParents} 位目标家长（${completionPct}%）`}
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button type="button" size="sm" variant="outline" onClick={handleExportCsv}>
-                    <Download className="mr-1.5 h-3.5 w-3.5" />
-                    {isEn ? "Export CSV" : "导出 CSV"}
-                  </Button>
-                  {summary.unsubmittedCount > 0 && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={reminding}
-                      onClick={() => void handleRemindAll()}
-                    >
-                      <BellRing className="mr-1.5 h-3.5 w-3.5" />
-                      {reminding
-                        ? isEn
-                          ? "Sending..."
-                          : "催办中..."
-                        : isEn
-                          ? `Remind (${summary.unsubmittedCount})`
-                          : `催办未填 (${summary.unsubmittedCount})`}
-                    </Button>
-                  )}
-                </div>
-              </div>
-              <Progress value={completionPct} className="h-2" />
+        <ScrollCueContainer
+          direction="vertical"
+          className="min-h-0 flex-1"
+          viewportClassName="h-full pr-1 pb-2"
+        >
+          {loading || !summary ? (
+            <div className="py-10 text-center text-sm text-ink-muted">
+              {loading ? (isEn ? "Loading summary..." : "正在加载汇总数据...") : (isEn ? "No data" : "暂无数据")}
             </div>
-
-            {/* Field Tallies */}
-            <div className="space-y-3">
-              <h4 className="text-xs font-semibold text-ink-muted">
-                {isEn ? "Question Breakdown" : "分题统计汇总"}
-              </h4>
-              {summary.fieldSummaries.map((fs) => (
-                <div key={fs.fieldId} className="space-y-2 rounded-sm border border-line-soft bg-paper p-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-ink">
-                      {isEn && fs.labelEn ? fs.labelEn : fs.labelZh}
-                    </span>
-                    <Badge variant="outline" className="text-xs">
-                      {isEn ? `${fs.answerCount} answers` : `${fs.answerCount} 份作答`}
-                    </Badge>
+          ) : (
+            <div className="space-y-5">
+              {/* KPI Summary + Actions */}
+              <div className="space-y-3 rounded-sm border border-line-soft bg-paper-soft/50 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-medium text-ink">
+                    {isEn
+                      ? `Submitted ${summary.submittedCount} / ${summary.totalTargetParents} target parents (${completionPct}%)`
+                      : `已提交 ${summary.submittedCount} / ${summary.totalTargetParents} 位目标家长（${completionPct}%）`}
                   </div>
-                  {fs.options && fs.options.length > 0 && (
-                    <div className="space-y-1.5">
-                      {fs.options.map((opt) => {
-                        const pct =
-                          fs.answerCount > 0 ? Math.round((opt.count / fs.answerCount) * 100) : 0;
-                        return (
-                          <div key={opt.optionId} className="space-y-1">
-                            <div className="flex items-center justify-between text-xs">
-                              <span>{isEn && opt.labelEn ? opt.labelEn : opt.labelZh}</span>
-                              <span className="text-ink-muted">
-                                {opt.count} ({pct}%)
-                              </span>
-                            </div>
-                            <Progress value={pct} className="h-1.5" />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {fs.textAnswers && fs.textAnswers.length > 0 && (
-                    <ul className="space-y-1 pl-4 text-xs text-ink-muted list-disc">
-                      {fs.textAnswers.slice(0, 8).map((txt, idx) => (
-                        <li key={idx}>{txt}</li>
-                      ))}
-                    </ul>
-                  )}
+                  <div className="flex items-center gap-2">
+                    <Button type="button" size="sm" variant="outline" onClick={handleExportCsv}>
+                      <Download className="mr-1.5 h-3.5 w-3.5" />
+                      {isEn ? "Export CSV" : "导出 CSV"}
+                    </Button>
+                    {summary.unsubmittedCount > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={reminding}
+                        onClick={() => void handleRemindAll()}
+                      >
+                        <BellRing className="mr-1.5 h-3.5 w-3.5" />
+                        {reminding
+                          ? isEn
+                            ? "Sending..."
+                            : "催办中..."
+                          : isEn
+                            ? `Remind (${summary.unsubmittedCount})`
+                            : `催办未填 (${summary.unsubmittedCount})`}
+                      </Button>
+                    )}
+                  </div>
                 </div>
-              ))}
-            </div>
+                <Progress value={completionPct} className="h-2" />
+              </div>
 
-            {/* Unsubmitted Parents */}
-            {summary.unsubmittedParents.length > 0 && (
-              <div className="space-y-2">
-                <h4 className="text-xs font-semibold text-ink-muted">
-                  {isEn
-                    ? `Unsubmitted Parents (${summary.unsubmittedParents.length})`
-                    : `未填家长名单（${summary.unsubmittedParents.length} 人）`}
-                </h4>
-                <div className="flex flex-wrap gap-1.5">
-                  {summary.unsubmittedParents.map((p) => (
-                    <Badge key={p.parentId} variant="outline" className="text-xs">
-                      {isEn && p.parentNameEn ? p.parentNameEn : p.parentName}
-                      {p.studentNames.length > 0 ? ` (${p.studentNames.join("/")})` : ""}
-                    </Badge>
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+                {/* 左栏：分题统计汇总 */}
+                <div className="min-w-0 space-y-3 lg:col-span-7">
+                  <h4 className="text-xs font-semibold text-ink-muted">
+                    {isEn ? "Question Breakdown" : "分题统计汇总"}
+                  </h4>
+                  {summary.fieldSummaries.map((fs) => (
+                    <div key={fs.fieldId} className="space-y-2 rounded-sm border border-line-soft bg-paper p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium text-ink">
+                          {isEn && fs.labelEn ? fs.labelEn : fs.labelZh}
+                        </span>
+                        <Badge variant="outline" className="shrink-0 text-xs">
+                          {isEn ? `${fs.answerCount} answers` : `${fs.answerCount} 份作答`}
+                        </Badge>
+                      </div>
+                      {fs.options && fs.options.length > 0 && (
+                        <div className="space-y-1.5">
+                          {fs.options.map((opt) => {
+                            const pct =
+                              fs.answerCount > 0 ? Math.round((opt.count / fs.answerCount) * 100) : 0;
+                            return (
+                              <div key={opt.optionId} className="space-y-1">
+                                <div className="flex items-center justify-between text-xs">
+                                  <span>{isEn && opt.labelEn ? opt.labelEn : opt.labelZh}</span>
+                                  <span className="text-ink-muted tabular-nums">
+                                    {opt.count} ({pct}%)
+                                  </span>
+                                </div>
+                                <Progress value={pct} className="h-1.5" />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {fs.textAnswers && fs.textAnswers.length > 0 && (
+                        <ul className="list-disc space-y-1 pl-4 text-xs text-ink-muted">
+                          {fs.textAnswers.slice(0, 8).map((txt, idx) => (
+                            <li key={idx}>{txt}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
                   ))}
                 </div>
-              </div>
-            )}
 
-            {/* Recent Submissions */}
-            <div className="space-y-2">
-              <h4 className="text-xs font-semibold text-ink-muted">
-                {isEn
-                  ? `Submission Details (${summary.submissions.length})`
-                  : `已提交明细（${summary.submissions.length} 条）`}
-              </h4>
-              <div className="space-y-1.5">
-                {summary.submissions.map((sub) => (
-                  <div
-                    key={sub.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper px-3 py-2 text-xs"
-                  >
-                    <div>
-                      <span className="font-medium text-ink">
-                        {isEn && sub.respondentNameEn ? sub.respondentNameEn : sub.respondentName}
-                      </span>
-                      {sub.studentNames && sub.studentNames.length > 0 && (
-                        <span className="ml-1.5 text-ink-muted">
-                          ({sub.studentNames.join("/")})
-                        </span>
-                      )}
-                      {sub.signatureText && (
-                        <Badge variant="secondary" className="ml-2 text-xs">
-                          <PenLine className="mr-1 h-3 w-3" />
-                          {sub.signatureText}
-                        </Badge>
-                      )}
+                {/* 右栏：未填家长名单 + 已提交明细 */}
+                <div className="min-w-0 space-y-5 lg:col-span-5">
+                  {/* Unsubmitted Parents */}
+                  {summary.unsubmittedParents.length > 0 && (
+                    <div className="space-y-2">
+                      <h4 className="text-xs font-semibold text-ink-muted">
+                        {isEn
+                          ? `Unsubmitted Parents (${summary.unsubmittedParents.length})`
+                          : `未填家长名单（${summary.unsubmittedParents.length} 人）`}
+                      </h4>
+                      <div className="flex flex-wrap gap-1.5">
+                        {summary.unsubmittedParents.map((p) => (
+                          <Badge key={p.parentId} variant="outline" className="text-xs">
+                            {isEn && p.parentNameEn ? p.parentNameEn : p.parentName}
+                            {p.studentNames.length > 0 ? ` (${p.studentNames.join("/")})` : ""}
+                          </Badge>
+                        ))}
+                      </div>
                     </div>
-                    <span className="text-ink-muted">
-                      {sub.submittedAt.slice(0, 16).replace("T", " ")}
-                    </span>
+                  )}
+
+                  {/* Recent Submissions */}
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-semibold text-ink-muted">
+                      {isEn
+                        ? `Submission Details (${summary.submissions.length})`
+                        : `已提交明细（${summary.submissions.length} 条）`}
+                    </h4>
+                    <div className="space-y-1.5">
+                      {summary.submissions.map((sub) => (
+                        <div
+                          key={sub.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper px-3 py-2 text-xs"
+                        >
+                          <div>
+                            <span className="font-medium text-ink">
+                              {isEn && sub.respondentNameEn ? sub.respondentNameEn : sub.respondentName}
+                            </span>
+                            {sub.studentNames && sub.studentNames.length > 0 && (
+                              <span className="ml-1.5 text-ink-muted">
+                                ({sub.studentNames.join("/")})
+                              </span>
+                            )}
+                            {sub.signatureText && (
+                              <Badge variant="secondary" className="ml-2 text-xs">
+                                <PenLine className="mr-1 h-3 w-3" />
+                                {sub.signatureText}
+                              </Badge>
+                            )}
+                          </div>
+                          <span className="text-ink-muted tabular-nums">
+                            {sub.submittedAt.slice(0, 16).replace("T", " ")}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                ))}
+                </div>
               </div>
             </div>
-          </div>
-        )}
-      </SheetContent>
-    </Sheet>
+          )}
+        </ScrollCueContainer>
+      </DialogContent>
+    </Dialog>
   );
 }

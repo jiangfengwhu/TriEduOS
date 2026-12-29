@@ -20,6 +20,13 @@ import type {
 import { buildStorageDownloadUrl, fetchTimetableHandoverPack } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
@@ -34,13 +41,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -265,26 +265,26 @@ export function SubstituteHandoverPackSheet({
   }, [open, overrideId]);
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
-        className="flex w-full flex-col sm:max-w-xl"
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1152px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1152px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
         data-testid="handover-pack-drawer"
+        data-layout-mode="workspace"
       >
-        <SheetHeader>
-          <SheetTitle className="flex items-center gap-2">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
             <BookOpen className="size-5 text-ink" />
             <span>代课教学交接包</span>
-          </SheetTitle>
-          <SheetDescription>
+          </DialogTitle>
+          <DialogDescription>
             汇总本节课关联教案、当日脱敏花名册与请假状态、近期作业及近 14 天班级高频错题。
-          </SheetDescription>
-        </SheetHeader>
+          </DialogDescription>
+        </DialogHeader>
 
         <ScrollCueContainer
           direction="vertical"
-          className="mt-4 flex-1 min-h-0"
-          viewportClassName="h-full space-y-4 pr-1"
+          className="min-h-0 flex-1"
+          viewportClassName="h-full pr-1 pb-2"
         >
           {loading ? (
             <div className="space-y-3" data-testid="handover-pack-loading">
@@ -309,288 +309,298 @@ export function SubstituteHandoverPackSheet({
               </EmptyHeader>
             </Empty>
           ) : (
-            <Reveal effect="soak" threshold={0.01} className="space-y-4">
-              {/* 1. 代课课程概览与一键进班动作 */}
-              <Paper stock="slip" seed={`handover-ov-${pack.override.id}`} className="space-y-3 p-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <p className="font-hand text-base font-bold text-ink">
-                      {pack.override.className || "目标班级"} · {pack.override.subject}
-                    </p>
-                    <p className="mt-0.5 text-xs text-ink-muted tabular-nums">
-                      {pack.override.overrideDate} · {pack.override.periodLabel}（
-                      {pack.override.startTime}-{pack.override.endTime}）· 教室：
-                      {pack.override.room || "本班教室"}
-                    </p>
-                  </div>
-                  <Badge variant={pack.canAccessClassroomToday ? "default" : "secondary"}>
-                    {pack.canAccessClassroomToday ? "当日临时授信已生效" : "预备交接模式"}
-                  </Badge>
-                </div>
-
-                {pack.override.reason ? (
-                  <p className="text-xs text-ink-soft">调代课原因：{pack.override.reason}</p>
-                ) : null}
-
-                {pack.override.handoverNote ? (
-                  <div className="rounded-sm border border-line-soft bg-paper/85 p-2.5 text-xs text-ink">
-                    <span className="font-bold">原任教师交接备注：</span>
-                    <span>{pack.override.handoverNote}</span>
-                  </div>
-                ) : null}
-
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    data-testid="handover-start-rollcall-btn"
-                    onClick={() => {
-                      onStartRollcall?.(pack.override.overrideDate, pack.override.classId);
-                      onOpenChange(false);
-                    }}
-                  >
-                    <CalendarCheck className="size-4" />
-                    <span>进入当日点名</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="handover-open-behavior-btn"
-                    onClick={() => {
-                      onOpenChange(false);
-                      onOpenBehaviorToolkit?.();
-                    }}
-                  >
-                    <Award className="size-4" />
-                    <span>打开课堂记分</span>
-                  </Button>
-                </div>
-                {!pack.canAccessClassroomToday ? (
-                  <p className="text-xs text-ink-muted">
-                    提示：点名与课堂记分临时授信仅在代课当日（{pack.override.overrideDate}）自动生效，跨日或撤销后自动失效。
-                  </p>
-                ) : null}
-              </Paper>
-
-              {/* 2. 关联教案要点与附件 */}
-              <Paper stock="paper" seed={`handover-lp-${pack.override.id}`} className="space-y-2.5 p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
-                    <FileText className="size-4" />
-                    <span>关联教案与教学要点</span>
-                  </p>
-                  {pack.lessonPlan ? (
-                    <Badge variant="outline" className="text-xs">
-                      {pack.lessonPlan.isFallback ? "自动匹配同班最新教案" : "原任显式关联"}
-                    </Badge>
-                  ) : null}
-                </div>
-
-                {pack.lessonPlan ? (
-                  <div className="space-y-2 text-xs text-ink-soft">
-                    <p className="font-bold text-ink">
-                      《{pack.lessonPlan.topic}》（{pack.lessonPlan.subject} ·{" "}
-                      {pack.lessonPlan.durationMinutes} 分钟）
-                    </p>
-                    {pack.lessonPlan.objectives.length > 0 ? (
-                      <div>
-                        <p className="font-medium text-ink">教学目标：</p>
-                        <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
-                          {pack.lessonPlan.objectives.slice(0, 4).map((obj, idx) => (
-                            <li key={idx}>{obj}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : null}
-                    {pack.lessonPlan.keyPoints.length > 0 ? (
-                      <div>
-                        <p className="font-medium text-ink">教学重点：</p>
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {pack.lessonPlan.keyPoints.slice(0, 5).map((kp, idx) => (
-                            <Badge key={idx} variant="secondary" className="text-xs">
-                              {kp}
-                            </Badge>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-                    {pack.lessonPlan.notes ? (
-                      <p className="rounded-sm border border-line-soft bg-paper-shade/40 p-2">
-                        备课备注：{pack.lessonPlan.notes}
+            <Reveal
+              effect="soak"
+              threshold={0.01}
+              className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start"
+            >
+              {/* 左栏：课程概览与临时授信操作 + 关联教案要点与附件 */}
+              <div className="min-w-0 space-y-4 lg:col-span-5">
+                {/* 1. 代课课程概览与一键进班动作 */}
+                <Paper stock="slip" seed={`handover-ov-${pack.override.id}`} className="space-y-3 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <p className="font-hand text-base font-bold text-ink">
+                        {pack.override.className || "目标班级"} · {pack.override.subject}
                       </p>
-                    ) : null}
-                    {pack.lessonPlan.attachmentKeys.length > 0 ? (
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        {pack.lessonPlan.attachmentKeys.map((key, idx) => (
-                          <Button
-                            key={key}
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            asChild
-                            className="h-7 text-xs"
-                          >
-                            <a
-                              href={buildStorageDownloadUrl(key)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              <Download className="size-3.5" />
-                              <span>教案附件 {idx + 1}</span>
-                            </a>
-                          </Button>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : (
-                  <p className="text-xs text-ink-muted">
-                    当前暂无关联教案，请按本节课程进度与原任备注开展教学。
-                  </p>
-                )}
-              </Paper>
-
-              {/* 3. 当日脱敏学生花名册与请假状态 */}
-              <Paper stock="paper" seed={`handover-roster-${pack.override.id}`} className="space-y-2.5 p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
-                    <Users className="size-4" />
-                    <span>当日学生花名册（已脱敏）</span>
-                  </p>
-                  <div className="flex items-center gap-1.5">
-                    <Badge variant="outline" className="tabular-nums text-xs">
-                      共 {pack.roster.totalStudents} 人
+                      <p className="mt-0.5 text-xs text-ink-muted tabular-nums">
+                        {pack.override.overrideDate} · {pack.override.periodLabel}（
+                        {pack.override.startTime}-{pack.override.endTime}）· 教室：
+                        {pack.override.room || "本班教室"}
+                      </p>
+                    </div>
+                    <Badge variant={pack.canAccessClassroomToday ? "default" : "secondary"}>
+                      {pack.canAccessClassroomToday ? "当日临时授信已生效" : "预备交接模式"}
                     </Badge>
-                    {pack.roster.onLeaveCount > 0 ? (
-                      <Badge variant="secondary" className="tabular-nums text-xs text-red">
-                        当日请假 {pack.roster.onLeaveCount} 人
-                      </Badge>
-                    ) : (
-                      <Badge variant="secondary" className="text-xs">
-                        无请假记录
-                      </Badge>
-                    )}
                   </div>
-                </div>
 
-                {pack.roster.students.length === 0 ? (
-                  <p className="text-xs text-ink-muted">暂无在册学生记录。</p>
-                ) : (
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                    {pack.roster.students.map((stu) => (
-                      <div
-                        key={stu.studentId}
-                        className="flex items-center justify-between gap-1 rounded-sm border border-line-soft bg-paper-shade/30 px-2 py-1.5 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate font-medium text-ink">{stu.displayName}</p>
-                          {stu.studentNo ? (
-                            <p className="truncate font-mono text-xs text-ink-muted">
-                              {stu.studentNo}
-                            </p>
-                          ) : null}
-                        </div>
-                        {stu.leaveStatus === "approved" ? (
-                          <Badge variant="secondary" className="shrink-0 text-xs text-red">
-                            已批请假
-                          </Badge>
-                        ) : stu.leaveStatus === "pending" ? (
-                          <Badge variant="outline" className="shrink-0 text-xs">
-                            请假待审
-                          </Badge>
-                        ) : (
-                          <UserCheck className="size-3.5 shrink-0 text-ink-muted" />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </Paper>
+                  {pack.override.reason ? (
+                    <p className="text-xs text-ink-soft">调代课原因：{pack.override.reason}</p>
+                  ) : null}
 
-              {/* 4. 近期作业与未交清单 */}
-              {pack.recentAssignments.length > 0 ? (
-                <Paper stock="paper" seed={`handover-asg-${pack.override.id}`} className="space-y-2.5 p-4">
-                  <p className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
-                    <ClipboardList className="size-4" />
-                    <span>近期作业与提交进度</span>
-                  </p>
-                  <div className="space-y-1.5">
-                    {pack.recentAssignments.map((asg) => (
-                      <div
-                        key={asg.id}
-                        className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-2.5 py-1.5 text-xs"
-                      >
-                        <span className="truncate font-medium text-ink">{asg.titleZh}</span>
-                        <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
-                          <Badge variant="outline" className="text-xs">
-                            已交 {asg.submittedCount}/{asg.totalStudents}
-                          </Badge>
-                          {asg.unsubmittedCount > 0 ? (
-                            <Badge variant="secondary" className="text-xs text-red">
-                              未交 {asg.unsubmittedCount}
-                            </Badge>
-                          ) : null}
-                        </div>
-                      </div>
-                    ))}
+                  {pack.override.handoverNote ? (
+                    <div className="rounded-sm border border-line-soft bg-paper/85 p-2.5 text-xs text-ink">
+                      <span className="font-bold">原任教师交接备注：</span>
+                      <span>{pack.override.handoverNote}</span>
+                    </div>
+                  ) : null}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-testid="handover-start-rollcall-btn"
+                      onClick={() => {
+                        onStartRollcall?.(pack.override.overrideDate, pack.override.classId);
+                        onOpenChange(false);
+                      }}
+                    >
+                      <CalendarCheck className="size-4" />
+                      <span>进入当日点名</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="handover-open-behavior-btn"
+                      onClick={() => {
+                        onOpenChange(false);
+                        onOpenBehaviorToolkit?.();
+                      }}
+                    >
+                      <Award className="size-4" />
+                      <span>打开课堂记分</span>
+                    </Button>
                   </div>
+                  {!pack.canAccessClassroomToday ? (
+                    <p className="text-xs text-ink-muted">
+                      提示：点名与课堂记分临时授信仅在代课当日（{pack.override.overrideDate}）自动生效，跨日或撤销后自动失效。
+                    </p>
+                  ) : null}
                 </Paper>
-              ) : null}
 
-              {/* 5. 近 14 天班级高频错题与薄弱知识点 */}
-              <Paper stock="paper" seed={`handover-mistakes-${pack.override.id}`} className="space-y-2.5 p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
-                    <Sparkles className="size-4" />
-                    <span>近 {pack.mistakesSummary.windowDays} 天班级高频错题与薄弱点</span>
-                  </p>
-                  <Badge variant="outline" className="tabular-nums text-xs">
-                    未掌握 {pack.mistakesSummary.totalUnmasteredMistakes} 题
-                  </Badge>
-                </div>
-
-                {pack.mistakesSummary.weakNodes.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {pack.mistakesSummary.weakNodes.map((node) => (
-                      <Badge key={node.nodeId} variant="secondary" className="text-xs">
-                        {node.nameZh} · 掌握度 {Math.round(node.avgPKnow)}%
+                {/* 2. 关联教案要点与附件 */}
+                <Paper stock="paper" seed={`handover-lp-${pack.override.id}`} className="space-y-2.5 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
+                      <FileText className="size-4" />
+                      <span>关联教案与教学要点</span>
+                    </p>
+                    {pack.lessonPlan ? (
+                      <Badge variant="outline" className="text-xs">
+                        {pack.lessonPlan.isFallback ? "自动匹配同班最新教案" : "原任显式关联"}
                       </Badge>
-                    ))}
+                    ) : null}
                   </div>
+
+                  {pack.lessonPlan ? (
+                    <div className="space-y-2 text-xs text-ink-soft">
+                      <p className="font-bold text-ink">
+                        《{pack.lessonPlan.topic}》（{pack.lessonPlan.subject} ·{" "}
+                        {pack.lessonPlan.durationMinutes} 分钟）
+                      </p>
+                      {pack.lessonPlan.objectives.length > 0 ? (
+                        <div>
+                          <p className="font-medium text-ink">教学目标：</p>
+                          <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+                            {pack.lessonPlan.objectives.slice(0, 4).map((obj, idx) => (
+                              <li key={idx}>{obj}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+                      {pack.lessonPlan.keyPoints.length > 0 ? (
+                        <div>
+                          <p className="font-medium text-ink">教学重点：</p>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {pack.lessonPlan.keyPoints.slice(0, 5).map((kp, idx) => (
+                              <Badge key={idx} variant="secondary" className="text-xs">
+                                {kp}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                      {pack.lessonPlan.notes ? (
+                        <p className="rounded-sm border border-line-soft bg-paper-shade/40 p-2">
+                          备课备注：{pack.lessonPlan.notes}
+                        </p>
+                      ) : null}
+                      {pack.lessonPlan.attachmentKeys.length > 0 ? (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {pack.lessonPlan.attachmentKeys.map((key, idx) => (
+                            <Button
+                              key={key}
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              asChild
+                              className="h-7 text-xs"
+                            >
+                              <a
+                                href={buildStorageDownloadUrl(key)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                <Download className="size-3.5" />
+                                <span>教案附件 {idx + 1}</span>
+                              </a>
+                            </Button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-ink-muted">
+                      当前暂无关联教案，请按本节课程进度与原任备注开展教学。
+                    </p>
+                  )}
+                </Paper>
+              </div>
+
+              {/* 右栏：脱敏花名册网格 + 近期作业进度 + 近 14 天高频错题 */}
+              <div className="min-w-0 space-y-4 lg:col-span-7">
+                {/* 3. 当日脱敏学生花名册与请假状态 */}
+                <Paper stock="paper" seed={`handover-roster-${pack.override.id}`} className="space-y-2.5 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
+                      <Users className="size-4" />
+                      <span>当日学生花名册（已脱敏）</span>
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant="outline" className="tabular-nums text-xs">
+                        共 {pack.roster.totalStudents} 人
+                      </Badge>
+                      {pack.roster.onLeaveCount > 0 ? (
+                        <Badge variant="secondary" className="tabular-nums text-xs text-red">
+                          当日请假 {pack.roster.onLeaveCount} 人
+                        </Badge>
+                      ) : (
+                        <Badge variant="secondary" className="text-xs">
+                          无请假记录
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+
+                  {pack.roster.students.length === 0 ? (
+                    <p className="text-xs text-ink-muted">暂无在册学生记录。</p>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                      {pack.roster.students.map((stu) => (
+                        <div
+                          key={stu.studentId}
+                          className="flex items-center justify-between gap-1 rounded-sm border border-line-soft bg-paper-shade/30 px-2 py-1.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-ink">{stu.displayName}</p>
+                            {stu.studentNo ? (
+                              <p className="truncate font-mono text-xs text-ink-muted">
+                                {stu.studentNo}
+                              </p>
+                            ) : null}
+                          </div>
+                          {stu.leaveStatus === "approved" ? (
+                            <Badge variant="secondary" className="shrink-0 text-xs text-red">
+                              已批请假
+                            </Badge>
+                          ) : stu.leaveStatus === "pending" ? (
+                            <Badge variant="outline" className="shrink-0 text-xs">
+                              请假待审
+                            </Badge>
+                          ) : (
+                            <UserCheck className="size-3.5 shrink-0 text-ink-muted" />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Paper>
+
+                {/* 4. 近期作业与未交清单 */}
+                {pack.recentAssignments.length > 0 ? (
+                  <Paper stock="paper" seed={`handover-asg-${pack.override.id}`} className="space-y-2.5 p-4">
+                    <p className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
+                      <ClipboardList className="size-4" />
+                      <span>近期作业与提交进度</span>
+                    </p>
+                    <div className="space-y-1.5">
+                      {pack.recentAssignments.map((asg) => (
+                        <div
+                          key={asg.id}
+                          className="flex items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-2.5 py-1.5 text-xs"
+                        >
+                          <span className="truncate font-medium text-ink">{asg.titleZh}</span>
+                          <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                            <Badge variant="outline" className="text-xs">
+                              已交 {asg.submittedCount}/{asg.totalStudents}
+                            </Badge>
+                            {asg.unsubmittedCount > 0 ? (
+                              <Badge variant="secondary" className="text-xs text-red">
+                                未交 {asg.unsubmittedCount}
+                              </Badge>
+                            ) : null}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </Paper>
                 ) : null}
 
-                {pack.mistakesSummary.frequentMistakes.length > 0 ? (
-                  <div className="space-y-2">
-                    <Separator />
-                    {pack.mistakesSummary.frequentMistakes.slice(0, 4).map((m) => (
-                      <div
-                        key={m.id}
-                        className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/30 p-2.5 text-xs"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-ink">{m.knowledgePoint}</span>
-                          <span className="tabular-nums text-ink-muted">
-                            {m.studentCount} 人出错（共 {m.mistakeCount} 次）
-                          </span>
-                        </div>
-                        <p className="line-clamp-2 text-ink-soft">{m.questionText}</p>
-                        {m.errorReasons.length > 0 ? (
-                          <p className="text-ink-muted">主要错因：{m.errorReasons.join("；")}</p>
-                        ) : null}
-                      </div>
-                    ))}
+                {/* 5. 近 14 天班级高频错题与薄弱知识点 */}
+                <Paper stock="paper" seed={`handover-mistakes-${pack.override.id}`} className="space-y-2.5 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
+                      <Sparkles className="size-4" />
+                      <span>近 {pack.mistakesSummary.windowDays} 天班级高频错题与薄弱点</span>
+                    </p>
+                    <Badge variant="outline" className="tabular-nums text-xs">
+                      未掌握 {pack.mistakesSummary.totalUnmasteredMistakes} 题
+                    </Badge>
                   </div>
-                ) : pack.mistakesSummary.weakNodes.length === 0 ? (
-                  <p className="text-xs text-ink-muted">
-                    近 14 天暂无高频未掌握错题记录，课堂可按教案正常推进。
-                  </p>
-                ) : null}
-              </Paper>
+
+                  {pack.mistakesSummary.weakNodes.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {pack.mistakesSummary.weakNodes.map((node) => (
+                        <Badge key={node.nodeId} variant="secondary" className="text-xs">
+                          {node.nameZh} · 掌握度 {Math.round(node.avgPKnow)}%
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {pack.mistakesSummary.frequentMistakes.length > 0 ? (
+                    <div className="space-y-2">
+                      <Separator />
+                      {pack.mistakesSummary.frequentMistakes.slice(0, 4).map((m) => (
+                        <div
+                          key={m.id}
+                          className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/30 p-2.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-ink">{m.knowledgePoint}</span>
+                            <span className="tabular-nums text-ink-muted">
+                              {m.studentCount} 人出错（共 {m.mistakeCount} 次）
+                            </span>
+                          </div>
+                          <p className="line-clamp-2 text-ink-soft">{m.questionText}</p>
+                          {m.errorReasons.length > 0 ? (
+                            <p className="text-ink-muted">主要错因：{m.errorReasons.join("；")}</p>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  ) : pack.mistakesSummary.weakNodes.length === 0 ? (
+                    <p className="text-xs text-ink-muted">
+                      近 14 天暂无高频未掌握错题记录，课堂可按教案正常推进。
+                    </p>
+                  ) : null}
+                </Paper>
+              </div>
             </Reveal>
           )}
         </ScrollCueContainer>
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
   );
 }
