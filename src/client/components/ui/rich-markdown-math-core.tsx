@@ -1,5 +1,5 @@
 import "katex/dist/katex.min.css";
-import type { ComponentProps } from "react";
+import { memo, type ComponentProps } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -166,7 +166,7 @@ function buildMarkdownComponents(compact: boolean): Components {
 const DEFAULT_COMPONENTS = buildMarkdownComponents(false);
 const COMPACT_COMPONENTS = buildMarkdownComponents(true);
 
-export function RichMarkdownMathCore({
+export const RichMarkdownMathCore = memo(function RichMarkdownMathCore({
   content,
   compact = false,
   className,
@@ -192,6 +192,6 @@ export function RichMarkdownMathCore({
       </ReactMarkdown>
     </div>
   );
-}
+});
 
 export default RichMarkdownMathCore;

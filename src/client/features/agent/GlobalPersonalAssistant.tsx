@@ -61,6 +61,7 @@ import type {
   AgentSessionItem,
   ChatImageAttachmentPayload,
   Locale,
+  TutorMessageItem,
   UserRole,
   WorkspaceRole,
 } from "@shared/types";
@@ -1939,6 +1940,126 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   );
 });
 
+export interface SocraticMessageItemProps {
+  message: TutorMessageItem;
+  isStreaming: boolean;
+  isSaved: boolean;
+  onPreviewImage: (img: { dataUrl: string; name?: string }) => void;
+  onFollowUp: (prompt: string) => void;
+  onSaveNote: (msg: TutorMessageItem) => void | Promise<void>;
+}
+
+export const SocraticMessageItem = memo(function SocraticMessageItem({
+  message: msg,
+  isStreaming,
+  isSaved,
+  onPreviewImage,
+  onFollowUp,
+  onSaveNote,
+}: SocraticMessageItemProps) {
+  const cleanedAssistantText =
+    msg.role === "assistant"
+      ? stripStreamingSubjectToolDirective(msg.content)
+      : msg.content;
+
+  return (
+    <MessageScrollerItem>
+      <BubbleGroup>
+        <Bubble
+          align={msg.role === "user" ? "end" : "start"}
+          variant={msg.role === "user" ? "secondary" : "tinted"}
+          shape={msg.role === "user" ? "cloud" : "note"}
+        >
+          <BubbleContent className="space-y-2 text-sm leading-relaxed">
+            {msg.role === "user" && msg.attachments && msg.attachments.length > 0 ? (
+              <div
+                className="flex flex-wrap gap-2"
+                data-testid={`tutor-message-attachments-${msg.id}`}
+              >
+                {msg.attachments.map((att, attIdx) => (
+                  <button
+                    key={`${msg.id}-att-${attIdx}`}
+                    type="button"
+                    data-testid="tutor-message-image-thumb"
+                    aria-label={`查看大图：${att.name || "题目图片"}`}
+                    onClick={() =>
+                      onPreviewImage({
+                        dataUrl: att.dataUrl,
+                        name: att.name || "题目图片",
+                      })
+                    }
+                    className="group relative overflow-hidden rounded-sm border border-line-soft bg-paper p-1 text-left transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
+                  >
+                    <img
+                      src={att.dataUrl}
+                      alt={att.name || "题目图片"}
+                      className="max-h-36 max-w-[200px] rounded-sm object-contain"
+                    />
+                    <span className="mt-1 flex items-center justify-between gap-1 text-xs text-ink-muted">
+                      <span className="max-w-[150px] truncate">
+                        {att.name || "题目图片"}
+                      </span>
+                      <ZoomIn className="size-3 shrink-0 text-ink-you" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {msg.role === "assistant" && cleanedAssistantText.trim().length > 0 ? (
+              <RichMarkdownMath content={cleanedAssistantText} />
+            ) : (
+              <p className="whitespace-pre-wrap">
+                {msg.content || "正在整理启发问题，请稍候..."}
+              </p>
+            )}
+            {msg.role === "assistant" && msg.resultCards && msg.resultCards.length > 0 ? (
+              <div className="pt-1" data-testid="student-tutor-genui-cards">
+                <AgentGenUICards
+                  cards={msg.resultCards}
+                  role="student"
+                  onFollowUp={onFollowUp}
+                />
+              </div>
+            ) : null}
+            {msg.role === "assistant" && cleanedAssistantText.trim().length > 0 ? (
+              <div className="flex flex-wrap items-center justify-end gap-1 pt-1">
+                {!isStreaming ? (
+                  <ReadAloudButton
+                    text={cleanedAssistantText}
+                    locale="zh-CN"
+                    size="xs"
+                    testId={`tutor-read-aloud-${msg.id}`}
+                  />
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-testid={`tutor-save-note-${msg.id}`}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => void onSaveNote(msg)}
+                >
+                  {isSaved ? (
+                    <>
+                      <BookmarkCheck className="size-3.5 text-green" />
+                      <span>已收藏笔记</span>
+                    </>
+                  ) : (
+                    <>
+                      <BookmarkPlus className="size-3.5" />
+                      <span>一键收藏启发笔记</span>
+                    </>
+                  )}
+                </Button>
+              </div>
+            ) : null}
+          </BubbleContent>
+        </Bubble>
+      </BubbleGroup>
+    </MessageScrollerItem>
+  );
+});
+
 function AssistantStreamAutoScroll({
   pendingActionCount,
   hasError,
@@ -2099,10 +2220,17 @@ export function GlobalPersonalAssistant({
 
   const {
     applyLaunchContext: applySocraticLaunchContext,
+    handleSaveInspirationNote: handleSocraticSaveNote,
     handleSend: handleSocraticSend,
     handleStop: handleSocraticStop,
     loadSessions: loadSocraticSessions,
   } = socratic;
+
+  const handleSocraticSendRef = useRef(handleSocraticSend);
+  handleSocraticSendRef.current = handleSocraticSend;
+  const handleSocraticFollowUp = useCallback((prompt: string) => {
+    void handleSocraticSendRef.current(prompt, false);
+  }, []);
 
   const effectiveExamLocked = isExamLocked || (isSocraticMode && socratic.effectiveExamLocked);
   const activeStatus = isSocraticMode ? socratic.status : status;
@@ -5048,120 +5176,25 @@ export function GlobalPersonalAssistant({
                       ))}
                     </div>
                   </div>
-                ) : (
-                  socratic.messages.map((msg, idx) => {
-                    const isStreamingThisMessage =
-                      msg.role === "assistant" &&
-                      socratic.status === "streaming" &&
-                      idx === socratic.messages.length - 1;
-                    const cleanedAssistantText =
-                      msg.role === "assistant"
-                        ? stripStreamingSubjectToolDirective(msg.content)
-                        : msg.content;
-                    return (
-                      <MessageScrollerItem key={msg.id}>
-                        <BubbleGroup>
-                          <Bubble
-                            align={msg.role === "user" ? "end" : "start"}
-                            variant={msg.role === "user" ? "secondary" : "tinted"}
-                            shape={msg.role === "user" ? "cloud" : "note"}
-                          >
-                            <BubbleContent className="space-y-2 text-sm leading-relaxed">
-                              {msg.role === "user" &&
-                              msg.attachments &&
-                              msg.attachments.length > 0 ? (
-                                <div
-                                  className="flex flex-wrap gap-2"
-                                  data-testid={`tutor-message-attachments-${msg.id}`}
-                                >
-                                  {msg.attachments.map((att, attIdx) => (
-                                    <button
-                                      key={`${msg.id}-att-${attIdx}`}
-                                      type="button"
-                                      data-testid="tutor-message-image-thumb"
-                                      aria-label={`查看大图：${att.name || "题目图片"}`}
-                                      onClick={() =>
-                                        setPreviewImage({
-                                          dataUrl: att.dataUrl,
-                                          name: att.name || "题目图片",
-                                        })
-                                      }
-                                      className="group relative overflow-hidden rounded-sm border border-line-soft bg-paper p-1 text-left transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
-                                    >
-                                      <img
-                                        src={att.dataUrl}
-                                        alt={att.name || "题目图片"}
-                                        className="max-h-36 max-w-[200px] rounded-sm object-contain"
-                                      />
-                                      <span className="mt-1 flex items-center justify-between gap-1 text-xs text-ink-muted">
-                                        <span className="max-w-[150px] truncate">
-                                          {att.name || "题目图片"}
-                                        </span>
-                                        <ZoomIn className="size-3 shrink-0 text-ink-you" />
-                                      </span>
-                                    </button>
-                                  ))}
-                                </div>
-                              ) : null}
-                              {msg.role === "assistant" &&
-                              cleanedAssistantText.trim().length > 0 ? (
-                                <RichMarkdownMath content={cleanedAssistantText} />
-                              ) : (
-                                <p className="whitespace-pre-wrap">
-                                  {msg.content || "正在整理启发问题，请稍候..."}
-                                </p>
-                              )}
-                              {msg.role === "assistant" &&
-                              msg.resultCards &&
-                              msg.resultCards.length > 0 ? (
-                                <div className="pt-1" data-testid="student-tutor-genui-cards">
-                                  <AgentGenUICards
-                                    cards={msg.resultCards}
-                                    role="student"
-                                    onFollowUp={(prompt) => void socratic.handleSend(prompt, false)}
-                                  />
-                                </div>
-                              ) : null}
-                              {msg.role === "assistant" &&
-                              cleanedAssistantText.trim().length > 0 ? (
-                                <div className="flex flex-wrap items-center justify-end gap-1 pt-1">
-                                  {!isStreamingThisMessage ? (
-                                    <ReadAloudButton
-                                      text={cleanedAssistantText}
-                                      locale="zh-CN"
-                                      size="xs"
-                                      testId={`tutor-read-aloud-${msg.id}`}
-                                    />
-                                  ) : null}
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    data-testid={`tutor-save-note-${msg.id}`}
-                                    className="h-7 px-2 text-xs"
-                                    onClick={() => void socratic.handleSaveInspirationNote(msg)}
-                                  >
-                                    {socratic.savedNotes[msg.id] ? (
-                                      <>
-                                        <BookmarkCheck className="size-3.5 text-green" />
-                                        <span>已收藏笔记</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <BookmarkPlus className="size-3.5" />
-                                        <span>一键收藏启发笔记</span>
-                                      </>
-                                    )}
-                                  </Button>
-                                </div>
-                              ) : null}
-                            </BubbleContent>
-                          </Bubble>
-                        </BubbleGroup>
-                      </MessageScrollerItem>
-                    );
-                  })
-                )}
+                ) : (() => {
+                  const lastIdx = socratic.messages.length - 1;
+                  const lastMsg = socratic.messages[lastIdx];
+                  const streamingTailId =
+                    socratic.status === "streaming" && lastMsg?.role === "assistant"
+                      ? lastMsg.id
+                      : null;
+                  return socratic.messages.map((msg) => (
+                    <SocraticMessageItem
+                      key={msg.id}
+                      message={msg}
+                      isStreaming={streamingTailId !== null && msg.id === streamingTailId}
+                      isSaved={Boolean(socratic.savedNotes[msg.id])}
+                      onPreviewImage={setPreviewImage}
+                      onFollowUp={handleSocraticFollowUp}
+                      onSaveNote={handleSocraticSaveNote}
+                    />
+                  ));
+                })()}
 
                 {socratic.lastStreamError ? (
                   <div
