@@ -1,10 +1,15 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Button } from "../src/client/components/ui/button";
 import type { GradebookResponse, UpsertGradebookCellResponse } from "../src/shared/types";
 import {
   applyOptimisticGradebookCellUpdate,
+  createDebouncedGradebookRefreshScheduler,
   cycleGradebookSort,
+  DEFAULT_GRADEBOOK_SILENT_REFRESH_DEBOUNCE_MS,
   executeOptimisticGradebookCellCommit,
   filterAndSortGradebookStudents,
   findNextGradebookCell,
@@ -13,6 +18,7 @@ import {
   isGradebookCellEditable,
   makeGradebookCellKey,
   matchesGradebookStudentFilter,
+  mergeGradebookWithStructuralSharing,
   rollbackGradebookCell,
   shouldShowFullGradebookLoading,
 } from "../src/client/features/teacher/TeacherGradebookView";
@@ -679,5 +685,225 @@ describe("TeacherGradebookView 电子表格键盘导航、多维筛选排序与�
     expect(apiSrc).toContain(
       "/classes/${encodeURIComponent(classId)}/assignments/${encodeURIComponent(assignmentId)}/batch-grade",
     );
+  });
+});
+
+describe("TeacherGradebookView 性能优化：无墨线轻量按钮、防抖合批静默刷新与结构共享", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("Button 传入 disableInk 时不渲染 svg[data-ink] 或 data-ink-host，并提供纯 CSS 交互态类", () => {
+    const props: React.ComponentProps<typeof Button> & { "data-gradebook-cell-trigger": string } = {
+      type: "button",
+      variant: "ghost",
+      disableInk: true,
+      "data-gradebook-cell-trigger": "true",
+    };
+    const html = renderToStaticMarkup(React.createElement(Button, props, "95"));
+
+    expect(html).not.toContain("data-ink=");
+    expect(html).not.toContain("data-ink-host");
+    expect(html).not.toContain("data-ink-sink");
+    expect(html).toContain('data-ink-disabled="true"');
+    expect(html).toContain('data-gradebook-cell-trigger="true"');
+    expect(html).toContain("hover:bg-paper-shade/80");
+    expect(html).toContain("focus-visible:ring-2");
+
+    const buttonSrc = readFileSync(resolve(ROOT, "src/client/components/ui/button.tsx"), "utf8");
+    expect(buttonSrc).toContain("disableInk = false");
+    expect(buttonSrc).toContain("enabled: !disableInk");
+  });
+
+  it("连续提交 10 个单元格时，upsertGradebookCellApi 调用 10 次，静默全表刷新在防抖窗口后仅合并执行 1 次", async () => {
+    vi.useFakeTimers();
+
+    const students = Array.from({ length: 10 }, (_, idx) => ({
+      studentId: `stu_${idx + 1}`,
+      displayName: `学生${idx + 1}`,
+      displayNameEn: `Student ${idx + 1}`,
+      scores: {},
+      averageScore: null,
+      completionRate: 0,
+      gradedCount: 0,
+      totalAssignments: 1,
+      masteryLevel: "no-data" as const,
+    }));
+
+    let state: GradebookResponse | null = {
+      ...createSampleGradebook("cls_perf_01"),
+      totalStudents: 10,
+      totalAssignments: 1,
+      assignments: [createSampleGradebook("cls_perf_01").assignments[0]],
+      students,
+    };
+
+    const inFlightCells = new Set<string>();
+    const upsertCell = vi.fn().mockResolvedValue(undefined);
+    const silentRefresh = vi.fn().mockResolvedValue(undefined);
+    const scheduler = createDebouncedGradebookRefreshScheduler({
+      delayMs: DEFAULT_GRADEBOOK_SILENT_REFRESH_DEBOUNCE_MS,
+      hasInFlightCommits: () => inFlightCells.size > 0,
+      onRefresh: silentRefresh,
+    });
+
+    for (let i = 0; i < 10; i += 1) {
+      const outcome = await executeOptimisticGradebookCellCommit({
+        classId: "cls_perf_01",
+        studentId: `stu_${i + 1}`,
+        assignmentId: "asg_01",
+        raw: String(80 + i),
+        inFlightCells,
+        getGradebook: () => state,
+        applyGradebookUpdate: (updater) => {
+          state = updater(state);
+        },
+        onSavingStart: vi.fn(),
+        onSavingEnd: vi.fn(),
+        upsertCell,
+        onSilentRefresh: (classId) => scheduler.schedule(classId),
+        onSuccessMessage: vi.fn(),
+        onErrorMessage: vi.fn(),
+      });
+      expect(outcome).toBe("committed");
+      vi.advanceTimersByTime(150);
+    }
+
+    expect(upsertCell).toHaveBeenCalledTimes(10);
+    expect(silentRefresh).toHaveBeenCalledTimes(0);
+
+    await vi.advanceTimersByTimeAsync(DEFAULT_GRADEBOOK_SILENT_REFRESH_DEBOUNCE_MS);
+    expect(silentRefresh).toHaveBeenCalledTimes(1);
+    expect(silentRefresh).toHaveBeenCalledWith("cls_perf_01");
+
+    scheduler.dispose();
+  });
+
+  it("存在在途单格提交时延后静默刷新，同班级单飞去重，切换班级或卸载时立即取消挂起定时器", async () => {
+    vi.useFakeTimers();
+
+    let inFlightCount = 1;
+    let resolveFirstRefresh!: () => void;
+    const onRefresh = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFirstRefresh = resolve;
+        }),
+    );
+
+    const scheduler = createDebouncedGradebookRefreshScheduler({
+      delayMs: 600,
+      hasInFlightCommits: () => inFlightCount > 0,
+      onRefresh,
+    });
+
+    // 1. 有在途提交时，到期自动顺延，不提前刷新
+    scheduler.schedule("cls_a");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(onRefresh).toHaveBeenCalledTimes(0);
+
+    // 2. 在途提交完成后，下一个防抖窗口触发 1 次刷新
+    inFlightCount = 0;
+    await vi.advanceTimersByTimeAsync(600);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    // 3. 刷新飞行期间再次 schedule，单飞去重不并发，待完成后补跑 1 次
+    scheduler.schedule("cls_a");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    resolveFirstRefresh();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+
+    // 4. 切换班级调用 cancel()，不触发旧班级残留刷新
+    resolveFirstRefresh();
+    await Promise.resolve();
+    scheduler.schedule("cls_a");
+    scheduler.cancel();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+
+    // 5. 组件卸载调用 dispose()，后续定时器与新调度均不再触发
+    scheduler.schedule("cls_b");
+    scheduler.dispose();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("mergeGradebookWithStructuralSharing 保留未变更学生行与单元格引用，并准确更新已变更行与全班统计", () => {
+    const prev = createSampleGradebook("cls_math_01");
+    const nextFromServer: GradebookResponse = {
+      ...createSampleGradebook("cls_math_01"),
+      classAveragePercent: 90,
+      weakPoints: [
+        {
+          assignmentId: "asg_02",
+          titleZh: "几何证明阶段测验",
+          titleEn: "Geometry Proof Quiz",
+          averagePercent: 72,
+          belowThresholdCount: 3,
+          knowledgeGaps: ["全等三角形判定"],
+        },
+      ],
+      students: [
+        {
+          ...prev.students[0],
+          averageScore: 94,
+          scores: {
+            asg_01: { ...prev.students[0].scores.asg_01 },
+            asg_02: {
+              submissionId: "sub_new",
+              score: 100,
+              status: "graded",
+              isDraftGrade: true,
+            },
+          },
+        },
+        {
+          ...prev.students[1],
+          scores: {
+            asg_01: { ...prev.students[1].scores.asg_01 },
+            asg_02: { ...prev.students[1].scores.asg_02 },
+          },
+        },
+      ],
+    };
+
+    const merged = mergeGradebookWithStructuralSharing(prev, nextFromServer);
+
+    // 全班统计与薄弱知识点准确更新
+    expect(merged.classAveragePercent).toBe(90);
+    expect(merged.weakPoints).toHaveLength(1);
+
+    // 未变更的学生行（stu_02）保持完全相同的对象引用与 scores 引用
+    expect(merged.students[1]).toBe(prev.students[1]);
+    expect(merged.students[1].scores).toBe(prev.students[1].scores);
+
+    // 已变更的学生行（stu_01）更新为新引用，但其内部未变更的 asg_01 单元格仍复用原引用
+    expect(merged.students[0]).not.toBe(prev.students[0]);
+    expect(merged.students[0].averageScore).toBe(94);
+    expect(merged.students[0].scores.asg_01).toBe(prev.students[0].scores.asg_01);
+    expect(merged.students[0].scores.asg_02.score).toBe(100);
+
+    // 切换班级时直接采用新数据
+    const otherClass = createSampleGradebook("cls_math_02");
+    expect(mergeGradebookWithStructuralSharing(prev, otherClass)).toBe(otherClass);
+  });
+
+  it("TeacherGradebookView 源码在单元格按钮与作业列菜单按钮启用 disableInk，并接入防抖调度器与结构共享", () => {
+    const src = readFileSync(
+      resolve(ROOT, "src/client/features/teacher/TeacherGradebookView.tsx"),
+      "utf8",
+    );
+
+    expect(src).toContain("disableInk");
+    expect(src).toContain("createDebouncedGradebookRefreshScheduler");
+    expect(src).toContain("mergeGradebookWithStructuralSharing");
+    expect(src).toContain("silentRefreshSchedulerRef");
+    // 确认三处高频按钮均声明了 disableInk
+    const disableInkMatches = src.match(/\bdisableInk\b/g) ?? [];
+    expect(disableInkMatches.length).toBeGreaterThanOrEqual(3);
   });
 });

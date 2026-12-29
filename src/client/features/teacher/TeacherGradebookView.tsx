@@ -490,6 +490,275 @@ function scrollCellIntoHorizontalView(viewport: HTMLDivElement | null, cellKey: 
   }
 }
 
+export const DEFAULT_GRADEBOOK_SILENT_REFRESH_DEBOUNCE_MS = 700;
+
+export interface DebouncedGradebookRefreshSchedulerOptions {
+  delayMs?: number;
+  hasInFlightCommits: () => boolean;
+  onRefresh: (classId: string) => Promise<void> | void;
+}
+
+export interface DebouncedGradebookRefreshScheduler {
+  schedule: (classId: string) => void;
+  cancel: (targetClassId?: string) => void;
+  dispose: () => void;
+}
+
+/**
+ * 尾触发防抖合批静默刷新调度器：
+ * - 连续单格提交重置防抖窗口（默认 700 ms），将 N 次全表重拉合并为 1 次；
+ * - 若防抖到期时仍有在途单格提交，自动顺延等待直至提交落库；
+ * - 同班级静默刷新单飞去重，飞行期间若再次触发则结束后补跑 1 次；
+ * - 切换班级、列级批处理或组件卸载时可立即取消残留定时器。
+ */
+export function createDebouncedGradebookRefreshScheduler(
+  options: DebouncedGradebookRefreshSchedulerOptions,
+): DebouncedGradebookRefreshScheduler {
+  const delayMs = options.delayMs ?? DEFAULT_GRADEBOOK_SILENT_REFRESH_DEBOUNCE_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let scheduledClassId: string | null = null;
+  let inFlightRefreshClassId: string | null = null;
+  let pendingFollowUpClassId: string | null = null;
+  let disposed = false;
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const flush = async (classId: string) => {
+    if (disposed || scheduledClassId !== classId) return;
+
+    if (options.hasInFlightCommits()) {
+      clearTimer();
+      timer = setTimeout(() => {
+        timer = null;
+        void flush(classId);
+      }, delayMs);
+      return;
+    }
+
+    if (inFlightRefreshClassId === classId) {
+      scheduledClassId = null;
+      pendingFollowUpClassId = classId;
+      return;
+    }
+
+    scheduledClassId = null;
+    inFlightRefreshClassId = classId;
+    try {
+      await options.onRefresh(classId);
+    } finally {
+      if (inFlightRefreshClassId === classId) {
+        inFlightRefreshClassId = null;
+      }
+      if (!disposed && pendingFollowUpClassId === classId) {
+        const followUpClassId = pendingFollowUpClassId;
+        pendingFollowUpClassId = null;
+        if (scheduledClassId === null) {
+          schedule(followUpClassId);
+        }
+      }
+    }
+  };
+
+  const schedule = (classId: string) => {
+    if (disposed || !classId) return;
+    clearTimer();
+    scheduledClassId = classId;
+    timer = setTimeout(() => {
+      timer = null;
+      void flush(classId);
+    }, delayMs);
+  };
+
+  const cancel = (targetClassId?: string) => {
+    if (targetClassId === undefined || scheduledClassId === targetClassId) {
+      clearTimer();
+      scheduledClassId = null;
+    }
+    if (targetClassId === undefined || pendingFollowUpClassId === targetClassId) {
+      pendingFollowUpClassId = null;
+    }
+  };
+
+  const dispose = () => {
+    disposed = true;
+    cancel();
+    inFlightRefreshClassId = null;
+  };
+
+  return { schedule, cancel, dispose };
+}
+
+function areNumberRecordsEqual(
+  a?: Record<string, number>,
+  b?: Record<string, number>,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function areGradebookCellsEqual(
+  a: GradebookCellSnapshot | undefined,
+  b: GradebookCellSnapshot | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.submissionId === b.submissionId &&
+    a.score === b.score &&
+    a.status === b.status &&
+    a.feedback === b.feedback &&
+    a.gradeNote === b.gradeNote &&
+    a.isOfflineEntry === b.isOfflineEntry &&
+    a.hasRubricScores === b.hasRubricScores &&
+    a.gradeReleaseStatus === b.gradeReleaseStatus &&
+    a.isDraftGrade === b.isDraftGrade &&
+    a.isLate === b.isLate &&
+    a.latePenaltyApplied === b.latePenaltyApplied &&
+    a.submittedAt === b.submittedAt &&
+    a.returnedAt === b.returnedAt &&
+    a.revisionCount === b.revisionCount
+  );
+}
+
+function areGradebookAssignmentsEqual(
+  a: GradebookAssignmentSummary,
+  b: GradebookAssignmentSummary,
+): boolean {
+  if (a === b) return true;
+  return (
+    a.id === b.id &&
+    a.titleZh === b.titleZh &&
+    a.titleEn === b.titleEn &&
+    a.assignmentType === b.assignmentType &&
+    a.maxScore === b.maxScore &&
+    a.dueAt === b.dueAt &&
+    a.status === b.status &&
+    a.gradeReleasePolicy === b.gradeReleasePolicy &&
+    a.draftGradedCount === b.draftGradedCount &&
+    a.textbookId === b.textbookId &&
+    a.chapterId === b.chapterId &&
+    a.averageScore === b.averageScore &&
+    a.gradedCount === b.gradedCount &&
+    a.submittedCount === b.submittedCount &&
+    a.returnedCount === b.returnedCount &&
+    a.excusedCount === b.excusedCount &&
+    a.targetStudentCount === b.targetStudentCount &&
+    a.completionRate === b.completionRate
+  );
+}
+
+function areGradebookStudentsScalarEqual(
+  a: GradebookStudentRow,
+  b: GradebookStudentRow,
+): boolean {
+  return (
+    a.studentId === b.studentId &&
+    a.displayName === b.displayName &&
+    a.displayNameEn === b.displayNameEn &&
+    a.email === b.email &&
+    a.averageScore === b.averageScore &&
+    a.equalAverageScore === b.equalAverageScore &&
+    a.weightedAverageScore === b.weightedAverageScore &&
+    a.completionRate === b.completionRate &&
+    a.gradedCount === b.gradedCount &&
+    a.submittedCount === b.submittedCount &&
+    a.returnedCount === b.returnedCount &&
+    a.excusedCount === b.excusedCount &&
+    a.totalAssignments === b.totalAssignments &&
+    a.masteryLevel === b.masteryLevel &&
+    a.zScore === b.zScore &&
+    a.isOutlier === b.isOutlier &&
+    areNumberRecordsEqual(a.categoryAverages, b.categoryAverages) &&
+    areNumberRecordsEqual(a.effectiveWeights, b.effectiveWeights)
+  );
+}
+
+/**
+ * 静默合入服务端整班成绩册时进行结构共享，保留未变更学生行、scores 映射与单元格快照的对象引用，
+ * 让 React.memo 边界（GradebookRow / GradebookCell）跳过未改动行的冗余重渲染。
+ */
+export function mergeGradebookWithStructuralSharing(
+  prev: GradebookResponse | null,
+  next: GradebookResponse,
+): GradebookResponse {
+  if (!prev || prev.classId !== next.classId) {
+    return next;
+  }
+
+  const prevAssignmentMap = new Map<string, GradebookAssignmentSummary>();
+  for (const asg of prev.assignments) {
+    prevAssignmentMap.set(asg.id, asg);
+  }
+  let assignmentsChanged = prev.assignments.length !== next.assignments.length;
+  const mergedAssignments = next.assignments.map((nextAsg, idx) => {
+    const prevAsg = prevAssignmentMap.get(nextAsg.id);
+    if (prevAsg && areGradebookAssignmentsEqual(prevAsg, nextAsg)) {
+      if (prev.assignments[idx] !== prevAsg) assignmentsChanged = true;
+      return prevAsg;
+    }
+    assignmentsChanged = true;
+    return nextAsg;
+  });
+
+  const prevStudentMap = new Map<string, GradebookStudentRow>();
+  for (const stu of prev.students) {
+    prevStudentMap.set(stu.studentId, stu);
+  }
+  let studentsChanged = prev.students.length !== next.students.length;
+  const mergedStudents = next.students.map((nextStu, idx) => {
+    const prevStu = prevStudentMap.get(nextStu.studentId);
+    if (!prevStu) {
+      studentsChanged = true;
+      return nextStu;
+    }
+
+    const prevScoreKeys = Object.keys(prevStu.scores);
+    const nextScoreEntries = Object.entries(nextStu.scores);
+    let scoresChanged = prevScoreKeys.length !== nextScoreEntries.length;
+    const mergedScores: GradebookStudentRow["scores"] = {};
+
+    for (const [asgId, nextCell] of nextScoreEntries) {
+      const prevCell = prevStu.scores[asgId];
+      if (prevCell && areGradebookCellsEqual(prevCell, nextCell)) {
+        mergedScores[asgId] = prevCell;
+      } else {
+        scoresChanged = true;
+        mergedScores[asgId] = nextCell;
+      }
+    }
+
+    const finalScores = scoresChanged ? mergedScores : prevStu.scores;
+    if (!scoresChanged && areGradebookStudentsScalarEqual(prevStu, nextStu)) {
+      if (prev.students[idx] !== prevStu) studentsChanged = true;
+      return prevStu;
+    }
+
+    studentsChanged = true;
+    return {
+      ...nextStu,
+      scores: finalScores,
+    };
+  });
+
+  return {
+    ...next,
+    assignments: assignmentsChanged ? mergedAssignments : prev.assignments,
+    students: studentsChanged ? mergedStudents : prev.students,
+  };
+}
+
 /**
  * 仅在非静默模式且当前无本地数据或已切换到新班级时显示全表骨架屏，
  * 确保单格录分、免评切换与批量操作后的静默刷新绝不卸载表格 DOM 与统计视图。
@@ -807,13 +1076,16 @@ const GradebookCell = memo(function GradebookCell({
     return "";
   }, [cell?.score, cell?.status]);
 
+  const getInitialDraftValueRef = useRef(getInitialDraftValue);
+  getInitialDraftValueRef.current = getInitialDraftValue;
+
   useEffect(() => {
     if (isEditing) {
       skipBlurCommitRef.current = false;
       const initial =
         editSeedValue !== undefined && editSeedValue !== null
           ? editSeedValue
-          : getInitialDraftValue();
+          : getInitialDraftValueRef.current();
       setDraftValue(initial);
       const inputEl = inputRef.current;
       if (inputEl) {
@@ -826,7 +1098,7 @@ const GradebookCell = memo(function GradebookCell({
         }
       }
     }
-  }, [isEditing, editSeedValue, getInitialDraftValue]);
+  }, [isEditing, editSeedValue]);
 
   return (
     <TableCell
@@ -874,6 +1146,7 @@ const GradebookCell = memo(function GradebookCell({
           <Button
             type="button"
             variant="ghost"
+            disableInk
             data-gradebook-cell-trigger="true"
             aria-busy={isSaving}
             aria-label={`${studentName}，《${assignmentTitleZh}》${
@@ -987,6 +1260,7 @@ const GradebookCell = memo(function GradebookCell({
               type="button"
               variant="ghost"
               size="icon-sm"
+              disableInk
               title="查看并红笔批改该生答卷"
               aria-label={`查看 ${studentName} 的《${assignmentTitleZh}》批改卷面`}
               data-testid={`gradebook-open-paper-${studentId}-${assignmentId}`}
@@ -1216,6 +1490,7 @@ export function TeacherGradebookView({
     Map<string, { classId: string; studentId: string; assignmentId: string; cell: GradebookCellSnapshot }>
   >(new Map());
   const releaseAbortRef = useRef<AbortController | null>(null);
+  const silentRefreshSchedulerRef = useRef<DebouncedGradebookRefreshScheduler | null>(null);
 
   useEffect(() => {
     return () => {
@@ -1281,8 +1556,9 @@ export function TeacherGradebookView({
           pending.cell,
         ).nextGradebook;
       }
-      gradebookRef.current = merged;
-      setGradebook(merged);
+      const nextGradebook = mergeGradebookWithStructuralSharing(gradebookRef.current, merged);
+      gradebookRef.current = nextGradebook;
+      setGradebook(nextGradebook);
     } catch {
       if (reqSeq !== loadSeqRef.current) return;
       if (!options?.silent && (!gradebookRef.current || gradebookRef.current.classId !== classId)) {
@@ -1297,6 +1573,25 @@ export function TeacherGradebookView({
   }, []);
 
   useEffect(() => {
+    const scheduler = createDebouncedGradebookRefreshScheduler({
+      delayMs: DEFAULT_GRADEBOOK_SILENT_REFRESH_DEBOUNCE_MS,
+      hasInFlightCommits: () => inFlightCellsRef.current.size > 0,
+      onRefresh: (classId) => {
+        if (gradebookRef.current?.classId !== classId) return;
+        return loadGradebook(classId, { silent: true });
+      },
+    });
+    silentRefreshSchedulerRef.current = scheduler;
+    return () => {
+      scheduler.dispose();
+      if (silentRefreshSchedulerRef.current === scheduler) {
+        silentRefreshSchedulerRef.current = null;
+      }
+    };
+  }, [loadGradebook]);
+
+  useEffect(() => {
+    silentRefreshSchedulerRef.current?.cancel();
     if (activeClass?.id) {
       setFocusedCellKey(null);
       setActiveCellKey(null);
@@ -1450,6 +1745,7 @@ export function TeacherGradebookView({
       });
       toast.success("已保存加权总评权重配置，成绩册总评已实时刷新");
       setWeightsSheetOpen(false);
+      silentRefreshSchedulerRef.current?.cancel();
       await loadGradebook(activeClass.id, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "保存权重配置失败");
@@ -1495,6 +1791,25 @@ export function TeacherGradebookView({
   );
 
   const isWeightedConfigured = Boolean(gradebook?.weightConfig?.configured);
+
+  const stableRowAssignmentsRef = useRef<GradebookResponse["assignments"]>([]);
+  const rowAssignments = useMemo(() => {
+    const next = gradebook?.assignments ?? [];
+    const prev = stableRowAssignmentsRef.current;
+    if (
+      prev.length === next.length &&
+      prev.every(
+        (asg, idx) =>
+          asg.id === next[idx].id &&
+          asg.titleZh === next[idx].titleZh &&
+          asg.maxScore === next[idx].maxScore,
+      )
+    ) {
+      return prev;
+    }
+    stableRowAssignmentsRef.current = next;
+    return next;
+  }, [gradebook?.assignments]);
 
   const visibleStudents = useMemo(() => {
     if (!gradebook) return [];
@@ -1570,6 +1885,7 @@ export function TeacherGradebookView({
       });
       toast.success(formatBatchGradeResultMessage(mode, res));
       setBatchDialogTarget(null);
+      silentRefreshSchedulerRef.current?.cancel();
       await loadGradebook(activeClass.id, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "列级批量评分失败");
@@ -1598,6 +1914,7 @@ export function TeacherGradebookView({
         `已发布《${singleReleaseTarget.titleZh}》草稿成绩${releasedCount > 0 ? `（共 ${releasedCount} 条）` : ""}`,
       );
       setSingleReleaseTarget(null);
+      silentRefreshSchedulerRef.current?.cancel();
       await loadGradebook(activeClass.id, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "发布本列草稿成绩失败");
@@ -1849,7 +2166,9 @@ export function TeacherGradebookView({
           });
         },
         upsertCell: upsertGradebookCellApi,
-        onSilentRefresh: (classId) => loadGradebook(classId, { silent: true }),
+        onSilentRefresh: (classId) => {
+          silentRefreshSchedulerRef.current?.schedule(classId);
+        },
         onSuccessMessage: (msg) => toast.success(msg),
         onErrorMessage: (msg) => toast.error(msg),
         onPendingOptimisticSet: (key, entry) => {
@@ -1861,7 +2180,7 @@ export function TeacherGradebookView({
         },
       });
     },
-    [activeClass, guardWrite, loadGradebook, updateGradebookState],
+    [activeClass, guardWrite, updateGradebookState],
   );
 
   const handleReleaseAllDrafts = async () => {
@@ -1909,6 +2228,7 @@ export function TeacherGradebookView({
       }
 
       if (succeeded > 0 && activeClass?.id) {
+        silentRefreshSchedulerRef.current?.cancel();
         await loadGradebook(activeClass.id, { silent: true });
       }
     } catch (err) {
@@ -1962,6 +2282,7 @@ export function TeacherGradebookView({
       setCsvOpen(false);
       setCsvText("");
       setCsvPreviewCount(null);
+      silentRefreshSchedulerRef.current?.cancel();
       await loadGradebook(activeClass.id, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "导入失败");
@@ -2222,6 +2543,7 @@ export function TeacherGradebookView({
                                 type="button"
                                 variant="ghost"
                                 size="icon-sm"
+                                disableInk
                                 data-testid={`gradebook-col-menu-${asg.id}`}
                                 aria-label={`作业《${asg.titleZh}》列操作菜单`}
                                 className="size-6 shrink-0 rounded-sm p-0.5 text-ink-muted hover:bg-paper-shade hover:text-ink"
@@ -2334,7 +2656,7 @@ export function TeacherGradebookView({
                   <GradebookRow
                     key={stu.studentId}
                     student={stu}
-                    assignments={gradebook.assignments}
+                    assignments={rowAssignments}
                     activeClassId={activeClass?.id}
                     focusedAssignmentId={
                       focusedCellCoords?.studentId === stu.studentId

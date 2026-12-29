@@ -10,6 +10,21 @@ import { cn } from "@/lib/utils"
 
 const swipe = "hover:[&>svg_[data-part=swipe]]:animate-[ll-wipe_var(--ll-dur-sheet)_var(--ll-ease-out)_both]"
 
+const disableInkBase =
+  "rounded-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:ring-offset-1"
+
+const disableInkVariantClasses: Record<
+  "default" | "destructive" | "outline" | "secondary" | "ghost" | "link",
+  string
+> = {
+  default: `${disableInkBase} bg-marker/90 hover:bg-marker active:bg-marker/80`,
+  destructive: `${disableInkBase} bg-red hover:bg-red/90 active:bg-red/80`,
+  outline: `${disableInkBase} border border-line bg-paper hover:bg-paper-shade active:bg-paper-shade/80`,
+  secondary: `${disableInkBase} bg-hi/85 hover:bg-hi active:bg-hi/75`,
+  ghost: `${disableInkBase} hover:bg-paper-shade/80 active:bg-paper-shade`,
+  link: `${disableInkBase} underline-offset-4 hover:underline`,
+}
+
 const buttonVariants = cva(
   "relative isolate inline-flex shrink-0 items-center justify-center gap-2 font-hand font-bold whitespace-nowrap transition-[translate] duration-(--ll-dur-press) ease-out active:translate-y-(--ll-press-sink) [&[data-pressed]:not([data-pressed=false])]:translate-y-(--ll-press-sink) disabled:pointer-events-none disabled:text-pencil-text aria-disabled:pointer-events-none aria-disabled:text-pencil-text [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not(.absolute):not([class*='size-'])]:size-4",
   {
@@ -45,6 +60,7 @@ function Button({
   variant,
   size,
   asChild = false,
+  disableInk = false,
   disabled,
   seed,
   children,
@@ -54,6 +70,7 @@ function Button({
 }: React.ComponentProps<"button"> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean
+    disableInk?: boolean
     seed?: string | number
   }) {
   const v = variant ?? "default"
@@ -66,17 +83,21 @@ function Button({
     kind: "button",
     seed,
     layers: forced ? "all" : undefined,
+    enabled: !disableInk,
   })
   const mergedRef = useMergedRef<HTMLElement>(hostRef, ref as React.Ref<HTMLElement> | undefined)
   const iconPx = s === "xs" || s === "icon-xs" ? 12 : undefined
+  const inkNode = disableInk ? null : node
   const shared = {
     "data-variant": v,
     "data-size": s,
     "data-shape": pill ? "pill" : undefined,
-    "data-ink-sink": "self",
-    className: cn(buttonVariants({ variant: v, size: s, className })),
-    ref: mergedRef,
-    ...hostProps,
+    ...(disableInk ? { "data-ink-disabled": "true" } : { "data-ink-sink": "self", ...hostProps }),
+    className: cn(
+      buttonVariants({ variant: v, size: s }),
+      disableInk && disableInkVariantClasses[v],
+      className,
+    ),
     ...props,
   }
 
@@ -91,9 +112,14 @@ function Button({
       : { onClick: onClick as React.MouseEventHandler<HTMLElement> | undefined }
     return (
       <IconSizeContext value={iconPx}>
-        <Slot.Root data-slot="button" {...shared} {...inert}>
+        <Slot.Root
+          data-slot="button"
+          {...shared}
+          {...inert}
+          ref={disableInk ? (ref as React.Ref<HTMLElement> | undefined) : mergedRef}
+        >
           <Slot.Slottable>{children}</Slot.Slottable>
-          {node}
+          {inkNode}
         </Slot.Root>
       </IconSizeContext>
     )
@@ -101,8 +127,14 @@ function Button({
 
   return (
     <IconSizeContext value={iconPx}>
-      <button data-slot="button" {...shared} disabled={disabled} onClick={onClick}>
-        {node}
+      <button
+        data-slot="button"
+        {...shared}
+        ref={disableInk ? ref : mergedRef}
+        disabled={disabled}
+        onClick={onClick}
+      >
+        {inkNode}
         {children}
       </button>
     </IconSizeContext>
