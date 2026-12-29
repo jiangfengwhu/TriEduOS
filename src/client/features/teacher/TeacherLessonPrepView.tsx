@@ -120,12 +120,12 @@ import {
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
@@ -2126,18 +2126,18 @@ export function TeacherLessonPrepView({
         items={classWorksheetItems}
       />
 
-      <Sheet open={libraryOpen} onOpenChange={setLibraryOpen}>
-        <SheetContent
-          side="right"
-          className="flex w-full flex-col sm:max-w-2xl"
+      <Dialog open={libraryOpen} onOpenChange={setLibraryOpen}>
+        <DialogContent
+          className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1200px)] flex-col sm:max-w-[min(96vw,1200px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
           data-testid="lesson-reference-drawer"
+          data-layout-mode="workspace"
         >
-          <SheetHeader>
-            <SheetTitle>历史教案库与关联教材阅读</SheetTitle>
-            <SheetDescription>
+          <DialogHeader>
+            <DialogTitle>历史教案库与关联教材阅读</DialogTitle>
+            <DialogDescription>
               载入历史活页教案，或直接切换关联教材章节阅读正文并摘录要点到当前教案。
-            </SheetDescription>
-          </SheetHeader>
+            </DialogDescription>
+          </DialogHeader>
 
           <ScrollCueContainer direction="vertical" className="mt-4 flex-1 min-h-0" viewportClassName="h-full">
           <Tabs
@@ -2693,8 +2693,8 @@ export function TeacherLessonPrepView({
             </TabsContent>
           </Tabs>
           </ScrollCueContainer>
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
 
       {/* 教案模块内回收站抽屉 */}
       <TeacherRecycleBinSheet

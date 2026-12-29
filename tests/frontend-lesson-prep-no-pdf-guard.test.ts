@@ -190,6 +190,15 @@ vi.mock("@/components/ui/select", () => ({
   SelectValue: passthrough("span"),
 }));
 vi.mock("@/components/ui/separator", () => ({ Separator: passthrough("hr") }));
+vi.mock("@/components/ui/dialog", () => ({
+  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? createElement("div", { "data-dialog": "open" }, children) : null,
+  DialogContent: passthrough("div"),
+  DialogDescription: passthrough("p"),
+  DialogFooter: passthrough("div"),
+  DialogHeader: passthrough("div"),
+  DialogTitle: passthrough("h2"),
+}));
 vi.mock("@/components/ui/sheet", () => ({
   Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
     open ? createElement("div", { "data-sheet": "open" }, children) : null,

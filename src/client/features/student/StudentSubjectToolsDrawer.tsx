@@ -5,12 +5,12 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Paper } from "@/components/ui/paper";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { serializeSubjectToolBlock } from "@/features/subject-tools/block-codec";
 import {
   getSubjectTagLabel,
@@ -126,14 +126,14 @@ export function StudentSubjectToolsDrawer({
   };
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
         data-testid="student-subject-tools-drawer"
-        className="flex w-full flex-col gap-4 overflow-y-auto p-5 sm:max-w-2xl"
+        data-layout-mode="workspace"
+        className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1240px)] flex-col gap-4 overflow-y-auto p-5 sm:max-w-[min(96vw,1240px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
       >
-        <SheetHeader className="space-y-1 pr-8 text-left">
-          <SheetTitle className="flex flex-wrap items-center gap-2 font-hand text-xl font-bold text-ink">
+        <DialogHeader className="space-y-1 pr-8 text-left">
+          <DialogTitle className="flex flex-wrap items-center gap-2 font-hand text-xl font-bold text-ink">
             <Wrench className="size-4 text-ink-you" />
             <span>
               学科互动教具
@@ -141,11 +141,11 @@ export function StudentSubjectToolsDrawer({
                 ? ` · ${getSubjectTagLabel(partitioned.normalizedSubject)}推荐`
                 : ""}
             </span>
-          </SheetTitle>
-          <SheetDescription className="text-xs text-ink-muted">
+          </DialogTitle>
+          <DialogDescription className="text-xs text-ink-muted">
             在下方草稿画板中自由推演、调参与验证，满意后点击「插入到作答区」将当前图形快照写入活页答案。
-          </SheetDescription>
-        </SheetHeader>
+          </DialogDescription>
+        </DialogHeader>
 
         {/* 教具切换区 */}
         <div className="space-y-2.5">
@@ -233,7 +233,7 @@ export function StudentSubjectToolsDrawer({
             </Paper>
           </div>
         ) : null}
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -5041,22 +5041,22 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
 
   return (
     <>
-      <Sheet open={editorOpen} onOpenChange={setEditorOpen}>
-        <SheetContent
-          side="right"
+      <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
+        <DialogContent
           data-testid="teacher-assignment-unified-drawer"
+          data-layout-mode="workspace"
           className={
             drawerSlot === "none"
-              ? "flex w-full flex-col sm:max-w-2xl"
-              : "flex w-full flex-col sm:max-w-4xl"
+              ? "flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1120px)] flex-col sm:max-w-[min(96vw,1120px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
+              : "flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1360px)] flex-col sm:max-w-[min(96vw,1360px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
           }
         >
-          <SheetHeader>
-            <SheetTitle>{editingAsg ? "编辑作业活页" : "布置新作业"}</SheetTitle>
-            <SheetDescription>
+          <DialogHeader>
+            <DialogTitle>{editingAsg ? "编辑作业活页" : "布置新作业"}</DialogTitle>
+            <DialogDescription>
               默认已预填常用截止时间与满分；可在同屏切换「校本题库」或「AI 试卷解析」直接回填当前表单。
-            </SheetDescription>
-          </SheetHeader>
+            </DialogDescription>
+          </DialogHeader>
 
           <ScrollCueContainer direction="vertical" className="flex-1 min-h-0" viewportClassName="h-full">
           {/* 待恢复本地草稿提示横幅（未处理前暂停自动覆盖） */}
@@ -6414,8 +6414,8 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
             ) : null}
           </div>
           </ScrollCueContainer>
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog
         open={Boolean(pendingOverwriteDraft)}
