@@ -6,7 +6,6 @@
 
 import { ACCOUNT_SYNC_STORAGE_KEY } from "./account-sync";
 import { clearMemoryAISettings } from "./ai-settings";
-import { cancelPendingChatDraftWrites } from "./chat-draft-storage";
 import {
   clearFeatureFlagRuntimeState,
   FEATURE_FLAGS_STORAGE_KEY,
@@ -151,7 +150,6 @@ export function clearSensitiveClientStorageForUser(
     return { removedLocalKeys, removedSessionKeys };
   }
 
-  cancelPendingChatDraftWrites(normalizedUserId);
   clearMemoryAISettings(normalizedUserId);
   clearFeatureFlagRuntimeState(normalizedUserId);
 
@@ -229,7 +227,6 @@ export function clearSensitiveClientStorage(
   const removedLocalKeys: string[] = [];
   const removedSessionKeys: string[] = [];
 
-  cancelPendingChatDraftWrites();
   clearMemoryAISettings();
   clearFeatureFlagRuntimeState();
 

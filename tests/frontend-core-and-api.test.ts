@@ -14,13 +14,6 @@ import {
   mergeRunStepsBySeq,
   reconcileStreamingDraft,
 } from "../src/client/lib/agent-store";
-import {
-  computeRetrievability,
-  deriveMasteryStatusFromFsrs,
-  formatIntervalLabel,
-  previewMistakeSchedule,
-  reviewMistakeCard,
-} from "../src/shared/fsrs-engine";
 
 const ROOT = resolve(process.cwd());
 
@@ -71,39 +64,6 @@ describe("前端核心层（src/client/core）与无头接口层（src/client/ap
       expect(en.brand.pageTitle).toContain("TriEduOS");
       expect(zhCN.auth.claimStudentTab.length).toBeGreaterThan(0);
       expect(en.auth.claimStudentTab.length).toBeGreaterThan(0);
-    });
-  });
-
-  describe("3. FSRS 错题记忆复习引擎", () => {
-    it("可预览 4 档评分间隔并推进复习状态与掌握度", () => {
-      const now = new Date("2026-12-26T08:00:00.000Z");
-      const preview = previewMistakeSchedule({}, now);
-      expect(Object.keys(preview).map(Number).sort()).toEqual([1, 2, 3, 4]);
-      expect(preview[3].rating).toBe(3);
-
-      const goodReview = reviewMistakeCard({}, 3, now);
-      expect(goodReview.fsrs.reps).toBeGreaterThanOrEqual(1);
-      expect(goodReview.fsrs.stability).toBeGreaterThan(0);
-      expect(goodReview.fsrs.dueAt).toBeTruthy();
-
-      const retrievability = computeRetrievability(
-        {
-          fsrsState: goodReview.fsrs.state,
-          fsrsStability: goodReview.fsrs.stability,
-          fsrsDifficulty: goodReview.fsrs.difficulty,
-          fsrsReps: goodReview.fsrs.reps,
-          fsrsLapses: goodReview.fsrs.lapses,
-          fsrsLastReviewAt: now.toISOString(),
-          dueAt: goodReview.fsrs.dueAt,
-        },
-        now,
-      );
-      expect(retrievability).toBeGreaterThan(0);
-      expect(retrievability).toBeLessThanOrEqual(1);
-
-      expect(deriveMasteryStatusFromFsrs(2, 10, 4)).toBe("mastered");
-      expect(formatIntervalLabel(30, "zh-CN")).toContain("分钟");
-      expect(formatIntervalLabel(1440, "en")).toContain("d");
     });
   });
 
@@ -222,7 +182,6 @@ describe("前端核心层（src/client/core）与无头接口层（src/client/ap
       expect(apiBarrel).toContain("../lib/class-lifecycle-api");
       expect(apiBarrel).toContain("../lib/recycle-bin-api");
       expect(apiBarrel).toContain("../lib/search-api");
-      expect(apiBarrel).toContain("../lib/tutor-review-api");
 
       expect(sandboxCtx).toContain("useIsSandbox");
       expect(sandboxCtx).toContain("isSandbox");

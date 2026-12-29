@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { resolveManualChunk } from "../vite.config";
 import { RichMarkdownMath } from "../src/client/components/ui/rich-markdown-math";
 import { RichMarkdownMathCore } from "../src/client/components/ui/rich-markdown-math-core";
-import { AgentMessageBubble } from "../src/client/features/agent/AgentMessageBubble";
 
 const ROOT = resolve(process.cwd());
 
@@ -165,47 +164,8 @@ describe("RichMarkdownMath 懒加载公式与 Markdown 富文本渲染组件", (
       expect(resolveManualChunk("/app/node_modules/rehype-sanitize/index.js")).toBe("markdown-vendor");
     });
 
-    it("AgentMessageBubble 静态渲染回归：助教消息走 RichMarkdownMath 渲染，用户消息与占位态保持纯文本", () => {
-      const assistantHtml = renderToStaticMarkup(
-        createElement(AgentMessageBubble, {
-          role: "assistant",
-          content: "配方步骤：$x^2 + 2x + 1 = (x + 1)^2$",
-          workspaceRole: "student",
-        }),
-      );
-      expect(
-        assistantHtml.includes('data-rich-markdown-math="true"') ||
-          assistantHtml.includes('data-rich-markdown-fallback="true"'),
-      ).toBe(true);
-      expect(assistantHtml).toContain("配方步骤：");
-
-      const emptyAssistantHtml = renderToStaticMarkup(
-        createElement(AgentMessageBubble, {
-          role: "assistant",
-          content: "",
-          placeholder: "正在思考...",
-          workspaceRole: "student",
-        }),
-      );
-      expect(emptyAssistantHtml).not.toContain('data-rich-markdown-math="true"');
-      expect(emptyAssistantHtml).not.toContain('data-rich-markdown-fallback="true"');
-      expect(emptyAssistantHtml).toContain("正在思考...");
-
-      const userHtml = renderToStaticMarkup(
-        createElement(AgentMessageBubble, {
-          role: "user",
-          content: "$x^2 + 2x$ 怎么配方？",
-          workspaceRole: "student",
-        }),
-      );
-      expect(userHtml).not.toContain('data-rich-markdown-math="true"');
-      expect(userHtml).not.toContain('data-rich-markdown-fallback="true"');
-      expect(userHtml).toContain("$x^2 + 2x$ 怎么配方？");
-    });
-
-    it("3 处核心 AI 展示组件均已接入懒加载 RichMarkdownMath 且未直接导入 core 或 katex", () => {
+    it("2 处核心 AI 展示组件均已接入懒加载 RichMarkdownMath 且未直接导入 core 或 katex", () => {
       for (const relPath of [
-        "src/client/features/agent/AgentMessageBubble.tsx",
         "src/client/features/agent/GlobalPersonalAssistant.tsx",
         "src/client/features/student/TextbookInlineAnalysisCard.tsx",
       ]) {
