@@ -69,6 +69,10 @@ import {
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
+  useWorkspaceRouteOptional,
+  WorkspacePageView,
+} from "@/features/shell/WorkspaceRouteContext";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -327,6 +331,22 @@ export function AdminObservabilityWorkbench({
 
   const openTotalSyncRef = useRef(onOpenErrorsTotalChange);
   openTotalSyncRef.current = onOpenErrorsTotalChange;
+
+  const workspaceRoute = useWorkspaceRouteOptional();
+  const urlSubView = workspaceRoute?.urlSubView ?? null;
+
+  useEffect(() => {
+    if (!urlSubView) return;
+    if (urlSubView.subview === "obs-error-group" && urlSubView.entityId) {
+      setActiveGroupId((prev) => (prev === urlSubView.entityId ? prev : urlSubView.entityId ?? null));
+    } else if (urlSubView.subview === "obs-feedback" && urlSubView.entityId) {
+      const matched = feedbackItems.find((item) => item.id === urlSubView.entityId);
+      if (matched && selectedFeedback?.id !== matched.id) {
+        setSelectedFeedback(matched);
+        setFeedbackNoteInput(matched.resolutionNote ?? "");
+      }
+    }
+  }, [feedbackItems, selectedFeedback?.id, urlSubView]);
 
   // 300ms debounce for text & time range filters
   useEffect(() => {
@@ -1500,43 +1520,38 @@ export function AdminObservabilityWorkbench({
         )}
       </Paper>
 
-      {/* 用户反馈工单详情与处置宽工作区弹窗 */}
-      <Dialog
+      {/* 用户反馈工单详情与处置主工作区二级视图 */}
+      <WorkspacePageView
         open={Boolean(selectedFeedback)}
-        onOpenChange={(open) => {
-          if (!open && !previewFeedbackAttachment) setSelectedFeedback(null);
-        }}
+        onClose={() => setSelectedFeedback(null)}
+        subviewId="obs-feedback"
+        entityId={selectedFeedback?.id}
+        testId="obs-feedback-detail-sheet"
+        breadcrumbLabel={selectedFeedback ? `工单 ${selectedFeedback.receiptCode}` : "用户反馈工单详情"}
+        title={selectedFeedback?.receiptCode ?? "用户反馈工单详情"}
+        description={
+          selectedFeedback
+            ? `提交人：${selectedFeedback.userDisplayName || selectedFeedback.userId}（${selectedFeedback.userRole}） · ${formatShortMonthDayTime(selectedFeedback.createdAt)}`
+            : undefined
+        }
+        headerActions={
+          selectedFeedback ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline">{formatFeedbackCategoryLabel(selectedFeedback.category)}</Badge>
+              <Badge variant={selectedFeedback.status === "open" ? "destructive" : "secondary"}>
+                {formatFeedbackStatusLabel(selectedFeedback.status)}
+              </Badge>
+            </div>
+          ) : null
+        }
       >
-        <DialogContent
+        <Paper
+          stock="paper"
           seed="obs-feedback-detail-sheet"
-          data-testid="obs-feedback-detail-sheet"
-          data-layout-mode="workspace"
-          className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1200px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1200px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
-          onInteractOutside={(e) => {
-            if (previewFeedbackAttachment) e.preventDefault();
-          }}
-          onEscapeKeyDown={(e) => {
-            if (previewFeedbackAttachment) e.preventDefault();
-          }}
+          className="flex min-h-[60vh] flex-1 flex-col gap-4 p-5"
         >
           {selectedFeedback ? (
             <>
-              <DialogHeader>
-                <div className="flex flex-wrap items-center gap-2">
-                  <DialogTitle className="font-mono text-lg">{selectedFeedback.receiptCode}</DialogTitle>
-                  <Badge variant="outline">{formatFeedbackCategoryLabel(selectedFeedback.category)}</Badge>
-                  <Badge variant={selectedFeedback.status === "open" ? "destructive" : "secondary"}>
-                    {formatFeedbackStatusLabel(selectedFeedback.status)}
-                  </Badge>
-                </div>
-                <DialogDescription>
-                  提交人：{selectedFeedback.userDisplayName || selectedFeedback.userId}（{selectedFeedback.userRole}）
-                  · {formatShortMonthDayTime(selectedFeedback.createdAt)}
-                </DialogDescription>
-              </DialogHeader>
-
-              <Separator />
-
               <ScrollCueContainer
                 direction="vertical"
                 className="min-h-0 flex-1"
@@ -1652,56 +1667,48 @@ export function AdminObservabilityWorkbench({
               </ScrollCueContainer>
             </>
           ) : null}
-        </DialogContent>
-      </Dialog>
+        </Paper>
+      </WorkspacePageView>
 
-      {/* 错误分组详情与堆栈样本宽工作区弹窗 */}
-      <Dialog
+      {/* 错误分组详情与堆栈样本主工作区二级视图 */}
+      <WorkspacePageView
         open={Boolean(activeGroupId)}
-        onOpenChange={(open) => {
-          if (!open && !resolveTarget) setActiveGroupId(null);
-        }}
+        onClose={() => setActiveGroupId(null)}
+        subviewId="obs-error-group"
+        entityId={activeGroupId ?? undefined}
+        testId="obs-detail-sheet"
+        breadcrumbLabel={detail?.group.errorType || "错误分组详情"}
+        title={detail?.group.errorType || "错误分组详情"}
+        description={
+          <span className="font-mono text-xs">
+            {detail?.group.sampleMessage || detail?.group.normalizedMessage || "正在加载异常明细..."}
+          </span>
+        }
+        headerActions={
+          detail?.group ? (
+            <Stamp
+              text={formatObservabilityStatusLabel(detail.group.status)}
+              shape="rect"
+              ink={
+                detail.group.status === "resolved"
+                  ? "green"
+                  : detail.group.status === "ignored"
+                    ? "ink"
+                    : "red"
+              }
+              w={68}
+              h={24}
+              tilt={-2}
+              seed={`obs-stamp-${detail.group.id}`}
+            />
+          ) : null
+        }
       >
-        <DialogContent
+        <Paper
+          stock="paper"
           seed="obs-detail-sheet"
-          data-testid="obs-detail-sheet"
-          data-layout-mode="workspace"
-          className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1200px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1200px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
-          onInteractOutside={(e) => {
-            if (resolveTarget) e.preventDefault();
-          }}
-          onEscapeKeyDown={(e) => {
-            if (resolveTarget) e.preventDefault();
-          }}
+          className="flex min-h-[60vh] flex-1 flex-col gap-4 p-5"
         >
-          <DialogHeader>
-            <div className="flex flex-wrap items-center gap-2">
-              <DialogTitle className="font-hand text-xl">
-                {detail?.group.errorType || "错误分组详情"}
-              </DialogTitle>
-              {detail?.group ? (
-                <Stamp
-                  text={formatObservabilityStatusLabel(detail.group.status)}
-                  shape="rect"
-                  ink={
-                    detail.group.status === "resolved"
-                      ? "green"
-                      : detail.group.status === "ignored"
-                        ? "ink"
-                        : "red"
-                  }
-                  w={68}
-                  h={24}
-                  tilt={-2}
-                  seed={`obs-stamp-${detail.group.id}`}
-                />
-              ) : null}
-            </div>
-            <DialogDescription className="font-mono text-xs">
-              {detail?.group.sampleMessage || detail?.group.normalizedMessage || "正在加载异常明细..."}
-            </DialogDescription>
-          </DialogHeader>
-
           <ScrollCueContainer
             direction="vertical"
             className="min-h-0 flex-1"
@@ -1952,8 +1959,8 @@ export function AdminObservabilityWorkbench({
               </div>
             ) : null}
           </ScrollCueContainer>
-        </DialogContent>
-      </Dialog>
+        </Paper>
+      </WorkspacePageView>
 
       {/* 标记已解决确认弹窗（可填修复版本号） */}
       <AlertDialog

@@ -42,7 +42,7 @@ describe("统一偏好设置中心、功能开关清理、校级治理拆分与�
       const prefsSrc = readClient("features/shell/UnifiedPreferencesDrawer.tsx");
 
       expect(prefsSrc).toContain('data-testid="unified-preferences-drawer"');
-      expect(prefsSrc).toContain('data-layout-mode="workspace"');
+      expect(prefsSrc).toContain("<WorkspacePageView");
       expect(prefsSrc).toContain('data-testid={`preferences-tab-${sec.id}`}');
       expect(prefsSrc).toContain('id: "appearance"');
       expect(prefsSrc).toContain('id: "notifications"');

@@ -57,6 +57,10 @@ import {
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
+  useWorkspaceRouteOptional,
+  WorkspacePageView,
+} from "@/features/shell/WorkspaceRouteContext";
+import {
   Table,
   TableBody,
   TableCell,
@@ -149,7 +153,10 @@ export function TeacherConferencePanel({
     void loadEvents();
   }, [loadEvents]);
 
-  const openDetail = async (eventId: string) => {
+  const workspaceRoute = useWorkspaceRouteOptional();
+  const urlSubView = workspaceRoute?.urlSubView ?? null;
+
+  const openDetail = useCallback(async (eventId: string) => {
     setDetailOpen(true);
     setDetailLoading(true);
     setDetailTab("booked");
@@ -162,7 +169,17 @@ export function TeacherConferencePanel({
     } finally {
       setDetailLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (
+      urlSubView?.subview === "conference-detail" &&
+      urlSubView.entityId &&
+      (!detailOpen || detailData?.event.id !== urlSubView.entityId)
+    ) {
+      void openDetail(urlSubView.entityId);
+    }
+  }, [detailData?.event.id, detailOpen, openDetail, urlSubView]);
 
   const refreshDetail = async (eventId: string) => {
     try {
@@ -701,35 +718,27 @@ export function TeacherConferencePanel({
         </DialogContent>
       </Dialog>
 
-      {/* 活动详情宽工作区弹窗：已约 / 未约花名册、单档取消、一键催约、打印面谈清单 */}
-      <Dialog
+      {/* 活动详情主工作区二级视图：已约 / 未约花名册、单档取消、一键催约、打印面谈清单 */}
+      <WorkspacePageView
         open={detailOpen}
-        onOpenChange={(open) => {
-          if (!open && cancelSlotTarget) return;
-          setDetailOpen(open);
-        }}
+        onClose={() => setDetailOpen(false)}
+        subviewId="conference-detail"
+        entityId={detailData?.event.id}
+        testId="teacher-conference-detail-workspace"
+        breadcrumbLabel={detailData?.event.title ?? "家长会预约花名册"}
+        title={detailData?.event.title ?? "家长会预约花名册"}
+        description={
+          detailData
+            ? `${detailData.event.className} · ${detailData.event.eventDate} ${detailData.event.startTime}–${detailData.event.endTime}`
+            : "正在加载活动详情..."
+        }
+        icon={<CalendarClock className="size-5 text-ink-you" />}
       >
-        <DialogContent
-          data-testid="teacher-conference-detail-workspace"
-          data-layout-mode="workspace"
-          className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1152px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1152px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh] print:h-auto print:max-h-none print:max-w-none print:overflow-visible print:shadow-none"
-          onInteractOutside={(e) => {
-            if (cancelSlotTarget) e.preventDefault();
-          }}
-          onEscapeKeyDown={(e) => {
-            if (cancelSlotTarget) e.preventDefault();
-          }}
+        <Paper
+          stock="paper"
+          seed="teacher-conference-detail-surface"
+          className="flex min-h-[60vh] flex-1 flex-col gap-4 p-5 print:p-0 print:shadow-none"
         >
-          <DialogHeader>
-            <DialogTitle className="font-hand text-xl">
-              {detailData?.event.title ?? "家长会预约花名册"}
-            </DialogTitle>
-            <DialogDescription>
-              {detailData
-                ? `${detailData.event.className} · ${detailData.event.eventDate} ${detailData.event.startTime}–${detailData.event.endTime}`
-                : "正在加载活动详情..."}
-            </DialogDescription>
-          </DialogHeader>
 
           {detailLoading || !detailData ? (
             <div className="py-10 text-center text-sm text-ink-muted">正在加载预约数据...</div>
@@ -928,8 +937,8 @@ export function TeacherConferencePanel({
               </Tabs>
             </div>
           )}
-        </DialogContent>
-      </Dialog>
+        </Paper>
+      </WorkspacePageView>
 
       {/* 取消单个时段确认 Dialog */}
       <Dialog

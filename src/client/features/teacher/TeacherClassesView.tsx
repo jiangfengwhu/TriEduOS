@@ -166,6 +166,10 @@ import {
   StudentProfile360LoopbackCard,
 } from "./StudentProfile360LoopbackCard";
 import { TermReportCardDrawer } from "./TermReportCardDrawer";
+import {
+  useWorkspaceRouteOptional,
+  WorkspacePageView,
+} from "@/features/shell/WorkspaceRouteContext";
 
 export function getCurrentAcademicYear(now: Date = new Date()): string {
   const year = now.getFullYear();
@@ -399,6 +403,22 @@ export function TeacherClassesView({
     },
     [selectedClassId],
   );
+
+  const workspaceRoute = useWorkspaceRouteOptional();
+  const urlSubView = workspaceRoute?.urlSubView ?? null;
+
+  useEffect(() => {
+    if (
+      urlSubView?.subview === "student-360" &&
+      urlSubView.entityId &&
+      (!profile360Open || profile360Student?.studentId !== urlSubView.entityId)
+    ) {
+      const matched = students.find((s) => s.studentId === urlSubView.entityId);
+      if (matched) {
+        void openStudentProfile360(matched);
+      }
+    }
+  }, [openStudentProfile360, profile360Open, profile360Student?.studentId, students, urlSubView]);
 
   const handleInterveneAssignmentFrom360 = useCallback(() => {
     if (!profile360Student) return;
@@ -3267,38 +3287,23 @@ export function TeacherClassesView({
         </SheetContent>
       </Sheet>
 
-      {/* 学生 360° 学情画像与一键干预宽工作区弹窗 */}
-      <Dialog
+      {/* 学生 360° 学情画像与一键干预主工作区二级视图 */}
+      <WorkspacePageView
         open={profile360Open}
-        onOpenChange={(open) => {
-          if (!open && profile360ReportCardOpen) return;
-          setProfile360Open(open);
-        }}
+        onClose={() => setProfile360Open(false)}
+        subviewId="student-360"
+        entityId={profile360Student?.studentId}
+        data-testid="student-profile360-sheet"
+        breadcrumbLabel={`${profile360Data?.student.displayName ?? profile360Student?.displayName ?? "学生"} · 360° 学情画像`}
+        title={`${profile360Data?.student.displayName ?? profile360Student?.displayName ?? "学生"} · 360° 学情画像`}
+        description={`${profile360Data?.className ?? ""}${profile360Data?.student.email ? ` · ${profile360Data.student.email}` : ""}`}
+        icon={<UserSearch className="size-5 text-ink-you" />}
       >
-        <DialogContent
-          className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1152px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1152px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
-          data-testid="student-profile360-sheet"
-          data-layout-mode="workspace"
-          onInteractOutside={(e) => {
-            if (profile360ReportCardOpen) e.preventDefault();
-          }}
-          onEscapeKeyDown={(e) => {
-            if (profile360ReportCardOpen) e.preventDefault();
-          }}
+        <Paper
+          stock="paper"
+          seed="student-profile360-surface"
+          className="flex min-h-[60vh] flex-1 flex-col gap-4 p-5"
         >
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
-              <UserSearch className="size-5 text-ink-you" />
-              <span>
-                {profile360Data?.student.displayName ?? profile360Student?.displayName ?? "学生"} ·
-                360° 学情画像
-              </span>
-            </DialogTitle>
-            <DialogDescription>
-              {profile360Data?.className ?? ""}
-              {profile360Data?.student.email ? ` · ${profile360Data.student.email}` : ""}
-            </DialogDescription>
-          </DialogHeader>
 
           {/* 一键预警干预操作栏 */}
           <div className="flex flex-wrap items-center gap-2">
@@ -3501,8 +3506,8 @@ export function TeacherClassesView({
               </div>
             )}
           </ScrollCueContainer>
-        </DialogContent>
-      </Dialog>
+        </Paper>
+      </WorkspacePageView>
     </div>
   );
 }

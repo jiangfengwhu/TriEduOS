@@ -12,7 +12,38 @@ import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Stamp } from "@/components/ui/stamp";
 import { toast } from "@/components/ui/sonner";
+import {
+  useWorkspaceRouteOptional,
+  WorkspaceRouteProvider,
+} from "@/features/shell/WorkspaceRouteContext";
 import { AdminObservabilityWorkbench } from "./AdminObservabilityWorkbench";
+
+function PlatformOpsSubViewCanvas({
+  guardWrite,
+  onOpenErrorsTotalChange,
+}: {
+  guardWrite: (actionLabel: string) => boolean;
+  onOpenErrorsTotalChange: (total: number) => void;
+}) {
+  const routeCtx = useWorkspaceRouteOptional();
+  const hasActiveSubView = routeCtx?.hasActiveSubView ?? false;
+
+  return (
+    <>
+      <div
+        ref={routeCtx?.setSubViewHostEl ?? undefined}
+        data-testid="platform-ops-subview-host"
+        className={hasActiveSubView ? "flex w-full min-w-0 flex-col gap-5" : "hidden"}
+      />
+      <div className={hasActiveSubView ? "hidden" : "contents"}>
+        <AdminObservabilityWorkbench
+          guardWrite={guardWrite}
+          onOpenErrorsTotalChange={onOpenErrorsTotalChange}
+        />
+      </div>
+    </>
+  );
+}
 
 export interface PlatformObservabilityPageProps {
   onBackToWorkspace: () => void;
@@ -170,10 +201,18 @@ export function PlatformObservabilityPage({ onBackToWorkspace }: PlatformObserva
               title="平台运维台渲染异常"
               onGoHome={onBackToWorkspace}
             >
-              <AdminObservabilityWorkbench
-                guardWrite={guardWrite}
-                onOpenErrorsTotalChange={setOpenErrorsTotal}
-              />
+              <WorkspaceRouteProvider
+                mode="standalone"
+                role="teacher"
+                userRole={user.role}
+                activeTab="system"
+                activeTabLabel="平台内部运维台"
+              >
+                <PlatformOpsSubViewCanvas
+                  guardWrite={guardWrite}
+                  onOpenErrorsTotalChange={setOpenErrorsTotal}
+                />
+              </WorkspaceRouteProvider>
             </ErrorBoundary>
               )}
             </Reveal>

@@ -125,6 +125,7 @@ import {
   type RecordedVoicePayload,
 } from "@/features/shared/VoiceRecorderBar";
 import { PaperScanArchiveDialog } from "./PaperScanArchiveDialog";
+import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import {
   PhotoAnnotationCanvas,
   resolveSubmissionAttachmentKeys,
@@ -3902,23 +3903,23 @@ export function TeacherAssignmentsView({
             }}
           />
 
-        {/* 单次作业逐题得分率分析与一键错题讲评宽工作区弹窗 */}
-        <Dialog open={questionAnalyticsOpen} onOpenChange={setQuestionAnalyticsOpen}>
-          <DialogContent
-            className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1152px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1152px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
-            data-testid="assignment-question-analytics-sheet"
-            data-layout-mode="workspace"
+        {/* 单次作业逐题得分率分析与一键错题讲评主工作区二级视图 */}
+        <WorkspacePageView
+          open={questionAnalyticsOpen}
+          onClose={() => setQuestionAnalyticsOpen(false)}
+          subviewId="question-analytics"
+          entityId={gradingAssignment.id}
+          testId="assignment-question-analytics-sheet"
+          breadcrumbLabel="逐题得分率与干扰项分析"
+          title="逐题得分率与干扰项分析"
+          description={`${questionAnalyticsData?.titleZh ?? gradingAssignment.titleZh} · 已统计 ${questionAnalyticsData?.totalSubmissions ?? submissions.length} 份答卷（按得分率从低到高排序）`}
+          icon={<BarChart3 className="size-5 text-ink-you" />}
+        >
+          <Paper
+            stock="paper"
+            seed="assignment-question-analytics-surface"
+            className="flex min-h-[60vh] flex-1 flex-col gap-4 p-5"
           >
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
-                <BarChart3 className="size-5 text-ink-you" />
-                <span>逐题得分率与干扰项分析</span>
-              </DialogTitle>
-              <DialogDescription>
-                {questionAnalyticsData?.titleZh ?? gradingAssignment.titleZh} · 已统计{" "}
-                {questionAnalyticsData?.totalSubmissions ?? submissions.length} 份答卷（按得分率从低到高排序）
-              </DialogDescription>
-            </DialogHeader>
 
             {onStartRemediationLesson && questionAnalyticsData && questionAnalyticsData.questions.length > 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-soft/70 p-3">
@@ -4072,8 +4073,8 @@ export function TeacherAssignmentsView({
                 </div>
               )}
             </ScrollCueContainer>
-          </DialogContent>
-        </Dialog>
+          </Paper>
+        </WorkspacePageView>
 
         {!isSubstituteReadOnly ? (
           <RubricTemplateManagerSheet
@@ -5501,25 +5502,31 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     toast.success(`已填充 ${valid.length} 项评分量规（合计 ${total} 分）`);
   };
 
+  const isAssignmentFormDirty = editingAsg
+    ? formTitle !== editingAsg.titleZh || formDesc !== (editingAsg.descriptionZh ?? "")
+    : Boolean(formTitle.trim() || formDesc.trim() || structuredQuestions.length > 0);
+
   return (
     <>
-      <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
-        <DialogContent
-          data-testid="teacher-assignment-unified-drawer"
-          data-layout-mode="workspace"
-          className={
-            drawerSlot === "none"
-              ? "flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1120px)] flex-col sm:max-w-[min(96vw,1120px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
-              : "flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1360px)] flex-col sm:max-w-[min(96vw,1360px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
-          }
+      <WorkspacePageView
+        open={editorOpen}
+        onClose={() => setEditorOpen(false)}
+        subviewId="assignment-editor"
+        entityId={editingAsg?.id}
+        subtab={drawerSlot !== "none" ? drawerSlot : undefined}
+        data-testid="teacher-assignment-unified-drawer"
+        breadcrumbLabel={editingAsg ? "编辑作业活页" : "布置新作业"}
+        title={editingAsg ? "编辑作业活页" : "布置新作业"}
+        description="默认已预填常用截止时间与满分；可在同屏切换「校本题库」或「AI 试卷解析」直接回填当前表单。"
+        isDirty={isAssignmentFormDirty}
+        dirtyConfirmTitle="作业表单中有未发布的草稿，确认离开？"
+        dirtyConfirmDescription="您正在编辑作业标题、说明或题目内容，离开前系统已保留本地草稿，确认返回作业列表吗？"
+      >
+        <Paper
+          stock="paper"
+          seed="teacher-assignment-unified-surface"
+          className="flex min-h-[60vh] flex-1 flex-col gap-4 p-5"
         >
-          <DialogHeader>
-            <DialogTitle>{editingAsg ? "编辑作业活页" : "布置新作业"}</DialogTitle>
-            <DialogDescription>
-              默认已预填常用截止时间与满分；可在同屏切换「校本题库」或「AI 试卷解析」直接回填当前表单。
-            </DialogDescription>
-          </DialogHeader>
-
           <ScrollCueContainer direction="vertical" className="flex-1 min-h-0" viewportClassName="h-full">
           {/* 待恢复本地草稿提示横幅（未处理前暂停自动覆盖） */}
           {pendingAssignmentDraft ? (
@@ -7112,8 +7119,8 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
             ) : null}
           </div>
           </ScrollCueContainer>
-        </DialogContent>
-      </Dialog>
+        </Paper>
+      </WorkspacePageView>
 
       <AlertDialog
         open={Boolean(pendingOverwriteDraft)}

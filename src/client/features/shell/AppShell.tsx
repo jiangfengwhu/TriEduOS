@@ -96,6 +96,7 @@ import {
   type AIAutomationHubSection,
   type OpenAIAutomationHubOptions,
 } from "./ai-automation-hub-events";
+import { useWorkspaceRouteOptional } from "./WorkspaceRouteContext";
 
 export type { ShellCommandGroup, ShellCommandItem, ShellNavItem };
 
@@ -724,15 +725,74 @@ function AppShellInner({
     return () => window.removeEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
   }, [canUseParentFamilyPack, openPreferencesCenter]);
 
+  const workspaceRoute = useWorkspaceRouteOptional();
+  const hasActiveSubView = workspaceRoute?.hasActiveSubView ?? false;
+  const setSubViewHostEl = workspaceRoute?.setSubViewHostEl;
+
+  // 页面刷新或浏览器前进/后退时，自动恢复 AppShell 级二级工作区（帮助中心 / 偏好设置 / AI 自动化中心）
+  const urlSubView = workspaceRoute?.urlSubView ?? null;
+  useEffect(() => {
+    if (!urlSubView) return;
+    if (urlSubView.subview === "help-feedback") {
+      const nextTab: HelpFeedbackTab =
+        urlSubView.subtab === "feedback" || urlSubView.subtab === "shortcuts"
+          ? urlSubView.subtab
+          : "guide";
+      setHelpTab(nextTab);
+      setHelpHasOpened(true);
+      setHelpOpen(true);
+      setAutomationHubOpen(false);
+    } else if (urlSubView.subview === "preferences") {
+      const allowedSections: PreferenceCenterSection[] = [
+        "appearance",
+        "notifications",
+        "security",
+        "ai",
+        "family-ai",
+      ];
+      const nextSection = allowedSections.includes(urlSubView.subtab as PreferenceCenterSection)
+        ? (urlSubView.subtab as PreferenceCenterSection)
+        : "appearance";
+      setPreferencesSection(nextSection);
+      setPreferencesOpen(true);
+      setAutomationHubOpen(false);
+    } else if (urlSubView.subview === "ai-automation-hub") {
+      const defaultSection: AIAutomationHubSection =
+        role === "parent"
+          ? "parent-companion"
+          : role === "student"
+            ? "student-rhythm"
+            : "instructions";
+      const nextSection: AIAutomationHubSection =
+        urlSubView.subtab === "automation" ||
+        urlSubView.subtab === "instructions" ||
+        urlSubView.subtab === "parent-companion" ||
+        urlSubView.subtab === "student-rhythm"
+          ? urlSubView.subtab
+          : defaultSection;
+      setAutomationHubSection(nextSection);
+      setAutomationHubOpen(true);
+    }
+  }, [role, urlSubView]);
+
   const handleSelectNavTab = useCallback(
     (tabId: string) => {
-      setAutomationHubOpen(false);
-      onSelectTab(tabId);
-      if (isMobile) {
-        setOpenMobile(false);
+      const commitSwitch = () => {
+        setAutomationHubOpen(false);
+        setHelpOpen(false);
+        setPreferencesOpen(false);
+        onSelectTab(tabId);
+        if (isMobile) {
+          setOpenMobile(false);
+        }
+      };
+      if (workspaceRoute?.hasActiveSubView) {
+        workspaceRoute.requestLeaveAllSubViews(commitSwitch);
+        return;
       }
+      commitSwitch();
     },
-    [isMobile, onSelectTab, setOpenMobile],
+    [isMobile, onSelectTab, setOpenMobile, workspaceRoute],
   );
 
   // 同步学生端全局专注模式状态（跨组件自定义事件与 localStorage）
@@ -1270,23 +1330,37 @@ function AppShellInner({
                   </Alert>
                 ) : null}
 
-                {automationHubOpen ? (
-                  <AppShellAutomationHubSlot
-                    role={role}
-                    userRole={user.role}
-                    isSandbox={isSandbox}
-                    activeSection={automationHubSection}
-                    onSelectSection={setAutomationHubSection}
-                    onBack={() => setAutomationHubOpen(false)}
-                    prefillTemplateContent={automationHubPrefill}
-                    onConsumePrefillTemplate={() => setAutomationHubPrefill(null)}
-                    overrideStudentId={automationHubStudentId}
-                    overrideStudentName={automationHubStudentName}
-                    overrideExamLocked={automationHubExamLocked}
-                  />
-                ) : (
-                  children
-                )}
+                {/* 主工作区二级视图统一 Portal 宿主容器（保留右侧 AI 助手独立停靠） */}
+                <div
+                  ref={setSubViewHostEl ?? undefined}
+                  data-testid="app-shell-subview-host"
+                  className={hasActiveSubView ? "flex w-full min-w-0 flex-col gap-5" : "hidden"}
+                />
+
+                <div className={hasActiveSubView ? "hidden" : "contents"}>
+                  {automationHubOpen ? (
+                    <AppShellAutomationHubSlot
+                      role={role}
+                      userRole={user.role}
+                      isSandbox={isSandbox}
+                      activeSection={automationHubSection}
+                      onSelectSection={setAutomationHubSection}
+                      onBack={() => {
+                        setAutomationHubOpen(false);
+                        if (workspaceRoute?.urlSubView?.subview === "ai-automation-hub") {
+                          workspaceRoute.syncSubViewUrl(null);
+                        }
+                      }}
+                      prefillTemplateContent={automationHubPrefill}
+                      onConsumePrefillTemplate={() => setAutomationHubPrefill(null)}
+                      overrideStudentId={automationHubStudentId}
+                      overrideStudentName={automationHubStudentName}
+                      overrideExamLocked={automationHubExamLocked}
+                    />
+                  ) : (
+                    children
+                  )}
+                </div>
               </main>
 
               <AppShellAssistantDrawer role={role} userRole={user.role} userId={user.id} />
