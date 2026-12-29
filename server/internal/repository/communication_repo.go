@@ -158,6 +158,7 @@ func (r *CommunicationRepository) GetBadgeSummary(
 					FROM home_school_messages m
 					WHERE m.recipient_user_id = $1
 					  AND m.read_at IS NULL
+					  AND m.delivery_status = 'sent'
 					  AND m.student_user_id IS NOT NULL
 					  AND EXISTS (
 					    SELECT 1
@@ -1166,6 +1167,10 @@ type HomeSchoolContactTeacher struct {
 	UnreadCount        int      `json:"unreadCount"`
 	LastMessageAt      *string  `json:"lastMessageAt"`
 	LastMessagePreview *string  `json:"lastMessagePreview"`
+	QuietHoursStart    *string  `json:"quietHoursStart"`
+	QuietHoursEnd      *string  `json:"quietHoursEnd"`
+	InQuietHours       bool     `json:"inQuietHours"`
+	NextAvailableAt    *string  `json:"nextAvailableAt"`
 }
 
 type ParentThreadsResponse struct {
@@ -1219,7 +1224,17 @@ type HomeSchoolThreadMessage struct {
 	RecalledBy      *string           `json:"recalledBy"`
 	IsRecalled      bool              `json:"isRecalled"`
 	Translations    map[string]string `json:"translations,omitempty"`
+	ScheduledAt     *string           `json:"scheduledAt,omitempty"`
+	DeliveryStatus  string            `json:"deliveryStatus"`
+	DeliveredAt     *string           `json:"deliveredAt,omitempty"`
+	CancelledAt     *string           `json:"cancelledAt,omitempty"`
 }
+
+const (
+	MessageDeliveryStatusScheduled = "scheduled"
+	MessageDeliveryStatusSent      = "sent"
+	MessageDeliveryStatusCancelled = "cancelled"
+)
 
 type ThreadMessagesResponse struct {
 	StudentID       string                    `json:"studentId"`
@@ -1284,7 +1299,7 @@ func (r *CommunicationRepository) GetUnreadSummaryForParent(ctx context.Context,
 		ctx,
 		`SELECT student_user_id, COUNT(*)
 		 FROM home_school_messages
-		 WHERE recipient_user_id = $1 AND read_at IS NULL AND student_user_id = ANY($2)
+		 WHERE recipient_user_id = $1 AND read_at IS NULL AND delivery_status = 'sent' AND student_user_id = ANY($2)
 		 GROUP BY student_user_id`,
 		parentID, linkedIDs,
 	)
@@ -1445,7 +1460,11 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 
 	uRows, err := r.pool.Query(
 		ctx,
-		`SELECT id, display_name, display_name_en, email FROM users WHERE id = ANY($1) AND role IN ('teacher', 'admin')`,
+		`SELECT u.id, u.display_name, u.display_name_en, u.email,
+		        np.quiet_hours_start, np.quiet_hours_end
+		 FROM users u
+		 LEFT JOIN notification_preferences np ON np.user_id = u.id
+		 WHERE u.id = ANY($1) AND u.role IN ('teacher', 'admin')`,
 		tIDs,
 	)
 	if err != nil {
@@ -1453,10 +1472,12 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 	}
 	defer uRows.Close()
 
+	now := time.Now().UTC()
 	res := make([]HomeSchoolContactTeacher, 0)
 	for uRows.Next() {
 		var uid, dn, dne, email string
-		if uRows.Scan(&uid, &dn, &dne, &email) != nil {
+		var qStart, qEnd *string
+		if uRows.Scan(&uid, &dn, &dne, &email, &qStart, &qEnd) != nil {
 			continue
 		}
 		e := tMap[uid]
@@ -1481,16 +1502,21 @@ func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Cont
 				subjsEn = append(subjsEn, "Subject Teacher")
 			}
 		}
+		normStart, normEnd, inQuiet, nextAvail := EvaluateQuietHoursStatus(now, qStart, qEnd, DefaultSchoolTimezone)
 		res = append(res, HomeSchoolContactTeacher{
-			TeacherID:     uid,
-			DisplayName:   dn,
-			DisplayNameEn: dne,
-			Email:         email,
-			ClassID:       e.classID,
-			ClassName:     e.className,
-			ClassNameEn:   e.classNameE,
-			Subjects:      subjs,
-			SubjectsEn:    subjsEn,
+			TeacherID:       uid,
+			DisplayName:     dn,
+			DisplayNameEn:   dne,
+			Email:           email,
+			ClassID:         e.classID,
+			ClassName:       e.className,
+			ClassNameEn:     e.classNameE,
+			Subjects:        subjs,
+			SubjectsEn:      subjsEn,
+			QuietHoursStart: normStart,
+			QuietHoursEnd:   normEnd,
+			InQuietHours:    inQuiet,
+			NextAvailableAt: nextAvail,
 		})
 	}
 	return res, nil
@@ -1506,11 +1532,12 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 	}
 
 	type latestMsg struct {
-		body       string
-		attachName *string
-		attachMime *string
-		recalledAt *time.Time
-		createdAt  time.Time
+		body           string
+		attachName     *string
+		attachMime     *string
+		recalledAt     *time.Time
+		createdAt      time.Time
+		deliveryStatus string
 	}
 
 	var (
@@ -1526,7 +1553,7 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 			gctx,
 			`SELECT sender_user_id, COUNT(*)
 			 FROM home_school_messages
-			 WHERE student_user_id = $1 AND recipient_user_id = $2 AND read_at IS NULL
+			 WHERE student_user_id = $1 AND recipient_user_id = $2 AND read_at IS NULL AND delivery_status = 'sent'
 			 GROUP BY sender_user_id`,
 			studentID, parentID,
 		)
@@ -1551,15 +1578,17 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 			`WITH ranked AS (
 			   SELECT
 			     CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END AS teacher_id,
-			     body, attachment_name, attachment_mime, recalled_at, created_at,
+			     body, attachment_name, attachment_mime, recalled_at, created_at, delivery_status,
 			     ROW_NUMBER() OVER (
 			       PARTITION BY CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END
 			       ORDER BY created_at DESC, id DESC
 			     ) AS rn
 			   FROM home_school_messages
-			   WHERE student_user_id = $2 AND (sender_user_id = $1 OR recipient_user_id = $1)
+			   WHERE student_user_id = $2
+			     AND (sender_user_id = $1 OR recipient_user_id = $1)
+			     AND (delivery_status = 'sent' OR (sender_user_id = $1 AND delivery_status = 'scheduled'))
 			 )
-			 SELECT teacher_id, body, attachment_name, attachment_mime, recalled_at, created_at
+			 SELECT teacher_id, body, attachment_name, attachment_mime, recalled_at, created_at, delivery_status
 			 FROM ranked WHERE rn = 1`,
 			parentID, studentID,
 		)
@@ -1567,7 +1596,7 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 			for lRows.Next() {
 				var tid string
 				var lm latestMsg
-				if lRows.Scan(&tid, &lm.body, &lm.attachName, &lm.attachMime, &lm.recalledAt, &lm.createdAt) == nil {
+				if lRows.Scan(&tid, &lm.body, &lm.attachName, &lm.attachMime, &lm.recalledAt, &lm.createdAt, &lm.deliveryStatus) == nil {
 					localLatest[tid] = lm
 				}
 			}
@@ -1587,7 +1616,12 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 		if lm, ok := latestByTeacher[t.TeacherID]; ok {
 			iso := FormatISO(lm.createdAt)
 			t.LastMessageAt = &iso
-			t.LastMessagePreview = formatLatestMessagePreview(lm.body, lm.attachName, lm.attachMime, lm.recalledAt)
+			preview := formatLatestMessagePreview(lm.body, lm.attachName, lm.attachMime, lm.recalledAt)
+			if preview != nil && lm.deliveryStatus == MessageDeliveryStatusScheduled {
+				prefixed := "[定时] " + *preview
+				preview = &prefixed
+			}
+			t.LastMessagePreview = preview
 		}
 	}
 
@@ -1689,7 +1723,7 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 			gctx,
 			`SELECT student_user_id, sender_user_id, COUNT(*)
 			 FROM home_school_messages
-			 WHERE recipient_user_id = $1 AND read_at IS NULL AND student_user_id IS NOT NULL
+			 WHERE recipient_user_id = $1 AND read_at IS NULL AND delivery_status = 'sent' AND student_user_id IS NOT NULL
 			 GROUP BY student_user_id, sender_user_id`,
 			teacher.ID,
 		)
@@ -1721,7 +1755,10 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 			       ORDER BY created_at DESC, id DESC
 			     ) AS rn
 			   FROM home_school_messages
-			   WHERE school_id = $2 AND student_user_id IS NOT NULL AND (sender_user_id = $1 OR recipient_user_id = $1)
+			   WHERE school_id = $2
+			     AND delivery_status = 'sent'
+			     AND student_user_id IS NOT NULL
+			     AND (sender_user_id = $1 OR recipient_user_id = $1)
 			 )
 			 SELECT student_user_id, parent_id, body, attachment_name, attachment_mime, recalled_at, created_at
 			 FROM ranked WHERE rn = 1`,
@@ -1782,7 +1819,11 @@ func (r *CommunicationRepository) FetchAndMarkThreadMessages(ctx context.Context
 		ctx,
 		`UPDATE home_school_messages
 		 SET read_at = NOW()
-		 WHERE student_user_id = $1 AND sender_user_id = $2 AND recipient_user_id = $3 AND read_at IS NULL`,
+		 WHERE student_user_id = $1
+		   AND sender_user_id = $2
+		   AND recipient_user_id = $3
+		   AND read_at IS NULL
+		   AND delivery_status = 'sent'`,
 		studentID, counterpartID, viewerID,
 	)
 	if err != nil {
@@ -1795,6 +1836,7 @@ func (r *CommunicationRepository) FetchAndMarkThreadMessages(ctx context.Context
 		        m.subject, m.body, m.read_at, m.created_at,
 		        m.attachment_key, m.attachment_name, m.attachment_mime, m.attachment_size,
 		        m.recalled_at, m.recalled_by, m.translations_json,
+		        m.scheduled_at, m.delivery_status, m.delivered_at, m.cancelled_at,
 		        su.display_name, su.display_name_en, su.role,
 		        ru.display_name, ru.display_name_en
 		 FROM home_school_messages m
@@ -1803,6 +1845,7 @@ func (r *CommunicationRepository) FetchAndMarkThreadMessages(ctx context.Context
 		 WHERE m.student_user_id = $1
 		   AND ((m.sender_user_id = $2 AND m.recipient_user_id = $3)
 		     OR (m.sender_user_id = $3 AND m.recipient_user_id = $2))
+		   AND (m.delivery_status = 'sent' OR (m.sender_user_id = $2 AND m.delivery_status = 'scheduled'))
 		 ORDER BY m.created_at ASC, m.id ASC`,
 		studentID, viewerID, counterpartID,
 	)
@@ -1814,17 +1857,21 @@ func (r *CommunicationRepository) FetchAndMarkThreadMessages(ctx context.Context
 	msgs := make([]HomeSchoolThreadMessage, 0)
 	for rows.Next() {
 		var (
-			m          HomeSchoolThreadMessage
-			readAt     *time.Time
-			createdAt  time.Time
-			recalledAt *time.Time
-			transJSON  *string
+			m           HomeSchoolThreadMessage
+			readAt      *time.Time
+			createdAt   time.Time
+			recalledAt  *time.Time
+			transJSON   *string
+			scheduledAt *time.Time
+			deliveredAt *time.Time
+			cancelledAt *time.Time
 		)
 		if err := rows.Scan(
 			&m.ID, &m.ClassID, &m.StudentUserID, &m.SenderID, &m.RecipientID,
 			&m.Subject, &m.Body, &readAt, &createdAt,
 			&m.AttachmentKey, &m.AttachmentName, &m.AttachmentMime, &m.AttachmentSize,
 			&recalledAt, &m.RecalledBy, &transJSON,
+			&scheduledAt, &m.DeliveryStatus, &deliveredAt, &cancelledAt,
 			&m.SenderName, &m.SenderNameEn, &m.SenderRole,
 			&m.RecipientName, &m.RecipientNameEn,
 		); err != nil {
@@ -1834,6 +1881,12 @@ func (r *CommunicationRepository) FetchAndMarkThreadMessages(ctx context.Context
 		m.CreatedAt = FormatISO(createdAt)
 		m.RecalledAt = FormatISOPtr(recalledAt)
 		m.IsRecalled = recalledAt != nil
+		m.ScheduledAt = FormatISOPtr(scheduledAt)
+		m.DeliveredAt = FormatISOPtr(deliveredAt)
+		m.CancelledAt = FormatISOPtr(cancelledAt)
+		if m.DeliveryStatus == "" {
+			m.DeliveryStatus = MessageDeliveryStatusSent
+		}
 		if m.IsRecalled {
 			m.Subject = ""
 			m.Body = ""
@@ -1866,6 +1919,21 @@ func (r *CommunicationRepository) InsertMessage(
 	attachKey, attachName, attachMime *string,
 	attachSize *int64,
 ) (HomeSchoolThreadMessage, error) {
+	return r.InsertMessageWithSchedule(
+		ctx, sender, classID, studentID, recipientID, subject, body,
+		attachKey, attachName, attachMime, attachSize, nil,
+	)
+}
+
+func (r *CommunicationRepository) InsertMessageWithSchedule(
+	ctx context.Context,
+	sender *auth.AuthUser,
+	classID, studentID *string,
+	recipientID, subject, body string,
+	attachKey, attachName, attachMime *string,
+	attachSize *int64,
+	scheduledAt *time.Time,
+) (HomeSchoolThreadMessage, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return HomeSchoolThreadMessage{}, err
 	}
@@ -1884,16 +1952,31 @@ func (r *CommunicationRepository) InsertMessage(
 
 	id := auth.NewID("msg", 12)
 	now := time.Now().UTC()
+	deliveryStatus := MessageDeliveryStatusSent
+	var (
+		schedPtr     *time.Time
+		deliveredPtr *time.Time
+	)
+	if scheduledAt != nil {
+		tUTC := scheduledAt.UTC()
+		schedPtr = &tUTC
+		deliveryStatus = MessageDeliveryStatusScheduled
+	} else {
+		deliveredPtr = &now
+	}
+
 	_, err = r.pool.Exec(
 		ctx,
 		`INSERT INTO home_school_messages (
 		   id, school_id, class_id, sender_user_id, recipient_user_id,
 		   student_user_id, subject, body, read_at, created_at,
-		   attachment_key, attachment_name, attachment_mime, attachment_size
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9, $10, $11, $12, $13)`,
+		   attachment_key, attachment_name, attachment_mime, attachment_size,
+		   scheduled_at, delivery_status, delivered_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9, $10, $11, $12, $13, $14, $15, $16)`,
 		id, sender.SchoolID, classID, sender.ID, recipientID,
 		studentID, subject, body, now,
 		attachKey, attachName, attachMime, attachSize,
+		schedPtr, deliveryStatus, deliveredPtr,
 	)
 	if err != nil {
 		return HomeSchoolThreadMessage{}, apierror.Internal("Failed to send message")
@@ -1922,7 +2005,246 @@ func (r *CommunicationRepository) InsertMessage(
 		RecalledBy:      nil,
 		IsRecalled:      false,
 		Translations:    map[string]string{},
+		ScheduledAt:     FormatISOPtr(schedPtr),
+		DeliveryStatus:  deliveryStatus,
+		DeliveredAt:     FormatISOPtr(deliveredPtr),
+		CancelledAt:     nil,
 	}, nil
+}
+
+// CancelScheduledMessage atomically cancels a pending scheduled message belonging to the given parent and thread.
+func (r *CommunicationRepository) CancelScheduledMessage(
+	ctx context.Context,
+	schoolID, parentID, studentID, teacherID, messageID string,
+) (string, string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return "", "", err
+	}
+	now := time.Now().UTC()
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE home_school_messages
+		 SET delivery_status = 'cancelled', cancelled_at = $1
+		 WHERE id = $2
+		   AND school_id = $3
+		   AND sender_user_id = $4
+		   AND recipient_user_id = $5
+		   AND student_user_id = $6
+		   AND delivery_status = 'scheduled'`,
+		now, messageID, schoolID, parentID, teacherID, studentID,
+	)
+	if err != nil {
+		return "", "", apierror.Internal("Failed to cancel scheduled message")
+	}
+	if tag.RowsAffected() == 1 {
+		return messageID, FormatISO(now), nil
+	}
+	return "", "", r.diagnoseScheduledMessageMutationFailure(ctx, schoolID, parentID, studentID, teacherID, messageID)
+}
+
+// SendScheduledMessageNow atomically transitions a pending scheduled message to 'sent'
+// so it becomes immediately visible to the recipient teacher.
+func (r *CommunicationRepository) SendScheduledMessageNow(
+	ctx context.Context,
+	schoolID, parentID, studentID, teacherID, messageID string,
+) (HomeSchoolThreadMessage, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return HomeSchoolThreadMessage{}, err
+	}
+	now := time.Now().UTC()
+	var (
+		msg         HomeSchoolThreadMessage
+		readAt      *time.Time
+		createdAt   time.Time
+		recalledAt  *time.Time
+		transJSON   *string
+		scheduledAt *time.Time
+		deliveredAt *time.Time
+		cancelledAt *time.Time
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`WITH updated AS (
+		   UPDATE home_school_messages
+		   SET delivery_status = 'sent',
+		       scheduled_at = NULL,
+		       delivered_at = $1,
+		       created_at = $1
+		   WHERE id = $2
+		     AND school_id = $3
+		     AND sender_user_id = $4
+		     AND recipient_user_id = $5
+		     AND student_user_id = $6
+		     AND delivery_status = 'scheduled'
+		   RETURNING id, class_id, student_user_id, sender_user_id, recipient_user_id,
+		             subject, body, read_at, created_at,
+		             attachment_key, attachment_name, attachment_mime, attachment_size,
+		             recalled_at, recalled_by, translations_json,
+		             scheduled_at, delivery_status, delivered_at, cancelled_at
+		 )
+		 SELECT u.id, u.class_id, u.student_user_id, u.sender_user_id, u.recipient_user_id,
+		        u.subject, u.body, u.read_at, u.created_at,
+		        u.attachment_key, u.attachment_name, u.attachment_mime, u.attachment_size,
+		        u.recalled_at, u.recalled_by, u.translations_json,
+		        u.scheduled_at, u.delivery_status, u.delivered_at, u.cancelled_at,
+		        su.display_name, su.display_name_en, su.role,
+		        ru.display_name, ru.display_name_en
+		 FROM updated u
+		 JOIN users su ON su.id = u.sender_user_id
+		 JOIN users ru ON ru.id = u.recipient_user_id`,
+		now, messageID, schoolID, parentID, teacherID, studentID,
+	).Scan(
+		&msg.ID, &msg.ClassID, &msg.StudentUserID, &msg.SenderID, &msg.RecipientID,
+		&msg.Subject, &msg.Body, &readAt, &createdAt,
+		&msg.AttachmentKey, &msg.AttachmentName, &msg.AttachmentMime, &msg.AttachmentSize,
+		&recalledAt, &msg.RecalledBy, &transJSON,
+		&scheduledAt, &msg.DeliveryStatus, &deliveredAt, &cancelledAt,
+		&msg.SenderName, &msg.SenderNameEn, &msg.SenderRole,
+		&msg.RecipientName, &msg.RecipientNameEn,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return HomeSchoolThreadMessage{}, r.diagnoseScheduledMessageMutationFailure(ctx, schoolID, parentID, studentID, teacherID, messageID)
+		}
+		return HomeSchoolThreadMessage{}, apierror.Internal("Failed to send scheduled message immediately")
+	}
+	msg.ReadAt = FormatISOPtr(readAt)
+	msg.CreatedAt = FormatISO(createdAt)
+	msg.RecalledAt = FormatISOPtr(recalledAt)
+	msg.IsRecalled = recalledAt != nil
+	msg.ScheduledAt = FormatISOPtr(scheduledAt)
+	msg.DeliveredAt = FormatISOPtr(deliveredAt)
+	msg.CancelledAt = FormatISOPtr(cancelledAt)
+	msg.Translations = map[string]string{}
+	if transJSON != nil && *transJSON != "" {
+		var tr map[string]string
+		if json.Unmarshal([]byte(*transJSON), &tr) == nil {
+			msg.Translations = tr
+		}
+	}
+	return msg, nil
+}
+
+func (r *CommunicationRepository) diagnoseScheduledMessageMutationFailure(
+	ctx context.Context,
+	schoolID, parentID, studentID, teacherID, messageID string,
+) error {
+	var (
+		dbSchoolID     string
+		dbSenderID     string
+		dbRecipientID  string
+		dbStudentID    *string
+		deliveryStatus string
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT school_id, sender_user_id, recipient_user_id, student_user_id, delivery_status
+		 FROM home_school_messages
+		 WHERE id = $1 LIMIT 1`,
+		messageID,
+	).Scan(&dbSchoolID, &dbSenderID, &dbRecipientID, &dbStudentID, &deliveryStatus)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apierror.NotFound("NOT_FOUND", "Message not found")
+		}
+		return apierror.Internal("Failed to inspect scheduled message")
+	}
+	if dbSchoolID != schoolID || dbSenderID != parentID || dbRecipientID != teacherID || dbStudentID == nil || *dbStudentID != studentID {
+		return apierror.Forbidden("FORBIDDEN", "You can only manage your own scheduled messages in this conversation")
+	}
+	if deliveryStatus == MessageDeliveryStatusSent {
+		return apierror.Conflict("MESSAGE_ALREADY_SENT", "Scheduled message has already been delivered")
+	}
+	if deliveryStatus == MessageDeliveryStatusCancelled {
+		return apierror.Conflict("MESSAGE_ALREADY_CANCELLED", "Scheduled message has already been cancelled")
+	}
+	return apierror.Conflict("INVALID_DELIVERY_STATUS", "Message is not in scheduled state")
+}
+
+// ScheduledMessageDispatchRecord contains the claimed scheduled message details needed for notification dispatch.
+type ScheduledMessageDispatchRecord struct {
+	ID             string
+	SchoolID       string
+	ClassID        *string
+	StudentUserID  *string
+	SenderID       string
+	SenderName     string
+	SenderNameEn   string
+	SenderRole     string
+	RecipientID    string
+	Body           string
+	AttachmentKey  *string
+	AttachmentName *string
+	AttachmentMime *string
+}
+
+// ClaimDueScheduledMessages atomically claims due scheduled home-school messages using
+// FOR UPDATE SKIP LOCKED and transitions them from 'scheduled' to 'sent' so concurrent
+// workers or restarts never deliver the same message twice.
+func (r *CommunicationRepository) ClaimDueScheduledMessages(ctx context.Context, now time.Time) ([]ScheduledMessageDispatchRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	nowUTC := now.UTC()
+	claimed := make([]ScheduledMessageDispatchRecord, 0)
+	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(
+			ctx,
+			`SELECT m.id, m.school_id, m.class_id, m.student_user_id,
+			        m.sender_user_id, su.display_name, su.display_name_en, su.role,
+			        m.recipient_user_id, m.body, m.attachment_key, m.attachment_name, m.attachment_mime
+			 FROM home_school_messages m
+			 JOIN users su ON su.id = m.sender_user_id
+			 WHERE m.delivery_status = 'scheduled'
+			   AND m.scheduled_at IS NOT NULL
+			   AND m.scheduled_at <= $1
+			 ORDER BY m.scheduled_at ASC, m.id ASC
+			 LIMIT 50
+			 FOR UPDATE OF m SKIP LOCKED`,
+			nowUTC,
+		)
+		if err != nil {
+			return err
+		}
+		ids := make([]string, 0)
+		for rows.Next() {
+			var rec ScheduledMessageDispatchRecord
+			if scanErr := rows.Scan(
+				&rec.ID, &rec.SchoolID, &rec.ClassID, &rec.StudentUserID,
+				&rec.SenderID, &rec.SenderName, &rec.SenderNameEn, &rec.SenderRole,
+				&rec.RecipientID, &rec.Body, &rec.AttachmentKey, &rec.AttachmentName, &rec.AttachmentMime,
+			); scanErr != nil {
+				rows.Close()
+				return scanErr
+			}
+			claimed = append(claimed, rec)
+			ids = append(ids, rec.ID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		if len(ids) == 0 {
+			return nil
+		}
+		_, err = tx.Exec(
+			ctx,
+			`UPDATE home_school_messages
+			 SET delivery_status = 'sent',
+			     delivered_at = $1,
+			     created_at = $1
+			 WHERE id = ANY($2)
+			   AND delivery_status = 'scheduled'`,
+			nowUTC, ids,
+		)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimed, nil
 }
 
 func (r *CommunicationRepository) RecallMessage(ctx context.Context, userID, messageID string) (string, string, error) {
@@ -1930,15 +2252,16 @@ func (r *CommunicationRepository) RecallMessage(ctx context.Context, userID, mes
 		return "", "", err
 	}
 	var (
-		senderID   string
-		createdAt  time.Time
-		recalledAt *time.Time
+		senderID       string
+		createdAt      time.Time
+		recalledAt     *time.Time
+		deliveryStatus string
 	)
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT sender_user_id, created_at, recalled_at FROM home_school_messages WHERE id = $1 LIMIT 1`,
+		`SELECT sender_user_id, created_at, recalled_at, delivery_status FROM home_school_messages WHERE id = $1 LIMIT 1`,
 		messageID,
-	).Scan(&senderID, &createdAt, &recalledAt)
+	).Scan(&senderID, &createdAt, &recalledAt, &deliveryStatus)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", "", apierror.NotFound("NOT_FOUND", "Message not found")
@@ -1947,6 +2270,9 @@ func (r *CommunicationRepository) RecallMessage(ctx context.Context, userID, mes
 	}
 	if senderID != userID {
 		return "", "", apierror.Forbidden("FORBIDDEN", "Only the sender can recall this message")
+	}
+	if deliveryStatus != MessageDeliveryStatusSent {
+		return "", "", apierror.Conflict("MESSAGE_NOT_SENT", "Only delivered messages can be recalled")
 	}
 	if recalledAt != nil {
 		return messageID, FormatISO(*recalledAt), nil

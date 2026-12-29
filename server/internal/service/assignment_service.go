@@ -7278,6 +7278,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 				argIdx++
 			}
 		}
+		conds = append(conds, "m.delivery_status = 'sent'")
 		msgQuery := fmt.Sprintf(`
 			SELECT m.id, m.sender_user_id, m.recipient_user_id, m.subject, m.body, m.created_at,
 			       s.display_name AS sender_name, s.display_name_en AS sender_name_en, s.role AS sender_role,

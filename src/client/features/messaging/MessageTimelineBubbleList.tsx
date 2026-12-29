@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Download, FileText, Languages, Loader2 } from "lucide-react";
+import { Clock, Download, FileText, Languages, Loader2, Send, X } from "lucide-react";
 import type { HomeSchoolThreadMessage, Locale } from "@shared/types";
 import { buildStorageDownloadUrl } from "@/api";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
@@ -61,6 +61,10 @@ export interface MessageTimelineBubbleListProps {
   voiceTestIdPrefix: string;
   formatDate: (value?: string | null) => string;
   onRecall: (messageId: string) => void | Promise<void>;
+  onCancelScheduled?: (messageId: string) => void | Promise<void>;
+  onSendScheduledNow?: (messageId: string) => void | Promise<void>;
+  scheduledActionBusyId?: string | null;
+  isSandbox?: boolean;
   onTranslateMessage?: (msg: HomeSchoolThreadMessage) => void | Promise<void>;
   translationsByMessageId?: Record<string, MessageTranslationViewState>;
   showSenderHeader?: boolean;
@@ -82,6 +86,10 @@ export function MessageTimelineBubbleList({
   voiceTestIdPrefix,
   formatDate,
   onRecall,
+  onCancelScheduled,
+  onSendScheduledNow,
+  scheduledActionBusyId = null,
+  isSandbox = false,
   onTranslateMessage,
   translationsByMessageId,
   showSenderHeader = false,
@@ -111,6 +119,9 @@ export function MessageTimelineBubbleList({
               ) : (
                 messages.map((msg) => {
                   const mine = isMine(msg);
+                  const isScheduled =
+                    mine && !msg.isRecalled && msg.deliveryStatus === "scheduled";
+                  const scheduledActionBusy = scheduledActionBusyId === msg.id;
                   const hasAttachment = !msg.isRecalled && Boolean(msg.attachmentKey);
                   const isVoiceMessage =
                     hasAttachment && isAudioAttachmentMime(msg.attachmentMime, msg.attachmentName);
@@ -168,6 +179,21 @@ export function MessageTimelineBubbleList({
                               <p className="text-xs font-bold text-ink-muted">
                                 {msg.senderName} · {formatDate(msg.createdAt)}
                               </p>
+                            ) : null}
+
+                            {isScheduled ? (
+                              <div
+                                data-testid={`scheduled-message-badge-${msg.id}`}
+                                className="inline-flex flex-wrap items-center gap-1.5 rounded-sm border border-amber-300/80 bg-amber-50/90 px-2 py-0.5 text-xs font-medium text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-200"
+                              >
+                                <Clock className="size-3 shrink-0" />
+                                <span>
+                                  待送达
+                                  {msg.scheduledAt
+                                    ? ` · 预计 ${formatDate(msg.scheduledAt)} 送达`
+                                    : ""}
+                                </span>
+                              </div>
                             ) : null}
 
                             {msg.isRecalled ? (
@@ -257,9 +283,40 @@ export function MessageTimelineBubbleList({
 
                             {showSenderHeader ? (
                               (mine && !msg.isRecalled) || translateButton ? (
-                                <div className="flex items-center justify-end gap-2">
+                                <div className="flex flex-wrap items-center justify-end gap-2">
                                   {translateButton}
-                                  {mine && !msg.isRecalled ? (
+                                  {isScheduled ? (
+                                    <>
+                                      {onSendScheduledNow ? (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="ghost"
+                                          disabled={isSandbox || scheduledActionBusy}
+                                          data-testid={`scheduled-message-send-now-${msg.id}`}
+                                          className="h-6 gap-1 px-1.5 text-xs text-ink-you hover:text-ink"
+                                          onClick={() => void onSendScheduledNow(msg.id)}
+                                        >
+                                          <Send className="size-3" />
+                                          <span>立即发送</span>
+                                        </Button>
+                                      ) : null}
+                                      {onCancelScheduled ? (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="ghost"
+                                          disabled={isSandbox || scheduledActionBusy}
+                                          data-testid={`scheduled-message-cancel-${msg.id}`}
+                                          className={recallButtonClassName}
+                                          onClick={() => void onCancelScheduled(msg.id)}
+                                        >
+                                          <X className="size-3" />
+                                          <span>取消定时</span>
+                                        </Button>
+                                      ) : null}
+                                    </>
+                                  ) : mine && !msg.isRecalled ? (
                                     <Button
                                       type="button"
                                       size="sm"
@@ -278,7 +335,38 @@ export function MessageTimelineBubbleList({
                                 <span>{formatDate(msg.createdAt)}</span>
                                 <div className="flex items-center gap-2">
                                   {translateButton}
-                                  {mine && !msg.isRecalled ? (
+                                  {isScheduled ? (
+                                    <>
+                                      {onSendScheduledNow ? (
+                                        <Button
+                                          type="button"
+                                          variant="ghost"
+                                          size="sm"
+                                          disabled={isSandbox || scheduledActionBusy}
+                                          data-testid={`scheduled-message-send-now-${msg.id}`}
+                                          onClick={() => void onSendScheduledNow(msg.id)}
+                                          className="h-6 gap-1 px-1.5 text-xs text-ink-you hover:text-ink"
+                                        >
+                                          <Send className="size-3" />
+                                          <span>立即发送</span>
+                                        </Button>
+                                      ) : null}
+                                      {onCancelScheduled ? (
+                                        <Button
+                                          type="button"
+                                          variant="ghost"
+                                          size="sm"
+                                          disabled={isSandbox || scheduledActionBusy}
+                                          data-testid={`scheduled-message-cancel-${msg.id}`}
+                                          onClick={() => void onCancelScheduled(msg.id)}
+                                          className={recallButtonClassName}
+                                        >
+                                          <X className="size-3" />
+                                          <span>取消定时</span>
+                                        </Button>
+                                      ) : null}
+                                    </>
+                                  ) : mine && !msg.isRecalled ? (
                                     <Button
                                       type="button"
                                       variant="ghost"
