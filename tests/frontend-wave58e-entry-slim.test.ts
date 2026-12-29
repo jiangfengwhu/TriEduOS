@@ -48,12 +48,9 @@ describe("Wave 58E 首屏入口瘦身：印章预设子集、Toaster 轻量图�
     }
 
     const stampSrc = readFileSync(resolve(CLIENT_DIR, "components/ui/stamp.tsx"), "utf8");
-    const stampBtnSrc = readFileSync(resolve(CLIENT_DIR, "components/ui/stamp-button.tsx"), "utf8");
 
     expect(stampSrc).toContain("@/lib/ink/art/stickers/stamp-presets");
     expect(stampSrc).not.toMatch(/from\s+["']@\/lib\/ink\/art\/stickers["']/);
-    expect(stampBtnSrc).toContain("@/lib/ink/art/stickers/stamp-presets");
-    expect(stampBtnSrc).not.toMatch(/from\s+["']@\/lib\/ink\/art\/stickers["']/);
   });
 
   it("Stamp 正确渲染内置预设与自定义文案，并在未知预设且无 text 时返回 null", () => {
@@ -103,7 +100,6 @@ describe("Wave 58E 首屏入口瘦身：印章预设子集、Toaster 轻量图�
       "components/ui/icon.tsx",
       "components/ui/label.tsx",
       "components/ui/doodle.tsx",
-      "components/ui/asterisk.tsx",
       "components/ui/spinner.tsx",
       "components/ui/mascot.tsx",
       "components/ui/seal.tsx",

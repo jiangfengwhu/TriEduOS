@@ -146,7 +146,6 @@ export default defineConfig([
       "src/client/hooks/use-mark-ink.tsx",
       "src/client/hooks/use-paper-object.ts",
       "src/client/hooks/use-live-motion.ts",
-      "src/client/hooks/use-form-reset.ts",
       "src/client/hooks/use-mobile.ts",
     ],
     plugins: {
@@ -167,7 +166,6 @@ export default defineConfig([
       "src/client/hooks/use-mark-ink.tsx",
       "src/client/hooks/use-paper-object.ts",
       "src/client/hooks/use-live-motion.ts",
-      "src/client/hooks/use-form-reset.ts",
       "src/client/hooks/use-mobile.ts",
     ],
     rules: {

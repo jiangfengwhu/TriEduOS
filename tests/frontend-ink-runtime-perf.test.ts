@@ -4,7 +4,6 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { Sticker } from "@/components/ui/sticker";
 import { Ink as InkBuilder, SMALL_CONTROL_MASK_THRESHOLD } from "@/lib/ink/builder";
 import { SheetLayers } from "@/lib/ink/paper/sheet-layers";
 import { inkCache, inkFrame, type Frame } from "@/lib/ink/react/cache";
@@ -189,13 +188,11 @@ describe("Looseleaf 前端运行时交互流畅度与渲染性能回归", () => 
     });
   });
 
-  it("Paper 与 Card 组件按 drawn / handRules 条件向 Ink Hook 传递 enabled 门控", () => {
+  it("Paper 组件按 drawn / handRules 条件向 Ink Hook 传递 enabled 门控", () => {
     const paperSrc = readFileSync(resolve(CLIENT_DIR, "components/ui/paper.tsx"), "utf8");
-    const cardSrc = readFileSync(resolve(CLIENT_DIR, "components/ui/card.tsx"), "utf8");
 
     expect(paperSrc).toMatch(/useInkFaces\(\{[\s\S]*?enabled:\s*drawn/);
     expect(paperSrc).toMatch(/useInk\(\{[\s\S]*?recipe:\s*handRulesRecipe[\s\S]*?enabled:\s*handRules/);
-    expect(cardSrc).toMatch(/useInk\(\{[\s\S]*?recipe:\s*cardRuleRecipe[\s\S]*?enabled:\s*drawn/);
   });
 
   it("InkSvg 与 SheetLayers 写出 data-has-* 属性并启用 layout/style 隔离，looseleaf.css 不再使用高开销 :has([data-layer=...])", () => {
@@ -366,27 +363,6 @@ describe("Looseleaf 前端运行时交互流畅度与渲染性能回归", () => 
     expect(buttonSrc).toContain('"data-hover" in props');
     expect(badgeSrc).toContain('"data-hover" in props');
     expect(tabsSrc).toContain('"data-hover" in props');
-  });
-
-  it("Sticker 缓存键不含实例 uid，命中模板缓存后为多实例安全重写内部 SVG 引用 ID", () => {
-    const stickerSrc = readFileSync(resolve(CLIENT_DIR, "components/ui/sticker.tsx"), "utf8");
-    expect(stickerSrc).not.toContain("|${uid}`");
-
-    const html = renderToStaticMarkup(
-      React.createElement(
-        "div",
-        null,
-        React.createElement(Sticker, { name: "done", size: 64, peel: true, seed: "same-seed" }),
-        React.createElement(Sticker, { name: "done", size: 64, peel: true, seed: "same-seed" }),
-      ),
-    );
-
-    expect(html).not.toContain("__LL_STICKER_ID__");
-    const fillIds = Array.from(html.matchAll(/<g id="(ll-[^"]+)f">/g), (m) => m[1]);
-    expect(fillIds).toHaveLength(2);
-    expect(fillIds[0]).not.toBe(fillIds[1]);
-    expect(html).toContain(`href="#${fillIds[0]}f"`);
-    expect(html).toContain(`href="#${fillIds[1]}f"`);
   });
 
   it("Ink.toSvg 对宽或高小于 48px 的小控件默认跳过材质蒙版，大控件与显式 grain/stamp 完整保留蒙版", () => {

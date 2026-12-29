@@ -98,9 +98,6 @@ export function resolveManualChunk(id: string): string | undefined {
   if (id.includes("node_modules/sonner/")) {
     return "vendor-sonner";
   }
-  if (id.includes("node_modules/vaul/")) {
-    return "vendor-vaul";
-  }
   if (id.includes("node_modules/lucide-react/")) {
     return "icons-vendor";
   }
