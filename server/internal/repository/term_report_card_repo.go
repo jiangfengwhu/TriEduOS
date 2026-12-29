@@ -201,60 +201,143 @@ func (r *TermReportCardRepository) GetByID(ctx context.Context, id string) (*Ter
 	return &rec, nil
 }
 
-// UpsertDraftBatch inserts or refreshes draft report cards in a single transaction.
+type termReportCardDraftKey struct {
+	classID       string
+	studentUserID string
+	termName      string
+}
+
+// dedupeUpsertTermReportCardDrafts deduplicates drafts by the unique key
+// (class_id, student_user_id, term_name), keeping the last draft for each key
+// while preserving first-seen ordering so a single ON CONFLICT DO UPDATE statement
+// never fails with "ON CONFLICT DO UPDATE command cannot affect row a second time".
+func dedupeUpsertTermReportCardDrafts(drafts []UpsertTermReportCardDraft) []UpsertTermReportCardDraft {
+	if len(drafts) <= 1 {
+		return drafts
+	}
+	indexByKey := make(map[termReportCardDraftKey]int, len(drafts))
+	deduped := make([]UpsertTermReportCardDraft, 0, len(drafts))
+	for _, d := range drafts {
+		key := termReportCardDraftKey{
+			classID:       d.ClassID,
+			studentUserID: d.StudentUserID,
+			termName:      d.TermName,
+		}
+		if idx, exists := indexByKey[key]; exists {
+			deduped[idx] = d
+		} else {
+			indexByKey[key] = len(deduped)
+			deduped = append(deduped, d)
+		}
+	}
+	return deduped
+}
+
+const upsertTermReportCardDraftBatchSQL = `INSERT INTO term_report_cards (
+	id, school_id, class_id, student_user_id,
+	term_name, term_type, period_start, period_end,
+	status, snapshot_json, created_by_user_id, updated_by_user_id
+)
+SELECT
+	u.id, u.school_id, u.class_id, u.student_user_id,
+	u.term_name, u.term_type,
+	NULLIF(u.period_start, '')::date,
+	NULLIF(u.period_end, '')::date,
+	'draft',
+	u.snapshot_json::jsonb,
+	u.created_by_user_id,
+	u.created_by_user_id
+FROM UNNEST(
+	$1::text[],
+	$2::text[],
+	$3::text[],
+	$4::text[],
+	$5::text[],
+	$6::text[],
+	$7::text[],
+	$8::text[],
+	$9::text[],
+	$10::text[]
+) AS u(
+	id, school_id, class_id, student_user_id,
+	term_name, term_type, period_start, period_end,
+	snapshot_json, created_by_user_id
+)
+ON CONFLICT (class_id, student_user_id, term_name) DO UPDATE
+SET term_type = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.term_type ELSE EXCLUDED.term_type END,
+    period_start = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.period_start ELSE EXCLUDED.period_start END,
+    period_end = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.period_end ELSE EXCLUDED.period_end END,
+    snapshot_json = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.snapshot_json ELSE EXCLUDED.snapshot_json END,
+    updated_by_user_id = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.updated_by_user_id ELSE EXCLUDED.updated_by_user_id END,
+    updated_at = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.updated_at ELSE NOW() END
+RETURNING status`
+
+// UpsertDraftBatch inserts or refreshes draft report cards in a single atomic UNNEST statement.
 // Already-published report cards are NEVER overwritten so their frozen snapshots remain immutable.
 func (r *TermReportCardRepository) UpsertDraftBatch(ctx context.Context, drafts []UpsertTermReportCardDraft) (int, int, error) {
 	if r == nil || r.pool == nil || len(drafts) == 0 {
 		return 0, 0, nil
 	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return 0, 0, err
+
+	uniqueDrafts := dedupeUpsertTermReportCardDrafts(drafts)
+	n := len(uniqueDrafts)
+
+	ids := make([]string, n)
+	schoolIDs := make([]string, n)
+	classIDs := make([]string, n)
+	studentUserIDs := make([]string, n)
+	termNames := make([]string, n)
+	termTypes := make([]string, n)
+	periodStarts := make([]*string, n)
+	periodEnds := make([]*string, n)
+	snapshotJSONs := make([]string, n)
+	createdByUserIDs := make([]string, n)
+
+	for i, d := range uniqueDrafts {
+		ids[i] = auth.NewID("trc", 12)
+		schoolIDs[i] = d.SchoolID
+		classIDs[i] = d.ClassID
+		studentUserIDs[i] = d.StudentUserID
+		termNames[i] = d.TermName
+		termTypes[i] = d.TermType
+		if d.PeriodStart != nil {
+			if trimmed := strings.TrimSpace(*d.PeriodStart); trimmed != "" {
+				v := trimmed
+				periodStarts[i] = &v
+			}
+		}
+		if d.PeriodEnd != nil {
+			if trimmed := strings.TrimSpace(*d.PeriodEnd); trimmed != "" {
+				v := trimmed
+				periodEnds[i] = &v
+			}
+		}
+		if len(d.SnapshotJSON) > 0 {
+			snapshotJSONs[i] = string(d.SnapshotJSON)
+		} else {
+			snapshotJSONs[i] = "{}"
+		}
+		createdByUserIDs[i] = d.CreatedByUserID
 	}
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
+
+	rows, err := r.pool.Query(
+		ctx,
+		upsertTermReportCardDraftBatchSQL,
+		ids, schoolIDs, classIDs, studentUserIDs,
+		termNames, termTypes, periodStarts, periodEnds,
+		snapshotJSONs, createdByUserIDs,
+	)
+	if err != nil {
+		return 0, 0, fmt.Errorf("upsert term report cards batch: %w", err)
+	}
+	defer rows.Close()
 
 	createdOrUpdated := 0
 	skippedPublished := 0
-	for _, d := range drafts {
-		cardID := auth.NewID("trc", 12)
-		var periodStartArg any
-		if d.PeriodStart != nil && strings.TrimSpace(*d.PeriodStart) != "" {
-			periodStartArg = strings.TrimSpace(*d.PeriodStart)
-		}
-		var periodEndArg any
-		if d.PeriodEnd != nil && strings.TrimSpace(*d.PeriodEnd) != "" {
-			periodEndArg = strings.TrimSpace(*d.PeriodEnd)
-		}
-		snapshotStr := "{}"
-		if len(d.SnapshotJSON) > 0 {
-			snapshotStr = string(d.SnapshotJSON)
-		}
-
+	for rows.Next() {
 		var resultingStatus string
-		err := tx.QueryRow(
-			ctx,
-			`INSERT INTO term_report_cards (
-				id, school_id, class_id, student_user_id,
-				term_name, term_type, period_start, period_end,
-				status, snapshot_json, created_by_user_id, updated_by_user_id
-			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8::date, 'draft', $9::jsonb, $10, $10)
-			ON CONFLICT (class_id, student_user_id, term_name) DO UPDATE
-			SET term_type = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.term_type ELSE EXCLUDED.term_type END,
-			    period_start = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.period_start ELSE EXCLUDED.period_start END,
-			    period_end = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.period_end ELSE EXCLUDED.period_end END,
-			    snapshot_json = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.snapshot_json ELSE EXCLUDED.snapshot_json END,
-			    updated_by_user_id = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.updated_by_user_id ELSE EXCLUDED.updated_by_user_id END,
-			    updated_at = CASE WHEN term_report_cards.status = 'published' THEN term_report_cards.updated_at ELSE NOW() END
-			RETURNING status`,
-			cardID, d.SchoolID, d.ClassID, d.StudentUserID,
-			d.TermName, d.TermType, periodStartArg, periodEndArg,
-			snapshotStr, d.CreatedByUserID,
-		).Scan(&resultingStatus)
-		if err != nil {
-			return 0, 0, fmt.Errorf("upsert term report card for student %s: %w", d.StudentUserID, err)
+		if scanErr := rows.Scan(&resultingStatus); scanErr != nil {
+			return 0, 0, fmt.Errorf("scan upserted term report card status: %w", scanErr)
 		}
 		if resultingStatus == "published" {
 			skippedPublished++
@@ -262,9 +345,8 @@ func (r *TermReportCardRepository) UpsertDraftBatch(ctx context.Context, drafts 
 			createdOrUpdated++
 		}
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return 0, 0, err
+	if err := rows.Err(); err != nil {
+		return 0, 0, fmt.Errorf("iterate upserted term report cards: %w", err)
 	}
 	return createdOrUpdated, skippedPublished, nil
 }
