@@ -1,13 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
+  Columns2,
+  CornerDownLeft,
+  FileDiff,
   Loader2,
   Lock,
   RotateCcw,
   Sparkles,
   Square,
   Undo2,
+  X,
 } from "lucide-react";
 import type { WorkspaceRole } from "@shared/types";
 import {
@@ -18,19 +23,25 @@ import {
   type AIInlinePolishExtendedActionId,
 } from "@/api";
 import { useIsSandbox } from "@/core";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { classifyAIError } from "@/lib/ai-error-presenter";
 import { useGlobalAssistantState } from "./GlobalAssistantContext";
+import {
+  applySelectionReplacement,
+  buildSelectionContextHint,
+  captureSelectionSnapshot,
+  computeInlineTextDiff,
+  MAX_INLINE_CUSTOM_INSTRUCTION_LENGTH,
+  summarizeDiffStats,
+  validateCustomInstructionInput,
+  type TextSelectionSnapshot,
+} from "./inlineTextAssistUtils";
 
 export interface InlineTextAssistPreset {
   id: string;
@@ -45,7 +56,9 @@ export type InlineTextAssistScenario =
   | "announcement"
   | "batch_message"
   | "parent_message"
-  | "leave_reason";
+  | "leave_reason"
+  | "lesson_plan"
+  | "grading_feedback";
 
 export const INLINE_TEXT_ASSIST_PRESETS: Record<
   InlineTextAssistScenario,
@@ -189,6 +202,72 @@ export const INLINE_TEXT_ASSIST_PRESETS: Record<
       requiresExistingText: true,
     },
   ],
+  lesson_plan: [
+    {
+      id: "draft_lesson_plan",
+      label: "起草教学目标 / 备课要点",
+      description: "结合课题与学情上下文直接生成条理清晰的目标或补救要点",
+      instruction:
+        "请结合当前课题与学情背景，起草清晰、可观测、适合 K12 课堂实施的教学目标或备课补救要点，每行一条，直接输出纯文本正文。",
+    },
+    {
+      id: "polish_observable",
+      label: "润色为可观测表述",
+      description: "使用清晰行为动词优化表达，提升可评估性与专业度",
+      instruction:
+        "请将以下备课内容润色为清晰、专业、可观测评估的教学表述，保留原有知识核心，直接输出纯文本正文。",
+      requiresExistingText: true,
+    },
+    {
+      id: "expand_layered",
+      label: "补充重难点与分层要求",
+      description: "适度扩写易错点、支架策略或基础/进阶分层达成要求",
+      instruction:
+        "请在保留原意的基础上适度扩写，补充课堂重难点拆解、常见易错点或分层学习达成要求，直接输出纯文本正文。",
+      requiresExistingText: true,
+    },
+    {
+      id: "concise_points",
+      label: "精简条理要点",
+      description: "去除冗余表述，提炼紧凑易读的备课条目",
+      instruction:
+        "请将以下备课内容精简为条理清晰、简明扼要的纯文本要点，保留所有核心知识点与教学要求。",
+      requiresExistingText: true,
+    },
+  ],
+  grading_feedback: [
+    {
+      id: "draft_grading_feedback",
+      label: "起草鼓励式红笔评语",
+      description: "结合得分与学生作答亮点，直接起草温暖具体的批改评语",
+      instruction:
+        "请结合当前作业与得分情况，起草一段先肯定学生亮点、再给出具体可执行订正建议的温暖红笔评语，字数精炼，直接输出纯文本正文。",
+    },
+    {
+      id: "warmer_tone",
+      label: "先扬后抑（温和鼓励）",
+      description: "转为尊重鼓励、低焦虑的语气，先肯定再温和指正",
+      instruction:
+        "请将以下批改评语改写为先肯定亮点、再温和指出问题的鼓励式红笔评语，避免生硬批评，直接输出纯文本正文。",
+      requiresExistingText: true,
+    },
+    {
+      id: "expand_correction",
+      label: "补充具体订正步骤",
+      description: "在原有评语基础上细化可落地的改错与自查建议",
+      instruction:
+        "请在保留原评语核心判断的基础上，补充 1-2 条具体、可操作的订正步骤或复查建议，篇幅适中，直接输出纯文本正文。",
+      requiresExistingText: true,
+    },
+    {
+      id: "concise_points",
+      label: "精炼评语措辞",
+      description: "压缩冗余句子，保留核心肯定与扣分改进点",
+      instruction:
+        "请将以下批改评语精简为简明扼要、重点突出的红笔评语，保留关键亮点与改进建议，直接输出纯文本正文。",
+      requiresExistingText: true,
+    },
+  ],
 };
 
 function resolveInlineAssistAction(presetId: string): AIInlinePolishExtendedActionId {
@@ -198,6 +277,8 @@ function resolveInlineAssistAction(presetId: string): AIInlinePolishExtendedActi
     case "draft_batch":
     case "draft_parent_letter":
     case "draft_leave":
+    case "draft_lesson_plan":
+    case "draft_grading_feedback":
       return "draft";
     case "warmer_tone":
       return "parent_tone";
@@ -205,6 +286,9 @@ function resolveInlineAssistAction(presetId: string): AIInlinePolishExtendedActi
       return "concise";
     case "add_time_place":
       return "add_details";
+    case "expand_layered":
+    case "expand_correction":
+      return "expand";
     default:
       return "polish";
   }
@@ -227,11 +311,23 @@ export function buildInlineTextAssistPrompt(params: {
   return parts.join("\n\n");
 }
 
+type AssistRunRequest =
+  | { kind: "preset"; preset: InlineTextAssistPreset }
+  | { kind: "custom"; instruction: string };
+
+type DiffViewMode = "inline" | "side";
+
+interface UndoSnapshot {
+  previousValue: string;
+  appliedValue: string;
+}
+
 export interface InlineTextAssistTriggerProps {
   role: WorkspaceRole;
   scenario: InlineTextAssistScenario;
   value: string;
   onChange: (nextValue: string) => void;
+  targetRef?: RefObject<HTMLTextAreaElement | null>;
   userId?: string | null;
   contextHint?: string;
   presets?: readonly InlineTextAssistPreset[];
@@ -242,10 +338,11 @@ export interface InlineTextAssistTriggerProps {
 }
 
 /**
- * 通用输入框原位「AI 起草 / 润色」轻量触发器：
- * - 无多轮聊天气泡、无居中弹窗，流式生成的纯文本直接写入目标输入框；
- * - 提供紧凑操作条「采纳 / 重写 / 撤销」，撤销即恢复触发前原文；
- * - 用户在原位写入后若手动编辑偏离 AI 快照，自动收起撤销栏以防误覆写；
+ * 通用输入框原位「AI 起草 / 润色」触发器：
+ * - 支持捕获目标 <Textarea> 选区快照（targetRef），存在非空选区时仅针对选区及少量上下文改写，采纳时仅替换该区间并恢复选区；无选区自动退化为整框模式；
+ * - 弹层顶部提供自然语言自定义指令输入（支持 Enter 提交），走后端 /api/ai/inline-polish 受控 custom 动作，零客户端 system 注入；
+ * - 流式生成过程在非破坏性差异对比审阅栏中缓冲展示（支持紧凑行内差异 / 并排对比切换），提供停止、采纳替换（带单步撤销）、重写与放弃；
+ * - 审阅期间若原框内容被手动修改，自动检测过期状态防止错位替换；
  * - 自动遵守只读沙盒、按账号 userId 隔离密钥与考试防作弊锁禁用门禁。
  */
 export function InlineTextAssistTrigger({
@@ -253,6 +350,7 @@ export function InlineTextAssistTrigger({
   scenario,
   value,
   onChange,
+  targetRef,
   userId,
   contextHint,
   presets,
@@ -269,10 +367,19 @@ export function InlineTextAssistTrigger({
     [presets, scenario],
   );
 
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [customInput, setCustomInput] = useState("");
+  const [activeSelectionPreview, setActiveSelectionPreview] = useState<TextSelectionSnapshot | null>(
+    null,
+  );
   const [streaming, setStreaming] = useState(false);
-  const [hasPendingReview, setHasPendingReview] = useState(false);
-  const [lastPreset, setLastPreset] = useState<InlineTextAssistPreset | null>(null);
-  const previousValueRef = useRef<string>("");
+  const [reviewSnapshot, setReviewSnapshot] = useState<TextSelectionSnapshot | null>(null);
+  const [draftText, setDraftText] = useState<string | null>(null);
+  const [diffMode, setDiffMode] = useState<DiffViewMode>("inline");
+  const [lastRequest, setLastRequest] = useState<AssistRunRequest | null>(null);
+  const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(null);
+
+  const pendingSelectionRef = useRef<TextSelectionSnapshot | null>(null);
   const lastGeneratedValueRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -283,19 +390,17 @@ export function InlineTextAssistTrigger({
     };
   }, []);
 
-  // 当用户在 AI 写入后手动编辑输入框内容导致偏离 AI 快照时，自动关闭撤销栏，避免误撤销覆写手改内容
+  // 采纳后若用户继续手动修改原输入框偏离采纳快照，自动收起单步撤销条，防止误覆盖手改内容
   useEffect(() => {
     if (
-      hasPendingReview &&
-      !streaming &&
+      undoSnapshot &&
       lastGeneratedValueRef.current !== null &&
       value !== lastGeneratedValueRef.current
     ) {
       lastGeneratedValueRef.current = null;
-      setHasPendingReview(false);
-      setLastPreset(null);
+      setUndoSnapshot(null);
     }
-  }, [hasPendingReview, streaming, value]);
+  }, [undoSnapshot, value]);
 
   const blockedReason = useMemo(() => {
     if (examLocked) return "考试防作弊锁定期间已禁用 AI 起草与润色";
@@ -304,34 +409,84 @@ export function InlineTextAssistTrigger({
     return null;
   }, [disabled, examLocked, isSandbox]);
 
+  const isReviewOpen = streaming || (reviewSnapshot !== null && draftText !== null);
+  const isStale = reviewSnapshot !== null && value !== reviewSnapshot.originalFullValue;
+
+  const diffSegments = useMemo(() => {
+    if (!reviewSnapshot || draftText === null) return [];
+    return computeInlineTextDiff(reviewSnapshot.selectedText, draftText);
+  }, [draftText, reviewSnapshot]);
+
+  const diffStats = useMemo(() => summarizeDiffStats(diffSegments), [diffSegments]);
+
+  const captureCurrentSelection = useCallback(() => {
+    const snap = captureSelectionSnapshot(value, targetRef?.current ?? null);
+    pendingSelectionRef.current = snap;
+    setActiveSelectionPreview(snap);
+    return snap;
+  }, [targetRef, value]);
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (nextOpen) {
+        if (!pendingSelectionRef.current || pendingSelectionRef.current.originalFullValue !== value) {
+          captureCurrentSelection();
+        }
+      }
+      setMenuOpen(nextOpen);
+    },
+    [captureCurrentSelection, value],
+  );
+
   const runAssist = useCallback(
-    async (preset: InlineTextAssistPreset, baseTextOverride?: string) => {
+    async (request: AssistRunRequest, snapshotOverride?: TextSelectionSnapshot) => {
       if (blockedReason) {
         toast.info(blockedReason);
         return;
       }
-      const sourceText = baseTextOverride !== undefined ? baseTextOverride : value;
-      if (preset.requiresExistingText && !sourceText.trim()) {
-        toast.info("请先输入少量草稿内容，或选择「起草」指令直接生成");
+
+      const snapshot =
+        snapshotOverride ??
+        (pendingSelectionRef.current && pendingSelectionRef.current.originalFullValue === value
+          ? pendingSelectionRef.current
+          : captureSelectionSnapshot(value, targetRef?.current ?? null));
+
+      if (request.kind === "preset" && request.preset.requiresExistingText && !snapshot.selectedText.trim()) {
+        toast.info("请先输入少量草稿内容，或选择「起草」指令 / 输入自定义指令直接生成");
         return;
+      }
+
+      if (request.kind === "custom") {
+        const validation = validateCustomInstructionInput(request.instruction);
+        if (!validation.valid) {
+          toast.info(validation.error ?? "请输入有效的自定义指令");
+          return;
+        }
       }
 
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
 
-      if (baseTextOverride === undefined) {
-        previousValueRef.current = value;
-      }
-      setLastPreset(preset);
-      setStreaming(true);
-      setHasPendingReview(false);
+      setMenuOpen(false);
       lastGeneratedValueRef.current = null;
+      setUndoSnapshot(null);
+      setLastRequest(request);
+      setReviewSnapshot(snapshot);
+      setDraftText("");
+      setStreaming(true);
 
-      const action = resolveInlineAssistAction(preset.id);
+      const action: AIInlinePolishExtendedActionId =
+        request.kind === "custom" ? "custom" : resolveInlineAssistAction(request.preset.id);
+      const labelForHint =
+        request.kind === "custom" ? "自定义改写指令" : request.preset.label;
+      const effectiveHint = buildSelectionContextHint(contextHint, labelForHint, snapshot);
       const effectiveText =
-        sourceText.trim() || contextHint?.trim() || `${preset.label}（${preset.description}）`;
-      const effectiveHint = [contextHint?.trim(), preset.label].filter(Boolean).join(" · ");
+        request.kind === "custom"
+          ? snapshot.selectedText.trim()
+          : snapshot.selectedText.trim() ||
+            contextHint?.trim() ||
+            `${request.preset.label}（${request.preset.description}）`;
       const aiCfg = getActiveProviderRequestConfig(loadClientAISettings(effectiveUserId));
       let streamedText = "";
 
@@ -342,6 +497,9 @@ export function InlineTextAssistTrigger({
             scenario,
             text: effectiveText,
             ...(effectiveHint ? { contextHint: effectiveHint } : {}),
+            ...(request.kind === "custom"
+              ? { customInstruction: request.instruction.trim() }
+              : {}),
             language: "zh",
             locale: "zh-CN",
             ...(aiCfg.provider ? { provider: aiCfg.provider } : {}),
@@ -353,33 +511,30 @@ export function InlineTextAssistTrigger({
             signal: controller.signal,
             onDelta: (delta) => {
               streamedText += delta;
-              onChange(streamedText);
+              setDraftText(streamedText);
             },
           },
         );
         const finalText = (streamedText || res.reply || "").trim();
         if (finalText) {
-          lastGeneratedValueRef.current = finalText;
-          onChange(finalText);
-          setHasPendingReview(true);
+          setDraftText(finalText);
         } else {
-          lastGeneratedValueRef.current = null;
-          onChange(previousValueRef.current);
+          setReviewSnapshot(null);
+          setDraftText(null);
           toast.error("AI 未返回可用文本，已保留原文");
         }
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") {
           if (streamedText.trim()) {
-            lastGeneratedValueRef.current = streamedText;
-            setHasPendingReview(true);
+            setDraftText(streamedText.trim());
           } else {
-            lastGeneratedValueRef.current = null;
-            onChange(previousValueRef.current);
+            setReviewSnapshot(null);
+            setDraftText(null);
           }
           return;
         }
-        lastGeneratedValueRef.current = null;
-        onChange(previousValueRef.current);
+        setReviewSnapshot(null);
+        setDraftText(null);
         const presented = classifyAIError(err, { role, scenario, locale: "zh-CN" });
         if (presented.offerPersonalKey) {
           toast.error(presented.message, {
@@ -398,162 +553,447 @@ export function InlineTextAssistTrigger({
         setStreaming(false);
       }
     },
-    [blockedReason, contextHint, effectiveUserId, onChange, role, scenario, value],
+    [blockedReason, contextHint, effectiveUserId, role, scenario, targetRef, value],
   );
+
+  const handleSubmitCustomInstruction = useCallback(() => {
+    const validation = validateCustomInstructionInput(customInput);
+    if (!validation.valid) {
+      toast.info(validation.error ?? "请输入有效的自定义指令");
+      return;
+    }
+    const instruction = validation.trimmed;
+    setCustomInput("");
+    void runAssist({ kind: "custom", instruction });
+  }, [customInput, runAssist]);
 
   const handleStop = () => {
     abortRef.current?.abort();
   };
 
   const handleAccept = () => {
-    lastGeneratedValueRef.current = null;
-    setHasPendingReview(false);
-    setLastPreset(null);
-    toast.success("已采纳 AI 生成内容");
+    if (!reviewSnapshot || draftText === null || !draftText.trim()) return;
+    if (isStale) {
+      toast.info("原输入框内容已手动变更，请点击「重写」基于最新文本生成，或放弃本次草稿");
+      return;
+    }
+    const applied = applySelectionReplacement(reviewSnapshot, draftText);
+    lastGeneratedValueRef.current = applied.nextValue;
+    setUndoSnapshot({
+      previousValue: reviewSnapshot.originalFullValue,
+      appliedValue: applied.nextValue,
+    });
+    onChange(applied.nextValue);
+    setReviewSnapshot(null);
+    setDraftText(null);
+    pendingSelectionRef.current = null;
+
+    const el = targetRef?.current;
+    if (el && typeof el.setSelectionRange === "function") {
+      requestAnimationFrame(() => {
+        try {
+          el.focus({ preventScroll: true });
+          el.setSelectionRange(applied.nextSelectionStart, applied.nextSelectionEnd);
+        } catch {
+          // Ignore focus/selection restoration errors in non-interactive environments
+        }
+      });
+    }
+    toast.success(reviewSnapshot.isSelection ? "已采纳并替换选中区间" : "已采纳 AI 生成内容");
   };
 
   const handleRetry = () => {
-    const targetPreset = lastPreset ?? effectivePresets[0];
-    if (!targetPreset) return;
-    void runAssist(targetPreset, previousValueRef.current);
+    const targetReq: AssistRunRequest =
+      lastRequest ?? { kind: "preset", preset: effectivePresets[0] };
+    if (targetReq.kind === "preset" && !targetReq.preset) return;
+    const nextSnapshot =
+      reviewSnapshot && !isStale
+        ? reviewSnapshot
+        : captureSelectionSnapshot(value, targetRef?.current ?? null);
+    void runAssist(targetReq, nextSnapshot);
+  };
+
+  const handleDiscard = () => {
+    abortRef.current?.abort();
+    setReviewSnapshot(null);
+    setDraftText(null);
+    pendingSelectionRef.current = null;
+    toast.info("已放弃草稿，原文保持不变");
   };
 
   const handleUndo = () => {
-    abortRef.current?.abort();
+    if (!undoSnapshot) return;
     lastGeneratedValueRef.current = null;
-    onChange(previousValueRef.current);
-    setHasPendingReview(false);
-    setLastPreset(null);
+    onChange(undoSnapshot.previousValue);
+    setUndoSnapshot(null);
     toast.info("已撤销并恢复原文");
   };
 
+  const customRuneCount = Array.from(customInput.trim()).length;
+  const customOverLimit = customRuneCount > MAX_INLINE_CUSTOM_INSTRUCTION_LENGTH;
+
   return (
     <div
-      className={`inline-flex flex-wrap items-center gap-1.5 ${className}`}
+      className={`${isReviewOpen ? "flex w-full flex-col gap-2" : "inline-flex flex-wrap items-center gap-1.5"} ${className}`}
       data-testid={testIdPrefix}
       data-inline-text-assist={scenario}
     >
-      {blockedReason ? (
-        <TooltipProvider delayDuration={150}>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="inline-flex">
+      <div className="inline-flex flex-wrap items-center gap-1.5">
+        {blockedReason ? (
+          <TooltipProvider delayDuration={150}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled
+                    data-testid={`${testIdPrefix}-trigger`}
+                    className="h-7 gap-1 px-2 text-xs text-ink-muted"
+                  >
+                    <Lock className="size-3.5" />
+                    <span>AI 起草/润色</span>
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top" className="text-xs">
+                {blockedReason}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        ) : (
+          <Popover open={menuOpen} onOpenChange={handleOpenChange}>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={streaming}
+                onPointerDown={captureCurrentSelection}
+                data-testid={`${testIdPrefix}-trigger`}
+                className="h-7 gap-1 px-2 text-xs"
+              >
+                {streaming ? (
+                  <Loader2 className="size-3.5 animate-spin text-marker" />
+                ) : (
+                  <Sparkles className="size-3.5 text-marker" />
+                )}
+                <span>{streaming ? "原位生成中..." : "AI 起草 / 润色"}</span>
+                <ChevronDown className="size-3 text-ink-muted" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              tilt={false}
+              seed={`${testIdPrefix}-popover`}
+              data-testid={`${testIdPrefix}-popover`}
+              className="w-80 max-w-[calc(100vw-2rem)] space-y-2.5 p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-xs font-semibold text-ink">原位 AI 写作助手</span>
+                <Badge
+                  variant={activeSelectionPreview?.isSelection ? "default" : "secondary"}
+                  data-testid={`${testIdPrefix}-scope-badge`}
+                  className="text-xs"
+                >
+                  {activeSelectionPreview?.isSelection
+                    ? `已选 ${Array.from(activeSelectionPreview.selectedText).length} 字 · 局部改写`
+                    : "整框模式"}
+                </Badge>
+              </div>
+
+              {/* 自然语言自定义指令输入区 */}
+              <div className="space-y-1">
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={customInput}
+                    onChange={(e) => setCustomInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        handleSubmitCustomInstruction();
+                      }
+                    }}
+                    placeholder="输入自定义指令（如：改为可观测动词表述）..."
+                    aria-label="自定义 AI 改写指令"
+                    data-testid={`${testIdPrefix}-custom-input`}
+                    className="h-8 flex-1 text-xs"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!customInput.trim() || customOverLimit}
+                    data-testid={`${testIdPrefix}-custom-submit`}
+                    onClick={handleSubmitCustomInstruction}
+                    className="h-8 shrink-0 gap-1 px-2 text-xs"
+                  >
+                    <CornerDownLeft className="size-3" />
+                    <span>执行</span>
+                  </Button>
+                </div>
+                <div className="flex items-center justify-between text-xs text-ink-muted">
+                  <span>Enter 提交 · 先预览差异再采纳</span>
+                  <span className={customOverLimit ? "text-red" : "tabular-nums"}>
+                    {customRuneCount}/{MAX_INLINE_CUSTOM_INSTRUCTION_LENGTH}
+                  </span>
+                </div>
+              </div>
+
+              <Separator />
+
+              {/* 场景快捷预设列表 */}
+              <div className="space-y-1">
+                {effectivePresets.map((preset) => (
+                  <Button
+                    key={preset.id}
+                    type="button"
+                    variant="ghost"
+                    data-testid={`${testIdPrefix}-preset-${preset.id}`}
+                    onClick={() => void runAssist({ kind: "preset", preset })}
+                    className="h-auto w-full flex-col items-start justify-start gap-0.5 rounded-sm px-2 py-1.5 text-left font-sans whitespace-normal hover:bg-paper-shade/70"
+                  >
+                    <span className="text-xs font-medium text-ink">{preset.label}</span>
+                    <span className="text-xs font-normal text-ink-muted">{preset.description}</span>
+                  </Button>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+        )}
+
+        {undoSnapshot && !isReviewOpen ? (
+          <div
+            className="inline-flex items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/70 px-2 py-0.5 text-xs"
+            data-testid={`${testIdPrefix}-undo-bar`}
+          >
+            <span className="text-ink-muted">已替换</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-testid={`${testIdPrefix}-undo`}
+              onClick={handleUndo}
+              className="h-6 gap-1 px-1.5 text-xs text-ink-soft"
+            >
+              <Undo2 className="size-3" />
+              <span>撤销</span>
+            </Button>
+          </div>
+        ) : null}
+      </div>
+
+      {/* 非破坏性差异对比审阅栏 */}
+      {isReviewOpen && reviewSnapshot ? (
+        <div
+          className="w-full space-y-2 rounded-sm border border-line bg-paper-shade/55 p-2.5 text-xs text-ink"
+          data-testid={`${testIdPrefix}-review-panel`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {streaming ? (
+                <Loader2 className="size-3.5 animate-spin text-marker" />
+              ) : (
+                <FileDiff className="size-3.5 text-ink-you" />
+              )}
+              <span className="font-semibold text-ink">
+                {streaming
+                  ? "正在缓冲生成差异预览..."
+                  : reviewSnapshot.isSelection
+                    ? "局部选区差异对比"
+                    : "整框差异对比"}
+              </span>
+              {!streaming && (diffStats.addedChars > 0 || diffStats.removedChars > 0) ? (
+                <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums">
+                  {diffStats.addedChars > 0 ? (
+                    <span className="text-green">+{diffStats.addedChars}</span>
+                  ) : null}
+                  {diffStats.removedChars > 0 ? (
+                    <span className="text-red">-{diffStats.removedChars}</span>
+                  ) : null}
+                </span>
+              ) : null}
+            </div>
+
+            <div className="inline-flex items-center gap-1 rounded-sm border border-line-soft bg-paper/70 p-0.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={diffMode === "inline" ? "secondary" : "ghost"}
+                data-testid={`${testIdPrefix}-diff-mode-inline`}
+                onClick={() => setDiffMode("inline")}
+                className="h-6 gap-1 px-1.5 text-xs"
+              >
+                <FileDiff className="size-3" />
+                <span>行内差异</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={diffMode === "side" ? "secondary" : "ghost"}
+                data-testid={`${testIdPrefix}-diff-mode-side`}
+                onClick={() => setDiffMode("side")}
+                className="h-6 gap-1 px-1.5 text-xs"
+              >
+                <Columns2 className="size-3" />
+                <span>并排对比</span>
+              </Button>
+            </div>
+          </div>
+
+          {isStale ? (
+            <div
+              className="flex items-start gap-1.5 rounded-sm border border-red/40 bg-red/10 px-2 py-1.5 text-xs text-red"
+              data-testid={`${testIdPrefix}-stale-warning`}
+            >
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                原输入框内容在审阅期间已手动修改，为防错位替换已禁用直接采纳。可点击「重写」基于最新内容重新生成，或放弃本次草稿。
+              </span>
+            </div>
+          ) : null}
+
+          <div
+            className="max-h-56 overflow-y-auto rounded-sm border border-line-soft bg-paper/85 p-2 leading-relaxed"
+            data-testid={`${testIdPrefix}-diff-body`}
+          >
+            {draftText === "" && streaming ? (
+              <p className="text-xs text-ink-muted">正在等待 AI 返回改写建议，原文未被修改...</p>
+            ) : diffMode === "inline" ? (
+              <div className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed">
+                {diffSegments.map((seg, idx) => {
+                  if (seg.type === "delete") {
+                    return (
+                      <del
+                        key={idx}
+                        className="rounded-xs bg-red/12 px-0.5 text-red line-through decoration-red/70"
+                      >
+                        {seg.text}
+                      </del>
+                    );
+                  }
+                  if (seg.type === "insert") {
+                    return (
+                      <ins
+                        key={idx}
+                        className="rounded-xs bg-green/12 px-0.5 text-green no-underline"
+                      >
+                        {seg.text}
+                      </ins>
+                    );
+                  }
+                  return <span key={idx}>{seg.text}</span>;
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="space-y-1 rounded-sm border border-line-soft/80 bg-paper-shade/35 p-2">
+                  <p className="text-xs font-medium text-ink-muted">
+                    {reviewSnapshot.isSelection ? "选中原文" : "原文本"}
+                  </p>
+                  <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink">
+                    {reviewSnapshot.selectedText ? (
+                      diffSegments.map((seg, idx) =>
+                        seg.type === "insert" ? null : seg.type === "delete" ? (
+                          <del
+                            key={idx}
+                            className="rounded-xs bg-red/12 px-0.5 text-red line-through decoration-red/70"
+                          >
+                            {seg.text}
+                          </del>
+                        ) : (
+                          <span key={idx}>{seg.text}</span>
+                        ),
+                      )
+                    ) : (
+                      <span className="text-ink-muted">（空白起草）</span>
+                    )}
+                  </div>
+                </div>
+                <div className="space-y-1 rounded-sm border border-line-soft/80 bg-paper p-2">
+                  <p className="text-xs font-medium text-ink-you">AI 改写稿</p>
+                  <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink">
+                    {diffSegments.map((seg, idx) =>
+                      seg.type === "delete" ? null : seg.type === "insert" ? (
+                        <ins
+                          key={idx}
+                          className="rounded-xs bg-green/12 px-0.5 text-green no-underline"
+                        >
+                          {seg.text}
+                        </ins>
+                      ) : (
+                        <span key={idx}>{seg.text}</span>
+                      ),
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div
+            className="flex flex-wrap items-center justify-between gap-1.5"
+            data-testid={`${testIdPrefix}-review-bar`}
+          >
+            <span className="text-xs text-ink-muted">
+              {streaming
+                ? "流式缓冲中，确认采纳前不会改动原文"
+                : reviewSnapshot.isSelection
+                  ? "采纳后仅替换选中文本，其余内容不变"
+                  : "采纳后可单步撤销恢复原文"}
+            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              {streaming ? (
                 <Button
                   type="button"
                   size="sm"
                   variant="ghost"
-                  disabled
-                  data-testid={`${testIdPrefix}-trigger`}
-                  className="h-7 gap-1 px-2 text-xs text-ink-muted"
+                  data-testid={`${testIdPrefix}-stop`}
+                  onClick={handleStop}
+                  className="h-7 gap-1 px-2 text-xs text-red"
                 >
-                  <Lock className="size-3.5" />
-                  <span>AI 起草/润色</span>
+                  <Square className="size-3" />
+                  <span>停止生成</span>
                 </Button>
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="top" className="text-xs">
-              {blockedReason}
-            </TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
-      ) : (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={streaming}
-              data-testid={`${testIdPrefix}-trigger`}
-              className="h-7 gap-1 px-2 text-xs"
-            >
-              {streaming ? (
-                <Loader2 className="size-3.5 animate-spin text-marker" />
               ) : (
-                <Sparkles className="size-3.5 text-marker" />
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid={`${testIdPrefix}-discard`}
+                    onClick={handleDiscard}
+                    className="h-7 gap-1 px-2 text-xs text-ink-soft"
+                  >
+                    <X className="size-3" />
+                    <span>放弃</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid={`${testIdPrefix}-retry`}
+                    onClick={handleRetry}
+                    className="h-7 gap-1 px-2 text-xs text-ink"
+                  >
+                    <RotateCcw className="size-3" />
+                    <span>重写</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isStale || !draftText?.trim()}
+                    data-testid={`${testIdPrefix}-accept`}
+                    onClick={handleAccept}
+                    className="h-7 gap-1 px-2 text-xs"
+                  >
+                    <Check className="size-3" />
+                    <span>{reviewSnapshot.isSelection ? "采纳替换选区" : "采纳替换"}</span>
+                  </Button>
+                </>
               )}
-              <span>{streaming ? "原位生成中..." : "AI 起草 / 润色"}</span>
-              <ChevronDown className="size-3 text-ink-muted" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-64">
-            <DropdownMenuLabel className="text-xs text-ink-muted">
-              原位流式写入目标输入框（无聊天框）
-            </DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            {effectivePresets.map((preset) => (
-              <DropdownMenuItem
-                key={preset.id}
-                data-testid={`${testIdPrefix}-preset-${preset.id}`}
-                onSelect={() => void runAssist(preset)}
-                className="flex flex-col items-start gap-0.5 py-2"
-              >
-                <span className="text-xs font-medium text-ink">{preset.label}</span>
-                <span className="text-xs text-ink-muted">{preset.description}</span>
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
-
-      {streaming ? (
-        <div
-          className="inline-flex items-center gap-1.5 rounded-sm border border-line-soft bg-paper-shade/70 px-2 py-0.5 text-xs text-ink-soft"
-          data-testid={`${testIdPrefix}-streaming-bar`}
-        >
-          <span>正在直接写入...</span>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={handleStop}
-            className="h-6 gap-1 px-1.5 text-xs text-red"
-          >
-            <Square className="size-3" />
-            <span>停止</span>
-          </Button>
-        </div>
-      ) : null}
-
-      {hasPendingReview && !streaming ? (
-        <div
-          className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/70 px-2 py-0.5 text-xs"
-          data-testid={`${testIdPrefix}-review-bar`}
-        >
-          <span className="text-ink-muted">已原位写入</span>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-testid={`${testIdPrefix}-accept`}
-            onClick={handleAccept}
-            className="h-6 gap-1 px-1.5 text-xs text-green"
-          >
-            <Check className="size-3" />
-            <span>采纳</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-testid={`${testIdPrefix}-retry`}
-            onClick={handleRetry}
-            className="h-6 gap-1 px-1.5 text-xs text-ink"
-          >
-            <RotateCcw className="size-3" />
-            <span>重写</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-testid={`${testIdPrefix}-undo`}
-            onClick={handleUndo}
-            className="h-6 gap-1 px-1.5 text-xs text-ink-soft"
-          >
-            <Undo2 className="size-3" />
-            <span>撤销</span>
-          </Button>
+            </div>
+          </div>
         </div>
       ) : null}
     </div>

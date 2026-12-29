@@ -1112,7 +1112,8 @@ export type AIInlinePolishExtendedActionId =
   | "lead_in"
   | "key_difficult_breakthrough"
   | "summary_board"
-  | "layered_homework";
+  | "layered_homework"
+  | "custom";
 
 export type AIInlinePolishExtendedScenarioId =
   | AIInlinePolishRequest["scenario"]

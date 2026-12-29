@@ -115,6 +115,10 @@ vi.mock("@/features/teacher/LessonInlineEditor", () => ({
   LessonInlineEditor: passthrough("div"),
 }));
 
+vi.mock("@/features/agent/InlineTextAssistTrigger", () => ({
+  InlineTextAssistTrigger: () => null,
+}));
+
 vi.mock("@/features/teacher/TeacherRecycleBinSheet", () => ({
   TeacherRecycleBinSheet: () => null,
 }));

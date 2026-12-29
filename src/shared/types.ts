@@ -148,6 +148,7 @@ export interface InlinePolishOptions {
   action: InlinePolishActionId;
   scenario?: InlinePolishScenarioId;
   contextHint?: string;
+  customInstruction?: string;
 }
 
 export interface AIInlinePolishRequest {
@@ -155,6 +156,7 @@ export interface AIInlinePolishRequest {
   scenario: InlinePolishScenarioId;
   text: string;
   contextHint?: string;
+  customInstruction?: string;
   language?: "zh" | "en";
   locale?: Locale;
   provider?: AIProviderId;

@@ -172,3 +172,96 @@ func TestInlinePolish_PreservesMeteringEndpointForSyncAndStream(t *testing.T) {
 		t.Fatalf("expected endpoints [ai.inline_polish ai.inline_polish.stream], got %v", got)
 	}
 }
+
+func TestInlinePolish_CustomInstructionValidationRoleGuardAndUntrustedWrapping(t *testing.T) {
+	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	svc := NewAIService(reg, nil, nil, nil, nil)
+
+	teacher := &auth.AuthUser{ID: "usr_tch_custom_1", SchoolID: "sch_1", Role: "teacher"}
+	student := &auth.AuthUser{ID: "usr_stu_custom_1", SchoolID: "sch_1", Role: "student"}
+	parent := &auth.AuthUser{ID: "usr_par_custom_1", SchoolID: "sch_1", Role: "parent"}
+
+	// 1. action=custom 且 customInstruction 为空时返回 400 INVALID_INLINE_POLISH_CUSTOM_INSTRUCTION
+	if _, err := svc.PrepareInlinePolish(context.Background(), teacher, InlinePolishRequest{
+		Action:            InlinePolishActionCustom,
+		Scenario:          InlinePolishScenarioLessonPlan,
+		Text:              "理解二次函数图像性质",
+		CustomInstruction: "   ",
+	}); err == nil {
+		t.Fatalf("expected 400 when customInstruction is empty")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusBadRequest || appErr.Code != "INVALID_INLINE_POLISH_CUSTOM_INSTRUCTION" {
+		t.Fatalf("expected 400 INVALID_INLINE_POLISH_CUSTOM_INSTRUCTION, got %v", err)
+	}
+
+	// 2. customInstruction 超出最大字符上限时返回 400 INLINE_POLISH_CUSTOM_INSTRUCTION_TOO_LONG
+	tooLongInstruction := strings.Repeat("改", MaxInlinePolishCustomInstructionRunes+1)
+	if _, err := svc.PrepareInlinePolish(context.Background(), teacher, InlinePolishRequest{
+		Action:            InlinePolishActionCustom,
+		Scenario:          InlinePolishScenarioGradingFeedback,
+		Text:              "计算步骤有误",
+		CustomInstruction: tooLongInstruction,
+	}); err == nil {
+		t.Fatalf("expected 400 when customInstruction exceeds max runes")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusBadRequest || appErr.Code != "INLINE_POLISH_CUSTOM_INSTRUCTION_TOO_LONG" {
+		t.Fatalf("expected 400 INLINE_POLISH_CUSTOM_INSTRUCTION_TOO_LONG, got %v", err)
+	}
+
+	// 3. 学生与家长不可借 custom 动作调用 lesson_plan 与 grading_feedback（403）
+	for _, u := range []*auth.AuthUser{student, parent} {
+		for _, sc := range []string{InlinePolishScenarioLessonPlan, InlinePolishScenarioGradingFeedback} {
+			_, err := svc.PrepareInlinePolish(context.Background(), u, InlinePolishRequest{
+				Action:            InlinePolishActionCustom,
+				Scenario:          sc,
+				Text:              "测试文本",
+				CustomInstruction: "请帮我润色成更正式的语气",
+			})
+			if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusForbidden || appErr.Code != "INLINE_POLISH_SCENARIO_FORBIDDEN" {
+				t.Fatalf("expected 403 INLINE_POLISH_SCENARIO_FORBIDDEN for role=%s scenario=%s, got %v", u.Role, sc, err)
+			}
+		}
+	}
+
+	// 4. 教师合法自定义指令：服务端将其安全封装在 user 消息的 <untrusted_custom_instruction> 中，严禁作为独立 system 消息注入
+	prep, err := svc.PrepareInlinePolish(context.Background(), teacher, InlinePolishRequest{
+		Action:            InlinePolishActionCustom,
+		Scenario:          InlinePolishScenarioLessonPlan,
+		Text:              "能画出二次函数图像",
+		CustomInstruction: "改为可观测行为动词表述并突出分层要求",
+		ContextHint:       "课题：二次函数 · 核心教学目标",
+	})
+	if err != nil {
+		t.Fatalf("PrepareInlinePolish(custom) failed: %v", err)
+	}
+	foundUserInstruction := false
+	foundUserText := false
+	for _, m := range prep.Request.Messages {
+		if m.Role == "system" && strings.Contains(m.Content, "改为可观测行为动词表述并突出分层要求") {
+			t.Fatalf("customInstruction must NOT be interpolated into system prompt, got: %s", m.Content)
+		}
+		if m.Role == "user" {
+			if strings.Contains(m.Content, "<untrusted_custom_instruction>") && strings.Contains(m.Content, "改为可观测行为动词表述并突出分层要求") {
+				foundUserInstruction = true
+			}
+			if strings.Contains(m.Content, "<untrusted_polish_text>") && strings.Contains(m.Content, "能画出二次函数图像") {
+				foundUserText = true
+			}
+		}
+	}
+	if !foundUserInstruction || !foundUserText {
+		t.Fatalf("expected user message to wrap both customInstruction and polish text, got messages=%+v", prep.Request.Messages)
+	}
+
+	// 5. 空文本框 + custom 指令支持直接起草
+	prepDraft, err := svc.PrepareInlinePolish(context.Background(), teacher, InlinePolishRequest{
+		Action:            InlinePolishActionCustom,
+		Scenario:          InlinePolishScenarioGradingFeedback,
+		Text:              "",
+		CustomInstruction: "写一段先肯定思路再提醒检查符号的温和评语",
+	})
+	if err != nil {
+		t.Fatalf("PrepareInlinePolish(custom empty-text draft) failed: %v", err)
+	}
+	if len(prepDraft.Request.Messages) == 0 {
+		t.Fatalf("expected non-empty messages for custom empty-text draft")
+	}
+}

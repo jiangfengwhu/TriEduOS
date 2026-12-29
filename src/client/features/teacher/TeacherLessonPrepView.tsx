@@ -81,6 +81,7 @@ import {
   type TeacherViewAssistantContextInput,
 } from "./useTeacherViewAssistantContext";
 import { CustomTextbookWizardDialog } from "@/features/shared/CustomTextbookWizardDialog";
+import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
 import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
 import { formatRemediationAdditionalContext } from "@/lib/remediation-context";
@@ -440,6 +441,9 @@ export function TeacherLessonPrepView({
     tierContent,
     topic,
   ]);
+
+  const remediationNotesRef = useRef<HTMLTextAreaElement | null>(null);
+  const objectivesTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const lessonPrepAssistantInput = useMemo<TeacherViewAssistantContextInput>(
     () => ({
@@ -1628,21 +1632,35 @@ export function TeacherLessonPrepView({
                 已注入学情补救备课上下文：{remediationSourceLabel}
               </span>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="min-h-9 px-2 text-xs text-ink-muted sm:min-h-0 sm:h-7"
-              onClick={() => {
-                setRemediationNotes("");
-                setRemediationSourceLabel("");
-              }}
-            >
-              <X className="size-3.5" />
-              <span>清除上下文</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <InlineTextAssistTrigger
+                role="teacher"
+                scenario="lesson_plan"
+                value={remediationNotes}
+                onChange={setRemediationNotes}
+                targetRef={remediationNotesRef}
+                userId={currentUserId ?? null}
+                disabled={Boolean(viewingSharedPlan)}
+                contextHint={`学情补救备课上下文 · ${remediationSourceLabel || activeClass?.className || "班级学情"} · 课题：${topic || "未命名教案"}`}
+                testIdPrefix="lesson-remediation-assist"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="min-h-9 px-2 text-xs text-ink-muted sm:min-h-0 sm:h-7"
+                onClick={() => {
+                  setRemediationNotes("");
+                  setRemediationSourceLabel("");
+                }}
+              >
+                <X className="size-3.5" />
+                <span>清除上下文</span>
+              </Button>
+            </div>
           </div>
           <Textarea
+            ref={remediationNotesRef}
             rows={4}
             value={remediationNotes}
             onChange={(e) => setRemediationNotes(e.target.value)}
@@ -1787,14 +1805,27 @@ export function TeacherLessonPrepView({
                     className="mt-1 tabular-nums"
                   />
                 </div>
-                <div className="sm:col-span-12">
-                  <Label htmlFor="lp-obj" className="text-xs">核心教学目标（每行一条）</Label>
+                <div className="space-y-1.5 sm:col-span-12">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor="lp-obj" className="text-xs">核心教学目标（每行一条）</Label>
+                    <InlineTextAssistTrigger
+                      role="teacher"
+                      scenario="lesson_plan"
+                      value={objectivesText}
+                      onChange={setObjectivesText}
+                      targetRef={objectivesTextareaRef}
+                      userId={currentUserId ?? null}
+                      disabled={Boolean(viewingSharedPlan)}
+                      contextHint={`课题：${topic || "未命名教案"} · 学科：${subject || "通用"} · 核心教学目标`}
+                      testIdPrefix="lesson-objectives-assist"
+                    />
+                  </div>
                   <Textarea
+                    ref={objectivesTextareaRef}
                     id="lp-obj"
                     rows={3}
                     value={objectivesText}
                     onChange={(e) => setObjectivesText(e.target.value)}
-                    className="mt-1"
                   />
                 </div>
                 <div className="sm:col-span-12">
