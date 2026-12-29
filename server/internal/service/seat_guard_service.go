@@ -2,21 +2,38 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
+
+const defaultSeatLockTimeout = 4 * time.Second
 
 // SeatPlanStore 仅需读取学校套餐与统计活跃席位，兼容 AIRepository 与单测桩。
 type SeatPlanStore interface {
 	GetSchoolPlan(ctx context.Context, schoolID string) (*repository.SchoolPlan, error)
 	CountSchoolActiveSeats(ctx context.Context, schoolID string) (int64, error)
 }
+
+// TransactionalSeatPlanStore 为支持 PostgreSQL 事务级咨询锁的存储提供可选扩展接口。
+// 生产环境由 *repository.AIRepository 实现；无连接池的内存单测桩仅需实现 SeatPlanStore。
+type TransactionalSeatPlanStore interface {
+	SeatPlanStore
+	Pool() *pgxpool.Pool
+	GetSchoolPlanTx(ctx context.Context, tx pgx.Tx, schoolID string) (*repository.SchoolPlan, error)
+	CountSchoolActiveSeatsTx(ctx context.Context, tx pgx.Tx, schoolID string) (int64, error)
+}
+
+var _ TransactionalSeatPlanStore = (*repository.AIRepository)(nil)
 
 // SeatCapacityPreview 供批量导入 dryRun 预览席位占用、预警与差额。
 type SeatCapacityPreview struct {
@@ -36,17 +53,29 @@ type SeatCapacityPreview struct {
 	UpgradeHint    string  `json:"upgradeHint,omitempty"`
 }
 
+type fallbackLockEntry struct {
+	ch      chan struct{}
+	waiters int
+}
+
 // SchoolSeatGuardService 提供跨教师开通、教师 CSV 导入、学生加班与批量导入的统一席位与试用到期守卫。
+// 生产环境基于 PostgreSQL 事务级咨询锁（pg_advisory_xact_lock）实现跨副本互斥，
+// 在无连接池的内存单测桩场景下回退为可响应 ctx.Done() 与超时的内存通道锁。
 type SchoolSeatGuardService struct {
-	store SeatPlanStore
-	now   func() time.Time
-	locks sync.Map // map[schoolID]*sync.Mutex，防止同校并发批量导入超卖
+	store       SeatPlanStore
+	now         func() time.Time
+	lockTimeout time.Duration
+
+	// 仅在无连接池的内存测试桩回退模式下使用的按学校引用计数通道锁。
+	fallbackMu    sync.Mutex
+	fallbackLocks map[string]*fallbackLockEntry
 }
 
 func NewSchoolSeatGuardService(store SeatPlanStore) *SchoolSeatGuardService {
 	return &SchoolSeatGuardService{
-		store: store,
-		now:   func() time.Time { return time.Now().UTC() },
+		store:       store,
+		now:         func() time.Time { return time.Now().UTC() },
+		lockTimeout: defaultSeatLockTimeout,
 	}
 }
 
@@ -56,10 +85,92 @@ func (s *SchoolSeatGuardService) SetClock(fn func() time.Time) {
 	}
 }
 
-func (s *SchoolSeatGuardService) schoolMutex(schoolID string) *sync.Mutex {
+func (s *SchoolSeatGuardService) SetLockTimeout(d time.Duration) {
+	if s != nil && d > 0 {
+		s.lockTimeout = d
+	}
+}
+
+func (s *SchoolSeatGuardService) effectiveLockTimeout() time.Duration {
+	if s != nil && s.lockTimeout > 0 {
+		return s.lockTimeout
+	}
+	return defaultSeatLockTimeout
+}
+
+func seatLockTimeoutError() error {
+	return apierror.WithDetails(
+		http.StatusServiceUnavailable,
+		"SEAT_LOCK_TIMEOUT",
+		"当前学校席位变更繁忙，请稍后重试。",
+		map[string]any{
+			"retryable": true,
+		},
+	)
+}
+
+func mapSeatLockExecError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
+		return seatLockTimeoutError()
+	}
+	return err
+}
+
+func (s *SchoolSeatGuardService) acquireFallbackLock(ctx context.Context, schoolID string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	sid := strings.TrimSpace(schoolID)
-	mu, _ := s.locks.LoadOrStore(sid, &sync.Mutex{})
-	return mu.(*sync.Mutex)
+
+	s.fallbackMu.Lock()
+	if s.fallbackLocks == nil {
+		s.fallbackLocks = make(map[string]*fallbackLockEntry)
+	}
+	entry, ok := s.fallbackLocks[sid]
+	if !ok {
+		entry = &fallbackLockEntry{ch: make(chan struct{}, 1)}
+		s.fallbackLocks[sid] = entry
+	}
+	entry.waiters++
+	s.fallbackMu.Unlock()
+
+	releaseWaiter := func() {
+		s.fallbackMu.Lock()
+		entry.waiters--
+		if entry.waiters <= 0 && s.fallbackLocks[sid] == entry {
+			delete(s.fallbackLocks, sid)
+		}
+		s.fallbackMu.Unlock()
+	}
+
+	timer := time.NewTimer(s.effectiveLockTimeout())
+	defer timer.Stop()
+
+	select {
+	case entry.ch <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				<-entry.ch
+				releaseWaiter()
+			})
+		}, nil
+	case <-ctx.Done():
+		releaseWaiter()
+		return nil, ctx.Err()
+	case <-timer.C:
+		releaseWaiter()
+		return nil, seatLockTimeoutError()
+	}
 }
 
 func (s *SchoolSeatGuardService) loadEffectivePlan(ctx context.Context, schoolID string) (repository.SchoolPlan, error) {
@@ -68,6 +179,26 @@ func (s *SchoolSeatGuardService) loadEffectivePlan(ctx context.Context, schoolID
 		return plan, nil
 	}
 	stored, err := s.store.GetSchoolPlan(ctx, schoolID)
+	if err != nil {
+		return plan, err
+	}
+	if stored != nil {
+		plan = *stored
+	}
+	return plan, nil
+}
+
+func (s *SchoolSeatGuardService) loadEffectivePlanTx(
+	ctx context.Context,
+	txStore TransactionalSeatPlanStore,
+	tx pgx.Tx,
+	schoolID string,
+) (repository.SchoolPlan, error) {
+	plan := DefaultSchoolPlan(schoolID)
+	if txStore == nil {
+		return plan, nil
+	}
+	stored, err := txStore.GetSchoolPlanTx(ctx, tx, schoolID)
 	if err != nil {
 		return plan, err
 	}
@@ -102,24 +233,14 @@ func isPlanExpiredOrSuspended(plan repository.SchoolPlan, now time.Time) (bool, 
 	return false, ""
 }
 
-// PreviewSeatCapacity 返回指定学校新增 requestedNewSeats 个席位后的容量预览（不阻断，供 dryRun 使用）。
-func (s *SchoolSeatGuardService) PreviewSeatCapacity(ctx context.Context, schoolID string, requestedNewSeats int) (*SeatCapacityPreview, error) {
-	if s == nil || s.store == nil || strings.TrimSpace(schoolID) == "" {
-		return nil, nil
-	}
+func (s *SchoolSeatGuardService) buildSeatCapacityPreview(
+	plan repository.SchoolPlan,
+	activeSeats int64,
+	requestedNewSeats int,
+) *SeatCapacityPreview {
 	if requestedNewSeats < 0 {
 		requestedNewSeats = 0
 	}
-	sid := strings.TrimSpace(schoolID)
-	plan, err := s.loadEffectivePlan(ctx, sid)
-	if err != nil {
-		return nil, err
-	}
-	activeSeats, err := s.store.CountSchoolActiveSeats(ctx, sid)
-	if err != nil {
-		return nil, err
-	}
-
 	now := s.now().UTC()
 	expired, expiredHint := isPlanExpiredOrSuspended(plan, now)
 	maxSeats := max(plan.MaxSeats, 1)
@@ -163,18 +284,10 @@ func (s *SchoolSeatGuardService) PreviewSeatCapacity(ctx context.Context, school
 			max(utilPct, min(projectedPct, 100)), activeSeats, maxSeats,
 		)
 	}
-	return preview, nil
+	return preview
 }
 
-// CheckSeatAvailability 校验学校套餐有效期与席位上限，超限或到期时返回结构化 AppError。
-func (s *SchoolSeatGuardService) CheckSeatAvailability(ctx context.Context, schoolID string, requestedNewSeats int) error {
-	if s == nil || s.store == nil || strings.TrimSpace(schoolID) == "" {
-		return nil
-	}
-	preview, err := s.PreviewSeatCapacity(ctx, schoolID, requestedNewSeats)
-	if err != nil {
-		return err
-	}
+func validateSeatCapacityPreview(preview *SeatCapacityPreview, requestedNewSeats int) error {
 	if preview == nil {
 		return nil
 	}
@@ -214,22 +327,118 @@ func (s *SchoolSeatGuardService) CheckSeatAvailability(ctx context.Context, scho
 	return nil
 }
 
-// WithSchoolSeatLock 在学校级互斥锁保护下执行席位预检与写入，防止并发批量导入导致席位超卖。
+// PreviewSeatCapacity 返回指定学校新增 requestedNewSeats 个席位后的容量预览（不阻断，供 dryRun 使用）。
+func (s *SchoolSeatGuardService) PreviewSeatCapacity(ctx context.Context, schoolID string, requestedNewSeats int) (*SeatCapacityPreview, error) {
+	if s == nil || s.store == nil || strings.TrimSpace(schoolID) == "" {
+		return nil, nil
+	}
+	if requestedNewSeats < 0 {
+		requestedNewSeats = 0
+	}
+	sid := strings.TrimSpace(schoolID)
+	plan, err := s.loadEffectivePlan(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	activeSeats, err := s.store.CountSchoolActiveSeats(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	return s.buildSeatCapacityPreview(plan, activeSeats, requestedNewSeats), nil
+}
+
+// CheckPlanActive 无锁校验学校套餐是否处于有效状态（未过期、未暂停），
+// 适用于不新增 users 席位的写入路径（如已注册学生邀请码加班、存量学生批量入班等）。
+func (s *SchoolSeatGuardService) CheckPlanActive(ctx context.Context, schoolID string) error {
+	if s == nil || s.store == nil || strings.TrimSpace(schoolID) == "" {
+		return nil
+	}
+	sid := strings.TrimSpace(schoolID)
+	plan, err := s.loadEffectivePlan(ctx, sid)
+	if err != nil {
+		return err
+	}
+	expired, _ := isPlanExpiredOrSuspended(plan, s.now().UTC())
+	if !expired {
+		return nil
+	}
+	activeSeats, _ := s.store.CountSchoolActiveSeats(ctx, sid)
+	preview := s.buildSeatCapacityPreview(plan, activeSeats, 0)
+	return validateSeatCapacityPreview(preview, 0)
+}
+
+// CheckSeatAvailability 校验学校套餐有效期与席位上限，超限或到期时返回结构化 AppError。
+func (s *SchoolSeatGuardService) CheckSeatAvailability(ctx context.Context, schoolID string, requestedNewSeats int) error {
+	if s == nil || s.store == nil || strings.TrimSpace(schoolID) == "" {
+		return nil
+	}
+	preview, err := s.PreviewSeatCapacity(ctx, schoolID, requestedNewSeats)
+	if err != nil {
+		return err
+	}
+	return validateSeatCapacityPreview(preview, requestedNewSeats)
+}
+
+// WithSchoolSeatLockTx 在 PostgreSQL 事务级咨询锁（pg_advisory_xact_lock）保护的同一事务内
+// 完成学校套餐核验、活跃席位统计与新增用户写入，防止多副本并发超卖；
+// 在无连接池的内存测试桩下自动回退为可响应 ctx.Done() 与超时的内存通道锁（传入 tx=nil）。
+func (s *SchoolSeatGuardService) WithSchoolSeatLockTx(
+	ctx context.Context,
+	schoolID string,
+	requestedNewSeats int,
+	fn func(tx pgx.Tx) error,
+) error {
+	if s == nil || s.store == nil || strings.TrimSpace(schoolID) == "" {
+		return fn(nil)
+	}
+	sid := strings.TrimSpace(schoolID)
+
+	if txStore, ok := s.store.(TransactionalSeatPlanStore); ok && txStore.Pool() != nil {
+		lockTimeoutMs := max(s.effectiveLockTimeout().Milliseconds(), int64(1))
+		lockKey := "school_seat:" + sid
+		return repository.WithTx(ctx, txStore.Pool(), func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", lockTimeoutMs)); err != nil {
+				return mapSeatLockExecError(ctx, err)
+			}
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, lockKey); err != nil {
+				return mapSeatLockExecError(ctx, err)
+			}
+			plan, err := s.loadEffectivePlanTx(ctx, txStore, tx, sid)
+			if err != nil {
+				return err
+			}
+			activeSeats, err := txStore.CountSchoolActiveSeatsTx(ctx, tx, sid)
+			if err != nil {
+				return err
+			}
+			preview := s.buildSeatCapacityPreview(plan, activeSeats, requestedNewSeats)
+			if err := validateSeatCapacityPreview(preview, requestedNewSeats); err != nil {
+				return err
+			}
+			return fn(tx)
+		})
+	}
+
+	unlock, err := s.acquireFallbackLock(ctx, sid)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	if err := s.CheckSeatAvailability(ctx, sid, requestedNewSeats); err != nil {
+		return err
+	}
+	return fn(nil)
+}
+
+// WithSchoolSeatLock 在学校级席位锁保护下执行席位预检与写入，兼容不感知 pgx.Tx 的调用方与单测。
 func (s *SchoolSeatGuardService) WithSchoolSeatLock(
 	ctx context.Context,
 	schoolID string,
 	requestedNewSeats int,
 	fn func() error,
 ) error {
-	if s == nil || s.store == nil || strings.TrimSpace(schoolID) == "" {
+	return s.WithSchoolSeatLockTx(ctx, schoolID, requestedNewSeats, func(_ pgx.Tx) error {
 		return fn()
-	}
-	mu := s.schoolMutex(schoolID)
-	mu.Lock()
-	defer mu.Unlock()
-
-	if err := s.CheckSeatAvailability(ctx, schoolID, requestedNewSeats); err != nil {
-		return err
-	}
-	return fn()
+	})
 }

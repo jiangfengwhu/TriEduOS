@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -416,16 +417,14 @@ func (s *ClassService) JoinClassByCode(ctx context.Context, student *auth.AuthUs
 	}
 	if s.seatGuard != nil {
 		enrolledSet, _ := s.classRepo.ListEnrolledStudentIDs(ctx, invite.ClassID)
-		if _, exists := enrolledSet[student.ID]; exists {
-			if err := enrollFn(); err != nil {
-				return nil, err
-			}
-		} else {
-			if err := s.seatGuard.WithSchoolSeatLock(ctx, student.SchoolID, 1, enrollFn); err != nil {
+		if _, exists := enrolledSet[student.ID]; !exists {
+			// 已注册学生通过邀请码加班不新增 users 席位，仅在锁外校验套餐未过期/暂停，不竞争学校级席位写锁。
+			if err := s.seatGuard.CheckPlanActive(ctx, student.SchoolID); err != nil {
 				return nil, err
 			}
 		}
-	} else if err := enrollFn(); err != nil {
+	}
+	if err := enrollFn(); err != nil {
 		return nil, err
 	}
 
@@ -811,24 +810,32 @@ func (s *ClassService) BatchImportClassStudentRows(ctx context.Context, user *au
 		unclaimedCreated = append(unclaimedCreated, summary)
 	}
 
-	var preInvited []repository.ClassStudentPreInvite
-	commitImportFn := func() error {
-		if err := s.classRepo.BatchEnrollStudents(ctx, classID, toInsertIDs); err != nil {
-			return err
-		}
-		if err := s.classRepo.CreateUnclaimedStudentsAndEnroll(ctx, user.SchoolID, classID, unclaimedToCreate); err != nil {
-			return err
-		}
-		var pErr error
-		preInvited, pErr = s.classRepo.UpsertClassPreInvites(ctx, user.SchoolID, classID, user.ID, preInviteInputs)
-		return pErr
-	}
-	if s.seatGuard != nil && (len(unclaimedToCreate) > 0 || len(preInviteInputs) > 0 || len(toInsertIDs) > 0) {
-		requestedSeats := len(unclaimedToCreate) + len(preInviteInputs)
-		if err := s.seatGuard.WithSchoolSeatLock(ctx, user.SchoolID, requestedSeats, commitImportFn); err != nil {
+	// 仅对实际新增 users 席位的 CreateUnclaimedStudentsAndEnroll 持有咨询锁事务；
+	// 不新增席位的 BatchEnrollStudents 与 UpsertClassPreInvites 在锁外执行，避免阻塞同校其他操作。
+	if len(unclaimedToCreate) > 0 {
+		if s.seatGuard != nil {
+			if err := s.seatGuard.WithSchoolSeatLockTx(ctx, user.SchoolID, len(unclaimedToCreate), func(tx pgx.Tx) error {
+				if tx != nil {
+					return s.classRepo.CreateUnclaimedStudentsAndEnrollTx(ctx, tx, user.SchoolID, classID, unclaimedToCreate)
+				}
+				return s.classRepo.CreateUnclaimedStudentsAndEnroll(ctx, user.SchoolID, classID, unclaimedToCreate)
+			}); err != nil {
+				return nil, err
+			}
+		} else if err := s.classRepo.CreateUnclaimedStudentsAndEnroll(ctx, user.SchoolID, classID, unclaimedToCreate); err != nil {
 			return nil, err
 		}
-	} else if err := commitImportFn(); err != nil {
+	} else if s.seatGuard != nil && (len(preInviteInputs) > 0 || len(toInsertIDs) > 0) {
+		if err := s.seatGuard.CheckPlanActive(ctx, user.SchoolID); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := s.classRepo.BatchEnrollStudents(ctx, classID, toInsertIDs); err != nil {
+		return nil, err
+	}
+	preInvited, err := s.classRepo.UpsertClassPreInvites(ctx, user.SchoolID, classID, user.ID, preInviteInputs)
+	if err != nil {
 		return nil, err
 	}
 

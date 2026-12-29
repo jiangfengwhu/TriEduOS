@@ -1117,127 +1117,143 @@ func (r *ClassRepository) CreateUnclaimedStudentsAndEnroll(
 		return err
 	}
 	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		userIDs := make([]string, len(items))
-		emails := make([]string, len(items))
-		displayNames := make([]string, len(items))
-		displayNamesEn := make([]string, len(items))
-		parentPhones := make([]*string, len(items))
-		profileIDs := make([]string, len(items))
-		studentNos := make([]*string, len(items))
-		enrIDs := make([]string, len(items))
-
-		for i, item := range items {
-			userIDs[i] = item.UserID
-			emails[i] = item.Email
-			displayNames[i] = item.DisplayName
-			displayNamesEn[i] = item.DisplayNameEn
-			if strings.TrimSpace(item.ParentPhone) != "" {
-				p := strings.TrimSpace(item.ParentPhone)
-				parentPhones[i] = &p
-			}
-			profileIDs[i] = item.ProfileID
-			if strings.TrimSpace(item.StudentNo) != "" {
-				sn := strings.TrimSpace(item.StudentNo)
-				studentNos[i] = &sn
-			}
-			enrIDs[i] = item.EnrollmentID
-		}
-
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO users (id, school_id, email, parent_phone, display_name, display_name_en, role, preferred_locale, status)
-			 SELECT id, $1, email, parent_phone, display_name, display_name_en, 'student', 'zh-CN', 'unclaimed'
-			 FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
-			      AS t(id, email, parent_phone, display_name, display_name_en)`,
-			schoolID, userIDs, emails, parentPhones, displayNames, displayNamesEn,
-		); err != nil {
-			return err
-		}
-
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO role_profiles (id, school_id, user_id, role, class_id, student_no)
-			 SELECT id, $1, user_id, 'student', $2, student_no
-			 FROM UNNEST($3::text[], $4::text[], $5::text[])
-			      AS t(id, user_id, student_no)`,
-			schoolID, classID, profileIDs, userIDs, studentNos,
-		); err != nil {
-			return err
-		}
-
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
-			 SELECT id, $1, student_user_id, 'ROSTER_IMPORT'
-			 FROM UNNEST($2::text[], $3::text[]) AS t(id, student_user_id)
-			 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
-			classID, enrIDs, userIDs,
-		); err != nil {
-			return err
-		}
-
-		claimIDs := make([]string, 0, len(items))
-		claimStudentIDs := make([]string, 0, len(items))
-		claimHashes := make([]string, 0, len(items))
-		claimCiphertexts := make([]*string, 0, len(items))
-		claimMaxAttempts := make([]int32, 0, len(items))
-		claimExpiresAt := make([]time.Time, 0, len(items))
-		claimCreatedBy := make([]*string, 0, len(items))
-
-		for _, item := range items {
-			if strings.TrimSpace(item.ClaimCodeHash) == "" {
-				continue
-			}
-			claimID := strings.TrimSpace(item.ClaimCodeID)
-			if claimID == "" {
-				claimID = auth.NewID("scc", 10)
-			}
-			claimIDs = append(claimIDs, claimID)
-			claimStudentIDs = append(claimStudentIDs, item.UserID)
-			claimHashes = append(claimHashes, strings.TrimSpace(item.ClaimCodeHash))
-			if strings.TrimSpace(item.ClaimCodeCiphertext) != "" {
-				ct := strings.TrimSpace(item.ClaimCodeCiphertext)
-				claimCiphertexts = append(claimCiphertexts, &ct)
-			} else {
-				claimCiphertexts = append(claimCiphertexts, nil)
-			}
-			maxAtt := item.ClaimCodeMaxAttempts
-			if maxAtt <= 0 {
-				maxAtt = 5
-			}
-			claimMaxAttempts = append(claimMaxAttempts, int32(maxAtt))
-			exp := item.ClaimCodeExpiresAt.UTC()
-			if exp.IsZero() {
-				exp = time.Now().UTC().Add(30 * 24 * time.Hour)
-			}
-			claimExpiresAt = append(claimExpiresAt, exp)
-			if strings.TrimSpace(item.ClaimCodeCreatedBy) != "" {
-				cb := strings.TrimSpace(item.ClaimCodeCreatedBy)
-				claimCreatedBy = append(claimCreatedBy, &cb)
-			} else {
-				claimCreatedBy = append(claimCreatedBy, nil)
-			}
-		}
-
-		if len(claimIDs) > 0 {
-			if _, err := tx.Exec(
-				ctx,
-				`INSERT INTO student_claim_codes (
-				   id, school_id, student_user_id, code_hash, code_ciphertext,
-				   status, failed_attempts, max_attempts, expires_at, created_by
-				 )
-				 SELECT id, $1, student_user_id, code_hash, code_ciphertext,
-				        'active', 0, max_attempts, expires_at, created_by
-				 FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[], $8::text[])
-				      AS t(id, student_user_id, code_hash, code_ciphertext, max_attempts, expires_at, created_by)`,
-				schoolID, claimIDs, claimStudentIDs, claimHashes, claimCiphertexts, claimMaxAttempts, claimExpiresAt, claimCreatedBy,
-			); err != nil {
-				return err
-			}
-		}
-
-		return nil
+		return r.CreateUnclaimedStudentsAndEnrollTx(ctx, tx, schoolID, classID, items)
 	})
+}
+
+// CreateUnclaimedStudentsAndEnrollTx 在外部给定的数据库事务内批量创建未认领学生账号、档案、入班关系与认领码。
+func (r *ClassRepository) CreateUnclaimedStudentsAndEnrollTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	schoolID, classID string,
+	items []UnclaimedStudentImportRow,
+) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if tx == nil {
+		return r.CreateUnclaimedStudentsAndEnroll(ctx, schoolID, classID, items)
+	}
+	userIDs := make([]string, len(items))
+	emails := make([]string, len(items))
+	displayNames := make([]string, len(items))
+	displayNamesEn := make([]string, len(items))
+	parentPhones := make([]*string, len(items))
+	profileIDs := make([]string, len(items))
+	studentNos := make([]*string, len(items))
+	enrIDs := make([]string, len(items))
+
+	for i, item := range items {
+		userIDs[i] = item.UserID
+		emails[i] = item.Email
+		displayNames[i] = item.DisplayName
+		displayNamesEn[i] = item.DisplayNameEn
+		if strings.TrimSpace(item.ParentPhone) != "" {
+			p := strings.TrimSpace(item.ParentPhone)
+			parentPhones[i] = &p
+		}
+		profileIDs[i] = item.ProfileID
+		if strings.TrimSpace(item.StudentNo) != "" {
+			sn := strings.TrimSpace(item.StudentNo)
+			studentNos[i] = &sn
+		}
+		enrIDs[i] = item.EnrollmentID
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO users (id, school_id, email, parent_phone, display_name, display_name_en, role, preferred_locale, status)
+		 SELECT id, $1, email, parent_phone, display_name, display_name_en, 'student', 'zh-CN', 'unclaimed'
+		 FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
+		      AS t(id, email, parent_phone, display_name, display_name_en)`,
+		schoolID, userIDs, emails, parentPhones, displayNames, displayNamesEn,
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO role_profiles (id, school_id, user_id, role, class_id, student_no)
+		 SELECT id, $1, user_id, 'student', $2, student_no
+		 FROM UNNEST($3::text[], $4::text[], $5::text[])
+		      AS t(id, user_id, student_no)`,
+		schoolID, classID, profileIDs, userIDs, studentNos,
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
+		 SELECT id, $1, student_user_id, 'ROSTER_IMPORT'
+		 FROM UNNEST($2::text[], $3::text[]) AS t(id, student_user_id)
+		 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
+		classID, enrIDs, userIDs,
+	); err != nil {
+		return err
+	}
+
+	claimIDs := make([]string, 0, len(items))
+	claimStudentIDs := make([]string, 0, len(items))
+	claimHashes := make([]string, 0, len(items))
+	claimCiphertexts := make([]*string, 0, len(items))
+	claimMaxAttempts := make([]int32, 0, len(items))
+	claimExpiresAt := make([]time.Time, 0, len(items))
+	claimCreatedBy := make([]*string, 0, len(items))
+
+	for _, item := range items {
+		if strings.TrimSpace(item.ClaimCodeHash) == "" {
+			continue
+		}
+		claimID := strings.TrimSpace(item.ClaimCodeID)
+		if claimID == "" {
+			claimID = auth.NewID("scc", 10)
+		}
+		claimIDs = append(claimIDs, claimID)
+		claimStudentIDs = append(claimStudentIDs, item.UserID)
+		claimHashes = append(claimHashes, strings.TrimSpace(item.ClaimCodeHash))
+		if strings.TrimSpace(item.ClaimCodeCiphertext) != "" {
+			ct := strings.TrimSpace(item.ClaimCodeCiphertext)
+			claimCiphertexts = append(claimCiphertexts, &ct)
+		} else {
+			claimCiphertexts = append(claimCiphertexts, nil)
+		}
+		maxAtt := item.ClaimCodeMaxAttempts
+		if maxAtt <= 0 {
+			maxAtt = 5
+		}
+		claimMaxAttempts = append(claimMaxAttempts, int32(maxAtt))
+		exp := item.ClaimCodeExpiresAt.UTC()
+		if exp.IsZero() {
+			exp = time.Now().UTC().Add(30 * 24 * time.Hour)
+		}
+		claimExpiresAt = append(claimExpiresAt, exp)
+		if strings.TrimSpace(item.ClaimCodeCreatedBy) != "" {
+			cb := strings.TrimSpace(item.ClaimCodeCreatedBy)
+			claimCreatedBy = append(claimCreatedBy, &cb)
+		} else {
+			claimCreatedBy = append(claimCreatedBy, nil)
+		}
+	}
+
+	if len(claimIDs) > 0 {
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO student_claim_codes (
+			   id, school_id, student_user_id, code_hash, code_ciphertext,
+			   status, failed_attempts, max_attempts, expires_at, created_by
+			 )
+			 SELECT id, $1, student_user_id, code_hash, code_ciphertext,
+			        'active', 0, max_attempts, expires_at, created_by
+			 FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[], $8::text[])
+			      AS t(id, student_user_id, code_hash, code_ciphertext, max_attempts, expires_at, created_by)`,
+			schoolID, claimIDs, claimStudentIDs, claimHashes, claimCiphertexts, claimMaxAttempts, claimExpiresAt, claimCreatedBy,
+		); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (r *ClassRepository) FindSchoolIDByCode(ctx context.Context, schoolCode string) (string, error) {

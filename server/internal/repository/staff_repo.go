@@ -512,6 +512,25 @@ func (r *StaffRepository) ProvisionTeacherWithInvite(
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
+	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		return r.ProvisionTeacherWithInviteTx(ctx, tx, rec, now)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.GetStaffMemberByID(ctx, rec.SchoolID, rec.UserID)
+}
+
+// ProvisionTeacherWithInviteTx 在外部给定的数据库事务内原子写入教师账号、档案与激活令牌。
+func (r *StaffRepository) ProvisionTeacherWithInviteTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	rec StaffProvisionRecord,
+	now time.Time,
+) error {
+	if tx == nil {
+		return errors.New("database transaction is not initialized")
+	}
 	subjectsJSON, err := json.Marshal(nonNilStrings(rec.Subjects))
 	if err != nil {
 		subjectsJSON = []byte("[]")
@@ -529,53 +548,47 @@ func (r *StaffRepository) ProvisionTeacherWithInvite(
 		invitedByPtr = &ib
 	}
 
-	err = WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO users (id, school_id, email, phone, display_name, display_name_en, role, preferred_locale, status, created_at, updated_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, 'teacher', $7, 'unclaimed', $8, $8)`,
-			rec.UserID,
-			rec.SchoolID,
-			rec.Email,
-			phonePtr,
-			rec.DisplayName,
-			rec.DisplayNameEn,
-			rec.PreferredLocale,
-			now,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO role_profiles (id, school_id, user_id, role, employee_no, subjects_json, created_at)
-			 VALUES ($1, $2, $3, 'teacher', $4, $5, $6)`,
-			rec.ProfileID,
-			rec.SchoolID,
-			rec.UserID,
-			empNoPtr,
-			string(subjectsJSON),
-			now,
-		); err != nil {
-			return err
-		}
-		_, err := tx.Exec(
-			ctx,
-			`INSERT INTO teacher_activation_tokens (id, school_id, user_id, token_hash, invited_by, expires_at, created_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			rec.TokenID,
-			rec.SchoolID,
-			rec.UserID,
-			rec.TokenHash,
-			invitedByPtr,
-			rec.ExpiresAt,
-			now,
-		)
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO users (id, school_id, email, phone, display_name, display_name_en, role, preferred_locale, status, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'teacher', $7, 'unclaimed', $8, $8)`,
+		rec.UserID,
+		rec.SchoolID,
+		rec.Email,
+		phonePtr,
+		rec.DisplayName,
+		rec.DisplayNameEn,
+		rec.PreferredLocale,
+		now,
+	); err != nil {
 		return err
-	})
-	if err != nil {
-		return nil, err
 	}
-	return r.GetStaffMemberByID(ctx, rec.SchoolID, rec.UserID)
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO role_profiles (id, school_id, user_id, role, employee_no, subjects_json, created_at)
+		 VALUES ($1, $2, $3, 'teacher', $4, $5, $6)`,
+		rec.ProfileID,
+		rec.SchoolID,
+		rec.UserID,
+		empNoPtr,
+		string(subjectsJSON),
+		now,
+	); err != nil {
+		return err
+	}
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO teacher_activation_tokens (id, school_id, user_id, token_hash, invited_by, expires_at, created_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		rec.TokenID,
+		rec.SchoolID,
+		rec.UserID,
+		rec.TokenHash,
+		invitedByPtr,
+		rec.ExpiresAt,
+		now,
+	)
+	return err
 }
 
 // ProvisionTeachersBatchWithInvites inserts all teachers, their role profiles, and
@@ -591,6 +604,24 @@ func (r *StaffRepository) ProvisionTeachersBatchWithInvites(
 	}
 	if err := RequirePool(r.pool); err != nil {
 		return err
+	}
+	return WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		return r.ProvisionTeachersBatchWithInvitesTx(ctx, tx, recs, now)
+	})
+}
+
+// ProvisionTeachersBatchWithInvitesTx 在外部给定的数据库事务内使用 UNNEST 批量写入教师账号、档案与激活令牌。
+func (r *StaffRepository) ProvisionTeachersBatchWithInvitesTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	recs []StaffProvisionRecord,
+	now time.Time,
+) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	if tx == nil {
+		return errors.New("database transaction is not initialized")
 	}
 
 	n := len(recs)
@@ -630,81 +661,78 @@ func (r *StaffRepository) ProvisionTeachersBatchWithInvites(
 		expiresAts[i] = rec.ExpiresAt
 	}
 
-	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO users (id, school_id, email, phone, display_name, display_name_en, role, preferred_locale, status, created_at, updated_at)
-			 SELECT t.id, t.school_id, t.email, NULLIF(t.phone, ''), t.display_name, t.display_name_en, 'teacher', t.preferred_locale, 'unclaimed', $8, $8
-			 FROM UNNEST(
-				$1::text[],
-				$2::text[],
-				$3::text[],
-				$4::text[],
-				$5::text[],
-				$6::text[],
-				$7::text[]
-			 ) AS t(id, school_id, email, phone, display_name, display_name_en, preferred_locale)`,
-			userIDs,
-			schoolIDs,
-			emails,
-			phones,
-			displayNames,
-			displayNamesEn,
-			preferredLocales,
-			now,
-		); err != nil {
-			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
-				return fmt.Errorf("%w: %w", ErrBatchEmailConflict, err)
-			}
-			return err
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO users (id, school_id, email, phone, display_name, display_name_en, role, preferred_locale, status, created_at, updated_at)
+		 SELECT t.id, t.school_id, t.email, NULLIF(t.phone, ''), t.display_name, t.display_name_en, 'teacher', t.preferred_locale, 'unclaimed', $8, $8
+		 FROM UNNEST(
+			$1::text[],
+			$2::text[],
+			$3::text[],
+			$4::text[],
+			$5::text[],
+			$6::text[],
+			$7::text[]
+		 ) AS t(id, school_id, email, phone, display_name, display_name_en, preferred_locale)`,
+		userIDs,
+		schoolIDs,
+		emails,
+		phones,
+		displayNames,
+		displayNamesEn,
+		preferredLocales,
+		now,
+	); err != nil {
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
+			return fmt.Errorf("%w: %w", ErrBatchEmailConflict, err)
 		}
+		return err
+	}
 
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO role_profiles (id, school_id, user_id, role, employee_no, subjects_json, created_at)
-			 SELECT t.id, t.school_id, t.user_id, 'teacher', NULLIF(t.employee_no, ''), t.subjects_json, $6
-			 FROM UNNEST(
-				$1::text[],
-				$2::text[],
-				$3::text[],
-				$4::text[],
-				$5::text[]
-			 ) AS t(id, school_id, user_id, employee_no, subjects_json)`,
-			profileIDs,
-			schoolIDs,
-			userIDs,
-			employeeNos,
-			subjectsJSONs,
-			now,
-		); err != nil {
-			return err
-		}
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO role_profiles (id, school_id, user_id, role, employee_no, subjects_json, created_at)
+		 SELECT t.id, t.school_id, t.user_id, 'teacher', NULLIF(t.employee_no, ''), t.subjects_json, $6
+		 FROM UNNEST(
+			$1::text[],
+			$2::text[],
+			$3::text[],
+			$4::text[],
+			$5::text[]
+		 ) AS t(id, school_id, user_id, employee_no, subjects_json)`,
+		profileIDs,
+		schoolIDs,
+		userIDs,
+		employeeNos,
+		subjectsJSONs,
+		now,
+	); err != nil {
+		return err
+	}
 
-		if _, err := tx.Exec(
-			ctx,
-			`INSERT INTO teacher_activation_tokens (id, school_id, user_id, token_hash, invited_by, expires_at, created_at)
-			 SELECT t.id, t.school_id, t.user_id, t.token_hash, NULLIF(t.invited_by, ''), t.expires_at, $7
-			 FROM UNNEST(
-				$1::text[],
-				$2::text[],
-				$3::text[],
-				$4::text[],
-				$5::text[],
-				$6::timestamptz[]
-			 ) AS t(id, school_id, user_id, token_hash, invited_by, expires_at)`,
-			tokenIDs,
-			schoolIDs,
-			userIDs,
-			tokenHashes,
-			invitedBys,
-			expiresAts,
-			now,
-		); err != nil {
-			return err
-		}
-		return nil
-	})
-	return err
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO teacher_activation_tokens (id, school_id, user_id, token_hash, invited_by, expires_at, created_at)
+		 SELECT t.id, t.school_id, t.user_id, t.token_hash, NULLIF(t.invited_by, ''), t.expires_at, $7
+		 FROM UNNEST(
+			$1::text[],
+			$2::text[],
+			$3::text[],
+			$4::text[],
+			$5::text[],
+			$6::timestamptz[]
+		 ) AS t(id, school_id, user_id, token_hash, invited_by, expires_at)`,
+		tokenIDs,
+		schoolIDs,
+		userIDs,
+		tokenHashes,
+		invitedBys,
+		expiresAts,
+		now,
+	); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (r *StaffRepository) ReissueTeacherActivationToken(

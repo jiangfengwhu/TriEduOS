@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -62,6 +63,14 @@ type StaffStore interface {
 	OffboardTeacherWithHandover(ctx context.Context, schoolID, staffID, targetStatus, successorID, actorID string, now time.Time) (*repository.OffboardHandoverResult, error)
 	UpdateStaffRole(ctx context.Context, schoolID, staffID, newRole string, now time.Time) (string, *repository.StaffMemberSummary, error)
 }
+
+// transactionalStaffProvisionStore 为支持在外部席位守卫事务内原子写入教师账号的存储提供可选扩展接口。
+type transactionalStaffProvisionStore interface {
+	ProvisionTeacherWithInviteTx(ctx context.Context, tx pgx.Tx, rec repository.StaffProvisionRecord, now time.Time) error
+	ProvisionTeachersBatchWithInvitesTx(ctx context.Context, tx pgx.Tx, recs []repository.StaffProvisionRecord, now time.Time) error
+}
+
+var _ transactionalStaffProvisionStore = (*repository.StaffRepository)(nil)
 
 // StaffSessionCreator creates stateful sessions for newly bootstrapped admins and activated teachers.
 type StaffSessionCreator interface {
@@ -764,20 +773,38 @@ func (s *StaffService) ProvisionTeacher(
 	}
 
 	var created *repository.StaffMemberSummary
-	provisionFn := func() error {
+	if s.seatGuard != nil {
+		if err := s.seatGuard.WithSchoolSeatLockTx(ctx, actor.SchoolID, 1, func(tx pgx.Tx) error {
+			if tx != nil {
+				if txStore, ok := s.store.(transactionalStaffProvisionStore); ok {
+					if pErr := txStore.ProvisionTeacherWithInviteTx(ctx, tx, rec, now); pErr != nil {
+						return apierror.Internal("Failed to provision teacher account")
+					}
+					return nil
+				}
+			}
+			var pErr error
+			created, pErr = s.store.ProvisionTeacherWithInvite(ctx, rec, now)
+			if pErr != nil {
+				return apierror.Internal("Failed to provision teacher account")
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		if created == nil {
+			var gErr error
+			created, gErr = s.store.GetStaffMemberByID(ctx, actor.SchoolID, rec.UserID)
+			if gErr != nil || created == nil {
+				return nil, apierror.Internal("Failed to load provisioned teacher account")
+			}
+		}
+	} else {
 		var pErr error
 		created, pErr = s.store.ProvisionTeacherWithInvite(ctx, rec, now)
 		if pErr != nil {
-			return apierror.Internal("Failed to provision teacher account")
+			return nil, apierror.Internal("Failed to provision teacher account")
 		}
-		return nil
-	}
-	if s.seatGuard != nil {
-		if err := s.seatGuard.WithSchoolSeatLock(ctx, actor.SchoolID, 1, provisionFn); err != nil {
-			return nil, err
-		}
-	} else if err := provisionFn(); err != nil {
-		return nil, err
 	}
 
 	school, _ := s.store.GetSchoolByID(ctx, actor.SchoolID)
@@ -1036,21 +1063,31 @@ func (s *StaffService) BatchImportTeachersCSV(
 
 	// Persist all new teachers atomically in a single PostgreSQL transaction (no network I/O inside tx).
 	if len(provisionRecs) > 0 {
-		commitBatchFn := func() error {
-			if err := s.store.ProvisionTeachersBatchWithInvites(ctx, provisionRecs, now); err != nil {
-				if isBatchEmailConflictError(err) {
-					return apierror.Conflict("EMAIL_EXISTS", "One or more teacher emails were concurrently registered; batch import was rolled back")
-				}
-				return apierror.Internal("Failed to batch provision teacher accounts")
+		mapBatchErr := func(err error) error {
+			if isBatchEmailConflictError(err) {
+				return apierror.Conflict("EMAIL_EXISTS", "One or more teacher emails were concurrently registered; batch import was rolled back")
 			}
-			return nil
+			return apierror.Internal("Failed to batch provision teacher accounts")
 		}
 		if s.seatGuard != nil {
-			if err := s.seatGuard.WithSchoolSeatLock(ctx, actor.SchoolID, len(provisionRecs), commitBatchFn); err != nil {
+			if err := s.seatGuard.WithSchoolSeatLockTx(ctx, actor.SchoolID, len(provisionRecs), func(tx pgx.Tx) error {
+				if tx != nil {
+					if txStore, ok := s.store.(transactionalStaffProvisionStore); ok {
+						if err := txStore.ProvisionTeachersBatchWithInvitesTx(ctx, tx, provisionRecs, now); err != nil {
+							return mapBatchErr(err)
+						}
+						return nil
+					}
+				}
+				if err := s.store.ProvisionTeachersBatchWithInvites(ctx, provisionRecs, now); err != nil {
+					return mapBatchErr(err)
+				}
+				return nil
+			}); err != nil {
 				return nil, err
 			}
-		} else if err := commitBatchFn(); err != nil {
-			return nil, err
+		} else if err := s.store.ProvisionTeachersBatchWithInvites(ctx, provisionRecs, now); err != nil {
+			return nil, mapBatchErr(err)
 		}
 		for _, item := range provisioned {
 			res.Rows[item.rowIdx].Status = "created"
