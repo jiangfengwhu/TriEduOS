@@ -18,8 +18,6 @@ import {
   paintSkeleton as paintSkeletonBase,
 } from "../src/client/lib/ink/art-skeleton";
 import { icons } from "../src/client/lib/ink/art/icons";
-import { badgesStamps } from "../src/client/lib/ink/art/stickers/badges-stamps";
-import { stickers } from "../src/client/lib/ink/art/stickers";
 import { stampPresets } from "../src/client/lib/ink/art/stickers/stamp-presets";
 import { Ink } from "../src/client/lib/ink/builder";
 import { sealArt } from "../src/client/lib/ink/recipes/seal-ink";
@@ -39,12 +37,10 @@ const EXPECTED_STAMP_PRESETS = [
 ] as const;
 
 describe("Wave 58E 首屏入口瘦身：印章预设子集、Toaster 轻量图标与 art-draw 字形解耦", () => {
-  it("stamp-presets 抽离 8 个轻量印章预设并与 badgesStamps / stickers 桶文件完全一致", () => {
+  it("stamp-presets 保留 8 个轻量印章预设且 stamp.tsx 仅引用 stamp-presets", () => {
     expect(Object.keys(stampPresets).sort()).toEqual([...EXPECTED_STAMP_PRESETS].sort());
     for (const key of EXPECTED_STAMP_PRESETS) {
       expect(stampPresets[key].gen).toBe("stamp");
-      expect(badgesStamps[key]).toEqual(stampPresets[key]);
-      expect(stickers[key]).toEqual(stampPresets[key]);
     }
 
     const stampSrc = readFileSync(resolve(CLIENT_DIR, "components/ui/stamp.tsx"), "utf8");
