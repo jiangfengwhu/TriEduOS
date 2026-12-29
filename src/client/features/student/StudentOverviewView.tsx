@@ -385,7 +385,7 @@ export function StudentOverviewView({
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <StickyNote color="yellow" seed="student-note-review" tilt>
+          <StickyNote color="yellow" seed="student-note-review" tilt className="w-full max-w-none">
             <StickyNoteTitle className="flex items-center gap-1.5 text-base font-bold">
               <BookMarked className="size-4 text-marker" />
               <span>今日到期记忆复习</span>
@@ -423,7 +423,7 @@ export function StudentOverviewView({
             </StickyNoteFooter>
           </StickyNote>
 
-          <StickyNote color="blue" seed="student-note-assignments" tilt>
+          <StickyNote color="blue" seed="student-note-assignments" tilt className="w-full max-w-none">
             <StickyNoteTitle className="flex flex-wrap items-center justify-between gap-1.5 text-base font-bold">
               <span className="flex items-center gap-1.5 whitespace-nowrap">
                 <NotebookPen className="size-4 shrink-0 text-ink-you" />
@@ -511,7 +511,7 @@ export function StudentOverviewView({
             </StickyNoteFooter>
           </StickyNote>
 
-          <StickyNote color="green" seed="student-note-tutor" tilt>
+          <StickyNote color="green" seed="student-note-tutor" tilt className="w-full max-w-none">
             <StickyNoteTitle className="flex items-center gap-1.5 text-base font-bold">
               <Sparkles className="size-4 text-green" />
               <span>苏格拉底启发式助教</span>

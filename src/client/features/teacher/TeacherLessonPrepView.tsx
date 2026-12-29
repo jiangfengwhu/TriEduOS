@@ -1886,7 +1886,7 @@ export function TeacherLessonPrepView({
                 <div className="sm:col-span-3">
                   <Label className="text-xs">授课进度状态</Label>
                   <div
-                    className="mt-1 flex items-center gap-1 rounded-sm border border-line-soft bg-paper-shade/40 p-1"
+                    className="mt-1 grid grid-cols-3 gap-1 rounded-sm border border-line-soft bg-paper-shade/40 p-1"
                     data-testid="lesson-pacing-status-select"
                   >
                     {(["planned", "ready", "taught"] as LessonPlanPacingStatus[]).map((st) => (
@@ -1896,7 +1896,7 @@ export function TeacherLessonPrepView({
                         size="sm"
                         variant={pacingStatus === st ? "secondary" : "ghost"}
                         disabled={Boolean(viewingSharedPlan)}
-                        className="h-7 flex-1 px-1.5 text-xs"
+                        className="h-7 min-w-0 px-1 text-xs"
                         onClick={() => setPacingStatus(st)}
                       >
                         {PACING_STATUS_META[st]}

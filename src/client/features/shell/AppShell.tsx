@@ -949,13 +949,15 @@ function AppShellInner({
               data-testid="app-shell-header"
               data-role={role}
               data-focus-mode={isFocusModeActive ? "true" : "false"}
-              className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-line-soft bg-paper px-4 py-2.5 sm:px-6"
+              className={`sticky top-0 z-20 flex items-center justify-between gap-1.5 border-b border-line-soft bg-paper px-3 py-2 sm:flex-wrap sm:gap-3 sm:px-6 sm:py-2.5 ${
+                isFocusModeActive ? "flex-wrap" : "flex-nowrap"
+              }`}
             >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <SidebarTrigger aria-label="展开或收起侧边活页目录" />
-                <Separator orientation="vertical" className="h-5" />
+              <div className="flex min-w-0 flex-1 items-center gap-2 sm:flex-initial sm:gap-2.5">
+                <SidebarTrigger aria-label="展开或收起侧边活页目录" className="shrink-0" />
+                <Separator orientation="vertical" className="hidden h-5 sm:block" />
                 <div className="min-w-0">
-                  <h1 className="truncate font-hand text-lg font-bold text-ink">
+                  <h1 className="truncate font-hand text-base font-bold text-ink sm:text-lg">
                     {headerTitle}
                   </h1>
                 </div>
@@ -973,7 +975,7 @@ function AppShellInner({
                 ) : (
                   <span
                     data-testid="app-shell-focus-indicator"
-                    className="inline-flex items-center gap-1.5 rounded-full border border-green/40 bg-green/10 px-2.5 py-0.5 text-xs font-medium text-green"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-green/40 bg-green/10 px-2.5 py-0.5 text-xs font-medium text-green"
                   >
                     <span className="size-1.5 rounded-full bg-green" />
                     <span>专注降噪中</span>
@@ -981,7 +983,7 @@ function AppShellInner({
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex shrink-0 flex-nowrap items-center gap-1 sm:flex-wrap sm:gap-2">
                 {isFocusModeActive ? (
                   <Button
                     type="button"
@@ -1041,7 +1043,7 @@ function AppShellInner({
                         {unreadNotifications > 0 ? (
                           <span
                             data-testid="app-shell-notifications-badge"
-                            className="inline-flex min-w-5 items-center justify-center rounded-full bg-red px-1.5 text-xs font-bold leading-5 text-paper"
+                            className="inline-flex min-w-5 items-center justify-center rounded-full bg-red px-1.5 text-xs font-bold leading-5 text-paper max-sm:absolute max-sm:-top-1 max-sm:-right-1 max-sm:min-w-4 max-sm:px-1 max-sm:leading-4"
                           >
                             {unreadNotifications > 99 ? "99+" : unreadNotifications}
                           </span>

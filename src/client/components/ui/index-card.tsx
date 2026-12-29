@@ -49,7 +49,7 @@ function IndexCardHeader({ className, ...props }: React.ComponentProps<"div">) {
 }
 
 function IndexCardTitle({ className, ...props }: React.ComponentProps<"div">) {
-  return <div data-slot="index-card-title" className={cn("min-w-0 truncate pe-[0.2em] -me-[0.2em] pb-[0.2em] -mb-[0.2em] font-script text-[1.65rem] leading-none font-bold", className)} {...props} />
+  return <div data-slot="index-card-title" className={cn("min-w-0 flex-1 truncate pe-[0.2em] -me-[0.2em] pb-[0.2em] -mb-[0.2em] font-script text-[1.65rem] leading-none font-bold", className)} {...props} />
 }
 
 function IndexCardContent({ className, ...props }: React.ComponentProps<"div">) {

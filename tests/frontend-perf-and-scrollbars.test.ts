@@ -20,29 +20,33 @@ function collectFiles(dir: string, exts: string[]): string[] {
   return results;
 }
 
-describe("纸墨风细滚动条与 Looseleaf 前端性能回归守卫", () => {
-  it("全局 looseleaf.css 提供纸墨风默认细滚动条，且仅在 .ll-scroll-cue-viewport 等自定义滚动提示容器内隐藏原生滚动条", () => {
+describe("全局彻底隐藏视觉滚动条与 Looseleaf 前端性能回归守卫", () => {
+  it("全局 looseleaf.css 跨浏览器彻底隐藏所有滚动条且全站禁止回退为 thin/auto/gutter 或可见滚动条滑块", () => {
     const css = readFileSync(resolve(CLIENT_DIR, "styles/looseleaf.css"), "utf8");
 
-    // 默认细滚动条（兼容 Firefox / 标准与 WebKit/Chromium/Safari，适配明暗纸墨主题）
-    expect(css).toMatch(/scrollbar-width:\s*thin;/);
-    expect(css).toContain("scrollbar-color:");
-    expect(css).toContain("::-webkit-scrollbar-thumb");
-    expect(css).toContain("var(--ll-ink)");
+    // 跨浏览器全局强制隐藏视觉滚动条（无 @layer 降权风险，保留所有滚轮/触控板/触摸/键盘滚动能力）
+    expect(css).toMatch(/html,\s*body,\s*\*,\s*\*::before,\s*\*::after\s*\{[\s\S]*scrollbar-width:\s*none\s*!important;/);
+    expect(css).toMatch(/html,\s*body,\s*\*,\s*\*::before,\s*\*::after\s*\{[\s\S]*-ms-overflow-style:\s*none\s*!important;/);
+    expect(css).toMatch(/\*::-webkit-scrollbar\s*\{[\s\S]*display:\s*none\s*!important;/);
+    expect(css).toMatch(/\*::-webkit-scrollbar\s*\{[\s\S]*width:\s*0\s*!important;/);
+    expect(css).toMatch(/\*::-webkit-scrollbar\s*\{[\s\S]*height:\s*0\s*!important;/);
 
-    // 显式自定义滚动提示视口仍隐藏原生滚动条
+    // 显式自定义滚动提示视口同样隐藏原生滚动条
     expect(css).toMatch(/\.ll-scroll-cue-viewport\s*\{[\s\S]*scrollbar-width:\s*none;/);
     expect(css).toMatch(/\.ll-scroll-cue-viewport::-webkit-scrollbar\s*\{[\s\S]*display:\s*none;/);
 
-    // 确认不再全局强制隐藏所有元素的原生滚动条
-    expect(css).not.toMatch(/html,\s*body,\s*\*\s*\{[^}]*scrollbar-width:\s*none;/);
+    // Radix ScrollArea 自定义滚动条保持隐藏，避免视觉滚动条重现
+    const scrollAreaSrc = readFileSync(resolve(CLIENT_DIR, "components/ui/scroll-area.tsx"), "utf8");
+    expect(scrollAreaSrc).toContain("hidden pointer-events-none select-none");
 
-    // 确认无非预期的大宽系统默认 auto 滚动条覆盖
+    // 确认全站无任何 scrollbar-width: thin/auto、scrollbar-gutter 或可见 scrollbar-color 覆盖
     const sourceFiles = collectFiles(CLIENT_DIR, [".ts", ".tsx", ".css"]);
     const violations: string[] = [];
     const forbidden = [
-      /scrollbar-width:\s*auto/i,
-      /\[scrollbar-width:auto\]/i,
+      /scrollbar-width:\s*(?:thin|auto)/i,
+      /\[scrollbar-width:(?:thin|auto)\]/i,
+      /scrollbar-color:/i,
+      /scrollbar-gutter:/i,
     ];
 
     for (const file of sourceFiles) {
