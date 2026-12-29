@@ -58,13 +58,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Textarea } from "@/components/ui/textarea";
 import { RubricItemsEditor } from "./RubricItemsEditor";
@@ -819,19 +812,19 @@ export function RubricTemplateManagerSheet({
 
   return (
     <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent
-          side="right"
-          className="flex w-full flex-col sm:max-w-2xl"
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
+          className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,1080px)] flex-col sm:max-w-[min(94vw,1080px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
           data-testid="rubric-template-manager-sheet"
+          data-layout-mode="workspace"
         >
-          <SheetHeader>
+          <DialogHeader>
             <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
               <div>
-                <SheetTitle className="font-hand text-xl">评分量规模板库</SheetTitle>
-                <SheetDescription>
+                <DialogTitle className="font-hand text-xl">评分量规模板库</DialogTitle>
+                <DialogDescription>
                   沉淀与维护个人及校本共享评分量规，支持多档位分值标准与跨作业一键导入。
-                </SheetDescription>
+                </DialogDescription>
               </div>
               {!formOpen ? (
                 <Button
@@ -845,7 +838,7 @@ export function RubricTemplateManagerSheet({
                 </Button>
               ) : null}
             </div>
-          </SheetHeader>
+          </DialogHeader>
 
           <Separator className="my-3" />
 
@@ -1196,8 +1189,8 @@ export function RubricTemplateManagerSheet({
               </ScrollArea>
             </div>
           )}
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog
         open={Boolean(deleteTarget)}

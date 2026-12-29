@@ -1,0 +1,116 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ROOT = resolve(import.meta.dirname, "..");
+
+function readClientFile(relPath: string): string {
+  return readFileSync(resolve(ROOT, relPath), "utf8");
+}
+
+describe("Heavy workflows (>30s) must not be trapped in narrow sidebars", () => {
+  const migratedHeavyWorkspaces: Array<{
+    name: string;
+    file: string;
+    testId: string;
+    forbidAnySheet?: boolean;
+  }> = [
+    {
+      name: "教师端 · 作业布置与编辑表单",
+      file: "src/client/features/teacher/TeacherAssignmentsView.tsx",
+      testId: "teacher-assignment-unified-drawer",
+      // 该文件另含轻量 30s 内「逐题得分率分析快览」Sheet，因此仅校验作业编辑容器本身
+      forbidAnySheet: false,
+    },
+    {
+      name: "教师端 · 学期成绩评语报告单",
+      file: "src/client/features/teacher/TermReportCardDrawer.tsx",
+      testId: "term-report-card-drawer",
+      forbidAnySheet: true,
+    },
+    {
+      name: "教师端 · 评分量规模板库管理",
+      file: "src/client/features/teacher/RubricTemplateManagerSheet.tsx",
+      testId: "rubric-template-manager-sheet",
+      forbidAnySheet: true,
+    },
+    {
+      name: "教师端 · 历史教案库与关联教材阅读",
+      file: "src/client/features/teacher/TeacherLessonPrepView.tsx",
+      testId: "lesson-reference-drawer",
+      forbidAnySheet: true,
+    },
+    {
+      name: "教师端 · 定时教务自动化工作流配置",
+      file: "src/client/features/teacher/TeacherAgentWorkflowsPanel.tsx",
+      testId: "teacher-agent-workflows-sheet",
+      forbidAnySheet: true,
+    },
+    {
+      name: "学生端 · 学科互动教具画板",
+      file: "src/client/features/student/StudentSubjectToolsDrawer.tsx",
+      testId: "student-subject-tools-drawer",
+      forbidAnySheet: true,
+    },
+    {
+      name: "学生端 · 定时学习提醒与伴学计划",
+      file: "src/client/features/student/StudentWorkflowsSheet.tsx",
+      testId: "student-workflows-sheet",
+      forbidAnySheet: true,
+    },
+    {
+      name: "家长端 · 课本原文只读参考阅读器",
+      file: "src/client/features/parent/shared.tsx",
+      testId: "parent-readonly-textbooks-drawer",
+      forbidAnySheet: true,
+    },
+    {
+      name: "全局 · 偏好设置中心",
+      file: "src/client/features/shell/UnifiedPreferencesDrawer.tsx",
+      testId: "unified-preferences-drawer",
+      forbidAnySheet: true,
+    },
+    {
+      name: "全局 · 帮助中心与问题反馈",
+      file: "src/client/features/shell/HelpFeedbackDrawer.tsx",
+      testId: "help-feedback-drawer",
+      forbidAnySheet: true,
+    },
+  ];
+
+  for (const item of migratedHeavyWorkspaces) {
+    it(`${item.name} (${item.testId}) 使用宽幅居中 Dialog 工作区而非窄侧边栏 Sheet`, () => {
+      const src = readClientFile(item.file);
+      const idx = src.indexOf(`data-testid="${item.testId}"`);
+      expect(idx).toBeGreaterThan(-1);
+
+      const surrounding = src.slice(Math.max(0, idx - 260), idx + 360);
+      expect(surrounding).toContain("<DialogContent");
+      expect(surrounding).toContain('data-layout-mode="workspace"');
+      expect(surrounding).toContain("max-w-[min(");
+      expect(surrounding).not.toContain("<SheetContent");
+
+      if (item.forbidAnySheet) {
+        expect(src).not.toContain("<SheetContent");
+      }
+    });
+  }
+
+  it("全局 AI 个人助手支持默认轻量侧栏 + 一键无缝展开宽屏专注工作区", () => {
+    const src = readClientFile("src/client/features/agent/GlobalPersonalAssistant.tsx");
+    expect(src).toContain('data-testid="global-assistant-expand-toggle"');
+    expect(src).toContain('data-layout-mode={workspaceExpanded ? "workspace" : "sidebar"}');
+    expect(src).toContain("max-w-5xl");
+    expect(src).not.toContain("fixed inset-0");
+    expect(src).not.toContain("backdrop-blur");
+    // 桌面轻量侧栏宽度收敛，避免在 1280px 视口过度挤压主内容区
+    expect(src).toContain("w-[340px]");
+    expect(src).toContain("xl:w-[380px]");
+  });
+
+  it("AppShell 主内容区采用 max-w-7xl 以充分利用宽屏工作区空间", () => {
+    const src = readClientFile("src/client/features/shell/AppShell.tsx");
+    expect(src).toContain('data-testid="app-shell-main"');
+    expect(src).toContain("max-w-7xl");
+  });
+});

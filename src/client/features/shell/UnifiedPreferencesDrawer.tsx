@@ -19,12 +19,12 @@ import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { AccountSecurityPanel } from "./AccountSecurityDialog";
 import { NotificationPreferencesPanel } from "./NotificationPreferencesDialog";
 
@@ -107,27 +107,27 @@ export function UnifiedPreferencesDrawer({
     PREFERENCE_SECTIONS.find((sec) => sec.id === activeSection) ?? PREFERENCE_SECTIONS[0];
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
         stock="paper"
         seed={`unified-prefs-drawer-${role}`}
         data-testid="unified-preferences-drawer"
-        className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-3xl"
+        data-layout-mode="workspace"
+        className="flex h-[86vh] max-h-[86vh] w-full max-w-[min(94vw,1020px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(94vw,1020px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
       >
-        <SheetHeader className="border-b border-line-soft bg-paper px-5 py-4">
+        <DialogHeader className="border-b border-line-soft bg-paper px-5 py-4">
           <div className="flex flex-wrap items-center gap-2">
-            <SheetTitle className="font-hand text-xl font-bold text-ink">
+            <DialogTitle className="font-hand text-xl font-bold text-ink">
               偏好设置中心
-            </SheetTitle>
+            </DialogTitle>
             <Badge variant="outline" className="text-xs">
               {user.displayName}
             </Badge>
           </div>
-          <SheetDescription className="text-xs text-ink-muted">
+          <DialogDescription className="text-xs text-ink-muted">
             统一管理纸面外观、界面语言、通知免打扰与账号登录设备安全，修改即刻生效。
-          </SheetDescription>
-        </SheetHeader>
+          </DialogDescription>
+        </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           {/* Left Navigation Rail (Horizontal on mobile, vertical on md+) */}
@@ -420,7 +420,7 @@ export function UnifiedPreferencesDrawer({
             </div>
           </ScrollArea>
         </div>
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
   );
 }

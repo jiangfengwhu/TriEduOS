@@ -72,13 +72,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
@@ -906,24 +899,24 @@ export function ParentReadonlyTextbooksDrawer({
   subjectHint,
 }: ParentReadonlyTextbooksDrawerProps) {
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
         data-testid="parent-readonly-textbooks-drawer"
-        className="flex h-svh w-full flex-col gap-0 overflow-hidden bg-paper p-0 sm:max-w-3xl"
+        data-layout-mode="workspace"
+        className="flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1280px)] flex-col gap-0 overflow-hidden bg-paper p-0 sm:max-w-[min(96vw,1280px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
       >
-        <SheetHeader className="border-b border-line-soft px-5 py-4">
-          <SheetTitle className="flex items-center gap-2 font-hand text-xl text-ink">
+        <DialogHeader className="border-b border-line-soft px-5 py-4">
+          <DialogTitle className="flex items-center gap-2 font-hand text-xl text-ink">
             <BookOpen className="size-5 text-ink-you" />
             <span>
               课本原文只读参考 · {activeChild.displayName}
               {subjectHint ? `（${subjectHint}）` : ""}
             </span>
-          </SheetTitle>
-          <SheetDescription className="text-xs text-ink-muted">
+          </DialogTitle>
+          <DialogDescription className="text-xs text-ink-muted">
             按需核对孩子当前学科教材目录与课本原文，看完关闭即回到伴学手账。
-          </SheetDescription>
-        </SheetHeader>
+          </DialogDescription>
+        </DialogHeader>
         <div className="flex-1 overflow-y-auto p-4 sm:p-5">
           {open ? (
             <Suspense fallback={<ParentSectionSkeleton rows={2} />}>
@@ -931,7 +924,7 @@ export function ParentReadonlyTextbooksDrawer({
             </Suspense>
           ) : null}
         </div>
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
   );
 }

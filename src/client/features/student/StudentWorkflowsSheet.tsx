@@ -55,12 +55,12 @@ import {
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Switch } from "@/components/ui/switch";
@@ -1357,21 +1357,21 @@ export function StudentWorkflowsSheet({
   isExamLocked = false,
 }: StudentWorkflowsSheetProps) {
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
-        className="w-full overflow-y-auto bg-paper sm:max-w-xl"
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,980px)] flex-col overflow-y-auto bg-paper sm:max-w-[min(94vw,980px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
         data-testid="student-workflows-sheet"
+        data-layout-mode="workspace"
       >
-        <SheetHeader className="pb-2">
-          <SheetTitle className="flex items-center gap-2 font-hand text-xl text-ink">
+        <DialogHeader className="pb-2">
+          <DialogTitle className="flex items-center gap-2 font-hand text-xl text-ink">
             <BellRing className="size-5 text-ink-you" />
             <span>定时学习提醒</span>
-          </SheetTitle>
-          <SheetDescription className="text-xs text-ink-soft">
+          </DialogTitle>
+          <DialogDescription className="text-xs text-ink-soft">
             为自己设定轻量的定时复习与作业复盘计划，按时在学习助手中生成专属清单。
-          </SheetDescription>
-        </SheetHeader>
+          </DialogDescription>
+        </DialogHeader>
         <div className="mt-3">
           {open ? (
             <StudentWorkflowsContent
@@ -1380,7 +1380,7 @@ export function StudentWorkflowsSheet({
             />
           ) : null}
         </div>
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
   );
 }

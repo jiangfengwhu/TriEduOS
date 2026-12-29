@@ -63,13 +63,6 @@ import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -607,22 +600,22 @@ export function HelpFeedbackDrawer({
 
   return (
     <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent
-          side="right"
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
           stock="paper"
           seed={`help-feedback-drawer-${role}`}
           data-testid="help-feedback-drawer"
+          data-layout-mode="workspace"
           data-role={role}
-          className="flex h-full w-full flex-col gap-0 p-0 sm:max-w-2xl"
+          className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,1040px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(94vw,1040px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
         >
-          <SheetHeader className="border-b border-line-soft bg-paper px-5 py-4">
+          <DialogHeader className="border-b border-line-soft bg-paper px-5 py-4">
             <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
               <div className="flex items-center gap-2">
                 <HelpCircle className={`size-5 ${visual.accentClass}`} aria-hidden="true" />
-                <SheetTitle className="font-hand text-xl font-bold text-ink">
+                <DialogTitle className="font-hand text-xl font-bold text-ink">
                   帮助中心与问题反馈
-                </SheetTitle>
+                </DialogTitle>
               </div>
               <Stamp
                 text={visual.badgeLabel}
@@ -634,10 +627,10 @@ export function HelpFeedbackDrawer({
                 seed={`help-drawer-stamp-${role}`}
               />
             </div>
-            <SheetDescription className="text-xs text-ink-muted">
+            <DialogDescription className="text-xs text-ink-muted">
               {visual.subtitle}
-            </SheetDescription>
-          </SheetHeader>
+            </DialogDescription>
+          </DialogHeader>
 
           <Tabs
             value={tab}
@@ -1566,8 +1559,8 @@ export function HelpFeedbackDrawer({
               </ScrollArea>
             </TabsContent>
           </Tabs>
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={Boolean(previewAttachment)}

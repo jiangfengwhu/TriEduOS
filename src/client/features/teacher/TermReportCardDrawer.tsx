@@ -38,12 +38,12 @@ import {
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { toast } from "@/components/ui/sonner";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -319,21 +319,21 @@ export function TermReportCardDrawer({
 
   return (
     <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent
-          side="right"
-          className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-3xl"
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
+          className="flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1320px)] flex-col gap-4 overflow-y-auto sm:max-w-[min(96vw,1320px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
           data-testid="term-report-card-drawer"
+          data-layout-mode="workspace"
         >
-          <SheetHeader>
-            <SheetTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
               <FileCheck2 className="size-5 text-ink-you" />
               <span>{className} · 学期成绩评语报告单</span>
-            </SheetTitle>
-            <SheetDescription>
+            </DialogTitle>
+            <DialogDescription>
               基于已放分加权成绩册与 360° 学情画像自动汇总，支持双语评语编辑、A4 分页打印与一键签发归档。
-            </SheetDescription>
-          </SheetHeader>
+            </DialogDescription>
+          </DialogHeader>
 
           {/* 周期配置与全班生成栏 */}
           <Paper stock="index-card" seed="trc-config-bar" className="space-y-3 p-3.5">
@@ -736,8 +736,8 @@ export function TermReportCardDrawer({
               ) : null}
             </div>
           )}
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
 
       <TermReportCardPrintPortal cards={printCards} />
     </>
