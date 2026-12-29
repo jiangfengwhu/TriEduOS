@@ -17,7 +17,9 @@ import {
   BellRing,
   BookMarked,
   BookOpenCheck,
+  BookmarkPlus,
   CalendarDays,
+  Check,
   CheckCircle2,
   ChevronDown,
   ClipboardCheck,
@@ -25,12 +27,16 @@ import {
   Eye,
   FileScan,
   FileUp,
+  FolderOpen,
   History,
+  Layers,
   List,
   Loader2,
   MessageSquareQuote,
   MoreHorizontal,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Printer,
   RefreshCw,
@@ -42,6 +48,7 @@ import {
   Trash2,
   Undo2,
   Wrench,
+  X,
 } from "lucide-react";
 import type {
   AssignmentItem,
@@ -56,6 +63,7 @@ import type {
   QuestionAnalyticsItem,
   QuestionScoreItem,
   RemediationLessonContext,
+  RubricTemplateItem,
   SchoolClassSummary,
   SchoolQuestionItem,
   SubmissionItem,
@@ -69,7 +77,9 @@ import {
   cloneAssignment,
   collectQuestionsFromAssignmentApi,
   createClassAssignment,
+  createCommentTemplateApi,
   deleteAssignment,
+  deleteCommentTemplateApi,
   fetchClassMistakesAnalyticsApi,
   fetchTextbookDetail,
   fetchTextbooks,
@@ -93,6 +103,7 @@ import {
   returnSubmissionForRevision,
   streamAIInlinePolish,
   updateAssignment,
+  updateCommentTemplateApi,
   uploadStorageFile,
 } from "@/api";
 import { useMediaQuery } from "@/hooks/use-media-query";
@@ -223,6 +234,22 @@ import {
   type TeacherViewAssistantContextInput,
 } from "./useTeacherViewAssistantContext";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
+import { RubricItemsEditor } from "./RubricItemsEditor";
+import {
+  RubricTemplateManagerSheet,
+  RubricTemplatePickerDialog,
+  SaveRubricTemplateDialog,
+} from "./RubricTemplateManagerSheet";
+import {
+  cloneRubricItems,
+  COMMENT_CATEGORY_PRESETS,
+  DEFAULT_FALLBACK_COMMENTS,
+  filterCommentTemplates,
+  formatCommentCategoryLabel,
+  hasCustomRubricEdits,
+  sortCommentTemplates,
+  validateRubricItemsClient,
+} from "./rubricTemplateHelpers";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
@@ -232,6 +259,7 @@ export interface TeacherAssignmentsViewProps {
   selectedClassId: string;
   onSelectClassId: (classId: string) => void;
   currentUserId?: string;
+  currentUserRole?: string;
   schoolId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
@@ -810,6 +838,7 @@ interface AssignmentCardProps {
   onRemindMissing: (asg: AssignmentItem) => void;
   onShareWeChat?: (asg: AssignmentItem) => void;
   onCollectToBank?: (asg: AssignmentItem) => void;
+  onCollectRubricToTemplate?: (asg: AssignmentItem) => void;
   onClone: (asg: AssignmentItem) => void;
   onEdit: (asg: AssignmentItem) => void;
   onDelete: (asg: AssignmentItem) => void;
@@ -823,6 +852,7 @@ const AssignmentCard = memo(function AssignmentCard({
   onRemindMissing,
   onShareWeChat,
   onCollectToBank,
+  onCollectRubricToTemplate,
   onClone,
   onEdit,
   onDelete,
@@ -936,6 +966,15 @@ const AssignmentCard = memo(function AssignmentCard({
                       <span>一键收录至校本题库</span>
                     </DropdownMenuItem>
                   ) : null}
+                  {onCollectRubricToTemplate && asg.rubric && asg.rubric.length > 0 ? (
+                    <DropdownMenuItem
+                      data-testid={`assignment-collect-rubric-btn-${asg.id}`}
+                      onClick={() => onCollectRubricToTemplate(asg)}
+                    >
+                      <BookmarkPlus className="size-3.5" />
+                      <span>收藏量规为模板</span>
+                    </DropdownMenuItem>
+                  ) : null}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     className="text-red focus:text-red"
@@ -960,6 +999,11 @@ interface RedPenGradingPanelProps {
   activeClassId?: string;
   currentUserId?: string;
   commentTemplates: TeacherCommentTemplate[];
+  onCommentTemplatesChange: (
+    updater:
+      | TeacherCommentTemplate[]
+      | ((prev: TeacherCommentTemplate[]) => TeacherCommentTemplate[]),
+  ) => void;
   guardWrite: (actionLabel: string) => boolean;
   gradingDraftCacheRef: RefObject<Map<string, GradingDraftSnapshot>>;
   saveGradeActionRef: RefObject<(() => Promise<void>) | null>;
@@ -1000,6 +1044,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   activeClassId: _activeClassId,
   currentUserId,
   commentTemplates,
+  onCommentTemplatesChange,
   guardWrite,
   gradingDraftCacheRef,
   saveGradeActionRef,
@@ -1044,6 +1089,160 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   const [questionScoresTouched, setQuestionScoresTouched] = useState(
     Boolean(activeSubmission?.questionScores && activeSubmission.questionScores.length > 0),
   );
+
+  // Red-Pen Comment Bank Popover CRUD state
+  const [commentSearch, setCommentSearch] = useState("");
+  const [commentCategoryFilter, setCommentCategoryFilter] = useState("all");
+  const [creatingCommentOpen, setCreatingCommentOpen] = useState(false);
+  const [newCommentCategory, setNewCommentCategory] = useState("鼓励肯定");
+  const [newCommentContent, setNewCommentContent] = useState("");
+  const [newCommentPinned, setNewCommentPinned] = useState(false);
+  const [savingNewComment, setSavingNewComment] = useState(false);
+  const [collectingCurrentComment, setCollectingCurrentComment] = useState(false);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentCategory, setEditingCommentCategory] = useState("");
+  const [editingCommentContent, setEditingCommentContent] = useState("");
+  const [mutatingCommentId, setMutatingCommentId] = useState<string | null>(null);
+
+  const commentCategoryOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const tpl of commentTemplates) {
+      if (tpl.category?.trim()) set.add(tpl.category.trim());
+    }
+    return Array.from(set);
+  }, [commentTemplates]);
+
+  const sortedFilteredComments = useMemo(
+    () =>
+      filterCommentTemplates(
+        sortCommentTemplates(commentTemplates),
+        commentSearch,
+        commentCategoryFilter,
+      ),
+    [commentCategoryFilter, commentSearch, commentTemplates],
+  );
+
+  const handleCollectCurrentFeedback = async () => {
+    if (!guardWrite("收藏当前红笔评语")) return;
+    const content = feedbackInput.trim();
+    if (!content) {
+      toast.warning("请先在下方输入红笔评语后再收藏");
+      return;
+    }
+    setCollectingCurrentComment(true);
+    try {
+      const res = await createCommentTemplateApi({
+        category: commentCategoryFilter !== "all" ? commentCategoryFilter : "鼓励肯定",
+        content,
+        isPinned: false,
+      });
+      onCommentTemplatesChange((prev) =>
+        sortCommentTemplates([res.template, ...prev.filter((item) => item.id !== res.template.id)]),
+      );
+      toast.success("已收藏当前红笔评语至云端评语库");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "收藏评语失败，请重试");
+    } finally {
+      setCollectingCurrentComment(false);
+    }
+  };
+
+  const handleCreateInlineComment = async () => {
+    if (!guardWrite("新建红笔评语")) return;
+    const content = newCommentContent.trim();
+    if (!content) {
+      toast.warning("请输入评语正文");
+      return;
+    }
+    setSavingNewComment(true);
+    try {
+      const res = await createCommentTemplateApi({
+        category: newCommentCategory.trim() || "鼓励肯定",
+        content,
+        isPinned: newCommentPinned,
+      });
+      onCommentTemplatesChange((prev) =>
+        sortCommentTemplates([res.template, ...prev.filter((item) => item.id !== res.template.id)]),
+      );
+      setNewCommentContent("");
+      setNewCommentPinned(false);
+      setCreatingCommentOpen(false);
+      toast.success("已新增评语模板");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "新增评语失败，请重试");
+    } finally {
+      setSavingNewComment(false);
+    }
+  };
+
+  const handleTogglePinComment = async (tpl: TeacherCommentTemplate) => {
+    if (!guardWrite("置顶评语模板")) return;
+    setMutatingCommentId(tpl.id);
+    try {
+      const res = await updateCommentTemplateApi(tpl.id, {
+        category: tpl.category,
+        content: tpl.content,
+        isPinned: !tpl.isPinned,
+      });
+      onCommentTemplatesChange((prev) =>
+        sortCommentTemplates(prev.map((item) => (item.id === res.template.id ? res.template : item))),
+      );
+      toast.success(res.template.isPinned ? "已置顶该评语" : "已取消置顶");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "更新置顶状态失败");
+    } finally {
+      setMutatingCommentId(null);
+    }
+  };
+
+  const handleStartEditComment = (tpl: TeacherCommentTemplate) => {
+    setEditingCommentId(tpl.id);
+    setEditingCommentCategory(tpl.category || "鼓励肯定");
+    setEditingCommentContent(tpl.content);
+  };
+
+  const handleSaveEditComment = async (tpl: TeacherCommentTemplate) => {
+    if (!guardWrite("编辑评语模板")) return;
+    const content = editingCommentContent.trim();
+    if (!content) {
+      toast.warning("评语正文不能为空");
+      return;
+    }
+    setMutatingCommentId(tpl.id);
+    try {
+      const res = await updateCommentTemplateApi(tpl.id, {
+        category: editingCommentCategory.trim() || tpl.category || "general",
+        content,
+        isPinned: tpl.isPinned,
+      });
+      onCommentTemplatesChange((prev) =>
+        sortCommentTemplates(prev.map((item) => (item.id === res.template.id ? res.template : item))),
+      );
+      setEditingCommentId(null);
+      toast.success("已更新评语模板");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "更新评语模板失败，请重试");
+    } finally {
+      setMutatingCommentId(null);
+    }
+  };
+
+  const handleDeleteComment = async (tpl: TeacherCommentTemplate) => {
+    if (!guardWrite("删除评语模板")) return;
+    setMutatingCommentId(tpl.id);
+    try {
+      await deleteCommentTemplateApi(tpl.id);
+      onCommentTemplatesChange((prev) => prev.filter((item) => item.id !== tpl.id));
+      if (editingCommentId === tpl.id) {
+        setEditingCommentId(null);
+      }
+      toast.success("已删除该评语模板");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "删除评语模板失败");
+    } finally {
+      setMutatingCommentId(null);
+    }
+  };
 
   // Sync local grading form when switching between submissions
   const prevSubIdRef = useRef<string | null>(subId);
@@ -1551,33 +1750,301 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
                 ) : null}
                 <Popover>
                   <PopoverTrigger asChild>
-                    <Button type="button" size="sm" variant="ghost">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="grading-comment-bank-trigger"
+                    >
                       <MessageSquareQuote className="size-3.5" />
                       <span>评语库</span>
                     </Button>
                   </PopoverTrigger>
-                  <PopoverContent className="w-72 space-y-1.5 p-2.5">
-                    <p className="font-hand text-xs font-bold text-ink">点击插入常用红笔评语</p>
-                    {(commentTemplates.length > 0
-                      ? commentTemplates.map((t) => t.content)
-                      : [
-                          "解题思路清晰，步骤规范工整，继续保持！",
-                          "配方法符号变换处有小疏漏，已标出，请订正。",
-                          "结论正确，建议补充关键辅助线说明。",
-                        ]
-                    ).map((text, i) => (
-                      <Button
-                        key={i}
-                        type="button"
-                        variant="ghost"
-                        onClick={() =>
-                          setFeedbackInput((prev) => (prev ? `${prev}\n${text}` : text))
-                        }
-                        className="h-auto w-full justify-start rounded-sm px-2 py-1.5 text-left font-sans text-xs font-normal whitespace-normal text-ink hover:bg-paper-shade"
+                  <PopoverContent
+                    align="end"
+                    data-testid="grading-comment-bank-popover"
+                    className="w-96 max-w-[calc(100vw-2rem)] space-y-2.5 p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-hand text-sm font-bold text-ink">常用红笔评语库</p>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={collectingCurrentComment || !feedbackInput.trim()}
+                          data-testid="comment-bank-collect-current-btn"
+                          onClick={() => void handleCollectCurrentFeedback()}
+                        >
+                          {collectingCurrentComment ? (
+                            <Loader2 className="size-3 animate-spin" />
+                          ) : (
+                            <BookmarkPlus className="size-3" />
+                          )}
+                          <span>收藏当前评语</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={creatingCommentOpen ? "secondary" : "ghost"}
+                          data-testid="comment-bank-toggle-create-btn"
+                          onClick={() => setCreatingCommentOpen((prev) => !prev)}
+                        >
+                          <Plus className="size-3.5" />
+                          <span>新建</span>
+                        </Button>
+                      </div>
+                    </div>
+
+                    {creatingCommentOpen ? (
+                      <div
+                        data-testid="comment-bank-inline-create-form"
+                        className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-2.5"
                       >
-                        {text}
-                      </Button>
-                    ))}
+                        <div className="flex items-center gap-2">
+                          <Input
+                            value={newCommentCategory}
+                            onChange={(e) => setNewCommentCategory(e.target.value)}
+                            placeholder="分类（如：鼓励肯定）"
+                            aria-label="新建评语分类"
+                            data-testid="comment-bank-create-category"
+                            className="h-8 flex-1 text-xs"
+                          />
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={newCommentPinned ? "default" : "outline"}
+                            onClick={() => setNewCommentPinned((prev) => !prev)}
+                          >
+                            <Pin className="size-3" />
+                            <span>{newCommentPinned ? "已置顶" : "置顶"}</span>
+                          </Button>
+                        </div>
+                        <Textarea
+                          rows={2}
+                          value={newCommentContent}
+                          onChange={(e) => setNewCommentContent(e.target.value)}
+                          placeholder="输入可复用的红笔评语正文..."
+                          aria-label="新建评语正文"
+                          data-testid="comment-bank-create-content"
+                          className="text-xs"
+                        />
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={savingNewComment}
+                            onClick={() => setCreatingCommentOpen(false)}
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            disabled={savingNewComment}
+                            data-testid="comment-bank-create-submit"
+                            onClick={() => void handleCreateInlineComment()}
+                          >
+                            {savingNewComment ? (
+                              <Loader2 className="size-3 animate-spin" />
+                            ) : (
+                              <Check className="size-3" />
+                            )}
+                            <span>{savingNewComment ? "保存中..." : "保存至云端"}</span>
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {commentTemplates.length > 0 ? (
+                      <div className="space-y-1.5">
+                        <div className="relative">
+                          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
+                          <Input
+                            value={commentSearch}
+                            onChange={(e) => setCommentSearch(e.target.value)}
+                            placeholder="搜索评语关键词或分类..."
+                            data-testid="comment-bank-search-input"
+                            className="h-8 pl-8 text-xs"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={commentCategoryFilter === "all" ? "default" : "ghost"}
+                            data-testid="comment-bank-cat-all"
+                            onClick={() => setCommentCategoryFilter("all")}
+                          >
+                            全部 ({commentTemplates.length})
+                          </Button>
+                          {commentCategoryOptions.map((cat) => (
+                            <Button
+                              key={cat}
+                              type="button"
+                              size="xs"
+                              variant={commentCategoryFilter === cat ? "default" : "ghost"}
+                              onClick={() => setCommentCategoryFilter(cat)}
+                            >
+                              {formatCommentCategoryLabel(cat)}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    <ScrollArea className="max-h-64 pr-1">
+                      {commentTemplates.length === 0 ? (
+                        <div className="space-y-1.5" data-testid="comment-bank-fallback-list">
+                          <p className="text-xs text-ink-muted">
+                            暂无云端评语，以下为快捷示例（点击插入，新建或收藏后将自动同步至云端）：
+                          </p>
+                          {DEFAULT_FALLBACK_COMMENTS.map((text, i) => (
+                            <Button
+                              key={i}
+                              type="button"
+                              variant="ghost"
+                              onClick={() =>
+                                setFeedbackInput((prev) => (prev ? `${prev}\n${text}` : text))
+                              }
+                              className="h-auto w-full justify-start rounded-sm px-2 py-1.5 text-left font-sans text-xs font-normal whitespace-normal text-ink hover:bg-paper-shade"
+                            >
+                              {text}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : sortedFilteredComments.length === 0 ? (
+                        <p className="py-6 text-center text-xs text-ink-muted">
+                          当前筛选条件下暂无匹配评语
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5" data-testid="comment-bank-cloud-list">
+                          {sortedFilteredComments.map((tpl) => {
+                            const isEditing = editingCommentId === tpl.id;
+                            const isBusy = mutatingCommentId === tpl.id;
+                            if (isEditing) {
+                              return (
+                                <div
+                                  key={tpl.id}
+                                  data-testid={`comment-bank-edit-row-${tpl.id}`}
+                                  className="space-y-1.5 rounded-sm border border-line bg-paper-shade/40 p-2"
+                                >
+                                  <Input
+                                    value={editingCommentCategory}
+                                    onChange={(e) => setEditingCommentCategory(e.target.value)}
+                                    placeholder="分类标签"
+                                    className="h-7 text-xs"
+                                  />
+                                  <Textarea
+                                    rows={2}
+                                    value={editingCommentContent}
+                                    onChange={(e) => setEditingCommentContent(e.target.value)}
+                                    className="text-xs"
+                                  />
+                                  <div className="flex items-center justify-end gap-1">
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="ghost"
+                                      disabled={isBusy}
+                                      onClick={() => setEditingCommentId(null)}
+                                    >
+                                      <X className="size-3" />
+                                      <span>取消</span>
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      disabled={isBusy}
+                                      data-testid={`comment-bank-save-edit-${tpl.id}`}
+                                      onClick={() => void handleSaveEditComment(tpl)}
+                                    >
+                                      {isBusy ? (
+                                        <Loader2 className="size-3 animate-spin" />
+                                      ) : (
+                                        <Check className="size-3" />
+                                      )}
+                                      <span>保存</span>
+                                    </Button>
+                                  </div>
+                                </div>
+                              );
+                            }
+                            return (
+                              <div
+                                key={tpl.id}
+                                data-testid={`comment-bank-item-${tpl.id}`}
+                                className="group flex items-start gap-1 rounded-sm border border-line-soft/60 bg-paper/60 p-1.5 hover:bg-paper-shade/50"
+                              >
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    setFeedbackInput((prev) =>
+                                      prev ? `${prev}\n${tpl.content}` : tpl.content,
+                                    )
+                                  }
+                                  className="h-auto min-w-0 flex-1 flex-col items-start justify-start gap-1 rounded-sm px-1.5 py-1 text-left font-sans text-xs font-normal whitespace-normal text-ink hover:bg-transparent"
+                                >
+                                  <span className="leading-relaxed">{tpl.content}</span>
+                                  <span className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
+                                    {tpl.isPinned ? (
+                                      <Badge variant="secondary" className="px-1.5 py-0 text-xs">
+                                        置顶
+                                      </Badge>
+                                    ) : null}
+                                    <span>{formatCommentCategoryLabel(tpl.category)}</span>
+                                  </span>
+                                </Button>
+                                <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={isBusy}
+                                    aria-label={tpl.isPinned ? "取消置顶" : "置顶评语"}
+                                    data-testid={`comment-bank-pin-${tpl.id}`}
+                                    className="h-7 w-7 p-0 text-ink-muted hover:text-ink"
+                                    onClick={() => void handleTogglePinComment(tpl)}
+                                  >
+                                    {tpl.isPinned ? (
+                                      <PinOff className="size-3.5 text-ink-you" />
+                                    ) : (
+                                      <Pin className="size-3.5" />
+                                    )}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={isBusy}
+                                    aria-label="编辑评语"
+                                    data-testid={`comment-bank-edit-${tpl.id}`}
+                                    className="h-7 w-7 p-0 text-ink-muted hover:text-ink"
+                                    onClick={() => handleStartEditComment(tpl)}
+                                  >
+                                    <Pencil className="size-3.5" />
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={isBusy}
+                                    aria-label="删除评语"
+                                    data-testid={`comment-bank-delete-${tpl.id}`}
+                                    className="h-7 w-7 p-0 text-ink-muted hover:text-red"
+                                    onClick={() => void handleDeleteComment(tpl)}
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                  </Button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </ScrollArea>
                   </PopoverContent>
                 </Popover>
               </div>
@@ -1981,6 +2448,7 @@ export function TeacherAssignmentsView({
   initialAssignments,
   selectedClassId,
   currentUserId,
+  currentUserRole,
   schoolId,
   initialGradingAssignmentId,
   initialGradingStudentId,
@@ -2080,10 +2548,16 @@ export function TeacherAssignmentsView({
   const [classWorksheetItems, setClassWorksheetItems] = useState<PrintWorksheetItemSnapshot[]>([]);
   const [loadingClassWorksheet, setLoadingClassWorksheet] = useState(false);
   const [bankRefreshNonce, setBankRefreshNonce] = useState(0);
+  const [rubricManagerOpen, setRubricManagerOpen] = useState(false);
+  const [rubricTemplatesRefreshNonce, setRubricTemplatesRefreshNonce] = useState(0);
+  const [collectRubricAssignment, setCollectRubricAssignment] = useState<AssignmentItem | null>(
+    null,
+  );
   const [commentTemplateDraftOpen, setCommentTemplateDraftOpen] = useState(false);
   const [commentTemplateDraftTitle, setCommentTemplateDraftTitle] = useState("");
   const [commentTemplateDraftContent, setCommentTemplateDraftContent] = useState("");
   const [commentTemplateDraftCategory, setCommentTemplateDraftCategory] = useState("鼓励肯定");
+  const [savingCommentDraft, setSavingCommentDraft] = useState(false);
   const consumedPrefillNonceRef = useRef<number>(0);
   const consumedFocusNonceRef = useRef<number>(0);
 
@@ -3080,6 +3554,7 @@ export function TeacherAssignmentsView({
         activeClassId={activeClass?.id}
         currentUserId={currentUserId}
         commentTemplates={commentTemplates}
+        onCommentTemplatesChange={setCommentTemplates}
         guardWrite={guardWrite}
         gradingDraftCacheRef={gradingDraftCacheRef}
         saveGradeActionRef={saveGradeActionRef}
@@ -3404,6 +3879,17 @@ export function TeacherAssignmentsView({
           <Button
             type="button"
             size="sm"
+            variant="outline"
+            className="min-h-9 sm:min-h-0"
+            data-testid="open-rubric-template-manager-btn"
+            onClick={() => setRubricManagerOpen(true)}
+          >
+            <Layers className="size-4" />
+            <span>量规模板库</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
             className="min-h-9 sm:min-h-0"
             data-testid="open-assignment-create-drawer-btn"
             onClick={() => openUnifiedCreateDrawer("none")}
@@ -3574,6 +4060,7 @@ export function TeacherAssignmentsView({
                   })
                 }
                 onCollectToBank={handleCollectToSchoolBank}
+                onCollectRubricToTemplate={(item) => setCollectRubricAssignment(item)}
                 onClone={openCloneDialogForCard}
                 onEdit={openEditEditor}
                 onDelete={handleRequestDeleteCard}
@@ -3664,7 +4151,38 @@ export function TeacherAssignmentsView({
           guardWrite={guardWrite}
           onSaved={loadAssignments}
           bankRefreshNonce={bankRefreshNonce}
+          rubricTemplatesRefreshNonce={rubricTemplatesRefreshNonce}
+          onRubricTemplateSaved={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
         />
+      ) : null}
+
+      {/* 个人与校本评分量规模板库管理抽屉 */}
+      {!isSubstituteReadOnly ? (
+        <>
+          <RubricTemplateManagerSheet
+            open={rubricManagerOpen}
+            onOpenChange={setRubricManagerOpen}
+            currentUserId={currentUserId}
+            currentUserRole={currentUserRole}
+            defaultSubjectCode={activeClass?.subject || "general"}
+            defaultGradeLevel={activeClass?.gradeLevel ?? null}
+            refreshNonce={rubricTemplatesRefreshNonce}
+            guardWrite={guardWrite}
+            onTemplatesMutated={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
+          />
+          <SaveRubricTemplateDialog
+            open={Boolean(collectRubricAssignment)}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setCollectRubricAssignment(null);
+            }}
+            mode="from-assignment"
+            sourceAssignment={collectRubricAssignment}
+            defaultSubjectCode={activeClass?.subject || "general"}
+            defaultGradeLevel={activeClass?.gradeLevel ?? null}
+            guardWrite={guardWrite}
+            onSaved={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
+          />
+        </>
       ) : null}
 
       {/* 高频评语模板预填草稿弹窗 */}
@@ -3710,41 +4228,51 @@ export function TeacherAssignmentsView({
             <Button
               type="button"
               variant="outline"
+              disabled={savingCommentDraft}
               onClick={() => setCommentTemplateDraftOpen(false)}
             >
               取消
             </Button>
             <Button
               type="button"
-              onClick={() => {
+              disabled={savingCommentDraft}
+              data-testid="comment-template-draft-submit-btn"
+              onClick={async () => {
+                if (!guardWrite("保存评语模板")) return;
                 const content = commentTemplateDraftContent.trim();
                 if (!content) {
                   toast.warning("请先填写评语正文");
                   return;
                 }
-                const nowIso = new Date().toISOString();
                 const titlePrefix = commentTemplateDraftTitle.trim();
                 const finalContent =
                   titlePrefix && !content.startsWith(titlePrefix)
                     ? `【${titlePrefix}】${content}`
                     : content;
-                const nextTpl: TeacherCommentTemplate = {
-                  id: `local-tpl-${Date.now()}`,
-                  schoolId: schoolId || "default",
-                  teacherUserId: currentUserId || "teacher-local",
-                  content: finalContent,
-                  category: commentTemplateDraftCategory.trim() || "鼓励肯定",
-                  isPinned: false,
-                  sortOrder: 0,
-                  createdAt: nowIso,
-                  updatedAt: nowIso,
-                };
-                setCommentTemplates((prev) => [nextTpl, ...prev]);
-                setCommentTemplateDraftOpen(false);
-                toast.success("已加入当前批改评语库");
+                setSavingCommentDraft(true);
+                try {
+                  const res = await createCommentTemplateApi({
+                    category: commentTemplateDraftCategory.trim() || COMMENT_CATEGORY_PRESETS[0],
+                    content: finalContent,
+                    isPinned: false,
+                  });
+                  setCommentTemplates((prev) =>
+                    sortCommentTemplates([
+                      res.template,
+                      ...prev.filter((item) => item.id !== res.template.id),
+                    ]),
+                  );
+                  setCommentTemplateDraftOpen(false);
+                  toast.success("已保存至云端评语库");
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "保存评语模板失败，请重试");
+                } finally {
+                  setSavingCommentDraft(false);
+                }
               }}
             >
-              加入评语库
+              {savingCommentDraft ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              <span>{savingCommentDraft ? "保存中..." : "加入评语库"}</span>
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -3817,6 +4345,8 @@ interface AssignmentEditorDrawerProps {
   guardWrite: (actionLabel: string) => boolean;
   onSaved: (classId: string) => Promise<void>;
   bankRefreshNonce?: number;
+  rubricTemplatesRefreshNonce?: number;
+  onRubricTemplateSaved?: () => void;
 }
 
 const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
@@ -3831,6 +4361,8 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   guardWrite,
   onSaved,
   bankRefreshNonce = 0,
+  rubricTemplatesRefreshNonce = 0,
+  onRubricTemplateSaved,
 }: AssignmentEditorDrawerProps) {
   const [editingAsg, setEditingAsg] = useState<AssignmentItem | null>(null);
   const [drawerSlot, setDrawerSlot] = useState<AssignmentDrawerSlot>("none");
@@ -3906,6 +4438,35 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   const [examParsedTitleHint, setExamParsedTitleHint] = useState("");
   const [questionDraftNonce, setQuestionDraftNonce] = useState(0);
   const [rubricDraftNonce, setRubricDraftNonce] = useState(0);
+  const [rubricPickerOpen, setRubricPickerOpen] = useState(false);
+  const [saveRubricDialogOpen, setSaveRubricDialogOpen] = useState(false);
+  const [pendingApplyRubricTemplate, setPendingApplyRubricTemplate] =
+    useState<RubricTemplateItem | null>(null);
+  const [importedRubricNoticePoints, setImportedRubricNoticePoints] = useState<number | null>(null);
+
+  const applyRubricTemplateToForm = useCallback((tpl: RubricTemplateItem) => {
+    const cloned = cloneRubricItems(tpl.items);
+    setFormRubric(cloned);
+    setRubricExpanded(true);
+    setRubricPickerOpen(false);
+    const tplTotal =
+      tpl.totalPoints > 0
+        ? tpl.totalPoints
+        : cloned.reduce((sum, item) => sum + (Number(item.maxPoints) || 0), 0);
+    setImportedRubricNoticePoints(tplTotal);
+    toast.success(`已导入量规模板「${tpl.title}」（${cloned.length} 项 · ${tplTotal} 分）`);
+  }, []);
+
+  const handleRequestSelectRubricTemplate = useCallback(
+    (tpl: RubricTemplateItem) => {
+      if (hasCustomRubricEdits(formRubric, draftBaseline.rubric)) {
+        setPendingApplyRubricTemplate(tpl);
+        return;
+      }
+      applyRubricTemplateToForm(tpl);
+    },
+    [applyRubricTemplateToForm, draftBaseline.rubric, formRubric],
+  );
 
   const loadBankQuestions = useCallback(async () => {
     setLoadingBank(true);
@@ -4099,6 +4660,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   useEffect(() => {
     if (openSession.nonce === 0 || openSession.nonce === lastAppliedNonceRef.current) return;
     lastAppliedNonceRef.current = openSession.nonce;
+    setImportedRubricNoticePoints(null);
 
     if (openSession.editingAsg) {
       const asg = openSession.editingAsg;
@@ -5101,20 +5663,78 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                       className={`size-4 text-ink-muted transition-transform ${rubricExpanded ? "rotate-180" : ""}`}
                     />
                   </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="assignment-ai-rubric-btn"
-                    onClick={() => {
-                      setRubricExpanded(true);
-                      setRubricDraftNonce((n) => n + 1);
-                    }}
-                  >
-                    <Sparkles className="size-3.5 text-marker" />
-                    <span>AI 生成评分量规</span>
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="assignment-rubric-import-btn"
+                      onClick={() => setRubricPickerOpen(true)}
+                    >
+                      <FolderOpen className="size-3.5" />
+                      <span>从模板库导入</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="assignment-rubric-save-template-btn"
+                      onClick={() => {
+                        const validation = validateRubricItemsClient(formRubric);
+                        if (!validation.ok) {
+                          toast.error(validation.error);
+                          setRubricExpanded(true);
+                          return;
+                        }
+                        setSaveRubricDialogOpen(true);
+                      }}
+                    >
+                      <BookmarkPlus className="size-3.5" />
+                      <span>存为模板</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="assignment-ai-rubric-btn"
+                      onClick={() => {
+                        setRubricExpanded(true);
+                        setRubricDraftNonce((n) => n + 1);
+                      }}
+                    >
+                      <Sparkles className="size-3.5 text-marker" />
+                      <span>AI 生成评分量规</span>
+                    </Button>
+                  </div>
                 </div>
+
+                {importedRubricNoticePoints !== null &&
+                rubricTotalPoints > 0 &&
+                rubricTotalPoints !== (Number(formMaxScore) || 0) ? (
+                  <div
+                    data-testid="rubric-sync-max-score-banner"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line bg-paper px-2.5 py-2 text-xs text-ink-soft"
+                  >
+                    <span>
+                      当前量规总分（<strong className="text-ink tabular-nums">{rubricTotalPoints}</strong>{" "}
+                      分）与作业满分（<strong className="text-ink tabular-nums">{formMaxScore || 100}</strong>{" "}
+                      分）不一致。
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      data-testid="rubric-sync-max-score-btn"
+                      onClick={() => {
+                        setFormMaxScore(String(rubricTotalPoints));
+                        setImportedRubricNoticePoints(null);
+                        toast.success(`已将作业满分同步为 ${rubricTotalPoints} 分`);
+                      }}
+                    >
+                      一键同步作业满分（{rubricTotalPoints} 分）
+                    </Button>
+                  </div>
+                ) : null}
 
                 <InlineStructuredDraftShell<AssignmentRubricItem[]>
                   title="AI 评分量规（Rubric）草稿"
@@ -5224,7 +5844,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                   <CollapsibleContent className="mt-1 space-y-2 border-t border-line-soft pt-3">
                     <div className="flex items-center justify-between">
                       <span className="text-xs text-ink-muted">
-                        自定义各维度名称、分值与评分细则，批改时支持逐项打分
+                        自定义各维度名称、分值、细则及可选多档位评分标准，批改时支持逐项打分
                       </span>
                       <Button
                         type="button"
@@ -5241,61 +5861,11 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                         <span>加一项</span>
                       </Button>
                     </div>
-                    {formRubric.map((r, idx) => (
-                      <div key={`${r.criterion}-${idx}`} className="space-y-1.5 rounded-sm border border-line-soft/60 bg-paper/60 p-2">
-                        <div className="flex items-center gap-2">
-                          <Input
-                            value={r.criterion}
-                            onChange={(e) =>
-                              setFormRubric((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, criterion: e.target.value } : item,
-                                ),
-                              )
-                            }
-                            className="flex-1"
-                          />
-                          <Input
-                            type="number"
-                            value={r.maxPoints}
-                            onChange={(e) =>
-                              setFormRubric((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, maxPoints: Number(e.target.value) || 0 } : item,
-                                ),
-                              )
-                            }
-                            className="w-20 tabular-nums"
-                          />
-                          {formRubric.length > 1 ? (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              aria-label="移除评分维度"
-                              className="px-2 text-ink-muted hover:text-red"
-                              onClick={() =>
-                                setFormRubric((prev) => prev.filter((_, i) => i !== idx))
-                              }
-                            >
-                              <Trash2 className="size-3.5" />
-                            </Button>
-                          ) : null}
-                        </div>
-                        <Input
-                          value={r.description}
-                          placeholder="评分细则（选填）"
-                          onChange={(e) =>
-                            setFormRubric((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, description: e.target.value } : item,
-                              ),
-                            )
-                          }
-                          className="h-8 text-xs"
-                        />
-                      </div>
-                    ))}
+                    <RubricItemsEditor
+                      items={formRubric}
+                      onChange={setFormRubric}
+                      testIdPrefix="assignment-form-rubric"
+                    />
                   </CollapsibleContent>
                 </Collapsible>
               </div>
@@ -6024,6 +6594,59 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               }}
             >
               确认覆盖并载入
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <RubricTemplatePickerDialog
+        open={rubricPickerOpen}
+        onOpenChange={setRubricPickerOpen}
+        defaultSubjectCode={activeClass?.subject || "general"}
+        refreshNonce={rubricTemplatesRefreshNonce}
+        onSelectTemplate={handleRequestSelectRubricTemplate}
+      />
+
+      <SaveRubricTemplateDialog
+        open={saveRubricDialogOpen}
+        onOpenChange={setSaveRubricDialogOpen}
+        mode="from-form"
+        items={formRubric}
+        defaultTitle={formTitle}
+        defaultSubjectCode={activeClass?.subject || "general"}
+        defaultGradeLevel={activeClass?.gradeLevel ?? null}
+        guardWrite={guardWrite}
+        onSaved={() => onRubricTemplateSaved?.()}
+      />
+
+      <AlertDialog
+        open={Boolean(pendingApplyRubricTemplate)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPendingApplyRubricTemplate(null);
+        }}
+      >
+        <AlertDialogContent data-testid="rubric-import-overwrite-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>覆盖当前已编辑的评分量规？</AlertDialogTitle>
+            <AlertDialogDescription>
+              当前作业的评分量规已有自定义修改。确认后将替换为模板《
+              {pendingApplyRubricTemplate?.title}》，作业标题、题干与题目列表将保持不变。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setPendingApplyRubricTemplate(null)}>
+              取消
+            </AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="rubric-import-overwrite-confirm"
+              onClick={() => {
+                if (pendingApplyRubricTemplate) {
+                  applyRubricTemplateToForm(pendingApplyRubricTemplate);
+                }
+                setPendingApplyRubricTemplate(null);
+              }}
+            >
+              确认覆盖量规
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

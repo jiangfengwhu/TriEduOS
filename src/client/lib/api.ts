@@ -65,9 +65,12 @@ import type {
   CloudSubmissionDraft,
   WorkbenchTextbookItem,
   CloneAssignmentRequest,
+  CollectRubricFromAssignmentPayload,
+  CommentTemplateInput,
   ConferenceSlotPreviewRequest,
   ConferenceSlotPreviewResponse,
   CreateConferenceEventRequest,
+  CreateRubricTemplatePayload,
   CreateTimetableOverrideRequest,
   ParentConferenceEvent,
   ParentConferenceEventView,
@@ -138,6 +141,10 @@ import type {
   ParentUnifiedFeedResponse,
   ReviewLeaveRequestInput,
   ReviewLeaveRequestResponse,
+  RubricTemplateItem,
+  RubricTemplateListFilter,
+  UpdateCommentTemplateInput,
+  UpdateRubricTemplatePayload,
   UpdateNotificationPreferencesRequest,
   ParentThreadsResponse,
   ParentUnreadSummaryResponse,
@@ -3601,6 +3608,97 @@ export function listCommentTemplatesApi(
 ): Promise<{ templates: TeacherCommentTemplate[] }> {
   return requestJson<{ templates: TeacherCommentTemplate[] }>("/teacher/comment-templates", {
     signal,
+  });
+}
+
+export function createCommentTemplateApi(
+  payload: CommentTemplateInput,
+): Promise<{ template: TeacherCommentTemplate }> {
+  return requestJson<{ template: TeacherCommentTemplate }>("/teacher/comment-templates", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateCommentTemplateApi(
+  id: string,
+  payload: UpdateCommentTemplateInput,
+): Promise<{ template: TeacherCommentTemplate }> {
+  return requestJson<{ template: TeacherCommentTemplate }>(
+    `/teacher/comment-templates/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteCommentTemplateApi(id: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/teacher/comment-templates/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function listRubricTemplatesApi(
+  filter?: RubricTemplateListFilter,
+  signal?: AbortSignal,
+): Promise<{ templates: RubricTemplateItem[] }> {
+  const qs = new URLSearchParams();
+  if (filter?.scope && filter.scope !== "all") {
+    qs.set("scope", filter.scope);
+  }
+  if (filter?.subjectCode && filter.subjectCode !== "all") {
+    qs.set("subjectCode", filter.subjectCode);
+  }
+  if (filter?.q && filter.q.trim()) {
+    qs.set("q", filter.q.trim());
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ templates: RubricTemplateItem[] }>(`/teacher/rubric-templates${suffix}`, {
+    signal,
+  });
+}
+
+export function createRubricTemplateApi(
+  payload: CreateRubricTemplatePayload,
+): Promise<{ template: RubricTemplateItem }> {
+  return requestJson<{ template: RubricTemplateItem }>("/teacher/rubric-templates", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateRubricTemplateApi(
+  id: string,
+  payload: UpdateRubricTemplatePayload,
+): Promise<{ template: RubricTemplateItem }> {
+  return requestJson<{ template: RubricTemplateItem }>(
+    `/teacher/rubric-templates/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteRubricTemplateApi(id: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/teacher/rubric-templates/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function collectRubricFromAssignmentApi(
+  payload: CollectRubricFromAssignmentPayload,
+): Promise<{ template: RubricTemplateItem }> {
+  return requestJson<{ template: RubricTemplateItem }>("/teacher/rubric-templates/from-assignment", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 
