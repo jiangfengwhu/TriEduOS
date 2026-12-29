@@ -190,7 +190,13 @@ export function rulesLayer(kind: RuleName, o: RulesOpts = {}): RulesLayer | null
     const rule = soft(kind === 'pad' ? 'pad-rule' : 'rule-blue', kind === 'pad' ? 100 : 82)
     const red = soft('rule-red', 88)
     const layers: BgLayer[] = []
-    if (geo.margin !== undefined) layers.push({ image: vline(red, geo.margin), size: '100% 100%', repeat: 'no-repeat' })
+    if (geo.margin !== undefined) {
+      layers.push({
+        image: `var(--ll-ruled-margin-line, ${vline(red, geo.margin)})`,
+        size: '100% 100%',
+        repeat: 'no-repeat',
+      })
+    }
     if (kind === 'index') layers.push({ image: hline(red, 1.2), size: `100% ${up(first + 1, geo)}`, repeat: 'no-repeat' })
     const blueFirst = kind === 'index' ? first + pitch : first
     layers.push({ image: hline(rule), size: `100% ${pitch}px`, position: `0 ${up(blueFirst - pitch + 1, geo)}`, repeat: 'repeat-y', clip: 'content-box' })

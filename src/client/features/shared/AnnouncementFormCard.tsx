@@ -158,7 +158,7 @@ export function AnnouncementFormCard({
               {isEn ? "Closed" : "已截止"}
             </Badge>
           ) : mySubmission ? (
-            <Badge variant="secondary" className="text-xs text-emerald-700">
+            <Badge variant="secondary" className="text-xs text-green">
               <CheckCircle2 className="mr-1 h-3 w-3" />
               {isEn ? "Submitted" : "已提交"}
             </Badge>
