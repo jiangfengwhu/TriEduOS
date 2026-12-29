@@ -1738,6 +1738,7 @@ export function saveAssignmentDraft(
     answerText: string;
     quizAnswers: Record<string, string>;
     attachmentKey: string | null;
+    attachmentKeys?: string[];
     flaggedQuestionIds: string[];
   },
 ): Promise<{

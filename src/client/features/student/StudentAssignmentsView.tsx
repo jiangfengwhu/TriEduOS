@@ -1,7 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   BookMarked,
   CalendarDays,
   CheckCircle2,
@@ -26,6 +28,7 @@ import {
   Sparkles,
   Trash2,
   Wrench,
+  X,
 } from "lucide-react";
 import type {
   AssignmentQuestion,
@@ -65,6 +68,7 @@ import {
 import {
   clearStudentAssignmentDraft,
   isLocalDraftNewerThanServer,
+  normalizeDraftAttachmentKeys,
   readStudentAssignmentDraft,
   writeStudentAssignmentDraft,
 } from "@/lib/student-assignment-draft";
@@ -487,10 +491,21 @@ export function StudentAssignmentsView({
   );
 
   // Exam / homework draft state
+  const MAX_STUDENT_ATTACHMENTS = 20;
   const [answerText, setAnswerText] = useState("");
   const [debouncedAnswerPreview, setDebouncedAnswerPreview] = useState("");
   const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
-  const [attachmentKey, setAttachmentKey] = useState<string | null>(null);
+  const [attachmentKeys, setAttachmentKeys] = useState<string[]>([]);
+  const attachmentKey = attachmentKeys[0] ?? null;
+  const [uploadProgress, setUploadProgress] = useState<{
+    completed: number;
+    total: number;
+    currentFileName: string;
+  } | null>(null);
+  const [failedUploads, setFailedUploads] = useState<
+    Array<{ id: string; file: File; error: string }>
+  >([]);
+  const [rubricPreviewOpen, setRubricPreviewOpen] = useState(false);
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
   const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
@@ -615,7 +630,24 @@ export function StudentAssignmentsView({
     if (cloud?.quizAnswers) {
       Object.assign(nextQuizAnswers, cloud.quizAnswers);
     }
-    let nextAttachmentKey = cloud?.attachmentKey ?? asg.submissionAttachmentKey ?? null;
+    let nextAttachmentKeys: string[];
+    if (cloud) {
+      if (Array.isArray(cloud.attachmentKeys)) {
+        nextAttachmentKeys = normalizeDraftAttachmentKeys(cloud.attachmentKeys, cloud.attachmentKey);
+      } else if (cloud.attachmentKey) {
+        nextAttachmentKeys = normalizeDraftAttachmentKeys(undefined, cloud.attachmentKey);
+      } else {
+        nextAttachmentKeys = resolveSubmissionAttachmentKeys(
+          asg.submissionAttachmentKeys,
+          asg.submissionAttachmentKey,
+        );
+      }
+    } else {
+      nextAttachmentKeys = resolveSubmissionAttachmentKeys(
+        asg.submissionAttachmentKeys,
+        asg.submissionAttachmentKey,
+      );
+    }
     let recoveredFromLocal = false;
 
     const editableStatus =
@@ -628,7 +660,10 @@ export function StudentAssignmentsView({
           delete nextQuizAnswers[k];
         }
         Object.assign(nextQuizAnswers, localDraft.data.quizAnswers);
-        nextAttachmentKey = localDraft.data.attachmentKey;
+        nextAttachmentKeys = normalizeDraftAttachmentKeys(
+          localDraft.data.attachmentKeys,
+          localDraft.data.attachmentKey,
+        );
         recoveredFromLocal = true;
       }
     }
@@ -636,7 +671,7 @@ export function StudentAssignmentsView({
     setAnswerText(nextAnswerText);
     setDebouncedAnswerPreview(nextAnswerText);
     setQuizAnswers(nextQuizAnswers);
-    setAttachmentKey(nextAttachmentKey);
+    setAttachmentKeys(nextAttachmentKeys);
     setDraftStatus("idle");
     setDraftSavedAt(asg.draftUpdatedAt ?? null);
     setLocalDraftRecovered(recoveredFromLocal);
@@ -652,6 +687,14 @@ export function StudentAssignmentsView({
 
     if (isNewAssignment) {
       const isStem = isStemAssignment(asg);
+      const rubricCount = asg.rubric?.length ?? 0;
+      const isPendingOrReturned =
+        asg.submissionStatus === "pending" || asg.submissionStatus === "returned";
+      const hasGradedRubricScores =
+        asg.submissionStatus === "graded" && (asg.rubricScores?.length ?? 0) > 0;
+      setRubricPreviewOpen(
+        !hasGradedRubricScores && isPendingOrReturned && rubricCount > 0 && rubricCount <= 4,
+      );
       setStemBarOpen(isStem);
       setStemEditorMode(isStem ? "split" : "edit");
       setMobileEditorTab("edit");
@@ -660,6 +703,8 @@ export function StudentAssignmentsView({
       setSubmissionVersions([]);
       setSubjectToolsDrawerOpen(false);
       setPreviewAttachmentKey(null);
+      setUploadProgress(null);
+      setFailedUploads([]);
       setTabSwitchWarnings(0);
       setStartQuizError(null);
       setActiveQuestionId(asg.questions?.[0]?.id ?? null);
@@ -814,7 +859,7 @@ export function StudentAssignmentsView({
     effectiveUserId,
     answerText,
     quizAnswers,
-    attachmentKey,
+    attachmentKeys,
     isExamLocked,
     isSandbox,
     submitting,
@@ -829,7 +874,7 @@ export function StudentAssignmentsView({
       effectiveUserId,
       answerText,
       quizAnswers,
-      attachmentKey,
+      attachmentKeys,
       isExamLocked,
       isSandbox,
       submitting,
@@ -840,7 +885,7 @@ export function StudentAssignmentsView({
   }, [
     activeAssignment,
     answerText,
-    attachmentKey,
+    attachmentKeys,
     effectiveUserId,
     guardWrite,
     isExamLocked,
@@ -878,7 +923,8 @@ export function StudentAssignmentsView({
     void submitStudentAssignment(assignmentId, {
       content: ctx.answerText.trim(),
       quizAnswers: formattedQuizAnswers.length > 0 ? formattedQuizAnswers : undefined,
-      attachmentKey: ctx.attachmentKey,
+      attachmentKey: ctx.attachmentKeys[0] ?? null,
+      attachmentKeys: ctx.attachmentKeys,
     })
       .then(() => {
         clearStudentAssignmentDraft(ctx.effectiveUserId, assignmentId);
@@ -943,7 +989,7 @@ export function StudentAssignmentsView({
     effectiveUserId,
     answerText,
     quizAnswers,
-    attachmentKey,
+    attachmentKeys,
     canEditAnswers,
     isSandbox,
     submitting,
@@ -954,7 +1000,7 @@ export function StudentAssignmentsView({
     effectiveUserId,
     answerText,
     quizAnswers,
-    attachmentKey,
+    attachmentKeys,
     canEditAnswers,
     isSandbox,
     submitting,
@@ -975,7 +1021,8 @@ export function StudentAssignmentsView({
     writeStudentAssignmentDraft(cur.effectiveUserId, cur.assignmentId, {
       answerText: cur.answerText,
       quizAnswers: cur.quizAnswers,
-      attachmentKey: cur.attachmentKey,
+      attachmentKey: cur.attachmentKeys[0] ?? null,
+      attachmentKeys: cur.attachmentKeys,
     });
   }, []);
 
@@ -991,6 +1038,7 @@ export function StudentAssignmentsView({
         answerText?: string;
         quizAnswers?: Record<string, string>;
         attachmentKey?: string | null;
+        attachmentKeys?: string[];
       },
     ) => {
       const cur = latestDraftRef.current;
@@ -1001,13 +1049,17 @@ export function StudentAssignmentsView({
       }
       if (autoSubmitInFlightRef.current) return;
       const targetAssignmentId = cur.assignmentId;
+      const resolvedAttachmentKeys =
+        override && "attachmentKeys" in override
+          ? normalizeDraftAttachmentKeys(override.attachmentKeys, override.attachmentKey)
+          : override && "attachmentKey" in override
+            ? normalizeDraftAttachmentKeys(undefined, override.attachmentKey)
+            : cur.attachmentKeys;
       const payload = {
         answerText: override?.answerText ?? cur.answerText,
         quizAnswers: override?.quizAnswers ?? cur.quizAnswers,
-        attachmentKey:
-          override && "attachmentKey" in override
-            ? (override.attachmentKey ?? null)
-            : cur.attachmentKey,
+        attachmentKey: resolvedAttachmentKeys[0] ?? null,
+        attachmentKeys: resolvedAttachmentKeys,
         flaggedQuestionIds: [] as string[],
       };
       const saveVersion = draftDirtyVersionRef.current;
@@ -1029,6 +1081,7 @@ export function StudentAssignmentsView({
           answerText: payload.answerText,
           quizAnswers: payload.quizAnswers,
           attachmentKey: payload.attachmentKey,
+          attachmentKeys: payload.attachmentKeys,
         });
         if (!silent) {
           toast.error(err instanceof Error ? err.message : "草稿保存失败，已暂存到本地防丢缓存");
@@ -1219,41 +1272,176 @@ export function StudentAssignmentsView({
     [canEditAnswers, insertSnippetAtCursor, isExamLocked],
   );
 
+  const uploadFilesSequentially = useCallback(
+    async (files: File[]) => {
+      if (!activeAssignment || files.length === 0) return;
+      const existingCount = latestDraftRef.current.attachmentKeys.length;
+      const remainingSlots = Math.max(0, MAX_STUDENT_ATTACHMENTS - existingCount);
+      if (remainingSlots <= 0) {
+        toast.warning(`单次作业最多上传 ${MAX_STUDENT_ATTACHMENTS} 个附件`);
+        return;
+      }
+      const batch = files.slice(0, remainingSlots);
+      if (files.length > remainingSlots) {
+        toast.warning(
+          `单次作业最多上传 ${MAX_STUDENT_ATTACHMENTS} 个附件，已仅处理前 ${remainingSlots} 个文件`,
+        );
+      }
+
+      setUploading(true);
+      let succeededCount = 0;
+      let lastUploadedName = "";
+      let workingKeys = [...latestDraftRef.current.attachmentKeys];
+      const newFailures: Array<{ id: string; file: File; error: string }> = [];
+
+      try {
+        for (let i = 0; i < batch.length; i += 1) {
+          const file = batch[i];
+          setUploadProgress({
+            completed: i,
+            total: batch.length,
+            currentFileName: file.name,
+          });
+          try {
+            const uploaded = await uploadStorageFile({
+              file,
+              category: "homework",
+              scopeId: activeAssignment.id,
+            });
+            const uploadedKey = uploaded.object.key;
+            if (uploadedKey && !workingKeys.includes(uploadedKey)) {
+              workingKeys = [...workingKeys, uploadedKey];
+              setAttachmentKeys(workingKeys);
+              latestDraftRef.current.attachmentKeys = workingKeys;
+            }
+            succeededCount += 1;
+            lastUploadedName = file.name;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "附件上传失败";
+            newFailures.push({
+              id: `${Date.now()}-${i}-${file.name}`,
+              file,
+              error: msg,
+            });
+          }
+          setUploadProgress({
+            completed: i + 1,
+            total: batch.length,
+            currentFileName: file.name,
+          });
+        }
+
+        if (succeededCount > 0) {
+          markDraftDirty();
+          if (!isSandbox) {
+            void handleSaveDraft(true, { attachmentKeys: workingKeys });
+          }
+          if (batch.length === 1 && newFailures.length === 0) {
+            toast.success(`已上传附件：${lastUploadedName}`);
+          } else {
+            toast.success(`已成功上传 ${succeededCount} 个附件`);
+          }
+        }
+        if (newFailures.length > 0) {
+          setFailedUploads((prev) => [...prev, ...newFailures]);
+          toast.error(
+            newFailures.length === 1
+              ? `${newFailures[0].file.name} 上传失败：${newFailures[0].error}`
+              : `${newFailures.length} 个附件上传失败，已保留成功项，可单独重试`,
+          );
+        }
+      } finally {
+        setUploading(false);
+        setUploadProgress(null);
+      }
+    },
+    [MAX_STUDENT_ATTACHMENTS, activeAssignment, handleSaveDraft, isSandbox, markDraftDirty],
+  );
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !activeAssignment) return;
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0 || !activeAssignment) return;
     if (!guardWrite("上传答题拍照/附件")) return;
-    setUploading(true);
     try {
-      const uploaded = await uploadStorageFile({
-        file,
-        category: "homework",
-        scopeId: activeAssignment.id,
-      });
-      setAttachmentKey(uploaded.object.key);
-      latestDraftRef.current.attachmentKey = uploaded.object.key;
-      markDraftDirty();
-      toast.success(`已上传附件：${file.name}`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "附件上传失败");
+      await uploadFilesSequentially(files);
     } finally {
-      setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
-  const handleDeleteAttachment = useCallback(() => {
-    if (!activeAssignment || !canEditAnswers) return;
-    if (!guardWrite("删除作业附件")) return;
-    setAttachmentKey(null);
-    setPreviewAttachmentKey(null);
-    latestDraftRef.current.attachmentKey = null;
-    markDraftDirty();
-    if (!isSandbox) {
-      void handleSaveDraft(true, { attachmentKey: null });
-    }
-    toast.success("已移除当前附件，可重新拍照上传");
-  }, [activeAssignment, canEditAnswers, guardWrite, handleSaveDraft, isSandbox, markDraftDirty]);
+  const handleRetryFailedUpload = useCallback(
+    async (failedId: string) => {
+      const target = failedUploads.find((item) => item.id === failedId);
+      if (!target || !activeAssignment || uploading) return;
+      if (!guardWrite("重试上传附件")) return;
+      setFailedUploads((prev) => prev.filter((item) => item.id !== failedId));
+      await uploadFilesSequentially([target.file]);
+    },
+    [activeAssignment, failedUploads, guardWrite, uploadFilesSequentially, uploading],
+  );
+
+  const handleDismissFailedUpload = useCallback((failedId: string) => {
+    setFailedUploads((prev) => prev.filter((item) => item.id !== failedId));
+  }, []);
+
+  const handleMoveAttachment = useCallback(
+    (index: number, direction: -1 | 1) => {
+      if (!activeAssignment || !canEditAnswers) return;
+      if (!guardWrite("调整作业附件顺序")) return;
+      const targetIndex = index + direction;
+      const currentKeys = latestDraftRef.current.attachmentKeys;
+      if (
+        index < 0 ||
+        index >= currentKeys.length ||
+        targetIndex < 0 ||
+        targetIndex >= currentKeys.length
+      ) {
+        return;
+      }
+      const nextKeys = [...currentKeys];
+      const [moved] = nextKeys.splice(index, 1);
+      nextKeys.splice(targetIndex, 0, moved);
+      setAttachmentKeys(nextKeys);
+      latestDraftRef.current.attachmentKeys = nextKeys;
+      markDraftDirty();
+      if (!isSandbox) {
+        void handleSaveDraft(true, { attachmentKeys: nextKeys });
+      }
+    },
+    [activeAssignment, canEditAnswers, guardWrite, handleSaveDraft, isSandbox, markDraftDirty],
+  );
+
+  const handleDeleteAttachmentAt = useCallback(
+    (index: number) => {
+      if (!activeAssignment || !canEditAnswers) return;
+      if (!guardWrite("删除作业附件")) return;
+      const currentKeys = latestDraftRef.current.attachmentKeys;
+      if (index < 0 || index >= currentKeys.length) return;
+      const removedKey = currentKeys[index];
+      const nextKeys = currentKeys.filter((_, idx) => idx !== index);
+      setAttachmentKeys(nextKeys);
+      if (previewAttachmentKey === removedKey) {
+        setPreviewAttachmentKey(null);
+      }
+      latestDraftRef.current.attachmentKeys = nextKeys;
+      markDraftDirty();
+      if (!isSandbox) {
+        void handleSaveDraft(true, { attachmentKeys: nextKeys });
+      }
+      toast.success(
+        nextKeys.length === 0 ? "已移除当前附件，可重新拍照上传" : `已移除第 ${index + 1} 页附件`,
+      );
+    },
+    [
+      activeAssignment,
+      canEditAnswers,
+      guardWrite,
+      handleSaveDraft,
+      isSandbox,
+      markDraftDirty,
+      previewAttachmentKey,
+    ],
+  );
 
   const handleUnsubmit = useCallback(
     async (targetAssignmentId?: string) => {
@@ -1288,7 +1476,8 @@ export function StudentAssignmentsView({
       await submitStudentAssignment(submittedAssignmentId, {
         content: answerText.trim(),
         quizAnswers: formattedQuizAnswers.length > 0 ? formattedQuizAnswers : undefined,
-        attachmentKey,
+        attachmentKey: attachmentKeys[0] ?? null,
+        attachmentKeys,
       });
       clearStudentAssignmentDraft(effectiveUserId, submittedAssignmentId);
       draftDirtyVersionRef.current = 0;
@@ -1397,9 +1586,14 @@ export function StudentAssignmentsView({
   if (activeAssignment) {
     const statusStamp = getStatusStamp(activeAssignment);
     const questions = activeAssignment.questions ?? [];
+    const rubricItems = activeAssignment.rubric ?? [];
+    const rubricTotalPoints = rubricItems.reduce(
+      (sum, item) => sum + (Number.isFinite(item.maxPoints) ? item.maxPoints : 0),
+      0,
+    );
     const rubricScores = activeAssignment.rubricScores ?? [];
     const questionGrades = activeAssignment.questionGrades ?? [];
-    const hasEssayOrAttachment = answerText.trim().length > 0 || Boolean(attachmentKey);
+    const hasEssayOrAttachment = answerText.trim().length > 0 || attachmentKeys.length > 0;
     const answeredCount = questions.filter((q) => (quizAnswers[q.id] ?? "").trim().length > 0).length;
     const unansweredCount =
       questions.length > 0
@@ -1448,6 +1642,11 @@ export function StudentAssignmentsView({
         editable: boolean;
         testIdPrefix: string;
         label?: string;
+        pageIndex?: number;
+        totalPages?: number;
+        onDelete?: () => void;
+        onMoveUp?: () => void;
+        onMoveDown?: () => void;
       },
     ) => {
       const inlineUrl = safeBuildStorageUrl(key, "inline");
@@ -1455,11 +1654,22 @@ export function StudentAssignmentsView({
       const displayName = getAttachmentDisplayName(key);
       const isImage = isImageAttachmentKey(key);
       const isPdf = isPdfAttachmentKey(key);
+      const hasPageIndex = typeof options.pageIndex === "number";
+      const pageNumber = hasPageIndex ? options.pageIndex! + 1 : null;
+      const isFirstPage = hasPageIndex && options.pageIndex === 0;
+      const isLastPage =
+        hasPageIndex &&
+        typeof options.totalPages === "number" &&
+        options.pageIndex === options.totalPages - 1;
+      const showReorderControls =
+        options.editable && typeof options.totalPages === "number" && options.totalPages > 1;
 
       return (
         <div
+          key={hasPageIndex ? `${key}-${options.pageIndex}` : key}
           data-testid={`${options.testIdPrefix}-card`}
-          className="flex flex-wrap items-center gap-3 rounded-sm border border-line-soft bg-paper-shade/50 p-2.5"
+          data-attachment-page={pageNumber ?? undefined}
+          className="flex min-w-0 flex-wrap items-center gap-3 rounded-sm border border-line-soft bg-paper-shade/50 p-2.5"
         >
           {isImage ? (
             <button
@@ -1467,7 +1677,7 @@ export function StudentAssignmentsView({
               data-testid={`${options.testIdPrefix}-thumb`}
               aria-label={`放大预览图片：${displayName}`}
               onClick={() => setPreviewAttachmentKey(key)}
-              className="size-12 shrink-0 overflow-hidden rounded-sm border border-line-soft bg-paper transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
+              className="relative size-14 shrink-0 overflow-hidden rounded-sm border border-line-soft bg-paper transition-[border-color,transform] hover:border-ink-you active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
               title="点击放大预览图片"
             >
               <img
@@ -1477,15 +1687,26 @@ export function StudentAssignmentsView({
               />
             </button>
           ) : (
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-sm border border-line-soft bg-paper text-ink-you">
+            <span className="flex size-12 shrink-0 items-center justify-center rounded-sm border border-line-soft bg-paper text-ink-you">
               {isPdf ? <FileText className="size-5" /> : <Paperclip className="size-5" />}
             </span>
           )}
 
           <div className="min-w-0 flex-1 space-y-0.5">
-            {options.label ? (
-              <p className="text-xs font-bold text-ink-muted">{options.label}</p>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {pageNumber !== null ? (
+                <Badge
+                  variant="secondary"
+                  className="tabular-nums"
+                  data-testid={`student-attachment-page-badge-${options.pageIndex}`}
+                >
+                  第 {pageNumber} 页
+                </Badge>
+              ) : null}
+              {options.label ? (
+                <p className="text-xs font-bold text-ink-muted">{options.label}</p>
+              ) : null}
+            </div>
             <p className="truncate text-sm font-medium text-ink" title={displayName}>
               {displayName}
             </p>
@@ -1495,12 +1716,43 @@ export function StudentAssignmentsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {showReorderControls ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 min-w-8 gap-1 px-2 text-xs"
+                  disabled={isFirstPage}
+                  aria-label={`将第 ${pageNumber} 页上移`}
+                  data-testid={`student-attachment-move-up-${options.pageIndex}`}
+                  onClick={options.onMoveUp}
+                >
+                  <ArrowUp className="size-3.5" />
+                  <span>上移</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 min-w-8 gap-1 px-2 text-xs"
+                  disabled={isLastPage}
+                  aria-label={`将第 ${pageNumber} 页下移`}
+                  data-testid={`student-attachment-move-down-${options.pageIndex}`}
+                  onClick={options.onMoveDown}
+                >
+                  <ArrowDown className="size-3.5" />
+                  <span>下移</span>
+                </Button>
+              </>
+            ) : null}
+
             {isImage ? (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-7 gap-1 px-2 text-xs"
+                className="h-8 gap-1 px-2 text-xs"
                 data-testid={`${options.testIdPrefix}-preview-btn`}
                 onClick={() => setPreviewAttachmentKey(key)}
               >
@@ -1512,7 +1764,7 @@ export function StudentAssignmentsView({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-7 gap-1 px-2 text-xs"
+                className="h-8 gap-1 px-2 text-xs"
                 asChild
               >
                 <a
@@ -1531,7 +1783,7 @@ export function StudentAssignmentsView({
               type="button"
               size="sm"
               variant="outline"
-              className="h-7 gap-1 px-2 text-xs"
+              className="h-8 gap-1 px-2 text-xs"
               asChild
             >
               <a
@@ -1549,12 +1801,12 @@ export function StudentAssignmentsView({
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-7 gap-1 px-2 text-xs text-red"
+                className="h-8 gap-1 px-2 text-xs text-red"
                 data-testid={`${options.testIdPrefix}-delete-btn`}
-                onClick={handleDeleteAttachment}
+                onClick={options.onDelete ?? (() => handleDeleteAttachmentAt(options.pageIndex ?? 0))}
               >
                 <Trash2 className="size-3.5" />
-                <span>删除附件</span>
+                <span>删除</span>
               </Button>
             ) : null}
           </div>
@@ -1718,6 +1970,99 @@ export function StudentAssignmentsView({
               seed={`asg-status-stamp-${activeAssignment.id}`}
             />
           </div>
+
+          {/* 交卷前评分量规卡片（只读可折叠，限时测验开考门禁前可见且不触发计时） */}
+          {rubricItems.length > 0 ? (
+            <Paper
+              stock="paper"
+              seed={`student-rubric-${activeAssignment.id}`}
+              data-testid="student-rubric-preview-card"
+              className="space-y-3 border border-line-soft bg-paper-shade/30 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-hand text-base font-bold text-ink">评分量规与给分标准</h3>
+                  <Badge variant="secondary" className="tabular-nums">
+                    {rubricItems.length} 个维度
+                  </Badge>
+                  <Badge variant="outline" className="tabular-nums">
+                    共 {rubricTotalPoints} 分
+                  </Badge>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-expanded={rubricPreviewOpen}
+                  data-testid="student-rubric-toggle-btn"
+                  onClick={() => setRubricPreviewOpen((prev) => !prev)}
+                >
+                  {rubricPreviewOpen ? (
+                    <>
+                      <ChevronUp className="size-4" />
+                      <span>收起量规</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="size-4" />
+                      <span>展开量规</span>
+                    </>
+                  )}
+                </Button>
+              </div>
+
+              {rubricPreviewOpen ? (
+                <div className="space-y-2.5" data-testid="student-rubric-preview-list">
+                  {rubricItems.map((item, idx) => {
+                    const desc = item.description?.trim() ?? "";
+                    const levels = Array.isArray(item.levels) ? item.levels : [];
+                    return (
+                      <div
+                        key={`${item.criterion}-${idx}`}
+                        data-testid={`student-rubric-item-${idx}`}
+                        className="space-y-2 rounded-sm border border-line-soft bg-paper p-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-ink">{item.criterion}</span>
+                          <Badge variant="outline" className="tabular-nums">
+                            满分 {item.maxPoints} 分
+                          </Badge>
+                        </div>
+                        {desc ? (
+                          <p className="text-xs leading-relaxed text-ink-soft">{desc}</p>
+                        ) : null}
+                        {levels.length > 0 ? (
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            {levels.map((lv, lvIdx) => {
+                              const lvDesc = lv.description?.trim() ?? "";
+                              return (
+                                <div
+                                  key={`${lv.label}-${lvIdx}`}
+                                  className="space-y-1 rounded-sm border border-line-soft bg-paper-shade/40 p-2.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="font-semibold text-ink">{lv.label}</span>
+                                    <span className="tabular-nums font-medium text-ink-you">
+                                      {lv.points} 分
+                                    </span>
+                                  </div>
+                                  {lvDesc ? (
+                                    <p className="text-xs leading-relaxed text-ink-muted">
+                                      {lvDesc}
+                                    </p>
+                                  ) : null}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </Paper>
+          ) : null}
 
           {/* 作答进度与自动草稿指示 */}
           {canEditAnswers ? (
@@ -2759,7 +3104,7 @@ export function StudentAssignmentsView({
                 </div>
               )}
 
-              {/* 交互式附件卡片（缩略图/灯箱预览、下载与删除）与多页原卷浏览 */}
+              {/* 交互式多页附件队列（缩略图/灯箱预览、调序、下载与单张删除）与多页原卷浏览 */}
               {!canEditAnswers &&
               resolveSubmissionAttachmentKeys(
                 activeAssignment.submissionAttachmentKeys,
@@ -2773,6 +3118,29 @@ export function StudentAssignmentsView({
                   )}
                   gradePendingRelease={Boolean(activeAssignment.gradePendingRelease)}
                 />
+              ) : canEditAnswers && attachmentKeys.length > 0 ? (
+                <div className="space-y-2.5" data-testid="student-attachment-queue">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+                    <span>
+                      已添加 {attachmentKeys.length} 页附件（支持多选追加、上下调序，最多{" "}
+                      {MAX_STUDENT_ATTACHMENTS} 页）
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {attachmentKeys.map((key, idx) =>
+                      renderAttachmentCard(key, {
+                        editable: true,
+                        testIdPrefix:
+                          idx === 0 ? "student-attachment" : `student-attachment-${idx}`,
+                        pageIndex: idx,
+                        totalPages: attachmentKeys.length,
+                        onMoveUp: () => handleMoveAttachment(idx, -1),
+                        onMoveDown: () => handleMoveAttachment(idx, 1),
+                        onDelete: () => handleDeleteAttachmentAt(idx),
+                      }),
+                    )}
+                  </div>
+                </div>
               ) : attachmentKey ? (
                 renderAttachmentCard(attachmentKey, {
                   editable: canEditAnswers,
@@ -2780,13 +3148,87 @@ export function StudentAssignmentsView({
                 })
               ) : null}
 
+              {uploading && uploadProgress ? (
+                <div
+                  data-testid="student-attachment-upload-progress"
+                  className="space-y-1.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3 text-xs text-ink-muted"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="truncate">
+                      正在上传：{uploadProgress.currentFileName}
+                    </span>
+                    <span className="tabular-nums">
+                      {uploadProgress.completed} / {uploadProgress.total}
+                    </span>
+                  </div>
+                  <Progress
+                    value={
+                      uploadProgress.total > 0
+                        ? Math.round((uploadProgress.completed / uploadProgress.total) * 100)
+                        : 0
+                    }
+                  />
+                </div>
+              ) : null}
+
+              {canEditAnswers && failedUploads.length > 0 ? (
+                <div
+                  data-testid="student-attachment-failed-list"
+                  className="space-y-2 rounded-sm border border-red/40 bg-paper-shade/40 p-3"
+                >
+                  <p className="text-xs font-semibold text-red">
+                    以下 {failedUploads.length} 个文件上传失败（已成功的附件不受影响）：
+                  </p>
+                  <div className="space-y-1.5">
+                    {failedUploads.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-medium text-ink">{item.file.name}</p>
+                          <p className="truncate text-ink-muted">{item.error}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 px-2 text-xs"
+                            disabled={uploading}
+                            data-testid="student-attachment-retry-btn"
+                            onClick={() => void handleRetryFailedUpload(item.id)}
+                          >
+                            <RotateCcw className="size-3.5" />
+                            <span>重试</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-8 px-2 text-xs text-ink-muted"
+                            aria-label={`移除失败项：${item.file.name}`}
+                            onClick={() => handleDismissFailedUpload(item.id)}
+                          >
+                            <X className="size-3.5" />
+                            <span>移除</span>
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     ref={fileInputRef}
                     type="file"
+                    multiple
                     accept="image/*,.pdf"
                     className="hidden"
+                    data-testid="upload-attachment-input"
                     onChange={(e) => void handleFileChange(e)}
                   />
                   {canEditAnswers ? (
@@ -2794,16 +3236,18 @@ export function StudentAssignmentsView({
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={uploading}
+                      disabled={uploading || attachmentKeys.length >= MAX_STUDENT_ATTACHMENTS}
                       data-testid="upload-attachment-btn"
                       onClick={() => fileInputRef.current?.click()}
                     >
                       <FileUp className="size-4" />
                       <span>
                         {uploading
-                          ? "上传中..."
-                          : attachmentKey
-                            ? "重新上传/替换附件"
+                          ? uploadProgress
+                            ? `上传中 (${uploadProgress.completed}/${uploadProgress.total})...`
+                            : "上传中..."
+                          : attachmentKeys.length > 0
+                            ? "继续添加附件"
                             : "上传拍照/手写附件"}
                       </span>
                     </Button>

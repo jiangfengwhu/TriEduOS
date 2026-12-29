@@ -10,12 +10,37 @@ export interface StudentAssignmentDraftPayload {
   answerText: string;
   quizAnswers: Record<string, string>;
   attachmentKey: string | null;
+  attachmentKeys?: string[];
 }
 
 export interface StoredStudentAssignmentDraft {
   version: 1;
   savedAt: string;
   data: StudentAssignmentDraftPayload;
+}
+
+export function normalizeDraftAttachmentKeys(
+  attachmentKeys?: readonly string[] | null,
+  attachmentKey?: string | null,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (raw: unknown) => {
+    if (typeof raw !== "string") return;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  if (Array.isArray(attachmentKeys)) {
+    for (const key of attachmentKeys) {
+      add(key);
+    }
+  }
+  if (out.length === 0 && attachmentKey) {
+    add(attachmentKey);
+  }
+  return out;
 }
 
 function sanitizeSegment(raw: string | null | undefined, fallback: string): string {
@@ -71,14 +96,15 @@ export function readStudentAssignmentDraft(
         }
       }
     }
-    const attachmentKey =
-      typeof rawData.attachmentKey === "string" && rawData.attachmentKey.trim()
-        ? rawData.attachmentKey
-        : null;
+    const attachmentKeys = normalizeDraftAttachmentKeys(
+      Array.isArray(rawData.attachmentKeys) ? rawData.attachmentKeys : undefined,
+      typeof rawData.attachmentKey === "string" ? rawData.attachmentKey : null,
+    );
+    const attachmentKey = attachmentKeys[0] ?? null;
     return {
       version: 1,
       savedAt: parsed.savedAt,
-      data: { answerText, quizAnswers, attachmentKey },
+      data: { answerText, quizAnswers, attachmentKey, attachmentKeys },
     };
   } catch {
     return null;
@@ -93,13 +119,15 @@ export function writeStudentAssignmentDraft(
 ): StoredStudentAssignmentDraft | null {
   const store = storage === undefined ? getDefaultStorage() : storage;
   if (!store || !assignmentId.trim()) return null;
+  const normalizedKeys = normalizeDraftAttachmentKeys(data.attachmentKeys, data.attachmentKey);
   const record: StoredStudentAssignmentDraft = {
     version: 1,
     savedAt: new Date().toISOString(),
     data: {
       answerText: data.answerText,
       quizAnswers: { ...data.quizAnswers },
-      attachmentKey: data.attachmentKey,
+      attachmentKey: normalizedKeys[0] ?? null,
+      attachmentKeys: normalizedKeys,
     },
   };
   try {
@@ -126,7 +154,7 @@ export function clearStudentAssignmentDraft(
 
 export function hasNonEmptyDraftContent(data: StudentAssignmentDraftPayload): boolean {
   if (data.answerText.trim().length > 0) return true;
-  if (data.attachmentKey && data.attachmentKey.trim().length > 0) return true;
+  if (normalizeDraftAttachmentKeys(data.attachmentKeys, data.attachmentKey).length > 0) return true;
   return Object.values(data.quizAnswers).some((val) => val.trim().length > 0);
 }
 

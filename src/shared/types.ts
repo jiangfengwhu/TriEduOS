@@ -1046,6 +1046,7 @@ export interface CloudSubmissionDraft {
   answerText: string;
   quizAnswers: Record<string, string>;
   attachmentKey: string | null;
+  attachmentKeys?: string[];
   flaggedQuestionIds: string[];
   savedAt: string;
 }
@@ -2272,6 +2273,7 @@ export interface StudentSubmitAssignmentRequest {
   content?: string;
   quizAnswers?: QuizAnswerItem[];
   attachmentKey?: string | null;
+  attachmentKeys?: string[];
   flaggedQuestionIds?: string[];
 }
 
