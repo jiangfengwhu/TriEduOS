@@ -56,6 +56,7 @@ import type {
   AgentPendingActionItem,
   AgentResultCard,
   AgentResultCardAction,
+  AgentRunDetailResponse,
   AgentRunItem,
   AgentRunStepItem,
   AgentSessionItem,
@@ -480,9 +481,57 @@ export function resolveQuotaErrorGuidance(
 
 type InlineAIErrorKind = "exam-locked" | "quota-byok" | "scope-conflict" | "generic";
 
+export function isAgentSessionBusyError(err: InlineAIErrorState): boolean {
+  return (err.code ?? "").toUpperCase() === "AGENT_SESSION_BUSY";
+}
+
 export function isSessionStudentScopeConflictError(err: InlineAIErrorState): boolean {
   const code = (err.code ?? "").toUpperCase();
+  if (code === "AGENT_SESSION_BUSY") {
+    return false;
+  }
   return code === "SESSION_STUDENT_SCOPE_CONFLICT" || err.status === 409;
+}
+
+export function isAbortLikeError(err: unknown): boolean {
+  if (err instanceof Error && err.name === "AbortError") {
+    return true;
+  }
+  if (typeof err === "object" && err !== null && "name" in err) {
+    return (err as { name?: unknown }).name === "AbortError";
+  }
+  return false;
+}
+
+export function mergeResumedRunDetailIntoTurns(
+  turns: ChatTurn[],
+  detail: AgentRunDetailResponse,
+  pausedRunId: string,
+  targetAssistantId: string | null,
+): ChatTurn[] {
+  return turns.map((item) => {
+    if (item.role !== "assistant") return item;
+    if (item.id !== targetAssistantId && item.runId !== pausedRunId) return item;
+    const existingSteps = item.executionSteps ?? [];
+    const seenSteps = new Set(existingSteps.map((s) => s.id));
+    const mergedSteps =
+      detail.steps && detail.steps.length > 0
+        ? [...existingSteps, ...detail.steps.filter((s) => !seenSteps.has(s.id))]
+        : existingSteps;
+    return {
+      ...item,
+      content: detail.run.finalOutput || item.content,
+      resultCards:
+        detail.run.resultCards && detail.run.resultCards.length > 0
+          ? detail.run.resultCards
+          : item.resultCards,
+      citations:
+        detail.run.citations && detail.run.citations.length > 0
+          ? detail.run.citations
+          : item.citations,
+      executionSteps: mergedSteps,
+    };
+  });
 }
 
 export function classifyInlineAIError(err: InlineAIErrorState): InlineAIErrorKind {
@@ -508,11 +557,11 @@ export function shouldBlockPersistentAgentFallback(err: unknown, hasPartialOutpu
   if (hasPartialOutput) {
     return true;
   }
-  if (err instanceof Error && err.name === "AbortError") {
+  if (isAbortLikeError(err)) {
     return true;
   }
   const extracted = extractInlineAIErrorState(err);
-  if (extracted.status === 500) {
+  if (extracted.status === 500 || isAgentSessionBusyError(extracted)) {
     return true;
   }
   const code = (extracted.code ?? "").toUpperCase();
@@ -2291,9 +2340,28 @@ export function GlobalPersonalAssistant({
   const pausedRunIdOnCloseRef = useRef<string | null>(null);
   const activeLastSeqRef = useRef<number>(0);
   const activeAssistantIdRef = useRef<string | null>(null);
+  const activeSessionIdRef = useRef<string | undefined>(sessionId);
+  const sessionGenerationRef = useRef<number>(0);
+  const sessionLoadSeqRef = useRef<number>(0);
+  const sessionLoadAbortRef = useRef<AbortController | null>(null);
+  const drawerResumeAbortRef = useRef<AbortController | null>(null);
   const prevOpenRef = useRef<boolean>(open);
   const prevStudentIdRef = useRef<string | null>(studentId);
   const prevScopeIdentityRef = useRef<string>(`${userId ?? "anon"}::${role}`);
+
+  const updateActiveSessionId = useCallback((nextSessionId: string | undefined) => {
+    activeSessionIdRef.current = nextSessionId;
+    setSessionId(nextSessionId);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      sessionLoadAbortRef.current?.abort();
+      sessionLoadAbortRef.current = null;
+      drawerResumeAbortRef.current?.abort();
+      drawerResumeAbortRef.current = null;
+    };
+  }, []);
 
   const quickPrompts =
     customQuickPrompts && customQuickPrompts.length > 0
@@ -2320,7 +2388,8 @@ export function GlobalPersonalAssistant({
       setRetryableRunId(stoppedRunId);
       setTurns((prev) =>
         prev.map((item) =>
-          item.id === stoppedAssistantId || item.runId === stoppedRunId
+          item.role === "assistant" &&
+          (item.id === stoppedAssistantId || item.runId === stoppedRunId)
             ? { ...item, runStatus: "cancelled" }
             : item,
         ),
@@ -2330,9 +2399,16 @@ export function GlobalPersonalAssistant({
   }, [cancelActiveBackendRun]);
 
   const resetActiveSessionState = useCallback(() => {
+    sessionGenerationRef.current += 1;
+    sessionLoadSeqRef.current += 1;
+    sessionLoadAbortRef.current?.abort();
+    sessionLoadAbortRef.current = null;
+    drawerResumeAbortRef.current?.abort();
+    drawerResumeAbortRef.current = null;
     pausedRunIdOnCloseRef.current = null;
     requestStopReadAloud();
     handleStop();
+    activeSessionIdRef.current = undefined;
     setSessionId(undefined);
     setSessionTitle(null);
     activeLastSeqRef.current = 0;
@@ -2798,7 +2874,7 @@ export function GlobalPersonalAssistant({
               ...byokPayload,
               ...multimodalFields,
             });
-            setSessionId(created.session.id);
+            updateActiveSessionId(created.session.id);
             if (created.session.title) {
               setSessionTitle(created.session.title);
             }
@@ -2946,7 +3022,8 @@ export function GlobalPersonalAssistant({
             const extractedAgentErr = extractInlineAIErrorState(agentErr);
             if (isSessionStudentScopeConflictError(extractedAgentErr)) {
               // 作用域冲突（HTTP 409 / SESSION_STUDENT_SCOPE_CONFLICT）：严禁静默降级至无状态聊天
-              setSessionId(undefined);
+              sessionGenerationRef.current += 1;
+              updateActiveSessionId(undefined);
               setCardActionStates({});
               setManualEntities([]);
               composerRef.current?.resetMentionState?.();
@@ -3032,6 +3109,7 @@ export function GlobalPersonalAssistant({
       role,
       sessionId,
       studentId,
+      updateActiveSessionId,
       usePersistentAgent,
       userId,
     ],
@@ -3319,6 +3397,17 @@ export function GlobalPersonalAssistant({
       focus?: { runId?: string; actionId?: string },
     ) => {
       if (isSandbox) return;
+      const requestSeq = sessionLoadSeqRef.current + 1;
+      sessionLoadSeqRef.current = requestSeq;
+      const targetGeneration = sessionGenerationRef.current + 1;
+      sessionGenerationRef.current = targetGeneration;
+
+      sessionLoadAbortRef.current?.abort();
+      const loadController = new AbortController();
+      sessionLoadAbortRef.current = loadController;
+      drawerResumeAbortRef.current?.abort();
+      drawerResumeAbortRef.current = null;
+
       requestStopReadAloud();
       deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
@@ -3326,8 +3415,15 @@ export function GlobalPersonalAssistant({
       pausedRunIdOnCloseRef.current = null;
 
       try {
-        const detail = await fetchAgentSessionDetailApi(targetSessionId);
-        setSessionId(detail.session.id);
+        const detail = await fetchAgentSessionDetailApi(targetSessionId, loadController.signal);
+        if (
+          loadController.signal.aborted ||
+          sessionLoadSeqRef.current !== requestSeq ||
+          sessionGenerationRef.current !== targetGeneration
+        ) {
+          return;
+        }
+        updateActiveSessionId(detail.session.id);
         setSessionTitle(detail.session.title || null);
 
         const orderedRuns = [...(detail.runs ?? [])].sort((a, b) => {
@@ -3433,10 +3529,22 @@ export function GlobalPersonalAssistant({
           }, 120);
         }
       } catch (err) {
+        if (
+          isAbortLikeError(err) ||
+          loadController.signal.aborted ||
+          sessionLoadSeqRef.current !== requestSeq ||
+          sessionGenerationRef.current !== targetGeneration
+        ) {
+          return;
+        }
         toast.error(err instanceof Error ? err.message : "加载历史会话失败，请稍后重试");
+      } finally {
+        if (sessionLoadAbortRef.current === loadController) {
+          sessionLoadAbortRef.current = null;
+        }
       }
     },
-    [isSandbox, resumeRunEventStream],
+    [isSandbox, resumeRunEventStream, updateActiveSessionId],
   );
 
   // 解耦抽屉关闭后的 SSE 推送与后台状态同步：关闭时仅暂停前端 SSE 而不取消后端任务，重新打开时自动同步/续流
@@ -3445,6 +3553,8 @@ export function GlobalPersonalAssistant({
     prevOpenRef.current = open;
 
     if (wasOpen && !open) {
+      drawerResumeAbortRef.current?.abort();
+      drawerResumeAbortRef.current = null;
       requestStopReadAloud();
       const runningId = activeRunIdRef.current;
       if (runningId && abortRef.current) {
@@ -3466,8 +3576,24 @@ export function GlobalPersonalAssistant({
       const pausedRunId = pausedRunIdOnCloseRef.current;
       if (pausedRunId && !pendingFocusTarget && !isSandbox) {
         pausedRunIdOnCloseRef.current = null;
-        void fetchAgentRunDetailApi(pausedRunId, activeLastSeqRef.current)
+        drawerResumeAbortRef.current?.abort();
+        const resumeController = new AbortController();
+        drawerResumeAbortRef.current = resumeController;
+        const expectedGeneration = sessionGenerationRef.current;
+        const expectedSessionId = activeSessionIdRef.current ?? sessionId;
+
+        void fetchAgentRunDetailApi(pausedRunId, activeLastSeqRef.current, resumeController.signal)
           .then((detail) => {
+            if (
+              resumeController.signal.aborted ||
+              sessionGenerationRef.current !== expectedGeneration ||
+              (expectedSessionId && activeSessionIdRef.current !== expectedSessionId) ||
+              (detail.run.sessionId &&
+                activeSessionIdRef.current &&
+                detail.run.sessionId !== activeSessionIdRef.current)
+            ) {
+              return;
+            }
             if (detail.steps && detail.steps.length > 0) {
               setTraceSteps((prev) => {
                 const seen = new Set(prev.map((s) => s.id));
@@ -3486,28 +3612,7 @@ export function GlobalPersonalAssistant({
             }
             const targetAssistantId = activeAssistantIdRef.current;
             setTurns((prev) =>
-              prev.map((item) => {
-                if (item.id !== targetAssistantId && item.runId !== pausedRunId) return item;
-                const existingSteps = item.executionSteps ?? [];
-                const seenSteps = new Set(existingSteps.map((s) => s.id));
-                const mergedSteps =
-                  detail.steps && detail.steps.length > 0
-                    ? [...existingSteps, ...detail.steps.filter((s) => !seenSteps.has(s.id))]
-                    : existingSteps;
-                return {
-                  ...item,
-                  content: detail.run.finalOutput || item.content,
-                  resultCards:
-                    detail.run.resultCards && detail.run.resultCards.length > 0
-                      ? detail.run.resultCards
-                      : item.resultCards,
-                  citations:
-                    detail.run.citations && detail.run.citations.length > 0
-                      ? detail.run.citations
-                      : item.citations,
-                  executionSteps: mergedSteps,
-                };
-              }),
+              mergeResumedRunDetailIntoTurns(prev, detail, pausedRunId, targetAssistantId),
             );
             activeLastSeqRef.current = Math.max(
               activeLastSeqRef.current,
@@ -3528,7 +3633,12 @@ export function GlobalPersonalAssistant({
             }
           })
           .catch(() => {
-            // 容忍重连瞬断
+            // 容忍重连瞬断或会话切换中止
+          })
+          .finally(() => {
+            if (drawerResumeAbortRef.current === resumeController) {
+              drawerResumeAbortRef.current = null;
+            }
           });
       }
     }
@@ -4064,7 +4174,7 @@ export function GlobalPersonalAssistant({
           agentContext,
           ...byokPayload,
         });
-        setSessionId(retried.session.id);
+        updateActiveSessionId(retried.session.id);
         if (retried.session.title) {
           setSessionTitle(retried.session.title);
         }
@@ -4109,6 +4219,7 @@ export function GlobalPersonalAssistant({
       lastPrompt,
       reportLocalRunState,
       resumeRunEventStream,
+      updateActiveSessionId,
       userId,
     ],
   );
@@ -4266,6 +4377,12 @@ export function GlobalPersonalAssistant({
             : {};
 
         const shouldLock = shouldPersistCardActionLock(action);
+        const dispatchGeneration = sessionGenerationRef.current;
+        let activeSessionId = activeSessionIdRef.current ?? sessionId;
+        const isDispatchStillCurrent = (expectedSessionId?: string) =>
+          sessionGenerationRef.current === dispatchGeneration &&
+          (expectedSessionId === undefined || activeSessionIdRef.current === expectedSessionId);
+
         setInvokingActionId(cardKey);
         setCardActionStates((prev) => ({
           ...prev,
@@ -4274,14 +4391,16 @@ export function GlobalPersonalAssistant({
         setErrorState(null);
 
         try {
-          let activeSessionId = sessionId;
           if (!activeSessionId) {
             const created = await createAgentSessionApi({
               title: action.label || card.title || toolName,
               studentId: studentId ?? undefined,
             });
+            if (!isDispatchStillCurrent()) {
+              return;
+            }
             activeSessionId = created.session.id;
-            setSessionId(activeSessionId);
+            updateActiveSessionId(activeSessionId);
           }
 
           const res = await invokeAgentCardToolApi(activeSessionId, {
@@ -4294,8 +4413,12 @@ export function GlobalPersonalAssistant({
             agentContext: buildAgentContextPayload(),
           });
 
+          if (!isDispatchStillCurrent(activeSessionId)) {
+            return;
+          }
+
           if (res.session?.id) {
-            setSessionId(res.session.id);
+            updateActiveSessionId(res.session.id);
           }
           if (Array.isArray(res.steps) && res.steps.length > 0) {
             setTraceSteps((prev) => {
@@ -4376,14 +4499,27 @@ export function GlobalPersonalAssistant({
             setStatus("error");
           }
         } catch (err) {
+          if (!isDispatchStillCurrent(activeSessionId)) {
+            return;
+          }
           setCardActionStates((prev) => {
             const next = { ...prev };
             delete next[cardKey];
             return next;
           });
           const extracted = extractInlineAIErrorState(err);
-          if (isSessionStudentScopeConflictError(extracted)) {
-            setSessionId(undefined);
+          if (isAgentSessionBusyError(extracted)) {
+            setErrorState({
+              code: "AGENT_SESSION_BUSY",
+              status: extracted.status ?? 409,
+              requestId: extracted.requestId,
+              message:
+                extracted.message ||
+                "当前会话已有正在执行或待确认的任务，请等待完成后再操作。",
+            });
+          } else if (isSessionStudentScopeConflictError(extracted)) {
+            sessionGenerationRef.current += 1;
+            updateActiveSessionId(undefined);
             setCardActionStates({});
             setManualEntities([]);
             composerRef.current?.resetMentionState?.();
@@ -4400,7 +4536,9 @@ export function GlobalPersonalAssistant({
           }
           setStatus("error");
         } finally {
-          setInvokingActionId(null);
+          if (sessionGenerationRef.current === dispatchGeneration) {
+            setInvokingActionId((prev) => (prev === cardKey ? null : prev));
+          }
         }
       }
     },
@@ -4415,6 +4553,7 @@ export function GlobalPersonalAssistant({
       role,
       sessionId,
       studentId,
+      updateActiveSessionId,
     ],
   );
 

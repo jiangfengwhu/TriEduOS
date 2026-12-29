@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -248,6 +249,33 @@ func TestRuntimePG_SecurityHardening_CardPathAContextSanitizePathBFailAndExamLoc
 	}
 	if invRes.PendingAction == nil {
 		t.Fatalf("expected pending action for Path A, got %+v", invRes)
+	}
+	// 1.1 重复触发同一写卡片动作应幂等复用现有未过期待确认单，且不新增记录。
+	invResDup, err := rt.InvokeCardTool(ctx, &teacher, teacherSess.ID, InvokeCardToolRequest{
+		ToolName: "test_card_write_tool",
+		Label:    "执行卡片写操作",
+	}, "req_card_a_dup")
+	if err != nil {
+		t.Fatalf("InvokeCardTool Path A duplicate failed: %v", err)
+	}
+	if invResDup.PendingAction == nil || invResDup.PendingAction.ID != invRes.PendingAction.ID || invResDup.Run.ID != invRes.Run.ID {
+		t.Fatalf("expected idempotent reuse of pending action %s / run %s, got %+v", invRes.PendingAction.ID, invRes.Run.ID, invResDup)
+	}
+	var pendingCnt int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM agent_pending_actions WHERE session_id = $1`, teacherSess.ID).Scan(&pendingCnt); err != nil || pendingCnt != 1 {
+		t.Fatalf("expected 1 pending action row in PG, got count=%d err=%v", pendingCnt, err)
+	}
+	// 1.2 存在 awaiting_confirmation 活跃任务时，调用只读卡片动作返回 409 AGENT_SESSION_BUSY 且不篡改 last_run_id。
+	if _, busyErr := rt.InvokeCardTool(ctx, &teacher, teacherSess.ID, InvokeCardToolRequest{
+		ToolName: "test_card_read_fail_tool",
+	}, "req_card_busy"); busyErr == nil {
+		t.Fatalf("expected 409 AGENT_SESSION_BUSY while session has awaiting_confirmation run")
+	} else if appErr, ok := errors.AsType[*apierror.AppError](busyErr); !ok || appErr.Status != http.StatusConflict || appErr.Code != "AGENT_SESSION_BUSY" {
+		t.Fatalf("expected 409 AGENT_SESSION_BUSY, got %v", busyErr)
+	}
+	var dbLastRunID string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(last_run_id, '') FROM agent_sessions WHERE id = $1`, teacherSess.ID).Scan(&dbLastRunID); err != nil || dbLastRunID != invRes.Run.ID {
+		t.Fatalf("expected last_run_id preserved as %q, got %q (err=%v)", invRes.Run.ID, dbLastRunID, err)
 	}
 	outcome, err := rt.ConfirmAction(ctx, &teacher, invRes.PendingAction.ID, ConfirmActionRequest{
 		IdempotencyKey: invRes.PendingAction.IdempotencyKey,

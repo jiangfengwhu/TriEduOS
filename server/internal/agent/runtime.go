@@ -4629,6 +4629,108 @@ func ensureParentToolStudentScopeWith(
 	return cloned, nil
 }
 
+func lockSessionAndCheckActiveRunTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	sessionID, userID, schoolID string,
+) (*string, string, string, error) {
+	var dbLastRunID *string
+	if err := tx.QueryRow(ctx, `
+		SELECT last_run_id FROM agent_sessions
+		WHERE id = $1 AND user_id = $2 AND school_id = $3
+		FOR UPDATE`,
+		sessionID, userID, schoolID,
+	).Scan(&dbLastRunID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, "", "", apierror.NotFound("SESSION_NOT_FOUND", "未找到该 Agent 会话。")
+		}
+		return nil, "", "", err
+	}
+
+	var activeRunID, activeStatus string
+	activeErr := tx.QueryRow(ctx, `
+		SELECT id, status FROM agent_runs
+		WHERE session_id = $1 AND user_id = $2 AND school_id = $3
+		  AND status IN ('queued', 'running', 'awaiting_confirmation')
+		ORDER BY created_at DESC
+		LIMIT 1
+		FOR UPDATE`,
+		sessionID, userID, schoolID,
+	).Scan(&activeRunID, &activeStatus)
+	if activeErr != nil && !errors.Is(activeErr, pgx.ErrNoRows) {
+		return nil, "", "", activeErr
+	}
+	if errors.Is(activeErr, pgx.ErrNoRows) {
+		return dbLastRunID, "", "", nil
+	}
+	return dbLastRunID, activeRunID, activeStatus, nil
+}
+
+func canonicalizeJSONValue(raw string) (string, bool) {
+	var parsed any
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return "", false
+	}
+	canonical, err := json.Marshal(parsed)
+	if err != nil {
+		return "", false
+	}
+	return string(canonical), true
+}
+
+func paramsSnapshotMatches(existingJSON string, expected map[string]any) bool {
+	if expected == nil {
+		expected = map[string]any{}
+	}
+	expectedBytes, err := json.Marshal(expected)
+	if err != nil {
+		return false
+	}
+	existingCanonical, ok1 := canonicalizeJSONValue(existingJSON)
+	expectedCanonical, ok2 := canonicalizeJSONValue(string(expectedBytes))
+	return ok1 && ok2 && existingCanonical == expectedCanonical
+}
+
+func findMatchingPendingActionTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	sessionID, userID, schoolID, runID, toolName string,
+	params map[string]any,
+	now time.Time,
+) (*pendingActionRow, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT `+actionSelectCols+`
+		FROM agent_pending_actions
+		WHERE session_id = $1 AND actor_user_id = $2 AND school_id = $3
+		  AND run_id = $4
+		  AND tool_name = $5
+		  AND status = 'pending'
+		  AND expires_at > $6
+		ORDER BY created_at DESC
+		FOR UPDATE`,
+		sessionID, userID, schoolID, runID, toolName, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		row, sErr := scanPendingAction(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if paramsSnapshotMatches(row.ParamsSnapshotJSON, params) {
+			matched := row
+			return &matched, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
 func (s *RuntimeService) InvokeCardTool(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -4639,11 +4741,32 @@ func (s *RuntimeService) InvokeCardTool(
 	if err := s.CheckExamAILock(ctx, user); err != nil {
 		return InvokeCardToolResponse{}, err
 	}
-	repo, err := s.requireRepo()
-	if err != nil {
-		return InvokeCardToolResponse{}, err
+
+	var repo *runtimeRepo
+	var txBeginner agentTxBeginner
+	if s.createRunTxBeginner != nil {
+		txBeginner = s.createRunTxBeginner
+		repo = s.repo
+		if repo == nil {
+			repo = newRuntimeRepo(nil)
+		}
+	} else {
+		var rErr error
+		repo, rErr = s.requireRepo()
+		if rErr != nil {
+			return InvokeCardToolResponse{}, rErr
+		}
+		txBeginner = repo.pool
 	}
-	sessRow, err := s.assertSessionOwnership(ctx, user, strings.TrimSpace(sessionID))
+
+	trimmedSID := strings.TrimSpace(sessionID)
+	var sessRow *sessionRow
+	var err error
+	if s.sessionOwnershipLoader != nil {
+		sessRow, err = s.sessionOwnershipLoader(ctx, user, trimmedSID)
+	} else {
+		sessRow, err = s.assertSessionOwnership(ctx, user, trimmedSID)
+	}
 	if err != nil {
 		return InvokeCardToolResponse{}, err
 	}
@@ -4722,6 +4845,10 @@ func (s *RuntimeService) InvokeCardTool(
 		}
 	}
 
+	// 会话级内存互斥锁：与 CreateRun 共享同一并发协议，串行化同会话卡片动作与对话任务。
+	unlockSession := s.lockSessionCreate(sessRow.ID)
+	defer unlockSession()
+
 	now := time.Now().UTC()
 	runID := "agrun_" + ai.RandomHex(6)
 	toolCallID := "cardcall_" + ai.RandomHex(6)
@@ -4775,7 +4902,34 @@ func (s *RuntimeService) InvokeCardTool(
 		}
 
 		steps := make([]RunStepItem, 0, 3)
-		if _, err := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+		var reusedAction *pendingActionRow
+		var reusedRunID string
+		var lockedLastRunID *string
+		if _, err := runTxWith(ctx, txBeginner, func(tx pgx.Tx) error {
+			var activeRunID, activeStatus string
+			lockedLastRunID, activeRunID, activeStatus, err = lockSessionAndCheckActiveRunTx(
+				ctx, tx, sessRow.ID, user.ID, user.SchoolID,
+			)
+			if err != nil {
+				return err
+			}
+			if activeRunID != "" {
+				if activeStatus == "awaiting_confirmation" {
+					matched, matchErr := findMatchingPendingActionTx(
+						ctx, tx, sessRow.ID, user.ID, user.SchoolID, activeRunID, toolDef.Name, validation.Value, now,
+					)
+					if matchErr != nil {
+						return matchErr
+					}
+					if matched != nil {
+						reusedAction = matched
+						reusedRunID = activeRunID
+						return nil
+					}
+				}
+				return newSessionBusyError(sessRow.ID, activeRunID, activeStatus)
+			}
+
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO agent_runs (
 					id, session_id, school_id, user_id, role, student_id, status,
@@ -4791,12 +4945,19 @@ func (s *RuntimeService) InvokeCardTool(
 			}
 
 			curSeq := 0
-			callStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_call", "卡片调用工具："+toolDef.Name, map[string]any{
+			callPayload := map[string]any{
 				"source":     "card_action",
 				"toolCallId": toolCallID,
 				"toolName":   toolDef.Name,
 				"arguments":  validation.Value,
-			}, now)
+			}
+			if cardID := strings.TrimSpace(in.CardID); cardID != "" {
+				callPayload["cardId"] = cardID
+			}
+			if cardActionID := strings.TrimSpace(in.ActionID); cardActionID != "" {
+				callPayload["cardActionId"] = cardActionID
+			}
+			callStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_call", "卡片调用工具："+toolDef.Name, callPayload, now)
 			if err != nil {
 				return err
 			}
@@ -4814,6 +4975,12 @@ func (s *RuntimeService) InvokeCardTool(
 				"editableFields": policy.EditableFields,
 				"idempotencyKey": idemKey,
 				"expiresAt":      formatTime(expiresAt),
+			}
+			if cardID := strings.TrimSpace(in.CardID); cardID != "" {
+				confirmPayload["cardId"] = cardID
+			}
+			if cardActionID := strings.TrimSpace(in.ActionID); cardActionID != "" {
+				confirmPayload["cardActionId"] = cardActionID
 			}
 			if policy.WorkspaceTarget != nil {
 				confirmPayload["workspaceTarget"] = policy.WorkspaceTarget
@@ -4872,22 +5039,107 @@ func (s *RuntimeService) InvokeCardTool(
 		}); err != nil {
 			return InvokeCardToolResponse{}, err
 		}
+
+		if reusedAction != nil {
+			mappedAction := mapPendingActionRow(*reusedAction)
+			reusedRun := RunItem{
+				ID:           reusedRunID,
+				SessionID:    sessRow.ID,
+				SchoolID:     user.SchoolID,
+				UserID:       user.ID,
+				Role:         user.Role,
+				StudentID:    sessRow.StudentID,
+				Status:       "awaiting_confirmation",
+				Locale:       locale,
+				InputMessage: userInput,
+				ResultCards:  []map[string]any{},
+				Citations:    []CitationItem{},
+			}
+			reusedSteps := make([]RunStepItem, 0)
+			if s.createRunTxBeginner == nil && repo != nil && repo.pool != nil {
+				if rRow, _ := repo.getRunByID(ctx, reusedRunID); rRow != nil {
+					reusedRun = mapRunRow(*rRow)
+				}
+				if stepRows, qErr := repo.pool.Query(ctx, `SELECT `+stepSelectCols+` FROM agent_run_steps WHERE run_id = $1 ORDER BY seq ASC`, reusedRunID); qErr == nil {
+					defer stepRows.Close()
+					for stepRows.Next() {
+						if st, sErr := scanStep(stepRows); sErr == nil {
+							reusedSteps = append(reusedSteps, mapStepRow(st))
+						}
+					}
+				}
+			}
+			sessCopy := *sessRow
+			if lockedLastRunID != nil {
+				sessCopy.LastRunID = lockedLastRunID
+			}
+			return InvokeCardToolResponse{
+				Status:        "awaiting_confirmation",
+				Session:       mapSessionRow(sessCopy),
+				Run:           reusedRun,
+				Steps:         reusedSteps,
+				PendingAction: &mappedAction,
+			}, nil
+		}
+
 		s.notifyRun(runID)
 
-		rRow, _ := repo.getRunByID(ctx, runID)
-		aRow, _ := repo.getActionByID(ctx, actionID)
 		var actionPtr *PendingActionItem
-		if aRow != nil {
-			mapped := mapPendingActionRow(*aRow)
-			actionPtr = &mapped
-		}
 		var runItem RunItem
-		if rRow != nil {
-			runItem = mapRunRow(*rRow)
+		if s.createRunTxBeginner == nil && repo != nil && repo.pool != nil {
+			rRow, _ := repo.getRunByID(ctx, runID)
+			aRow, _ := repo.getActionByID(ctx, actionID)
+			if aRow != nil {
+				mapped := mapPendingActionRow(*aRow)
+				actionPtr = &mapped
+			}
+			if rRow != nil {
+				runItem = mapRunRow(*rRow)
+			}
+		} else {
+			actionPtr = &PendingActionItem{
+				ID:             actionID,
+				RunID:          runID,
+				SessionID:      sessRow.ID,
+				SchoolID:       user.SchoolID,
+				ActorUserID:    user.ID,
+				ActorRole:      user.Role,
+				ToolName:       toolDef.Name,
+				ToolCallID:     toolCallID,
+				RiskLevel:      policy.EffectiveRiskLevel,
+				Title:          preview.Title,
+				Summary:        preview.Summary,
+				ImpactSummary:  policy.ImpactSummary,
+				ParamsSnapshot: validation.Value,
+				EditableFields: policy.EditableFields,
+				IdempotencyKey: idemKey,
+				Status:         "pending",
+				ExpiresAt:      formatTime(expiresAt),
+				CreatedAt:      formatTime(now),
+				UpdatedAt:      formatTime(now),
+			}
+			runItem = RunItem{
+				ID:           runID,
+				SessionID:    sessRow.ID,
+				SchoolID:     user.SchoolID,
+				UserID:       user.ID,
+				Role:         user.Role,
+				StudentID:    sessRow.StudentID,
+				Status:       "awaiting_confirmation",
+				Locale:       locale,
+				InputMessage: userInput,
+				ResultCards:  []map[string]any{},
+				Citations:    []CitationItem{},
+				CreatedAt:    formatTime(now),
+				UpdatedAt:    formatTime(now),
+			}
 		}
+		sessCopy := *sessRow
+		lastRunCopy := runID
+		sessCopy.LastRunID = &lastRunCopy
 		return InvokeCardToolResponse{
 			Status:        "awaiting_confirmation",
-			Session:       mapSessionRow(*sessRow),
+			Session:       mapSessionRow(sessCopy),
 			Run:           runItem,
 			Steps:         steps,
 			PendingAction: actionPtr,
@@ -4937,7 +5189,17 @@ func (s *RuntimeService) InvokeCardTool(
 	wmBytes, _ := json.Marshal(syntheticMessages)
 
 	steps := make([]RunStepItem, 0, 3)
-	if _, err := runTx(ctx, repo.pool, func(tx pgx.Tx) error {
+	if _, err := runTxWith(ctx, txBeginner, func(tx pgx.Tx) error {
+		_, activeRunID, activeStatus, lockErr := lockSessionAndCheckActiveRunTx(
+			ctx, tx, sessRow.ID, user.ID, user.SchoolID,
+		)
+		if lockErr != nil {
+			return lockErr
+		}
+		if activeRunID != "" {
+			return newSessionBusyError(sessRow.ID, activeRunID, activeStatus)
+		}
+
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO agent_runs (
 				id, session_id, school_id, user_id, role, student_id, status,
@@ -5007,16 +5269,40 @@ func (s *RuntimeService) InvokeCardTool(
 	}
 	s.notifyRun(runID)
 
-	rRow, _ := repo.getRunByID(ctx, runID)
 	var runItem RunItem
-	if rRow != nil {
-		runItem = mapRunRow(*rRow)
-		runItem.Citations = dedupeAndCapCitations(DefaultMaxRunCitations, toolRes.Citations)
+	if s.createRunTxBeginner == nil && repo != nil && repo.pool != nil {
+		rRow, _ := repo.getRunByID(ctx, runID)
+		if rRow != nil {
+			runItem = mapRunRow(*rRow)
+			runItem.Citations = dedupeAndCapCitations(DefaultMaxRunCitations, toolRes.Citations)
+		}
+	} else {
+		runItem = RunItem{
+			ID:           runID,
+			SessionID:    sessRow.ID,
+			SchoolID:     user.SchoolID,
+			UserID:       user.ID,
+			Role:         user.Role,
+			StudentID:    sessRow.StudentID,
+			Status:       runStatus,
+			Locale:       locale,
+			InputMessage: userInput,
+			FinalOutput:  finalOutput,
+			ResultCards:  cards,
+			Citations:    dedupeAndCapCitations(DefaultMaxRunCitations, toolRes.Citations),
+			ErrorCode:    errCodePtr,
+			ErrorMessage: errMsgPtr,
+			CreatedAt:    formatTime(now),
+			UpdatedAt:    formatTime(finishedNow),
+		}
 	}
 	cardCopy := toolRes.Card
+	sessCopy := *sessRow
+	lastRunCopy := runID
+	sessCopy.LastRunID = &lastRunCopy
 	return InvokeCardToolResponse{
 		Status:       runStatus,
-		Session:      mapSessionRow(*sessRow),
+		Session:      mapSessionRow(sessCopy),
 		Run:          runItem,
 		Steps:        steps,
 		ResultCard:   &cardCopy,
