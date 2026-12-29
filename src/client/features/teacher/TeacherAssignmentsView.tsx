@@ -201,13 +201,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { Slider } from "@/components/ui/slider";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
@@ -3563,23 +3556,23 @@ export function TeacherAssignmentsView({
             }}
           />
 
-        {/* 单次作业逐题得分率分析与一键错题讲评抽屉 */}
-        <Sheet open={questionAnalyticsOpen} onOpenChange={setQuestionAnalyticsOpen}>
-          <SheetContent
-            side="right"
-            className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-xl"
+        {/* 单次作业逐题得分率分析与一键错题讲评宽工作区弹窗 */}
+        <Dialog open={questionAnalyticsOpen} onOpenChange={setQuestionAnalyticsOpen}>
+          <DialogContent
+            className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1152px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1152px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
             data-testid="assignment-question-analytics-sheet"
+            data-layout-mode="workspace"
           >
-            <SheetHeader>
-              <SheetTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
                 <BarChart3 className="size-5 text-ink-you" />
                 <span>逐题得分率与干扰项分析</span>
-              </SheetTitle>
-              <SheetDescription>
+              </DialogTitle>
+              <DialogDescription>
                 {questionAnalyticsData?.titleZh ?? gradingAssignment.titleZh} · 已统计{" "}
                 {questionAnalyticsData?.totalSubmissions ?? submissions.length} 份答卷（按得分率从低到高排序）
-              </SheetDescription>
-            </SheetHeader>
+              </DialogDescription>
+            </DialogHeader>
 
             {onStartRemediationLesson && questionAnalyticsData && questionAnalyticsData.questions.length > 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-soft/70 p-3">
@@ -3598,120 +3591,143 @@ export function TeacherAssignmentsView({
               </div>
             ) : null}
 
-            {loadingQuestionAnalytics ? (
-              <div className="flex items-center justify-center gap-2 py-12 text-sm text-ink-muted">
-                <Loader2 className="size-4 animate-spin" />
-                <span>正在汇总全班逐题得分率与选项分布...</span>
-              </div>
-            ) : !questionAnalyticsData || questionAnalyticsData.questions.length === 0 ? (
-              <Empty seed="question-analytics-empty">
-                <EmptyHeader>
-                  <EmptyMedia doodle="light-bulb" size={56} />
-                  <EmptyTitle>暂无结构化逐题分析数据</EmptyTitle>
-                  <EmptyDescription>
-                    该作业尚未包含结构化题目或暂无已批改答卷，完成逐题打分后即可查看得分率与干扰项分布。
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <div className="space-y-3 pb-6">
-                {questionAnalyticsData.questions.map((q) => (
-                  <Paper
-                    key={q.questionId}
-                    stock="paper"
-                    seed={`q-analytics-${q.questionId}`}
-                    className="space-y-2.5 p-3.5"
-                    data-testid={`question-analytics-item-${q.questionId}`}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant="outline" className="text-xs">
-                            第 {q.index} 题
-                          </Badge>
-                          <Badge
-                            variant={
-                              q.scoreRate !== null && q.scoreRate < 60
-                                ? "destructive"
-                                : "secondary"
-                            }
-                            className="tabular-nums text-xs"
-                          >
-                            得分率 {q.scoreRate !== null ? `${q.scoreRate.toFixed(1)}%` : "--"}
-                          </Badge>
-                          <span className="text-xs text-ink-muted tabular-nums">
-                            作答 {q.answeredCount}/{q.totalSubmissions} · 满分 {q.maxPoints}
-                          </span>
-                        </div>
-                        <p className="text-xs leading-relaxed text-ink">{q.prompt}</p>
-                      </div>
-                      {onStartRemediationLesson ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          data-testid={`analytics-remediate-q-${q.questionId}`}
-                          onClick={() => handleStartRemediationFromAnalytics(q)}
-                          className="h-7 shrink-0 px-2 text-xs"
+            <ScrollCueContainer
+              direction="vertical"
+              className="min-h-0 flex-1"
+              viewportClassName="h-full pr-1 pb-4"
+            >
+              {loadingQuestionAnalytics ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-sm text-ink-muted">
+                  <Loader2 className="size-4 animate-spin" />
+                  <span>正在汇总全班逐题得分率与选项分布...</span>
+                </div>
+              ) : !questionAnalyticsData || questionAnalyticsData.questions.length === 0 ? (
+                <Empty seed="question-analytics-empty">
+                  <EmptyHeader>
+                    <EmptyMedia doodle="light-bulb" size={56} />
+                    <EmptyTitle>暂无结构化逐题分析数据</EmptyTitle>
+                    <EmptyDescription>
+                      该作业尚未包含结构化题目或暂无已批改答卷，完成逐题打分后即可查看得分率与干扰项分布。
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <div className="space-y-3">
+                  {questionAnalyticsData.questions.map((q) => {
+                    const hasDetailBreakdown =
+                      (q.optionDistribution && q.optionDistribution.length > 0) ||
+                      (q.subjectiveErrorSummary && q.subjectiveErrorSummary.length > 0);
+                    return (
+                      <Paper
+                        key={q.questionId}
+                        stock="paper"
+                        seed={`q-analytics-${q.questionId}`}
+                        className="p-4"
+                        data-testid={`question-analytics-item-${q.questionId}`}
+                      >
+                        <div
+                          className={
+                            hasDetailBreakdown
+                              ? "grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start"
+                              : "space-y-2.5"
+                          }
                         >
-                          单题讲评备课
-                        </Button>
-                      ) : null}
-                    </div>
+                          <div className={hasDetailBreakdown ? "min-w-0 space-y-2 lg:col-span-7" : "min-w-0 space-y-2"}>
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant="outline" className="text-xs">
+                                  第 {q.index} 题
+                                </Badge>
+                                <Badge
+                                  variant={
+                                    q.scoreRate !== null && q.scoreRate < 60
+                                      ? "destructive"
+                                      : "secondary"
+                                  }
+                                  className="tabular-nums text-xs"
+                                >
+                                  得分率 {q.scoreRate !== null ? `${q.scoreRate.toFixed(1)}%` : "--"}
+                                </Badge>
+                                <span className="text-xs text-ink-muted tabular-nums">
+                                  作答 {q.answeredCount}/{q.totalSubmissions} · 满分 {q.maxPoints}
+                                </span>
+                              </div>
+                              {onStartRemediationLesson ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  data-testid={`analytics-remediate-q-${q.questionId}`}
+                                  onClick={() => handleStartRemediationFromAnalytics(q)}
+                                  className="h-7 shrink-0 px-2 text-xs"
+                                >
+                                  单题讲评备课
+                                </Button>
+                              ) : null}
+                            </div>
+                            <p className="text-xs leading-relaxed text-ink">{q.prompt}</p>
+                          </div>
 
-                    {q.optionDistribution && q.optionDistribution.length > 0 ? (
-                      <div className="space-y-1.5 border-t border-line-soft pt-2">
-                        <div className="flex items-center justify-between text-xs text-ink-muted">
-                          <span>选项分布</span>
-                          {q.mostConfusingDistractor ? (
-                            <Badge variant="destructive" className="text-xs">
-                              最高干扰项：{q.mostConfusingDistractor}
-                            </Badge>
+                          {hasDetailBreakdown ? (
+                            <div className="min-w-0 space-y-2.5 border-t border-line-soft pt-2.5 lg:col-span-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-4">
+                              {q.optionDistribution && q.optionDistribution.length > 0 ? (
+                                <div className="space-y-1.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-ink-muted">
+                                    <span>选项分布</span>
+                                    {q.mostConfusingDistractor ? (
+                                      <Badge variant="destructive" className="text-xs">
+                                        最高干扰项：{q.mostConfusingDistractor}
+                                      </Badge>
+                                    ) : null}
+                                  </div>
+                                  <div className="space-y-1">
+                                    {q.optionDistribution.map((opt) => (
+                                      <div
+                                        key={opt.option}
+                                        className="flex items-center gap-2 text-xs tabular-nums"
+                                      >
+                                        <span className="w-10 font-mono font-bold text-ink">
+                                          {opt.option}
+                                          {opt.isCorrect ? " ✓" : ""}
+                                        </span>
+                                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-paper-shade">
+                                          <div
+                                            className={`h-full ${
+                                              opt.isCorrect
+                                                ? "bg-green"
+                                                : opt.isDistractor
+                                                  ? "bg-red"
+                                                  : "bg-ink-you/60"
+                                            }`}
+                                            style={{ width: `${Math.max(2, Math.min(100, opt.percent))}%` }}
+                                          />
+                                        </div>
+                                        <span className="w-20 text-right text-ink-muted">
+                                          {opt.count}人 ({opt.percent.toFixed(0)}%)
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              ) : null}
+
+                              {q.subjectiveErrorSummary && q.subjectiveErrorSummary.length > 0 ? (
+                                <div className="text-xs text-ink-soft">
+                                  <span className="font-bold text-ink">常见错因：</span>
+                                  {q.subjectiveErrorSummary.join("；")}
+                                </div>
+                              ) : null}
+                            </div>
                           ) : null}
                         </div>
-                        <div className="space-y-1">
-                          {q.optionDistribution.map((opt) => (
-                            <div
-                              key={opt.option}
-                              className="flex items-center gap-2 text-xs tabular-nums"
-                            >
-                              <span className="w-10 font-mono font-bold text-ink">
-                                {opt.option}
-                                {opt.isCorrect ? " ✓" : ""}
-                              </span>
-                              <div className="h-2 flex-1 overflow-hidden rounded-full bg-paper-shade">
-                                <div
-                                  className={`h-full ${
-                                    opt.isCorrect
-                                      ? "bg-green"
-                                      : opt.isDistractor
-                                        ? "bg-red"
-                                        : "bg-ink-you/60"
-                                  }`}
-                                  style={{ width: `${Math.max(2, Math.min(100, opt.percent))}%` }}
-                                />
-                              </div>
-                              <span className="w-20 text-right text-ink-muted">
-                                {opt.count}人 ({opt.percent.toFixed(0)}%)
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {q.subjectiveErrorSummary && q.subjectiveErrorSummary.length > 0 ? (
-                      <div className="border-t border-line-soft pt-2 text-xs text-ink-soft">
-                        <span className="font-bold text-ink">常见错因：</span>
-                        {q.subjectiveErrorSummary.join("；")}
-                      </div>
-                    ) : null}
-                  </Paper>
-                ))}
-              </div>
-            )}
-          </SheetContent>
-        </Sheet>
+                      </Paper>
+                    );
+                  })}
+                </div>
+              )}
+            </ScrollCueContainer>
+          </DialogContent>
+        </Dialog>
       </div>
     );
   }

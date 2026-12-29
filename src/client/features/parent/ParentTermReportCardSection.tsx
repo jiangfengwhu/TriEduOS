@@ -14,15 +14,16 @@ import {
 } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Paper } from "@/components/ui/paper";
-import { Separator } from "@/components/ui/separator";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import {
   formatReportCardCategoryLabel,
@@ -249,96 +250,102 @@ export function ParentTermReportCardSection({
         )}
       </Paper>
 
-      {/* 家长端学期报告单详情抽屉 */}
-      <Sheet open={Boolean(activeCard)} onOpenChange={(open) => !open && setActiveCard(null)}>
-        <SheetContent
-          side="right"
-          className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-xl"
+      {/* 家长端学期报告单详情宽工作区弹窗 */}
+      <Dialog open={Boolean(activeCard)} onOpenChange={(open) => !open && setActiveCard(null)}>
+        <DialogContent
+          className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(96vw,1024px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1024px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
           data-testid="parent-term-report-card-detail-sheet"
+          data-layout-mode="workspace"
         >
           {activeCard ? (
             <>
-              <SheetHeader>
-                <SheetTitle className="font-hand text-xl font-bold text-ink">
+              <DialogHeader>
+                <DialogTitle className="font-hand text-xl font-bold text-ink">
                   {activeCard.termName}
-                </SheetTitle>
-                <SheetDescription>
+                </DialogTitle>
+                <DialogDescription>
                   {activeCard.studentName} · {activeCard.className}（
                   {formatReportCardPeriod(activeCard.periodStart, activeCard.periodEnd)}）
-                </SheetDescription>
-              </SheetHeader>
+                </DialogDescription>
+              </DialogHeader>
 
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <Paper stock="slip" seed="p-trc-m1" className="p-2.5 text-xs">
-                  <div className="text-ink-muted">综合成长评估</div>
-                  <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
-                    {activeCard.snapshot?.averagePercent != null
-                      ? `${activeCard.snapshot.averagePercent.toFixed(1)}%`
-                      : "--"}
-                  </div>
-                </Paper>
-                <Paper stock="slip" seed="p-trc-m2" className="p-2.5 text-xs">
-                  <div className="text-ink-muted">作业完成率</div>
-                  <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
-                    {Math.round(activeCard.snapshot?.completionRate ?? 0)}%
-                  </div>
-                </Paper>
-                <Paper stock="slip" seed="p-trc-m3" className="p-2.5 text-xs">
-                  <div className="text-ink-muted">阶段出勤率</div>
-                  <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
-                    {Math.round(activeCard.snapshot?.attendanceSummary?.rate ?? 100)}%
-                  </div>
-                </Paper>
-                <Paper stock="slip" seed="p-trc-m4" className="p-2.5 text-xs">
-                  <div className="text-ink-muted">课堂表扬</div>
-                  <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
-                    {activeCard.snapshot?.behaviorSummary?.positiveCount ?? 0} 次
-                  </div>
-                </Paper>
-              </div>
-
-              {Object.keys(activeCard.snapshot?.categoryAverages ?? {}).length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  {Object.entries(activeCard.snapshot.categoryAverages).map(([cat, val]) => (
-                    <Badge key={cat} variant="outline" className="tabular-nums text-xs">
-                      {formatReportCardCategoryLabel(cat)}：{val.toFixed(1)}%
-                    </Badge>
-                  ))}
+              <ScrollCueContainer
+                direction="vertical"
+                className="min-h-0 flex-1"
+                viewportClassName="h-full space-y-4 pr-1"
+              >
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <Paper stock="slip" seed="p-trc-m1" className="p-2.5 text-xs">
+                    <div className="text-ink-muted">综合成长评估</div>
+                    <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
+                      {activeCard.snapshot?.averagePercent != null
+                        ? `${activeCard.snapshot.averagePercent.toFixed(1)}%`
+                        : "--"}
+                    </div>
+                  </Paper>
+                  <Paper stock="slip" seed="p-trc-m2" className="p-2.5 text-xs">
+                    <div className="text-ink-muted">作业完成率</div>
+                    <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
+                      {Math.round(activeCard.snapshot?.completionRate ?? 0)}%
+                    </div>
+                  </Paper>
+                  <Paper stock="slip" seed="p-trc-m3" className="p-2.5 text-xs">
+                    <div className="text-ink-muted">阶段出勤率</div>
+                    <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
+                      {Math.round(activeCard.snapshot?.attendanceSummary?.rate ?? 100)}%
+                    </div>
+                  </Paper>
+                  <Paper stock="slip" seed="p-trc-m4" className="p-2.5 text-xs">
+                    <div className="text-ink-muted">课堂表扬</div>
+                    <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
+                      {activeCard.snapshot?.behaviorSummary?.positiveCount ?? 0} 次
+                    </div>
+                  </Paper>
                 </div>
-              ) : null}
 
-              <Separator />
-
-              <Paper stock="paper" seed={`p-trc-note-${activeCard.id}`} className="space-y-3 p-4">
-                <h4 className="font-hand text-base font-bold text-ink">老师的温暖寄语</h4>
-                {activeCard.strengthsZh ? (
-                  <div className="space-y-1">
-                    <p className="text-xs font-bold text-green">成长亮点</p>
-                    <p className="text-xs leading-relaxed text-ink">{activeCard.strengthsZh}</p>
+                {Object.keys(activeCard.snapshot?.categoryAverages ?? {}).length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    {Object.entries(activeCard.snapshot.categoryAverages).map(([cat, val]) => (
+                      <Badge key={cat} variant="outline" className="tabular-nums text-xs">
+                        {formatReportCardCategoryLabel(cat)}：{val.toFixed(1)}%
+                      </Badge>
+                    ))}
                   </div>
                 ) : null}
-                {activeCard.growthSuggestionsZh ? (
+
+                <Separator />
+
+                <Paper stock="paper" seed={`p-trc-note-${activeCard.id}`} className="space-y-3 p-4">
+                  <h4 className="font-hand text-base font-bold text-ink">老师的温暖寄语</h4>
+                  {activeCard.strengthsZh ? (
+                    <div className="space-y-1">
+                      <p className="text-xs font-bold text-green">成长亮点</p>
+                      <p className="text-xs leading-relaxed text-ink">{activeCard.strengthsZh}</p>
+                    </div>
+                  ) : null}
+                  {activeCard.growthSuggestionsZh ? (
+                    <div className="space-y-1">
+                      <p className="text-xs font-bold text-ink-you">下阶段陪伴建议</p>
+                      <p className="text-xs leading-relaxed text-ink">
+                        {activeCard.growthSuggestionsZh}
+                      </p>
+                    </div>
+                  ) : null}
                   <div className="space-y-1">
-                    <p className="text-xs font-bold text-ink-you">下阶段陪伴建议</p>
+                    <p className="text-xs font-bold text-ink">教师总评</p>
                     <p className="text-xs leading-relaxed text-ink">
-                      {activeCard.growthSuggestionsZh}
+                      {activeCard.teacherCommentZh || "孩子本学期稳步成长，期待继续保持好习惯！"}
                     </p>
                   </div>
-                ) : null}
-                <div className="space-y-1">
-                  <p className="text-xs font-bold text-ink">教师总评</p>
-                  <p className="text-xs leading-relaxed text-ink">
-                    {activeCard.teacherCommentZh || "孩子本学期稳步成长，期待继续保持好习惯！"}
-                  </p>
-                </div>
-                {activeCard.teacherCommentEn ? (
-                  <p className="border-t border-line-soft pt-2 text-xs leading-relaxed text-ink-muted">
-                    {activeCard.teacherCommentEn}
-                  </p>
-                ) : null}
-              </Paper>
+                  {activeCard.teacherCommentEn ? (
+                    <p className="border-t border-line-soft pt-2 text-xs leading-relaxed text-ink-muted">
+                      {activeCard.teacherCommentEn}
+                    </p>
+                  ) : null}
+                </Paper>
+              </ScrollCueContainer>
 
-              <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
                 <Button
                   type="button"
                   size="sm"
@@ -371,8 +378,8 @@ export function ParentTermReportCardSection({
               </div>
             </>
           ) : null}
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
 
       <TermReportCardPrintPortal cards={printCards} />
     </>

@@ -19,8 +19,56 @@ describe("Heavy workflows (>30s) must not be trapped in narrow sidebars", () => 
       name: "教师端 · 作业布置与编辑表单",
       file: "src/client/features/teacher/TeacherAssignmentsView.tsx",
       testId: "teacher-assignment-unified-drawer",
-      // 该文件另含轻量 30s 内「逐题得分率分析快览」Sheet，因此仅校验作业编辑容器本身
+      forbidAnySheet: true,
+    },
+    {
+      name: "教师端 · 单次作业逐题得分率与干扰项分析",
+      file: "src/client/features/teacher/TeacherAssignmentsView.tsx",
+      testId: "assignment-question-analytics-sheet",
+      forbidAnySheet: true,
+    },
+    {
+      name: "教师端 · 学生 360° 学情画像与一键干预",
+      file: "src/client/features/teacher/TeacherClassesView.tsx",
+      testId: "student-profile360-sheet",
+      // 该文件另含 30s 内「协管教师管理」轻量快览 Sheet，因此仅校验 360° 画像工作区容器本身
       forbidAnySheet: false,
+    },
+    {
+      name: "教师端 · 代课教学交接包",
+      file: "src/client/features/teacher/SubstituteHandoverPackSheet.tsx",
+      testId: "handover-pack-drawer",
+      forbidAnySheet: true,
+    },
+    {
+      name: "教师端 · 家长会三标签预约花名册管理",
+      file: "src/client/features/teacher/TeacherConferencePanel.tsx",
+      testId: "teacher-conference-detail-workspace",
+      forbidAnySheet: true,
+    },
+    {
+      name: "运维管理员 · 用户反馈工单处置工作区",
+      file: "src/client/features/ops/AdminObservabilityWorkbench.tsx",
+      testId: "obs-feedback-detail-sheet",
+      forbidAnySheet: true,
+    },
+    {
+      name: "运维管理员 · 错误分组详情与堆栈样本排查",
+      file: "src/client/features/ops/AdminObservabilityWorkbench.tsx",
+      testId: "obs-detail-sheet",
+      forbidAnySheet: true,
+    },
+    {
+      name: "家长端 · 学期成绩评语报告单详情阅读",
+      file: "src/client/features/parent/ParentTermReportCardSection.tsx",
+      testId: "parent-term-report-card-detail-sheet",
+      forbidAnySheet: true,
+    },
+    {
+      name: "共享 · 公告收集表汇总统计与催办",
+      file: "src/client/features/shared/AnnouncementFormCard.tsx",
+      testId: "announcement-form-summary-sheet",
+      forbidAnySheet: true,
     },
     {
       name: "教师端 · 学期成绩评语报告单",
