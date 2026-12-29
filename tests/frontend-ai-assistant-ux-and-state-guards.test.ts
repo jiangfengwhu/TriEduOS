@@ -268,16 +268,17 @@ describe("AI 助手体验与状态护栏回归测试", () => {
     });
   });
 
-  describe("5. 助手子视图保活与指令/模板内联二次确认护栏", () => {
-    it("GlobalPersonalAssistant 使用 CSS hidden 保活对话态，PersonalAISettingsDialog 收口至配额与直达入口", () => {
+  describe("5. 助手轻量侧栏收口与指令/模板内联二次确认护栏", () => {
+    it("GlobalPersonalAssistant 收口为轻量对话与聚合状态栏，PersonalAISettingsDialog 直达全宽 AI 自动化与指令中心", () => {
       const assistantSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
       const dialogSrc = readClient("features/shell/PersonalAISettingsDialog.tsx");
-      expect(assistantSrc).toContain('data-testid="assistant-subview-bar"');
-      expect(assistantSrc).toContain('data-testid="assistant-subview-panel-chat"');
-      expect(assistantSrc).toContain('!canUseStaffSubviews || activeSubview === "chat"');
-      expect(assistantSrc).toContain(': "hidden"');
+      expect(assistantSrc).not.toContain('data-testid="assistant-subview-bar"');
+      expect(assistantSrc).toContain('data-testid="global-assistant-status-summary"');
+      expect(assistantSrc).toContain('data-testid="global-assistant-more-menu-trigger"');
+      expect(assistantSrc).toContain('data-testid="global-assistant-open-automation-hub"');
       expect(dialogSrc).toContain("ai-dialog-go-assistant-instructions");
       expect(dialogSrc).toContain("ai-dialog-k12-friendly-status");
+      expect(dialogSrc).toContain('openAIAutomationHub({ section: "instructions" })');
     });
 
     it("AIInstructionsAndPromptsTab 具备切换班级未保存内联拦截与模板删除内联确认（零嵌套 AlertDialog）", () => {

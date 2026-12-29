@@ -1,4 +1,4 @@
-import { act, createElement, type ReactNode } from "react";
+import { act, createContext, createElement, useContext, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentFocusedEntity } from "@shared/types";
@@ -137,6 +137,7 @@ vi.mock("@/components/ui/icon", () => ({ Icon: passthrough("span") }));
 vi.mock("@/lib/ink/react", () => ({
   useInk: () => ({ hostRef: { current: null }, hostProps: {}, node: null }),
   useInkScope: () => ({}),
+  useInkSeed: () => "test-seed",
   useMergedRef:
     <T,>(...refs: Array<((el: T | null) => void) | { current: T | null } | null | undefined>) =>
     (el: T | null) => {
@@ -148,6 +149,37 @@ vi.mock("@/lib/ink/react", () => ({
     },
 }));
 vi.mock("@/lib/ink/recipes/prompt-input-ink", () => ({ promptInputBodyRecipe: {} }));
+vi.mock("@/components/ui/popover", () => {
+  const PopoverCtx = createContext<((next: boolean) => void) | undefined>(undefined);
+  return {
+    Popover: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) =>
+      createElement(
+        PopoverCtx.Provider,
+        { value: onOpenChange },
+        createElement("div", { "data-popover-open": open ? "true" : "false" }, children),
+      ),
+    PopoverTrigger: ({ children }: { children?: ReactNode }) => {
+      const onOpenChange = useContext(PopoverCtx);
+      return createElement(
+        "div",
+        {
+          "data-testid": "popover-trigger-wrapper",
+          onClick: () => onOpenChange?.(true),
+        },
+        children,
+      );
+    },
+    PopoverContent: passthrough("div"),
+  };
+});
 vi.mock("@/components/ui/scroll-cue-container", () => ({ ScrollCueContainer: passthrough("div") }));
 vi.mock("@/components/ui/sheet", () => ({
   Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
@@ -856,6 +888,11 @@ describe("Wave 70C：全局个人助手 `@` 跨页实体引用能力", () => {
         });
       });
       expect(container.findAllByTestId("assistant-manual-entity-pill")).toHaveLength(1);
+      const moreTriggerWrapper = container.findByTestId("popover-trigger-wrapper");
+      expect(moreTriggerWrapper).not.toBeNull();
+      await act(async () => {
+        getReactProps(moreTriggerWrapper).onClick?.({});
+      });
       const clearBtn = container.findByTestId("global-assistant-clear");
       expect(clearBtn).not.toBeNull();
       await act(async () => {

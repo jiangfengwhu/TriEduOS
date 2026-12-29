@@ -29,6 +29,7 @@ import {
   isRunActiveStatus,
 } from "@/lib/agent-store";
 import type { TutorLaunchContext } from "@/features/student/shared";
+import { openAIAutomationHub } from "@/features/shell/ai-automation-hub-events";
 
 export const OPEN_GLOBAL_ASSISTANT_EVENT = "trieduos:open-global-assistant";
 
@@ -490,6 +491,13 @@ export function GlobalAssistantProvider({
 
   const openWithSubview = useCallback(
     (subview: AssistantSubview, options?: { prefillTemplateContent?: string }) => {
+      if (subview === "instructions" || subview === "automation") {
+        openAIAutomationHub({
+          section: subview,
+          prefillTemplateContent: options?.prefillTemplateContent,
+        });
+        return;
+      }
       setOpen(true);
       subviewSeqRef.current += 1;
       setPendingSubviewRequest({

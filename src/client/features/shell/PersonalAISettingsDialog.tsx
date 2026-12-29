@@ -21,7 +21,7 @@ import {
   type QuotaExpansionRequestItem,
 } from "@/api";
 import { useIsSandbox } from "@/core";
-import { openGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
+import { openAIAutomationHub } from "@/features/shell/ai-automation-hub-events";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -239,7 +239,7 @@ export function PersonalAISettingsPanel({
 
   const handleOpenAssistantInstructions = () => {
     onClose?.();
-    openGlobalAssistant({ subview: "instructions" });
+    openAIAutomationHub({ section: "instructions" });
   };
 
   const usedTokens = quota?.todayPlatformTokens ?? 0;
@@ -571,12 +571,12 @@ export function PersonalAISettingsDialog({
   const isStudentOrParent = userRole === "student" || userRole === "parent";
   const canManageAssistantInstructions = userRole === "teacher" || userRole === "admin";
 
-  // 若旧入口以 initialTab="instructions" 打开且为教师/管理员，自动收编跳转至右侧全局助手「指令与模板」子视图
+  // 若旧入口以 initialTab="instructions" 打开且为教师/管理员，自动收编跳转至宽幅「AI 自动化与指令中心」
   useEffect(() => {
     if (!open) return;
     if (initialTab === "instructions" && canManageAssistantInstructions) {
       onOpenChange(false);
-      openGlobalAssistant({ subview: "instructions" });
+      openAIAutomationHub({ section: "instructions" });
     }
   }, [open, initialTab, tabRequestId, canManageAssistantInstructions, onOpenChange]);
 

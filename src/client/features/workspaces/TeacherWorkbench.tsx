@@ -31,10 +31,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
-  openGlobalAssistant,
   useRegisterAssistantContext,
   type AgentWorkspaceActionEventDetail,
 } from "@/features/agent/GlobalAssistantContext";
+import { openAIAutomationHub } from "@/features/shell/ai-automation-hub-events";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
@@ -635,12 +635,12 @@ export function TeacherWorkbench({
       {
         id: "action-agent-workflows",
         label: "定时教务自动化工作流",
-        description: "在右侧 AI 助手「自动化」子视图中启停定时汇总与审批待执行提案",
+        description: "在宽幅「AI 自动化与指令中心」中启停定时汇总与管理自动化计划",
         keywords: ["workflow", "automation", "schedule", "定时", "自动化", "工作流", "催交", "简报"],
         icon: <CalendarClock className="size-4" />,
         shortcut: "自动化",
         onSelect: () => {
-          openGlobalAssistant({ subview: "automation" });
+          openAIAutomationHub({ section: "automation" });
         },
       },
     ];

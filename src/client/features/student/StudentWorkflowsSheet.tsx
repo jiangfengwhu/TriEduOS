@@ -2,15 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   BellRing,
   CalendarClock,
-  ChevronDown,
-  ChevronUp,
+  CheckCircle2,
   Clock3,
   ExternalLink,
   History,
   Lock,
-  MessageSquarePlus,
   Play,
-  Plus,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -43,19 +40,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
-import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Paper } from "@/components/ui/paper";
-import { Reveal } from "@/components/ui/reveal";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import {
   Dialog,
   DialogContent,
@@ -63,15 +48,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
 import { openGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
 import { formatLocalDateTime } from "@/lib/datetime";
 import {
   buildWorkflowCronExpr,
-  buildWorkflowTimezoneOptions,
   canCancelWorkflowRun,
   detectBrowserTimezone,
   formatWorkflowRunStatusMeta,
@@ -100,27 +86,34 @@ export const DEFAULT_STUDENT_WORKFLOW_TEMPLATE: AgentWorkflowTemplateInfo = {
 export interface StudentSchedulePreset {
   id: string;
   label: string;
+  subtitle: string;
   cadence: string;
   time: string;
 }
 
 export const STUDENT_SCHEDULE_PRESETS: StudentSchedulePreset[] = [
-  { id: "nightly", label: "每晚 19:30", cadence: "everyday", time: "19:30" },
-  { id: "weekdays", label: "每个工作日 19:30", cadence: "weekdays", time: "19:30" },
-  { id: "sunday", label: "每周日 19:00", cadence: "0", time: "19:00" },
+  {
+    id: "nightly",
+    label: "每晚 19:30",
+    subtitle: "适合每天晚自习前快速过一遍到期错题与明日作业",
+    cadence: "everyday",
+    time: "19:30",
+  },
+  {
+    id: "weekdays",
+    label: "工作日 19:30",
+    subtitle: "周一至周五放学后提醒，周末保持轻松不打扰",
+    cadence: "weekdays",
+    time: "19:30",
+  },
+  {
+    id: "sunday",
+    label: "每周日 19:00",
+    subtitle: "每周一次全局复盘，整理本周错题与薄弱点",
+    cadence: "0",
+    time: "19:00",
+  },
 ];
-
-const STUDENT_CADENCE_OPTIONS = [
-  { value: "everyday", label: "每天" },
-  { value: "weekdays", label: "每个工作日（周一至周五）" },
-  { value: "1", label: "每周一" },
-  { value: "2", label: "每周二" },
-  { value: "3", label: "每周三" },
-  { value: "4", label: "每周四" },
-  { value: "5", label: "每周五" },
-  { value: "6", label: "每周六" },
-  { value: "0", label: "每周日" },
-] as const;
 
 interface StudentScheduleDraft {
   cadence: string;
@@ -167,6 +160,12 @@ export interface StudentWorkflowsContentProps {
   initialRunsByWorkflowId?: Record<string, AgentWorkflowRunItem[]>;
 }
 
+/**
+ * 学生端去技术化学习节奏面板：
+ * - 不暴露 cronExpr、timezone 选择器与 1000 字符提示词工程表单；
+ * - 提供「每晚 19:30 / 工作日 19:30 / 每周日 19:00」简洁学习节奏卡片与只读伴学任务开关；
+ * - 保留运行历史查看与一键跳转 AI 学习助手简报，严格遵守只读边界与考试锁门禁。
+ */
 export function StudentWorkflowsContent({
   isExamLocked = false,
   onClose,
@@ -187,35 +186,6 @@ export function StudentWorkflowsContent({
 
   const defaultLocalTimezone = useMemo(() => detectBrowserTimezone(), []);
 
-  // 预设复习提醒的调度与补充要求
-  const [presetPromptOpen, setPresetPromptOpen] = useState(false);
-  const [presetPromptText, setPresetPromptText] = useState("");
-  const [presetSchedule, setPresetSchedule] = useState<StudentScheduleDraft>(() => ({
-    cadence: "0",
-    time: "19:00",
-    timezone: defaultLocalTimezone,
-  }));
-
-  // 自定义学习提醒新建表单
-  const [createFormOpen, setCreateFormOpen] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newPrompt, setNewPrompt] = useState("");
-  const [newSchedule, setNewSchedule] = useState<StudentScheduleDraft>(() => ({
-    cadence: "everyday",
-    time: "19:30",
-    timezone: defaultLocalTimezone,
-  }));
-
-  // 自定义提醒行内编辑
-  const [editingWorkflowId, setEditingWorkflowId] = useState<string | null>(null);
-  const [editName, setEditName] = useState("");
-  const [editPrompt, setEditPrompt] = useState("");
-  const [editSchedule, setEditSchedule] = useState<StudentScheduleDraft>(() => ({
-    cadence: "everyday",
-    time: "19:30",
-    timezone: defaultLocalTimezone,
-  }));
-
   // 执行历史
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [runsByWorkflowId, setRunsByWorkflowId] = useState<Record<string, AgentWorkflowRunItem[]>>(
@@ -234,7 +204,7 @@ export function StudentWorkflowsContent({
       setTemplates(studentTpl.length > 0 ? studentTpl : [DEFAULT_STUDENT_WORKFLOW_TEMPLATE]);
     } catch (err) {
       if (!silent) {
-        toast.error(err instanceof Error ? err.message : "加载定时学习提醒失败");
+        toast.error(err instanceof Error ? err.message : "加载学习节奏提醒失败");
       }
     } finally {
       if (!silent) setLoading(false);
@@ -263,22 +233,88 @@ export function StudentWorkflowsContent({
     [workflows],
   );
 
-  const activeCount = useMemo(
-    () => workflows.filter((w) => w.enabled).length,
-    [workflows],
-  );
+  const activeCount = useMemo(() => workflows.filter((w) => w.enabled).length, [workflows]);
 
-  useEffect(() => {
-    if (presetWorkflow) {
-      setPresetPromptText(presetWorkflow.customPrompt ?? "");
-      setPresetSchedule(parseStudentWorkflowSchedule(presetWorkflow.cronExpr, presetWorkflow.timezone));
-    } else {
-      setPresetPromptText("");
-      setPresetSchedule(
-        parseStudentWorkflowSchedule(presetTemplate.defaultCronExpr, presetTemplate.defaultTimezone),
-      );
+  const activeRhythmId = useMemo(() => {
+    if (!presetWorkflow) return "sunday";
+    const parsed = parseStudentWorkflowSchedule(presetWorkflow.cronExpr, presetWorkflow.timezone);
+    const matched = STUDENT_SCHEDULE_PRESETS.find(
+      (preset) => preset.cadence === parsed.cadence && preset.time === parsed.time,
+    );
+    return matched?.id ?? "sunday";
+  }, [presetWorkflow]);
+
+  const handleSelectRhythmPreset = async (preset: StudentSchedulePreset) => {
+    if (isExamLocked) {
+      toast.error("限时测验进行中，暂不支持调整学习节奏");
+      return;
     }
-  }, [presetTemplate.defaultCronExpr, presetTemplate.defaultTimezone, presetWorkflow]);
+    setSavingKey(`rhythm:${preset.id}`);
+    try {
+      const cronExpr = buildStudentWorkflowCronExpr(preset.cadence, preset.time);
+      if (presetWorkflow) {
+        await updateAgentWorkflowApi(presetWorkflow.id, {
+          cronExpr,
+          timezone: defaultLocalTimezone,
+          enabled: true,
+        });
+      } else {
+        await createAgentWorkflowApi({
+          templateType: "student_weekly_review_brief",
+          name: presetTemplate.titleZh,
+          cronExpr,
+          timezone: defaultLocalTimezone,
+          enabled: true,
+        });
+      }
+      toast.success(`已切换学习节奏为「${preset.label}」`);
+      await loadWorkflows(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "切换学习节奏失败");
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const handleTogglePreset = async (nextEnabled: boolean) => {
+    setSavingKey("preset-toggle");
+    try {
+      const activePreset =
+        STUDENT_SCHEDULE_PRESETS.find((p) => p.id === activeRhythmId) ??
+        STUDENT_SCHEDULE_PRESETS[2];
+      const cronExpr = buildStudentWorkflowCronExpr(activePreset.cadence, activePreset.time);
+      if (presetWorkflow) {
+        await updateAgentWorkflowApi(presetWorkflow.id, { enabled: nextEnabled });
+      } else {
+        await createAgentWorkflowApi({
+          templateType: "student_weekly_review_brief",
+          name: presetTemplate.titleZh,
+          cronExpr,
+          timezone: defaultLocalTimezone,
+          enabled: nextEnabled,
+        });
+      }
+      toast.success(nextEnabled ? "已开启自动复习提醒" : "已暂停自动复习提醒");
+      await loadWorkflows(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "更新提醒状态失败");
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const handleToggleCustom = async (wf: AgentWorkflowItem, nextEnabled: boolean) => {
+    setSavingKey(`toggle:${wf.id}`);
+    try {
+      await updateAgentWorkflowApi(wf.id, { enabled: nextEnabled });
+      toast.success(nextEnabled ? `已启用「${wf.name}」` : `已暂停「${wf.name}」`);
+      await loadWorkflows(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "切换提醒状态失败");
+    } finally {
+      setSavingKey(null);
+    }
+  };
 
   const handleToggleHistory = async (workflowId: string) => {
     if (expandedHistoryId === workflowId) {
@@ -300,140 +336,6 @@ export function StudentWorkflowsContent({
     }
   };
 
-  const handleTogglePreset = async (nextEnabled: boolean) => {
-    setSavingKey("preset-toggle");
-    try {
-      const cronExpr = buildStudentWorkflowCronExpr(presetSchedule.cadence, presetSchedule.time);
-      if (presetWorkflow) {
-        await updateAgentWorkflowApi(presetWorkflow.id, { enabled: nextEnabled });
-      } else {
-        await createAgentWorkflowApi({
-          templateType: "student_weekly_review_brief",
-          name: presetTemplate.titleZh,
-          cronExpr,
-          timezone: presetSchedule.timezone,
-          customPrompt: presetPromptText.trim(),
-          enabled: nextEnabled,
-        });
-      }
-      toast.success(nextEnabled ? "已开启每周个人复盘提醒" : "已暂停每周个人复盘提醒");
-      await loadWorkflows(true);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "更新提醒状态失败");
-    } finally {
-      setSavingKey(null);
-    }
-  };
-
-  const handleSavePresetSettings = async () => {
-    setSavingKey("preset-save");
-    try {
-      const cronExpr = buildStudentWorkflowCronExpr(presetSchedule.cadence, presetSchedule.time);
-      if (presetWorkflow) {
-        await updateAgentWorkflowApi(presetWorkflow.id, {
-          cronExpr,
-          timezone: presetSchedule.timezone,
-          customPrompt: presetPromptText.trim(),
-        });
-      } else {
-        await createAgentWorkflowApi({
-          templateType: "student_weekly_review_brief",
-          name: presetTemplate.titleZh,
-          cronExpr,
-          timezone: presetSchedule.timezone,
-          customPrompt: presetPromptText.trim(),
-          enabled: true,
-        });
-      }
-      toast.success("已保存每周复盘提醒设置");
-      await loadWorkflows(true);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "保存提醒设置失败");
-    } finally {
-      setSavingKey(null);
-    }
-  };
-
-  const handleCreateCustomWorkflow = async () => {
-    const trimmedName = newName.trim();
-    const trimmedPrompt = newPrompt.trim();
-    if (!trimmedName) {
-      toast.error("请先填写学习提醒名称");
-      return;
-    }
-    if (!trimmedPrompt) {
-      toast.error("请填写希望 AI 定时帮你梳理的复习要求");
-      return;
-    }
-    setSavingKey("create-custom");
-    try {
-      const cronExpr = buildStudentWorkflowCronExpr(newSchedule.cadence, newSchedule.time);
-      await createAgentWorkflowApi({
-        templateType: "custom_prompt",
-        name: trimmedName,
-        customPrompt: trimmedPrompt,
-        cronExpr,
-        timezone: newSchedule.timezone,
-        enabled: true,
-      });
-      toast.success(`已创建定时学习提醒「${trimmedName}」`);
-      setNewName("");
-      setNewPrompt("");
-      setCreateFormOpen(false);
-      await loadWorkflows(true);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "创建学习提醒失败");
-    } finally {
-      setSavingKey(null);
-    }
-  };
-
-  const handleStartEditCustom = (wf: AgentWorkflowItem) => {
-    setEditingWorkflowId(wf.id);
-    setEditName(wf.name);
-    setEditPrompt(wf.customPrompt ?? "");
-    setEditSchedule(parseStudentWorkflowSchedule(wf.cronExpr, wf.timezone));
-  };
-
-  const handleSaveEditCustom = async (wf: AgentWorkflowItem) => {
-    const trimmedName = editName.trim();
-    const trimmedPrompt = editPrompt.trim();
-    if (!trimmedName || !trimmedPrompt) {
-      toast.error("名称与复习要求均不能为空");
-      return;
-    }
-    setSavingKey(`edit:${wf.id}`);
-    try {
-      const cronExpr = buildStudentWorkflowCronExpr(editSchedule.cadence, editSchedule.time);
-      await updateAgentWorkflowApi(wf.id, {
-        name: trimmedName,
-        customPrompt: trimmedPrompt,
-        cronExpr,
-        timezone: editSchedule.timezone,
-      });
-      toast.success(`已更新「${trimmedName}」`);
-      setEditingWorkflowId(null);
-      await loadWorkflows(true);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "更新学习提醒失败");
-    } finally {
-      setSavingKey(null);
-    }
-  };
-
-  const handleToggleCustom = async (wf: AgentWorkflowItem, nextEnabled: boolean) => {
-    setSavingKey(`toggle:${wf.id}`);
-    try {
-      await updateAgentWorkflowApi(wf.id, { enabled: nextEnabled });
-      toast.success(nextEnabled ? `已启用「${wf.name}」` : `已暂停「${wf.name}」`);
-      await loadWorkflows(true);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "切换提醒状态失败");
-    } finally {
-      setSavingKey(null);
-    }
-  };
-
   const handleTriggerNow = async (wf: AgentWorkflowItem | null) => {
     if (isExamLocked) {
       toast.error("限时测验进行中，暂不支持试跑 AI 学习提醒");
@@ -444,26 +346,28 @@ export function StudentWorkflowsContent({
     try {
       let targetWorkflowId = wf?.id ?? null;
       if (!targetWorkflowId) {
-        const cronExpr = buildStudentWorkflowCronExpr(presetSchedule.cadence, presetSchedule.time);
+        const activePreset =
+          STUDENT_SCHEDULE_PRESETS.find((p) => p.id === activeRhythmId) ??
+          STUDENT_SCHEDULE_PRESETS[2];
+        const cronExpr = buildStudentWorkflowCronExpr(activePreset.cadence, activePreset.time);
         const created = await createAgentWorkflowApi({
           templateType: "student_weekly_review_brief",
           name: presetTemplate.titleZh,
           cronExpr,
-          timezone: presetSchedule.timezone,
-          customPrompt: presetPromptText.trim(),
+          timezone: defaultLocalTimezone,
           enabled: true,
         });
         targetWorkflowId = created.workflow.id;
       }
       await triggerAgentWorkflowApi(targetWorkflowId);
-      toast.success("已发起试跑，稍后可在学习助手或运行记录中查看结果");
+      toast.success("已发起复习简报生成，稍后可在学习助手或运行记录中查看");
       await loadWorkflows(true);
       if (expandedHistoryId === targetWorkflowId) {
         const runsRes = await listAgentWorkflowRunsApi(targetWorkflowId, 8);
         setRunsByWorkflowId((prev) => ({ ...prev, [targetWorkflowId!]: runsRes.runs ?? [] }));
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "立即试跑失败");
+      toast.error(err instanceof Error ? err.message : "立即生成失败");
     } finally {
       setTriggeringKey(null);
     }
@@ -480,7 +384,7 @@ export function StudentWorkflowsContent({
         setRunsByWorkflowId((prev) => ({ ...prev, [workflowId]: runsRes.runs ?? [] }));
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "中止任务失败");
+      toast.error(err instanceof Error ? err.message : "中止运行失败");
     } finally {
       setCancellingRunId(null);
     }
@@ -488,29 +392,29 @@ export function StudentWorkflowsContent({
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
-    const target = deleteTarget;
-    setDeletingWorkflowId(target.id);
+    setDeletingWorkflowId(deleteTarget.id);
     try {
-      await deleteAgentWorkflowApi(target.id);
-      toast.success(`已删除学习提醒「${target.name}」`);
-      if (expandedHistoryId === target.id) {
-        setExpandedHistoryId(null);
-      }
+      await deleteAgentWorkflowApi(deleteTarget.id);
+      toast.success(`已移除「${deleteTarget.name}」`);
       setDeleteTarget(null);
       await loadWorkflows(true);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "删除学习提醒失败");
+      toast.error(err instanceof Error ? err.message : "移除提醒失败");
     } finally {
       setDeletingWorkflowId(null);
     }
   };
 
   const handleViewResult = (sessionId: string, runId?: string | null) => {
+    if (isExamLocked) {
+      toast.error("限时测验进行中，交卷后再查看学习助手简报");
+      return;
+    }
+    onClose?.();
     openGlobalAssistant({
       sessionId,
       runId: runId ?? undefined,
     });
-    onClose?.();
   };
 
   const renderRunHistory = (wf: AgentWorkflowItem) => {
@@ -519,64 +423,78 @@ export function StudentWorkflowsContent({
     const isLoadingRuns = loadingHistoryId === wf.id;
 
     return (
-      <div className="mt-3 rounded-md border border-rule bg-paper-warm/70 p-3">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-xs font-bold text-ink">最近运行记录</span>
-          {isLoadingRuns ? <span className="text-xs text-ink-muted">读取中…</span> : null}
+      <div
+        data-testid={`student-workflow-history-${wf.id}`}
+        className="mt-3 space-y-2 border-t border-line-soft pt-3"
+      >
+        <div className="flex items-center justify-between text-xs text-ink-muted">
+          <span className="font-medium text-ink">最近复习简报记录</span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={isLoadingRuns}
+            onClick={() => {
+              setLoadingHistoryId(wf.id);
+              void listAgentWorkflowRunsApi(wf.id, 8)
+                .then((res) => {
+                  setRunsByWorkflowId((prev) => ({ ...prev, [wf.id]: res.runs ?? [] }));
+                })
+                .catch(() => {})
+                .finally(() => setLoadingHistoryId(null));
+            }}
+          >
+            <RefreshCw className={`size-3 ${isLoadingRuns ? "animate-spin" : ""}`} />
+            <span>刷新</span>
+          </Button>
         </div>
-        {runs.length === 0 && !isLoadingRuns ? (
-          <p className="text-xs text-ink-muted">暂无运行记录，可点击「立即试跑」体验一次。</p>
+
+        {isLoadingRuns ? (
+          <Skeleton className="h-12 w-full" />
+        ) : runs.length === 0 ? (
+          <p className="text-xs text-ink-muted">暂无历史生成记录，可点击上方「生成简报」立即体验。</p>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {runs.map((run) => {
               const statusMeta = formatWorkflowRunStatusMeta(run.status, { tone: "student" });
-              const cancellable = canCancelStudentWorkflowRun(run.status) && Boolean(run.runId);
               return (
                 <div
                   key={run.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-rule/80 bg-paper px-2.5 py-2 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-xs"
                 >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant={statusMeta.variant} className="text-xs">
-                        {statusMeta.label}
-                      </Badge>
-                      <span className="ll-num text-ink-muted">
-                        {formatLocalDateTime(
-                          run.updatedAt ?? run.createdAt ?? run.scheduledFor,
-                          "zh-CN",
-                        ) || "待排期"}
-                      </span>
-                    </div>
-                    {run.errorMessage ? (
-                      <p className="line-clamp-2 text-xs text-red">{run.errorMessage}</p>
-                    ) : null}
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Badge variant={statusMeta.variant} className="text-xs">
+                      {statusMeta.label}
+                    </Badge>
+                    <span className="ll-num text-ink-muted">
+                      {formatLocalDateTime(run.createdAt, "zh-CN")}
+                    </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {cancellable && run.runId ? (
+                  <div className="flex items-center gap-1.5">
+                    {canCancelStudentWorkflowRun(run.status) ? (
                       <Button
                         type="button"
                         size="xs"
                         variant="outline"
-                        data-testid="student-workflow-cancel-run-btn"
-                        disabled={cancellingRunId === run.runId}
-                        className="gap-1 border-red/40 text-xs text-red hover:bg-red/10"
-                        onClick={() => handleCancelRun(wf.id, run.runId!)}
+                        disabled={cancellingRunId === run.id}
+                        className="border-red/40 text-xs text-red hover:bg-red/10"
+                        onClick={() => void handleCancelRun(wf.id, run.id)}
                       >
                         <Square className="size-3" />
-                        <span>{cancellingRunId === run.runId ? "中止中…" : "中止运行"}</span>
+                        <span>中止运行</span>
                       </Button>
                     ) : null}
-                    {run.status === "completed" && run.sessionId ? (
+                    {run.sessionId ? (
                       <Button
                         type="button"
                         size="xs"
                         variant="ghost"
+                        disabled={isExamLocked}
                         className="gap-1 text-xs text-ink-you"
-                        onClick={() => handleViewResult(run.sessionId!, run.runId)}
+                        onClick={() => handleViewResult(run.sessionId!, run.id)}
                       >
                         <ExternalLink className="size-3" />
-                        <span>查看结果</span>
+                        <span>查看助手简报</span>
                       </Button>
                     ) : null}
                   </div>
@@ -590,7 +508,7 @@ export function StudentWorkflowsContent({
   };
 
   return (
-    <div className="flex flex-col gap-4" data-testid="student-workflows-content">
+    <div className="flex flex-col gap-5" data-testid="student-workflows-content">
       {/* 只读安全边界提示 + 配额进度 */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rule bg-paper-warm/80 px-3.5 py-2.5">
         <div className="flex min-w-0 items-start gap-2 text-xs text-ink-soft">
@@ -614,187 +532,80 @@ export function StudentWorkflowsContent({
           className="flex items-start gap-2 rounded-md border border-red/40 bg-red/5 px-3.5 py-2.5 text-xs text-ink"
         >
           <Lock className="mt-0.5 size-4 shrink-0 text-red" aria-hidden="true" />
-          <span>限时测验进行中，定时学习提醒的立即试跑与自动触发已临时暂停，交卷后自动恢复。</span>
+          <span>限时测验进行中，定时学习提醒的立即生成与自动触发已临时暂停，交卷后自动恢复。</span>
         </div>
       ) : null}
 
-      {/* 顶部操作栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-bold text-ink-muted">学习提醒清单</span>
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            className="gap-1 text-xs text-ink-muted"
-            disabled={loading}
-            onClick={() => void loadWorkflows()}
-          >
-            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>刷新</span>
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant="default"
-            data-testid="student-workflow-new-custom-btn"
-            className="gap-1 text-xs"
-            onClick={() => setCreateFormOpen((prev) => !prev)}
-          >
-            <Plus className="size-3.5" />
-            <span>新建学习提醒</span>
-          </Button>
+      {loading ? (
+        <div className="space-y-3">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-28 w-full" />
         </div>
-      </div>
-
-      {/* 新建自定义学习提醒表单 */}
-      {createFormOpen ? (
-        <Paper
-          stock="slip"
-          seed="student-custom-workflow-form"
-          data-testid="student-workflow-create-form"
-          className="space-y-3 border border-ink-you/30 p-4"
-        >
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-sm font-bold text-ink">
-              <Sparkles className="size-4 text-marker" />
-              <span>新建个人定时学习提醒</span>
+      ) : (
+        <Reveal effect="soak" threshold={0.01} className="space-y-5">
+          {/* 1. 简洁学习节奏卡片：三选一零技术参数 */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Sparkles className="size-4 text-marker" />
+                <span className="font-hand text-sm font-bold text-ink">选择我的学习节奏</span>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                className="gap-1 text-xs text-ink-muted"
+                disabled={loading}
+                onClick={() => void loadWorkflows()}
+              >
+                <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+                <span>刷新</span>
+              </Button>
             </div>
-            <Badge variant="outline" className="text-xs">
-              只读伴学
-            </Badge>
-          </div>
 
-          <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-ink" htmlFor="student-wf-new-name">
-              提醒名称
-            </label>
-            <Input
-              id="student-wf-new-name"
-              value={newName}
-              maxLength={120}
-              placeholder="例如：每晚睡前错题速览"
-              onChange={(e) => setNewName(e.target.value)}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label className="block text-xs font-bold text-ink" htmlFor="student-wf-new-prompt">
-                想让 AI 按时帮你整理什么？
-              </label>
-              <span className="ll-num text-xs text-ink-muted">{newPrompt.length} / 1000</span>
-            </div>
-            <Textarea
-              id="student-wf-new-prompt"
-              rows={3}
-              maxLength={1000}
-              value={newPrompt}
-              placeholder="例如：帮我挑出今天到期的 3 道数学错题和明天截止的作业，按轻重缓急排个 15 分钟复习顺序。"
-              onChange={(e) => setNewPrompt(e.target.value)}
-            />
-          </div>
-
-          {/* 快捷时间预设 */}
-          <div className="space-y-1.5">
-            <span className="block text-xs font-bold text-ink">快捷时间</span>
-            <div className="flex flex-wrap gap-1.5">
+            <div
+              className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+              data-testid="student-rhythm-cards"
+              role="radiogroup"
+              aria-label="学习节奏预设"
+            >
               {STUDENT_SCHEDULE_PRESETS.map((preset) => {
-                const active =
-                  newSchedule.cadence === preset.cadence && newSchedule.time === preset.time;
+                const isSelected = activeRhythmId === preset.id && Boolean(presetWorkflow?.enabled);
+                const isBusy = savingKey === `rhythm:${preset.id}`;
                 return (
-                  <Button
+                  <button
                     key={preset.id}
                     type="button"
-                    size="xs"
-                    variant={active ? "default" : "outline"}
-                    className="text-xs"
-                    onClick={() =>
-                      setNewSchedule((prev) => ({
-                        ...prev,
-                        cadence: preset.cadence,
-                        time: preset.time,
-                      }))
-                    }
+                    role="radio"
+                    aria-checked={isSelected}
+                    disabled={isExamLocked || savingKey !== null}
+                    data-testid={`student-rhythm-card-${preset.id}`}
+                    onClick={() => void handleSelectRhythmPreset(preset)}
+                    className={`flex flex-col items-start gap-1.5 rounded-md border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 ${
+                      isSelected
+                        ? "border-ink-you bg-paper-warm shadow-xs"
+                        : "border-line-soft bg-paper hover:border-line hover:bg-paper-shade/40"
+                    }`}
                   >
-                    {preset.label}
-                  </Button>
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="font-hand text-sm font-bold text-ink">{preset.label}</span>
+                      {isSelected ? (
+                        <CheckCircle2 className="size-4 shrink-0 text-ink-you" />
+                      ) : (
+                        <CalendarClock className="size-4 shrink-0 text-ink-muted" />
+                      )}
+                    </div>
+                    <p className="text-xs leading-relaxed text-ink-soft">{preset.subtitle}</p>
+                    <span className="text-xs font-medium text-ink-you">
+                      {isBusy ? "保存中…" : isSelected ? "当前节奏" : "点此选用"}
+                    </span>
+                  </button>
                 );
               })}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <Select
-              value={newSchedule.cadence}
-              onValueChange={(value) => setNewSchedule((prev) => ({ ...prev, cadence: value }))}
-            >
-              <SelectTrigger className="h-8 text-xs">
-                <SelectValue placeholder="提醒频率" />
-              </SelectTrigger>
-              <SelectContent>
-                {STUDENT_CADENCE_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value} className="text-xs">
-                    {opt.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Input
-              type="time"
-              value={newSchedule.time}
-              className="h-8 text-xs"
-              onChange={(e) => setNewSchedule((prev) => ({ ...prev, time: e.target.value }))}
-            />
-            <Select
-              value={newSchedule.timezone}
-              onValueChange={(value) => setNewSchedule((prev) => ({ ...prev, timezone: value }))}
-            >
-              <SelectTrigger className="h-8 text-xs">
-                <SelectValue placeholder="时区" />
-              </SelectTrigger>
-              <SelectContent>
-                {buildWorkflowTimezoneOptions(newSchedule.timezone).map((tz) => (
-                  <SelectItem key={tz.value} value={tz.value} className="text-xs">
-                    {tz.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              className="text-xs"
-              onClick={() => setCreateFormOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              data-testid="student-workflow-create-submit-btn"
-              disabled={savingKey === "create-custom"}
-              className="text-xs"
-              onClick={() => void handleCreateCustomWorkflow()}
-            >
-              {savingKey === "create-custom" ? "创建中…" : "保存并启用"}
-            </Button>
-          </div>
-        </Paper>
-      ) : null}
-
-      {loading ? (
-        <div className="space-y-3">
-          <Skeleton className="h-28 w-full" />
-          <Skeleton className="h-24 w-full" />
-        </div>
-      ) : (
-        <Reveal effect="soak" threshold={0.01} className="space-y-3">
-          {/* 1. 官方推荐：每周个人错题与作业复盘 */}
+          {/* 2. 只读伴学任务开关与运行简报 */}
           <Paper
             stock="paper"
             seed="student-preset-workflow-card"
@@ -807,7 +618,7 @@ export function StudentWorkflowsContent({
                   <BellRing className="size-4 shrink-0 text-ink-you" />
                   <h4 className="text-sm font-bold text-ink">{presetTemplate.titleZh}</h4>
                   <Badge variant="secondary" className="text-xs">
-                    官方推荐
+                    只读伴学
                   </Badge>
                   {presetWorkflow?.lastRunStatus ? (
                     <Badge
@@ -857,99 +668,18 @@ export function StudentWorkflowsContent({
               />
             </div>
 
-            {/* 快捷时间 & 补充要求折叠区 */}
-            <div className="space-y-2 rounded-md border border-rule/80 bg-paper-warm/50 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-ink">提醒时间</span>
-                <div className="flex flex-wrap gap-1.5">
-                  {STUDENT_SCHEDULE_PRESETS.map((preset) => {
-                    const active =
-                      presetSchedule.cadence === preset.cadence &&
-                      presetSchedule.time === preset.time;
-                    return (
-                      <Button
-                        key={preset.id}
-                        type="button"
-                        size="xs"
-                        variant={active ? "secondary" : "ghost"}
-                        className="h-6 px-2 text-xs"
-                        onClick={() =>
-                          setPresetSchedule((prev) => ({
-                            ...prev,
-                            cadence: preset.cadence,
-                            time: preset.time,
-                          }))
-                        }
-                      >
-                        {preset.label}
-                      </Button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  className="h-6 gap-1 px-1.5 text-xs text-ink-muted"
-                  onClick={() => setPresetPromptOpen((prev) => !prev)}
-                >
-                  <MessageSquarePlus className="size-3.5" />
-                  <span>{presetPromptText.trim() ? "编辑补充要求" : "添加补充要求"}</span>
-                  {presetPromptOpen ? (
-                    <ChevronUp className="size-3" />
-                  ) : (
-                    <ChevronDown className="size-3" />
-                  )}
-                </Button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   size="xs"
                   variant="outline"
-                  disabled={savingKey === "preset-save"}
-                  className="h-7 text-xs"
-                  onClick={() => void handleSavePresetSettings()}
-                >
-                  {savingKey === "preset-save" ? "保存中…" : "保存设置"}
-                </Button>
-              </div>
-
-              {presetPromptOpen ? (
-                <div className="space-y-1 pt-1">
-                  <Textarea
-                    rows={2}
-                    maxLength={1000}
-                    value={presetPromptText}
-                    placeholder="可选：例如优先帮我复习数学和英语的到期错题，每科挑 2 道最容易错的。"
-                    onChange={(e) => setPresetPromptText(e.target.value)}
-                  />
-                  <div className="text-right text-xs text-ink-muted ll-num">
-                    {presetPromptText.length} / 1000
-                  </div>
-                </div>
-              ) : null}
-            </div>
-
-            {/* 操作行 */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  data-testid="student-workflow-preset-trigger-btn"
                   disabled={isExamLocked || triggeringKey !== null}
                   className="gap-1 text-xs"
                   onClick={() => void handleTriggerNow(presetWorkflow)}
                 >
                   <Play className="size-3" />
-                  <span>
-                    {triggeringKey === (presetWorkflow?.id ?? "preset-create-run")
-                      ? "启动中…"
-                      : "立即试跑"}
-                  </span>
+                  <span>{triggeringKey ? "生成中…" : "立即生成简报"}</span>
                 </Button>
                 {presetWorkflow &&
                 canCancelStudentWorkflowRun(presetWorkflow.lastRunStatus) &&
@@ -972,272 +702,140 @@ export function StudentWorkflowsContent({
                     type="button"
                     size="xs"
                     variant="ghost"
+                    disabled={isExamLocked}
                     className="gap-1 text-xs text-ink-you"
                     onClick={() =>
                       handleViewResult(presetWorkflow.lastSessionId!, presetWorkflow.lastRunId)
                     }
                   >
                     <ExternalLink className="size-3" />
-                    <span>查看最近结果</span>
+                    <span>查看助手简报</span>
                   </Button>
                 ) : null}
               </div>
 
               {presetWorkflow ? (
-                <div className="flex items-center gap-1">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    className="gap-1 text-xs text-ink-muted"
-                    onClick={() => void handleToggleHistory(presetWorkflow.id)}
-                  >
-                    <History className="size-3.5" />
-                    <span>记录</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    data-testid="student-workflow-preset-delete-btn"
-                    className="gap-1 text-xs text-red hover:bg-red/10"
-                    onClick={() => setDeleteTarget(presetWorkflow)}
-                  >
-                    <Trash2 className="size-3.5" />
-                    <span>删除</span>
-                  </Button>
-                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="gap-1 text-xs text-ink-muted"
+                  onClick={() => void handleToggleHistory(presetWorkflow.id)}
+                >
+                  <History className="size-3.5" />
+                  <span>运行历史</span>
+                </Button>
               ) : null}
             </div>
 
             {presetWorkflow ? renderRunHistory(presetWorkflow) : null}
           </Paper>
 
-          {/* 2. 我的自定义定时提醒列表 */}
+          {/* 3. 已有个人伴学任务（只读开关与运行历史，不暴露技术表单） */}
           {customWorkflows.length > 0 ? (
-            <div className="space-y-2.5">
-              <Separator />
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-ink-muted">我的自定义学习提醒</span>
-                <span className="ll-num text-xs text-ink-muted">{customWorkflows.length} 条</span>
-              </div>
-
+            <div className="space-y-3">
+              <span className="text-xs font-bold text-ink-muted">我的其他伴学提醒</span>
               {customWorkflows.map((wf) => {
-                const statusMeta = formatWorkflowRunStatusMeta(wf.lastRunStatus, {
-                  tone: "student",
-                });
-                const isEditing = editingWorkflowId === wf.id;
-                const cancellable =
-                  canCancelStudentWorkflowRun(wf.lastRunStatus) && Boolean(wf.lastRunId);
-
+                const cancellable = canCancelStudentWorkflowRun(wf.lastRunStatus);
                 return (
                   <Paper
                     key={wf.id}
                     stock="paper"
-                    seed={`student-custom-wf-${wf.name}`}
-                    data-testid="student-workflow-custom-card"
+                    seed={`student-custom-wf-${wf.id}`}
                     className="space-y-3 p-4"
                   >
-                    {isEditing ? (
-                      <div className="space-y-2.5">
-                        <Input
-                          value={editName}
-                          maxLength={120}
-                          placeholder="提醒名称"
-                          onChange={(e) => setEditName(e.target.value)}
-                        />
-                        <Textarea
-                          rows={3}
-                          maxLength={1000}
-                          value={editPrompt}
-                          placeholder="希望 AI 按时整理的复习要求"
-                          onChange={(e) => setEditPrompt(e.target.value)}
-                        />
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                          <Select
-                            value={editSchedule.cadence}
-                            onValueChange={(value) =>
-                              setEditSchedule((prev) => ({ ...prev, cadence: value }))
-                            }
-                          >
-                            <SelectTrigger className="h-8 text-xs">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {STUDENT_CADENCE_OPTIONS.map((opt) => (
-                                <SelectItem key={opt.value} value={opt.value} className="text-xs">
-                                  {opt.label}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <Input
-                            type="time"
-                            value={editSchedule.time}
-                            className="h-8 text-xs"
-                            onChange={(e) =>
-                              setEditSchedule((prev) => ({ ...prev, time: e.target.value }))
-                            }
-                          />
-                          <Select
-                            value={editSchedule.timezone}
-                            onValueChange={(value) =>
-                              setEditSchedule((prev) => ({ ...prev, timezone: value }))
-                            }
-                          >
-                            <SelectTrigger className="h-8 text-xs">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {buildWorkflowTimezoneOptions(editSchedule.timezone).map((tz) => (
-                                <SelectItem key={tz.value} value={tz.value} className="text-xs">
-                                  {tz.label}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="text-sm font-bold text-ink">{wf.name}</h4>
+                          <Badge variant={wf.enabled ? "secondary" : "outline"} className="text-xs">
+                            {wf.enabled ? "已开启" : "已暂停"}
+                          </Badge>
                         </div>
-                        <div className="flex justify-end gap-2">
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
+                          <span className="inline-flex items-center gap-1">
+                            <CalendarClock className="size-3.5" />
+                            <span>{formatStudentScheduleLabel(wf.cronExpr, wf.timezone)}</span>
+                          </span>
+                        </div>
+                      </div>
+
+                      <Switch
+                        aria-label={`开关学习提醒 ${wf.name}`}
+                        checked={wf.enabled}
+                        disabled={savingKey === `toggle:${wf.id}`}
+                        onCheckedChange={(checked) => void handleToggleCustom(wf, checked)}
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={isExamLocked || triggeringKey !== null}
+                          className="gap-1 text-xs"
+                          onClick={() => void handleTriggerNow(wf)}
+                        >
+                          <Play className="size-3" />
+                          <span>{triggeringKey === wf.id ? "生成中…" : "立即生成简报"}</span>
+                        </Button>
+                        {cancellable && wf.lastRunId ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            data-testid="student-workflow-custom-cancel-btn"
+                            disabled={cancellingRunId === wf.lastRunId}
+                            className="gap-1 border-red/40 text-xs text-red hover:bg-red/10"
+                            onClick={() => void handleCancelRun(wf.id, wf.lastRunId!)}
+                          >
+                            <Square className="size-3" />
+                            <span>中止运行</span>
+                          </Button>
+                        ) : null}
+                        {wf.lastRunStatus === "completed" && wf.lastSessionId ? (
                           <Button
                             type="button"
                             size="xs"
                             variant="ghost"
-                            className="text-xs"
-                            onClick={() => setEditingWorkflowId(null)}
+                            disabled={isExamLocked}
+                            className="gap-1 text-xs text-ink-you"
+                            onClick={() => handleViewResult(wf.lastSessionId!, wf.lastRunId)}
                           >
-                            取消
+                            <ExternalLink className="size-3" />
+                            <span>查看助手简报</span>
                           </Button>
-                          <Button
-                            type="button"
-                            size="xs"
-                            disabled={savingKey === `edit:${wf.id}`}
-                            className="text-xs"
-                            onClick={() => void handleSaveEditCustom(wf)}
-                          >
-                            {savingKey === `edit:${wf.id}` ? "保存中…" : "保存修改"}
-                          </Button>
-                        </div>
+                        ) : null}
                       </div>
-                    ) : (
-                      <>
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h4 className="text-sm font-bold text-ink">{wf.name}</h4>
-                              <Badge variant="outline" className="text-xs">
-                                自定义
-                              </Badge>
-                              {wf.lastRunStatus ? (
-                                <Badge variant={statusMeta.variant} className="text-xs">
-                                  {statusMeta.label}
-                                </Badge>
-                              ) : null}
-                            </div>
-                            <p className="line-clamp-2 text-xs leading-relaxed text-ink-soft">
-                              {wf.customPrompt}
-                            </p>
-                            <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
-                              <span className="inline-flex items-center gap-1">
-                                <CalendarClock className="size-3.5" />
-                                <span>{formatStudentScheduleLabel(wf.cronExpr, wf.timezone)}</span>
-                              </span>
-                              {wf.nextRunAt && wf.enabled ? (
-                                <span className="ll-num inline-flex items-center gap-1">
-                                  <Clock3 className="size-3.5" />
-                                  <span>
-                                    下次：{formatLocalDateTime(wf.nextRunAt, "zh-CN") || "待排期"}
-                                  </span>
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
 
-                          <Switch
-                            aria-label={`开关学习提醒 ${wf.name}`}
-                            checked={wf.enabled}
-                            disabled={savingKey === `toggle:${wf.id}`}
-                            onCheckedChange={(checked) => void handleToggleCustom(wf, checked)}
-                          />
-                        </div>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          className="gap-1 text-xs text-ink-muted"
+                          onClick={() => void handleToggleHistory(wf.id)}
+                        >
+                          <History className="size-3.5" />
+                          <span>运行历史</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          data-testid="student-workflow-custom-delete-btn"
+                          className="gap-1 text-xs text-red hover:bg-red/10"
+                          onClick={() => setDeleteTarget(wf)}
+                        >
+                          <Trash2 className="size-3.5" />
+                          <span>删除</span>
+                        </Button>
+                      </div>
+                    </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              disabled={isExamLocked || triggeringKey !== null}
-                              className="gap-1 text-xs"
-                              onClick={() => void handleTriggerNow(wf)}
-                            >
-                              <Play className="size-3" />
-                              <span>{triggeringKey === wf.id ? "启动中…" : "立即试跑"}</span>
-                            </Button>
-                            {cancellable && wf.lastRunId ? (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                data-testid="student-workflow-custom-cancel-btn"
-                                disabled={cancellingRunId === wf.lastRunId}
-                                className="gap-1 border-red/40 text-xs text-red hover:bg-red/10"
-                                onClick={() => void handleCancelRun(wf.id, wf.lastRunId!)}
-                              >
-                                <Square className="size-3" />
-                                <span>中止运行</span>
-                              </Button>
-                            ) : null}
-                            {wf.lastRunStatus === "completed" && wf.lastSessionId ? (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                className="gap-1 text-xs text-ink-you"
-                                onClick={() => handleViewResult(wf.lastSessionId!, wf.lastRunId)}
-                              >
-                                <ExternalLink className="size-3" />
-                                <span>查看结果</span>
-                              </Button>
-                            ) : null}
-                          </div>
-
-                          <div className="flex items-center gap-1">
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              className="text-xs text-ink-muted"
-                              onClick={() => handleStartEditCustom(wf)}
-                            >
-                              编辑
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              className="gap-1 text-xs text-ink-muted"
-                              onClick={() => void handleToggleHistory(wf.id)}
-                            >
-                              <History className="size-3.5" />
-                              <span>记录</span>
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              data-testid="student-workflow-custom-delete-btn"
-                              className="gap-1 text-xs text-red hover:bg-red/10"
-                              onClick={() => setDeleteTarget(wf)}
-                            >
-                              <Trash2 className="size-3.5" />
-                              <span>删除</span>
-                            </Button>
-                          </div>
-                        </div>
-
-                        {renderRunHistory(wf)}
-                      </>
-                    )}
+                    {renderRunHistory(wf)}
                   </Paper>
                 );
               })}
@@ -1255,12 +853,9 @@ export function StudentWorkflowsContent({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认删除这条定时学习提醒？</AlertDialogTitle>
+            <AlertDialogTitle>确认移除这条学习提醒？</AlertDialogTitle>
             <AlertDialogDescription>
-              删除「{deleteTarget?.name ?? ""}」后，系统将不再按计划自动生成该提醒。
-              {deleteTarget && canCancelStudentWorkflowRun(deleteTarget.lastRunStatus)
-                ? "当前有正在运行的任务，删除计划不会强制中断已在后台执行的任务，如需立即停止请先点击「中止运行」。"
-                : "过往已在 AI 学习助手中生成的复习记录仍会保留。"}
+              移除「{deleteTarget?.name ?? ""}」后，系统将不再按计划自动生成该提醒；过往已在学习助手中生成的复习简报仍会保留。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1269,7 +864,7 @@ export function StudentWorkflowsContent({
               disabled={Boolean(deletingWorkflowId)}
               onClick={() => void handleConfirmDelete()}
             >
-              {deletingWorkflowId ? "删除中…" : "确认删除"}
+              {deletingWorkflowId ? "移除中…" : "确认移除"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1299,10 +894,10 @@ export function StudentWorkflowsSheet({
         <DialogHeader className="shrink-0 pb-2">
           <DialogTitle className="flex items-center gap-2 font-hand text-xl text-ink">
             <BellRing className="size-5 text-ink-you" />
-            <span>定时学习提醒</span>
+            <span>学习节奏与伴学提醒</span>
           </DialogTitle>
           <DialogDescription className="text-xs text-ink-soft">
-            为自己设定轻量的定时复习与作业复盘计划，按时在学习助手中生成专属清单。
+            选择适合自己的复习节奏卡片，按时在学习助手中查看只读复盘简报。
           </DialogDescription>
         </DialogHeader>
         <ScrollCueContainer
