@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   ArrowLeft,
   Clock,
@@ -51,6 +51,11 @@ import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store"
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { relationshipLabel } from "./shared";
+import {
+  useParentViewAssistantContext,
+  type ParentViewAssistantContextInput,
+} from "./useParentViewAssistantContext";
 
 /**
  * 规范化教师称谓，避免出现「林梅老师 老师」重复后缀。
@@ -248,6 +253,46 @@ export function ParentMessagesView({
   const activeThreadKey = selectedTeacher
     ? `${activeChild.studentId}:${selectedTeacher.teacherId}`
     : null;
+
+  const totalUnreadMessages = useMemo(
+    () => teachers.reduce((sum, item) => sum + (item.unreadCount ?? 0), 0),
+    [teachers],
+  );
+
+  const messagesAssistantInput = useMemo<ParentViewAssistantContextInput>(
+    () => ({
+      view: "messages",
+      child: {
+        studentId: activeChild.studentId,
+        displayName: activeChild.displayName,
+        className: activeChild.className,
+        relationshipLabel: relationshipLabel(activeChild.relationship),
+      },
+      teacherCount: teachers.length,
+      totalUnreadCount: totalUnreadMessages,
+      selectedTeacher: selectedTeacher
+        ? {
+            teacherId: selectedTeacher.teacherId,
+            displayName: formatTeacherSalutation(selectedTeacher.displayName),
+            classId: selectedTeacher.classId,
+            className: selectedTeacher.className,
+            subjects: selectedTeacher.subjects,
+            unreadCount: selectedTeacher.unreadCount ?? 0,
+            inQuietHours: Boolean(selectedTeacher.inQuietHours),
+          }
+        : null,
+    }),
+    [
+      activeChild.className,
+      activeChild.displayName,
+      activeChild.relationship,
+      activeChild.studentId,
+      selectedTeacher,
+      teachers.length,
+      totalUnreadMessages,
+    ],
+  );
+  useParentViewAssistantContext(messagesAssistantInput);
 
   const {
     showVoiceRecorder,

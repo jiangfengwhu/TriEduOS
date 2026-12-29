@@ -118,7 +118,14 @@ import {
   WorkbenchSectionSkeleton,
 } from "@/features/shared/workbench-primitives";
 import type { StudentTabId, TutorLaunchContext } from "./shared";
-import { useGlobalAssistantExamLocked } from "@/features/agent/GlobalAssistantContext";
+import {
+  useGlobalAssistantExamLocked,
+  useRegisterAssistantContext,
+} from "@/features/agent/GlobalAssistantContext";
+import {
+  buildStudentMistakesAssistantContextPatch,
+  type StudentKnowledgeGraphFocusContext,
+} from "./studentViewAssistantContext";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
@@ -1460,6 +1467,8 @@ export function StudentMistakesView({
   const [savingInlineDraft, setSavingInlineDraft] = useState(false);
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const [openCardMenuId, setOpenCardMenuId] = useState<string | null>(null);
+  const [knowledgeFocusContext, setKnowledgeFocusContext] =
+    useState<StudentKnowledgeGraphFocusContext | null>(null);
 
   // Inline AI mistake diagnosis trigger state per card
   const [diagnoseNonceMap, setDiagnoseNonceMap] = useState<Record<string, number>>({});
@@ -2330,6 +2339,79 @@ export function StudentMistakesView({
   const reviewedToday = computeReviewedTodayCount(stats?.reviewedToday, reviewedInSession);
   const reviewTotalTarget = Math.max(1, reviewedToday + dueQueue.length);
   const reviewPercent = Math.min(100, Math.round((reviewedToday / reviewTotalTarget) * 100));
+
+  const mistakesAssistantContext = useMemo(() => {
+    const openPracticeEntry = Object.entries(practiceMap).find(([, st]) => st?.open);
+    const openPracticeMistake = openPracticeEntry
+      ? mistakes.find((m) => m.id === openPracticeEntry[0]) ?? null
+      : null;
+    const focusedMistakeId = inlineDraft?.editingId || openCardMenuId || null;
+    const focusedMistake = focusedMistakeId
+      ? mistakes.find((m) => m.id === focusedMistakeId) ?? null
+      : null;
+
+    return buildStudentMistakesAssistantContextPatch({
+      mode,
+      isExamLocked: effectiveExamLocked,
+      totalMistakes: mistakes.length,
+      filteredMistakesCount: filteredMistakes.length,
+      dueCount: dueQueue.length,
+      reviewedToday,
+      subjectFilter,
+      masteryFilter,
+      focusedMistake: focusedMistake
+        ? {
+            id: focusedMistake.id,
+            subject: focusedMistake.subject,
+            knowledgePoint: focusedMistake.knowledgePoint,
+            questionText: focusedMistake.questionText,
+            masteryStatus: focusedMistake.masteryStatus,
+          }
+        : null,
+      catalogMistakes: visibleMistakes.slice(0, 3).map((m) => ({
+        id: m.id,
+        subject: m.subject,
+        knowledgePoint: m.knowledgePoint,
+        questionText: m.questionText,
+      })),
+      activeReviewCard: activeReviewCard
+        ? {
+            id: activeReviewCard.id,
+            subject: activeReviewCard.subject,
+            knowledgePoint: activeReviewCard.knowledgePoint,
+            questionText: activeReviewCard.questionText,
+          }
+        : null,
+      activePractice:
+        openPracticeEntry && openPracticeMistake
+          ? {
+              mistakeId: openPracticeMistake.id,
+              sessionId: openPracticeEntry[1].session?.id ?? null,
+              subject: openPracticeMistake.subject,
+              knowledgePoint: openPracticeMistake.knowledgePoint,
+              questionCount: openPracticeEntry[1].session?.questions?.length ?? 0,
+              completed: Boolean(openPracticeEntry[1].result),
+            }
+          : null,
+      knowledgeFocus: knowledgeFocusContext,
+    });
+  }, [
+    activeReviewCard,
+    dueQueue.length,
+    effectiveExamLocked,
+    filteredMistakes.length,
+    inlineDraft?.editingId,
+    knowledgeFocusContext,
+    masteryFilter,
+    mistakes,
+    mode,
+    openCardMenuId,
+    practiceMap,
+    reviewedToday,
+    subjectFilter,
+    visibleMistakes,
+  ]);
+  useRegisterAssistantContext(mistakesAssistantContext, "view");
 
   return (
     <div className="flex flex-col gap-6" data-student-view="mistakes">
@@ -3337,9 +3419,10 @@ export function StudentMistakesView({
             <Suspense fallback={<WorkbenchSectionSkeleton rows={3} seed="student-skeleton-sheet" />}>
               <StudentKnowledgeGraphView
                 embedded
-                isExamLocked={isExamLocked}
+                isExamLocked={effectiveExamLocked}
                 onNavigateMistakes={() => setMode("catalog")}
                 onLaunchTutor={onLaunchTutor}
+                onFocusContextChange={setKnowledgeFocusContext}
               />
             </Suspense>
           </TabsContent>

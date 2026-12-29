@@ -84,12 +84,17 @@ import {
   type ParentWeeklyReportDraft,
 } from "@/features/agent/structuredDraftParsers";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
-import { formatShortDay } from "./shared";
+import { formatShortDay, relationshipLabel } from "./shared";
 import { ParentTermReportCardSection } from "./ParentTermReportCardSection";
 import { ShareLinkDialog, type ShareLinkDialogTarget } from "@/features/share/ShareLinkDialog";
+import {
+  useParentViewAssistantContext,
+  type ParentViewAssistantContextInput,
+} from "./useParentViewAssistantContext";
 
 export interface ParentWeeklyReportViewProps {
   activeChild: LinkedChildSummary;
+  classId?: string | null;
   reports: ParentWeeklyReportWithChecklist[];
   reportsError?: string | null;
   onRetryReports?: () => void;
@@ -222,6 +227,7 @@ export function resolveAutoWeeklyReportMode(
 
 export function ParentWeeklyReportView({
   activeChild,
+  classId,
   reports,
   reportsError,
   onRetryReports,
@@ -932,6 +938,50 @@ export function ParentWeeklyReportView({
     }
     return reports[0];
   }, [reports, selectedReportId]);
+
+  const weeklyReportAssistantInput = useMemo<ParentViewAssistantContextInput>(() => {
+    const metrics = activeReport?.metricsSnapshot;
+    const completionRate =
+      metrics && metrics.totalAssignments > 0
+        ? Math.round((metrics.completedAssignments / metrics.totalAssignments) * 100)
+        : null;
+    const attendanceRate =
+      metrics && typeof metrics.attendanceRate === "number"
+        ? normalizePercentage0To100(metrics.attendanceRate)
+        : null;
+    return {
+      view: "weekly-report",
+      child: {
+        studentId: activeChild.studentId,
+        displayName: activeChild.displayName,
+        className: activeChild.className,
+        relationshipLabel: relationshipLabel(activeChild.relationship),
+      },
+      classId: classId ?? null,
+      classNameLabel: activeChild.className || null,
+      reportCount: reports.length,
+      activeReport: activeReport
+        ? {
+            id: activeReport.id,
+            title: activeReport.title,
+            periodLabel: `${formatShortDay(activeReport.weekStart)} ~ ${formatShortDay(activeReport.weekEnd)}`,
+            attendanceRate,
+            completionRate,
+            highlights: activeReport.highlights,
+            weakPoints: activeReport.weakPoints,
+          }
+        : null,
+    };
+  }, [
+    activeChild.className,
+    activeChild.displayName,
+    activeChild.relationship,
+    activeChild.studentId,
+    activeReport,
+    classId,
+    reports.length,
+  ]);
+  useParentViewAssistantContext(weeklyReportAssistantInput);
 
   const trendData = useMemo(() => {
     if (reports.length === 0) {

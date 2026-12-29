@@ -51,12 +51,18 @@ import {
   type StudentNotificationFocus,
   type StudentScheduleSectionFocus,
 } from "./shared";
+import {
+  useGlobalAssistantExamLocked,
+  useRegisterAssistantContext,
+} from "@/features/agent/GlobalAssistantContext";
+import { buildStudentScheduleNoticesAssistantContextPatch } from "./studentViewAssistantContext";
 
 export interface StudentScheduleNoticesViewProps {
   timetable: StudentTimetableSlot[];
   announcements: AnnouncementItem[];
   encouragements: StudentEncouragementsResponse | null;
   classId?: string | null;
+  isExamLocked?: boolean;
   notificationFocus?: StudentNotificationFocus | null;
   onClearNotificationFocus?: () => void;
   sectionFocus?: StudentScheduleSectionFocus | null;
@@ -79,6 +85,7 @@ export function StudentScheduleNoticesView({
   announcements,
   encouragements,
   classId,
+  isExamLocked,
   notificationFocus,
   onClearNotificationFocus,
   sectionFocus,
@@ -88,8 +95,11 @@ export function StudentScheduleNoticesView({
   onRefreshHub,
 }: StudentScheduleNoticesViewProps) {
   const { guardWrite } = useRoleSandboxWriteGuard("学生");
+  const assistantExamLocked = useGlobalAssistantExamLocked();
+  const effectiveExamLocked = Boolean(isExamLocked ?? assistantExamLocked);
   const now = useMinuteClock();
   const [ackedIds, setAckedIds] = useState<Record<string, boolean>>({});
+  const [selectedAnnouncementId, setSelectedAnnouncementId] = useState<string | null>(null);
   const [highlightedTarget, setHighlightedTarget] = useState<EncouragementFocusResolution | null>(
     null,
   );
@@ -207,6 +217,9 @@ export function StudentScheduleNoticesView({
       pendingEntityFocus.entityType === "announcement" ||
       pendingEntityFocus.subtab === "announcements"
     ) {
+      if (pendingEntityFocus.entityId) {
+        setSelectedAnnouncementId(pendingEntityFocus.entityId);
+      }
       setHighlightedSection("announcements");
       const node = announcementsSectionRef.current;
       if (node && typeof node.scrollIntoView === "function") {
@@ -269,6 +282,71 @@ export function StudentScheduleNoticesView({
     [now, timetable],
   );
   const weeklyPraiseCount = encouragements?.weeklyPraiseCount ?? 0;
+
+  const scheduleAssistantContext = useMemo(() => {
+    const isAcked = (ann: AnnouncementItem) => Boolean(ann.acknowledgedByMe || ackedIds[ann.id]);
+    const unreadAnnouncements = announcements.filter((ann) => !isAcked(ann));
+    const focusedAnnouncement =
+      (selectedAnnouncementId
+        ? announcements.find((ann) => ann.id === selectedAnnouncementId)
+        : null) ??
+      unreadAnnouncements[0] ??
+      announcements[0] ??
+      null;
+    const additionalAnnouncements = announcements
+      .filter((ann) => ann.id !== focusedAnnouncement?.id)
+      .slice(0, 2)
+      .map((ann) => ({
+        id: ann.id,
+        title: ann.titleZh || ann.titleEn || "班级通知",
+        acknowledged: isAcked(ann),
+      }));
+    const liveScheduleLabel = liveSchedule.isWeekend
+      ? `今天是${liveSchedule.todayLabel}（周末无排课）`
+      : liveSchedule.ongoingSlot
+        ? `正在上课：${liveSchedule.ongoingSlot.subject}`
+        : liveSchedule.nextSlot
+          ? `下一节：${liveSchedule.nextSlot.subject}（${liveSchedule.nextSlot.startTime}）`
+          : null;
+    const classNameLabel = timetable[0]?.className || null;
+
+    return buildStudentScheduleNoticesAssistantContextPatch({
+      classId: classId ?? null,
+      classNameLabel,
+      isExamLocked: effectiveExamLocked,
+      timetableSlotCount: timetable.length,
+      liveScheduleLabel,
+      totalAnnouncements: announcements.length,
+      unreadAnnouncementCount: unreadAnnouncements.length,
+      focusedAnnouncement: focusedAnnouncement
+        ? {
+            id: focusedAnnouncement.id,
+            title: focusedAnnouncement.titleZh || focusedAnnouncement.titleEn || "班级通知",
+            authorName: focusedAnnouncement.authorName,
+            acknowledged: isAcked(focusedAnnouncement),
+          }
+        : null,
+      additionalAnnouncements,
+      weeklyPraiseCount,
+      totalPraiseCount: encouragements?.totalPraiseCount ?? 0,
+      recentEncouragementCount: allRecentEncouragements.length,
+    });
+  }, [
+    ackedIds,
+    allRecentEncouragements.length,
+    announcements,
+    classId,
+    effectiveExamLocked,
+    encouragements?.totalPraiseCount,
+    liveSchedule.isWeekend,
+    liveSchedule.nextSlot,
+    liveSchedule.ongoingSlot,
+    liveSchedule.todayLabel,
+    selectedAnnouncementId,
+    timetable,
+    weeklyPraiseCount,
+  ]);
+  useRegisterAssistantContext(scheduleAssistantContext, "view");
 
   const handleAck = async (id: string) => {
     if (!guardWrite("确认公告已读回执")) return;
@@ -536,6 +614,7 @@ export function StudentScheduleNoticesView({
                       stock="slip"
                       seed={`sched-ann-${ann.id}`}
                       className="space-y-2 p-4"
+                      onClick={() => setSelectedAnnouncementId(ann.id)}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">

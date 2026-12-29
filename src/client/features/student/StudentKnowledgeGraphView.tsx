@@ -59,6 +59,7 @@ import {
   type StudentTabId,
   type TutorLaunchContext,
 } from "./shared";
+import type { StudentKnowledgeGraphFocusContext } from "./studentViewAssistantContext";
 
 export interface StudentKnowledgeGraphViewProps {
   embedded?: boolean;
@@ -70,6 +71,7 @@ export interface StudentKnowledgeGraphViewProps {
   onLaunchTutor?: (ctx: TutorLaunchContext) => void;
   onNavigateTab?: (tab: StudentTabId) => void;
   onRefreshHub?: () => void;
+  onFocusContextChange?: (focus: StudentKnowledgeGraphFocusContext) => void;
 }
 
 const TREND_CHART_CONFIG: ChartConfig = {
@@ -91,6 +93,7 @@ export function StudentKnowledgeGraphView({
   isExamLocked = false,
   onNavigateMistakes,
   onLaunchTutor,
+  onFocusContextChange,
 }: StudentKnowledgeGraphViewProps) {
   const [loading, setLoading] = useState(true);
   const [subject, setSubject] = useState<string>("all");
@@ -149,6 +152,22 @@ export function StudentKnowledgeGraphView({
       weak: nodes.filter((n) => n.masteryBand === "weak").length,
     };
   }, [graph?.summary, nodes]);
+
+  useEffect(() => {
+    onFocusContextChange?.({
+      selectedNode: selectedNode
+        ? {
+            id: selectedNode.id,
+            label: selectedNode.nameZh || selectedNode.nameEn,
+            subject: selectedNode.subjectZh || selectedNode.subjectEn,
+            masteryBandLabel: masteryBandLabel(selectedNode.masteryBand),
+            masteryScore: Math.round(selectedNode.pKnow * 100),
+          }
+        : null,
+      subject,
+      summary,
+    });
+  }, [onFocusContextChange, selectedNode, subject, summary]);
 
   const groupedNodes = useMemo(() => {
     return {
