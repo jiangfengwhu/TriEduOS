@@ -230,9 +230,9 @@ export function StudentScheduleNoticesView({
               </Badge>
             ) : liveSchedule.ongoingSlot ? (
               <Badge
-                variant="secondary"
+                variant="outline"
                 data-testid="schedule-live-status-badge"
-                className="border-green/40 bg-green/15 text-green"
+                className="border-emerald-700/40 bg-emerald-50 text-emerald-900 dark:border-green/50 dark:bg-emerald-950/80 dark:text-emerald-200"
               >
                 正在上课：{liveSchedule.ongoingSlot.subject}
               </Badge>
@@ -298,8 +298,8 @@ export function StudentScheduleNoticesView({
                         <span>{day.label}</span>
                         {isToday ? (
                           <Badge
-                            variant="secondary"
-                            className="border-green/40 bg-green/20 px-1.5 py-0 text-xs text-green"
+                            variant="outline"
+                            className="border-emerald-700/40 bg-emerald-50 px-1.5 py-0 text-xs text-emerald-900 dark:border-green/50 dark:bg-emerald-950/80 dark:text-emerald-200"
                           >
                             今天
                           </Badge>

@@ -992,7 +992,7 @@ type BarChartProps = XYChartProps & {
   layout?: "horizontal" | "vertical"
 }
 
-const KIND_NOUN: Record<XYKind, string> = { bar: "Bar chart", line: "Line chart", area: "Area chart", scatter: "Scatter chart" }
+const KIND_NOUN: Record<XYKind, string> = { bar: "柱状图", line: "折线图", area: "面积图", scatter: "散点图" }
 
 function inferXKey(rows: readonly Row[]): string {
   const first = rows[0] ?? {}
@@ -1022,14 +1022,14 @@ function XYChartBody(props: XYChartProps & { kind: XYKind; horizontal?: boolean 
       buildXYRows({
         rows: data, xKey: xk, series: inputs, kind, stacked, horizontal, curve, domain: yDomain, xDomain, zero, integerAxis, xFormat: xFormatter, yFormat: yFormatter, valueFormat: valueFormatter,
         dots, values: showValues ?? "auto", grid: showGrid, showX: showXAxis, showY: showYAxis, notes: annotations, refs: references, bands: highlights, patterns: ctx.patterns, hidden: ctx.hidden,
-        state: loading ? "loading" : undefined, stateText: loading ? "Loading" : emptyText, sizeKey,
+        state: loading ? "loading" : undefined, stateText: loading ? "加载中" : emptyText, sizeKey,
       }),
     [sizeKey, data, xk, inputs, kind, stacked, horizontal, curve, yDomain, xDomain, zero, integerAxis, xFormatter, yFormatter, valueFormatter, dots, showValues, showGrid, showXAxis, showYAxis, annotations, references, highlights, ctx.patterns, ctx.hidden, loading, emptyText],
   )
   const spec: XYSpec = built.spec
   const rows = built.rows
   const vf = valueFormatter ?? formatNumber
-  const noun = spec.series.some((s) => s.kind !== kind) ? "Chart" : KIND_NOUN[kind]
+  const noun = spec.series.some((s) => s.kind !== kind) ? "图表" : KIND_NOUN[kind]
   const name = label ?? noun
   const summary = React.useMemo(() => `${summarizeXY(spec, { kind: noun, title: label, format: vf })}${description ? ` ${description}` : ""}`, [spec, noun, label, vf, description])
   const table = React.useMemo(() => tableXY(spec, { format: vf, xHead: xLabel ?? xk, xFormat: xFormatter ? (v) => xFormatter(v, 0) : undefined }), [spec, vf, xLabel, xk, xFormatter])
@@ -1056,7 +1056,7 @@ function XYChartBody(props: XYChartProps & { kind: XYKind; horizontal?: boolean 
         const xs = xFormatter ? xFormatter(x, p.j) : formatNumber(x)
         const y = s.values[p.j]
         const items: ChartTooltipItem[] = [{ dataKey: s.key, name: s.name, value: isNum(y) ? y : null, color: `var(--color-${s.key})`, fill: `var(--color-${s.key})`, payload: row, slot: s.slot, pattern: s.pattern, marker: s.marker, kind: "scatter" }]
-        return { label: `${xLabel ?? xk} ${xs}`, payload: items, announce: `${s.name}: ${xs}, ${isNum(y) ? vf(y) : "no value"}` }
+        return { label: `${xLabel ?? xk} ${xs}`, payload: items, announce: `${s.name}：${xs}，${isNum(y) ? vf(y) : "无数值"}` }
       }
       const row = rows[index]
       const items: ChartTooltipItem[] = spec.series.flatMap((s): ChartTooltipItem[] => {
@@ -1194,20 +1194,20 @@ function PieChartBody(props: PieChartProps) {
       labels: showLabels,
       patterns: ctx.patterns !== false,
       state: loading ? "loading" : drawn.reduce((n, s) => n + s.value, 0) > 0 ? "ready" : "empty",
-      stateText: loading ? "Loading" : emptyText,
+      stateText: loading ? "加载中" : emptyText,
     }
   }, [all, ctx.hidden, ctx.patterns, ctx.config, innerRadius, startAngle, showLabels, loading, emptyText])
   const total = spec.slices.reduce((n, s) => n + s.value, 0)
   const pct = React.useMemo(() => shares(spec.slices.map((s) => s.value)), [spec.slices])
-  const noun = innerRadius > 0 ? "Donut chart" : "Pie chart"
+  const noun = innerRadius > 0 ? "环形图" : "饼图"
   const name = label ?? noun
   const summary = React.useMemo(() => {
-    if (spec.state === "loading") return `${name}. Loading.`
-    if (spec.state === "empty") return `${name}. No data.`
-    const parts = spec.slices.map((s, i) => `${s.name} ${vf(s.value)} (${pct[i]})`)
-    return `${label ? `${label}. ` : ""}${noun} of ${spec.slices.length} slice${spec.slices.length === 1 ? "" : "s"}, total ${vf(total)}: ${parts.join(", ")}.${description ? ` ${description}` : ""}`
+    if (spec.state === "loading") return `${name}。加载中。`
+    if (spec.state === "empty") return `${name}。暂无数据。`
+    const parts = spec.slices.map((s, i) => `${s.name} ${vf(s.value)}（${pct[i]}）`)
+    return `${label ? `${label}。` : ""}${noun}，共 ${spec.slices.length} 项，总计 ${vf(total)}：${parts.join("，")}。${description ? ` ${description}` : ""}`
   }, [spec, total, vf, name, label, noun, description, pct])
-  const table = React.useMemo<TableModel>(() => ({ head: [nk, vk, "Share"], rows: spec.slices.map((s, i) => [s.name, vf(s.value), pct[i]]) }), [spec, nk, vk, vf, pct])
+  const table = React.useMemo<TableModel>(() => ({ head: [nk, vk, "占比"], rows: spec.slices.map((s, i) => [s.name, vf(s.value), pct[i]]) }), [spec, nk, vk, vf, pct])
 
   useLegend(
     ctx.store,
@@ -1311,15 +1311,15 @@ function RadarChartBody(props: RadarChartProps) {
       patterns: ctx.patterns !== false,
       dots,
       state: loading ? "loading" : empty ? "empty" : "ready",
-      stateText: loading ? "Loading" : emptyText,
+      stateText: loading ? "加载中" : emptyText,
     }
   }, [keys, ctx.hidden, ctx.keys, ctx.config, ctx.patterns, data, xk, rimValue, levels, fill, dots, loading, emptyText])
-  const name = label ?? "Radar chart"
+  const name = label ?? "雷达图"
   const summary = React.useMemo(() => {
-    if (spec.state === "loading") return `${name}. Loading.`
-    if (spec.state === "empty") return `${name}. No data.`
-    const each = spec.series.map((s) => `${s.name}: ${spec.axes.map((a, i) => `${a} ${isNum(s.values[i]) ? vf(s.values[i] as number) : "none"}`).join(", ")}`)
-    return `${label ? `${label}. ` : ""}Radar chart with ${spec.axes.length} axes and ${spec.series.length} series, scaled to ${vf(spec.max)}. ${each.join(". ")}.${description ? ` ${description}` : ""}`
+    if (spec.state === "loading") return `${name}。加载中。`
+    if (spec.state === "empty") return `${name}。暂无数据。`
+    const each = spec.series.map((s) => `${s.name}：${spec.axes.map((a, i) => `${a} ${isNum(s.values[i]) ? vf(s.values[i] as number) : "无"}`).join("，")}`)
+    return `${label ? `${label}。` : ""}雷达图，包含 ${spec.axes.length} 个维度与 ${spec.series.length} 组系列，最大刻度 ${vf(spec.max)}。${each.join("；")}。${description ? ` ${description}` : ""}`
   }, [spec, vf, name, label, description])
   const table = React.useMemo<TableModel>(() => ({ head: [xk, ...spec.series.map((s) => s.name)], rows: spec.axes.map((a, i) => [a, ...spec.series.map((s) => (isNum(s.values[i]) ? vf(s.values[i] as number) : ""))]) }), [spec, xk, vf])
 
@@ -1342,7 +1342,7 @@ function RadarChartBody(props: RadarChartProps) {
     [spec, data, vf],
   )
   return (
-    <ChartCanvas slot={props["data-slot"] ?? "radar-chart"} recipe={radarRecipe} spec={spec} kindLabel="Radar chart" label={name} summary={summary} table={table} describe={describe} animate={animate} seed={seed} onActiveChange={onActiveChange} onSelect={props.onSelect} interactive={spec.state === "ready"} />
+    <ChartCanvas slot={props["data-slot"] ?? "radar-chart"} recipe={radarRecipe} spec={spec} kindLabel="雷达图" label={name} summary={summary} table={table} describe={describe} animate={animate} seed={seed} onActiveChange={onActiveChange} onSelect={props.onSelect} interactive={spec.state === "ready"} />
   )
 }
 
@@ -1394,18 +1394,18 @@ function RadialChartBody(props: RadialChartProps) {
       end: endAngle,
       patterns: ctx.patterns !== false,
       state: loading ? "loading" : drawn.length ? "ready" : "empty",
-      stateText: loading ? "Loading" : emptyText,
+      stateText: loading ? "加载中" : emptyText,
     }
   }, [all, ctx.hidden, ctx.patterns, startAngle, endAngle, loading, emptyText])
-  const name = label ?? "Radial bar chart"
-  const summary = React.useMemo(() => (spec.state === "ready" ? `${label ? `${label}. ` : ""}Radial bar chart with ${spec.rings.length} ring${spec.rings.length === 1 ? "" : "s"}: ${spec.rings.map((r) => `${r.name} ${vf(r.value)} of ${vf(r.max)}`).join(", ")}.${description ? ` ${description}` : ""}` : `${name}. ${spec.state === "loading" ? "Loading." : "No data."}`), [spec, vf, name, label, description])
-  const table = React.useMemo<TableModel>(() => ({ head: [nk, vk, "Of"], rows: spec.rings.map((r) => [r.name, vf(r.value), vf(r.max)]) }), [spec, nk, vk, vf])
+  const name = label ?? "径向条形图"
+  const summary = React.useMemo(() => (spec.state === "ready" ? `${label ? `${label}。` : ""}径向条形图，共 ${spec.rings.length} 环：${spec.rings.map((r) => `${r.name} ${vf(r.value)} / ${vf(r.max)}`).join("，")}。${description ? ` ${description}` : ""}` : `${name}。${spec.state === "loading" ? "加载中。" : "暂无数据。"}`), [spec, vf, name, label, description])
+  const table = React.useMemo<TableModel>(() => ({ head: [nk, vk, "上限"], rows: spec.rings.map((r) => [r.name, vf(r.value), vf(r.max)]) }), [spec, nk, vk, vf])
   useLegend(ctx.store, all.map((a) => ({ key: a.key, slot: a.slot, pattern: (ctx.patterns === false || all.length < 2 ? "solid" : PATTERNS[a.slot % PATTERNS.length]) as Pattern, marker: "circle" as MarkerShape, dash: "solid" as Dash, kind: "slice" as const })))
   const describe = React.useCallback(
     (index: number): Described | null => {
       const r = spec.rings[index]
       if (!r) return null
-      return { label: r.name, payload: [{ dataKey: r.key, name: r.name, value: r.value, color: `var(--color-${r.key})`, fill: `var(--color-${r.key})`, slot: r.slot, pattern: r.pattern, kind: "bar", unit: ` of ${vf(r.max)}` }], announce: `${r.name}: ${vf(r.value)} of ${vf(r.max)}` }
+      return { label: r.name, payload: [{ dataKey: r.key, name: r.name, value: r.value, color: `var(--color-${r.key})`, fill: `var(--color-${r.key})`, slot: r.slot, pattern: r.pattern, kind: "bar", unit: ` / ${vf(r.max)}` }], announce: `${r.name}：${vf(r.value)} / ${vf(r.max)}` }
     },
     [spec, vf],
   )
@@ -1414,7 +1414,7 @@ function RadialChartBody(props: RadialChartProps) {
       slot={props["data-slot"] ?? "radial-chart"}
       recipe={radialRecipe}
       spec={spec}
-      kindLabel="Radial bar chart"
+      kindLabel="径向条形图"
       label={name}
       summary={summary}
       table={table}
@@ -1474,17 +1474,17 @@ function GaugeBody(props: GaugeProps) {
     }),
     [value, min, max, zones, sweep, ticks, vf, ctx.patterns, loading],
   )
-  const name = label ?? "Gauge"
+  const name = label ?? "仪表盘"
   const zone = spec.zones.length ? (zones ?? []).find((z) => value <= z.to) : undefined
-  const text = `${vf(value)} of ${vf(max)}${zone && typeof zone.tone === "string" ? `, ${zone.tone}` : ""}`
-  const summary = `${label ? `${label}. ` : ""}Gauge reading ${vf(value)} on a scale from ${vf(min)} to ${vf(max)}.${description ? ` ${description}` : ""}`
-  const table: TableModel = { head: ["Reading", "Minimum", "Maximum"], rows: [[vf(value), vf(min), vf(max)]] }
+  const text = `${vf(value)} / ${vf(max)}${zone && typeof zone.tone === "string" ? `，${zone.tone}` : ""}`
+  const summary = `${label ? `${label}。` : ""}仪表盘当前读数 ${vf(value)}，范围 ${vf(min)} 至 ${vf(max)}。${description ? ` ${description}` : ""}`
+  const table: TableModel = { head: ["当前值", "最小值", "最大值"], rows: [[vf(value), vf(min), vf(max)]] }
   return (
     <ChartCanvas
       slot={props["data-slot"] ?? "gauge"}
       recipe={gaugeRecipe}
       spec={spec}
-      kindLabel="Gauge"
+      kindLabel="仪表盘"
       label={name}
       summary={summary}
       table={table}
@@ -1543,14 +1543,14 @@ function SparklineBody(props: SparklineProps) {
     return { type: "spark", variant, values, min: variant === "bar" ? Math.min(0, lo) : lo - pad, max: hi + pad, slot: sl, ends, extremes, state: real.length ? "ready" : "empty" }
   }, [values, variant, sl, ends, extremes])
   const real = values.filter(isNum)
-  const trend = real.length > 1 ? (real[real.length - 1] > real[0] ? "rising" : real[real.length - 1] < real[0] ? "falling" : "flat") : "flat"
-  const name = label ?? "Trend"
-  const summary = real.length ? `${name}: ${real.length} points from ${vf(real[0])} to ${vf(real[real.length - 1])}, lowest ${vf(Math.min(...real))}, highest ${vf(Math.max(...real))}, ${trend}.` : `${name}: no data.`
-  const cat = (i: number) => (xKey && typeof data[i] === "object" && data[i] !== null ? String((data[i] as Row)[xKey] ?? i + 1) : `Point ${i + 1}`)
+  const trend = real.length > 1 ? (real[real.length - 1] > real[0] ? "上升" : real[real.length - 1] < real[0] ? "下降" : "持平") : "持平"
+  const name = label ?? "趋势图"
+  const summary = real.length ? `${name}：共 ${real.length} 个数据点，从 ${vf(real[0])} 到 ${vf(real[real.length - 1])}，最低 ${vf(Math.min(...real))}，最高 ${vf(Math.max(...real))}，整体${trend}。` : `${name}：暂无数据。`
+  const cat = (i: number) => (xKey && typeof data[i] === "object" && data[i] !== null ? String((data[i] as Row)[xKey] ?? i + 1) : `数据点 ${i + 1}`)
   const table = React.useMemo<TableModel | null>(
     () =>
       interactive
-        ? { head: [xKey ?? "Point", dataKey ?? "Value"], rows: values.slice(0, TABLE_ROW_CAP).map((v, i) => [cat(i), isNum(v) ? vf(v) : ""]), clipped: values.length > TABLE_ROW_CAP ? { shown: TABLE_ROW_CAP, total: values.length } : undefined }
+        ? { head: [xKey ?? "数据点", dataKey ?? "数值"], rows: values.slice(0, TABLE_ROW_CAP).map((v, i) => [cat(i), isNum(v) ? vf(v) : ""]), clipped: values.length > TABLE_ROW_CAP ? { shown: TABLE_ROW_CAP, total: values.length } : undefined }
         : null,
     [interactive, values, xKey, dataKey, vf],
   )
@@ -1558,11 +1558,11 @@ function SparklineBody(props: SparklineProps) {
     (index: number): Described | null => {
       const v = values[index]
       if (!isNum(v)) return null
-      return { label: cat(index), payload: [{ dataKey: dataKey ?? "value", name: name, value: v, color: `var(--ll-${SLOT_KEYS[sl % SLOT_KEYS.length]})`, payload: typeof data[index] === "object" ? (data[index] as Row) : undefined, slot: sl, kind: "line" }], announce: `${cat(index)}: ${vf(v)}` }
+      return { label: cat(index), payload: [{ dataKey: dataKey ?? "value", name: name, value: v, color: `var(--ll-${SLOT_KEYS[sl % SLOT_KEYS.length]})`, payload: typeof data[index] === "object" ? (data[index] as Row) : undefined, slot: sl, kind: "line" }], announce: `${cat(index)}：${vf(v)}` }
     },
     [values, sl, name, vf, data, dataKey],
   )
-  return <ChartCanvas slot={props["data-slot"] ?? "sparkline"} recipe={sparkRecipe} spec={spec} kindLabel="Sparkline" label={name} summary={summary} table={table} describe={describe} interactive={interactive && spec.state === "ready"} animate={animate} seed={seed} onSelect={props.onSelect} />
+  return <ChartCanvas slot={props["data-slot"] ?? "sparkline"} recipe={sparkRecipe} spec={spec} kindLabel="迷你趋势图" label={name} summary={summary} table={table} describe={describe} interactive={interactive && spec.state === "ready"} animate={animate} seed={seed} onSelect={props.onSelect} />
 }
 
 function Sparkline(props: SparklineProps) {
@@ -1609,21 +1609,21 @@ function TallyChartBody(props: TallyChartProps) {
   )
   const spec = React.useMemo<TallySpec>(() => {
     const drawn = all.filter((a) => !ctx.hidden.has(a.key))
-    return { type: "tally", rows: drawn.map((a) => ({ key: a.key, name: a.name, slot: a.slot, count: a.count })), unit, totals: drawn.map((a) => vf(a.count)), state: loading ? "loading" : drawn.length ? "ready" : "empty", stateText: loading ? "Loading" : emptyText }
+    return { type: "tally", rows: drawn.map((a) => ({ key: a.key, name: a.name, slot: a.slot, count: a.count })), unit, totals: drawn.map((a) => vf(a.count)), state: loading ? "loading" : drawn.length ? "ready" : "empty", stateText: loading ? "加载中" : emptyText }
   }, [all, ctx.hidden, unit, vf, loading, emptyText])
-  const name = label ?? "Tally chart"
-  const summary = spec.state === "ready" ? `${label ? `${label}. ` : ""}Tally chart: ${spec.rows.map((r) => `${r.name} ${vf(r.count)}`).join(", ")}.${description ? ` ${description}` : ""}` : `${name}. ${spec.state === "loading" ? "Loading." : "No data."}`
+  const name = label ?? "计数图"
+  const summary = spec.state === "ready" ? `${label ? `${label}。` : ""}计数图：${spec.rows.map((r) => `${r.name} ${vf(r.count)}`).join("，")}。${description ? ` ${description}` : ""}` : `${name}。${spec.state === "loading" ? "加载中。" : "暂无数据。"}`
   const table = React.useMemo<TableModel>(() => ({ head: [nk, vk], rows: spec.rows.map((r) => [r.name, vf(r.count)]) }), [spec, nk, vk, vf])
   useLegend(ctx.store, all.map((a) => ({ key: a.key, slot: a.slot, pattern: "solid" as Pattern, marker: "circle" as MarkerShape, dash: "solid" as Dash, kind: "bar" as XYKind })))
   const describe = React.useCallback(
     (index: number): Described | null => {
       const r = spec.rows[index]
       if (!r) return null
-      return { label: r.name, payload: [{ dataKey: r.key, name: r.name, value: r.count, color: `var(--color-${r.key})`, slot: r.slot, kind: "bar" }], announce: `${r.name}: ${vf(r.count)}` }
+      return { label: r.name, payload: [{ dataKey: r.key, name: r.name, value: r.count, color: `var(--color-${r.key})`, slot: r.slot, kind: "bar" }], announce: `${r.name}：${vf(r.count)}` }
     },
     [spec, vf],
   )
-  return <ChartCanvas slot={props["data-slot"] ?? "tally-chart"} recipe={tallyRecipe} spec={spec} kindLabel="Tally chart" label={name} summary={summary} table={table} describe={describe} animate={animate} seed={seed} onActiveChange={onActiveChange} onSelect={props.onSelect} interactive={spec.state === "ready"} />
+  return <ChartCanvas slot={props["data-slot"] ?? "tally-chart"} recipe={tallyRecipe} spec={spec} kindLabel="计数图" label={name} summary={summary} table={table} describe={describe} animate={animate} seed={seed} onActiveChange={onActiveChange} onSelect={props.onSelect} interactive={spec.state === "ready"} />
 }
 
 function TallyChart(props: TallyChartProps) {
@@ -1670,33 +1670,33 @@ function HeatmapBody(props: HeatmapProps) {
     [variant, data, rowKey, colKey, valueKey, dateKey, rows, cols, levels, thresholds, weeks, end, weekStart],
   )
   const spec = React.useMemo<HeatSpec>(
-    () => ({ type: "heat", cols: cells.cols, rows: cells.rows, levels: cells.levels, levelCount: levels, colLabels: cells.colLabels, rowLabels: cells.rowLabels, slot: sl, variant, legend: showLegend ? { less: "Less", more: "More" } : null, patterns: ctx.patterns !== false, state: loading ? "loading" : cells.levels.some((l) => l >= 0) ? "ready" : "empty", stateText: loading ? "Loading" : emptyText }),
+    () => ({ type: "heat", cols: cells.cols, rows: cells.rows, levels: cells.levels, levelCount: levels, colLabels: cells.colLabels, rowLabels: cells.rowLabels, slot: sl, variant, legend: showLegend ? { less: "少", more: "多" } : null, patterns: ctx.patterns !== false, state: loading ? "loading" : cells.levels.some((l) => l >= 0) ? "ready" : "empty", stateText: loading ? "加载中" : emptyText }),
     [cells, levels, sl, variant, showLegend, ctx.patterns, loading, emptyText],
   )
   const cellName = (k: number): string => {
-    if (variant === "grid") return `${cells.rowLabels[Math.floor(k / cells.cols)]?.text ?? ""}, ${cells.colLabels[k % cells.cols]?.text ?? ""}`
+    if (variant === "grid") return `${cells.rowLabels[Math.floor(k / cells.cols)]?.text ?? ""}，${cells.colLabels[k % cells.cols]?.text ?? ""}`
     return formatDay(cells.days[k], true)
   }
   const total = cells.values.reduce<number>((n, v) => n + (isNum(v) ? v : 0), 0)
-  const name = label ?? (variant === "grid" ? "Heat map" : "Calendar heat map")
-  const summary = spec.state === "ready" ? `${label ? `${label}. ` : ""}${variant === "grid" ? "Heat map" : "Calendar heat map"} of ${cells.levels.filter((l) => l >= 0).length} ${variant === "grid" ? "cells" : "days"}, total ${vf(total)}${unit ? ` ${unit}` : ""}, busiest ${vf(cells.max)}.${description ? ` ${description}` : ""}` : `${name}. ${spec.state === "loading" ? "Loading." : "No data."}`
+  const name = label ?? (variant === "grid" ? "热力图" : "日历热力图")
+  const summary = spec.state === "ready" ? `${label ? `${label}。` : ""}${variant === "grid" ? "热力图" : "日历热力图"}，共 ${cells.levels.filter((l) => l >= 0).length} ${variant === "grid" ? "个单元格" : "天"}，总计 ${vf(total)}${unit ? ` ${unit}` : ""}，峰值 ${vf(cells.max)}。${description ? ` ${description}` : ""}` : `${name}。${spec.state === "loading" ? "加载中。" : "暂无数据。"}`
   const table = React.useMemo<TableModel>(() => {
     const rowsOut: string[][] = []
     cells.levels.forEach((lv, k) => {
       if (lv >= 0 && isNum(cells.values[k]) && (variant === "grid" || (cells.values[k] as number) > 0)) rowsOut.push([cellName(k), vf(cells.values[k] as number)])
     })
-    return { head: [variant === "grid" ? "Cell" : "Day", unit ?? "Value"], rows: rowsOut.slice(0, 240), clipped: rowsOut.length > 240 ? { shown: 240, total: rowsOut.length } : undefined }
+    return { head: [variant === "grid" ? "单元格" : "日期", unit ?? "数值"], rows: rowsOut.slice(0, 240), clipped: rowsOut.length > 240 ? { shown: 240, total: rowsOut.length } : undefined }
   }, [cells, variant, unit, vf])
   const describe = React.useCallback(
     (index: number): Described | null => {
       const v = cells.values[index]
       if (cells.levels[index] < 0 || !isNum(v)) return null
       const cn = cellName(index)
-      return { label: cn, payload: [{ dataKey: valueKey, name: unit ?? "Value", value: v, color: `var(--ll-${SLOT_KEYS[sl % SLOT_KEYS.length]})`, slot: sl, kind: "bar" }], announce: `${cn}: ${vf(v)}${unit ? ` ${unit}` : ""}` }
+      return { label: cn, payload: [{ dataKey: valueKey, name: unit ?? "数值", value: v, color: `var(--ll-${SLOT_KEYS[sl % SLOT_KEYS.length]})`, slot: sl, kind: "bar" }], announce: `${cn}：${vf(v)}${unit ? ` ${unit}` : ""}` }
     },
     [cells, sl, unit, vf, valueKey],
   )
-  return <ChartCanvas slot={props["data-slot"] ?? "heatmap"} recipe={heatRecipe} spec={spec} kindLabel="Heat map" label={name} summary={summary} table={table} describe={describe} animate={animate} seed={seed} onActiveChange={onActiveChange} onSelect={props.onSelect} interactive={spec.state === "ready"} />
+  return <ChartCanvas slot={props["data-slot"] ?? "heatmap"} recipe={heatRecipe} spec={spec} kindLabel="热力图" label={name} summary={summary} table={table} describe={describe} animate={animate} seed={seed} onActiveChange={onActiveChange} onSelect={props.onSelect} interactive={spec.state === "ready"} />
 }
 
 function Heatmap(props: HeatmapProps) {

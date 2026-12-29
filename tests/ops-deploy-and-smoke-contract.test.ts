@@ -585,7 +585,8 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
       expect(ci).toContain("Playwright Tri-Role 19-Entry Zero-Error Smoke");
       expect(ci).toContain("SMOKE_MODE: availability");
       expect(ci).toContain("trirole-contrast-audit:");
-      expect(ci).toContain("continue-on-error: true");
+      expect(ci).not.toContain("(Non-Blocking)");
+      expect(ci).not.toContain("continue-on-error: true");
       expect(ci).toContain("npm run test:smoke:contrast");
       expect(ci).toContain("Go Test Failure Summary (PostgreSQL 16)");
 

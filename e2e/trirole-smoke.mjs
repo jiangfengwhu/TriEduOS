@@ -30,15 +30,33 @@ export const CONTRAST_VIEWPORTS = [
 export const CONTRAST_THEMES = ["light", "dark"];
 
 export const MOBILE_CONTRAST_TABS_BY_ROLE = {
-  teacher: new Set(["overview", "lesson-prep", "assignments"]),
-  student: new Set(["overview", "assignments", "mistakes"]),
-  parent: new Set(["overview", "weekly-report"]),
+  teacher: new Set([
+    "overview",
+    "classes",
+    "lesson-prep",
+    "assignments",
+    "gradebook",
+    "timetable",
+    "messages",
+    "system",
+  ]),
+  student: new Set(["overview", "assignments", "mistakes", "textbooks", "schedule"]),
+  parent: new Set(["overview", "weekly-report", "timetable", "messages", "textbooks"]),
 };
 
 export const MOBILE_GUARDRAIL_TABS_BY_ROLE = {
-  teacher: new Set(["overview", "assignments"]),
-  student: new Set(["overview", "textbooks"]),
-  parent: new Set(["overview", "weekly-report"]),
+  teacher: new Set([
+    "overview",
+    "classes",
+    "lesson-prep",
+    "assignments",
+    "gradebook",
+    "timetable",
+    "messages",
+    "system",
+  ]),
+  student: new Set(["overview", "assignments", "mistakes", "textbooks", "schedule"]),
+  parent: new Set(["overview", "weekly-report", "timetable", "messages", "textbooks"]),
 };
 
 export const DETACHED_GLOBAL_AGENT_SELECTORS = [
@@ -68,6 +86,21 @@ export const DARK_DIALOG_PROBES_BY_ENTRY = {
       openSteps: [GLOBAL_ASSISTANT_TRIGGER_SELECTOR],
       waitSelector: GLOBAL_ASSISTANT_PANEL_SELECTOR,
     },
+    {
+      id: "global-assistant-expanded",
+      openSteps: [
+        GLOBAL_ASSISTANT_TRIGGER_SELECTOR,
+        '[data-testid="global-assistant-expand-toggle"]',
+      ],
+      waitSelector: GLOBAL_ASSISTANT_PANEL_SELECTOR,
+    },
+  ],
+  "teacher/classes": [
+    {
+      id: "teacher-import-students",
+      openSteps: ['[data-testid="teacher-import-students-btn"]'],
+      waitSelector: '[role="dialog"]',
+    },
   ],
   "teacher/lesson-prep": [
     {
@@ -93,6 +126,29 @@ export const DARK_DIALOG_PROBES_BY_ENTRY = {
     {
       id: "printable-worksheet",
       openSteps: ['[data-testid="student-print-worksheet-btn"]'],
+      waitSelector: '[role="dialog"]',
+    },
+  ],
+  "parent/overview": [
+    {
+      id: "parent-account-security",
+      openSteps: [
+        '[data-testid="app-shell-account-menu"]',
+        '[data-testid="app-shell-open-preferences"]',
+        '[data-testid="preferences-tab-security"]',
+      ],
+      waitSelector: '[role="dialog"]',
+    },
+    {
+      id: "parent-printable-worksheet",
+      openSteps: ['[data-testid="parent-print-mistakes-worksheet-btn"]'],
+      waitSelector: '[role="dialog"]',
+    },
+  ],
+  "parent/weekly-report": [
+    {
+      id: "parent-weekly-auto-settings",
+      openSteps: ['[data-testid="weekly-report-auto-settings-trigger"]'],
       waitSelector: '[role="dialog"]',
     },
   ],
@@ -171,7 +227,7 @@ export const TRI_ROLE_ENTRIES = [
       { id: "weekly-report", labelZh: "成长周报", labelEn: "Weekly Report" },
       { id: "timetable", labelZh: "课表与通知", labelEn: "Timetable & Notices" },
       { id: "messages", labelZh: "家校信箱", labelEn: "Home-School Inbox" },
-      { id: "textbooks", labelZh: "教材与学情标准", labelEn: "Textbooks & Standards" },
+      { id: "textbooks", labelZh: "教材与学情标准", labelEn: "Textbooks & Standards", optionalNav: true },
     ],
   },
 ];
@@ -630,7 +686,7 @@ async function waitForSettle(page, settleMs) {
 }
 
 async function applyPageTheme(page, theme) {
-  await page.evaluate((nextTheme) => {
+  await page.evaluate(async (nextTheme) => {
     document.documentElement.dataset.theme = nextTheme;
     document.documentElement.classList.toggle("dark", nextTheme === "dark");
     try {
@@ -638,8 +694,20 @@ async function applyPageTheme(page, theme) {
     } catch {
       // ignore storage restrictions
     }
+    // Wait for running CSS color/background transitions to settle so contrast audit samples final theme tokens.
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const running = typeof document.getAnimations === "function"
+      ? document.getAnimations().filter((a) => a.playState === "running")
+      : [];
+    if (running.length > 0) {
+      await Promise.race([
+        Promise.allSettled(running.map((a) => a.finished)),
+        new Promise((r) => setTimeout(r, 450)),
+      ]);
+      await new Promise((r) => requestAnimationFrame(r));
+    }
   }, theme);
-  await page.waitForTimeout(220);
+  await page.waitForTimeout(250);
 }
 
 async function detectErrorBoundaryUI(page) {
@@ -1315,6 +1383,7 @@ async function runDarkDialogContrastProbes({ page, role, tabId, settleMs }) {
   const results = [];
   for (const probe of probes) {
     let opened = false;
+    let anyStepClicked = false;
     try {
       const firstTrigger = page.locator(probe.openSteps[0]).first();
       const firstVisible = await firstTrigger
@@ -1334,6 +1403,7 @@ async function runDarkDialogContrastProbes({ page, role, tabId, settleMs }) {
           break;
         }
         await el.click();
+        anyStepClicked = true;
         opened = true;
       }
 
@@ -1350,7 +1420,7 @@ async function runDarkDialogContrastProbes({ page, role, tabId, settleMs }) {
       await waitForSettle(page, Math.min(settleMs, 400));
       results.push(await runContrastAuditOnPage(page, `desktop:dialog:${probe.id}`, "dark"));
     } finally {
-      if (opened) {
+      if (anyStepClicked) {
         await page.keyboard.press("Escape").catch(() => {});
         await page.waitForTimeout(200);
         const stillOpen = await page
@@ -1416,17 +1486,17 @@ async function inspectSingleEntry({
         await subBtn.waitFor({ state: "visible", timeout: timeoutMs });
         await subBtn.click();
         await waitForSettle(page, settleMs);
-      } else if (item.adminOnly) {
+      } else if (item.adminOnly || item.optionalNav) {
         const navBtn = page.locator(`[data-testid="nav-item-${roleSpec.role}-${item.id}"]`).first();
-        const hasAdminNav = await navBtn
+        const hasOptionalNav = await navBtn
           .waitFor({ state: "visible", timeout: Math.min(timeoutMs, 1500) })
           .then(() => true)
           .catch(() => false);
-        if (hasAdminNav) {
+        if (hasOptionalNav) {
           await navBtn.click();
           await waitForSettle(page, settleMs);
         } else {
-          // 非管理员账号无权看到 nav-item-teacher-system，直接验证深链 /teacher/system 安全回退零报错
+          // 非管理员账号或功能开关默认关闭的页签，直接验证深链安全回退零报错
           const targetUrl = `${String(baseUrl || "").replace(/\/+$/, "")}/${roleSpec.role}/${item.id}`;
           await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
           await waitForSettle(page, settleMs);

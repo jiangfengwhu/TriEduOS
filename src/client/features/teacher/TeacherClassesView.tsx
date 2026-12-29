@@ -2469,8 +2469,8 @@ export function TeacherClassesView({
                           {isParentBound ? (
                             <div className="flex flex-wrap items-center gap-1">
                               <Badge
-                                variant="secondary"
-                                className="border-green/40 bg-green/10 text-xs text-green"
+                                variant="outline"
+                                className="border-emerald-700/40 bg-emerald-50 text-xs text-emerald-900 dark:border-green/45 dark:bg-emerald-950/75 dark:text-emerald-200"
                               >
                                 已绑定家长（
                                 {linkedParents
@@ -2749,7 +2749,7 @@ export function TeacherClassesView({
                               type="button"
                               size="sm"
                               variant="ghost"
-                              className="text-red"
+                              className="text-red-800 hover:text-red-900 dark:text-red"
                               onClick={() => setRemoveStudentTarget(stu)}
                             >
                               <Trash2 className="size-3.5" />

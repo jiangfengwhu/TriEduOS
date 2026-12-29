@@ -5503,7 +5503,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                                 <button
                                   type="button"
                                   aria-label={`移除知识点 ${kp}`}
-                                  className="ml-0.5 text-ink-muted hover:text-red"
+                                  className="ml-0.5 text-ink-muted transition-[color,transform] hover:text-red active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100"
                                   onClick={() =>
                                     setDraftKnowledgePoints((prev) =>
                                       prev.filter((item) => item !== kp),

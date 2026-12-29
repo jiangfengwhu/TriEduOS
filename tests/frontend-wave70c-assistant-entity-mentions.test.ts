@@ -136,6 +136,7 @@ vi.mock("@/components/ui/textarea", () => ({ TextareaControl: passthrough("texta
 vi.mock("@/components/ui/icon", () => ({ Icon: passthrough("span") }));
 vi.mock("@/lib/ink/react", () => ({
   useInk: () => ({ hostRef: { current: null }, hostProps: {}, node: null }),
+  useInkScope: () => ({}),
   useMergedRef:
     <T,>(...refs: Array<((el: T | null) => void) | { current: T | null } | null | undefined>) =>
     (el: T | null) => {

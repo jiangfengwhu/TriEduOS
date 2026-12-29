@@ -169,10 +169,104 @@ describe("统一减弱动效滚动工具与微交互/原语规范回归护栏", 
     }
   });
 
-  it("7. e2e/trirole-smoke.mjs 包含 prefers-reduced-motion: reduce 媒体模拟护栏", () => {
+  it("7. e2e/trirole-smoke.mjs 包含 prefers-reduced-motion: reduce 媒体模拟护栏与全 18 页签移动端覆盖", () => {
     const smokeSrc = readFileSync(resolve(ROOT, "e2e/trirole-smoke.mjs"), "utf8");
     expect(smokeSrc).toContain("auditReducedMotionCompliance");
     expect(smokeSrc).toContain('emulateMedia({ reducedMotion: "reduce" })');
     expect(smokeSrc).toContain("(prefers-reduced-motion: reduce)");
+    expect(smokeSrc).toContain("global-assistant-expanded");
+    expect(smokeSrc).toContain("parent-account-security");
+    expect(smokeSrc).toContain("teacher-import-students");
+  });
+
+  it("8. 6 个业务文件原生按钮具备触感按压反馈与减弱动效回退，3 处弹窗常驻受控挂载，4 处骨架屏已接入 <Reveal>", () => {
+    const tactileFiles = [
+      "src/client/features/shell/HelpFeedbackDrawer.tsx",
+      "src/client/features/student/StudentMistakesView.tsx",
+      "src/client/features/teacher/TeacherGradebookView.tsx",
+      "src/client/features/ops/AdminObservabilityWorkbench.tsx",
+      "src/client/features/shell/AppShell.tsx",
+      "src/client/features/teacher/TeacherAssignmentsView.tsx",
+    ];
+    for (const rel of tactileFiles) {
+      const src = readFileSync(resolve(ROOT, rel), "utf8");
+      expect(src, `${rel} 应包含 active:scale-[0.98]`).toContain("active:scale-[0.98]");
+      expect(src, `${rel} 应包含 motion-reduce:active:scale-100`).toContain(
+        "motion-reduce:active:scale-100",
+      );
+    }
+
+    const assistantSrc = readFileSync(
+      resolve(ROOT, "src/client/features/agent/GlobalPersonalAssistant.tsx"),
+      "utf8",
+    );
+    expect(assistantSrc).toContain("open={Boolean(previewImage)}");
+    expect(assistantSrc).toContain("lastPreviewImage");
+    expect(assistantSrc).toContain('<Reveal effect="soak" threshold={0.01}>');
+
+    const stuAsgSrc = readFileSync(
+      resolve(ROOT, "src/client/features/student/StudentAssignmentsView.tsx"),
+      "utf8",
+    );
+    expect(stuAsgSrc).toContain("open={Boolean(previewAttachmentKey)}");
+    expect(stuAsgSrc).toContain("lastPreviewAttachmentKey");
+
+    const appSrc = readFileSync(resolve(ROOT, "src/client/App.tsx"), "utf8");
+    expect(appSrc).toContain("reauthMounted");
+    expect(appSrc).toContain("open={reauthRequired}");
+
+    for (const rel of [
+      "src/client/features/student/StudentWorkflowsSheet.tsx",
+      "src/client/features/share/PublicSharePage.tsx",
+      "src/client/features/ops/PlatformObservabilityPage.tsx",
+    ]) {
+      const src = readFileSync(resolve(ROOT, rel), "utf8");
+      expect(src, `${rel} 应接入 <Reveal effect="soak" threshold={0.01}>`).toContain(
+        '<Reveal effect="soak" threshold={0.01}',
+      );
+    }
+  });
+
+  it("9. AIInstructionsAndPromptsTab 纯图标按钮具备中文 aria-label，6 个基础组件完成简体中文化，且已移除零引用 motion 依赖", () => {
+    const aiTabSrc = readFileSync(
+      resolve(ROOT, "src/client/features/shell/AIInstructionsAndPromptsTab.tsx"),
+      "utf8",
+    );
+    expect(aiTabSrc).toContain('aria-label={tpl.isPinned ? "取消置顶" : "置顶"}');
+    expect(aiTabSrc).toContain('aria-label="编辑模板"');
+    expect(aiTabSrc).toContain('aria-label="删除模板"');
+
+    const sidebarSrc = readFileSync(resolve(UI_DIR, "sidebar.tsx"), "utf8");
+    expect(sidebarSrc).not.toContain("Toggle Sidebar");
+    expect(sidebarSrc).toContain("切换侧边栏");
+
+    const spinnerSrc = readFileSync(resolve(UI_DIR, "spinner.tsx"), "utf8");
+    expect(spinnerSrc).not.toContain('aria-label="Loading"');
+    expect(spinnerSrc).toContain('aria-label="加载中"');
+
+    const paginationSrc = readFileSync(resolve(UI_DIR, "pagination.tsx"), "utf8");
+    expect(paginationSrc).not.toContain("Go to previous page");
+    expect(paginationSrc).not.toContain("More pages");
+    expect(paginationSrc).toContain("上一页");
+    expect(paginationSrc).toContain("下一页");
+
+    const breadcrumbSrc = readFileSync(resolve(UI_DIR, "breadcrumb.tsx"), "utf8");
+    expect(breadcrumbSrc).not.toContain('aria-label="breadcrumb"');
+    expect(breadcrumbSrc).toContain('aria-label="面包屑导航"');
+
+    const codeBlockSrc = readFileSync(resolve(UI_DIR, "code-block.tsx"), "utf8");
+    expect(codeBlockSrc).not.toContain('aria-label="Copy code"');
+    expect(codeBlockSrc).toContain('aria-label="复制代码"');
+
+    const chartSrc = readFileSync(resolve(UI_DIR, "chart.tsx"), "utf8");
+    expect(chartSrc).not.toContain('"Bar chart"');
+    expect(chartSrc).not.toContain('"Heat map"');
+    expect(chartSrc).toContain('"柱状图"');
+    expect(chartSrc).toContain('"热力图"');
+
+    const pkg = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+    };
+    expect(pkg.dependencies?.motion).toBeUndefined();
   });
 });

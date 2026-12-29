@@ -95,7 +95,7 @@ function Spinner({
   return (
     <span
       role="status"
-      aria-label="Loading"
+      aria-label="加载中"
       data-slot="spinner"
       data-variant={variant}
       style={{ "--ll-write-lap": "calc(var(--ll-dur-boil) * 2.25)", ...style } as React.CSSProperties}

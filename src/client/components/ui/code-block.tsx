@@ -164,7 +164,7 @@ function CodeBlock({
         tape={tape}
         seed={s}
         ref={ref}
-        aria-label={filename ?? (lang === "text" ? "Code" : `${lang} code`)}
+        aria-label={filename ?? (lang === "text" ? "代码" : `${lang} 代码`)}
         className={cn("m-0 flex max-w-full min-w-0 flex-col text-ink", className)}
         {...props}
       >
@@ -220,12 +220,12 @@ function CodeBlockStats({ className, ...props }: React.ComponentProps<"span">) {
     <span data-slot="code-block-stats" className={cn("flex shrink-0 gap-2 tabular-nums", className)} {...props}>
       <span className="text-green">
         <span aria-hidden="true">+</span>
-        <span className="sr-only">Added </span>
+        <span className="sr-only">新增 </span>
         {model.stats.added}
       </span>
       <span className="text-red">
         <span aria-hidden="true">-</span>
-        <span className="sr-only">Removed </span>
+        <span className="sr-only">删除 </span>
         {model.stats.removed}
       </span>
     </span>
@@ -248,7 +248,7 @@ function CodeBlockCopy({ className, children, onClick, ...props }: React.Compone
         type="button"
         variant="ghost"
         size="xs"
-        aria-label="Copy code"
+        aria-label="复制代码"
         className={cn("font-type font-normal tracking-wide text-ink-muted", className)}
         onClick={(e) => {
           onClick?.(e)
@@ -266,12 +266,12 @@ function CodeBlockCopy({ className, children, onClick, ...props }: React.Compone
         {children ?? (
           <>
             <Icon name={state === "copied" ? "check" : "copy"} />
-            {state === "copied" ? "copied" : state === "failed" ? "press Ctrl+C" : "copy"}
+            {state === "copied" ? "已复制" : state === "failed" ? "按 Ctrl+C 复制" : "复制"}
           </>
         )}
       </Button>
       <span data-slot="code-block-status" role="status" className="sr-only">
-        {state === "copied" ? "Copied" : state === "failed" ? "Could not copy" : ""}
+        {state === "copied" ? "已复制" : state === "failed" ? "复制失败" : ""}
       </span>
     </>
   )
@@ -336,8 +336,8 @@ function CodeBlockContent({
                 )}
               >
                 {model.diff && added ? <Tick seed={`${ctx.seed}|t${i}`} /> : null}
-                {model.diff && added ? <span className="sr-only select-none">Added: </span> : null}
-                {removed ? <span className="sr-only select-none">Removed: </span> : null}
+                {model.diff && added ? <span className="sr-only select-none">新增：</span> : null}
+                {removed ? <span className="sr-only select-none">删除：</span> : null}
                 {removed ? (
                   <span className="relative inline-block max-w-full text-ink-muted">
                     {body}

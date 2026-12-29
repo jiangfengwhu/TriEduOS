@@ -9,7 +9,7 @@ import { breadcrumbPageRecipe } from "@/lib/ink/recipes/breadcrumb-ink"
 import { cn } from "@/lib/utils"
 
 function Breadcrumb({ ...props }: React.ComponentProps<"nav">) {
-  return <nav aria-label="breadcrumb" data-slot="breadcrumb" {...props} />
+  return <nav aria-label="面包屑导航" data-slot="breadcrumb" {...props} />
 }
 
 function BreadcrumbList({ className, ...props }: React.ComponentProps<"ol">) {
@@ -63,7 +63,7 @@ function BreadcrumbEllipsis({ className, ...props }: React.ComponentProps<"span"
   return (
     <span data-slot="breadcrumb-ellipsis" role="presentation" aria-hidden="true" className={cn("flex size-9 items-center justify-center", className)} {...props}>
       <Icon name="ellipsis" size={16} />
-      <span className="sr-only">More</span>
+      <span className="sr-only">更多</span>
     </span>
   )
 }

@@ -38,7 +38,6 @@
     "katex": "^0.19.4",
     "lucide-react": "^0.475.0",
     "mammoth": "^1.13.1",
-    "motion": "^15.0.3",
     "pdfjs-dist": "^6.5.438",
     "pptxgenjs": "^4.0.1",
     "radix-ui": "^1.10.1",

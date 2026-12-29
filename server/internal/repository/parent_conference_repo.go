@@ -252,7 +252,8 @@ func (r *ParentConferenceRepository) ListClassLinkedParentIDs(ctx context.Contex
 		ctx,
 		`SELECT DISTINCT psl.parent_user_id
 		 FROM class_enrollments ce
-		 JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id AND psl.school_id = $1
+		 JOIN users stu ON stu.id = ce.student_user_id AND stu.school_id = $1
+		 JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id
 		 JOIN users u ON u.id = psl.parent_user_id AND u.school_id = $1 AND u.status = 'active'
 		 WHERE ce.class_id = $2
 		 ORDER BY psl.parent_user_id ASC`,
@@ -288,10 +289,11 @@ func (r *ParentConferenceRepository) IsParentLinkedToStudentInClass(
 		`SELECT EXISTS(
 			SELECT 1
 			FROM parent_student_links psl
+			JOIN users par ON par.id = psl.parent_user_id AND par.school_id = $1
+			JOIN users stu ON stu.id = psl.student_user_id AND stu.school_id = $1
 			JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
 			JOIN grades_classes gc ON gc.id = ce.class_id AND gc.school_id = $1
-			WHERE psl.school_id = $1
-			  AND psl.parent_user_id = $2
+			WHERE psl.parent_user_id = $2
 			  AND psl.student_user_id = $3
 			  AND ce.class_id = $4
 		)`,
@@ -313,10 +315,11 @@ func (r *ParentConferenceRepository) IsParentLinkedToStudent(
 		ctx,
 		`SELECT EXISTS(
 			SELECT 1
-			FROM parent_student_links
-			WHERE school_id = $1
-			  AND parent_user_id = $2
-			  AND student_user_id = $3
+			FROM parent_student_links psl
+			JOIN users par ON par.id = psl.parent_user_id AND par.school_id = $1
+			JOIN users stu ON stu.id = psl.student_user_id AND stu.school_id = $1
+			WHERE psl.parent_user_id = $2
+			  AND psl.student_user_id = $3
 		)`,
 		schoolID, parentUserID, studentUserID,
 	).Scan(&exists)
@@ -753,7 +756,7 @@ func (r *ParentConferenceRepository) GetEventDetailForTeacher(
 		        COALESCE(psl.parent_user_id, ''), COALESCE(par.display_name, '')
 		 FROM class_enrollments ce
 		 JOIN users stu ON stu.id = ce.student_user_id AND stu.school_id = $1
-		 LEFT JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id AND psl.school_id = $1
+		 LEFT JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id
 		 LEFT JOIN users par ON par.id = psl.parent_user_id AND par.school_id = $1 AND par.status = 'active'
 		 WHERE ce.class_id = $2
 		 ORDER BY stu.display_name ASC, ce.student_user_id ASC`,
@@ -1168,8 +1171,11 @@ func (r *ParentConferenceRepository) RescheduleBookingAtomic(
 			if err := tx.QueryRow(
 				ctx,
 				`SELECT EXISTS(
-					SELECT 1 FROM parent_student_links
-					WHERE school_id = $1 AND parent_user_id = $2 AND student_user_id = $3
+					SELECT 1
+					FROM parent_student_links psl
+					JOIN users par ON par.id = psl.parent_user_id AND par.school_id = $1
+					JOIN users stu ON stu.id = psl.student_user_id AND stu.school_id = $1
+					WHERE psl.parent_user_id = $2 AND psl.student_user_id = $3
 				)`,
 				schoolID, parentUserID, studentUserID,
 			).Scan(&linked); err != nil {
@@ -1392,8 +1398,11 @@ func (r *ParentConferenceRepository) CancelBookingAtomic(
 			if err := tx.QueryRow(
 				ctx,
 				`SELECT EXISTS(
-					SELECT 1 FROM parent_student_links
-					WHERE school_id = $1 AND parent_user_id = $2 AND student_user_id = $3
+					SELECT 1
+					FROM parent_student_links psl
+					JOIN users par ON par.id = psl.parent_user_id AND par.school_id = $1
+					JOIN users stu ON stu.id = psl.student_user_id AND stu.school_id = $1
+					WHERE psl.parent_user_id = $2 AND psl.student_user_id = $3
 				)`,
 				schoolID, parentUserID, studentUserID,
 			).Scan(&linked); err != nil {

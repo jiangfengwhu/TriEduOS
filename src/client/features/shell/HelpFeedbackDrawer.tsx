@@ -918,7 +918,7 @@ export function HelpFeedbackDrawer({
                     aria-selected={feedbackSubView === "submit"}
                     data-testid="feedback-subview-submit"
                     onClick={() => setFeedbackSubView("submit")}
-                    className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-[color,background-color,transform] active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100 ${
                       feedbackSubView === "submit"
                         ? "bg-paper text-ink shadow-xs"
                         : "text-ink-muted hover:text-ink"
@@ -933,7 +933,7 @@ export function HelpFeedbackDrawer({
                     aria-selected={feedbackSubView === "mine"}
                     data-testid="feedback-subview-mine"
                     onClick={() => setFeedbackSubView("mine")}
-                    className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-[color,background-color,transform] active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100 ${
                       feedbackSubView === "mine"
                         ? "bg-paper text-ink shadow-xs"
                         : "text-ink-muted hover:text-ink"
@@ -1041,7 +1041,7 @@ export function HelpFeedbackDrawer({
                                   type="button"
                                   data-testid={`feedback-category-${item.value}`}
                                   onClick={() => setCategory(item.value)}
-                                  className={`rounded-md border p-2.5 text-left transition-colors ${
+                                  className={`rounded-md border p-2.5 text-left transition-[color,background-color,border-color,transform] active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100 ${
                                     selected
                                       ? "border-ink bg-paper-shade font-medium text-ink"
                                       : "border-line-soft bg-paper text-ink-muted hover:border-line hover:text-ink"
@@ -1181,7 +1181,7 @@ export function HelpFeedbackDrawer({
                                 >
                                   <button
                                     type="button"
-                                    className="relative h-24 w-full overflow-hidden bg-paper-shade text-left"
+                                    className="relative h-24 w-full overflow-hidden bg-paper-shade text-left transition-transform active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100"
                                     onClick={() =>
                                       setPreviewAttachment({
                                         url: item.uploaded?.url || item.previewUrl,
@@ -1521,7 +1521,7 @@ export function HelpFeedbackDrawer({
                                                 size: att.size,
                                               })
                                             }
-                                            className="group overflow-hidden rounded border border-line-soft bg-paper-shade text-left hover:border-ink"
+                                            className="group overflow-hidden rounded border border-line-soft bg-paper-shade text-left transition-[border-color,transform] hover:border-ink active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100"
                                           >
                                             <img
                                               src={att.url}

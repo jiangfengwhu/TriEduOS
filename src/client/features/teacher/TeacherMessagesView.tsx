@@ -946,7 +946,7 @@ export function TeacherMessagesView({
                       translationsByMessageId={translationsByMessageId}
                       recalledText="（已撤回一条消息）"
                       recallIcon={<Undo2 className="size-3" />}
-                      recallButtonClassName="h-auto gap-0.5 px-1 py-0 font-sans text-xs font-normal text-ink-muted hover:bg-transparent hover:text-red"
+                      recallButtonClassName="h-auto gap-0.5 px-1 py-0 font-sans text-xs font-normal text-ink-soft hover:bg-transparent hover:text-red dark:text-ink"
                       emptyText="暂无书信往来，写下第一句温暖问候吧。"
                       wrapperClassName="my-3 min-h-0 flex-1"
                       scrollerClassName="relative h-full pr-1"

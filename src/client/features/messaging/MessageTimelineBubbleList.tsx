@@ -153,7 +153,9 @@ export function MessageTimelineBubbleList({
                         disabled={isTranslating}
                         data-testid={`message-translate-btn-${msg.id}`}
                         onClick={() => void onTranslateMessage(msg)}
-                        className="h-auto gap-1 px-1 py-0 font-sans text-xs font-normal text-ink-muted hover:bg-transparent hover:text-ink"
+                        className={`h-auto gap-1 px-1 py-0 font-sans text-xs font-normal hover:bg-transparent hover:text-ink ${
+                          mine ? "text-ink-soft dark:text-ink" : "text-ink-muted"
+                        }`}
                       >
                         {isTranslating ? (
                           <Loader2 className="size-3 animate-spin" />
@@ -176,7 +178,11 @@ export function MessageTimelineBubbleList({
                         >
                           <BubbleContent className="space-y-1.5">
                             {showSenderHeader ? (
-                              <p className="text-xs font-bold text-ink-muted">
+                              <p
+                                className={`text-xs font-bold ${
+                                  mine ? "text-ink-soft dark:text-ink" : "text-ink-muted"
+                                }`}
+                              >
                                 {msg.senderName} · {formatDate(msg.createdAt)}
                               </p>
                             ) : null}
@@ -331,7 +337,11 @@ export function MessageTimelineBubbleList({
                                 </div>
                               ) : null
                             ) : (
-                              <div className="flex items-center justify-between gap-3 text-xs text-ink-muted">
+                              <div
+                                className={`flex items-center justify-between gap-3 text-xs ${
+                                  mine ? "text-ink-soft dark:text-ink" : "text-ink-muted"
+                                }`}
+                              >
                                 <span>{formatDate(msg.createdAt)}</span>
                                 <div className="flex items-center gap-2">
                                   {translateButton}

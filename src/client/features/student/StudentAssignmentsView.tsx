@@ -908,6 +908,13 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   const [mobileEditorTab, setMobileEditorTab] = useState<"edit" | "preview">("edit");
   const [subjectToolsDrawerOpen, setSubjectToolsDrawerOpen] = useState(false);
   const [previewAttachmentKey, setPreviewAttachmentKey] = useState<string | null>(null);
+  const [lastPreviewAttachmentKey, setLastPreviewAttachmentKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (previewAttachmentKey) {
+      setLastPreviewAttachmentKey(previewAttachmentKey);
+    }
+  }, [previewAttachmentKey]);
+  const activePreviewAttachmentKey = previewAttachmentKey ?? lastPreviewAttachmentKey;
   const [showRevisionCompare, setShowRevisionCompare] = useState(true);
   const [submissionVersions, setSubmissionVersions] = useState<SubmissionVersionItem[]>([]);
   const [loadingVersions, setLoadingVersions] = useState(false);
@@ -3535,36 +3542,38 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
         </Paper>
 
         {/* 手写拍照附件灯箱预览（支持 Escape 关闭，移动端零溢出） */}
-        {previewAttachmentKey ? (
-          <Dialog
-            open={Boolean(previewAttachmentKey)}
-            onOpenChange={(open) => {
-              if (!open) setPreviewAttachmentKey(null);
-            }}
+        <Dialog
+          open={Boolean(previewAttachmentKey)}
+          onOpenChange={(open) => {
+            if (!open) setPreviewAttachmentKey(null);
+          }}
+        >
+          <DialogContent
+            data-testid="student-attachment-lightbox"
+            className="max-h-[90vh] max-w-3xl overflow-y-auto p-5"
           >
-            <DialogContent
-              data-testid="student-attachment-lightbox"
-              className="max-h-[90vh] max-w-3xl overflow-y-auto p-5"
-            >
-              <DialogHeader>
-                <DialogTitle className="truncate pr-8 font-hand text-lg font-bold text-ink">
-                  {getAttachmentDisplayName(previewAttachmentKey)}
-                </DialogTitle>
-                <DialogDescription className="text-xs text-ink-muted">
-                  按 Esc 键或点击右上角关闭预览，也可直接下载原图核对细节。
-                </DialogDescription>
-              </DialogHeader>
+            <DialogHeader>
+              <DialogTitle className="truncate pr-8 font-hand text-lg font-bold text-ink">
+                {activePreviewAttachmentKey
+                  ? getAttachmentDisplayName(activePreviewAttachmentKey)
+                  : "附件预览"}
+              </DialogTitle>
+              <DialogDescription className="text-xs text-ink-muted">
+                按 Esc 键或点击右上角关闭预览，也可直接下载原图核对细节。
+              </DialogDescription>
+            </DialogHeader>
+            {activePreviewAttachmentKey ? (
               <div className="flex max-w-full flex-col items-center gap-3">
                 <img
-                  src={safeBuildStorageUrl(previewAttachmentKey, "inline")}
-                  alt={getAttachmentDisplayName(previewAttachmentKey)}
+                  src={safeBuildStorageUrl(activePreviewAttachmentKey, "inline")}
+                  alt={getAttachmentDisplayName(activePreviewAttachmentKey)}
                   className="max-h-[68vh] max-w-full rounded-sm border border-line-soft object-contain"
                 />
                 <div className="flex flex-wrap items-center justify-end gap-2 self-stretch">
                   <Button type="button" size="sm" variant="outline" asChild>
                     <a
-                      href={safeBuildStorageUrl(previewAttachmentKey, "attachment")}
-                      download={getAttachmentDisplayName(previewAttachmentKey)}
+                      href={safeBuildStorageUrl(activePreviewAttachmentKey, "attachment")}
+                      download={getAttachmentDisplayName(activePreviewAttachmentKey)}
                     >
                       <Download className="size-3.5" />
                       <span>下载原文件</span>
@@ -3572,9 +3581,9 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                   </Button>
                 </div>
               </div>
-            </DialogContent>
-          </Dialog>
-        ) : null}
+            ) : null}
+          </DialogContent>
+        </Dialog>
 
         {/* 学生端学科互动教具抽屉（仅可编辑且非考试锁态可打开） */}
         {subjectToolsDrawerOpen && canUseSubjectTools ? (

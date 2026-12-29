@@ -895,6 +895,7 @@ export function AIInstructionsAndPromptsTab({
                     size="icon"
                     className="size-7"
                     title={tpl.isPinned ? "取消置顶" : "置顶"}
+                    aria-label={tpl.isPinned ? "取消置顶" : "置顶"}
                     onClick={() => void handleTogglePin(tpl)}
                   >
                     {tpl.isPinned ? (
@@ -909,6 +910,7 @@ export function AIInstructionsAndPromptsTab({
                     size="icon"
                     className="size-7"
                     title="编辑模板"
+                    aria-label="编辑模板"
                     onClick={() => openEditTemplate(tpl)}
                   >
                     <Pencil className="size-3.5 text-ink-muted" />
@@ -919,6 +921,7 @@ export function AIInstructionsAndPromptsTab({
                     size="icon"
                     className="size-7 text-red hover:text-red"
                     title="删除模板"
+                    aria-label="删除模板"
                     data-testid={`ai-prompt-template-delete-${tpl.id}`}
                     onClick={() => setDeletingTemplate(tpl)}
                   >
