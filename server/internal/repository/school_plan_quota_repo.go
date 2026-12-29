@@ -117,10 +117,25 @@ type SchoolPlanQuotaStore interface {
 
 var _ SchoolPlanQuotaStore = (*AIRepository)(nil)
 
+type seatPlanQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 func (r *AIRepository) GetSchoolPlan(ctx context.Context, schoolID string) (*SchoolPlan, error) {
 	if r == nil || r.pool == nil {
 		return nil, nil
 	}
+	return querySchoolPlan(ctx, r.pool, schoolID)
+}
+
+func (r *AIRepository) GetSchoolPlanTx(ctx context.Context, tx pgx.Tx, schoolID string) (*SchoolPlan, error) {
+	if tx == nil {
+		return r.GetSchoolPlan(ctx, schoolID)
+	}
+	return querySchoolPlan(ctx, tx, schoolID)
+}
+
+func querySchoolPlan(ctx context.Context, q seatPlanQuerier, schoolID string) (*SchoolPlan, error) {
 	sid := strings.TrimSpace(schoolID)
 	if sid == "" {
 		return nil, nil
@@ -129,7 +144,7 @@ func (r *AIRepository) GetSchoolPlan(ctx context.Context, schoolID string) (*Sch
 	var p SchoolPlan
 	var trialEndsAt, periodStart, periodEnd, scheduledAt *time.Time
 	var createdAt, updatedAt time.Time
-	err := r.pool.QueryRow(ctx,
+	err := q.QueryRow(ctx,
 		`SELECT school_id, plan_code, plan_name, max_seats, default_daily_token_limit,
 		        trial_ends_at, status, billing_cycle, current_period_start, current_period_end,
 		        unit_price_cents, currency, cancel_at_period_end, scheduled_plan_tier,
@@ -270,12 +285,23 @@ func (r *AIRepository) CountSchoolActiveSeats(ctx context.Context, schoolID stri
 	if r == nil || r.pool == nil {
 		return 0, nil
 	}
+	return countSchoolActiveSeats(ctx, r.pool, schoolID)
+}
+
+func (r *AIRepository) CountSchoolActiveSeatsTx(ctx context.Context, tx pgx.Tx, schoolID string) (int64, error) {
+	if tx == nil {
+		return r.CountSchoolActiveSeats(ctx, schoolID)
+	}
+	return countSchoolActiveSeats(ctx, tx, schoolID)
+}
+
+func countSchoolActiveSeats(ctx context.Context, q seatPlanQuerier, schoolID string) (int64, error) {
 	sid := strings.TrimSpace(schoolID)
 	if sid == "" {
 		return 0, nil
 	}
 	var count int64
-	if err := r.pool.QueryRow(ctx,
+	if err := q.QueryRow(ctx,
 		`SELECT COUNT(*) FROM users WHERE school_id = $1`,
 		sid,
 	).Scan(&count); err != nil {
