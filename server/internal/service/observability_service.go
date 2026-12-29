@@ -1755,18 +1755,6 @@ func classifyObservabilityStoreError(err error) error {
 	return apierror.Internal("Failed to persist telemetry events")
 }
 
-// IngestClientErrors validates, redacts, rate-limits, and stores a batch of frontend errors.
-func (s *ObservabilityService) IngestClientErrors(
-	ctx context.Context,
-	clientIP string,
-	role string,
-	schoolID string,
-	requestID string,
-	events []ClientErrorPayload,
-) (ClientIngestResult, error) {
-	return s.IngestClientErrorsWithActor(ctx, clientIP, "", role, schoolID, requestID, events)
-}
-
 // MaxAnonBatchEvents returns the maximum number of events permitted in a single anonymous telemetry request.
 func (s *ObservabilityService) MaxAnonBatchEvents() int {
 	if s == nil || s.maxAnonBatchEvents <= 0 {

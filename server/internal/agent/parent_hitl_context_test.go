@@ -35,7 +35,7 @@ func TestEnsureParentPendingActionStudentContext_BackfillAndGuard(t *testing.T) 
 	t.Run("parent missing studentId backfills from sessionStudentID and validates link", func(t *testing.T) {
 		sessStudent := "stu_child_a"
 		rawParams := map[string]any{"announcementId": "ann_01"}
-		got, err := ensureParentPendingActionStudentContextWith(
+		got, err := ensureParentToolStudentScopeWith(
 			context.Background(), parentUser, &sessStudent, annTool, rawParams, execCtx, linkedCheck,
 		)
 		if err != nil {
@@ -55,7 +55,7 @@ func TestEnsureParentPendingActionStudentContext_BackfillAndGuard(t *testing.T) 
 			"announcementId": "ann_01",
 			"studentId":      "stu_other_child",
 		}
-		_, err := ensureParentPendingActionStudentContextWith(
+		_, err := ensureParentToolStudentScopeWith(
 			context.Background(), parentUser, &sessStudent, annTool, rawParams, execCtx, linkedCheck,
 		)
 		if err == nil {
@@ -70,7 +70,7 @@ func TestEnsureParentPendingActionStudentContext_BackfillAndGuard(t *testing.T) 
 	t.Run("parent session studentId pointing to unlinked child is also blocked", func(t *testing.T) {
 		unlinkedSessionChild := "stu_unlinked"
 		rawParams := map[string]any{"announcementId": "ann_01"}
-		_, err := ensureParentPendingActionStudentContextWith(
+		_, err := ensureParentToolStudentScopeWith(
 			context.Background(), parentUser, &unlinkedSessionChild, annTool, rawParams, execCtx, linkedCheck,
 		)
 		if err == nil {
@@ -82,7 +82,7 @@ func TestEnsureParentPendingActionStudentContext_BackfillAndGuard(t *testing.T) 
 		sessStudent := "stu_child_a"
 		rawParams := map[string]any{"announcementId": "ann_01"}
 		called := false
-		got, err := ensureParentPendingActionStudentContextWith(
+		got, err := ensureParentToolStudentScopeWith(
 			context.Background(), teacherUser, &sessStudent, annTool, rawParams, &ToolExecutionContext{User: teacherUser},
 			func(_ context.Context, _ *ToolExecutionContext, _ string) error {
 				called = true
@@ -112,7 +112,7 @@ func TestEnsureParentPendingActionStudentContext_BackfillAndGuard(t *testing.T) 
 			},
 		}
 		sessStudent := "stu_child_a"
-		got, err := ensureParentPendingActionStudentContextWith(
+		got, err := ensureParentToolStudentScopeWith(
 			context.Background(), parentUser, &sessStudent, strictTool, map[string]any{"announcementId": "ann_01"}, execCtx, linkedCheck,
 		)
 		if err != nil {
@@ -267,7 +267,7 @@ func TestEnsureParentPendingActionStudentContext_MultiChildScopeConflict(t *test
 	}
 
 	sessStudent := "stu_child_a"
-	_, err := ensureParentPendingActionStudentContextWith(
+	_, err := ensureParentToolStudentScopeWith(
 		context.Background(),
 		parentUser,
 		&sessStudent,

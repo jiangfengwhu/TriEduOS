@@ -301,23 +301,6 @@ func ExtractKnowledgePointsFromJSON(rawJSON string) []string {
 // ScoreRatioToFSRSRating (fsrs.go) and ReviewMistake (rating >= FSRSRatingGood).
 const PracticeSessionCorrectThreshold = 0.75
 
-// ResolveKnowledgeNodeID finds a knowledge_nodes.id by prioritizing explicit nodeID,
-// then subject-scoped exact name_zh/name_en match, then normalized/rune-safe fallback.
-func ResolveKnowledgeNodeID(ctx context.Context, pool *pgxpool.Pool, nodeID, knowledgePointName string, subjectHints ...string) (string, error) {
-	var subjectHint string
-	for _, h := range subjectHints {
-		if t := strings.TrimSpace(h); t != "" {
-			subjectHint = t
-			break
-		}
-	}
-	return ResolveKnowledgeNodeIDWithContext(ctx, pool, KnowledgeNodeLookup{
-		NodeID:             nodeID,
-		KnowledgePointName: knowledgePointName,
-		Subject:            subjectHint,
-	})
-}
-
 // ResolveKnowledgeNodeIDWithContext resolves a knowledge_nodes.id with full textbook/chapter fallback:
 // 1. Explicit NodeID
 // 2. Subject-scoped exact name_zh / name_en match

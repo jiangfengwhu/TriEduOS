@@ -10,6 +10,8 @@ import (
 	"image/jpeg"
 	"image/png"
 	"testing"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/imageutil"
 )
 
 func buildBenchJPEG(b *testing.B, w, h, orientation int) []byte {
@@ -149,7 +151,7 @@ func BenchmarkApplyExifOrientation_YCbCr_12MP(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		dst := applyExifOrientation(src, 6)
+		dst := imageutil.ApplyExifOrientation(src, 6)
 		if dst.Bounds().Dx() != 3000 || dst.Bounds().Dy() != 4000 {
 			b.Fatalf("unexpected rotated bounds: %v", dst.Bounds())
 		}
@@ -220,40 +222,40 @@ func TestSanitizeFastPath_AllocationRegressionGuard(t *testing.T) {
 		t.Fatalf("expected PNG fast path <= 20 allocs/run, got %.1f (regressed to full decode/encode?)", pngAllocs)
 	}
 
-	// Guard 3: applyExifOrientation on *image.YCbCr, *image.Gray, *image.NRGBA, *image.RGBA avoids per-pixel boxing.
+	// Guard 3: imageutil.ApplyExifOrientation on *image.YCbCr, *image.Gray, *image.NRGBA, *image.RGBA avoids per-pixel boxing.
 	ycbcr := image.NewYCbCr(image.Rect(0, 0, 256, 192), image.YCbCrSubsampleRatio420)
 	ycbcrAllocs := testing.AllocsPerRun(5, func() {
-		dst := applyExifOrientation(ycbcr, 6)
+		dst := imageutil.ApplyExifOrientation(ycbcr, 6)
 		if dst.Bounds().Dx() != 192 || dst.Bounds().Dy() != 256 {
 			t.Fatalf("unexpected bounds: %v", dst.Bounds())
 		}
 	})
 	if ycbcrAllocs > 5 {
-		t.Fatalf("expected applyExifOrientation(YCbCr) <= 5 allocs/run, got %.1f (regressed to per-pixel boxing?)", ycbcrAllocs)
+		t.Fatalf("expected imageutil.ApplyExifOrientation(YCbCr) <= 5 allocs/run, got %.1f (regressed to per-pixel boxing?)", ycbcrAllocs)
 	}
 
 	gray := image.NewGray(image.Rect(0, 0, 256, 192))
 	grayAllocs := testing.AllocsPerRun(5, func() {
-		_ = applyExifOrientation(gray, 6)
+		_ = imageutil.ApplyExifOrientation(gray, 6)
 	})
 	if grayAllocs > 5 {
-		t.Fatalf("expected applyExifOrientation(Gray) <= 5 allocs/run, got %.1f", grayAllocs)
+		t.Fatalf("expected imageutil.ApplyExifOrientation(Gray) <= 5 allocs/run, got %.1f", grayAllocs)
 	}
 
 	nrgba := image.NewNRGBA(image.Rect(0, 0, 256, 192))
 	nrgbaAllocs := testing.AllocsPerRun(5, func() {
-		_ = applyExifOrientation(nrgba, 6)
+		_ = imageutil.ApplyExifOrientation(nrgba, 6)
 	})
 	if nrgbaAllocs > 5 {
-		t.Fatalf("expected applyExifOrientation(NRGBA) <= 5 allocs/run, got %.1f", nrgbaAllocs)
+		t.Fatalf("expected imageutil.ApplyExifOrientation(NRGBA) <= 5 allocs/run, got %.1f", nrgbaAllocs)
 	}
 
 	rgba := image.NewRGBA(image.Rect(0, 0, 256, 192))
 	rgbaAllocs := testing.AllocsPerRun(5, func() {
-		_ = applyExifOrientation(rgba, 6)
+		_ = imageutil.ApplyExifOrientation(rgba, 6)
 	})
 	if rgbaAllocs > 5 {
-		t.Fatalf("expected applyExifOrientation(RGBA) <= 5 allocs/run, got %.1f", rgbaAllocs)
+		t.Fatalf("expected imageutil.ApplyExifOrientation(RGBA) <= 5 allocs/run, got %.1f", rgbaAllocs)
 	}
 }
 

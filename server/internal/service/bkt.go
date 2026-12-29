@@ -170,23 +170,6 @@ func collectWeakPrerequisites(
 	return weak, queue[:0]
 }
 
-// FindWeakPrerequisites traces all prerequisite ancestor nodes whose pKnow < threshold.
-func FindWeakPrerequisites(targetNodeID string, edges []DAGEdge, masteryMap map[string]float64, threshold float64) []string {
-	if len(edges) == 0 {
-		return make([]string, 0)
-	}
-	reverseAdj := buildReverseAdj(edges)
-	if len(reverseAdj[targetNodeID]) == 0 {
-		return make([]string, 0)
-	}
-	visited := make(map[string]int, len(reverseAdj))
-	weak, _ := collectWeakPrerequisites(targetNodeID, reverseAdj, masteryMap, threshold, visited, 1, nil)
-	if weak == nil {
-		return make([]string, 0)
-	}
-	return weak
-}
-
 // FindAllWeakPrerequisites traces weak prerequisite ancestor nodes (pKnow < threshold)
 // for all targetNodeIDs in a single batch by prebuilding the reverse adjacency list
 // once and reusing round-stamped visitation state and a head-indexed BFS queue.

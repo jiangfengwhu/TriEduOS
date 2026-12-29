@@ -130,11 +130,11 @@ func TestWave1_MixedQuizAutoGradingRetentionAndAllObjectiveRegression(t *testing
 			ID: "q3", Type: "short_answer", Prompt: "简述光合作用的意义", AnswerKey: "产生氧气与有机物", Points: 60,
 		},
 	}
-	mixedRes := EvaluateObjectiveQuestions(mixedQuestions, map[string]string{
+	mixedRes := EvaluateObjectiveQuestionsWithPolicy(mixedQuestions, map[string]string{
 		"q1": "B",
 		"q2": "错误",
 		"q3": "植物制造氧气",
-	}, 100)
+	}, 100, MultiSelectScoringAllOrNothing)
 
 	if !mixedRes.HasObjective || mixedRes.AllObjective {
 		t.Fatalf("expected HasObjective=true and AllObjective=false, got %+v", mixedRes)
@@ -157,10 +157,10 @@ func TestWave1_MixedQuizAutoGradingRetentionAndAllObjectiveRegression(t *testing
 		{ID: "q1", Type: "multiple_choice", Prompt: "1+1=?", Options: []string{"A. 2", "B. 3"}, AnswerKey: "A", Points: 5},
 		{ID: "q2", Type: "true_false", Prompt: "1>0", AnswerKey: "true", Points: 5},
 	}
-	allObjRes := EvaluateObjectiveQuestions(allObjQuestions, map[string]string{
+	allObjRes := EvaluateObjectiveQuestionsWithPolicy(allObjQuestions, map[string]string{
 		"q1": "A",
 		"q2": "true",
-	}, 100)
+	}, 100, MultiSelectScoringAllOrNothing)
 
 	if !allObjRes.ShouldAutoFinalize {
 		t.Fatalf("all-objective quiz must auto-finalize")

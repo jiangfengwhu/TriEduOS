@@ -153,7 +153,7 @@ func TestBuildQuestionGradeSummaries_MultiAndWrongObjective(t *testing.T) {
 		{"questionId": "q_tf", "answer": "正确"},
 	}
 
-	summaries := BuildQuestionGradeSummaries(questions, answers)
+	summaries := BuildQuestionGradeSummariesWithPolicy(questions, answers, MultiSelectScoringAllOrNothing)
 	if len(summaries) != 3 {
 		t.Fatalf("expected 3 summaries, got %d", len(summaries))
 	}

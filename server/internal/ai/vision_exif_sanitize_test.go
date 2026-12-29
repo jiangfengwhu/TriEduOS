@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/imageutil"
 )
 
 // buildJPEGWithExifOrientationAndGPS constructs a valid JPEG with an APP1 EXIF segment
@@ -478,8 +479,8 @@ func TestStripContainers_RejectsTruncatedAndMalformedInputs(t *testing.T) {
 	}
 	for _, tc := range malformedJPEGs {
 		t.Run("JPEG_"+tc.name, func(t *testing.T) {
-			if _, err := stripJPEGMetadata(tc.data); err == nil {
-				t.Fatalf("expected error from stripJPEGMetadata(%s), got nil", tc.name)
+			if _, err := imageutil.StripJPEGMetadata(tc.data); err == nil {
+				t.Fatalf("expected error from imageutil.StripJPEGMetadata(%s), got nil", tc.name)
 			}
 			_, _, err := SanitizeImageBytes(tc.data, "image/jpeg")
 			appErr, ok := errors.AsType[*apierror.AppError](err)
@@ -510,8 +511,8 @@ func TestStripContainers_RejectsTruncatedAndMalformedInputs(t *testing.T) {
 	}
 	for _, tc := range malformedPNGs {
 		t.Run("PNG_"+tc.name, func(t *testing.T) {
-			if _, err := stripPNGMetadata(tc.data); err == nil {
-				t.Fatalf("expected error from stripPNGMetadata(%s), got nil", tc.name)
+			if _, err := imageutil.StripPNGMetadata(tc.data); err == nil {
+				t.Fatalf("expected error from imageutil.StripPNGMetadata(%s), got nil", tc.name)
 			}
 			_, _, err := SanitizeImageBytes(tc.data, "image/png")
 			appErr, ok := errors.AsType[*apierror.AppError](err)
@@ -560,15 +561,15 @@ func TestApplyExifOrientation_AllOrientationsAndConcreteTypes(t *testing.T) {
 		}
 
 		for orient := 2; orient <= 8; orient++ {
-			outGray := applyExifOrientation(gray, orient)
+			outGray := imageutil.ApplyExifOrientation(gray, orient)
 			if _, ok := outGray.(*image.Gray); !ok {
 				t.Fatalf("orient=%d: expected *image.Gray, got %T", orient, outGray)
 			}
-			outNRGBA := applyExifOrientation(nrgba, orient)
+			outNRGBA := imageutil.ApplyExifOrientation(nrgba, orient)
 			if _, ok := outNRGBA.(*image.NRGBA); !ok {
 				t.Fatalf("orient=%d: expected *image.NRGBA, got %T", orient, outNRGBA)
 			}
-			outRGBA := applyExifOrientation(rgba, orient)
+			outRGBA := imageutil.ApplyExifOrientation(rgba, orient)
 			if _, ok := outRGBA.(*image.RGBA); !ok {
 				t.Fatalf("orient=%d: expected *image.RGBA, got %T", orient, outRGBA)
 			}
@@ -623,7 +624,7 @@ func TestApplyExifOrientation_AllOrientationsAndConcreteTypes(t *testing.T) {
 			}
 
 			for orient := 2; orient <= 8; orient++ {
-				out := applyExifOrientation(src, orient)
+				out := imageutil.ApplyExifOrientation(src, orient)
 				dst, ok := out.(*image.YCbCr)
 				if !ok {
 					t.Fatalf("ratio=%s orient=%d: expected *image.YCbCr, got %T", rc.name, orient, out)

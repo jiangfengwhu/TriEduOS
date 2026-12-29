@@ -336,15 +336,6 @@ func (s *PaperScanService) authorizeTeacherForAssignment(ctx context.Context, us
 	return asg, nil
 }
 
-func (s *PaperScanService) CreatePaperScanBatch(
-	ctx context.Context,
-	user *auth.AuthUser,
-	assignmentID string,
-	in CreatePaperScanBatchInput,
-) (*PaperScanBatchDetail, error) {
-	return s.CreatePaperScanBatchWithGovRelease(ctx, user, assignmentID, in, nil)
-}
-
 func (s *PaperScanService) CreatePaperScanBatchWithGovRelease(
 	ctx context.Context,
 	user *auth.AuthUser,

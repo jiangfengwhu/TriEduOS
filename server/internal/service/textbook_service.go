@@ -172,10 +172,6 @@ func NewTextbookService(repo *repository.TextbookRepository, classRepo *reposito
 
 // ==================== Regions, Textbooks & Bindings ====================
 
-func (s *TextbookService) ListRegions(ctx context.Context) ([]repository.CurriculumRegion, error) {
-	return s.repo.ListRegions(ctx)
-}
-
 func (s *TextbookService) ListRegionsForSchool(ctx context.Context, schoolID string) ([]repository.CurriculumRegion, error) {
 	return s.repo.ListRegionsForSchool(ctx, schoolID)
 }
