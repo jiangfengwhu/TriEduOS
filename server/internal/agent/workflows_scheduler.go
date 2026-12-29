@@ -420,7 +420,8 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 			s.disableClaimedWorkflowRun(ctx, wf, wfRunID, code, msg, now, true)
 			return workflowProcessSkipped
 		}
-		allowed, permErr := repository.NewClassAccessScope(s.repo.pool).CanTeacherReadClass(ctx, owner, classID, true)
+		// 仅允许持久化班级归属教师与管理员继续调度跨日班级定时工作流，临时当日代课教师将被自动停用。
+		allowed, permErr := repository.NewClassAccessScope(s.repo.pool).CanTeacherReadClass(ctx, owner, classID, false)
 		if permErr != nil {
 			code := "WORKFLOW_CLASS_PERM_CHECK_FAILED"
 			msg := fmt.Sprintf("复核班级访问权限失败：%v", permErr)

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -33,7 +34,7 @@ func getClassBehaviorSummaryTool() *ToolDefinition {
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
-			return AssertTeacherOwnsClass(ctx, execCtx, strArg(args, "classId"))
+			return AssertTeacherClassAction(ctx, execCtx, strArg(args, "classId"), repository.ClassActionBehavior)
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			if execCtx.Services == nil || execCtx.Services.BehaviorSvc == nil {
@@ -148,7 +149,7 @@ func awardClassBehaviorTool() *ToolDefinition {
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
-			if err := AssertTeacherOwnsClass(ctx, execCtx, strArg(args, "classId")); err != nil {
+			if err := AssertTeacherClassAction(ctx, execCtx, strArg(args, "classId"), repository.ClassActionBehavior); err != nil {
 				return err
 			}
 			if strArg(args, "ruleId") == "" && strArg(args, "labelZh") == "" {

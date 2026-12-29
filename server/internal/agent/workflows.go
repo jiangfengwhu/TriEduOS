@@ -415,7 +415,8 @@ func (s *RuntimeService) verifyWorkflowClassAccess(ctx context.Context, user *au
 	if archived {
 		return nil, apierror.BadRequest("WORKFLOW_CLASS_ARCHIVED", "该班级已归档，无法配置或执行定时工作流。")
 	}
-	allowed, err := repository.NewClassAccessScope(repo.pool).CanTeacherReadClass(ctx, user, trimmed, true)
+	// 仅允许持久化班级归属教师（班主任/协作者/授课教师）与管理员配置跨日班级定时工作流，拒绝临时当日代课教师。
+	allowed, err := repository.NewClassAccessScope(repo.pool).CanTeacherReadClass(ctx, user, trimmed, false)
 	if err != nil {
 		return nil, err
 	}

@@ -81,7 +81,7 @@ func getClassMistakesAnalyticsTool() *ToolDefinition {
 			if classID == "" {
 				return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "classId is required")
 			}
-			return AssertCanReadClass(ctx, execCtx, classID)
+			return AssertTeacherOwnsClass(ctx, execCtx, classID)
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			twSvc, err := requireTeacherWorkflowService(execCtx)
