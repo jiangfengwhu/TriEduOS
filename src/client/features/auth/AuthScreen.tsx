@@ -1083,7 +1083,7 @@ export function AuthScreen({
                         color={item.color}
                         seed={`auth-sticky-${item.role}`}
                         tilt
-                        className="min-h-32"
+                        className="min-h-32 w-full max-w-none"
                       >
                         <StickyNoteTitle className="text-sm font-bold">
                           {item.title}
