@@ -3,7 +3,9 @@ import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { I18nProvider, ThemeProvider } from "@/core";
+import { I18nProvider, SandboxProvider, ThemeProvider } from "@/core";
+import { FamilyAIPackPanel } from "@/features/agent/FamilyAIPackDialog";
+import { PersonalAISettingsPanel } from "@/features/shell/PersonalAISettingsDialog";
 import {
   ALL_FEATURE_FLAG_KEYS,
   DEFAULT_FEATURE_FLAGS_BY_ROLE,
@@ -36,20 +38,29 @@ describe("统一偏好设置中心、功能开关清理、校级治理拆分与�
   });
 
   describe("1. 统一偏好设置中心与全站入口对称", () => {
-    it("UnifiedPreferencesDrawer 整合外观/密度/语言、通知偏好与账号安全三大分区", () => {
+    it("UnifiedPreferencesDrawer 整合外观/密度/语言、通知偏好、账号安全、AI 配额与家长家庭包五大分区", () => {
       const prefsSrc = readClient("features/shell/UnifiedPreferencesDrawer.tsx");
 
       expect(prefsSrc).toContain('data-testid="unified-preferences-drawer"');
+      expect(prefsSrc).toContain('data-layout-mode="workspace"');
       expect(prefsSrc).toContain('data-testid={`preferences-tab-${sec.id}`}');
       expect(prefsSrc).toContain('id: "appearance"');
       expect(prefsSrc).toContain('id: "notifications"');
       expect(prefsSrc).toContain('id: "security"');
-      expect(prefsSrc).toContain('data-testid="app-shell-theme-toggle"');
+      expect(prefsSrc).toContain('id: "ai"');
+      expect(prefsSrc).toContain('id: "family-ai"');
+      expect(prefsSrc).not.toContain('data-testid="app-shell-theme-toggle"');
+      expect(prefsSrc).not.toContain('data-testid="preferences-open-ai-settings"');
+      expect(prefsSrc).not.toContain('data-testid="preferences-open-family-pack"');
+      expect(prefsSrc).toContain('data-testid="preferences-theme-light"');
+      expect(prefsSrc).toContain('data-testid="preferences-theme-dark"');
       expect(prefsSrc).toContain('data-testid={`app-shell-density-${opt.value}`}');
       expect(prefsSrc).toContain('data-testid="app-shell-locale-zh"');
       expect(prefsSrc).toContain('data-testid="app-shell-locale-en"');
       expect(prefsSrc).toContain("NotificationPreferencesPanel");
       expect(prefsSrc).toContain("AccountSecurityPanel");
+      expect(prefsSrc).toContain("PersonalAISettingsPanel");
+      expect(prefsSrc).toContain("FamilyAIPackPanel");
 
       // 确保组件在关闭态可无异常 SSR 渲染
       const html = renderToStaticMarkup(
@@ -70,9 +81,8 @@ describe("统一偏好设置中心、功能开关清理、校级治理拆分与�
                 schoolId: "school-1",
                 preferredLocale: "zh-CN",
               },
-              onOpenAISettings: () => {},
               canUseParentFamilyPack: false,
-              onOpenParentFamilyPack: () => {},
+              familyPackStudentId: null,
               onLogout: () => {},
             }),
           }),
@@ -81,20 +91,28 @@ describe("统一偏好设置中心、功能开关清理、校级治理拆分与�
       expect(typeof html).toBe("string");
     });
 
-    it("AppShell 收口侧栏账号菜单、移除顶栏独立语言下拉并贯通通知收件箱偏好直达", () => {
+    it("AppShell 收口侧栏账号菜单与设置弹窗、移除顶栏独立语言下拉并贯通通知/AI/家庭包直达", () => {
       const shellSrc = readClient("features/shell/AppShell.tsx");
 
       expect(shellSrc).toMatch(/const\s+UnifiedPreferencesDrawer\s*=\s*lazy\(/);
       expect(shellSrc).toContain('data-testid="app-shell-open-preferences"');
       expect(shellSrc).toContain('openPreferencesCenter("notifications")');
+      expect(shellSrc).toContain('openPreferencesCenter("ai")');
+      expect(shellSrc).toContain('openPreferencesCenter("family-ai"');
+      expect(shellSrc).toContain("familyPackStudentId={familyPackStudentId}");
       expect(shellSrc).not.toContain('data-testid="app-shell-locale-trigger"');
       expect(shellSrc).not.toContain('data-testid="app-shell-account-notification-settings"');
       expect(shellSrc).not.toContain('data-testid="app-shell-account-security"');
+      expect(shellSrc).not.toContain('data-testid="app-shell-account-ai-settings"');
+      expect(shellSrc).not.toContain('data-testid="app-shell-parent-family-ai-pack"');
+      expect(shellSrc).not.toContain('data-testid="app-shell-account-feedback"');
       expect(shellSrc).not.toContain("NotificationPreferencesDialog");
       expect(shellSrc).not.toContain("AccountSecurityDialog");
+      expect(shellSrc).not.toContain("PersonalAISettingsDialog");
+      expect(shellSrc).not.toContain("<FamilyAIPackDialog");
     });
 
-    it("ShellCommandPalette (⌘K) 补齐偏好设置中心、通知免打扰与账号安全快捷命令", () => {
+    it("ShellCommandPalette (⌘K) 补齐偏好设置中心快捷命令、按角色区分 AI 文案并收口帮助入口", () => {
       const paletteSrc = readClient("features/shell/ShellCommandPalette.tsx");
 
       expect(paletteSrc).toContain('data-testid="command-palette-open-preferences"');
@@ -103,6 +121,77 @@ describe("统一偏好设置中心、功能开关清理、校级治理拆分与�
       expect(paletteSrc).toContain('onOpenPreferences("appearance")');
       expect(paletteSrc).toContain('onOpenPreferences("notifications")');
       expect(paletteSrc).toContain('onOpenPreferences("security")');
+      expect(paletteSrc).toContain("canRoleConfigurePersonalByok(userRole)");
+      expect(paletteSrc).toContain("个人模型密钥与配额");
+      expect(paletteSrc).toContain("学校 AI 配额与扩容申请");
+      expect(paletteSrc).toContain('data-testid="command-palette-open-help-feedback"');
+      expect(paletteSrc).toContain("打开帮助中心与问题反馈");
+      expect(paletteSrc).not.toContain('data-testid="command-palette-open-shortcuts"');
+      expect(paletteSrc).not.toContain('data-testid="command-palette-open-feedback"');
+    });
+
+    it("PersonalAISettingsPanel 与 FamilyAIPackPanel 按角色严格隔离 BYOK 与家长支付合规边界", () => {
+      const renderPanel = (userRole: "admin" | "teacher" | "student" | "parent") =>
+        renderToStaticMarkup(
+          createElement(I18nProvider, {
+            children: createElement(SandboxProvider, {
+              isSandbox: false,
+              onUpgradeToAuth: () => {},
+              children: createElement(PersonalAISettingsPanel, {
+                active: true,
+                userId: `u-${userRole}`,
+                userRole,
+                footerMode: "embedded",
+              }),
+            }),
+          }),
+        );
+
+      const adminHtml = renderPanel("admin");
+      expect(adminHtml).toContain('data-testid="ai-dialog-byok-section"');
+      expect(adminHtml).toContain('data-testid="ai-panel-save-byok-btn"');
+      expect(adminHtml).toContain('data-testid="ai-dialog-go-assistant-instructions"');
+      expect(adminHtml).not.toContain('data-testid="ai-dialog-expansion-section"');
+
+      const teacherHtml = renderPanel("teacher");
+      expect(teacherHtml).not.toContain('data-testid="ai-dialog-byok-section"');
+      expect(teacherHtml).toContain('data-testid="ai-dialog-expansion-section"');
+      expect(teacherHtml).toContain('data-testid="ai-dialog-go-assistant-instructions"');
+
+      const studentHtml = renderPanel("student");
+      expect(studentHtml).not.toContain('data-testid="ai-dialog-byok-section"');
+      expect(studentHtml).toContain('data-testid="ai-dialog-k12-friendly-status"');
+      expect(studentHtml).not.toContain('data-testid="ai-dialog-go-assistant-instructions"');
+
+      const parentPackForStudent = renderToStaticMarkup(
+        createElement(I18nProvider, {
+          children: createElement(SandboxProvider, {
+            isSandbox: false,
+            onUpgradeToAuth: () => {},
+            children: createElement(FamilyAIPackPanel, {
+              active: true,
+              role: "student",
+            }),
+          }),
+        }),
+      );
+      expect(parentPackForStudent).toBe("");
+
+      const parentPackForParent = renderToStaticMarkup(
+        createElement(I18nProvider, {
+          children: createElement(SandboxProvider, {
+            isSandbox: false,
+            onUpgradeToAuth: () => {},
+            children: createElement(FamilyAIPackPanel, {
+              active: true,
+              role: "parent",
+              studentId: "stu-1",
+            }),
+          }),
+        }),
+      );
+      expect(parentPackForParent).toContain('data-testid="family-ai-pack-panel"');
+      expect(parentPackForParent).toContain('data-testid="family-ai-pack-balance-summary"');
     });
   });
 

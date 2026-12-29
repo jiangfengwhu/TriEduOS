@@ -95,7 +95,8 @@ describe("Wave 70B：统一路由白名单、旧链别名兼容与移动端侧�
 
       const fallback = resolveTeacherTabWithFallback("system", "teacher", "classes");
       expect(fallback.tab).toBe("overview");
-      expect(fallback.notice).toContain("个人 AI");
+      expect(fallback.notice).toContain("偏好设置 -> AI 配额");
+      expect(fallback.notice).not.toContain("顶栏「个人 AI」");
     });
   });
 

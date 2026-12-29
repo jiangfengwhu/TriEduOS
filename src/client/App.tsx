@@ -255,7 +255,8 @@ export function resolveTeacherTabWithFallback(
   if (canonical === "system" && userRole !== "admin") {
     return {
       tab: "overview",
-      notice: "个人 AI 设置请点击顶栏「个人 AI」，回收站已收纳至教案、作业与家校书信模块内。",
+      notice:
+        "AI 配额设置请前往左下角账号菜单「偏好设置 -> AI 配额」，回收站已收纳至教案、作业与家校书信模块内。",
     };
   }
   return { tab: normalizeTabForRole("teacher", canonical, { userRole }) };

@@ -83,17 +83,20 @@ describe("新版认证页（AuthScreen）、全局外壳（AppShell）与嵌入�
 
     // 主题切换与排版密度统一收口至 UnifiedPreferencesDrawer，⌘K 保持命令对称
     const paletteSrc = readFeature("shell/ShellCommandPalette.tsx");
-    expect(prefsSrc).toContain('data-testid="app-shell-theme-toggle"');
+    expect(prefsSrc).not.toContain('data-testid="app-shell-theme-toggle"');
+    expect(prefsSrc).toContain('data-testid="preferences-theme-light"');
+    expect(prefsSrc).toContain('data-testid="preferences-theme-dark"');
     expect(prefsSrc).toContain('value: "calm"');
     expect(prefsSrc).toContain('value: "default"');
     expect(prefsSrc).toContain('value: "compact"');
+    expect(prefsSrc).toContain("PersonalAISettingsPanel");
     expect(src).toContain("UnifiedPreferencesDrawer");
     expect(src).toContain("ShellCommandPalette");
     expect(paletteSrc).toContain("CommandDialog");
     expect(src).toContain("GlobalAssistantProvider");
     expect(src).toContain("GlobalPersonalAssistant");
     expect(src).toContain("⌘J");
-    expect(src).toContain("PersonalAISettingsDialog");
+    expect(src).toContain('openPreferencesCenter("ai")');
     expect(src).toContain("OPEN_AI_SETTINGS_EVENT");
     expect(src).toContain("只读体验模式");
     // Wave 56B：下线空转功能开关抽屉与侧栏重复书桌偏好组

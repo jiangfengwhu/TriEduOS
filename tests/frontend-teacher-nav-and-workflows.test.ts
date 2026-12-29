@@ -55,7 +55,8 @@ describe("教师端导航架构重构与核心教学流联动", () => {
       const teacherSystem = resolveTeacherTabWithFallback("system", "teacher", "classes");
       expect(teacherSystem.tab).toBe("overview");
       expect(teacherSystem.openToolkitSheet).toBeUndefined();
-      expect(teacherSystem.notice).toContain("个人 AI");
+      expect(teacherSystem.notice).toContain("偏好设置 -> AI 配额");
+      expect(teacherSystem.notice).not.toContain("顶栏「个人 AI」");
 
       const adminSystem = resolveTeacherTabWithFallback("system", "admin", "overview");
       expect(adminSystem).toEqual({ tab: "system" });

@@ -12,10 +12,8 @@ import {
   Globe,
   GraduationCap,
   HelpCircle,
-  Keyboard,
   Megaphone,
   MessageSquare,
-  MessageSquarePlus,
   Moon,
   Pin,
   Send,
@@ -57,6 +55,7 @@ import {
 } from "@/components/ui/command";
 import type { ShellCommandGroup, ShellNavItem } from "./types";
 import type { HelpFeedbackTab } from "./HelpFeedbackDrawer";
+import { canRoleConfigurePersonalByok } from "./PersonalAISettingsDialog";
 import type { PreferenceCenterSection } from "./UnifiedPreferencesDrawer";
 
 export const GLOBAL_SEARCH_DEBOUNCE_MS = 250;
@@ -327,7 +326,7 @@ export function ShellCommandPalette({
   const { locale, setLocale } = useI18n();
   const isSandbox = useIsSandbox();
   const isStaff = role === "teacher" || userRole === "admin";
-  const canConfigurePersonalModelKey = userRole === "admin" || role === "teacher";
+  const canConfigurePersonalModelKey = canRoleConfigurePersonalByok(userRole);
   const [searchQuery, setSearchQuery] = useState("");
   const [isComposing, setIsComposing] = useState(false);
   const [remoteGroups, setRemoteGroups] = useState<GlobalSearchGroup[]>([]);
@@ -1015,7 +1014,7 @@ export function ShellCommandPalette({
                   <span>界面语言：English（Beta 实验版）</span>
                   {locale === "en" ? <CommandShortcut>当前</CommandShortcut> : null}
                 </CommandItem>
-                {canConfigurePersonalModelKey ? (
+                {isStaff ? (
                   <CommandItem
                     data-testid="command-palette-personal-ai-settings"
                     onSelect={() => {
@@ -1024,7 +1023,11 @@ export function ShellCommandPalette({
                     }}
                   >
                     <Bot className="size-4" />
-                    <span>个人模型密钥与配额</span>
+                    <span>
+                      {canConfigurePersonalModelKey
+                        ? "个人模型密钥与配额"
+                        : "学校 AI 配额与扩容申请"}
+                    </span>
                   </CommandItem>
                 ) : null}
               </>
@@ -1032,44 +1035,22 @@ export function ShellCommandPalette({
           </CommandGroup>
         ) : null}
 
-        {/* 帮助中心、快捷键速查与问题反馈 */}
+        {/* 帮助中心与问题反馈 */}
         {onOpenHelpFeedback ? (
           <>
             <CommandSeparator />
             <CommandGroup heading="帮助与反馈">
               <CommandItem
-                data-testid="command-palette-open-help-guide"
-                value="打开帮助中心 操作指南 FAQ 开班检查清单 新手引导 help guide"
+                data-testid="command-palette-open-help-feedback"
+                value="打开帮助中心与问题反馈 操作指南 FAQ 快捷键 反馈 报错 诊断 新手引导 help guide shortcuts feedback bug report"
                 onSelect={() => {
                   onOpenChange(false);
                   onOpenHelpFeedback("guide");
                 }}
               >
                 <HelpCircle className="size-4" />
-                <span>打开帮助中心与操作指南</span>
+                <span>打开帮助中心与问题反馈</span>
                 <CommandShortcut>⌘/</CommandShortcut>
-              </CommandItem>
-              <CommandItem
-                data-testid="command-palette-open-shortcuts"
-                value="查看键盘快捷键速查 快捷键列表 keyboard shortcuts"
-                onSelect={() => {
-                  onOpenChange(false);
-                  onOpenHelpFeedback("shortcuts");
-                }}
-              >
-                <Keyboard className="size-4" />
-                <span>查看键盘快捷键速查</span>
-              </CommandItem>
-              <CommandItem
-                data-testid="command-palette-open-feedback"
-                value="提交问题反馈 报错 建议 网络同步 诊断摘要 feedback bug report"
-                onSelect={() => {
-                  onOpenChange(false);
-                  onOpenHelpFeedback("feedback");
-                }}
-              >
-                <MessageSquarePlus className="size-4" />
-                <span>提交问题反馈（附脱敏诊断上下文）</span>
               </CommandItem>
             </CommandGroup>
           </>

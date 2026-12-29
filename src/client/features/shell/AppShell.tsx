@@ -2,7 +2,6 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNod
 import {
   Bell,
   BookOpen,
-  Bot,
   Check,
   ChevronsUpDown,
   Command as CommandIcon,
@@ -12,10 +11,8 @@ import {
   HeartHandshake,
   HelpCircle,
   LogOut,
-  MessageSquarePlus,
   RefreshCw,
   Settings,
-  ShoppingBag,
   Sparkles,
   Trash2,
   Users,
@@ -100,9 +97,6 @@ const HelpFeedbackDrawer = lazy(() =>
   import("./HelpFeedbackDrawer").then((m) => ({ default: m.HelpFeedbackDrawer })),
 );
 
-const PersonalAISettingsDialog = lazy(() =>
-  import("./PersonalAISettingsDialog").then((m) => ({ default: m.PersonalAISettingsDialog })),
-);
 const UnifiedPreferencesDrawer = lazy(() =>
   import("./UnifiedPreferencesDrawer").then((m) => ({ default: m.UnifiedPreferencesDrawer })),
 );
@@ -117,11 +111,6 @@ const ShellCommandPalette = lazy(() =>
 );
 const NotificationInboxDrawer = lazy(() =>
   import("./NotificationInboxDrawer").then((m) => ({ default: m.NotificationInboxDrawer })),
-);
-const FamilyAIPackDialog = lazy(() =>
-  import("@/features/agent/FamilyAIPackDialog").then((m) => ({
-    default: m.FamilyAIPackDialog,
-  })),
 );
 
 export interface AppShellProps {
@@ -442,10 +431,6 @@ function AppShellInner({
   const [preferencesSection, setPreferencesSection] =
     useState<PreferenceCenterSection>("appearance");
   const [preferencesRequestId, setPreferencesRequestId] = useState(0);
-  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
-  const [aiSettingsTab, setAiSettingsTab] = useState<"quota" | "instructions">("quota");
-  const [aiSettingsRequestId, setAiSettingsRequestId] = useState(0);
-  const [familyPackOpen, setFamilyPackOpen] = useState(false);
   const [familyPackStudentId, setFamilyPackStudentId] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpHasOpened, setHelpHasOpened] = useState(false);
@@ -515,17 +500,22 @@ function AppShellInner({
     };
   }, [onRefresh]);
 
-  const openPreferencesCenter = useCallback((section: PreferenceCenterSection = "appearance") => {
-    setPreferencesSection(section);
-    setPreferencesRequestId((prev) => prev + 1);
-    setPreferencesOpen(true);
-  }, []);
-
-  const openPersonalAISettings = useCallback((tab: "quota" | "instructions" = "quota") => {
-    setAiSettingsTab(tab);
-    setAiSettingsRequestId((prev) => prev + 1);
-    setAiSettingsOpen(true);
-  }, []);
+  const openPreferencesCenter = useCallback(
+    (
+      section: PreferenceCenterSection = "appearance",
+      options?: { studentId?: string | null },
+    ) => {
+      if (section === "family-ai") {
+        setFamilyPackStudentId(options?.studentId ?? null);
+      } else {
+        setFamilyPackStudentId(null);
+      }
+      setPreferencesSection(section);
+      setPreferencesRequestId((prev) => prev + 1);
+      setPreferencesOpen(true);
+    },
+    [],
+  );
 
   // Sync top utility bar height to CSS variable for desktop GlobalPersonalAssistant sticky offset
   useEffect(() => {
@@ -583,24 +573,23 @@ function AppShellInner({
         return;
       }
       if (tab === "personal" || tab === "instructions") {
-        openPersonalAISettings("quota");
+        openPreferencesCenter("ai");
       }
     }
     window.addEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
     return () => window.removeEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
-  }, [openPersonalAISettings, openWithSubview, role, user.role]);
+  }, [openPreferencesCenter, openWithSubview, role, user.role]);
 
   // Global OPEN_FAMILY_AI_PACK_EVENT listener (parent role only)
   useEffect(() => {
     if (!canUseParentFamilyPack) return;
     function handleOpenFamilyPack(event: Event) {
       const detail = (event as CustomEvent<OpenFamilyAIPackEventDetail>).detail;
-      setFamilyPackStudentId(detail?.studentId ?? null);
-      setFamilyPackOpen(true);
+      openPreferencesCenter("family-ai", { studentId: detail?.studentId ?? null });
     }
     window.addEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
     return () => window.removeEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
-  }, [canUseParentFamilyPack]);
+  }, [canUseParentFamilyPack, openPreferencesCenter]);
 
   const handleSelectNavTab = useCallback(
     (tabId: string) => {
@@ -880,32 +869,11 @@ function AppShellInner({
                   <div className="min-w-0 flex-1">
                     <span className="block text-sm font-medium text-ink">偏好设置</span>
                     <span className="block truncate text-xs text-ink-muted">
-                      外观、语言、通知与账号安全
+                      {canUseParentFamilyPack
+                        ? "外观、通知、安全、AI 额度与家庭包"
+                        : "外观、语言、通知、安全与 AI 配额"}
                     </span>
                   </div>
-                </DropdownMenuItem>
-                {canUseParentFamilyPack ? (
-                  <DropdownMenuItem
-                    data-testid="app-shell-parent-family-ai-pack"
-                    onSelect={() => {
-                      setFamilyPackStudentId(null);
-                      setFamilyPackOpen(true);
-                    }}
-                  >
-                    <ShoppingBag className="size-4 text-ink-you" />
-                    <span>家庭 AI 额度与加量包</span>
-                  </DropdownMenuItem>
-                ) : null}
-                <DropdownMenuItem
-                  data-testid="app-shell-account-ai-settings"
-                  onSelect={() => openPersonalAISettings("quota")}
-                >
-                  <Bot className="size-4" />
-                  <span>
-                    {user.role === "student" || user.role === "parent"
-                      ? "AI 额度与扩容申请"
-                      : "个人 AI 配置与配额"}
-                  </span>
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
@@ -913,14 +881,7 @@ function AppShellInner({
                   onSelect={() => openHelpFeedback("guide")}
                 >
                   <HelpCircle className="size-4" />
-                  <span>{showTopbarStaffControls ? "帮助中心与快捷键" : "帮助中心"}</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  data-testid="app-shell-account-feedback"
-                  onSelect={() => openHelpFeedback("feedback")}
-                >
-                  <MessageSquarePlus className="size-4" />
-                  <span>提交问题反馈</span>
+                  <span>帮助与反馈</span>
                 </DropdownMenuItem>
 
                 <DropdownMenuSeparator />
@@ -1246,7 +1207,7 @@ function AppShellInner({
             onSetTheme={setTheme}
             density={density}
             onSetDensity={setDensity}
-            onOpenAISettings={() => openPersonalAISettings("quota")}
+            onOpenAISettings={() => openPreferencesCenter("ai")}
             onOpenPreferences={(section) => openPreferencesCenter(section ?? "appearance")}
             onOpenHelpFeedback={(tab) => openHelpFeedback(tab ?? "guide")}
           />
@@ -1279,12 +1240,19 @@ function AppShellInner({
           </ErrorBoundary>
         ) : null}
 
-        {/* Unified Preferences Center Drawer (Appearance & Language, Notifications, Account Security) */}
+        {/* Unified Preferences Center Drawer (Appearance, Notifications, Security, AI Quota & Parent Family Pack) */}
         {preferencesOpen ? (
           <ErrorBoundary
             scope="unified-preferences"
             variant="section"
-            resetKeys={[user.id, role, preferencesOpen, preferencesSection, preferencesRequestId]}
+            resetKeys={[
+              user.id,
+              role,
+              preferencesOpen,
+              preferencesSection,
+              preferencesRequestId,
+              familyPackStudentId,
+            ]}
             homeLabel="关闭设置"
             onGoHome={() => setPreferencesOpen(false)}
           >
@@ -1296,35 +1264,9 @@ function AppShellInner({
                 sectionRequestId={preferencesRequestId}
                 role={role}
                 user={user}
-                onOpenAISettings={() => openPersonalAISettings("quota")}
                 canUseParentFamilyPack={canUseParentFamilyPack}
-                onOpenParentFamilyPack={() => {
-                  setFamilyPackStudentId(null);
-                  setFamilyPackOpen(true);
-                }}
+                familyPackStudentId={familyPackStudentId}
                 onLogout={onLogout}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
-
-        {/* Global Personal BYOK AI Settings / Quota Dialog */}
-        {aiSettingsOpen ? (
-          <ErrorBoundary
-            scope="ai-settings"
-            variant="section"
-            resetKeys={[user.id, user.role, aiSettingsOpen, aiSettingsTab, aiSettingsRequestId]}
-            homeLabel="关闭设置"
-            onGoHome={() => setAiSettingsOpen(false)}
-          >
-            <Suspense fallback={null}>
-              <PersonalAISettingsDialog
-                open={aiSettingsOpen}
-                onOpenChange={setAiSettingsOpen}
-                userId={user.id}
-                userRole={user.role}
-                initialTab={aiSettingsTab}
-                tabRequestId={aiSettingsRequestId}
               />
             </Suspense>
           </ErrorBoundary>
@@ -1355,27 +1297,6 @@ function AppShellInner({
                 onUpgradeToAuth={onUpgradeToAuth}
                 isOnline={isOnline}
                 offlineQueueCount={offlineQueueItems.length}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
-
-        {/* Parent-Only Family AI Pack Dialog (K-12 compliant) */}
-        {canUseParentFamilyPack && familyPackOpen ? (
-          <ErrorBoundary
-            scope="family-ai-pack"
-            variant="section"
-            resetKeys={[user.id, role, familyPackOpen, familyPackStudentId]}
-            homeLabel="关闭窗口"
-            onGoHome={() => setFamilyPackOpen(false)}
-          >
-            <Suspense fallback={null}>
-              <FamilyAIPackDialog
-                open={familyPackOpen}
-                onOpenChange={setFamilyPackOpen}
-                role={role}
-                studentId={familyPackStudentId}
-                isSandbox={isSandbox}
               />
             </Suspense>
           </ErrorBoundary>

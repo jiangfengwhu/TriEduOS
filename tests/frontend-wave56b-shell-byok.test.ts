@@ -127,11 +127,13 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       expect(shellSrc).not.toContain("useFeatureFlags");
       expect(shellSrc).not.toContain("getToggleableFeatureFlagKeysForRole");
       expect(shellSrc).not.toContain("<SidebarGroupLabel>书桌偏好</SidebarGroupLabel>");
-      // 主题与排版密度统一收口至 UnifiedPreferencesDrawer 与 ⌘K 面板
+      // 主题、排版密度与 AI 配额统一收口至 UnifiedPreferencesDrawer 与 ⌘K 面板
       const prefsSrc = readClient("features/shell/UnifiedPreferencesDrawer.tsx");
       expect(shellSrc).toContain('data-testid="app-shell-open-preferences"');
-      expect(shellSrc).toContain('data-testid="app-shell-account-ai-settings"');
-      expect(prefsSrc).toContain('data-testid="app-shell-theme-toggle"');
+      expect(shellSrc).toContain('openPreferencesCenter("ai")');
+      expect(prefsSrc).not.toContain('data-testid="app-shell-theme-toggle"');
+      expect(prefsSrc).toContain('data-testid="preferences-theme-light"');
+      expect(prefsSrc).toContain('data-testid="preferences-theme-dark"');
       expect(prefsSrc).toContain('data-testid={`app-shell-density-${opt.value}`}');
     });
 
@@ -193,7 +195,7 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       expect(focusHtml).not.toContain('aria-label="刷新工作台数据"');
     });
 
-    it("AppShellInner 调用 shouldShowTopbarStaffControls、门控全局快捷键并区分账号菜单帮助文案", () => {
+    it("AppShellInner 调用 shouldShowTopbarStaffControls、门控全局快捷键并收口账号菜单帮助入口", () => {
       const shellSrc = readClient("features/shell/AppShell.tsx");
 
       expect(shellSrc).toContain(
@@ -202,8 +204,8 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       expect(shellSrc).toContain("if (isFocusModeActive) return;");
       expect(shellSrc).toContain("if (!showTopbarStaffControls) return;");
       expect(shellSrc).toContain('data-testid="app-shell-account-help"');
-      expect(shellSrc).toContain('data-testid="app-shell-account-feedback"');
-      expect(shellSrc).toContain('{showTopbarStaffControls ? "帮助中心与快捷键" : "帮助中心"}');
+      expect(shellSrc).toContain("<span>帮助与反馈</span>");
+      expect(shellSrc).not.toContain('data-testid="app-shell-account-feedback"');
     });
 
     it("HelpFeedbackDrawer 仅对教师与管理员展示快捷键速查页签，非教职角色自动回退至帮助指南", () => {
@@ -234,7 +236,7 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       expect(shellSrc).toContain("window.addEventListener(OPEN_AI_SETTINGS_EVENT");
       expect(shellSrc).toContain("window.removeEventListener(OPEN_AI_SETTINGS_EVENT");
       expect(shellSrc).toContain('if (tab === "personal" || tab === "instructions")');
-      expect(shellSrc).toContain("setAiSettingsOpen(true)");
+      expect(shellSrc).toContain('openPreferencesCenter("ai")');
 
       // 验证 openAISettingsModal("personal") 正确派发 trieduos:open-ai-settings 自定义事件
       const originalWindow = globalThis.window;
