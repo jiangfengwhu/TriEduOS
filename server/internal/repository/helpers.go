@@ -29,6 +29,20 @@ func FormatISOPtr(t *time.Time) *string {
 	return &s
 }
 
+// formatRFC3339 formats a time.Time in UTC RFC3339 second precision.
+func formatRFC3339(t time.Time) string {
+	return t.UTC().Format(time.RFC3339)
+}
+
+// formatOptionalRFC3339 formats a nullable *time.Time into a nullable UTC RFC3339 string pointer.
+func formatOptionalRFC3339(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := formatRFC3339(*t)
+	return &s
+}
+
 // RequirePool ensures the PostgreSQL connection pool is configured.
 func RequirePool(pool *pgxpool.Pool) error {
 	if pool == nil {

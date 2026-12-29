@@ -141,50 +141,19 @@ func querySchoolPlan(ctx context.Context, q seatPlanQuerier, schoolID string) (*
 		return nil, nil
 	}
 
-	var p SchoolPlan
-	var trialEndsAt, periodStart, periodEnd, scheduledAt *time.Time
-	var createdAt, updatedAt time.Time
-	err := q.QueryRow(ctx,
-		`SELECT school_id, plan_code, plan_name, max_seats, default_daily_token_limit,
-		        trial_ends_at, status, billing_cycle, current_period_start, current_period_end,
-		        unit_price_cents, currency, cancel_at_period_end, scheduled_plan_tier,
-		        scheduled_seat_limit, scheduled_billing_cycle, scheduled_change_requested_at,
-		        scheduled_change_requested_by, updated_by, created_at, updated_at
+	p, err := scanBillingSchoolPlan(q.QueryRow(ctx,
+		`SELECT `+billingSchoolPlanSelectColumns+`
 		 FROM school_plans
 		 WHERE school_id = $1`,
 		sid,
-	).Scan(
-		&p.SchoolID, &p.PlanCode, &p.PlanName, &p.MaxSeats, &p.DefaultDailyTokenLimit,
-		&trialEndsAt, &p.Status, &p.BillingCycle, &periodStart, &periodEnd,
-		&p.UnitPriceCents, &p.Currency, &p.CancelAtPeriodEnd, &p.ScheduledPlanTier,
-		&p.ScheduledSeatLimit, &p.ScheduledBillingCycle, &scheduledAt,
-		&p.ScheduledChangeRequestedBy, &p.UpdatedBy, &createdAt, &updatedAt,
-	)
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, apierror.Internal("查询学校套餐配置失败")
 	}
-	if trialEndsAt != nil {
-		ts := trialEndsAt.UTC().Format(time.RFC3339)
-		p.TrialEndsAt = &ts
-	}
-	if periodStart != nil {
-		ts := periodStart.UTC().Format(time.RFC3339)
-		p.CurrentPeriodStart = &ts
-	}
-	if periodEnd != nil {
-		ts := periodEnd.UTC().Format(time.RFC3339)
-		p.CurrentPeriodEnd = &ts
-	}
-	if scheduledAt != nil {
-		ts := scheduledAt.UTC().Format(time.RFC3339)
-		p.ScheduledChangeRequestedAt = &ts
-	}
-	p.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
-	return &p, nil
+	return p, nil
 }
 
 func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlanInput) (*SchoolPlan, error) {
@@ -209,10 +178,7 @@ func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlan
 		currency = "CNY"
 	}
 
-	var p SchoolPlan
-	var trialEndsAt, periodStart, periodEnd, scheduledAt *time.Time
-	var createdAt, updatedAt time.Time
-	err := r.pool.QueryRow(ctx,
+	p, err := scanBillingSchoolPlan(r.pool.QueryRow(ctx,
 		`INSERT INTO school_plans (
 			school_id, plan_code, plan_name, max_seats, default_daily_token_limit,
 			trial_ends_at, status, billing_cycle, current_period_start, current_period_end,
@@ -232,11 +198,7 @@ func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlan
 			currency = EXCLUDED.currency,
 			updated_by = EXCLUDED.updated_by,
 			updated_at = NOW()
-		RETURNING school_id, plan_code, plan_name, max_seats, default_daily_token_limit,
-		          trial_ends_at, status, billing_cycle, current_period_start, current_period_end,
-		          unit_price_cents, currency, cancel_at_period_end, scheduled_plan_tier,
-		          scheduled_seat_limit, scheduled_billing_cycle, scheduled_change_requested_at,
-		          scheduled_change_requested_by, updated_by, created_at, updated_at`,
+		RETURNING `+billingSchoolPlanSelectColumns,
 		sid,
 		strings.TrimSpace(in.PlanCode),
 		strings.TrimSpace(in.PlanName),
@@ -250,35 +212,11 @@ func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlan
 		in.UnitPriceCents,
 		currency,
 		updatedBy,
-	).Scan(
-		&p.SchoolID, &p.PlanCode, &p.PlanName, &p.MaxSeats, &p.DefaultDailyTokenLimit,
-		&trialEndsAt, &p.Status, &p.BillingCycle, &periodStart, &periodEnd,
-		&p.UnitPriceCents, &p.Currency, &p.CancelAtPeriodEnd, &p.ScheduledPlanTier,
-		&p.ScheduledSeatLimit, &p.ScheduledBillingCycle, &scheduledAt,
-		&p.ScheduledChangeRequestedBy, &p.UpdatedBy, &createdAt, &updatedAt,
-	)
+	))
 	if err != nil {
 		return nil, apierror.Internal("保存学校套餐配置失败")
 	}
-	if trialEndsAt != nil {
-		ts := trialEndsAt.UTC().Format(time.RFC3339)
-		p.TrialEndsAt = &ts
-	}
-	if periodStart != nil {
-		ts := periodStart.UTC().Format(time.RFC3339)
-		p.CurrentPeriodStart = &ts
-	}
-	if periodEnd != nil {
-		ts := periodEnd.UTC().Format(time.RFC3339)
-		p.CurrentPeriodEnd = &ts
-	}
-	if scheduledAt != nil {
-		ts := scheduledAt.UTC().Format(time.RFC3339)
-		p.ScheduledChangeRequestedAt = &ts
-	}
-	p.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
-	return &p, nil
+	return p, nil
 }
 
 func (r *AIRepository) CountSchoolActiveSeats(ctx context.Context, schoolID string) (int64, error) {
@@ -338,12 +276,9 @@ func scanQuotaExpansionRequest(row pgx.Row) (*QuotaExpansionRequest, error) {
 		return nil, err
 	}
 	item.RequestDay = requestDay.UTC().Format("2006-01-02")
-	if reviewedAt != nil {
-		ts := reviewedAt.UTC().Format(time.RFC3339)
-		item.ReviewedAt = &ts
-	}
-	item.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-	item.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+	item.ReviewedAt = formatOptionalRFC3339(reviewedAt)
+	item.CreatedAt = formatRFC3339(createdAt)
+	item.UpdatedAt = formatRFC3339(updatedAt)
 	return &item, nil
 }
 

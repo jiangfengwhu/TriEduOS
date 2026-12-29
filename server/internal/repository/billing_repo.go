@@ -331,28 +331,13 @@ func scanBillingOrder(row pgx.Row) (*SchoolBillingOrder, error) {
 			o.ProrationDetail = m
 		}
 	}
-	if paidAt != nil {
-		ts := paidAt.UTC().Format(time.RFC3339)
-		o.PaidAt = &ts
-	}
-	if periodStart != nil {
-		ts := periodStart.UTC().Format(time.RFC3339)
-		o.PeriodStart = &ts
-	}
-	if periodEnd != nil {
-		ts := periodEnd.UTC().Format(time.RFC3339)
-		o.PeriodEnd = &ts
-	}
-	if cancelledAt != nil {
-		ts := cancelledAt.UTC().Format(time.RFC3339)
-		o.CancelledAt = &ts
-	}
-	if refundedAt != nil {
-		ts := refundedAt.UTC().Format(time.RFC3339)
-		o.RefundedAt = &ts
-	}
-	o.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-	o.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+	o.PaidAt = formatOptionalRFC3339(paidAt)
+	o.PeriodStart = formatOptionalRFC3339(periodStart)
+	o.PeriodEnd = formatOptionalRFC3339(periodEnd)
+	o.CancelledAt = formatOptionalRFC3339(cancelledAt)
+	o.RefundedAt = formatOptionalRFC3339(refundedAt)
+	o.CreatedAt = formatRFC3339(createdAt)
+	o.UpdatedAt = formatRFC3339(updatedAt)
 	return &o, nil
 }
 
@@ -378,24 +363,12 @@ func scanBillingSchoolPlan(row pgx.Row) (*SchoolPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if trialEndsAt != nil {
-		ts := trialEndsAt.UTC().Format(time.RFC3339)
-		p.TrialEndsAt = &ts
-	}
-	if periodStart != nil {
-		ts := periodStart.UTC().Format(time.RFC3339)
-		p.CurrentPeriodStart = &ts
-	}
-	if periodEnd != nil {
-		ts := periodEnd.UTC().Format(time.RFC3339)
-		p.CurrentPeriodEnd = &ts
-	}
-	if scheduledAt != nil {
-		ts := scheduledAt.UTC().Format(time.RFC3339)
-		p.ScheduledChangeRequestedAt = &ts
-	}
-	p.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+	p.TrialEndsAt = formatOptionalRFC3339(trialEndsAt)
+	p.CurrentPeriodStart = formatOptionalRFC3339(periodStart)
+	p.CurrentPeriodEnd = formatOptionalRFC3339(periodEnd)
+	p.ScheduledChangeRequestedAt = formatOptionalRFC3339(scheduledAt)
+	p.CreatedAt = formatRFC3339(createdAt)
+	p.UpdatedAt = formatRFC3339(updatedAt)
 	return &p, nil
 }
 
@@ -935,8 +908,8 @@ func (r *BillingRepository) CompleteBillingOrderAndApplyPlan(ctx context.Context
 		"billingCycle":  order.BillingCycle,
 		"seatCount":     order.SeatCount,
 		"paymentMethod": order.PaymentMethod,
-		"periodStart":   in.PeriodStart.UTC().Format(time.RFC3339),
-		"periodEnd":     in.PeriodEnd.UTC().Format(time.RFC3339),
+		"periodStart":   formatRFC3339(in.PeriodStart),
+		"periodEnd":     formatRFC3339(in.PeriodEnd),
 	})
 
 	voucherID := "vch_" + ai.RandomHex(6)
@@ -1121,8 +1094,8 @@ func (r *BillingRepository) GetSchoolInvoiceProfile(ctx context.Context, schoolI
 	if err != nil {
 		return nil, apierror.Internal("查询发票抬头配置失败")
 	}
-	p.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+	p.CreatedAt = formatRFC3339(createdAt)
+	p.UpdatedAt = formatRFC3339(updatedAt)
 	return &p, nil
 }
 
@@ -1176,8 +1149,8 @@ func (r *BillingRepository) UpsertSchoolInvoiceProfile(ctx context.Context, in U
 	if err != nil {
 		return nil, apierror.Internal("保存发票抬头配置失败")
 	}
-	p.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+	p.CreatedAt = formatRFC3339(createdAt)
+	p.UpdatedAt = formatRFC3339(updatedAt)
 	return &p, nil
 }
 
@@ -1193,8 +1166,8 @@ func scanBillingVoucher(row pgx.Row) (*SchoolBillingVoucher, error) {
 	if err != nil {
 		return nil, err
 	}
-	v.IssuedAt = issuedAt.UTC().Format(time.RFC3339)
-	v.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+	v.IssuedAt = formatRFC3339(issuedAt)
+	v.CreatedAt = formatRFC3339(createdAt)
 	if len(payloadRaw) > 0 {
 		var m map[string]any
 		if json.Unmarshal(payloadRaw, &m) == nil {
@@ -1314,17 +1287,11 @@ func scanFamilyAIPack(row pgx.Row) (*FamilyAIPack, error) {
 		return nil, err
 	}
 	p.RemainingTokens = max(p.TotalTokens-p.UsedTokens, 0)
-	if paidAt != nil {
-		ts := paidAt.UTC().Format(time.RFC3339)
-		p.PaidAt = &ts
-	}
-	if refundedAt != nil {
-		ts := refundedAt.UTC().Format(time.RFC3339)
-		p.RefundedAt = &ts
-	}
-	p.ExpiresAt = expiresAt.UTC().Format(time.RFC3339)
-	p.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+	p.PaidAt = formatOptionalRFC3339(paidAt)
+	p.RefundedAt = formatOptionalRFC3339(refundedAt)
+	p.ExpiresAt = formatRFC3339(expiresAt)
+	p.CreatedAt = formatRFC3339(createdAt)
+	p.UpdatedAt = formatRFC3339(updatedAt)
 	return &p, nil
 }
 
