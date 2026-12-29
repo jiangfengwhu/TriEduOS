@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,9 +19,10 @@ import (
 )
 
 type MistakeService struct {
-	repo            *repository.MistakeRepository
-	aiRegistry      *ai.Registry
-	examLockChecker func(ctx context.Context, user *auth.AuthUser) error
+	repo             *repository.MistakeRepository
+	aiRegistry       *ai.Registry
+	examLockChecker  func(ctx context.Context, user *auth.AuthUser) error
+	bktBatchInTxFunc func(ctx context.Context, tx pgx.Tx, observations []KnowledgeObservationInput) ([]*MasteryUpdateResult, error)
 }
 
 // CheckExamAILock 校验学生是否处于活跃限时测验倒计时中；命中时返回 403 EXAM_IN_PROGRESS_AI_LOCKED。
@@ -494,6 +496,421 @@ func (s *MistakeService) ReviewMistakeForStudent(ctx context.Context, studentUse
 		Role:     "student",
 	}
 	return s.ReviewMistake(ctx, syntheticStudent, mistakeID, rating, elapsedMs, source)
+}
+
+type BatchReviewMistakeItem struct {
+	MistakeID string
+	Rating    int
+	ElapsedMs *int
+}
+
+type BatchReviewMistakeOutcome struct {
+	ReviewLogID      string
+	MistakeID        string
+	Rating           int
+	MasteryStatus    string
+	DueAfter         string
+	ScheduledDays    int
+	StateBefore      int
+	StateAfter       int
+	PreviousSnapshot PreviousFSRSSnapshot
+}
+
+func (s *MistakeService) runBKTBatchInTx(ctx context.Context, tx pgx.Tx, observations []KnowledgeObservationInput) ([]*MasteryUpdateResult, error) {
+	if s.bktBatchInTxFunc != nil {
+		return s.bktBatchInTxFunc(ctx, tx, observations)
+	}
+	return RecordKnowledgeObservationsBatchInTx(ctx, tx, observations)
+}
+
+// ReviewMistakesBatchForStudent reviews a batch of mistakes for a student in a single PostgreSQL transaction:
+//  1. Pre-validates ratings and pre-fetches all unique mistakes in one query, verifying ownership.
+//  2. Folds FSRS state sequentially in memory (including repeated mistakeIds in the same batch).
+//  3. Locks student_mistakes in ascending id order and bulk-updates them via UNNEST.
+//  4. Executes batch BKT mastery updates inside a SAVEPOINT (best-effort degradation on error).
+//  5. Bulk-inserts mistake_review_logs via UNNEST with full FSRS and BKT undo snapshot columns.
+//  6. Invokes optional txHook inside the same transaction for atomic caller state updates.
+func (s *MistakeService) ReviewMistakesBatchForStudent(
+	ctx context.Context,
+	studentUserID, studentSchoolID string,
+	items []BatchReviewMistakeItem,
+	source string,
+	txHook func(ctx context.Context, tx pgx.Tx) error,
+) ([]BatchReviewMistakeOutcome, error) {
+	if len(items) == 0 {
+		return []BatchReviewMistakeOutcome{}, nil
+	}
+	if source != "practice" && source != "paper_worksheet" {
+		source = "flashcard"
+	}
+
+	normalizedItems := make([]BatchReviewMistakeItem, len(items))
+	uniqueIDs := make([]string, 0, len(items))
+	seenIDs := make(map[string]struct{}, len(items))
+	for i, item := range items {
+		mid := strings.TrimSpace(item.MistakeID)
+		if mid == "" || item.Rating < 1 || item.Rating > 4 {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "rating must be 1 (Again), 2 (Hard), 3 (Good), or 4 (Easy)")
+		}
+		normalizedItems[i] = BatchReviewMistakeItem{
+			MistakeID: mid,
+			Rating:    item.Rating,
+			ElapsedMs: clampElapsedMs(item.ElapsedMs),
+		}
+		if _, dup := seenIDs[mid]; !dup {
+			seenIDs[mid] = struct{}{}
+			uniqueIDs = append(uniqueIDs, mid)
+		}
+	}
+
+	loaded, err := s.repo.GetMistakesByIDs(ctx, uniqueIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, mid := range uniqueIDs {
+		row, ok := loaded[mid]
+		if !ok {
+			return nil, apierror.NotFound("NOT_FOUND", "Mistake entry not found")
+		}
+		if row.StudentUserID != studentUserID {
+			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to review this mistake entry")
+		}
+	}
+
+	type preparedReviewLog struct {
+		logID        string
+		mistakeID    string
+		rating       int
+		stateBefore  int
+		stateAfter   int
+		stability    float64
+		difficulty   float64
+		schedDays    int
+		dueAfter     time.Time
+		elapsedMs    *int
+		prevSnapJSON string
+	}
+
+	now := time.Now().UTC()
+	workingMistakes := make(map[string]repository.MistakeRow, len(loaded))
+	for id, row := range loaded {
+		workingMistakes[id] = row
+	}
+	practiceDeltas := make(map[string]int, len(uniqueIDs))
+	preparedLogs := make([]preparedReviewLog, 0, len(normalizedItems))
+	outcomes := make([]BatchReviewMistakeOutcome, 0, len(normalizedItems))
+	bktInputs := make([]KnowledgeObservationInput, 0, len(normalizedItems))
+	bktItemIndices := make([]int, 0, len(normalizedItems))
+
+	for i, item := range normalizedItems {
+		cur := workingMistakes[item.MistakeID]
+		previousSnapshot := PreviousFSRSSnapshot{
+			DueAt:           repository.FormatISOPtr(cur.DueAt),
+			State:           cur.FSRSState,
+			Stability:       cur.FSRSStability,
+			Difficulty:      cur.FSRSDifficulty,
+			Reps:            cur.FSRSReps,
+			Lapses:          cur.FSRSLapses,
+			ScheduledDays:   cur.FSRSScheduledDays,
+			LearningSteps:   cur.FSRSLearningSteps,
+			LastReviewAt:    repository.FormatISOPtr(cur.FSRSLastReviewAt),
+			MasteryStatus:   cur.MasteryStatus,
+			PracticeCount:   cur.PracticeCount,
+			LastPracticedAt: repository.FormatISOPtr(cur.LastPracticedAt),
+		}
+
+		outcome := ReviewMistakeCard(FSRSCardInput{
+			DueAt:         cur.DueAt,
+			State:         cur.FSRSState,
+			Stability:     cur.FSRSStability,
+			Difficulty:    cur.FSRSDifficulty,
+			Reps:          cur.FSRSReps,
+			Lapses:        cur.FSRSLapses,
+			ScheduledDays: cur.FSRSScheduledDays,
+			LearningSteps: cur.FSRSLearningSteps,
+			LastReviewAt:  cur.FSRSLastReviewAt,
+		}, item.Rating, now)
+
+		// Advance in-memory state so repeated mistakeId entries in the same batch chain cleanly.
+		dueAt := outcome.DueAtTime
+		lastReview := now
+		cur.DueAt = &dueAt
+		cur.FSRSState = outcome.FSRS.State
+		cur.FSRSStability = outcome.FSRS.Stability
+		cur.FSRSDifficulty = outcome.FSRS.Difficulty
+		cur.FSRSReps = outcome.FSRS.Reps
+		cur.FSRSLapses = outcome.FSRS.Lapses
+		cur.FSRSScheduledDays = outcome.FSRS.ScheduledDays
+		cur.FSRSLearningSteps = outcome.FSRS.LearningSteps
+		cur.FSRSLastReviewAt = &lastReview
+		cur.MasteryStatus = outcome.DerivedMasteryStatus
+		cur.PracticeCount++
+		cur.LastPracticedAt = &lastReview
+		cur.UpdatedAt = now
+		workingMistakes[item.MistakeID] = cur
+		practiceDeltas[item.MistakeID]++
+
+		prevSnapBytes, _ := json.Marshal(previousSnapshot)
+		logID := auth.NewID("mrl", 10)
+		preparedLogs = append(preparedLogs, preparedReviewLog{
+			logID:        logID,
+			mistakeID:    item.MistakeID,
+			rating:       item.Rating,
+			stateBefore:  outcome.StateBefore,
+			stateAfter:   outcome.FSRS.State,
+			stability:    outcome.FSRS.Stability,
+			difficulty:   outcome.FSRS.Difficulty,
+			schedDays:    outcome.FSRS.ScheduledDays,
+			dueAfter:     outcome.DueAtTime,
+			elapsedMs:    item.ElapsedMs,
+			prevSnapJSON: string(prevSnapBytes),
+		})
+
+		outcomes = append(outcomes, BatchReviewMistakeOutcome{
+			ReviewLogID:      logID,
+			MistakeID:        item.MistakeID,
+			Rating:           item.Rating,
+			MasteryStatus:    outcome.DerivedMasteryStatus,
+			DueAfter:         repository.FormatISO(outcome.DueAtTime),
+			ScheduledDays:    outcome.FSRS.ScheduledDays,
+			StateBefore:      outcome.StateBefore,
+			StateAfter:       outcome.FSRS.State,
+			PreviousSnapshot: previousSnapshot,
+		})
+
+		chapterID := derefStr(cur.ChapterID)
+		if strings.TrimSpace(cur.KnowledgePoint) != "" || strings.TrimSpace(chapterID) != "" {
+			bktInputs = append(bktInputs, KnowledgeObservationInput{
+				StudentID:          studentUserID,
+				SchoolID:           studentSchoolID,
+				KnowledgePointName: cur.KnowledgePoint,
+				Subject:            cur.Subject,
+				TextbookID:         derefStr(cur.TextbookID),
+				ChapterID:          chapterID,
+				IdempotencyKey:     "mistake_review:" + logID,
+				Source:             "mistake",
+				IsCorrect:          item.Rating >= FSRSRatingGood,
+			})
+			bktItemIndices = append(bktItemIndices, i)
+		}
+	}
+
+	// Sort unique mistake IDs ascending for deadlock-free locking and UNNEST updates.
+	sortedMistakeIDs := append([]string(nil), uniqueIDs...)
+	slices.Sort(sortedMistakeIDs)
+
+	updDueAts := make([]time.Time, len(sortedMistakeIDs))
+	updStates := make([]int, len(sortedMistakeIDs))
+	updStabilities := make([]float64, len(sortedMistakeIDs))
+	updDifficulties := make([]float64, len(sortedMistakeIDs))
+	updReps := make([]int, len(sortedMistakeIDs))
+	updLapses := make([]int, len(sortedMistakeIDs))
+	updSchedDays := make([]int, len(sortedMistakeIDs))
+	updLearnSteps := make([]int, len(sortedMistakeIDs))
+	updMasteries := make([]string, len(sortedMistakeIDs))
+	updPracticeDeltas := make([]int, len(sortedMistakeIDs))
+	for i, id := range sortedMistakeIDs {
+		m := workingMistakes[id]
+		updDueAts[i] = *m.DueAt
+		updStates[i] = m.FSRSState
+		updStabilities[i] = m.FSRSStability
+		updDifficulties[i] = m.FSRSDifficulty
+		updReps[i] = m.FSRSReps
+		updLapses[i] = m.FSRSLapses
+		updSchedDays[i] = m.FSRSScheduledDays
+		updLearnSteps[i] = m.FSRSLearningSteps
+		updMasteries[i] = m.MasteryStatus
+		updPracticeDeltas[i] = practiceDeltas[id]
+	}
+
+	if err := repository.WithTxInternal(
+		ctx,
+		s.repo.Pool(),
+		"Failed to begin batch review transaction",
+		"Failed to commit batch FSRS review",
+		func(tx pgx.Tx) error {
+			// 1. Acquire row locks on student_mistakes in deterministic ascending id order.
+			lockRows, err := tx.Query(
+				ctx,
+				`SELECT id FROM student_mistakes WHERE id = ANY($1::text[]) ORDER BY id ASC FOR UPDATE`,
+				sortedMistakeIDs,
+			)
+			if err != nil {
+				return apierror.Internal("Failed to lock mistakes for batch review")
+			}
+			lockedCount := 0
+			for lockRows.Next() {
+				var lockedID string
+				if scanErr := lockRows.Scan(&lockedID); scanErr != nil {
+					lockRows.Close()
+					return apierror.Internal("Failed to scan locked mistake ID")
+				}
+				lockedCount++
+			}
+			if err := lockRows.Err(); err != nil {
+				lockRows.Close()
+				return apierror.Internal("Failed to iterate locked mistake IDs")
+			}
+			lockRows.Close()
+			if lockedCount != len(sortedMistakeIDs) {
+				return apierror.NotFound("NOT_FOUND", "Mistake entry not found")
+			}
+
+			// 2. Bulk-update student_mistakes via single UNNEST statement.
+			if _, err := tx.Exec(
+				ctx,
+				`UPDATE student_mistakes AS m
+				 SET due_at = u.due_at,
+				     fsrs_state = u.fsrs_state,
+				     fsrs_stability = u.fsrs_stability,
+				     fsrs_difficulty = u.fsrs_difficulty,
+				     fsrs_reps = u.fsrs_reps,
+				     fsrs_lapses = u.fsrs_lapses,
+				     fsrs_scheduled_days = u.fsrs_scheduled_days,
+				     fsrs_learning_steps = u.fsrs_learning_steps,
+				     fsrs_last_review_at = $12::timestamptz,
+				     mastery_status = u.mastery_status,
+				     practice_count = m.practice_count + u.practice_delta,
+				     last_practiced_at = $12::timestamptz,
+				     updated_at = $12::timestamptz
+				 FROM UNNEST(
+				   $1::text[], $2::timestamptz[], $3::integer[], $4::double precision[], $5::double precision[],
+				   $6::integer[], $7::integer[], $8::integer[], $9::integer[], $10::text[], $11::integer[]
+				 ) AS u(
+				   id, due_at, fsrs_state, fsrs_stability, fsrs_difficulty,
+				   fsrs_reps, fsrs_lapses, fsrs_scheduled_days, fsrs_learning_steps, mastery_status, practice_delta
+				 )
+				 WHERE m.id = u.id`,
+				sortedMistakeIDs, updDueAts, updStates, updStabilities, updDifficulties,
+				updReps, updLapses, updSchedDays, updLearnSteps, updMasteries, updPracticeDeltas, now,
+			); err != nil {
+				return apierror.Internal("Failed to batch update FSRS state")
+			}
+
+			// 3. Best-effort batch BKT mastery update isolated by a PostgreSQL SAVEPOINT.
+			var bktResults []*MasteryUpdateResult
+			if len(bktInputs) > 0 {
+				spTx, spErr := tx.Begin(ctx)
+				if spErr != nil {
+					slog.WarnContext(ctx, "failed to begin BKT savepoint for batch mistake review", "count", len(bktInputs), "error", spErr)
+				} else {
+					res, bktErr := s.runBKTBatchInTx(ctx, spTx, bktInputs)
+					if bktErr != nil {
+						slog.WarnContext(ctx, "bkt batch observation failed for mistake review; rolling back savepoint", "count", len(bktInputs), "error", bktErr)
+						if rbErr := spTx.Rollback(ctx); rbErr != nil {
+							return apierror.Internal("Failed to rollback BKT savepoint")
+						}
+					} else if commitErr := spTx.Commit(ctx); commitErr != nil {
+						slog.WarnContext(ctx, "failed to release BKT savepoint for batch mistake review", "count", len(bktInputs), "error", commitErr)
+						if rbErr := spTx.Rollback(ctx); rbErr != nil {
+							return apierror.Internal("Failed to rollback BKT savepoint")
+						}
+					} else {
+						bktResults = res
+					}
+				}
+			}
+
+			// 4. Bulk-insert mistake_review_logs with full FSRS and BKT undo snapshot columns in one UNNEST statement.
+			nLogs := len(preparedLogs)
+			logIDs := make([]string, nLogs)
+			logMistakeIDs := make([]string, nLogs)
+			logRatings := make([]int, nLogs)
+			logStatesBefore := make([]int, nLogs)
+			logStatesAfter := make([]int, nLogs)
+			logStabilities := make([]float64, nLogs)
+			logDifficulties := make([]float64, nLogs)
+			logSchedDays := make([]int, nLogs)
+			logDueAfters := make([]time.Time, nLogs)
+			logElapsedMs := make([]*int, nLogs)
+			logPrevSnaps := make([]string, nLogs)
+			logBKTKeys := make([]*string, nLogs)
+			logBKTNodes := make([]*string, nLogs)
+			logBKTPKnows := make([]*float64, nLogs)
+			logBKTAttempts := make([]*int, nLogs)
+			logBKTCorrects := make([]*int, nLogs)
+
+			for i, l := range preparedLogs {
+				logIDs[i] = l.logID
+				logMistakeIDs[i] = l.mistakeID
+				logRatings[i] = l.rating
+				logStatesBefore[i] = l.stateBefore
+				logStatesAfter[i] = l.stateAfter
+				logStabilities[i] = l.stability
+				logDifficulties[i] = l.difficulty
+				logSchedDays[i] = l.schedDays
+				logDueAfters[i] = l.dueAfter
+				logElapsedMs[i] = l.elapsedMs
+				logPrevSnaps[i] = l.prevSnapJSON
+			}
+			for bktIdx, obs := range bktResults {
+				if obs == nil || obs.Deduplicated || strings.TrimSpace(obs.DedupKey) == "" {
+					continue
+				}
+				itemIdx := bktItemIndices[bktIdx]
+				dedupKey := obs.DedupKey
+				nodeID := obs.NodeID
+				pKnowBefore := obs.PKnowBefore
+				attemptsBefore := obs.AttemptsBefore
+				correctBefore := obs.CorrectBefore
+				logBKTKeys[itemIdx] = &dedupKey
+				logBKTNodes[itemIdx] = &nodeID
+				logBKTPKnows[itemIdx] = &pKnowBefore
+				logBKTAttempts[itemIdx] = &attemptsBefore
+				logBKTCorrects[itemIdx] = &correctBefore
+			}
+
+			if _, err := tx.Exec(
+				ctx,
+				`INSERT INTO mistake_review_logs (
+				   id, mistake_id, student_user_id, school_id, rating,
+				   state_before, state_after, stability_after, difficulty_after,
+				   scheduled_days, due_after, elapsed_ms, source, reviewed_at,
+				   previous_snapshot_json,
+				   bkt_idempotency_key, bkt_node_id, bkt_p_know_before, bkt_attempts_before, bkt_correct_before
+				 )
+				 SELECT
+				   u.id, u.mistake_id, $1, $2, u.rating,
+				   u.state_before, u.state_after, u.stability_after, u.difficulty_after,
+				   u.scheduled_days, u.due_after, u.elapsed_ms, $3, $4::timestamptz,
+				   u.previous_snapshot_json,
+				   u.bkt_idempotency_key, u.bkt_node_id, u.bkt_p_know_before, u.bkt_attempts_before, u.bkt_correct_before
+				 FROM UNNEST(
+				   $5::text[], $6::text[], $7::integer[],
+				   $8::integer[], $9::integer[], $10::double precision[], $11::double precision[],
+				   $12::integer[], $13::timestamptz[], $14::integer[],
+				   $15::text[],
+				   $16::text[], $17::text[], $18::double precision[], $19::integer[], $20::integer[]
+				 ) AS u(
+				   id, mistake_id, rating,
+				   state_before, state_after, stability_after, difficulty_after,
+				   scheduled_days, due_after, elapsed_ms,
+				   previous_snapshot_json,
+				   bkt_idempotency_key, bkt_node_id, bkt_p_know_before, bkt_attempts_before, bkt_correct_before
+				 )`,
+				studentUserID, studentSchoolID, source, now,
+				logIDs, logMistakeIDs, logRatings,
+				logStatesBefore, logStatesAfter, logStabilities, logDifficulties,
+				logSchedDays, logDueAfters, logElapsedMs,
+				logPrevSnaps,
+				logBKTKeys, logBKTNodes, logBKTPKnows, logBKTAttempts, logBKTCorrects,
+			); err != nil {
+				return apierror.Internal("Failed to batch append mistake review logs")
+			}
+
+			// 5. Optional caller hook inside the same atomic transaction.
+			if txHook != nil {
+				if err := txHook(ctx, tx); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	); err != nil {
+		return nil, err
+	}
+
+	return outcomes, nil
 }
 
 func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUser, mistakeID string, rating int, elapsedMs *int, source string) (map[string]any, error) {

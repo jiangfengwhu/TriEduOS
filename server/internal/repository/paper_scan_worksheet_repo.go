@@ -1116,16 +1116,18 @@ func (r *PaperScanWorksheetRepository) ListPrintWorksheetBatchesForTeacher(ctx c
 	return out, rows.Err()
 }
 
-func (r *PaperScanWorksheetRepository) UpdatePrintWorksheetBackfillState(
+type printWorksheetRowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func updatePrintWorksheetBackfillStateWithQuerier(
 	ctx context.Context,
+	q printWorksheetRowQuerier,
 	batchID string,
 	status string,
 	backfilledCount int,
 ) (*PrintWorksheetBatchRecord, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
-	row := r.pool.QueryRow(
+	row := q.QueryRow(
 		ctx,
 		`UPDATE print_worksheet_batches
 		 SET backfill_status = $1,
@@ -1144,6 +1146,31 @@ func (r *PaperScanWorksheetRepository) UpdatePrintWorksheetBackfillState(
 		return nil, apierror.Internal("Failed to update print worksheet backfill state")
 	}
 	return rec, nil
+}
+
+func (r *PaperScanWorksheetRepository) UpdatePrintWorksheetBackfillState(
+	ctx context.Context,
+	batchID string,
+	status string,
+	backfilledCount int,
+) (*PrintWorksheetBatchRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	return updatePrintWorksheetBackfillStateWithQuerier(ctx, r.pool, batchID, status, backfilledCount)
+}
+
+func (r *PaperScanWorksheetRepository) UpdatePrintWorksheetBackfillStateTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	batchID string,
+	status string,
+	backfilledCount int,
+) (*PrintWorksheetBatchRecord, error) {
+	if tx == nil {
+		return nil, apierror.Internal("Transaction is required to update print worksheet backfill state")
+	}
+	return updatePrintWorksheetBackfillStateWithQuerier(ctx, tx, batchID, status, backfilledCount)
 }
 
 func intToString(n int) string {

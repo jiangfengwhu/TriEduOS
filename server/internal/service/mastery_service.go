@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -331,7 +332,13 @@ func ResolveKnowledgeNodeIDWithContext(ctx context.Context, pool *pgxpool.Pool, 
 	return resolved.ID, nil
 }
 
-func loadKnowledgeNodeCandidates(ctx context.Context, pool *pgxpool.Pool, subjectHints []string) ([]knowledgeNodeCandidate, error) {
+type pgxQuerier interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func loadKnowledgeNodeCandidates(ctx context.Context, q pgxQuerier, subjectHints []string) ([]knowledgeNodeCandidate, error) {
 	scoped, lowerSubjects, rawSubjects, allCanonical := buildFuzzyCandidateSubjectScope(subjectHints)
 	var (
 		rows pgx.Rows
@@ -339,9 +346,9 @@ func loadKnowledgeNodeCandidates(ctx context.Context, pool *pgxpool.Pool, subjec
 	)
 	switch {
 	case !scoped:
-		rows, err = pool.Query(ctx, `SELECT id, subject_code, subject_zh, subject_en, name_zh, name_en FROM knowledge_nodes`)
+		rows, err = q.Query(ctx, `SELECT id, subject_code, subject_zh, subject_en, name_zh, name_en FROM knowledge_nodes`)
 	case allCanonical:
-		rows, err = pool.Query(
+		rows, err = q.Query(
 			ctx,
 			`SELECT id, subject_code, subject_zh, subject_en, name_zh, name_en
 			 FROM knowledge_nodes
@@ -349,7 +356,7 @@ func loadKnowledgeNodeCandidates(ctx context.Context, pool *pgxpool.Pool, subjec
 			lowerSubjects,
 		)
 	default:
-		rows, err = pool.Query(
+		rows, err = q.Query(
 			ctx,
 			`SELECT id, subject_code, subject_zh, subject_en, name_zh, name_en
 			 FROM knowledge_nodes
@@ -538,8 +545,8 @@ func matchesExactSubjectScope(subjectHint, canonSubj, subjectCode, subjectZh, su
 
 // resolveKnowledgeNodesBatch resolves a slice of KnowledgeNodeLookup in batched phases,
 // deduplicating identical lookups and loading fuzzy fallback candidates at most once per batch.
-func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups []KnowledgeNodeLookup) ([]resolvedKnowledgeNode, error) {
-	if pool == nil || len(lookups) == 0 {
+func resolveKnowledgeNodesBatch(ctx context.Context, q pgxQuerier, lookups []KnowledgeNodeLookup) ([]resolvedKnowledgeNode, error) {
+	if q == nil || len(lookups) == 0 {
 		return make([]resolvedKnowledgeNode, len(lookups)), nil
 	}
 
@@ -579,7 +586,7 @@ func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups
 		}
 	}
 	if len(explicitIDs) > 0 {
-		rows, err := pool.Query(ctx, `SELECT id, name_zh FROM knowledge_nodes WHERE id = ANY($1::text[])`, explicitIDs)
+		rows, err := q.Query(ctx, `SELECT id, name_zh FROM knowledge_nodes WHERE id = ANY($1::text[])`, explicitIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -624,7 +631,7 @@ func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups
 		}
 	}
 	if len(exactZh) > 0 || len(exactLowerEn) > 0 {
-		rows, err := pool.Query(
+		rows, err := q.Query(
 			ctx,
 			`SELECT id, subject_code, subject_zh, subject_en, name_zh, name_en, COALESCE(chapter_id, ''), COALESCE(textbook_id, '')
 			 FROM knowledge_nodes
@@ -713,7 +720,7 @@ func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups
 		fuzzyHints = append(fuzzyHints, l.Subject)
 	}
 	if len(fuzzyIndices) > 0 {
-		candidates, err := loadKnowledgeNodeCandidates(ctx, pool, fuzzyHints)
+		candidates, err := loadKnowledgeNodeCandidates(ctx, q, fuzzyHints)
 		if err != nil {
 			return nil, err
 		}
@@ -738,7 +745,7 @@ func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups
 		}
 	}
 	if len(chapterIDs) > 0 {
-		rows, err := pool.Query(
+		rows, err := q.Query(
 			ctx,
 			`SELECT id, name_zh, chapter_id
 			 FROM knowledge_nodes
@@ -772,7 +779,7 @@ func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups
 			}
 		}
 		if len(missingChapters) > 0 {
-			metaRows, metaErr := pool.Query(
+			metaRows, metaErr := q.Query(
 				ctx,
 				`SELECT tc.id, tc.textbook_id, tb.subject_code, tb.subject_zh, tb.subject_en, tb.stage, tb.grade_level,
 				        tc.title_zh, tc.title_en, COALESCE(tc.learning_objectives, ''), tb.title_zh
@@ -815,7 +822,7 @@ func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups
 				}
 				metaRows.Close()
 				if len(insIDs) > 0 {
-					if _, insErr := pool.Exec(
+					if _, insErr := q.Exec(
 						ctx,
 						`INSERT INTO knowledge_nodes (
 						   id, subject_code, subject_zh, subject_en, name_zh, name_en,
@@ -861,7 +868,7 @@ func resolveKnowledgeNodesBatch(ctx context.Context, pool *pgxpool.Pool, lookups
 		}
 	}
 	if len(textbookIDs) > 0 {
-		rows, err := pool.Query(
+		rows, err := q.Query(
 			ctx,
 			`SELECT DISTINCT ON (textbook_id) textbook_id, id, name_zh
 			 FROM knowledge_nodes
@@ -1107,13 +1114,17 @@ func foldBKTObservations(
 			if existsMap[key] {
 				st := stateMap[key]
 				results[item.OrigIdx] = &MasteryUpdateResult{
-					NodeID:       item.NodeID,
-					NodeName:     item.NodeName,
-					PKnowBefore:  st.PKnow,
-					PKnow:        st.PKnow,
-					MasteryBand:  ClassifyMasteryBand(st.PKnow),
-					Attempts:     st.Attempts,
-					CorrectCount: st.CorrectCount,
+					NodeID:         item.NodeID,
+					NodeName:       item.NodeName,
+					PKnowBefore:    st.PKnow,
+					PKnow:          st.PKnow,
+					MasteryBand:    ClassifyMasteryBand(st.PKnow),
+					Attempts:       st.Attempts,
+					CorrectCount:   st.CorrectCount,
+					AttemptsBefore: st.Attempts,
+					CorrectBefore:  st.CorrectCount,
+					DedupKey:       item.DedupKey,
+					Deduplicated:   true,
 				}
 			}
 			continue
@@ -1124,19 +1135,25 @@ func foldBKTObservations(
 			st = CreateInitialBKTState()
 		}
 		pKnowBefore := st.PKnow
+		attemptsBefore := st.Attempts
+		correctBefore := st.CorrectCount
 		next := UpdateBKTMastery(st, item.IsCorrect)
 		stateMap[key] = next
 		existsMap[key] = true
 		dirtySchool[key] = item.SchoolID
 
 		results[item.OrigIdx] = &MasteryUpdateResult{
-			NodeID:       item.NodeID,
-			NodeName:     item.NodeName,
-			PKnowBefore:  pKnowBefore,
-			PKnow:        next.PKnow,
-			MasteryBand:  ClassifyMasteryBand(next.PKnow),
-			Attempts:     next.Attempts,
-			CorrectCount: next.CorrectCount,
+			NodeID:         item.NodeID,
+			NodeName:       item.NodeName,
+			PKnowBefore:    pKnowBefore,
+			PKnow:          next.PKnow,
+			MasteryBand:    ClassifyMasteryBand(next.PKnow),
+			Attempts:       next.Attempts,
+			CorrectCount:   next.CorrectCount,
+			AttemptsBefore: attemptsBefore,
+			CorrectBefore:  correctBefore,
+			DedupKey:       item.DedupKey,
+			Deduplicated:   false,
 		}
 	}
 	return results, dirtySchool
@@ -1149,15 +1166,32 @@ func RecordKnowledgeObservationsBatch(ctx context.Context, pool *pgxpool.Pool, o
 	return recordKnowledgeObservationsBatchWithChunkSize(ctx, pool, observations, defaultBKTObservationBatchSize)
 }
 
-func recordKnowledgeObservationsBatchWithChunkSize(ctx context.Context, pool *pgxpool.Pool, observations []KnowledgeObservationInput, chunkSize int) ([]*MasteryUpdateResult, error) {
-	if pool == nil || len(observations) == 0 {
+// RecordKnowledgeObservationsBatchInTx updates student_knowledge_mastery for a batch of observations
+// inside a caller-managed PostgreSQL transaction (or savepoint), reusing batched node resolution,
+// ascending (student_user_id, node_id) row locking, and set-based UNNEST upserts.
+func RecordKnowledgeObservationsBatchInTx(ctx context.Context, tx pgx.Tx, observations []KnowledgeObservationInput) ([]*MasteryUpdateResult, error) {
+	if tx == nil || len(observations) == 0 {
 		return nil, nil
 	}
-	if chunkSize <= 0 {
-		chunkSize = defaultBKTObservationBatchSize
+
+	prepared, results, err := prepareBatchObservations(ctx, tx, observations)
+	if err != nil {
+		return nil, err
+	}
+	if len(prepared) == 0 {
+		return results, nil
 	}
 
-	// Filter observations with valid StudentID & SchoolID and resolve their knowledge nodes in one batched pass.
+	for start := 0; start < len(prepared); start += defaultBKTObservationBatchSize {
+		end := min(start+defaultBKTObservationBatchSize, len(prepared))
+		if err := recordKnowledgeObservationsChunkInTx(ctx, tx, prepared[start:end], results); err != nil {
+			return nil, err
+		}
+	}
+	return results, nil
+}
+
+func prepareBatchObservations(ctx context.Context, q pgxQuerier, observations []KnowledgeObservationInput) ([]preparedBatchObservation, []*MasteryUpdateResult, error) {
 	validIndices := make([]int, 0, len(observations))
 	lookups := make([]KnowledgeNodeLookup, 0, len(observations))
 	for i, obs := range observations {
@@ -1175,12 +1209,12 @@ func recordKnowledgeObservationsBatchWithChunkSize(ctx context.Context, pool *pg
 	}
 	results := make([]*MasteryUpdateResult, len(observations))
 	if len(validIndices) == 0 {
-		return results, nil
+		return nil, results, nil
 	}
 
-	resolvedNodes, err := resolveKnowledgeNodesBatch(ctx, pool, lookups)
+	resolvedNodes, err := resolveKnowledgeNodesBatch(ctx, q, lookups)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	prepared := make([]preparedBatchObservation, 0, len(validIndices))
@@ -1206,6 +1240,21 @@ func recordKnowledgeObservationsBatchWithChunkSize(ctx context.Context, pool *pg
 			IsCorrect: obs.IsCorrect,
 		})
 	}
+	return prepared, results, nil
+}
+
+func recordKnowledgeObservationsBatchWithChunkSize(ctx context.Context, pool *pgxpool.Pool, observations []KnowledgeObservationInput, chunkSize int) ([]*MasteryUpdateResult, error) {
+	if pool == nil || len(observations) == 0 {
+		return nil, nil
+	}
+	if chunkSize <= 0 {
+		chunkSize = defaultBKTObservationBatchSize
+	}
+
+	prepared, results, err := prepareBatchObservations(ctx, pool, observations)
+	if err != nil {
+		return nil, err
+	}
 	if len(prepared) == 0 {
 		return results, nil
 	}
@@ -1223,6 +1272,17 @@ func recordKnowledgeObservationsBatchWithChunkSize(ctx context.Context, pool *pg
 func recordKnowledgeObservationsChunk(
 	ctx context.Context,
 	pool *pgxpool.Pool,
+	chunk []preparedBatchObservation,
+	results []*MasteryUpdateResult,
+) error {
+	return repository.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		return recordKnowledgeObservationsChunkInTx(ctx, tx, chunk, results)
+	})
+}
+
+func recordKnowledgeObservationsChunkInTx(
+	ctx context.Context,
+	tx pgx.Tx,
 	chunk []preparedBatchObservation,
 	results []*MasteryUpdateResult,
 ) error {
@@ -1274,136 +1334,134 @@ func recordKnowledgeObservationsChunk(
 		pairNodes[i] = p.NodeID
 	}
 
-	return repository.WithTx(ctx, pool, func(tx pgx.Tx) error {
-		insertedDedupKeys := make(map[string]struct{}, len(idempKeys))
-		if len(idempKeys) > 0 {
-			rows, err := tx.Query(
-				ctx,
-				`INSERT INTO bkt_observation_idempotency (
-				   id, idempotency_key, school_id, student_user_id, node_id, source, is_correct
-				 )
-				 SELECT * FROM UNNEST(
-				   $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::boolean[]
-				 )
-				 ON CONFLICT (idempotency_key) DO NOTHING
-				 RETURNING idempotency_key`,
-				idempIDs, idempKeys, idempSchools, idempStudents, idempNodes, idempSources, idempCorrect,
-			)
-			if err != nil {
-				return err
-			}
-			for rows.Next() {
-				var k string
-				if rows.Scan(&k) == nil && k != "" {
-					insertedDedupKeys[k] = struct{}{}
-				}
-			}
-			if err := rows.Err(); err != nil {
-				rows.Close()
-				return err
-			}
-			rows.Close()
-		}
-
-		// Lock and read existing student_knowledge_mastery rows in deterministic ascending (student_user_id, node_id) order.
-		stateMap := make(map[studentNodeKey]BKTState, len(sortedPairs))
-		existsMap := make(map[studentNodeKey]bool, len(sortedPairs))
-		mRows, err := tx.Query(
+	insertedDedupKeys := make(map[string]struct{}, len(idempKeys))
+	if len(idempKeys) > 0 {
+		rows, err := tx.Query(
 			ctx,
-			`SELECT skm.student_user_id, skm.node_id, skm.p_know, skm.p_init, skm.p_transit, skm.p_guess, skm.p_slip, skm.attempts, skm.correct_count
-			 FROM student_knowledge_mastery skm
-			 JOIN UNNEST($1::text[], $2::text[]) AS k(student_user_id, node_id)
-			   ON skm.student_user_id = k.student_user_id AND skm.node_id = k.node_id
-			 ORDER BY skm.student_user_id ASC, skm.node_id ASC
-			 FOR UPDATE OF skm`,
-			pairStudents, pairNodes,
+			`INSERT INTO bkt_observation_idempotency (
+			   id, idempotency_key, school_id, student_user_id, node_id, source, is_correct
+			 )
+			 SELECT * FROM UNNEST(
+			   $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::boolean[]
+			 )
+			 ON CONFLICT (idempotency_key) DO NOTHING
+			 RETURNING idempotency_key`,
+			idempIDs, idempKeys, idempSchools, idempStudents, idempNodes, idempSources, idempCorrect,
 		)
 		if err != nil {
 			return err
 		}
-		for mRows.Next() {
-			var k studentNodeKey
-			var st BKTState
-			if mRows.Scan(&k.StudentID, &k.NodeID, &st.PKnow, &st.PInit, &st.PTransit, &st.PGuess, &st.PSlip, &st.Attempts, &st.CorrectCount) == nil {
-				stateMap[k] = st
-				existsMap[k] = true
+		for rows.Next() {
+			var k string
+			if rows.Scan(&k) == nil && k != "" {
+				insertedDedupKeys[k] = struct{}{}
 			}
 		}
-		if err := mRows.Err(); err != nil {
-			mRows.Close()
+		if err := rows.Err(); err != nil {
+			rows.Close()
 			return err
 		}
+		rows.Close()
+	}
+
+	// Lock and read existing student_knowledge_mastery rows in deterministic ascending (student_user_id, node_id) order.
+	stateMap := make(map[studentNodeKey]BKTState, len(sortedPairs))
+	existsMap := make(map[studentNodeKey]bool, len(sortedPairs))
+	mRows, err := tx.Query(
+		ctx,
+		`SELECT skm.student_user_id, skm.node_id, skm.p_know, skm.p_init, skm.p_transit, skm.p_guess, skm.p_slip, skm.attempts, skm.correct_count
+		 FROM student_knowledge_mastery skm
+		 JOIN UNNEST($1::text[], $2::text[]) AS k(student_user_id, node_id)
+		   ON skm.student_user_id = k.student_user_id AND skm.node_id = k.node_id
+		 ORDER BY skm.student_user_id ASC, skm.node_id ASC
+		 FOR UPDATE OF skm`,
+		pairStudents, pairNodes,
+	)
+	if err != nil {
+		return err
+	}
+	for mRows.Next() {
+		var k studentNodeKey
+		var st BKTState
+		if mRows.Scan(&k.StudentID, &k.NodeID, &st.PKnow, &st.PInit, &st.PTransit, &st.PGuess, &st.PSlip, &st.Attempts, &st.CorrectCount) == nil {
+			stateMap[k] = st
+			existsMap[k] = true
+		}
+	}
+	if err := mRows.Err(); err != nil {
 		mRows.Close()
+		return err
+	}
+	mRows.Close()
 
-		chunkResults, dirtySchool := foldBKTObservations(chunk, insertedDedupKeys, stateMap, existsMap, len(results))
+	chunkResults, dirtySchool := foldBKTObservations(chunk, insertedDedupKeys, stateMap, existsMap, len(results))
 
-		if len(dirtySchool) > 0 {
-			upIDs := make([]string, 0, len(dirtySchool))
-			upSchools := make([]string, 0, len(dirtySchool))
-			upStudents := make([]string, 0, len(dirtySchool))
-			upNodes := make([]string, 0, len(dirtySchool))
-			upPKnows := make([]float64, 0, len(dirtySchool))
-			upPInits := make([]float64, 0, len(dirtySchool))
-			upPTransits := make([]float64, 0, len(dirtySchool))
-			upPGuesses := make([]float64, 0, len(dirtySchool))
-			upPSlips := make([]float64, 0, len(dirtySchool))
-			upAttempts := make([]int, 0, len(dirtySchool))
-			upCorrects := make([]int, 0, len(dirtySchool))
+	if len(dirtySchool) > 0 {
+		upIDs := make([]string, 0, len(dirtySchool))
+		upSchools := make([]string, 0, len(dirtySchool))
+		upStudents := make([]string, 0, len(dirtySchool))
+		upNodes := make([]string, 0, len(dirtySchool))
+		upPKnows := make([]float64, 0, len(dirtySchool))
+		upPInits := make([]float64, 0, len(dirtySchool))
+		upPTransits := make([]float64, 0, len(dirtySchool))
+		upPGuesses := make([]float64, 0, len(dirtySchool))
+		upPSlips := make([]float64, 0, len(dirtySchool))
+		upAttempts := make([]int, 0, len(dirtySchool))
+		upCorrects := make([]int, 0, len(dirtySchool))
 
-			// Emit upsert rows in deterministic ascending (student_user_id, node_id) order.
-			for _, p := range sortedPairs {
-				schoolID, isDirty := dirtySchool[p]
-				if !isDirty {
-					continue
-				}
-				st := stateMap[p]
-				upIDs = append(upIDs, auth.NewID("skm", 10))
-				upSchools = append(upSchools, schoolID)
-				upStudents = append(upStudents, p.StudentID)
-				upNodes = append(upNodes, p.NodeID)
-				upPKnows = append(upPKnows, st.PKnow)
-				upPInits = append(upPInits, st.PInit)
-				upPTransits = append(upPTransits, st.PTransit)
-				upPGuesses = append(upPGuesses, st.PGuess)
-				upPSlips = append(upPSlips, st.PSlip)
-				upAttempts = append(upAttempts, st.Attempts)
-				upCorrects = append(upCorrects, st.CorrectCount)
+		// Emit upsert rows in deterministic ascending (student_user_id, node_id) order.
+		for _, p := range sortedPairs {
+			schoolID, isDirty := dirtySchool[p]
+			if !isDirty {
+				continue
 			}
-
-			now := time.Now().UTC()
-			if _, err := tx.Exec(
-				ctx,
-				`INSERT INTO student_knowledge_mastery (
-				   id, school_id, student_user_id, node_id, p_know, p_init, p_transit, p_guess, p_slip,
-				   attempts, correct_count, last_event_at, updated_at
-				 )
-				 SELECT
-				   u.id, u.school_id, u.student_user_id, u.node_id, u.p_know, u.p_init, u.p_transit, u.p_guess, u.p_slip,
-				   u.attempts, u.correct_count, $12::timestamptz, $12::timestamptz
-				 FROM UNNEST(
-				   $1::text[], $2::text[], $3::text[], $4::text[],
-				   $5::double precision[], $6::double precision[], $7::double precision[], $8::double precision[], $9::double precision[],
-				   $10::integer[], $11::integer[]
-				 ) AS u(id, school_id, student_user_id, node_id, p_know, p_init, p_transit, p_guess, p_slip, attempts, correct_count)
-				 ON CONFLICT (student_user_id, node_id) DO UPDATE SET
-				   p_know = EXCLUDED.p_know,
-				   attempts = EXCLUDED.attempts,
-				   correct_count = EXCLUDED.correct_count,
-				   last_event_at = EXCLUDED.last_event_at,
-				   updated_at = EXCLUDED.updated_at`,
-				upIDs, upSchools, upStudents, upNodes,
-				upPKnows, upPInits, upPTransits, upPGuesses, upPSlips,
-				upAttempts, upCorrects, now,
-			); err != nil {
-				return err
-			}
+			st := stateMap[p]
+			upIDs = append(upIDs, auth.NewID("skm", 10))
+			upSchools = append(upSchools, schoolID)
+			upStudents = append(upStudents, p.StudentID)
+			upNodes = append(upNodes, p.NodeID)
+			upPKnows = append(upPKnows, st.PKnow)
+			upPInits = append(upPInits, st.PInit)
+			upPTransits = append(upPTransits, st.PTransit)
+			upPGuesses = append(upPGuesses, st.PGuess)
+			upPSlips = append(upPSlips, st.PSlip)
+			upAttempts = append(upAttempts, st.Attempts)
+			upCorrects = append(upCorrects, st.CorrectCount)
 		}
 
-		for _, item := range chunk {
-			results[item.OrigIdx] = chunkResults[item.OrigIdx]
+		now := time.Now().UTC()
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO student_knowledge_mastery (
+			   id, school_id, student_user_id, node_id, p_know, p_init, p_transit, p_guess, p_slip,
+			   attempts, correct_count, last_event_at, updated_at
+			 )
+			 SELECT
+			   u.id, u.school_id, u.student_user_id, u.node_id, u.p_know, u.p_init, u.p_transit, u.p_guess, u.p_slip,
+			   u.attempts, u.correct_count, $12::timestamptz, $12::timestamptz
+			 FROM UNNEST(
+			   $1::text[], $2::text[], $3::text[], $4::text[],
+			   $5::double precision[], $6::double precision[], $7::double precision[], $8::double precision[], $9::double precision[],
+			   $10::integer[], $11::integer[]
+			 ) AS u(id, school_id, student_user_id, node_id, p_know, p_init, p_transit, p_guess, p_slip, attempts, correct_count)
+			 ON CONFLICT (student_user_id, node_id) DO UPDATE SET
+			   p_know = EXCLUDED.p_know,
+			   attempts = EXCLUDED.attempts,
+			   correct_count = EXCLUDED.correct_count,
+			   last_event_at = EXCLUDED.last_event_at,
+			   updated_at = EXCLUDED.updated_at`,
+			upIDs, upSchools, upStudents, upNodes,
+			upPKnows, upPInits, upPTransits, upPGuesses, upPSlips,
+			upAttempts, upCorrects, now,
+		); err != nil {
+			return err
 		}
-		return nil
-	})
+	}
+
+	for _, item := range chunk {
+		results[item.OrigIdx] = chunkResults[item.OrigIdx]
+	}
+	return nil
 }
 
 // RecordKnowledgeObservationsBestEffort records a batch of observations without failing the caller.
