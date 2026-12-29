@@ -286,123 +286,7 @@ func (r *TextbookRepository) ReplaceTextbookChaptersAndSyncKG(
 		"Failed to begin chapter materialization transaction",
 		"Failed to commit chapter materialization",
 		func(tx pgx.Tx) error {
-			var (
-				subjCode, subjZh, subjEn, stage, tbTitleZh string
-				gradeLevel                                 int
-				schoolID                                   *string
-			)
-			if err := tx.QueryRow(
-				ctx,
-				`SELECT subject_code, subject_zh, subject_en, stage, grade_level, title_zh, school_id
-				 FROM textbooks
-				 WHERE id = $1
-				 LIMIT 1`,
-				textbookID,
-			).Scan(&subjCode, &subjZh, &subjEn, &stage, &gradeLevel, &tbTitleZh, &schoolID); err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return apierror.NotFound("NOT_FOUND", "Textbook not found")
-				}
-				return apierror.Internal("Failed to load textbook metadata")
-			}
-			if schoolID == nil || strings.TrimSpace(*schoolID) == "" {
-				return apierror.Forbidden("FORBIDDEN", "Built-in textbook chapters cannot be modified")
-			}
-
-			keepIDs := make([]string, 0, len(rows))
-			for _, ch := range rows {
-				keepIDs = append(keepIDs, ch.ID)
-			}
-
-			// Pass 1: Upsert units (parent_id IS NULL) first so section FK parent_id always exists.
-			for _, ch := range rows {
-				if ch.ParentID != nil && strings.TrimSpace(*ch.ParentID) != "" {
-					continue
-				}
-				if err := upsertChapterRowTx(ctx, tx, textbookID, ch); err != nil {
-					return err
-				}
-			}
-			// Pass 2: Upsert sections (parent_id IS NOT NULL).
-			for _, ch := range rows {
-				if ch.ParentID == nil || strings.TrimSpace(*ch.ParentID) == "" {
-					continue
-				}
-				if err := upsertChapterRowTx(ctx, tx, textbookID, ch); err != nil {
-					return err
-				}
-			}
-
-			// Prune chapters removed by the edit while preserving unchanged chapter IDs.
-			if len(keepIDs) > 0 {
-				if _, err := tx.Exec(
-					ctx,
-					`DELETE FROM textbook_chapters WHERE textbook_id = $1 AND NOT (id = ANY($2))`,
-					textbookID, keepIDs,
-				); err != nil {
-					return apierror.Internal("Failed to prune removed textbook chapters")
-				}
-			} else {
-				if _, err := tx.Exec(ctx, `DELETE FROM textbook_chapters WHERE textbook_id = $1`, textbookID); err != nil {
-					return apierror.Internal("Failed to clear textbook chapters")
-				}
-			}
-
-			// Idempotently derive knowledge_nodes (id = 'kn_' || chapter_id) following mastery_service.go rules.
-			var prevUnitNodeID string
-			for _, ch := range rows {
-				nodeID := "kn_" + ch.ID
-				titleEn := strings.TrimSpace(ch.TitleEn)
-				if titleEn == "" {
-					titleEn = ch.TitleZh
-				}
-				desc := strings.TrimSpace(ch.LearningObjectives)
-				if desc == "" {
-					desc = tbTitleZh + " · " + ch.TitleZh
-				}
-				if _, err := tx.Exec(
-					ctx,
-					`INSERT INTO knowledge_nodes (
-					   id, subject_code, subject_zh, subject_en, name_zh, name_en,
-					   stage, grade_level, textbook_id, chapter_id, difficulty, description
-					 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'medium', $11)
-					 ON CONFLICT (id) DO NOTHING`,
-					nodeID, subjCode, subjZh, subjEn, ch.TitleZh, titleEn,
-					stage, gradeLevel, textbookID, ch.ID, desc,
-				); err != nil {
-					return apierror.Internal("Failed to derive knowledge node for chapter")
-				}
-
-				if ch.ParentID == nil || strings.TrimSpace(*ch.ParentID) == "" {
-					if prevUnitNodeID != "" && prevUnitNodeID != nodeID {
-						edgeID := "ke_seq_" + ch.ID
-						if _, err := tx.Exec(
-							ctx,
-							`INSERT INTO knowledge_edges (id, source_node_id, target_node_id, relation_type, weight)
-							 VALUES ($1, $2, $3, 'prerequisite', 0.85)
-							 ON CONFLICT (source_node_id, target_node_id) DO NOTHING`,
-							edgeID, prevUnitNodeID, nodeID,
-						); err != nil {
-							return apierror.Internal("Failed to create sequential knowledge edge")
-						}
-					}
-					prevUnitNodeID = nodeID
-				} else {
-					parentNodeID := "kn_" + strings.TrimSpace(*ch.ParentID)
-					if parentNodeID != nodeID {
-						edgeID := "ke_sec_" + ch.ID
-						if _, err := tx.Exec(
-							ctx,
-							`INSERT INTO knowledge_edges (id, source_node_id, target_node_id, relation_type, weight)
-							 VALUES ($1, $2, $3, 'prerequisite', 0.95)
-							 ON CONFLICT (source_node_id, target_node_id) DO NOTHING`,
-							edgeID, parentNodeID, nodeID,
-						); err != nil {
-							return apierror.Internal("Failed to create parent-section knowledge edge")
-						}
-					}
-				}
-			}
-			return nil
+			return replaceTextbookChaptersAndSyncKGTx(ctx, tx, textbookID, rows)
 		},
 	); err != nil {
 		return nil, err
@@ -452,27 +336,233 @@ func validateChapterBatchIntegrity(rows []TextbookChapterUpsertRow) error {
 	return nil
 }
 
-func upsertChapterRowTx(ctx context.Context, tx pgx.Tx, textbookID string, ch TextbookChapterUpsertRow) error {
-	kp := ch.KeyPoints
-	if kp == nil {
-		kp = make([]string, 0)
+func replaceTextbookChaptersAndSyncKGTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	textbookID string,
+	rows []TextbookChapterUpsertRow,
+) error {
+	var (
+		subjCode, subjZh, subjEn, stage, tbTitleZh string
+		gradeLevel                                 int
+		schoolID                                   *string
+	)
+	if err := tx.QueryRow(
+		ctx,
+		`SELECT subject_code, subject_zh, subject_en, stage, grade_level, title_zh, school_id
+		 FROM textbooks
+		 WHERE id = $1
+		 LIMIT 1`,
+		textbookID,
+	).Scan(&subjCode, &subjZh, &subjEn, &stage, &gradeLevel, &tbTitleZh, &schoolID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apierror.NotFound("NOT_FOUND", "Textbook not found")
+		}
+		return apierror.Internal("Failed to load textbook metadata")
 	}
-	kpJSON, _ := json.Marshal(kp)
-	nodeType := ch.NodeType
-	if nodeType != "section" {
-		nodeType = "unit"
+	if schoolID == nil || strings.TrimSpace(*schoolID) == "" {
+		return apierror.Forbidden("FORBIDDEN", "Built-in textbook chapters cannot be modified")
 	}
-	titleEn := strings.TrimSpace(ch.TitleEn)
-	if titleEn == "" {
-		titleEn = ch.TitleZh
+
+	keepIDs := make([]string, 0, len(rows))
+	units := make([]TextbookChapterUpsertRow, 0, len(rows))
+	sections := make([]TextbookChapterUpsertRow, 0, len(rows))
+	for _, ch := range rows {
+		keepIDs = append(keepIDs, ch.ID)
+		if ch.ParentID == nil || strings.TrimSpace(*ch.ParentID) == "" {
+			units = append(units, ch)
+		} else {
+			sections = append(sections, ch)
+		}
 	}
+
+	// Pass 1: Batch upsert units (parent_id IS NULL) first so section FK parent_id always exists.
+	if err := upsertChapterRowsTx(ctx, tx, textbookID, units); err != nil {
+		return err
+	}
+	// Pass 2: Batch upsert sections (parent_id IS NOT NULL).
+	if err := upsertChapterRowsTx(ctx, tx, textbookID, sections); err != nil {
+		return err
+	}
+
+	// Prune chapters removed by the edit while preserving unchanged chapter IDs.
+	if len(keepIDs) > 0 {
+		if _, err := tx.Exec(
+			ctx,
+			`DELETE FROM textbook_chapters WHERE textbook_id = $1 AND NOT (id = ANY($2))`,
+			textbookID, keepIDs,
+		); err != nil {
+			return apierror.Internal("Failed to prune removed textbook chapters")
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `DELETE FROM textbook_chapters WHERE textbook_id = $1`, textbookID); err != nil {
+			return apierror.Internal("Failed to clear textbook chapters")
+		}
+		return nil
+	}
+
+	// Idempotently derive knowledge_nodes (id = 'kn_' || chapter_id) and prerequisite edges in batch.
+	nodeIDs := make([]string, 0, len(rows))
+	nameZhs := make([]string, 0, len(rows))
+	nameEns := make([]string, 0, len(rows))
+	chapterIDs := make([]string, 0, len(rows))
+	descriptions := make([]string, 0, len(rows))
+
+	edgeIDs := make([]string, 0, len(rows))
+	edgeSources := make([]string, 0, len(rows))
+	edgeTargets := make([]string, 0, len(rows))
+	edgeWeights := make([]float64, 0, len(rows))
+
+	var prevUnitNodeID string
+	for _, ch := range rows {
+		nodeID := "kn_" + ch.ID
+		titleEn := strings.TrimSpace(ch.TitleEn)
+		if titleEn == "" {
+			titleEn = ch.TitleZh
+		}
+		desc := strings.TrimSpace(ch.LearningObjectives)
+		if desc == "" {
+			desc = tbTitleZh + " · " + ch.TitleZh
+		}
+		nodeIDs = append(nodeIDs, nodeID)
+		nameZhs = append(nameZhs, ch.TitleZh)
+		nameEns = append(nameEns, titleEn)
+		chapterIDs = append(chapterIDs, ch.ID)
+		descriptions = append(descriptions, desc)
+
+		if ch.ParentID == nil || strings.TrimSpace(*ch.ParentID) == "" {
+			if prevUnitNodeID != "" && prevUnitNodeID != nodeID {
+				edgeIDs = append(edgeIDs, "ke_seq_"+ch.ID)
+				edgeSources = append(edgeSources, prevUnitNodeID)
+				edgeTargets = append(edgeTargets, nodeID)
+				edgeWeights = append(edgeWeights, 0.85)
+			}
+			prevUnitNodeID = nodeID
+		} else {
+			parentNodeID := "kn_" + strings.TrimSpace(*ch.ParentID)
+			if parentNodeID != nodeID {
+				edgeIDs = append(edgeIDs, "ke_sec_"+ch.ID)
+				edgeSources = append(edgeSources, parentNodeID)
+				edgeTargets = append(edgeTargets, nodeID)
+				edgeWeights = append(edgeWeights, 0.95)
+			}
+		}
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO knowledge_nodes (
+		   id, subject_code, subject_zh, subject_en, name_zh, name_en,
+		   stage, grade_level, textbook_id, chapter_id, difficulty, description
+		 )
+		 SELECT
+		   v.id, $1, $2, $3, v.name_zh, v.name_en,
+		   $4, $5, $6, v.chapter_id, 'medium', v.description
+		 FROM UNNEST(
+		   $7::text[], $8::text[], $9::text[], $10::text[], $11::text[]
+		 ) AS v(id, name_zh, name_en, chapter_id, description)
+		 ON CONFLICT (id) DO NOTHING`,
+		subjCode, subjZh, subjEn, stage, gradeLevel, textbookID,
+		nodeIDs, nameZhs, nameEns, chapterIDs, descriptions,
+	); err != nil {
+		return apierror.Internal("Failed to derive knowledge node for chapter")
+	}
+
+	if len(edgeIDs) > 0 {
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO knowledge_edges (id, source_node_id, target_node_id, relation_type, weight)
+			 SELECT v.id, v.source_node_id, v.target_node_id, 'prerequisite', v.weight
+			 FROM UNNEST(
+			   $1::text[], $2::text[], $3::text[], $4::double precision[]
+			 ) AS v(id, source_node_id, target_node_id, weight)
+			 ON CONFLICT (source_node_id, target_node_id) DO NOTHING`,
+			edgeIDs, edgeSources, edgeTargets, edgeWeights,
+		); err != nil {
+			return apierror.Internal("Failed to create knowledge edges")
+		}
+	}
+
+	return nil
+}
+
+func upsertChapterRowsTx(ctx context.Context, tx pgx.Tx, textbookID string, batch []TextbookChapterUpsertRow) error {
+	if len(batch) == 0 {
+		return nil
+	}
+
+	n := len(batch)
+	ids := make([]string, n)
+	parentIDs := make([]*string, n)
+	sortOrders := make([]int, n)
+	nodeTypes := make([]string, n)
+	codes := make([]string, n)
+	titleZhs := make([]string, n)
+	titleEns := make([]string, n)
+	learningObjectives := make([]string, n)
+	keyPointsJSONs := make([]string, n)
+	curriculumStandards := make([]string, n)
+	startPages := make([]*int, n)
+	endPages := make([]*int, n)
+
+	for i, ch := range batch {
+		kp := ch.KeyPoints
+		if kp == nil {
+			kp = make([]string, 0)
+		}
+		kpJSON, _ := json.Marshal(kp)
+
+		nodeType := ch.NodeType
+		if nodeType != "section" {
+			nodeType = "unit"
+		}
+		titleEn := strings.TrimSpace(ch.TitleEn)
+		if titleEn == "" {
+			titleEn = ch.TitleZh
+		}
+
+		var parentID *string
+		if ch.ParentID != nil {
+			if trimmed := strings.TrimSpace(*ch.ParentID); trimmed != "" {
+				p := trimmed
+				parentID = &p
+			}
+		}
+
+		ids[i] = ch.ID
+		parentIDs[i] = parentID
+		sortOrders[i] = ch.SortOrder
+		nodeTypes[i] = nodeType
+		codes[i] = ch.Code
+		titleZhs[i] = ch.TitleZh
+		titleEns[i] = titleEn
+		learningObjectives[i] = ch.LearningObjectives
+		keyPointsJSONs[i] = string(kpJSON)
+		curriculumStandards[i] = ch.CurriculumStandard
+		startPages[i] = ch.StartPage
+		endPages[i] = ch.EndPage
+	}
+
 	tag, err := tx.Exec(
 		ctx,
 		`INSERT INTO textbook_chapters (
 		   id, textbook_id, parent_id, sort_order, node_type, code,
 		   title_zh, title_en, learning_objectives, key_points_json,
 		   curriculum_standard, start_page, end_page
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		 )
+		 SELECT
+		   v.id, $1, v.parent_id, v.sort_order, v.node_type, v.code,
+		   v.title_zh, v.title_en, v.learning_objectives, v.key_points_json,
+		   v.curriculum_standard, v.start_page, v.end_page
+		 FROM UNNEST(
+		   $2::text[], $3::text[], $4::int[], $5::text[], $6::text[],
+		   $7::text[], $8::text[], $9::text[], $10::text[], $11::text[],
+		   $12::int[], $13::int[]
+		 ) AS v(
+		   id, parent_id, sort_order, node_type, code,
+		   title_zh, title_en, learning_objectives, key_points_json,
+		   curriculum_standard, start_page, end_page
+		 )
 		 ON CONFLICT (id) DO UPDATE SET
 		   parent_id           = EXCLUDED.parent_id,
 		   sort_order          = EXCLUDED.sort_order,
@@ -486,14 +576,14 @@ func upsertChapterRowTx(ctx context.Context, tx pgx.Tx, textbookID string, ch Te
 		   start_page          = EXCLUDED.start_page,
 		   end_page            = EXCLUDED.end_page
 		 WHERE textbook_chapters.textbook_id = EXCLUDED.textbook_id`,
-		ch.ID, textbookID, ch.ParentID, ch.SortOrder, nodeType, ch.Code,
-		ch.TitleZh, titleEn, ch.LearningObjectives, string(kpJSON),
-		ch.CurriculumStandard, ch.StartPage, ch.EndPage,
+		textbookID, ids, parentIDs, sortOrders, nodeTypes, codes,
+		titleZhs, titleEns, learningObjectives, keyPointsJSONs,
+		curriculumStandards, startPages, endPages,
 	)
 	if err != nil {
 		return apierror.Internal("Failed to save textbook chapter")
 	}
-	if tag.RowsAffected() == 0 {
+	if tag.RowsAffected() != int64(len(batch)) {
 		return apierror.Forbidden("FORBIDDEN", "Chapter does not belong to this textbook")
 	}
 	return nil
