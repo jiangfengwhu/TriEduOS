@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -54,7 +55,7 @@ func recordClassAttendanceTool() *ToolDefinition {
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
-			if err := AssertTeacherOwnsClass(ctx, execCtx, strArg(args, "classId")); err != nil {
+			if err := AssertTeacherClassAction(ctx, execCtx, strArg(args, "classId"), repository.ClassActionAttendance); err != nil {
 				return err
 			}
 			if recs, ok := toAnySlice(args["records"]); ok && len(recs) > 0 && strArg(args, "recordDate") == "" {

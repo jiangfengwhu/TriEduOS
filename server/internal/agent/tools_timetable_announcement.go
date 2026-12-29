@@ -844,6 +844,36 @@ func getChildTimetableOverridesTool() *ToolDefinition {
 	}
 }
 
+// validateAcknowledgeParentAnnouncementScope 校验家长签收目标公告的跨校隔离、班级归属与受众边界：
+// 当会话或参数携带已绑定子女 studentID 且目标公告绑定了 class_id 时，必须通过 checkStudentEnrolled
+// 验证该绑定子女确实入读目标公告所属班级，避免多子女家长跨会话越界签收其他子女班级公告；
+// 未绑定具体子女时回退至 checkCanReadClass 校验家长亲子班级关联。
+func validateAcknowledgeParentAnnouncementScope(
+	ctx context.Context,
+	annSchoolID string,
+	annClassID *string,
+	annAudience string,
+	userSchoolID string,
+	boundStudentID string,
+	checkStudentEnrolled func(ctx context.Context, classID, studentID string) error,
+	checkCanReadClass func(ctx context.Context, classID string) error,
+) error {
+	if strings.TrimSpace(annSchoolID) == "" || strings.TrimSpace(userSchoolID) == "" || strings.TrimSpace(annSchoolID) != strings.TrimSpace(userSchoolID) {
+		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "无权访问其他学校的公告")
+	}
+	if annClassID != nil && strings.TrimSpace(*annClassID) != "" {
+		targetClassID := strings.TrimSpace(*annClassID)
+		if sid := strings.TrimSpace(boundStudentID); sid != "" {
+			return checkStudentEnrolled(ctx, targetClassID, sid)
+		}
+		return checkCanReadClass(ctx, targetClassID)
+	}
+	if annAudience != "all" && annAudience != "parents" {
+		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "该公告不对家长开放回执确认")
+	}
+	return nil
+}
+
 func acknowledgeParentAnnouncementTool() *ToolDefinition {
 	return &ToolDefinition{
 		Name:                 "acknowledge_parent_announcement",
@@ -875,21 +905,25 @@ func acknowledgeParentAnnouncementTool() *ToolDefinition {
 			if annID == "" {
 				return NewGuardError(http.StatusBadRequest, "INVALID_ARGUMENT", "announcementId 不能为空")
 			}
-			if execCtx.Services != nil && execCtx.Services.CommRepo != nil && execCtx.Services.CommRepo.Pool() != nil {
+			if execCtx != nil && execCtx.Services != nil && execCtx.Services.CommRepo != nil && execCtx.Services.CommRepo.Pool() != nil {
 				rec, err := execCtx.Services.CommRepo.GetAnnouncementByID(ctx, annID)
 				if err != nil {
 					return err
 				}
-				if rec.SchoolID != execCtx.User.SchoolID {
-					return NewGuardError(http.StatusForbidden, "FORBIDDEN", "无权访问其他学校的公告")
-				}
-				if rec.ClassID != nil && strings.TrimSpace(*rec.ClassID) != "" {
-					if err := AssertCanReadClass(ctx, execCtx, strings.TrimSpace(*rec.ClassID)); err != nil {
-						return err
-					}
-				} else if rec.Audience != "all" && rec.Audience != "parents" {
-					return NewGuardError(http.StatusForbidden, "FORBIDDEN", "该公告不对家长开放回执确认")
-				}
+				return validateAcknowledgeParentAnnouncementScope(
+					ctx,
+					rec.SchoolID,
+					rec.ClassID,
+					rec.Audience,
+					execCtx.User.SchoolID,
+					sid,
+					func(c context.Context, classID, studentID string) error {
+						return AssertStudentEnrolledInClass(c, execCtx, classID, studentID)
+					},
+					func(c context.Context, classID string) error {
+						return AssertCanReadClass(c, execCtx, classID)
+					},
+				)
 			}
 			return nil
 		},

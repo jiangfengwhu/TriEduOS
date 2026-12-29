@@ -3957,7 +3957,16 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		return ConfirmActionOutcome{}, apierror.Conflict(code, msg)
 	}
 
-	safeAgentCtx := s.restoreSanitizedAgentContext(ctx, user, actionRow.RunID)
+	var boundSessionStudentID *string
+	if user.Role == "parent" {
+		runRow, rErr := readBackRunStrict(ctx, repo.getRunByID, actionRow.RunID)
+		if rErr != nil {
+			return ConfirmActionOutcome{}, rErr
+		}
+		boundSessionStudentID = runRow.StudentID
+	}
+
+	safeAgentCtx := s.restoreSanitizedAgentContext(ctx, user, actionRow.RunID, derefTrimmedString(boundSessionStudentID))
 	reqID := observability.RequestIDFromContext(ctx)
 
 	execCtx := &ToolExecutionContext{
@@ -3968,6 +3977,19 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		RequestID:    reqID,
 		MaxListItems: DefaultMaxListItems,
 		AgentContext: safeAgentCtx,
+	}
+	if user.Role == "parent" {
+		scopedParams, scopeErr := s.ensureParentToolStudentScope(
+			ctx, user, boundSessionStudentID, toolDef, schemaCheck.Value, execCtx,
+		)
+		if scopeErr != nil {
+			status, code, msg := ExtractErrorInfo(scopeErr)
+			_, _ = repo.writeAuditLog(ctx, newActionAuditInput(
+				actionRow, user, paramsSnap, "validation_failed", "error",
+			).withParamsAfter(schemaCheck.Value).withError(code, msg))
+			return ConfirmActionOutcome{}, apierror.New(status, code, msg)
+		}
+		schemaCheck.Value = scopedParams
 	}
 	if toolDef.Guard != nil {
 		if gErr := toolDef.Guard(ctx, schemaCheck.Value, execCtx); gErr != nil {

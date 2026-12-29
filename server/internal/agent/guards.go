@@ -138,6 +138,38 @@ func AssertTeacherOwnsClass(ctx context.Context, execCtx *ToolExecutionContext, 
 	return nil
 }
 
+// AssertTeacherClassAction 按领域层 ClassAccessScope 与 CanClassRolePerform 权限矩阵
+// 校验教师或管理员是否具备目标班级的指定操作能力（如当日代课教师的考勤/课堂行为记分权限）。
+// 遵循 fail-closed 原则：数据库查询异常显式返回错误，未知角色或动作一律拒绝。
+func AssertTeacherClassAction(ctx context.Context, execCtx *ToolExecutionContext, classID string, action repository.ClassAction) error {
+	if execCtx == nil {
+		return NewGuardError(http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required to invoke agent tools")
+	}
+	if _, err := AssertToolRole(execCtx.User, []string{"teacher", "admin"}); err != nil {
+		return err
+	}
+	if _, err := AssertClassInSchool(ctx, execCtx, classID); err != nil {
+		return err
+	}
+	roles, err := repository.NewClassAccessScope(execCtx.Services.Pool).ListTeacherClassRoles(ctx, execCtx.User, []string{classID})
+	if err != nil {
+		return err
+	}
+	return assertTeacherClassRoleForAction(roles[classID], classID, action)
+}
+
+func assertTeacherClassRoleForAction(role, classID string, action repository.ClassAction) error {
+	if repository.CanClassRolePerform(role, action) {
+		return nil
+	}
+	return NewGuardError(
+		http.StatusForbidden,
+		"FORBIDDEN",
+		"You do not have permission to perform this action on this class",
+		map[string]any{"classId": classID, "action": string(action)},
+	)
+}
+
 func AssertCanReadClass(ctx context.Context, execCtx *ToolExecutionContext, classID string) error {
 	if _, err := AssertClassInSchool(ctx, execCtx, classID); err != nil {
 		return err
@@ -187,7 +219,10 @@ func AssertStudentEnrolledInClass(ctx context.Context, execCtx *ToolExecutionCon
 		SELECT EXISTS(
 			SELECT 1 FROM class_enrollments WHERE class_id = $1 AND student_user_id = $2
 		)`, classID, studentID).Scan(&enrolled)
-	if err != nil || !enrolled {
+	if err != nil {
+		return err
+	}
+	if !enrolled {
 		return NewGuardError(http.StatusForbidden, "FORBIDDEN", "Student is not enrolled in this class", map[string]any{"classId": classID})
 	}
 	return nil
