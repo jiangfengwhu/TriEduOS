@@ -101,10 +101,10 @@ describe("平台运维可观测性工作台（AdminObservabilityWorkbench）", (
     expect(src).toContain("PaginationPrevious");
     expect(src).toContain("PaginationNext");
 
-    // 详情宽工作区 Dialog + sampleStack / componentStack + CodeBlock + ScrollCueContainer
-    expect(src).toContain("<Dialog");
-    expect(src).toContain("<DialogContent");
-    expect(src).toContain('data-layout-mode="workspace"');
+    // 详情主工作区二级视图 WorkspacePageView + sampleStack / componentStack + CodeBlock + ScrollCueContainer
+    expect(src).toContain("<WorkspacePageView");
+    expect(src).not.toContain("onInteractOutside");
+    expect(src).not.toContain("onEscapeKeyDown");
     expect(src).toContain("<ScrollCueContainer");
     expect(src).toContain("<CodeBlock");
     expect(src).toContain("sampleStack");

@@ -19,13 +19,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useScrollCue } from "@/components/ui/scroll-cue-container";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { WorkspacePageView } from "./WorkspaceRouteContext";
 import { FamilyAIPackPanel } from "@/features/agent/FamilyAIPackDialog";
 import { AccountSecurityPanel } from "./AccountSecurityDialog";
 import { NotificationPreferencesPanel } from "./NotificationPreferencesDialog";
@@ -178,29 +172,27 @@ export function UnifiedPreferencesDrawer({
     visibleSections.find((sec) => sec.id === effectiveSection) ?? visibleSections[0];
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+    <WorkspacePageView
+      open={open}
+      onClose={() => onOpenChange(false)}
+      subviewId="preferences"
+      subtab={effectiveSection}
+      data-testid="unified-preferences-drawer"
+      dataRole={role}
+      breadcrumbLabel="偏好设置中心"
+      title="偏好设置中心"
+      description="统一管理纸面外观、界面语言、通知免打扰、账号安全与 AI 配额，修改即刻生效。"
+      headerActions={
+        <Badge variant="outline" className="text-xs">
+          {user.displayName}
+        </Badge>
+      }
+    >
+      <Paper
         stock="paper"
         seed={`unified-prefs-drawer-${role}`}
-        data-testid="unified-preferences-drawer"
-        data-layout-mode="workspace"
-        className="flex h-[86vh] max-h-[86vh] w-full max-w-[min(94vw,1020px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(94vw,1020px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
+        className="flex min-h-[60vh] flex-1 flex-col overflow-hidden p-0 md:flex-row"
       >
-        <DialogHeader className="border-b border-line-soft bg-paper px-5 py-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <DialogTitle className="font-hand text-xl font-bold text-ink">
-              偏好设置中心
-            </DialogTitle>
-            <Badge variant="outline" className="text-xs">
-              {user.displayName}
-            </Badge>
-          </div>
-          <DialogDescription className="text-xs text-ink-muted">
-            统一管理纸面外观、界面语言、通知免打扰、账号安全与 AI 配额，修改即刻生效。
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           {/* Left Navigation Rail (Horizontal on mobile, vertical on md+) */}
           <nav
             ref={navScrollCue.ref}
@@ -423,8 +415,7 @@ export function UnifiedPreferencesDrawer({
               ) : null}
             </div>
           </ScrollArea>
-        </div>
-      </DialogContent>
-    </Dialog>
+      </Paper>
+    </WorkspacePageView>
   );
 }

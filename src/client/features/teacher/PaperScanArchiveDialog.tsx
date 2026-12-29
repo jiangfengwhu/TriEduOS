@@ -24,10 +24,10 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
@@ -564,20 +564,21 @@ export function PaperScanArchiveDialog({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="flex max-h-[90vh] flex-col sm:max-w-3xl"
-          data-testid="paper-scan-archive-dialog"
-        >
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 font-hand text-xl text-ink">
-              <FileScan className="size-5 text-ink-you" />
-              <span>批量扫卷归档 · 《{assignmentTitle}》</span>
-            </DialogTitle>
-            <DialogDescription>
-              一次性拖入或选择多张纸质作业照片/扫描件，系统自动识别学号与姓名匹配班级花名册，支持点击缩略图放大核对、人工改派与多页合并至同一学生。
-            </DialogDescription>
-          </DialogHeader>
+      <WorkspacePageView
+        open={open}
+        onClose={() => onOpenChange(false)}
+        subviewId="paper-scan-archive"
+        entityId={assignmentId}
+        testId="paper-scan-archive-dialog"
+        breadcrumbLabel="批量扫卷归档"
+        title={`批量扫卷归档 · 《${assignmentTitle}》`}
+        description="一次性拖入或选择多张纸质作业照片/扫描件，系统自动识别学号与姓名匹配班级花名册，支持点击缩略图放大核对、人工改派与多页合并至同一学生。"
+        icon={<FileScan className="size-5 text-ink-you" />}
+        isDirty={Object.keys(pendingOverrides).length > 0}
+        dirtyConfirmTitle="存在尚未归档的扫卷人工改派，确认离开？"
+        dirtyConfirmDescription="您已修改部分答卷页面的学生归属，离开后本次未提交的改派暂不会生效。"
+      >
+        <Paper stock="paper" seed="paper-scan-archive-surface" className="flex flex-col gap-4 p-5">
 
           <Paper
             stock="slip"
@@ -958,7 +959,7 @@ export function PaperScanArchiveDialog({
             </div>
           )}
 
-          <DialogFooter className="flex flex-wrap items-center justify-end gap-2 pt-2">
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft pt-3">
             <Button type="button" size="sm" variant="outline" onClick={() => onOpenChange(false)}>
               取消
             </Button>
@@ -989,9 +990,9 @@ export function PaperScanArchiveDialog({
               <Sparkles className="size-4" />
               <span>{isProcessing ? "等待识别完成..." : "确认归档并启动批量 AI 预批"}</span>
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </div>
+        </Paper>
+      </WorkspacePageView>
 
       <Dialog
         open={Boolean(lightbox)}

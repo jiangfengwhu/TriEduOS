@@ -8,24 +8,46 @@ function readClientFile(relPath: string): string {
   return readFileSync(resolve(ROOT, relPath), "utf8");
 }
 
-describe("Heavy workflows (>30s) must not be trapped in narrow sidebars", () => {
-  const migratedHeavyWorkspaces: Array<{
+describe("Heavy workflows (>30s) layout guard: main workspace secondary views & no narrow sidebars", () => {
+  /**
+   * 已升级为主工作区二级视图（`WorkspacePageView` -> `data-layout-mode="workspace-page"`）的高频重型工作区：
+   * - 必须通过 `WorkspacePageView` 渲染于主工作区画布（而非窄侧栏 `SheetContent` 或宽幅 `DialogContent`）；
+   * - 严禁残留为规避子弹窗嵌套而手写的 `onInteractOutside` / `onEscapeKeyDown` 事件拦截补丁。
+   */
+  const upgradedWorkspacePageViews: Array<{
     name: string;
     file: string;
     testId: string;
     forbidAnySheet?: boolean;
+    forbidNestedInterceptPatch?: boolean;
   }> = [
     {
       name: "教师端 · 作业布置与编辑表单",
       file: "src/client/features/teacher/TeacherAssignmentsView.tsx",
       testId: "teacher-assignment-unified-drawer",
       forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
     },
     {
       name: "教师端 · 单次作业逐题得分率与干扰项分析",
       file: "src/client/features/teacher/TeacherAssignmentsView.tsx",
       testId: "assignment-question-analytics-sheet",
       forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
+    },
+    {
+      name: "教师端 · 评分量规与评语资源库",
+      file: "src/client/features/teacher/RubricTemplateManagerSheet.tsx",
+      testId: "rubric-template-manager-sheet",
+      forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
+    },
+    {
+      name: "教师端 · 批量扫卷归档",
+      file: "src/client/features/teacher/PaperScanArchiveDialog.tsx",
+      testId: "paper-scan-archive-dialog",
+      forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
     },
     {
       name: "教师端 · 学生 360° 学情画像与一键干预",
@@ -33,29 +55,66 @@ describe("Heavy workflows (>30s) must not be trapped in narrow sidebars", () => 
       testId: "student-profile360-sheet",
       // 该文件另含 30s 内「协管教师管理」轻量快览 Sheet，因此仅校验 360° 画像工作区容器本身
       forbidAnySheet: false,
+      forbidNestedInterceptPatch: true,
     },
     {
-      name: "教师端 · 代课教学交接包",
-      file: "src/client/features/teacher/SubstituteHandoverPackSheet.tsx",
-      testId: "handover-pack-drawer",
+      name: "教师端 · 学期成绩评语报告单",
+      file: "src/client/features/teacher/TermReportCardDrawer.tsx",
+      testId: "term-report-card-drawer",
       forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
     },
     {
       name: "教师端 · 家长会三标签预约花名册管理",
       file: "src/client/features/teacher/TeacherConferencePanel.tsx",
       testId: "teacher-conference-detail-workspace",
       forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
     },
     {
       name: "运维管理员 · 用户反馈工单处置工作区",
       file: "src/client/features/ops/AdminObservabilityWorkbench.tsx",
       testId: "obs-feedback-detail-sheet",
       forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
     },
     {
       name: "运维管理员 · 错误分组详情与堆栈样本排查",
       file: "src/client/features/ops/AdminObservabilityWorkbench.tsx",
       testId: "obs-detail-sheet",
+      forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
+    },
+    {
+      name: "全局 · 偏好设置中心",
+      file: "src/client/features/shell/UnifiedPreferencesDrawer.tsx",
+      testId: "unified-preferences-drawer",
+      forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
+    },
+    {
+      name: "全局 · 帮助中心与问题反馈",
+      file: "src/client/features/shell/HelpFeedbackDrawer.tsx",
+      testId: "help-feedback-drawer",
+      forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
+    },
+  ];
+
+  /**
+   * 其余 >30s 重型工作流：严禁回退至窄侧边栏 `SheetContent`，
+   * 必须位于主工作区二级视图（`WorkspacePageView`）或非嵌套宽幅工作区容器内。
+   */
+  const remainingHeavyWorkspaces: Array<{
+    name: string;
+    file: string;
+    testId: string;
+    forbidAnySheet?: boolean;
+  }> = [
+    {
+      name: "教师端 · 代课教学交接包",
+      file: "src/client/features/teacher/SubstituteHandoverPackSheet.tsx",
+      testId: "handover-pack-drawer",
       forbidAnySheet: true,
     },
     {
@@ -68,18 +127,6 @@ describe("Heavy workflows (>30s) must not be trapped in narrow sidebars", () => 
       name: "共享 · 公告收集表汇总统计与催办",
       file: "src/client/features/shared/AnnouncementFormCard.tsx",
       testId: "announcement-form-summary-sheet",
-      forbidAnySheet: true,
-    },
-    {
-      name: "教师端 · 学期成绩评语报告单",
-      file: "src/client/features/teacher/TermReportCardDrawer.tsx",
-      testId: "term-report-card-drawer",
-      forbidAnySheet: true,
-    },
-    {
-      name: "教师端 · 评分量规模板库管理",
-      file: "src/client/features/teacher/RubricTemplateManagerSheet.tsx",
-      testId: "rubric-template-manager-sheet",
       forbidAnySheet: true,
     },
     {
@@ -106,31 +153,65 @@ describe("Heavy workflows (>30s) must not be trapped in narrow sidebars", () => 
       testId: "parent-readonly-textbooks-drawer",
       forbidAnySheet: true,
     },
-    {
-      name: "全局 · 偏好设置中心",
-      file: "src/client/features/shell/UnifiedPreferencesDrawer.tsx",
-      testId: "unified-preferences-drawer",
-      forbidAnySheet: true,
-    },
-    {
-      name: "全局 · 帮助中心与问题反馈",
-      file: "src/client/features/shell/HelpFeedbackDrawer.tsx",
-      testId: "help-feedback-drawer",
-      forbidAnySheet: true,
-    },
   ];
 
-  for (const item of migratedHeavyWorkspaces) {
-    it(`${item.name} (${item.testId}) 使用宽幅居中 Dialog 工作区而非窄侧边栏 Sheet`, () => {
+  it("WorkspacePageView 主工作区二级视图容器具备 data-layout-mode=\"workspace-page\" 与面包屑返回栏", () => {
+    const ctxSrc = readClientFile("src/client/features/shell/WorkspaceRouteContext.tsx");
+    expect(ctxSrc).toContain('data-layout-mode="workspace-page"');
+    expect(ctxSrc).toContain('data-testid="workspace-page-breadcrumb"');
+    expect(ctxSrc).toContain('data-testid="workspace-page-back-btn"');
+    expect(ctxSrc).toContain('data-testid="workspace-dirty-leave-dialog"');
+    expect(ctxSrc).not.toContain("<SheetContent");
+
+    const shellSrc = readClientFile("src/client/features/shell/AppShell.tsx");
+    expect(shellSrc).toContain('data-testid="app-shell-subview-host"');
+  });
+
+  for (const item of upgradedWorkspacePageViews) {
+    it(`${item.name} (${item.testId}) 已升级为主工作区二级视图 WorkspacePageView 且无弹窗嵌套补丁`, () => {
+      const src = readClientFile(item.file);
+      const dataTestIdAttr = `data-testid="${item.testId}"`;
+      const testIdAttr = `testId="${item.testId}"`;
+      const idx =
+        src.indexOf(dataTestIdAttr) !== -1
+          ? src.indexOf(dataTestIdAttr)
+          : src.indexOf(testIdAttr);
+      expect(
+        idx,
+        `${item.file} 应通过 WorkspacePageView 挂载 ${dataTestIdAttr} 或 ${testIdAttr}`,
+      ).toBeGreaterThan(-1);
+
+      const surrounding = src.slice(Math.max(0, idx - 320), idx + 360);
+      expect(surrounding).toContain("<WorkspacePageView");
+      expect(surrounding).not.toContain("<DialogContent");
+      expect(surrounding).not.toContain("<SheetContent");
+
+      if (item.forbidAnySheet) {
+        expect(src).not.toContain("<SheetContent");
+      }
+      if (item.forbidNestedInterceptPatch) {
+        expect(src).not.toContain("onInteractOutside");
+        expect(src).not.toContain("onEscapeKeyDown");
+      }
+    });
+  }
+
+  for (const item of remainingHeavyWorkspaces) {
+    it(`${item.name} (${item.testId}) 严禁落入窄侧边栏 Sheet 且禁止嵌套工作区级弹窗`, () => {
       const src = readClientFile(item.file);
       const idx = src.indexOf(`data-testid="${item.testId}"`);
-      expect(idx).toBeGreaterThan(-1);
+      const wsIdx = src.indexOf(`testId="${item.testId}"`);
+      const anchor = idx >= 0 ? idx : wsIdx;
+      expect(anchor).toBeGreaterThan(-1);
 
-      const surrounding = src.slice(Math.max(0, idx - 260), idx + 360);
-      expect(surrounding).toContain("<DialogContent");
-      expect(surrounding).toContain('data-layout-mode="workspace"');
-      expect(surrounding).toContain("max-w-[min(");
+      const surrounding = src.slice(Math.max(0, anchor - 320), anchor + 360);
       expect(surrounding).not.toContain("<SheetContent");
+      const isWorkspacePage = surrounding.includes("<WorkspacePageView");
+      const isWideWorkspaceDialog =
+        surrounding.includes("<DialogContent") &&
+        surrounding.includes('data-layout-mode="workspace"') &&
+        surrounding.includes("max-w-[min(");
+      expect(isWorkspacePage || isWideWorkspaceDialog).toBe(true);
 
       if (item.forbidAnySheet) {
         expect(src).not.toContain("<SheetContent");

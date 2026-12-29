@@ -37,15 +37,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { toast } from "@/components/ui/sonner";
 import { Textarea } from "@/components/ui/textarea";
+import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import {
   formatReportCardCategoryLabel,
   TermReportCardPrintPortal,
@@ -319,21 +313,22 @@ export function TermReportCardDrawer({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1320px)] flex-col gap-4 overflow-y-auto sm:max-w-[min(96vw,1320px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
-          data-testid="term-report-card-drawer"
-          data-layout-mode="workspace"
+      <WorkspacePageView
+        open={open}
+        onClose={() => onOpenChange(false)}
+        subviewId="term-report-card"
+        entityId={activeCard?.studentId ?? initialStudentId ?? undefined}
+        testId="term-report-card-drawer"
+        breadcrumbLabel="学期成绩评语报告单"
+        title={`${className} · 学期成绩评语报告单`}
+        description="基于已放分加权成绩册与 360° 学情画像自动汇总，支持双语评语编辑、A4 分页打印与一键签发归档。"
+        icon={<FileCheck2 className="size-5 text-ink-you" />}
+      >
+        <Paper
+          stock="paper"
+          seed="term-report-card-surface"
+          className="flex flex-col gap-4 p-5"
         >
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
-              <FileCheck2 className="size-5 text-ink-you" />
-              <span>{className} · 学期成绩评语报告单</span>
-            </DialogTitle>
-            <DialogDescription>
-              基于已放分加权成绩册与 360° 学情画像自动汇总，支持双语评语编辑、A4 分页打印与一键签发归档。
-            </DialogDescription>
-          </DialogHeader>
 
           {/* 周期配置与全班生成栏 */}
           <Paper stock="index-card" seed="trc-config-bar" className="space-y-3 p-3.5">
@@ -736,8 +731,8 @@ export function TermReportCardDrawer({
               ) : null}
             </div>
           )}
-        </DialogContent>
-      </Dialog>
+        </Paper>
+      </WorkspacePageView>
 
       <TermReportCardPrintPortal cards={printCards} />
     </>

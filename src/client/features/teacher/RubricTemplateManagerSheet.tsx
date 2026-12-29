@@ -53,14 +53,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1050,52 +1044,52 @@ export function RubricTemplateManagerSheet({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,1080px)] flex-col sm:max-w-[min(94vw,1080px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
-          data-testid="rubric-template-manager-sheet"
-          data-layout-mode="workspace"
+      <WorkspacePageView
+        open={open}
+        onClose={() => onOpenChange(false)}
+        subviewId="rubric-library"
+        subtab={activeTab}
+        testId="rubric-template-manager-sheet"
+        breadcrumbLabel="量规与评语资源库"
+        title="量规与评语资源库"
+        description="统一管理个人及校本评分量规模板与高频红笔评语，支持多档位分值标准与云端置顶复用。"
+        headerActions={
+          activeTab === "rubrics" && !formOpen ? (
+            <Button
+              type="button"
+              size="sm"
+              data-testid="rubric-manager-create-btn"
+              onClick={openCreateForm}
+            >
+              <Plus className="size-4" />
+              <span>新建量规模板</span>
+            </Button>
+          ) : activeTab === "comments" ? (
+            <Button
+              type="button"
+              size="sm"
+              variant={creatingCommentOpen ? "secondary" : "default"}
+              data-testid="comment-library-create-btn"
+              onClick={() => setCreatingCommentOpen((prev) => !prev)}
+            >
+              <Plus className="size-4" />
+              <span>{creatingCommentOpen ? "收起新建" : "新建评语"}</span>
+            </Button>
+          ) : null
+        }
+      >
+        <Paper
+          stock="paper"
+          seed="rubric-template-manager-surface"
+          className="flex min-h-[60vh] flex-1 flex-col gap-3 p-5"
         >
-          <DialogHeader>
-            <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
-              <div>
-                <DialogTitle className="font-hand text-xl">量规与评语资源库</DialogTitle>
-                <DialogDescription>
-                  统一管理个人及校本评分量规模板与高频红笔评语，支持多档位分值标准与云端置顶复用。
-                </DialogDescription>
-              </div>
-              {activeTab === "rubrics" && !formOpen ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  data-testid="rubric-manager-create-btn"
-                  onClick={openCreateForm}
-                >
-                  <Plus className="size-4" />
-                  <span>新建量规模板</span>
-                </Button>
-              ) : activeTab === "comments" ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={creatingCommentOpen ? "secondary" : "default"}
-                  data-testid="comment-library-create-btn"
-                  onClick={() => setCreatingCommentOpen((prev) => !prev)}
-                >
-                  <Plus className="size-4" />
-                  <span>{creatingCommentOpen ? "收起新建" : "新建评语"}</span>
-                </Button>
-              ) : null}
-            </div>
-          </DialogHeader>
-
           <Tabs
             value={activeTab}
             onValueChange={(v) => {
               setActiveTab(v as "rubrics" | "comments");
               if (v === "comments") setFormOpen(false);
             }}
-            className="mt-2 flex min-h-0 flex-1 flex-col gap-3"
+            className="flex min-h-0 flex-1 flex-col gap-3"
           >
             <TabsList className="w-fit">
               <TabsTrigger value="rubrics" data-testid="resource-library-tab-rubrics">
@@ -1702,8 +1696,8 @@ export function RubricTemplateManagerSheet({
               </ScrollArea>
             </TabsContent>
           </Tabs>
-        </DialogContent>
-      </Dialog>
+        </Paper>
+      </WorkspacePageView>
 
       <AlertDialog
         open={Boolean(deleteTarget)}

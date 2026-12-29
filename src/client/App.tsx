@@ -68,7 +68,12 @@ import {
   resolveNotificationNavigation,
   WORKSPACE_TAB_IDS_BY_ROLE,
 } from "@/lib/notification-router";
-import { normalizeTabForRole, parseWorkspaceUrl } from "@/lib/url-routing";
+import {
+  buildWorkspaceHashUrl,
+  normalizeTabForRole,
+  parseWorkspaceUrl,
+} from "@/lib/url-routing";
+import { WorkspaceRouteProvider } from "@/features/shell/WorkspaceRouteContext";
 import { extractPublicShareToken } from "@/lib/wechat-share";
 import {
   AGENT_WORKSPACE_ACTION_EVENT,
@@ -720,17 +725,39 @@ function AppContent() {
     [activeTab, role, user?.role],
   );
 
+  // 标记下一次 activeTab 变更来源于浏览器 popstate/hashchange 或初始化替换，避免重复 pushState
+  const urlSyncModeRef = useRef<"push" | "replace" | "skip">("replace");
+
   // Sync URL bookmarks / deep links across all three roles on initial login
   const initialDeepLinkHandledRef = useRef(false);
   useEffect(() => {
     if (!user || initialDeepLinkHandledRef.current || typeof window === "undefined") return;
     initialDeepLinkHandledRef.current = true;
+    urlSyncModeRef.current = "replace";
     const parsed = parseWorkspaceUrl(
       window.location.pathname,
       window.location.search,
       window.location.hash,
     );
     const userWorkspaceRole = toWorkspaceRole(user.role);
+
+    // 跨角色深链权限守卫：优雅回退至当前角色默认页签并提示
+    if (parsed.roleHint && parsed.roleHint !== userWorkspaceRole) {
+      setActiveTab("overview");
+      const cleanUrl = buildWorkspaceHashUrl(
+        { role: userWorkspaceRole, tab: "overview" },
+        window.location.pathname,
+        window.location.search,
+      );
+      try {
+        window.history.replaceState(null, "", cleanUrl);
+      } catch {
+        // ignore
+      }
+      toast.info("深链与当前登录身份不匹配，已为您返回当前工作台首页。");
+      return;
+    }
+
     if (userWorkspaceRole === "parent") {
       const isLegacyTextbooksUrl = parsed.tab?.trim().toLowerCase() === "textbooks";
       if (parsed.childId) {
@@ -744,18 +771,30 @@ function AppContent() {
         });
       }
       if (parsed.tab) {
-        setActiveTab(
-          normalizeTabForRole("parent", parsed.tab, {
-            userId: user.id,
-            userRole: user.role,
-          }),
-        );
+        const normalized = normalizeTabForRole("parent", parsed.tab, {
+          userId: user.id,
+          userRole: user.role,
+        });
+        const aliased = normalizeTabAliasForRole("parent", parsed.tab);
+        if (normalized === "overview" && aliased !== "overview" && !isLegacyTextbooksUrl) {
+          toast.info("深链页签不可访问或已失效，已为您返回伴学手账。");
+        }
+        setActiveTab(normalized);
       }
       return;
     }
     if (!parsed.tab) return;
     if (userWorkspaceRole === "teacher") {
       const resolved = resolveTeacherTabWithFallback(parsed.tab, user.role, "overview");
+      const aliased = normalizeTabAliasForRole("teacher", parsed.tab);
+      if (
+        resolved.tab === "overview" &&
+        aliased !== "overview" &&
+        !resolved.notice &&
+        !resolved.openToolkitSheet
+      ) {
+        toast.info("深链页签不可访问或已失效，已为您返回教学书桌。");
+      }
       setActiveTab(resolved.tab);
       if (resolved.openToolkitSheet) {
         setToolkitTriggerNonce((n) => n + 1);
@@ -766,12 +805,20 @@ function AppContent() {
       return;
     }
     const normalizedDeepLinkTab = parsed.tab.trim().toLowerCase();
-    setActiveTab(
-      normalizeTabForRole(userWorkspaceRole, parsed.tab, {
-        userId: user.id,
-        userRole: user.role,
-      }),
-    );
+    const resolvedStudentTab = normalizeTabForRole(userWorkspaceRole, parsed.tab, {
+      userId: user.id,
+      userRole: user.role,
+    });
+    const aliasedStudent = normalizeTabAliasForRole("student", parsed.tab);
+    if (
+      resolvedStudentTab === "overview" &&
+      aliasedStudent !== "overview" &&
+      normalizedDeepLinkTab !== "tutor" &&
+      normalizedDeepLinkTab !== "ai-tutor"
+    ) {
+      toast.info("深链页签不可访问或已失效，已为您返回学习书桌。");
+    }
+    setActiveTab(resolvedStudentTab);
     if (
       userWorkspaceRole === "student" &&
       (normalizedDeepLinkTab === "tutor" || normalizedDeepLinkTab === "ai-tutor")
@@ -779,6 +826,98 @@ function AppContent() {
       openGlobalAssistant({ mode: "socratic" });
     }
   }, [user]);
+
+  // 双向同步当前登录用户与 activeTab 至浏览器 URL Hash（保留公开分享与运维 pathname）
+  const lastSyncedUserIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!user) {
+      if (lastSyncedUserIdRef.current) {
+        lastSyncedUserIdRef.current = null;
+        if (window.location.hash.startsWith("#/")) {
+          try {
+            window.history.replaceState(
+              null,
+              "",
+              `${window.location.pathname}${window.location.search}`,
+            );
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return;
+    }
+
+    const userChanged = lastSyncedUserIdRef.current !== null && lastSyncedUserIdRef.current !== user.id;
+    lastSyncedUserIdRef.current = user.id;
+
+    const syncMode = urlSyncModeRef.current;
+    urlSyncModeRef.current = "push";
+    if (syncMode === "skip") return;
+
+    const currentParsed = parseWorkspaceUrl(
+      window.location.pathname,
+      window.location.search,
+      window.location.hash,
+    );
+    const sameRoleAndTab =
+      !userChanged &&
+      currentParsed.roleHint === role &&
+      normalizeTabForRole(role, currentParsed.tab, { userId: user.id, userRole: user.role }) ===
+        activeTab;
+
+    // 同一角色与页签下若已有 subview，不要覆盖子视图参数
+    if (sameRoleAndTab && currentParsed.subview) {
+      return;
+    }
+
+    const targetUrl = buildWorkspaceHashUrl(
+      { role, tab: activeTab },
+      window.location.pathname,
+      window.location.search,
+    );
+    const currentFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (currentFull === targetUrl) return;
+
+    try {
+      if (syncMode === "replace" || userChanged || !window.location.hash) {
+        window.history.replaceState(null, "", targetUrl);
+      } else {
+        window.history.pushState(null, "", targetUrl);
+      }
+    } catch {
+      // ignore
+    }
+  }, [activeTab, role, user]);
+
+  const handleUrlPopStateTabChange = useCallback(
+    (rawTab: string, parsed: ReturnType<typeof parseWorkspaceUrl>) => {
+      if (!user) return;
+      urlSyncModeRef.current = "skip";
+      if (parsed.roleHint && parsed.roleHint !== role) {
+        setActiveTab("overview");
+        toast.info("深链与当前登录身份不匹配，已为您返回当前工作台首页。");
+        return;
+      }
+      if (role === "teacher") {
+        const resolved = resolveTeacherTabWithFallback(rawTab, user.role, "overview");
+        setActiveTab(resolved.tab);
+        if (resolved.notice) toast.info(resolved.notice);
+        return;
+      }
+      const nextTab = normalizeTabForRole(role, rawTab, {
+        userId: user.id,
+        userRole: user.role,
+      });
+      setActiveTab(nextTab);
+    },
+    [role, user],
+  );
+
+  const handleInvalidSubView = useCallback(() => {
+    toast.info("当前账号无权访问该子视图或链接已失效，已为您返回工作台。");
+  }, []);
 
   const navItems = useMemo(
     () =>
@@ -1440,8 +1579,24 @@ function AppContent() {
             </Suspense>
           </ErrorBoundary>
         ) : (
-          <Suspense fallback={<ShellFallback />}>
-            <AppShell
+          <WorkspaceRouteProvider
+            role={role}
+            userRole={user.role}
+            activeTab={activeTab}
+            activeTabLabel={
+              activeTab === "gradebook"
+                ? "教务成绩册"
+                : (navItems.find(
+                    (item) =>
+                      item.id === activeTab ||
+                      (Array.isArray(item.matchTabs) && item.matchTabs.includes(activeTab)),
+                  )?.label ?? "工作台")
+            }
+            onUrlTabChange={handleUrlPopStateTabChange}
+            onInvalidSubView={handleInvalidSubView}
+          >
+            <Suspense fallback={<ShellFallback />}>
+              <AppShell
               user={user}
               role={role}
               schoolName={workspace?.school.name ?? "三元示范学校"}
@@ -1568,7 +1723,8 @@ function AppContent() {
                 />
               </Suspense>
             ) : null}
-          </Suspense>
+            </Suspense>
+          </WorkspaceRouteProvider>
         )}
         <Toaster position="bottom-right" />
       </SandboxProvider>

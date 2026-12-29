@@ -65,6 +65,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
+import { WorkspacePageView } from "./WorkspaceRouteContext";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -622,38 +623,37 @@ export function HelpFeedbackDrawer({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
+      <WorkspacePageView
+        open={open}
+        onClose={() => onOpenChange(false)}
+        subviewId="help-feedback"
+        subtab={activeDrawerTab}
+        testId="help-feedback-drawer"
+        dataRole={role}
+        breadcrumbLabel="帮助中心与问题反馈"
+        title="帮助中心与问题反馈"
+        description={visual.subtitle}
+        icon={<HelpCircle className={`size-5 ${visual.accentClass}`} aria-hidden="true" />}
+        isDirty={Boolean(description.trim() || draftAttachments.length > 0)}
+        dirtyConfirmTitle="反馈表单中有未提交内容，确认离开？"
+        dirtyConfirmDescription="您已填写问题描述或上传了附件截图，离开后未提交的内容可能会丢失。"
+        headerActions={
+          <Stamp
+            text={visual.badgeLabel}
+            shape="rect"
+            ink={visual.stampInk}
+            w={88}
+            h={26}
+            tilt={-2}
+            seed={`help-drawer-stamp-${role}`}
+          />
+        }
+      >
+        <Paper
           stock="paper"
           seed={`help-feedback-drawer-${role}`}
-          data-testid="help-feedback-drawer"
-          data-layout-mode="workspace"
-          data-role={role}
-          className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,1040px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(94vw,1040px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
+          className="flex min-h-[60vh] flex-1 flex-col overflow-hidden p-0"
         >
-          <DialogHeader className="border-b border-line-soft bg-paper px-5 py-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
-              <div className="flex items-center gap-2">
-                <HelpCircle className={`size-5 ${visual.accentClass}`} aria-hidden="true" />
-                <DialogTitle className="font-hand text-xl font-bold text-ink">
-                  帮助中心与问题反馈
-                </DialogTitle>
-              </div>
-              <Stamp
-                text={visual.badgeLabel}
-                shape="rect"
-                ink={visual.stampInk}
-                w={88}
-                h={26}
-                tilt={-2}
-                seed={`help-drawer-stamp-${role}`}
-              />
-            </div>
-            <DialogDescription className="text-xs text-ink-muted">
-              {visual.subtitle}
-            </DialogDescription>
-          </DialogHeader>
-
           <Tabs
             value={activeDrawerTab}
             onValueChange={(v) =>
@@ -1589,8 +1589,8 @@ export function HelpFeedbackDrawer({
               </ScrollArea>
             </TabsContent>
           </Tabs>
-        </DialogContent>
-      </Dialog>
+        </Paper>
+      </WorkspacePageView>
 
       <Dialog
         open={Boolean(previewAttachment)}
