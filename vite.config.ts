@@ -68,6 +68,9 @@ export function resolveManualChunk(id: string): string | undefined {
   if (id.includes("/src/client/i18n/dictionaries/zh-CN")) {
     return "i18n-zh";
   }
+  if (id.includes("vite/preload-helper") || id.includes("commonjsHelpers")) {
+    return "react-vendor";
+  }
   if (!id.includes("node_modules")) return undefined;
   if (
     id.includes("node_modules/react/") ||
