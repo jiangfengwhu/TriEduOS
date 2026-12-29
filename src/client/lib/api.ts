@@ -50,6 +50,8 @@ import type {
   SwitchAccountResponse,
   AwardBehaviorRequest,
   BadgeSummaryResponse,
+  BatchGradeAssignmentColumnPayload,
+  BatchGradeAssignmentColumnResponse,
   BatchImportClassStudentsRequest,
   BatchImportClassStudentsResponse,
   BatchParentLinksResponse,
@@ -3900,6 +3902,20 @@ export function upsertGradebookCellApi(
         label: options?.offlineLabel || "成绩册打分录入",
         category: "grading",
       },
+    },
+  );
+}
+
+export function batchGradeAssignmentColumnApi(
+  classId: string,
+  assignmentId: string,
+  payload: BatchGradeAssignmentColumnPayload,
+): Promise<BatchGradeAssignmentColumnResponse> {
+  return requestJson<BatchGradeAssignmentColumnResponse>(
+    `/classes/${encodeURIComponent(classId)}/assignments/${encodeURIComponent(assignmentId)}/batch-grade`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
     },
   );
 }

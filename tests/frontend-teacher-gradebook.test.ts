@@ -4,8 +4,15 @@ import { describe, expect, it, vi } from "vitest";
 import type { GradebookResponse, UpsertGradebookCellResponse } from "../src/shared/types";
 import {
   applyOptimisticGradebookCellUpdate,
+  cycleGradebookSort,
   executeOptimisticGradebookCellCommit,
+  filterAndSortGradebookStudents,
+  findNextGradebookCell,
+  formatBatchGradeResultMessage,
+  isDirectEditTriggerKey,
+  isGradebookCellEditable,
   makeGradebookCellKey,
+  matchesGradebookStudentFilter,
   rollbackGradebookCell,
   shouldShowFullGradebookLoading,
 } from "../src/client/features/teacher/TeacherGradebookView";
@@ -354,5 +361,323 @@ describe("TeacherGradebookView 单格原位乐观更新、防重入与静默刷�
     // 遵守全局隐藏滚动条与禁止常驻 animate-pulse 规范
     expect(src).not.toMatch(/animate-pulse/);
     expect(src).not.toMatch(/scrollbar-width:\s*(?:thin|auto)/i);
+    expect(src).toContain("batchGradeAssignmentColumnApi");
+    expect(src).toContain("DropdownMenu");
+    expect(src).toContain("overwriteGraded");
+    expect(src).toContain("overwriteExcused");
+  });
+});
+
+describe("TeacherGradebookView 电子表格键盘导航、多维筛选排序与列级批处理", () => {
+  function createRichGradebook(): GradebookResponse {
+    return {
+      classId: "cls_math_09",
+      className: "初三（2）班",
+      classNameEn: "Grade 9 Class 2",
+      totalStudents: 4,
+      totalAssignments: 3,
+      classAveragePercent: 82,
+      overallCompletionRate: 0.75,
+      assignments: [
+        {
+          id: "asg_1",
+          titleZh: "二次函数基础练习",
+          titleEn: "Quadratic Basics",
+          assignmentType: "homework",
+          maxScore: 100,
+          dueAt: "2026-12-20T12:00:00.000Z",
+          status: "published",
+          draftGradedCount: 1,
+          averageScore: 86,
+          gradedCount: 3,
+          submittedCount: 3,
+          completionRate: 0.75,
+        },
+        {
+          id: "asg_2",
+          titleZh: "圆的性质随堂测验",
+          titleEn: "Circle Quiz",
+          assignmentType: "quiz",
+          maxScore: 100,
+          dueAt: "2026-12-22T12:00:00.000Z",
+          status: "published",
+          draftGradedCount: 0,
+          averageScore: 78,
+          gradedCount: 2,
+          submittedCount: 3,
+          completionRate: 0.75,
+        },
+        {
+          id: "asg_3",
+          titleZh: "期中综合模拟",
+          titleEn: "Midterm Mock",
+          assignmentType: "midterm",
+          maxScore: 100,
+          dueAt: "2026-12-25T12:00:00.000Z",
+          status: "published",
+          draftGradedCount: 0,
+          averageScore: 80,
+          gradedCount: 2,
+          submittedCount: 2,
+          completionRate: 0.5,
+        },
+      ],
+      students: [
+        {
+          studentId: "s1",
+          displayName: "林星辰",
+          displayNameEn: "Lin Xingchen",
+          scores: {
+            asg_1: { score: 92, status: "graded", isDraftGrade: true },
+            asg_2: { score: null, status: "not_assigned" },
+            asg_3: { score: 90, status: "graded" },
+          },
+          averageScore: 91,
+          weightedAverageScore: 91.5,
+          completionRate: 1,
+          gradedCount: 2,
+          totalAssignments: 3,
+          masteryLevel: "excellent",
+        },
+        {
+          studentId: "s2",
+          displayName: "周子墨",
+          displayNameEn: "Zhou Zimo",
+          scores: {
+            asg_1: { score: 78, status: "graded", isLate: true, latePenaltyApplied: 5 },
+            asg_2: { score: null, status: "returned", revisionCount: 1 },
+            asg_3: { score: 76, status: "graded" },
+          },
+          averageScore: 77,
+          weightedAverageScore: 76.8,
+          completionRate: 0.67,
+          gradedCount: 2,
+          totalAssignments: 3,
+          masteryLevel: "developing",
+        },
+        {
+          studentId: "s3",
+          displayName: "陈雨桐",
+          displayNameEn: "Chen Yutong",
+          scores: {
+            asg_1: { score: null, status: "not_assigned" },
+            asg_2: { score: 85, status: "graded" },
+          },
+          averageScore: 85,
+          weightedAverageScore: 85,
+          completionRate: 0.5,
+          gradedCount: 1,
+          totalAssignments: 3,
+          masteryLevel: "proficient",
+        },
+        {
+          studentId: "s4",
+          displayName: "王明轩",
+          displayNameEn: "Wang Mingxuan",
+          scores: {
+            asg_1: { score: 54, status: "graded" },
+            asg_2: { score: null, status: "excused" },
+            asg_3: { score: null, status: "pending" },
+          },
+          averageScore: 54,
+          weightedAverageScore: 54,
+          completionRate: 0.67,
+          gradedCount: 1,
+          excusedCount: 1,
+          totalAssignments: 3,
+          masteryLevel: "needs-support",
+          zScore: -2.1,
+          isOutlier: true,
+        },
+      ],
+      weakPoints: [],
+    };
+  }
+
+  it("findNextGradebookCell 按方向移动焦点并自动跳过 not_assigned 单元格", () => {
+    const gb = createRichGradebook();
+
+    // 水平右移：(s1, asg_1) -> 跳过 (s1, asg_2)[not_assigned] -> (s1, asg_3)
+    expect(findNextGradebookCell(gb.students, gb.assignments, "s1", "asg_1", "right")).toEqual({
+      studentId: "s1",
+      assignmentId: "asg_3",
+      cellKey: "s1:asg_3",
+    });
+
+    // 水平左移：(s1, asg_3) -> 跳过 (s1, asg_2)[not_assigned] -> (s1, asg_1)
+    expect(findNextGradebookCell(gb.students, gb.assignments, "s1", "asg_3", "left")).toEqual({
+      studentId: "s1",
+      assignmentId: "asg_1",
+      cellKey: "s1:asg_1",
+    });
+
+    // 纵向下移：(s2, asg_1) -> 跳过 (s3, asg_1)[not_assigned] -> (s4, asg_1)
+    expect(findNextGradebookCell(gb.students, gb.assignments, "s2", "asg_1", "down")).toEqual({
+      studentId: "s4",
+      assignmentId: "asg_1",
+      cellKey: "s4:asg_1",
+    });
+
+    // 纵向上移：(s4, asg_1) -> 跳过 (s3, asg_1)[not_assigned] -> (s2, asg_1)
+    expect(findNextGradebookCell(gb.students, gb.assignments, "s4", "asg_1", "up")).toEqual({
+      studentId: "s2",
+      assignmentId: "asg_1",
+      cellKey: "s2:asg_1",
+    });
+
+    // 边界处无下一单元格返回 null
+    expect(findNextGradebookCell(gb.students, gb.assignments, "s1", "asg_1", "up")).toBeNull();
+    expect(findNextGradebookCell(gb.students, gb.assignments, "s4", "asg_3", "right")).toBeNull();
+    expect(findNextGradebookCell(gb.students, gb.assignments, "s4", "asg_3", "down")).toBeNull();
+
+    // not_assigned 单元格不可编辑，excused / pending 单元格可编辑
+    expect(isGradebookCellEditable(gb.students[0], "asg_2")).toBe(false);
+    expect(isGradebookCellEditable(gb.students[3], "asg_2")).toBe(true);
+    expect(isGradebookCellEditable(gb.students[3], "asg_3")).toBe(true);
+  });
+
+  it("isDirectEditTriggerKey 仅响应数字、小数点与 EX 起始键并忽略组合快捷键", () => {
+    expect(isDirectEditTriggerKey({ key: "8" })).toBe(true);
+    expect(isDirectEditTriggerKey({ key: "." })).toBe(true);
+    expect(isDirectEditTriggerKey({ key: "e" })).toBe(true);
+    expect(isDirectEditTriggerKey({ key: "E" })).toBe(true);
+    expect(isDirectEditTriggerKey({ key: "e", ctrlKey: true })).toBe(false);
+    expect(isDirectEditTriggerKey({ key: "5", metaKey: true })).toBe(false);
+    expect(isDirectEditTriggerKey({ key: "5", altKey: true })).toBe(false);
+    expect(isDirectEditTriggerKey({ key: "a" })).toBe(false);
+    expect(isDirectEditTriggerKey({ key: "Enter" })).toBe(false);
+  });
+
+  it("支持中英文姓名搜索与 6 种多维状态筛选，且不篡改原始学生列表", () => {
+    const gb = createRichGradebook();
+    const originalOrder = gb.students.map((s) => s.studentId);
+
+    // 中文名搜索
+    expect(
+      gb.students
+        .filter((s) => matchesGradebookStudentFilter(s, gb.assignments, "星辰", "all"))
+        .map((s) => s.studentId),
+    ).toEqual(["s1"]);
+
+    // 英文名不区分大小写搜索
+    expect(
+      gb.students
+        .filter((s) => matchesGradebookStudentFilter(s, gb.assignments, "zimo", "all"))
+        .map((s) => s.studentId),
+    ).toEqual(["s2"]);
+
+    // 含缺交：s3(asg_3 缺失) 与 s4(asg_3 pending 无分)；s1 的 asg_2 为 not_assigned 不算缺交
+    expect(
+      gb.students
+        .filter((s) => matchesGradebookStudentFilter(s, gb.assignments, "", "missing"))
+        .map((s) => s.studentId),
+    ).toEqual(["s3", "s4"]);
+
+    // 含迟交
+    expect(
+      gb.students
+        .filter((s) => matchesGradebookStudentFilter(s, gb.assignments, "", "late"))
+        .map((s) => s.studentId),
+    ).toEqual(["s2"]);
+
+    // 待订正
+    expect(
+      gb.students
+        .filter((s) => matchesGradebookStudentFilter(s, gb.assignments, "", "returned"))
+        .map((s) => s.studentId),
+    ).toEqual(["s2"]);
+
+    // 含草稿
+    expect(
+      gb.students
+        .filter((s) => matchesGradebookStudentFilter(s, gb.assignments, "", "draft"))
+        .map((s) => s.studentId),
+    ).toEqual(["s1"]);
+
+    // 离群学生
+    expect(
+      gb.students
+        .filter((s) => matchesGradebookStudentFilter(s, gb.assignments, "", "outlier"))
+        .map((s) => s.studentId),
+    ).toEqual(["s4"]);
+
+    expect(gb.students.map((s) => s.studentId)).toEqual(originalOrder);
+  });
+
+  it("表头循环排序支持姓名、作业列与总评的默认/升序/降序切换，空值始终置底", () => {
+    const gb = createRichGradebook();
+
+    const s1 = cycleGradebookSort(null, { kind: "assignment", assignmentId: "asg_1" });
+    expect(s1).toEqual({ key: { kind: "assignment", assignmentId: "asg_1" }, direction: "asc" });
+    const s2 = cycleGradebookSort(s1, { kind: "assignment", assignmentId: "asg_1" });
+    expect(s2).toEqual({ key: { kind: "assignment", assignmentId: "asg_1" }, direction: "desc" });
+    const s3 = cycleGradebookSort(s2, { kind: "assignment", assignmentId: "asg_1" });
+    expect(s3).toBeNull();
+
+    // 按 asg_1 升序：s4(54), s2(78), s1(92), s3(not_assigned -> 置底)
+    const ascAsg1 = filterAndSortGradebookStudents(gb.students, gb.assignments, {
+      searchQuery: "",
+      statusFilter: "all",
+      sortState: s1,
+      useWeightedTotal: false,
+    });
+    expect(ascAsg1.map((s) => s.studentId)).toEqual(["s4", "s2", "s1", "s3"]);
+
+    // 按 asg_1 降序：s1(92), s2(78), s4(54), s3(not_assigned -> 仍置底)
+    const descAsg1 = filterAndSortGradebookStudents(gb.students, gb.assignments, {
+      searchQuery: "",
+      statusFilter: "all",
+      sortState: s2,
+      useWeightedTotal: false,
+    });
+    expect(descAsg1.map((s) => s.studentId)).toEqual(["s1", "s2", "s4", "s3"]);
+
+    // 排序后键盘向下导航严格跟随视图顺序
+    expect(findNextGradebookCell(descAsg1, gb.assignments, "s1", "asg_1", "down")?.studentId).toBe(
+      "s2",
+    );
+
+    // 按加权总评降序：s1(91.5), s3(85), s2(76.8), s4(54)
+    const descTotal = filterAndSortGradebookStudents(gb.students, gb.assignments, {
+      searchQuery: "",
+      statusFilter: "all",
+      sortState: { key: { kind: "total" }, direction: "desc" },
+      useWeightedTotal: true,
+    });
+    expect(descTotal.map((s) => s.studentId)).toEqual(["s1", "s3", "s2", "s4"]);
+  });
+
+  it("formatBatchGradeResultMessage 清晰反馈更新人数与跳过人数明细", () => {
+    expect(
+      formatBatchGradeResultMessage("fill_default", {
+        assignmentId: "asg_1",
+        classId: "cls_1",
+        mode: "fill_default",
+        updatedCount: 6,
+        skippedGradedCount: 0,
+        skippedExcusedCount: 0,
+        skippedSubmittedCount: 0,
+      }),
+    ).toBe("已完成「未交批量赋默认分」：共更新 6 人");
+
+    expect(
+      formatBatchGradeResultMessage("excuse_missing", {
+        assignmentId: "asg_1",
+        classId: "cls_1",
+        mode: "excuse_missing",
+        updatedCount: 4,
+        skippedGradedCount: 12,
+        skippedExcusedCount: 1,
+        skippedSubmittedCount: 2,
+      }),
+    ).toBe("已完成「未交批量免考 (EX)」：更新 4 人，跳过 15 人（已评分 12、已免考 1、已提交 2）");
+  });
+
+  it("src/client/lib/api.ts 正确封装 POST /classes/:classId/assignments/:assignmentId/batch-grade", () => {
+    const apiSrc = readFileSync(resolve(ROOT, "src/client/lib/api.ts"), "utf8");
+    expect(apiSrc).toContain("export function batchGradeAssignmentColumnApi(");
+    expect(apiSrc).toContain(
+      "/classes/${encodeURIComponent(classId)}/assignments/${encodeURIComponent(assignmentId)}/batch-grade",
+    );
   });
 });

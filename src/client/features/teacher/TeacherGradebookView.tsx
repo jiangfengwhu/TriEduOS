@@ -1,18 +1,28 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   BookOpen,
   Download,
   FileCheck2,
   FilePenLine,
   Flame,
   Loader2,
+  MoreVertical,
+  RotateCcw,
+  Search,
   Send,
   SlidersHorizontal,
   Upload,
+  X,
 } from "lucide-react";
 import type {
   AssignmentCategory,
+  BatchGradeAssignmentColumnResponse,
+  GradebookAssignmentSummary,
+  GradebookBatchColumnMode,
   GradebookResponse,
   GradebookStudentRow,
   GradebookWeightConfig,
@@ -25,6 +35,7 @@ import type {
   UpsertGradebookCellResponse,
 } from "@shared/types";
 import {
+  batchGradeAssignmentColumnApi,
   commitGradebookCsvImportApi,
   fetchClassGradebook,
   fetchClassGradebookWeightsApi,
@@ -47,6 +58,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BarChart, ChartContainer, type ChartConfig } from "@/components/ui/chart";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -55,6 +67,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -96,6 +116,7 @@ import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
 import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
 import { normalizeRemediationContext } from "@/lib/remediation-context";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
   LooseleafSectionSkeleton,
   useSandboxWriteGuard,
@@ -206,6 +227,267 @@ export interface LoadGradebookOptions {
 
 export function makeGradebookCellKey(studentId: string, assignmentId: string): string {
   return `${studentId}:${assignmentId}`;
+}
+
+export type GradebookNavDirection = "up" | "down" | "left" | "right";
+
+export type GradebookStatusFilter =
+  | "all"
+  | "missing"
+  | "late"
+  | "returned"
+  | "draft"
+  | "outlier";
+
+export type GradebookSortDirection = "asc" | "desc";
+
+export type GradebookSortKey =
+  | { kind: "name" }
+  | { kind: "total" }
+  | { kind: "assignment"; assignmentId: string };
+
+export interface GradebookSortState {
+  key: GradebookSortKey;
+  direction: GradebookSortDirection;
+}
+
+const GRADEBOOK_STATUS_FILTER_OPTIONS: Array<{ value: GradebookStatusFilter; label: string }> = [
+  { value: "all", label: "全部" },
+  { value: "missing", label: "含缺交" },
+  { value: "late", label: "含迟交" },
+  { value: "returned", label: "待订正" },
+  { value: "draft", label: "含草稿" },
+  { value: "outlier", label: "离群学生" },
+];
+
+const BATCH_GRADE_MODE_META: Record<
+  GradebookBatchColumnMode,
+  { title: string; description: string; confirmLabel: string }
+> = {
+  fill_default: {
+    title: "未交批量赋默认分",
+    description: "为本作业列中尚未评分的未交学生统一录入默认分数，默认不覆盖已评分或已免考记录。",
+    confirmLabel: "确认批量赋分",
+  },
+  zero_missing_overdue: {
+    title: "未交批量记 0 分",
+    description: "将本作业列中未提交的学生统一记为 0 分，默认保护已提交、已评分及已免考记录。",
+    confirmLabel: "确认记 0 分",
+  },
+  excuse_missing: {
+    title: "未交批量免考 (EX)",
+    description: "将本作业列中未提交的学生统一标记为免考 (EX)，免考记录不计入学生均分分母。",
+    confirmLabel: "确认批量免考",
+  },
+};
+
+export function isGradebookCellEditable(
+  student: GradebookStudentRow | undefined,
+  assignmentId: string,
+): boolean {
+  if (!student) return false;
+  return student.scores[assignmentId]?.status !== "not_assigned";
+}
+
+export function isDirectEditTriggerKey(event: {
+  key: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+}): boolean {
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (/^[0-9.]$/.test(event.key)) return true;
+  return event.key.toLowerCase() === "e";
+}
+
+export function findNextGradebookCell(
+  visibleStudents: GradebookStudentRow[],
+  assignments: GradebookResponse["assignments"],
+  currentStudentId: string,
+  currentAssignmentId: string,
+  direction: GradebookNavDirection,
+): { studentId: string; assignmentId: string; cellKey: string } | null {
+  const rowIdx = visibleStudents.findIndex((s) => s.studentId === currentStudentId);
+  const colIdx = assignments.findIndex((a) => a.id === currentAssignmentId);
+  if (rowIdx < 0 || colIdx < 0) return null;
+
+  const dr = direction === "down" ? 1 : direction === "up" ? -1 : 0;
+  const dc = direction === "right" ? 1 : direction === "left" ? -1 : 0;
+
+  let r = rowIdx + dr;
+  let c = colIdx + dc;
+  while (r >= 0 && r < visibleStudents.length && c >= 0 && c < assignments.length) {
+    const targetStu = visibleStudents[r];
+    const targetAsg = assignments[c];
+    if (isGradebookCellEditable(targetStu, targetAsg.id)) {
+      return {
+        studentId: targetStu.studentId,
+        assignmentId: targetAsg.id,
+        cellKey: makeGradebookCellKey(targetStu.studentId, targetAsg.id),
+      };
+    }
+    r += dr;
+    c += dc;
+  }
+
+  return null;
+}
+
+export function matchesGradebookStudentFilter(
+  student: GradebookStudentRow,
+  assignments: GradebookResponse["assignments"],
+  searchQuery: string,
+  statusFilter: GradebookStatusFilter,
+): boolean {
+  const q = searchQuery.trim().toLowerCase();
+  if (q) {
+    const zhMatch = student.displayName.toLowerCase().includes(q);
+    const enMatch = (student.displayNameEn ?? "").toLowerCase().includes(q);
+    if (!zhMatch && !enMatch) return false;
+  }
+
+  if (statusFilter === "all") return true;
+  if (statusFilter === "outlier") return Boolean(student.isOutlier);
+
+  for (const asg of assignments) {
+    const cell = student.scores[asg.id];
+    if (statusFilter === "missing") {
+      if (!cell || (cell.status === "pending" && (cell.score === null || cell.score === undefined))) {
+        return true;
+      }
+    } else if (statusFilter === "late") {
+      if (
+        cell &&
+        cell.status !== "not_assigned" &&
+        cell.status !== "excused" &&
+        (cell.isLate || cell.status === "late" || (cell.latePenaltyApplied ?? 0) > 0)
+      ) {
+        return true;
+      }
+    } else if (statusFilter === "returned") {
+      if (cell?.status === "returned") return true;
+    } else if (statusFilter === "draft") {
+      if (cell?.isDraftGrade) return true;
+    }
+  }
+
+  return false;
+}
+
+export function isSameGradebookSortKey(a: GradebookSortKey, b: GradebookSortKey): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "assignment" && b.kind === "assignment") {
+    return a.assignmentId === b.assignmentId;
+  }
+  return true;
+}
+
+export function cycleGradebookSort(
+  current: GradebookSortState | null,
+  targetKey: GradebookSortKey,
+): GradebookSortState | null {
+  if (!current || !isSameGradebookSortKey(current.key, targetKey)) {
+    return { key: targetKey, direction: "asc" };
+  }
+  if (current.direction === "asc") {
+    return { key: targetKey, direction: "desc" };
+  }
+  return null;
+}
+
+export function filterAndSortGradebookStudents(
+  students: GradebookStudentRow[],
+  assignments: GradebookResponse["assignments"],
+  options: {
+    searchQuery: string;
+    statusFilter: GradebookStatusFilter;
+    sortState: GradebookSortState | null;
+    useWeightedTotal: boolean;
+  },
+): GradebookStudentRow[] {
+  const filtered = students.filter((stu) =>
+    matchesGradebookStudentFilter(stu, assignments, options.searchQuery, options.statusFilter),
+  );
+  const { sortState, useWeightedTotal } = options;
+  if (!sortState) return filtered;
+
+  const dir = sortState.direction === "asc" ? 1 : -1;
+  return [...filtered].sort((a, b) => {
+    if (sortState.key.kind === "name") {
+      return a.displayName.localeCompare(b.displayName, "zh-CN") * dir;
+    }
+
+    const scoreA =
+      sortState.key.kind === "assignment"
+        ? a.scores[sortState.key.assignmentId]?.score ?? null
+        : resolveStudentDisplayScore(a, assignments, useWeightedTotal).value;
+    const scoreB =
+      sortState.key.kind === "assignment"
+        ? b.scores[sortState.key.assignmentId]?.score ?? null
+        : resolveStudentDisplayScore(b, assignments, useWeightedTotal).value;
+
+    const hasA = typeof scoreA === "number" && Number.isFinite(scoreA);
+    const hasB = typeof scoreB === "number" && Number.isFinite(scoreB);
+    if (hasA && hasB) {
+      if (scoreA !== scoreB) return (scoreA - scoreB) * dir;
+      return a.displayName.localeCompare(b.displayName, "zh-CN");
+    }
+    if (hasA) return -1;
+    if (hasB) return 1;
+    return a.displayName.localeCompare(b.displayName, "zh-CN");
+  });
+}
+
+export function formatBatchGradeResultMessage(
+  mode: GradebookBatchColumnMode,
+  res: BatchGradeAssignmentColumnResponse,
+): string {
+  const actionLabel = BATCH_GRADE_MODE_META[mode].title;
+  const totalSkipped =
+    (res.skippedGradedCount ?? 0) +
+    (res.skippedExcusedCount ?? 0) +
+    (res.skippedSubmittedCount ?? 0);
+  if (totalSkipped === 0) {
+    return `已完成「${actionLabel}」：共更新 ${res.updatedCount} 人`;
+  }
+  const details: string[] = [];
+  if (res.skippedGradedCount > 0) details.push(`已评分 ${res.skippedGradedCount}`);
+  if (res.skippedExcusedCount > 0) details.push(`已免考 ${res.skippedExcusedCount}`);
+  if (res.skippedSubmittedCount > 0) details.push(`已提交 ${res.skippedSubmittedCount}`);
+  return `已完成「${actionLabel}」：更新 ${res.updatedCount} 人，跳过 ${totalSkipped} 人（${details.join("、")}）`;
+}
+
+function scrollCellIntoHorizontalView(viewport: HTMLDivElement | null, cellKey: string) {
+  if (!viewport) return;
+  const escapedKey =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(cellKey)
+      : cellKey.replace(/"/g, '\\"');
+  const cellEl = viewport.querySelector<HTMLElement>(`[data-cell-key="${escapedKey}"]`);
+  if (!cellEl) return;
+
+  const viewportRect = viewport.getBoundingClientRect();
+  const cellRect = cellEl.getBoundingClientRect();
+  const stickyHeader = viewport.querySelector<HTMLElement>("thead th:first-child");
+  const stickyWidth = stickyHeader ? stickyHeader.getBoundingClientRect().width : 0;
+  const visibleLeft = viewportRect.left + stickyWidth + 8;
+  const visibleRight = viewportRect.right - 8;
+
+  if (cellRect.left < visibleLeft) {
+    const delta = cellRect.left - visibleLeft;
+    if (typeof viewport.scrollBy === "function") {
+      viewport.scrollBy({ left: delta, behavior: getScrollBehavior(viewport) });
+    } else {
+      viewport.scrollLeft += delta;
+    }
+  } else if (cellRect.right > visibleRight) {
+    const delta = cellRect.right - visibleRight;
+    if (typeof viewport.scrollBy === "function") {
+      viewport.scrollBy({ left: delta, behavior: getScrollBehavior(viewport) });
+    } else {
+      viewport.scrollLeft += delta;
+    }
+  }
 }
 
 /**
@@ -477,11 +759,20 @@ interface GradebookCellProps {
   cell: GradebookCellSnapshot | undefined;
   heatmapClassName?: string;
   isSaving: boolean;
+  isFocused: boolean;
   isEditing: boolean;
+  editSeedValue?: string | null;
   activeClassId?: string;
-  onStartEdit: (cellKey: string) => void;
-  onCancelEdit: () => void;
-  onCommitEdit: (studentId: string, assignmentId: string, raw: string) => Promise<void>;
+  onFocusCell: (cellKey: string) => void;
+  onMoveFocus: (studentId: string, assignmentId: string, direction: GradebookNavDirection) => void;
+  onStartEdit: (cellKey: string, seedValue?: string | null) => void;
+  onCancelEdit: (cellKey: string) => void;
+  onCommitEdit: (
+    studentId: string,
+    assignmentId: string,
+    raw: string,
+    nextDirection?: GradebookNavDirection,
+  ) => Promise<void>;
   onOpenGradingCell?: (assignmentId: string, studentId: string, classId?: string) => void;
 }
 
@@ -493,16 +784,22 @@ const GradebookCell = memo(function GradebookCell({
   cell,
   heatmapClassName,
   isSaving,
+  isFocused,
   isEditing,
+  editSeedValue,
   activeClassId,
+  onFocusCell,
+  onMoveFocus,
   onStartEdit,
   onCancelEdit,
   onCommitEdit,
   onOpenGradingCell,
 }: GradebookCellProps) {
   const cellKey = makeGradebookCellKey(studentId, assignmentId);
+  const isNotAssigned = cell?.status === "not_assigned";
   const [draftValue, setDraftValue] = useState("");
   const skipBlurCommitRef = useRef(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   const getInitialDraftValue = useCallback(() => {
     if (cell?.status === "excused") return "EX";
@@ -513,19 +810,39 @@ const GradebookCell = memo(function GradebookCell({
   useEffect(() => {
     if (isEditing) {
       skipBlurCommitRef.current = false;
-      setDraftValue(getInitialDraftValue());
+      const initial =
+        editSeedValue !== undefined && editSeedValue !== null
+          ? editSeedValue
+          : getInitialDraftValue();
+      setDraftValue(initial);
+      const inputEl = inputRef.current;
+      if (inputEl) {
+        inputEl.focus();
+        if (editSeedValue === undefined || editSeedValue === null) {
+          inputEl.select();
+        } else {
+          const end = initial.length;
+          inputEl.setSelectionRange?.(end, end);
+        }
+      }
     }
-  }, [isEditing, getInitialDraftValue]);
+  }, [isEditing, editSeedValue, getInitialDraftValue]);
 
   return (
     <TableCell
       data-cell-key={cellKey}
+      data-focused={isFocused ? "true" : undefined}
+      data-editing={isEditing ? "true" : undefined}
       data-saving={isSaving ? "true" : undefined}
-      className={`text-center tabular-nums transition-colors ${heatmapClassName ?? ""}`}
+      className={`text-center tabular-nums transition-colors ${heatmapClassName ?? ""} ${
+        isFocused && !isEditing ? "bg-paper-shade/60" : ""
+      }`}
     >
       {isEditing ? (
         <Input
+          ref={inputRef}
           autoFocus
+          aria-label={`编辑 ${studentName} 的《${assignmentTitleZh}》成绩`}
           value={draftValue}
           onChange={(e) => setDraftValue(e.target.value)}
           onBlur={() => {
@@ -539,11 +856,15 @@ const GradebookCell = memo(function GradebookCell({
             if (e.key === "Enter") {
               e.preventDefault();
               skipBlurCommitRef.current = true;
-              void onCommitEdit(studentId, assignmentId, draftValue);
+              void onCommitEdit(studentId, assignmentId, draftValue, e.shiftKey ? "up" : "down");
+            } else if (e.key === "Tab") {
+              e.preventDefault();
+              skipBlurCommitRef.current = true;
+              void onCommitEdit(studentId, assignmentId, draftValue, e.shiftKey ? "left" : "right");
             } else if (e.key === "Escape") {
               e.preventDefault();
               skipBlurCommitRef.current = true;
-              onCancelEdit();
+              onCancelEdit(cellKey);
             }
           }}
           className="mx-auto h-7 w-16 text-center font-mono text-xs tabular-nums"
@@ -553,15 +874,53 @@ const GradebookCell = memo(function GradebookCell({
           <Button
             type="button"
             variant="ghost"
+            data-gradebook-cell-trigger="true"
             aria-busy={isSaving}
+            aria-label={`${studentName}，《${assignmentTitleZh}》${
+              isNotAssigned
+                ? "，未布置"
+                : cell?.status === "excused"
+                  ? "，免考 EX"
+                  : cell?.score !== null && cell?.score !== undefined
+                    ? `，${cell.score} 分`
+                    : "，未录分"
+            }`}
+            onFocus={() => onFocusCell(cellKey)}
             onClick={() => {
+              if (isNotAssigned) {
+                onFocusCell(cellKey);
+                return;
+              }
               skipBlurCommitRef.current = false;
               setDraftValue(getInitialDraftValue());
-              onStartEdit(cellKey);
+              onStartEdit(cellKey, null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                onMoveFocus(studentId, assignmentId, "up");
+              } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                onMoveFocus(studentId, assignmentId, "down");
+              } else if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                onMoveFocus(studentId, assignmentId, "left");
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                onMoveFocus(studentId, assignmentId, "right");
+              } else if (e.key === "Enter" || e.key === "F2") {
+                e.preventDefault();
+                if (!isNotAssigned) {
+                  onStartEdit(cellKey, null);
+                }
+              } else if (!isNotAssigned && isDirectEditTriggerKey(e)) {
+                e.preventDefault();
+                onStartEdit(cellKey, e.key);
+              }
             }}
             className={`h-auto min-w-12 justify-center gap-1 rounded-sm px-2 py-1 font-sans text-sm font-normal hover:bg-paper-shade ${
               isSaving ? "opacity-80" : ""
-            }`}
+            } ${isFocused ? "ring-2 ring-ink-you ring-offset-1" : ""}`}
           >
             {cell?.status === "not_assigned" ? (
               <span className="text-xs text-ink-muted">未布置</span>
@@ -647,13 +1006,22 @@ interface GradebookRowProps {
   student: GradebookStudentRow;
   assignments: GradebookResponse["assignments"];
   activeClassId?: string;
+  focusedAssignmentId: string | null;
   activeEditingAssignmentId: string | null;
+  editSeedValue?: string | null;
   savingAssignmentMap?: Record<string, boolean>;
   heatmapMode: boolean;
   useWeightedTotal: boolean;
-  onStartEdit: (cellKey: string) => void;
-  onCancelEdit: () => void;
-  onCommitEdit: (studentId: string, assignmentId: string, raw: string) => Promise<void>;
+  onFocusCell: (cellKey: string) => void;
+  onMoveFocus: (studentId: string, assignmentId: string, direction: GradebookNavDirection) => void;
+  onStartEdit: (cellKey: string, seedValue?: string | null) => void;
+  onCancelEdit: (cellKey: string) => void;
+  onCommitEdit: (
+    studentId: string,
+    assignmentId: string,
+    raw: string,
+    nextDirection?: GradebookNavDirection,
+  ) => Promise<void>;
   onOpenGradingCell?: (assignmentId: string, studentId: string, classId?: string) => void;
 }
 
@@ -661,10 +1029,14 @@ const GradebookRow = memo(function GradebookRow({
   student,
   assignments,
   activeClassId,
+  focusedAssignmentId,
   activeEditingAssignmentId,
+  editSeedValue,
   savingAssignmentMap,
   heatmapMode,
   useWeightedTotal,
+  onFocusCell,
+  onMoveFocus,
   onStartEdit,
   onCancelEdit,
   onCommitEdit,
@@ -714,8 +1086,12 @@ const GradebookRow = memo(function GradebookRow({
             heatmapMode,
           )}
           isSaving={Boolean(savingAssignmentMap?.[asg.id])}
+          isFocused={focusedAssignmentId === asg.id}
           isEditing={activeEditingAssignmentId === asg.id}
+          editSeedValue={activeEditingAssignmentId === asg.id ? editSeedValue : null}
           activeClassId={activeClassId}
+          onFocusCell={onFocusCell}
+          onMoveFocus={onMoveFocus}
           onStartEdit={onStartEdit}
           onCancelEdit={onCancelEdit}
           onCommitEdit={onCommitEdit}
@@ -805,9 +1181,35 @@ export function TeacherGradebookView({
   const [loading, setLoading] = useState(false);
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
   const [savingCellKeys, setSavingCellKeys] = useState<Record<string, boolean>>({});
+  const [focusedCellKey, setFocusedCellKey] = useState<string | null>(null);
   const [activeCellKey, setActiveCellKey] = useState<string | null>(null);
+  const [editSeedValue, setEditSeedValue] = useState<string | null>(null);
+  const [domFocusNonce, setDomFocusNonce] = useState(0);
+
+  // Search, status filter & column sort (view-only, never mutates class stats)
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<GradebookStatusFilter>("all");
+  const [sortState, setSortState] = useState<GradebookSortState | null>(null);
+
+  // Column-level batch grade dialog & single-column draft release dialog
+  const [batchDialogTarget, setBatchDialogTarget] = useState<{
+    assignment: GradebookAssignmentSummary;
+    mode: GradebookBatchColumnMode;
+  } | null>(null);
+  const [batchDefaultScore, setBatchDefaultScore] = useState("");
+  const [batchOverwriteGraded, setBatchOverwriteGraded] = useState(false);
+  const [batchOverwriteExcused, setBatchOverwriteExcused] = useState(false);
+  const [batchGradeNote, setBatchGradeNote] = useState("");
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+
+  const [singleReleaseTarget, setSingleReleaseTarget] = useState<GradebookAssignmentSummary | null>(
+    null,
+  );
+  const [singleReleasing, setSingleReleasing] = useState(false);
 
   const gradebookRef = useRef<GradebookResponse | null>(null);
+  const visibleStudentsRef = useRef<GradebookStudentRow[]>([]);
+  const tableViewportRef = useRef<HTMLDivElement | null>(null);
   const loadSeqRef = useRef(0);
   const inFlightCellsRef = useRef<Set<string>>(new Set());
   const pendingOptimisticCellsRef = useRef<
@@ -896,7 +1298,14 @@ export function TeacherGradebookView({
 
   useEffect(() => {
     if (activeClass?.id) {
+      setFocusedCellKey(null);
       setActiveCellKey(null);
+      setEditSeedValue(null);
+      setSearchQuery("");
+      setStatusFilter("all");
+      setSortState(null);
+      setBatchDialogTarget(null);
+      setSingleReleaseTarget(null);
       void loadGradebook(activeClass.id);
     }
   }, [activeClass?.id, loadGradebook]);
@@ -1087,6 +1496,116 @@ export function TeacherGradebookView({
 
   const isWeightedConfigured = Boolean(gradebook?.weightConfig?.configured);
 
+  const visibleStudents = useMemo(() => {
+    if (!gradebook) return [];
+    return filterAndSortGradebookStudents(gradebook.students, gradebook.assignments, {
+      searchQuery,
+      statusFilter,
+      sortState,
+      useWeightedTotal: isWeightedConfigured,
+    });
+  }, [gradebook, isWeightedConfigured, searchQuery, sortState, statusFilter]);
+
+  useEffect(() => {
+    visibleStudentsRef.current = visibleStudents;
+  }, [visibleStudents]);
+
+  const hasActiveFilterOrSort =
+    searchQuery.trim().length > 0 || statusFilter !== "all" || sortState !== null;
+
+  const handleResetFiltersAndSort = useCallback(() => {
+    setSearchQuery("");
+    setStatusFilter("all");
+    setSortState(null);
+  }, []);
+
+  const handleToggleColumnSort = useCallback((targetKey: GradebookSortKey) => {
+    setSortState((prev) => cycleGradebookSort(prev, targetKey));
+  }, []);
+
+  const handleSetColumnSort = useCallback(
+    (targetKey: GradebookSortKey, direction: GradebookSortDirection) => {
+      setSortState({ key: targetKey, direction });
+    },
+    [],
+  );
+
+  const openBatchGradeDialog = useCallback(
+    (assignment: GradebookAssignmentSummary, mode: GradebookBatchColumnMode) => {
+      setBatchDialogTarget({ assignment, mode });
+      setBatchDefaultScore(mode === "fill_default" ? String(Math.round((assignment.maxScore || 100) * 0.6)) : "");
+      setBatchOverwriteGraded(false);
+      setBatchOverwriteExcused(false);
+      setBatchGradeNote("");
+    },
+    [],
+  );
+
+  const handleSubmitBatchGrade = useCallback(async () => {
+    if (!activeClass?.id || !batchDialogTarget) return;
+    const { assignment, mode } = batchDialogTarget;
+    if (!guardWrite(`批量操作作业《${assignment.titleZh}》`)) return;
+
+    let parsedScore: number | null | undefined;
+    if (mode === "fill_default") {
+      const trimmed = batchDefaultScore.trim();
+      const num = Number(trimmed);
+      const maxScore = assignment.maxScore || 100;
+      if (!trimmed || !Number.isFinite(num) || num < 0 || num > maxScore) {
+        toast.error(`请输入 0 到 ${maxScore} 之间的有效默认分数`);
+        return;
+      }
+      parsedScore = num;
+    }
+
+    setBatchSubmitting(true);
+    try {
+      const res = await batchGradeAssignmentColumnApi(activeClass.id, assignment.id, {
+        mode,
+        score: mode === "fill_default" ? parsedScore : undefined,
+        gradeNote: batchGradeNote.trim() ? batchGradeNote.trim() : undefined,
+        overwriteGraded: batchOverwriteGraded,
+        overwriteExcused: mode === "excuse_missing" ? false : batchOverwriteExcused,
+        notify: false,
+      });
+      toast.success(formatBatchGradeResultMessage(mode, res));
+      setBatchDialogTarget(null);
+      await loadGradebook(activeClass.id, { silent: true });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "列级批量评分失败");
+    } finally {
+      setBatchSubmitting(false);
+    }
+  }, [
+    activeClass?.id,
+    batchDefaultScore,
+    batchDialogTarget,
+    batchGradeNote,
+    batchOverwriteExcused,
+    batchOverwriteGraded,
+    guardWrite,
+    loadGradebook,
+  ]);
+
+  const handleReleaseSingleColumn = useCallback(async () => {
+    if (!activeClass?.id || !singleReleaseTarget) return;
+    if (!guardWrite(`发布作业《${singleReleaseTarget.titleZh}》草稿成绩`)) return;
+    setSingleReleasing(true);
+    try {
+      const res = await releaseAssignmentGrades(singleReleaseTarget.id);
+      const releasedCount = res.releasedCount ?? singleReleaseTarget.draftGradedCount ?? 0;
+      toast.success(
+        `已发布《${singleReleaseTarget.titleZh}》草稿成绩${releasedCount > 0 ? `（共 ${releasedCount} 条）` : ""}`,
+      );
+      setSingleReleaseTarget(null);
+      await loadGradebook(activeClass.id, { silent: true });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "发布本列草稿成绩失败");
+    } finally {
+      setSingleReleasing(false);
+    }
+  }, [activeClass?.id, guardWrite, loadGradebook, singleReleaseTarget]);
+
   const draftAssignmentIds = useMemo(() => {
     if (!gradebook) return [];
     return gradebook.assignments
@@ -1138,7 +1657,17 @@ export function TeacherGradebookView({
     return map;
   }, [savingCellKey, savingCellKeys]);
 
-  const activeCellCoords = useMemo(() => {
+  const focusedCellCoords = useMemo(() => {
+    if (!focusedCellKey) return null;
+    const sepIdx = focusedCellKey.indexOf(":");
+    if (sepIdx <= 0) return null;
+    return {
+      studentId: focusedCellKey.slice(0, sepIdx),
+      assignmentId: focusedCellKey.slice(sepIdx + 1),
+    };
+  }, [focusedCellKey]);
+
+  const editingCellCoords = useMemo(() => {
     if (!activeCellKey) return null;
     const sepIdx = activeCellKey.indexOf(":");
     if (sepIdx <= 0) return null;
@@ -1147,6 +1676,28 @@ export function TeacherGradebookView({
       assignmentId: activeCellKey.slice(sepIdx + 1),
     };
   }, [activeCellKey]);
+
+  const activeCellCoords = editingCellCoords ?? focusedCellCoords;
+
+  useEffect(() => {
+    const targetKey = activeCellKey ?? focusedCellKey;
+    if (!targetKey) return;
+    scrollCellIntoHorizontalView(tableViewportRef.current, targetKey);
+  }, [activeCellKey, focusedCellKey]);
+
+  useEffect(() => {
+    if (!focusedCellKey || activeCellKey || domFocusNonce === 0) return;
+    const viewport = tableViewportRef.current;
+    if (!viewport) return;
+    const escapedKey =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(focusedCellKey)
+        : focusedCellKey.replace(/"/g, '\\"');
+    const btn = viewport.querySelector<HTMLButtonElement>(
+      `[data-cell-key="${escapedKey}"] button[data-gradebook-cell-trigger="true"]`,
+    );
+    btn?.focus({ preventScroll: true });
+  }, [activeCellKey, domFocusNonce, focusedCellKey]);
 
   const gradebookAssistantInput = useMemo<TeacherViewAssistantContextInput>(() => {
     const focusedStu = activeCellCoords
@@ -1194,22 +1745,86 @@ export function TeacherGradebookView({
   ]);
   useTeacherViewAssistantContext(gradebookAssistantInput);
 
-  const handleStartCellEdit = useCallback((cellKey: string) => {
+  const handleFocusCell = useCallback((cellKey: string) => {
+    setFocusedCellKey(cellKey);
+  }, []);
+
+  const handleMoveFocus = useCallback(
+    (studentId: string, assignmentId: string, direction: GradebookNavDirection) => {
+      const currentGradebook = gradebookRef.current;
+      if (!currentGradebook) return;
+      const next = findNextGradebookCell(
+        visibleStudentsRef.current,
+        currentGradebook.assignments,
+        studentId,
+        assignmentId,
+        direction,
+      );
+      if (!next) return;
+      setActiveCellKey(null);
+      setEditSeedValue(null);
+      setFocusedCellKey(next.cellKey);
+      setDomFocusNonce((n) => n + 1);
+    },
+    [],
+  );
+
+  const handleStartCellEdit = useCallback((cellKey: string, seedValue?: string | null) => {
+    setFocusedCellKey(cellKey);
+    setEditSeedValue(seedValue ?? null);
     setActiveCellKey(cellKey);
   }, []);
 
-  const handleCancelCellEdit = useCallback(() => {
+  const handleCancelCellEdit = useCallback((cellKey: string) => {
     setActiveCellKey(null);
+    setEditSeedValue(null);
+    setFocusedCellKey(cellKey);
+    setDomFocusNonce((n) => n + 1);
   }, []);
 
   const commitCellEdit = useCallback(
-    async (studentId: string, assignmentId: string, raw: string) => {
-      setActiveCellKey(null);
-      if (!activeClass || !gradebookRef.current) return;
+    async (
+      studentId: string,
+      assignmentId: string,
+      raw: string,
+      nextDirection?: GradebookNavDirection,
+    ) => {
+      const currentCellKey = makeGradebookCellKey(studentId, assignmentId);
       const trimmed = raw.trim().toUpperCase();
+      const isExcused = trimmed === "EX";
+      const parsedNum = isExcused || !trimmed ? null : Number(trimmed);
+      if (trimmed && !isExcused && (Number.isNaN(parsedNum) || (parsedNum ?? 0) < 0)) {
+        toast.error("请输入有效分数，或输入 EX 标记免考");
+        setFocusedCellKey(currentCellKey);
+        setActiveCellKey(currentCellKey);
+        return;
+      }
+
+      if (nextDirection && gradebookRef.current) {
+        const nextTarget = findNextGradebookCell(
+          visibleStudentsRef.current,
+          gradebookRef.current.assignments,
+          studentId,
+          assignmentId,
+          nextDirection,
+        );
+        setEditSeedValue(null);
+        if (nextTarget) {
+          setFocusedCellKey(nextTarget.cellKey);
+          setActiveCellKey(nextTarget.cellKey);
+        } else {
+          setActiveCellKey(null);
+          setFocusedCellKey(currentCellKey);
+          setDomFocusNonce((n) => n + 1);
+        }
+      } else {
+        setActiveCellKey(null);
+        setEditSeedValue(null);
+      }
+
+      if (!activeClass || !gradebookRef.current) return;
       if (!trimmed) return;
-      const cellKey = makeGradebookCellKey(studentId, assignmentId);
-      if (inFlightCellsRef.current.has(cellKey)) return;
+      if (inFlightCellsRef.current.has(currentCellKey)) return;
       if (!guardWrite("修改成绩册单元格")) return;
 
       await executeOptimisticGradebookCellCommit({
@@ -1410,8 +2025,8 @@ export function TeacherGradebookView({
             <h2 className="font-hand text-2xl font-bold text-ink">
               {gradebook?.className ?? activeClass?.className ?? "班级"} · 纸质教务成绩册
             </h2>
-            <p className="text-xs text-ink-muted">
-              点击任意单元格直接录分（输入 EX 标记免考，Enter 保存）；支持键盘导航与草稿成绩统一发布
+            <p className="text-xs text-ink-muted" data-testid="gradebook-keyboard-hint">
+              方向键移动焦点，Enter / F2 或直接输入数字 / EX 录分；编辑中按 Enter / Shift+Enter 上下连录，Tab / Shift+Tab 左右切换，Esc 退出编辑；点击作业列头菜单可批量处理与单列放分
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1426,6 +2041,74 @@ export function TeacherGradebookView({
 
         <Separator className="my-4" />
 
+        {gradebook && gradebook.students.length > 0 ? (
+          <div
+            className="mb-4 flex flex-wrap items-center justify-between gap-3"
+            data-testid="gradebook-filter-toolbar"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-56 max-w-full">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
+                <Input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜索学生姓名（中/英文）..."
+                  aria-label="搜索学生姓名"
+                  data-testid="gradebook-search-input"
+                  className="h-8 pr-7 pl-8 text-xs"
+                />
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    aria-label="清空搜索关键词"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded-sm p-0.5 text-ink-muted hover:text-ink"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="学生状态筛选">
+                {GRADEBOOK_STATUS_FILTER_OPTIONS.map((opt) => (
+                  <Button
+                    key={opt.value}
+                    type="button"
+                    size="sm"
+                    variant={statusFilter === opt.value ? "default" : "outline"}
+                    aria-pressed={statusFilter === opt.value}
+                    data-testid={`gradebook-filter-${opt.value}`}
+                    onClick={() => setStatusFilter(opt.value)}
+                    className="h-7 px-2.5 text-xs"
+                  >
+                    {opt.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted tabular-nums">
+              <span data-testid="gradebook-filtered-count">
+                当前显示 {visibleStudents.length} / {gradebook.students.length} 名学生
+              </span>
+              {hasActiveFilterOrSort ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-testid="gradebook-reset-filters-btn"
+                  onClick={handleResetFiltersAndSort}
+                  className="h-7 gap-1 px-2 text-xs text-ink-you hover:text-ink"
+                >
+                  <RotateCcw className="size-3" />
+                  <span>重置筛选与排序</span>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         {loading ? (
           <LooseleafSectionSkeleton rows={3} />
         ) : !gradebook || gradebook.students.length === 0 ? (
@@ -1436,47 +2119,241 @@ export function TeacherGradebookView({
               <EmptyDescription>在班级花名册添加学生并发布作业后，成绩矩阵会自动铺开。</EmptyDescription>
             </EmptyHeader>
           </Empty>
+        ) : visibleStudents.length === 0 ? (
+          <Empty seed="gradebook-filtered-empty" data-testid="gradebook-filtered-empty">
+            <EmptyHeader>
+              <EmptyMedia doodle="book" size={48} />
+              <EmptyTitle>没有匹配当前筛选条件的学生</EmptyTitle>
+              <EmptyDescription>
+                尝试调整姓名关键词或状态筛选条件，或一键恢复查看全班成绩册。
+              </EmptyDescription>
+              <div className="mt-3">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="gradebook-clear-filters-btn"
+                  onClick={handleResetFiltersAndSort}
+                >
+                  清除筛选
+                </Button>
+              </div>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <ScrollCueContainer
             direction="horizontal"
             controlsPlacement="top"
             showHorizontalHint
             hintLabel="左右切换作业列"
+            viewportRef={tableViewportRef}
           >
             <Table data-testid="teacher-gradebook-table">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="sticky left-0 z-10 min-w-32 bg-paper font-bold">
-                    学生姓名
+                  <TableHead
+                    className="sticky left-0 z-10 min-w-32 bg-paper font-bold"
+                    aria-sort={
+                      sortState?.key.kind === "name"
+                        ? sortState.direction === "asc"
+                          ? "ascending"
+                          : "descending"
+                        : "none"
+                    }
+                  >
+                    <button
+                      type="button"
+                      data-testid="gradebook-sort-name"
+                      onClick={() => handleToggleColumnSort({ kind: "name" })}
+                      className="inline-flex items-center gap-1 text-left font-bold text-ink hover:text-ink-you"
+                    >
+                      <span>学生姓名</span>
+                      {sortState?.key.kind === "name" ? (
+                        sortState.direction === "asc" ? (
+                          <ArrowUp className="size-3.5 text-ink-you" />
+                        ) : (
+                          <ArrowDown className="size-3.5 text-ink-you" />
+                        )
+                      ) : (
+                        <ArrowUpDown className="size-3 text-ink-muted" />
+                      )}
+                    </button>
                   </TableHead>
-                  {gradebook.assignments.map((asg) => (
-                    <TableHead key={asg.id} className="min-w-32 text-center">
-                      <div className="font-hand text-xs font-bold text-ink">{asg.titleZh}</div>
-                      <div className="text-xs tabular-nums text-ink-muted">
-                        满分 {asg.maxScore} · 均分 {asg.averageScore != null ? asg.averageScore.toFixed(1) : "--"}
-                      </div>
-                    </TableHead>
-                  ))}
-                  <TableHead className="min-w-24 text-right font-bold">
-                    {isWeightedConfigured ? "加权总评" : "个人均分"}
+                  {gradebook.assignments.map((asg) => {
+                    const isSortedCol =
+                      sortState?.key.kind === "assignment" && sortState.key.assignmentId === asg.id;
+                    const draftCount = asg.draftGradedCount ?? 0;
+                    return (
+                      <TableHead
+                        key={asg.id}
+                        className="min-w-36 text-center"
+                        aria-sort={
+                          isSortedCol
+                            ? sortState.direction === "asc"
+                              ? "ascending"
+                              : "descending"
+                            : "none"
+                        }
+                      >
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            data-testid={`gradebook-sort-asg-${asg.id}`}
+                            onClick={() =>
+                              handleToggleColumnSort({ kind: "assignment", assignmentId: asg.id })
+                            }
+                            className="inline-flex max-w-28 items-center gap-1 truncate font-hand text-xs font-bold text-ink hover:text-ink-you"
+                            title={`点击按《${asg.titleZh}》成绩排序`}
+                          >
+                            <span className="truncate">{asg.titleZh}</span>
+                            {isSortedCol ? (
+                              sortState.direction === "asc" ? (
+                                <ArrowUp className="size-3 shrink-0 text-ink-you" />
+                              ) : (
+                                <ArrowDown className="size-3 shrink-0 text-ink-you" />
+                              )
+                            ) : (
+                              <ArrowUpDown className="size-3 shrink-0 text-ink-muted" />
+                            )}
+                          </button>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                data-testid={`gradebook-col-menu-${asg.id}`}
+                                aria-label={`作业《${asg.titleZh}》列操作菜单`}
+                                className="size-6 shrink-0 rounded-sm p-0.5 text-ink-muted hover:bg-paper-shade hover:text-ink"
+                              >
+                                <MoreVertical className="size-3.5" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-48">
+                              <DropdownMenuLabel className="truncate text-xs">
+                                {asg.titleZh}
+                              </DropdownMenuLabel>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                onSelect={() =>
+                                  handleSetColumnSort(
+                                    { kind: "assignment", assignmentId: asg.id },
+                                    "asc",
+                                  )
+                                }
+                              >
+                                <ArrowUp className="size-3.5" />
+                                <span>按本列成绩升序</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onSelect={() =>
+                                  handleSetColumnSort(
+                                    { kind: "assignment", assignmentId: asg.id },
+                                    "desc",
+                                  )
+                                }
+                              >
+                                <ArrowDown className="size-3.5" />
+                                <span>按本列成绩降序</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                data-testid={`gradebook-batch-fill-${asg.id}`}
+                                onSelect={() => openBatchGradeDialog(asg, "fill_default")}
+                              >
+                                <span>未交批量赋默认分...</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                data-testid={`gradebook-batch-zero-${asg.id}`}
+                                onSelect={() => openBatchGradeDialog(asg, "zero_missing_overdue")}
+                              >
+                                <span>未交批量记 0 分...</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                data-testid={`gradebook-batch-excuse-${asg.id}`}
+                                onSelect={() => openBatchGradeDialog(asg, "excuse_missing")}
+                              >
+                                <span>未交批量免考 EX...</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                disabled={draftCount <= 0}
+                                data-testid={`gradebook-release-col-${asg.id}`}
+                                onSelect={() => setSingleReleaseTarget(asg)}
+                              >
+                                <Send className="size-3.5" />
+                                <span>
+                                  发布本列草稿成绩{draftCount > 0 ? ` (${draftCount})` : "（无草稿）"}
+                                </span>
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
+                        <div className="text-xs tabular-nums text-ink-muted">
+                          满分 {asg.maxScore} · 均分{" "}
+                          {asg.averageScore != null ? asg.averageScore.toFixed(1) : "--"}
+                          {draftCount > 0 ? (
+                            <span className="ml-1 text-red">· 草稿 {draftCount}</span>
+                          ) : null}
+                        </div>
+                      </TableHead>
+                    );
+                  })}
+                  <TableHead
+                    className="min-w-24 text-right font-bold"
+                    aria-sort={
+                      sortState?.key.kind === "total"
+                        ? sortState.direction === "asc"
+                          ? "ascending"
+                          : "descending"
+                        : "none"
+                    }
+                  >
+                    <button
+                      type="button"
+                      data-testid="gradebook-sort-total"
+                      onClick={() => handleToggleColumnSort({ kind: "total" })}
+                      className="inline-flex items-center justify-end gap-1 font-bold text-ink hover:text-ink-you"
+                    >
+                      <span>{isWeightedConfigured ? "加权总评" : "个人均分"}</span>
+                      {sortState?.key.kind === "total" ? (
+                        sortState.direction === "asc" ? (
+                          <ArrowUp className="size-3.5 text-ink-you" />
+                        ) : (
+                          <ArrowDown className="size-3.5 text-ink-you" />
+                        )
+                      ) : (
+                        <ArrowUpDown className="size-3 text-ink-muted" />
+                      )}
+                    </button>
                   </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {gradebook.students.map((stu) => (
+                {visibleStudents.map((stu) => (
                   <GradebookRow
                     key={stu.studentId}
                     student={stu}
                     assignments={gradebook.assignments}
                     activeClassId={activeClass?.id}
-                    activeEditingAssignmentId={
-                      activeCellCoords?.studentId === stu.studentId
-                        ? activeCellCoords.assignmentId
+                    focusedAssignmentId={
+                      focusedCellCoords?.studentId === stu.studentId
+                        ? focusedCellCoords.assignmentId
                         : null
+                    }
+                    activeEditingAssignmentId={
+                      editingCellCoords?.studentId === stu.studentId
+                        ? editingCellCoords.assignmentId
+                        : null
+                    }
+                    editSeedValue={
+                      editingCellCoords?.studentId === stu.studentId ? editSeedValue : null
                     }
                     savingAssignmentMap={savingByStudentMap.get(stu.studentId)}
                     heatmapMode={heatmapMode}
                     useWeightedTotal={isWeightedConfigured}
+                    onFocusCell={handleFocusCell}
+                    onMoveFocus={handleMoveFocus}
                     onStartEdit={handleStartCellEdit}
                     onCancelEdit={handleCancelCellEdit}
                     onCommitEdit={commitCellEdit}
@@ -1571,6 +2448,141 @@ export function TeacherGradebookView({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* 单列发布草稿成绩 AlertDialog */}
+      <AlertDialog
+        open={Boolean(singleReleaseTarget)}
+        onOpenChange={(open) => {
+          if (!open && !singleReleasing) setSingleReleaseTarget(null);
+        }}
+      >
+        <AlertDialogContent data-testid="gradebook-single-release-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              确认发布《{singleReleaseTarget?.titleZh ?? ""}》草稿成绩？
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              仅发布该作业列的 {singleReleaseTarget?.draftGradedCount ?? 0} 条草稿成绩，使其对学生和家长可见，不会影响其他作业列的草稿状态。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={singleReleasing}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={singleReleasing}
+              onClick={() => void handleReleaseSingleColumn()}
+            >
+              {singleReleasing ? "发布中..." : "确认发布本列"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* 作业列级批量评分二次确认 Dialog */}
+      <Dialog
+        open={Boolean(batchDialogTarget)}
+        onOpenChange={(open) => {
+          if (!open && !batchSubmitting) setBatchDialogTarget(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md" data-testid="gradebook-batch-dialog">
+          <DialogHeader>
+            <DialogTitle>
+              {batchDialogTarget ? BATCH_GRADE_MODE_META[batchDialogTarget.mode].title : "批量评分"}
+            </DialogTitle>
+            <DialogDescription>
+              {batchDialogTarget
+                ? `目标作业：《${batchDialogTarget.assignment.titleZh}》（满分 ${batchDialogTarget.assignment.maxScore} 分）。${BATCH_GRADE_MODE_META[batchDialogTarget.mode].description}`
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+
+          {batchDialogTarget ? (
+            <div className="space-y-4 py-1">
+              {batchDialogTarget.mode === "fill_default" ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="gradebook-batch-score" className="text-xs font-bold text-ink">
+                    默认分值（0 ~ {batchDialogTarget.assignment.maxScore} 分）
+                  </Label>
+                  <Input
+                    id="gradebook-batch-score"
+                    type="number"
+                    min={0}
+                    max={batchDialogTarget.assignment.maxScore}
+                    step="0.5"
+                    data-testid="gradebook-batch-score-input"
+                    value={batchDefaultScore}
+                    onChange={(e) => setBatchDefaultScore(e.target.value)}
+                    placeholder={`请输入 0 ~ ${batchDialogTarget.assignment.maxScore} 之间的分数`}
+                    className="font-mono text-sm tabular-nums"
+                  />
+                </div>
+              ) : null}
+
+              <div className="space-y-2.5 rounded-sm border border-line-soft bg-paper-soft/60 p-3">
+                <div className="text-xs font-bold text-ink">覆盖保护选项（默认均不覆盖已有记录）</div>
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-ink">
+                  <Checkbox
+                    id="gradebook-batch-overwrite-graded"
+                    checked={batchOverwriteGraded}
+                    onCheckedChange={(checked) => setBatchOverwriteGraded(Boolean(checked))}
+                    data-testid="gradebook-batch-overwrite-graded"
+                  />
+                  <span>同时覆盖已有成绩记录</span>
+                </label>
+                {batchDialogTarget.mode !== "excuse_missing" ? (
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-ink">
+                    <Checkbox
+                      id="gradebook-batch-overwrite-excused"
+                      checked={batchOverwriteExcused}
+                      onCheckedChange={(checked) => setBatchOverwriteExcused(Boolean(checked))}
+                      data-testid="gradebook-batch-overwrite-excused"
+                    />
+                    <span>同时覆盖已免考 (EX) 记录</span>
+                  </label>
+                ) : null}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="gradebook-batch-note" className="text-xs font-bold text-ink">
+                  操作备注（可选）
+                </Label>
+                <Input
+                  id="gradebook-batch-note"
+                  type="text"
+                  data-testid="gradebook-batch-note-input"
+                  value={batchGradeNote}
+                  onChange={(e) => setBatchGradeNote(e.target.value)}
+                  placeholder="例如：期中前未交统一补录"
+                  className="text-xs"
+                />
+              </div>
+            </div>
+          ) : null}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={batchSubmitting}
+              onClick={() => setBatchDialogTarget(null)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              disabled={batchSubmitting}
+              data-testid="gradebook-batch-confirm-btn"
+              onClick={() => void handleSubmitBatchGrade()}
+            >
+              {batchSubmitting
+                ? "处理中..."
+                : batchDialogTarget
+                  ? BATCH_GRADE_MODE_META[batchDialogTarget.mode].confirmLabel
+                  : "确认"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* CSV 导入 Dialog */}
       <Dialog open={csvOpen} onOpenChange={setCsvOpen}>
