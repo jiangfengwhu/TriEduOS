@@ -5,12 +5,12 @@ import type { WorkspaceRole } from "../../shared/types";
  * 集中式按角色功能开关清单（仅保留实际生效的配置项）。
  * 仅控制前端呈现与按需懒加载入口，不替代 Go 后端 RBAC 权限校验。
  */
-export type FeatureFlagKey = "enableParentTextbooksNav";
+export type FeatureFlagKey = never;
 
 export type FeatureFlagRole = WorkspaceRole | "admin";
 
-export type FeatureFlags = Record<FeatureFlagKey, boolean>;
-export type FeatureFlagOverrides = Partial<Record<FeatureFlagKey, boolean>>;
+export type FeatureFlags = Record<string, boolean>;
+export type FeatureFlagOverrides = Partial<Record<string, boolean>>;
 
 export const FEATURE_FLAGS_STORAGE_KEY = "trieduos.featureFlags.v1";
 export const FEATURE_FLAGS_STORAGE_KEY_PREFIX = `${FEATURE_FLAGS_STORAGE_KEY}:`;
@@ -20,28 +20,22 @@ export function buildFeatureFlagsStorageKey(userId?: string | null): string | nu
   return normalized ? `${FEATURE_FLAGS_STORAGE_KEY_PREFIX}${normalized}` : null;
 }
 
-export const ALL_FEATURE_FLAG_KEYS: readonly FeatureFlagKey[] = [
-  "enableParentTextbooksNav",
-] as const;
+export const ALL_FEATURE_FLAG_KEYS: readonly FeatureFlagKey[] = [] as const;
 
 const FEATURE_FLAG_KEY_SET = new Set<string>(ALL_FEATURE_FLAG_KEYS);
 
-const BASE_DISABLED_FLAGS: FeatureFlags = {
-  enableParentTextbooksNav: false,
-};
+const BASE_DISABLED_FLAGS: FeatureFlags = {};
 
 /**
  * 按角色默认配置：
  * - ⌘K 全局命令面板已面向教师、学生、家长三端正式开放（由各端工作台按角色注入语义化命令组，不再受开发开关限制）。
- * - 仅保留当前实际被消费的家长端「教材与学情标准」导航开关，默认关闭。
+ * - 家长端只读教材已统一收口为按需宽幅工作区弹窗入口，当前无待灰度的前端导航开关。
  */
 export const DEFAULT_FEATURE_FLAGS_BY_ROLE: Record<FeatureFlagRole, FeatureFlags> = {
   teacher: { ...BASE_DISABLED_FLAGS },
   admin: { ...BASE_DISABLED_FLAGS },
   student: { ...BASE_DISABLED_FLAGS },
-  parent: {
-    enableParentTextbooksNav: false,
-  },
+  parent: { ...BASE_DISABLED_FLAGS },
 };
 
 let activeFeatureFlagUserId: string | null = null;
@@ -195,12 +189,15 @@ export function getFeatureFlags(
   const base = DEFAULT_FEATURE_FLAGS_BY_ROLE[role] ?? BASE_DISABLED_FLAGS;
   const storageOverrides = readLocalStorageOverrides(options?.userId);
   const urlOverrides = readUrlSearchOverrides(options?.search);
-  return {
-    ...base,
-    ...storageOverrides,
-    ...urlOverrides,
-    ...runtimeOverrides,
-  };
+  const merged: FeatureFlags = { ...base };
+  for (const source of [storageOverrides, urlOverrides, runtimeOverrides]) {
+    for (const [key, value] of Object.entries(source)) {
+      if (typeof value === "boolean") {
+        merged[key] = value;
+      }
+    }
+  }
+  return merged;
 }
 
 function subscribeFeatureFlags(callback: () => void): () => void {

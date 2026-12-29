@@ -9,7 +9,6 @@ import {
   DEFAULT_FEATURE_FLAGS_BY_ROLE,
   getFeatureFlags,
   resetFeatureFlagOverrides,
-  setFeatureFlagOverrides,
 } from "@/lib/featureFlags";
 import {
   isTabReachableForRole,
@@ -107,20 +106,17 @@ describe("统一偏好设置中心、功能开关清理、校级治理拆分与�
     });
   });
 
-  describe("2. 零消费 Feature Flags 清理与家长教材导航开关保留", () => {
-    it("ALL_FEATURE_FLAG_KEYS 仅保留唯一有效开关 enableParentTextbooksNav", () => {
-      expect(ALL_FEATURE_FLAG_KEYS).toEqual(["enableParentTextbooksNav"]);
-      expect(DEFAULT_FEATURE_FLAGS_BY_ROLE.parent.enableParentTextbooksNav).toBe(false);
-      expect(getFeatureFlags("parent")).toEqual({ enableParentTextbooksNav: false });
+  describe("2. 零消费 Feature Flags 清理与家长教材导航双轨下线", () => {
+    it("ALL_FEATURE_FLAG_KEYS 已彻底清理双轨开关，textbooks 统一映射至 overview", () => {
+      expect(ALL_FEATURE_FLAG_KEYS).toEqual([]);
+      expect(DEFAULT_FEATURE_FLAGS_BY_ROLE.parent).toEqual({});
+      expect(getFeatureFlags("parent")).toEqual({});
 
-      setFeatureFlagOverrides({ enableParentTextbooksNav: true });
-      expect(getFeatureFlags("parent").enableParentTextbooksNav).toBe(true);
-      expect(isTabReachableForRole("parent", "textbooks")).toBe(true);
-      expect(resolveNotificationNavigation("parent", "textbooks").tab).toBe("textbooks");
+      expect(isTabReachableForRole("parent", "textbooks")).toBe(false);
+      expect(resolveNotificationNavigation("parent", "textbooks").tab).toBe("overview");
 
       resetFeatureFlagOverrides();
-      expect(getFeatureFlags("parent").enableParentTextbooksNav).toBe(false);
-      expect(isTabReachableForRole("parent", "textbooks")).toBe(false);
+      expect(getFeatureFlags("parent")).toEqual({});
     });
 
     it("featureFlags.ts 已清除 10 个零消费开关与冗余元数据", () => {

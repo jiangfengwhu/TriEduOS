@@ -23,11 +23,13 @@ import {
   unlinkParentChild,
   updateParentChildRelationship,
 } from "@/api";
-import { hasWorkspaceActionContextPayload } from "@/lib/agent-store";
+import {
+  hasWorkspaceActionContextPayload,
+  type PendingEntityFocus,
+} from "@/lib/agent-store";
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { normalizeDateKey } from "@/lib/parent-hub";
 import {
-  isTabReachableForRole,
   normalizeTabAliasForRole,
   type TabReachabilityOptions,
 } from "@/lib/notification-router";
@@ -82,7 +84,7 @@ const LazyParentTextbooksView = lazy(() =>
   import("./ParentTextbooksView").then((m) => ({ default: m.ParentTextbooksView })),
 );
 
-export type ParentTabId = "overview" | "weekly-report" | "timetable" | "messages" | "textbooks";
+export type ParentTabId = "overview" | "weekly-report" | "timetable" | "messages";
 
 export function handleParentAgentCardAction(
   _card: AgentResultCard,
@@ -109,34 +111,27 @@ export function handleParentAgentCardAction(
 
 export interface NormalizedParentTabResult {
   tab: ParentTabId;
-  degradedFromTextbooks: boolean;
 }
 
 /**
- * 家长端路由规范化与 textbooks 深链动态开关守卫：
- * - 统一复用 `normalizeTabAliasForRole("parent", ...)` 对齐旧别名（weekly-reports/reports/attendance/schedule/notices/communication）；
- * - `textbooks` 页签受 `enableParentTextbooksNav` 功能开关控制，默认关闭并安全降级回伴学手账总览（overview），绝不落入空白页。
+ * 家长端路由规范化：
+ * - 统一复用 `normalizeTabAliasForRole("parent", ...)` 对齐旧别名（weekly-reports/reports/attendance/schedule/notices/communication/textbooks）；
+ * - 历史 `textbooks` 深链统一映射至伴学手账总览（overview），并由工作台按需拉起宽幅只读教材弹窗。
  */
 export function normalizeParentTab(
   tab: string | null | undefined,
-  options?: TabReachabilityOptions,
+  _options?: TabReachabilityOptions,
 ): NormalizedParentTabResult {
   const canonical = normalizeTabAliasForRole("parent", tab);
-  if (canonical === "textbooks") {
-    if (isTabReachableForRole("parent", "textbooks", options)) {
-      return { tab: "textbooks", degradedFromTextbooks: false };
-    }
-    return { tab: "overview", degradedFromTextbooks: true };
-  }
   if (
     canonical === "weekly-report" ||
     canonical === "timetable" ||
     canonical === "messages" ||
     canonical === "overview"
   ) {
-    return { tab: canonical, degradedFromTextbooks: false };
+    return { tab: canonical };
   }
-  return { tab: "overview", degradedFromTextbooks: false };
+  return { tab: "overview" };
 }
 
 export function formatShortDay(value?: string | null): string {
@@ -839,6 +834,14 @@ export interface ParentReadonlyTextbooksDrawerProps {
   onOpenChange: (open: boolean) => void;
   activeChild: LinkedChildSummary;
   subjectHint?: string | null;
+  notificationFocus?: {
+    targetEntityId: string | null;
+    category?: string | null;
+    nonce: number;
+  } | null;
+  onClearNotificationFocus?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: () => void;
 }
 
 export function ParentReadonlyTextbooksDrawer({
@@ -846,6 +849,10 @@ export function ParentReadonlyTextbooksDrawer({
   onOpenChange,
   activeChild,
   subjectHint,
+  notificationFocus,
+  onClearNotificationFocus,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: ParentReadonlyTextbooksDrawerProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -854,14 +861,24 @@ export function ParentReadonlyTextbooksDrawer({
         data-layout-mode="workspace"
         className="flex h-[92vh] max-h-[92vh] w-full max-w-[min(96vw,1280px)] flex-col gap-0 overflow-hidden bg-paper p-0 sm:max-w-[min(96vw,1280px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
       >
-        <DialogHeader className="border-b border-line-soft px-5 py-4">
-          <DialogTitle className="flex items-center gap-2 font-hand text-xl text-ink">
-            <BookOpen className="size-5 text-ink-you" />
-            <span>
-              课本原文只读参考 · {activeChild.displayName}
-              {subjectHint ? `（${subjectHint}）` : ""}
-            </span>
-          </DialogTitle>
+        <DialogHeader className="border-b border-line-soft px-5 py-4 pr-12">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <DialogTitle className="flex items-center gap-2 font-hand text-xl text-ink">
+              <BookOpen className="size-5 text-ink-you" />
+              <span>
+                课本原文只读参考 · {activeChild.displayName}
+                {subjectHint ? `（${subjectHint}）` : ""}
+              </span>
+            </DialogTitle>
+            <Badge
+              variant="secondary"
+              className="gap-1"
+              data-testid="parent-readonly-textbooks-badge"
+            >
+              <Lock className="size-3.5" />
+              <span>只读伴学参考</span>
+            </Badge>
+          </div>
           <DialogDescription className="text-xs text-ink-muted">
             按需核对孩子当前学科教材目录与课本原文，看完关闭即回到伴学手账。
           </DialogDescription>
@@ -869,7 +886,15 @@ export function ParentReadonlyTextbooksDrawer({
         <div className="flex-1 overflow-y-auto p-4 sm:p-5">
           {open ? (
             <Suspense fallback={<WorkbenchSectionSkeleton rows={2} seed="parent-skeleton-sheet" />}>
-              <LazyParentTextbooksView activeChild={activeChild} />
+              <LazyParentTextbooksView
+                activeChild={activeChild}
+                initialSubject={subjectHint}
+                embedded={true}
+                notificationFocus={notificationFocus}
+                onClearNotificationFocus={onClearNotificationFocus}
+                pendingEntityFocus={pendingEntityFocus}
+                onClearEntityFocus={onClearEntityFocus}
+              />
             </Suspense>
           ) : null}
         </div>

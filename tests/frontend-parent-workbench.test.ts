@@ -198,25 +198,15 @@ describe("家长端工作台（ParentWorkbench）4 大核心场景与冷启动�
 
     expect(normalizeParentTab("textbooks")).toEqual({
       tab: "overview",
-      degradedFromTextbooks: true,
-    });
-    expect(
-      normalizeParentTab("textbooks", { featureFlags: { enableParentTextbooksNav: true } }),
-    ).toEqual({
-      tab: "textbooks",
-      degradedFromTextbooks: false,
     });
     expect(normalizeParentTab("weekly-report")).toEqual({
       tab: "weekly-report",
-      degradedFromTextbooks: false,
     });
     expect(normalizeParentTab("timetable")).toEqual({
       tab: "timetable",
-      degradedFromTextbooks: false,
     });
     expect(normalizeParentTab("messages")).toEqual({
       tab: "messages",
-      degradedFromTextbooks: false,
     });
   });
 
@@ -1449,16 +1439,11 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
     expect(onRefreshWorkspace).toHaveBeenCalledTimes(0);
     expect(container.textContent).toContain("小红花 (3)");
 
-    // 2. 点击单条公告「确认已读」：仅触发 1 次局部 fetchParentChildHub，不触发 onRefreshWorkspace 或其他切片
-    const ackBtn = container.findByAttr("data-testid", "parent-overview-ack-ann_01");
-    expect(ackBtn).toBeTruthy();
-
-    await act(async () => {
-      await getMiniReactProps(ackBtn).onClick?.();
-    });
-
-    expect(mockAcknowledgeAnnouncement).toHaveBeenCalledWith("ann_01");
-    expect(mockFetchParentChildHub).toHaveBeenCalledTimes(2);
+    // 2. 总览页不再内嵌完整回执操作，改为展示未读摘要与「前往处理通知回执」直达入口
+    const goNoticesBtn = container.findByAttr("data-testid", "parent-overview-go-notices-btn");
+    expect(goNoticesBtn).toBeTruthy();
+    expect(container.findByAttr("data-testid", "parent-overview-ack-ann_01")).toBeNull();
+    expect(mockFetchParentChildHub).toHaveBeenCalledTimes(1);
     expect(mockFetchParentUnreadSummary).toHaveBeenCalledTimes(1);
     expect(mockListParentWeeklyReports).toHaveBeenCalledTimes(0);
     expect(mockFetchParentLeaveRequests).toHaveBeenCalledTimes(0);
@@ -1749,7 +1734,7 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
       });
     };
 
-    // 1. hub 失败：overview 展示错误条与重试按钮，且不静默回退 100%
+    // 1. hub 失败：overview 展示错误条与重试按钮，且重试后恢复今日伴学视图
     mockFetchParentChildHub
       .mockRejectedValueOnce(new Error("HTTP 500 /api/parent/children/stu_a/hub"))
       .mockResolvedValueOnce(hubA);
@@ -1759,7 +1744,7 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
     expect(container.textContent).toContain("伴学概况暂时未能加载");
     expect(container.textContent).not.toContain("HTTP 500");
     expect(container.textContent).not.toContain("/api/parent/");
-    expect(container.findByAttr("data-testid", "parent-overview-attendance-rate")?.textContent).toBe("—");
+    expect(container.findByAttr("data-testid", "parent-today-companion-section")).toBeNull();
 
     const retryHubBtn = container.findByAttr("data-testid", "parent-hub-retry-btn");
     expect(retryHubBtn).toBeTruthy();
@@ -1768,7 +1753,7 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
       await Promise.resolve();
     });
     expect(container.findByAttr("data-testid", "parent-hub-error-alert")).toBeNull();
-    expect(container.findByAttr("data-testid", "parent-overview-attendance-rate")?.textContent).toBe("67%");
+    expect(container.findByAttr("data-testid", "parent-today-companion-section")).toBeTruthy();
 
     // 2. reports 失败：weekly-report 展示错误条与重试按钮
     mockListParentWeeklyReports
@@ -1939,7 +1924,7 @@ describe("家长端百分制归一化、错题掌握率边界与多子女自动�
     expect(normalizePercentRate(null, 0.95)).toBe(95);
   });
 
-  it("ParentOverviewView 按 0-100 标度展示出勤率 67% 与空错题掌握率 100%，并在 hubError 时不泄漏首位孩子摘要", () => {
+  it("ParentOverviewView 收敛为今日行动收件箱（不再重复渲染顶部 KPI 卡片），并在 hubError 时展示错误提示与重试按钮", () => {
     const childA: LinkedChildSummary = {
       ...createMockChild("stu_a", "林小满", "初二(1)班"),
       attendanceRate: 98,
@@ -1987,12 +1972,12 @@ describe("家长端百分制归一化、错题掌握率边界与多子女自动�
       }),
     );
 
-    expect(normalHtml).toContain("67%");
-    expect(normalHtml).not.toContain("6700%");
-    expect(normalHtml).toContain("掌握率 100%");
-    expect(normalHtml).not.toContain("10000%");
+    expect(normalHtml).not.toContain('data-testid="parent-overview-kpi-grid"');
+    expect(normalHtml).toContain('data-testid="parent-today-companion-section"');
+    expect(normalHtml).toContain('data-testid="parent-print-mistakes-worksheet-btn"');
+    expect(normalHtml).toContain('data-testid="parent-backfill-worksheet-btn"');
 
-    // hubError 时禁止回退 100% 且展示错误提示与重试按钮
+    // hubError 时展示错误提示与重试按钮，且不泄漏首位孩子摘要
     const errorHtml = renderToStaticMarkup(
       createElement(SandboxProvider, {
         isSandbox: false,
@@ -2010,8 +1995,7 @@ describe("家长端百分制归一化、错题掌握率边界与多子女自动�
 
     expect(errorHtml).toContain('data-testid="parent-hub-error-alert"');
     expect(errorHtml).toContain('data-testid="parent-hub-retry-btn"');
-    expect(errorHtml).toContain("出勤数据待重新加载");
-    expect(errorHtml).not.toContain("6700%");
+    expect(errorHtml).not.toContain('data-testid="parent-today-companion-section"');
   });
 
   it("ParentWeeklyReportView 指标卡显示 67% 而非 6700%，且 findChildAutoWeeklyReportWorkflow 严格按 studentId 匹配", () => {

@@ -15,7 +15,6 @@ import {
   isTabReachableForRole,
   normalizeTabAliasForRole,
   WORKSPACE_TAB_IDS_BY_ROLE,
-  type TabReachabilityFeatureFlags,
 } from "./notification-router";
 
 const ORDERED_DAYS: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -23,16 +22,15 @@ const ORDERED_DAYS: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Su
 export const VALID_PARENT_TABS = new Set<string>(WORKSPACE_TAB_IDS_BY_ROLE.parent);
 
 /**
- * Validates parent notification targetView against the supported parent tab whitelist and
- * active feature flags, normalizing legacy aliases (e.g. "weekly-reports"/"reports" -> "weekly-report",
- * "attendance"/"schedule"/"notices" -> "timetable", "communication" -> "messages")
- * and falling back to "overview" on unknown or disabled values so parent navigation never
- * lands on a blank screen.
+ * Validates parent notification targetView against the supported parent tab whitelist,
+ * normalizing legacy aliases (e.g. "weekly-reports"/"reports" -> "weekly-report",
+ * "attendance"/"schedule"/"notices" -> "timetable", "communication" -> "messages",
+ * "textbooks" -> "overview") and falling back to "overview" on unknown values so parent
+ * navigation never lands on a blank screen.
  */
 export function resolveParentNotificationTab(
   targetView: string | null | undefined,
   options?: {
-    featureFlags?: TabReachabilityFeatureFlags | null;
     userId?: string | null;
   },
 ): string {

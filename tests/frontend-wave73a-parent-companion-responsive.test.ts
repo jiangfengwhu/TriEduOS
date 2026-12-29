@@ -389,7 +389,7 @@ describe("Wave 73A: 家长端周报首屏瘦身、中文化回退、响应式容
     expect(allChildrenPrompts[0]).toContain("几位孩子");
   });
 
-  it("ParentOverviewView 渲染容器查询 KPI 网格、今日伴学一屏看（含放学时间与停课过滤）与三组作业伴学清单", () => {
+  it("ParentOverviewView 渲染今日伴学一屏看（含放学时间、停课过滤、补办请假与错题快捷按钮）与三组作业伴学清单", () => {
     const child = makeChild();
     const hub = makeHub();
     const html = renderToStaticMarkup(
@@ -408,16 +408,20 @@ describe("Wave 73A: 家长端周报首屏瘦身、中文化回退、响应式容
       }),
     );
 
-    // 容器查询与防折断
+    // 容器查询与防折断（不再渲染重复的顶部三张 KPI 卡片）
     expect(html).toContain("@container");
-    expect(html).toContain("@[560px]:grid-cols-2");
-    expect(html).toContain("@[820px]:grid-cols-3");
+    expect(html).toContain("@[760px]:grid-cols-12");
     expect(html).toContain("whitespace-nowrap");
+    expect(html).not.toContain('data-testid="parent-overview-kpi-grid"');
 
     // 今日伴学一屏看：预计放学时间已排除取消的 18:10 社团课，显示 17:15
     expect(html).toContain('data-testid="parent-today-companion-section"');
     expect(html).toContain("预计放学 17:15");
     expect(html).toContain("今日迟到提醒");
+    expect(html).toContain('data-testid="parent-today-attendance-leave-btn"');
+    expect(html).toContain("补办请假");
+    expect(html).toContain('data-testid="parent-print-mistakes-worksheet-btn"');
+    expect(html).toContain('data-testid="parent-backfill-worksheet-btn"');
     expect(html).toContain("停课");
 
     // 作业伴学清单：三组分区与学科筛选

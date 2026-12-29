@@ -8,7 +8,6 @@ import {
   FileSpreadsheet,
   RefreshCw,
   Settings2,
-  ShieldCheck,
   UserPlus,
   Users,
 } from "lucide-react";
@@ -55,17 +54,21 @@ import {
   ManageChildRelationshipDialog,
   normalizeParentTab,
   PARENT_COLD_START_QUICK_PROMPTS,
+  ParentReadonlyTextbooksDrawer,
   ParentUnlinkedGuide,
   relationshipLabel,
   type ParentTabId,
 } from "@/features/parent/shared";
+import type {
+  ParentTimetableSection,
+  ParentTimetableSectionRequest,
+} from "@/features/parent/ParentTimetableNoticesView";
 import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
 import {
   buildParentDynamicQuickPrompts,
   normalizePercentage0To100,
   scopeParentHubForChild,
 } from "@/lib/parent-hub";
-import { useFeatureFlags } from "@/lib/featureFlags";
 
 export const ALL_CHILDREN_TAB_VALUE = "__all__";
 
@@ -80,11 +83,6 @@ const ParentTimetableNoticesView = lazy(() =>
 const ParentWeeklyReportView = lazy(() =>
   import("@/features/parent/ParentWeeklyReportView").then((m) => ({
     default: m.ParentWeeklyReportView,
-  })),
-);
-const ParentTextbooksView = lazy(() =>
-  import("@/features/parent/ParentTextbooksView").then((m) => ({
-    default: m.ParentTextbooksView,
   })),
 );
 
@@ -143,8 +141,6 @@ export function getRequiredSlicesForParentTab(tab: ParentTabId): readonly Parent
       return ["hub", "leaveRequests"];
     case "messages":
       return ["threads", "unreadSummary"];
-    case "textbooks":
-      return [];
     case "overview":
     default:
       return ["hub", "unreadSummary"];
@@ -259,22 +255,56 @@ export function ParentWorkbench({
   const scopedLeaveRequests = isCurrentChildData ? leaveRequests : [];
   const scopedTeachers = isCurrentChildData ? teachers : [];
 
-  const parentFeatureFlags = useFeatureFlags("parent", workspace?.currentUser?.id);
-  const { tab: safeTab, degradedFromTextbooks } = useMemo(
+  const { tab: safeTab } = useMemo(
     () =>
       normalizeParentTab(activeTab, {
-        featureFlags: parentFeatureFlags,
         userId: workspace?.currentUser?.id,
       }),
-    [activeTab, parentFeatureFlags, workspace?.currentUser?.id],
+    [activeTab, workspace?.currentUser?.id],
   );
 
-  // 家长端 textbooks 深链自动降级回伴学总览的安全守卫
+  const [pendingTimetableSection, setPendingTimetableSection] =
+    useState<ParentTimetableSectionRequest | null>(null);
+  const [textbooksDrawerOpen, setTextbooksDrawerOpen] = useState(false);
+  const [textbooksSubjectHint, setTextbooksSubjectHint] = useState<string | null>(null);
+  const sectionNonceRef = useRef(0);
+
+  // 多子女切换时同步重置课表分段跳转请求与只读教材弹窗状态
   useEffect(() => {
-    if (degradedFromTextbooks) {
-      onSelectTab("overview");
+    setPendingTimetableSection(null);
+    setTextbooksDrawerOpen(false);
+    setTextbooksSubjectHint(null);
+  }, [activeStudentId]);
+
+  // 识别教材类 notificationFocus 或 pendingEntityFocus 时自动拉起宽幅只读教材弹窗
+  useEffect(() => {
+    if (!activeChild) return;
+    const category = (notificationFocus?.category ?? "").trim().toLowerCase();
+    if (category === "textbook" || category === "chapter" || category === "courseware") {
+      setTextbooksSubjectHint(null);
+      setTextbooksDrawerOpen(true);
     }
-  }, [degradedFromTextbooks, onSelectTab]);
+  }, [activeChild, notificationFocus]);
+
+  useEffect(() => {
+    if (!activeChild || !pendingEntityFocus) return;
+    const targetStudentId = (
+      pendingEntityFocus.childStudentId ||
+      pendingEntityFocus.studentId ||
+      ""
+    ).trim();
+    if (targetStudentId && targetStudentId !== activeChild.studentId) return;
+    const entityType = (pendingEntityFocus.entityType ?? "").trim().toLowerCase();
+    if (
+      Boolean(pendingEntityFocus.textbookId) ||
+      entityType === "textbook" ||
+      entityType === "chapter" ||
+      entityType === "courseware"
+    ) {
+      setTextbooksSubjectHint(null);
+      setTextbooksDrawerOpen(true);
+    }
+  }, [activeChild, pendingEntityFocus]);
 
   const isStaleChildRequest = useCallback(
     (seq: number, studentId: string): boolean =>
@@ -741,9 +771,6 @@ export function ParentWorkbench({
     if (safeTab === "messages") {
       return loadingSlices.threads;
     }
-    if (safeTab === "textbooks") {
-      return false;
-    }
     return loadingSlices.hub && !scopedHub;
   }, [
     loadingSlices.hub,
@@ -760,6 +787,23 @@ export function ParentWorkbench({
     },
     [onSelectTab],
   );
+
+  const handleNavigateTimetableSection = useCallback(
+    (section: ParentTimetableSection, options?: { openLeaveDialog?: boolean }) => {
+      sectionNonceRef.current += 1;
+      setPendingTimetableSection({
+        section,
+        openLeaveDialog: options?.openLeaveDialog,
+        nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
+      });
+      onSelectTab("timetable");
+    },
+    [onSelectTab],
+  );
+
+  const handleClearPendingTimetableSection = useCallback(() => {
+    setPendingTimetableSection(null);
+  }, []);
 
   const parentCommandGroups = useMemo<ShellCommandGroup[]>(() => {
     if (childrenList.length === 0) {
@@ -899,7 +943,6 @@ export function ParentWorkbench({
         action: Parameters<typeof handleParentAgentCardAction>[1],
       ) =>
         handleParentAgentCardAction(card, action, handleNavigateTab, {
-          featureFlags: parentFeatureFlags,
           userId: workspace?.currentUser?.id,
         }),
       onActionUpdated: (action: Parameters<typeof shouldRefreshOnAgentActionUpdate>[0]) => {
@@ -914,7 +957,6 @@ export function ParentWorkbench({
       handleNavigateTab,
       handleRefreshAll,
       isAllChildrenView,
-      parentFeatureFlags,
       safeTab,
       scopedHub,
       workspace?.currentUser?.id,
@@ -931,17 +973,6 @@ export function ParentWorkbench({
       data-active-tab={safeTab}
       data-parent-workbench="looseleaf-m4"
     >
-      {/* textbooks 深链安全降级提示 */}
-      {degradedFromTextbooks ? (
-        <Alert data-parent-textbooks-guard="degraded-to-overview">
-          <ShieldCheck className="size-4" />
-          <AlertTitle>已安全返回伴学手账总览</AlertTitle>
-          <AlertDescription>
-            电子教材阅读台默认归属学生与教师学习空间；为保持家长伴学视角简洁低焦虑，已自动为您切回伴学总览。
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
       {/* 未关联孩子时的温暖手账引导页（内置嵌入式上下文 AI 伴学向导） */}
       {childrenList.length === 0 ? (
         <ParentUnlinkedGuide
@@ -1291,6 +1322,8 @@ export function ParentWorkbench({
                         onRefreshChildHub={handleRefreshHub}
                         sharedAckedNoticeIds={activeSharedAckedNoticeIds}
                         onMarkAckedNoticeIds={handleMarkAckedNoticeIds}
+                        requestedSection={pendingTimetableSection}
+                        onClearRequestedSection={handleClearPendingTimetableSection}
                         notificationFocus={notificationFocus}
                         onClearNotificationFocus={onClearNotificationFocus}
                         pendingAgentPrefill={pendingAgentPrefill}
@@ -1299,15 +1332,6 @@ export function ParentWorkbench({
                         onClearEntityFocus={onClearEntityFocus}
                       />
                     </div>
-                  ) : safeTab === "textbooks" ? (
-                    <ParentTextbooksView
-                      key={activeChild.studentId}
-                      activeChild={activeChild}
-                      notificationFocus={notificationFocus}
-                      onClearNotificationFocus={onClearNotificationFocus}
-                      pendingEntityFocus={pendingEntityFocus}
-                      onClearEntityFocus={onClearEntityFocus}
-                    />
                   ) : safeTab === "messages" ? (
                     <div className="flex flex-col gap-4">
                       {sliceErrors.threads ? (
@@ -1355,6 +1379,7 @@ export function ParentWorkbench({
                       hubError={sliceErrors.hub}
                       onRetryHub={handleRetryHub}
                       onNavigateTab={handleNavigateTab}
+                      onNavigateTimetableSection={handleNavigateTimetableSection}
                       onRefreshChildHub={handleRefreshHub}
                       sharedAckedNoticeIds={activeSharedAckedNoticeIds}
                       onMarkAckedNoticeIds={handleMarkAckedNoticeIds}
@@ -1368,6 +1393,20 @@ export function ParentWorkbench({
           ) : null}
         </>
       )}
+
+      {/* 工作台级只读教材弹窗（响应历史 textbooks 深链与教材类通知/AI 引用） */}
+      {activeChild ? (
+        <ParentReadonlyTextbooksDrawer
+          open={textbooksDrawerOpen}
+          onOpenChange={setTextbooksDrawerOpen}
+          activeChild={activeChild}
+          subjectHint={textbooksSubjectHint}
+          notificationFocus={notificationFocus}
+          onClearNotificationFocus={onClearNotificationFocus}
+          pendingEntityFocus={pendingEntityFocus}
+          onClearEntityFocus={onClearEntityFocus}
+        />
+      ) : null}
 
       {/* 关联孩子邀请码弹窗 */}
       <LinkChildDialog
