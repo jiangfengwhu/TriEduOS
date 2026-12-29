@@ -11,6 +11,10 @@ import {
   shouldShowTopbarStaffControls,
 } from "../src/client/features/shell/AppShell";
 import {
+  resolveHelpFeedbackTab,
+  shouldShowHelpShortcutsTab,
+} from "../src/client/features/shell/HelpFeedbackDrawer";
+import {
   BYOK_PROVIDERS,
   getDefaultModelForProvider,
 } from "../src/client/features/shell/PersonalAISettingsDialog";
@@ -47,30 +51,62 @@ function makeUser(role: AuthUser["role"]): AuthUser {
   };
 }
 
-function renderShellForRole(role: WorkspaceRole, userRole: AuthUser["role"] = role): string {
-  return renderToStaticMarkup(
-    createElement(ThemeProvider, {
-      children: createElement(SandboxProvider, {
-        isSandbox: false,
-        onUpgradeToAuth: () => {},
-        children: createElement(AppShell, {
-          user: makeUser(userRole),
-          role,
-          schoolName: "实验中学",
-          navItems: [{ id: "overview", label: "工作台总览", icon: null }],
-          activeTab: "overview",
-          onSelectTab: () => {},
-          savedAccounts: [],
-          onSwitchAccount: () => {},
-          onRemoveSavedAccount: () => {},
-          onLogout: () => {},
-          onLogoutAll: () => {},
-          onRefresh: () => {},
-          children: createElement("div", null, "content"),
+function renderShellForRole(
+  role: WorkspaceRole,
+  userRole: AuthUser["role"] = role,
+  options?: { studentFocusMode?: boolean },
+): string {
+  const originalWindow = globalThis.window;
+  if (options?.studentFocusMode) {
+    Object.defineProperty(globalThis, "window", {
+      value: {
+        localStorage: {
+          getItem: (key: string) =>
+            key === "trieduos:student-focus-mode" ? "1" : null,
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+  }
+
+  try {
+    return renderToStaticMarkup(
+      createElement(ThemeProvider, {
+        children: createElement(SandboxProvider, {
+          isSandbox: false,
+          onUpgradeToAuth: () => {},
+          children: createElement(AppShell, {
+            user: makeUser(userRole),
+            role,
+            schoolName: "实验中学",
+            navItems: [{ id: "overview", label: "工作台总览", icon: null }],
+            activeTab: "overview",
+            onSelectTab: () => {},
+            savedAccounts: [],
+            onSwitchAccount: () => {},
+            onRemoveSavedAccount: () => {},
+            onLogout: () => {},
+            onLogoutAll: () => {},
+            onRefresh: () => {},
+            children: createElement("div", null, "content"),
+          }),
         }),
       }),
-    }),
-  );
+    );
+  } finally {
+    if (options?.studentFocusMode) {
+      if (originalWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        Object.defineProperty(globalThis, "window", {
+          value: originalWindow,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  }
 }
 
 describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统一全站个人 BYOK 配置", () => {
@@ -120,7 +156,7 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
       expect(shouldShowTopbarStaffControls("parent", "parent")).toBe(false);
     });
 
-    it("SSR 渲染验证：全角色顶栏均展示 ⌘K 与通知铃铛入口，个人 AI 入口仅教师/管理员可见且四视角均无功能开关抽屉", () => {
+    it("SSR 渲染验证：教师/管理员顶栏保留 ⌘K 与帮助按钮，学生/家长顶栏收口隐藏且四视角无功能开关抽屉", () => {
       const teacherHtml = renderShellForRole("teacher", "teacher");
       const adminHtml = renderShellForRole("teacher", "admin");
       const studentHtml = renderShellForRole("student", "student");
@@ -131,17 +167,70 @@ describe("Wave 56B：下线空转功能开关抽屉、精简全局壳层并统�
         expect(html).not.toContain("功能开关");
         expect(html).not.toContain("书桌偏好");
         expect(html).toContain('aria-label="刷新工作台数据"');
-        // 全三端顶栏均常驻全局个人助手入口（⌘J）、全局搜索（⌘K）与统一通知铃铛
+        // 日常模式下三端顶栏均保留全局个人助手入口与统一通知铃铛
         expect(html).toContain('data-testid="app-shell-assistant-trigger"');
-        expect(html).toContain('data-testid="app-shell-command-trigger"');
         expect(html).toContain('data-testid="app-shell-notifications-trigger"');
+        // 四视角均不再于顶栏重复渲染「个人 AI」按钮，统一收口至左下角账号菜单
+        expect(html).not.toContain('data-testid="app-shell-topbar-ai-settings"');
       }
 
-      // 四视角均不再于顶栏重复渲染「个人 AI」按钮，统一收口至左下角账号菜单
-      expect(teacherHtml).not.toContain('data-testid="app-shell-topbar-ai-settings"');
-      expect(adminHtml).not.toContain('data-testid="app-shell-topbar-ai-settings"');
-      expect(studentHtml).not.toContain('data-testid="app-shell-topbar-ai-settings"');
-      expect(parentHtml).not.toContain('data-testid="app-shell-topbar-ai-settings"');
+      // 教师与管理员顶栏保留全局搜索（⌘K）与帮助（?）入口
+      for (const staffHtml of [teacherHtml, adminHtml]) {
+        expect(staffHtml).toContain('data-testid="app-shell-command-trigger"');
+        expect(staffHtml).toContain('data-testid="app-shell-help-trigger"');
+      }
+
+      // 学生与家长顶栏不渲染全局搜索与帮助图标，保持低干扰学习/伴学界面
+      for (const nonStaffHtml of [studentHtml, parentHtml]) {
+        expect(nonStaffHtml).not.toContain('data-testid="app-shell-command-trigger"');
+        expect(nonStaffHtml).not.toContain('data-testid="app-shell-help-trigger"');
+      }
+    });
+
+    it("SSR 渲染验证：学生开启专注降噪模式后顶栏仅保留专注指示器与退出专注按钮", () => {
+      const focusHtml = renderShellForRole("student", "student", { studentFocusMode: true });
+
+      expect(focusHtml).toContain('data-focus-mode="true"');
+      expect(focusHtml).toContain('data-testid="app-shell-focus-indicator"');
+      expect(focusHtml).toContain('data-testid="app-shell-exit-focus-btn"');
+      expect(focusHtml).not.toContain('data-testid="app-shell-assistant-trigger"');
+      expect(focusHtml).not.toContain('data-testid="app-shell-command-trigger"');
+      expect(focusHtml).not.toContain('data-testid="app-shell-help-trigger"');
+      expect(focusHtml).not.toContain('data-testid="app-shell-notifications-trigger"');
+      expect(focusHtml).not.toContain('aria-label="刷新工作台数据"');
+    });
+
+    it("AppShellInner 调用 shouldShowTopbarStaffControls、门控全局快捷键并区分账号菜单帮助文案", () => {
+      const shellSrc = readClient("features/shell/AppShell.tsx");
+
+      expect(shellSrc).toContain(
+        "const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);",
+      );
+      expect(shellSrc).toContain("if (isFocusModeActive) return;");
+      expect(shellSrc).toContain("if (!showTopbarStaffControls) return;");
+      expect(shellSrc).toContain('data-testid="app-shell-account-help"');
+      expect(shellSrc).toContain('data-testid="app-shell-account-feedback"');
+      expect(shellSrc).toContain('{showTopbarStaffControls ? "帮助中心与快捷键" : "帮助中心"}');
+    });
+
+    it("HelpFeedbackDrawer 仅对教师与管理员展示快捷键速查页签，非教职角色自动回退至帮助指南", () => {
+      expect(shouldShowHelpShortcutsTab("teacher", "teacher")).toBe(true);
+      expect(shouldShowHelpShortcutsTab("teacher", "admin")).toBe(true);
+      expect(shouldShowHelpShortcutsTab("student", "student")).toBe(false);
+      expect(shouldShowHelpShortcutsTab("parent", "parent")).toBe(false);
+
+      expect(resolveHelpFeedbackTab("shortcuts", "teacher", "teacher")).toBe("shortcuts");
+      expect(resolveHelpFeedbackTab("shortcuts", "teacher", "admin")).toBe("shortcuts");
+      expect(resolveHelpFeedbackTab("shortcuts", "student", "student")).toBe("guide");
+      expect(resolveHelpFeedbackTab("shortcuts", "parent", "parent")).toBe("guide");
+      expect(resolveHelpFeedbackTab("feedback", "student", "student")).toBe("feedback");
+      expect(resolveHelpFeedbackTab("feedback", "parent", "parent")).toBe("feedback");
+
+      const drawerSrc = readClient("features/shell/HelpFeedbackDrawer.tsx");
+      expect(drawerSrc).toContain('showShortcutsTab ? "grid-cols-3" : "grid-cols-2"');
+      expect(drawerSrc).toContain("showShortcutsTab ? (");
+      expect(drawerSrc).toContain('data-testid="help-drawer-tab-shortcuts"');
+      expect(drawerSrc).toContain("resolveHelpFeedbackTab(initialTab, role, user.role)");
     });
   });
 
