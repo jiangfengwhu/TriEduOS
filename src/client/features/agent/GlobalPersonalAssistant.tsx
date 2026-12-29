@@ -38,6 +38,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   ShoppingBag,
   SlidersHorizontal,
@@ -53,6 +54,7 @@ import type {
   AgentPendingActionItem,
   AgentResultCard,
   AgentResultCardAction,
+  AgentRunItem,
   AgentRunStepItem,
   AgentSessionItem,
   ChatImageAttachmentPayload,
@@ -67,6 +69,7 @@ import {
 import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
 import {
   AI_CUSTOM_PROMPTS_UPDATED_EVENT,
+  archiveAgentSessionApi,
   cancelAgentRunApi,
   createAgentRunApi,
   createAgentSessionApi,
@@ -80,6 +83,8 @@ import {
   notifyParentForFamilyPack,
   openAISettingsModal,
   recordAIPromptTemplateUse,
+  renameAgentSessionApi,
+  retryAgentRunApi,
   streamAgentRunEventsApi,
   submitQuotaExpansionRequest,
   type AIPromptTemplateItem,
@@ -264,11 +269,64 @@ export interface ChatTurn {
   content: string;
   attachments?: ChatImageAttachmentPayload[];
   runId?: string;
+  runStatus?: AgentRunItem["status"];
   inputMessage?: string;
   createdAt?: string;
   resultCards?: AgentResultCard[];
   executionSteps?: AgentRunStepItem[];
   citations?: AgentCitationItem[];
+}
+
+export const MAX_AGENT_SESSION_TITLE_LENGTH = 120;
+export const HISTORY_SEARCH_DEBOUNCE_MS = 250;
+
+export function validateAgentSessionTitle(
+  rawTitle: string,
+): { ok: true; title: string } | { ok: false; error: string } {
+  const trimmed = rawTitle.trim();
+  if (!trimmed) {
+    return { ok: false, error: "会话标题不能为空" };
+  }
+  if (Array.from(trimmed).length > MAX_AGENT_SESSION_TITLE_LENGTH) {
+    return {
+      ok: false,
+      error: `会话标题不能超过 ${MAX_AGENT_SESSION_TITLE_LENGTH} 个字符`,
+    };
+  }
+  return { ok: true, title: trimmed };
+}
+
+export function filterSocraticSessions<
+  T extends { title?: string | null; subject?: string | null },
+>(sessions: readonly T[], query: string): T[] {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return [...sessions];
+  return sessions.filter((sess) => {
+    const title = (sess.title ?? "").toLowerCase();
+    const subject = (sess.subject ?? "").toLowerCase();
+    return title.includes(normalized) || subject.includes(normalized);
+  });
+}
+
+export function isRetryableAgentRunStatus(
+  status?: AgentRunItem["status"] | string | null,
+): boolean {
+  return status === "failed" || status === "timed_out" || status === "cancelled";
+}
+
+export function convertAttachmentPayloadsToChatAttachments(
+  payloads?: readonly ChatImageAttachmentPayload[],
+): ChatImageAttachment[] {
+  if (!payloads || payloads.length === 0) return [];
+  return payloads
+    .filter((att) => Boolean(att?.dataUrl))
+    .map((att, idx) => ({
+      id: `regen-att-${idx}-${Date.now()}`,
+      name: att.name?.trim() || `image-${idx + 1}.png`,
+      mimeType: att.mimeType?.trim() || "image/png",
+      sizeBytes: att.dataUrl.length,
+      dataUrl: att.dataUrl,
+    }));
 }
 
 export const ASSISTANT_ESCAPE_POPUP_SELECTORS = [
@@ -1583,7 +1641,9 @@ export interface AssistantTurnItemProps {
   turn: ChatTurn;
   isLatestAssistant: boolean;
   isStreaming: boolean;
+  isBusy?: boolean;
   precedingUserPrompt: string;
+  precedingUserAttachments?: ChatImageAttachmentPayload[];
   isHighlightedRun: boolean;
   isExamLocked: boolean;
   role: WorkspaceRole;
@@ -1597,6 +1657,11 @@ export interface AssistantTurnItemProps {
   onSelectSource: (source: AgentSourcePillItem) => void;
   onCopyReply: (content: string) => void;
   onEditAndResend: (promptText: string) => void;
+  onRegenerate?: (
+    turn: ChatTurn,
+    promptText: string,
+    attachments?: ChatImageAttachmentPayload[],
+  ) => void;
   onSaveAsTemplate?: (content: string) => void;
   onPreviewImage?: (img: { dataUrl: string; name?: string }) => void;
   onFollowUp?: (prompt: string) => void;
@@ -1611,7 +1676,9 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   turn,
   isLatestAssistant,
   isStreaming,
+  isBusy = false,
   precedingUserPrompt,
+  precedingUserAttachments,
   isHighlightedRun,
   isExamLocked,
   role,
@@ -1625,13 +1692,24 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
   onSelectSource,
   onCopyReply,
   onEditAndResend,
+  onRegenerate,
   onSaveAsTemplate,
   onPreviewImage,
   onFollowUp,
   onCardAction,
 }: AssistantTurnItemProps) {
+  const hasReplyContent = Boolean(turn.content.trim());
+  const isRetryableTurn =
+    turn.role === "assistant" &&
+    Boolean(turn.runId) &&
+    isRetryableAgentRunStatus(turn.runStatus);
+  const canRegenerate =
+    Boolean(onRegenerate) &&
+    (Boolean(precedingUserPrompt.trim()) ||
+      Boolean(precedingUserAttachments && precedingUserAttachments.length > 0) ||
+      isRetryableTurn);
   const showReplyActions =
-    turn.role === "assistant" && Boolean(turn.content.trim()) && !isStreaming;
+    turn.role === "assistant" && !isStreaming && (hasReplyContent || isRetryableTurn);
 
   const effectiveSteps =
     turn.executionSteps && turn.executionSteps.length > 0
@@ -1789,34 +1867,54 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                 className="mt-2 flex flex-wrap items-center gap-1 border-t border-line-soft/70 pt-1.5"
                 data-testid="assistant-reply-actions"
               >
-                <ReadAloudButton
-                  text={turn.content}
-                  locale={locale}
-                  size="xs"
-                  testId={`assistant-read-aloud-${turn.id}`}
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="min-h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-6 sm:px-1.5"
-                  data-testid="assistant-copy-reply-btn"
-                  onClick={() => void onCopyReply(turn.content)}
-                >
-                  <Copy className="size-3" />
-                  <span>复制回复</span>
-                </Button>
-                {onSaveAsTemplate ? (
+                {hasReplyContent ? (
+                  <>
+                    <ReadAloudButton
+                      text={turn.content}
+                      locale={locale}
+                      size="xs"
+                      testId={`assistant-read-aloud-${turn.id}`}
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-6 sm:px-1.5"
+                      data-testid="assistant-copy-reply-btn"
+                      onClick={() => void onCopyReply(turn.content)}
+                    >
+                      <Copy className="size-3" />
+                      <span>复制回复</span>
+                    </Button>
+                    {onSaveAsTemplate ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-6 sm:px-1.5"
+                        data-testid="assistant-save-as-template-btn"
+                        onClick={() => onSaveAsTemplate(precedingUserPrompt || turn.content)}
+                      >
+                        <BookmarkPlus className="size-3" />
+                        <span>存为 / 模板</span>
+                      </Button>
+                    ) : null}
+                  </>
+                ) : null}
+                {canRegenerate ? (
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
                     className="min-h-9 gap-1 px-2 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-6 sm:px-1.5"
-                    data-testid="assistant-save-as-template-btn"
-                    onClick={() => onSaveAsTemplate(precedingUserPrompt || turn.content)}
+                    data-testid="assistant-regenerate-btn"
+                    disabled={isExamLocked || isStreaming || isBusy}
+                    onClick={() =>
+                      onRegenerate?.(turn, precedingUserPrompt, precedingUserAttachments)
+                    }
                   >
-                    <BookmarkPlus className="size-3" />
-                    <span>存为 / 模板</span>
+                    <RefreshCw className="size-3" />
+                    <span>重新生成</span>
                   </Button>
                 ) : null}
                 {precedingUserPrompt ? (
@@ -1945,9 +2043,17 @@ export function GlobalPersonalAssistant({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historySessions, setHistorySessions] = useState<AgentSessionItem[]>([]);
+  const [historySearchQuery, setHistorySearchQuery] = useState("");
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [renamingTitleDraft, setRenamingTitleDraft] = useState("");
+  const [renamingSubmitting, setRenamingSubmitting] = useState(false);
+  const [archivingSessionId, setArchivingSessionId] = useState<string | null>(null);
   const [exportingSessionId, setExportingSessionId] = useState<string | null>(null);
+  const [retryableRunId, setRetryableRunId] = useState<string | null>(null);
   const [highlightedRunId, setHighlightedRunId] = useState<string | null>(null);
   const [highlightedActionId, setHighlightedActionId] = useState<string | null>(null);
+  const historySearchAbortRef = useRef<AbortController | null>(null);
+  const prevHistoryOpenRef = useRef(false);
   const [customTemplates, setCustomTemplates] = useState<AIPromptTemplateItem[]>([]);
   const [manualEntities, setManualEntities] = useState<AgentFocusedEntity[]>([]);
   const [isMobileViewport, setIsMobileViewport] = useState(false);
@@ -2054,12 +2160,51 @@ export function GlobalPersonalAssistant({
   }, []);
 
   const handleStop = useCallback(() => {
+    const stoppedRunId = activeRunIdRef.current;
+    const stoppedAssistantId = activeAssistantIdRef.current;
     deltaBatcherRef.current?.cancel();
     abortRef.current?.abort();
     abortRef.current = null;
     cancelActiveBackendRun();
+    if (stoppedRunId) {
+      setRetryableRunId(stoppedRunId);
+      setTurns((prev) =>
+        prev.map((item) =>
+          item.id === stoppedAssistantId || item.runId === stoppedRunId
+            ? { ...item, runStatus: "cancelled" }
+            : item,
+        ),
+      );
+    }
     setStatus("ready");
   }, [cancelActiveBackendRun]);
+
+  const resetActiveSessionState = useCallback(() => {
+    pausedRunIdOnCloseRef.current = null;
+    requestStopReadAloud();
+    handleStop();
+    setSessionId(undefined);
+    setSessionTitle(null);
+    activeLastSeqRef.current = 0;
+    activeAssistantIdRef.current = null;
+    setRetryableRunId(null);
+    setTurns([]);
+    setTraceSteps([]);
+    setResultCards([]);
+    setRunCitations([]);
+    setPendingActions([]);
+    setErrorState(null);
+    setManualEntities([]);
+    lastAttachmentsRef.current = [];
+    composerRef.current?.clearAttachments?.();
+    composerRef.current?.resetMentionState?.();
+    setLastPrompt("");
+    setInvokingActionId(null);
+    setCardActionStates({});
+    setHighlightedRunId(null);
+    setHighlightedActionId(null);
+    setStatus("ready");
+  }, [handleStop]);
 
   // 监听 studentId / userId / role 变更：立即中止活跃 SSE 流并原子重置所有会话与交互状态，杜绝跨作用域串扰
   useEffect(() => {
@@ -2067,34 +2212,17 @@ export function GlobalPersonalAssistant({
     if (prevStudentIdRef.current !== studentId || prevScopeIdentityRef.current !== nextScopeIdentity) {
       prevStudentIdRef.current = studentId;
       prevScopeIdentityRef.current = nextScopeIdentity;
-      pausedRunIdOnCloseRef.current = null;
-      requestStopReadAloud();
-      handleStop();
-      setSessionId(undefined);
-      setSessionTitle(null);
-      activeLastSeqRef.current = 0;
-      activeAssistantIdRef.current = null;
-      setTurns([]);
-      setTraceSteps([]);
-      setResultCards([]);
-      setRunCitations([]);
-      setPendingActions([]);
-      setErrorState(null);
-      setManualEntities([]);
-      lastAttachmentsRef.current = [];
+      historySearchAbortRef.current?.abort();
+      historySearchAbortRef.current = null;
+      resetActiveSessionState();
       composerRef.current?.setDraft("");
-      composerRef.current?.clearAttachments?.();
-      composerRef.current?.resetMentionState?.();
-      setLastPrompt("");
-      setInvokingActionId(null);
-      setCardActionStates({});
       setHistoryOpen(false);
       setHistorySessions([]);
-      setHighlightedRunId(null);
-      setHighlightedActionId(null);
-      setStatus("ready");
+      setHistorySearchQuery("");
+      setRenamingSessionId(null);
+      setRenamingTitleDraft("");
     }
-  }, [studentId, userId, role, handleStop]);
+  }, [studentId, userId, role, resetActiveSessionState]);
 
   // 同步本地运行态与待审批数到 GlobalAssistantContext，供抽屉关闭后触发低频状态同步与徽标展示
   useEffect(() => {
@@ -2113,6 +2241,8 @@ export function GlobalPersonalAssistant({
     return () => {
       requestStopReadAloud();
       deltaBatcherRef.current?.cancel();
+      historySearchAbortRef.current?.abort();
+      historySearchAbortRef.current = null;
       abortRef.current?.abort();
       abortRef.current = null;
       const runId = activeRunIdRef.current;
@@ -2376,6 +2506,7 @@ export function GlobalPersonalAssistant({
 
       setLastPrompt(prompt);
       lastAttachmentsRef.current = activeAttachments;
+      setRetryableRunId(null);
       setTraceSteps([]);
       setResultCards([]);
       setRunCitations([]);
@@ -2462,8 +2593,17 @@ export function GlobalPersonalAssistant({
             ),
           );
         }
+        setTurns((prev) =>
+          prev.map((item) =>
+            item.id === assistantId
+              ? { ...item, runStatus: run.status as AgentRunItem["status"] }
+              : item,
+          ),
+        );
         if (run.status === "failed" || run.status === "timed_out") {
+          const failedId = activeRunIdRef.current;
           activeRunIdRef.current = null;
+          if (failedId) setRetryableRunId(failedId);
           setErrorState({
             code: run.errorCode || (run.status === "timed_out" ? "RUN_TIMED_OUT" : "RUN_FAILED"),
             message:
@@ -2473,8 +2613,13 @@ export function GlobalPersonalAssistant({
                 : "AI 助手任务执行失败，请稍后重试。"),
           });
           setStatus("error");
-        } else if (run.status === "completed" || run.status === "cancelled" || run.status === "awaiting_confirmation") {
+        } else if (run.status === "cancelled") {
+          const cancelledId = activeRunIdRef.current;
           activeRunIdRef.current = null;
+          if (cancelledId) setRetryableRunId(cancelledId);
+        } else if (run.status === "completed" || run.status === "awaiting_confirmation") {
+          activeRunIdRef.current = null;
+          setRetryableRunId(null);
         }
         return produced;
       };
@@ -2568,16 +2713,28 @@ export function GlobalPersonalAssistant({
                   terminalErrorStatus = true;
                 }
               },
-              onDone: ({ status: doneStatus, lastSeq }) => {
+              onDone: ({ runId: doneRunId, status: doneStatus, lastSeq }) => {
                 batcher.flush(assistantId);
                 if (typeof lastSeq === "number") {
                   activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
                 }
                 activeRunIdRef.current = null;
+                setTurns((prev) =>
+                  prev.map((item) =>
+                    item.id === assistantId ? { ...item, runStatus: doneStatus } : item,
+                  ),
+                );
                 if (doneStatus === "failed" || doneStatus === "timed_out") {
+                  setRetryableRunId(doneRunId || created.run.id);
                   terminalErrorStatus = true;
                   setStatus("error");
+                } else if (doneStatus === "cancelled") {
+                  setRetryableRunId(doneRunId || created.run.id);
+                  if (!terminalErrorStatus) {
+                    setStatus("ready");
+                  }
                 } else if (!terminalErrorStatus) {
+                  setRetryableRunId(null);
                   setStatus("ready");
                 }
               },
@@ -2804,9 +2961,17 @@ export function GlobalPersonalAssistant({
             ),
           );
         }
+        setTurns((prev) =>
+          prev.map((item) =>
+            item.id === resumeAssistantId
+              ? { ...item, runStatus: run.status as AgentRunItem["status"] }
+              : item,
+          ),
+        );
         if (run.status === "failed" || run.status === "timed_out") {
           terminalErrorStatus = true;
           activeRunIdRef.current = null;
+          setRetryableRunId(runId);
           setErrorState({
             code: run.errorCode || (run.status === "timed_out" ? "RUN_TIMED_OUT" : "RUN_FAILED"),
             message:
@@ -2816,6 +2981,12 @@ export function GlobalPersonalAssistant({
                 : "AI 助手续跑失败，请稍后重试。"),
           });
           setStatus("error");
+        } else if (run.status === "cancelled") {
+          activeRunIdRef.current = null;
+          setRetryableRunId(runId);
+        } else if (run.status === "completed" || run.status === "awaiting_confirmation") {
+          activeRunIdRef.current = null;
+          setRetryableRunId(null);
         }
       };
 
@@ -2852,16 +3023,28 @@ export function GlobalPersonalAssistant({
             resumeBatcher.flush(resumeAssistantId);
             syncResumedRun(run, nextPending, lastSeq);
           },
-          onDone: ({ status: doneStatus, lastSeq }) => {
+          onDone: ({ runId: doneRunId, status: doneStatus, lastSeq }) => {
             resumeBatcher.flush(resumeAssistantId);
             if (typeof lastSeq === "number") {
               activeLastSeqRef.current = Math.max(activeLastSeqRef.current, lastSeq);
             }
             activeRunIdRef.current = null;
+            setTurns((prev) =>
+              prev.map((item) =>
+                item.id === resumeAssistantId ? { ...item, runStatus: doneStatus } : item,
+              ),
+            );
             if (doneStatus === "failed" || doneStatus === "timed_out") {
+              setRetryableRunId(doneRunId || runId);
               terminalErrorStatus = true;
               setStatus("error");
+            } else if (doneStatus === "cancelled") {
+              setRetryableRunId(doneRunId || runId);
+              if (!terminalErrorStatus) {
+                setStatus("ready");
+              }
             } else if (!terminalErrorStatus) {
+              setRetryableRunId(null);
               setStatus("ready");
             }
           },
@@ -2941,6 +3124,7 @@ export function GlobalPersonalAssistant({
             role: "assistant",
             content: run.finalOutput || "",
             runId: run.id,
+            runStatus: run.status,
             inputMessage: run.inputMessage,
             createdAt: run.completedAt || run.updatedAt || run.createdAt,
             resultCards: run.resultCards,
@@ -2980,6 +3164,12 @@ export function GlobalPersonalAssistant({
             ? "error"
             : "ready",
         );
+        setRetryableRunId(
+          focusedRun && isRetryableAgentRunStatus(focusedRun.status) ? focusedRun.id : null,
+        );
+        if (focusedRun?.inputMessage) {
+          setLastPrompt(focusedRun.inputMessage);
+        }
         setHistoryOpen(false);
         setHighlightedRunId(focus?.runId ?? null);
         setHighlightedActionId(focus?.actionId ?? null);
@@ -3230,29 +3420,187 @@ export function GlobalPersonalAssistant({
     pendingFocusTarget,
   ]);
 
-  const handleToggleHistory = useCallback(async () => {
+  const handleToggleHistory = useCallback(() => {
     const nextOpen = !historyOpen;
     setHistoryOpen(nextOpen);
-    if (!nextOpen || isSandbox) return;
+    if (!nextOpen) {
+      historySearchAbortRef.current?.abort();
+      historySearchAbortRef.current = null;
+      setHistorySearchQuery("");
+      setRenamingSessionId(null);
+      setRenamingTitleDraft("");
+      return;
+    }
     if (role === "student") {
       setHistoryScope(assistantMode);
     }
-    setHistoryLoading(true);
-    try {
-      const [agentRes] = await Promise.all([
-        listAgentSessionsApi({
+    if (!isSandbox && role === "student") {
+      void loadSocraticSessions(true);
+    }
+  }, [assistantMode, historyOpen, isSandbox, loadSocraticSessions, role]);
+
+  // 通用历史会话搜索：打开时立即加载，输入关键词时 250ms 防抖并通过 AbortController 取消过期请求
+  useEffect(() => {
+    const justOpened = !prevHistoryOpenRef.current && historyOpen;
+    prevHistoryOpenRef.current = historyOpen;
+
+    if (!historyOpen || isSandbox) {
+      historySearchAbortRef.current?.abort();
+      historySearchAbortRef.current = null;
+      return;
+    }
+
+    if (role === "student" && historyScope === "socratic" && !justOpened) {
+      return;
+    }
+
+    const trimmedQuery = historySearchQuery.trim();
+    const delayMs = justOpened && !trimmedQuery ? 0 : HISTORY_SEARCH_DEBOUNCE_MS;
+
+    const timer = window.setTimeout(() => {
+      historySearchAbortRef.current?.abort();
+      const controller = new AbortController();
+      historySearchAbortRef.current = controller;
+      setHistoryLoading(true);
+
+      void listAgentSessionsApi(
+        {
+          q: trimmedQuery || undefined,
           studentId: role === "parent" && studentId ? studentId : undefined,
           limit: 20,
-        }),
-        role === "student" ? loadSocraticSessions(true) : Promise.resolve(),
-      ]);
-      setHistorySessions(Array.isArray(agentRes.sessions) ? agentRes.sessions : []);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "加载历史会话列表失败");
-    } finally {
-      setHistoryLoading(false);
-    }
-  }, [assistantMode, historyOpen, isSandbox, loadSocraticSessions, role, studentId]);
+        },
+        controller.signal,
+      )
+        .then((agentRes) => {
+          if (controller.signal.aborted) return;
+          setHistorySessions(Array.isArray(agentRes.sessions) ? agentRes.sessions : []);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+            return;
+          }
+          toast.error(err instanceof Error ? err.message : "加载历史会话列表失败");
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setHistoryLoading(false);
+          }
+        });
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [historyOpen, historyScope, historySearchQuery, isSandbox, role, studentId]);
+
+  const filteredSocraticSessions = useMemo(
+    () => filterSocraticSessions(socratic.sessions, historySearchQuery),
+    [historySearchQuery, socratic.sessions],
+  );
+
+  const handleStartRenameSession = useCallback(
+    (sess: AgentSessionItem) => {
+      if (isSandbox) {
+        toast.info("只读沙盒模式暂不支持重命名历史会话。");
+        return;
+      }
+      setRenamingSessionId(sess.id);
+      setRenamingTitleDraft(sess.title || "");
+    },
+    [isSandbox],
+  );
+
+  const handleCancelRenameSession = useCallback(() => {
+    setRenamingSessionId(null);
+    setRenamingTitleDraft("");
+  }, []);
+
+  const handleConfirmRenameSession = useCallback(
+    async (targetSessionId: string) => {
+      if (isSandbox) {
+        toast.info("只读沙盒模式暂不支持重命名历史会话。");
+        handleCancelRenameSession();
+        return;
+      }
+      if (renamingSubmitting) return;
+      const validation = validateAgentSessionTitle(renamingTitleDraft);
+      if (!validation.ok) {
+        toast.error(validation.error);
+        return;
+      }
+      setRenamingSubmitting(true);
+      try {
+        const res = await renameAgentSessionApi(targetSessionId, validation.title);
+        const updatedSession = res.session;
+        const nextTitle = updatedSession?.title || validation.title;
+        setHistorySessions((prev) =>
+          prev.map((item) =>
+            item.id === targetSessionId
+              ? { ...item, ...updatedSession, title: nextTitle }
+              : item,
+          ),
+        );
+        if (targetSessionId === sessionId) {
+          setSessionTitle(nextTitle);
+        }
+        handleCancelRenameSession();
+        toast.success("已更新会话标题");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "重命名会话失败，请稍后重试");
+      } finally {
+        setRenamingSubmitting(false);
+      }
+    },
+    [
+      handleCancelRenameSession,
+      isSandbox,
+      renamingSubmitting,
+      renamingTitleDraft,
+      sessionId,
+    ],
+  );
+
+  const handleArchiveHistorySession = useCallback(
+    async (sess: AgentSessionItem) => {
+      if (isSandbox) {
+        toast.info("只读沙盒模式暂不支持归档删除历史会话。");
+        return;
+      }
+      if (archivingSessionId) return;
+      const isCurrentActiveSession = sess.id === sessionId;
+      if (isCurrentActiveSession) {
+        // 归档正在流式输出的当前会话前，先终止 SSE 与后端任务，防止卸载后产生脏状态更新
+        pausedRunIdOnCloseRef.current = null;
+        requestStopReadAloud();
+        handleStop();
+      }
+      setArchivingSessionId(sess.id);
+      try {
+        await archiveAgentSessionApi(sess.id);
+        setHistorySessions((prev) => prev.filter((item) => item.id !== sess.id));
+        if (renamingSessionId === sess.id) {
+          handleCancelRenameSession();
+        }
+        if (isCurrentActiveSession) {
+          resetActiveSessionState();
+        }
+        toast.success("已归档删除历史会话");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "归档删除会话失败，请稍后重试");
+      } finally {
+        setArchivingSessionId(null);
+      }
+    },
+    [
+      archivingSessionId,
+      handleCancelRenameSession,
+      handleStop,
+      isSandbox,
+      renamingSessionId,
+      resetActiveSessionState,
+      sessionId,
+    ],
+  );
 
   const handleExportCurrentSessionMarkdown = useCallback(() => {
     const rounds: AgentMarkdownRound[] = [];
@@ -3391,6 +3739,159 @@ export function GlobalPersonalAssistant({
     composerRef.current?.setDraft(trimmed);
     composerRef.current?.focus(true);
   }, []);
+
+  const handleRetryAgentRun = useCallback(
+    async (
+      runId: string,
+      fallbackPrompt?: string,
+      fallbackAttachments?: ChatImageAttachment[],
+    ) => {
+      if (isExamLocked) {
+        setErrorState({
+          code: EXAM_IN_PROGRESS_AI_LOCKED_CODE,
+          message: EXAM_LOCK_ERROR_MESSAGES["zh-CN"],
+          status: 403,
+        });
+        setStatus("error");
+        return;
+      }
+
+      if (isSandbox) {
+        toast.info("只读沙盒模式暂不支持重试 AI 任务，请登录正式账号后操作。");
+        return;
+      }
+
+      requestStopReadAloud();
+      deltaBatcherRef.current?.cancel();
+      abortRef.current?.abort();
+      cancelActiveBackendRun();
+
+      const retryAssistantId = `a-retry-${Date.now()}`;
+      activeAssistantIdRef.current = retryAssistantId;
+      activeRunIdRef.current = null;
+      pausedRunIdOnCloseRef.current = null;
+      activeLastSeqRef.current = 0;
+
+      const resolvedPrompt = fallbackPrompt?.trim() || lastPrompt;
+      if (resolvedPrompt) {
+        setLastPrompt(resolvedPrompt);
+      }
+      if (fallbackAttachments) {
+        lastAttachmentsRef.current = fallbackAttachments;
+      }
+
+      setRetryableRunId(null);
+      setTraceSteps([]);
+      setResultCards([]);
+      setRunCitations([]);
+      setPendingActions([]);
+      setErrorState(null);
+      setStatus("streaming");
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: retryAssistantId,
+          role: "assistant",
+          content: "",
+          inputMessage: resolvedPrompt,
+          createdAt: new Date().toISOString(),
+          executionSteps: [],
+          resultCards: [],
+        },
+      ]);
+
+      const agentContext = buildAgentContextPayload();
+      const savedAISettings = loadClientAISettings(userId);
+      const providerConfig = getActiveProviderRequestConfig(savedAISettings);
+      const byokKey = providerConfig.apiKey?.trim() || "";
+      const byokPayload = byokKey
+        ? {
+            provider: providerConfig.provider,
+            model: providerConfig.model,
+            apiKey: byokKey,
+            baseUrl: providerConfig.baseUrl,
+          }
+        : {};
+
+      try {
+        const retried = await retryAgentRunApi(runId, {
+          allowFallback: true,
+          agentContext,
+          ...byokPayload,
+        });
+        setSessionId(retried.session.id);
+        if (retried.session.title) {
+          setSessionTitle(retried.session.title);
+        }
+        activeRunIdRef.current = retried.run.id;
+        activeLastSeqRef.current = retried.lastSeq ?? retried.run.lastSeq ?? 0;
+        setTurns((prev) =>
+          prev.map((item) =>
+            item.id === retryAssistantId
+              ? {
+                  ...item,
+                  runId: retried.run.id,
+                  runStatus: retried.run.status,
+                  inputMessage: retried.run.inputMessage || resolvedPrompt,
+                }
+              : item,
+          ),
+        );
+        reportLocalRunState({
+          runningCount: 1,
+          activeRunId: retried.run.id,
+          activeSessionId: retried.session.id,
+        });
+        await resumeRunEventStream(retried.run.id, activeLastSeqRef.current);
+      } catch (err) {
+        activeRunIdRef.current = null;
+        if (err instanceof Error && err.name === "AbortError") {
+          setStatus("ready");
+          return;
+        }
+        setErrorState(extractInlineAIErrorState(err));
+        setStatus("error");
+        setTurns((prev) =>
+          prev.filter((item) => item.id !== retryAssistantId || item.content.length > 0),
+        );
+      }
+    },
+    [
+      buildAgentContextPayload,
+      cancelActiveBackendRun,
+      isExamLocked,
+      isSandbox,
+      lastPrompt,
+      reportLocalRunState,
+      resumeRunEventStream,
+      userId,
+    ],
+  );
+
+  const handleRegenerateTurn = useCallback(
+    async (
+      turn: ChatTurn,
+      promptText: string,
+      attachments?: ChatImageAttachmentPayload[],
+    ) => {
+      if (isExamLocked || status === "streaming" || status === "submitted") return;
+      if (isSandbox) {
+        toast.info("只读沙盒模式暂不支持重新生成回复，请登录正式账号后操作。");
+        return;
+      }
+
+      const convertedAttachments = convertAttachmentPayloadsToChatAttachments(attachments);
+      if (usePersistentAgent && turn.runId && isRetryableAgentRunStatus(turn.runStatus)) {
+        await handleRetryAgentRun(turn.runId, promptText, convertedAttachments);
+        return;
+      }
+
+      const effectivePrompt = promptText.trim();
+      if (!effectivePrompt && convertedAttachments.length === 0) return;
+      await handleSend(effectivePrompt, convertedAttachments);
+    },
+    [handleRetryAgentRun, handleSend, isExamLocked, isSandbox, status, usePersistentAgent],
+  );
 
   const handleActionStateUpdate = useCallback(
     (updated: AgentPendingActionItem, outcome?: AgentHitlActionOutcome) => {
@@ -3854,27 +4355,7 @@ export function GlobalPersonalAssistant({
                 variant="ghost"
                 size="sm"
                 data-testid="global-assistant-clear"
-                onClick={() => {
-                  pausedRunIdOnCloseRef.current = null;
-                  requestStopReadAloud();
-                  handleStop();
-                  setSessionId(undefined);
-                  setSessionTitle(null);
-                  setTurns([]);
-                  setTraceSteps([]);
-                  setResultCards([]);
-                  setRunCitations([]);
-                  setPendingActions([]);
-                  setErrorState(null);
-                  setManualEntities([]);
-                  lastAttachmentsRef.current = [];
-                  composerRef.current?.clearAttachments?.();
-                  composerRef.current?.resetMentionState?.();
-                  setInvokingActionId(null);
-                  setCardActionStates({});
-                  setHighlightedRunId(null);
-                  setHighlightedActionId(null);
-                }}
+                onClick={resetActiveSessionState}
                 aria-label="清空对话便签"
               >
                 <RotateCcw className="size-3.5" />
@@ -4090,10 +4571,48 @@ export function GlobalPersonalAssistant({
               variant="ghost"
               size="sm"
               className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-6 sm:px-1.5"
-              onClick={() => setHistoryOpen(false)}
+              onClick={() => {
+                historySearchAbortRef.current?.abort();
+                historySearchAbortRef.current = null;
+                setHistoryOpen(false);
+                setHistorySearchQuery("");
+                handleCancelRenameSession();
+              }}
             >
               收起
             </Button>
+          </div>
+          <div className="relative flex items-center">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2.5 z-10 size-3.5 text-ink-muted"
+            />
+            <Input
+              type="search"
+              value={historySearchQuery}
+              onChange={(e) => setHistorySearchQuery(e.target.value)}
+              placeholder={
+                role === "student" && historyScope === "socratic"
+                  ? "按标题或学科搜索苏格拉底会话..."
+                  : "按关键词搜索历史会话..."
+              }
+              aria-label="搜索历史会话"
+              data-testid="global-assistant-history-search-input"
+              className="h-8 bg-paper pl-8 pr-8 text-xs"
+            />
+            {historySearchQuery ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                data-testid="global-assistant-history-search-clear"
+                aria-label="清除搜索关键词"
+                className="absolute right-1 size-6 text-ink-muted hover:text-ink"
+                onClick={() => setHistorySearchQuery("")}
+              >
+                <X className="size-3.5" />
+              </Button>
+            ) : null}
           </div>
           {role === "student" ? (
             <div className="flex items-center gap-1.5">
@@ -4115,18 +4634,22 @@ export function GlobalPersonalAssistant({
                 className="min-h-9 px-2 text-xs sm:min-h-0 sm:h-6"
                 onClick={() => setHistoryScope("socratic")}
               >
-                苏格拉底会话 ({socratic.sessions.length})
+                苏格拉底会话 ({filteredSocraticSessions.length})
               </Button>
             </div>
           ) : null}
           {role === "student" && historyScope === "socratic" ? (
             socratic.sessionsLoading ? (
               <p className="text-xs text-ink-muted">正在加载苏格拉底会话...</p>
-            ) : socratic.sessions.length === 0 ? (
-              <p className="text-xs text-ink-muted">暂无历史苏格拉底导学会话。</p>
+            ) : filteredSocraticSessions.length === 0 ? (
+              <p className="text-xs text-ink-muted">
+                {historySearchQuery.trim()
+                  ? "未找到匹配的苏格拉底导学会话。"
+                  : "暂无历史苏格拉底导学会话。"}
+              </p>
             ) : (
               <ul className="space-y-1.5" data-testid="assistant-history-socratic-list">
-                {socratic.sessions.map((sess) => {
+                {filteredSocraticSessions.map((sess) => {
                   const isActive = socratic.activeSession?.id === sess.id;
                   return (
                     <li
@@ -4176,46 +4699,130 @@ export function GlobalPersonalAssistant({
           ) : historyLoading ? (
             <p className="text-xs text-ink-muted">正在加载历史会话...</p>
           ) : historySessions.length === 0 ? (
-            <p className="text-xs text-ink-muted">暂无历史会话记录。</p>
+            <p className="text-xs text-ink-muted">
+              {historySearchQuery.trim() ? "未找到匹配的历史会话。" : "暂无历史会话记录。"}
+            </p>
           ) : (
             <ul className="space-y-1.5" data-testid="assistant-history-general-list">
               {historySessions.map((sess) => {
                 const isActive = !isSocraticMode && sess.id === sessionId;
                 const isExporting = exportingSessionId === sess.id;
+                const isRenaming = renamingSessionId === sess.id;
+                const isArchiving = archivingSessionId === sess.id;
                 return (
                   <li
                     key={sess.id}
-                    className={`flex items-center justify-between gap-2 rounded-sm border px-2.5 py-1.5 text-xs ${
+                    data-session-id={sess.id}
+                    className={`flex items-center justify-between gap-1.5 rounded-sm border px-2.5 py-1.5 text-xs ${
                       isActive
                         ? "border-ink-you bg-paper"
                         : "border-line-soft bg-paper/70 hover:border-line"
                     }`}
                   >
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      className="h-auto min-w-0 flex-1 justify-start truncate px-1 py-0.5 text-left font-sans text-xs font-medium text-ink hover:bg-transparent"
-                      onClick={() => {
-                        if (role === "student") setAssistantMode("general");
-                        void loadSessionById(sess.id);
-                      }}
-                      title={sess.title || "未命名会话"}
-                    >
-                      {sess.title || "未命名会话"}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="min-h-9 shrink-0 gap-1 px-2 text-xs sm:min-h-0 sm:h-6 sm:px-1.5"
-                      data-testid="global-assistant-history-export-md"
-                      disabled={isExporting}
-                      onClick={() => void handleExportHistorySessionMarkdown(sess)}
-                      aria-label={`导出会话「${sess.title || "未命名会话"}」为 Markdown`}
-                    >
-                      <Download className="size-3" />
-                      <span>{isExporting ? "导出中" : "导出 .md"}</span>
-                    </Button>
+                    {isRenaming ? (
+                      <div className="flex min-w-0 flex-1 items-center gap-1">
+                        <Input
+                          value={renamingTitleDraft}
+                          maxLength={MAX_AGENT_SESSION_TITLE_LENGTH}
+                          autoFocus
+                          disabled={renamingSubmitting}
+                          aria-label="输入新会话标题"
+                          data-testid="global-assistant-history-rename-input"
+                          className="h-7 min-w-0 flex-1 bg-paper px-2 text-xs"
+                          onChange={(e) => setRenamingTitleDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              void handleConfirmRenameSession(sess.id);
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleCancelRenameSession();
+                            }
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 shrink-0 text-ink hover:text-ink-you sm:size-6"
+                          data-testid="global-assistant-history-rename-save"
+                          disabled={renamingSubmitting}
+                          aria-label="保存会话标题"
+                          onClick={() => void handleConfirmRenameSession(sess.id)}
+                        >
+                          <Check className="size-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 shrink-0 text-ink-muted hover:text-ink sm:size-6"
+                          data-testid="global-assistant-history-rename-cancel"
+                          disabled={renamingSubmitting}
+                          aria-label="取消重命名"
+                          onClick={handleCancelRenameSession}
+                        >
+                          <X className="size-3.5" />
+                        </Button>
+                      </div>
+                    ) : (
+                      <>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="h-auto min-w-0 flex-1 justify-start truncate px-1 py-0.5 text-left font-sans text-xs font-medium text-ink hover:bg-transparent"
+                          onClick={() => {
+                            if (role === "student") setAssistantMode("general");
+                            void loadSessionById(sess.id);
+                          }}
+                          title={sess.title || "未命名会话"}
+                        >
+                          {sess.title || "未命名会话"}
+                        </Button>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-8 shrink-0 text-ink-muted hover:text-ink sm:size-6"
+                            data-testid="global-assistant-history-rename-btn"
+                            disabled={isArchiving}
+                            onClick={() => handleStartRenameSession(sess)}
+                            aria-label={`重命名会话「${sess.title || "未命名会话"}」`}
+                            title="重命名会话"
+                          >
+                            <Pencil className="size-3" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="min-h-8 shrink-0 gap-1 px-1.5 text-xs sm:min-h-0 sm:h-6 sm:px-1.5"
+                            data-testid="global-assistant-history-export-md"
+                            disabled={isExporting || isArchiving}
+                            onClick={() => void handleExportHistorySessionMarkdown(sess)}
+                            aria-label={`导出会话「${sess.title || "未命名会话"}」为 Markdown`}
+                          >
+                            <Download className="size-3" />
+                            <span>{isExporting ? "导出中" : "导出 .md"}</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-8 shrink-0 text-ink-muted hover:text-red sm:size-6"
+                            data-testid="global-assistant-history-archive-btn"
+                            disabled={isArchiving}
+                            onClick={() => void handleArchiveHistorySession(sess)}
+                            aria-label={`归档删除会话「${sess.title || "未命名会话"}」`}
+                            title="归档删除会话"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        </div>
+                      </>
+                    )}
                   </li>
                 );
               })}
@@ -4642,14 +5249,15 @@ export function GlobalPersonalAssistant({
               {turns.map((turn, idx) => {
                 const isLatestAssistant =
                   turn.role === "assistant" && idx === turns.length - 1;
+                const precedingUserTurn =
+                  turn.role === "assistant" && idx > 0 && turns[idx - 1]?.role === "user"
+                    ? turns[idx - 1]
+                    : undefined;
                 const precedingUserPrompt =
                   turn.role === "assistant"
-                    ? turn.inputMessage ||
-                      (idx > 0 && turns[idx - 1]?.role === "user"
-                        ? turns[idx - 1].content
-                        : "") ||
-                      lastPrompt
+                    ? turn.inputMessage || precedingUserTurn?.content || lastPrompt
                     : "";
+                const precedingUserAttachments = precedingUserTurn?.attachments;
                 const isHighlightedRun =
                   Boolean(highlightedRunId) && turn.runId === highlightedRunId;
 
@@ -4659,7 +5267,9 @@ export function GlobalPersonalAssistant({
                     turn={turn}
                     isLatestAssistant={isLatestAssistant}
                     isStreaming={isLatestAssistant && status === "streaming"}
+                    isBusy={status === "streaming" || status === "submitted"}
                     precedingUserPrompt={precedingUserPrompt}
+                    precedingUserAttachments={precedingUserAttachments}
                     isHighlightedRun={isHighlightedRun}
                     isExamLocked={isExamLocked}
                     role={role}
@@ -4673,6 +5283,7 @@ export function GlobalPersonalAssistant({
                     onSelectSource={handleSelectSource}
                     onCopyReply={handleCopyReply}
                     onEditAndResend={handleEditAndResend}
+                    onRegenerate={handleRegenerateTurn}
                     onSaveAsTemplate={canUseStaffSubviews ? handleSaveMessageAsTemplate : undefined}
                     onPreviewImage={setPreviewImage}
                     onFollowUp={handleFollowUp}
@@ -4922,12 +5533,28 @@ export function GlobalPersonalAssistant({
                             <span>移除图片并纯文本重发</span>
                           </Button>
                         ) : null}
-                        {lastPrompt ? (
+                        {retryableRunId || lastPrompt ? (
                           <Button
                             type="button"
                             size="sm"
                             variant="outline"
-                            onClick={() => void handleSend(lastPrompt, lastAttachmentsRef.current)}
+                            data-testid="inline-ai-retry-btn"
+                            disabled={isExamLocked || status === "streaming"}
+                            onClick={() => {
+                              if (
+                                usePersistentAgent &&
+                                retryableRunId &&
+                                errorKind !== "scope-conflict"
+                              ) {
+                                void handleRetryAgentRun(
+                                  retryableRunId,
+                                  lastPrompt,
+                                  lastAttachmentsRef.current,
+                                );
+                              } else if (lastPrompt) {
+                                void handleSend(lastPrompt, lastAttachmentsRef.current);
+                              }
+                            }}
                           >
                             <RefreshCw className="size-3.5" />
                             <span>重试</span>
