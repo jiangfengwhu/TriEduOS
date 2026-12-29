@@ -102,7 +102,7 @@ describe("Wave 71A：简体中文默认语言、K12 术语治理与暗黑模式�
       expect(shellSrc).not.toContain("原版 Looseleaf");
       expect(shellSrc).not.toContain("role.toUpperCase()");
       expect(shellSrc).toContain("ROLE_LABELS[role]");
-      expect(shellSrc).toContain("个人 AI 配置与配额");
+      expect(shellSrc).toContain("外观、语言、通知、安全与 AI 配额");
 
       const personalAiSrc = readClient("features/shell/PersonalAISettingsDialog.tsx");
       expect(personalAiSrc).not.toContain("BYOK LOCAL");
@@ -125,12 +125,13 @@ describe("Wave 71A：简体中文默认语言、K12 术语治理与暗黑模式�
       expect(sseSrc).toContain('headers["X-AI-BYOK"] = "1"');
     });
 
-    it("ShellCommandPalette 对学生与家长彻底隐藏个人模型密钥入口", () => {
+    it("ShellCommandPalette 仅对管理员展示个人模型密钥文案，教师展示学校 AI 配额并屏蔽学生/家长", () => {
       const paletteSrc = readClient("features/shell/ShellCommandPalette.tsx");
       expect(paletteSrc).toContain("userRole?:");
       expect(paletteSrc).toContain("canConfigurePersonalModelKey");
-      expect(paletteSrc).toContain('role === "teacher" || userRole === "admin"');
+      expect(paletteSrc).toContain("canRoleConfigurePersonalByok(userRole)");
       expect(paletteSrc).toContain("个人模型密钥与配额");
+      expect(paletteSrc).toContain("学校 AI 配额与扩容申请");
       expect(paletteSrc).not.toContain("BYOK");
     });
 

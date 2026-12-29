@@ -241,7 +241,8 @@ describe("统一壳层、三角色语义 ⌘K 与 AI 助手收口回归测试", 
       const shellSrc = readClient("features/shell/AppShell.tsx");
       expect(shellSrc).not.toContain("<kbd");
       expect(shellSrc).not.toContain('data-testid="app-shell-topbar-ai-settings"');
-      expect(shellSrc).toContain('data-testid="app-shell-account-ai-settings"');
+      expect(shellSrc).toContain('data-testid="app-shell-open-preferences"');
+      expect(shellSrc).toContain('openPreferencesCenter("ai")');
       expect(shellSrc).toContain('data-testid="app-shell-assistant-trigger"');
       expect(shellSrc).toContain('if (key === "k")');
       expect(shellSrc).toContain('else if (key === "j")');

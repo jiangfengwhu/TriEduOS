@@ -197,8 +197,9 @@ describe("AI 助手体验与状态护栏回归测试", () => {
       const errorsSrc = readClient("lib/errors.ts");
 
       expect(shellSrc).toContain('if (tab === "personal" || tab === "instructions")');
-      expect(shellSrc).toContain("initialTab={aiSettingsTab}");
-      expect(shellSrc).toContain("tabRequestId={aiSettingsRequestId}");
+      expect(shellSrc).toContain('openPreferencesCenter("ai")');
+      expect(shellSrc).toContain("initialSection={preferencesSection}");
+      expect(shellSrc).toContain("sectionRequestId={preferencesRequestId}");
       expect(shellSrc).toContain("--app-shell-header-height");
       expect(shellSrc).toContain("ResizeObserver");
       expect(shellSrc).toContain("userRole={user.role}");

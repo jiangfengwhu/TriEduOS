@@ -39,6 +39,14 @@ export function requestOpenFamilyAIPackDialog(detail?: OpenFamilyAIPackEventDeta
   );
 }
 
+export interface FamilyAIPackPanelProps {
+  active: boolean;
+  role: WorkspaceRole;
+  studentId?: string | null;
+  isSandbox?: boolean;
+  onPurchased?: (pack: FamilyAIPackRecord) => void;
+}
+
 export interface FamilyAIPackDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -65,14 +73,13 @@ function familyPackStatusLabel(status: FamilyAIPackRecord["status"]): string {
   }
 }
 
-export function FamilyAIPackDialog({
-  open,
-  onOpenChange,
+export function FamilyAIPackPanel({
+  active,
   role,
   studentId,
   isSandbox: isSandboxProp,
   onPurchased,
-}: FamilyAIPackDialogProps) {
+}: FamilyAIPackPanelProps) {
   const sandboxFromCtx = useIsSandbox();
   const isSandbox = isSandboxProp ?? sandboxFromCtx;
 
@@ -118,19 +125,19 @@ export function FamilyAIPackDialog({
         setMyPacks(myPacksRes.value.packs ?? []);
       }
     } catch {
-      // 保留对话框可用
+      // 保留面板可用
     } finally {
       setLoading(false);
     }
   }, [role]);
 
   useEffect(() => {
-    if (!open || role !== "parent") {
+    if (!active || role !== "parent") {
       stopPolling();
       return;
     }
     void loadFamilyPacks();
-  }, [loadFamilyPacks, open, role, stopPolling]);
+  }, [active, loadFamilyPacks, role, stopPolling]);
 
   const totalRemainingTokens = useMemo(() => {
     return myPacks
@@ -254,12 +261,224 @@ export function FamilyAIPackDialog({
     [role],
   );
 
-  // K-12 支付合规红线：绝对禁止在非家长角色界面渲染任何加量包支付弹窗
-  if (role !== "parent" || !open) {
+  // K-12 支付合规红线：绝对禁止在非家长角色界面渲染任何加量包支付面板
+  if (role !== "parent") {
     return null;
   }
 
   const onlineDisabled = gatewayMeta !== null && !gatewayMeta.onlineCheckoutEnabled;
+
+  return (
+    <div className="space-y-4" data-testid="family-ai-pack-panel">
+      {/* 当前剩余家庭额度摘要 */}
+      <div
+        data-testid="family-ai-pack-balance-summary"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2 text-xs"
+      >
+        <span className="flex items-center gap-1.5 font-medium text-ink">
+          <Sparkles className="size-3.5 text-marker" />
+          <span>当前家庭加量包可用余额</span>
+        </span>
+        <span className="ll-num font-mono font-bold tabular-nums text-ink">
+          {loading ? "查询中..." : `${totalRemainingTokens.toLocaleString()} Tokens`}
+        </span>
+      </div>
+
+      {isSandbox ? (
+        <div
+          data-testid="family-ai-pack-sandbox-notice"
+          className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-muted"
+        >
+          <Lock className="size-3.5 shrink-0" />
+          <span>当前处于只读体验模式，可浏览方案与历史收据；购买写操作将被安全拦截。</span>
+        </div>
+      ) : onlineDisabled ? (
+        <div
+          data-testid="family-ai-pack-unconfigured-notice"
+          className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-muted"
+        >
+          <Lock className="size-3.5 shrink-0" />
+          <span>当前生产环境尚未配置在线支付通道密钥，暂不支持在线购买家庭 AI 加量包。</span>
+        </div>
+      ) : null}
+
+      {pendingCheckout ? (
+        <div
+          role="status"
+          data-testid="family-pack-pending-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-ink-you/40 bg-paper-shade/50 px-3 py-2.5 text-xs text-ink"
+        >
+          <span>
+            待支付订单 <span className="font-mono font-semibold">{pendingCheckout.pack.orderNo}</span>
+            {pendingCheckout.isSandboxGateway
+              ? "（沙盒通道）"
+              : " · 等待收银台支付与 Webhook 回调..."}
+          </span>
+          <div className="flex items-center gap-1.5">
+            {pendingCheckout.checkoutUrl && !pendingCheckout.isSandboxGateway ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  window.open(pendingCheckout.checkoutUrl, "_blank", "noopener,noreferrer")
+                }
+              >
+                <ExternalLink className="size-3.5" />
+                <span>前往收银台</span>
+              </Button>
+            ) : null}
+            {pendingCheckout.isSandboxGateway ? (
+              <Button
+                type="button"
+                size="sm"
+                disabled={busyPackId === pendingCheckout.pack.id}
+                data-testid="confirm-sandbox-family-pack-btn"
+                onClick={() => void handleConfirmSandboxPack(pendingCheckout.pack.id)}
+              >
+                {busyPackId === pendingCheckout.pack.id ? "确认中..." : "沙盒支付确认"}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {loading ? (
+        <p className="py-4 text-center text-xs text-ink-muted">正在加载家庭加量包方案...</p>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {offers.map((offer) => {
+            const busy = purchasingPackCode === offer.packCode;
+            return (
+              <div
+                key={offer.packCode}
+                data-testid={`family-pack-offer-${offer.packCode}`}
+                className={
+                  offer.recommended
+                    ? "flex flex-col justify-between space-y-2.5 rounded-sm border-2 border-ink-you bg-paper-shade/40 p-3 text-xs"
+                    : "flex flex-col justify-between space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/25 p-3 text-xs"
+                }
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-hand text-sm font-bold text-ink">
+                      {offer.packName}
+                    </span>
+                    {offer.recommended ? <Badge variant="secondary">推荐</Badge> : null}
+                  </div>
+                  <p className="font-mono text-lg font-bold text-ink tabular-nums">
+                    ¥{(offer.priceCents / 100).toFixed(offer.priceCents % 100 === 0 ? 0 : 2)}
+                  </p>
+                  <p className="font-mono text-ink-muted tabular-nums">
+                    +{offer.totalTokens.toLocaleString()} Tokens · {offer.validDays} 天有效
+                  </p>
+                  <p className="leading-relaxed text-ink-muted">{offer.description}</p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={offer.recommended ? "default" : "outline"}
+                  disabled={Boolean(purchasingPackCode) || onlineDisabled}
+                  data-testid={`buy-family-pack-${offer.packCode}`}
+                  onClick={() => void handlePurchase(offer)}
+                >
+                  {busy ? "创建订单中..." : "前往开通"}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {myPacks.length > 0 ? (
+        <div className="space-y-2 border-t border-line-soft pt-3">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+            <Receipt className="size-3.5 text-ink-you" />
+            <span>已购家庭加量包与电子收据</span>
+          </div>
+          <ScrollCueContainer
+            direction="vertical"
+            showScrollButtons={false}
+            viewportClassName="max-h-44 space-y-1.5"
+          >
+            {myPacks.map((pack) => {
+              const packBusy = busyPackId === pack.id;
+              const canRefund = pack.status === "active" && pack.usedTokens === 0;
+              return (
+                <div
+                  key={pack.id}
+                  data-testid={`family-pack-receipt-${pack.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-xs"
+                >
+                  <div>
+                    <p className="font-medium text-ink">
+                      {pack.packName} · 单号 {pack.orderNo}
+                    </p>
+                    <p className="font-mono text-ink-muted tabular-nums">
+                      剩余 {pack.remainingTokens.toLocaleString()} /{" "}
+                      {pack.totalTokens.toLocaleString()} Tokens · 实付 ¥
+                      {(pack.priceCents / 100).toFixed(pack.priceCents % 100 === 0 ? 0 : 2)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {pack.status === "pending" && gatewayMeta?.isSandbox ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={packBusy}
+                        data-testid={`confirm-sandbox-pack-${pack.id}`}
+                        onClick={() => void handleConfirmSandboxPack(pack.id)}
+                      >
+                        沙盒确认
+                      </Button>
+                    ) : null}
+                    {canRefund ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={packBusy}
+                        data-testid={`refund-family-pack-btn-${pack.id}`}
+                        onClick={() => void handleRefundPack(pack)}
+                      >
+                        <RotateCcw className="size-3.5" />
+                        <span>申请退款</span>
+                      </Button>
+                    ) : null}
+                    <Badge
+                      variant={
+                        pack.status === "active"
+                          ? "secondary"
+                          : pack.status === "refunded"
+                            ? "destructive"
+                            : "outline"
+                      }
+                    >
+                      {familyPackStatusLabel(pack.status)}
+                    </Badge>
+                  </div>
+                </div>
+              );
+            })}
+          </ScrollCueContainer>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function FamilyAIPackDialog({
+  open,
+  onOpenChange,
+  role,
+  studentId,
+  isSandbox,
+  onPurchased,
+}: FamilyAIPackDialogProps) {
+  // K-12 支付合规红线：绝对禁止在非家长角色界面渲染任何加量包支付弹窗
+  if (role !== "parent" || !open) {
+    return null;
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -274,199 +493,13 @@ export function FamilyAIPackDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {/* 当前剩余家庭额度摘要 */}
-        <div
-          data-testid="family-ai-pack-balance-summary"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2 text-xs"
-        >
-          <span className="flex items-center gap-1.5 font-medium text-ink">
-            <Sparkles className="size-3.5 text-marker" />
-            <span>当前家庭加量包可用余额</span>
-          </span>
-          <span className="ll-num font-mono font-bold tabular-nums text-ink">
-            {loading ? "查询中..." : `${totalRemainingTokens.toLocaleString()} Tokens`}
-          </span>
-        </div>
-
-        {isSandbox ? (
-          <div
-            data-testid="family-ai-pack-sandbox-notice"
-            className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-muted"
-          >
-            <Lock className="size-3.5 shrink-0" />
-            <span>当前处于只读体验模式，可浏览方案与历史收据；购买写操作将被安全拦截。</span>
-          </div>
-        ) : onlineDisabled ? (
-          <div
-            data-testid="family-ai-pack-unconfigured-notice"
-            className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-muted"
-          >
-            <Lock className="size-3.5 shrink-0" />
-            <span>当前生产环境尚未配置在线支付通道密钥，暂不支持在线购买家庭 AI 加量包。</span>
-          </div>
-        ) : null}
-
-        {pendingCheckout ? (
-          <div
-            role="status"
-            data-testid="family-pack-pending-banner"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-ink-you/40 bg-paper-shade/50 px-3 py-2.5 text-xs text-ink"
-          >
-            <span>
-              待支付订单 <span className="font-mono font-semibold">{pendingCheckout.pack.orderNo}</span>
-              {pendingCheckout.isSandboxGateway
-                ? "（沙盒通道）"
-                : " · 等待收银台支付与 Webhook 回调..."}
-            </span>
-            <div className="flex items-center gap-1.5">
-              {pendingCheckout.checkoutUrl && !pendingCheckout.isSandboxGateway ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    window.open(pendingCheckout.checkoutUrl, "_blank", "noopener,noreferrer")
-                  }
-                >
-                  <ExternalLink className="size-3.5" />
-                  <span>前往收银台</span>
-                </Button>
-              ) : null}
-              {pendingCheckout.isSandboxGateway ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={busyPackId === pendingCheckout.pack.id}
-                  data-testid="confirm-sandbox-family-pack-btn"
-                  onClick={() => void handleConfirmSandboxPack(pendingCheckout.pack.id)}
-                >
-                  {busyPackId === pendingCheckout.pack.id ? "确认中..." : "沙盒支付确认"}
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-
-        {loading ? (
-          <p className="py-4 text-center text-xs text-ink-muted">正在加载家庭加量包方案...</p>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {offers.map((offer) => {
-              const busy = purchasingPackCode === offer.packCode;
-              return (
-                <div
-                  key={offer.packCode}
-                  data-testid={`family-pack-offer-${offer.packCode}`}
-                  className={
-                    offer.recommended
-                      ? "flex flex-col justify-between space-y-2.5 rounded-sm border-2 border-ink-you bg-paper-shade/40 p-3 text-xs"
-                      : "flex flex-col justify-between space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/25 p-3 text-xs"
-                  }
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-hand text-sm font-bold text-ink">
-                        {offer.packName}
-                      </span>
-                      {offer.recommended ? <Badge variant="secondary">推荐</Badge> : null}
-                    </div>
-                    <p className="font-mono text-lg font-bold text-ink tabular-nums">
-                      ¥{(offer.priceCents / 100).toFixed(offer.priceCents % 100 === 0 ? 0 : 2)}
-                    </p>
-                    <p className="font-mono text-ink-muted tabular-nums">
-                      +{offer.totalTokens.toLocaleString()} Tokens · {offer.validDays} 天有效
-                    </p>
-                    <p className="leading-relaxed text-ink-muted">{offer.description}</p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={offer.recommended ? "default" : "outline"}
-                    disabled={Boolean(purchasingPackCode) || onlineDisabled}
-                    data-testid={`buy-family-pack-${offer.packCode}`}
-                    onClick={() => void handlePurchase(offer)}
-                  >
-                    {busy ? "创建订单中..." : "前往开通"}
-                  </Button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {myPacks.length > 0 ? (
-          <div className="space-y-2 border-t border-line-soft pt-3">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-              <Receipt className="size-3.5 text-ink-you" />
-              <span>已购家庭加量包与电子收据</span>
-            </div>
-            <ScrollCueContainer
-              direction="vertical"
-              showScrollButtons={false}
-              viewportClassName="max-h-44 space-y-1.5"
-            >
-              {myPacks.map((pack) => {
-                const packBusy = busyPackId === pack.id;
-                const canRefund = pack.status === "active" && pack.usedTokens === 0;
-                return (
-                  <div
-                    key={pack.id}
-                    data-testid={`family-pack-receipt-${pack.id}`}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/30 px-3 py-2 text-xs"
-                  >
-                    <div>
-                      <p className="font-medium text-ink">
-                        {pack.packName} · 单号 {pack.orderNo}
-                      </p>
-                      <p className="font-mono text-ink-muted tabular-nums">
-                        剩余 {pack.remainingTokens.toLocaleString()} /{" "}
-                        {pack.totalTokens.toLocaleString()} Tokens · 实付 ¥
-                        {(pack.priceCents / 100).toFixed(pack.priceCents % 100 === 0 ? 0 : 2)}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {pack.status === "pending" && gatewayMeta?.isSandbox ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={packBusy}
-                          data-testid={`confirm-sandbox-pack-${pack.id}`}
-                          onClick={() => void handleConfirmSandboxPack(pack.id)}
-                        >
-                          沙盒确认
-                        </Button>
-                      ) : null}
-                      {canRefund ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={packBusy}
-                          data-testid={`refund-family-pack-btn-${pack.id}`}
-                          onClick={() => void handleRefundPack(pack)}
-                        >
-                          <RotateCcw className="size-3.5" />
-                          <span>申请退款</span>
-                        </Button>
-                      ) : null}
-                      <Badge
-                        variant={
-                          pack.status === "active"
-                            ? "secondary"
-                            : pack.status === "refunded"
-                              ? "destructive"
-                              : "outline"
-                        }
-                      >
-                        {familyPackStatusLabel(pack.status)}
-                      </Badge>
-                    </div>
-                  </div>
-                );
-              })}
-            </ScrollCueContainer>
-          </div>
-        ) : null}
+        <FamilyAIPackPanel
+          active={open}
+          role={role}
+          studentId={studentId}
+          isSandbox={isSandbox}
+          onPurchased={onPurchased}
+        />
       </DialogContent>
     </Dialog>
   );

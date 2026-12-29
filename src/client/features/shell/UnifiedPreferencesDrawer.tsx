@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BellRing,
   Bot,
@@ -14,7 +14,6 @@ import {
 import type { AuthUser, WorkspaceRole } from "@shared/types";
 import { useI18n, useTheme, type VisualDensity } from "@/core";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useScrollCue } from "@/components/ui/scroll-cue-container";
@@ -27,10 +26,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { FamilyAIPackPanel } from "@/features/agent/FamilyAIPackDialog";
 import { AccountSecurityPanel } from "./AccountSecurityDialog";
 import { NotificationPreferencesPanel } from "./NotificationPreferencesDialog";
+import {
+  canRoleConfigurePersonalByok,
+  PersonalAISettingsPanel,
+} from "./PersonalAISettingsDialog";
 
-export type PreferenceCenterSection = "appearance" | "notifications" | "security";
+export type PreferenceCenterSection =
+  | "appearance"
+  | "notifications"
+  | "security"
+  | "ai"
+  | "family-ai";
 
 export interface UnifiedPreferencesDrawerProps {
   open: boolean;
@@ -39,9 +48,8 @@ export interface UnifiedPreferencesDrawerProps {
   sectionRequestId?: number;
   role: WorkspaceRole;
   user: AuthUser;
-  onOpenAISettings: () => void;
   canUseParentFamilyPack?: boolean;
-  onOpenParentFamilyPack?: () => void;
+  familyPackStudentId?: string | null;
   onLogout: () => void;
 }
 
@@ -59,7 +67,7 @@ export const PREFERENCE_SECTIONS: ReadonlyArray<{
   {
     id: "appearance",
     label: "外观与语言",
-    description: "日夜纸面主题、3 档排版密度、界面语言与个人 AI 联动",
+    description: "日夜纸面主题、3 档排版密度与界面语言设置",
   },
   {
     id: "notifications",
@@ -71,6 +79,16 @@ export const PREFERENCE_SECTIONS: ReadonlyArray<{
     label: "账号与安全",
     description: "活跃登录设备下线、第三方免登绑定与密码管理",
   },
+  {
+    id: "ai",
+    label: "AI 配额与模型",
+    description: "查看今日学校 AI 配额、扩容申请与模型相关配置",
+  },
+  {
+    id: "family-ai",
+    label: "家庭 AI 加量包",
+    description: "家长按需自愿开通家庭 AI 加量包，与绑定子女共享并支持未消耗退款",
+  },
 ];
 
 function renderSectionIcon(id: PreferenceCenterSection) {
@@ -81,6 +99,10 @@ function renderSectionIcon(id: PreferenceCenterSection) {
       return <BellRing className="size-4 shrink-0" aria-hidden="true" />;
     case "security":
       return <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />;
+    case "ai":
+      return <Bot className="size-4 shrink-0" aria-hidden="true" />;
+    case "family-ai":
+      return <ShoppingBag className="size-4 shrink-0" aria-hidden="true" />;
   }
 }
 
@@ -91,23 +113,69 @@ export function UnifiedPreferencesDrawer({
   sectionRequestId = 0,
   role,
   user,
-  onOpenAISettings,
   canUseParentFamilyPack = false,
-  onOpenParentFamilyPack,
+  familyPackStudentId = null,
   onLogout,
 }: UnifiedPreferencesDrawerProps) {
   const { theme, setTheme, density, setDensity } = useTheme();
   const { locale, setLocale } = useI18n();
-  const [activeSection, setActiveSection] = useState<PreferenceCenterSection>(initialSection);
+  const showFamilyAIPackSection = canUseParentFamilyPack && role === "parent";
+  const isStudentOrParent = user.role === "student" || user.role === "parent";
+  const canUseByok = canRoleConfigurePersonalByok(user.role);
+
+  const visibleSections = useMemo(() => {
+    return PREFERENCE_SECTIONS.filter((sec) =>
+      sec.id === "family-ai" ? showFamilyAIPackSection : true,
+    ).map((sec) => {
+      if (sec.id !== "ai") return sec;
+      if (isStudentOrParent) {
+        return {
+          ...sec,
+          label: "AI 额度与扩容",
+          description: "查看今日校园 AI 辅导是否可用；若额度紧张，可一键向学校申请支持。",
+        };
+      }
+      if (canUseByok) {
+        return {
+          ...sec,
+          label: "AI 配额与模型",
+          description: "查看所属学校套餐与今日配额，并可按需配置校级管理员个人模型密钥。",
+        };
+      }
+      return {
+        ...sec,
+        label: "AI 配额与模型",
+        description: "查看所属学校套餐与今日教学 AI 配额；教学人设与自定义 / 模板已收编至右侧全局助手内管理。",
+      };
+    });
+  }, [canUseByok, isStudentOrParent, showFamilyAIPackSection]);
+
+  const resolveValidSection = (candidate: PreferenceCenterSection): PreferenceCenterSection => {
+    if (candidate === "family-ai" && !showFamilyAIPackSection) {
+      return "appearance";
+    }
+    return candidate;
+  };
+
+  const [activeSection, setActiveSection] = useState<PreferenceCenterSection>(() =>
+    resolveValidSection(initialSection),
+  );
   const navScrollCue = useScrollCue<HTMLElement>("horizontal", { enabled: open });
 
   useEffect(() => {
     if (!open) return;
-    setActiveSection(initialSection);
-  }, [open, initialSection, sectionRequestId]);
+    setActiveSection(
+      initialSection === "family-ai" && !showFamilyAIPackSection
+        ? "appearance"
+        : initialSection,
+    );
+  }, [open, initialSection, sectionRequestId, showFamilyAIPackSection]);
+
+  const effectiveSection: PreferenceCenterSection =
+    activeSection === "family-ai" && !showFamilyAIPackSection ? "appearance" : activeSection;
 
   const currentSectionMeta =
-    PREFERENCE_SECTIONS.find((sec) => sec.id === activeSection) ?? PREFERENCE_SECTIONS[0];
+    visibleSections.find((sec) => sec.id === effectiveSection) ?? visibleSections[0];
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -128,7 +196,7 @@ export function UnifiedPreferencesDrawer({
             </Badge>
           </div>
           <DialogDescription className="text-xs text-ink-muted">
-            统一管理纸面外观、界面语言、通知免打扰与账号登录设备安全，修改即刻生效。
+            统一管理纸面外观、界面语言、通知免打扰、账号安全与 AI 配额，修改即刻生效。
           </DialogDescription>
         </DialogHeader>
 
@@ -144,8 +212,8 @@ export function UnifiedPreferencesDrawer({
               "flex shrink-0 gap-1 overflow-x-auto border-b border-line-soft bg-paper-shade/40 p-3 md:w-52 md:flex-col md:border-r md:border-b-0",
             )}
           >
-            {PREFERENCE_SECTIONS.map((sec) => {
-              const isActive = activeSection === sec.id;
+            {visibleSections.map((sec) => {
+              const isActive = effectiveSection === sec.id;
               return (
                 <button
                   key={sec.id}
@@ -164,51 +232,11 @@ export function UnifiedPreferencesDrawer({
                 </button>
               );
             })}
-
-            <Separator className="my-2 hidden md:block" />
-
-            <div className="hidden flex-col gap-1.5 md:flex">
-              <p className="px-2 text-xs font-medium text-ink-muted">关联配置</p>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="justify-start gap-2 text-xs text-ink"
-                data-testid="preferences-open-ai-settings"
-                onClick={() => {
-                  onOpenChange(false);
-                  onOpenAISettings();
-                }}
-              >
-                <Bot className="size-4 text-ink-you" aria-hidden="true" />
-                <span className="truncate">
-                  {user.role === "student" || user.role === "parent"
-                    ? "AI 额度与扩容申请"
-                    : "个人 AI 配置与配额"}
-                </span>
-              </Button>
-              {canUseParentFamilyPack && onOpenParentFamilyPack ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="justify-start gap-2 text-xs text-ink"
-                  data-testid="preferences-open-family-pack"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onOpenParentFamilyPack();
-                  }}
-                >
-                  <ShoppingBag className="size-4 text-ink-you" aria-hidden="true" />
-                  <span className="truncate">家庭 AI 额度与加量包</span>
-                </Button>
-              ) : null}
-            </div>
           </nav>
 
           {/* Right Content Pane */}
           <ScrollArea className="min-h-0 flex-1">
-            <div className="space-y-5 p-5" data-testid={`preferences-panel-${activeSection}`}>
+            <div className="space-y-5 p-5" data-testid={`preferences-panel-${effectiveSection}`}>
               <div className="space-y-1">
                 <h3 className="flex items-center gap-2 font-hand text-lg font-bold text-ink">
                   {renderSectionIcon(currentSectionMeta.id)}
@@ -219,31 +247,15 @@ export function UnifiedPreferencesDrawer({
 
               <Separator />
 
-              {activeSection === "appearance" ? (
+              {effectiveSection === "appearance" ? (
                 <div className="space-y-5">
                   {/* Theme Mode */}
                   <Paper stock="slip" seed="prefs-theme-card" className="space-y-3 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-bold text-ink">纸面明暗主题</p>
-                        <p className="text-xs text-ink-muted">
-                          支持日间暖纸与夜间暖炭双主题，全站实时同步
-                        </p>
-                      </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        data-testid="app-shell-theme-toggle"
-                        onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-                      >
-                        {theme === "dark" ? (
-                          <Sun className="size-4" aria-hidden="true" />
-                        ) : (
-                          <Moon className="size-4" aria-hidden="true" />
-                        )}
-                        <span>切换为{theme === "dark" ? "日间暖纸" : "夜间暖炭"}模式</span>
-                      </Button>
+                    <div>
+                      <p className="text-sm font-bold text-ink">纸面明暗主题</p>
+                      <p className="text-xs text-ink-muted">
+                        支持日间暖纸与夜间暖炭双主题，全站实时同步
+                      </p>
                     </div>
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       <button
@@ -373,56 +385,40 @@ export function UnifiedPreferencesDrawer({
                       </button>
                     </div>
                   </Paper>
-
-                  {/* Mobile quick link to Personal AI */}
-                  <div className="flex flex-wrap items-center gap-2 md:hidden">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        onOpenChange(false);
-                        onOpenAISettings();
-                      }}
-                    >
-                      <Bot className="size-4" aria-hidden="true" />
-                      <span>
-                        {user.role === "student" || user.role === "parent"
-                          ? "AI 额度与扩容申请"
-                          : "个人 AI 配置与配额"}
-                      </span>
-                    </Button>
-                    {canUseParentFamilyPack && onOpenParentFamilyPack ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          onOpenChange(false);
-                          onOpenParentFamilyPack();
-                        }}
-                      >
-                        <ShoppingBag className="size-4" aria-hidden="true" />
-                        <span>家庭 AI 额度与加量包</span>
-                      </Button>
-                    ) : null}
-                  </div>
                 </div>
               ) : null}
 
-              {activeSection === "notifications" ? (
+              {effectiveSection === "notifications" ? (
                 <NotificationPreferencesPanel
-                  active={open && activeSection === "notifications"}
+                  active={open && effectiveSection === "notifications"}
                   onSaved={() => onOpenChange(false)}
                 />
               ) : null}
 
-              {activeSection === "security" ? (
+              {effectiveSection === "security" ? (
                 <AccountSecurityPanel
-                  active={open && activeSection === "security"}
+                  active={open && effectiveSection === "security"}
                   user={user}
                   onClose={() => onOpenChange(false)}
                   onLogout={onLogout}
+                />
+              ) : null}
+
+              {effectiveSection === "ai" ? (
+                <PersonalAISettingsPanel
+                  active={open && effectiveSection === "ai"}
+                  userId={user.id}
+                  userRole={user.role}
+                  onClose={() => onOpenChange(false)}
+                  footerMode="embedded"
+                />
+              ) : null}
+
+              {effectiveSection === "family-ai" && showFamilyAIPackSection ? (
+                <FamilyAIPackPanel
+                  active={open && effectiveSection === "family-ai"}
+                  role={role}
+                  studentId={familyPackStudentId}
                 />
               ) : null}
             </div>

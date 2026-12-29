@@ -262,14 +262,15 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
       expect(studentHtml).toBe("");
     });
 
-    it("AppShell 账号菜单与 ParentOverviewView 顶部均挂载家庭 AI 额度常态入口，且 GlobalPersonalAssistant 复用 FamilyAIPackDialog", () => {
+    it("AppShell 将家庭 AI 额度事件路由至统一设置中心，ParentOverviewView 保留触发入口且 GlobalPersonalAssistant 复用 FamilyAIPackDialog", () => {
       const shellSrc = readClient("features/shell/AppShell.tsx");
+      const prefsSrc = readClient("features/shell/UnifiedPreferencesDrawer.tsx");
       const assistantSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
       const overviewSrc = readClient("features/parent/ParentOverviewView.tsx");
 
-      expect(shellSrc).toContain('data-testid="app-shell-parent-family-ai-pack"');
-      expect(shellSrc).toContain("FamilyAIPackDialog");
       expect(shellSrc).toContain("OPEN_FAMILY_AI_PACK_EVENT");
+      expect(shellSrc).toContain('openPreferencesCenter("family-ai"');
+      expect(prefsSrc).toContain("FamilyAIPackPanel");
       expect(assistantSrc).toContain("FamilyAIPackDialog");
       expect(overviewSrc).toContain('data-testid="parent-overview-ai-quota-badge"');
       expect(overviewSrc).toContain("requestOpenFamilyAIPackDialog");
