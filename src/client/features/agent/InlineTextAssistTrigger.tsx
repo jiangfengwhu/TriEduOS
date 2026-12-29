@@ -31,6 +31,7 @@ import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { classifyAIError } from "@/lib/ai-error-presenter";
+import { createKeyedDeltaBatcher, type KeyedDeltaBatcher } from "@/lib/rafBatcher";
 import { useGlobalAssistantState } from "./GlobalAssistantContext";
 import {
   applySelectionReplacement,
@@ -40,8 +41,11 @@ import {
   MAX_INLINE_CUSTOM_INSTRUCTION_LENGTH,
   summarizeDiffStats,
   validateCustomInstructionInput,
+  type InlineDiffSegment,
   type TextSelectionSnapshot,
 } from "./inlineTextAssistUtils";
+
+const EMPTY_DIFF_SEGMENTS: readonly InlineDiffSegment[] = [];
 
 export interface InlineTextAssistPreset {
   id: string;
@@ -382,9 +386,27 @@ export function InlineTextAssistTrigger({
   const pendingSelectionRef = useRef<TextSelectionSnapshot | null>(null);
   const lastGeneratedValueRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const activeRunKeyRef = useRef<string | null>(null);
+  const runSeqRef = useRef(0);
+  const deltaBatcherRef = useRef<KeyedDeltaBatcher | null>(null);
+
+  const getDeltaBatcher = useCallback(() => {
+    if (!deltaBatcherRef.current) {
+      deltaBatcherRef.current = createKeyedDeltaBatcher((deltasByKey) => {
+        const activeKey = activeRunKeyRef.current;
+        if (!activeKey) return;
+        const chunk = deltasByKey[activeKey];
+        if (!chunk) return;
+        setDraftText((prev) => (prev ?? "") + chunk);
+      });
+    }
+    return deltaBatcherRef.current;
+  }, []);
 
   useEffect(() => {
     return () => {
+      activeRunKeyRef.current = null;
+      deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
       abortRef.current = null;
     };
@@ -413,9 +435,9 @@ export function InlineTextAssistTrigger({
   const isStale = reviewSnapshot !== null && value !== reviewSnapshot.originalFullValue;
 
   const diffSegments = useMemo(() => {
-    if (!reviewSnapshot || draftText === null) return [];
+    if (streaming || !reviewSnapshot || draftText === null) return EMPTY_DIFF_SEGMENTS;
     return computeInlineTextDiff(reviewSnapshot.selectedText, draftText);
-  }, [draftText, reviewSnapshot]);
+  }, [draftText, reviewSnapshot, streaming]);
 
   const diffStats = useMemo(() => summarizeDiffStats(diffSegments), [diffSegments]);
 
@@ -464,9 +486,14 @@ export function InlineTextAssistTrigger({
         }
       }
 
+      deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      runSeqRef.current += 1;
+      const runKey = `inline-assist-${runSeqRef.current}`;
+      activeRunKeyRef.current = runKey;
+      const batcher = getDeltaBatcher();
 
       setMenuOpen(false);
       lastGeneratedValueRef.current = null;
@@ -510,11 +537,16 @@ export function InlineTextAssistTrigger({
           {
             signal: controller.signal,
             onDelta: (delta) => {
+              if (!delta || activeRunKeyRef.current !== runKey) return;
               streamedText += delta;
-              setDraftText(streamedText);
+              batcher.push(runKey, delta);
             },
           },
         );
+        batcher.cancel(runKey);
+        if (activeRunKeyRef.current !== runKey) {
+          return;
+        }
         const finalText = (streamedText || res.reply || "").trim();
         if (finalText) {
           setDraftText(finalText);
@@ -524,6 +556,10 @@ export function InlineTextAssistTrigger({
           toast.error("AI 未返回可用文本，已保留原文");
         }
       } catch (err) {
+        batcher.cancel(runKey);
+        if (activeRunKeyRef.current !== runKey) {
+          return;
+        }
         if (err instanceof Error && err.name === "AbortError") {
           if (streamedText.trim()) {
             setDraftText(streamedText.trim());
@@ -550,10 +586,13 @@ export function InlineTextAssistTrigger({
         if (abortRef.current === controller) {
           abortRef.current = null;
         }
-        setStreaming(false);
+        if (activeRunKeyRef.current === runKey) {
+          activeRunKeyRef.current = null;
+          setStreaming(false);
+        }
       }
     },
-    [blockedReason, contextHint, effectiveUserId, role, scenario, targetRef, value],
+    [blockedReason, contextHint, effectiveUserId, getDeltaBatcher, role, scenario, targetRef, value],
   );
 
   const handleSubmitCustomInstruction = useCallback(() => {
@@ -568,6 +607,7 @@ export function InlineTextAssistTrigger({
   }, [customInput, runAssist]);
 
   const handleStop = () => {
+    deltaBatcherRef.current?.cancel();
     abortRef.current?.abort();
   };
 
@@ -614,9 +654,12 @@ export function InlineTextAssistTrigger({
   };
 
   const handleDiscard = () => {
+    activeRunKeyRef.current = null;
+    deltaBatcherRef.current?.cancel();
     abortRef.current?.abort();
     setReviewSnapshot(null);
     setDraftText(null);
+    setStreaming(false);
     pendingSelectionRef.current = null;
     toast.info("已放弃草稿，原文保持不变");
   };
@@ -857,8 +900,41 @@ export function InlineTextAssistTrigger({
             className="max-h-56 overflow-y-auto rounded-sm border border-line-soft bg-paper/85 p-2 leading-relaxed"
             data-testid={`${testIdPrefix}-diff-body`}
           >
-            {draftText === "" && streaming ? (
+            {!draftText && streaming ? (
               <p className="text-xs text-ink-muted">正在等待 AI 返回改写建议，原文未被修改...</p>
+            ) : streaming ? (
+              diffMode === "inline" ? (
+                <div
+                  className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-ink"
+                  data-testid={`${testIdPrefix}-stream-preview`}
+                >
+                  {draftText}
+                </div>
+              ) : (
+                <div
+                  className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                  data-testid={`${testIdPrefix}-stream-preview`}
+                >
+                  <div className="space-y-1 rounded-sm border border-line-soft/80 bg-paper-shade/35 p-2">
+                    <p className="text-xs font-medium text-ink-muted">
+                      {reviewSnapshot.isSelection ? "选中原文" : "原文本"}
+                    </p>
+                    <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink">
+                      {reviewSnapshot.selectedText ? (
+                        reviewSnapshot.selectedText
+                      ) : (
+                        <span className="text-ink-muted">（空白起草）</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="space-y-1 rounded-sm border border-line-soft/80 bg-paper p-2">
+                    <p className="text-xs font-medium text-ink-you">AI 改写稿</p>
+                    <div className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink">
+                      {draftText}
+                    </div>
+                  </div>
+                </div>
+              )
             ) : diffMode === "inline" ? (
               <div className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed">
                 {diffSegments.map((seg, idx) => {
