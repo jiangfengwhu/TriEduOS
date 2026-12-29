@@ -171,6 +171,7 @@ vi.mock("@/features/shared/workbench-primitives", async () => {
 
 vi.mock("@/features/agent/GlobalAssistantContext", () => ({
   useGlobalAssistantExamLocked: () => false,
+  useRegisterAssistantContext: () => {},
 }));
 
 vi.mock("@/features/agent/InlineStructuredDraftShell", () => ({

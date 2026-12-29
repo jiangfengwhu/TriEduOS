@@ -917,6 +917,7 @@ export function StudentWorkbench({
               announcements={effectiveAnnouncements}
               encouragements={encouragements}
               classId={currentClassId ?? hub?.enrolledClasses?.[0]?.id ?? null}
+              isExamLocked={examLocked}
               notificationFocus={effectiveNotificationFocus}
               onClearNotificationFocus={handleClearFocus}
               sectionFocus={pendingScheduleSection}

@@ -910,10 +910,15 @@ export function ParentWorkbench({
     };
   }, [onCommandGroupsChange]);
 
+  const activeChildClassId = activeChild
+    ? (scopedHub?.enrolledClasses?.[0]?.id ?? null)
+    : null;
+
   const parentAssistantContext = useMemo(
     () => ({
       studentId: activeChild?.studentId ?? null,
       studentName: activeChild?.displayName ?? null,
+      classId: activeChildClassId,
       classNameLabel: activeChild?.className || undefined,
       entities: activeChild
         ? [
@@ -953,6 +958,7 @@ export function ParentWorkbench({
     }),
     [
       activeChild,
+      activeChildClassId,
       childrenList,
       handleNavigateTab,
       handleRefreshAll,
@@ -1257,6 +1263,7 @@ export function ParentWorkbench({
                     <ParentWeeklyReportView
                       key={activeChild.studentId}
                       activeChild={activeChild}
+                      classId={activeChildClassId}
                       reports={scopedReports}
                       reportsError={sliceErrors.reports}
                       onRetryReports={handleRetryReports}

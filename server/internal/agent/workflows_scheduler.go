@@ -486,13 +486,7 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 		return workflowProcessDispatched
 	}
 
-	execOpts := RunExecutionOptions{
-		AllowFallback:     true,
-		ReadOnlyToolsOnly: wf.Role == "student" || owner.Role == "student",
-		AgentContext:      buildWorkflowAgentContext(wfItem),
-		ForceMock:         forceMock,
-		Endpoint:          AgentRunEndpointWorkflowScheduled,
-	}
+	execOpts := buildScheduledWorkflowRunOptions(wfItem, forceMock)
 	createCtx := ctx
 	if forceMock {
 		createCtx = ai.WithForceMock(createCtx)
@@ -516,6 +510,20 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 	handedOff = true
 	s.ScheduleRunWithSlot(created.Run.ID, owner, execOpts, combinedRelease)
 	return workflowProcessDispatched
+}
+
+// buildScheduledWorkflowRunOptions 构造无人值守定时工作流的执行选项：
+// 对所有角色（教师、家长、学生、管理员）统一强制启用 ReadOnlyToolsOnly=true，
+// 避免后台无人值守任务误调写工具进入 awaiting_confirmation 挂起超时；
+// 不影响人工手动触发工作流与交互式对话的写工具确认流程。
+func buildScheduledWorkflowRunOptions(wfItem WorkflowItem, forceMock bool) RunExecutionOptions {
+	return RunExecutionOptions{
+		AllowFallback:     true,
+		ReadOnlyToolsOnly: true,
+		AgentContext:      buildWorkflowAgentContext(wfItem),
+		ForceMock:         forceMock,
+		Endpoint:          AgentRunEndpointWorkflowScheduled,
+	}
 }
 
 func (s *RuntimeService) scheduleParentWeeklyReportWorkflow(

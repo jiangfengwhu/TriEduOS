@@ -83,9 +83,14 @@ import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store"
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import {
   ParentNoticeAckCardList,
+  relationshipLabel,
   useParentNoticeAck,
 } from "./shared";
 import { ParentConferenceSection } from "./ParentConferenceSection";
+import {
+  useParentViewAssistantContext,
+  type ParentViewAssistantContextInput,
+} from "./useParentViewAssistantContext";
 
 export const LEAVE_TYPE_OPTIONS: Array<{ value: LeaveType; label: string }> = [
   { value: "sick", label: "病假" },
@@ -371,6 +376,80 @@ export function ParentTimetableNoticesView({
       return true;
     });
   }, [announcements, isAnnouncementAcked, noticeFilter]);
+
+  const timetableAssistantInput = useMemo<ParentViewAssistantContextInput>(() => {
+    const resolvedClass =
+      enrolledClasses.find((cls) => cls.id === selectedClassId) ?? enrolledClasses[0] ?? null;
+    const focusedNotice =
+      (highlightedNoticeId ? announcements.find((a) => a.id === highlightedNoticeId) : null) ??
+      unreadAnnouncements[0] ??
+      filteredAnnouncements[0] ??
+      null;
+    const additionalNotices = filteredAnnouncements
+      .filter((a) => a.id !== focusedNotice?.id)
+      .slice(0, 2)
+      .map((a) => ({
+        id: a.id,
+        title: a.titleZh || a.titleEn || "班级通知",
+        acknowledged: isAnnouncementAcked(a),
+      }));
+    const approvedCount = leaveRequests.filter((r) => r.status === "approved").length;
+    const rejectedCount = leaveRequests.filter((r) => r.status === "rejected").length;
+    const focusedLeave =
+      (highlightedLeaveId ? leaveRequests.find((r) => r.id === highlightedLeaveId) : null) ??
+      leaveRequests[0] ??
+      null;
+
+    return {
+      view: "timetable",
+      child: {
+        studentId: activeChild.studentId,
+        displayName: activeChild.displayName,
+        className: activeChild.className,
+        relationshipLabel: relationshipLabel(activeChild.relationship),
+      },
+      activeSection,
+      classId: resolvedClass?.id ?? (selectedClassId || null),
+      classNameLabel: resolvedClass?.className || activeChild.className || null,
+      timetableSlotCount: timetable.length,
+      unreadNoticeCount: unreadAnnouncements.length,
+      totalNoticeCount: announcements.length,
+      focusedNotice: focusedNotice
+        ? {
+            id: focusedNotice.id,
+            title: focusedNotice.titleZh || focusedNotice.titleEn || "班级通知",
+            isPinned: focusedNotice.isPinned,
+            acknowledged: isAnnouncementAcked(focusedNotice),
+          }
+        : null,
+      additionalNotices,
+      leaveSummary: {
+        total: leaveRequests.length,
+        pending: pendingLeaveCount,
+        approved: approvedCount,
+        rejected: rejectedCount,
+        latestStatusLabel: focusedLeave ? LEAVE_STATUS_META[focusedLeave.status]?.label : null,
+      },
+    };
+  }, [
+    activeChild.className,
+    activeChild.displayName,
+    activeChild.relationship,
+    activeChild.studentId,
+    activeSection,
+    announcements,
+    enrolledClasses,
+    filteredAnnouncements,
+    highlightedLeaveId,
+    highlightedNoticeId,
+    isAnnouncementAcked,
+    leaveRequests,
+    pendingLeaveCount,
+    selectedClassId,
+    timetable.length,
+    unreadAnnouncements,
+  ]);
+  useParentViewAssistantContext(timetableAssistantInput);
 
   // 深链与通知聚焦：等待当前子女切片数据就绪后精准滚动并短暂高亮目标公告或请假记录
   const lastConsumedPrefillNonceRef = useRef<number | null>(null);

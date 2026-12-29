@@ -97,6 +97,10 @@ import {
   type ParentTabId,
 } from "./shared";
 import type { ParentTimetableSection } from "./ParentTimetableNoticesView";
+import {
+  useParentViewAssistantContext,
+  type ParentViewAssistantContextInput,
+} from "./useParentViewAssistantContext";
 
 export interface ParentOverviewViewProps {
   workspace: WorkspaceDashboardResponse | null;
@@ -264,9 +268,9 @@ export function ParentOverviewView({
         activeChild.displayName,
         locale,
       );
+      const classId = scopedHub?.enrolledClasses?.[0]?.id;
       setViewContext({
-        studentId: activeChild.studentId,
-        studentName: activeChild.displayName,
+        ...(classId ? { classId } : {}),
         classNameLabel: activeChild.className || undefined,
         entities: [
           {
@@ -288,6 +292,7 @@ export function ParentOverviewView({
       activeChild.studentId,
       locale,
       openWithPrompt,
+      scopedHub?.enrolledClasses,
       setViewContext,
     ],
   );
@@ -304,6 +309,60 @@ export function ParentOverviewView({
     () => announcements.filter((ann) => !ann.acknowledgedByMe && !sharedAckedNoticeIds?.[ann.id]),
     [announcements, sharedAckedNoticeIds],
   );
+
+  const overviewAssistantInput = useMemo<ParentViewAssistantContextInput>(
+    () => ({
+      view: "overview",
+      child: {
+        studentId: activeChild.studentId,
+        displayName: activeChild.displayName,
+        className: activeChild.className,
+        relationshipLabel: relationshipLabel(activeChild.relationship),
+      },
+      classId: scopedHub?.enrolledClasses?.[0]?.id ?? null,
+      classNameLabel: scopedHub?.enrolledClasses?.[0]?.className || activeChild.className || null,
+      unreadAnnouncements: unreadAnnouncements.slice(0, 3).map((ann) => ({
+        id: ann.id,
+        title: ann.titleZh || ann.titleEn || "班级通知",
+        isPinned: ann.isPinned,
+      })),
+      attendanceRate: scopedHub?.attendanceSummary?.rate ?? null,
+      attendanceTotal: scopedHub?.attendanceSummary?.total ?? 0,
+      attendancePresent: scopedHub?.attendanceSummary?.present ?? 0,
+      attendanceLate: scopedHub?.attendanceSummary?.late ?? 0,
+      attendanceAbsent: scopedHub?.attendanceSummary?.absent ?? 0,
+      assignmentTotal: scopedHub?.assignmentSummary?.total ?? 0,
+      assignmentCompleted: scopedHub?.assignmentSummary?.completed ?? 0,
+      assignmentPendingCount: scopedHub?.assignmentSummary?.pending ?? 0,
+      pendingAssignments: [...groupedAssignments.returned, ...groupedAssignments.pendingAndOverdue]
+        .slice(0, 2)
+        .map((asg) => ({
+          id: asg.id,
+          title: asg.titleZh || asg.titleEn,
+          className: asg.className,
+          status: asg.submissionStatus,
+        })),
+    }),
+    [
+      activeChild.className,
+      activeChild.displayName,
+      activeChild.relationship,
+      activeChild.studentId,
+      groupedAssignments.pendingAndOverdue,
+      groupedAssignments.returned,
+      scopedHub?.assignmentSummary?.completed,
+      scopedHub?.assignmentSummary?.pending,
+      scopedHub?.assignmentSummary?.total,
+      scopedHub?.attendanceSummary?.absent,
+      scopedHub?.attendanceSummary?.late,
+      scopedHub?.attendanceSummary?.present,
+      scopedHub?.attendanceSummary?.rate,
+      scopedHub?.attendanceSummary?.total,
+      scopedHub?.enrolledClasses,
+      unreadAnnouncements,
+    ],
+  );
+  useParentViewAssistantContext(overviewAssistantInput);
 
   const navigateToTimetableSection = useCallback(
     (section: ParentTimetableSection, options?: { openLeaveDialog?: boolean }) => {

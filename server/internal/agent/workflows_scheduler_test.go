@@ -430,3 +430,177 @@ func TestProcessDueWorkflows_20ConcurrentDue_ZeroDropsAndSlotFullGuard_PG(t *tes
 		t.Fatalf("expected 0 skipped_concurrency rows after draining 20 workflows, got %d", skippedCount)
 	}
 }
+
+func TestBuildScheduledWorkflowRunOptions_AllRolesEnforceReadOnlyToolsOnly(t *testing.T) {
+	roles := []string{"teacher", "parent", "student", "admin"}
+	classID := "cls_sched_1"
+	studentID := "stu_sched_1"
+
+	for _, role := range roles {
+		t.Run(role, func(t *testing.T) {
+			wf := WorkflowItem{
+				ID:           "wf_" + role,
+				Role:         role,
+				Name:         "无人值守定时巡检-" + role,
+				TemplateType: TemplateCustomPrompt,
+				ClassID:      &classID,
+				StudentID:    &studentID,
+			}
+			opts := buildScheduledWorkflowRunOptions(wf, true)
+			if !opts.ReadOnlyToolsOnly {
+				t.Fatalf("expected ReadOnlyToolsOnly=true for scheduled workflow role=%s, got false", role)
+			}
+			if !opts.AllowFallback {
+				t.Fatalf("expected AllowFallback=true for scheduled workflow role=%s", role)
+			}
+			if !opts.ForceMock {
+				t.Fatalf("expected ForceMock=true to be propagated for role=%s", role)
+			}
+			if opts.Endpoint != AgentRunEndpointWorkflowScheduled {
+				t.Fatalf("expected Endpoint=%q for role=%s, got %q", AgentRunEndpointWorkflowScheduled, role, opts.Endpoint)
+			}
+			if opts.AgentContext == nil || opts.AgentContext.Role != role {
+				t.Fatalf("expected AgentContext.Role=%q, got %+v", role, opts.AgentContext)
+			}
+		})
+	}
+}
+
+func TestScheduledWorkflowReadOnlyPolicy_FiltersOutAllWriteToolsAcrossRoles(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	roles := []string{"teacher", "parent", "student", "admin"}
+
+	for _, role := range roles {
+		t.Run(role, func(t *testing.T) {
+			user := &auth.AuthUser{
+				ID:       "usr_" + role,
+				SchoolID: "sch_test",
+				Role:     role,
+			}
+			wf := WorkflowItem{
+				ID:           "wf_filter_" + role,
+				Role:         role,
+				Name:         "只读工具过滤校验-" + role,
+				TemplateType: TemplateCustomPrompt,
+			}
+			opts := buildScheduledWorkflowRunOptions(wf, false)
+			if !opts.ReadOnlyToolsOnly {
+				t.Fatalf("expected ReadOnlyToolsOnly=true for role=%s", role)
+			}
+
+			visible := reg.ListToolsForUser(user)
+			var exposed []VisibleTool
+			for _, vt := range visible {
+				if opts.ReadOnlyToolsOnly && (vt.RiskLevel != RiskRead || vt.RequiresConfirmation) {
+					continue
+				}
+				exposed = append(exposed, vt)
+			}
+			if len(exposed) == 0 {
+				t.Fatalf("expected at least one read-only tool available for role=%s", role)
+			}
+			for _, td := range exposed {
+				if td.RiskLevel != RiskRead || td.RequiresConfirmation {
+					t.Fatalf("scheduled read-only policy leaked write/confirm tool %q (risk=%s, confirm=%v) for role=%s",
+						td.Name, td.RiskLevel, td.RequiresConfirmation, role)
+				}
+			}
+		})
+	}
+}
+
+func TestProcessDueWorkflows_AllRolesDispatchedWithReadOnlyToolsOnly_PG(t *testing.T) {
+	pool := openAgentTestDB(t)
+	ctx := context.Background()
+
+	suffix := time.Now().Format("20060102150405")
+	schoolID := "sch_ro_" + suffix[len(suffix)-8:]
+	if _, err := pool.Exec(ctx, `INSERT INTO schools (id, code, name, name_en) VALUES ($1, $2, '只读定时学校', 'ReadOnly Sched School')`, schoolID, "code_"+schoolID); err != nil {
+		t.Fatalf("insert school: %v", err)
+	}
+
+	t.Cleanup(func() {
+		cCtx, cCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cCancel()
+		_, _ = pool.Exec(cCtx, `DELETE FROM notifications WHERE school_id = $1`, schoolID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM agent_workflow_runs WHERE school_id = $1`, schoolID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM agent_workflows WHERE school_id = $1`, schoolID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM agent_run_steps WHERE run_id IN (SELECT id FROM agent_runs WHERE school_id = $1)`, schoolID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM agent_runs WHERE school_id = $1`, schoolID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM agent_sessions WHERE school_id = $1`, schoolID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM users WHERE school_id = $1`, schoolID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM schools WHERE id = $1`, schoolID)
+	})
+
+	roles := []string{"teacher", "parent", "student", "admin"}
+	past := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
+	for _, role := range roles {
+		uid := schoolID + "_" + role
+		wfID := schoolID + "_wf_" + role
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO users (id, school_id, email, display_name, display_name_en, role, status)
+			VALUES ($1, $2, $1 || '@test.edu', '测试用户', 'Test User', $3, 'active')`,
+			uid, schoolID, role,
+		); err != nil {
+			t.Fatalf("insert user role=%s: %v", role, err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO agent_workflows (
+				id, school_id, user_id, role, name, template_type,
+				cron_expr, timezone, custom_prompt, enabled, next_run_at, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, '定时只读校验', $5, '0 19 * * 5', 'Asia/Shanghai', '请帮我催交未交作业并发送通知', TRUE, $6, NOW(), NOW())`,
+			wfID, schoolID, uid, role, string(TemplateCustomPrompt), past,
+		); err != nil {
+			t.Fatalf("insert workflow role=%s: %v", role, err)
+		}
+	}
+
+	rt := NewRuntimeService(nil, NewDefaultToolRegistry(), &ServiceBundle{Pool: pool})
+	rt.SetMaxConcurrentRuns(8)
+	rt.SetMaxBackgroundWorkflowRuns(4)
+	rt.SetMaxUserConcurrentRuns(2)
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = rt.Shutdown(shutCtx)
+	})
+
+	var mu sync.Mutex
+	observed := make(map[string]RunExecutionOptions, len(roles))
+	var doneCount atomic.Int32
+	rt.executeRunHook = func(execCtx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error) {
+		mu.Lock()
+		observed[user.Role] = opts
+		mu.Unlock()
+		doneCount.Add(1)
+		return RunItem{ID: runID, Status: "completed"}, nil
+	}
+
+	dispatched := rt.ProcessDueWorkflows(ctx, time.Now().UTC())
+	if dispatched != len(roles) {
+		t.Fatalf("expected %d dispatched workflows, got %d", len(roles), dispatched)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for doneCount.Load() < int32(len(roles)) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if doneCount.Load() != int32(len(roles)) {
+		t.Fatalf("expected %d completed runs, got %d", len(roles), doneCount.Load())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, role := range roles {
+		opts, ok := observed[role]
+		if !ok {
+			t.Fatalf("missing observed execution options for role=%s", role)
+		}
+		if !opts.ReadOnlyToolsOnly {
+			t.Fatalf("expected ReadOnlyToolsOnly=true for scheduled role=%s", role)
+		}
+		if opts.Endpoint != AgentRunEndpointWorkflowScheduled {
+			t.Fatalf("expected Endpoint=%q for scheduled role=%s, got %q", AgentRunEndpointWorkflowScheduled, role, opts.Endpoint)
+		}
+	}
+}
