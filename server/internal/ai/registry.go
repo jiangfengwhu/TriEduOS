@@ -1846,14 +1846,7 @@ func (r *Registry) ChatWithToolsStream(
 	conv = append(conv, injectK12SystemPrompt(req.Messages, role, locale)...)
 
 	var trace []ToolExecutionTraceStep
-	var totalPrompt, totalCompletion, totalTokens int
-	var totalCached, totalCacheCreation, totalReasoning int
-	var totalCostMicros int64
-	var firstTTFTMs int64
-	var firstUpstreamTTFTMs int64
-	var firstClientTTFTMs int64
-	var anyEstimated bool
-	var llmCallsCount int
+	var usageAcc toolUsageAccumulator
 	var usedPlatformKey bool
 	var lastStepKeySource string
 	lastProvider := requested
@@ -1875,21 +1868,7 @@ func (r *Registry) ChatWithToolsStream(
 				RequestedProvider: requested,
 				Model:             lastModel,
 				UsedFallback:      usedFallback,
-				Usage: UsageMetrics{
-					PromptTokens:        totalPrompt,
-					CompletionTokens:    totalCompletion,
-					TotalTokens:         totalTokens,
-					CachedTokens:        totalCached,
-					CacheCreationTokens: totalCacheCreation,
-					ReasoningTokens:     totalReasoning,
-					EstimatedCostMicros: totalCostMicros,
-					TTFTMs:              firstTTFTMs,
-					UpstreamTTFTMs:      firstUpstreamTTFTMs,
-					ClientTTFTMs:        firstClientTTFTMs,
-					LatencyMs:           maxLatency(startedAt),
-					IsEstimated:         anyEstimated,
-					LLMCallsCount:       llmCallsCount,
-				},
+				Usage:             usageAcc.snapshot(startedAt),
 			}
 		}
 		keyForEvent := effectiveKey
@@ -1906,8 +1885,8 @@ func (r *Registry) ChatWithToolsStream(
 	var wrappedOnDelta func(delta string, meta StreamDeltaMeta)
 	if onDelta != nil {
 		wrappedOnDelta = func(delta string, meta StreamDeltaMeta) {
-			if delta != "" && firstClientTTFTMs == 0 {
-				firstClientTTFTMs = elapsedTTFTMs(startedAt)
+			if delta != "" {
+				usageAcc.recordClientDelta(startedAt)
 			}
 			onDelta(delta, meta)
 		}
@@ -1921,37 +1900,11 @@ func (r *Registry) ChatWithToolsStream(
 			stepReq.ToolChoice = "auto"
 		}
 
-		llmCallsCount++
+		usageAcc.recordCall()
 		stepResp, stepUsedReact, streamedLive, stepKeySource, err := r.chatToolStep(ctx, stepReq, step, forceReactByProvider, wrappedOnDelta)
 		if err != nil {
 			if hasUsageMetrics(stepResp.Usage) {
-				totalPrompt += stepResp.Usage.PromptTokens
-				totalCompletion += stepResp.Usage.CompletionTokens
-				totalTokens += stepResp.Usage.TotalTokens
-				totalCached += stepResp.Usage.CachedTokens
-				totalCacheCreation += stepResp.Usage.CacheCreationTokens
-				totalReasoning += stepResp.Usage.ReasoningTokens
-				totalCostMicros += stepResp.Usage.EstimatedCostMicros
-				if firstUpstreamTTFTMs == 0 {
-					if stepResp.Usage.UpstreamTTFTMs > 0 {
-						firstUpstreamTTFTMs = stepResp.Usage.UpstreamTTFTMs
-					} else if stepResp.Usage.TTFTMs > 0 {
-						firstUpstreamTTFTMs = stepResp.Usage.TTFTMs
-					}
-				}
-				if firstClientTTFTMs == 0 && stepResp.Usage.ClientTTFTMs > 0 {
-					firstClientTTFTMs = stepResp.Usage.ClientTTFTMs
-				}
-				if firstTTFTMs == 0 {
-					if firstClientTTFTMs > 0 {
-						firstTTFTMs = firstClientTTFTMs
-					} else if stepResp.Usage.TTFTMs > 0 {
-						firstTTFTMs = stepResp.Usage.TTFTMs
-					}
-				}
-				if stepResp.Usage.IsEstimated {
-					anyEstimated = true
-				}
+				usageAcc.addUsage(stepResp.Usage)
 				if stepResp.Provider != "" {
 					lastProvider = stepResp.Provider
 				}
@@ -1976,21 +1929,7 @@ func (r *Registry) ChatWithToolsStream(
 				RequestedProvider: requested,
 				Model:             lastModel,
 				UsedFallback:      usedFallback,
-				Usage: UsageMetrics{
-					PromptTokens:        totalPrompt,
-					CompletionTokens:    totalCompletion,
-					TotalTokens:         totalTokens,
-					CachedTokens:        totalCached,
-					CacheCreationTokens: totalCacheCreation,
-					ReasoningTokens:     totalReasoning,
-					EstimatedCostMicros: totalCostMicros,
-					TTFTMs:              firstTTFTMs,
-					UpstreamTTFTMs:      firstUpstreamTTFTMs,
-					ClientTTFTMs:        firstClientTTFTMs,
-					LatencyMs:           maxLatency(startedAt),
-					IsEstimated:         anyEstimated,
-					LLMCallsCount:       llmCallsCount,
-				},
+				Usage:             usageAcc.snapshot(startedAt),
 			}
 			return partialOut, err
 		}
@@ -2003,33 +1942,7 @@ func (r *Registry) ChatWithToolsStream(
 		if stepUsedReact && stepResp.Provider != ProviderMock {
 			forceReactByProvider[stepResp.Provider] = true
 		}
-		totalPrompt += stepResp.Usage.PromptTokens
-		totalCompletion += stepResp.Usage.CompletionTokens
-		totalTokens += stepResp.Usage.TotalTokens
-		totalCached += stepResp.Usage.CachedTokens
-		totalCacheCreation += stepResp.Usage.CacheCreationTokens
-		totalReasoning += stepResp.Usage.ReasoningTokens
-		totalCostMicros += stepResp.Usage.EstimatedCostMicros
-		if firstUpstreamTTFTMs == 0 {
-			if stepResp.Usage.UpstreamTTFTMs > 0 {
-				firstUpstreamTTFTMs = stepResp.Usage.UpstreamTTFTMs
-			} else if stepResp.Usage.TTFTMs > 0 {
-				firstUpstreamTTFTMs = stepResp.Usage.TTFTMs
-			}
-		}
-		if firstClientTTFTMs == 0 && stepResp.Usage.ClientTTFTMs > 0 {
-			firstClientTTFTMs = stepResp.Usage.ClientTTFTMs
-		}
-		if firstTTFTMs == 0 {
-			if firstClientTTFTMs > 0 {
-				firstTTFTMs = firstClientTTFTMs
-			} else if stepResp.Usage.TTFTMs > 0 {
-				firstTTFTMs = stepResp.Usage.TTFTMs
-			}
-		}
-		if stepResp.Usage.IsEstimated {
-			anyEstimated = true
-		}
+		usageAcc.addUsage(stepResp.Usage)
 		lastProvider = stepResp.Provider
 		lastModel = stepResp.Model
 		if stepResp.UsedFallback {
@@ -2052,12 +1965,7 @@ func (r *Registry) ChatWithToolsStream(
 			stepResp.UsedFallback = usedFallback
 			stepResp.FallbackReason = fallbackReason
 			if wrappedOnDelta != nil && !streamedLive && stepResp.Reply != "" {
-				if firstClientTTFTMs == 0 {
-					firstClientTTFTMs = elapsedTTFTMs(startedAt)
-				}
-				if firstTTFTMs == 0 {
-					firstTTFTMs = firstClientTTFTMs
-				}
+				usageAcc.backfillNonStreamTTFT(startedAt)
 				EmitTextInChunks(ctx, stepResp.Reply, 24, func(chunk string) {
 					wrappedOnDelta(chunk, StreamDeltaMeta{
 						Provider: stepResp.Provider,
@@ -2066,21 +1974,7 @@ func (r *Registry) ChatWithToolsStream(
 					})
 				})
 			}
-			stepResp.Usage = UsageMetrics{
-				PromptTokens:        totalPrompt,
-				CompletionTokens:    totalCompletion,
-				TotalTokens:         totalTokens,
-				CachedTokens:        totalCached,
-				CacheCreationTokens: totalCacheCreation,
-				ReasoningTokens:     totalReasoning,
-				EstimatedCostMicros: totalCostMicros,
-				TTFTMs:              firstTTFTMs,
-				UpstreamTTFTMs:      firstUpstreamTTFTMs,
-				ClientTTFTMs:        firstClientTTFTMs,
-				LatencyMs:           maxLatency(startedAt),
-				IsEstimated:         anyEstimated,
-				LLMCallsCount:       llmCallsCount,
-			}
+			stepResp.Usage = usageAcc.snapshot(startedAt)
 			return stepResp, nil
 		}
 
@@ -2107,22 +2001,8 @@ func (r *Registry) ChatWithToolsStream(
 				ToolTrace:         trace,
 				UsedFallback:      usedFallback,
 				FallbackReason:    fallbackReason,
-				Usage: UsageMetrics{
-					PromptTokens:        totalPrompt,
-					CompletionTokens:    totalCompletion,
-					TotalTokens:         totalTokens,
-					CachedTokens:        totalCached,
-					CacheCreationTokens: totalCacheCreation,
-					ReasoningTokens:     totalReasoning,
-					EstimatedCostMicros: totalCostMicros,
-					TTFTMs:              firstTTFTMs,
-					UpstreamTTFTMs:      firstUpstreamTTFTMs,
-					ClientTTFTMs:        firstClientTTFTMs,
-					LatencyMs:           maxLatency(startedAt),
-					IsEstimated:         anyEstimated,
-					LLMCallsCount:       llmCallsCount,
-				},
-				CreatedAt: time.Now().UTC().Format(time.RFC3339),
+				Usage:             usageAcc.snapshot(startedAt),
+				CreatedAt:         time.Now().UTC().Format(time.RFC3339),
 			}, nil
 		}
 
@@ -2154,21 +2034,7 @@ func (r *Registry) ChatWithToolsStream(
 				stepResp.ToolTrace = trace
 				stepResp.UsedFallback = usedFallback
 				stepResp.FallbackReason = fallbackReason
-				stepResp.Usage = UsageMetrics{
-					PromptTokens:        totalPrompt,
-					CompletionTokens:    totalCompletion,
-					TotalTokens:         totalTokens,
-					CachedTokens:        totalCached,
-					CacheCreationTokens: totalCacheCreation,
-					ReasoningTokens:     totalReasoning,
-					EstimatedCostMicros: totalCostMicros,
-					TTFTMs:              firstTTFTMs,
-					UpstreamTTFTMs:      firstUpstreamTTFTMs,
-					ClientTTFTMs:        firstClientTTFTMs,
-					LatencyMs:           maxLatency(startedAt),
-					IsEstimated:         anyEstimated,
-					LLMCallsCount:       llmCallsCount,
-				}
+				stepResp.Usage = usageAcc.snapshot(startedAt)
 				return stepResp, nil
 			}
 		}
@@ -2181,7 +2047,7 @@ func (r *Registry) ChatWithToolsStream(
 		summaryReq.Messages = conv
 		summaryReq.Tools = nil
 		summaryReq.ToolChoice = "none"
-		llmCallsCount++
+		usageAcc.recordCall()
 		if finalResp, summaryKeySource, sumErr := r.chatStreamWithKeySource(withSkipUsageEmit(ctx), summaryReq, wrappedOnDelta); sumErr == nil && strings.TrimSpace(finalResp.Reply) != "" {
 			if summaryKeySource == KeySourcePlatform {
 				usedPlatformKey = true
@@ -2200,41 +2066,8 @@ func (r *Registry) ChatWithToolsStream(
 			if fallbackReason != "" {
 				finalResp.FallbackReason = fallbackReason
 			}
-			if firstUpstreamTTFTMs == 0 {
-				if finalResp.Usage.UpstreamTTFTMs > 0 {
-					firstUpstreamTTFTMs = finalResp.Usage.UpstreamTTFTMs
-				} else if finalResp.Usage.TTFTMs > 0 {
-					firstUpstreamTTFTMs = finalResp.Usage.TTFTMs
-				}
-			}
-			if firstClientTTFTMs == 0 && finalResp.Usage.ClientTTFTMs > 0 {
-				firstClientTTFTMs = finalResp.Usage.ClientTTFTMs
-			}
-			if firstTTFTMs == 0 {
-				if firstClientTTFTMs > 0 {
-					firstTTFTMs = firstClientTTFTMs
-				} else if finalResp.Usage.TTFTMs > 0 {
-					firstTTFTMs = finalResp.Usage.TTFTMs
-				}
-			}
-			if finalResp.Usage.IsEstimated {
-				anyEstimated = true
-			}
-			finalResp.Usage = UsageMetrics{
-				PromptTokens:        totalPrompt + finalResp.Usage.PromptTokens,
-				CompletionTokens:    totalCompletion + finalResp.Usage.CompletionTokens,
-				TotalTokens:         totalTokens + finalResp.Usage.TotalTokens,
-				CachedTokens:        totalCached + finalResp.Usage.CachedTokens,
-				CacheCreationTokens: totalCacheCreation + finalResp.Usage.CacheCreationTokens,
-				ReasoningTokens:     totalReasoning + finalResp.Usage.ReasoningTokens,
-				EstimatedCostMicros: totalCostMicros + finalResp.Usage.EstimatedCostMicros,
-				TTFTMs:              firstTTFTMs,
-				UpstreamTTFTMs:      firstUpstreamTTFTMs,
-				ClientTTFTMs:        firstClientTTFTMs,
-				LatencyMs:           maxLatency(startedAt),
-				IsEstimated:         anyEstimated,
-				LLMCallsCount:       llmCallsCount,
-			}
+			usageAcc.addUsage(finalResp.Usage)
+			finalResp.Usage = usageAcc.snapshot(startedAt)
 			return finalResp, nil
 		}
 	}
@@ -2250,23 +2083,93 @@ func (r *Registry) ChatWithToolsStream(
 		ToolTrace:         trace,
 		UsedFallback:      usedFallback,
 		FallbackReason:    fallbackReason,
-		Usage: UsageMetrics{
-			PromptTokens:        totalPrompt,
-			CompletionTokens:    totalCompletion,
-			TotalTokens:         totalTokens,
-			CachedTokens:        totalCached,
-			CacheCreationTokens: totalCacheCreation,
-			ReasoningTokens:     totalReasoning,
-			EstimatedCostMicros: totalCostMicros,
-			TTFTMs:              firstTTFTMs,
-			UpstreamTTFTMs:      firstUpstreamTTFTMs,
-			ClientTTFTMs:        firstClientTTFTMs,
-			LatencyMs:           maxLatency(startedAt),
-			IsEstimated:         anyEstimated,
-			LLMCallsCount:       llmCallsCount,
-		},
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		Usage:             usageAcc.snapshot(startedAt),
+		CreatedAt:         time.Now().UTC().Format(time.RFC3339),
 	}, nil
+}
+
+// toolUsageAccumulator aggregates cross-step metering metrics for multi-step
+// tool-calling streams (ChatWithToolsStream).
+type toolUsageAccumulator struct {
+	promptTokens        int
+	completionTokens    int
+	totalTokens         int
+	cachedTokens        int
+	cacheCreationTokens int
+	reasoningTokens     int
+	costMicros          int64
+	firstTTFTMs         int64
+	firstUpstreamTTFTMs int64
+	firstClientTTFTMs   int64
+	anyEstimated        bool
+	llmCallsCount       int
+}
+
+func (a *toolUsageAccumulator) recordCall() {
+	a.llmCallsCount++
+}
+
+func (a *toolUsageAccumulator) recordClientDelta(startedAt time.Time) {
+	if a.firstClientTTFTMs == 0 {
+		a.firstClientTTFTMs = elapsedTTFTMs(startedAt)
+	}
+}
+
+func (a *toolUsageAccumulator) addUsage(u UsageMetrics) {
+	a.promptTokens += u.PromptTokens
+	a.completionTokens += u.CompletionTokens
+	a.totalTokens += u.TotalTokens
+	a.cachedTokens += u.CachedTokens
+	a.cacheCreationTokens += u.CacheCreationTokens
+	a.reasoningTokens += u.ReasoningTokens
+	a.costMicros += u.EstimatedCostMicros
+	if a.firstUpstreamTTFTMs == 0 {
+		if u.UpstreamTTFTMs > 0 {
+			a.firstUpstreamTTFTMs = u.UpstreamTTFTMs
+		} else if u.TTFTMs > 0 {
+			a.firstUpstreamTTFTMs = u.TTFTMs
+		}
+	}
+	if a.firstClientTTFTMs == 0 && u.ClientTTFTMs > 0 {
+		a.firstClientTTFTMs = u.ClientTTFTMs
+	}
+	if a.firstTTFTMs == 0 {
+		if a.firstClientTTFTMs > 0 {
+			a.firstTTFTMs = a.firstClientTTFTMs
+		} else if u.TTFTMs > 0 {
+			a.firstTTFTMs = u.TTFTMs
+		}
+	}
+	if u.IsEstimated {
+		a.anyEstimated = true
+	}
+}
+
+func (a *toolUsageAccumulator) backfillNonStreamTTFT(startedAt time.Time) {
+	if a.firstClientTTFTMs == 0 {
+		a.firstClientTTFTMs = elapsedTTFTMs(startedAt)
+	}
+	if a.firstTTFTMs == 0 {
+		a.firstTTFTMs = a.firstClientTTFTMs
+	}
+}
+
+func (a *toolUsageAccumulator) snapshot(startedAt time.Time) UsageMetrics {
+	return UsageMetrics{
+		PromptTokens:        a.promptTokens,
+		CompletionTokens:    a.completionTokens,
+		TotalTokens:         a.totalTokens,
+		CachedTokens:        a.cachedTokens,
+		CacheCreationTokens: a.cacheCreationTokens,
+		ReasoningTokens:     a.reasoningTokens,
+		EstimatedCostMicros: a.costMicros,
+		TTFTMs:              a.firstTTFTMs,
+		UpstreamTTFTMs:      a.firstUpstreamTTFTMs,
+		ClientTTFTMs:        a.firstClientTTFTMs,
+		LatencyMs:           maxLatency(startedAt),
+		IsEstimated:         a.anyEstimated,
+		LLMCallsCount:       a.llmCallsCount,
+	}
 }
 
 type toolCallExecResult struct {
