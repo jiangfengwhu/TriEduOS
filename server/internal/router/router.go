@@ -477,6 +477,12 @@ func New(deps Dependencies) *gin.Engine {
 		deps.OnAgentRuntimeReady(agentRuntime)
 	}
 	weeklyReportScheduler := service.NewWeeklyReportSchedulerService(deps.DB, aiSvc)
+	if deps.Config.WeeklyReportWorkerConcurrency > 0 {
+		weeklyReportScheduler.SetWorkerConcurrency(deps.Config.WeeklyReportWorkerConcurrency)
+	}
+	if deps.Config.WeeklyReportItemTimeout > 0 {
+		weeklyReportScheduler.SetItemTimeout(deps.Config.WeeklyReportItemTimeout)
+	}
 	weeklyReportScheduler.SetErrorRecorder(obsSvc)
 	weeklyReportScheduler.SetQuotaChecker(func(ctx context.Context, user *auth.AuthUser, _ string) error {
 		if user == nil {

@@ -387,7 +387,9 @@ func (g *fakeWeeklyReportGen) GenerateParentWeeklyReport(
 ) (repository.ParentWeeklyReportItem, error) {
 	isMock := ai.IsForceMock(ctx)
 	if isMock {
+		g.store.mu.Lock()
 		g.sawForceMockCnt++
+		g.store.mu.Unlock()
 	} else if g.failNonMock {
 		return repository.ParentWeeklyReportItem{}, errors.New("upstream ai timeout")
 	}

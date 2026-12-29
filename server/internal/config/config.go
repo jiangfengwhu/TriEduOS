@@ -50,8 +50,10 @@ const (
 	DefaultObsAlertClientThreshold      = 10
 	DefaultObsAlertDropThreshold        = int64(10)
 	DefaultObsAlertHTTPTimeout          = 5 * time.Second
-	DefaultAssignmentAutoRemindInterval = 1 * time.Minute
-	DefaultAgentWorkflowScanInterval    = 30 * time.Second
+	DefaultAssignmentAutoRemindInterval   = 1 * time.Minute
+	DefaultAgentWorkflowScanInterval      = 30 * time.Second
+	DefaultWeeklyReportWorkerConcurrency  = 6
+	DefaultWeeklyReportItemTimeout        = 18 * time.Second
 	DefaultAIDemoDailyTokenLimit        = int64(20000)
 	DefaultAIDemoRPMLimit               = 10
 	DefaultAIDemoTPMLimit               = int64(8000)
@@ -220,8 +222,10 @@ type Config struct {
 	ObsSystemAdminEmails         []string
 	ObsSystemAdminUserIDs        []string
 	ObsAlert                     ObservabilityAlertConfig
-	AssignmentAutoRemindInterval time.Duration
-	AgentWorkflowScanInterval    time.Duration
+	AssignmentAutoRemindInterval  time.Duration
+	AgentWorkflowScanInterval     time.Duration
+	WeeklyReportWorkerConcurrency int
+	WeeklyReportItemTimeout       time.Duration
 	AI                           AIConfig
 	VoiceTranscription           VoiceTranscriptionConfig
 	Mail                         MailConfig
@@ -368,6 +372,8 @@ func Load() Config {
 	}
 	assignmentAutoRemindInterval := parsePositiveDuration(os.Getenv("ASSIGNMENT_AUTO_REMIND_INTERVAL"), DefaultAssignmentAutoRemindInterval)
 	agentWorkflowScanInterval := parsePositiveDuration(os.Getenv("AGENT_WORKFLOW_SCAN_INTERVAL"), DefaultAgentWorkflowScanInterval)
+	weeklyReportWorkerConcurrency := parsePositiveIntWithWarn("WEEKLY_REPORT_WORKER_CONCURRENCY", os.Getenv("WEEKLY_REPORT_WORKER_CONCURRENCY"), DefaultWeeklyReportWorkerConcurrency)
+	weeklyReportItemTimeout := parsePositiveDuration(os.Getenv("WEEKLY_REPORT_ITEM_TIMEOUT"), DefaultWeeklyReportItemTimeout)
 
 	voiceEndpoint := strings.TrimSpace(os.Getenv("VOICE_TRANSCRIPTION_ENDPOINT"))
 	voiceAPIKey := firstNonEmpty(os.Getenv("VOICE_TRANSCRIPTION_API_KEY"), aiCfg.OpenAIAPIKey)
@@ -430,8 +436,10 @@ func Load() Config {
 		ObsSystemAdminEmails:         obsSystemAdminEmails,
 		ObsSystemAdminUserIDs:        obsSystemAdminUserIDs,
 		ObsAlert:                     obsAlertCfg,
-		AssignmentAutoRemindInterval: assignmentAutoRemindInterval,
-		AgentWorkflowScanInterval:    agentWorkflowScanInterval,
+		AssignmentAutoRemindInterval:  assignmentAutoRemindInterval,
+		AgentWorkflowScanInterval:     agentWorkflowScanInterval,
+		WeeklyReportWorkerConcurrency: weeklyReportWorkerConcurrency,
+		WeeklyReportItemTimeout:       weeklyReportItemTimeout,
 		AI:                           aiCfg,
 		VoiceTranscription:           voiceCfg,
 		Mail:                         mailCfg,
