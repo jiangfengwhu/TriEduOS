@@ -32,6 +32,13 @@ export type StudentTabId =
   | "textbooks"
   | "schedule";
 
+export type StudentScheduleSection = "timetable" | "announcements" | "encouragements";
+
+export interface StudentScheduleSectionFocus {
+  section: StudentScheduleSection;
+  nonce: number;
+}
+
 const VALID_STUDENT_TABS: ReadonlySet<string> = new Set<StudentTabId>([
   "overview",
   "assignments",

@@ -672,7 +672,7 @@ describe("Wave 73C：错题本拍照裁剪识题、卡内变式巩固与 FSRS �
         origReactAct;
     });
 
-    it("拍照选图 -> processCapturedPhoto -> recognizeStudentMistakePhoto 自动预填表单并展示空白题防抄作业引导条", async () => {
+    it("拍照选图 -> processCapturedPhoto -> recognizeStudentMistakePhoto 自动预填原位草稿卡并展示空白题防抄作业引导条", async () => {
       const onRefreshHub = vi.fn();
       mockProcessCapturedPhoto.mockResolvedValue({
         file: new File(["mock"], "q.webp", { type: "image/webp" }),
@@ -705,11 +705,22 @@ describe("Wave 73C：错题本拍照裁剪识题、卡内变式巩固与 FSRS �
         await Promise.resolve();
       });
 
-      // 点击「新增错题卡」打开弹窗，默认进入拍照裁剪识题模式
-      const addBtn = container.findByText("新增错题卡");
+      // 点击顶部「新增错题卡」直接原位展开草稿卡，不再打开旧版八字段弹窗
+      const addBtn = container.findByAttr("data-testid", "mistakes-new-card-btn");
       expect(addBtn).not.toBeNull();
       await act(async () => {
         getReactProps(addBtn).onClick?.({});
+      });
+
+      expect(container.findByAttr("data-testid", "inline-mistake-draft-card")).not.toBeNull();
+      expect(container.findByAttr("data-testid", "inline-draft-expand-btn")).toBeNull();
+      expect(container.findByAttr("data-dialog", "open")).toBeNull();
+
+      // 在原位草稿卡内展开拍照识题裁剪器
+      const photoToggleBtn = container.findByAttr("data-testid", "inline-draft-photo-toggle-btn");
+      expect(photoToggleBtn).not.toBeNull();
+      await act(async () => {
+        getReactProps(photoToggleBtn).onClick?.({});
       });
 
       expect(container.findByAttr("data-testid", "mistake-photo-cropper")).not.toBeNull();
@@ -740,24 +751,43 @@ describe("Wave 73C：错题本拍照裁剪识题、卡内变式巩固与 FSRS �
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
 
-      // 验证表单已自动预填，且展示防抄作业引导条
-      const qInput = container.findByAttr("id", "mistake-q");
-      const kpInput = container.findByAttr("id", "mistake-kp");
+      // 验证原位草稿卡已自动预填，且展示防抄作业引导条
+      const qInput = container.findByAttr("data-testid", "inline-draft-question-input");
+      const kpInput = container.findByAttr("data-testid", "inline-draft-kp-input");
       expect(qInput?.value).toContain("y = x² - 4x + 3");
       expect(kpInput?.value).toBe("二次函数顶点式与图像性质");
       expect(container.findByAttr("data-testid", "photo-answer-guard-banner")).not.toBeNull();
 
-      // 保存错题卡并验证调用 onRefreshHub
-      const form = container.findByAttr("data-dialog", "open")?.childNodes
-        .flatMap((n) => (n instanceof MiniElement ? [n, ...n.childNodes] : []))
-        .find((n) => n instanceof MiniElement && n.tagName === "FORM") as MiniElement | undefined;
-      expect(form).toBeDefined();
+      // 展开「补充作答、正解与 AI 错因诊断」并补充作答与正解
+      const advToggle = container.findByAttr("data-testid", "inline-draft-advanced-toggle-btn");
+      expect(advToggle).not.toBeNull();
       await act(async () => {
-        getReactProps(form ?? null).onSubmit?.({ preventDefault: vi.fn() });
+        getReactProps(advToggle).onClick?.({});
+      });
+      const stuAnsInput = container.findByAttr("data-testid", "inline-draft-student-answer-input");
+      const corrAnsInput = container.findByAttr("data-testid", "inline-draft-correct-answer-input");
+      expect(stuAnsInput).not.toBeNull();
+      expect(corrAnsInput).not.toBeNull();
+      await act(async () => {
+        getReactProps(stuAnsInput).onChange?.({ target: { value: "顶点 (2, 1)" } });
+        getReactProps(corrAnsInput).onChange?.({ target: { value: "顶点 (2, -1)，对称轴 x = 2" } });
+      });
+
+      // 点击保存按钮落库并验证调用 onRefreshHub
+      const saveBtn = container.findByAttr("data-testid", "inline-draft-save-btn");
+      expect(saveBtn).not.toBeNull();
+      await act(async () => {
+        getReactProps(saveBtn).onClick?.({});
         await Promise.resolve();
       });
 
-      expect(mockCreateStudentMistake).toHaveBeenCalledTimes(1);
+      expect(mockCreateStudentMistake).toHaveBeenCalledWith(
+        expect.objectContaining({
+          knowledgePoint: "二次函数顶点式与图像性质",
+          studentAnswer: "顶点 (2, 1)",
+          correctAnswer: "顶点 (2, -1)，对称轴 x = 2",
+        }),
+      );
       expect(onRefreshHub).toHaveBeenCalledTimes(1);
     });
 
@@ -1001,13 +1031,18 @@ describe("Wave 73C：错题本拍照裁剪识题、卡内变式巩固与 FSRS �
       const practiceBtn = container.findByAttr("data-testid", "mistake-practice-btn-m-lock-1");
       expect(practiceBtn?.disabled).toBe(true);
 
-      // 打开新增错题弹窗，拍照裁剪识题标签禁用
-      const addBtn = container.findByText("新增错题卡");
+      // 点击「新增错题卡」展开原位草稿卡，拍照识题按钮禁用且无旧版弹窗入口
+      const addBtn = container.findByAttr("data-testid", "mistakes-new-card-btn");
       await act(async () => {
         getReactProps(addBtn).onClick?.({});
       });
-      const photoTab = container.findByAttr("data-testid", "mistake-mode-photo");
-      expect(photoTab?.disabled).toBe(true);
+      expect(container.findByAttr("data-testid", "inline-mistake-draft-card")).not.toBeNull();
+      expect(container.findByAttr("data-testid", "inline-draft-expand-btn")).toBeNull();
+      expect(container.findByAttr("data-testid", "mistake-mode-photo")).toBeNull();
+      const quickPhotoBtn = container.findByAttr("data-testid", "quick-photo-mistake-btn");
+      expect(quickPhotoBtn?.disabled).toBe(true);
+      const inlinePhotoBtn = container.findByAttr("data-testid", "inline-draft-photo-toggle-btn");
+      expect(inlinePhotoBtn?.disabled).toBe(true);
 
       // 切换掌握状态触发 onRefreshHub
       const masteryBtn = container.findByText("标为掌握");
@@ -1032,6 +1067,98 @@ describe("Wave 73C：错题本拍照裁剪识题、卡内变式巩固与 FSRS �
       });
       expect(mockDeleteStudentMistake).toHaveBeenCalledWith("m-lock-1");
       expect(onRefreshHub).toHaveBeenCalledTimes(2);
+    });
+
+    it("单卡菜单「编辑详情」与 pendingAgentPrefill 均在原位草稿卡打开，编辑保存调用 updateStudentMistake", async () => {
+      const item = makeMistakeFixture({
+        id: "m-edit-1",
+        subject: "物理",
+        knowledgePoint: "牛顿第二定律",
+        questionText: "质量为 2kg 的物体受 6N 合力，求加速度。",
+        studentAnswer: "a = 12 m/s²",
+        correctAnswer: "a = F/m = 3 m/s²",
+      });
+      const onRefreshHub = vi.fn();
+      const onClearPendingPrefill = vi.fn();
+      mockListStudentMistakes.mockResolvedValue({ mistakes: [item] });
+      mockListDueStudentMistakes.mockResolvedValue({ items: [] });
+      mockUpdateStudentMistake.mockResolvedValue({
+        mistake: { ...item, errorReason: "混淆乘除关系" },
+      });
+
+      await act(async () => {
+        root?.render(createElement(StudentMistakesView, { onRefreshHub }));
+        await Promise.resolve();
+      });
+
+      // 点击单卡菜单「编辑详情」
+      const editDetailBtn = container.findByAttr("data-testid", "mistake-edit-detail-btn-m-edit-1");
+      expect(editDetailBtn).not.toBeNull();
+      await act(async () => {
+        getReactProps(editDetailBtn).onClick?.({});
+      });
+
+      expect(container.findByAttr("data-testid", "inline-mistake-draft-card")).not.toBeNull();
+      expect(container.findByAttr("data-testid", "inline-draft-advanced-panel")).not.toBeNull();
+      expect(container.findByAttr("data-testid", "inline-draft-kp-input")?.value).toBe("牛顿第二定律");
+      expect(
+        getReactProps(container.findByAttr("data-testid", "inline-draft-student-answer-input")).value,
+      ).toBe("a = 12 m/s²");
+
+      // 修改错因并保存，应调用 updateStudentMistake
+      const reasonInput = container.findByAttr("data-testid", "inline-draft-error-reason-input");
+      await act(async () => {
+        getReactProps(reasonInput).onChange?.({ target: { value: "混淆乘除关系" } });
+      });
+      const saveBtn = container.findByAttr("data-testid", "inline-draft-save-btn");
+      await act(async () => {
+        getReactProps(saveBtn).onClick?.({});
+        await Promise.resolve();
+      });
+
+      expect(mockUpdateStudentMistake).toHaveBeenCalledWith(
+        "m-edit-1",
+        expect.objectContaining({
+          subject: "物理",
+          knowledgePoint: "牛顿第二定律",
+          errorReason: "混淆乘除关系",
+          studentAnswer: "a = 12 m/s²",
+          correctAnswer: "a = F/m = 3 m/s²",
+        }),
+      );
+      expect(onRefreshHub).toHaveBeenCalledTimes(1);
+
+      // pendingAgentPrefill 也应直接填充原位草稿卡
+      await act(async () => {
+        root?.render(
+          createElement(StudentMistakesView, {
+            onRefreshHub,
+            pendingAgentPrefill: {
+              role: "student",
+              tab: "mistakes",
+              formKey: "student_mistake",
+              nonce: 1001,
+              draftParams: {
+                subject: "英语",
+                knowledgePoint: "定语从句",
+                questionText: "The book ___ I bought yesterday is great.",
+                studentAnswer: "who",
+                correctAnswer: "which / that",
+              },
+            },
+            onClearPendingPrefill,
+          }),
+        );
+        await Promise.resolve();
+      });
+
+      expect(onClearPendingPrefill).toHaveBeenCalledTimes(1);
+      expect(container.findByAttr("data-testid", "inline-mistake-draft-card")).not.toBeNull();
+      expect(container.findByAttr("data-testid", "inline-draft-subject-input")?.value).toBe("英语");
+      expect(container.findByAttr("data-testid", "inline-draft-kp-input")?.value).toBe("定语从句");
+      expect(
+        getReactProps(container.findByAttr("data-testid", "inline-draft-student-answer-input")).value,
+      ).toBe("who");
     });
   });
 });

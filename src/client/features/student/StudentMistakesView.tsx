@@ -61,6 +61,7 @@ import {
 } from "@/api";
 import { isAbortError } from "@/lib/abort";
 import type { ProcessedPhotoResult } from "@/lib/image-preprocess";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import { MistakePhotoCropper } from "./MistakePhotoCropper";
 import {
   AlertDialog,
@@ -75,14 +76,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { FlipCard, FlipCardBack, FlipCardFront, FlipCardTrigger } from "@/components/ui/flip-card";
 import {
@@ -113,7 +106,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { StickyNote, StickyNoteContent, StickyNoteTitle } from "@/components/ui/sticky-note";
@@ -179,6 +171,7 @@ interface CardPracticeState {
 }
 
 interface InlineMistakeDraft {
+  editingId?: string | null;
   subject: string;
   knowledgePoint: string;
   questionText: string;
@@ -189,6 +182,8 @@ interface InlineMistakeDraft {
   notes: string;
   autoDetectedHint: string | null;
   showPhotoCropper: boolean;
+  showAdvancedFields: boolean;
+  subjectTouched?: boolean;
 }
 
 const DIFFICULTY_CYCLE: MistakeDifficulty[] = ["easy", "medium", "hard"];
@@ -1431,11 +1426,8 @@ export function StudentMistakesView({
   const [lastUndo, setLastUndo] = useState<LastUndoRecord | null>(null);
   const cardShownAtRef = useRef<number>(Date.now());
 
-  // Create / Edit / Delete dialogs
-  const [formOpen, setFormOpen] = useState(false);
-  const [editingItem, setEditingItem] = useState<MistakeNotebookItem | null>(null);
+  // Delete / worksheet dialogs
   const [deleteTarget, setDeleteTarget] = useState<MistakeNotebookItem | null>(null);
-  const [savingForm, setSavingForm] = useState(false);
   const [worksheetDialogOpen, setWorksheetDialogOpen] = useState(false);
   const [worksheetPreset, setWorksheetPreset] = useState<"due_today" | "week_unmastered" | "all_unmastered">("due_today");
   const [backfillDialogOpen, setBackfillDialogOpen] = useState(false);
@@ -1461,8 +1453,10 @@ export function StudentMistakesView({
   const onRefreshHubRef = useRef(onRefreshHub);
   onRefreshHubRef.current = onRefreshHub;
 
-  // In-place lightweight draft card (replaces heavy 8-field modal for quick paste / photo entry)
+  // In-place unified draft/edit card (single-track entry for new, edit, quick paste, photo, and agent prefill)
   const [inlineDraft, setInlineDraft] = useState<InlineMistakeDraft | null>(null);
+  const [inlineDraftScrollNonce, setInlineDraftScrollNonce] = useState(0);
+  const inlineDraftCardRef = useRef<HTMLDivElement | null>(null);
   const [savingInlineDraft, setSavingInlineDraft] = useState(false);
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const [openCardMenuId, setOpenCardMenuId] = useState<string | null>(null);
@@ -1470,8 +1464,7 @@ export function StudentMistakesView({
   // Inline AI mistake diagnosis trigger state per card
   const [diagnoseNonceMap, setDiagnoseNonceMap] = useState<Record<string, number>>({});
 
-  // Photo crop & vision recognition state in create dialog
-  const [createInputMode, setCreateInputMode] = useState<"photo" | "text">("photo");
+  // Photo crop & vision recognition state in inline draft card
   const [recognizingPhoto, setRecognizingPhoto] = useState(false);
   const [photoStatusNote, setPhotoStatusNote] = useState<string | null>(null);
   const [photoGuardNotice, setPhotoGuardNotice] = useState<string | null>(null);
@@ -1493,18 +1486,27 @@ export function StudentMistakesView({
     };
   }, []);
 
-  // Form fields
-  const [formSubject, setFormSubject] = useState("数学");
-  const [formKnowledgePoint, setFormKnowledgePoint] = useState("");
-  const [formQuestionText, setFormQuestionText] = useState("");
-  const [formStudentAnswer, setFormStudentAnswer] = useState("");
-  const [formCorrectAnswer, setFormCorrectAnswer] = useState("");
-  const [formErrorReason, setFormErrorReason] = useState("");
-  const [formDifficulty, setFormDifficulty] = useState<MistakeDifficulty>("medium");
-  const [formNotes, setFormNotes] = useState("");
-  const [formSubjectTouched, setFormSubjectTouched] = useState(false);
-  const [formKpTouched, setFormKpTouched] = useState(false);
-  const [autoDetectedHint, setAutoDetectedHint] = useState<string | null>(null);
+  useEffect(() => {
+    if (inlineDraftScrollNonce <= 0 || mode !== "catalog") return;
+    const scrollToDraft = () => {
+      const node = inlineDraftCardRef.current;
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ behavior: getScrollBehavior(node), block: "start" });
+      }
+    };
+    const rafId =
+      typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(scrollToDraft)
+        : null;
+    if (rafId === null) {
+      scrollToDraft();
+    }
+    return () => {
+      if (rafId !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [inlineDraftScrollNonce, mode]);
 
   useEffect(() => {
     if (initialMode) {
@@ -1573,21 +1575,28 @@ export function StudentMistakesView({
         ? rawDifficulty
         : "medium";
 
+    photoAbortRef.current?.abort();
+    photoAbortRef.current = null;
+    setRecognizingPhoto(false);
+    setPhotoStatusNote(null);
+    setPhotoGuardNotice(null);
     setMode("catalog");
-    setEditingItem(null);
-    setCreateInputMode("text");
-    setFormSubject(nextSubject || "数学");
-    setFormKnowledgePoint(nextKp);
-    setFormQuestionText(nextQuestion);
-    setFormStudentAnswer(nextStudentAns);
-    setFormCorrectAnswer(nextCorrectAns);
-    setFormErrorReason(nextErrorReason);
-    setFormDifficulty(nextDifficulty);
-    setFormNotes(nextNotes);
-    setFormSubjectTouched(Boolean(nextSubject));
-    setFormKpTouched(Boolean(nextKp));
-    setAutoDetectedHint(null);
-    setFormOpen(true);
+    setInlineDraft({
+      editingId: null,
+      subject: nextSubject || "数学",
+      knowledgePoint: nextKp,
+      questionText: nextQuestion,
+      studentAnswer: nextStudentAns,
+      correctAnswer: nextCorrectAns,
+      errorReason: nextErrorReason,
+      difficulty: nextDifficulty,
+      notes: nextNotes,
+      autoDetectedHint: null,
+      showPhotoCropper: false,
+      showAdvancedFields: Boolean(nextStudentAns || nextCorrectAns),
+      subjectTouched: Boolean(nextSubject),
+    });
+    setInlineDraftScrollNonce((n) => n + 1);
     onClearPendingPrefill?.();
   }, [pendingAgentPrefill, onClearPendingPrefill]);
 
@@ -1692,7 +1701,6 @@ export function StudentMistakesView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         mode !== "review" ||
-        formOpen ||
         Boolean(deleteTarget) ||
         Boolean(inlineDraft)
       ) {
@@ -1727,7 +1735,6 @@ export function StudentMistakesView({
   }, [
     activeReviewCard,
     deleteTarget,
-    formOpen,
     handleRateCard,
     handleUndoReview,
     inlineDraft,
@@ -1736,22 +1743,14 @@ export function StudentMistakesView({
     reviewing,
   ]);
 
-  const applyStemPrefill = useCallback(
-    (rawText: string, forceOverride = false) => {
-      const inferred = inferMistakeFieldsFromStem(rawText);
-      const detectedParts: string[] = [];
-      if (inferred.subject && (forceOverride || !formSubjectTouched)) {
-        setFormSubject(inferred.subject);
-        detectedParts.push(inferred.subject);
-      }
-      if (inferred.knowledgePoint && (forceOverride || !formKpTouched)) {
-        setFormKnowledgePoint(inferred.knowledgePoint);
-        detectedParts.push(inferred.knowledgePoint);
-      }
-      setAutoDetectedHint(detectedParts.length > 0 ? detectedParts.join(" · ") : null);
-    },
-    [formKpTouched, formSubjectTouched],
-  );
+  const closeInlineDraft = () => {
+    photoAbortRef.current?.abort();
+    photoAbortRef.current = null;
+    setRecognizingPhoto(false);
+    setPhotoStatusNote(null);
+    setPhotoGuardNotice(null);
+    setInlineDraft(null);
+  };
 
   const openInlineDraft = (prefillStem = "", openPhoto = false) => {
     photoAbortRef.current?.abort();
@@ -1767,6 +1766,7 @@ export function StudentMistakesView({
         : null;
     setMode("catalog");
     setInlineDraft({
+      editingId: null,
       subject: inferred?.subject || "数学",
       knowledgePoint: inferred?.knowledgePoint || "",
       questionText: inferred?.cleanedQuestion || trimmed,
@@ -1777,8 +1777,36 @@ export function StudentMistakesView({
       notes: "",
       autoDetectedHint: detected,
       showPhotoCropper: openPhoto && !effectiveExamLocked,
+      showAdvancedFields: false,
+      subjectTouched: Boolean(inferred?.subject),
     });
+    setInlineDraftScrollNonce((n) => n + 1);
   };
+
+  const openEditInlineDraft = useCallback((item: MistakeNotebookItem) => {
+    photoAbortRef.current?.abort();
+    photoAbortRef.current = null;
+    setRecognizingPhoto(false);
+    setPhotoStatusNote(null);
+    setPhotoGuardNotice(null);
+    setMode("catalog");
+    setInlineDraft({
+      editingId: item.id,
+      subject: item.subject,
+      knowledgePoint: item.knowledgePoint,
+      questionText: item.questionText,
+      studentAnswer: item.studentAnswer,
+      correctAnswer: item.correctAnswer,
+      errorReason: item.errorReason,
+      difficulty: item.difficulty,
+      notes: item.notes,
+      autoDetectedHint: null,
+      showPhotoCropper: false,
+      showAdvancedFields: true,
+      subjectTouched: true,
+    });
+    setInlineDraftScrollNonce((n) => n + 1);
+  }, []);
 
   const handleSaveInlineDraft = async () => {
     if (!inlineDraft || savingInlineDraft) return;
@@ -1789,10 +1817,11 @@ export function StudentMistakesView({
       toast.error("请填写错题题干内容");
       return;
     }
-    if (!guardWrite("新增错题")) return;
+    const isEditing = Boolean(inlineDraft.editingId);
+    if (!guardWrite(isEditing ? "编辑错题笔记" : "新增错题")) return;
     setSavingInlineDraft(true);
     try {
-      const res = await createStudentMistake({
+      const payload = {
         subject: inlineDraft.subject.trim() || "数学",
         knowledgePoint,
         questionText,
@@ -1801,92 +1830,28 @@ export function StudentMistakesView({
         errorReason: inlineDraft.errorReason.trim(),
         difficulty: inlineDraft.difficulty,
         notes: inlineDraft.notes.trim(),
-      });
-      setMistakes((prev) => [res.mistake, ...prev]);
+      };
+      if (inlineDraft.editingId) {
+        const targetId = inlineDraft.editingId;
+        const res = await updateStudentMistake(targetId, payload);
+        setMistakes((prev) => prev.map((m) => (m.id === targetId ? res.mistake : m)));
+        setDueQueue((prev) => prev.map((m) => (m.id === targetId ? res.mistake : m)));
+        toast.success("已更新错题活页卡片");
+      } else {
+        const res = await createStudentMistake(payload);
+        setMistakes((prev) => [res.mistake, ...prev]);
+        toast.success("已将新错题收入活页错题本");
+      }
       setInlineDraft(null);
       setPhotoStatusNote(null);
       setPhotoGuardNotice(null);
       onRefreshHub?.();
-      toast.success("已将新错题收入活页错题本");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "保存错题失败");
     } finally {
       setSavingInlineDraft(false);
     }
   };
-
-  const handleExpandInlineDraftToDialog = () => {
-    if (!inlineDraft) {
-      openCreateDialog();
-      return;
-    }
-    photoAbortRef.current?.abort();
-    photoAbortRef.current = null;
-    setEditingItem(null);
-    setCreateInputMode(inlineDraft.showPhotoCropper && !effectiveExamLocked ? "photo" : "text");
-    setFormSubject(inlineDraft.subject || "数学");
-    setFormKnowledgePoint(inlineDraft.knowledgePoint);
-    setFormQuestionText(inlineDraft.questionText);
-    setFormStudentAnswer(inlineDraft.studentAnswer);
-    setFormCorrectAnswer(inlineDraft.correctAnswer);
-    setFormErrorReason(inlineDraft.errorReason);
-    setFormDifficulty(inlineDraft.difficulty);
-    setFormNotes(inlineDraft.notes);
-    setAutoDetectedHint(inlineDraft.autoDetectedHint);
-    setFormSubjectTouched(Boolean(inlineDraft.subject.trim()));
-    setFormKpTouched(Boolean(inlineDraft.knowledgePoint.trim()));
-    setInlineDraft(null);
-    setFormOpen(true);
-  };
-
-  const openCreateDialog = (prefillStem = "") => {
-    photoAbortRef.current?.abort();
-    photoAbortRef.current = null;
-    setEditingItem(null);
-    setCreateInputMode(prefillStem.trim() || effectiveExamLocked ? "text" : "photo");
-    setRecognizingPhoto(false);
-    setPhotoStatusNote(null);
-    setPhotoGuardNotice(null);
-    setFormSubjectTouched(false);
-    setFormKpTouched(false);
-    const inferred = prefillStem.trim() ? inferMistakeFieldsFromStem(prefillStem) : null;
-    setFormSubject(inferred?.subject || "数学");
-    setFormKnowledgePoint(inferred?.knowledgePoint || "");
-    setFormQuestionText(inferred?.cleanedQuestion || "");
-    setAutoDetectedHint(
-      inferred && (inferred.subject || inferred.knowledgePoint)
-        ? [inferred.subject, inferred.knowledgePoint].filter(Boolean).join(" · ")
-        : null,
-    );
-    setFormStudentAnswer("");
-    setFormCorrectAnswer("");
-    setFormErrorReason("");
-    setFormDifficulty("medium");
-    setFormNotes("");
-    setFormOpen(true);
-  };
-
-  const openEditDialog = useCallback((item: MistakeNotebookItem) => {
-    photoAbortRef.current?.abort();
-    photoAbortRef.current = null;
-    setEditingItem(item);
-    setCreateInputMode("text");
-    setRecognizingPhoto(false);
-    setPhotoStatusNote(null);
-    setPhotoGuardNotice(null);
-    setFormSubjectTouched(true);
-    setFormKpTouched(true);
-    setAutoDetectedHint(null);
-    setFormSubject(item.subject);
-    setFormKnowledgePoint(item.knowledgePoint);
-    setFormQuestionText(item.questionText);
-    setFormStudentAnswer(item.studentAnswer);
-    setFormCorrectAnswer(item.correctAnswer);
-    setFormErrorReason(item.errorReason);
-    setFormDifficulty(item.difficulty);
-    setFormNotes(item.notes);
-    setFormOpen(true);
-  }, []);
 
   const handleRecognizePhoto = async (processed: ProcessedPhotoResult) => {
     if (effectiveExamLocked) {
@@ -1900,7 +1865,7 @@ export function StudentMistakesView({
     photoAbortRef.current = controller;
 
     setRecognizingPhoto(true);
-    setPhotoStatusNote("正在识别裁剪后的错题内容并预填右侧表单...");
+    setPhotoStatusNote("正在识别裁剪后的错题内容并预填草稿卡...");
     setPhotoGuardNotice(null);
 
     try {
@@ -1909,7 +1874,7 @@ export function StudentMistakesView({
         {
           ...providerCfg,
           imageDataUrl: processed.dataUrl,
-          subject: formSubjectTouched ? formSubject.trim() || undefined : undefined,
+          subject: inlineDraft?.subjectTouched ? inlineDraft.subject.trim() || undefined : undefined,
         },
         { signal: controller.signal },
       );
@@ -1926,47 +1891,25 @@ export function StudentMistakesView({
         .filter(Boolean)
         .join(" · ");
 
-      if (inlineDraft && !formOpen) {
-        setInlineDraft((prev) =>
-          prev
-            ? {
-                ...prev,
-                questionText: draft.questionText?.trim() || prev.questionText,
-                subject: draft.subject?.trim() || prev.subject,
-                knowledgePoint: draft.knowledgePoint?.trim() || prev.knowledgePoint,
-                studentAnswer: draft.studentAnswer?.trim() || prev.studentAnswer,
-                correctAnswer: draft.correctAnswer?.trim() || prev.correctAnswer,
-                errorReason: draft.errorReason?.trim() || prev.errorReason,
-                autoDetectedHint: detectedSummary || prev.autoDetectedHint,
-                showPhotoCropper: false,
-              }
-            : prev,
-        );
-      } else {
-        if (draft.questionText?.trim()) {
-          setFormQuestionText(draft.questionText.trim());
-        }
-        if (draft.subject?.trim()) {
-          setFormSubject(draft.subject.trim());
-          setFormSubjectTouched(true);
-        }
-        if (draft.knowledgePoint?.trim()) {
-          setFormKnowledgePoint(draft.knowledgePoint.trim());
-          setFormKpTouched(true);
-        }
-        if (draft.studentAnswer?.trim()) {
-          setFormStudentAnswer(draft.studentAnswer.trim());
-        }
-        if (draft.correctAnswer?.trim()) {
-          setFormCorrectAnswer(draft.correctAnswer.trim());
-        }
-        if (draft.errorReason?.trim()) {
-          setFormErrorReason(draft.errorReason.trim());
-        }
-        if (detectedSummary) {
-          setAutoDetectedHint(detectedSummary);
-        }
-      }
+      setInlineDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              questionText: draft.questionText?.trim() || prev.questionText,
+              subject: draft.subject?.trim() || prev.subject,
+              knowledgePoint: draft.knowledgePoint?.trim() || prev.knowledgePoint,
+              studentAnswer: draft.studentAnswer?.trim() || prev.studentAnswer,
+              correctAnswer: draft.correctAnswer?.trim() || prev.correctAnswer,
+              errorReason: draft.errorReason?.trim() || prev.errorReason,
+              autoDetectedHint: detectedSummary || prev.autoDetectedHint,
+              showPhotoCropper: false,
+              showAdvancedFields:
+                prev.showAdvancedFields ||
+                Boolean(draft.studentAnswer?.trim() || draft.correctAnswer?.trim()),
+              subjectTouched: Boolean(draft.subject?.trim()) || prev.subjectTouched,
+            }
+          : prev,
+      );
 
       if (draft.answerGuardTriggered || draft.isBlankQuestion) {
         setPhotoGuardNotice(
@@ -1977,14 +1920,8 @@ export function StudentMistakesView({
       }
 
       const compressedKb = Math.max(1, Math.round(processed.compressedBytes / 1024));
-      setPhotoStatusNote(
-        inlineDraft && !formOpen
-          ? `识题完成（已压缩至 ${compressedKb} KB），请核对草稿卡后一键入库`
-          : `识题完成（已压缩至 ${compressedKb} KB），请核对右侧表单后保存错题卡`,
-      );
-      toast.success(
-        inlineDraft && !formOpen ? "已自动识别错题并预填至草稿卡" : "已自动识别错题并预填至右侧表单",
-      );
+      setPhotoStatusNote(`识题完成（已压缩至 ${compressedKb} KB），请核对草稿卡后一键入库`);
+      toast.success("已自动识别错题并预填至草稿卡");
     } catch (err) {
       if (isAbortError(err)) return;
       const msg = formatStudentAIErrorMessage(err, "拍照识题失败，请重试");
@@ -2224,52 +2161,6 @@ export function StudentMistakesView({
     [stableGuardWrite],
   );
 
-  const handleSaveMistake = async (e: React.SyntheticEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!formKnowledgePoint.trim() || !formQuestionText.trim()) {
-      toast.error("请填写知识点名称与原题内容");
-      return;
-    }
-    if (!guardWrite(editingItem ? "编辑错题笔记" : "新增错题")) return;
-
-    setSavingForm(true);
-    try {
-      if (editingItem) {
-        const res = await updateStudentMistake(editingItem.id, {
-          subject: formSubject.trim() || "数学",
-          knowledgePoint: formKnowledgePoint.trim(),
-          questionText: formQuestionText.trim(),
-          studentAnswer: formStudentAnswer.trim(),
-          correctAnswer: formCorrectAnswer.trim(),
-          errorReason: formErrorReason.trim(),
-          difficulty: formDifficulty,
-          notes: formNotes.trim(),
-        });
-        setMistakes((prev) => prev.map((m) => (m.id === editingItem.id ? res.mistake : m)));
-        toast.success("已更新错题活页卡片");
-      } else {
-        const res = await createStudentMistake({
-          subject: formSubject.trim() || "数学",
-          knowledgePoint: formKnowledgePoint.trim(),
-          questionText: formQuestionText.trim(),
-          studentAnswer: formStudentAnswer.trim(),
-          correctAnswer: formCorrectAnswer.trim(),
-          errorReason: formErrorReason.trim(),
-          difficulty: formDifficulty,
-          notes: formNotes.trim(),
-        });
-        setMistakes((prev) => [res.mistake, ...prev]);
-        toast.success("已将新错题收录进活页错题本");
-      }
-      onRefreshHub?.();
-      setFormOpen(false);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "保存错题失败");
-    } finally {
-      setSavingForm(false);
-    }
-  };
-
   const handleToggleMastered = useCallback(
     async (item: MistakeNotebookItem) => {
       if (!stableGuardWrite("更新错题掌握状态")) return;
@@ -2364,16 +2255,21 @@ export function StudentMistakesView({
     setDeleteTarget(item);
   }, []);
 
-  const handleConfirmDialogDiagnosis = (draft: MistakeDiagnosisDraft) => {
+  const handleConfirmInlineDraftDiagnosis = (draft: MistakeDiagnosisDraft) => {
     const formatted = formatMistakeDiagnosisForRecord(draft);
-    setFormErrorReason(formatted.errorReason);
-    if (formatted.notes) {
-      setFormNotes(formatted.notes);
-    }
-    if (formatted.knowledgePoint && !formKnowledgePoint.trim()) {
-      setFormKnowledgePoint(formatted.knowledgePoint);
-    }
-    toast.success("已将错因诊断草稿填入表单，点击「保存错题卡」即可落库");
+    setInlineDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        errorReason: formatted.errorReason,
+        notes: formatted.notes || prev.notes,
+        knowledgePoint:
+          formatted.knowledgePoint && !prev.knowledgePoint.trim()
+            ? formatted.knowledgePoint
+            : prev.knowledgePoint,
+      };
+    });
+    toast.success("已将错因诊断草稿填入草稿卡，点击保存即可落库");
   };
 
   const handleConfirmDelete = async () => {
@@ -2488,7 +2384,7 @@ export function StudentMistakesView({
               type="button"
               size="sm"
               data-testid="mistakes-new-card-btn"
-              onClick={() => openCreateDialog()}
+              onClick={() => openInlineDraft("")}
             >
               <Plus className="size-4" />
               <span>新增错题卡</span>
@@ -2631,226 +2527,374 @@ export function StudentMistakesView({
               </Button>
             </form>
 
-            {/* 原位轻量错题草稿卡（替代重型 8 字段弹窗） */}
+            {/* 原位单轨错题新建 / 编辑草稿卡 */}
             {inlineDraft ? (
-              <Paper
-                stock="index-card"
-                seed="inline-mistake-draft"
-                className="space-y-3 border-green/50 p-4"
-                data-testid="inline-mistake-draft-card"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="default">新建错题草稿卡</Badge>
-                    {inlineDraft.autoDetectedHint ? (
-                      <Badge variant="secondary" data-testid="inline-draft-detected-badge">
-                        <Sparkles className="mr-1 size-3 text-marker" />
-                        已识别：{inlineDraft.autoDetectedHint}
+              <div ref={inlineDraftCardRef}>
+                <Paper
+                  stock="index-card"
+                  seed="inline-mistake-draft"
+                  className="space-y-3 border-green/50 p-4"
+                  data-testid="inline-mistake-draft-card"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="default">
+                        {inlineDraft.editingId ? "编辑错题卡" : "新建错题草稿卡"}
                       </Badge>
-                    ) : null}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {!effectiveExamLocked ? (
+                      {inlineDraft.autoDetectedHint ? (
+                        <Badge variant="secondary" data-testid="inline-draft-detected-badge">
+                          <Sparkles className="mr-1 size-3 text-marker" />
+                          已识别：{inlineDraft.autoDetectedHint}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {!inlineDraft.editingId ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={effectiveExamLocked}
+                          data-testid="inline-draft-photo-toggle-btn"
+                          title={
+                            effectiveExamLocked
+                              ? "考试锁定期间已暂停拍照识题，交卷后自动恢复"
+                              : "拍照或选图后自由裁剪、去阴影并智能预填"
+                          }
+                          className="h-7 px-2 text-xs"
+                          onClick={() =>
+                            setInlineDraft((prev) =>
+                              prev ? { ...prev, showPhotoCropper: !prev.showPhotoCropper } : prev,
+                            )
+                          }
+                        >
+                          {effectiveExamLocked ? (
+                            <Lock className="size-3.5" />
+                          ) : (
+                            <Camera className="size-3.5" />
+                          )}
+                          <span>
+                            {effectiveExamLocked
+                              ? "拍照识题（锁定）"
+                              : inlineDraft.showPhotoCropper
+                                ? "收起拍照"
+                                : "拍照识题"}
+                          </span>
+                        </Button>
+                      ) : null}
                       <Button
                         type="button"
                         size="sm"
                         variant="ghost"
-                        className="h-7 px-2 text-xs"
-                        onClick={() =>
+                        className="h-7 px-2 text-xs text-ink-muted"
+                        aria-label={inlineDraft.editingId ? "取消编辑错题" : "取消新建草稿"}
+                        data-testid="inline-draft-cancel-btn"
+                        onClick={closeInlineDraft}
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  {inlineDraft.showPhotoCropper && !effectiveExamLocked ? (
+                    <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/35 p-3">
+                      <MistakePhotoCropper
+                        examLocked={effectiveExamLocked}
+                        recognizing={recognizingPhoto}
+                        statusNote={photoStatusNote}
+                        onRecognize={handleRecognizePhoto}
+                        onError={(msg) => {
+                          setPhotoStatusNote(msg);
+                          toast.error(msg);
+                        }}
+                      />
+                    </div>
+                  ) : null}
+
+                  {!inlineDraft.showPhotoCropper && photoStatusNote ? (
+                    <p className="text-xs text-ink-muted">{photoStatusNote}</p>
+                  ) : null}
+
+                  {photoGuardNotice ? (
+                    <div
+                      className="flex items-start gap-2 rounded-md border border-dashed border-marker bg-paper-shade/55 px-3 py-2 text-xs leading-relaxed text-ink"
+                      role="status"
+                      data-testid="photo-answer-guard-banner"
+                    >
+                      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-marker" />
+                      <span>{photoGuardNotice}</span>
+                    </div>
+                  ) : null}
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="inline-draft-subject" className="text-xs text-ink-muted">
+                        学科
+                      </Label>
+                      <Input
+                        id="inline-draft-subject"
+                        data-testid="inline-draft-subject-input"
+                        value={inlineDraft.subject}
+                        onChange={(e) =>
                           setInlineDraft((prev) =>
-                            prev ? { ...prev, showPhotoCropper: !prev.showPhotoCropper } : prev,
+                            prev
+                              ? { ...prev, subject: e.target.value, subjectTouched: true }
+                              : prev,
+                          )
+                        }
+                        className="h-8 text-xs"
+                        placeholder="数学 / 物理 / 英语..."
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="inline-draft-kp" className="text-xs text-ink-muted">
+                        知识点
+                      </Label>
+                      <Input
+                        id="inline-draft-kp"
+                        data-testid="inline-draft-kp-input"
+                        value={inlineDraft.knowledgePoint}
+                        onChange={(e) =>
+                          setInlineDraft((prev) =>
+                            prev ? { ...prev, knowledgePoint: e.target.value } : prev,
+                          )
+                        }
+                        className="h-8 text-xs"
+                        placeholder="例如：二次函数与抛物线"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="inline-draft-difficulty" className="text-xs text-ink-muted">
+                        难度
+                      </Label>
+                      <Select
+                        value={inlineDraft.difficulty}
+                        onValueChange={(v) =>
+                          setInlineDraft((prev) =>
+                            prev ? { ...prev, difficulty: v as MistakeDifficulty } : prev,
                           )
                         }
                       >
-                        <Camera className="size-3.5" />
-                        <span>{inlineDraft.showPhotoCropper ? "收起拍照" : "拍照识题"}</span>
-                      </Button>
-                    ) : null}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs"
-                      data-testid="inline-draft-expand-btn"
-                      onClick={handleExpandInlineDraftToDialog}
-                    >
-                      <Edit3 className="size-3.5" />
-                      <span>展开完整编辑</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs text-ink-muted"
-                      aria-label="取消新建草稿"
-                      data-testid="inline-draft-cancel-btn"
-                      onClick={() => {
-                        photoAbortRef.current?.abort();
-                        setInlineDraft(null);
+                        <SelectTrigger id="inline-draft-difficulty" className="h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="easy">基础</SelectItem>
+                          <SelectItem value="medium">中等</SelectItem>
+                          <SelectItem value="hard">进阶</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label htmlFor="inline-draft-question" className="text-xs text-ink-muted">
+                      原题题干
+                    </Label>
+                    <Textarea
+                      id="inline-draft-question"
+                      data-testid="inline-draft-question-input"
+                      rows={2}
+                      value={inlineDraft.questionText}
+                      onChange={(e) => {
+                        const nextText = e.target.value;
+                        setInlineDraft((prev) => {
+                          if (!prev) return prev;
+                          const inferred =
+                            !prev.editingId &&
+                            nextText.trim().length >= 6 &&
+                            !prev.knowledgePoint.trim()
+                              ? inferMistakeFieldsFromStem(nextText)
+                              : null;
+                          return {
+                            ...prev,
+                            questionText: nextText,
+                            subject: inferred?.subject || prev.subject,
+                            knowledgePoint: inferred?.knowledgePoint || prev.knowledgePoint,
+                          };
+                        });
                       }}
+                      placeholder="输入或粘贴错题题干..."
+                      className="text-sm"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <Input
+                      value={inlineDraft.errorReason}
+                      data-testid="inline-draft-error-reason-input"
+                      onChange={(e) =>
+                        setInlineDraft((prev) =>
+                          prev ? { ...prev, errorReason: e.target.value } : prev,
+                        )
+                      }
+                      className="h-8 text-xs"
+                      placeholder="错因归类（可选，如：公式符号记错）"
+                      aria-label="草稿错因归类"
+                    />
+                    <Input
+                      value={inlineDraft.notes}
+                      data-testid="inline-draft-notes-input"
+                      onChange={(e) =>
+                        setInlineDraft((prev) => (prev ? { ...prev, notes: e.target.value } : prev))
+                      }
+                      className="h-8 text-xs"
+                      placeholder="避坑反思（可选）"
+                      aria-label="草稿避坑反思"
+                    />
+                  </div>
+
+                  {/* 可折叠：补充作答、正解与 AI 错因诊断 */}
+                  <div className="space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/30 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid="inline-draft-advanced-toggle-btn"
+                        aria-expanded={inlineDraft.showAdvancedFields}
+                        className="h-7 px-2 text-xs text-ink"
+                        onClick={() =>
+                          setInlineDraft((prev) =>
+                            prev ? { ...prev, showAdvancedFields: !prev.showAdvancedFields } : prev,
+                          )
+                        }
+                      >
+                        {inlineDraft.showAdvancedFields ? (
+                          <ChevronUp className="size-3.5" />
+                        ) : (
+                          <ChevronDown className="size-3.5" />
+                        )}
+                        <span>补充作答、正解与 AI 错因诊断</span>
+                      </Button>
+                      {!inlineDraft.showAdvancedFields &&
+                      (inlineDraft.studentAnswer.trim() || inlineDraft.correctAnswer.trim()) ? (
+                        <Badge variant="outline" className="text-xs">
+                          已填作答/正解
+                        </Badge>
+                      ) : null}
+                    </div>
+
+                    {inlineDraft.showAdvancedFields ? (
+                      <div
+                        data-testid="inline-draft-advanced-panel"
+                        className="space-y-3 pt-1"
+                      >
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <div className="space-y-1">
+                            <Label
+                              htmlFor="inline-draft-student-answer"
+                              className="text-xs text-ink-muted"
+                            >
+                              当时作答
+                            </Label>
+                            <Textarea
+                              id="inline-draft-student-answer"
+                              data-testid="inline-draft-student-answer-input"
+                              rows={2}
+                              value={inlineDraft.studentAnswer}
+                              onChange={(e) =>
+                                setInlineDraft((prev) =>
+                                  prev ? { ...prev, studentAnswer: e.target.value } : prev,
+                                )
+                              }
+                              placeholder="记录当时写错的思路"
+                              className="text-xs"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label
+                              htmlFor="inline-draft-correct-answer"
+                              className="text-xs text-ink-muted"
+                            >
+                              参考正解
+                            </Label>
+                            <Textarea
+                              id="inline-draft-correct-answer"
+                              data-testid="inline-draft-correct-answer-input"
+                              rows={2}
+                              value={inlineDraft.correctAnswer}
+                              onChange={(e) =>
+                                setInlineDraft((prev) =>
+                                  prev ? { ...prev, correctAnswer: e.target.value } : prev,
+                                )
+                              }
+                              placeholder="写下正确推导与结论"
+                              className="text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs text-ink-muted">
+                            AI 错因诊断可根据题干与作答生成错因归类与避坑反思
+                          </span>
+                          <InlineStructuredDraftShell<MistakeDiagnosisDraft>
+                            title="AI 错因诊断草稿"
+                            description="微调后点击确认，直接填入错因归类与避坑反思笔记"
+                            triggerLabel="AI 错因诊断"
+                            confirmLabel="确认填入草稿卡"
+                            loadingLabel="正在剖析错因与知识点标签..."
+                            disabled={!inlineDraft.questionText.trim()}
+                            examLocked={effectiveExamLocked}
+                            examLockedHint="考试锁定期间已暂停 AI 错因诊断"
+                            seed="mistake-inline-draft-diagnosis"
+                            testIdPrefix="mistake-inline-draft-diagnosis"
+                            onGenerate={(helpers) =>
+                              requestMistakeDiagnosisDraft(
+                                {
+                                  subject: inlineDraft.subject,
+                                  knowledgePoint: inlineDraft.knowledgePoint,
+                                  questionText: inlineDraft.questionText,
+                                  studentAnswer: inlineDraft.studentAnswer,
+                                  correctAnswer: inlineDraft.correctAnswer,
+                                },
+                                helpers,
+                              )
+                            }
+                            onConfirm={handleConfirmInlineDraftDiagnosis}
+                            renderDraft={(draft, updateDraft) =>
+                              renderDiagnosisDraftEditor(draft, updateDraft, "inline-draft-diag")
+                            }
+                          />
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={savingInlineDraft}
+                      onClick={closeInlineDraft}
                     >
-                      <X className="size-3.5" />
+                      取消
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={savingInlineDraft || !inlineDraft.questionText.trim()}
+                      data-testid="inline-draft-save-btn"
+                      onClick={() => void handleSaveInlineDraft()}
+                    >
+                      {savingInlineDraft ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="size-3.5" />
+                      )}
+                      <span>
+                        {savingInlineDraft
+                          ? "保存中..."
+                          : inlineDraft.editingId
+                            ? "保存修改"
+                            : "确认收入错题本"}
+                      </span>
                     </Button>
                   </div>
-                </div>
-
-                {inlineDraft.showPhotoCropper ? (
-                  <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/35 p-3">
-                    <MistakePhotoCropper
-                      recognizing={recognizingPhoto}
-                      onRecognize={handleRecognizePhoto}
-                    />
-                    {photoStatusNote ? (
-                      <p className="text-xs text-ink-muted">{photoStatusNote}</p>
-                    ) : null}
-                    {photoGuardNotice ? (
-                      <p className="rounded-sm border border-amber-400/60 bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-800 dark:border-amber-500/50 dark:bg-amber-950/35 dark:text-amber-200">
-                        {photoGuardNotice}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                  <div className="space-y-1">
-                    <Label htmlFor="inline-draft-subject" className="text-xs text-ink-muted">
-                      学科
-                    </Label>
-                    <Input
-                      id="inline-draft-subject"
-                      data-testid="inline-draft-subject-input"
-                      value={inlineDraft.subject}
-                      onChange={(e) =>
-                        setInlineDraft((prev) =>
-                          prev ? { ...prev, subject: e.target.value } : prev,
-                        )
-                      }
-                      className="h-8 text-xs"
-                      placeholder="数学 / 物理 / 英语..."
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="inline-draft-kp" className="text-xs text-ink-muted">
-                      知识点
-                    </Label>
-                    <Input
-                      id="inline-draft-kp"
-                      data-testid="inline-draft-kp-input"
-                      value={inlineDraft.knowledgePoint}
-                      onChange={(e) =>
-                        setInlineDraft((prev) =>
-                          prev ? { ...prev, knowledgePoint: e.target.value } : prev,
-                        )
-                      }
-                      className="h-8 text-xs"
-                      placeholder="例如：二次函数与抛物线"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="inline-draft-difficulty" className="text-xs text-ink-muted">
-                      难度
-                    </Label>
-                    <Select
-                      value={inlineDraft.difficulty}
-                      onValueChange={(v) =>
-                        setInlineDraft((prev) =>
-                          prev ? { ...prev, difficulty: v as MistakeDifficulty } : prev,
-                        )
-                      }
-                    >
-                      <SelectTrigger id="inline-draft-difficulty" className="h-8 text-xs">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="easy">基础</SelectItem>
-                        <SelectItem value="medium">中等</SelectItem>
-                        <SelectItem value="hard">进阶</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <Label htmlFor="inline-draft-question" className="text-xs text-ink-muted">
-                    原题题干
-                  </Label>
-                  <Textarea
-                    id="inline-draft-question"
-                    data-testid="inline-draft-question-input"
-                    rows={2}
-                    value={inlineDraft.questionText}
-                    onChange={(e) => {
-                      const nextText = e.target.value;
-                      setInlineDraft((prev) => {
-                        if (!prev) return prev;
-                        const inferred =
-                          nextText.trim().length >= 6 && !prev.knowledgePoint.trim()
-                            ? inferMistakeFieldsFromStem(nextText)
-                            : null;
-                        return {
-                          ...prev,
-                          questionText: nextText,
-                          subject: inferred?.subject || prev.subject,
-                          knowledgePoint: inferred?.knowledgePoint || prev.knowledgePoint,
-                        };
-                      });
-                    }}
-                    placeholder="输入或粘贴错题题干..."
-                    className="text-sm"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <Input
-                    value={inlineDraft.errorReason}
-                    data-testid="inline-draft-error-reason-input"
-                    onChange={(e) =>
-                      setInlineDraft((prev) =>
-                        prev ? { ...prev, errorReason: e.target.value } : prev,
-                      )
-                    }
-                    className="h-8 text-xs"
-                    placeholder="错因归类（可选，如：公式符号记错）"
-                    aria-label="草稿错因归类"
-                  />
-                  <Input
-                    value={inlineDraft.notes}
-                    data-testid="inline-draft-notes-input"
-                    onChange={(e) =>
-                      setInlineDraft((prev) => (prev ? { ...prev, notes: e.target.value } : prev))
-                    }
-                    className="h-8 text-xs"
-                    placeholder="避坑反思（可选）"
-                    aria-label="草稿避坑反思"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={savingInlineDraft}
-                    onClick={() => setInlineDraft(null)}
-                  >
-                    取消
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={savingInlineDraft || !inlineDraft.questionText.trim()}
-                    data-testid="inline-draft-save-btn"
-                    onClick={() => void handleSaveInlineDraft()}
-                  >
-                    {savingInlineDraft ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="size-3.5" />
-                    )}
-                    <span>{savingInlineDraft ? "保存中..." : "确认收入错题本"}</span>
-                  </Button>
-                </div>
-              </Paper>
+                </Paper>
+              </div>
             ) : null}
 
             <Collapsible open={filterOpen} onOpenChange={setFilterOpen}>
@@ -2971,7 +3015,7 @@ export function StudentMistakesView({
                       onToggleMenu={handleToggleCardMenu}
                       onCloseMenu={handleCloseCardMenu}
                       onTriggerDiagnose={handleTriggerCardDiagnose}
-                      onEditDetail={openEditDialog}
+                      onEditDetail={openEditInlineDraft}
                       onLaunchTutor={stableOnLaunchTutor}
                       onDeleteRequest={handleRequestDeleteCard}
                       onRequestDiagnosisDraft={requestMistakeDiagnosisDraft}
@@ -3301,293 +3345,6 @@ export function StudentMistakesView({
           </TabsContent>
         </Tabs>
       </Paper>
-
-      {/* 新增 / 编辑错题 Dialog */}
-      <Dialog
-        open={formOpen}
-        onOpenChange={(open) => {
-          if (!open) {
-            photoAbortRef.current?.abort();
-            photoAbortRef.current = null;
-            setRecognizingPhoto(false);
-          }
-          setFormOpen(open);
-        }}
-      >
-        <DialogContent
-          className={
-            !editingItem && createInputMode === "photo"
-              ? "max-h-[92vh] overflow-y-auto sm:max-w-4xl"
-              : "max-h-[90vh] overflow-y-auto sm:max-w-lg"
-          }
-        >
-          <DialogHeader>
-            <DialogTitle className="font-hand text-xl">
-              {editingItem ? "编辑错题活页卡" : "新增错题活页卡"}
-            </DialogTitle>
-            <DialogDescription>
-              写清题干、错因与反思便签，系统会自动为你安排后续的间隔复习节奏。
-            </DialogDescription>
-            {!editingItem ? (
-              <div
-                className="mt-2 inline-flex w-fit items-center gap-1 rounded-md border border-line bg-paper-shade/60 p-1"
-                role="tablist"
-                aria-label="错题录入方式"
-              >
-                <Button
-                  type="button"
-                  role="tab"
-                  size="sm"
-                  variant={createInputMode === "photo" ? "default" : "ghost"}
-                  aria-selected={createInputMode === "photo"}
-                  disabled={effectiveExamLocked}
-                  data-testid="mistake-mode-photo"
-                  title={
-                    effectiveExamLocked
-                      ? "考试锁定期间已暂停拍照识题，交卷后自动恢复"
-                      : "拍照或选图后自由裁剪、去阴影并智能预填"
-                  }
-                  className={
-                    createInputMode === "photo"
-                      ? "h-7 px-3 text-xs font-semibold"
-                      : "h-7 px-3 text-xs text-ink-muted"
-                  }
-                  onClick={() => setCreateInputMode("photo")}
-                >
-                  {effectiveExamLocked ? (
-                    <Lock className="size-3.5" />
-                  ) : (
-                    <Camera className="size-3.5" />
-                  )}
-                  <span>拍照裁剪识题</span>
-                </Button>
-                <Button
-                  type="button"
-                  role="tab"
-                  size="sm"
-                  variant={createInputMode === "text" ? "default" : "ghost"}
-                  aria-selected={createInputMode === "text"}
-                  data-testid="mistake-mode-text"
-                  className={
-                    createInputMode === "text"
-                      ? "h-7 px-3 text-xs font-semibold"
-                      : "h-7 px-3 text-xs text-ink-muted"
-                  }
-                  onClick={() => setCreateInputMode("text")}
-                >
-                  <span>纯文本录入</span>
-                </Button>
-              </div>
-            ) : null}
-          </DialogHeader>
-
-          <form onSubmit={(e) => void handleSaveMistake(e)} className="space-y-4">
-            <div
-              className={
-                !editingItem && createInputMode === "photo"
-                  ? "grid grid-cols-1 gap-5 md:grid-cols-12"
-                  : "space-y-3.5"
-              }
-            >
-              {!editingItem && createInputMode === "photo" ? (
-                <div className="md:col-span-5">
-                  <MistakePhotoCropper
-                    examLocked={effectiveExamLocked}
-                    recognizing={recognizingPhoto}
-                    statusNote={photoStatusNote}
-                    onRecognize={handleRecognizePhoto}
-                    onError={(msg) => {
-                      setPhotoStatusNote(msg);
-                      toast.error(msg);
-                    }}
-                  />
-                </div>
-              ) : null}
-
-              <div
-                className={
-                  !editingItem && createInputMode === "photo"
-                    ? "space-y-3.5 md:col-span-7"
-                    : "space-y-3.5"
-                }
-              >
-                {photoGuardNotice ? (
-                  <div
-                    className="flex items-start gap-2 rounded-md border border-dashed border-marker bg-paper-shade/55 px-3 py-2 text-xs leading-relaxed text-ink"
-                    role="status"
-                    data-testid="photo-answer-guard-banner"
-                  >
-                    <AlertTriangle className="mt-0.5 size-4 shrink-0 text-marker" />
-                    <span>{photoGuardNotice}</span>
-                  </div>
-                ) : null}
-
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="mistake-q">
-                      原题题干{!editingItem ? "（粘贴或输入后自动识别学科与知识点）" : ""}
-                    </Label>
-                    {!editingItem && autoDetectedHint ? (
-                      <Badge variant="secondary" className="text-xs" data-testid="stem-prefill-hint">
-                        已智能预填：{autoDetectedHint}
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <Textarea
-                    id="mistake-q"
-                    rows={3}
-                    value={formQuestionText}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setFormQuestionText(val);
-                      if (!editingItem) {
-                        applyStemPrefill(val);
-                      }
-                    }}
-                    onPaste={(e) => {
-                      if (editingItem) return;
-                      const pasted = e.clipboardData?.getData("text");
-                      if (pasted) {
-                        applyStemPrefill(pasted, true);
-                      }
-                    }}
-                    placeholder="粘贴或输入原题内容，例如：【物理】质量为 2kg 的物体在水平拉力下做匀加速直线运动..."
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="mistake-subject">学科</Label>
-                    <Input
-                      id="mistake-subject"
-                      value={formSubject}
-                      onChange={(e) => {
-                        setFormSubjectTouched(true);
-                        setFormSubject(e.target.value);
-                      }}
-                      placeholder="数学 / 物理 / 英语"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="mistake-difficulty">难度</Label>
-                    <Select
-                      value={formDifficulty}
-                      onValueChange={(v) => setFormDifficulty(v as MistakeDifficulty)}
-                    >
-                      <SelectTrigger id="mistake-difficulty">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="easy">基础</SelectItem>
-                        <SelectItem value="medium">中等</SelectItem>
-                        <SelectItem value="hard">进阶</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="mistake-kp">知识点</Label>
-                  <Input
-                    id="mistake-kp"
-                    value={formKnowledgePoint}
-                    onChange={(e) => {
-                      setFormKpTouched(true);
-                      setFormKnowledgePoint(e.target.value);
-                    }}
-                    placeholder="例如：二次函数顶点式与配方法"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="mistake-my-ans">当时作答</Label>
-                    <Textarea
-                      id="mistake-my-ans"
-                      rows={2}
-                      value={formStudentAnswer}
-                      onChange={(e) => setFormStudentAnswer(e.target.value)}
-                      placeholder="记录当时写错的思路"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="mistake-correct-ans">参考正解</Label>
-                    <Textarea
-                      id="mistake-correct-ans"
-                      rows={2}
-                      value={formCorrectAnswer}
-                      onChange={(e) => setFormCorrectAnswer(e.target.value)}
-                      placeholder="写下正确推导与结论"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="mistake-reason">错因分析</Label>
-                    <InlineStructuredDraftShell<MistakeDiagnosisDraft>
-                      title="AI 错因诊断草稿"
-                      description="微调后点击确认，直接填入错因分析与避坑反思笔记"
-                      triggerLabel="AI 错因诊断"
-                      confirmLabel="确认填入表单"
-                      loadingLabel="正在剖析错因与知识点标签..."
-                      disabled={!formQuestionText.trim()}
-                      examLocked={effectiveExamLocked}
-                      examLockedHint="考试锁定期间已暂停 AI 错因诊断"
-                      seed="mistake-dialog-diagnosis"
-                      testIdPrefix="mistake-dialog-diagnosis"
-                      onGenerate={(helpers) =>
-                        requestMistakeDiagnosisDraft(
-                          {
-                            subject: formSubject,
-                            knowledgePoint: formKnowledgePoint,
-                            questionText: formQuestionText,
-                            studentAnswer: formStudentAnswer,
-                            correctAnswer: formCorrectAnswer,
-                          },
-                          helpers,
-                        )
-                      }
-                      onConfirm={handleConfirmDialogDiagnosis}
-                      renderDraft={(draft, updateDraft) =>
-                        renderDiagnosisDraftEditor(draft, updateDraft, "dialog-diag")
-                      }
-                    />
-                  </div>
-                  <Input
-                    id="mistake-reason"
-                    value={formErrorReason}
-                    onChange={(e) => setFormErrorReason(e.target.value)}
-                    placeholder="例如：配方时漏乘二次项系数"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="mistake-notes">考前避坑反思笔记</Label>
-                  <Textarea
-                    id="mistake-notes"
-                    rows={2}
-                    value={formNotes}
-                    onChange={(e) => setFormNotes(e.target.value)}
-                    placeholder="提醒下次做同类题要注意什么..."
-                  />
-                </div>
-              </div>
-            </div>
-
-            <Separator />
-
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setFormOpen(false)}>
-                取消
-              </Button>
-              <Button type="submit" disabled={savingForm}>
-                {savingForm ? "保存中..." : "保存错题卡"}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
 
       {/* 删除确认 AlertDialog */}
       <AlertDialog

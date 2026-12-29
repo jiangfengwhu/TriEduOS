@@ -247,7 +247,9 @@ describe("全链路低摩擦学生学习流与反转式校本建书改造单元�
       );
       expect(source).toContain('data-testid="mistakes-more-tools-btn"');
       expect(source).toContain('data-testid="inline-mistake-draft-card"');
-      expect(source).toContain("展开完整编辑");
+      expect(source).toContain("补充作答、正解与 AI 错因诊断");
+      expect(source).not.toContain('data-testid="inline-draft-expand-btn"');
+      expect(source).not.toContain("展开完整编辑");
       expect(source).toContain("mistake-card-more-btn-");
       expect(source).toContain("inline-kp-trigger-");
       expect(source).toContain("inline-error-reason-");

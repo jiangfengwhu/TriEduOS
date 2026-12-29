@@ -49,6 +49,8 @@ import {
   STUDENT_FOCUS_MODE_STORAGE_KEY,
   writeStudentFocusMode,
   type StudentNotificationFocus,
+  type StudentScheduleSection,
+  type StudentScheduleSectionFocus,
   type StudentTabId,
   type TutorLaunchContext,
 } from "@/features/student/shared";
@@ -311,6 +313,8 @@ export function StudentWorkbench({
   const [pendingMistakeMode, setPendingMistakeMode] = useState<
     "catalog" | "review" | "knowledge" | undefined
   >(undefined);
+  const [pendingScheduleSection, setPendingScheduleSection] =
+    useState<StudentScheduleSectionFocus | null>(null);
   const [viewExamLocked, setViewExamLocked] = useState(false);
   const [expiredDeadlineMs, setExpiredDeadlineMs] = useState<number | null>(null);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
@@ -533,6 +537,21 @@ export function StudentWorkbench({
     setPendingMistakeMode("knowledge");
     onSelectTab("mistakes");
   }, [onSelectTab]);
+
+  const handleNavigateScheduleSection = useCallback(
+    (section: StudentScheduleSection) => {
+      setPendingScheduleSection({
+        section,
+        nonce: Date.now(),
+      });
+      onSelectTab("schedule");
+    },
+    [onSelectTab],
+  );
+
+  const handleClearScheduleSection = useCallback(() => {
+    setPendingScheduleSection(null);
+  }, []);
 
   const handleLaunchTutor = useCallback(
     (ctx?: TutorLaunchContext) => {
@@ -900,6 +919,8 @@ export function StudentWorkbench({
               classId={currentClassId ?? hub?.enrolledClasses?.[0]?.id ?? null}
               notificationFocus={effectiveNotificationFocus}
               onClearNotificationFocus={handleClearFocus}
+              sectionFocus={pendingScheduleSection}
+              onClearSectionFocus={handleClearScheduleSection}
               pendingEntityFocus={pendingEntityFocus}
               onClearEntityFocus={onClearEntityFocus}
               onRefreshHub={handleRefreshAll}
@@ -915,6 +936,7 @@ export function StudentWorkbench({
               onOpenJoinClass={() => setJoinClassOpen(true)}
               onOpenWorkflows={() => setWorkflowsSheetOpen(true)}
               onNavigateTab={handleNavigateTab}
+              onNavigateScheduleSection={handleNavigateScheduleSection}
               onOpenAssignment={handleOpenAssignment}
               onOpenMistakeReview={handleOpenMistakeReview}
               onOpenKnowledgeMastery={handleOpenKnowledgeMastery}
