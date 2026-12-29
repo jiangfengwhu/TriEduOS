@@ -71,6 +71,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import { SchoolPlanAndQuotaPanel } from "./SchoolPlanAndQuotaPanel";
 import { SchoolStaffManagementPanel } from "./SchoolStaffManagementPanel";
@@ -151,6 +152,19 @@ export function TeacherSystemSettingsView({
   useEffect(() => {
     void loadSystemData();
   }, [loadSystemData]);
+
+  const refreshRecycleBin = useCallback(async () => {
+    try {
+      const binRes = await listRecycleBin("all");
+      setRecycleItems(binRes.items ?? []);
+    } catch {
+      // 静默忽略后台刷新失败，保留当前列表状态
+    }
+  }, []);
+
+  useAgentWorkspaceRefresh(["recycle_bin"], () => {
+    void refreshRecycleBin();
+  });
 
   const handleSaveSchoolAI = async () => {
     if (!isAdmin || !guardWrite("保存学校级 AI 配置")) return;

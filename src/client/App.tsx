@@ -918,7 +918,9 @@ function AppContent() {
                   ? "messages"
                   : formKey === "attendance" || formKey === "leave_review"
                     ? "timetable"
-                    : rawTab;
+                    : rawTab === "classes" && (subtab === "timetable" || subtab === "attendance")
+                      ? "timetable"
+                      : rawTab;
         const resolved = resolveTeacherTabWithFallback(teacherTabHint, user?.role, activeTab);
         if (resolved.openToolkitSheet) {
           setActiveTab(resolved.tab);

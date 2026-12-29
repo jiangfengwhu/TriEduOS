@@ -4088,6 +4088,7 @@ export interface LessonPlanToAssignmentDraft {
   titleZh: string;
   titleEn?: string;
   descriptionZh?: string;
+  descriptionEn?: string;
   subject?: string;
   textbookId?: string | null;
   chapterId?: string | null;
@@ -4095,9 +4096,15 @@ export interface LessonPlanToAssignmentDraft {
   questions: AssignmentQuestion[];
   layerFilter?: "all" | "foundation" | "standard" | "challenge";
   targetClassId?: string;
+  targetClassIds?: string[];
   targetStudentIds?: string[];
   targetGroupIds?: string[];
   lockedTargetStudent?: { id: string; name: string };
+  dueAt?: string;
+  publishAt?: string | null;
+  assignmentType?: AssignmentCategory;
+  status?: "draft" | "published" | "closed";
+  maxScore?: number;
 }
 
 export interface SchoolQuestionItem {

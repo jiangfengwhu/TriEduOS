@@ -208,6 +208,16 @@ export function resolveTeacherPrefillRoute(
       break;
   }
 
+  const isClassesTimetableSubtab =
+    rawTab === "classes" && (subtab === "timetable" || subtab === "attendance");
+  const resolvedSubtab =
+    subtab ??
+    (rawTab === "classes:timetable"
+      ? "timetable"
+      : rawTab === "classes:attendance" || rawTab === "attendance"
+        ? "attendance"
+        : undefined);
+
   const normalizedTab =
     rawTab === "grading"
       ? "assignments"
@@ -217,7 +227,8 @@ export function resolveTeacherPrefillRoute(
           ? "lesson-prep"
           : rawTab === "attendance" ||
               rawTab === "classes:attendance" ||
-              rawTab === "classes:timetable"
+              rawTab === "classes:timetable" ||
+              isClassesTimetableSubtab
             ? "timetable"
             : rawTab;
 
@@ -229,10 +240,42 @@ export function resolveTeacherPrefillRoute(
       lessonPrepAction: rawTab === "textbooks" || Boolean(textbookId) ? "open-textbooks" : undefined,
       formKey: rawFormKey || undefined,
       ...fineGrainedFields,
+      ...(resolvedSubtab ? { subtab: resolvedSubtab } : {}),
     };
   }
 
   return null;
+}
+
+/**
+ * 归一化教师端实体聚焦载荷的 tab 与 subtab，确保历史/分离形式的
+ * { tab: "classes", subtab: "timetable" | "attendance" } 与冒号别名均准确透传至目标视图。
+ */
+export function normalizeTeacherEntityFocus(
+  focus?: PendingEntityFocus | null,
+): PendingEntityFocus | null {
+  if (!focus) return null;
+  const rawTab = focus.tab.trim();
+  const rawSubtab = focus.subtab?.trim();
+  if (rawTab === "classes" && (rawSubtab === "timetable" || rawSubtab === "attendance")) {
+    return { ...focus, tab: "timetable", subtab: rawSubtab };
+  }
+  if (rawTab === "classes:timetable") {
+    return { ...focus, tab: "timetable", subtab: rawSubtab || "timetable" };
+  }
+  if (rawTab === "classes:attendance" || rawTab === "attendance") {
+    return { ...focus, tab: "timetable", subtab: rawSubtab || "attendance" };
+  }
+  if (rawTab === "grading") {
+    return { ...focus, tab: "assignments" };
+  }
+  if (rawTab === "admin" || rawTab === "communication") {
+    return { ...focus, tab: "messages" };
+  }
+  if (rawTab === "textbooks") {
+    return { ...focus, tab: "lesson-prep" };
+  }
+  return focus;
 }
 
 function TeacherViewFallback() {
@@ -360,6 +403,10 @@ export function TeacherWorkbench({
     [activeClassRole, activeTab],
   );
   const currentUserId = workspace?.currentUser?.id ?? "";
+  const normalizedEntityFocus = useMemo(
+    () => normalizeTeacherEntityFocus(pendingEntityFocus),
+    [pendingEntityFocus],
+  );
 
   useEffect(() => {
     onActiveClassRoleChange?.(activeClassRole);
@@ -822,6 +869,10 @@ export function TeacherWorkbench({
             }}
             onCreateTargetedAssignment={handleDeliverAssignmentDraft}
             onMessageStudent={handleOpenDirectMessageForStudent}
+            pendingEntityFocus={
+              normalizedEntityFocus?.tab === "classes" ? normalizedEntityFocus : null
+            }
+            onClearEntityFocus={onClearEntityFocus}
           />
         ) : activeTab === "lesson-prep" ? (
           <TeacherLessonPrepView
@@ -841,8 +892,9 @@ export function TeacherWorkbench({
             }
             onClearPendingPrefill={onClearPendingPrefill}
             pendingEntityFocus={
-              pendingEntityFocus?.tab === "lesson-prep" || Boolean(pendingEntityFocus?.textbookId)
-                ? pendingEntityFocus
+              normalizedEntityFocus?.tab === "lesson-prep" ||
+              Boolean(normalizedEntityFocus?.textbookId)
+                ? normalizedEntityFocus
                 : null
             }
             onClearEntityFocus={onClearEntityFocus}
@@ -881,7 +933,7 @@ export function TeacherWorkbench({
             }
             onClearPendingPrefill={onClearPendingPrefill}
             pendingEntityFocus={
-              pendingEntityFocus?.tab === "assignments" ? pendingEntityFocus : null
+              normalizedEntityFocus?.tab === "assignments" ? normalizedEntityFocus : null
             }
             onClearEntityFocus={onClearEntityFocus}
           />
@@ -901,6 +953,10 @@ export function TeacherWorkbench({
               pendingAgentPrefill?.formKey === "gradebook_weights" ? pendingAgentPrefill : null
             }
             onClearPendingPrefill={onClearPendingPrefill}
+            pendingEntityFocus={
+              normalizedEntityFocus?.tab === "gradebook" ? normalizedEntityFocus : null
+            }
+            onClearEntityFocus={onClearEntityFocus}
           />
         ) : activeTab === "timetable" ? (
           <TeacherAttendanceTimetableView
@@ -924,7 +980,7 @@ export function TeacherWorkbench({
             }
             onClearPendingPrefill={onClearPendingPrefill}
             pendingEntityFocus={
-              pendingEntityFocus?.tab === "timetable" ? pendingEntityFocus : null
+              normalizedEntityFocus?.tab === "timetable" ? normalizedEntityFocus : null
             }
             onClearEntityFocus={onClearEntityFocus}
           />
@@ -952,7 +1008,7 @@ export function TeacherWorkbench({
             }
             onClearPendingPrefill={onClearPendingPrefill}
             pendingEntityFocus={
-              pendingEntityFocus?.tab === "messages" ? pendingEntityFocus : null
+              normalizedEntityFocus?.tab === "messages" ? normalizedEntityFocus : null
             }
             onClearEntityFocus={onClearEntityFocus}
           />

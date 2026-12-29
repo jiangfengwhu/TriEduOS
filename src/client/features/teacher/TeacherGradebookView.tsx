@@ -129,7 +129,7 @@ import {
 } from "./useTeacherViewAssistantContext";
 import { TermReportCardDrawer } from "./TermReportCardDrawer";
 
-import type { PendingAgentPrefill } from "@/lib/agent-store";
+import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
 export interface TeacherGradebookViewProps {
@@ -145,6 +145,8 @@ export interface TeacherGradebookViewProps {
   onRefreshWorkspace?: () => void;
   pendingAgentPrefill?: PendingAgentPrefill | null;
   onClearPendingPrefill?: (nonce?: number) => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: (nonce?: number) => void;
 }
 
 const GRADEBOOK_CATEGORY_META: Array<{ key: AssignmentCategory; label: string }> = [
@@ -1287,6 +1289,7 @@ interface GradebookRowProps {
   savingAssignmentMap?: Record<string, boolean>;
   heatmapMode: boolean;
   useWeightedTotal: boolean;
+  isHighlighted?: boolean;
   onFocusCell: (cellKey: string) => void;
   onMoveFocus: (studentId: string, assignmentId: string, direction: GradebookNavDirection) => void;
   onStartEdit: (cellKey: string, seedValue?: string | null) => void;
@@ -1310,6 +1313,7 @@ const GradebookRow = memo(function GradebookRow({
   savingAssignmentMap,
   heatmapMode,
   useWeightedTotal,
+  isHighlighted = false,
   onFocusCell,
   onMoveFocus,
   onStartEdit,
@@ -1323,8 +1327,23 @@ const GradebookRow = memo(function GradebookRow({
   );
 
   return (
-    <TableRow data-outlier={student.isOutlier ? "true" : undefined}>
-      <TableCell className="sticky left-0 z-10 bg-paper font-hand font-bold text-ink">
+    <TableRow
+      data-student-id={student.studentId}
+      data-outlier={student.isOutlier ? "true" : undefined}
+      data-focused-student={isHighlighted ? "true" : undefined}
+      className={
+        isHighlighted
+          ? "bg-ink-you/10 ring-1 ring-inset ring-ink-you/40"
+          : undefined
+      }
+    >
+      <TableCell
+        className={
+          isHighlighted
+            ? "sticky left-0 z-10 bg-ink-you/10 font-hand font-bold text-ink"
+            : "sticky left-0 z-10 bg-paper font-hand font-bold text-ink"
+        }
+      >
         <div className="flex flex-wrap items-center gap-1.5">
           <span>{student.displayName}</span>
           {student.isOutlier ? (
@@ -1445,6 +1464,8 @@ export function TeacherGradebookView({
   onClearInitialAction,
   pendingAgentPrefill,
   onClearPendingPrefill,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: TeacherGradebookViewProps) {
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
@@ -1460,6 +1481,7 @@ export function TeacherGradebookView({
   const [activeCellKey, setActiveCellKey] = useState<string | null>(null);
   const [editSeedValue, setEditSeedValue] = useState<string | null>(null);
   const [domFocusNonce, setDomFocusNonce] = useState(0);
+  const [highlightedStudentId, setHighlightedStudentId] = useState<string | null>(null);
 
   // Search, status filter & column sort (view-only, never mutates class stats)
   const [searchQuery, setSearchQuery] = useState("");
@@ -1598,6 +1620,7 @@ export function TeacherGradebookView({
       setFocusedCellKey(null);
       setActiveCellKey(null);
       setEditSeedValue(null);
+      setHighlightedStudentId(null);
       setSearchQuery("");
       setStatusFilter("all");
       setSortState(null);
@@ -1643,6 +1666,67 @@ export function TeacherGradebookView({
   }, [activeClass?.id, applyWeightConfigToForm]);
 
   const consumedPrefillNonceRef = useRef<number>(0);
+  const consumedFocusNonceRef = useRef<number>(0);
+
+  // 消费学生 360 卡片跳转成绩册时的实体聚焦请求：自动滚动并高亮目标学生行，消费后清理焦点
+  useEffect(() => {
+    if (!pendingEntityFocus || consumedFocusNonceRef.current === pendingEntityFocus.nonce) {
+      return;
+    }
+    if (
+      pendingEntityFocus.classId &&
+      activeClass?.id === pendingEntityFocus.classId &&
+      gradebook?.classId !== pendingEntityFocus.classId
+    ) {
+      return;
+    }
+    if (!gradebook) {
+      if (loading) return;
+      consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+      onClearEntityFocus?.(pendingEntityFocus.nonce);
+      return;
+    }
+    const targetStudentId =
+      pendingEntityFocus.entityType === "student"
+        ? pendingEntityFocus.entityId || pendingEntityFocus.studentId
+        : pendingEntityFocus.studentId;
+    consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    if (targetStudentId) {
+      const existsInClass = gradebook.students.some((stu) => stu.studentId === targetStudentId);
+      if (existsInClass) {
+        setSearchQuery("");
+        setStatusFilter("all");
+        setHighlightedStudentId(targetStudentId);
+      }
+    }
+    onClearEntityFocus?.(pendingEntityFocus.nonce);
+  }, [activeClass?.id, gradebook, loading, onClearEntityFocus, pendingEntityFocus]);
+
+  useEffect(() => {
+    if (!highlightedStudentId) return;
+    const viewport = tableViewportRef.current;
+    if (viewport) {
+      const escapedId =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(highlightedStudentId)
+          : highlightedStudentId.replace(/["\\]/g, "\\$&");
+      const targetRow = viewport.querySelector<HTMLElement>(
+        `tr[data-student-id="${escapedId}"]`,
+      );
+      if (targetRow && typeof targetRow.scrollIntoView === "function") {
+        targetRow.scrollIntoView({
+          block: "center",
+          behavior: getScrollBehavior(viewport),
+        });
+      }
+    }
+    const timer = setTimeout(() => {
+      setHighlightedStudentId((prev) => (prev === highlightedStudentId ? null : prev));
+    }, 4500);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [highlightedStudentId, gradebook]);
 
   useEffect(() => {
     if (
@@ -2678,6 +2762,7 @@ export function TeacherGradebookView({
                     savingAssignmentMap={savingByStudentMap.get(stu.studentId)}
                     heatmapMode={heatmapMode}
                     useWeightedTotal={isWeightedConfigured}
+                    isHighlighted={highlightedStudentId === stu.studentId}
                     onFocusCell={handleFocusCell}
                     onMoveFocus={handleMoveFocus}
                     onStartEdit={handleStartCellEdit}

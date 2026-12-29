@@ -501,7 +501,8 @@ export type AgentWorkspaceRefreshDomain =
   | "behavior"
   | "notifications"
   | "question_bank"
-  | "comment_templates";
+  | "comment_templates"
+  | "recycle_bin";
 
 export const VALID_WORKSPACE_REFRESH_DOMAINS: ReadonlySet<AgentWorkspaceRefreshDomain> = new Set<AgentWorkspaceRefreshDomain>([
   "attendance",
@@ -516,6 +517,7 @@ export const VALID_WORKSPACE_REFRESH_DOMAINS: ReadonlySet<AgentWorkspaceRefreshD
   "notifications",
   "question_bank",
   "comment_templates",
+  "recycle_bin",
 ]);
 
 export const AGENT_WORKSPACE_REFRESH_EVENT = "trieduos:agent-workspace-refresh";
@@ -670,6 +672,13 @@ export function resolveWorkspaceRefreshDomains(
       return ["question_bank"];
     case "create_teacher_comment_template":
       return ["comment_templates"];
+    case "release_assignment_grades":
+    case "set_submission_grade_release":
+      return ["assignments", "gradebook"];
+    case "upsert_gradebook_cell_exempt":
+      return ["gradebook", "assignments"];
+    case "restore_recycle_bin_item":
+      return ["assignments", "lesson_plans", "announcements", "recycle_bin"];
     default:
       return [];
   }
