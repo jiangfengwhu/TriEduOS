@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils";
 import type { Locale } from "../../../shared/types";
 
 export const PLAYBACK_RATES = [1, 1.5, 2] as const;
-export type AudioPlaybackRate = (typeof PLAYBACK_RATES)[number];
 
 export function formatAudioDuration(seconds: number | null | undefined): string {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {

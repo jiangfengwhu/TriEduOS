@@ -16,15 +16,6 @@ export function recordLastApiRequestId(requestId?: string | null): void {
   latestApiRequestAt = new Date().toISOString();
 }
 
-export function getLastApiRequestId(): string | null {
-  return latestApiRequestId;
-}
-
-export function resetLastApiRequestIdForTest(): void {
-  latestApiRequestId = null;
-  latestApiRequestAt = null;
-}
-
 export interface SafeDiagnosticSnapshot {
   route: string;
   activeTab: string;

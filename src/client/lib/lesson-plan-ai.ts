@@ -1,4 +1,4 @@
-import type { AIMessage, Locale } from "../../shared/types";
+import type { Locale } from "../../shared/types";
 import { classifyAIError } from "./ai-error-presenter";
 
 export type LessonSelectionAIActionId =
@@ -187,63 +187,6 @@ export interface LessonAIContextInfo {
   topic: string;
   durationMinutes: number;
   documentExcerpt?: string;
-}
-
-/**
- * 构造发送给 POST /api/ai/chat 的教案 AI 辅助编辑消息。
- * 严格遵循服务端安全护栏：绝不发送 role: "system" 消息。
- */
-export function buildLessonAIEditorMessages(params: {
-  locale: Locale;
-  context: LessonAIContextInfo;
-  selectionActionId?: LessonSelectionAIActionId;
-  slashCommandId?: LessonSlashAICommandId;
-  customInstruction?: string;
-  selectedText?: string;
-}): AIMessage[] {
-  const { locale, context, selectionActionId, slashCommandId, customInstruction, selectedText } =
-    params;
-  const isEn = locale === "en";
-
-  const contextHeader = isEn
-    ? `Lesson Context: Subject=${context.subject || "General"}, Grade=${context.gradeLevel}, Topic=${context.topic || "Untitled"}, Duration=${context.durationMinutes} min.`
-    : `当前教案背景：学科=${context.subject || "通用学科"}，年级=${context.gradeLevel}年级，课题=${context.topic || "未命名课题"}，课时=${context.durationMinutes}分钟。`;
-
-  let taskPrompt = "";
-  if (selectionActionId) {
-    const spec =
-      LESSON_SELECTION_AI_ACTIONS.find((a) => a.id === selectionActionId) ??
-      LESSON_SELECTION_AI_ACTIONS[0];
-    taskPrompt = isEn ? spec.instructionEn : spec.instructionZh;
-  } else if (slashCommandId) {
-    const spec =
-      LESSON_SLASH_AI_COMMANDS.find((c) => c.id === slashCommandId) ??
-      LESSON_SLASH_AI_COMMANDS[0];
-    taskPrompt = isEn ? spec.instructionEn : spec.instructionZh;
-  } else if (customInstruction?.trim()) {
-    taskPrompt = isEn
-      ? `Follow this teacher instruction to draft or refine lesson plan content in clean Markdown (no code fences, no preamble): ${customInstruction.trim()}`
-      : `请按以下教师指令撰写或优化教案内容，直接输出规范 Markdown 正文（可使用标题、列表、任务清单、引用块或表格，不要添加开场白或代码围栏）：${customInstruction.trim()}`;
-  }
-
-  const parts = [contextHeader, taskPrompt];
-
-  if (selectedText?.trim()) {
-    parts.push(
-      isEn
-        ? `Selected excerpt:\n---\n${selectedText.trim()}\n---`
-        : `选中的教案片段：\n---\n${selectedText.trim()}\n---`,
-    );
-  } else if (context.documentExcerpt?.trim()) {
-    const trimmedExcerpt = context.documentExcerpt.trim().slice(0, 1200);
-    parts.push(
-      isEn
-        ? `Existing lesson plan excerpt (for continuity):\n---\n${trimmedExcerpt}\n---`
-        : `已有教案上下文参考（保持风格与进度衔接）：\n---\n${trimmedExcerpt}\n---`,
-    );
-  }
-
-  return [{ role: "user", content: parts.filter(Boolean).join("\n\n") }];
 }
 
 export interface LessonAIErrorPresentation {

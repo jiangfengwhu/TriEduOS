@@ -1,22 +1,6 @@
 import type { Locale } from "../../shared/types";
 import { getUploadRule, validateUploadFile } from "../../shared/upload-rules";
 
-const PLACEHOLDER_SUBJECTS = new Set([
-  "家校沟通",
-  "家校沟通 / Home-School Message",
-  "教师家校沟通 / Teacher Update",
-]);
-
-/**
- * Returns true if the message subject is empty or a legacy/system placeholder subject
- * that should not be rendered as a bold heading inside chat bubbles.
- */
-export function isPlaceholderSubject(subject: string | null | undefined): boolean {
-  const trimmed = (subject ?? "").trim();
-  if (!trimmed) return true;
-  return PLACEHOLDER_SUBJECTS.has(trimmed);
-}
-
 /**
  * Detects whether a message is predominantly Chinese ("zh-CN") or English ("en").
  * Handles mixed sentences (e.g. Chinese text containing English course names or numbers)
@@ -53,8 +37,6 @@ export function resolveDefaultTranslationTargetLocale(text: string, uiLocale: Lo
  * Exact accept strings aligned with src/shared/upload-rules.ts & server/internal/service/storage_service.go.
  */
 export const MESSAGE_ATTACHMENT_ACCEPT = getUploadRule("messages").accept;
-
-export const LEAVE_ATTACHMENT_ACCEPT = getUploadRule("leave-attachments").accept;
 
 export function validateAttachmentFile(
   file: Pick<File, "name" | "type"> & { size?: number },

@@ -155,19 +155,6 @@ export function saveClientAISettings(settings: ClientAISettings, userId?: string
   memoryAISettingsStore.set(scopedKey, serialized);
 }
 
-export function isBrowserConfigured(
-  providerId: AIProviderId,
-  settings: ClientAISettings,
-): boolean {
-  if (providerId === "mock") return false;
-  const cfg = settings.providers[providerId];
-  if (!cfg) return false;
-  if (providerId === "custom") {
-    return Boolean(cfg.baseUrl.trim());
-  }
-  return Boolean(cfg.apiKey.trim());
-}
-
 export function getActiveProviderRequestConfig(
   settings: ClientAISettings,
 ): { provider: AIProviderId; model?: string; apiKey?: string; baseUrl?: string } {

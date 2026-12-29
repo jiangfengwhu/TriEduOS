@@ -593,16 +593,6 @@ export function parseCsvRosterText(
   return parseRosterSheet(matrix, options);
 }
 
-export function parseCsvRosterBuffer(
-  buffer: Uint8Array,
-  options?: ParseRosterSheetOptions,
-): ParsedRosterResult & { matrix: string[][] } {
-  const { text, encoding } = decodeTextBufferAuto(buffer);
-  const matrix = parseCsvMatrix(text);
-  const parsed = parseRosterSheet(matrix, { ...options, encoding });
-  return { ...parsed, matrix };
-}
-
 function columnRefToIndex(ref: string): number {
   const letters = ref.replace(/[^A-Za-z]/g, "").toUpperCase();
   let col = 0;
@@ -924,35 +914,6 @@ export function parseWorkbookFromXlsxBuffer(buffer: Uint8Array): ParsedWorkbook 
   });
 
   return { sheets, encoding: "utf-8" };
-}
-
-/**
- * Backward-compatible single-call .xlsx roster parser (defaults to first sheet).
- */
-export function parseXlsxRosterBuffer(
-  buffer: Uint8Array,
-  sheetIndex = 0,
-  options?: ParseRosterSheetOptions,
-): ParsedRosterResult {
-  const wb = parseWorkbookFromXlsxBuffer(buffer);
-  const sheet = wb.sheets[sheetIndex] ?? wb.sheets[0];
-  if (!sheet) {
-    return {
-      items: [],
-      invalidRows: [],
-      duplicateNameWarnings: [],
-      missingStudentNoRows: [],
-      totalRows: 0,
-      headerRowIndex: -1,
-      mapping: { nameCol: -1, studentNoCol: -1, parentPhoneCol: -1, emailCol: -1 },
-      headers: [],
-    };
-  }
-  return parseRosterSheet(sheet.rows, {
-    ...options,
-    mergeRanges: sheet.mergeRanges,
-    encoding: "utf-8",
-  });
 }
 
 export const MAX_TEACHER_CSV_IMPORT_ROWS = 200;

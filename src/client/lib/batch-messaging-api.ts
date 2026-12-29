@@ -1,7 +1,5 @@
 import { requestJson } from "./api";
 
-export const MAX_BATCH_MESSAGE_RECIPIENTS = 200;
-
 export interface BatchMessageRecipientInput {
   studentId: string;
   parentId: string;
@@ -82,20 +80,6 @@ export function getBatchRecipientKey(studentId: string, parentId: string): strin
   return `${studentId}::${parentId}`;
 }
 
-export function resolveBatchPreviewContact<T extends { studentId: string; parentId: string }>(
-  selectedContacts: readonly T[],
-  currentPreviewKey: string | null,
-): T | null {
-  if (selectedContacts.length === 0) return null;
-  if (currentPreviewKey) {
-    const matched = selectedContacts.find(
-      (c) => getBatchRecipientKey(c.studentId, c.parentId) === currentPreviewKey,
-    );
-    if (matched) return matched;
-  }
-  return selectedContacts[0];
-}
-
 export function extractFailedBatchRecipients<T extends { studentId: string; parentId: string }>(
   contacts: readonly T[],
   results: Record<string, BatchRecipientResultState>,
@@ -150,49 +134,5 @@ export function mergeBatchResultsWithResponse(
       status,
       idempotentReplay: response.idempotentReplay,
     },
-  };
-}
-
-export async function executeBatchRetryFailedFlow<
-  T extends { studentId: string; parentId: string; classId?: string },
->(params: {
-  contacts: readonly T[];
-  prevResults: Record<string, BatchRecipientResultState>;
-  subjectTemplate: string;
-  bodyTemplate: string;
-  locale: "zh-CN" | "en";
-  generateKey?: () => string;
-  sendBatch?: (
-    payload: SendTeacherBatchMessagesRequest,
-  ) => Promise<SendTeacherBatchMessagesResponse>;
-}): Promise<{
-  retriedCount: number;
-  idempotencyKey: string;
-  nextResults: Record<string, BatchRecipientResultState>;
-  summary: BatchSummaryState;
-} | null> {
-  const failedTargets = extractFailedBatchRecipients(params.contacts, params.prevResults);
-  if (failedTargets.length === 0) return null;
-
-  const idempotencyKey = (params.generateKey ?? createBatchIdempotencyKey)();
-  const sendBatch = params.sendBatch ?? sendTeacherBatchMessagesApi;
-  const response = await sendBatch({
-    idempotencyKey,
-    recipients: failedTargets.map((c) => ({
-      studentId: c.studentId,
-      parentId: c.parentId,
-      classId: c.classId,
-    })),
-    subjectTemplate: params.subjectTemplate.trim(),
-    bodyTemplate: params.bodyTemplate.trim(),
-    locale: params.locale,
-  });
-
-  const merged = mergeBatchResultsWithResponse(params.prevResults, response);
-  return {
-    retriedCount: failedTargets.length,
-    idempotencyKey,
-    nextResults: merged.nextResults,
-    summary: merged.summary,
   };
 }

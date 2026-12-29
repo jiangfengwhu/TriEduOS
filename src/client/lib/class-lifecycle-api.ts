@@ -64,71 +64,6 @@ export interface AddClassTeacherRequest {
   subjectLabel?: string;
 }
 
-export function inferStageFromGrade(gradeLevel: number): K12Stage {
-  if (gradeLevel <= 6) return "elementary";
-  if (gradeLevel <= 9) return "middle";
-  return "high";
-}
-
-export function suggestNextAcademicYear(raw?: string): string {
-  const trimmed = (raw ?? "").trim();
-  const match = /^(\d{4})\s*-\s*(\d{4})$/.exec(trimmed);
-  if (match) {
-    const start = Number(match[1]);
-    const end = Number(match[2]);
-    if (Number.isFinite(start) && end === start + 1) {
-      return `${start + 1}-${end + 1}`;
-    }
-  }
-  const nowYear = new Date().getFullYear();
-  return `${nowYear}-${nowYear + 1}`;
-}
-
-export function suggestPromotedClassName(currentName: string, nextGradeLevel: number): string {
-  const cnDigits = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"];
-  const trimmed = currentName.trim();
-  if (!trimmed) {
-    return `${cnDigits[nextGradeLevel] ?? nextGradeLevel}年级(1)班`;
-  }
-  // Replace "Grade N" pattern if present
-  if (/Grade\s+\d+/i.test(trimmed)) {
-    return trimmed.replace(/Grade\s+\d+/i, `Grade ${nextGradeLevel}`);
-  }
-  // Replace Chinese grade prefix like "七年级" -> "八年级"
-  const prevDigit = cnDigits[nextGradeLevel - 1];
-  const nextDigit = cnDigits[nextGradeLevel];
-  if (prevDigit && nextDigit && trimmed.includes(`${prevDigit}年级`)) {
-    return trimmed.replace(`${prevDigit}年级`, `${nextDigit}年级`);
-  }
-  if (trimmed.includes(`初一`) && nextGradeLevel === 8) {
-    return trimmed.replace("初一", "初二");
-  }
-  if (trimmed.includes(`初二`) && nextGradeLevel === 9) {
-    return trimmed.replace("初二", "初三");
-  }
-  if (trimmed.includes(`高一`) && nextGradeLevel === 11) {
-    return trimmed.replace("高一", "高二");
-  }
-  if (trimmed.includes(`高二`) && nextGradeLevel === 12) {
-    return trimmed.replace("高二", "高三");
-  }
-  return `${trimmed} (${nextGradeLevel}年级)`;
-}
-
-export function canManageClassLifecycle(
-  cls: ClassLifecycleSummary,
-  currentUserId?: string,
-  isAdmin?: boolean,
-): boolean {
-  if (isAdmin) return true;
-  if (cls.myRole === "admin" || cls.myRole === "homeroom") return true;
-  if (cls.myRole === "subject_teacher" || cls.myRole === "assistant") return false;
-  if (currentUserId && cls.homeroomTeacherId) {
-    return cls.homeroomTeacherId === currentUserId;
-  }
-  return true;
-}
-
 export function listClassesByStatus(
   status: ClassStatusFilter = "active",
 ): Promise<{ classes: ClassLifecycleSummary[] }> {
@@ -162,19 +97,6 @@ export function restoreClass(classId: string): Promise<{ class: ClassLifecycleSu
     {
       method: "POST",
       body: JSON.stringify({}),
-    },
-  );
-}
-
-export function promoteClass(
-  classId: string,
-  payload: PromoteClassRequest,
-): Promise<PromoteClassResponse> {
-  return requestJson<PromoteClassResponse>(
-    `/classes/${encodeURIComponent(classId)}/promote`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
     },
   );
 }

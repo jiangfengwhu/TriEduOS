@@ -66,11 +66,6 @@ export type HitlDraftFieldValue =
 
 export type HitlDraftValues = Record<string, HitlDraftFieldValue>;
 
-export type HitlPendingActionWithMeta = AgentPendingActionItem & {
-  editableFields: HitlEditableFieldMeta[];
-  workspaceTarget?: HitlWorkspacePrefillTarget | null;
-};
-
 export type AgentWorkspaceActionType =
   | "navigate"
   | "focusEntity"
@@ -93,18 +88,6 @@ export interface AgentWorkspaceAction {
   toolArgs?: Record<string, unknown>;
   sourceActionId?: string;
   label?: string;
-}
-
-export interface PendingWorkspaceDraft {
-  id: string;
-  scopeKey: string;
-  tab: string;
-  formKey: string;
-  toolName?: string;
-  sourceActionId?: string;
-  label?: string;
-  values: Record<string, unknown>;
-  createdAt: number;
 }
 
 export interface QueuedWorkspaceAction {
@@ -192,44 +175,9 @@ export class AgentWorkspaceActionBus {
     return { delivered: false, queuedId };
   }
 
-  markDelivered(scopeKey: string, actionId: string): boolean {
-    const idx = this.queue.findIndex(
-      (item) => item.scopeKey === scopeKey && item.id === actionId,
-    );
-    if (idx === -1) return false;
-    const [matched] = this.queue.splice(idx, 1);
-    matched.onDelivered?.(matched.action);
-    return true;
-  }
-
-  pruneExpiredNow(now = Date.now()): number {
-    return this.pruneExpired(now);
-  }
-
   getQueuedActions(scopeKey: string, now = Date.now()): QueuedWorkspaceAction[] {
     this.pruneExpired(now);
     return this.queue.filter((item) => item.scopeKey === scopeKey);
-  }
-
-  clearScope(scopeKey?: string): void {
-    if (!scopeKey) {
-      this.queue = [];
-      return;
-    }
-    this.queue = this.queue.filter((item) => item.scopeKey !== scopeKey);
-  }
-
-  rebindScope(nextScopeKey: string, now = Date.now()): number {
-    let deliveredCount = 0;
-    for (const [sourceId, reg] of this.handlers.entries()) {
-      const updated =
-        reg.scopeKey !== nextScopeKey ? { ...reg, scopeKey: nextScopeKey } : reg;
-      if (reg.scopeKey !== nextScopeKey) {
-        this.handlers.set(sourceId, updated);
-      }
-      deliveredCount += this.flushForRegistration(updated, now);
-    }
-    return deliveredCount;
   }
 
   clearAll(): void {
@@ -303,14 +251,6 @@ export interface AgentContextLayer {
   parentContext?: ParentAIChatContext;
 }
 
-export interface AgentNotificationTarget {
-  isAgentNotification: boolean;
-  runId?: string;
-  actionId?: string;
-  sessionId?: string;
-  childStudentId?: string | null;
-}
-
 /**
  * Strictly isolates sessions and context snapshots by userId + role + scopeId.
  * - Parent role scopes by selectedChildId (prevents cross-child leakage).
@@ -328,18 +268,6 @@ export function buildAgentScopeKey(
 
 export function getEntityKey(entity: Pick<AgentFocusedEntity, "type" | "id">): string {
   return `${entity.type}:${entity.id}`;
-}
-
-export function hasEntityKeyInLayers(
-  layers: Record<string, AgentContextLayer>,
-  entityKey: string,
-): boolean {
-  for (const layer of Object.values(layers)) {
-    if (layer.entities?.some((ent) => ent.id && ent.label && getEntityKey(ent) === entityKey)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**

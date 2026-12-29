@@ -27,7 +27,6 @@ import type {
   AITestConnectionRequest,
   AITestConnectionResponse,
   AnnouncementFormInput,
-  AnnouncementFormItem,
   AnnouncementFormSubmissionItem,
   AnnouncementFormSummaryResponse,
   AnnouncementItem,
@@ -141,7 +140,6 @@ import type {
   NotificationListResponse,
   NotificationPreferences,
   ParentChildHubResponse,
-  ParentUnifiedFeedResponse,
   ReviewLeaveRequestInput,
   ReviewLeaveRequestResponse,
   RubricTemplateItem,
@@ -1157,15 +1155,6 @@ export function streamAIInlinePolish(
   options?: { signal?: AbortSignal; onDelta?: (delta: string) => void },
 ): Promise<AIChatResponse> {
   return streamSSEPost<AIChatResponse>("/ai/inline-polish", { ...payload, stream: true }, options);
-}
-
-export function sendAIStructuredDraft(
-  payload: AIStructuredDraftRequest,
-): Promise<AIChatResponse> {
-  return requestJson<AIChatResponse>("/ai/structured-draft", {
-    method: "POST",
-    body: JSON.stringify({ ...payload, stream: false }),
-  });
 }
 
 export function streamAIStructuredDraft(
@@ -2673,16 +2662,6 @@ export function fetchParentChildHub(
 ): Promise<ParentChildHubResponse> {
   return requestJson<ParentChildHubResponse>(
     appendParentTimezoneParams(`/parent/children/${encodeURIComponent(studentId)}/hub`),
-    { signal },
-  );
-}
-
-/** 获取当前家长全部已绑定子女的聚合动态流与今日待办 */
-export function fetchParentUnifiedFeed(
-  signal?: AbortSignal,
-): Promise<ParentUnifiedFeedResponse> {
-  return requestJson<ParentUnifiedFeedResponse>(
-    appendParentTimezoneParams("/parent/feed"),
     { signal },
   );
 }
@@ -4375,14 +4354,6 @@ export function swapTimetableSlots(
 }
 
 // ==================== Announcement Collection Forms & Polls ====================
-
-export function getAnnouncementForm(
-  announcementId: string,
-): Promise<{ form: AnnouncementFormItem }> {
-  return requestJson<{ form: AnnouncementFormItem }>(
-    `/announcements/${encodeURIComponent(announcementId)}/form`,
-  );
-}
 
 export function submitAnnouncementForm(
   announcementId: string,

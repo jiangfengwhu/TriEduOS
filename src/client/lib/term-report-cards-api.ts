@@ -106,12 +106,3 @@ export async function acknowledgeParentTermReportCardApi(
     },
   );
 }
-
-export async function listStudentTermReportCardsApi(
-  signal?: AbortSignal,
-): Promise<{ reportCards: TermReportCardRecord[] }> {
-  return requestJson<{ reportCards: TermReportCardRecord[] }>("/student/report-cards", {
-    method: "GET",
-    signal,
-  });
-}
