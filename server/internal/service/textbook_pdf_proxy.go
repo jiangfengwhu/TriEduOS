@@ -257,13 +257,6 @@ func validatePDFMagic(sample []byte) error {
 	return nil
 }
 
-// ServeTextbookPDF streams a built-in textbook PDF with HTTP 206 Partial Content Range support.
-// It serves from local disk cache (builtin-textbooks/<id>.pdf) when available, and otherwise
-// proxies through a strictly validated Google Drive URL while warming the local cache in the background.
-func (s *TextbookService) ServeTextbookPDF(ctx context.Context, w http.ResponseWriter, r *http.Request, textbookID string) error {
-	return s.ServeTextbookPDFForSchool(ctx, w, r, "", textbookID)
-}
-
 // ServeTextbookPDFForSchool enforces school tenant isolation and supports both built-in PDFs
 // and school-uploaded custom textbook PDFs stored under schools/<schoolID>/textbook-docs/.
 func (s *TextbookService) ServeTextbookPDFForSchool(ctx context.Context, w http.ResponseWriter, r *http.Request, schoolID, textbookID string) error {
@@ -1005,7 +998,7 @@ func (s *TextbookService) indexExistingBuiltinDocuments(ctx context.Context, tex
 }
 
 // triggerBuiltinTextbookIndex runs textbook-level deduplicated indexing asynchronously without blocking
-// OpenBuiltinTextbookReader's first-screen response.
+// OpenBuiltinTextbookReaderWithOptions's first-screen response.
 func (s *TextbookService) triggerBuiltinTextbookIndex(ctx context.Context, docID, textbookID, schoolID string) {
 	if s.store == nil || s.repo == nil || s.repo.Pool() == nil {
 		return
@@ -1077,14 +1070,10 @@ func (s *TextbookService) IndexBuiltinTextbookDocument(ctx context.Context, docI
 	return s.indexBuiltinTextbookTargets(ctx, textbookID, cacheKey, initial, "")
 }
 
-// OpenBuiltinTextbookReader idempotently finds or creates a school-scoped textbook_documents
+// OpenBuiltinTextbookReaderWithOptions idempotently finds or creates a school-scoped textbook_documents
 // record bound to a built-in textbook PDF and returns the reader payload compatible with PdfAnnotatorViewer.
 // When the PDF is already cached locally and not yet indexed, it schedules non-blocking background
 // text extraction and chapter-bound RAG chunking so first-screen latency stays under 500ms.
-func (s *TextbookService) OpenBuiltinTextbookReader(ctx context.Context, user *auth.AuthUser, textbookID string) (map[string]any, error) {
-	return s.OpenBuiltinTextbookReaderWithOptions(ctx, user, textbookID, DocumentDetailOptions{})
-}
-
 func (s *TextbookService) OpenBuiltinTextbookReaderWithOptions(ctx context.Context, user *auth.AuthUser, textbookID string, opts DocumentDetailOptions) (map[string]any, error) {
 	if user == nil {
 		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")

@@ -4491,18 +4491,6 @@ func (s *RuntimeService) ensureParentToolStudentScope(
 	)
 }
 
-// ensureParentPendingActionStudentContext 保留既有命名兼容，委托给读写通用的 ensureParentToolStudentScope。
-func (s *RuntimeService) ensureParentPendingActionStudentContext(
-	ctx context.Context,
-	user *auth.AuthUser,
-	sessionStudentID *string,
-	toolDef *ToolDefinition,
-	params map[string]any,
-	execCtx *ToolExecutionContext,
-) (map[string]any, error) {
-	return s.ensureParentToolStudentScope(ctx, user, sessionStudentID, toolDef, params, execCtx)
-}
-
 // validateParentCardContextScope 在卡片工具直调入口校验家长显式传入的 AgentContext.StudentID
 // 是否与当前会话绑定的 student_id 冲突，冲突时记录安全审计日志并返回 409 SESSION_STUDENT_SCOPE_CONFLICT。
 func validateParentCardContextScope(
@@ -4611,19 +4599,6 @@ func ensureParentToolStudentScopeWith(
 		}
 	}
 	return cloned, nil
-}
-
-// ensureParentPendingActionStudentContextWith 保留既有命名兼容，委托给 ensureParentToolStudentScopeWith。
-func ensureParentPendingActionStudentContextWith(
-	ctx context.Context,
-	user *auth.AuthUser,
-	sessionStudentID *string,
-	toolDef *ToolDefinition,
-	params map[string]any,
-	execCtx *ToolExecutionContext,
-	checkLinked func(context.Context, *ToolExecutionContext, string) error,
-) (map[string]any, error) {
-	return ensureParentToolStudentScopeWith(ctx, user, sessionStudentID, toolDef, params, execCtx, checkLinked)
 }
 
 func (s *RuntimeService) InvokeCardTool(

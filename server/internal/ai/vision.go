@@ -54,18 +54,6 @@ func invalidImageFormatError() error {
 	return apierror.BadRequest("INVALID_IMAGE_FORMAT", "仅支持 PNG、JPEG、WebP 格式的有效图片附件，请检查图片是否损坏后重试。")
 }
 
-func applyExifOrientation(src image.Image, orientation int) image.Image {
-	return imageutil.ApplyExifOrientation(src, orientation)
-}
-
-func stripJPEGMetadata(raw []byte) ([]byte, error) {
-	return imageutil.StripJPEGMetadata(raw)
-}
-
-func stripPNGMetadata(raw []byte) ([]byte, error) {
-	return imageutil.StripPNGMetadata(raw)
-}
-
 // SanitizeImageBytes strips EXIF, GPS, XMP, IPTC, and text metadata from JPEG, PNG, and WebP
 // images using pure Go (zero CGO). Corrupted or bomb images are rejected with INVALID_IMAGE_FORMAT
 // and never passed through untouched.

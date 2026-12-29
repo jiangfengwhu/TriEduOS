@@ -148,7 +148,8 @@ func TestBKT_UpdateAndDAGCycleDetection(t *testing.T) {
 		t.Fatalf("expected A->C not to create a cycle")
 	}
 
-	weak := FindWeakPrerequisites("C", edges, map[string]float64{"A": 0.3, "B": 0.9}, 0.6)
+	weakByTarget := FindAllWeakPrerequisites([]string{"C"}, edges, map[string]float64{"A": 0.3, "B": 0.9}, 0.6)
+	weak := weakByTarget["C"]
 	if len(weak) != 1 || weak[0] != "A" {
 		t.Fatalf("expected weak prereq [A], got %v", weak)
 	}

@@ -65,16 +65,6 @@ func IsObjectiveAssignmentQuestion(q AssignmentQuestion) bool {
 	}
 }
 
-// BuildQuestionGradeSummaries dynamically computes per-question objective grading results
-// and merges teacher-recorded per-question scores & comments from question_scores_json (zero schema changes).
-func BuildQuestionGradeSummaries(
-	questions []AssignmentQuestion,
-	answers []map[string]any,
-	questionScores ...[]QuestionScoreItem,
-) []QuestionGradeSummary {
-	return BuildQuestionGradeSummariesWithPolicy(questions, answers, MultiSelectScoringAllOrNothing, questionScores...)
-}
-
 // BuildQuestionGradeSummariesWithPolicy computes per-question grading summaries using the configured
 // multi-select scoring policy for objective questions.
 func BuildQuestionGradeSummariesWithPolicy(
@@ -566,12 +556,6 @@ func IsObjectiveQuestionType(qType string) bool {
 	default:
 		return false
 	}
-}
-
-// EvaluateObjectiveQuestions evaluates all objective questions with answer keys in a submission
-// using the default all_or_nothing multi-select policy.
-func EvaluateObjectiveQuestions(questions []AssignmentQuestion, answersByQID map[string]string, maxScore int) ObjectiveEvalResult {
-	return EvaluateObjectiveQuestionsWithPolicy(questions, answersByQID, maxScore, MultiSelectScoringAllOrNothing)
 }
 
 // EvaluateObjectiveQuestionsWithPolicy evaluates all objective questions with answer keys in a submission

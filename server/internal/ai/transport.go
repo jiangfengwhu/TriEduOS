@@ -180,10 +180,6 @@ func buildUpstreamHTTPError(errorLabel string, statusCode int, rawBody []byte, h
 	}
 }
 
-func wrapTransportError(errorLabel string, err error, secrets []string) error {
-	return wrapTransportErrorWithCaller(nil, errorLabel, err, secrets, TimeoutKindUpstreamRequest, 0)
-}
-
 func wrapTransportErrorWithCaller(
 	callerCtx context.Context,
 	errorLabel string,

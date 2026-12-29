@@ -622,20 +622,6 @@ func (r *ClassCommentRepository) ListCommentsPage(
 	}, nil
 }
 
-// ListComments 按置顶优先 + 最新评论优先查询目标下的有效评论列表（向后兼容接口）。
-func (r *ClassCommentRepository) ListComments(
-	ctx context.Context,
-	schoolID, targetType, targetID, visibility string,
-) ([]ClassCommentItem, error) {
-	page, err := r.ListCommentsPage(ctx, schoolID, targetType, targetID, visibility, ListCommentsOptions{
-		Limit: MaxClassCommentPageSize,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return page.Comments, nil
-}
-
 // GetCommentByID 查询单条未删除评论的原始记录。
 func (r *ClassCommentRepository) GetCommentByID(ctx context.Context, id string) (*ClassCommentRecord, error) {
 	if err := RequirePool(r.pool); err != nil {

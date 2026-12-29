@@ -752,10 +752,6 @@ var (
 	reNameLabelPII = regexp.MustCompile(`(?:学生姓名|姓名|同学)[:：\s]*[\p{Han}A-Za-z]{2,12}`)
 )
 
-func sanitizeClassPromptText(raw string) string {
-	return sanitizeClassPromptTextWithPII(raw, nil)
-}
-
 func sanitizeClassPromptTextWithPII(raw string, pii *PIISanitizer) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {

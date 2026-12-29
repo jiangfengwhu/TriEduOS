@@ -263,8 +263,11 @@ func TestBKTIntegrityAndStudentHubOverrides_PG16(t *testing.T) {
 		}
 	}
 
-	// 2. Single CJK rune does not fuzzy-match in ResolveKnowledgeNodeID
-	if got, err := ResolveKnowledgeNodeID(ctx, pool, "", "数", "math"); err != nil || got != "" {
+	// 2. Single CJK rune does not fuzzy-match in ResolveKnowledgeNodeIDWithContext
+	if got, err := ResolveKnowledgeNodeIDWithContext(ctx, pool, KnowledgeNodeLookup{
+		KnowledgePointName: "数",
+		Subject:            "math",
+	}); err != nil || got != "" {
 		t.Fatalf("expected single CJK rune not to match, got id=%q err=%v", got, err)
 	}
 

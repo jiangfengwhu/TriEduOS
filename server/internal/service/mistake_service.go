@@ -134,14 +134,6 @@ func (s *MistakeService) ListMistakesPage(ctx context.Context, student *auth.Aut
 	}, nil
 }
 
-func (s *MistakeService) ListMistakes(ctx context.Context, student *auth.AuthUser, f repository.MistakeFilter) ([]map[string]any, error) {
-	page, err := s.ListMistakesPage(ctx, student, f)
-	if err != nil {
-		return nil, err
-	}
-	return page.Mistakes, nil
-}
-
 func selectDueMistakeQueue(rows []repository.MistakeRow, limit int, now time.Time) []map[string]any {
 	queue := make([]map[string]any, 0, min(len(rows), limit))
 	for _, m := range rows {

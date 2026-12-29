@@ -142,11 +142,6 @@ func EstimateUsageCostUSD(
 	return float64(micros) / 1_000_000.0
 }
 
-// EstimateCostUSD calculates estimated USD cost for a single LLM call (convenience wrapper).
-func EstimateCostUSD(model string, promptTokens, completionTokens int) float64 {
-	return EstimateUsageCostUSD("", model, promptTokens, completionTokens, 0, 0, 0)
-}
-
 type sampleUsage struct {
 	promptTokens     int
 	completionTokens int
@@ -176,10 +171,6 @@ func newBudgetTracker(maxTokens int, maxCostUSD float64) *budgetTracker {
 		maxCostUSD: maxCostUSD,
 		perSample:  make(map[string]*sampleUsage),
 	}
-}
-
-func (b *budgetTracker) Record(sampleID, model string, promptTokens, completionTokens, totalTokens int) {
-	b.RecordUsage(sampleID, "", model, promptTokens, completionTokens, totalTokens, 0, 0, 0)
 }
 
 func (b *budgetTracker) RecordUsage(

@@ -486,8 +486,8 @@ func TestServeTextbookPDF_MirrorSuccessDoesNotCallGDrive(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/textbooks/tb_math_8a/pdf", nil)
 	rec := httptest.NewRecorder()
-	if err := svc.ServeTextbookPDF(context.Background(), rec, req, src.ID); err != nil {
-		t.Fatalf("ServeTextbookPDF returned unexpected error: %v", err)
+	if err := svc.ServeTextbookPDFForSchool(context.Background(), rec, req, "sch_test", src.ID); err != nil {
+		t.Fatalf("ServeTextbookPDFForSchool returned unexpected error: %v", err)
 	}
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -618,8 +618,8 @@ func TestServeTextbookPDF_MirrorFallbacksToGDrive(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 
-			if err := svc.ServeTextbookPDF(context.Background(), rec, req, src.ID); err != nil {
-				t.Fatalf("ServeTextbookPDF returned unexpected error: %v", err)
+			if err := svc.ServeTextbookPDFForSchool(context.Background(), rec, req, "sch_test", src.ID); err != nil {
+				t.Fatalf("ServeTextbookPDFForSchool returned unexpected error: %v", err)
 			}
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
@@ -664,7 +664,7 @@ func TestServeTextbookPDF_BothMirrorAndGDriveFailReturns502(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/textbooks/tb_math_8a/pdf", nil)
 	rec := httptest.NewRecorder()
-	err := svc.ServeTextbookPDF(context.Background(), rec, req, src.ID)
+	err := svc.ServeTextbookPDFForSchool(context.Background(), rec, req, "sch_test", src.ID)
 	if err == nil {
 		t.Fatalf("expected 502 error when both mirror and gdrive fail, got nil")
 	}
@@ -712,8 +712,8 @@ func TestServeTextbookPDF_WarmupUsesFallbackGDriveURL(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/textbooks/tb_math_8a/pdf", nil)
 	rec := httptest.NewRecorder()
-	if err := svc.ServeTextbookPDF(context.Background(), rec, req, src.ID); err != nil {
-		t.Fatalf("ServeTextbookPDF failed: %v", err)
+	if err := svc.ServeTextbookPDFForSchool(context.Background(), rec, req, "sch_test", src.ID); err != nil {
+		t.Fatalf("ServeTextbookPDFForSchool failed: %v", err)
 	}
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)

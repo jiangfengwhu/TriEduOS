@@ -445,13 +445,13 @@ func TestPaperScanService_Async100PagesFastCreateAndBoundedConcurrency(t *testin
 
 	teacher := &auth.AuthUser{ID: "usr_t1", SchoolID: "sch_01", Role: "teacher"}
 	start := time.Now()
-	detail, err := svc.CreatePaperScanBatch(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{Files: files})
+	detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{Files: files}, nil)
 	elapsed := time.Since(start)
 	if err != nil {
-		t.Fatalf("CreatePaperScanBatch(100) failed: %v", err)
+		t.Fatalf("CreatePaperScanBatchWithGovRelease(100) failed: %v", err)
 	}
 	if elapsed >= time.Second {
-		t.Fatalf("expected 100-page CreatePaperScanBatch to respond in <1s, took %v", elapsed)
+		t.Fatalf("expected 100-page CreatePaperScanBatchWithGovRelease to respond in <1s, took %v", elapsed)
 	}
 	if detail.Batch.Status != "processing" || detail.Batch.OCRMode != "vision" {
 		t.Fatalf("expected initial status=processing ocrMode=vision, got status=%s ocrMode=%s", detail.Batch.Status, detail.Batch.OCRMode)
@@ -516,9 +516,9 @@ func TestPaperScanService_CircuitBreakerTripsAfterThreeConsecutiveFailures(t *te
 	}
 
 	teacher := &auth.AuthUser{ID: "usr_t1", SchoolID: "sch_01", Role: "teacher"}
-	detail, err := svc.CreatePaperScanBatch(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{Files: files})
+	detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{Files: files}, nil)
 	if err != nil {
-		t.Fatalf("CreatePaperScanBatch failed: %v", err)
+		t.Fatalf("CreatePaperScanBatchWithGovRelease failed: %v", err)
 	}
 
 	finalBatch := waitForBatchDraft(t, memStore, detail.Batch.ID, 3*time.Second)
@@ -599,11 +599,11 @@ func TestPaperScanService_RecoverStaleProcessingBatchesAndGracefulShutdown(t *te
 	}
 
 	teacher := &auth.AuthUser{ID: "usr_t1", SchoolID: "sch_01", Role: "teacher"}
-	detail, err := svc.CreatePaperScanBatch(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
+	detail, err := svc.CreatePaperScanBatchWithGovRelease(context.Background(), teacher, "asg_01", CreatePaperScanBatchInput{
 		Files: []PaperScanFileInput{{FileKey: "schools/sch_01/homework/usr_t1/slow.jpg", Filename: "slow.jpg", ContentType: "image/jpeg"}},
-	})
+	}, nil)
 	if err != nil {
-		t.Fatalf("CreatePaperScanBatch failed: %v", err)
+		t.Fatalf("CreatePaperScanBatchWithGovRelease failed: %v", err)
 	}
 	select {
 	case <-started:

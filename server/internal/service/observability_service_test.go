@@ -235,7 +235,7 @@ func TestObservabilityServiceFingerprintAndRedaction(t *testing.T) {
 		t.Fatalf("expected identical normalized messages, got %q vs %q", n1, n2)
 	}
 
-	res, err := svc.IngestClientErrors(context.Background(), "127.0.0.1", "teacher", "sch_1", "req-abc-123", []ClientErrorPayload{
+	res, err := svc.IngestClientErrorsWithActor(context.Background(), "127.0.0.1", "", "teacher", "sch_1", "req-abc-123", []ClientErrorPayload{
 		{
 			EventID:        "evt_1",
 			ErrorType:      "TypeError",
@@ -251,7 +251,7 @@ func TestObservabilityServiceFingerprintAndRedaction(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("IngestClientErrors failed: %v", err)
+		t.Fatalf("IngestClientErrorsWithActor failed: %v", err)
 	}
 	if res.Accepted != 1 || res.Dropped != 0 {
 		t.Fatalf("expected accepted=1 dropped=0, got %+v", res)
@@ -452,9 +452,9 @@ func TestObservabilityServiceIngestClientErrorsUsesBatchStore(t *testing.T) {
 		})
 	}
 
-	res, err := svc.IngestClientErrors(context.Background(), "10.0.0.1", "student", "sch_batch", "req-batch-1", payloads)
+	res, err := svc.IngestClientErrorsWithActor(context.Background(), "10.0.0.1", "", "student", "sch_batch", "req-batch-1", payloads)
 	if err != nil {
-		t.Fatalf("IngestClientErrors failed: %v", err)
+		t.Fatalf("IngestClientErrorsWithActor failed: %v", err)
 	}
 	if res.Accepted != 15 || res.Dropped != 0 {
 		t.Fatalf("expected accepted=15 dropped=0, got %+v", res)
@@ -704,7 +704,7 @@ func TestObservabilityServiceIngestDropClassification(t *testing.T) {
 	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
 
 	// 1. All-invalid batch counts as ValidationDropped, not RateLimitDropped
-	valRes, err := svc.IngestClientErrors(context.Background(), "10.0.0.1", "student", "sch_1", "req-val-1", []ClientErrorPayload{
+	valRes, err := svc.IngestClientErrorsWithActor(context.Background(), "10.0.0.1", "", "student", "sch_1", "req-val-1", []ClientErrorPayload{
 		{},
 		{ErrorType: "   ", Message: "  "},
 	})
@@ -716,7 +716,7 @@ func TestObservabilityServiceIngestDropClassification(t *testing.T) {
 	}
 
 	// 2. First valid event accepted, second identical event rate-limited
-	rlRes, err := svc.IngestClientErrors(context.Background(), "10.0.0.2", "student", "sch_1", "req-rl-1", []ClientErrorPayload{
+	rlRes, err := svc.IngestClientErrorsWithActor(context.Background(), "10.0.0.2", "", "student", "sch_1", "req-rl-1", []ClientErrorPayload{
 		{ErrorType: "TypeError", Message: "boom"},
 		{ErrorType: "TypeError", Message: "boom"},
 	})

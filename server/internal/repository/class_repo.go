@@ -311,11 +311,6 @@ func (r *ClassRepository) ListTeacherClassRoles(ctx context.Context, user *auth.
 	return NewClassAccessScope(r.pool).ListTeacherClassRoles(ctx, user, classIDs)
 }
 
-// ListClassCollaboratorTeacherIDs 统一获取班级全部关联教师 ID 列表（班主任、协作者与存量课程教师）。
-func (r *ClassRepository) ListClassCollaboratorTeacherIDs(ctx context.Context, schoolID, classID string) ([]string, error) {
-	return NewClassAccessScope(r.pool).ListClassCollaboratorTeacherIDs(ctx, schoolID, classID)
-}
-
 // CanTeacherReadClass 校验教师或管理员是否具备指定班级的读取权限。
 func (r *ClassRepository) CanTeacherReadClass(ctx context.Context, user *auth.AuthUser, classID string, includeTimetableSlots bool) (bool, error) {
 	return NewClassAccessScope(r.pool).CanTeacherReadClass(ctx, user, classID, includeTimetableSlots)

@@ -144,10 +144,6 @@ func (s *ClassService) EnsureCanManageClassLifecycle(ctx context.Context, user *
 	return nil
 }
 
-func (s *ClassService) ListClassesForUser(ctx context.Context, user *auth.AuthUser) ([]repository.SchoolClassSummary, error) {
-	return s.classRepo.ListClassesForUserByStatus(ctx, user, "active")
-}
-
 func (s *ClassService) ListClassesForUserWithStatus(ctx context.Context, user *auth.AuthUser, rawStatus string) ([]repository.SchoolClassSummary, error) {
 	status := strings.ToLower(strings.TrimSpace(rawStatus))
 	if status == "" {
