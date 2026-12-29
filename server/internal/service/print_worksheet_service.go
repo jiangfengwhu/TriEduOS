@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -390,7 +391,7 @@ func (s *PrintWorksheetService) BackfillPrintWorksheetBatch(
 		allowedMistakes[mid] = struct{}{}
 	}
 
-	outcomes := make([]BackfillItemOutcome, 0, len(in.Results))
+	reviewItems := make([]BatchReviewMistakeItem, 0, len(in.Results))
 	for _, item := range in.Results {
 		mid := strings.TrimSpace(item.MistakeID)
 		if mid == "" || item.Rating < 1 || item.Rating > 4 {
@@ -401,32 +402,9 @@ func (s *PrintWorksheetService) BackfillPrintWorksheetBatch(
 				return nil, apierror.Forbidden("FORBIDDEN", "Mistake ID is not part of this print worksheet batch")
 			}
 		}
-		reviewRes, err := s.mistakeSvc.ReviewMistakeForStudent(ctx, targetStudentID, batch.SchoolID, mid, item.Rating, nil, "paper_worksheet")
-		if err != nil {
-			return nil, err
-		}
-		masteryStatus := "reviewing"
-		if mMap, ok := reviewRes["mistake"].(map[string]any); ok {
-			if ms, ok := mMap["masteryStatus"].(string); ok && ms != "" {
-				masteryStatus = ms
-			}
-		}
-		dueAfter := ""
-		scheduledDays := 0
-		if rl, ok := reviewRes["reviewLog"].(map[string]any); ok {
-			if da, ok := rl["dueAfter"].(string); ok {
-				dueAfter = da
-			}
-			if sd, ok := rl["scheduledDays"].(int); ok {
-				scheduledDays = sd
-			}
-		}
-		outcomes = append(outcomes, BackfillItemOutcome{
-			MistakeID:     mid,
-			Rating:        item.Rating,
-			MasteryStatus: masteryStatus,
-			DueAfter:      dueAfter,
-			ScheduledDays: scheduledDays,
+		reviewItems = append(reviewItems, BatchReviewMistakeItem{
+			MistakeID: mid,
+			Rating:    item.Rating,
 		})
 	}
 
@@ -434,7 +412,7 @@ func (s *PrintWorksheetService) BackfillPrintWorksheetBatch(
 	if totalExpected == 0 {
 		totalExpected = len(batch.Items)
 	}
-	nextCount := batch.BackfilledCount + len(outcomes)
+	nextCount := batch.BackfilledCount + len(reviewItems)
 	if totalExpected > 0 && nextCount > totalExpected {
 		nextCount = totalExpected
 	}
@@ -443,10 +421,41 @@ func (s *PrintWorksheetService) BackfillPrintWorksheetBatch(
 		nextStatus = "completed"
 	}
 
-	updatedBatch, err := s.repo.UpdatePrintWorksheetBackfillState(ctx, batch.ID, nextStatus, nextCount)
+	var updatedBatch *repository.PrintWorksheetBatchRecord
+	batchOutcomes, err := s.mistakeSvc.ReviewMistakesBatchForStudent(
+		ctx,
+		targetStudentID,
+		batch.SchoolID,
+		reviewItems,
+		"paper_worksheet",
+		func(ctx context.Context, tx pgx.Tx) error {
+			rec, txErr := s.repo.UpdatePrintWorksheetBackfillStateTx(ctx, tx, batch.ID, nextStatus, nextCount)
+			if txErr != nil {
+				return txErr
+			}
+			updatedBatch = rec
+			return nil
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
+
+	outcomes := make([]BackfillItemOutcome, len(batchOutcomes))
+	for i, o := range batchOutcomes {
+		masteryStatus := o.MasteryStatus
+		if masteryStatus == "" {
+			masteryStatus = "reviewing"
+		}
+		outcomes[i] = BackfillItemOutcome{
+			MistakeID:     o.MistakeID,
+			Rating:        o.Rating,
+			MasteryStatus: masteryStatus,
+			DueAfter:      o.DueAfter,
+			ScheduledDays: o.ScheduledDays,
+		}
+	}
+
 	return &BackfillWorksheetResult{
 		Batch:    *updatedBatch,
 		Outcomes: outcomes,

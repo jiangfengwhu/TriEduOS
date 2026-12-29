@@ -365,6 +365,46 @@ func (r *MistakeRepository) GetMistakeByID(ctx context.Context, id string) (*Mis
 	return m, nil
 }
 
+// GetMistakesByIDs batch-loads mistake entries by IDs in a single query.
+func (r *MistakeRepository) GetMistakesByIDs(ctx context.Context, ids []string) (map[string]MistakeRow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	uniqueIDs := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	out := make(map[string]MistakeRow, len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		return out, nil
+	}
+	rows, err := r.pool.Query(ctx, `SELECT `+mistakeSelectCols+mistakeFromJoin+` WHERE m.id = ANY($1::text[])`, uniqueIDs)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load mistake entries")
+	}
+	defer rows.Close()
+	for rows.Next() {
+		m, scanErr := scanMistakeRow(rows)
+		if scanErr != nil {
+			return nil, apierror.Internal("Failed to scan mistake entry")
+		}
+		out[m.ID] = *m
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to iterate mistake entries")
+	}
+	return out, nil
+}
+
 // ==================== Review Logs & Stats ====================
 
 type MistakeReviewLogRow struct {
