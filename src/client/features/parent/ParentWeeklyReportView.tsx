@@ -83,7 +83,8 @@ import {
   requestStructuredAIDraft,
   type ParentWeeklyReportDraft,
 } from "@/features/agent/structuredDraftParsers";
-import { formatShortDay, useParentSandboxWriteGuard } from "./shared";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import { formatShortDay } from "./shared";
 import { ParentTermReportCardSection } from "./ParentTermReportCardSection";
 import { ShareLinkDialog, type ShareLinkDialogTarget } from "@/features/share/ShareLinkDialog";
 
@@ -229,7 +230,7 @@ export function ParentWeeklyReportView({
 }: ParentWeeklyReportViewProps) {
   const { locale } = useI18n();
   const autoCopy = locale === "en" ? AUTO_REPORT_COPY.en : AUTO_REPORT_COPY["zh-CN"];
-  const { guardWrite } = useParentSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("家长");
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [shareTarget, setShareTarget] = useState<ShareLinkDialogTarget | null>(null);

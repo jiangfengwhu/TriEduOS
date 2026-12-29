@@ -150,11 +150,24 @@ vi.mock("@/components/ui/sonner", () => ({
   },
 }));
 
-vi.mock("@/features/student/shared", () => ({
-  formatShortDate: (iso?: string | null) => (iso ? iso.slice(0, 10) : "今日"),
-  StudentSectionSkeleton: () => createElement("div", { "data-testid": "skeleton" }),
-  useStudentSandboxWriteGuard: () => ({ isSandbox: false, guardWrite: mockGuardWrite }),
-}));
+vi.mock("@/lib/datetime", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/datetime")>("@/lib/datetime");
+  return {
+    ...actual,
+    formatShortMonthDayTime: (iso?: string | null) => (iso ? iso.slice(0, 10) : "今日"),
+  };
+});
+
+vi.mock("@/features/shared/workbench-primitives", async () => {
+  const actual = await vi.importActual<typeof import("@/features/shared/workbench-primitives")>(
+    "@/features/shared/workbench-primitives",
+  );
+  return {
+    ...actual,
+    WorkbenchSectionSkeleton: () => createElement("div", { "data-testid": "skeleton" }),
+    useRoleSandboxWriteGuard: () => ({ isSandbox: false, guardWrite: mockGuardWrite }),
+  };
+});
 
 vi.mock("@/features/agent/GlobalAssistantContext", () => ({
   useGlobalAssistantExamLocked: () => false,

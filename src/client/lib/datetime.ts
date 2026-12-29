@@ -60,3 +60,17 @@ export function formatLocalDateTime(
     ...(timeZone ? { timeZone } : {}),
   }).format(date);
 }
+
+export function formatShortMonthDayTime(
+  value?: string | null,
+  fallback = "未设置",
+): string {
+  if (!value) return fallback;
+  const d = parseDateSafe(value);
+  if (!d) return value.slice(0, 16);
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const h = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  return `${m}-${day} ${h}:${min}`;
+}

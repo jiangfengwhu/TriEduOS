@@ -78,10 +78,10 @@ import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigge
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import { downloadIcsFile, generateTimetableIcs } from "@/lib/ics-export";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import {
   ParentNoticeAckCardList,
   useParentNoticeAck,
-  useParentSandboxWriteGuard,
 } from "./shared";
 import { ParentConferenceSection } from "./ParentConferenceSection";
 
@@ -183,7 +183,7 @@ export function ParentTimetableNoticesView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: ParentTimetableNoticesViewProps) {
-  const { isSandbox, guardWrite } = useParentSandboxWriteGuard();
+  const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("家长");
   const scopedHub = useMemo(
     () => scopeParentHubForChild(hub, activeChild.studentId),
     [activeChild.studentId, hub],

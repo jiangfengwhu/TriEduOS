@@ -70,8 +70,11 @@ describe("教师端工作台（TeacherWorkbench）核心场景与导航收口", 
   it("教师端共享守卫实现 SANDBOX_READ_ONLY 写操作拦截并覆盖关键写视图", () => {
     const sharedSrc = readClient("features/teacher/shared.tsx");
     expect(sharedSrc).toContain("useIsSandbox");
-    expect(sharedSrc).toContain("只读体验模式");
-    expect(sharedSrc).toContain("guardWrite");
+
+    const primitivesSrc = readClient("features/shared/workbench-primitives.tsx");
+    expect(primitivesSrc).toContain("useIsSandbox");
+    expect(primitivesSrc).toContain("只读体验模式");
+    expect(primitivesSrc).toContain("guardWrite");
 
     const writeViews = [
       "features/teacher/TeacherClassesView.tsx",

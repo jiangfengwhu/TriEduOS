@@ -1,7 +1,6 @@
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import { Lock, School, ShieldCheck } from "lucide-react";
 import type {
-  AgentPendingActionItem,
   AgentResultCard,
   AgentResultCardAction,
   SchoolClassSummary,
@@ -14,7 +13,6 @@ import {
 } from "@/lib/class-role-capabilities";
 import { Badge } from "@/components/ui/badge";
 import { Paper } from "@/components/ui/paper";
-import { Reveal } from "@/components/ui/reveal";
 import {
   Select,
   SelectContent,
@@ -25,8 +23,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
-import { toast } from "@/components/ui/sonner";
 
 export type TeacherTabId =
   | "overview"
@@ -86,36 +82,6 @@ export function handleTeacherAgentCardAction(
     return true;
   }
   return false;
-}
-
-export function shouldRefreshOnAgentActionUpdate(action: AgentPendingActionItem): boolean {
-  return action.status === "executed" || action.status === "confirmed";
-}
-
-export function useSandboxWriteGuard() {
-  const isSandbox = useIsSandbox();
-
-  const guardWrite = useCallback(
-    (actionLabel = "此操作"): boolean => {
-      if (!isSandbox) return true;
-      toast.warning(`当前为 30 秒只读体验模式，已拦截「${actionLabel}」。请登录正式教师账号后继续。`);
-      return false;
-    },
-    [isSandbox],
-  );
-
-  return { isSandbox, guardWrite };
-}
-
-export function formatShortDate(value?: string | null): string {
-  if (!value) return "未设置";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value.slice(0, 16);
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  const h = String(d.getHours()).padStart(2, "0");
-  const min = String(d.getMinutes()).padStart(2, "0");
-  return `${m}-${day} ${h}:${min}`;
 }
 
 export function formatDateOnly(value?: string | null): string {
@@ -225,25 +191,5 @@ export function ClassContextBar({
         </div>
       ) : null}
     </Paper>
-  );
-}
-
-export function LooseleafSectionSkeleton({ rows = 3 }: { rows?: number }) {
-  return (
-    <Reveal effect="soak" threshold={0.01}>
-      <Paper stock="paper" seed="teacher-skeleton-sheet" className="space-y-4 p-6">
-        <Skeleton className="h-7 w-52" />
-        <Skeleton className="h-4 w-80 max-w-full" />
-        <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: rows }).map((_, i) => (
-            <div key={i} className="space-y-2.5 rounded-sm border border-line-soft p-4">
-              <Skeleton className="h-5 w-36" />
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-2/3" />
-            </div>
-          ))}
-        </div>
-      </Paper>
-    </Reveal>
   );
 }

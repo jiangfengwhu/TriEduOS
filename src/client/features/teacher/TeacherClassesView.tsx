@@ -153,10 +153,10 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  LooseleafSectionSkeleton,
-  useSandboxWriteGuard,
-  type TeacherTabId,
-} from "./shared";
+  useRoleSandboxWriteGuard,
+  WorkbenchSectionSkeleton,
+} from "@/features/shared/workbench-primitives";
+import type { TeacherTabId } from "./shared";
 import {
   useTeacherViewAssistantContext,
   type TeacherViewAssistantContextInput,
@@ -293,7 +293,7 @@ export function TeacherClassesView({
   initialAction,
   onClearInitialAction,
 }: TeacherClassesViewProps) {
-  const { guardWrite } = useSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const [statusFilter, setStatusFilter] = useState<ClassStatusFilter>("active");
   const [classes, setClasses] = useState<ClassLifecycleSummary[]>(
     initialClasses.map((c) => ({ ...c })),
@@ -1524,7 +1524,7 @@ export function TeacherClassesView({
         {/* 班级索引卡网格 */}
         {loadingClasses ? (
           <div className="mt-4">
-            <LooseleafSectionSkeleton rows={3} />
+            <WorkbenchSectionSkeleton rows={3} seed="teacher-skeleton-sheet" />
           </div>
         ) : classes.length === 0 ? (
           <Empty seed="classes-empty" className="mt-4">
@@ -2399,7 +2399,7 @@ export function TeacherClassesView({
             className="mt-4"
           >
             {loadingStudents ? (
-              <LooseleafSectionSkeleton rows={3} />
+              <WorkbenchSectionSkeleton rows={3} seed="teacher-skeleton-sheet" />
             ) : filteredStudents.length === 0 ? (
               <Empty seed="roster-empty">
                 <EmptyHeader>

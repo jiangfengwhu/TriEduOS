@@ -51,7 +51,7 @@ import {
   TermReportCardPrintPortal,
   triggerReportCardA4Print,
 } from "@/features/shared/TermReportCardPrintPortal";
-import { useSandboxWriteGuard } from "./shared";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 export interface TermReportCardDrawerProps {
   open: boolean;
@@ -96,7 +96,7 @@ export function TermReportCardDrawer({
   className,
   initialStudentId,
 }: TermReportCardDrawerProps) {
-  const { guardWrite } = useSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const [termName, setTermName] = useState(DEFAULT_TERM_NAME);
   const [termType, setTermType] = useState<TermReportCardTermType>("final");
   const [periodStart, setPeriodStart] = useState("");

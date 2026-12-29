@@ -226,12 +226,12 @@ import {
   type SubjectToolBlockMatch,
 } from "@/features/subject-tools/block-codec";
 import { SubjectToolContentRenderer } from "@/features/subject-tools/SubjectToolContentRenderer";
+import { formatShortMonthDayTime } from "@/lib/datetime";
 import {
-  formatShortDate,
-  LooseleafSectionSkeleton,
-  useSandboxWriteGuard,
-  type TeacherTabId,
-} from "./shared";
+  useRoleSandboxWriteGuard,
+  WorkbenchSectionSkeleton,
+} from "@/features/shared/workbench-primitives";
+import type { TeacherTabId } from "./shared";
 import {
   useTeacherViewAssistantContext,
   type TeacherViewAssistantContextInput,
@@ -886,7 +886,7 @@ const AssignmentCard = memo(function AssignmentCard({
           {stripSubjectToolBlocksForSpeech(asg.descriptionZh) || "暂无作业说明"}
         </p>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant="outline">截止 {formatShortDate(asg.dueAt)}</Badge>
+          <Badge variant="outline">截止 {formatShortMonthDayTime(asg.dueAt)}</Badge>
           <Badge variant="secondary" className="tabular-nums">
             满分 {asg.maxScore ?? 100}
           </Badge>
@@ -2327,7 +2327,7 @@ export function TeacherAssignmentsView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherAssignmentsViewProps) {
-  const { guardWrite } = useSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const isDesktopSplit = useMediaQuery("(min-width: 1024px)");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
@@ -3202,7 +3202,7 @@ export function TeacherAssignmentsView({
 
         {/* 学生答卷活页纸 */}
         {loadingSubs ? (
-          <LooseleafSectionSkeleton rows={2} />
+          <WorkbenchSectionSkeleton rows={2} seed="teacher-skeleton-sheet" />
         ) : !activeSubmission ? (
           <Empty seed="grading-empty-sub">
             <EmptyHeader>
@@ -3226,7 +3226,7 @@ export function TeacherAssignmentsView({
                   {activeSubmission.studentName} · 《{gradingAssignment.titleZh}》
                 </h3>
                 <p className="mt-0.5 text-xs text-ink-muted">
-                  提交时间：{formatShortDate(activeSubmission.submittedAt)}
+                  提交时间：{formatShortMonthDayTime(activeSubmission.submittedAt)}
                   {activeSubmission.isLate ? " · 迟交" : ""}
                 </p>
               </div>
@@ -3358,7 +3358,7 @@ export function TeacherAssignmentsView({
                               {formatGradingVersionTriggerLabel(v.triggerEvent)}
                             </Badge>
                             <span className="text-ink-muted">
-                              {formatShortDate(v.createdAt)} ·{" "}
+                              {formatShortMonthDayTime(v.createdAt)} ·{" "}
                               {v.score !== null ? `${v.score} 分` : "未评分"}
                             </span>
                           </span>
@@ -3865,7 +3865,7 @@ export function TeacherAssignmentsView({
         <Separator className="my-4" />
 
         {loadingList ? (
-          <LooseleafSectionSkeleton rows={3} />
+          <WorkbenchSectionSkeleton rows={3} seed="teacher-skeleton-sheet" />
         ) : assignmentViewMode === "calendar" ? (
           <AssignmentDeadlineCalendar
             items={teacherCalendarItems}
@@ -3941,7 +3941,7 @@ export function TeacherAssignmentsView({
           <DialogHeader>
             <DialogTitle>{readOnlyPreviewAssignment?.titleZh}</DialogTitle>
             <DialogDescription>
-              截止时间：{formatShortDate(readOnlyPreviewAssignment?.dueAt)} · 满分{" "}
+              截止时间：{formatShortMonthDayTime(readOnlyPreviewAssignment?.dueAt)} · 满分{" "}
               {readOnlyPreviewAssignment?.maxScore ?? 100} 分 · 代课只读预览
             </DialogDescription>
           </DialogHeader>

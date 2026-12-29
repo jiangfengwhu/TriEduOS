@@ -120,13 +120,12 @@ import { StickyNote, StickyNoteContent, StickyNoteTitle } from "@/components/ui/
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
+import { formatShortMonthDayTime } from "@/lib/datetime";
 import {
-  formatShortDate,
-  StudentSectionSkeleton,
-  useStudentSandboxWriteGuard,
-  type StudentTabId,
-  type TutorLaunchContext,
-} from "./shared";
+  useRoleSandboxWriteGuard,
+  WorkbenchSectionSkeleton,
+} from "@/features/shared/workbench-primitives";
+import type { StudentTabId, TutorLaunchContext } from "./shared";
 import { useGlobalAssistantExamLocked } from "@/features/agent/GlobalAssistantContext";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
@@ -693,7 +692,7 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
             </button>
           )}
           <p className="text-xs text-ink-muted" data-testid={`mistake-next-review-${item.id}`}>
-            下次复习：{formatShortDate(item.dueAt || item.fsrs?.dueAt)}
+            下次复习：{formatShortMonthDayTime(item.dueAt || item.fsrs?.dueAt, "灵活安排")}
           </p>
 
           {/* 卡内变式巩固练习区 */}
@@ -793,8 +792,9 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
                           {graded.updatedMistake ? (
                             <Badge variant="outline" className="border-green text-green">
                               下次复习：
-                              {formatShortDate(
+                              {formatShortMonthDayTime(
                                 graded.updatedMistake.dueAt || graded.updatedMistake.fsrs?.dueAt,
+                                "灵活安排",
                               )}
                             </Badge>
                           ) : null}
@@ -1406,7 +1406,7 @@ export function StudentMistakesView({
   onLaunchTutor,
   onRefreshHub,
 }: StudentMistakesViewProps) {
-  const { guardWrite } = useStudentSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("学生");
   const assistantExamLocked = useGlobalAssistantExamLocked();
   const effectiveExamLocked = Boolean(isExamLocked ?? assistantExamLocked);
   const [mode, setMode] = useState<"catalog" | "review" | "knowledge">(initialMode ?? "catalog");
@@ -2925,7 +2925,7 @@ export function StudentMistakesView({
             </Collapsible>
 
             {loading ? (
-              <StudentSectionSkeleton rows={3} />
+              <WorkbenchSectionSkeleton rows={3} seed="student-skeleton-sheet" />
             ) : filteredMistakes.length === 0 ? (
               <Paper stock="index-card" seed="mistakes-empty" className="p-8">
                 <Empty>
@@ -3290,7 +3290,7 @@ export function StudentMistakesView({
 
           {/* =================== 知识掌握与前置依赖 =================== */}
           <TabsContent value="knowledge" className="mt-4">
-            <Suspense fallback={<StudentSectionSkeleton rows={3} />}>
+            <Suspense fallback={<WorkbenchSectionSkeleton rows={3} seed="student-skeleton-sheet" />}>
               <StudentKnowledgeGraphView
                 embedded
                 isExamLocked={isExamLocked}

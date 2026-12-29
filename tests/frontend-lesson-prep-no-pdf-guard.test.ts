@@ -131,13 +131,26 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenuSeparator: passthrough("hr"),
 }));
 
-vi.mock("@/features/teacher/shared", () => ({
-  formatShortDate: (v: string) => v || "",
-  useSandboxWriteGuard: () => ({
-    isSandbox: false,
-    guardWrite: mockGuardWrite,
-  }),
-}));
+vi.mock("@/lib/datetime", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/datetime")>("@/lib/datetime");
+  return {
+    ...actual,
+    formatShortMonthDayTime: (v?: string | null) => v || "",
+  };
+});
+
+vi.mock("@/features/shared/workbench-primitives", async () => {
+  const actual = await vi.importActual<typeof import("@/features/shared/workbench-primitives")>(
+    "@/features/shared/workbench-primitives",
+  );
+  return {
+    ...actual,
+    useRoleSandboxWriteGuard: () => ({
+      isSandbox: false,
+      guardWrite: mockGuardWrite,
+    }),
+  };
+});
 
 vi.mock("@/components/ui/badge", () => ({ Badge: passthrough("span") }));
 vi.mock("@/components/ui/button", () => ({ Button: passthrough("button") }));

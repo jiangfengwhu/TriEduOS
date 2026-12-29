@@ -33,7 +33,8 @@ import {
 } from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatShortDate, useSandboxWriteGuard } from "./shared";
+import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 export type RecycleBinFilterType = "all" | "lesson_plan" | "assignment" | "announcement";
 
@@ -61,7 +62,7 @@ export function TeacherRecycleBinSheet({
   description = "误删的教案、作业与班级公告均可在此一键恢复，或彻底清理过期项目。",
   onRestored,
 }: TeacherRecycleBinSheetProps) {
-  const { guardWrite } = useSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const [entityFilter, setEntityFilter] = useState<RecycleBinFilterType>(defaultEntityType);
   const [items, setItems] = useState<RecycleBinItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -212,7 +213,7 @@ export function TeacherRecycleBinSheet({
                             {ENTITY_TYPE_LABELS[item.entityType] ?? item.entityType}
                           </Badge>
                           <span className="text-xs text-ink-muted">
-                            删除于 {formatShortDate(item.deletedAt)}
+                            删除于 {formatShortMonthDayTime(item.deletedAt)}
                           </span>
                         </div>
                         <p className="truncate font-hand text-sm font-bold text-ink">

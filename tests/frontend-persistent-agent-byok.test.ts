@@ -10,18 +10,10 @@ import {
   shouldBlockPersistentAgentFallback,
 } from "../src/client/features/agent/GlobalPersonalAssistant";
 import { SandboxProvider } from "../src/client/context/SandboxContext";
-import {
-  handleTeacherAgentCardAction,
-  shouldRefreshOnAgentActionUpdate,
-} from "../src/client/features/teacher/shared";
-import {
-  handleStudentAgentCardAction,
-  shouldRefreshOnStudentActionUpdate,
-} from "../src/client/features/student/shared";
-import {
-  handleParentAgentCardAction,
-  shouldRefreshOnParentActionUpdate,
-} from "../src/client/features/parent/shared";
+import { handleTeacherAgentCardAction } from "../src/client/features/teacher/shared";
+import { handleStudentAgentCardAction } from "../src/client/features/student/shared";
+import { handleParentAgentCardAction } from "../src/client/features/parent/shared";
+import { shouldRefreshOnAgentActionUpdate } from "../src/client/features/shared/workbench-primitives";
 import type {
   AgentPendingActionItem,
   AgentResultCard,
@@ -391,8 +383,8 @@ describe("Wave 53A：默认启用持久化 Agent 运行时、三端上下文与 
       ).toBe(true);
       expect(parentNav).toHaveBeenCalledWith("weekly-report");
 
-      expect(shouldRefreshOnStudentActionUpdate(makeDummyAction({ status: "executed" }))).toBe(true);
-      expect(shouldRefreshOnParentActionUpdate(makeDummyAction({ status: "confirmed" }))).toBe(true);
+      expect(shouldRefreshOnAgentActionUpdate(makeDummyAction({ status: "executed" }))).toBe(true);
+      expect(shouldRefreshOnAgentActionUpdate(makeDummyAction({ status: "confirmed" }))).toBe(true);
     });
   });
 
@@ -424,11 +416,11 @@ describe("Wave 53A：默认启用持久化 Agent 运行时、三端上下文与 
         },
         {
           relPath: "features/workspaces/StudentWorkbench.tsx",
-          requiredTokens: ["useRegisterAssistantContext", "handleStudentAgentCardAction", "shouldRefreshOnStudentActionUpdate"],
+          requiredTokens: ["useRegisterAssistantContext", "handleStudentAgentCardAction", "shouldRefreshOnAgentActionUpdate"],
         },
         {
           relPath: "features/workspaces/ParentWorkbench.tsx",
-          requiredTokens: ["useRegisterAssistantContext", "handleParentAgentCardAction", "shouldRefreshOnParentActionUpdate"],
+          requiredTokens: ["useRegisterAssistantContext", "handleParentAgentCardAction", "shouldRefreshOnAgentActionUpdate"],
         },
       ];
 

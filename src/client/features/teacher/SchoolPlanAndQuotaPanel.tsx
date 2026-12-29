@@ -91,7 +91,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatShortDate } from "./shared";
+import { formatShortMonthDayTime } from "@/lib/datetime";
 
 export type SchoolGovernancePanelSection = "all" | "plans" | "expansions";
 
@@ -914,12 +914,12 @@ export function SchoolPlanAndQuotaPanel({
                 {planOverview?.plan.currentPeriodEnd ? (
                   <Badge variant="outline" className="gap-1">
                     <Clock className="size-3" />
-                    <span>周期至 {formatShortDate(planOverview.plan.currentPeriodEnd)}</span>
+                    <span>周期至 {formatShortMonthDayTime(planOverview.plan.currentPeriodEnd)}</span>
                   </Badge>
                 ) : planOverview?.plan.trialEndsAt ? (
                   <Badge variant="outline" className="gap-1">
                     <Clock className="size-3" />
-                    <span>试用截止 {formatShortDate(planOverview.plan.trialEndsAt)}</span>
+                    <span>试用截止 {formatShortMonthDayTime(planOverview.plan.trialEndsAt)}</span>
                   </Badge>
                 ) : null}
                 {isPaidActivePlan && !hasScheduledChange ? (
@@ -955,7 +955,7 @@ export function SchoolPlanAndQuotaPanel({
                   <p className="leading-relaxed">
                     当前校园试用期剩余{" "}
                     <span className="font-mono font-bold tabular-nums">{trialCountdownDays}</span>{" "}
-                    天（截止 {formatShortDate(planOverview?.plan.trialEndsAt || "")}
+                    天（截止 {formatShortMonthDayTime(planOverview?.plan.trialEndsAt || "")}
                     ）。到期后存量师生登录与教学不受影响，但新增师生入班将被锁定，建议提前完成正式订阅。
                   </p>
                 </div>
@@ -1004,7 +1004,7 @@ export function SchoolPlanAndQuotaPanel({
                   <p className="leading-relaxed">
                     已预约在当前周期结束（
                     {planOverview?.plan.currentPeriodEnd
-                      ? formatShortDate(planOverview.plan.currentPeriodEnd)
+                      ? formatShortMonthDayTime(planOverview.plan.currentPeriodEnd)
                       : "本周期末"}
                     ）时变更为「{planCodeLabelZh(planOverview?.plan.scheduledPlanTier)}」
                     {planOverview?.plan.scheduledSeatLimit
@@ -1396,7 +1396,7 @@ export function SchoolPlanAndQuotaPanel({
                             </div>
                             <div className="text-ink-muted">
                               {order.billingCycle === "annual" ? "按年订阅" : "按月订阅"} ·{" "}
-                              {formatShortDate(order.createdAt)}
+                              {formatShortMonthDayTime(order.createdAt)}
                             </div>
                           </TableCell>
                           <TableCell className="text-xs">
@@ -1679,7 +1679,7 @@ export function SchoolPlanAndQuotaPanel({
                         <TableCell>
                           <div className="font-hand font-bold text-ink">{item.requesterName}</div>
                           <div className="text-xs text-ink-muted">
-                            {roleLabelZh(item.requesterRole)} · {formatShortDate(item.createdAt)}
+                            {roleLabelZh(item.requesterRole)} · {formatShortMonthDayTime(item.createdAt)}
                           </div>
                         </TableCell>
                         <TableCell>
@@ -1869,7 +1869,7 @@ export function SchoolPlanAndQuotaPanel({
                   ) : null}
                   {serverPreview?.keepPeriodEnd && serverPreview.estimatedPeriodEnd ? (
                     <div className="text-ink-muted">
-                      同周期升档/增席，沿用原到期日 {formatShortDate(serverPreview.estimatedPeriodEnd)}
+                      同周期升档/增席，沿用原到期日 {formatShortMonthDayTime(serverPreview.estimatedPeriodEnd)}
                     </div>
                   ) : null}
                   <Separator />
@@ -1918,7 +1918,7 @@ export function SchoolPlanAndQuotaPanel({
                 <DialogDescription>
                   变更将在当前付费周期结束（
                   {planOverview?.plan.currentPeriodEnd
-                    ? formatShortDate(planOverview.plan.currentPeriodEnd)
+                    ? formatShortMonthDayTime(planOverview.plan.currentPeriodEnd)
                     : "本周期末"}
                   ）时自动生效，期间不中断师生正常登录与教学。
                 </DialogDescription>

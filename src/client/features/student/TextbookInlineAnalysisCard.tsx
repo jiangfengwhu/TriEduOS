@@ -33,7 +33,7 @@ import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { classifyAIError } from "@/lib/ai-error-presenter";
-import { useStudentSandboxWriteGuard } from "./shared";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 export type TextbookAnalysisMode = "concept" | "exam";
 
@@ -187,7 +187,7 @@ export function TextbookInlineAnalysisCard({
   userId,
   onClearExcerpt,
 }: TextbookInlineAnalysisCardProps) {
-  const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
+  const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("学生");
   const { context: assistantContext } = useGlobalAssistantState();
   const isExamLocked = useGlobalAssistantExamLocked();
   const effectiveUserId = userId ?? assistantContext.userId ?? null;

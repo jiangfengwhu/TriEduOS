@@ -168,10 +168,23 @@ vi.mock("@/core", () => ({
   }),
 }));
 
-vi.mock("@/features/teacher/shared", () => ({
-  formatShortDate: (val?: string | null) => (val ? String(val).slice(0, 10) : ""),
-  useSandboxWriteGuard: () => ({ guardWrite: () => true }),
-}));
+vi.mock("@/lib/datetime", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/datetime")>("@/lib/datetime");
+  return {
+    ...actual,
+    formatShortMonthDayTime: (val?: string | null) => (val ? String(val).slice(0, 10) : ""),
+  };
+});
+
+vi.mock("@/features/shared/workbench-primitives", async () => {
+  const actual = await vi.importActual<typeof import("@/features/shared/workbench-primitives")>(
+    "@/features/shared/workbench-primitives",
+  );
+  return {
+    ...actual,
+    useRoleSandboxWriteGuard: () => ({ isSandbox: false, guardWrite: () => true }),
+  };
+});
 
 vi.mock("@/features/teacher/TeacherRecycleBinSheet", () => ({
   TeacherRecycleBinSheet: () => null,

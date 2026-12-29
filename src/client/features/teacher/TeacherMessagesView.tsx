@@ -94,11 +94,9 @@ import { VoiceComposeBar } from "@/features/messaging/VoiceComposeBar";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import { AnnouncementFormSummarySheet } from "@/features/shared/AnnouncementFormCard";
 import { resolveDefaultTranslationTargetLocale } from "@/lib/messaging-utils";
-import {
-  formatShortDate,
-  useSandboxWriteGuard,
-  type TeacherTabId,
-} from "./shared";
+import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import type { TeacherTabId } from "./shared";
 import {
   useTeacherViewAssistantContext,
   type TeacherViewAssistantContextInput,
@@ -141,7 +139,7 @@ export function TeacherMessagesView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherMessagesViewProps) {
-  const { isSandbox, guardWrite } = useSandboxWriteGuard();
+  const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId],
@@ -942,7 +940,7 @@ export function TeacherMessagesView({
                       messages={threadMessages}
                       isMine={(msg) => msg.senderId === currentUserId || msg.senderRole === "teacher"}
                       voiceTestIdPrefix="teacher-msg-voice"
-                      formatDate={formatShortDate}
+                      formatDate={formatShortMonthDayTime}
                       onRecall={handleRecallMessage}
                       onTranslateMessage={handleTranslateMessage}
                       translationsByMessageId={translationsByMessageId}
@@ -1418,7 +1416,7 @@ export function TeacherMessagesView({
                           {ann.isScheduledPending ? (
                             <Badge variant="secondary" className="gap-1 text-xs" data-testid={`ann-scheduled-badge-${ann.id}`}>
                               <Clock className="size-3" />
-                              <span>定时待发 · {formatShortDate(ann.scheduledPublishAt || ann.publishedAt)}</span>
+                              <span>定时待发 · {formatShortMonthDayTime(ann.scheduledPublishAt || ann.publishedAt)}</span>
                             </Badge>
                           ) : null}
                           {ann.form ? (
@@ -1430,8 +1428,8 @@ export function TeacherMessagesView({
                         </div>
                         <p className="text-xs text-ink-muted">
                           {ann.isScheduledPending
-                            ? `计划于 ${formatShortDate(ann.scheduledPublishAt || ann.publishedAt)} 自动发布`
-                            : `发布于 ${formatShortDate(ann.publishedAt)}`}
+                            ? `计划于 ${formatShortMonthDayTime(ann.scheduledPublishAt || ann.publishedAt)} 自动发布`
+                            : `发布于 ${formatShortMonthDayTime(ann.publishedAt)}`}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -1623,7 +1621,7 @@ export function TeacherMessagesView({
                             <span className="font-medium text-ink">{pr.studentName}家长</span>
                             <div className="flex items-center gap-1.5">
                               <Badge variant="secondary">微信链接回执</Badge>
-                              <span className="text-ink-muted">{formatShortDate(pr.confirmedAt)}</span>
+                              <span className="text-ink-muted">{formatShortMonthDayTime(pr.confirmedAt)}</span>
                             </div>
                           </div>
                           {pr.signerNote ? (
@@ -1660,7 +1658,7 @@ export function TeacherMessagesView({
                       <span>{a.parentName}（{(a.studentNames ?? []).join("、")}家长）</span>
                       <div className="flex items-center gap-1.5">
                         <Badge variant="outline">站内已读</Badge>
-                        <span className="text-ink-muted">{formatShortDate(a.acknowledgedAt)}</span>
+                        <span className="text-ink-muted">{formatShortMonthDayTime(a.acknowledgedAt)}</span>
                       </div>
                     </div>
                   ))}

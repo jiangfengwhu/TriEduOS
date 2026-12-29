@@ -57,9 +57,9 @@ import {
   PARENT_COLD_START_QUICK_PROMPTS,
   ParentUnlinkedGuide,
   relationshipLabel,
-  shouldRefreshOnParentActionUpdate,
   type ParentTabId,
 } from "@/features/parent/shared";
+import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
 import {
   buildParentDynamicQuickPrompts,
   normalizePercentage0To100,
@@ -902,8 +902,8 @@ export function ParentWorkbench({
           featureFlags: parentFeatureFlags,
           userId: workspace?.currentUser?.id,
         }),
-      onActionUpdated: (action: Parameters<typeof shouldRefreshOnParentActionUpdate>[0]) => {
-        if (shouldRefreshOnParentActionUpdate(action)) {
+      onActionUpdated: (action: Parameters<typeof shouldRefreshOnAgentActionUpdate>[0]) => {
+        if (shouldRefreshOnAgentActionUpdate(action)) {
           handleRefreshAll();
         }
       },

@@ -53,9 +53,9 @@ import {
 import { Stamp } from "@/components/ui/stamp";
 import { StickyNote, StickyNoteContent, StickyNoteTitle } from "@/components/ui/sticky-note";
 import { Tally } from "@/components/ui/tally";
+import { WorkbenchSectionSkeleton } from "@/features/shared/workbench-primitives";
 import {
   masteryBandLabel,
-  StudentSectionSkeleton,
   type StudentTabId,
   type TutorLaunchContext,
 } from "./shared";
@@ -300,7 +300,7 @@ export function StudentKnowledgeGraphView({
 
       {/* 方格纸知识图谱画布 */}
       {loading ? (
-        <StudentSectionSkeleton rows={3} />
+        <WorkbenchSectionSkeleton rows={3} seed="student-skeleton-sheet" />
       ) : (
         <Paper
           stock="graph"

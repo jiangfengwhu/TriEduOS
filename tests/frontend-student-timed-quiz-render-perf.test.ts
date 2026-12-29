@@ -140,11 +140,20 @@ vi.mock("@/features/student/shared", async () => {
   );
   return {
     ...actual,
-    useStudentSandboxWriteGuard: () => {
+    JoinClassDialog: () => null,
+  };
+});
+
+vi.mock("@/features/shared/workbench-primitives", async () => {
+  const actual = await vi.importActual<typeof import("@/features/shared/workbench-primitives")>(
+    "@/features/shared/workbench-primitives",
+  );
+  return {
+    ...actual,
+    useRoleSandboxWriteGuard: () => {
       assignmentsViewRenderCounter.count += 1;
       return mockUseStudentSandboxWriteGuard();
     },
-    JoinClassDialog: () => null,
   };
 });
 

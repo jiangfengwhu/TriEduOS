@@ -65,13 +65,13 @@ vi.mock("@/components/ui/sonner", () => ({
   },
 }));
 
-vi.mock("@/features/student/shared", async () => {
-  const actual = await vi.importActual<typeof import("@/features/student/shared")>(
-    "@/features/student/shared",
+vi.mock("@/features/shared/workbench-primitives", async () => {
+  const actual = await vi.importActual<typeof import("@/features/shared/workbench-primitives")>(
+    "@/features/shared/workbench-primitives",
   );
   return {
     ...actual,
-    useStudentSandboxWriteGuard: () => mockUseStudentSandboxWriteGuard(),
+    useRoleSandboxWriteGuard: () => mockUseStudentSandboxWriteGuard(),
   };
 });
 
@@ -642,7 +642,7 @@ describe("StudentAssignmentsView 限时测验倒计时叶子隔离与防重入�
     expect(container.findByAttr("data-exam-lock", "true")).not.toBeNull();
     expect(getBadge()?.getAttribute("data-text")).toBe("00:05");
 
-    // useStudentSandboxWriteGuard 在 StudentAssignmentsView 函数体顶层调用，其调用次数精确反映父组件渲染次数
+    // useRoleSandboxWriteGuard 在 StudentAssignmentsView 函数体顶层调用，其调用次数精确反映父组件渲染次数
     const rendersAfterHydration = mockUseStudentSandboxWriteGuard.mock.calls.length;
     expect(rendersAfterHydration).toBeGreaterThan(0);
 

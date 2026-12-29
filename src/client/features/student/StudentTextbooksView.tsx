@@ -106,10 +106,10 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  StudentSectionSkeleton,
-  useStudentSandboxWriteGuard,
-  type TutorLaunchContext,
-} from "./shared";
+  useRoleSandboxWriteGuard,
+  WorkbenchSectionSkeleton,
+} from "@/features/shared/workbench-primitives";
+import type { TutorLaunchContext } from "./shared";
 import { TextbookInlineAnalysisCard } from "./TextbookInlineAnalysisCard";
 import {
   buildHighlightedTextSegments,
@@ -270,7 +270,7 @@ export function StudentTextbooksView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: StudentTextbooksViewProps) {
-  const { guardWrite } = useStudentSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("学生");
   const [loading, setLoading] = useState(true);
   const [shelfItems, setShelfItems] = useState<WorkbenchTextbookItem[]>([]);
   const [shelfProgressMap, setShelfProgressMap] = useState<
@@ -1245,7 +1245,7 @@ export function StudentTextbooksView({
 
         {/* 主阅读区 + 页边批注区 */}
         {readerLoading ? (
-          <StudentSectionSkeleton rows={2} />
+          <WorkbenchSectionSkeleton rows={2} seed="student-skeleton-sheet" />
         ) : (
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
             {/* 中央 PDF 实体纸面渲染画布（保持 .pdf-page-surface 清晰白底） + 原位选区浮标 */}
@@ -1772,7 +1772,7 @@ export function StudentTextbooksView({
       </Paper>
 
       {loading ? (
-        <StudentSectionSkeleton rows={3} />
+        <WorkbenchSectionSkeleton rows={3} seed="student-skeleton-sheet" />
       ) : filteredShelf.length === 0 ? (
         <Paper stock="index-card" seed="bookshelf-empty" className="p-8">
           <Empty>

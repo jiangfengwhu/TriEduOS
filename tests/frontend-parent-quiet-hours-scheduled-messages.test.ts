@@ -62,10 +62,23 @@ vi.mock("@/lib/use-agent-workspace-refresh", () => ({
   useAgentWorkspaceRefresh: () => {},
 }));
 
-vi.mock("@/features/parent/shared", () => ({
-  formatParentDate: (v?: string | null) => v ?? "",
-  useParentSandboxWriteGuard: () => mockSandboxState,
-}));
+vi.mock("@/lib/datetime", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/datetime")>("@/lib/datetime");
+  return {
+    ...actual,
+    formatShortMonthDayTime: (v?: string | null) => v ?? "",
+  };
+});
+
+vi.mock("@/features/shared/workbench-primitives", async () => {
+  const actual = await vi.importActual<typeof import("@/features/shared/workbench-primitives")>(
+    "@/features/shared/workbench-primitives",
+  );
+  return {
+    ...actual,
+    useRoleSandboxWriteGuard: () => mockSandboxState,
+  };
+});
 
 import {
   formatQuietHoursNextAvailable,

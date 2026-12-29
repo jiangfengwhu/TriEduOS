@@ -94,7 +94,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatShortDate } from "@/features/teacher/shared";
+import { formatShortMonthDayTime } from "@/lib/datetime";
 
 export const OBSERVABILITY_PAGE_SIZE = 20;
 export const OBSERVABILITY_DETAIL_EVENTS_LIMIT = 10;
@@ -1015,7 +1015,7 @@ export function AdminObservabilityWorkbench({
                             {g.occurrenceCount}
                           </TableCell>
                           <TableCell className="whitespace-nowrap text-xs text-ink-muted">
-                            {formatShortDate(g.lastSeenAt)}
+                            {formatShortMonthDayTime(g.lastSeenAt)}
                           </TableCell>
                           <TableCell
                             className="text-right"
@@ -1225,7 +1225,7 @@ export function AdminObservabilityWorkbench({
                           <Badge variant="outline">{ev.role || "anonymous"}</Badge>
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-xs text-ink-muted">
-                          {formatShortDate(ev.createdAt)}
+                          {formatShortMonthDayTime(ev.createdAt)}
                         </TableCell>
                         <TableCell className="text-right">
                           <Button
@@ -1453,7 +1453,7 @@ export function AdminObservabilityWorkbench({
                           </div>
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-xs text-ink-muted">
-                          {formatShortDate(ticket.createdAt)}
+                          {formatShortMonthDayTime(ticket.createdAt)}
                         </TableCell>
                         <TableCell className="text-right">
                           <Button
@@ -1529,7 +1529,7 @@ export function AdminObservabilityWorkbench({
                   </div>
                   <SheetDescription>
                     提交人：{selectedFeedback.userDisplayName || selectedFeedback.userId}（{selectedFeedback.userRole}）
-                    · {formatShortDate(selectedFeedback.createdAt)}
+                    · {formatShortMonthDayTime(selectedFeedback.createdAt)}
                   </SheetDescription>
                 </SheetHeader>
 
@@ -1708,11 +1708,11 @@ export function AdminObservabilityWorkbench({
                       </div>
                       <div>
                         <span className="text-ink-muted">首次发生：</span>
-                        <span>{formatShortDate(detail.group.firstSeenAt)}</span>
+                        <span>{formatShortMonthDayTime(detail.group.firstSeenAt)}</span>
                       </div>
                       <div>
                         <span className="text-ink-muted">最近发生：</span>
-                        <span>{formatShortDate(detail.group.lastSeenAt)}</span>
+                        <span>{formatShortMonthDayTime(detail.group.lastSeenAt)}</span>
                       </div>
                     </div>
 
@@ -1747,7 +1747,7 @@ export function AdminObservabilityWorkbench({
                     {detail.group.resolvedAt || detail.group.resolvedInRelease ? (
                       <div className="border-t border-dashed border-line pt-2 text-xs text-ink-muted">
                         处置记录：{detail.group.resolvedBy || "管理员"} ·{" "}
-                        {detail.group.resolvedAt ? formatShortDate(detail.group.resolvedAt) : ""}
+                        {detail.group.resolvedAt ? formatShortMonthDayTime(detail.group.resolvedAt) : ""}
                         {detail.group.resolvedInRelease
                           ? ` · 修复版本 ${detail.group.resolvedInRelease}`
                           : ""}
@@ -1872,7 +1872,7 @@ export function AdminObservabilityWorkbench({
                                 ) : null}
                               </div>
                               <span className="text-xs text-ink-muted">
-                                {formatShortDate(ev.createdAt)}
+                                {formatShortMonthDayTime(ev.createdAt)}
                               </span>
                             </div>
                             <p className="font-mono text-xs text-ink">{ev.message}</p>

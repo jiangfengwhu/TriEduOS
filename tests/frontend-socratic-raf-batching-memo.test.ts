@@ -65,12 +65,18 @@ vi.mock("@/components/ui/sonner", () => ({
   },
 }));
 
-vi.mock("@/features/student/shared", () => ({
-  useStudentSandboxWriteGuard: () => ({
-    isSandbox: false,
-    guardWrite: mockGuardWrite,
-  }),
-}));
+vi.mock("@/features/shared/workbench-primitives", async () => {
+  const actual = await vi.importActual<typeof import("@/features/shared/workbench-primitives")>(
+    "@/features/shared/workbench-primitives",
+  );
+  return {
+    ...actual,
+    useRoleSandboxWriteGuard: () => ({
+      isSandbox: false,
+      guardWrite: mockGuardWrite,
+    }),
+  };
+});
 
 vi.mock("react-markdown", async () => {
   const actual = await vi.importActual<{ default: (props: Record<string, unknown>) => ReactNode }>(

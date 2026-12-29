@@ -40,13 +40,13 @@ import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import { AnnouncementFormCard } from "@/features/shared/AnnouncementFormCard";
 import { downloadIcsFile, generateTimetableIcs } from "@/lib/ics-export";
 import type { PendingEntityFocus } from "@/lib/agent-store";
+import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import {
   ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
   evaluateTimetableSchedule,
-  formatShortDate,
   resolveEncouragementFocusTarget,
   useMinuteClock,
-  useStudentSandboxWriteGuard,
   type EncouragementFocusResolution,
   type StudentNotificationFocus,
 } from "./shared";
@@ -82,7 +82,7 @@ export function StudentScheduleNoticesView({
   onClearEntityFocus,
   onRefreshHub,
 }: StudentScheduleNoticesViewProps) {
-  const { guardWrite } = useStudentSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("学生");
   const now = useMinuteClock();
   const [ackedIds, setAckedIds] = useState<Record<string, boolean>>({});
   const [highlightedTarget, setHighlightedTarget] = useState<EncouragementFocusResolution | null>(
@@ -460,7 +460,7 @@ export function StudentScheduleNoticesView({
                           {ann.isPinned ? <Badge variant="secondary">置顶</Badge> : null}
                         </div>
                         <span className="text-xs text-ink-muted">
-                          {formatShortDate(ann.publishedAt)}
+                          {formatShortMonthDayTime(ann.publishedAt, "灵活安排")}
                         </span>
                       </div>
                       <p className="text-sm leading-relaxed text-ink-soft">{ann.bodyZh}</p>
@@ -585,7 +585,7 @@ export function StudentScheduleNoticesView({
                         {item.comment || "课堂发言积极，解题思路清晰！"}
                       </StickyNoteContent>
                       <StickyNoteFooter className="text-xs text-ink-muted">
-                        {item.teacherName} 老师 · {formatShortDate(item.createdAt)}
+                        {item.teacherName} 老师 · {formatShortMonthDayTime(item.createdAt, "灵活安排")}
                       </StickyNoteFooter>
                     </StickyNote>
                   </div>

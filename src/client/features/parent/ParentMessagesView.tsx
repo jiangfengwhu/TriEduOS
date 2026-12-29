@@ -49,7 +49,8 @@ import {
 } from "@/lib/messaging-utils";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
-import { formatParentDate, useParentSandboxWriteGuard } from "./shared";
+import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 /**
  * 规范化教师称谓，避免出现「林梅老师 老师」重复后缀。
@@ -156,7 +157,7 @@ export function ParentMessagesView({
   onClearEntityFocus,
 }: ParentMessagesViewProps) {
   const { locale } = useI18n();
-  const { isSandbox, guardWrite } = useParentSandboxWriteGuard();
+  const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("家长");
   const [selectedTeacherId, setSelectedTeacherId] = useState<string | null>(
     teachers[0]?.teacherId ?? null,
   );
@@ -788,7 +789,7 @@ export function ParentMessagesView({
                   messages={messages}
                   isMine={(msg) => msg.senderId === currentUserId}
                   voiceTestIdPrefix="parent-msg-voice"
-                  formatDate={formatParentDate}
+                  formatDate={(value) => formatShortMonthDayTime(value, "近期")}
                   onRecall={handleRecallMessage}
                   onCancelScheduled={handleCancelScheduled}
                   onSendScheduledNow={handleSendScheduledNow}

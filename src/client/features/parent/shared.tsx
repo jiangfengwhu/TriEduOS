@@ -12,7 +12,6 @@ import {
   UserPlus,
 } from "lucide-react";
 import type {
-  AgentPendingActionItem,
   AgentResultCard,
   AgentResultCardAction,
   AnnouncementItem,
@@ -24,8 +23,8 @@ import {
   unlinkParentChild,
   updateParentChildRelationship,
 } from "@/api";
-import { useIsSandbox } from "@/core";
 import { hasWorkspaceActionContextPayload } from "@/lib/agent-store";
+import { formatShortMonthDayTime } from "@/lib/datetime";
 import { normalizeDateKey } from "@/lib/parent-hub";
 import {
   isTabReachableForRole,
@@ -63,7 +62,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
-import { Reveal } from "@/components/ui/reveal";
 import { Seal } from "@/components/ui/seal";
 import {
   Select,
@@ -72,10 +70,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { AnnouncementFormCard } from "@/features/shared/AnnouncementFormCard";
+import {
+  useRoleSandboxWriteGuard,
+  WorkbenchSectionSkeleton,
+} from "@/features/shared/workbench-primitives";
 
 const LazyParentTextbooksView = lazy(() =>
   import("./ParentTextbooksView").then((m) => ({ default: m.ParentTextbooksView })),
@@ -104,10 +105,6 @@ export function handleParentAgentCardAction(
   const { tab } = normalizeParentTab(rawTab, options);
   onNavigateTab(tab);
   return true;
-}
-
-export function shouldRefreshOnParentActionUpdate(action: AgentPendingActionItem): boolean {
-  return action.status === "executed" || action.status === "confirmed";
 }
 
 export interface NormalizedParentTabResult {
@@ -142,34 +139,6 @@ export function normalizeParentTab(
   return { tab: "overview", degradedFromTextbooks: false };
 }
 
-export function useParentSandboxWriteGuard() {
-  const isSandbox = useIsSandbox();
-
-  const guardWrite = useCallback(
-    (actionLabel = "此操作"): boolean => {
-      if (!isSandbox) return true;
-      toast.warning(
-        `当前处于 30 秒只读体验模式，已拦截「${actionLabel}」。请登录正式家长账号后继续。`,
-      );
-      return false;
-    },
-    [isSandbox],
-  );
-
-  return { isSandbox, guardWrite };
-}
-
-export function formatParentDate(value?: string | null): string {
-  if (!value) return "近期";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value.slice(0, 16);
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  const hours = String(d.getHours()).padStart(2, "0");
-  const mins = String(d.getMinutes()).padStart(2, "0");
-  return `${month}-${day} ${hours}:${mins}`;
-}
-
 export function formatShortDay(value?: string | null): string {
   if (!value) return "—";
   const directKey = normalizeDateKey(value);
@@ -188,26 +157,6 @@ export function relationshipLabel(rel?: string | null): string {
   return "监护人";
 }
 
-export function ParentSectionSkeleton({ rows = 3 }: { rows?: number }) {
-  return (
-    <Reveal effect="soak" threshold={0.01}>
-      <Paper stock="paper" seed="parent-skeleton-sheet" className="space-y-4 p-6">
-        <Skeleton className="h-7 w-56" />
-        <Skeleton className="h-4 w-80 max-w-full" />
-        <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: rows }).map((_, i) => (
-            <div key={i} className="space-y-2.5 rounded-sm border border-line-soft p-4">
-              <Skeleton className="h-5 w-36" />
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-2/3" />
-            </div>
-          ))}
-        </div>
-      </Paper>
-    </Reveal>
-  );
-}
-
 export interface LinkChildDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -215,7 +164,7 @@ export interface LinkChildDialogProps {
 }
 
 export function LinkChildDialog({ open, onOpenChange, onLinked }: LinkChildDialogProps) {
-  const { isSandbox, guardWrite } = useParentSandboxWriteGuard();
+  const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("家长");
   const [code, setCode] = useState("");
   const [relationship, setRelationship] = useState<"mother" | "father" | "guardian">("mother");
   const [submitting, setSubmitting] = useState(false);
@@ -646,8 +595,8 @@ export function ParentNoticeAckCardList({
                   </p>
                   <p className="text-xs text-ink-muted">
                     {isCompact
-                      ? formatParentDate(ann.publishedAt)
-                      : `发布时间：${formatParentDate(ann.publishedAt)}`}
+                      ? formatShortMonthDayTime(ann.publishedAt, "近期")
+                      : `发布时间：${formatShortMonthDayTime(ann.publishedAt, "近期")}`}
                   </p>
                 </div>
 
@@ -715,7 +664,7 @@ export function ManageChildRelationshipDialog({
   onUpdated,
   onUnlinked,
 }: ManageChildRelationshipDialogProps) {
-  const { isSandbox, guardWrite } = useParentSandboxWriteGuard();
+  const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("家长");
   const [relationship, setRelationship] = useState<"mother" | "father" | "guardian">("guardian");
   const [saving, setSaving] = useState(false);
   const [unlinkConfirmOpen, setUnlinkConfirmOpen] = useState(false);
@@ -919,7 +868,7 @@ export function ParentReadonlyTextbooksDrawer({
         </DialogHeader>
         <div className="flex-1 overflow-y-auto p-4 sm:p-5">
           {open ? (
-            <Suspense fallback={<ParentSectionSkeleton rows={2} />}>
+            <Suspense fallback={<WorkbenchSectionSkeleton rows={2} seed="parent-skeleton-sheet" />}>
               <LazyParentTextbooksView activeChild={activeChild} />
             </Suspense>
           ) : null}

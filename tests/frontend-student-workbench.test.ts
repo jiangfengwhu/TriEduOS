@@ -87,11 +87,20 @@ vi.mock("@/features/student/shared", async () => {
   );
   return {
     ...actual,
-    useStudentSandboxWriteGuard: () => ({
+    JoinClassDialog: () => null,
+  };
+});
+
+vi.mock("@/features/shared/workbench-primitives", async () => {
+  const actual = await vi.importActual<typeof import("@/features/shared/workbench-primitives")>(
+    "@/features/shared/workbench-primitives",
+  );
+  return {
+    ...actual,
+    useRoleSandboxWriteGuard: () => ({
       isSandbox: false,
       guardWrite: () => true,
     }),
-    JoinClassDialog: () => null,
   };
 });
 
@@ -496,9 +505,13 @@ describe("学生端工作台（StudentWorkbench）5 大核心场景与统一右�
     expect(assignmentsSrc).toContain("isExamLocked");
 
     const sharedSrc = readClient("features/student/shared.tsx");
-    expect(sharedSrc).toContain("useIsSandbox");
-    expect(sharedSrc).toContain("只读体验模式");
+    expect(sharedSrc).toContain("useRoleSandboxWriteGuard");
     expect(sharedSrc).toContain("guardWrite");
+
+    const primitivesSrc = readClient("features/shared/workbench-primitives.tsx");
+    expect(primitivesSrc).toContain("useIsSandbox");
+    expect(primitivesSrc).toContain("只读体验模式");
+    expect(primitivesSrc).toContain("guardWrite");
 
     // Wave 73B：工作台级跨页签考试锁真源 + GlobalAssistantContext 或合并 + 教材原位解析门禁
     expect(wbSrc).toContain("collectActiveTimedQuizzes");
