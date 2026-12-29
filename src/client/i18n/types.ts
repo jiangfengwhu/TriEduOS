@@ -155,4 +155,35 @@ export interface TranslationDictionary {
     statusBookedByMe: string;
     statusCancelled: string;
   };
+  feedback: {
+    submitSubTab: string;
+    mineSubTab: string;
+    viewMineCta: string;
+    attachmentsLabel: string;
+    attachmentsHint: string;
+    privacyWarning: string;
+    selectImagesBtn: string;
+    uploadingBadge: string;
+    uploadFailedBadge: string;
+    retryUploadBtn: string;
+    removeAttachmentBtn: string;
+    invalidFormatErr: string;
+    tooLargeErr: string;
+    maxCountErr: string;
+    pendingUploadSubmitHint: string;
+    sandboxDegradedHint: string;
+    statusAll: string;
+    statusOpen: string;
+    statusInProgress: string;
+    statusResolved: string;
+    statusClosed: string;
+    mineEmptyTitle: string;
+    mineEmptyDesc: string;
+    mineLoadError: string;
+    resolutionNoteLabel: string;
+    updatedAtLabel: string;
+    loadMoreBtn: string;
+    refreshBtn: string;
+    previewTitle: string;
+  };
 }

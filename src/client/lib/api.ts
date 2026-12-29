@@ -4422,6 +4422,16 @@ export function buildAnnouncementFormCsvExportUrl(announcementId: string): strin
 export type UserFeedbackCategory = "bug" | "suggestion" | "network_sync";
 export type UserFeedbackStatus = "open" | "in_progress" | "resolved" | "closed";
 
+export interface FeedbackAttachment {
+  id: string;
+  feedbackId?: string;
+  filename: string;
+  contentType: string;
+  size: number;
+  url: string;
+  createdAt?: string;
+}
+
 export interface UserFeedbackTicket {
   id: string;
   receiptCode: string;
@@ -4433,6 +4443,7 @@ export interface UserFeedbackTicket {
   description: string;
   status: UserFeedbackStatus;
   diagnostics?: Record<string, unknown>;
+  attachments?: FeedbackAttachment[];
   requestId?: string;
   resolutionNote?: string;
   resolvedBy?: string;
@@ -4445,6 +4456,7 @@ export interface SubmitUserFeedbackPayload {
   category: UserFeedbackCategory;
   description: string;
   diagnostics?: Record<string, unknown>;
+  attachmentIds?: string[];
 }
 
 export interface SubmitUserFeedbackResponse {
@@ -4466,6 +4478,39 @@ export interface ObservabilityFeedbackListResponse {
   limit: number;
   offset: number;
   summary: ObservabilityFeedbackSummary;
+}
+
+export type MyFeedbackListResponse = ObservabilityFeedbackListResponse;
+
+export function uploadFeedbackAttachmentApi(
+  file: File,
+  signal?: AbortSignal,
+): Promise<{ attachment: FeedbackAttachment }> {
+  const formData = new FormData();
+  formData.append("file", file, file.name || "screenshot.png");
+  return requestFormData<{ attachment: FeedbackAttachment }>(
+    "/v1/feedback/attachments",
+    formData,
+    { signal },
+  );
+}
+
+export function fetchMyFeedbackApi(
+  query?: {
+    status?: UserFeedbackStatus | "all";
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal,
+): Promise<MyFeedbackListResponse> {
+  const params = new URLSearchParams();
+  if (query?.status && query.status !== "all") params.set("status", query.status);
+  if (typeof query?.limit === "number") params.set("limit", String(query.limit));
+  if (typeof query?.offset === "number") params.set("offset", String(query.offset));
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return requestJson<MyFeedbackListResponse>(`/v1/feedback/mine${qs}`, {
+    signal,
+  });
 }
 
 export function submitUserFeedbackApi(

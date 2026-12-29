@@ -500,6 +500,8 @@ func New(deps Dependencies) *gin.Engine {
 		}
 	}
 	feedbackSvc := service.NewFeedbackService(feedbackStore)
+	feedbackSvc.SetStorageService(storageSvc)
+	feedbackSvc.SetNotificationPool(deps.DB)
 	feedbackHandler := handler.NewFeedbackHandler(feedbackSvc, deps.Authenticator, isProd)
 	feedbackHandler.SetAuditService(auditSvc)
 	feedbackHandler.SetIdempotencyMiddleware(idempotencyMW)

@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	DefaultMaxUploadBytes     int64 = 10 * 1024 * 1024 // 10 MB default
-	MaxTextbookDocUploadBytes int64 = 40 * 1024 * 1024 // 40 MB for BYOD textbook PDFs/slides
-	BuiltinTextbookPrefix           = "builtin-textbooks/"
-	metaFileSuffix                  = ".meta.json"
+	DefaultMaxUploadBytes      int64 = 10 * 1024 * 1024 // 10 MB default
+	MaxTextbookDocUploadBytes  int64 = 40 * 1024 * 1024 // 40 MB for BYOD textbook PDFs/slides
+	MaxFeedbackAttachmentBytes int64 = 5 * 1024 * 1024  // 5 MiB for feedback screenshots
+	BuiltinTextbookPrefix            = "builtin-textbooks/"
+	metaFileSuffix                   = ".meta.json"
 )
 
 var (
@@ -47,9 +48,10 @@ const (
 	CategoryTextbookDocs     Category = "textbook-docs"
 	CategoryAvatars          Category = "avatars"
 	CategoryAnnouncements    Category = "announcements"
-	CategoryMistakePhotos    Category = "mistake-photos"
-	CategoryLeaveAttachments Category = "leave-attachments"
-	CategoryMessages         Category = "messages"
+	CategoryMistakePhotos       Category = "mistake-photos"
+	CategoryLeaveAttachments    Category = "leave-attachments"
+	CategoryMessages            Category = "messages"
+	CategoryFeedbackAttachments Category = "feedback-attachments"
 )
 
 // ObjectSummary represents metadata about a stored file object.
@@ -160,6 +162,9 @@ func MaxUploadBytesForCategory(category Category) int64 {
 	if category == CategoryTextbookDocs {
 		return MaxTextbookDocUploadBytes
 	}
+	if category == CategoryFeedbackAttachments {
+		return MaxFeedbackAttachmentBytes
+	}
 	return DefaultMaxUploadBytes
 }
 
@@ -240,6 +245,8 @@ func ParseCategoryFromKey(key string) Category {
 		return CategoryLeaveAttachments
 	case strings.Contains(key, "/messages/"):
 		return CategoryMessages
+	case strings.Contains(key, "/feedback-attachments/"):
+		return CategoryFeedbackAttachments
 	default:
 		return CategoryLessonMaterials
 	}

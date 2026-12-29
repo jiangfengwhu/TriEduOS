@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	expectedMigrationCount = 88
-	latestMigrationFile    = "0088_homeschool_scheduled_messages.sql"
+	expectedMigrationCount = 89
+	latestMigrationFile    = "0089_feedback_attachments.sql"
 )
 
 var forbiddenSQLitePatterns = []struct {
@@ -216,6 +216,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		"public_announcement_receipts",
 		"announcement_forms",
 		"announcement_form_submissions",
+		"user_feedback_tickets",
+		"user_feedback_attachments",
 		"schema_migrations",
 	}
 	for _, table := range requiredTables {
@@ -979,6 +981,19 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		UPDATE home_school_messages SET delivery_status = 'invalid_status' WHERE id = 'msg_mig88_1'
 	`); err == nil {
 		t.Fatalf("expected invalid home_school_messages.delivery_status to fail CHECK constraint after migration 0088")
+	}
+
+	// Verify 0089 added attachments_json column to user_feedback_tickets and user_feedback_attachments table.
+	var fbAttColExists bool
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = $1 AND table_name = 'user_feedback_tickets' AND column_name = 'attachments_json'
+		)`,
+		schemaName,
+	).Scan(&fbAttColExists); err != nil || !fbAttColExists {
+		t.Fatalf("expected user_feedback_tickets.attachments_json column to exist after migration 0089 (exists=%v, err=%v)", fbAttColExists, err)
 	}
 
 	// Second run: must be completely idempotent (0 applied, all skipped).

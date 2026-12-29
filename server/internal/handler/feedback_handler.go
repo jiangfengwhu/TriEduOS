@@ -3,6 +3,8 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,14 +20,18 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
-const maxFeedbackBodyBytes = 16 * 1024 // 16 KiB
+const (
+	maxFeedbackBodyBytes           = 16 * 1024               // 16 KiB
+	maxFeedbackAttachmentBodyBytes = (5 << 20) + (512 << 10) // 5 MiB image + 512 KiB multipart framing
+)
 
 type FeedbackHandler struct {
 	baseHandler
-	svc            *service.FeedbackService
-	auditSvc       *service.AuditService
-	submitLimiter  *middleware.BoundedRateLimiter
-	idempotencyMW  gin.HandlerFunc
+	svc               *service.FeedbackService
+	auditSvc          *service.AuditService
+	submitLimiter     *middleware.BoundedRateLimiter
+	attachmentLimiter *middleware.BoundedRateLimiter
+	idempotencyMW     gin.HandlerFunc
 }
 
 func NewFeedbackHandler(
@@ -34,9 +40,10 @@ func NewFeedbackHandler(
 	isProd bool,
 ) *FeedbackHandler {
 	return &FeedbackHandler{
-		baseHandler:   newBaseHandler(authenticator, isProd),
-		svc:           svc,
-		submitLimiter: middleware.NewBoundedRateLimiter(10, time.Minute, middleware.DefaultMaxRateLimitEntries),
+		baseHandler:       newBaseHandler(authenticator, isProd),
+		svc:               svc,
+		submitLimiter:     middleware.NewBoundedRateLimiter(10, time.Minute, middleware.DefaultMaxRateLimitEntries),
+		attachmentLimiter: middleware.NewBoundedRateLimiter(30, time.Minute, middleware.DefaultMaxRateLimitEntries),
 	}
 }
 
@@ -63,6 +70,9 @@ func (h *FeedbackHandler) RegisterRoutes(api *gin.RouterGroup) {
 		}
 		submitHandlers = append(submitHandlers, h.submitFeedback)
 		v1.POST("/feedback", submitHandlers...)
+		v1.GET("/feedback/mine", h.authenticator.RequireAuth(), h.listMyFeedback)
+		v1.POST("/feedback/attachments", h.authenticator.RequireAuth(), h.uploadFeedbackAttachment)
+		v1.GET("/feedback/attachments/:attachmentId", h.authenticator.RequireAuth(), h.getFeedbackAttachment)
 
 		adminFeedback := v1.Group("/observability/feedback", h.authenticator.RequireAuth("admin"))
 		{
@@ -130,6 +140,133 @@ func (h *FeedbackHandler) submitFeedback(c *gin.Context) {
 		"feedback":    ticket,
 		"receiptCode": ticket.ReceiptCode,
 	}, nil)
+}
+
+func (h *FeedbackHandler) listMyFeedback(c *gin.Context) {
+	user := h.currentUser(c)
+	if user == nil {
+		h.writeError(c, apierror.Unauthorized("UNAUTHORIZED", "请先登录后再查看个人反馈记录"))
+		return
+	}
+
+	limit := parseQueryIntBounded(c.Query("limit"), 20, 1, repository.MaxMyFeedbackPageLimit)
+	offset := parseQueryIntBounded(c.Query("offset"), 0, 0, 100000)
+	status := strings.TrimSpace(c.Query("status"))
+
+	items, total, summary, err := h.svc.ListMyFeedback(c.Request.Context(), user, status, limit, offset)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+
+	h.writeJSON(c, http.StatusOK, gin.H{
+		"items":   items,
+		"total":   total,
+		"limit":   limit,
+		"offset":  offset,
+		"summary": summary,
+	}, nil)
+}
+
+func (h *FeedbackHandler) uploadFeedbackAttachment(c *gin.Context) {
+	user := h.currentUser(c)
+	if user == nil {
+		h.writeError(c, apierror.Unauthorized("UNAUTHORIZED", "请先登录后再上传截图附件"))
+		return
+	}
+
+	if h.attachmentLimiter != nil {
+		rateKey := strings.TrimSpace(user.SchoolID) + ":" + strings.TrimSpace(user.ID)
+		if rateKey == ":" {
+			rateKey = strings.TrimSpace(c.ClientIP())
+		}
+		if allowed, _ := h.attachmentLimiter.Allow(rateKey); !allowed {
+			h.writeError(c, apierror.TooManyRequests("FEEDBACK_ATTACHMENT_RATE_LIMITED", "上传截图过于频繁，请稍后再试"))
+			return
+		}
+	}
+
+	reqCT := strings.ToLower(c.GetHeader("Content-Type"))
+	if !strings.Contains(reqCT, "multipart/form-data") {
+		h.writeError(c, apierror.BadRequest("INVALID_FORM_DATA", "请使用 multipart/form-data 格式上传截图附件"))
+		return
+	}
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxFeedbackAttachmentBodyBytes)
+	if err := c.Request.ParseMultipartForm(2 << 20); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok || strings.Contains(err.Error(), "http: request body too large") {
+			h.writeError(c, apierror.PayloadTooLarge("FILE_TOO_LARGE", "单张截图不能超过 5 MiB，请压缩后重试"))
+			return
+		}
+		h.writeError(c, apierror.BadRequest("INVALID_FORM_DATA", "解析截图上传表单失败"))
+		return
+	}
+	defer func() {
+		if c.Request.MultipartForm != nil {
+			_ = c.Request.MultipartForm.RemoveAll()
+		}
+	}()
+
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		h.writeError(c, apierror.BadRequest("VALIDATION_ERROR", "请选择要上传的截图文件（字段名 file）"))
+		return
+	}
+	defer func() { _ = file.Close() }()
+
+	fileCT := header.Header.Get("Content-Type")
+	if strings.TrimSpace(fileCT) == "" {
+		fileCT = "application/octet-stream"
+	}
+
+	att, err := h.svc.UploadFeedbackAttachment(
+		c.Request.Context(),
+		user,
+		header.Filename,
+		fileCT,
+		file,
+	)
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			h.writeError(c, apierror.PayloadTooLarge("FILE_TOO_LARGE", "单张截图不能超过 5 MiB，请压缩后重试"))
+			return
+		}
+		h.writeError(c, err)
+		return
+	}
+
+	h.writeJSON(c, http.StatusCreated, gin.H{
+		"attachment": att,
+	}, nil)
+}
+
+func (h *FeedbackHandler) getFeedbackAttachment(c *gin.Context) {
+	user := h.currentUser(c)
+	if user == nil {
+		h.writeError(c, apierror.Unauthorized("UNAUTHORIZED", "请先登录后再查看截图附件"))
+		return
+	}
+
+	attachmentID := strings.TrimSpace(c.Param("attachmentId"))
+	if attachmentID == "" {
+		h.writeError(c, apierror.BadRequest("MISSING_ATTACHMENT_ID", "缺少截图附件标识"))
+		return
+	}
+
+	res, err := h.svc.OpenFeedbackAttachment(c.Request.Context(), user, attachmentID)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	defer func() { _ = res.Body.Close() }()
+
+	c.Header("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, res.Disposition, res.Filename))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "private, max-age=300")
+	if res.ContentType != "" {
+		c.Header("Content-Type", res.ContentType)
+	}
+	http.ServeContent(c.Writer, c.Request, res.Filename, res.ModTime, res.Body)
 }
 
 func (h *FeedbackHandler) listSchoolFeedback(c *gin.Context) {
