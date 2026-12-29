@@ -129,6 +129,7 @@ export type AssistantContextPatch = Partial<Omit<AssistantPageContext, "role">>;
 export interface GlobalAssistantActionsContextValue {
   setOpen: (next: boolean) => void;
   toggleOpen: () => void;
+  setWorkspaceExpanded: (next: boolean) => void;
   openWithPrompt: (prompt: string, options?: { autoSend?: boolean }) => void;
   consumePendingPrompt: (id: number) => void;
   openWithFocusTarget: (target: Omit<AssistantFocusTarget, "id">) => void;
@@ -146,6 +147,7 @@ export interface GlobalAssistantActionsContextValue {
 export interface GlobalAssistantStateContextValue {
   open: boolean;
   hasOpened: boolean;
+  workspaceExpanded: boolean;
   pendingPrompt: AssistantPendingPrompt | null;
   pendingFocusTarget: AssistantFocusTarget | null;
   pendingSocraticLaunch: AssistantPendingSocraticLaunch | null;
@@ -245,6 +247,7 @@ const DEFAULT_CONTEXT: AssistantPageContext = {
 const NOOP_ACTIONS_VALUE: GlobalAssistantActionsContextValue = {
   setOpen: () => {},
   toggleOpen: () => {},
+  setWorkspaceExpanded: () => {},
   openWithPrompt: () => {},
   consumePendingPrompt: () => {},
   openWithFocusTarget: () => {},
@@ -262,6 +265,7 @@ const NOOP_ACTIONS_VALUE: GlobalAssistantActionsContextValue = {
 const NOOP_STATE_VALUE: GlobalAssistantStateContextValue = {
   open: false,
   hasOpened: false,
+  workspaceExpanded: false,
   pendingPrompt: null,
   pendingFocusTarget: null,
   pendingSocraticLaunch: null,
@@ -279,6 +283,8 @@ export const GlobalAssistantStateContext =
   createContext<GlobalAssistantStateContextValue>(NOOP_STATE_VALUE);
 
 export const GlobalAssistantExamLockContext = createContext<boolean>(false);
+
+export const GlobalAssistantWorkspaceExpandedContext = createContext<boolean>(false);
 
 function areFocusedEntitiesShallowEqual(
   a?: readonly AgentFocusedEntity[],
@@ -368,6 +374,7 @@ export function GlobalAssistantProvider({
   const isSandbox = useIsSandbox();
   const [open, setOpenState] = useState(false);
   const [hasOpened, setHasOpened] = useState(false);
+  const [workspaceExpanded, setWorkspaceExpandedState] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState<AssistantPendingPrompt | null>(null);
   const [pendingFocusTarget, setPendingFocusTarget] = useState<AssistantFocusTarget | null>(null);
   const [pendingSocraticLaunch, setPendingSocraticLaunch] =
@@ -399,6 +406,8 @@ export function GlobalAssistantProvider({
     if (next) {
       setHasOpened(true);
       setUnreadCompletionCount(0);
+    } else {
+      setWorkspaceExpandedState(false);
     }
   }, []);
 
@@ -408,9 +417,15 @@ export function GlobalAssistantProvider({
       if (next) {
         setHasOpened(true);
         setUnreadCompletionCount(0);
+      } else {
+        setWorkspaceExpandedState(false);
       }
       return next;
     });
+  }, []);
+
+  const setWorkspaceExpanded = useCallback((next: boolean) => {
+    setWorkspaceExpandedState(next);
   }, []);
 
   const openWithPrompt = useCallback(
@@ -803,6 +818,7 @@ export function GlobalAssistantProvider({
     () => ({
       setOpen,
       toggleOpen,
+      setWorkspaceExpanded,
       openWithPrompt,
       consumePendingPrompt,
       openWithFocusTarget,
@@ -830,6 +846,7 @@ export function GlobalAssistantProvider({
       setOpen,
       setViewContext,
       setWorkbenchContext,
+      setWorkspaceExpanded,
       toggleOpen,
     ],
   );
@@ -838,6 +855,7 @@ export function GlobalAssistantProvider({
     () => ({
       open,
       hasOpened,
+      workspaceExpanded,
       pendingPrompt,
       pendingFocusTarget,
       pendingSocraticLaunch,
@@ -858,16 +876,20 @@ export function GlobalAssistantProvider({
       pendingSubviewRequest,
       runningCount,
       unreadCompletionCount,
+      workspaceExpanded,
     ],
   );
 
   const isExamLocked = Boolean(context.isExamLocked);
+  const isWorkspaceExpandedModal = open && workspaceExpanded;
 
   return (
     <GlobalAssistantActionsContext value={actionsValue}>
       <GlobalAssistantStateContext value={stateValue}>
         <GlobalAssistantExamLockContext value={isExamLocked}>
-          {children}
+          <GlobalAssistantWorkspaceExpandedContext value={isWorkspaceExpandedModal}>
+            {children}
+          </GlobalAssistantWorkspaceExpandedContext>
         </GlobalAssistantExamLockContext>
       </GlobalAssistantStateContext>
     </GlobalAssistantActionsContext>
@@ -884,6 +906,10 @@ export function useGlobalAssistantState(): GlobalAssistantStateContextValue {
 
 export function useGlobalAssistantExamLocked(): boolean {
   return useContext(GlobalAssistantExamLockContext);
+}
+
+export function useGlobalAssistantWorkspaceExpanded(): boolean {
+  return useContext(GlobalAssistantWorkspaceExpandedContext);
 }
 
 export function useGlobalAssistant(): GlobalAssistantContextValue {

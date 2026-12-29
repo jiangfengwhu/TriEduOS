@@ -719,7 +719,7 @@ export function InlineTextAssistTrigger({
                 className="h-7 gap-1 px-2 text-xs"
               >
                 {streaming ? (
-                  <Loader2 className="size-3.5 animate-spin text-marker" />
+                  <Loader2 className="size-3.5 animate-spin text-marker motion-reduce:animate-none" />
                 ) : (
                   <Sparkles className="size-3.5 text-marker" />
                 )}
@@ -836,7 +836,7 @@ export function InlineTextAssistTrigger({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               {streaming ? (
-                <Loader2 className="size-3.5 animate-spin text-marker" />
+                <Loader2 className="size-3.5 animate-spin text-marker motion-reduce:animate-none" />
               ) : (
                 <FileDiff className="size-3.5 text-ink-you" />
               )}

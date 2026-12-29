@@ -261,6 +261,7 @@ export interface GlobalPersonalAssistantProps {
   isExamLocked?: boolean;
   usePersistentAgent?: boolean;
   initialMode?: StudentAssistantMode;
+  initialWorkspaceExpanded?: boolean;
   pendingPrompt?: AssistantPendingPrompt | null;
   onConsumePendingPrompt?: (id: number) => void;
   initialResultCards?: AgentResultCard[];
@@ -390,6 +391,74 @@ export function resolveAssistantRestoreFocusTarget(
     return document.querySelector<HTMLElement>(fallbackSelector);
   }
   return null;
+}
+
+const ASSISTANT_FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+export function getAssistantFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  const candidates = Array.from(container.querySelectorAll<HTMLElement>(ASSISTANT_FOCUSABLE_SELECTOR));
+  return candidates.filter((el) => {
+    if (el.hasAttribute("disabled") || el.getAttribute("aria-hidden") === "true") {
+      return false;
+    }
+    if (el.closest('[inert], [hidden], [aria-hidden="true"]')) {
+      return false;
+    }
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export function resolveFocusTrapNextElement(
+  focusables: readonly HTMLElement[],
+  activeElement: HTMLElement | null,
+  shiftKey: boolean,
+): HTMLElement | null {
+  if (focusables.length === 0) return null;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const activeIndex = activeElement ? focusables.indexOf(activeElement) : -1;
+
+  if (activeIndex === -1) {
+    return shiftKey ? last : first;
+  }
+  if (!shiftKey && activeElement === last) {
+    return first;
+  }
+  if (shiftKey && activeElement === first) {
+    return last;
+  }
+  return null;
+}
+
+export function resolveStudentModeTabKeyAction(
+  currentMode: StudentAssistantMode,
+  key: string,
+): StudentAssistantMode | null {
+  switch (key) {
+    case "ArrowRight":
+    case "ArrowLeft":
+      return currentMode === "general" ? "socratic" : "general";
+    case "Home":
+      return "general";
+    case "End":
+      return "socratic";
+    default:
+      return null;
+  }
 }
 
 export interface InlineAIErrorState {
@@ -1475,7 +1544,7 @@ export const AssistantComposer = memo(function AssistantComposer({
                 <span
                   aria-hidden="true"
                   /* motion-allow: pulse */
-                  className="size-2 shrink-0 animate-pulse rounded-full bg-red"
+                  className="size-2 shrink-0 animate-pulse rounded-full bg-red motion-reduce:animate-none"
                 />
                 <span className="truncate">
                   {speech.interimTranscript
@@ -1608,7 +1677,7 @@ export const AssistantComposer = memo(function AssistantComposer({
                 {speech.isListening ? (
                   <>
                     {/* motion-allow: pulse */}
-                    <MicOff className="size-3.5 animate-pulse text-red" />
+                    <MicOff className="size-3.5 animate-pulse text-red motion-reduce:animate-none" />
                     <span className="text-red">{locale === "en" ? "Stop" : "停止"}</span>
                   </>
                 ) : (
@@ -2159,6 +2228,7 @@ export function GlobalPersonalAssistant({
   isExamLocked = false,
   usePersistentAgent = true,
   initialMode = "general",
+  initialWorkspaceExpanded = false,
   pendingPrompt = null,
   onConsumePendingPrompt,
   initialResultCards = [],
@@ -2179,6 +2249,7 @@ export function GlobalPersonalAssistant({
     pendingSocraticLaunch,
     pendingSubviewRequest,
     context: assistantPageContext,
+    setWorkspaceExpanded: setContextWorkspaceExpanded,
     openWithFocusTarget,
     consumePendingFocusTarget,
     consumePendingSocraticLaunch,
@@ -2306,13 +2377,29 @@ export function GlobalPersonalAssistant({
     }
   }, [assistantMode, role]);
   const desktopAsideRef = useRef<HTMLElement | null>(null);
-  const [workspaceExpanded, setWorkspaceExpanded] = useState(false);
+  const expandToggleButtonRef = useRef<HTMLButtonElement | null>(null);
+  const workspaceTriggerFocusRef = useRef<HTMLElement | null>(null);
+  const wasWorkspaceExpandedRef = useRef<boolean>(false);
+  const generalModeTabRef = useRef<HTMLButtonElement | null>(null);
+  const socraticModeTabRef = useRef<HTMLButtonElement | null>(null);
+  const [workspaceExpanded, setWorkspaceExpanded] = useState(initialWorkspaceExpanded);
 
   useEffect(() => {
-    if (!open && workspaceExpanded) {
+    if ((!open || isMobileViewport) && workspaceExpanded) {
       setWorkspaceExpanded(false);
     }
-  }, [open, workspaceExpanded]);
+  }, [isMobileViewport, open, workspaceExpanded]);
+
+  useEffect(() => {
+    const activeDesktopModal = open && workspaceExpanded && !isMobileViewport;
+    setContextWorkspaceExpanded(activeDesktopModal);
+  }, [isMobileViewport, open, setContextWorkspaceExpanded, workspaceExpanded]);
+
+  useEffect(() => {
+    return () => {
+      setContextWorkspaceExpanded(false);
+    };
+  }, [setContextWorkspaceExpanded]);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasDesktopOpenRef = useRef<boolean>(false);
@@ -3146,7 +3233,7 @@ export function GlobalPersonalAssistant({
         if (pendingSocraticLaunch.prompt) {
           composerRef.current?.setDraft(pendingSocraticLaunch.prompt);
           if (pendingSocraticLaunch.autoSend) {
-            void handleSocraticSend(pendingSocraticLaunch.prompt, false);
+            void handleSocraticSend(pendingSocraticLaunch.prompt, false, [], launchContext);
           }
         }
         return;
@@ -3748,6 +3835,63 @@ export function GlobalPersonalAssistant({
     window.addEventListener("keydown", handleDesktopEscape);
     return () => window.removeEventListener("keydown", handleDesktopEscape);
   }, [isMobileViewport, onClose, open, previewImage, workspaceExpanded]);
+
+  // 桌面宽屏专注模式焦点陷阱与收起时焦点归还（Tab / Shift+Tab 限制在工作区容器内）
+  useEffect(() => {
+    if (typeof document === "undefined" || isMobileViewport) return;
+
+    const isDesktopModalActive = open && workspaceExpanded;
+    if (isDesktopModalActive) {
+      if (!wasWorkspaceExpandedRef.current) {
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (activeEl && activeEl !== document.body) {
+          workspaceTriggerFocusRef.current = activeEl;
+        }
+        wasWorkspaceExpandedRef.current = true;
+      }
+
+      const handleWorkspaceFocusTrap = (event: KeyboardEvent) => {
+        if (event.key !== "Tab" || event.defaultPrevented) return;
+        if (previewImage !== null || familyPackDialogOpen) return;
+        const hasOpenPopup = ASSISTANT_ESCAPE_POPUP_SELECTORS.some(
+          (selector) => document.querySelector(selector) !== null,
+        );
+        if (hasOpenPopup) return;
+
+        const container = desktopAsideRef.current;
+        if (!container) return;
+        const focusables = getAssistantFocusableElements(container);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          container.focus();
+          return;
+        }
+        const activeEl = document.activeElement as HTMLElement | null;
+        const nextEl = resolveFocusTrapNextElement(focusables, activeEl, event.shiftKey);
+        if (nextEl) {
+          event.preventDefault();
+          nextEl.focus();
+        }
+      };
+
+      window.addEventListener("keydown", handleWorkspaceFocusTrap);
+      return () => window.removeEventListener("keydown", handleWorkspaceFocusTrap);
+    }
+
+    if (wasWorkspaceExpandedRef.current) {
+      wasWorkspaceExpandedRef.current = false;
+      if (open) {
+        const restoreTarget =
+          (workspaceTriggerFocusRef.current?.isConnected
+            ? workspaceTriggerFocusRef.current
+            : null) ??
+          (expandToggleButtonRef.current?.isConnected ? expandToggleButtonRef.current : null) ??
+          desktopAsideRef.current;
+        restoreTarget?.focus?.();
+      }
+      workspaceTriggerFocusRef.current = null;
+    }
+  }, [familyPackDialogOpen, isMobileViewport, open, previewImage, workspaceExpanded]);
 
   // 响应后台完成/审批提醒 Toast 点击：一键定位至目标会话、运行记录或 HITL 审批卡片
   useEffect(() => {
@@ -4755,6 +4899,7 @@ export function GlobalPersonalAssistant({
           ) : null}
           {!isMobileViewport ? (
             <Button
+              ref={expandToggleButtonRef}
               type="button"
               variant={workspaceExpanded ? "secondary" : "ghost"}
               size="sm"
@@ -4919,38 +5064,72 @@ export function GlobalPersonalAssistant({
       {/* 学生端顶部紧凑模式切换条：统一通用伴学与苏格拉底导学双模式 */}
       {role === "student" ? (
         <div
-          role="tablist"
-          aria-label="学生端 AI 伴学模式切换"
           data-testid="student-assistant-mode-bar"
           className="flex items-center justify-between gap-2 border-b border-line-soft bg-paper-shade/30 px-4 py-2"
         >
-          <div className="inline-flex rounded-sm border border-line-soft bg-paper p-0.5">
+          <div
+            role="tablist"
+            aria-label="学生端 AI 伴学模式切换"
+            className="inline-flex rounded-sm border border-line-soft bg-paper p-0.5"
+          >
             <Button
+              ref={generalModeTabRef}
+              id="assistant-mode-tab-general"
               type="button"
               role="tab"
               size="sm"
               variant={!isSocraticMode ? "default" : "ghost"}
               aria-selected={!isSocraticMode}
+              aria-controls="assistant-mode-panel-general"
+              tabIndex={!isSocraticMode ? 0 : -1}
               data-testid="assistant-mode-general"
               className="min-h-9 px-2.5 text-xs sm:min-h-0 sm:h-7"
               onClick={() => {
                 requestStopReadAloud();
                 setAssistantMode("general");
               }}
+              onKeyDown={(event) => {
+                const nextMode = resolveStudentModeTabKeyAction(assistantMode, event.key);
+                if (!nextMode) return;
+                event.preventDefault();
+                requestStopReadAloud();
+                setAssistantMode(nextMode);
+                if (nextMode === "general") {
+                  generalModeTabRef.current?.focus();
+                } else {
+                  socraticModeTabRef.current?.focus();
+                }
+              }}
             >
               通用伴学
             </Button>
             <Button
+              ref={socraticModeTabRef}
+              id="assistant-mode-tab-socratic"
               type="button"
               role="tab"
               size="sm"
               variant={isSocraticMode ? "default" : "ghost"}
               aria-selected={isSocraticMode}
+              aria-controls="assistant-mode-panel-socratic"
+              tabIndex={isSocraticMode ? 0 : -1}
               data-testid="assistant-mode-socratic"
               className="min-h-9 gap-1 px-2.5 text-xs sm:min-h-0 sm:h-7"
               onClick={() => {
                 requestStopReadAloud();
                 setAssistantMode("socratic");
+              }}
+              onKeyDown={(event) => {
+                const nextMode = resolveStudentModeTabKeyAction(assistantMode, event.key);
+                if (!nextMode) return;
+                event.preventDefault();
+                requestStopReadAloud();
+                setAssistantMode(nextMode);
+                if (nextMode === "general") {
+                  generalModeTabRef.current?.focus();
+                } else {
+                  socraticModeTabRef.current?.focus();
+                }
               }}
             >
               <Sparkles className="size-3 text-marker" />
@@ -5249,7 +5428,25 @@ export function GlobalPersonalAssistant({
         </ScrollCueContainer>
       ) : null}
 
-      {/* 苏格拉底导学上下文与四阶段支架条 */}
+      {/* 苏格拉底导学上下文与四阶段支架条 + 对话主体面板 */}
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        role={role === "student" ? "tabpanel" : undefined}
+        id={
+          role === "student"
+            ? isSocraticMode
+              ? "assistant-mode-panel-socratic"
+              : "assistant-mode-panel-general"
+            : undefined
+        }
+        aria-labelledby={
+          role === "student"
+            ? isSocraticMode
+              ? "assistant-mode-tab-socratic"
+              : "assistant-mode-tab-general"
+            : undefined
+        }
+      >
       {isSocraticMode ? (
         <div
           data-testid="student-socratic-context-bar"
@@ -5909,6 +6106,7 @@ export function GlobalPersonalAssistant({
         </MessageScroller>
       </MessageScrollerProvider>
       )}
+      </div>
 
       {/* 底部输入区：独立 AssistantComposer 隔离击键与斜杠/@ 引用态 */}
       <AssistantComposer
@@ -6011,12 +6209,16 @@ export function GlobalPersonalAssistant({
     );
   }
 
+  const isDesktopWorkspaceModal = open && workspaceExpanded;
+
   return (
     <aside
       ref={desktopAsideRef}
       tabIndex={-1}
       inert={!open}
-      aria-label="全局个人 AI 助手"
+      role={isDesktopWorkspaceModal ? "dialog" : undefined}
+      aria-modal={isDesktopWorkspaceModal ? true : undefined}
+      aria-label={isDesktopWorkspaceModal ? "全局个人 AI 助手宽屏专注工作区" : "全局个人 AI 助手"}
       aria-hidden={!open}
       data-testid="global-personal-assistant"
       data-state={open ? "open" : "closed"}
