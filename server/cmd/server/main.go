@@ -185,6 +185,10 @@ func main() {
 		logger.Info("scheduled announcement publish loop started",
 			slog.String("interval", time.Minute.String()),
 		)
+		communicationService.StartScheduledMessageDispatchLoop(ctx, 30*time.Second)
+		logger.Info("scheduled home-school message dispatch loop started",
+			slog.String("interval", (30*time.Second).String()),
+		)
 	}
 	if recycleBinService != nil {
 		recycleBinService.StartCleanupLoop(ctx, 6*time.Hour)

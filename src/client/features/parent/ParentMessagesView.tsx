@@ -1,14 +1,27 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
-import { ArrowLeft, FileText, Mail, Paperclip, RotateCcw, Send, UserCheck, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Clock,
+  FileText,
+  Mail,
+  Moon,
+  Paperclip,
+  RotateCcw,
+  Send,
+  UserCheck,
+  X,
+} from "lucide-react";
 import type {
   HomeSchoolContactTeacher,
   HomeSchoolThreadMessage,
   LinkedChildSummary,
 } from "@shared/types";
 import {
+  cancelScheduledParentMessageApi,
   fetchParentThreadMessages,
   isOfflineQueuedError,
   sendParentThreadMessageApi,
+  sendScheduledParentMessageNowApi,
   translateMessageApi,
   uploadStorageFile,
 } from "@/api";
@@ -45,6 +58,49 @@ export function formatTeacherSalutation(displayName?: string | null): string {
   const trimmed = (displayName ?? "").trim();
   if (!trimmed) return "老师";
   return trimmed.endsWith("老师") ? trimmed : `${trimmed}老师`;
+}
+
+/**
+ * 将教师下一办公时段 ISO 时间格式化为面向家长的自然中文表达（统一基于 Asia/Shanghai）。
+ */
+export function formatQuietHoursNextAvailable(
+  iso?: string | null,
+  now: Date = new Date(),
+): string {
+  if (!iso) return "下一办公时段";
+  const target = new Date(iso);
+  if (Number.isNaN(target.getTime())) return "下一办公时段";
+
+  const dayKeyFmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const hmFmt = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const mdFmt = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "numeric",
+    day: "numeric",
+  });
+
+  const targetDay = dayKeyFmt.format(target);
+  const todayDay = dayKeyFmt.format(now);
+  const tomorrowDay = dayKeyFmt.format(new Date(now.getTime() + 24 * 60 * 60 * 1000));
+  const hm = hmFmt.format(target);
+
+  if (targetDay === todayDay) {
+    return `今日 ${hm}`;
+  }
+  if (targetDay === tomorrowDay) {
+    return `明日 ${hm}`;
+  }
+  return `${mdFmt.format(target)} ${hm}`;
 }
 
 const PARENT_QUICK_TEMPLATES: ReadonlyArray<{
@@ -109,6 +165,8 @@ export function ParentMessagesView({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [deliveryMode, setDeliveryMode] = useState<"scheduled" | "immediate">("immediate");
+  const [scheduledActionBusyId, setScheduledActionBusyId] = useState<string | null>(null);
   const [translationsByMessageId, setTranslationsByMessageId] = useState<
     Record<string, MessageTranslationViewState>
   >({});
@@ -162,6 +220,30 @@ export function ParentMessagesView({
     ? formatTeacherSalutation(selectedTeacher.displayName)
     : "老师";
 
+  const selectedTeacherInQuietHours = Boolean(selectedTeacher?.inQuietHours);
+  const selectedTeacherNextAvailableAt = selectedTeacher?.nextAvailableAt ?? null;
+  const selectedTeacherQuietWindow =
+    selectedTeacher?.quietHoursStart && selectedTeacher?.quietHoursEnd
+      ? `${selectedTeacher.quietHoursStart}–${selectedTeacher.quietHoursEnd}`
+      : null;
+  const selectedTeacherNextAvailableLabel = formatQuietHoursNextAvailable(
+    selectedTeacherNextAvailableAt,
+  );
+  const willScheduleDelivery = Boolean(
+    selectedTeacherInQuietHours &&
+      selectedTeacherNextAvailableAt &&
+      deliveryMode === "scheduled",
+  );
+
+  // 切换教师或教师进入/退出免打扰时，自动同步默认发送方式（免打扰期间默认定时送达）
+  useEffect(() => {
+    if (selectedTeacherInQuietHours && selectedTeacherNextAvailableAt) {
+      setDeliveryMode("scheduled");
+    } else {
+      setDeliveryMode("immediate");
+    }
+  }, [selectedTeacher?.teacherId, selectedTeacherInQuietHours, selectedTeacherNextAvailableAt]);
+
   const activeThreadKey = selectedTeacher
     ? `${activeChild.studentId}:${selectedTeacher.teacherId}`
     : null;
@@ -187,17 +269,20 @@ export function ParentMessagesView({
         return sendParentThreadMessageApi(activeChild.studentId, selectedTeacher.teacherId, {
           classId: selectedTeacher.classId,
           body: "",
+          scheduledAt: willScheduleDelivery ? selectedTeacherNextAvailableAt : undefined,
           ...attachment,
         });
       },
-      [activeChild.studentId, selectedTeacher],
+      [activeChild.studentId, selectedTeacher, selectedTeacherNextAvailableAt, willScheduleDelivery],
     ),
     onVoiceSent: useCallback(() => {
       onRefreshThreads?.();
     }, [onRefreshThreads]),
     voiceGuardLabel: "发送家校语音消息",
     voiceSuccessMessage: selectedTeacher
-      ? `已向${selectedTeacherSalutation}发送语音消息`
+      ? willScheduleDelivery
+        ? `已定时于 ${selectedTeacherNextAvailableLabel} 向${selectedTeacherSalutation}发送语音消息`
+        : `已向${selectedTeacherSalutation}发送语音消息`
       : "已发送语音消息",
     recallGuardLabel: "撤回已发送消息",
     recallSuccessMessage: "已撤回该条留言",
@@ -394,14 +479,27 @@ export function ParentMessagesView({
     [locale, translationsByMessageId],
   );
 
-  const handleSend = async (rawText: string) => {
+  const handleSend = async (
+    rawText: string,
+    overrideMode?: "scheduled" | "immediate",
+  ) => {
     const body = rawText.trim();
     if ((!body && !pendingAttachment) || !selectedTeacher) return;
-    if (!guardWrite("发送家校信笺")) return;
+    const effectiveMode = overrideMode ?? deliveryMode;
+    const shouldSchedule = Boolean(
+      selectedTeacher.inQuietHours &&
+        selectedTeacher.nextAvailableAt &&
+        effectiveMode === "scheduled",
+    );
+    if (!guardWrite(shouldSchedule ? "定时发送家校信笺" : "发送家校信笺")) return;
 
     const targetStudentId = activeChild.studentId;
     const targetTeacherId = selectedTeacher.teacherId;
     const targetSalutation = formatTeacherSalutation(selectedTeacher.displayName);
+    const scheduledAt = shouldSchedule ? selectedTeacher.nextAvailableAt : undefined;
+    const scheduledLabel = shouldSchedule
+      ? formatQuietHoursNextAvailable(selectedTeacher.nextAvailableAt)
+      : "";
 
     setSending(true);
     try {
@@ -436,6 +534,7 @@ export function ParentMessagesView({
         {
           classId: selectedTeacher.classId,
           body,
+          scheduledAt,
           ...attachmentPayload,
         },
         { offlineLabel: `给${targetSalutation}发送家校留言` },
@@ -445,7 +544,11 @@ export function ParentMessagesView({
         setDraft("");
         clearPendingAttachment();
       }
-      toast.success(`已寄给${targetSalutation}`);
+      toast.success(
+        shouldSchedule
+          ? `已定时于 ${scheduledLabel} 送达给${targetSalutation}`
+          : `已寄给${targetSalutation}`,
+      );
       onRefreshThreads?.();
     } catch (err) {
       if (isOfflineQueuedError(err)) {
@@ -462,6 +565,57 @@ export function ParentMessagesView({
       }
     }
   };
+
+  const handleCancelScheduled = useCallback(
+    async (messageId: string) => {
+      if (!selectedTeacher) return;
+      if (!guardWrite("取消定时家校留言")) return;
+      const targetStudentId = activeChild.studentId;
+      const targetTeacherId = selectedTeacher.teacherId;
+      setScheduledActionBusyId(messageId);
+      try {
+        await cancelScheduledParentMessageApi(targetStudentId, targetTeacherId, messageId);
+        if (activeStudentIdRef.current === targetStudentId) {
+          setMessages((prev) => prev.filter((m) => m.id !== messageId));
+        }
+        toast.success("已取消该条定时留言");
+        onRefreshThreads?.();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "取消定时发送失败，请稍后重试");
+      } finally {
+        setScheduledActionBusyId((prev) => (prev === messageId ? null : prev));
+      }
+    },
+    [activeChild.studentId, guardWrite, onRefreshThreads, selectedTeacher],
+  );
+
+  const handleSendScheduledNow = useCallback(
+    async (messageId: string) => {
+      if (!selectedTeacher) return;
+      if (!guardWrite("立即发送定时家校留言")) return;
+      const targetStudentId = activeChild.studentId;
+      const targetTeacherId = selectedTeacher.teacherId;
+      const targetSalutation = formatTeacherSalutation(selectedTeacher.displayName);
+      setScheduledActionBusyId(messageId);
+      try {
+        const res = await sendScheduledParentMessageNowApi(
+          targetStudentId,
+          targetTeacherId,
+          messageId,
+        );
+        if (activeStudentIdRef.current === targetStudentId) {
+          setMessages((prev) => prev.map((m) => (m.id === messageId ? res.message : m)));
+        }
+        toast.success(`已立即发送给${targetSalutation}`);
+        onRefreshThreads?.();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "立即发送失败，请稍后重试");
+      } finally {
+        setScheduledActionBusyId((prev) => (prev === messageId ? null : prev));
+      }
+    },
+    [activeChild.studentId, guardWrite, onRefreshThreads, selectedTeacher],
+  );
 
   return (
     <div className="flex flex-col gap-5" data-parent-view="messages">
@@ -536,9 +690,21 @@ export function ParentMessagesView({
                           <AvatarFallback>{teacher.displayName.slice(0, 2)}</AvatarFallback>
                         </Avatar>
                         <div className="min-w-0">
-                          <p className="truncate font-hand text-base font-bold text-ink">
-                            {teacher.displayName}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="truncate font-hand text-base font-bold text-ink">
+                              {teacher.displayName}
+                            </p>
+                            {teacher.inQuietHours ? (
+                              <Badge
+                                variant="outline"
+                                data-testid={`teacher-quiet-hours-badge-${teacher.teacherId}`}
+                                className="h-5 gap-1 border-amber-300/80 bg-amber-50/90 px-1.5 text-xs font-normal text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-200"
+                              >
+                                <Moon className="size-2.5 shrink-0" />
+                                <span>免打扰中</span>
+                              </Badge>
+                            ) : null}
+                          </div>
                           <p className="truncate text-xs text-ink-muted">
                             {teacher.className} · {teacher.subjects.join(" / ") || "班主任"}
                           </p>
@@ -591,9 +757,24 @@ export function ParentMessagesView({
                       <span>返回列表</span>
                     </Button>
                     <div>
-                      <h3 className="font-hand text-lg font-bold text-ink">
-                        致 {selectedTeacherSalutation}的信笺
-                      </h3>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-hand text-lg font-bold text-ink">
+                          致 {selectedTeacherSalutation}的信笺
+                        </h3>
+                        {selectedTeacherInQuietHours ? (
+                          <Badge
+                            variant="outline"
+                            data-testid="thread-header-quiet-hours-badge"
+                            className="h-5 gap-1 border-amber-300/80 bg-amber-50/90 px-2 text-xs font-normal text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-200"
+                          >
+                            <Moon className="size-3 shrink-0" />
+                            <span>
+                              免打扰中
+                              {selectedTeacherQuietWindow ? ` ${selectedTeacherQuietWindow}` : ""}
+                            </span>
+                          </Badge>
+                        ) : null}
+                      </div>
                       <p className="text-xs text-ink-muted">
                         {selectedTeacher.className} ·{" "}
                         {selectedTeacher.subjects.join(" / ") || "班主任"}
@@ -609,6 +790,10 @@ export function ParentMessagesView({
                   voiceTestIdPrefix="parent-msg-voice"
                   formatDate={formatParentDate}
                   onRecall={handleRecallMessage}
+                  onCancelScheduled={handleCancelScheduled}
+                  onSendScheduledNow={handleSendScheduledNow}
+                  scheduledActionBusyId={scheduledActionBusyId}
+                  isSandbox={isSandbox}
                   onTranslateMessage={handleTranslateMessage}
                   translationsByMessageId={translationsByMessageId}
                   showSenderHeader
@@ -707,6 +892,53 @@ export function ParentMessagesView({
                   </div>
                 ) : null}
 
+                {selectedTeacherInQuietHours ? (
+                  <div
+                    data-testid="parent-quiet-hours-banner"
+                    className="flex flex-col gap-2.5 rounded-sm border border-amber-300/80 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-100"
+                  >
+                    <div className="flex items-start gap-2">
+                      <Moon className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-medium">
+                          {selectedTeacherSalutation}当前处于免打扰时段
+                          {selectedTeacherQuietWindow ? `（${selectedTeacherQuietWindow}）` : ""}
+                          ，预计 {selectedTeacherNextAvailableLabel} 恢复办公
+                        </p>
+                        <p className="text-amber-900/80 dark:text-amber-200/80">
+                          默认将定时至办公时段送达，不打扰老师休息；如遇紧急情况也可选择立即发送。
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={willScheduleDelivery ? "default" : "outline"}
+                        disabled={isSandbox || sending || !selectedTeacherNextAvailableAt}
+                        data-testid="quiet-hours-mode-scheduled"
+                        onClick={() => setDeliveryMode("scheduled")}
+                        className="h-7 gap-1 px-2.5 text-xs"
+                      >
+                        <Clock className="size-3" />
+                        <span>定时至办公时段送达（{selectedTeacherNextAvailableLabel}）</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={!willScheduleDelivery ? "default" : "outline"}
+                        disabled={isSandbox || sending}
+                        data-testid="quiet-hours-mode-immediate"
+                        onClick={() => setDeliveryMode("immediate")}
+                        className="h-7 gap-1 px-2.5 text-xs"
+                      >
+                        <Send className="size-3" />
+                        <span>立即发送</span>
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
                 <VoiceComposeBar
                   draft={draft}
                   onDraftChange={setDraft}
@@ -751,7 +983,11 @@ export function ParentMessagesView({
                       />
                     </>
                   }
-                  footerHint={`关于 ${activeChild.displayName} 的家校私信`}
+                  footerHint={
+                    willScheduleDelivery
+                      ? `将定时于 ${selectedTeacherNextAvailableLabel} 送达 · 关于 ${activeChild.displayName}`
+                      : `关于 ${activeChild.displayName} 的家校私信`
+                  }
                 />
               </>
             ) : null}

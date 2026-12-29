@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	expectedMigrationCount = 87
-	latestMigrationFile    = "0087_user_feedback_and_idempotency.sql"
+	expectedMigrationCount = 88
+	latestMigrationFile    = "0088_homeschool_scheduled_messages.sql"
 )
 
 var forbiddenSQLitePatterns = []struct {
@@ -952,6 +952,33 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		UPDATE lesson_plans SET pacing_status = 'invalid_status' WHERE id = 'lp_mig82_1'
 	`); err == nil {
 		t.Fatalf("expected invalid lesson_plans.pacing_status to fail CHECK constraint after migration 0082")
+	}
+
+	// Verify 0088 added scheduled message delivery columns and CHECK constraint to home_school_messages.
+	for _, colName := range []string{"scheduled_at", "delivery_status", "delivered_at", "cancelled_at"} {
+		var colExists bool
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = $1 AND table_name = 'home_school_messages' AND column_name = $2
+			)`,
+			schemaName,
+			colName,
+		).Scan(&colExists); err != nil || !colExists {
+			t.Fatalf("expected home_school_messages.%s column to exist after migration 0088 (exists=%v, err=%v)", colName, colExists, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO home_school_messages (id, school_id, class_id, sender_user_id, recipient_user_id, student_user_id, subject, body, delivery_status, scheduled_at)
+		VALUES ('msg_mig88_1', 'sch_triedu_01', $1, 'usr_parent_01', 'usr_teacher_01', 'usr_student_01', '', '定时测试', 'scheduled', NOW() + INTERVAL '1 hour')
+	`, seededClassID); err != nil {
+		t.Fatalf("expected valid scheduled home_school_messages insert to succeed after migration 0088: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE home_school_messages SET delivery_status = 'invalid_status' WHERE id = 'msg_mig88_1'
+	`); err == nil {
+		t.Fatalf("expected invalid home_school_messages.delivery_status to fail CHECK constraint after migration 0088")
 	}
 
 	// Second run: must be completely idempotent (0 applied, all skipped).

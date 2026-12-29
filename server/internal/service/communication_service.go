@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -853,6 +854,61 @@ type SendThreadMessageInput struct {
 	AttachmentName *string `json:"attachmentName"`
 	AttachmentMime *string `json:"attachmentMime"`
 	AttachmentSize *int64  `json:"attachmentSize"`
+	ScheduledAt    *string `json:"scheduledAt"`
+}
+
+const maxScheduledMessageHorizon = 7 * 24 * time.Hour
+
+func parseScheduledMessageTime(raw *string, now time.Time) (*time.Time, error) {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return nil, nil
+	}
+	trimmed := strings.TrimSpace(*raw)
+	parsed, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil {
+		parsed, err = time.Parse(time.RFC3339, trimmed)
+		if err != nil {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "scheduledAt must be a valid RFC3339 timestamp")
+		}
+	}
+	utc := parsed.UTC()
+	nowUTC := now.UTC()
+	if !utc.After(nowUTC) {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "scheduledAt must be in the future")
+	}
+	if utc.Sub(nowUTC) > maxScheduledMessageHorizon {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "scheduledAt cannot be more than 7 days in the future")
+	}
+	return &utc, nil
+}
+
+func (s *CommunicationService) dispatchParentMessageNotification(
+	ctx context.Context,
+	schoolID, senderName, senderNameEn, teacherID, msgID, body string,
+	attachName, attachMime *string,
+) {
+	notifBody := strings.TrimSpace(body)
+	notifBodyEn := notifBody
+	if notifBody == "" {
+		if attachMime != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*attachMime)), "audio/") {
+			notifBody = "[语音消息]"
+			notifBodyEn = "[Voice message]"
+		} else if attachName != nil && strings.TrimSpace(*attachName) != "" {
+			notifBody = "[附件] " + *attachName
+			notifBodyEn = "[Attachment] " + *attachName
+		}
+	}
+	if strings.TrimSpace(senderNameEn) == "" {
+		senderNameEn = senderName
+	}
+	idCopy := msgID
+	repository.DispatchNotifications(ctx, s.repo.Pool(), []repository.NotificationInput{{
+		SchoolID: schoolID, UserID: teacherID, Role: "teacher",
+		Category: "message", Severity: "info",
+		Title: "新家校私信：" + senderName, TitleEn: "New Parent Message: " + senderNameEn,
+		Body: notifBody, BodyEn: notifBodyEn,
+		TargetView: "messages", TargetEntityID: &idCopy,
+	}})
 }
 
 func (s *CommunicationService) validateMessageAttachment(
@@ -909,45 +965,165 @@ func (s *CommunicationService) SendParentThreadMessage(
 	if body == "" && attachKey == nil {
 		return repository.HomeSchoolThreadMessage{}, apierror.BadRequest("VALIDATION_ERROR", "Message body or attachment is required")
 	}
+	scheduledAt, err := parseScheduledMessageTime(in.ScheduledAt, time.Now().UTC())
+	if err != nil {
+		return repository.HomeSchoolThreadMessage{}, err
+	}
 	subject := strings.TrimSpace(in.Subject)
 	cid := matchedClassID
 	if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
 		cid = strings.TrimSpace(*in.ClassID)
 	}
 	sid := studentID
-	msg, err := s.repo.InsertMessage(ctx, parent, &cid, &sid, teacherID, subject, body, attachKey, in.AttachmentName, in.AttachmentMime, in.AttachmentSize)
+	msg, err := s.repo.InsertMessageWithSchedule(ctx, parent, &cid, &sid, teacherID, subject, body, attachKey, in.AttachmentName, in.AttachmentMime, in.AttachmentSize, scheduledAt)
 	if err != nil {
 		return repository.HomeSchoolThreadMessage{}, err
+	}
+	if scheduledAt != nil {
+		// Scheduled messages stay invisible to the teacher until dispatched at scheduledAt.
+		return msg, nil
 	}
 	if s.voiceTranscriptionSvc != nil && attachKey != nil && in.AttachmentMime != nil &&
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(*in.AttachmentMime)), "audio/") {
 		s.voiceTranscriptionSvc.EnqueueHomeSchoolAudioMessage(ctx, parent, msg.ID, parent.SchoolID, cid, studentID, *attachKey, *in.AttachmentMime)
 	}
+	s.dispatchParentMessageNotification(ctx, parent.SchoolID, parent.DisplayName, parent.DisplayNameEn, teacherID, msg.ID, body, in.AttachmentName, in.AttachmentMime)
+	return msg, nil
+}
 
-	notifBody := body
-	notifBodyEn := body
-	if notifBody == "" {
-		if in.AttachmentMime != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(*in.AttachmentMime)), "audio/") {
-			notifBody = "[语音消息]"
-			notifBodyEn = "[Voice message]"
-		} else if in.AttachmentName != nil {
-			notifBody = "[附件] " + *in.AttachmentName
-			notifBodyEn = "[Attachment] " + *in.AttachmentName
+func (s *CommunicationService) CancelParentScheduledMessage(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID, teacherID, messageID string,
+) (map[string]any, error) {
+	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
+		return nil, err
+	}
+	eligible, err := s.repo.GetEligibleTeachersForStudent(ctx, studentID)
+	if err != nil {
+		return nil, err
+	}
+	found := false
+	for _, t := range eligible {
+		if t.TeacherID == teacherID {
+			found = true
+			break
 		}
 	}
-	senderNameEn := parent.DisplayNameEn
-	if strings.TrimSpace(senderNameEn) == "" {
-		senderNameEn = parent.DisplayName
+	if !found {
+		return nil, apierror.Forbidden("FORBIDDEN", "You can only manage messages to teachers of classes your bound child is enrolled in")
 	}
-	msgID := msg.ID
-	repository.DispatchNotifications(ctx, s.repo.Pool(), []repository.NotificationInput{{
-		SchoolID: parent.SchoolID, UserID: teacherID, Role: "teacher",
-		Category: "message", Severity: "info",
-		Title: "新家校私信：" + parent.DisplayName, TitleEn: "New Parent Message: " + senderNameEn,
-		Body: notifBody, BodyEn: notifBodyEn,
-		TargetView: "messages", TargetEntityID: &msgID,
-	}})
+	id, cancelledAt, err := s.repo.CancelScheduledMessage(ctx, parent.SchoolID, parent.ID, studentID, teacherID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"id":             id,
+		"deliveryStatus": repository.MessageDeliveryStatusCancelled,
+		"cancelledAt":    cancelledAt,
+	}, nil
+}
+
+func (s *CommunicationService) SendParentScheduledMessageNow(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID, teacherID, messageID string,
+) (repository.HomeSchoolThreadMessage, error) {
+	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
+		return repository.HomeSchoolThreadMessage{}, err
+	}
+	eligible, err := s.repo.GetEligibleTeachersForStudent(ctx, studentID)
+	if err != nil {
+		return repository.HomeSchoolThreadMessage{}, err
+	}
+	found := false
+	for _, t := range eligible {
+		if t.TeacherID == teacherID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return repository.HomeSchoolThreadMessage{}, apierror.Forbidden("FORBIDDEN", "You can only manage messages to teachers of classes your bound child is enrolled in")
+	}
+	msg, err := s.repo.SendScheduledMessageNow(ctx, parent.SchoolID, parent.ID, studentID, teacherID, messageID)
+	if err != nil {
+		return repository.HomeSchoolThreadMessage{}, err
+	}
+	if s.voiceTranscriptionSvc != nil && msg.AttachmentKey != nil && msg.AttachmentMime != nil &&
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(*msg.AttachmentMime)), "audio/") {
+		cid := ""
+		if msg.ClassID != nil {
+			cid = *msg.ClassID
+		}
+		s.voiceTranscriptionSvc.EnqueueHomeSchoolAudioMessage(ctx, parent, msg.ID, parent.SchoolID, cid, studentID, *msg.AttachmentKey, *msg.AttachmentMime)
+	}
+	s.dispatchParentMessageNotification(ctx, parent.SchoolID, parent.DisplayName, parent.DisplayNameEn, teacherID, msg.ID, msg.Body, msg.AttachmentName, msg.AttachmentMime)
 	return msg, nil
+}
+
+// DispatchDueScheduledMessagesOnce claims any due scheduled home-school messages at the current time
+// and dispatches teacher notifications idempotently.
+func (s *CommunicationService) DispatchDueScheduledMessagesOnce(ctx context.Context) (int, error) {
+	return s.DispatchDueScheduledMessagesAt(ctx, time.Now().UTC())
+}
+
+// DispatchDueScheduledMessagesAt claims due scheduled home-school messages as of `now` and dispatches notifications.
+func (s *CommunicationService) DispatchDueScheduledMessagesAt(ctx context.Context, now time.Time) (int, error) {
+	if s == nil || s.repo == nil || s.repo.Pool() == nil {
+		return 0, nil
+	}
+	claimed, err := s.repo.ClaimDueScheduledMessages(ctx, now)
+	if err != nil {
+		return 0, err
+	}
+	for _, rec := range claimed {
+		if s.voiceTranscriptionSvc != nil && rec.AttachmentKey != nil && rec.AttachmentMime != nil &&
+			strings.HasPrefix(strings.ToLower(strings.TrimSpace(*rec.AttachmentMime)), "audio/") {
+			cid := ""
+			if rec.ClassID != nil {
+				cid = *rec.ClassID
+			}
+			sid := ""
+			if rec.StudentUserID != nil {
+				sid = *rec.StudentUserID
+			}
+			sender := &auth.AuthUser{
+				ID:            rec.SenderID,
+				SchoolID:      rec.SchoolID,
+				Role:          rec.SenderRole,
+				DisplayName:   rec.SenderName,
+				DisplayNameEn: rec.SenderNameEn,
+			}
+			s.voiceTranscriptionSvc.EnqueueHomeSchoolAudioMessage(ctx, sender, rec.ID, rec.SchoolID, cid, sid, *rec.AttachmentKey, *rec.AttachmentMime)
+		}
+		s.dispatchParentMessageNotification(ctx, rec.SchoolID, rec.SenderName, rec.SenderNameEn, rec.RecipientID, rec.ID, rec.Body, rec.AttachmentName, rec.AttachmentMime)
+	}
+	return len(claimed), nil
+}
+
+// StartScheduledMessageDispatchLoop runs a background loop to deliver due scheduled home-school messages.
+func (s *CommunicationService) StartScheduledMessageDispatchLoop(ctx context.Context, interval time.Duration) {
+	if s == nil || s.repo == nil || s.repo.Pool() == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, err := s.DispatchDueScheduledMessagesOnce(ctx); err != nil {
+					slog.Warn("scheduled home-school message dispatch sweep failed", slog.String("error", err.Error()))
+				}
+			}
+		}
+	}()
 }
 
 func (s *CommunicationService) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string) (repository.TeacherThreadsResponse, error) {
@@ -2742,7 +2918,9 @@ func (s *CommunicationService) GetChildOverview(ctx context.Context, parent *aut
 		 FROM home_school_messages m
 		 JOIN users su ON su.id = m.sender_user_id
 		 JOIN users ru ON ru.id = m.recipient_user_id
-		 WHERE m.student_user_id = $1 AND (m.sender_user_id = $2 OR m.recipient_user_id = $2)
+		 WHERE m.student_user_id = $1
+		   AND (m.sender_user_id = $2 OR m.recipient_user_id = $2)
+		   AND (m.delivery_status = 'sent' OR (m.sender_user_id = $2 AND m.delivery_status = 'scheduled'))
 		 ORDER BY m.created_at DESC LIMIT 20`,
 		studentID, parent.ID,
 	)

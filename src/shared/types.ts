@@ -3090,6 +3090,10 @@ export interface HomeSchoolContactTeacher {
   unreadCount: number;
   lastMessageAt: string | null;
   lastMessagePreview: string | null;
+  quietHoursStart?: string | null;
+  quietHoursEnd?: string | null;
+  inQuietHours?: boolean;
+  nextAvailableAt?: string | null;
 }
 
 export interface HomeSchoolContactParent {
@@ -3108,6 +3112,8 @@ export interface HomeSchoolContactParent {
   lastMessageAt: string | null;
   lastMessagePreview: string | null;
 }
+
+export type HomeSchoolMessageDeliveryStatus = "scheduled" | "sent" | "cancelled";
 
 export interface HomeSchoolThreadMessage {
   id: string;
@@ -3132,6 +3138,10 @@ export interface HomeSchoolThreadMessage {
   recalledBy?: string | null;
   isRecalled?: boolean;
   translations?: Partial<Record<Locale, string>>;
+  scheduledAt?: string | null;
+  deliveryStatus?: HomeSchoolMessageDeliveryStatus;
+  deliveredAt?: string | null;
+  cancelledAt?: string | null;
 }
 
 export interface ParentThreadsResponse {
@@ -3172,6 +3182,7 @@ export interface SendHomeSchoolThreadMessageRequest {
   attachmentName?: string | null;
   attachmentMime?: string | null;
   attachmentSize?: number | null;
+  scheduledAt?: string | null;
 }
 
 // -------------------- Phase 5: Built-in K12 Textbook & Regional Curriculum System --------------------

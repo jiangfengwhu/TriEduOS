@@ -2615,6 +2615,28 @@ export function sendParentThreadMessageApi(
   );
 }
 
+export function cancelScheduledParentMessageApi(
+  studentId: string,
+  teacherId: string,
+  messageId: string,
+): Promise<{ id: string; deliveryStatus: "cancelled"; cancelledAt: string }> {
+  return requestJson<{ id: string; deliveryStatus: "cancelled"; cancelledAt: string }>(
+    `/parent/children/${encodeURIComponent(studentId)}/threads/${encodeURIComponent(teacherId)}/messages/${encodeURIComponent(messageId)}/cancel`,
+    { method: "POST" },
+  );
+}
+
+export function sendScheduledParentMessageNowApi(
+  studentId: string,
+  teacherId: string,
+  messageId: string,
+): Promise<{ message: HomeSchoolThreadMessage }> {
+  return requestJson<{ message: HomeSchoolThreadMessage }>(
+    `/parent/children/${encodeURIComponent(studentId)}/threads/${encodeURIComponent(teacherId)}/messages/${encodeURIComponent(messageId)}/send-now`,
+    { method: "POST" },
+  );
+}
+
 export function fetchTeacherMessageThreads(
   classId?: string,
   signal?: AbortSignal,

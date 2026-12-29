@@ -89,6 +89,8 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/parent/children/:studentId/threads", parentOnly, h.listParentThreads)
 	api.GET("/parent/children/:studentId/threads/:teacherId/messages", parentOnly, h.getParentThreadMessages)
 	api.POST("/parent/children/:studentId/threads/:teacherId/messages", h.withIdempotency(parentOnly, h.sendParentThreadMessage)...)
+	api.POST("/parent/children/:studentId/threads/:teacherId/messages/:messageId/cancel", parentOnly, h.cancelParentScheduledMessage)
+	api.POST("/parent/children/:studentId/threads/:teacherId/messages/:messageId/send-now", parentOnly, h.sendParentScheduledMessageNow)
 	api.GET("/teacher/messages/threads", teacherOrAdmin, h.listTeacherThreads)
 	api.GET("/teacher/messages/threads/:studentId/:parentId", teacherOrAdmin, h.getTeacherThreadMessages)
 	api.POST("/teacher/messages/threads/:studentId/:parentId", h.withIdempotency(teacherOrAdmin, h.sendTeacherThreadMessage)...)
@@ -396,6 +398,30 @@ func (h *CommunicationHandler) sendParentThreadMessage(c *gin.Context) {
 	}
 	msg, err := h.svc.SendParentThreadMessage(c.Request.Context(), user, c.Param("studentId"), c.Param("teacherId"), in)
 	h.writeJSON(c, http.StatusCreated, gin.H{"message": msg}, err)
+}
+
+func (h *CommunicationHandler) cancelParentScheduledMessage(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.CancelParentScheduledMessage(
+		c.Request.Context(),
+		user,
+		c.Param("studentId"),
+		c.Param("teacherId"),
+		c.Param("messageId"),
+	)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *CommunicationHandler) sendParentScheduledMessageNow(c *gin.Context) {
+	user := h.currentUser(c)
+	msg, err := h.svc.SendParentScheduledMessageNow(
+		c.Request.Context(),
+		user,
+		c.Param("studentId"),
+		c.Param("teacherId"),
+		c.Param("messageId"),
+	)
+	h.writeJSON(c, http.StatusOK, gin.H{"message": msg}, err)
 }
 
 func (h *CommunicationHandler) listTeacherThreads(c *gin.Context) {
