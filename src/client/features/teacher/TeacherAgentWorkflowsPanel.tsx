@@ -86,20 +86,27 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  buildWorkflowCronExpr,
+  buildWorkflowTimezoneOptions,
+  canCancelWorkflowRun,
+  DEFAULT_WORKFLOW_TIMEZONE,
+  detectBrowserTimezone,
+  formatWorkflowRunStatusMeta,
+  formatWorkflowScheduleLabel,
+  parseWorkflowSchedule,
+  resolveTeacherWorkflowScheduleRule,
+  WORKFLOW_TIMEZONE_OPTIONS,
+  type ParsedWorkflowSchedule,
+  type WorkflowRunStatusMeta,
+  type WorkflowScheduleOption,
+} from "@/lib/workflow-schedule";
 import { formatShortDate, useSandboxWriteGuard } from "./shared";
 
 const ALL_CLASSES_SCOPE = "__all_classes__";
-export const DEFAULT_TEACHER_WORKFLOW_TIMEZONE = "Asia/Shanghai";
-
-export function detectBrowserTimezone(): string {
-  try {
-    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim();
-    if (resolved) return resolved;
-  } catch {
-    // 非标准 Intl 环境安全回退至北京时间
-  }
-  return DEFAULT_TEACHER_WORKFLOW_TIMEZONE;
-}
+export const DEFAULT_TEACHER_WORKFLOW_TIMEZONE = DEFAULT_WORKFLOW_TIMEZONE;
+export { canCancelWorkflowRun, detectBrowserTimezone, formatWorkflowRunStatusMeta };
+export type { WorkflowRunStatusMeta };
 
 export interface TeacherSchedulePreset {
   id: string;
@@ -124,10 +131,7 @@ export const TEACHER_WORKFLOW_SCHEDULE_PRESETS: Record<
   ],
 };
 
-export interface TeacherScheduleOption {
-  value: string;
-  label: string;
-}
+export type TeacherScheduleOption = WorkflowScheduleOption;
 
 export const TEACHER_DAILY_CADENCE_OPTIONS: TeacherScheduleOption[] = [
   { value: "weekdays", label: "每个工作日" },
@@ -167,23 +171,10 @@ export const TEACHER_WORKFLOW_TIME_OPTIONS: TeacherScheduleOption[] = [
   { value: "22:00", label: "22:00" },
 ];
 
-export const TEACHER_WORKFLOW_TIMEZONE_OPTIONS: TeacherScheduleOption[] = [
-  { value: "Asia/Shanghai", label: "北京时间（UTC+8）" },
-  { value: "Asia/Hong_Kong", label: "香港时间（UTC+8）" },
-  { value: "Asia/Taipei", label: "台北时间（UTC+8）" },
-  { value: "Asia/Singapore", label: "新加坡时间（UTC+8）" },
-  { value: "Asia/Tokyo", label: "东京时间（UTC+9）" },
-  { value: "Europe/London", label: "伦敦时间" },
-  { value: "America/New_York", label: "美东时间（纽约）" },
-  { value: "America/Los_Angeles", label: "美西时间（洛杉矶）" },
-];
+export const TEACHER_WORKFLOW_TIMEZONE_OPTIONS: readonly TeacherScheduleOption[] =
+  WORKFLOW_TIMEZONE_OPTIONS;
 
-export interface ParsedTeacherWorkflowSchedule {
-  cadence: string;
-  time: string;
-  timezone: string;
-  isCustomFallback: boolean;
-}
+export type ParsedTeacherWorkflowSchedule = ParsedWorkflowSchedule;
 
 export interface WorkflowFocusAction {
   kind: "approve" | "view_result";
@@ -232,43 +223,6 @@ const TEACHER_TEMPLATE_TYPES = new Set<AgentWorkflowTemplateType>([
   "teacher_weekly_weakness_brief",
 ]);
 
-function getDefaultScheduleForTemplate(
-  templateType: AgentWorkflowTemplateType,
-  timezone?: string | null,
-): ParsedTeacherWorkflowSchedule {
-  const normalizedTimezone = (timezone ?? "").trim() || DEFAULT_TEACHER_WORKFLOW_TIMEZONE;
-  if (templateType === "teacher_weekly_weakness_brief") {
-    return {
-      cadence: "5",
-      time: "18:00",
-      timezone: normalizedTimezone,
-      isCustomFallback: false,
-    };
-  }
-  return {
-    cadence: "weekdays",
-    time: "17:00",
-    timezone: normalizedTimezone,
-    isCustomFallback: false,
-  };
-}
-
-function formatTimezoneShortLabel(timezone: string): string {
-  const matched = TEACHER_WORKFLOW_TIMEZONE_OPTIONS.find((item) => item.value === timezone);
-  if (matched) return matched.label;
-  return timezone;
-}
-
-function getCadenceLabel(templateType: AgentWorkflowTemplateType, cadence: string): string {
-  const options =
-    templateType === "teacher_weekly_weakness_brief"
-      ? TEACHER_WEEKLY_CADENCE_OPTIONS
-      : templateType === "custom_prompt"
-        ? TEACHER_CUSTOM_CADENCE_OPTIONS
-        : TEACHER_DAILY_CADENCE_OPTIONS;
-  return options.find((item) => item.value === cadence)?.label ?? options[0].label;
-}
-
 /**
  * 解析 5 段标准 Cron 表达式与时区为面向教师的自然语言结构化调度配置。
  * 对非预设复杂 Cron 安全标记 isCustomFallback，绝不透传裸 Cron 给界面文案。
@@ -278,75 +232,11 @@ export function parseTeacherWorkflowSchedule(
   cronExpr?: string | null,
   timezone?: string | null,
 ): ParsedTeacherWorkflowSchedule {
-  const defaults = getDefaultScheduleForTemplate(templateType, timezone);
-  const rawCron = (cronExpr ?? "").trim();
-  if (!rawCron) {
-    return defaults;
-  }
-
-  const parts = rawCron.split(/\s+/);
-  if (parts.length !== 5) {
-    return { ...defaults, isCustomFallback: true };
-  }
-
-  const [minuteField, hourField, domField, monthField, dowField] = parts;
-  if (domField !== "*" || monthField !== "*") {
-    return { ...defaults, isCustomFallback: true };
-  }
-  if (!/^\d{1,2}$/.test(minuteField) || !/^\d{1,2}$/.test(hourField)) {
-    return { ...defaults, isCustomFallback: true };
-  }
-
-  const minute = Number(minuteField);
-  const hour = Number(hourField);
-  if (minute < 0 || minute > 59 || hour < 0 || hour > 23) {
-    return { ...defaults, isCustomFallback: true };
-  }
-  const time = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-
-  if (templateType === "teacher_daily_missing_homework") {
-    if (dowField === "1-5") {
-      return { cadence: "weekdays", time, timezone: defaults.timezone, isCustomFallback: false };
-    }
-    if (dowField === "*" || dowField === "0-6" || dowField === "1-7") {
-      return { cadence: "everyday", time, timezone: defaults.timezone, isCustomFallback: false };
-    }
-    return { ...defaults, isCustomFallback: true };
-  }
-
-  if (templateType === "teacher_weekly_weakness_brief") {
-    if (/^[0-7]$/.test(dowField)) {
-      const normalizedDow = String(Number(dowField) % 7);
-      return {
-        cadence: normalizedDow,
-        time,
-        timezone: defaults.timezone,
-        isCustomFallback: false,
-      };
-    }
-    return { ...defaults, isCustomFallback: true };
-  }
-
-  if (templateType === "custom_prompt") {
-    if (dowField === "1-5") {
-      return { cadence: "weekdays", time, timezone: defaults.timezone, isCustomFallback: false };
-    }
-    if (dowField === "*" || dowField === "0-6" || dowField === "1-7") {
-      return { cadence: "everyday", time, timezone: defaults.timezone, isCustomFallback: false };
-    }
-    if (/^[0-7]$/.test(dowField)) {
-      const normalizedDow = String(Number(dowField) % 7);
-      return {
-        cadence: normalizedDow,
-        time,
-        timezone: defaults.timezone,
-        isCustomFallback: false,
-      };
-    }
-    return { ...defaults, isCustomFallback: true };
-  }
-
-  return { ...defaults, isCustomFallback: true };
+  return parseWorkflowSchedule(
+    resolveTeacherWorkflowScheduleRule(templateType),
+    cronExpr,
+    timezone,
+  );
 }
 
 /**
@@ -357,25 +247,11 @@ export function buildTeacherWorkflowCronExpr(
   cadence: string,
   time: string,
 ): string {
-  const defaults = getDefaultScheduleForTemplate(templateType);
-  const timeMatch = /^(\d{1,2}):(\d{2})$/.exec(time.trim());
-  const parsedHour = timeMatch ? Number(timeMatch[1]) : Number(defaults.time.split(":")[0]);
-  const parsedMinute = timeMatch ? Number(timeMatch[2]) : Number(defaults.time.split(":")[1]);
-  const hour = parsedHour >= 0 && parsedHour <= 23 ? parsedHour : Number(defaults.time.split(":")[0]);
-  const minute =
-    parsedMinute >= 0 && parsedMinute <= 59 ? parsedMinute : Number(defaults.time.split(":")[1]);
-
-  if (templateType === "teacher_weekly_weakness_brief") {
-    const dow = /^[0-6]$/.test(cadence) ? cadence : "5";
-    return `${minute} ${hour} * * ${dow}`;
-  }
-
-  if (templateType === "custom_prompt" && /^[0-6]$/.test(cadence)) {
-    return `${minute} ${hour} * * ${cadence}`;
-  }
-
-  const dow = cadence === "everyday" ? "*" : "1-5";
-  return `${minute} ${hour} * * ${dow}`;
+  return buildWorkflowCronExpr(
+    resolveTeacherWorkflowScheduleRule(templateType),
+    cadence,
+    time,
+  );
 }
 
 /**
@@ -396,40 +272,21 @@ export function formatTeacherScheduleLabel(
   scheduleHintZh?: string | null,
   options?: { cronExpr?: string | null; timezone?: string | null },
 ): string {
-  const instanceCron = (options?.cronExpr ?? "").trim();
-  const timezone = (options?.timezone ?? "").trim() || DEFAULT_TEACHER_WORKFLOW_TIMEZONE;
-  const tzSuffix =
-    timezone !== DEFAULT_TEACHER_WORKFLOW_TIMEZONE
-      ? `（${formatTimezoneShortLabel(timezone)}）`
-      : "";
+  const emptyFallback =
+    templateType === "teacher_daily_missing_homework"
+      ? "每个工作日 17:00"
+      : templateType === "teacher_weekly_weakness_brief"
+        ? "每周五 18:00"
+        : "按预设教学节奏自动执行";
 
-  if (instanceCron) {
-    const parsed = parseTeacherWorkflowSchedule(templateType, instanceCron, timezone);
-    if (!parsed.isCustomFallback) {
-      return `${getCadenceLabel(templateType, parsed.cadence)} ${parsed.time}${tzSuffix}`;
-    }
-    return `按自定义教学节奏自动执行${tzSuffix}`;
-  }
-
-  const trimmed = (scheduleHintZh ?? "").trim();
-  if (trimmed) {
-    if (/[*]/.test(trimmed)) {
-      const parsed = parseTeacherWorkflowSchedule(templateType, trimmed, timezone);
-      if (!parsed.isCustomFallback) {
-        return `${getCadenceLabel(templateType, parsed.cadence)} ${parsed.time}${tzSuffix}`;
-      }
-      return `按自定义教学节奏自动执行${tzSuffix}`;
-    }
-    return `${trimmed}${tzSuffix}`;
-  }
-
-  if (templateType === "teacher_daily_missing_homework") {
-    return `每个工作日 17:00${tzSuffix}`;
-  }
-  if (templateType === "teacher_weekly_weakness_brief") {
-    return `每周五 18:00${tzSuffix}`;
-  }
-  return `按预设教学节奏自动执行${tzSuffix}`;
+  return formatWorkflowScheduleLabel({
+    role: "teacher",
+    rule: resolveTeacherWorkflowScheduleRule(templateType),
+    cronExpr: options?.cronExpr,
+    timezone: options?.timezone,
+    scheduleHintZh,
+    emptyFallback,
+  });
 }
 
 /**
@@ -472,13 +329,6 @@ export function canRetryWorkflowRun(status?: AgentWorkflowRunStatus | null): boo
   return status === "failed" || status === "timed_out";
 }
 
-/**
- * 判断该执行记录是否处于排队或运行中，支持主动中止。
- */
-export function canCancelWorkflowRun(status?: AgentWorkflowRunStatus | null): boolean {
-  return status === "queued" || status === "running";
-}
-
 function formatWorkflowScheduleError(err: unknown, fallback: string): string {
   if (!(err instanceof Error)) return fallback;
   const msg = err.message.trim();
@@ -487,38 +337,6 @@ function formatWorkflowScheduleError(err: unknown, fallback: string): string {
     return "定时执行频率过高，请选择间隔更长的周期或时刻后重试。";
   }
   return msg;
-}
-
-export interface WorkflowRunStatusMeta {
-  label: string;
-  variant: "default" | "secondary" | "outline" | "destructive";
-}
-
-export function formatWorkflowRunStatusMeta(
-  status?: AgentWorkflowRunStatus | null,
-): WorkflowRunStatusMeta {
-  switch (status) {
-    case "completed":
-      return { label: "已完成", variant: "default" };
-    case "awaiting_confirmation":
-      return { label: "待人工确认", variant: "secondary" };
-    case "running":
-      return { label: "执行中", variant: "secondary" };
-    case "queued":
-      return { label: "排队中", variant: "outline" };
-    case "failed":
-      return { label: "执行失败", variant: "destructive" };
-    case "timed_out":
-      return { label: "执行超时", variant: "destructive" };
-    case "skipped_quota":
-      return { label: "已跳过（配额保护）", variant: "outline" };
-    case "skipped_concurrency":
-      return { label: "已跳过（并发保护）", variant: "outline" };
-    case "cancelled":
-      return { label: "已取消", variant: "outline" };
-    default:
-      return { label: "尚未运行", variant: "outline" };
-  }
 }
 
 /**
@@ -1404,7 +1222,7 @@ export function TeacherAgentWorkflowsPanel({
                 <SelectValue placeholder="选择时区" />
               </SelectTrigger>
               <SelectContent>
-                {TEACHER_WORKFLOW_TIMEZONE_OPTIONS.map((opt) => (
+                {buildWorkflowTimezoneOptions(newCustomTimezone).map((opt) => (
                   <SelectItem key={opt.value} value={opt.value}>
                     {opt.label}
                   </SelectItem>
@@ -1527,17 +1345,7 @@ export function TeacherAgentWorkflowsPanel({
                   ...TEACHER_WORKFLOW_TIME_OPTIONS,
                   { value: effectiveSchedule.time, label: effectiveSchedule.time },
                 ];
-            const timezoneOptions = TEACHER_WORKFLOW_TIMEZONE_OPTIONS.some(
-              (item) => item.value === effectiveSchedule.timezone,
-            )
-              ? TEACHER_WORKFLOW_TIMEZONE_OPTIONS
-              : [
-                  ...TEACHER_WORKFLOW_TIMEZONE_OPTIONS,
-                  {
-                    value: effectiveSchedule.timezone,
-                    label: formatTimezoneShortLabel(effectiveSchedule.timezone),
-                  },
-                ];
+            const timezoneOptions = buildWorkflowTimezoneOptions(effectiveSchedule.timezone);
 
             return (
               <IndexCard
@@ -2188,7 +1996,7 @@ export function TeacherAgentWorkflowsPanel({
                                 <SelectValue placeholder="选择时区" />
                               </SelectTrigger>
                               <SelectContent>
-                                {TEACHER_WORKFLOW_TIMEZONE_OPTIONS.map((opt) => (
+                                {buildWorkflowTimezoneOptions(editCustomTimezone).map((opt) => (
                                   <SelectItem key={opt.value} value={opt.value}>
                                     {opt.label}
                                   </SelectItem>
