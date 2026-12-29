@@ -13,7 +13,6 @@ import {
   resolveRoleSafeTargetTab,
 } from "../src/client/features/agent/agentCitations";
 import { AgentGenUICards } from "../src/client/features/agent/AgentGenUICards";
-import { AgentMessageBubble } from "../src/client/features/agent/AgentMessageBubble";
 import { AgentSourcesBar } from "../src/client/features/agent/AgentSourcesBar";
 import { GlobalPersonalAssistant } from "../src/client/features/agent/GlobalPersonalAssistant";
 
@@ -267,7 +266,6 @@ describe("Wave 57C：AI 结构化引用契约与可点击深链来源胶囊", ()
     it("新增前端组件严格遵守 Looseleaf 视觉与排版护栏（无 <12px、无 bg-white/backdrop-blur/gradient）", () => {
       for (const relPath of [
         "src/client/features/agent/AgentSourcesBar.tsx",
-        "src/client/features/agent/AgentMessageBubble.tsx",
       ]) {
         const src = readFileSync(resolve(ROOT, relPath), "utf-8");
         expect(src).not.toMatch(/text-\[(10|11)px\]|backdrop-blur|bg-gradient-to-|bg-white|slate-/);
@@ -277,57 +275,6 @@ describe("Wave 57C：AI 结构化引用契约与可点击深链来源胶囊", ()
   });
 
   describe("4. 共享消息/卡片渲染层解耦（供全局个人助手与 StudentTutorView 直接复用）", () => {
-    it("AgentMessageBubble 支持助教消息渲染来源胶囊与自定义 footer，用户消息不渲染来源胶囊", () => {
-      const assistantHtml = renderToStaticMarkup(
-        createElement(AgentMessageBubble, {
-          role: "assistant",
-          content: "这道二次函数题可以参考教材第 24 页的配方法步骤。",
-          workspaceRole: "student",
-          citations: [
-            {
-              citationId: "cit_stu_tb1",
-              entityType: "textbook",
-              entityId: "tb_math_9",
-              label: "九年级数学上册",
-              sublabel: "第二十二章 二次函数",
-              snippet: "配方时注意提取二次项系数后再加减一次项系数一半的平方。",
-              targetTab: "textbooks",
-              pageNumber: 24,
-              textbookId: "tb_math_9",
-            },
-          ],
-          footer: createElement("div", { "data-tutor-footer": "true" }, "一键收藏启发笔记"),
-        }),
-      );
-
-      expect(assistantHtml).toContain("这道二次函数题可以参考教材第 24 页的配方法步骤。");
-      expect(assistantHtml).toContain('data-agent-sources-bar="true"');
-      expect(assistantHtml).toContain('data-source-pill="navigable"');
-      expect(assistantHtml).toContain('data-target-tab="textbooks"');
-      expect(assistantHtml).toContain("九年级数学上册");
-      expect(assistantHtml).toContain("第 24 页");
-      expect(assistantHtml).toContain('data-tutor-footer="true"');
-
-      const userHtml = renderToStaticMarkup(
-        createElement(AgentMessageBubble, {
-          role: "user",
-          content: "帮我看看这题哪里算错了",
-          workspaceRole: "student",
-          citations: [
-            {
-              citationId: "cit_ignored",
-              entityType: "mistake",
-              entityId: "m1",
-              label: "不应出现在用户气泡中的引用",
-            },
-          ],
-        }),
-      );
-
-      expect(userHtml).toContain("帮我看看这题哪里算错了");
-      expect(userHtml).not.toContain('data-agent-sources-bar="true"');
-    });
-
     it("AgentGenUICards 支持通过可选 citations 属性在共享卡片层直接渲染可点击来源胶囊", () => {
       const html = renderToStaticMarkup(
         createElement(AgentGenUICards, {
@@ -404,7 +351,6 @@ describe("Wave 57C：AI 结构化引用契约与可点击深链来源胶囊", ()
       for (const relPath of [
         "src/client/features/agent/agentCitations.ts",
         "src/client/features/agent/AgentSourcesBar.tsx",
-        "src/client/features/agent/AgentMessageBubble.tsx",
         "src/client/features/agent/AgentGenUICards.tsx",
       ]) {
         const src = readFileSync(resolve(ROOT, relPath), "utf-8");

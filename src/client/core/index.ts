@@ -12,4 +12,3 @@ export * from "../lib/featureFlags";
 export * from "../lib/account-sync";
 export * from "../lib/logout-cleanup";
 export * from "../lib/url-routing";
-export * from "../lib/polling";

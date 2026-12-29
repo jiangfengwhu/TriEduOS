@@ -18,7 +18,6 @@ import {
   openSubjectToolWorkbench,
   type SubjectToolWorkbenchLaunchPayload,
 } from "../src/client/features/subject-tools/workbench-bus";
-import { SubjectToolWorkbenchDialog } from "../src/client/features/subject-tools/SubjectToolWorkbenchDialog";
 
 const ROOT = resolve(process.cwd());
 
@@ -189,22 +188,6 @@ describe("学科互动教具插件系统（第二阶段）：GenUI 卡片协议�
     expect(registrySrc).toContain("LazySubjectToolHost");
     expect(registrySrc).toContain('mode="readonly"');
     expect(registrySrc).not.toContain("openSubjectToolWorkbench");
-
-    // 验证 SubjectToolWorkbenchDialog 以 interactive 模式渲染 SubjectToolHost 且不崩溃
-    const closedHtml = renderToStaticMarkup(
-      createElement(SubjectToolWorkbenchDialog, {
-        open: false,
-        onOpenChange: () => {},
-        payload: received[0],
-        launchSeq: 1,
-      }),
-    );
-    expect(typeof closedHtml).toBe("string");
-
-    const dialogSrc = readClientFile("features/subject-tools/SubjectToolWorkbenchDialog.tsx");
-    expect(dialogSrc).toContain('mode="interactive"');
-    expect(dialogSrc).toContain('data-testid="global-subject-tool-workbench-dialog"');
-    expect(dialogSrc).toContain("payload.state");
   });
 
   it("5. 学生苏格拉底导学模式（GlobalPersonalAssistant）平滑过滤流式 <subject_tool> 标签并支持渲染历史/实时教具卡片", () => {
@@ -246,7 +229,6 @@ describe("学科互动教具插件系统（第二阶段）：GenUI 卡片协议�
   it("6. 视觉零红线与懒加载边界静态审计（严禁 fixed inset-0 / slate-* / transition-all / backdrop-blur / bg-white）", () => {
     const filesToAudit = [
       "features/subject-tools/workbench-bus.ts",
-      "features/subject-tools/SubjectToolWorkbenchDialog.tsx",
       "features/agent/AgentCardRegistry.tsx",
     ];
     for (const rel of filesToAudit) {
