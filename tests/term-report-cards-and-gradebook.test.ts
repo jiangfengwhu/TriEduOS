@@ -146,7 +146,14 @@ describe("学期评语报告单与成绩册退回/迟交状态回归测试", () 
     expect(gradebookSrc).toContain("TermReportCardDrawer");
     expect(gradebookSrc).toContain("gradebook-returned-badge-");
     expect(gradebookSrc).toContain("gradebook-late-badge-");
+    expect(gradebookSrc).toContain("exportClassGradebookCsv");
+    expect(gradebookSrc).toContain("gradebook-export-csv-btn");
     expect(parentReportSrc).toContain("ParentTermReportCardSection");
+
+    const typesSrc = readFileSync(resolve(ROOT, "src/shared/types.ts"), "utf8");
+    expect(typesSrc).toContain("studentNo?: string;");
+    const wechatShareSrc = readFileSync(resolve(ROOT, "src/client/lib/wechat-share.ts"), "utf8");
+    expect(wechatShareSrc).toContain("/gradebook/export");
 
     for (const src of [drawerSrc, parentSectionSrc]) {
       expect(src).not.toContain("backdrop-blur");

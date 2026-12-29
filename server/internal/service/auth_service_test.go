@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -1020,4 +1021,205 @@ func TestAuthService_RegisterParentWithPhoneAtomicRollbackAndErrors(t *testing.T
 			t.Fatalf("expected 1 persisted parent user, got %d", len(store.usersByPhone))
 		}
 	})
+}
+
+type preInviteMaterializeClassStore struct {
+	batchParentLinksClassStore
+	pendingPreInvites []repository.ClassStudentPreInvite
+	matchedByEmail    []repository.MatchedStudentRow
+	globalEmails      map[string]struct{}
+	createdUnclaimed  []repository.UnclaimedStudentImportRow
+	enrolledIDs       []string
+	redeemedByEmail   map[string]string
+}
+
+func (s *preInviteMaterializeClassStore) ListClassPreInvites(_ context.Context, _ string) ([]repository.ClassStudentPreInvite, error) {
+	return s.pendingPreInvites, nil
+}
+
+func (s *preInviteMaterializeClassStore) FindSchoolStudentsByEmails(_ context.Context, _ string, _ []string) ([]repository.MatchedStudentRow, error) {
+	return s.matchedByEmail, nil
+}
+
+func (s *preInviteMaterializeClassStore) FindExistingEmails(_ context.Context, _ []string) (map[string]struct{}, error) {
+	if s.globalEmails == nil {
+		return map[string]struct{}{}, nil
+	}
+	return s.globalEmails, nil
+}
+
+func (s *preInviteMaterializeClassStore) BatchEnrollStudents(_ context.Context, _ string, studentIDs []string) error {
+	s.enrolledIDs = append(s.enrolledIDs, studentIDs...)
+	for _, id := range studentIDs {
+		for _, m := range s.matchedByEmail {
+			if m.ID == id {
+				s.students = append(s.students, repository.ClassStudentSummary{
+					StudentID:     m.ID,
+					DisplayName:   m.DisplayName,
+					DisplayNameEn: m.DisplayNameEn,
+					Email:         m.Email,
+					Status:        m.Status,
+				})
+			}
+		}
+	}
+	return nil
+}
+
+func (s *preInviteMaterializeClassStore) CreateUnclaimedStudentsAndEnroll(_ context.Context, _, _ string, items []repository.UnclaimedStudentImportRow) error {
+	s.createdUnclaimed = append(s.createdUnclaimed, items...)
+	for _, it := range items {
+		s.students = append(s.students, repository.ClassStudentSummary{
+			StudentID:     it.UserID,
+			DisplayName:   it.DisplayName,
+			DisplayNameEn: it.DisplayNameEn,
+			Email:         it.Email,
+			Status:        "unclaimed",
+		})
+	}
+	return nil
+}
+
+func (s *preInviteMaterializeClassStore) CreateUnclaimedStudentsAndEnrollTx(ctx context.Context, _ pgx.Tx, schoolID, classID string, items []repository.UnclaimedStudentImportRow) error {
+	return s.CreateUnclaimedStudentsAndEnroll(ctx, schoolID, classID, items)
+}
+
+func (s *preInviteMaterializeClassStore) MarkClassPreInvitesRedeemed(_ context.Context, _ string, studentByEmail map[string]string) error {
+	if s.redeemedByEmail == nil {
+		s.redeemedByEmail = make(map[string]string)
+	}
+	for k, v := range studentByEmail {
+		s.redeemedByEmail[k] = v
+	}
+	return nil
+}
+
+func TestAuthService_BatchGenerateClassParentLinks_MaterializesLegacyPreInvites(t *testing.T) {
+	teacher := &auth.AuthUser{ID: "usr_teacher_01", SchoolID: "sch_01", Role: "teacher", DisplayName: "张老师"}
+	cls := &repository.SchoolClassSummary{ID: "cls_8a", ClassName: "八年级1班", ClassNameEn: "Grade 8 Class 1"}
+
+	authStore := &batchParentLinksAuthStore{}
+	classStore := &preInviteMaterializeClassStore{
+		batchParentLinksClassStore: batchParentLinksClassStore{
+			allowedClass: true,
+			classSummary: cls,
+			students: []repository.ClassStudentSummary{
+				{StudentID: "stu_existing", DisplayName: "老学生", Status: "active"},
+			},
+		},
+		pendingPreInvites: []repository.ClassStudentPreInvite{
+			{ID: "pre_1", SchoolID: "sch_01", ClassID: "cls_8a", Email: "newstudent@example.com", DisplayName: "预邀请新生", Status: "pending"},
+			{ID: "pre_2", SchoolID: "sch_01", ClassID: "cls_8a", Email: "conflict@other-school.edu", DisplayName: "冲突邮箱", Status: "pending"},
+		},
+		globalEmails: map[string]struct{}{
+			"conflict@other-school.edu": {},
+		},
+	}
+
+	svc := NewAuthServiceWithStores(authStore, classStore)
+	res, err := svc.BatchGenerateClassParentLinks(context.Background(), teacher, cls.ID, 2)
+	if err != nil {
+		t.Fatalf("BatchGenerateClassParentLinks failed: %v", err)
+	}
+	if len(classStore.createdUnclaimed) != 1 {
+		t.Fatalf("expected 1 unclaimed student created from legacy pre-invites, got %d", len(classStore.createdUnclaimed))
+	}
+	created := classStore.createdUnclaimed[0]
+	if created.Email != "newstudent@example.com" || created.DisplayName != "预邀请新生" {
+		t.Fatalf("unexpected materialized student: %+v", created)
+	}
+	if classStore.redeemedByEmail["newstudent@example.com"] != created.UserID {
+		t.Fatalf("expected pre-invite marked redeemed with %s, got %+v", created.UserID, classStore.redeemedByEmail)
+	}
+	if len(res.Items) != 2 {
+		t.Fatalf("expected 2 parent link items (existing + materialized pre-invite), got %d", len(res.Items))
+	}
+	if res.Items[1].StudentID != created.UserID || res.Items[1].AccountStatus != "unclaimed" || res.Items[1].Code == "" {
+		t.Fatalf("expected parent link code generated for materialized unclaimed student, got %+v", res.Items[1])
+	}
+}
+
+type emailAutoClaimAuthStore struct {
+	fakeAuthStore
+	unclaimedByEmail map[string]*auth.AuthUser
+	activeEmails     map[string]bool
+	sessionCreatedFor string
+}
+
+func (s *emailAutoClaimAuthStore) ClaimUnclaimedStudentByEmail(
+	_ context.Context,
+	lowerEmail, displayName, displayNameEn, preferredLocale string,
+	_ auth.PasswordHashResult,
+	_ time.Time,
+) (*auth.AuthUser, error) {
+	if s.activeEmails[lowerEmail] {
+		return nil, repository.ErrStudentAlreadyClaimed
+	}
+	u, ok := s.unclaimedByEmail[lowerEmail]
+	if !ok {
+		return nil, nil
+	}
+	claimed := *u
+	if displayName != "" {
+		claimed.DisplayName = displayName
+	}
+	if displayNameEn != "" {
+		claimed.DisplayNameEn = displayNameEn
+	}
+	claimed.PreferredLocale = preferredLocale
+	delete(s.unclaimedByEmail, lowerEmail)
+	if s.activeEmails == nil {
+		s.activeEmails = map[string]bool{}
+	}
+	s.activeEmails[lowerEmail] = true
+	return &claimed, nil
+}
+
+func (s *emailAutoClaimAuthStore) CreateSession(_ context.Context, _, userID, _ string, _ time.Time) error {
+	s.sessionCreatedFor = userID
+	return nil
+}
+
+func TestAuthService_Register_AutoClaimsUnclaimedEmailStudent(t *testing.T) {
+	store := &emailAutoClaimAuthStore{
+		unclaimedByEmail: map[string]*auth.AuthUser{
+			"alice@school.edu": {
+				ID:            "usr_student_pre123",
+				SchoolID:      "sch_01",
+				Email:         "alice@school.edu",
+				DisplayName:   "alice",
+				DisplayNameEn: "alice",
+				Role:          "student",
+			},
+		},
+		activeEmails: map[string]bool{
+			"active@school.edu": true,
+		},
+	}
+	svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
+
+	user, token, err := svc.Register(context.Background(), RegisterInput{
+		Email:       "Alice@School.edu",
+		Password:    "StrongPass123!",
+		DisplayName: "爱丽丝",
+		Role:        "student",
+	})
+	if err != nil {
+		t.Fatalf("Register auto-claim failed: %v", err)
+	}
+	if user.ID != "usr_student_pre123" || user.SchoolID != "sch_01" || user.DisplayName != "爱丽丝" {
+		t.Fatalf("expected claimed placeholder identity preserved, got %+v", user)
+	}
+	if token == "" || store.sessionCreatedFor != "usr_student_pre123" {
+		t.Fatalf("expected session created for claimed user, token=%q sessionFor=%q", token, store.sessionCreatedFor)
+	}
+
+	// Registering again with the now-active email must return 409 EMAIL_EXISTS
+	_, _, err = svc.Register(context.Background(), RegisterInput{
+		Email:       "alice@school.edu",
+		Password:    "StrongPass123!",
+		DisplayName: "重复注册",
+		Role:        "student",
+	})
+	assertAppError(t, err, http.StatusConflict, "EMAIL_EXISTS")
 }

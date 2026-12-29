@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -81,6 +82,25 @@ type ClassAuthzStore interface {
 
 type preInviteRedeemer interface {
 	RedeemPreInvitesForStudent(ctx context.Context, studentUserID, lowerEmail string) ([]string, error)
+}
+
+type unclaimedEmailClaimStore interface {
+	ClaimUnclaimedStudentByEmail(
+		ctx context.Context,
+		lowerEmail, displayName, displayNameEn, preferredLocale string,
+		cred auth.PasswordHashResult,
+		now time.Time,
+	) (*auth.AuthUser, error)
+}
+
+type classPreInviteMaterializer interface {
+	ListClassPreInvites(ctx context.Context, classID string) ([]repository.ClassStudentPreInvite, error)
+	FindSchoolStudentsByEmails(ctx context.Context, schoolID string, lowerEmails []string) ([]repository.MatchedStudentRow, error)
+	FindExistingEmails(ctx context.Context, lowerEmails []string) (map[string]struct{}, error)
+	BatchEnrollStudents(ctx context.Context, classID string, studentIDs []string) error
+	CreateUnclaimedStudentsAndEnroll(ctx context.Context, schoolID, classID string, items []repository.UnclaimedStudentImportRow) error
+	CreateUnclaimedStudentsAndEnrollTx(ctx context.Context, tx pgx.Tx, schoolID, classID string, items []repository.UnclaimedStudentImportRow) error
+	MarkClassPreInvitesRedeemed(ctx context.Context, classID string, studentByEmail map[string]string) error
 }
 
 type VaultSessionStore interface {
@@ -238,6 +258,7 @@ type AuthService struct {
 	authRepo    AuthStore
 	classRepo   ClassAuthzStore
 	auditSvc    *AuditService
+	seatGuard   *SchoolSeatGuardService
 	claimCipher *auth.ClaimCodeCipher
 
 	resetRateLimiter        *middleware.BoundedRateLimiter
@@ -255,6 +276,12 @@ func (s *AuthService) SetAuditService(auditSvc *AuditService) {
 
 func (s *AuthService) SetClaimCodeCipher(cipher *auth.ClaimCodeCipher) {
 	s.claimCipher = cipher
+}
+
+func (s *AuthService) SetSeatGuardService(guard *SchoolSeatGuardService) {
+	if s != nil {
+		s.seatGuard = guard
+	}
 }
 
 // SetClock overrides the time source for AuthService and all internal rate limiters.
@@ -540,6 +567,39 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.
 	}
 	if input.Role != "student" && input.Role != "parent" {
 		return nil, "", apierror.BadRequest("INVALID_ROLE", "Role must be student or parent")
+	}
+
+	if input.Role == "student" {
+		if emailClaimer, ok := s.authRepo.(unclaimedEmailClaimStore); ok {
+			cred, err := auth.HashPassword(input.Password)
+			if err != nil {
+				return nil, "", err
+			}
+			claimedUser, err := emailClaimer.ClaimUnclaimedStudentByEmail(
+				ctx, email, displayName, displayNameEn, locale, cred, s.now(),
+			)
+			if errors.Is(err, repository.ErrStudentAlreadyClaimed) {
+				return nil, "", apierror.Conflict("EMAIL_EXISTS", "An account with this email already exists")
+			}
+			if err != nil {
+				return nil, "", err
+			}
+			if claimedUser != nil {
+				if redeemer, ok := s.classRepo.(preInviteRedeemer); ok {
+					if _, redeemErr := redeemer.RedeemPreInvitesForStudent(ctx, claimedUser.ID, claimedUser.Email); redeemErr != nil {
+						slog.Default().WarnContext(ctx, "redeem_pre_invites_on_register_failed",
+							slog.String("student_id", claimedUser.ID),
+							slog.String("error", redeemErr.Error()),
+						)
+					}
+				}
+				token, err := s.createSession(ctx, claimedUser.ID)
+				if err != nil {
+					return nil, "", err
+				}
+				return claimedUser, token, nil
+			}
+		}
 	}
 
 	exists, err := s.authRepo.EmailExists(ctx, email)
@@ -2247,6 +2307,156 @@ func (s *AuthService) CreateParentLinkCode(ctx context.Context, actor *auth.Auth
 	return created, nil
 }
 
+// materializePendingClassPreInvites backfills historical pending class_student_pre_invites rows
+// into unclaimed placeholder student accounts + class_enrollments so BatchGenerateClassParentLinks
+// never silently skips legacy email-only pre-invited students.
+func (s *AuthService) materializePendingClassPreInvites(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	classID string,
+) error {
+	mat, ok := s.classRepo.(classPreInviteMaterializer)
+	if !ok {
+		return nil
+	}
+	pending, err := mat.ListClassPreInvites(ctx, classID)
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	type pendingRow struct {
+		email       string
+		displayName string
+	}
+	seen := make(map[string]struct{}, len(pending))
+	rows := make([]pendingRow, 0, len(pending))
+	emails := make([]string, 0, len(pending))
+	for _, p := range pending {
+		em := strings.ToLower(strings.TrimSpace(p.Email))
+		if em == "" {
+			continue
+		}
+		if _, dup := seen[em]; dup {
+			continue
+		}
+		seen[em] = struct{}{}
+		emails = append(emails, em)
+		rows = append(rows, pendingRow{
+			email:       em,
+			displayName: strings.TrimSpace(p.DisplayName),
+		})
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+
+	matchedStudents, err := mat.FindSchoolStudentsByEmails(ctx, actor.SchoolID, emails)
+	if err != nil {
+		return err
+	}
+	byEmail := make(map[string]repository.MatchedStudentRow, len(matchedStudents))
+	for _, m := range matchedStudents {
+		byEmail[strings.ToLower(strings.TrimSpace(m.Email))] = m
+	}
+
+	toEnrollIDs := make([]string, 0)
+	redeemedByEmail := make(map[string]string, len(rows))
+	unregistered := make([]pendingRow, 0)
+	unregisteredEmails := make([]string, 0)
+	for _, r := range rows {
+		if matched, ok := byEmail[r.email]; ok {
+			toEnrollIDs = append(toEnrollIDs, matched.ID)
+			redeemedByEmail[r.email] = matched.ID
+			continue
+		}
+		unregistered = append(unregistered, r)
+		unregisteredEmails = append(unregisteredEmails, r.email)
+	}
+
+	unclaimedToCreate := make([]repository.UnclaimedStudentImportRow, 0, len(unregistered))
+	if len(unregistered) > 0 {
+		existingGlobal, err := mat.FindExistingEmails(ctx, unregisteredEmails)
+		if err != nil {
+			return err
+		}
+		now := s.now()
+		for _, r := range unregistered {
+			if _, conflict := existingGlobal[r.email]; conflict {
+				continue
+			}
+			displayName := r.displayName
+			if displayName == "" {
+				if at := strings.Index(r.email, "@"); at > 0 {
+					displayName = r.email[:at]
+				} else {
+					displayName = r.email
+				}
+			}
+			userID := auth.NewID("usr_student", 8)
+			claimCode, err := auth.GenerateStudentClaimCode()
+			if err != nil {
+				return err
+			}
+			claimCodeHash := auth.HashStudentClaimCode(claimCode)
+			var claimCodeCiphertext string
+			if s.claimCipher != nil {
+				ct, encErr := s.claimCipher.Encrypt(claimCode)
+				if encErr != nil {
+					return encErr
+				}
+				claimCodeCiphertext = ct
+			}
+			unclaimedToCreate = append(unclaimedToCreate, repository.UnclaimedStudentImportRow{
+				UserID:               userID,
+				ProfileID:            auth.NewID("prf", 10),
+				EnrollmentID:         auth.NewID("enr", 10),
+				Email:                r.email,
+				DisplayName:          displayName,
+				DisplayNameEn:        displayName,
+				ClaimCodeID:          auth.NewID("scc", 10),
+				ClaimCodeHash:        claimCodeHash,
+				ClaimCodeCiphertext:  claimCodeCiphertext,
+				ClaimCodeExpiresAt:   now.Add(studentClaimCodeTTL),
+				ClaimCodeMaxAttempts: studentClaimCodeMaxAttempts,
+				ClaimCodeCreatedBy:   actor.ID,
+			})
+			redeemedByEmail[r.email] = userID
+		}
+	}
+
+	if len(unclaimedToCreate) > 0 {
+		if s.seatGuard != nil {
+			if err := s.seatGuard.WithSchoolSeatLockTx(ctx, actor.SchoolID, len(unclaimedToCreate), func(tx pgx.Tx) error {
+				if tx != nil {
+					return mat.CreateUnclaimedStudentsAndEnrollTx(ctx, tx, actor.SchoolID, classID, unclaimedToCreate)
+				}
+				return mat.CreateUnclaimedStudentsAndEnroll(ctx, actor.SchoolID, classID, unclaimedToCreate)
+			}); err != nil {
+				return err
+			}
+		} else if err := mat.CreateUnclaimedStudentsAndEnroll(ctx, actor.SchoolID, classID, unclaimedToCreate); err != nil {
+			return err
+		}
+	}
+
+	if len(toEnrollIDs) > 0 {
+		if err := mat.BatchEnrollStudents(ctx, classID, toEnrollIDs); err != nil {
+			return err
+		}
+	}
+
+	if len(redeemedByEmail) > 0 {
+		if err := mat.MarkClassPreInvitesRedeemed(ctx, classID, redeemedByEmail); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 func (s *AuthService) BatchGenerateClassParentLinks(
 	ctx context.Context,
 	actor *auth.AuthUser,
@@ -2280,6 +2490,10 @@ func (s *AuthService) BatchGenerateClassParentLinks(
 	}
 	if cls == nil {
 		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	if err := s.materializePendingClassPreInvites(ctx, actor, classID); err != nil {
+		return nil, err
 	}
 
 	students, err := rosterStore.ListClassStudents(ctx, classID)

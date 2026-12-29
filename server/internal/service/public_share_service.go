@@ -39,6 +39,7 @@ type publicShareStore interface {
 
 type publicShareClassChecker interface {
 	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+	IsTeacherOfStudent(ctx context.Context, user *auth.AuthUser, studentID string) (bool, error)
 }
 
 type publicShareParentChecker interface {
@@ -227,7 +228,20 @@ func (s *PublicShareService) authorizeResourceAccess(
 		return nil
 
 	case repository.ShareResourceWeeklyReport:
-		if user.Role == "admin" || user.Role == "teacher" {
+		if user.Role == "admin" {
+			return nil
+		}
+		if user.Role == "teacher" {
+			if strings.TrimSpace(meta.StudentUserID) == "" || s.classChecker == nil {
+				return apierror.Forbidden("FORBIDDEN", "You do not teach this student")
+			}
+			teaches, err := s.classChecker.IsTeacherOfStudent(ctx, user, meta.StudentUserID)
+			if err != nil {
+				return err
+			}
+			if !teaches {
+				return apierror.Forbidden("FORBIDDEN", "You do not teach this student")
+			}
 			return nil
 		}
 		if user.Role == "parent" {

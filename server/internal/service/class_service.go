@@ -559,6 +559,8 @@ func (s *ClassService) BatchImportClassStudentRows(ctx context.Context, user *au
 		row         int
 		email       string
 		displayName string
+		studentNo   string
+		parentPhone string
 	}
 	type cleanNoEmailRow struct {
 		row                int
@@ -602,13 +604,21 @@ func (s *ClassService) BatchImportClassStudentRows(ctx context.Context, user *au
 			continue
 		}
 
-		// Path A: Row has an email -> preserve backward-compatible email enrollment / pre-invite behavior.
+		// Path A: Row has an email -> match existing same-school student or create unclaimed placeholder account.
 		if cleanEmail != "" {
 			if !emailRegex.MatchString(cleanEmail) {
 				rowErrors = append(rowErrors, BatchImportRowError{
 					Row:    rowNum,
 					Email:  strings.TrimSpace(raw.Email),
 					Reason: "INVALID_EMAIL",
+				})
+				continue
+			}
+			if parentPhone != "" && !phoneRegex.MatchString(parentPhone) {
+				rowErrors = append(rowErrors, BatchImportRowError{
+					Row:    rowNum,
+					Email:  strings.TrimSpace(raw.Email),
+					Reason: "INVALID_PHONE",
 				})
 				continue
 			}
@@ -621,6 +631,8 @@ func (s *ClassService) BatchImportClassStudentRows(ctx context.Context, user *au
 				row:         rowNum,
 				email:       cleanEmail,
 				displayName: name,
+				studentNo:   stuNo,
+				parentPhone: parentPhone,
 			})
 			continue
 		}
@@ -705,14 +717,13 @@ func (s *ClassService) BatchImportClassStudentRows(ctx context.Context, user *au
 	unclaimedToCreate := make([]repository.UnclaimedStudentImportRow, 0)
 	nowISO := repository.FormatISO(s.now())
 
+	unregisteredEmailRows := make([]cleanEmailRow, 0)
+	unregisteredEmails := make([]string, 0)
 	for _, item := range emailRows {
 		matched, ok := userByEmail[item.email]
 		if !ok {
-			notFound = append(notFound, item.email)
-			preInviteInputs = append(preInviteInputs, repository.PreInviteUpsertItem{
-				Email:       item.email,
-				DisplayName: item.displayName,
-			})
+			unregisteredEmailRows = append(unregisteredEmailRows, item)
+			unregisteredEmails = append(unregisteredEmails, item.email)
 			continue
 		}
 		if _, exists := enrolledSet[matched.ID]; exists {
@@ -731,6 +742,77 @@ func (s *ClassService) BatchImportClassStudentRows(ctx context.Context, user *au
 			ParentPhone:   matched.ParentPhone,
 			EnrolledAt:    nowISO,
 		})
+	}
+
+	if len(unregisteredEmailRows) > 0 {
+		existingGlobalEmails, err := s.classRepo.FindExistingEmails(ctx, unregisteredEmails)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range unregisteredEmailRows {
+			if _, conflict := existingGlobalEmails[item.email]; conflict {
+				rowErrors = append(rowErrors, BatchImportRowError{
+					Row:    item.row,
+					Email:  item.email,
+					Reason: "EMAIL_CONFLICT",
+				})
+				continue
+			}
+			displayName := strings.TrimSpace(item.displayName)
+			if displayName == "" {
+				if at := strings.Index(item.email, "@"); at > 0 {
+					displayName = item.email[:at]
+				} else {
+					displayName = item.email
+				}
+			}
+			userID := auth.NewID("usr_student", 8)
+			claimCode, err := auth.GenerateStudentClaimCode()
+			if err != nil {
+				return nil, err
+			}
+			claimCodeHash := auth.HashStudentClaimCode(claimCode)
+			var claimCodeCiphertext string
+			if s.claimCipher != nil {
+				ct, encErr := s.claimCipher.Encrypt(claimCode)
+				if encErr != nil {
+					return nil, encErr
+				}
+				claimCodeCiphertext = ct
+			}
+			claimCodeExpiresAt := s.now().Add(studentClaimCodeTTL)
+			unclaimedToCreate = append(unclaimedToCreate, repository.UnclaimedStudentImportRow{
+				UserID:               userID,
+				ProfileID:            auth.NewID("prf", 10),
+				EnrollmentID:         auth.NewID("enr", 10),
+				Email:                item.email,
+				DisplayName:          displayName,
+				DisplayNameEn:        displayName,
+				StudentNo:            item.studentNo,
+				ParentPhone:          item.parentPhone,
+				ClaimCodeID:          auth.NewID("scc", 10),
+				ClaimCodeHash:        claimCodeHash,
+				ClaimCodeCiphertext:  claimCodeCiphertext,
+				ClaimCodeExpiresAt:   claimCodeExpiresAt,
+				ClaimCodeMaxAttempts: studentClaimCodeMaxAttempts,
+				ClaimCodeCreatedBy:   user.ID,
+			})
+			summary := repository.ClassStudentSummary{
+				StudentID:          userID,
+				DisplayName:        displayName,
+				DisplayNameEn:      displayName,
+				Email:              item.email,
+				StudentNo:          item.studentNo,
+				Status:             "unclaimed",
+				ParentPhone:        item.parentPhone,
+				EnrolledAt:         nowISO,
+				ClaimCode:          claimCode,
+				ClaimCodeExpiresAt: claimCodeExpiresAt.UTC().Format(time.RFC3339),
+			}
+			enrolledSet[userID] = struct{}{}
+			added = append(added, summary)
+			unclaimedCreated = append(unclaimedCreated, summary)
+		}
 	}
 
 	for _, item := range noEmailRows {
@@ -1496,7 +1578,7 @@ func SanitizeCSVCell(raw string) string {
 	trimmed := strings.TrimLeft(raw, " ")
 	if len(trimmed) > 0 {
 		switch trimmed[0] {
-		case '=', '+', '-', '@', '\t', '\r':
+		case '=', '+', '-', '@', '\t', '\r', '\n':
 			return "'" + raw
 		}
 	}

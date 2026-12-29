@@ -151,10 +151,21 @@ func (f *fakePublicShareStore) UpsertPublicAnnouncementReceipt(
 	return ts, false, nil
 }
 
-type fakeClassChecker struct{ owns bool }
+type fakeClassChecker struct {
+	owns           bool
+	teachesStudent bool
+	teachesMap     map[string]bool
+}
 
 func (f fakeClassChecker) IsTeacherOfClass(_ context.Context, _ *auth.AuthUser, _ string) (bool, error) {
 	return f.owns, nil
+}
+
+func (f fakeClassChecker) IsTeacherOfStudent(_ context.Context, user *auth.AuthUser, studentID string) (bool, error) {
+	if f.teachesMap != nil && user != nil {
+		return f.teachesMap[user.ID+":"+studentID], nil
+	}
+	return f.teachesStudent, nil
 }
 
 type fakeParentChecker struct{ linked bool }
@@ -455,5 +466,165 @@ func TestWeeklyReportScheduler_IdempotentQuotaFallbackAndShutdown(t *testing.T) 
 	defer sdCancel()
 	if err := sched.Shutdown(sdCtx); err != nil {
 		t.Fatalf("Shutdown failed: %v", err)
+	}
+}
+
+func TestPublicShareService_WeeklyReportCrossClassAuth(t *testing.T) {
+	store := newFakePublicShareStore()
+	store.meta["weekly_report:pwr_stu1"] = &repository.PublicShareResourceMeta{
+		ResourceType:  repository.ShareResourceWeeklyReport,
+		ResourceID:    "pwr_stu1",
+		SchoolID:      "sch_1",
+		StudentUserID: "usr_stu1",
+		ParentUserID:  "usr_parent1",
+		Title:         "第1周学情周报",
+	}
+
+	checker := fakeClassChecker{
+		owns: true,
+		teachesMap: map[string]bool{
+			"usr_teacher_own:usr_stu1":   true,
+			"usr_teacher_other:usr_stu1": false,
+		},
+	}
+
+	t.Run("same-school non-teaching teacher gets 403 on CreateShareLink and ListShareLinks", func(t *testing.T) {
+		svc := NewPublicShareService(store, checker, fakeParentChecker{linked: false})
+		otherTeacher := &auth.AuthUser{ID: "usr_teacher_other", SchoolID: "sch_1", Role: "teacher"}
+
+		if _, err := svc.CreateShareLink(context.Background(), otherTeacher, CreateShareLinkInput{
+			ResourceType: repository.ShareResourceWeeklyReport,
+			ResourceID:   "pwr_stu1",
+		}); err == nil {
+			t.Fatalf("expected 403 for non-teaching teacher on CreateShareLink")
+		} else {
+			var appErr *apierror.AppError
+			if !errors.As(err, &appErr) || appErr.Status != 403 {
+				t.Fatalf("expected 403 AppError, got %v", err)
+			}
+		}
+
+		if _, err := svc.ListShareLinks(context.Background(), otherTeacher, repository.ShareResourceWeeklyReport, "pwr_stu1", false); err == nil {
+			t.Fatalf("expected 403 for non-teaching teacher on ListShareLinks")
+		} else {
+			var appErr *apierror.AppError
+			if !errors.As(err, &appErr) || appErr.Status != 403 {
+				t.Fatalf("expected 403 AppError, got %v", err)
+			}
+		}
+	})
+
+	t.Run("teaching teacher, same-school admin, and linked parent succeed", func(t *testing.T) {
+		svc := NewPublicShareService(store, checker, fakeParentChecker{linked: true})
+		actors := []*auth.AuthUser{
+			{ID: "usr_teacher_own", SchoolID: "sch_1", Role: "teacher"},
+			{ID: "usr_admin_1", SchoolID: "sch_1", Role: "admin"},
+			{ID: "usr_parent1", SchoolID: "sch_1", Role: "parent"},
+			{ID: "usr_parent_linked", SchoolID: "sch_1", Role: "parent"},
+		}
+		for _, actor := range actors {
+			dto, err := svc.CreateShareLink(context.Background(), actor, CreateShareLinkInput{
+				ResourceType: repository.ShareResourceWeeklyReport,
+				ResourceID:   "pwr_stu1",
+			})
+			if err != nil {
+				t.Fatalf("CreateShareLink failed for actor %s (%s): %v", actor.ID, actor.Role, err)
+			}
+			if dto == nil || dto.Token == "" {
+				t.Fatalf("expected non-empty share link for actor %s", actor.ID)
+			}
+			links, err := svc.ListShareLinks(context.Background(), actor, repository.ShareResourceWeeklyReport, "pwr_stu1", false)
+			if err != nil {
+				t.Fatalf("ListShareLinks failed for actor %s (%s): %v", actor.ID, actor.Role, err)
+			}
+			if len(links) == 0 {
+				t.Fatalf("expected links for actor %s", actor.ID)
+			}
+		}
+	})
+
+	t.Run("unlinked parent gets 403", func(t *testing.T) {
+		svc := NewPublicShareService(store, checker, fakeParentChecker{linked: false})
+		unlinkedParent := &auth.AuthUser{ID: "usr_parent_other", SchoolID: "sch_1", Role: "parent"}
+		if _, err := svc.CreateShareLink(context.Background(), unlinkedParent, CreateShareLinkInput{
+			ResourceType: repository.ShareResourceWeeklyReport,
+			ResourceID:   "pwr_stu1",
+		}); err == nil {
+			t.Fatalf("expected 403 for unlinked parent")
+		} else {
+			var appErr *apierror.AppError
+			if !errors.As(err, &appErr) || appErr.Status != 403 {
+				t.Fatalf("expected 403 AppError, got %v", err)
+			}
+		}
+	})
+}
+
+func TestBuildGradebookCSV_BOMStudentNoAndFormulaNeutralization(t *testing.T) {
+	score95 := 95.0
+	score80 := 80.0
+	assignments := []GradebookExportAssignment{
+		{ID: "asg_1", TitleZh: "=SUM(A1:A10)", TitleEn: "Quiz 1"},
+		{ID: "asg_2", TitleZh: "+cmd|' /C calc'!A0", TitleEn: "Quiz 2"},
+		{ID: "asg_3", TitleZh: "单元测验", TitleEn: "Unit Test"},
+	}
+	rows := []GradebookExportRow{
+		{
+			StudentNo:   "=2026001",
+			DisplayName: "+cmd张三",
+			Scores: map[string]GradebookExportCell{
+				"asg_1": {Status: "graded", Score: &score95},
+				"asg_2": {Status: "excused"},
+				"asg_3": {Status: "returned", Score: &score80, RevisionCount: 2, IsLate: true, LatePenaltyApplied: 5},
+			},
+		},
+		{
+			StudentNo:   "2026002",
+			DisplayName: "@李四",
+			Scores: map[string]GradebookExportCell{
+				"asg_1": {Status: "not_assigned"},
+				"asg_2": {Status: "pending"},
+				"asg_3": {Status: "returned"},
+			},
+		},
+	}
+
+	data, err := BuildGradebookCSV(assignments, rows)
+	if err != nil {
+		t.Fatalf("BuildGradebookCSV failed: %v", err)
+	}
+	if !bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("expected UTF-8 BOM prefix")
+	}
+	body := string(data[3:])
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 CSV lines (header + 2 students), got %d: %q", len(lines), body)
+	}
+	if !strings.HasPrefix(lines[0], "学号,学生姓名,'=SUM(A1:A10),") {
+		t.Fatalf("unexpected header line: %q", lines[0])
+	}
+	if !strings.Contains(lines[0], "'+cmd") {
+		t.Fatalf("expected +cmd header neutralized with leading quote, got %q", lines[0])
+	}
+	if !strings.HasPrefix(lines[1], "'=2026001,'+cmd张三,95,EX,80 (待订正 第2次) (迟交 -5)") {
+		t.Fatalf("unexpected first student row: %q", lines[1])
+	}
+	if !strings.HasPrefix(lines[2], "2026002,'@李四,,,待订正") {
+		t.Fatalf("unexpected second student row: %q", lines[2])
+	}
+
+	// Verify computeGradebookTargetedMatrixWithRules exposes studentNo
+	matrix := computeGradebookTargetedMatrixWithRules(
+		[]repository.ClassStudentSummary{{StudentID: "stu_1", StudentNo: "2026008", DisplayName: "王小明"}},
+		nil,
+		map[string]map[string]gradebookCellData{},
+		false,
+		nil,
+		"normalize",
+		nil,
+	)
+	if len(matrix.studentRows) != 1 || matrix.studentRows[0]["studentNo"] != "2026008" {
+		t.Fatalf("expected studentNo=2026008 in gradebook studentRows, got %+v", matrix.studentRows)
 	}
 }

@@ -1068,6 +1068,35 @@ func (r *ClassRepository) FindSchoolStudentsByEmails(ctx context.Context, school
 	return out, rows.Err()
 }
 
+// FindExistingEmails returns the set of normalized lowercase emails that already exist anywhere in users.
+func (r *ClassRepository) FindExistingEmails(ctx context.Context, lowerEmails []string) (map[string]struct{}, error) {
+	if len(lowerEmails) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT LOWER(email) FROM users WHERE LOWER(email) = ANY($1)`,
+		lowerEmails,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]struct{}, len(lowerEmails))
+	for rows.Next() {
+		var em string
+		if err := rows.Scan(&em); err != nil {
+			return nil, err
+		}
+		out[em] = struct{}{}
+	}
+	return out, rows.Err()
+}
+
 func (r *ClassRepository) FindSchoolStudentsByStudentNos(ctx context.Context, schoolID string, studentNos []string) ([]MatchedStudentRow, error) {
 	if len(studentNos) == 0 {
 		return nil, nil
@@ -1579,6 +1608,44 @@ func (r *ClassRepository) RevokeClassPreInvite(ctx context.Context, classID, pre
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// MarkClassPreInvitesRedeemed marks pending pre-invites in a class as redeemed for the given email -> studentID map.
+func (r *ClassRepository) MarkClassPreInvitesRedeemed(ctx context.Context, classID string, studentByEmail map[string]string) error {
+	if len(studentByEmail) == 0 {
+		return nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	emails := make([]string, 0, len(studentByEmail))
+	studentIDs := make([]string, 0, len(studentByEmail))
+	for em, sid := range studentByEmail {
+		cleanEmail := strings.ToLower(strings.TrimSpace(em))
+		cleanSID := strings.TrimSpace(sid)
+		if cleanEmail == "" || cleanSID == "" {
+			continue
+		}
+		emails = append(emails, cleanEmail)
+		studentIDs = append(studentIDs, cleanSID)
+	}
+	if len(emails) == 0 {
+		return nil
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`UPDATE class_student_pre_invites p
+		 SET status = 'redeemed',
+		     redeemed_by_student_id = v.student_id,
+		     redeemed_at = NOW(),
+		     updated_at = NOW()
+		 FROM UNNEST($2::text[], $3::text[]) AS v(email, student_id)
+		 WHERE p.class_id = $1
+		   AND LOWER(p.email) = v.email
+		   AND p.status = 'pending'`,
+		classID, emails, studentIDs,
+	)
+	return err
 }
 
 // RedeemPreInvitesForStudent idempotently enrolls a newly registered student into all classes

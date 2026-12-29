@@ -211,6 +211,7 @@ func New(deps Dependencies) *gin.Engine {
 	authSvc := service.NewAuthService(authRepo, classRepo)
 	authSvc.SetAuditService(auditSvc)
 	authSvc.SetClaimCodeCipher(claimCodeCipher)
+	authSvc.SetSeatGuardService(seatGuardSvc)
 	classSvc := service.NewClassService(classRepo)
 	classSvc.SetAuditService(auditSvc)
 	classSvc.SetSeatGuardService(seatGuardSvc)
