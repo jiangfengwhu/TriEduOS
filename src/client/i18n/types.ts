@@ -74,6 +74,7 @@ export interface TranslationDictionary {
     bootstrapOpenBtn: string;
     bootstrapLockedTitle: string;
     bootstrapLockedSummary: string;
+    bootstrapLockedSandboxBtn: string;
     bootstrapAdminHintToggle: string;
     bootstrapLockedDesc: string;
     bootstrapTokenHint: string;

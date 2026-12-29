@@ -603,6 +603,23 @@ describe("运维部署、安全头、告警闭环与新版三端 19 入口冒烟
       expect(deploy).toContain("incident/deploy-build-failure");
       expect(deploy).toContain("notify-deploy-status:");
       expect(deploy).toContain("Go Test Failure Summary (PostgreSQL 16)");
+      expect(deploy).toContain("EXPECTED_RELEASE_VERSION");
+      expect(deploy).toContain("Verify Live Release Version & Cold-Start Onboarding Gate");
+      expect(deploy).toContain("/api/schools/onboarding-status");
+
+      const envTemplate = readFileSync(resolve(ROOT, "deploy/baremetal/trieduos.env.example"), "utf8");
+      expect(envTemplate).toContain("SCHOOL_BOOTSTRAP_TOKEN=");
+      expect(envTemplate).toContain("MAIL_PROVIDER=");
+      expect(envTemplate).toContain("MAIL_FROM=");
+      expect(envTemplate).toContain("SMTP_HOST=");
+      expect(envTemplate).toContain("SMTP_PORT=");
+      expect(envTemplate).toContain("SMTP_USER=");
+      expect(envTemplate).toContain("SMTP_PASS=");
+
+      const deploySh = readFileSync(DEPLOY_SCRIPT, "utf8");
+      expect(deploySh).toContain("EXPECTED_RELEASE_VERSION");
+      expect(deploySh).toContain("check_onboarding_cold_start_gate");
+      expect(deploySh).toContain("/api/schools/onboarding-status");
 
       const monitor = readFileSync(MONITOR_WORKFLOW, "utf8");
       expect(monitor).toContain("Hourly Read-Only 19-Entry Availability Smoke Monitor");

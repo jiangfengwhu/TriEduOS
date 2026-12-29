@@ -45,6 +45,8 @@
 #   ROLLBACK=0
 #   SERVICE_NAME=trieduos
 #   HEALTH_URL=http://127.0.0.1:8787/api/health
+#   ONBOARDING_STATUS_URL=（可选，留空自动由 HEALTH_URL 推导 /api/schools/onboarding-status）
+#   EXPECTED_RELEASE_VERSION=（可选，设置后核验 /api/health 返回的 releaseVersion 一致性）
 #   HEALTH_RETRIES=20
 #   HEALTH_INTERVAL=1
 #   SKIP_NPM_CI=0
@@ -97,6 +99,8 @@ BUILD_LOCAL="${BUILD_LOCAL:-0}"
 ROLLBACK="${ROLLBACK:-0}"
 SERVICE_NAME="${SERVICE_NAME:-trieduos}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8787/api/health}"
+ONBOARDING_STATUS_URL="${ONBOARDING_STATUS_URL:-}"
+EXPECTED_RELEASE_VERSION="${EXPECTED_RELEASE_VERSION:-}"
 HEALTH_RETRIES="${HEALTH_RETRIES:-20}"
 HEALTH_INTERVAL="${HEALTH_INTERVAL:-1}"
 SKIP_NPM_CI="${SKIP_NPM_CI:-0}"
@@ -826,6 +830,33 @@ dump_service_logs() {
   fi
 }
 
+check_onboarding_cold_start_gate() {
+  local status_url="${ONBOARDING_STATUS_URL}"
+  if [[ -z "${status_url}" ]]; then
+    if [[ "${HEALTH_URL}" == */api/health ]]; then
+      status_url="${HEALTH_URL%/api/health}/api/schools/onboarding-status"
+    else
+      status_url="http://127.0.0.1:8787/api/schools/onboarding-status"
+    fi
+  fi
+
+  local onboarding_resp=""
+  if ! onboarding_resp="$(curl -fsS --max-time 3 "${status_url}" 2>/dev/null)"; then
+    log "提示：未能获取建校冷启动状态（${status_url}），已跳过冷启动门禁告警核验（不阻断发布）"
+    return 0
+  fi
+
+  if printf '%s' "${onboarding_resp}" | grep -Eq '"initialized"[[:space:]]*:[[:space:]]*false' \
+    && printf '%s' "${onboarding_resp}" | grep -Eq '"bootstrapEnabled"[[:space:]]*:[[:space:]]*false'; then
+    log "告警：检测到生产实例尚未初始化正式学校且建校入口已锁定（initialized=false, bootstrapEnabled=false）。请在 /etc/trieduos/trieduos.env 中配置 SCHOOL_BOOTSTRAP_TOKEN 并重启服务以开放首次建校（不阻断本次部署）。"
+  fi
+  if printf '%s' "${onboarding_resp}" | grep -Eq '"initialized"[[:space:]]*:[[:space:]]*false' \
+    && printf '%s' "${onboarding_resp}" | grep -Eq '"mailConfigured"[[:space:]]*:[[:space:]]*false'; then
+    log "提示：当前尚未配置邮件通道（mailConfigured=false），建议在 /etc/trieduos/trieduos.env 中补齐 MAIL_PROVIDER/MAIL_FROM/SMTP_* 以支持密码找回与教师激活邮件。"
+  fi
+  return 0
+}
+
 restart_and_verify_health() {
   local mode_label="$1"
   if [[ "${SKIP_RESTART}" == "1" ]]; then
@@ -856,7 +887,15 @@ restart_and_verify_health() {
   for attempt in $(seq 1 "${HEALTH_RETRIES}"); do
     if response="$(curl -fsS --max-time 3 "${HEALTH_URL}" 2>/dev/null)"; then
       if [[ "${response}" == *'"db":true'* && "${response}" == *'"storage":true'* ]]; then
+        if [[ -n "${EXPECTED_RELEASE_VERSION}" ]]; then
+          if ! printf '%s' "${response}" | grep -Fq "\"releaseVersion\":\"${EXPECTED_RELEASE_VERSION}\"" \
+            && ! printf '%s' "${response}" | grep -Eq "\"releaseVersion\"[[:space:]]*:[[:space:]]*\"${EXPECTED_RELEASE_VERSION}\""; then
+            log "错误：健康检查返回的 releaseVersion 与期望构建版本不一致（期望=${EXPECTED_RELEASE_VERSION}，响应=${response}）"
+            return 1
+          fi
+        fi
         log "健康检查通过（第 ${attempt} 次）：${response}"
+        check_onboarding_cold_start_gate
         log "${mode_label}完成！（站点域名：https://${APP_DOMAIN}）"
         return 0
       fi

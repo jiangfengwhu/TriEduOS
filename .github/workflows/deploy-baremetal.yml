@@ -13,6 +13,8 @@ jobs:
   build-and-test:
     name: Build Frontend, Test Go + PostgreSQL 16 & Compile Static Binary
     runs-on: ubuntu-latest
+    outputs:
+      release_version: ${{ steps.release.outputs.version }}
 
     services:
       postgres:
@@ -219,6 +221,7 @@ jobs:
           BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
           BAREMETAL_USER: ${{ secrets.BAREMETAL_USER }}
           BAREMETAL_PORT: ${{ secrets.BAREMETAL_PORT }}
+          EXPECTED_RELEASE_VERSION: ${{ needs.build-and-test.outputs.release_version }}
         run: |
           set -euo pipefail
           PORT="${BAREMETAL_PORT:-22}"
@@ -241,13 +244,58 @@ jobs:
           rsync -az -e "ssh ${SSH_OPTS}" \
             release-bundle/dist/trieduos-server "${TARGET}:/opt/trieduos/staging/trieduos-server"
 
-          # 远端自动备份上一版本至多版本时间戳快照目录（维护 latest/prev 软链），原子切换二进制、dist/client 与 migrations，重启 systemd、校验 /api/health 并幂等同步宿主机配置
+          # 远端自动备份上一版本至多版本时间戳快照目录（维护 latest/prev 软链），原子切换二进制、dist/client 与 migrations，重启 systemd、校验 /api/health 版本与冷启动门禁并幂等同步宿主机配置
           ssh ${SSH_OPTS} "${TARGET}" \
-            "APP_DIR=/opt/trieduos APP_DOMAIN=eduos.297782.xyz BACKUP_KEEP=5 SYNC_HOST_CONFIGS=1 /opt/trieduos/deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server --client-dir /opt/trieduos/staging/dist/client --migrations-dir /opt/trieduos/staging/migrations"
+            "APP_DIR=/opt/trieduos APP_DOMAIN=eduos.297782.xyz BACKUP_KEEP=5 SYNC_HOST_CONFIGS=1 EXPECTED_RELEASE_VERSION=${EXPECTED_RELEASE_VERSION} /opt/trieduos/deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server --client-dir /opt/trieduos/staging/dist/client --migrations-dir /opt/trieduos/staging/migrations"
 
       - name: Verify Production Security Headers Deduplication
         if: steps.check_secrets.outputs.skip != 'true'
         run: node scripts/check-security-headers.mjs https://eduos.297782.xyz/api/health
+
+      - name: Verify Live Release Version & Cold-Start Onboarding Gate
+        if: steps.check_secrets.outputs.skip != 'true'
+        env:
+          EXPECTED_RELEASE_VERSION: ${{ needs.build-and-test.outputs.release_version }}
+          LIVE_BASE_URL: https://eduos.297782.xyz
+        run: |
+          node -e '
+            const base = process.env.LIVE_BASE_URL;
+            const expected = (process.env.EXPECTED_RELEASE_VERSION || "").trim();
+            async function main() {
+              const healthRes = await fetch(`${base}/api/health`);
+              if (!healthRes.ok) {
+                throw new Error(`GET /api/health 返回异常状态码 ${healthRes.status}`);
+              }
+              const health = await healthRes.json();
+              const actual = String(health.releaseVersion || "").trim();
+              console.log(`线上 /api/health 核验：releaseVersion=${actual}, db=${health.db}, storage=${health.storage}`);
+              if (expected && actual !== expected) {
+                throw new Error(`线上 releaseVersion (${actual}) 与当前构建版本 (${expected}) 不一致`);
+              }
+
+              try {
+                const statusRes = await fetch(`${base}/api/schools/onboarding-status`);
+                if (!statusRes.ok) {
+                  console.log(`::warning::无法核验 /api/schools/onboarding-status（HTTP ${statusRes.status}），不影响已部署服务运行。`);
+                  return;
+                }
+                const st = await statusRes.json();
+                console.log(`线上 /api/schools/onboarding-status：initialized=${st.initialized}, bootstrapEnabled=${st.bootstrapEnabled}, mailConfigured=${st.mailConfigured}`);
+                if (st.initialized === false && st.bootstrapEnabled === false) {
+                  console.log("::warning::生产库尚未初始化正式学校且建校入口已锁定（initialized=false, bootstrapEnabled=false）。请在物理机 /etc/trieduos/trieduos.env 中配置 SCHOOL_BOOTSTRAP_TOKEN 并重启服务以开放首次建校。");
+                }
+                if (st.initialized === false && st.mailConfigured === false) {
+                  console.log("::notice::生产实例尚未配置邮件通道（mailConfigured=false），建议补齐 MAIL_PROVIDER/MAIL_FROM/SMTP_* 以支持找回密码与教师激活邮件。");
+                }
+              } catch (err) {
+                console.log(`::warning::核验 /api/schools/onboarding-status 异常（不阻断部署）：${err instanceof Error ? err.message : String(err)}`);
+              }
+            }
+            main().catch((err) => {
+              console.error(`::error::${err instanceof Error ? err.message : String(err)}`);
+              process.exit(1);
+            });
+          '
 
       - name: Post-Deploy Live Tri-Role Smoke
         id: post_deploy_smoke

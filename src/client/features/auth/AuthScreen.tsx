@@ -75,6 +75,7 @@ export interface AuthScreenProps {
   demoLoginEnabled?: boolean;
   sandboxTourEnabled?: boolean;
   emailResetEnabled?: boolean;
+  initialOnboardingStatus?: SchoolOnboardingStatus | null;
 }
 
 const ROLE_HIGHLIGHTS: Array<{
@@ -124,6 +125,7 @@ export function AuthScreen({
   demoLoginEnabled: demoLoginEnabledProp,
   sandboxTourEnabled: sandboxTourEnabledProp,
   emailResetEnabled: emailResetEnabledProp,
+  initialOnboardingStatus = null,
 }: AuthScreenProps) {
   const { theme, setTheme } = useTheme();
   const { t, locale, setLocale } = useI18n();
@@ -132,7 +134,9 @@ export function AuthScreen({
   const [panelMode, setPanelMode] = useState<
     "standard" | "claim" | "recovery" | "bootstrap" | "activate"
   >("standard");
-  const [onboardingStatus, setOnboardingStatus] = useState<SchoolOnboardingStatus | null>(null);
+  const [onboardingStatus, setOnboardingStatus] = useState<SchoolOnboardingStatus | null>(
+    initialOnboardingStatus,
+  );
   const [probedCapabilities, setProbedCapabilities] = useState({
     demoLoginEnabled: false,
     sandboxTourEnabled: false,
@@ -610,26 +614,42 @@ export function AuthScreen({
                   >
                     <ShieldAlert className="size-4" />
                     <AlertTitle>{t.staffOnboarding.bootstrapLockedTitle}</AlertTitle>
-                    <AlertDescription className="space-y-2">
+                    <AlertDescription className="space-y-2.5">
                       <p className="text-xs leading-relaxed text-ink-soft">
                         {t.staffOnboarding.bootstrapLockedSummary}
                       </p>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="min-h-9 -ml-2 px-2 text-xs font-medium text-ink-you sm:min-h-0 sm:h-7"
-                        data-testid="auth-bootstrap-admin-hint-toggle"
-                        aria-expanded={showBootstrapAdminHint}
-                        onClick={() => setShowBootstrapAdminHint((prev) => !prev)}
-                      >
-                        <span>{t.staffOnboarding.bootstrapAdminHintToggle}</span>
-                        {showBootstrapAdminHint ? (
-                          <ChevronUp className="size-3.5" />
-                        ) : (
-                          <ChevronDown className="size-3.5" />
-                        )}
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {sandboxTourEnabled ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-9 text-xs sm:min-h-0 sm:h-7"
+                            data-testid="auth-bootstrap-locked-sandbox-btn"
+                            disabled={isBusy}
+                            onClick={() => void handleSandboxStart("teacher")}
+                          >
+                            <Sparkles className="size-3.5 text-marker" />
+                            <span>{t.staffOnboarding.bootstrapLockedSandboxBtn}</span>
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-9 px-2 text-xs font-medium text-ink-you sm:min-h-0 sm:h-7"
+                          data-testid="auth-bootstrap-admin-hint-toggle"
+                          aria-expanded={showBootstrapAdminHint}
+                          onClick={() => setShowBootstrapAdminHint((prev) => !prev)}
+                        >
+                          <span>{t.staffOnboarding.bootstrapAdminHintToggle}</span>
+                          {showBootstrapAdminHint ? (
+                            <ChevronUp className="size-3.5" />
+                          ) : (
+                            <ChevronDown className="size-3.5" />
+                          )}
+                        </Button>
+                      </div>
                       {showBootstrapAdminHint ? (
                         <p
                           data-testid="auth-bootstrap-admin-hint-detail"
