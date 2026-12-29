@@ -43,6 +43,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
@@ -1290,11 +1291,11 @@ export function StudentWorkflowsSheet({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,980px)] flex-col overflow-y-auto bg-paper sm:max-w-[min(94vw,980px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
+        className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,980px)] flex-col overflow-hidden bg-paper sm:max-w-[min(94vw,980px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
         data-testid="student-workflows-sheet"
         data-layout-mode="workspace"
       >
-        <DialogHeader className="pb-2">
+        <DialogHeader className="shrink-0 pb-2">
           <DialogTitle className="flex items-center gap-2 font-hand text-xl text-ink">
             <BellRing className="size-5 text-ink-you" />
             <span>定时学习提醒</span>
@@ -1303,14 +1304,19 @@ export function StudentWorkflowsSheet({
             为自己设定轻量的定时复习与作业复盘计划，按时在学习助手中生成专属清单。
           </DialogDescription>
         </DialogHeader>
-        <div className="mt-3">
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="mt-3 min-h-0 flex-1"
+          viewportClassName="pr-1"
+        >
           {open ? (
             <StudentWorkflowsContent
               isExamLocked={isExamLocked}
               onClose={() => onOpenChange(false)}
             />
           ) : null}
-        </div>
+        </ScrollCueContainer>
       </DialogContent>
     </Dialog>
   );

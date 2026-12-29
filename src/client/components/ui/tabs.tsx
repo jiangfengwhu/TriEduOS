@@ -4,6 +4,7 @@ import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { Tabs as TabsPrimitive } from "radix-ui"
 
+import { useScrollCue } from "@/components/ui/scroll-cue-container"
 import { useInk, useMergedRef } from "@/lib/ink/react"
 import { tabsRecipe } from "@/lib/ink/recipes/tabs-ink"
 import { cn } from "@/lib/utils"
@@ -48,12 +49,23 @@ const tabsListVariants = cva(
   }
 )
 
-function TabsList({ className, variant = "default", layout = "scroll", ...props }: React.ComponentProps<typeof TabsPrimitive.List> & VariantProps<typeof tabsListVariants>) {
+function TabsList({ className, variant = "default", layout = "scroll", ref, ...props }: React.ComponentProps<typeof TabsPrimitive.List> & VariantProps<typeof tabsListVariants>) {
   const ctx = React.useContext(TabsContext)
   const value = React.useMemo(() => ({ ...ctx, variant: variant ?? "default" }), [ctx, variant])
+  const enableScrollCue = (layout ?? "scroll") === "scroll" && ctx.orientation === "horizontal"
+  const scrollCue = useScrollCue<HTMLDivElement>("horizontal", { enabled: enableScrollCue })
+  const mergedRef = useMergedRef<HTMLDivElement>(scrollCue.ref, ref)
   return (
     <TabsContext value={value}>
-      <TabsPrimitive.List data-slot="tabs-list" data-variant={variant} data-layout={layout} className={cn(tabsListVariants({ variant, layout }), className)} {...props} />
+      <TabsPrimitive.List
+        ref={mergedRef}
+        data-slot="tabs-list"
+        data-variant={variant}
+        data-layout={layout}
+        {...scrollCue.scrollCueProps}
+        className={cn(scrollCue.scrollCueProps.className, tabsListVariants({ variant, layout }), className)}
+        {...props}
+      />
     </TabsContext>
   )
 }

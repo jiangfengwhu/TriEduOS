@@ -5,6 +5,7 @@ import * as React from "react"
 import { Button } from "@/components/ui/button"
 import { Icon } from "@/components/ui/icon"
 import { Paper, type PaperProps } from "@/components/ui/paper"
+import { useScrollCue } from "@/components/ui/scroll-cue-container"
 import { diffResult, diffStats, langFromFileName, normaliseLang, parseDiff, tokenizeLines, type DiffLine, type Lang, type Token, type TokenType } from "@/lib/code-highlight"
 import { useInk, useMergedRef } from "@/lib/ink/react"
 import { makeRng } from "@/lib/ink/rng"
@@ -290,15 +291,19 @@ function CodeBlockContent({
   )
   const model = own ?? ctx.model
   const { hostRef, hostProps, node } = useInk({ recipe: codeBodyRecipe, params: {}, kind: "code", seed: `${ctx.seed}|body`, still: true })
+  const scrollCue = useScrollCue<HTMLPreElement>("horizontal", { enabled: !ctx.wrap })
+  const mergedPreRef = useMergedRef<HTMLPreElement>(scrollCue.ref, ref)
   return (
     <div data-slot="code-block-body" data-ink-focus="within" ref={hostRef} {...hostProps} className="relative isolate min-w-0">
       {node}
       <pre
         data-slot="code-block-pre"
-        ref={ref}
+        ref={mergedPreRef}
         dir="ltr"
         tabIndex={0}
+        {...scrollCue.scrollCueProps}
         className={cn(
+          scrollCue.scrollCueProps.className,
           "m-0 max-w-full min-w-0 overflow-x-auto px-4 pt-3 pb-4 font-mono text-[13.5px] leading-[1.7] text-ink outline-hidden [scrollbar-width:none] calm:text-[13px] calm:leading-[1.6]",
           ctx.wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre",
           className

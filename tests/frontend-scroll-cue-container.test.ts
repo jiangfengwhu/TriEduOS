@@ -1,11 +1,25 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { RichMarkdownMathCore } from "@/components/ui/rich-markdown-math-core";
 import {
   ScrollCueContainer,
+  attachScrollCueToElement,
+  useScrollCue,
+  type ScrollCueDirection,
   type ScrollCueState,
 } from "@/components/ui/scroll-cue-container";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 type Listener = (event: { type: string }) => void;
 
@@ -137,8 +151,120 @@ class MiniElement extends MiniNode {
     return this.attributes.get(name) ?? null;
   }
 
+  hasAttribute(name: string): boolean {
+    return this.attributes.has(name);
+  }
+
   removeAttribute(name: string): void {
     this.attributes.delete(name);
+  }
+
+  get className(): string {
+    return this.attributes.get("class") ?? "";
+  }
+
+  set className(val: string) {
+    this.attributes.set("class", String(val ?? ""));
+  }
+
+  get classList() {
+    return {
+      add: (...tokens: string[]) => {
+        const set = new Set((this.getAttribute("class") ?? "").split(/\s+/).filter(Boolean));
+        for (const t of tokens) {
+          if (t) set.add(t);
+        }
+        this.setAttribute("class", Array.from(set).join(" "));
+      },
+      remove: (...tokens: string[]) => {
+        const set = new Set((this.getAttribute("class") ?? "").split(/\s+/).filter(Boolean));
+        for (const t of tokens) {
+          set.delete(t);
+        }
+        this.setAttribute("class", Array.from(set).join(" "));
+      },
+      contains: (token: string) => {
+        return (this.getAttribute("class") ?? "").split(/\s+/).includes(token);
+      },
+    };
+  }
+
+  getBoundingClientRect() {
+    return {
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      bottom: this.clientHeight,
+      right: this.clientWidth,
+      width: this.clientWidth,
+      height: this.clientHeight,
+      toJSON() {
+        return this;
+      },
+    };
+  }
+
+  contains(target: MiniNode | null): boolean {
+    let cur: MiniNode | null = target;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  focus(): void {}
+
+  closest(selector: string): MiniElement | null {
+    const matchesSelector = (node: MiniElement): boolean => {
+      if (selector === "[dir]" && node.hasAttribute("dir")) return true;
+      if (selector.startsWith(".") && node.classList.contains(selector.slice(1))) return true;
+      const attrMatch = selector.match(/^\[([^=\]]+)="([^"]+)"\]$/);
+      if (attrMatch && node.getAttribute(attrMatch[1]) === attrMatch[2]) return true;
+      return false;
+    };
+    if (matchesSelector(this)) return this;
+    let cur: MiniNode | null = this.parentNode;
+    while (cur) {
+      if (cur instanceof MiniElement && matchesSelector(cur)) {
+        return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  querySelectorAll(selector: string): MiniElement[] {
+    const results: MiniElement[] = [];
+    const match = (el: MiniElement): boolean => {
+      if (selector.startsWith(".")) {
+        return el.classList.contains(selector.slice(1));
+      }
+      const attrMatch = selector.match(/^\[([^=\]]+)="([^"]+)"\]$/);
+      if (attrMatch) {
+        return el.getAttribute(attrMatch[1]) === attrMatch[2];
+      }
+      return el.tagName.toLowerCase() === selector.toLowerCase();
+    };
+    const walk = (node: MiniNode) => {
+      for (const child of node.childNodes) {
+        if (child instanceof MiniElement) {
+          if (match(child)) results.push(child);
+          walk(child);
+        }
+      }
+    };
+    walk(this);
+    return results;
+  }
+
+  querySelector(selector: string): MiniElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  getListenerCount(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
   }
 
   addEventListener(
@@ -214,13 +340,25 @@ class MiniDocument {
 
   addEventListener(): void {}
   removeEventListener(): void {}
+
+  querySelectorAll(selector: string): MiniElement[] {
+    return this.documentElement.querySelectorAll(selector);
+  }
+
+  querySelector(selector: string): MiniElement | null {
+    return this.documentElement.querySelector(selector);
+  }
+
+  getElementById(id: string): MiniElement | null {
+    return this.documentElement.findByAttr("id", id);
+  }
 }
 
 describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
   let miniDoc: MiniDocument;
   let container: MiniElement;
   let root: Root | null = null;
-  let resizeCallbacks: Array<() => void> = [];
+  let resizeCallbacks: Array<(entries?: unknown[]) => void> = [];
   let mutationCallbacks: Array<() => void> = [];
   let resizeObserveCalls: Array<unknown> = [];
   let resizeUnobserveCalls: Array<unknown> = [];
@@ -253,6 +391,8 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
       document: miniDoc,
       navigator: { userAgent: "node-vitest" },
       HTMLIFrameElement: class {},
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
       addEventListener: (type: string, fn: () => void) => {
         if (type === "resize") windowResizeListeners.add(fn);
       },
@@ -263,8 +403,8 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
     miniDoc.defaultView = miniWindow;
 
     class MockResizeObserver {
-      private cb: () => void;
-      constructor(cb: () => void) {
+      private cb: (entries?: unknown[]) => void;
+      constructor(cb: (entries?: unknown[]) => void) {
         this.cb = cb;
         resizeCallbacks.push(cb);
       }
@@ -966,5 +1106,429 @@ describe("ScrollCueContainer 溢出状态检测与边缘渐隐切换", () => {
     g.cancelAnimationFrame = savedCancelRaf;
     g.ResizeObserver = savedRO;
     g.MutationObserver = savedMO;
+  });
+
+  it("useScrollCue 直接绑定现有滚动节点，支持横纵方向检测、enabled 开关与卸载清理", async () => {
+    function DemoScrollHost({
+      direction = "horizontal",
+      enabled = true,
+      onChange,
+    }: {
+      direction?: ScrollCueDirection;
+      enabled?: boolean;
+      onChange?: (state: ScrollCueState) => void;
+    }) {
+      const scrollCue = useScrollCue<HTMLDivElement>(direction, {
+        enabled,
+        onScrollStateChange: onChange,
+      });
+      return createElement(
+        "div",
+        {
+          ref: scrollCue.ref,
+          "data-slot": "hook-host",
+          ...scrollCue.scrollCueProps,
+        },
+        "内容",
+      );
+    }
+
+    const onChange = vi.fn<(s: ScrollCueState) => void>();
+    await act(async () => {
+      root?.render(
+        createElement(DemoScrollHost, {
+          direction: "horizontal",
+          enabled: true,
+          onChange,
+        }),
+      );
+      flushRaf();
+    });
+
+    const host = container.findByAttr("data-slot", "hook-host")!;
+    expect(host.classList.contains("ll-scroll-cue-viewport")).toBe(true);
+    expect(host.getAttribute("data-has-x-mask")).toBe("false");
+    expect(host.getListenerCount("scroll")).toBe(1);
+
+    host.clientWidth = 300;
+    host.scrollWidth = 720;
+    host.scrollLeft = 0;
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb();
+      flushRaf();
+    });
+    expect(host.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(host.getAttribute("data-has-x-mask")).toBe("true");
+
+    // 切换 enabled=false 时清空状态并移除监听
+    await act(async () => {
+      root?.render(
+        createElement(DemoScrollHost, {
+          direction: "horizontal",
+          enabled: false,
+          onChange,
+        }),
+      );
+      flushRaf();
+    });
+    expect(host.classList.contains("ll-scroll-cue-viewport")).toBe(false);
+    expect(host.getAttribute("data-can-scroll-right")).toBe("false");
+    expect(host.getAttribute("data-has-x-mask")).toBe("false");
+    expect(host.getListenerCount("scroll")).toBe(0);
+
+    // 切换为 vertical + enabled=true 时正确追踪纵向边界
+    host.clientHeight = 200;
+    host.scrollHeight = 560;
+    host.scrollTop = 40;
+    await act(async () => {
+      root?.render(
+        createElement(DemoScrollHost, {
+          direction: "vertical",
+          enabled: true,
+          onChange,
+        }),
+      );
+    });
+    await act(async () => {
+      flushRaf();
+    });
+    expect(host.classList.contains("ll-scroll-cue-viewport")).toBe(true);
+    expect(host.getAttribute("data-can-scroll-top")).toBe("true");
+    expect(host.getAttribute("data-can-scroll-bottom")).toBe("true");
+    expect(host.getAttribute("data-has-y-mask")).toBe("true");
+    expect(host.getAttribute("data-has-x-mask")).toBe("false");
+  });
+
+  it("Table 容器内置横向 ScrollCue，保留负边距 -m-3 p-3 与 sticky 表头且起点不遮挡首列", async () => {
+    await act(async () => {
+      root?.render(
+        createElement(
+          Table,
+          { sticky: true },
+          createElement(
+            TableHeader,
+            null,
+            createElement(
+              TableRow,
+              null,
+              createElement(TableHead, null, "姓名"),
+              createElement(TableHead, null, "语文"),
+              createElement(TableHead, null, "数学"),
+            ),
+          ),
+          createElement(
+            TableBody,
+            null,
+            createElement(
+              TableRow,
+              null,
+              createElement(TableCell, null, "林同学"),
+              createElement(TableCell, null, "95"),
+              createElement(TableCell, null, "98"),
+            ),
+          ),
+        ),
+      );
+      flushRaf();
+    });
+
+    const tableContainer = container.findByAttr("data-slot", "table-container")!;
+    const tableEl = container.findByAttr("data-slot", "table")!;
+    expect(tableContainer.classList.contains("ll-scroll-cue-viewport")).toBe(true);
+    expect(tableContainer.className).toContain("-m-3");
+    expect(tableContainer.className).toContain("p-3");
+    expect(tableEl.hasAttribute("data-sticky")).toBe(true);
+
+    tableContainer.clientWidth = 360;
+    tableContainer.scrollWidth = 760;
+    tableContainer.scrollLeft = 0;
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb();
+      flushRaf();
+    });
+
+    // 起点仅右侧渐隐，左侧为 false 不吞掉首列
+    expect(tableContainer.getAttribute("data-can-scroll-left")).toBe("false");
+    expect(tableContainer.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(tableContainer.getAttribute("data-has-x-mask")).toBe("true");
+
+    tableContainer.scrollLeft = 180;
+    await act(async () => {
+      tableContainer.dispatchEvent({ type: "scroll" });
+      flushRaf();
+    });
+    expect(tableContainer.getAttribute("data-can-scroll-left")).toBe("true");
+    expect(tableContainer.getAttribute("data-can-scroll-right")).toBe("true");
+  });
+
+  it("TabsList 仅在 layout='scroll' 且 orientation='horizontal' 时启用横向 ScrollCue", async () => {
+    const { Tabs, TabsList, TabsTrigger } = await import("@/components/ui/tabs");
+    await act(async () => {
+      root?.render(
+        createElement(
+          Tabs,
+          { defaultValue: "a", orientation: "horizontal" },
+          createElement(
+            TabsList,
+            { layout: "scroll" },
+            createElement(TabsTrigger, { value: "a" }, "标签 A"),
+            createElement(TabsTrigger, { value: "b" }, "标签 B"),
+          ),
+        ),
+      );
+      flushRaf();
+    });
+
+    const scrollList = container.findByAttr("data-slot", "tabs-list")!;
+    expect(scrollList.classList.contains("ll-scroll-cue-viewport")).toBe(true);
+    scrollList.clientWidth = 240;
+    scrollList.scrollWidth = 520;
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb([]);
+      flushRaf();
+    });
+    expect(scrollList.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(scrollList.getAttribute("data-has-x-mask")).toBe("true");
+
+    // layout="wrap" 时不启用横向滚动提示
+    await act(async () => {
+      root?.render(
+        createElement(
+          Tabs,
+          { defaultValue: "a", orientation: "horizontal" },
+          createElement(
+            TabsList,
+            { layout: "wrap" },
+            createElement(TabsTrigger, { value: "a" }, "标签 A"),
+            createElement(TabsTrigger, { value: "b" }, "标签 B"),
+          ),
+        ),
+      );
+      flushRaf();
+    });
+    const wrapList = container.findByAttr("data-slot", "tabs-list")!;
+    expect(wrapList.classList.contains("ll-scroll-cue-viewport")).toBe(false);
+    expect(wrapList.getAttribute("data-has-x-mask")).toBe("false");
+
+    // orientation="vertical" 时不启用横向滚动提示
+    await act(async () => {
+      root?.render(
+        createElement(
+          Tabs,
+          { defaultValue: "a", orientation: "vertical" },
+          createElement(
+            TabsList,
+            { layout: "scroll" },
+            createElement(TabsTrigger, { value: "a" }, "标签 A"),
+            createElement(TabsTrigger, { value: "b" }, "标签 B"),
+          ),
+        ),
+      );
+      flushRaf();
+    });
+    const verticalList = container.findByAttr("data-slot", "tabs-list")!;
+    expect(verticalList.classList.contains("ll-scroll-cue-viewport")).toBe(false);
+    expect(verticalList.getAttribute("data-has-x-mask")).toBe("false");
+  });
+
+  it("CodeBlock 仅在未开启 wrap 时为 code-block-pre 启用横向 ScrollCue", async () => {
+    const { CodeBlock } = await import("@/components/ui/code-block");
+    const longCode = "const result = computeSomethingVeryLong(alpha, beta, gamma, delta);";
+    await act(async () => {
+      root?.render(
+        createElement(CodeBlock, {
+          code: longCode,
+          language: "ts",
+          wrap: false,
+          seed: "cb-test",
+        }),
+      );
+      flushRaf();
+    });
+
+    const pre = container.findByAttr("data-slot", "code-block-pre")!;
+    expect(pre.classList.contains("ll-scroll-cue-viewport")).toBe(true);
+    pre.clientWidth = 280;
+    pre.scrollWidth = 640;
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb([]);
+      flushRaf();
+    });
+    expect(pre.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(pre.getAttribute("data-has-x-mask")).toBe("true");
+
+    // 开启 wrap=true 后自动关闭横向滚动提示
+    await act(async () => {
+      root?.render(
+        createElement(CodeBlock, {
+          code: longCode,
+          language: "ts",
+          wrap: true,
+          seed: "cb-test",
+        }),
+      );
+      flushRaf();
+    });
+    const wrappedPre = container.findByAttr("data-slot", "code-block-pre")!;
+    expect(wrappedPre.classList.contains("ll-scroll-cue-viewport")).toBe(false);
+    expect(wrappedPre.getAttribute("data-has-x-mask")).toBe("false");
+  });
+
+  it("RichMarkdownMathCore 为 pre、table 与动态 .katex-display 绑定横向 ScrollCue 并在卸载时彻底清理", async () => {
+    const md = [
+      "```ts",
+      "const veryLongLine = 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9;",
+      "```",
+      "",
+      "| 列1 | 列2 | 列3 | 列4 |",
+      "| --- | --- | --- | --- |",
+      "| A | B | C | D |",
+      "",
+      "$$",
+      "\\sum_{i=1}^{n} x_i^2 = \\frac{n(n+1)(2n+1)}{6}",
+      "$$",
+    ].join("\n");
+
+    await act(async () => {
+      root?.render(createElement(RichMarkdownMathCore, { content: md }));
+      flushRaf();
+    });
+
+    const pre = container.findByAttr("data-slot", "markdown-pre")!;
+    const tableWrap = container.findByAttr("data-slot", "markdown-table-container")!;
+    const katexBlocks = container.querySelectorAll(".katex-display");
+    expect(pre).not.toBeNull();
+    expect(tableWrap).not.toBeNull();
+    expect(katexBlocks.length).toBeGreaterThan(0);
+
+    const katexEl = katexBlocks[0]!;
+    expect(pre.classList.contains("ll-scroll-cue-viewport")).toBe(true);
+    expect(tableWrap.classList.contains("ll-scroll-cue-viewport")).toBe(true);
+    expect(katexEl.classList.contains("ll-scroll-cue-viewport")).toBe(true);
+    expect(katexEl.getListenerCount("scroll")).toBe(1);
+
+    pre.clientWidth = 240;
+    pre.scrollWidth = 580;
+    tableWrap.clientWidth = 240;
+    tableWrap.scrollWidth = 600;
+    katexEl.clientWidth = 240;
+    katexEl.scrollWidth = 620;
+
+    await act(async () => {
+      for (const cb of resizeCallbacks) cb([]);
+      flushRaf();
+    });
+
+    expect(pre.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(pre.getAttribute("data-has-x-mask")).toBe("true");
+    expect(tableWrap.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(tableWrap.getAttribute("data-has-x-mask")).toBe("true");
+    expect(katexEl.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(katexEl.getAttribute("data-has-x-mask")).toBe("true");
+
+    // 卸载组件后，.katex-display 监听器与 ResizeObserver 必须全部清理
+    await act(async () => {
+      root?.unmount();
+      root = null;
+    });
+    expect(katexEl.getListenerCount("scroll")).toBe(0);
+    expect(resizeCallbacks.length).toBe(0);
+  });
+
+  it("attachScrollCueToElement 可直接挂载到原生 DOM 节点并在 cleanup 后零残留", () => {
+    const el = miniDoc.createElement("div");
+    el.clientWidth = 200;
+    el.scrollWidth = 500;
+    el.scrollLeft = 0;
+
+    const cleanup = attachScrollCueToElement(el as unknown as HTMLElement, "horizontal");
+    flushRaf();
+
+    expect(el.classList.contains("ll-scroll-cue-viewport")).toBe(true);
+    expect(el.getAttribute("data-can-scroll-right")).toBe("true");
+    expect(el.getAttribute("data-has-x-mask")).toBe("true");
+    expect(el.getListenerCount("scroll")).toBe(1);
+
+    cleanup();
+    expect(el.getListenerCount("scroll")).toBe(0);
+
+    // 清理后再触发滚动不会更新属性
+    el.scrollLeft = 200;
+    el.dispatchEvent({ type: "scroll" });
+    flushRaf();
+    expect(el.getAttribute("data-can-scroll-left")).toBe("false");
+  });
+});
+
+describe("共享 UI 组件与高频业务滚动容器 ScrollCue 静态守卫", () => {
+  const ROOT = resolve(process.cwd());
+  const UI_DIR = resolve(ROOT, "src/client/components/ui");
+
+  function collectTsFiles(dir: string): string[] {
+    const out: string[] = [];
+    if (!existsSync(dir)) return out;
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      const st = statSync(full);
+      if (st.isDirectory()) {
+        out.push(...collectTsFiles(full));
+      } else if (entry.endsWith(".ts") || entry.endsWith(".tsx")) {
+        out.push(full);
+      }
+    }
+    return out;
+  }
+
+  it("禁止 src/client/components/ui/ 中出现未接入 ScrollCueContainer 或 useScrollCue 的裸 overflow-x-auto 容器", () => {
+    const files = collectTsFiles(UI_DIR);
+    const violations: string[] = [];
+
+    for (const file of files) {
+      const rel = file.slice(ROOT.length + 1);
+      if (rel === "src/client/components/ui/scroll-cue-container.tsx") {
+        continue;
+      }
+      const content = readFileSync(file, "utf8");
+      if (content.includes("overflow-x-auto")) {
+        const hasScrollCue =
+          content.includes("useScrollCue") ||
+          content.includes("ScrollCueContainer") ||
+          content.includes("attachScrollCueToElement");
+        if (!hasScrollCue) {
+          violations.push(`${rel} 包含裸 overflow-x-auto 但未接入 ScrollCueContainer/useScrollCue`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("UnifiedPreferencesDrawer 导航与高频业务纵向滚动视图已接入 ScrollCue 提示", () => {
+    const prefsSrc = readFileSync(
+      resolve(ROOT, "src/client/features/shell/UnifiedPreferencesDrawer.tsx"),
+      "utf8",
+    );
+    expect(prefsSrc).toContain("useScrollCue");
+    expect(prefsSrc).toContain('data-testid="preferences-section-nav"');
+    expect(prefsSrc).toContain("navScrollCue.scrollCueProps");
+
+    const verticalCoveredFiles = [
+      "src/client/features/parent/ParentTextbooksView.tsx",
+      "src/client/features/agent/InlineTextAssistTrigger.tsx",
+      "src/client/features/agent/FamilyAIPackDialog.tsx",
+      "src/client/features/parent/ParentTermReportCardSection.tsx",
+      "src/client/features/shell/PersonalAISettingsDialog.tsx",
+      "src/client/features/shell/AccountSecurityDialog.tsx",
+      "src/client/features/student/StudentSubjectToolsDrawer.tsx",
+      "src/client/features/student/StudentWorkflowsSheet.tsx",
+    ];
+
+    for (const rel of verticalCoveredFiles) {
+      const src = readFileSync(resolve(ROOT, rel), "utf8");
+      expect(src, `${rel} 应接入 ScrollCueContainer 或 useScrollCue`).toMatch(
+        /ScrollCueContainer|useScrollCue/,
+      );
+      expect(src, `${rel} 不应保留裸 overflow-y-auto 容器`).not.toContain("overflow-y-auto");
+    }
   });
 });

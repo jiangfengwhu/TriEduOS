@@ -17,7 +17,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { useScrollCue } from "@/components/ui/scroll-cue-container";
 import { Separator } from "@/components/ui/separator";
+import { cn } from "@/lib/utils";
 import {
   Dialog,
   DialogContent,
@@ -97,6 +99,7 @@ export function UnifiedPreferencesDrawer({
   const { theme, setTheme, density, setDensity } = useTheme();
   const { locale, setLocale } = useI18n();
   const [activeSection, setActiveSection] = useState<PreferenceCenterSection>(initialSection);
+  const navScrollCue = useScrollCue<HTMLElement>("horizontal", { enabled: open });
 
   useEffect(() => {
     if (!open) return;
@@ -132,9 +135,14 @@ export function UnifiedPreferencesDrawer({
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           {/* Left Navigation Rail (Horizontal on mobile, vertical on md+) */}
           <nav
+            ref={navScrollCue.ref}
             aria-label="偏好设置分栏导航"
             data-testid="preferences-section-nav"
-            className="flex shrink-0 gap-1 overflow-x-auto border-b border-line-soft bg-paper-shade/40 p-3 md:w-52 md:flex-col md:border-r md:border-b-0"
+            {...navScrollCue.scrollCueProps}
+            className={cn(
+              navScrollCue.scrollCueProps.className,
+              "flex shrink-0 gap-1 overflow-x-auto border-b border-line-soft bg-paper-shade/40 p-3 md:w-52 md:flex-col md:border-r md:border-b-0",
+            )}
           >
             {PREFERENCE_SECTIONS.map((sec) => {
               const isActive = activeSection === sec.id;

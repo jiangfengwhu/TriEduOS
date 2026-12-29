@@ -2,6 +2,7 @@
 
 import * as React from "react"
 
+import { useScrollCue } from "@/components/ui/scroll-cue-container"
 import { tableTiles } from "@/lib/ink/recipes/table-ink"
 import { cn } from "@/lib/utils"
 
@@ -107,10 +108,17 @@ function Table({
   sticky?: boolean
 }) {
   const tableContext = React.useMemo(() => ({ sticky }), [sticky])
+  const scrollCue = useScrollCue<HTMLDivElement>("horizontal")
   return (
     <div
+      ref={scrollCue.ref}
       data-slot="table-container"
-      className={cn("relative -m-3 w-[calc(100%+1.5rem)] max-w-none overflow-x-auto p-3", containerClassName)}
+      {...scrollCue.scrollCueProps}
+      className={cn(
+        scrollCue.scrollCueProps.className,
+        "relative -m-3 w-[calc(100%+1.5rem)] max-w-none overflow-x-auto p-3",
+        containerClassName
+      )}
     >
       <style href="ll-table" precedence="low">
         {tableSheet()}
