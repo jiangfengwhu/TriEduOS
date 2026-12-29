@@ -137,21 +137,13 @@ func TestRuntime_CrossSessionRuns_Order_Retry_And_FallbackMeta(t *testing.T) {
 		t.Fatalf("load seeded teacher: %v", err)
 	}
 
-	// Create 2 runs in session A with distinct timestamps and verify GetSessionDetail returns created_at ASC.
+	// 在会话 A 中顺序创建 2 个 run（先将 runA1 置为终态以符合会话互斥锁语义），并验证 GetSessionDetail 按 created_at ASC 返回。
 	runA1, err := rt.CreateRun(ctx, &teacher, CreateRunRequest{Message: "第一次提问 " + ai.RandomHex(3)})
 	if err != nil {
 		t.Fatalf("CreateRun A1: %v", err)
 	}
-	time.Sleep(15 * time.Millisecond)
-	runA2, err := rt.CreateRun(ctx, &teacher, CreateRunRequest{
-		SessionID: runA1.Session.ID,
-		Message:   "第二次提问 " + ai.RandomHex(3),
-	})
-	if err != nil {
-		t.Fatalf("CreateRun A2: %v", err)
-	}
 
-	// Persist fallback metadata on runA1 via assistant_message step (0 DB migrations) and mark completed.
+	// 通过 assistant_message 步骤持久化 runA1 的降级元数据（零迁移）并将其推进至终态 completed，避免同会话并发创建 runA2 触发 409 AGENT_SESSION_BUSY。
 	if _, err := rt.repo.commitStepsAndAudit(ctx, runA1.Run.ID, nil, []batchStepSpec{
 		{
 			StepType: "assistant_message",
@@ -167,6 +159,15 @@ func TestRuntime_CrossSessionRuns_Order_Retry_And_FallbackMeta(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET status = 'completed' WHERE id = $1`, runA1.Run.ID); err != nil {
 		t.Fatalf("update runA1 status: %v", err)
+	}
+
+	time.Sleep(15 * time.Millisecond)
+	runA2, err := rt.CreateRun(ctx, &teacher, CreateRunRequest{
+		SessionID: runA1.Session.ID,
+		Message:   "第二次提问 " + ai.RandomHex(3),
+	})
+	if err != nil {
+		t.Fatalf("CreateRun A2: %v", err)
 	}
 
 	// Mark runA2 as failed so we can test RetryRun.

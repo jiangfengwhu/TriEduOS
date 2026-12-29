@@ -687,10 +687,12 @@ func (s *SchoolAISettingsService) ResolveSchoolAIConfig(ctx context.Context, sch
 	return resolved, nil
 }
 
-// GetPublicStatus 返回实时 AI 服务状态摘要（登录态严格隔离至当前学校，匿名态仅返回脱敏摘要）。
+// GetPublicStatus 返回实时 AI 服务状态摘要（正式登录态严格隔离至当前学校，匿名态与沙盒体验态仅返回站点脱敏摘要）。
 func (s *SchoolAISettingsService) GetPublicStatus(ctx context.Context, user *auth.AuthUser) AIStatusResponse {
-	// 1. 已登录用户：严格按当前学校租户检查学校级加密配置
-	if user != nil && strings.TrimSpace(user.SchoolID) != "" && s.store != nil {
+	isSandboxUser := user != nil && (user.IsSandbox || strings.TrimSpace(user.SchoolID) == auth.SandboxSchoolID)
+
+	// 1. 已登录正式用户：严格按当前学校租户检查学校级加密配置（沙盒虚拟租户跳过此步）
+	if user != nil && !isSandboxUser && strings.TrimSpace(user.SchoolID) != "" && s.store != nil {
 		if rec, err := s.store.GetBySchoolID(ctx, user.SchoolID); err == nil && rec != nil && rec.IsEnabled && strings.TrimSpace(rec.EncryptedAPIKey) != "" {
 			model := strings.TrimSpace(rec.Model)
 			if providerID, ok := ai.NormalizeProviderID(rec.Provider); ok && model == "" {
@@ -723,9 +725,13 @@ func (s *SchoolAISettingsService) GetPublicStatus(ctx context.Context, user *aut
 		}
 	}
 
-	// 3. 匿名态（登录页）：检查是否存在已启用的学校配置（仅返回脱敏摘要，不暴露学校 ID 或密钥）
-	if user == nil && s.store != nil {
+	// 3. 匿名态（登录页）与只读沙盒体验态：检查是否存在已启用的学校配置（仅返回脱敏摘要，不暴露学校 ID 或密钥）
+	if (user == nil || isSandboxUser) && s.store != nil {
 		if hasAny, provider, model, err := s.store.HasAnyEnabled(ctx); err == nil && hasAny {
+			model = strings.TrimSpace(model)
+			if providerID, ok := ai.NormalizeProviderID(provider); ok && model == "" {
+				model = defaultModelForProvider(providerID)
+			}
 			return AIStatusResponse{
 				Ready:            true,
 				Mode:             "live",

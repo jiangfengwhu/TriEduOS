@@ -138,6 +138,51 @@ describe("Wave 72A：生产隔离沙盒、强制建校令牌门禁与可打印�
       expect(authSrc).toContain('data-testid="auth-claim-prefill-notice"');
       expect(authSrc).toContain('data-testid="auth-parent-link-lock-banner"');
     });
+
+    it("AuthScreen 在 bootstrapEnabled=false 时展示建校锁定横幅与沙盒快捷入口，配置令牌后解锁建校按钮", () => {
+      const lockedHtml = renderToStaticMarkup(
+        createElement(ThemeProvider, {
+          children: createElement(I18nProvider, {
+            children: createElement(AuthScreen, {
+              onAuthenticated: () => {},
+              demoLoginEnabled: false,
+              sandboxTourEnabled: true,
+              initialOnboardingStatus: {
+                initialized: false,
+                requiresBootstrapToken: true,
+                bootstrapEnabled: false,
+                mailConfigured: false,
+              },
+            }),
+          }),
+        }),
+      );
+      expect(lockedHtml).toContain('data-testid="auth-school-bootstrap-locked-banner"');
+      expect(lockedHtml).toContain('data-testid="auth-bootstrap-locked-sandbox-btn"');
+      expect(lockedHtml).toContain('data-testid="auth-bootstrap-admin-hint-toggle"');
+      expect(lockedHtml).not.toContain('data-testid="auth-open-bootstrap-btn"');
+
+      const unlockedHtml = renderToStaticMarkup(
+        createElement(ThemeProvider, {
+          children: createElement(I18nProvider, {
+            children: createElement(AuthScreen, {
+              onAuthenticated: () => {},
+              demoLoginEnabled: false,
+              sandboxTourEnabled: true,
+              initialOnboardingStatus: {
+                initialized: false,
+                requiresBootstrapToken: true,
+                bootstrapEnabled: true,
+                mailConfigured: true,
+              },
+            }),
+          }),
+        }),
+      );
+      expect(unlockedHtml).toContain('data-testid="auth-school-bootstrap-banner"');
+      expect(unlockedHtml).toContain('data-testid="auth-open-bootstrap-btn"');
+      expect(unlockedHtml).not.toContain('data-testid="auth-school-bootstrap-locked-banner"');
+    });
   });
 
   describe("3. TeacherClassesView 家长绑定码留存、CSV 导出与家校一体二维码直达卡", () => {

@@ -622,3 +622,101 @@ func TestSchoolAISettingsService_ResolveCacheConcurrentSafety(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestSchoolAISettingsService_GetPublicStatus_FourIdentityPaths(t *testing.T) {
+	store := newMemorySchoolAIStore()
+	cipher := ai.NewSecretCipher("public-status-master-key", "jwt-fallback")
+	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "openai"}, nil)
+	svc := NewSchoolAISettingsService(store, cipher, reg, true)
+
+	configuredSchoolID := "sch_formal_configured_99"
+	rawSecretKey := "sk-formal-secret-key-do-not-leak-8888"
+	adminConfigured := &auth.AuthUser{ID: "usr_adm_cfg", SchoolID: configuredSchoolID, Role: "admin"}
+
+	if _, err := svc.UpsertSchoolSettings(context.Background(), adminConfigured, UpsertSchoolAISettingsInput{
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		APIKey:    rawSecretKey,
+		IsEnabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertSchoolSettings failed: %v", err)
+	}
+
+	assertNoTenantLeak := func(t *testing.T, label string, resp AIStatusResponse) {
+		t.Helper()
+		payload, err := json.Marshal(resp)
+		if err != nil {
+			t.Fatalf("%s: marshal AIStatusResponse: %v", label, err)
+		}
+		text := string(payload)
+		if strings.Contains(text, configuredSchoolID) || strings.Contains(text, rawSecretKey) {
+			t.Fatalf("%s: response leaked tenant secret or schoolId: %s", label, text)
+		}
+	}
+
+	// 1. 已配置正式学校：返回 live / school 且未降级
+	formalConfiguredUser := &auth.AuthUser{ID: "usr_t_cfg", SchoolID: configuredSchoolID, Role: "teacher"}
+	stConfigured := svc.GetPublicStatus(context.Background(), formalConfiguredUser)
+	if !stConfigured.Ready || stConfigured.Mode != "live" || stConfigured.Source != "school" || stConfigured.Degraded || !stConfigured.SchoolConfigured {
+		t.Fatalf("expected live school status for configured formal school, got %+v", stConfigured)
+	}
+	if stConfigured.Provider != "openai" || stConfigured.Model != "gpt-4o-mini" {
+		t.Fatalf("unexpected provider/model for configured formal school: %+v", stConfigured)
+	}
+
+	// 2. 未配置正式学校：严格多租户隔离，仍返回 mock / degraded
+	formalUnconfiguredUser := &auth.AuthUser{ID: "usr_t_other", SchoolID: "sch_formal_unconfigured_02", Role: "teacher"}
+	stUnconfigured := svc.GetPublicStatus(context.Background(), formalUnconfiguredUser)
+	if stUnconfigured.Ready || stUnconfigured.Mode != "mock" || stUnconfigured.Source != "mock" || !stUnconfigured.Degraded || stUnconfigured.SchoolConfigured {
+		t.Fatalf("expected isolated mock/degraded status for unconfigured formal school, got %+v", stUnconfigured)
+	}
+	assertNoTenantLeak(t, "unconfigured-formal", stUnconfigured)
+
+	// 3. 匿名访客（user == nil）：返回站点脱敏 live 状态，不泄露学校 ID 或密钥
+	stAnon := svc.GetPublicStatus(context.Background(), nil)
+	if !stAnon.Ready || stAnon.Mode != "live" || stAnon.Source != "school" || stAnon.Degraded || !stAnon.SchoolConfigured {
+		t.Fatalf("expected live sanitized status for anonymous visitor, got %+v", stAnon)
+	}
+	if stAnon.Provider != "openai" || stAnon.Model != "gpt-4o-mini" {
+		t.Fatalf("unexpected provider/model for anonymous visitor: %+v", stAnon)
+	}
+	assertNoTenantLeak(t, "anonymous", stAnon)
+
+	// 4a. 沙盒会话（IsSandbox: true 且 SchoolID 为虚拟沙盒租户）：继承站点脱敏 live 状态且不泄露租户信息
+	sandboxFlagUser := &auth.AuthUser{
+		ID:        "usr_sandbox_teacher",
+		SchoolID:  auth.SandboxSchoolID,
+		Role:      "teacher",
+		IsSandbox: true,
+	}
+	stSandboxFlag := svc.GetPublicStatus(context.Background(), sandboxFlagUser)
+	if !stSandboxFlag.Ready || stSandboxFlag.Mode != "live" || stSandboxFlag.Source != "school" || stSandboxFlag.Degraded || !stSandboxFlag.SchoolConfigured {
+		t.Fatalf("expected live sanitized status for IsSandbox user, got %+v", stSandboxFlag)
+	}
+	if stSandboxFlag.Provider != stAnon.Provider || stSandboxFlag.Model != stAnon.Model {
+		t.Fatalf("expected sandbox status (%+v) to match anonymous sanitized status (%+v)", stSandboxFlag, stAnon)
+	}
+	assertNoTenantLeak(t, "sandbox-flag", stSandboxFlag)
+
+	// 4b. 沙盒会话（仅凭 SchoolID == auth.SandboxSchoolID 识别）：同样继承站点脱敏 live 状态
+	sandboxSchoolOnlyUser := &auth.AuthUser{
+		ID:       "usr_sandbox_student",
+		SchoolID: auth.SandboxSchoolID,
+		Role:     "student",
+	}
+	stSandboxSchool := svc.GetPublicStatus(context.Background(), sandboxSchoolOnlyUser)
+	if !stSandboxSchool.Ready || stSandboxSchool.Mode != "live" || stSandboxSchool.Source != "school" || stSandboxSchool.Degraded || !stSandboxSchool.SchoolConfigured {
+		t.Fatalf("expected live sanitized status for SandboxSchoolID user, got %+v", stSandboxSchool)
+	}
+	assertNoTenantLeak(t, "sandbox-school-id", stSandboxSchool)
+
+	// 5. 当站点不存在任何已启用学校配置时，匿名与沙盒均回落至演示降级态
+	if err := svc.DeleteSchoolSettings(context.Background(), adminConfigured); err != nil {
+		t.Fatalf("DeleteSchoolSettings failed: %v", err)
+	}
+	stSandboxDegraded := svc.GetPublicStatus(context.Background(), sandboxFlagUser)
+	if stSandboxDegraded.Ready || stSandboxDegraded.Mode != "mock" || !stSandboxDegraded.Degraded {
+		t.Fatalf("expected degraded mock status for sandbox when no enabled school exists, got %+v", stSandboxDegraded)
+	}
+}
+
