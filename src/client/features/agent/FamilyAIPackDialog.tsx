@@ -21,6 +21,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 
 export const OPEN_FAMILY_AI_PACK_EVENT = "trieduos:open-family-ai-pack";
@@ -399,7 +400,11 @@ export function FamilyAIPackDialog({
               <Receipt className="size-3.5 text-ink-you" />
               <span>已购家庭加量包与电子收据</span>
             </div>
-            <div className="max-h-44 space-y-1.5 overflow-y-auto">
+            <ScrollCueContainer
+              direction="vertical"
+              showScrollButtons={false}
+              viewportClassName="max-h-44 space-y-1.5"
+            >
               {myPacks.map((pack) => {
                 const packBusy = busyPackId === pack.id;
                 const canRefund = pack.status === "active" && pack.usedTokens === 0;
@@ -459,7 +464,7 @@ export function FamilyAIPackDialog({
                   </div>
                 );
               })}
-            </div>
+            </ScrollCueContainer>
           </div>
         ) : null}
       </DialogContent>

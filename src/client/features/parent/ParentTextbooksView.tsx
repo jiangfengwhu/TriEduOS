@@ -559,7 +559,11 @@ export function ParentTextbooksView({
                   该教材暂未录入细分章节大纲，可直接阅读右侧教材正文或打开原版 PDF。
                 </p>
               ) : (
-                <div className="max-h-[32rem] space-y-1.5 overflow-y-auto pr-1">
+                <ScrollCueContainer
+                  direction="vertical"
+                  showScrollButtons={false}
+                  viewportClassName="max-h-[32rem] space-y-1.5 pr-1"
+                >
                   {flatChapters.map((ch) => {
                     const isActive = activeChapter?.id === ch.id;
                     return (
@@ -588,7 +592,7 @@ export function ParentTextbooksView({
                       </Button>
                     );
                   })}
-                </div>
+                </ScrollCueContainer>
               )}
             </Paper>
 

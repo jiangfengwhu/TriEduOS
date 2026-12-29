@@ -1,10 +1,14 @@
 import "katex/dist/katex.min.css";
-import { memo, type ComponentProps } from "react";
+import { memo, useEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import {
+  attachScrollCueToElement,
+  useScrollCue,
+} from "@/components/ui/scroll-cue-container";
 import { cn } from "@/lib/utils";
 
 export interface RichMarkdownMathCoreProps {
@@ -48,6 +52,42 @@ const REHYPE_PLUGINS = [
   [rehypeSanitize, SANITIZE_SCHEMA],
   [rehypeKatex, { throwOnError: false, strict: "ignore" }],
 ] as NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>;
+
+function MarkdownScrollPre({ children }: { children?: ReactNode }) {
+  const scrollCue = useScrollCue<HTMLPreElement>("horizontal");
+  return (
+    <pre
+      ref={scrollCue.ref}
+      data-slot="markdown-pre"
+      {...scrollCue.scrollCueProps}
+      className={cn(
+        scrollCue.scrollCueProps.className,
+        "my-2 max-w-full overflow-x-auto rounded-sm border border-line-soft bg-paper-shade/60 p-2.5 font-mono text-xs leading-relaxed text-ink first:mt-0 last:mb-0 [&>code]:border-0 [&>code]:bg-transparent [&>code]:p-0",
+      )}
+    >
+      {children}
+    </pre>
+  );
+}
+
+function MarkdownScrollTable({ children }: { children?: ReactNode }) {
+  const scrollCue = useScrollCue<HTMLDivElement>("horizontal");
+  return (
+    <div
+      ref={scrollCue.ref}
+      data-slot="markdown-table-container"
+      {...scrollCue.scrollCueProps}
+      className={cn(
+        scrollCue.scrollCueProps.className,
+        "my-2 max-w-full overflow-x-auto first:mt-0 last:mb-0",
+      )}
+    >
+      <table className="w-full border-collapse border border-line-soft text-left text-xs">
+        {children}
+      </table>
+    </div>
+  );
+}
 
 function buildMarkdownComponents(compact: boolean): Components {
   return {
@@ -115,11 +155,7 @@ function buildMarkdownComponents(compact: boolean): Components {
         {children}
       </blockquote>
     ),
-    pre: ({ children }) => (
-      <pre className="my-2 max-w-full overflow-x-auto rounded-sm border border-line-soft bg-paper-shade/60 p-2.5 font-mono text-xs leading-relaxed text-ink first:mt-0 last:mb-0 [&>code]:border-0 [&>code]:bg-transparent [&>code]:p-0">
-        {children}
-      </pre>
-    ),
+    pre: ({ children }) => <MarkdownScrollPre>{children}</MarkdownScrollPre>,
     code: ({ className, children, ...props }) => (
       <code
         className={cn(
@@ -131,13 +167,7 @@ function buildMarkdownComponents(compact: boolean): Components {
         {children}
       </code>
     ),
-    table: ({ children }) => (
-      <div className="my-2 max-w-full overflow-x-auto first:mt-0 last:mb-0">
-        <table className="w-full border-collapse border border-line-soft text-left text-xs">
-          {children}
-        </table>
-      </div>
-    ),
+    table: ({ children }) => <MarkdownScrollTable>{children}</MarkdownScrollTable>,
     thead: ({ children }) => <thead className="bg-paper-shade/60 text-ink">{children}</thead>,
     th: ({ children }) => (
       <th className="border border-line-soft px-2.5 py-1.5 font-semibold text-ink">{children}</th>
@@ -171,10 +201,32 @@ export const RichMarkdownMathCore = memo(function RichMarkdownMathCore({
   compact = false,
   className,
 }: RichMarkdownMathCoreProps) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!content) return;
+    const root = rootRef.current;
+    if (!root || typeof root.querySelectorAll !== "function") return;
+    const cleanups: Array<() => void> = [];
+    const nodes = root.querySelectorAll(".katex-display");
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      if (node) {
+        cleanups.push(attachScrollCueToElement(node as HTMLElement, "horizontal"));
+      }
+    }
+    return () => {
+      for (const cleanup of cleanups) {
+        cleanup();
+      }
+    };
+  }, [content, compact]);
+
   if (!content) return null;
 
   return (
     <div
+      ref={rootRef}
       data-rich-markdown-math="true"
       className={cn(
         "min-w-0 max-w-full break-words font-sans text-ink",

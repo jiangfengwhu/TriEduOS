@@ -28,6 +28,7 @@ export interface ScrollCueContainerProps extends React.ComponentProps<"div"> {
   viewportClassName?: string;
   viewportRef?: React.Ref<HTMLDivElement>;
   onScrollStateChange?: (state: ScrollCueState) => void;
+  deferInitialSync?: boolean;
 }
 
 const EDGE_EPSILON = 8;
@@ -150,26 +151,158 @@ function cancelScrollCueTask(task: ScrollCueSyncTask): void {
   }
 }
 
-function ScrollCueContainer({
-  direction = "horizontal",
-  showHorizontalHint = false,
-  showScrollButtons = true,
-  controlsPlacement = "inline",
-  hintLabel = "左右滑动查看更多",
-  fadeSize = 24,
-  className,
-  viewportClassName,
-  viewportRef,
-  onScrollStateChange,
-  children,
-  style,
-  ...props
-}: ScrollCueContainerProps) {
-  const internalViewportRef = React.useRef<HTMLDivElement | null>(null);
-  const mergedViewportRef = useMergedRef<HTMLDivElement>(
-    internalViewportRef,
-    viewportRef,
-  );
+export interface UseScrollCueOptions {
+  enabled?: boolean;
+  fadeSize?: number;
+  onScrollStateChange?: (state: ScrollCueState) => void;
+  fallbackDependency?: unknown;
+  deferInitialSync?: boolean;
+}
+
+export interface ScrollCueViewportProps {
+  className: string;
+  style?: React.CSSProperties;
+  "data-can-scroll-left": "true" | "false";
+  "data-can-scroll-right": "true" | "false";
+  "data-can-scroll-top": "true" | "false";
+  "data-can-scroll-bottom": "true" | "false";
+  "data-has-x-mask": "true" | "false";
+  "data-has-y-mask": "true" | "false";
+}
+
+export interface UseScrollCueResult<T extends HTMLElement = HTMLDivElement> {
+  ref: React.RefObject<T | null>;
+  cueState: ScrollCueState;
+  hasScrolledHorizontal: boolean;
+  scheduleSync: () => void;
+  scrollCueProps: ScrollCueViewportProps;
+}
+
+function addViewportClass(el: HTMLElement): void {
+  if (el.classList && typeof el.classList.add === "function") {
+    el.classList.add("ll-scroll-cue-viewport");
+    return;
+  }
+  const current = el.getAttribute("class") ?? "";
+  const tokens = current ? current.split(/\s+/).filter(Boolean) : [];
+  if (!tokens.includes("ll-scroll-cue-viewport")) {
+    tokens.push("ll-scroll-cue-viewport");
+    el.setAttribute("class", tokens.join(" "));
+  }
+}
+
+function applyScrollCueAttributes(el: HTMLElement, state: ScrollCueState): void {
+  const hasXMask = state.left || state.right;
+  const hasYMask = state.top || state.bottom;
+  el.setAttribute("data-can-scroll-left", state.left ? "true" : "false");
+  el.setAttribute("data-can-scroll-right", state.right ? "true" : "false");
+  el.setAttribute("data-can-scroll-top", state.top ? "true" : "false");
+  el.setAttribute("data-can-scroll-bottom", state.bottom ? "true" : "false");
+  el.setAttribute("data-has-x-mask", hasXMask ? "true" : "false");
+  el.setAttribute("data-has-y-mask", hasYMask ? "true" : "false");
+}
+
+function attachScrollCueToElement(
+  el: HTMLElement,
+  direction: ScrollCueDirection = "horizontal",
+): () => void {
+  let disposed = false;
+  let lastState: ScrollCueState = EMPTY_STATE;
+
+  addViewportClass(el);
+  applyScrollCueAttributes(el, EMPTY_STATE);
+
+  const syncTask: ScrollCueSyncTask = {
+    read: () => {
+      if (disposed) return null;
+      return computeScrollCueState(el, direction);
+    },
+    write: (next) => {
+      if (disposed) return;
+      if (!sameScrollState(lastState, next)) {
+        lastState = next;
+        applyScrollCueAttributes(el, next);
+      }
+    },
+  };
+
+  const scheduleSync = () => {
+    if (disposed) return;
+    scheduleScrollCueTask(syncTask);
+  };
+
+  scheduleSync();
+
+  el.addEventListener("scroll", scheduleSync, { passive: true });
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("resize", scheduleSync);
+  }
+
+  let ro: ResizeObserver | null = null;
+  const observedChildren = new Set<Element>();
+
+  const syncObservedChildren = () => {
+    if (!ro) return;
+    const currentChildren = new Set<Element>(getElementChildren(el));
+    for (const child of observedChildren) {
+      if (!currentChildren.has(child)) {
+        ro.unobserve(child);
+        observedChildren.delete(child);
+      }
+    }
+    for (const child of currentChildren) {
+      if (!observedChildren.has(child)) {
+        ro.observe(child);
+        observedChildren.add(child);
+      }
+    }
+  };
+
+  if (typeof ResizeObserver === "function") {
+    ro = new ResizeObserver(scheduleSync);
+    ro.observe(el);
+    syncObservedChildren();
+  }
+
+  let mo: MutationObserver | null = null;
+  if (typeof MutationObserver === "function") {
+    mo = new MutationObserver(() => {
+      syncObservedChildren();
+      scheduleSync();
+    });
+    mo.observe(el, { childList: true, subtree: false });
+  }
+
+  return () => {
+    disposed = true;
+    el.removeEventListener("scroll", scheduleSync);
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("resize", scheduleSync);
+    }
+    if (mo) {
+      mo.disconnect();
+    }
+    if (ro) {
+      ro.disconnect();
+    }
+    observedChildren.clear();
+    cancelScrollCueTask(syncTask);
+  };
+}
+
+function useScrollCue<T extends HTMLElement = HTMLDivElement>(
+  direction: ScrollCueDirection = "horizontal",
+  options: UseScrollCueOptions = {},
+): UseScrollCueResult<T> {
+  const {
+    enabled = true,
+    fadeSize = 24,
+    onScrollStateChange,
+    fallbackDependency,
+    deferInitialSync = false,
+  } = options;
+
+  const ref = React.useRef<T | null>(null);
   const [cueState, setCueState] = React.useState<ScrollCueState>(EMPTY_STATE);
   const [hasScrolledHorizontal, setHasScrolledHorizontal] =
     React.useState(false);
@@ -181,7 +314,17 @@ function ScrollCueContainer({
   const scheduleSyncRef = React.useRef<(() => void) | null>(null);
 
   React.useEffect(() => {
-    const el = internalViewportRef.current;
+    if (!enabled) {
+      scheduleSyncRef.current = null;
+      if (!sameScrollState(stateRef.current, EMPTY_STATE)) {
+        stateRef.current = EMPTY_STATE;
+        setCueState(EMPTY_STATE);
+        onChangeRef.current?.(EMPTY_STATE);
+      }
+      return;
+    }
+
+    const el = ref.current;
     if (!el) return;
 
     let disposed = false;
@@ -189,7 +332,7 @@ function ScrollCueContainer({
     const syncTask: ScrollCueSyncTask = {
       read: () => {
         if (disposed) return null;
-        const currentEl = internalViewportRef.current;
+        const currentEl = ref.current;
         if (!currentEl) return null;
         return computeScrollCueState(currentEl, direction);
       },
@@ -213,7 +356,9 @@ function ScrollCueContainer({
     };
 
     scheduleSyncRef.current = scheduleSync;
-    scheduleSync();
+    if (!deferInitialSync) {
+      scheduleSync();
+    }
 
     el.addEventListener("scroll", scheduleSync, { passive: true });
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
@@ -273,11 +418,12 @@ function ScrollCueContainer({
       observedChildren.clear();
       cancelScrollCueTask(syncTask);
     };
-  }, [direction]);
+  }, [direction, enabled, deferInitialSync]);
 
   // Fallback for environments lacking ResizeObserver or MutationObserver:
   // still routes through RAF batching instead of synchronous layout reads.
   React.useEffect(() => {
+    if (!enabled || deferInitialSync) return;
     if (
       typeof ResizeObserver === "function" &&
       typeof MutationObserver === "function"
@@ -285,7 +431,73 @@ function ScrollCueContainer({
       return;
     }
     scheduleSyncRef.current?.();
-  }, [children]);
+  }, [enabled, deferInitialSync, fallbackDependency]);
+
+  const scheduleSync = React.useCallback(() => {
+    scheduleSyncRef.current?.();
+  }, []);
+
+  const effectiveState = enabled ? cueState : EMPTY_STATE;
+  const hasXMask = effectiveState.left || effectiveState.right;
+  const hasYMask = effectiveState.top || effectiveState.bottom;
+
+  const scrollCueProps: ScrollCueViewportProps = {
+    className: enabled ? "ll-scroll-cue-viewport" : "",
+    ...(fadeSize !== 24
+      ? {
+          style: {
+            "--ll-scroll-fade": `${fadeSize}px`,
+          } as React.CSSProperties,
+        }
+      : {}),
+    "data-can-scroll-left": effectiveState.left ? "true" : "false",
+    "data-can-scroll-right": effectiveState.right ? "true" : "false",
+    "data-can-scroll-top": effectiveState.top ? "true" : "false",
+    "data-can-scroll-bottom": effectiveState.bottom ? "true" : "false",
+    "data-has-x-mask": hasXMask ? "true" : "false",
+    "data-has-y-mask": hasYMask ? "true" : "false",
+  };
+
+  return {
+    ref,
+    cueState: effectiveState,
+    hasScrolledHorizontal,
+    scheduleSync,
+    scrollCueProps,
+  };
+}
+
+function ScrollCueContainer({
+  direction = "horizontal",
+  showHorizontalHint = false,
+  showScrollButtons = true,
+  controlsPlacement = "inline",
+  hintLabel = "左右滑动查看更多",
+  fadeSize = 24,
+  className,
+  viewportClassName,
+  viewportRef,
+  onScrollStateChange,
+  deferInitialSync = false,
+  children,
+  style,
+  ...props
+}: ScrollCueContainerProps) {
+  const {
+    ref: internalViewportRef,
+    cueState,
+    hasScrolledHorizontal,
+    scheduleSync,
+    scrollCueProps,
+  } = useScrollCue<HTMLDivElement>(direction, {
+    onScrollStateChange,
+    fallbackDependency: children,
+    deferInitialSync,
+  });
+  const mergedViewportRef = useMergedRef<HTMLDivElement>(
+    internalViewportRef,
+    viewportRef,
+  );
 
   const handleHorizontalStep = React.useCallback((dir: "left" | "right") => {
     const el = internalViewportRef.current;
@@ -301,9 +513,9 @@ function ScrollCueContainer({
       el.scrollBy({ left: delta, behavior: getScrollBehavior(el) });
     } else {
       el.scrollLeft = nextScrollLeft;
-      scheduleSyncRef.current?.();
+      scheduleSync();
     }
-  }, []);
+  }, [internalViewportRef, scheduleSync]);
 
   const overflowClass =
     direction === "horizontal"
@@ -313,8 +525,7 @@ function ScrollCueContainer({
         : "overflow-auto";
 
   const isHorizontalTrack = direction === "horizontal" || direction === "both";
-  const hasXMask = cueState.left || cueState.right;
-  const hasYMask = cueState.top || cueState.bottom;
+  const isVerticalOnly = direction === "vertical";
   const canShowHint = showHorizontalHint && isHorizontalTrack && cueState.right;
   const hintVisible = canShowHint && !hasScrolledHorizontal;
   const isExternalControls =
@@ -395,9 +606,11 @@ function ScrollCueContainer({
       data-can-scroll-bottom={cueState.bottom ? "true" : "false"}
       className={cn(
         "relative min-w-0",
-        isExternalControls
+        isVerticalOnly
           ? "flex flex-col"
-          : isHorizontalTrack && (showScrollButtons || showHorizontalHint) && "flex flex-col",
+          : isExternalControls
+            ? "flex flex-col"
+            : isHorizontalTrack && (showScrollButtons || showHorizontalHint) && "flex flex-col",
         className,
       )}
       style={fadeVars}
@@ -408,6 +621,7 @@ function ScrollCueContainer({
       <div
         className={cn(
           "min-w-0",
+          isVerticalOnly && "flex min-h-0 flex-1 flex-col",
           !isExternalControls && isHorizontalTrack && showScrollButtons && "flex items-center gap-1",
           isExternalControls && "flex-1 min-h-0",
         )}
@@ -427,14 +641,11 @@ function ScrollCueContainer({
         <div
           ref={mergedViewportRef}
           data-slot="scroll-cue-viewport"
-          data-can-scroll-left={cueState.left ? "true" : "false"}
-          data-can-scroll-right={cueState.right ? "true" : "false"}
-          data-can-scroll-top={cueState.top ? "true" : "false"}
-          data-can-scroll-bottom={cueState.bottom ? "true" : "false"}
-          data-has-x-mask={hasXMask ? "true" : "false"}
-          data-has-y-mask={hasYMask ? "true" : "false"}
+          {...scrollCueProps}
           className={cn(
-            "ll-scroll-cue-viewport min-w-0",
+            scrollCueProps.className,
+            "min-w-0",
+            isVerticalOnly && "min-h-0 flex-1",
             !isExternalControls && isHorizontalTrack && showScrollButtons && "flex-1 self-stretch",
             overflowClass,
             viewportClassName,
@@ -483,4 +694,9 @@ function ScrollCueContainer({
   );
 }
 
-export { ScrollCueContainer, computeScrollCueState };
+export {
+  ScrollCueContainer,
+  attachScrollCueToElement,
+  computeScrollCueState,
+  useScrollCue,
+};

@@ -27,6 +27,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -896,8 +897,12 @@ export function InlineTextAssistTrigger({
             </div>
           ) : null}
 
-          <div
-            className="max-h-56 overflow-y-auto rounded-sm border border-line-soft bg-paper/85 p-2 leading-relaxed"
+          <ScrollCueContainer
+            direction="vertical"
+            showScrollButtons={false}
+            deferInitialSync
+            className="rounded-sm border border-line-soft bg-paper/85"
+            viewportClassName="max-h-56 p-2 leading-relaxed"
             data-testid={`${testIdPrefix}-diff-body`}
           >
             {!draftText && streaming ? (
@@ -1005,7 +1010,7 @@ export function InlineTextAssistTrigger({
                 </div>
               </div>
             )}
-          </div>
+          </ScrollCueContainer>
 
           <div
             className="flex flex-wrap items-center justify-between gap-1.5"

@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -268,10 +269,10 @@ export function PersonalAISettingsDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-h-[88vh] overflow-y-auto sm:max-w-lg"
+        className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-lg"
         data-testid="personal-ai-settings-dialog"
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2 font-hand text-xl">
             <Bot className="size-5 text-ink-you" />
             <span>{isStudentOrParent ? "AI 辅导可用状态" : "学校 AI 配额与模型配置"}</span>
@@ -285,6 +286,12 @@ export function PersonalAISettingsDialog({
           </DialogDescription>
         </DialogHeader>
 
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="min-h-0 flex-1"
+          viewportClassName="pr-1"
+        >
         <div className="space-y-4" data-testid="ai-dialog-panel-quota">
           {/* 额度摘要卡：学生与家长展示通俗中文状态，教师与管理员展示配额进度 */}
           <div
@@ -531,8 +538,9 @@ export function PersonalAISettingsDialog({
             </div>
           ) : null}
         </div>
+        </ScrollCueContainer>
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             {isStudentOrParent ? "返回继续学习" : "关闭"}
           </Button>

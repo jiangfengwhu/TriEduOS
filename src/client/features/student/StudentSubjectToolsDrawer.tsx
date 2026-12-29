@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Paper } from "@/components/ui/paper";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Dialog,
   DialogContent,
@@ -130,9 +131,9 @@ export function StudentSubjectToolsDrawer({
       <DialogContent
         data-testid="student-subject-tools-drawer"
         data-layout-mode="workspace"
-        className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1240px)] flex-col gap-4 overflow-y-auto p-5 sm:max-w-[min(96vw,1240px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
+        className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1240px)] flex-col gap-4 overflow-hidden p-5 sm:max-w-[min(96vw,1240px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
       >
-        <DialogHeader className="space-y-1 pr-8 text-left">
+        <DialogHeader className="shrink-0 space-y-1 pr-8 text-left">
           <DialogTitle className="flex flex-wrap items-center gap-2 font-hand text-xl font-bold text-ink">
             <Wrench className="size-4 text-ink-you" />
             <span>
@@ -147,6 +148,12 @@ export function StudentSubjectToolsDrawer({
           </DialogDescription>
         </DialogHeader>
 
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="min-h-0 flex-1"
+          viewportClassName="flex flex-col gap-4 pr-1"
+        >
         {/* 教具切换区 */}
         <div className="space-y-2.5">
           {partitioned.matched.length > 0 ? (
@@ -233,6 +240,7 @@ export function StudentSubjectToolsDrawer({
             </Paper>
           </div>
         ) : null}
+        </ScrollCueContainer>
       </DialogContent>
     </Dialog>
   );

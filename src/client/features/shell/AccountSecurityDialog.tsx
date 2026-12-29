@@ -33,6 +33,7 @@ import {
 } from "@/api";
 import { useI18n, useIsSandbox } from "@/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -711,10 +712,10 @@ export function AccountSecurityDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
+        className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-2xl"
         data-testid="account-security-dialog"
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2 font-hand text-xl">
             <ShieldCheck className="size-5 text-green" />
             <span>账号安全与登录设备</span>
@@ -723,13 +724,20 @@ export function AccountSecurityDialog({
             管理当前账号的活跃登录设备、一键下线教室公用电脑，以及绑定第三方免登账号与修改密码。
           </DialogDescription>
         </DialogHeader>
-        <AccountSecurityPanel
-          active={open}
-          user={user}
-          onClose={() => onOpenChange(false)}
-          onLogout={onLogout}
-        />
-        <DialogFooter>
+        <ScrollCueContainer
+          direction="vertical"
+          showScrollButtons={false}
+          className="min-h-0 flex-1"
+          viewportClassName="pr-1"
+        >
+          <AccountSecurityPanel
+            active={open}
+            user={user}
+            onClose={() => onOpenChange(false)}
+            onLogout={onLogout}
+          />
+        </ScrollCueContainer>
+        <DialogFooter className="shrink-0">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             关闭
           </Button>
