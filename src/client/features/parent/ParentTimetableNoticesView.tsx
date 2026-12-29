@@ -728,7 +728,7 @@ export function ParentTimetableNoticesView({
                         aria-label={`为 ${day.label}（${dateKey}）发起全天请假`}
                         title={`点击为 ${day.label}（${dateKey}）发起全天请假`}
                         onClick={() => openLeaveDialogForDate(dateKey, "full_day")}
-                        className="flex h-auto w-full justify-start gap-1.5 rounded-sm px-1 py-0.5 text-left font-normal transition-colors hover:bg-paper-shade/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
+                        className="flex h-auto w-full justify-start gap-1.5 rounded-sm px-1 py-0.5 text-left font-normal text-ink transition-colors hover:bg-paper-shade/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
                       >
                         <span>{day.label}</span>
                         <span className="ll-num text-xs font-normal tabular-nums text-ink-muted">

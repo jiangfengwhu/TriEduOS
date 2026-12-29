@@ -2388,7 +2388,7 @@ export function TeacherGradebookView({
                     type="button"
                     aria-label="清空搜索关键词"
                     onClick={() => setSearchQuery("")}
-                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded-sm p-0.5 text-ink-muted hover:text-ink"
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded-sm p-0.5 text-ink-muted transition-[color,transform] hover:text-ink active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100"
                   >
                     <X className="size-3.5" />
                   </button>
@@ -2490,7 +2490,7 @@ export function TeacherGradebookView({
                       type="button"
                       data-testid="gradebook-sort-name"
                       onClick={() => handleToggleColumnSort({ kind: "name" })}
-                      className="inline-flex items-center gap-1 text-left font-bold text-ink hover:text-ink-you"
+                      className="inline-flex items-center gap-1 text-left font-bold text-ink transition-[color,transform] hover:text-ink-you active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100"
                     >
                       <span>学生姓名</span>
                       {sortState?.key.kind === "name" ? (
@@ -2527,7 +2527,7 @@ export function TeacherGradebookView({
                             onClick={() =>
                               handleToggleColumnSort({ kind: "assignment", assignmentId: asg.id })
                             }
-                            className="inline-flex max-w-28 items-center gap-1 truncate font-hand text-xs font-bold text-ink hover:text-ink-you"
+                            className="inline-flex max-w-28 items-center gap-1 truncate font-hand text-xs font-bold text-ink transition-[color,transform] hover:text-ink-you active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100"
                             title={`点击按《${asg.titleZh}》成绩排序`}
                           >
                             <span className="truncate">{asg.titleZh}</span>
@@ -2639,7 +2639,7 @@ export function TeacherGradebookView({
                       type="button"
                       data-testid="gradebook-sort-total"
                       onClick={() => handleToggleColumnSort({ kind: "total" })}
-                      className="inline-flex items-center justify-end gap-1 font-bold text-ink hover:text-ink-you"
+                      className="inline-flex items-center justify-end gap-1 font-bold text-ink transition-[color,transform] hover:text-ink-you active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100"
                     >
                       <span>{isWeightedConfigured ? "加权总评" : "个人均分"}</span>
                       {sortState?.key.kind === "total" ? (

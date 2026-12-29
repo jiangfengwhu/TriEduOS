@@ -1200,7 +1200,7 @@ function AppShellInner({
                         data-active={active ? "true" : "false"}
                         aria-current={active ? "page" : undefined}
                         onClick={() => handleSelectNavTab(item.id)}
-                        className={`relative flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 py-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        className={`relative flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 py-2 text-xs transition-[color,background-color,transform] active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                           active
                             ? "bg-paper-shade/60 font-hand font-bold text-ink"
                             : "text-ink-muted hover:text-ink"

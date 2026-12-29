@@ -47,6 +47,7 @@ import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
 import {
   Select,
   SelectContent,
@@ -792,7 +793,7 @@ export function StudentWorkflowsContent({
           <Skeleton className="h-24 w-full" />
         </div>
       ) : (
-        <div className="space-y-3">
+        <Reveal effect="soak" threshold={0.01} className="space-y-3">
           {/* 1. 官方推荐：每周个人错题与作业复盘 */}
           <Paper
             stock="paper"
@@ -1242,7 +1243,7 @@ export function StudentWorkflowsContent({
               })}
             </div>
           ) : null}
-        </div>
+        </Reveal>
       )}
 
       {/* 删除确认弹窗 */}

@@ -305,6 +305,12 @@ function AppContent() {
   const [pendingAgentPrefill, setPendingAgentPrefill] = useState<PendingAgentPrefill | null>(null);
   const [pendingEntityFocus, setPendingEntityFocus] = useState<PendingEntityFocus | null>(null);
   const [reauthRequired, setReauthRequired] = useState(false);
+  const [reauthMounted, setReauthMounted] = useState(false);
+  useEffect(() => {
+    if (reauthRequired) {
+      setReauthMounted(true);
+    }
+  }, [reauthRequired]);
   const agentBridgeNonceRef = useRef(0);
   const mountedRef = useRef(true);
   const activeUserIdRef = useRef<string | null>(null);
@@ -1520,7 +1526,7 @@ function AppContent() {
                 </Reveal>
               </Suspense>
             </AppShell>
-            {reauthRequired ? (
+            {reauthMounted || reauthRequired ? (
               <Suspense fallback={null}>
                 <ReauthModal
                   open={reauthRequired}

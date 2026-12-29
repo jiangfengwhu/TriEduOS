@@ -261,9 +261,8 @@ jobs:
           path: e2e/artifacts
 
   trirole-contrast-audit:
-    name: Playwright Tri-Role WCAG 2.1 AA Contrast Audit (Non-Blocking)
+    name: Playwright Tri-Role WCAG 2.1 AA Contrast Audit
     runs-on: ubuntu-latest
-    continue-on-error: true
 
     services:
       postgres:

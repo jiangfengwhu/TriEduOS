@@ -201,10 +201,10 @@ const LIGHTWEIGHT_TAG_SECONDARY_CLASS =
   "inline-flex h-6 w-fit shrink-0 cursor-pointer items-center justify-center rounded-sm border border-line-soft bg-paper-shade px-2.5 font-hand text-sm leading-none font-bold whitespace-nowrap text-ink transition-colors hover:border-ink-you/60 select-none";
 
 const LIGHTWEIGHT_CARD_ACTION_OUTLINE_CLASS =
-  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-sm border border-line bg-paper px-3 font-hand text-[15px] font-bold whitespace-nowrap text-ink transition-[background-color,border-color,transform] hover:border-ink-you/60 hover:bg-paper-shade active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-sm border border-line bg-paper px-3 font-hand text-[15px] font-bold whitespace-nowrap text-ink transition-[background-color,border-color,transform] hover:border-ink-you/60 hover:bg-paper-shade active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100 focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
 
 const LIGHTWEIGHT_CARD_ACTION_GHOST_CLASS =
-  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-sm border border-transparent px-2.5 font-hand text-[15px] font-bold whitespace-nowrap text-ink transition-[background-color,border-color,transform] hover:border-line-soft hover:bg-paper-shade active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-sm border border-transparent px-2.5 font-hand text-[15px] font-bold whitespace-nowrap text-ink transition-[background-color,border-color,transform] hover:border-line-soft hover:bg-paper-shade active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100 focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50";
 
 function renderDiagnosisDraftEditor(
   draft: MistakeDiagnosisDraft,
@@ -639,7 +639,7 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
               type="button"
               onClick={startInlineErrorReasonEdit}
               data-testid={`inline-error-reason-trigger-${item.id}`}
-              className="group flex h-auto w-full cursor-pointer items-start justify-between gap-2 rounded-sm border border-line-soft/70 bg-paper-shade/35 px-2.5 py-1.5 text-left text-xs font-normal whitespace-normal text-ink-soft transition-colors hover:border-line hover:bg-paper-shade/55 hover:text-ink focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
+              className="group flex h-auto w-full cursor-pointer items-start justify-between gap-2 rounded-sm border border-line-soft/70 bg-paper-shade/35 px-2.5 py-1.5 text-left text-xs font-normal whitespace-normal text-ink-soft transition-[color,background-color,border-color,transform] hover:border-line hover:bg-paper-shade/55 hover:text-ink active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100 focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
               title="点击行内编辑错因归类"
             >
               <span className="min-w-0 flex-1">
@@ -682,7 +682,7 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
               type="button"
               onClick={startInlineReflectionEdit}
               data-testid={`inline-reflection-trigger-${item.id}`}
-              className="group flex h-auto w-full cursor-pointer items-start justify-between gap-2 rounded-sm border border-transparent px-2 py-1 text-left text-xs font-normal whitespace-normal text-ink-muted transition-colors hover:border-line-soft hover:bg-paper-shade/40 hover:text-ink focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
+              className="group flex h-auto w-full cursor-pointer items-start justify-between gap-2 rounded-sm border border-transparent px-2 py-1 text-left text-xs font-normal whitespace-normal text-ink-muted transition-[color,background-color,border-color,transform] hover:border-line-soft hover:bg-paper-shade/40 hover:text-ink active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100 focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none"
               title="点击行内编辑个人反思"
             >
               <span className="min-w-0 flex-1">

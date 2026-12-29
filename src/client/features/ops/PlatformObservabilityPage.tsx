@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Desk } from "@/components/ui/desk";
 import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Stamp } from "@/components/ui/stamp";
 import { toast } from "@/components/ui/sonner";
@@ -122,7 +123,9 @@ export function PlatformObservabilityPage({ onBackToWorkspace }: PlatformObserva
               <Skeleton className="h-4 w-full" />
               <Skeleton className="h-4 w-2/3" />
             </Paper>
-          ) : !user ? (
+          ) : (
+            <Reveal effect="soak" threshold={0.01}>
+              {!user ? (
             <Paper
               stock="paper"
               seed="platform-ops-unauth"
@@ -172,6 +175,8 @@ export function PlatformObservabilityPage({ onBackToWorkspace }: PlatformObserva
                 onOpenErrorsTotalChange={setOpenErrorsTotal}
               />
             </ErrorBoundary>
+              )}
+            </Reveal>
           )}
         </div>
       </Desk>

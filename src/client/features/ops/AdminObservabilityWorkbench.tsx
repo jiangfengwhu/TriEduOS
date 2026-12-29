@@ -1564,7 +1564,7 @@ export function AdminObservabilityWorkbench({
                               type="button"
                               data-testid={`admin-feedback-att-${att.id}`}
                               onClick={() => setPreviewFeedbackAttachment(att)}
-                              className="overflow-hidden rounded-md border border-line-soft bg-paper-shade text-left hover:border-ink"
+                              className="overflow-hidden rounded-md border border-line-soft bg-paper-shade text-left transition-[border-color,transform] hover:border-ink active:scale-[0.98] motion-reduce:active:scale-100 [[data-motion=reduced]_&]:active:scale-100"
                             >
                               <img
                                 src={att.url}

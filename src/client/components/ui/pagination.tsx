@@ -5,7 +5,7 @@ import { Icon } from "@/components/ui/icon"
 import { cn } from "@/lib/utils"
 
 function Pagination({ className, ...props }: React.ComponentProps<"nav">) {
-  return <nav role="navigation" aria-label="pagination" data-slot="pagination" className={cn("mx-auto flex w-full justify-center", className)} {...props} />
+  return <nav role="navigation" aria-label="分页导航" data-slot="pagination" className={cn("mx-auto flex w-full justify-center", className)} {...props} />
 }
 
 function PaginationContent({ className, ...props }: React.ComponentProps<"ul">) {
@@ -34,17 +34,17 @@ function PaginationLink({ className, isActive, disabled, size = "icon", onClick,
 
 function PaginationPrevious({ className, ...props }: React.ComponentProps<typeof PaginationLink>) {
   return (
-    <PaginationLink aria-label="Go to previous page" size="default" className={cn("gap-1 px-2.5 sm:ps-2.5", className)} {...props}>
+    <PaginationLink aria-label="上一页" size="default" className={cn("gap-1 px-2.5 sm:ps-2.5", className)} {...props}>
       <Icon name="chevron-left" />
-      <span className="hidden sm:block">Previous</span>
+      <span className="hidden sm:block">上一页</span>
     </PaginationLink>
   )
 }
 
 function PaginationNext({ className, ...props }: React.ComponentProps<typeof PaginationLink>) {
   return (
-    <PaginationLink aria-label="Go to next page" size="default" className={cn("gap-1 px-2.5 sm:pe-2.5", className)} {...props}>
-      <span className="hidden sm:block">Next</span>
+    <PaginationLink aria-label="下一页" size="default" className={cn("gap-1 px-2.5 sm:pe-2.5", className)} {...props}>
+      <span className="hidden sm:block">下一页</span>
       <Icon name="chevron-right" />
     </PaginationLink>
   )
@@ -54,7 +54,7 @@ function PaginationEllipsis({ className, ...props }: React.ComponentProps<"span"
   return (
     <span aria-hidden data-slot="pagination-ellipsis" className={cn("flex size-9 items-center justify-center text-ink-soft", className)} {...props}>
       <Icon name="ellipsis" />
-      <span className="sr-only">More pages</span>
+      <span className="sr-only">更多页码</span>
     </span>
   )
 }

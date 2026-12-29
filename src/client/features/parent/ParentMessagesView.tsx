@@ -800,7 +800,7 @@ export function ParentMessagesView({
                   showSenderHeader
                   recalledText="（此条留言已撤回）"
                   recallIcon={<RotateCcw className="size-3" />}
-                  recallButtonClassName="h-6 px-1.5 text-xs text-ink-muted"
+                  recallButtonClassName="h-6 px-1.5 text-xs text-ink-soft dark:text-ink"
                   loading={loadingMessages}
                   loadingText="正在翻阅往来信笺..."
                   emptyText="还没有往来留言，写下第一封温暖的家校信笺吧。"

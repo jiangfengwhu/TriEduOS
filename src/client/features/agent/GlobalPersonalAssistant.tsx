@@ -123,6 +123,7 @@ import {
 } from "@/lib/search-api";
 import { createKeyedDeltaBatcher, type KeyedDeltaBatcher } from "@/lib/rafBatcher";
 import { Badge } from "@/components/ui/badge";
+import { Reveal } from "@/components/ui/reveal";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -2178,6 +2179,16 @@ export function GlobalPersonalAssistant({
   const [manualEntities, setManualEntities] = useState<AgentFocusedEntity[]>([]);
   const [isMobileViewport, setIsMobileViewport] = useState(false);
   const [previewImage, setPreviewImage] = useState<{ dataUrl: string; name?: string } | null>(null);
+  const [lastPreviewImage, setLastPreviewImage] = useState<{
+    dataUrl: string;
+    name?: string;
+  } | null>(null);
+  useEffect(() => {
+    if (previewImage) {
+      setLastPreviewImage(previewImage);
+    }
+  }, [previewImage]);
+  const activePreviewImage = previewImage ?? lastPreviewImage;
   const lastAttachmentsRef = useRef<ChatImageAttachment[]>([]);
   const manualEntitiesRef = useRef<AgentFocusedEntity[]>(manualEntities);
   manualEntitiesRef.current = manualEntities;
@@ -4613,12 +4624,14 @@ export function GlobalPersonalAssistant({
               </div>
             }
           >
-            <AIInstructionsAndPromptsTab
-              userRole={userRole ?? "teacher"}
-              isSandbox={isSandbox}
-              prefillTemplateContent={prefillTemplateContent}
-              onConsumePrefillTemplate={handleConsumePrefillTemplate}
-            />
+            <Reveal effect="soak" threshold={0.01}>
+              <AIInstructionsAndPromptsTab
+                userRole={userRole ?? "teacher"}
+                isSandbox={isSandbox}
+                prefillTemplateContent={prefillTemplateContent}
+                onConsumePrefillTemplate={handleConsumePrefillTemplate}
+              />
+            </Reveal>
           </Suspense>
         </ScrollCueContainer>
       ) : null}
@@ -4639,13 +4652,15 @@ export function GlobalPersonalAssistant({
               </div>
             }
           >
-            <TeacherAgentWorkflowsPanel
-              classes={assistantPageContext.classes ?? []}
-              selectedClassId={classId ?? ""}
-              onSelectClassId={assistantPageContext.onSelectClassId}
-              onRefreshWorkspace={assistantPageContext.onRefreshWorkspace}
-              onFocusInAssistant={handleWorkflowFocusInAssistant}
-            />
+            <Reveal effect="soak" threshold={0.01}>
+              <TeacherAgentWorkflowsPanel
+                classes={assistantPageContext.classes ?? []}
+                selectedClassId={classId ?? ""}
+                onSelectClassId={assistantPageContext.onSelectClassId}
+                onRefreshWorkspace={assistantPageContext.onRefreshWorkspace}
+                onFocusInAssistant={handleWorkflowFocusInAssistant}
+              />
+            </Reveal>
           </Suspense>
         </ScrollCueContainer>
       ) : null}
@@ -5679,35 +5694,38 @@ export function GlobalPersonalAssistant({
       />
       </div>
 
-      {previewImage ? (
-        <Dialog
-          open
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) setPreviewImage(null);
-          }}
+      <Dialog
+        open={Boolean(previewImage)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPreviewImage(null);
+        }}
+      >
+        <DialogContent
+          data-testid="assistant-image-lightbox"
+          className="max-w-3xl p-4 sm:p-5"
         >
-          <DialogContent
-            data-testid="assistant-image-lightbox"
-            className="max-w-3xl p-4 sm:p-5"
-          >
-            <DialogHeader>
-              <DialogTitle className="truncate font-hand text-base text-ink">
-                {previewImage.name || (locale === "en" ? "Image preview" : "题目图片预览")}
-              </DialogTitle>
-              <DialogDescription className="sr-only">
-                {locale === "en" ? "Full-size image attachment preview" : "查看已上传图片的高清大图"}
-              </DialogDescription>
-            </DialogHeader>
+          <DialogHeader>
+            <DialogTitle className="truncate font-hand text-base text-ink">
+              {activePreviewImage?.name || (locale === "en" ? "Image preview" : "题目图片预览")}
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              {locale === "en" ? "Full-size image attachment preview" : "查看已上传图片的高清大图"}
+            </DialogDescription>
+          </DialogHeader>
+          {activePreviewImage ? (
             <div className="flex justify-center pt-1">
               <img
-                src={previewImage.dataUrl}
-                alt={previewImage.name || (locale === "en" ? "Image preview" : "题目图片大图预览")}
+                src={activePreviewImage.dataUrl}
+                alt={
+                  activePreviewImage.name ||
+                  (locale === "en" ? "Image preview" : "题目图片大图预览")
+                }
                 className="max-h-[75vh] max-w-full rounded-sm object-contain"
               />
             </div>
-          </DialogContent>
-        </Dialog>
-      ) : null}
+          ) : null}
+        </DialogContent>
+      </Dialog>
 
       <FamilyAIPackDialog
         open={familyPackDialogOpen}

@@ -412,7 +412,7 @@ describe("Wave 67D：核心 UI 弃用 API 迁移与前端 Lint 门禁收紧", ()
     delete g.HTMLIFrameElement;
   });
 
-  it("CodeBlock 在 navigator.clipboard.writeText 成功时展示 copied 状态且不触发选区回退", async () => {
+  it("CodeBlock 在 navigator.clipboard.writeText 成功时展示已复制状态且不触发选区回退", async () => {
     const writeText = vi.fn(async () => {});
     setMockNavigator({ clipboard: { writeText } });
 
@@ -423,7 +423,7 @@ describe("Wave 67D：核心 UI 弃用 API 迁移与前端 Lint 门禁收紧", ()
     const copyBtn = container.querySelector('[data-slot="code-block-copy"]');
     const status = container.querySelector('[data-slot="code-block-status"]');
     expect(copyBtn).not.toBeNull();
-    expect(copyBtn?.textContent).toContain("copy");
+    expect(copyBtn?.textContent).toContain("复制");
 
     await act(async () => {
       getReactProps(copyBtn).onClick?.({
@@ -434,13 +434,13 @@ describe("Wave 67D：核心 UI 弃用 API 迁移与前端 Lint 门禁收紧", ()
     });
 
     expect(writeText).toHaveBeenCalledWith("const answer = 42;");
-    expect(copyBtn?.textContent).toContain("copied");
-    expect(status?.textContent).toBe("Copied");
+    expect(copyBtn?.textContent).toContain("已复制");
+    expect(status?.textContent).toBe("已复制");
     expect(removeAllRanges).not.toHaveBeenCalled();
     expect(addRange).not.toHaveBeenCalled();
   });
 
-  it("CodeBlock 在 navigator.clipboard.writeText 拒绝时回退至 selectCodeOf 并提示 press Ctrl+C", async () => {
+  it("CodeBlock 在 navigator.clipboard.writeText 拒绝时回退至 selectCodeOf 并提示按 Ctrl+C 复制", async () => {
     const writeText = vi.fn(async () => {
       throw new Error("Permission denied");
     });
@@ -463,8 +463,8 @@ describe("Wave 67D：核心 UI 弃用 API 迁移与前端 Lint 门禁收紧", ()
     });
 
     expect(writeText).toHaveBeenCalledWith("echo hello");
-    expect(copyBtn?.textContent).toContain("press Ctrl+C");
-    expect(status?.textContent).toBe("Could not copy");
+    expect(copyBtn?.textContent).toContain("按 Ctrl+C 复制");
+    expect(status?.textContent).toBe("复制失败");
     expect(removeAllRanges).toHaveBeenCalledTimes(1);
     expect(addRange).toHaveBeenCalledTimes(1);
     expect(doc.createdRanges[0]?.selectedNode).toBe(codeEl);
@@ -489,8 +489,8 @@ describe("Wave 67D：核心 UI 弃用 API 迁移与前端 Lint 门禁收紧", ()
       await flushMicrotasks();
     });
 
-    expect(copyBtn?.textContent).toContain("press Ctrl+C");
-    expect(status?.textContent).toBe("Could not copy");
+    expect(copyBtn?.textContent).toContain("按 Ctrl+C 复制");
+    expect(status?.textContent).toBe("复制失败");
     expect(removeAllRanges).toHaveBeenCalledTimes(1);
     expect(addRange).toHaveBeenCalledTimes(1);
     expect(doc.createdRanges[0]?.selectedNode).toBe(codeEl);

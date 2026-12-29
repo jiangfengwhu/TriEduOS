@@ -16,6 +16,7 @@ import { Desk } from "@/components/ui/desk";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { Reveal } from "@/components/ui/reveal";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Stamp } from "@/components/ui/stamp";
@@ -165,7 +166,9 @@ export function PublicSharePage({ token, onBackToLogin }: PublicSharePageProps) 
             <Skeleton className="h-4 w-5/6" />
             <Skeleton className="h-24 w-full" />
           </Paper>
-        ) : isPasscodeRequired ? (
+        ) : (
+          <Reveal effect="soak" threshold={0.01}>
+            {isPasscodeRequired ? (
           <Paper stock="paper" seed="share-passcode" className="space-y-5 p-6">
             <div className="flex items-center gap-3">
               <div className="flex size-10 shrink-0 items-center justify-center rounded-full border border-hair bg-desk">
@@ -523,6 +526,8 @@ export function PublicSharePage({ token, onBackToLogin }: PublicSharePageProps) 
               本页面由三元教务生成，仅展示当前单条脱敏内容，不含其他学生或家庭隐私信息。
             </footer>
           </Paper>
+            )}
+          </Reveal>
         )}
       </div>
     </Desk>
