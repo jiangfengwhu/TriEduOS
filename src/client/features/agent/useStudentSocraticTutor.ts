@@ -33,6 +33,7 @@ import {
   normalizeTutorSubject,
   SUBJECT_OPTIONS,
 } from "@/features/student/socraticTutorUtils";
+import { createKeyedDeltaBatcher, type KeyedDeltaBatcher } from "@/lib/rafBatcher";
 
 export interface UseStudentSocraticTutorOptions {
   enabled: boolean;
@@ -64,6 +65,7 @@ export function useStudentSocraticTutor({
   const lastDraftRef = useRef("");
   const lastAttachmentsRef = useRef<ChatImageAttachment[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const deltaBatcherRef = useRef<KeyedDeltaBatcher | null>(null);
 
   const [messages, setMessages] = useState<TutorMessageItem[]>([]);
   const [scaffoldStage, setScaffoldStage] = useState<TutorScaffoldStage>("understand");
@@ -77,6 +79,30 @@ export function useStudentSocraticTutor({
   const [lastStreamError, setLastStreamError] = useState<string | null>(null);
   const [lastStreamErrorIsVision, setLastStreamErrorIsVision] = useState(false);
   const [savedNotes, setSavedNotes] = useState<Record<string, boolean>>({});
+  const savedNotesRef = useRef<Record<string, boolean>>(savedNotes);
+  savedNotesRef.current = savedNotes;
+  const subjectRef = useRef(subject);
+  subjectRef.current = subject;
+  const knowledgePointRef = useRef(knowledgePoint);
+  knowledgePointRef.current = knowledgePoint;
+
+  const getDeltaBatcher = useCallback((): KeyedDeltaBatcher => {
+    if (!deltaBatcherRef.current) {
+      deltaBatcherRef.current = createKeyedDeltaBatcher((deltasByKey) => {
+        setMessages((prev) => {
+          let changed = false;
+          const next = prev.map((m) => {
+            const chunk = deltasByKey[m.id];
+            if (!chunk) return m;
+            changed = true;
+            return { ...m, content: m.content + chunk };
+          });
+          return changed ? next : prev;
+        });
+      });
+    }
+    return deltaBatcherRef.current;
+  }, []);
 
   const effectiveExamLocked = examLocked || serverExamLocked;
 
@@ -128,11 +154,12 @@ export function useStudentSocraticTutor({
     void loadSessions();
   }, [enabled, loadSessions]);
 
-  // 组件卸载时中止可能仍在进行的流式助教请求并停止语音朗读
+  // 组件卸载时中止可能仍在进行的流式助教请求、取消帧合批器并停止语音朗读
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
+      deltaBatcherRef.current?.cancel();
       requestStopReadAloud();
       loadSeqRef.current += 1;
       detailSeqRef.current += 1;
@@ -149,6 +176,7 @@ export function useStudentSocraticTutor({
           launchContext.sourceTab,
       );
       if (hasExplicitContext) {
+        deltaBatcherRef.current?.cancel();
         isolatedByLaunchContextRef.current = true;
         detailSeqRef.current += 1;
         setActiveSessionSync(null);
@@ -183,6 +211,7 @@ export function useStudentSocraticTutor({
 
   const handleSelectSession = useCallback(
     async (session: TutorSessionItem) => {
+      deltaBatcherRef.current?.cancel();
       requestStopReadAloud();
       isolatedByLaunchContextRef.current = false;
       setLastStreamError(null);
@@ -210,6 +239,7 @@ export function useStudentSocraticTutor({
       return;
     }
     if (!guardWrite("新建苏格拉底启发对话")) return;
+    deltaBatcherRef.current?.cancel();
     requestStopReadAloud();
     try {
       const detail = await createTutorSession({
@@ -222,6 +252,7 @@ export function useStudentSocraticTutor({
         knowledgePoint: knowledgePoint.trim() || undefined,
         locale: "zh-CN",
       });
+      deltaBatcherRef.current?.cancel();
       isolatedByLaunchContextRef.current = false;
       setLastStreamError(null);
       setLastStreamErrorIsVision(false);
@@ -248,6 +279,7 @@ export function useStudentSocraticTutor({
         await deleteTutorSession(sessionId);
         setSessions((prev) => prev.filter((s) => s.id !== sessionId));
         if (activeSessionRef.current?.id === sessionId) {
+          deltaBatcherRef.current?.cancel();
           requestStopReadAloud();
           detailSeqRef.current += 1;
           setActiveSessionSync(null);
@@ -262,6 +294,7 @@ export function useStudentSocraticTutor({
   );
 
   const handleStop = useCallback(() => {
+    deltaBatcherRef.current?.cancel();
     abortRef.current?.abort();
     abortRef.current = null;
     setStatus("ready");
@@ -310,6 +343,7 @@ export function useStudentSocraticTutor({
       const optimisticAttachmentPayloads =
         incomingAttachments.length > 0 ? toAttachmentPayloads(incomingAttachments) : undefined;
 
+      deltaBatcherRef.current?.cancel();
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -321,6 +355,7 @@ export function useStudentSocraticTutor({
       let receivedAssistantDelta = false;
 
       const rollbackFailedTurn = () => {
+        deltaBatcherRef.current?.cancel();
         if (tempAssistantId) {
           const assistantIdToClean = tempAssistantId;
           const userIdToClean = tempUserId;
@@ -394,6 +429,8 @@ export function useStudentSocraticTutor({
         setContextExcerpt(null);
         setContextPageSnippet(null);
 
+        const batcher = getDeltaBatcher();
+        const assistantId = tempAssistantId;
         const res = await streamTutorMessage(
           targetSession.id,
           {
@@ -405,17 +442,14 @@ export function useStudentSocraticTutor({
           {
             signal: controller.signal,
             onDelta: (delta) => {
-              if (delta) {
-                receivedAssistantDelta = true;
-              }
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === tempAssistantId ? { ...m, content: m.content + delta } : m,
-                ),
-              );
+              if (!delta) return;
+              receivedAssistantDelta = true;
+              batcher.push(assistantId, delta);
             },
           },
         );
+
+        batcher.flush(assistantId);
 
         const finalAssistantContent = res?.assistantMessage?.content?.trim() ?? "";
         if (!receivedAssistantDelta && !finalAssistantContent) {
@@ -447,6 +481,7 @@ export function useStudentSocraticTutor({
         if (res?.scaffoldStage) setScaffoldStage(res.scaffoldStage);
         setStatus("ready");
       } catch (err) {
+        deltaBatcherRef.current?.cancel();
         if (err instanceof Error && err.name === "AbortError") {
           rollbackFailedTurn();
           setStatus("ready");
@@ -481,6 +516,7 @@ export function useStudentSocraticTutor({
       contextPageSnippet,
       contextSourceLabel,
       effectiveExamLocked,
+      getDeltaBatcher,
       guardWrite,
       knowledgePoint,
       onClearComposer,
@@ -493,25 +529,32 @@ export function useStudentSocraticTutor({
 
   const handleSaveInspirationNote = useCallback(
     async (msg: TutorMessageItem) => {
-      if (savedNotes[msg.id]) return;
+      if (savedNotesRef.current[msg.id]) return;
       if (!guardWrite("收藏启发笔记到错题本")) return;
       try {
         await createStudentMistake({
-          subject: activeSessionRef.current?.subject || subject || "数学",
+          subject: activeSessionRef.current?.subject || subjectRef.current || "数学",
           knowledgePoint:
-            activeSessionRef.current?.knowledgePoint || knowledgePoint.trim() || "苏格拉底启发笔记",
+            activeSessionRef.current?.knowledgePoint ||
+            knowledgePointRef.current.trim() ||
+            "苏格拉底启发笔记",
           questionText: activeSessionRef.current?.title || "启发式问答思路整理",
           correctAnswer: msg.content.slice(0, 400),
           notes: "来自苏格拉底启发式助教的一键收藏笔记",
           difficulty: "medium",
         });
-        setSavedNotes((prev) => ({ ...prev, [msg.id]: true }));
+        setSavedNotes((prev) => {
+          if (prev[msg.id]) return prev;
+          const next = { ...prev, [msg.id]: true };
+          savedNotesRef.current = next;
+          return next;
+        });
         toast.success("已将该启发笔记一键收藏到活页错题本");
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "收藏启发笔记失败");
       }
     },
-    [guardWrite, knowledgePoint, savedNotes, subject],
+    [guardWrite],
   );
 
   const retryLastSend = useCallback(
