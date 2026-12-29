@@ -205,6 +205,11 @@ import {
   type AgentSourcePillItem,
 } from "./agentCitations";
 import {
+  mergeAgentCitations,
+  mergeCardPreviewIntoResultCards,
+  reconcilePersistedResultCards,
+} from "./agentStreamMerge";
+import {
   AGENT_WORKSPACE_ACTION_EVENT,
   useGlobalAssistant,
   type AgentWorkspaceActionEventDetail,
@@ -2707,11 +2712,20 @@ export function GlobalPersonalAssistant({
         }
         let produced = false;
         if (run.resultCards && run.resultCards.length > 0) {
-          const nextCards = run.resultCards;
-          setResultCards(nextCards);
+          const persistedCards = run.resultCards;
+          setResultCards((prev) => reconcilePersistedResultCards(prev, persistedCards, run.status));
           setTurns((prev) =>
             prev.map((item) =>
-              item.id === assistantId ? { ...item, resultCards: nextCards } : item,
+              item.id === assistantId
+                ? {
+                    ...item,
+                    resultCards: reconcilePersistedResultCards(
+                      item.resultCards ?? [],
+                      persistedCards,
+                      run.status,
+                    ),
+                  }
+                : item,
             ),
           );
           produced = true;
@@ -2821,6 +2835,35 @@ export function GlobalPersonalAssistant({
                   batcher.push(assistantId, delta);
                 }
               },
+              onCardPreview: ({ cardPreview }) => {
+                hasPartialOutput = true;
+                setResultCards((prev) => mergeCardPreviewIntoResultCards(prev, cardPreview));
+                setTurns((prev) =>
+                  prev.map((item) =>
+                    item.id === assistantId
+                      ? {
+                          ...item,
+                          resultCards: mergeCardPreviewIntoResultCards(
+                            item.resultCards ?? [],
+                            cardPreview,
+                          ),
+                        }
+                      : item,
+                  ),
+                );
+              },
+              onCitationDelta: ({ citations }) => {
+                if (citations.length === 0) return;
+                hasPartialOutput = true;
+                setRunCitations((prev) => mergeAgentCitations(prev, citations));
+                setTurns((prev) =>
+                  prev.map((item) =>
+                    item.id === assistantId
+                      ? { ...item, citations: mergeAgentCitations(item.citations ?? [], citations) }
+                      : item,
+                  ),
+                );
+              },
               onStep: (step) => {
                 hasPartialOutput = true;
                 if (typeof step.seq === "number") {
@@ -2839,11 +2882,14 @@ export function GlobalPersonalAssistant({
                 );
                 const stepCitations = extractCitationsFromSteps([step]);
                 if (stepCitations.length > 0) {
-                  setRunCitations((prev) => [...prev, ...stepCitations]);
+                  setRunCitations((prev) => mergeAgentCitations(prev, stepCitations));
                   setTurns((prev) =>
                     prev.map((item) =>
                       item.id === assistantId
-                        ? { ...item, citations: [...(item.citations ?? []), ...stepCitations] }
+                        ? {
+                            ...item,
+                            citations: mergeAgentCitations(item.citations ?? [], stepCitations),
+                          }
                         : item,
                     ),
                   );
@@ -3077,11 +3123,20 @@ export function GlobalPersonalAssistant({
           activeLastSeqRef.current = Math.max(activeLastSeqRef.current, run.lastSeq);
         }
         if (run.resultCards && run.resultCards.length > 0) {
-          const nextCards = run.resultCards;
-          setResultCards(nextCards);
+          const persistedCards = run.resultCards;
+          setResultCards((prev) => reconcilePersistedResultCards(prev, persistedCards, run.status));
           setTurns((prev) =>
             prev.map((item) =>
-              item.id === resumeAssistantId ? { ...item, resultCards: nextCards } : item,
+              item.id === resumeAssistantId
+                ? {
+                    ...item,
+                    resultCards: reconcilePersistedResultCards(
+                      item.resultCards ?? [],
+                      persistedCards,
+                      run.status,
+                    ),
+                  }
+                : item,
             ),
           );
         }
@@ -3148,6 +3203,33 @@ export function GlobalPersonalAssistant({
               resumeBatcher.push(resumeAssistantId, delta);
             }
           },
+          onCardPreview: ({ cardPreview }) => {
+            setResultCards((prev) => mergeCardPreviewIntoResultCards(prev, cardPreview));
+            setTurns((prev) =>
+              prev.map((item) =>
+                item.id === resumeAssistantId
+                  ? {
+                      ...item,
+                      resultCards: mergeCardPreviewIntoResultCards(
+                        item.resultCards ?? [],
+                        cardPreview,
+                      ),
+                    }
+                  : item,
+              ),
+            );
+          },
+          onCitationDelta: ({ citations }) => {
+            if (citations.length === 0) return;
+            setRunCitations((prev) => mergeAgentCitations(prev, citations));
+            setTurns((prev) =>
+              prev.map((item) =>
+                item.id === resumeAssistantId
+                  ? { ...item, citations: mergeAgentCitations(item.citations ?? [], citations) }
+                  : item,
+              ),
+            );
+          },
           onStep: (step) => {
             if (typeof step.seq === "number") {
               activeLastSeqRef.current = Math.max(activeLastSeqRef.current, step.seq);
@@ -3163,6 +3245,20 @@ export function GlobalPersonalAssistant({
                 return { ...item, executionSteps: [...existing, step] };
               }),
             );
+            const stepCitations = extractCitationsFromSteps([step]);
+            if (stepCitations.length > 0) {
+              setRunCitations((prev) => mergeAgentCitations(prev, stepCitations));
+              setTurns((prev) =>
+                prev.map((item) =>
+                  item.id === resumeAssistantId
+                    ? {
+                        ...item,
+                        citations: mergeAgentCitations(item.citations ?? [], stepCitations),
+                      }
+                    : item,
+                ),
+              );
+            }
           },
           onSync: ({ run, pendingActions: nextPending, lastSeq }) => {
             resumeBatcher.flush(resumeAssistantId);

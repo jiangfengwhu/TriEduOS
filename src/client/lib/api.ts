@@ -3,6 +3,8 @@ import type {
   AuthUser,
   OAuthProvidersResponse,
   UserIdentitiesResponse,
+  AgentCardPreviewEvent,
+  AgentCitationItem,
   AgentContextPayload,
   AgentPendingActionItem,
   AgentPendingActionStatus,
@@ -586,9 +588,9 @@ export async function requestBlob(
   throw new ApiError(401, "Authentication required", "UNAUTHORIZED");
 }
 
-async function readSseResponseStream(
+export async function readSseResponseStream(
   body: ReadableStream<Uint8Array>,
-  onEvent: (eventName: string, parsed: Record<string, unknown>) => void,
+  onEvent: (eventName: string, parsed: Record<string, unknown>, eventId?: string) => void,
 ): Promise<void> {
   await readSSEStream(body, (frame) => {
     let parsed: Record<string, unknown>;
@@ -597,7 +599,7 @@ async function readSseResponseStream(
     } catch {
       return;
     }
-    onEvent(frame.event, parsed);
+    onEvent(frame.event, parsed, frame.id);
   });
 }
 
@@ -3378,8 +3380,23 @@ export function fetchAgentRunDetailApi(
   );
 }
 
+const DEFAULT_AGENT_SSE_MAX_RECONNECT_ATTEMPTS = 3;
+const DEFAULT_AGENT_SSE_RECONNECT_BASE_DELAY_MS = 300;
+const DEFAULT_AGENT_SSE_RECONNECT_MAX_DELAY_MS = 4_000;
+const AGENT_RUN_TERMINAL_OR_PAUSED_STATUSES = new Set<string>([
+  "completed",
+  "failed",
+  "cancelled",
+  "timed_out",
+  "awaiting_confirmation",
+]);
+
 export interface AgentRunEventStreamHandlers {
   signal?: AbortSignal;
+  lastEventId?: string;
+  maxReconnectAttempts?: number;
+  reconnectBaseDelayMs?: number;
+  reconnectMaxDelayMs?: number;
   onSnapshot?: (snapshot: {
     run: AgentRunItem;
     pendingActions?: AgentPendingActionItem[];
@@ -3390,6 +3407,24 @@ export interface AgentRunEventStreamHandlers {
     delta: string;
     provider?: string;
     model?: string;
+    seq?: number;
+    eventId?: string;
+  }) => void;
+  onCardPreview?: (event: {
+    runId: string;
+    seq?: number;
+    eventId?: string;
+    toolCallId?: string;
+    toolName?: string;
+    cardPreview: AgentCardPreviewEvent;
+  }) => void;
+  onCitationDelta?: (event: {
+    runId: string;
+    seq?: number;
+    eventId?: string;
+    toolCallId?: string;
+    toolName?: string;
+    citations: AgentCitationItem[];
   }) => void;
   onStep?: (step: AgentRunStepItem) => void;
   onSync?: (sync: {
@@ -3408,177 +3443,298 @@ export async function streamAgentRunEventsApi(
   run?: AgentRunItem;
   pendingActions?: AgentPendingActionItem[];
   lastSeq: number;
+  lastEventId?: string;
   status?: AgentRunItem["status"];
 }> {
   const startedAt = Date.now();
-  const qs = afterSeq > 0 ? `?afterSeq=${Math.floor(afterSeq)}` : "";
-  const relativePath = `/agent/runs/${encodeURIComponent(runId)}/events${qs}`;
-  const streamPath = `${API_BASE}${relativePath}`;
-  let response: Response;
-  try {
-    response = await fetch(
-      streamPath,
-      {
-        method: "GET",
-        credentials: "include",
-        headers: {
-          Accept: "text/event-stream, application/json",
-        },
-        signal: handlers.signal,
-      },
-    );
-  } catch (err) {
-    reportApiError({
-      path: streamPath,
-      method: "GET",
-      message: err instanceof Error ? err.message : "Agent event stream network error",
-      durationMs: Date.now() - startedAt,
-      error: err,
-    });
-    throw err;
-  }
-
-  const responseRequestId = extractResponseRequestId(response);
-
-  if (!response.ok) {
-    throw await buildAndReportHttpError(response, {
-      path: relativePath,
-      method: "GET",
-      startedAt,
-      fallbackMessage: `Request failed (${response.status})`,
-    });
-  }
-
-  const contentType = response.headers.get("content-type") || "";
-  if (!contentType.includes("text/event-stream") || !response.body) {
-    const json = (await response.json()) as AgentRunDetailResponse;
-    for (const step of json.steps ?? []) {
-      handlers.onStep?.(step);
-    }
-    handlers.onSync?.({
-      run: json.run,
-      pendingActions: json.pendingActions ?? [],
-      lastSeq: json.lastSeq ?? afterSeq,
-    });
-    handlers.onDone?.({
-      runId: json.run.id,
-      status: json.run.status,
-      lastSeq: json.lastSeq ?? afterSeq,
-    });
-    return {
-      run: json.run,
-      pendingActions: json.pendingActions,
-      lastSeq: json.lastSeq ?? afterSeq,
-      status: json.run.status,
-    };
-  }
+  const maxReconnectAttempts = Math.max(
+    0,
+    handlers.maxReconnectAttempts ?? DEFAULT_AGENT_SSE_MAX_RECONNECT_ATTEMPTS,
+  );
+  const reconnectBaseDelayMs = Math.max(
+    0,
+    handlers.reconnectBaseDelayMs ?? DEFAULT_AGENT_SSE_RECONNECT_BASE_DELAY_MS,
+  );
+  const reconnectMaxDelayMs = Math.max(
+    reconnectBaseDelayMs,
+    handlers.reconnectMaxDelayMs ?? DEFAULT_AGENT_SSE_RECONNECT_MAX_DELAY_MS,
+  );
 
   let latestSeq = afterSeq;
+  let currentLastEventId = handlers.lastEventId?.trim() || "";
   let latestRun: AgentRunItem | undefined;
   let latestPendingActions: AgentPendingActionItem[] | undefined;
   let latestStatus: AgentRunItem["status"] | undefined;
+  let receivedDone = false;
 
-  try {
-    await readSseResponseStream(response.body, (eventName, parsed) => {
-      if (eventName === "snapshot") {
-        const snapPayload = parsed as unknown as {
-          run?: AgentRunItem;
-          pendingActions?: AgentPendingActionItem[];
-          lastSeq?: number;
-        };
-        if (snapPayload.run) {
-          latestRun = snapPayload.run;
-          latestStatus = snapPayload.run.status;
-          if (typeof snapPayload.run.lastSeq === "number") {
-            latestSeq = Math.max(latestSeq, snapPayload.run.lastSeq);
-          }
-          if (typeof snapPayload.lastSeq === "number") {
-            latestSeq = Math.max(latestSeq, snapPayload.lastSeq);
-          }
-          if (snapPayload.pendingActions) {
-            latestPendingActions = snapPayload.pendingActions;
-          }
-          handlers.onSnapshot?.({
-            run: snapPayload.run,
-            pendingActions: snapPayload.pendingActions,
-            lastSeq: snapPayload.lastSeq ?? snapPayload.run.lastSeq,
-          });
-        }
-      } else if (eventName === "delta") {
-        const deltaText = typeof parsed.delta === "string" ? parsed.delta : "";
-        if (deltaText) {
-          handlers.onDelta?.({
-            runId: typeof parsed.runId === "string" ? parsed.runId : runId,
-            delta: deltaText,
-            provider: typeof parsed.provider === "string" ? parsed.provider : undefined,
-            model: typeof parsed.model === "string" ? parsed.model : undefined,
-          });
-        }
-      } else if (eventName === "step") {
-        const step = parsed as unknown as AgentRunStepItem;
+  const isFinished = () =>
+    receivedDone || Boolean(latestStatus && AGENT_RUN_TERMINAL_OR_PAUSED_STATUSES.has(latestStatus));
+
+  for (let attempt = 0; attempt <= maxReconnectAttempts; attempt++) {
+    if (handlers.signal?.aborted) {
+      throw createAbortError();
+    }
+
+    const qs = latestSeq > 0 ? `?afterSeq=${Math.floor(latestSeq)}` : "";
+    const relativePath = `/agent/runs/${encodeURIComponent(runId)}/events${qs}`;
+    const streamPath = `${API_BASE}${relativePath}`;
+    const headers: Record<string, string> = {
+      Accept: "text/event-stream, application/json",
+    };
+    if (currentLastEventId) {
+      headers["Last-Event-ID"] = currentLastEventId;
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(streamPath, {
+        method: "GET",
+        credentials: "include",
+        headers,
+        signal: handlers.signal,
+      });
+    } catch (err) {
+      if (isAbortError(err) || handlers.signal?.aborted) {
+        throw err;
+      }
+      if (attempt < maxReconnectAttempts) {
+        const delayMs = Math.min(reconnectMaxDelayMs, reconnectBaseDelayMs * 2 ** attempt);
+        await sleepWithAbort(delayMs, handlers.signal);
+        continue;
+      }
+      reportApiError({
+        path: streamPath,
+        method: "GET",
+        message: err instanceof Error ? err.message : "Agent event stream network error",
+        durationMs: Date.now() - startedAt,
+        error: err,
+      });
+      throw err;
+    }
+
+    const responseRequestId = extractResponseRequestId(response);
+
+    if (!response.ok) {
+      const retryableStatus =
+        response.status === 500 || RETRYABLE_GET_STATUSES.has(response.status);
+      if (retryableStatus && attempt < maxReconnectAttempts) {
+        const delayMs = Math.min(reconnectMaxDelayMs, reconnectBaseDelayMs * 2 ** attempt);
+        await sleepWithAbort(delayMs, handlers.signal);
+        continue;
+      }
+      throw await buildAndReportHttpError(response, {
+        path: relativePath,
+        method: "GET",
+        startedAt,
+        fallbackMessage: `Request failed (${response.status})`,
+      });
+    }
+
+    const contentType = response.headers.get("content-type") || "";
+    if (!contentType.includes("text/event-stream") || !response.body) {
+      const json = (await response.json()) as AgentRunDetailResponse;
+      for (const step of json.steps ?? []) {
         if (typeof step.seq === "number") {
           latestSeq = Math.max(latestSeq, step.seq);
+          currentLastEventId = String(step.seq);
         }
         handlers.onStep?.(step);
-      } else if (eventName === "sync") {
-        const syncPayload = parsed as unknown as {
-          run: AgentRunItem;
-          pendingActions: AgentPendingActionItem[];
-          lastSeq: number;
-        };
-        latestRun = syncPayload.run;
-        latestPendingActions = syncPayload.pendingActions;
-        latestStatus = syncPayload.run?.status;
-        if (typeof syncPayload.lastSeq === "number") {
-          latestSeq = Math.max(latestSeq, syncPayload.lastSeq);
-        }
-        handlers.onSync?.(syncPayload);
-      } else if (eventName === "done") {
-        const donePayload = parsed as unknown as {
-          runId: string;
-          status: AgentRunItem["status"];
-          lastSeq: number;
-        };
-        latestStatus = donePayload.status;
-        if (typeof donePayload.lastSeq === "number") {
-          latestSeq = Math.max(latestSeq, donePayload.lastSeq);
-        }
-        handlers.onDone?.(donePayload);
-      } else if (eventName === "error") {
-        const errObj =
-          parsed.error && typeof parsed.error === "object"
-            ? (parsed.error as { code?: string; message?: string })
-            : undefined;
-        const flatMsg = typeof parsed.message === "string" ? parsed.message : undefined;
-        const flatCode = typeof parsed.code === "string" ? parsed.code : undefined;
-        const strErr = typeof parsed.error === "string" ? parsed.error : undefined;
-        throw new ApiError(
-          502,
-          errObj?.message || flatMsg || strErr || "Agent stream error",
-          errObj?.code || flatCode || "AI_ERROR",
-          undefined,
-          responseRequestId,
-        );
       }
-    });
-  } catch (err) {
-    reportApiError({
-      path: streamPath,
-      method: "GET",
-      status: err instanceof ApiError ? err.status : 502,
-      code: err instanceof ApiError ? err.code : "AGENT_SSE_ERROR",
-      message: err instanceof Error ? err.message : "Agent event stream failed",
-      requestId: responseRequestId,
-      durationMs: Date.now() - startedAt,
-      error: err,
-    });
-    throw err;
+      const nextLastSeq = Math.max(latestSeq, json.lastSeq ?? afterSeq);
+      handlers.onSync?.({
+        run: json.run,
+        pendingActions: json.pendingActions ?? [],
+        lastSeq: nextLastSeq,
+      });
+      handlers.onDone?.({
+        runId: json.run.id,
+        status: json.run.status,
+        lastSeq: nextLastSeq,
+      });
+      return {
+        run: json.run,
+        pendingActions: json.pendingActions,
+        lastSeq: nextLastSeq,
+        lastEventId: currentLastEventId || undefined,
+        status: json.run.status,
+      };
+    }
+
+    let explicitStreamError = false;
+    try {
+      await readSseResponseStream(response.body, (eventName, parsed, eventId) => {
+        const trimmedEventId = eventId?.trim();
+        if (trimmedEventId) {
+          currentLastEventId = trimmedEventId;
+        }
+
+        if (eventName === "snapshot") {
+          const snapPayload = parsed as unknown as {
+            run?: AgentRunItem;
+            pendingActions?: AgentPendingActionItem[];
+            lastSeq?: number;
+          };
+          if (snapPayload.run) {
+            latestRun = snapPayload.run;
+            latestStatus = snapPayload.run.status;
+            if (typeof snapPayload.run.lastSeq === "number") {
+              latestSeq = Math.max(latestSeq, snapPayload.run.lastSeq);
+            }
+            if (typeof snapPayload.lastSeq === "number") {
+              latestSeq = Math.max(latestSeq, snapPayload.lastSeq);
+            }
+            if (snapPayload.pendingActions) {
+              latestPendingActions = snapPayload.pendingActions;
+            }
+            handlers.onSnapshot?.({
+              run: snapPayload.run,
+              pendingActions: snapPayload.pendingActions,
+              lastSeq: snapPayload.lastSeq ?? snapPayload.run.lastSeq,
+            });
+          }
+        } else if (eventName === "delta") {
+          const seq = typeof parsed.seq === "number" ? parsed.seq : undefined;
+          if (!trimmedEventId && typeof seq === "number" && seq > 0) {
+            currentLastEventId = `ephemeral:${seq}`;
+          }
+          const deltaText = typeof parsed.delta === "string" ? parsed.delta : "";
+          if (deltaText) {
+            handlers.onDelta?.({
+              runId: typeof parsed.runId === "string" ? parsed.runId : runId,
+              delta: deltaText,
+              provider: typeof parsed.provider === "string" ? parsed.provider : undefined,
+              model: typeof parsed.model === "string" ? parsed.model : undefined,
+              seq,
+              eventId: trimmedEventId || (typeof seq === "number" && seq > 0 ? `ephemeral:${seq}` : undefined),
+            });
+          }
+        } else if (eventName === "card_preview") {
+          const seq = typeof parsed.seq === "number" ? parsed.seq : undefined;
+          if (!trimmedEventId && typeof seq === "number" && seq > 0) {
+            currentLastEventId = `ephemeral:${seq}`;
+          }
+          const rawPreview =
+            parsed.cardPreview && typeof parsed.cardPreview === "object"
+              ? (parsed.cardPreview as AgentCardPreviewEvent)
+              : undefined;
+          if (rawPreview) {
+            handlers.onCardPreview?.({
+              runId: typeof parsed.runId === "string" ? parsed.runId : runId,
+              seq,
+              eventId: trimmedEventId || (typeof seq === "number" && seq > 0 ? `ephemeral:${seq}` : undefined),
+              toolCallId: typeof parsed.toolCallId === "string" ? parsed.toolCallId : rawPreview.toolCallId,
+              toolName: typeof parsed.toolName === "string" ? parsed.toolName : rawPreview.toolName,
+              cardPreview: rawPreview,
+            });
+          }
+        } else if (eventName === "citation_delta") {
+          const seq = typeof parsed.seq === "number" ? parsed.seq : undefined;
+          if (!trimmedEventId && typeof seq === "number" && seq > 0) {
+            currentLastEventId = `ephemeral:${seq}`;
+          }
+          const rawCitations = Array.isArray(parsed.citations)
+            ? (parsed.citations as AgentCitationItem[])
+            : [];
+          if (rawCitations.length > 0) {
+            handlers.onCitationDelta?.({
+              runId: typeof parsed.runId === "string" ? parsed.runId : runId,
+              seq,
+              eventId: trimmedEventId || (typeof seq === "number" && seq > 0 ? `ephemeral:${seq}` : undefined),
+              toolCallId: typeof parsed.toolCallId === "string" ? parsed.toolCallId : undefined,
+              toolName: typeof parsed.toolName === "string" ? parsed.toolName : undefined,
+              citations: rawCitations,
+            });
+          }
+        } else if (eventName === "step") {
+          const step = parsed as unknown as AgentRunStepItem;
+          if (typeof step.seq === "number") {
+            latestSeq = Math.max(latestSeq, step.seq);
+            if (!trimmedEventId) {
+              currentLastEventId = String(step.seq);
+            }
+          }
+          handlers.onStep?.(step);
+        } else if (eventName === "sync") {
+          const syncPayload = parsed as unknown as {
+            run: AgentRunItem;
+            pendingActions: AgentPendingActionItem[];
+            lastSeq: number;
+          };
+          latestRun = syncPayload.run;
+          latestPendingActions = syncPayload.pendingActions;
+          latestStatus = syncPayload.run?.status;
+          if (typeof syncPayload.lastSeq === "number") {
+            latestSeq = Math.max(latestSeq, syncPayload.lastSeq);
+          }
+          handlers.onSync?.(syncPayload);
+        } else if (eventName === "done") {
+          const donePayload = parsed as unknown as {
+            runId: string;
+            status: AgentRunItem["status"];
+            lastSeq: number;
+          };
+          receivedDone = true;
+          latestStatus = donePayload.status;
+          if (typeof donePayload.lastSeq === "number") {
+            latestSeq = Math.max(latestSeq, donePayload.lastSeq);
+          }
+          handlers.onDone?.(donePayload);
+        } else if (eventName === "error") {
+          explicitStreamError = true;
+          const errObj =
+            parsed.error && typeof parsed.error === "object"
+              ? (parsed.error as { code?: string; message?: string })
+              : undefined;
+          const flatMsg = typeof parsed.message === "string" ? parsed.message : undefined;
+          const flatCode = typeof parsed.code === "string" ? parsed.code : undefined;
+          const strErr = typeof parsed.error === "string" ? parsed.error : undefined;
+          throw new ApiError(
+            502,
+            errObj?.message || flatMsg || strErr || "Agent stream error",
+            errObj?.code || flatCode || "AI_ERROR",
+            undefined,
+            responseRequestId,
+          );
+        }
+      });
+    } catch (err) {
+      if (isAbortError(err) || handlers.signal?.aborted) {
+        throw err;
+      }
+      if (!explicitStreamError && attempt < maxReconnectAttempts && !isFinished()) {
+        const delayMs = Math.min(reconnectMaxDelayMs, reconnectBaseDelayMs * 2 ** attempt);
+        await sleepWithAbort(delayMs, handlers.signal);
+        continue;
+      }
+      reportApiError({
+        path: streamPath,
+        method: "GET",
+        status: err instanceof ApiError ? err.status : 502,
+        code: err instanceof ApiError ? err.code : "AGENT_SSE_ERROR",
+        message: err instanceof Error ? err.message : "Agent event stream failed",
+        requestId: responseRequestId,
+        durationMs: Date.now() - startedAt,
+        error: err,
+      });
+      throw err;
+    }
+
+    if (isFinished() || handlers.signal?.aborted) {
+      break;
+    }
+
+    if (attempt < maxReconnectAttempts) {
+      const delayMs = Math.min(reconnectMaxDelayMs, reconnectBaseDelayMs * 2 ** attempt);
+      await sleepWithAbort(delayMs, handlers.signal);
+      continue;
+    }
   }
 
   return {
     run: latestRun,
     pendingActions: latestPendingActions,
     lastSeq: latestSeq,
+    lastEventId: currentLastEventId || undefined,
     status: latestStatus,
   };
 }

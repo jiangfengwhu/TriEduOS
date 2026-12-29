@@ -338,3 +338,104 @@ func TestEventBus_TypedCardPreviewAndCitationDelta_BackpressureAndRingReplay(t *
 		}
 	}
 }
+
+func TestEventBus_RingEvictionAndOversizeProtection(t *testing.T) {
+	t.Run("区分无新事件、完整回放与游标已淘汰未命中", func(t *testing.T) {
+		rt := NewRuntimeService(nil, nil, nil)
+		const runID = "agrun_ring_eviction"
+
+		bus := rt.getEventBus()
+		bus.mu.Lock()
+		bus.deltaMaxItems = 3
+		bus.deltaMaxBytes = 4096
+		bus.mu.Unlock()
+
+		for i := 1; i <= 5; i++ {
+			rt.publishRunDelta(runID, RunDeltaEvent{
+				RunID: runID,
+				Delta: fmt.Sprintf("chunk-%d", i),
+			})
+		}
+
+		// Ring keeps [3, 4, 5], evictedMaxSeq=2, maxSeq=5.
+		upToDate := rt.ReplayRunStreamEventsWithStatus(runID, 5)
+		if upToDate.Missed || upToDate.OversizeDropped || len(upToDate.Events) != 0 {
+			t.Fatalf("expected up-to-date cursor to return empty without Missed, got %+v", upToDate)
+		}
+
+		exactBoundary := rt.ReplayRunStreamEventsWithStatus(runID, 2)
+		if exactBoundary.Missed || len(exactBoundary.Events) != 3 || exactBoundary.Events[0].Seq != 3 {
+			t.Fatalf("expected boundary cursor afterSeq=2 to replay [3,4,5] without Missed, got %+v", exactBoundary)
+		}
+
+		evicted := rt.ReplayRunStreamEventsWithStatus(runID, 1)
+		if !evicted.Missed || evicted.EvictedMaxSeq != 2 || len(evicted.Events) != 3 {
+			t.Fatalf("expected evicted cursor afterSeq=1 to set Missed=true and EvictedMaxSeq=2, got %+v", evicted)
+		}
+
+		crossInstance := rt.ReplayRunStreamEventsWithStatus("agrun_unknown_on_this_node", 3)
+		if !crossInstance.Missed || len(crossInstance.Events) != 0 {
+			t.Fatalf("expected missing ring with afterSeq>0 to report Missed=true, got %+v", crossInstance)
+		}
+	})
+
+	t.Run("超限 card_preview 降级保留元数据并置位 RequiresSync 与 OversizeDropped", func(t *testing.T) {
+		rt := NewRuntimeService(nil, nil, nil)
+		const runID = "agrun_oversize_preview"
+
+		bus := rt.getEventBus()
+		bus.mu.Lock()
+		bus.deltaMaxItems = 8
+		bus.deltaMaxBytes = 1024 // small enough to reject large UIPayload, large enough for metadata-only preview
+		bus.mu.Unlock()
+
+		rt.publishRunDelta(runID, RunDeltaEvent{RunID: runID, Delta: "start"})
+		oversizeSeq := rt.publishRunCardPreview(runID, CardPreviewEvent{
+			PreviewID:   "preview_big_1",
+			ToolCallID:  "tc_big_1",
+			ToolName:    "analyze_grades",
+			CardType:    "grade_analytics",
+			Title:       "大型学情分析预览",
+			Summary:     "正在汇总全班成绩分布...",
+			Status:      "streaming",
+			UIPayload:   map[string]any{"blob": strings.Repeat("A", 4096)},
+		})
+		if oversizeSeq != 2 {
+			t.Fatalf("expected oversize card_preview seq=2, got %d", oversizeSeq)
+		}
+
+		res := rt.ReplayRunStreamEventsWithStatus(runID, 1)
+		if !res.OversizeDropped || !res.Missed {
+			t.Fatalf("expected OversizeDropped=true and Missed=true for oversize card_preview, got %+v", res)
+		}
+		if len(res.Events) != 1 {
+			t.Fatalf("expected degraded card_preview to be retained in ring, got %d events", len(res.Events))
+		}
+		ev := res.Events[0]
+		if ev.CardPreview == nil || ev.CardPreview.PreviewID != "preview_big_1" || ev.CardPreview.Title != "大型学情分析预览" {
+			t.Fatalf("expected degraded card_preview metadata to be preserved, got %+v", ev.CardPreview)
+		}
+		if ev.CardPreview.UIPayload != nil || !ev.RequiresSync {
+			t.Fatalf("expected degraded card_preview to strip UIPayload and set RequiresSync=true, got %+v", ev)
+		}
+	})
+
+	t.Run("超限非卡片事件触发 OversizeDropped 与 Missed 标记", func(t *testing.T) {
+		rt := NewRuntimeService(nil, nil, nil)
+		const runID = "agrun_oversize_delta"
+
+		bus := rt.getEventBus()
+		bus.mu.Lock()
+		bus.deltaMaxItems = 8
+		bus.deltaMaxBytes = 64
+		bus.mu.Unlock()
+
+		rt.publishRunDelta(runID, RunDeltaEvent{RunID: runID, Delta: "ok"})
+		rt.publishRunDelta(runID, RunDeltaEvent{RunID: runID, Delta: strings.Repeat("Z", 256)})
+
+		res := rt.ReplayRunStreamEventsWithStatus(runID, 1)
+		if !res.OversizeDropped || !res.Missed || res.EvictedMaxSeq != 2 {
+			t.Fatalf("expected oversize delta to set OversizeDropped=true, Missed=true, EvictedMaxSeq=2, got %+v", res)
+		}
+	})
+}

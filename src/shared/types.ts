@@ -3805,6 +3805,22 @@ export interface AgentResultCard {
   [key: string]: unknown;
 }
 
+export interface AgentCardPreviewEvent {
+  previewId: string;
+  toolCallId?: string;
+  toolName?: string;
+  cardType?: string;
+  uiComponent?: string;
+  title?: string;
+  summary?: string;
+  status?: "loading" | "streaming" | "ready" | "error" | string;
+  metrics?: AgentResultCardMetric[];
+  items?: AgentResultCardItem[];
+  uiPayload?: Record<string, unknown>;
+  progress?: number;
+  card?: AgentResultCard;
+}
+
 export type AgentCitationEntityType =
   | "textbook"
   | "chapter"
