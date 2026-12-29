@@ -51,28 +51,44 @@ func (m *memBillingStore) CreateBillingOrder(_ context.Context, in repository.Cr
 	id := fmt.Sprintf("ord_mem_%d", m.seq)
 	now := time.Now().UTC().Format(time.RFC3339)
 	buyer := in.BuyerUserID
+	var periodStart, periodEnd *string
+	if in.PeriodStart != nil {
+		ts := in.PeriodStart.UTC().Format(time.RFC3339)
+		periodStart = &ts
+	}
+	if in.PeriodEnd != nil {
+		ts := in.PeriodEnd.UTC().Format(time.RFC3339)
+		periodEnd = &ts
+	}
 	o := repository.SchoolBillingOrder{
-		ID:              id,
-		SchoolID:        in.SchoolID,
-		OrderNo:         in.OrderNo,
-		PlanCode:        in.PlanCode,
-		PlanName:        in.PlanName,
-		BillingCycle:    in.BillingCycle,
-		SeatCount:       in.SeatCount,
-		DailyTokenLimit: in.DailyTokenLimit,
-		UnitPriceCents:  in.UnitPriceCents,
-		SubtotalCents:   in.SubtotalCents,
-		DiscountCents:   in.DiscountCents,
-		TotalCents:      in.TotalCents,
-		Currency:        in.Currency,
-		PaymentMethod:   in.PaymentMethod,
-		PaymentProvider: in.PaymentProvider,
-		Status:          in.Status,
-		QuoteNo:         in.QuoteNo,
-		BuyerUserID:     &buyer,
-		BuyerName:       in.BuyerName,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:                     id,
+		SchoolID:               in.SchoolID,
+		OrderNo:                in.OrderNo,
+		PlanCode:               in.PlanCode,
+		PlanName:               in.PlanName,
+		BillingCycle:           in.BillingCycle,
+		SeatCount:              in.SeatCount,
+		DailyTokenLimit:        in.DailyTokenLimit,
+		UnitPriceCents:         in.UnitPriceCents,
+		SubtotalCents:          in.SubtotalCents,
+		DiscountCents:          in.DiscountCents,
+		ProrationCreditCents:   in.ProrationCreditCents,
+		ProrationRemainingDays: in.ProrationRemainingDays,
+		ProrationDetail:        in.ProrationDetail,
+		TotalCents:             in.TotalCents,
+		Currency:               in.Currency,
+		PaymentMethod:          in.PaymentMethod,
+		PaymentProvider:        in.PaymentProvider,
+		ProviderTradeNo:        in.ProviderTradeNo,
+		CheckoutURL:            in.CheckoutURL,
+		Status:                 in.Status,
+		QuoteNo:                in.QuoteNo,
+		PeriodStart:            periodStart,
+		PeriodEnd:              periodEnd,
+		BuyerUserID:            &buyer,
+		BuyerName:              in.BuyerName,
+		CreatedAt:              now,
+		UpdatedAt:              now,
 	}
 	m.orders[id] = o
 	m.orderList = append(m.orderList, id)
@@ -317,6 +333,252 @@ func (m *memBillingStore) CreateFamilyAIPack(_ context.Context, in repository.Cr
 	}
 	m.familyPacks = append(m.familyPacks, p)
 	return &p, nil
+}
+
+func (m *memBillingStore) GetSchoolPlanForBilling(ctx context.Context, schoolID string) (*repository.SchoolPlan, error) {
+	return m.planStore.GetSchoolPlan(ctx, schoolID)
+}
+
+func (m *memBillingStore) ScheduleSchoolPlanChange(ctx context.Context, in repository.SchedulePlanChangeInput) (*repository.SchoolPlan, error) {
+	plan, err := m.planStore.GetSchoolPlan(ctx, in.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if plan == nil {
+		return nil, apierror.NotFound("PLAN_NOT_FOUND", "学校套餐不存在")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	reqBy := in.RequestedBy
+	plan.CancelAtPeriodEnd = in.CancelAtPeriodEnd
+	plan.ScheduledPlanTier = in.ScheduledPlanTier
+	plan.ScheduledSeatLimit = in.ScheduledSeatLimit
+	plan.ScheduledBillingCycle = in.ScheduledBillingCycle
+	plan.ScheduledChangeRequestedAt = &now
+	plan.ScheduledChangeRequestedBy = &reqBy
+	m.planStore.mu.Lock()
+	m.planStore.plans[in.SchoolID] = *plan
+	m.planStore.mu.Unlock()
+	cp := *plan
+	return &cp, nil
+}
+
+func (m *memBillingStore) RevokeSchoolPlanChange(ctx context.Context, schoolID, _ string) (*repository.SchoolPlan, error) {
+	plan, err := m.planStore.GetSchoolPlan(ctx, schoolID)
+	if err != nil {
+		return nil, err
+	}
+	if plan == nil {
+		return nil, apierror.NotFound("PLAN_NOT_FOUND", "学校套餐不存在")
+	}
+	plan.CancelAtPeriodEnd = false
+	plan.ScheduledPlanTier = nil
+	plan.ScheduledSeatLimit = nil
+	plan.ScheduledBillingCycle = nil
+	plan.ScheduledChangeRequestedAt = nil
+	plan.ScheduledChangeRequestedBy = nil
+	m.planStore.mu.Lock()
+	m.planStore.plans[schoolID] = *plan
+	m.planStore.mu.Unlock()
+	cp := *plan
+	return &cp, nil
+}
+
+func (m *memBillingStore) ApplyDueScheduledPlanChanges(_ context.Context, now time.Time) ([]repository.AppliedScheduledPlanChange, error) {
+	m.planStore.mu.Lock()
+	defer m.planStore.mu.Unlock()
+	applied := make([]repository.AppliedScheduledPlanChange, 0)
+	for sid, p := range m.planStore.plans {
+		if !p.CancelAtPeriodEnd && p.ScheduledPlanTier == nil {
+			continue
+		}
+		if p.CurrentPeriodEnd == nil {
+			continue
+		}
+		endTime, err := time.Parse(time.RFC3339, *p.CurrentPeriodEnd)
+		if err != nil || endTime.After(now) {
+			continue
+		}
+		fromCode := p.PlanCode
+		toCode := "free"
+		toName := "基础免费版"
+		toSeats := 100
+		if p.ScheduledPlanTier != nil && *p.ScheduledPlanTier != "" {
+			toCode = *p.ScheduledPlanTier
+			if toCode == "campus_standard" {
+				toName = "校园标准版"
+				toSeats = 300
+			}
+		}
+		if p.ScheduledSeatLimit != nil && *p.ScheduledSeatLimit > 0 {
+			toSeats = *p.ScheduledSeatLimit
+		}
+		p.PlanCode = toCode
+		p.PlanName = toName
+		p.MaxSeats = toSeats
+		p.CancelAtPeriodEnd = false
+		p.ScheduledPlanTier = nil
+		p.ScheduledSeatLimit = nil
+		p.ScheduledBillingCycle = nil
+		p.ScheduledChangeRequestedAt = nil
+		p.ScheduledChangeRequestedBy = nil
+		m.planStore.plans[sid] = p
+		applied = append(applied, repository.AppliedScheduledPlanChange{
+			SchoolID:     sid,
+			FromPlanCode: fromCode,
+			ToPlanCode:   toCode,
+			MaxSeats:     toSeats,
+		})
+	}
+	return applied, nil
+}
+
+func (m *memBillingStore) UpdateOrderCheckoutSession(_ context.Context, schoolID, orderID, provider, providerTradeNo, checkoutURL string) (*repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.orders[orderID]
+	if !ok || o.SchoolID != schoolID {
+		return nil, nil
+	}
+	o.PaymentProvider = provider
+	o.ProviderTradeNo = providerTradeNo
+	o.CheckoutURL = checkoutURL
+	m.orders[orderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (m *memBillingStore) CancelBillingOrder(_ context.Context, schoolID, orderID, cancelledBy, reason string) (*repository.SchoolBillingOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o, ok := m.orders[orderID]
+	if !ok || o.SchoolID != schoolID {
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if o.Status != "pending_payment" && o.Status != "quote_issued" {
+		return nil, apierror.Conflict("ORDER_CANCEL_NOT_ALLOWED", "当前状态不允许取消")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	cb := cancelledBy
+	o.Status = "cancelled"
+	o.CancelledAt = &now
+	o.CancelledBy = &cb
+	o.CancelReason = reason
+	o.UpdatedAt = now
+	m.orders[orderID] = o
+	cp := o
+	return &cp, nil
+}
+
+func (m *memBillingStore) RefundBillingOrderAndRollbackPlan(ctx context.Context, in repository.RefundBillingOrderInput) (*repository.RefundBillingOrderResult, error) {
+	m.mu.Lock()
+	o, ok := m.orders[in.OrderID]
+	if !ok || o.SchoolID != in.SchoolID {
+		m.mu.Unlock()
+		return nil, apierror.NotFound("ORDER_NOT_FOUND", "账单订单不存在")
+	}
+	if o.Status != "paid" {
+		m.mu.Unlock()
+		return nil, apierror.Conflict("ORDER_REFUND_NOT_ALLOWED", "订单不是已支付状态")
+	}
+	refAt := in.RefundedAt.UTC().Format(time.RFC3339)
+	rb := in.RefundedBy
+	o.Status = "refunded"
+	o.RefundedAt = &refAt
+	o.RefundedBy = &rb
+	o.RefundAmountCents = in.RefundAmountCents
+	o.RefundReason = in.RefundReason
+	o.GatewayRefundID = in.GatewayRefundID
+	o.UpdatedAt = refAt
+	m.orders[in.OrderID] = o
+
+	for i := range m.vouchers[in.OrderID] {
+		m.vouchers[in.OrderID][i].Status = "voided"
+	}
+	m.mu.Unlock()
+
+	var plan *repository.SchoolPlan
+	if in.RollbackToFree {
+		plan, _ = m.planStore.UpsertSchoolPlan(ctx, repository.UpsertSchoolPlanInput{
+			SchoolID:               in.SchoolID,
+			PlanCode:               "free",
+			PlanName:               "基础免费版",
+			MaxSeats:               100,
+			DefaultDailyTokenLimit: 20000,
+			Status:                 "active",
+			BillingCycle:           "monthly",
+			Currency:               "CNY",
+			UpdatedBy:              in.RefundedBy,
+		})
+	}
+	cp := o
+	return &repository.RefundBillingOrderResult{Order: &cp, Plan: plan}, nil
+}
+
+func (m *memBillingStore) GetFamilyAIPackByID(_ context.Context, schoolID, parentUserID, packID string) (*repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.familyPacks {
+		if p.ID == packID && p.SchoolID == schoolID && p.ParentUserID == parentUserID {
+			cp := p
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (m *memBillingStore) GetFamilyAIPackByNo(_ context.Context, orderNo string) (*repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.familyPacks {
+		if p.OrderNo == orderNo {
+			cp := p
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (m *memBillingStore) ActivateFamilyAIPack(_ context.Context, in repository.ActivateFamilyAIPackInput) (*repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.familyPacks {
+		if m.familyPacks[i].OrderNo == in.OrderNo {
+			if m.familyPacks[i].Status == "active" {
+				cp := m.familyPacks[i]
+				return &cp, nil
+			}
+			paidAt := in.PaidAt.UTC().Format(time.RFC3339)
+			m.familyPacks[i].Status = "active"
+			m.familyPacks[i].ProviderTradeNo = in.ProviderTradeNo
+			m.familyPacks[i].PaidAt = &paidAt
+			m.familyPacks[i].ExpiresAt = in.ExpiresAt.UTC().Format(time.RFC3339)
+			cp := m.familyPacks[i]
+			return &cp, nil
+		}
+	}
+	return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭加量包不存在")
+}
+
+func (m *memBillingStore) RefundFamilyAIPack(_ context.Context, in repository.RefundFamilyAIPackInput) (*repository.FamilyAIPack, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.familyPacks {
+		p := &m.familyPacks[i]
+		if p.ID == in.PackID && p.SchoolID == in.SchoolID && p.ParentUserID == in.ParentUserID {
+			if p.UsedTokens > 0 {
+				return nil, apierror.Conflict("FAMILY_PACK_ALREADY_USED", "家庭加量包已使用")
+			}
+			refAt := in.RefundedAt.UTC().Format(time.RFC3339)
+			p.Status = "refunded"
+			p.RefundedAt = &refAt
+			p.RefundReason = in.RefundReason
+			p.GatewayRefundID = in.GatewayRefundID
+			p.RemainingTokens = 0
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, apierror.NotFound("ORDER_NOT_FOUND", "家庭加量包不存在")
 }
 
 func (m *memBillingStore) ListParentFamilyAIPacks(_ context.Context, schoolID, parentUserID string, _ int) ([]repository.FamilyAIPack, error) {
@@ -595,6 +857,37 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 	if wParBuy.Code != http.StatusCreated {
 		t.Fatalf("expected 201 when parent buys family pack, got %d body=%s", wParBuy.Code, wParBuy.Body.String())
 	}
+	var parBuyResp service.FamilyAIPackCheckoutResponse
+	_ = json.Unmarshal(wParBuy.Body.Bytes(), &parBuyResp)
+	if parBuyResp.Pack == nil || parBuyResp.Pack.Status != "pending" || parBuyResp.Session == nil {
+		t.Fatalf("expected pending family pack with checkout session before webhook, got %+v", parBuyResp)
+	}
+
+	// 未经过 Webhook 验签前，pending 状态的家庭加量包不应生效
+	reqQuotaPending := httptest.NewRequest(http.MethodGet, "/api/ai/quota/me", nil)
+	reqQuotaPending.Header.Set("Authorization", parentABearer)
+	wQuotaPending := httptest.NewRecorder()
+	r.ServeHTTP(wQuotaPending, reqQuotaPending)
+	var qPending MyAIQuotaResponse
+	_ = json.Unmarshal(wQuotaPending.Body.Bytes(), &qPending)
+	if !qPending.Exceeded || qPending.FamilyPackRemainingTokens != 0 {
+		t.Fatalf("expected pending family pack not to grant tokens before webhook, got %+v", qPending)
+	}
+
+	// 通过签名 Webhook 激活家庭 AI 加量包
+	famWebhookBody, _ := json.Marshal(service.PaymentWebhookInput{
+		OrderNo:         parBuyResp.Pack.OrderNo,
+		ProviderTradeNo: parBuyResp.Session.ProviderTradeNo,
+		AmountCents:     parBuyResp.Pack.PriceCents,
+		Signature:       parBuyResp.Session.Signature,
+	})
+	reqFamWh := httptest.NewRequest(http.MethodPost, "/api/billing/webhook/mock_gateway", bytes.NewReader(famWebhookBody))
+	reqFamWh.Header.Set("Content-Type", "application/json")
+	wFamWh := httptest.NewRecorder()
+	r.ServeHTTP(wFamWh, reqFamWh)
+	if wFamWh.Code != http.StatusOK {
+		t.Fatalf("expected 200 on family pack webhook activation, got %d body=%s", wFamWh.Code, wFamWh.Body.String())
+	}
 
 	reqQuotaAfter := httptest.NewRequest(http.MethodGet, "/api/ai/quota/me", nil)
 	reqQuotaAfter.Header.Set("Authorization", parentABearer)
@@ -614,5 +907,84 @@ func TestSchoolBillingDualTrackAndFamilyAIPacksClosedLoop(t *testing.T) {
 	r.ServeHTTP(wChat, reqChat)
 	if wChat.Code == http.StatusTooManyRequests {
 		t.Fatalf("expected AIGovernor to allow parent request after purchasing family pack, got 429: %s", wChat.Body.String())
+	}
+
+	// 7. 生命周期接口闭环：变档预览、预约期末降级/撤销、取消未支付订单、退款学校订单与未使用家庭加量包
+	reqPreview := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/preview", bytes.NewBufferString(`{"planCode":"campus_pro","billingCycle":"annual","seatCount":1200}`))
+	reqPreview.Header.Set("Authorization", adminABearer)
+	reqPreview.Header.Set("Content-Type", "application/json")
+	wPreview := httptest.NewRecorder()
+	r.ServeHTTP(wPreview, reqPreview)
+	if wPreview.Code != http.StatusOK || !bytes.Contains(wPreview.Body.Bytes(), []byte("prorationCreditCents")) {
+		t.Fatalf("POST preview status=%d body=%s", wPreview.Code, wPreview.Body.String())
+	}
+
+	// 预约期末降级 + 撤销
+	reqSched := httptest.NewRequest(http.MethodPost, "/api/admin/ai/plan/schedule-change", bytes.NewBufferString(`{"cancelAtPeriodEnd":true,"targetPlanCode":"campus_standard","targetSeatLimit":500}`))
+	reqSched.Header.Set("Authorization", adminABearer)
+	reqSched.Header.Set("Content-Type", "application/json")
+	wSched := httptest.NewRecorder()
+	r.ServeHTTP(wSched, reqSched)
+	if wSched.Code != http.StatusOK || !bytes.Contains(wSched.Body.Bytes(), []byte(`"cancelAtPeriodEnd":true`)) {
+		t.Fatalf("POST schedule-change status=%d body=%s", wSched.Code, wSched.Body.String())
+	}
+
+	reqRevoke := httptest.NewRequest(http.MethodDelete, "/api/admin/ai/plan/schedule-change", nil)
+	reqRevoke.Header.Set("Authorization", adminABearer)
+	wRevoke := httptest.NewRecorder()
+	r.ServeHTTP(wRevoke, reqRevoke)
+	var revokeResp struct {
+		Plan repository.SchoolPlan `json:"plan"`
+	}
+	_ = json.Unmarshal(wRevoke.Body.Bytes(), &revokeResp)
+	if wRevoke.Code != http.StatusOK || revokeResp.Plan.CancelAtPeriodEnd || revokeResp.Plan.ScheduledPlanTier != nil {
+		t.Fatalf("DELETE schedule-change status=%d body=%s", wRevoke.Code, wRevoke.Body.String())
+	}
+
+	// 创建待支付订单后取消
+	reqPendingOrd := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/checkout", bytes.NewBufferString(`{"planCode":"campus_pro","billingCycle":"monthly","seatCount":1000}`))
+	reqPendingOrd.Header.Set("Authorization", adminABearer)
+	reqPendingOrd.Header.Set("Content-Type", "application/json")
+	wPendingOrd := httptest.NewRecorder()
+	r.ServeHTTP(wPendingOrd, reqPendingOrd)
+	var pendingOrdResp service.SchoolCheckoutResponse
+	_ = json.Unmarshal(wPendingOrd.Body.Bytes(), &pendingOrdResp)
+
+	reqCancel := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+pendingOrdResp.Order.ID+"/cancel", bytes.NewBufferString(`{"reason":"改用对公采购"}`))
+	reqCancel.Header.Set("Authorization", adminABearer)
+	reqCancel.Header.Set("Content-Type", "application/json")
+	wCancel := httptest.NewRecorder()
+	r.ServeHTTP(wCancel, reqCancel)
+	if wCancel.Code != http.StatusOK || !bytes.Contains(wCancel.Body.Bytes(), []byte(`"status":"cancelled"`)) {
+		t.Fatalf("POST cancel status=%d body=%s", wCancel.Code, wCancel.Body.String())
+	}
+
+	// 退款已支付学校订单 -> 凭证作废、套餐回退基础版
+	reqRefund := httptest.NewRequest(http.MethodPost, "/api/admin/ai/billing/orders/"+checkoutResp.Order.ID+"/refund", bytes.NewBufferString(`{"reason":"7天内无忧退款"}`))
+	reqRefund.Header.Set("Authorization", adminABearer)
+	reqRefund.Header.Set("Content-Type", "application/json")
+	wRefund := httptest.NewRecorder()
+	r.ServeHTTP(wRefund, reqRefund)
+	if wRefund.Code != http.StatusOK || !bytes.Contains(wRefund.Body.Bytes(), []byte(`"status":"refunded"`)) {
+		t.Fatalf("POST refund status=%d body=%s", wRefund.Code, wRefund.Body.String())
+	}
+
+	// 家长对未使用的家庭加量包发起退款；学生严禁调用退款接口 (403)
+	reqStuRefund := httptest.NewRequest(http.MethodPost, "/api/ai/family-packs/"+parBuyResp.Pack.ID+"/refund", bytes.NewBufferString(`{"reason":"误购"}`))
+	reqStuRefund.Header.Set("Authorization", studentABearer)
+	reqStuRefund.Header.Set("Content-Type", "application/json")
+	wStuRefund := httptest.NewRecorder()
+	r.ServeHTTP(wStuRefund, reqStuRefund)
+	if wStuRefund.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when student calls family pack refund, got %d", wStuRefund.Code)
+	}
+
+	reqParRefund := httptest.NewRequest(http.MethodPost, "/api/ai/family-packs/"+parBuyResp.Pack.ID+"/refund", bytes.NewBufferString(`{"reason":"暂不需要"}`))
+	reqParRefund.Header.Set("Authorization", parentABearer)
+	reqParRefund.Header.Set("Content-Type", "application/json")
+	wParRefund := httptest.NewRecorder()
+	r.ServeHTTP(wParRefund, reqParRefund)
+	if wParRefund.Code != http.StatusOK || !bytes.Contains(wParRefund.Body.Bytes(), []byte(`"status":"refunded"`)) {
+		t.Fatalf("POST parent family pack refund status=%d body=%s", wParRefund.Code, wParRefund.Body.String())
 	}
 }

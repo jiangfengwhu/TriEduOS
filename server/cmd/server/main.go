@@ -106,6 +106,7 @@ func main() {
 	var voiceTranscriptionService *service.VoiceTranscriptionService
 	var staffService *service.StaffService
 	var weeklyReportScheduler *service.WeeklyReportSchedulerService
+	var billingService *service.BillingService
 	var governanceStore *middleware.PostgresGovernanceStore
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
@@ -148,6 +149,9 @@ func main() {
 		},
 		OnWeeklyReportSchedulerReady: func(wrs *service.WeeklyReportSchedulerService) {
 			weeklyReportScheduler = wrs
+		},
+		OnBillingReady: func(bs *service.BillingService) {
+			billingService = bs
 		},
 	})
 
@@ -216,6 +220,16 @@ func main() {
 			slog.String("interval", (1*time.Hour).String()),
 		)
 	}
+	if billingService != nil {
+		billingService.StartScheduledPlanSettlementLoop(ctx, 5*time.Minute)
+		gwMeta := billingService.GatewayMeta()
+		logger.Info("billing scheduled plan settlement loop started",
+			slog.String("interval", (5*time.Minute).String()),
+			slog.String("payment_provider", gwMeta.Provider),
+			slog.Bool("online_checkout_enabled", gwMeta.OnlineCheckoutEnabled),
+			slog.Bool("payment_sandbox", gwMeta.IsSandbox),
+		)
+	}
 
 	go func() {
 		logger.Info("TriEduOS Go+Gin server listening",
@@ -274,6 +288,13 @@ func main() {
 			logger.Error("weekly report scheduler graceful shutdown failed", slog.String("error", err.Error()))
 		}
 		wrsCancel()
+	}
+	if billingService != nil {
+		bsCtx, bsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := billingService.Shutdown(bsCtx); err != nil {
+			logger.Error("billing service graceful shutdown failed", slog.String("error", err.Error()))
+		}
+		bsCancel()
 	}
 	runGracefulShutdown(logger, 10*time.Second, 3*time.Second, srv, agentRuntime, aiMeteringService, assignmentService, staffService, obsService)
 }

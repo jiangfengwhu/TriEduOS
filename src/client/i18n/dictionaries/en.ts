@@ -187,6 +187,13 @@ export const en: TranslationDictionary = {
     CONFERENCE_ALREADY_BOOKED: "This student already has a booking for this event. Use Reschedule to change time.",
     CONFERENCE_DEADLINE_PASSED: "The deadline for booking or rescheduling has passed.",
     CONFERENCE_CLOSED: "This conference event is closed for booking.",
+    ONLINE_PAYMENT_UNAVAILABLE: "Online checkout is not configured; please use Corporate PO instead.",
+    ORDER_CANCEL_NOT_ALLOWED: "This order cannot be cancelled in its current status.",
+    ORDER_REFUND_NOT_ALLOWED: "Only paid orders are eligible for a refund.",
+    ORDER_ALREADY_REFUNDED: "This order has already been refunded.",
+    REFUND_WINDOW_EXPIRED: "The self-service refund window has expired.",
+    FAMILY_PACK_ALREADY_USED: "Used family AI packs are not eligible for refund.",
+    PLAN_NOT_ACTIVE: "Only active paid subscriptions can schedule plan changes.",
   },
   staffOnboarding: {
     bootstrapBannerTitle: "No formal school initialized yet",

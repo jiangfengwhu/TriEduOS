@@ -15,22 +15,28 @@ import (
 // ==================== 轻量学校套餐与配额扩容申请模型 ====================
 
 type SchoolPlan struct {
-	SchoolID               string  `json:"schoolId"`
-	PlanCode               string  `json:"planCode"` // "free" | "trial" | "campus_standard" | "campus_pro"
-	PlanName               string  `json:"planName"`
-	MaxSeats               int     `json:"maxSeats"`
-	DefaultDailyTokenLimit int64   `json:"defaultDailyTokenLimit"`
-	TrialEndsAt            *string `json:"trialEndsAt,omitempty"`
-	Status                 string  `json:"status"` // "active" | "trialing" | "expired" | "suspended"
-	BillingCycle           string  `json:"billingCycle,omitempty"` // "monthly" | "annual"
-	CurrentPeriodStart     *string `json:"currentPeriodStart,omitempty"`
-	CurrentPeriodEnd       *string `json:"currentPeriodEnd,omitempty"`
-	UnitPriceCents         int     `json:"unitPriceCents,omitempty"`
-	Currency               string  `json:"currency,omitempty"`
-	IsDefault              bool    `json:"isDefault,omitempty"`
-	UpdatedBy              *string `json:"updatedBy,omitempty"`
-	CreatedAt              string  `json:"createdAt,omitempty"`
-	UpdatedAt              string  `json:"updatedAt,omitempty"`
+	SchoolID                   string  `json:"schoolId"`
+	PlanCode                   string  `json:"planCode"` // "free" | "trial" | "campus_standard" | "campus_pro"
+	PlanName                   string  `json:"planName"`
+	MaxSeats                   int     `json:"maxSeats"`
+	DefaultDailyTokenLimit     int64   `json:"defaultDailyTokenLimit"`
+	TrialEndsAt                *string `json:"trialEndsAt,omitempty"`
+	Status                     string  `json:"status"` // "active" | "trialing" | "expired" | "suspended"
+	BillingCycle               string  `json:"billingCycle,omitempty"` // "monthly" | "annual"
+	CurrentPeriodStart         *string `json:"currentPeriodStart,omitempty"`
+	CurrentPeriodEnd           *string `json:"currentPeriodEnd,omitempty"`
+	UnitPriceCents             int     `json:"unitPriceCents,omitempty"`
+	Currency                   string  `json:"currency,omitempty"`
+	CancelAtPeriodEnd          bool    `json:"cancelAtPeriodEnd,omitempty"`
+	ScheduledPlanTier          *string `json:"scheduledPlanTier,omitempty"`
+	ScheduledSeatLimit         *int    `json:"scheduledSeatLimit,omitempty"`
+	ScheduledBillingCycle      *string `json:"scheduledBillingCycle,omitempty"`
+	ScheduledChangeRequestedAt *string `json:"scheduledChangeRequestedAt,omitempty"`
+	ScheduledChangeRequestedBy *string `json:"scheduledChangeRequestedBy,omitempty"`
+	IsDefault                  bool    `json:"isDefault,omitempty"`
+	UpdatedBy                  *string `json:"updatedBy,omitempty"`
+	CreatedAt                  string  `json:"createdAt,omitempty"`
+	UpdatedAt                  string  `json:"updatedAt,omitempty"`
 }
 
 type UpsertSchoolPlanInput struct {
@@ -121,19 +127,23 @@ func (r *AIRepository) GetSchoolPlan(ctx context.Context, schoolID string) (*Sch
 	}
 
 	var p SchoolPlan
-	var trialEndsAt, periodStart, periodEnd *time.Time
+	var trialEndsAt, periodStart, periodEnd, scheduledAt *time.Time
 	var createdAt, updatedAt time.Time
 	err := r.pool.QueryRow(ctx,
 		`SELECT school_id, plan_code, plan_name, max_seats, default_daily_token_limit,
 		        trial_ends_at, status, billing_cycle, current_period_start, current_period_end,
-		        unit_price_cents, currency, updated_by, created_at, updated_at
+		        unit_price_cents, currency, cancel_at_period_end, scheduled_plan_tier,
+		        scheduled_seat_limit, scheduled_billing_cycle, scheduled_change_requested_at,
+		        scheduled_change_requested_by, updated_by, created_at, updated_at
 		 FROM school_plans
 		 WHERE school_id = $1`,
 		sid,
 	).Scan(
 		&p.SchoolID, &p.PlanCode, &p.PlanName, &p.MaxSeats, &p.DefaultDailyTokenLimit,
 		&trialEndsAt, &p.Status, &p.BillingCycle, &periodStart, &periodEnd,
-		&p.UnitPriceCents, &p.Currency, &p.UpdatedBy, &createdAt, &updatedAt,
+		&p.UnitPriceCents, &p.Currency, &p.CancelAtPeriodEnd, &p.ScheduledPlanTier,
+		&p.ScheduledSeatLimit, &p.ScheduledBillingCycle, &scheduledAt,
+		&p.ScheduledChangeRequestedBy, &p.UpdatedBy, &createdAt, &updatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -152,6 +162,10 @@ func (r *AIRepository) GetSchoolPlan(ctx context.Context, schoolID string) (*Sch
 	if periodEnd != nil {
 		ts := periodEnd.UTC().Format(time.RFC3339)
 		p.CurrentPeriodEnd = &ts
+	}
+	if scheduledAt != nil {
+		ts := scheduledAt.UTC().Format(time.RFC3339)
+		p.ScheduledChangeRequestedAt = &ts
 	}
 	p.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
@@ -181,7 +195,7 @@ func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlan
 	}
 
 	var p SchoolPlan
-	var trialEndsAt, periodStart, periodEnd *time.Time
+	var trialEndsAt, periodStart, periodEnd, scheduledAt *time.Time
 	var createdAt, updatedAt time.Time
 	err := r.pool.QueryRow(ctx,
 		`INSERT INTO school_plans (
@@ -205,7 +219,9 @@ func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlan
 			updated_at = NOW()
 		RETURNING school_id, plan_code, plan_name, max_seats, default_daily_token_limit,
 		          trial_ends_at, status, billing_cycle, current_period_start, current_period_end,
-		          unit_price_cents, currency, updated_by, created_at, updated_at`,
+		          unit_price_cents, currency, cancel_at_period_end, scheduled_plan_tier,
+		          scheduled_seat_limit, scheduled_billing_cycle, scheduled_change_requested_at,
+		          scheduled_change_requested_by, updated_by, created_at, updated_at`,
 		sid,
 		strings.TrimSpace(in.PlanCode),
 		strings.TrimSpace(in.PlanName),
@@ -222,7 +238,9 @@ func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlan
 	).Scan(
 		&p.SchoolID, &p.PlanCode, &p.PlanName, &p.MaxSeats, &p.DefaultDailyTokenLimit,
 		&trialEndsAt, &p.Status, &p.BillingCycle, &periodStart, &periodEnd,
-		&p.UnitPriceCents, &p.Currency, &p.UpdatedBy, &createdAt, &updatedAt,
+		&p.UnitPriceCents, &p.Currency, &p.CancelAtPeriodEnd, &p.ScheduledPlanTier,
+		&p.ScheduledSeatLimit, &p.ScheduledBillingCycle, &scheduledAt,
+		&p.ScheduledChangeRequestedBy, &p.UpdatedBy, &createdAt, &updatedAt,
 	)
 	if err != nil {
 		return nil, apierror.Internal("保存学校套餐配置失败")
@@ -238,6 +256,10 @@ func (r *AIRepository) UpsertSchoolPlan(ctx context.Context, in UpsertSchoolPlan
 	if periodEnd != nil {
 		ts := periodEnd.UTC().Format(time.RFC3339)
 		p.CurrentPeriodEnd = &ts
+	}
+	if scheduledAt != nil {
+		ts := scheduledAt.UTC().Format(time.RFC3339)
+		p.ScheduledChangeRequestedAt = &ts
 	}
 	p.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 	p.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)

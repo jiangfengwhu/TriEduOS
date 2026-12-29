@@ -187,6 +187,13 @@ export const zhCN: TranslationDictionary = {
     CONFERENCE_ALREADY_BOOKED: "该学生在本场活动中已有预约，请使用改约功能调整时间。",
     CONFERENCE_DEADLINE_PASSED: "已超过预约或改约截止时间。",
     CONFERENCE_CLOSED: "该场家长会预约已关闭。",
+    ONLINE_PAYMENT_UNAVAILABLE: "当前未配置在线支付通道，请改用对公采购报价单。",
+    ORDER_CANCEL_NOT_ALLOWED: "当前订单状态不允许取消。",
+    ORDER_REFUND_NOT_ALLOWED: "仅已支付生效的订单支持发起退款。",
+    ORDER_ALREADY_REFUNDED: "该订单已完成退款，请勿重复操作。",
+    REFUND_WINDOW_EXPIRED: "已超出自助退款窗口，请联系客服处理。",
+    FAMILY_PACK_ALREADY_USED: "该加量包已消耗额度，不支持原路退款。",
+    PLAN_NOT_ACTIVE: "仅生效中的付费订阅支持预约变更或取消续费。",
   },
   staffOnboarding: {
     bootstrapBannerTitle: "检测到尚未初始化正式学校",

@@ -381,10 +381,12 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/ai/quota/me", quotaRoles, h.getMyAIQuota)
 	api.POST("/ai/quota/requests", quotaRoles, h.submitQuotaExpansionRequest)
 	api.GET("/ai/quota/requests/me", quotaRoles, h.listMyQuotaExpansionRequests)
-	// 家庭 AI 加量包（透明定价展示、仅家长可购、学生仅可通知家长）
+	// 家庭 AI 加量包（透明定价展示、仅家长可购/退款、学生仅可通知家长）
 	api.GET("/ai/family-packs/catalog", quotaRoles, h.getFamilyPackCatalog)
 	api.GET("/ai/family-packs/me", parentOnly, h.listMyFamilyAIPacks)
 	api.POST("/ai/family-packs/purchase", parentOnly, h.purchaseFamilyAIPack)
+	api.POST("/ai/family-packs/:id/confirm-sandbox", parentOnly, h.confirmSandboxFamilyAIPack)
+	api.POST("/ai/family-packs/:id/refund", parentOnly, h.refundFamilyAIPack)
 	api.POST("/ai/family-packs/notify-parent", studentOnly, h.notifyParentFamilyPack)
 	api.GET("/ai/providers", requireAuth, h.listProviders)
 	api.GET("/school/ai-settings", adminOnly, h.getSchoolAISettings)
@@ -796,10 +798,14 @@ func (h *AIHandler) listMyQuotaExpansionRequests(c *gin.Context) {
 }
 
 func (h *AIHandler) getFamilyPackCatalog(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
+	payload := gin.H{
 		"packs":    service.DefaultFamilyAIPackCatalog(),
 		"currency": "CNY",
-	})
+	}
+	if h != nil && h.billingSvc != nil {
+		payload["gateway"] = h.billingSvc.GatewayMeta()
+	}
+	c.JSON(http.StatusOK, payload)
 }
 
 func (h *AIHandler) listMyFamilyAIPacks(c *gin.Context) {
@@ -820,8 +826,30 @@ func (h *AIHandler) purchaseFamilyAIPack(c *gin.Context) {
 	if !h.bindJSON(c, &in, false) {
 		return
 	}
-	pack, err := h.billingSvc.PurchaseFamilyAIPack(c.Request.Context(), h.currentUser(c), in)
-	h.writeJSON(c, http.StatusCreated, gin.H{"pack": pack}, err)
+	res, err := h.billingSvc.PurchaseFamilyAIPack(c.Request.Context(), h.currentUser(c), in)
+	h.writeJSON(c, http.StatusCreated, res, err)
+}
+
+func (h *AIHandler) confirmSandboxFamilyAIPack(c *gin.Context) {
+	if h == nil || h.billingSvc == nil {
+		h.writeError(c, apierror.ServiceUnavailable("BILLING_UNAVAILABLE", "家庭 AI 加量包服务暂未启用"))
+		return
+	}
+	pack, err := h.billingSvc.ConfirmSandboxFamilyAIPack(c.Request.Context(), h.currentUser(c), strings.TrimSpace(c.Param("id")))
+	h.writeJSON(c, http.StatusOK, gin.H{"pack": pack}, err)
+}
+
+func (h *AIHandler) refundFamilyAIPack(c *gin.Context) {
+	if h == nil || h.billingSvc == nil {
+		h.writeError(c, apierror.ServiceUnavailable("BILLING_UNAVAILABLE", "家庭 AI 加量包服务暂未启用"))
+		return
+	}
+	var in service.RefundFamilyPackRequest
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	pack, err := h.billingSvc.RefundFamilyAIPack(c.Request.Context(), h.currentUser(c), strings.TrimSpace(c.Param("id")), in)
+	h.writeJSON(c, http.StatusOK, gin.H{"pack": pack}, err)
 }
 
 func (h *AIHandler) notifyParentFamilyPack(c *gin.Context) {

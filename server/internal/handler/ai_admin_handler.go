@@ -42,14 +42,20 @@ func (h *AIAdminHandler) RegisterRoutes(api *gin.RouterGroup) {
 		g.DELETE("/quotas/:role", h.deleteQuota)
 		g.GET("/plan", h.getSchoolPlan)
 		g.PUT("/plan", h.upsertSchoolPlan)
+		g.POST("/plan/schedule-change", h.schedulePlanChange)
+		g.DELETE("/plan/schedule-change", h.revokeScheduledPlanChange)
 		g.GET("/quota-requests", h.listQuotaExpansionRequests)
 		g.PATCH("/quota-requests/:id", h.reviewQuotaExpansionRequest)
 
-		// 校园透明定价、双轨结账、发票抬头与凭证中心
+		// 校园透明定价、双轨结账、生命周期变档/取消/退款、发票抬头与凭证中心
 		g.GET("/billing/catalog", h.getBillingCatalog)
+		g.POST("/billing/preview", h.previewSchoolOrder)
 		g.GET("/billing/orders", h.listBillingOrders)
+		g.GET("/billing/orders/:id", h.getBillingOrder)
 		g.POST("/billing/checkout", h.createOnlineCheckout)
 		g.POST("/billing/orders/:id/pay", h.completeOnlineOrder)
+		g.POST("/billing/orders/:id/cancel", h.cancelBillingOrder)
+		g.POST("/billing/orders/:id/refund", h.refundBillingOrder)
 		g.POST("/billing/po", h.createCorporatePO)
 		g.POST("/billing/orders/:id/proof", h.submitCorporateProof)
 		g.POST("/billing/orders/:id/confirm", h.confirmCorporateOrder)
@@ -190,10 +196,86 @@ func (h *AIAdminHandler) requireBillingSvc(c *gin.Context) bool {
 }
 
 func (h *AIAdminHandler) getBillingCatalog(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
+	payload := gin.H{
 		"tiers":    service.DefaultSchoolPricingCatalog(),
 		"currency": "CNY",
-	})
+	}
+	if h != nil && h.billingSvc != nil {
+		payload["gateway"] = h.billingSvc.GatewayMeta()
+	}
+	c.JSON(http.StatusOK, payload)
+}
+
+func (h *AIAdminHandler) previewSchoolOrder(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	var in service.SchoolOrderPreviewInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	preview, err := h.billingSvc.PreviewSchoolOrder(c.Request.Context(), admin, in)
+	h.writeJSON(c, http.StatusOK, gin.H{"preview": preview}, err)
+}
+
+func (h *AIAdminHandler) getBillingOrder(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	reqSchool := firstNonEmptyQuery(c, "schoolId", "school_id")
+	order, err := h.billingSvc.GetSchoolBillingOrder(c.Request.Context(), admin, reqSchool, strings.TrimSpace(c.Param("id")))
+	h.writeJSON(c, http.StatusOK, gin.H{"order": order}, err)
+}
+
+func (h *AIAdminHandler) cancelBillingOrder(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	var in service.CancelBillingOrderInput
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	order, err := h.billingSvc.CancelBillingOrder(c.Request.Context(), admin, strings.TrimSpace(c.Param("id")), in)
+	h.writeJSON(c, http.StatusOK, gin.H{"order": order}, err)
+}
+
+func (h *AIAdminHandler) refundBillingOrder(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	var in service.RefundBillingOrderRequest
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+	res, err := h.billingSvc.RefundBillingOrder(c.Request.Context(), admin, strings.TrimSpace(c.Param("id")), in)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AIAdminHandler) schedulePlanChange(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	var in service.SchedulePlanChangeRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	plan, err := h.billingSvc.SchedulePlanChange(c.Request.Context(), admin, in)
+	h.writeJSON(c, http.StatusOK, gin.H{"plan": plan}, err)
+}
+
+func (h *AIAdminHandler) revokeScheduledPlanChange(c *gin.Context) {
+	if !h.requireBillingSvc(c) {
+		return
+	}
+	admin := h.currentUser(c)
+	reqSchool := firstNonEmptyQuery(c, "schoolId", "school_id")
+	plan, err := h.billingSvc.RevokeScheduledPlanChange(c.Request.Context(), admin, reqSchool)
+	h.writeJSON(c, http.StatusOK, gin.H{"plan": plan}, err)
 }
 
 func (h *AIAdminHandler) listBillingOrders(c *gin.Context) {
