@@ -34,6 +34,7 @@ import {
 import { toast } from "@/components/ui/sonner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 export type RecycleBinFilterType = "all" | "lesson_plan" | "assignment" | "announcement";
@@ -91,6 +92,14 @@ export function TeacherRecycleBinSheet({
       void loadItems();
     }
   }, [open, loadItems]);
+
+  useAgentWorkspaceRefresh(
+    ["recycle_bin"],
+    () => {
+      void loadItems();
+    },
+    { enabled: open },
+  );
 
   const filteredItems = useMemo(() => {
     if (entityFilter === "all") return items;

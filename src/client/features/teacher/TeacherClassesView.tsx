@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -253,6 +253,7 @@ export function inferClassMetaFromName(
   return { academicYear };
 }
 
+import type { PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
 export interface TeacherClassesViewProps {
@@ -267,6 +268,8 @@ export interface TeacherClassesViewProps {
   initialSearchQuery?: string | null;
   initialAction?: "create-study-group" | null;
   onClearInitialAction?: () => void;
+  pendingEntityFocus?: PendingEntityFocus | null;
+  onClearEntityFocus?: (nonce?: number) => void;
 }
 
 const STAGE_LABELS: Record<K12Stage, string> = {
@@ -292,6 +295,8 @@ export function TeacherClassesView({
   initialSearchQuery,
   initialAction,
   onClearInitialAction,
+  pendingEntityFocus,
+  onClearEntityFocus,
 }: TeacherClassesViewProps) {
   const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const [statusFilter, setStatusFilter] = useState<ClassStatusFilter>("active");
@@ -593,6 +598,33 @@ export function TeacherClassesView({
     },
     { enabled: Boolean(activeClass?.id) },
   );
+
+  const consumedFocusNonceRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!pendingEntityFocus || consumedFocusNonceRef.current === pendingEntityFocus.nonce) {
+      return;
+    }
+    if (pendingEntityFocus.classId && activeClass?.id !== pendingEntityFocus.classId) {
+      return;
+    }
+    consumedFocusNonceRef.current = pendingEntityFocus.nonce;
+    const targetStudentId =
+      pendingEntityFocus.entityType === "student"
+        ? pendingEntityFocus.entityId || pendingEntityFocus.studentId
+        : pendingEntityFocus.studentId;
+    if (targetStudentId) {
+      const matched = students.find((s) => s.studentId === targetStudentId);
+      if (matched) {
+        setSearchQuery(matched.displayName);
+      } else if (pendingEntityFocus.entityLabel) {
+        setSearchQuery(pendingEntityFocus.entityLabel);
+      }
+    } else if (pendingEntityFocus.entityLabel) {
+      setSearchQuery(pendingEntityFocus.entityLabel);
+    }
+    onClearEntityFocus?.(pendingEntityFocus.nonce);
+  }, [activeClass?.id, onClearEntityFocus, pendingEntityFocus, students]);
 
   useEffect(() => {
     if (!initialSearchQuery && !initialAction) return;

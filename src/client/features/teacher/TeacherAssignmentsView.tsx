@@ -49,6 +49,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AssignmentCategory,
   AssignmentItem,
   AssignmentQuestion,
   AssignmentQuestionAnalyticsResponse,
@@ -326,8 +327,12 @@ export type AssignmentTargetMode = "all" | "groups" | "students";
 
 export interface TeacherAssignmentDraftData {
   titleZh: string;
+  titleEn: string;
   descriptionZh: string;
+  descriptionEn: string;
   dueAt: string;
+  publishAt: string;
+  assignmentType: AssignmentCategory;
   maxScore: string;
   status: "draft" | "published" | "closed";
   rubric: AssignmentRubricItem[];
@@ -643,11 +648,223 @@ export function buildCreateTargetClassIds(
   return extra;
 }
 
+export function formatDateTimeLocalInput(raw?: string | null): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return "";
+  const year = parsed.getFullYear();
+  const month = String(parsed.getMonth() + 1).padStart(2, "0");
+  const day = String(parsed.getDate()).padStart(2, "0");
+  const hours = String(parsed.getHours()).padStart(2, "0");
+  const minutes = String(parsed.getMinutes()).padStart(2, "0");
+  return `${year}-${month}-${day}T${hours}:${minutes}`;
+}
+
+const VALID_ASSIGNMENT_CATEGORIES: ReadonlySet<AssignmentCategory> = new Set<AssignmentCategory>([
+  "homework",
+  "quiz",
+  "midterm",
+  "final",
+  "participation",
+]);
+
+function normalizeAssignmentCategory(
+  value: unknown,
+  fallback: AssignmentCategory = "homework",
+): AssignmentCategory {
+  if (typeof value === "string") {
+    const trimmed = value.trim() as AssignmentCategory;
+    if (VALID_ASSIGNMENT_CATEGORIES.has(trimmed)) {
+      return trimmed;
+    }
+  }
+  return fallback;
+}
+
+function normalizeAssignmentStatus(
+  value: unknown,
+): "draft" | "published" | "closed" | undefined {
+  if (value === "draft" || value === "published" || value === "closed") {
+    return value;
+  }
+  return undefined;
+}
+
+function normalizeClassIdList(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of values) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+/**
+ * 将 AI 审批卡片（create_class_assignment）的 draftParams 完整映射为 LessonPlanToAssignmentDraft，
+ * 完整覆盖 classId、targetClassIds、titleZh、titleEn、descriptionZh、descriptionEn、
+ * dueAt、publishAt、assignmentType、status 与 maxScore 全部 11 个可编辑字段。
+ */
+export function buildAssignmentPrefillDraftFromAgent(
+  draft: Record<string, unknown>,
+  options?: { fallbackClassId?: string; entityLabel?: string },
+): LessonPlanToAssignmentDraft {
+  const titleZh =
+    (typeof draft.titleZh === "string" && draft.titleZh.trim()) ||
+    (typeof draft.title === "string" && draft.title.trim()) ||
+    options?.entityLabel?.trim() ||
+    "AI 作业草稿";
+  const titleEn =
+    typeof draft.titleEn === "string" && draft.titleEn.trim()
+      ? draft.titleEn.trim()
+      : undefined;
+  const descriptionZh =
+    (typeof draft.descriptionZh === "string" && draft.descriptionZh.trim()) ||
+    (typeof draft.description === "string" && draft.description.trim()) ||
+    "";
+  const descriptionEn =
+    typeof draft.descriptionEn === "string" && draft.descriptionEn.trim()
+      ? draft.descriptionEn.trim()
+      : undefined;
+  const knowledgePoints = Array.isArray(draft.knowledgePoints)
+    ? draft.knowledgePoints.filter(
+        (item): item is string => typeof item === "string" && item.trim().length > 0,
+      )
+    : [];
+  const questions = Array.isArray(draft.questions)
+    ? (draft.questions as AssignmentQuestion[])
+    : [];
+  const targetClassId =
+    typeof draft.classId === "string" && draft.classId.trim()
+      ? draft.classId.trim()
+      : options?.fallbackClassId;
+  const targetClassIds = normalizeClassIdList(draft.targetClassIds);
+  const dueAt =
+    typeof draft.dueAt === "string" && draft.dueAt.trim() ? draft.dueAt.trim() : undefined;
+  const publishAt =
+    typeof draft.publishAt === "string" && draft.publishAt.trim()
+      ? draft.publishAt.trim()
+      : draft.publishAt === null
+        ? null
+        : undefined;
+  const assignmentType =
+    typeof draft.assignmentType === "string" &&
+    VALID_ASSIGNMENT_CATEGORIES.has(draft.assignmentType.trim() as AssignmentCategory)
+      ? (draft.assignmentType.trim() as AssignmentCategory)
+      : undefined;
+  const status = normalizeAssignmentStatus(draft.status);
+  const parsedMaxScore =
+    typeof draft.maxScore === "number"
+      ? draft.maxScore
+      : typeof draft.maxScore === "string" && draft.maxScore.trim()
+        ? Number(draft.maxScore)
+        : NaN;
+  const maxScore =
+    Number.isFinite(parsedMaxScore) && parsedMaxScore > 0 ? parsedMaxScore : undefined;
+
+  return {
+    titleZh,
+    titleEn,
+    descriptionZh,
+    descriptionEn,
+    subject: typeof draft.subject === "string" ? draft.subject.trim() : undefined,
+    textbookId: typeof draft.textbookId === "string" ? draft.textbookId.trim() : null,
+    chapterId: typeof draft.chapterId === "string" ? draft.chapterId.trim() : null,
+    knowledgePoints,
+    questions,
+    layerFilter: "all",
+    targetClassId,
+    ...(targetClassIds.length > 0 ? { targetClassIds } : {}),
+    ...(dueAt ? { dueAt } : {}),
+    ...(publishAt !== undefined ? { publishAt } : {}),
+    ...(assignmentType ? { assignmentType } : {}),
+    ...(status ? { status } : {}),
+    ...(maxScore !== undefined ? { maxScore } : {}),
+  };
+}
+
+/**
+ * 将 LessonPlanToAssignmentDraft 应用到作业编辑器表单快照与目标班级列表，
+ * 确保全部 11 个 HITL 字段与扩展字段均无损回填。
+ */
+export function resolveAssignmentPrefillFormValues(
+  draft: LessonPlanToAssignmentDraft,
+  options: { activeClassId?: string; fallbackDueAt: string },
+): { snapshot: TeacherAssignmentDraftData; selectedTargetClassIds: string[] } {
+  const baseline = createEmptyAssignmentDraftBaseline(options.fallbackDueAt);
+  const explicitMaxScore =
+    typeof draft.maxScore === "number" && Number.isFinite(draft.maxScore) && draft.maxScore > 0
+      ? draft.maxScore
+      : null;
+  const computedMaxScore =
+    explicitMaxScore ??
+    (draft.questions && draft.questions.length > 0
+      ? draft.questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0) || 100
+      : 100);
+  const resolvedTargetMode: AssignmentTargetMode =
+    draft.targetStudentIds && draft.targetStudentIds.length > 0
+      ? "students"
+      : draft.targetGroupIds && draft.targetGroupIds.length > 0
+        ? "groups"
+        : "all";
+  const resolvedDueAt = formatDateTimeLocalInput(draft.dueAt) || baseline.dueAt;
+  const resolvedPublishAt = formatDateTimeLocalInput(draft.publishAt);
+  const resolvedAssignmentType = normalizeAssignmentCategory(
+    draft.assignmentType,
+    baseline.assignmentType,
+  );
+  const resolvedStatus = normalizeAssignmentStatus(draft.status) ?? baseline.status;
+
+  const primaryClassId = draft.targetClassId?.trim() || options.activeClassId?.trim() || "";
+  const extraClassIds = normalizeClassIdList(draft.targetClassIds);
+  const mergedClassIds: string[] = [];
+  const seenClasses = new Set<string>();
+  for (const cid of [primaryClassId, ...extraClassIds]) {
+    if (!cid || seenClasses.has(cid)) continue;
+    seenClasses.add(cid);
+    mergedClassIds.push(cid);
+  }
+
+  return {
+    snapshot: {
+      ...baseline,
+      titleZh: draft.titleZh || "",
+      titleEn: draft.titleEn?.trim() || "",
+      descriptionZh: draft.descriptionZh || "",
+      descriptionEn: draft.descriptionEn?.trim() || "",
+      dueAt: resolvedDueAt,
+      publishAt: resolvedPublishAt,
+      assignmentType: resolvedAssignmentType,
+      maxScore: String(computedMaxScore),
+      status: resolvedStatus,
+      targetMode: resolvedTargetMode,
+      selectedTargetGroupIds: draft.targetGroupIds ?? [],
+      selectedTargetStudentIds: draft.targetStudentIds ?? [],
+      textbookId: draft.textbookId ?? "",
+      chapterId: draft.chapterId ?? "",
+    },
+    selectedTargetClassIds: mergedClassIds,
+  };
+}
+
 function createEmptyAssignmentDraftBaseline(dueAt: string): TeacherAssignmentDraftData {
   return {
     titleZh: "",
+    titleEn: "",
     descriptionZh: "",
+    descriptionEn: "",
     dueAt,
+    publishAt: "",
+    assignmentType: "homework",
     maxScore: "100",
     status: "published",
     rubric: DEFAULT_RUBRIC_ITEMS,
@@ -671,8 +888,13 @@ function createAssignmentBaselineFromItem(asg: AssignmentItem): TeacherAssignmen
     groupIds.length > 0 ? "groups" : studentIds.length > 0 ? "students" : "all";
   return {
     titleZh: asg.titleZh,
+    titleEn: asg.titleEn && asg.titleEn !== asg.titleZh ? asg.titleEn : "",
     descriptionZh: asg.descriptionZh,
-    dueAt: (asg.dueAt || new Date().toISOString()).slice(0, 16),
+    descriptionEn:
+      asg.descriptionEn && asg.descriptionEn !== asg.descriptionZh ? asg.descriptionEn : "",
+    dueAt: formatDateTimeLocalInput(asg.dueAt) || (asg.dueAt || new Date().toISOString()).slice(0, 16),
+    publishAt: formatDateTimeLocalInput(asg.publishAt),
+    assignmentType: normalizeAssignmentCategory(asg.assignmentType, "homework"),
     maxScore: String(asg.maxScore ?? 100),
     status: asg.status,
     rubric: asg.rubric && asg.rubric.length > 0 ? asg.rubric : DEFAULT_RUBRIC_ITEMS,
@@ -741,8 +963,12 @@ export function normalizeRestoredAssignmentDraft(
 
   return {
     titleZh: typeof raw.titleZh === "string" ? raw.titleZh : base.titleZh,
+    titleEn: typeof raw.titleEn === "string" ? raw.titleEn : base.titleEn,
     descriptionZh: typeof raw.descriptionZh === "string" ? raw.descriptionZh : base.descriptionZh,
+    descriptionEn: typeof raw.descriptionEn === "string" ? raw.descriptionEn : base.descriptionEn,
     dueAt: typeof raw.dueAt === "string" && raw.dueAt.trim() ? raw.dueAt : base.dueAt,
+    publishAt: typeof raw.publishAt === "string" ? raw.publishAt : base.publishAt,
+    assignmentType: normalizeAssignmentCategory(raw.assignmentType, base.assignmentType),
     maxScore:
       typeof raw.maxScore === "string" && raw.maxScore.trim()
         ? raw.maxScore
@@ -773,8 +999,12 @@ export function isAssignmentDraftDirty(
 ): boolean {
   return (
     current.titleZh !== baseline.titleZh ||
+    current.titleEn !== baseline.titleEn ||
     current.descriptionZh !== baseline.descriptionZh ||
+    current.descriptionEn !== baseline.descriptionEn ||
     current.dueAt !== baseline.dueAt ||
+    current.publishAt !== baseline.publishAt ||
+    current.assignmentType !== baseline.assignmentType ||
     current.maxScore !== baseline.maxScore ||
     current.status !== baseline.status ||
     current.gradeReleasePolicy !== baseline.gradeReleasePolicy ||
@@ -2742,38 +2972,10 @@ export function TeacherAssignmentsView({
     if (pendingAgentPrefill.formKey === "assignment") {
       consumedPrefillNonceRef.current = pendingAgentPrefill.nonce;
       if (!isSubstituteReadOnly) {
-        const titleZh =
-          (typeof draft.titleZh === "string" && draft.titleZh.trim()) ||
-          (typeof draft.title === "string" && draft.title.trim()) ||
-          pendingAgentPrefill.entityLabel ||
-          "AI 作业草稿";
-        const descriptionZh =
-          (typeof draft.descriptionZh === "string" && draft.descriptionZh.trim()) ||
-          (typeof draft.description === "string" && draft.description.trim()) ||
-          "";
-        const knowledgePoints = Array.isArray(draft.knowledgePoints)
-          ? draft.knowledgePoints.filter(
-              (item): item is string => typeof item === "string" && item.trim().length > 0,
-            )
-          : [];
-        const questions = Array.isArray(draft.questions)
-          ? (draft.questions as AssignmentQuestion[])
-          : [];
-        const prefillDraft: LessonPlanToAssignmentDraft = {
-          titleZh,
-          titleEn: typeof draft.titleEn === "string" ? draft.titleEn.trim() : undefined,
-          descriptionZh,
-          subject: typeof draft.subject === "string" ? draft.subject.trim() : undefined,
-          textbookId: typeof draft.textbookId === "string" ? draft.textbookId.trim() : null,
-          chapterId: typeof draft.chapterId === "string" ? draft.chapterId.trim() : null,
-          knowledgePoints,
-          questions,
-          layerFilter: "all",
-          targetClassId:
-            typeof draft.classId === "string" && draft.classId.trim()
-              ? draft.classId.trim()
-              : activeClass?.id,
-        };
+        const prefillDraft = buildAssignmentPrefillDraftFromAgent(draft, {
+          fallbackClassId: activeClass?.id,
+          entityLabel: pendingAgentPrefill.entityLabel,
+        });
         setGradingAssignment(null);
         setEditorSession((prev) => ({
           nonce: prev.nonce + 1,
@@ -4247,8 +4449,12 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   const [rubricExpanded, setRubricExpanded] = useState(false);
   const [advancedConfigExpanded, setAdvancedConfigExpanded] = useState(false);
   const [formTitle, setFormTitle] = useState("");
+  const [formTitleEn, setFormTitleEn] = useState("");
   const [formDesc, setFormDesc] = useState("");
+  const [formDescEn, setFormDescEn] = useState("");
   const [formDueAt, setFormDueAt] = useState(() => buildDefaultAssignmentDueAt());
+  const [formPublishAt, setFormPublishAt] = useState("");
+  const [formAssignmentType, setFormAssignmentType] = useState<AssignmentCategory>("homework");
   const [formMaxScore, setFormMaxScore] = useState("100");
   const [formStatus, setFormStatus] = useState<"draft" | "published" | "closed">("published");
   const [formAllowComments, setFormAllowComments] = useState(true);
@@ -4368,8 +4574,12 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   const assignmentDraftData = useMemo<TeacherAssignmentDraftData>(
     () => ({
       titleZh: formTitle,
+      titleEn: formTitleEn,
       descriptionZh: formDesc,
+      descriptionEn: formDescEn,
       dueAt: formDueAt,
+      publishAt: formPublishAt,
+      assignmentType: formAssignmentType,
       maxScore: formMaxScore,
       status: formStatus,
       rubric: formRubric,
@@ -4386,8 +4596,12 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     }),
     [
       formTitle,
+      formTitleEn,
       formDesc,
+      formDescEn,
       formDueAt,
+      formPublishAt,
+      formAssignmentType,
       formMaxScore,
       formStatus,
       formRubric,
@@ -4416,8 +4630,12 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
 
   const applyDraftSnapshotToForm = useCallback((snapshot: TeacherAssignmentDraftData) => {
     setFormTitle(snapshot.titleZh);
+    setFormTitleEn(snapshot.titleEn);
     setFormDesc(snapshot.descriptionZh);
+    setFormDescEn(snapshot.descriptionEn);
     setFormDueAt(snapshot.dueAt);
+    setFormPublishAt(snapshot.publishAt);
+    setFormAssignmentType(snapshot.assignmentType);
     setFormMaxScore(snapshot.maxScore);
     setFormStatus(snapshot.status);
     setFormRubric(snapshot.rubric);
@@ -4475,36 +4693,14 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     (draft: LessonPlanToAssignmentDraft) => {
       const defaultDue = buildDefaultAssignmentDueAt();
       const baseline = createEmptyAssignmentDraftBaseline(defaultDue);
-      const computedMaxScore =
-        draft.questions && draft.questions.length > 0
-          ? draft.questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0) || 100
-          : 100;
-      const resolvedTargetMode: AssignmentTargetMode =
-        draft.targetStudentIds && draft.targetStudentIds.length > 0
-          ? "students"
-          : draft.targetGroupIds && draft.targetGroupIds.length > 0
-            ? "groups"
-            : "all";
-      const nextSnapshot: TeacherAssignmentDraftData = {
-        ...baseline,
-        titleZh: draft.titleZh || "",
-        descriptionZh: draft.descriptionZh || "",
-        maxScore: String(computedMaxScore),
-        targetMode: resolvedTargetMode,
-        selectedTargetGroupIds: draft.targetGroupIds ?? [],
-        selectedTargetStudentIds: draft.targetStudentIds ?? [],
-        textbookId: draft.textbookId ?? "",
-        chapterId: draft.chapterId ?? "",
-      };
+      const { snapshot: nextSnapshot, selectedTargetClassIds: nextTargetClassIds } =
+        resolveAssignmentPrefillFormValues(draft, {
+          activeClassId: activeClass?.id,
+          fallbackDueAt: defaultDue,
+        });
       setEditingAsg(null);
       setFormAllowComments(true);
-      setSelectedTargetClassIds(
-        draft.targetClassId
-          ? [draft.targetClassId]
-          : activeClass?.id
-            ? [activeClass.id]
-            : [],
-      );
+      setSelectedTargetClassIds(nextTargetClassIds);
       applyDraftSnapshotToForm(nextSnapshot);
       setDraftBaseline(baseline);
       setStructuredQuestions(draft.questions ?? []);
@@ -4513,9 +4709,11 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       setRubricExpanded(false);
       setAdvancedConfigExpanded(
         Boolean(
-          resolvedTargetMode !== "all" ||
+          nextSnapshot.targetMode !== "all" ||
             draft.textbookId ||
-            draft.chapterId,
+            draft.chapterId ||
+            nextSnapshot.titleEn ||
+            nextSnapshot.descriptionEn,
         ),
       );
       setSelectedBankIds([]);
@@ -4855,6 +5053,10 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     setSavingAsg(true);
     try {
       const dueIso = new Date(formDueAt).toISOString();
+      const publishIso =
+        formPublishAt.trim() && !Number.isNaN(new Date(formPublishAt).getTime())
+          ? new Date(formPublishAt).toISOString()
+          : null;
       const maxScoreNum = Math.max(10, Number(formMaxScore) || 100);
       const advancedPayload = {
         gradeReleasePolicy,
@@ -4870,10 +5072,12 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       if (editingAsg) {
         await updateAssignment(editingAsg.id, {
           titleZh: formTitle.trim(),
-          titleEn: formTitle.trim(),
+          titleEn: formTitleEn.trim() || formTitle.trim(),
           descriptionZh: formDesc.trim(),
-          descriptionEn: formDesc.trim(),
+          descriptionEn: formDescEn.trim() || formDesc.trim(),
+          assignmentType: formAssignmentType,
           dueAt: dueIso,
+          publishAt: publishIso,
           maxScore: maxScoreNum,
           status: formStatus,
           allowComments: formAllowComments,
@@ -4886,10 +5090,13 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       } else {
         await createClassAssignment(activeClass.id, {
           titleZh: formTitle.trim(),
-          titleEn: formTitle.trim(),
+          titleEn: formTitleEn.trim() || formTitle.trim(),
           descriptionZh: formDesc.trim() || "请按要求认真完成并上传解题过程。",
-          descriptionEn: formDesc.trim() || "Complete the assignment carefully.",
+          descriptionEn:
+            formDescEn.trim() || formDesc.trim() || "Complete the assignment carefully.",
+          assignmentType: formAssignmentType,
           dueAt: dueIso,
+          ...(publishIso ? { publishAt: publishIso } : {}),
           maxScore: maxScoreNum,
           status: formStatus,
           allowComments: formAllowComments,
@@ -5597,7 +5804,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="grid gap-1.5 sm:col-span-2">
+                <div className="grid gap-1.5">
                   <Label htmlFor="asg-due">截止时间</Label>
                   <Input
                     id="asg-due"
@@ -5606,6 +5813,34 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                     value={formDueAt}
                     onChange={(e) => setFormDueAt(e.target.value)}
                   />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="asg-publish-at">定时发布时间（选填）</Label>
+                  <Input
+                    id="asg-publish-at"
+                    data-testid="assignment-publish-at-input"
+                    type="datetime-local"
+                    value={formPublishAt}
+                    onChange={(e) => setFormPublishAt(e.target.value)}
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label>作业类型</Label>
+                  <Select
+                    value={formAssignmentType}
+                    onValueChange={(v) => setFormAssignmentType(v as AssignmentCategory)}
+                  >
+                    <SelectTrigger data-testid="assignment-type-select">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="homework">课后作业</SelectItem>
+                      <SelectItem value="quiz">随堂测验</SelectItem>
+                      <SelectItem value="midterm">期中考试</SelectItem>
+                      <SelectItem value="final">期末考试</SelectItem>
+                      <SelectItem value="participation">课堂参与</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="grid gap-1.5">
                   <Label htmlFor="asg-max">满分</Label>
@@ -5617,13 +5852,13 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                     onChange={(e) => setFormMaxScore(e.target.value)}
                   />
                 </div>
-                <div className="grid gap-1.5">
+                <div className="grid gap-1.5 sm:col-span-2">
                   <Label>状态</Label>
                   <Select
                     value={formStatus}
                     onValueChange={(v) => setFormStatus(v as "draft" | "published" | "closed")}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger data-testid="assignment-status-select">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -6103,6 +6338,35 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                         )}
                       </div>
                     ) : null}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="asg-title-en" className="text-xs">
+                          英文标题（选填）
+                        </Label>
+                        <Input
+                          id="asg-title-en"
+                          data-testid="assignment-title-en-input"
+                          className="h-8 text-xs"
+                          value={formTitleEn}
+                          onChange={(e) => setFormTitleEn(e.target.value)}
+                          placeholder="Optional English title"
+                        />
+                      </div>
+                      <div className="grid gap-1.5">
+                        <Label htmlFor="asg-desc-en" className="text-xs">
+                          英文说明（选填）
+                        </Label>
+                        <Input
+                          id="asg-desc-en"
+                          data-testid="assignment-desc-en-input"
+                          className="h-8 text-xs"
+                          value={formDescEn}
+                          onChange={(e) => setFormDescEn(e.target.value)}
+                          placeholder="Optional English instructions"
+                        />
+                      </div>
+                    </div>
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div className="grid gap-1.5">
