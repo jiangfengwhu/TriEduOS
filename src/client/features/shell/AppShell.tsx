@@ -457,6 +457,7 @@ function AppShellInner({
   const { isOnline, justReconnected } = useNetworkStatus();
   const { items: offlineQueueItems } = useOfflineQueue();
   const headerRef = useRef<HTMLElement | null>(null);
+  const showTopbarStaffControls = shouldShowTopbarStaffControls(role, user.role);
   const canUseParentFamilyPack = role === "parent" && user.role !== "student";
 
   const openHelpFeedback = useCallback(
@@ -552,8 +553,10 @@ function AppShellInner({
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (!(e.metaKey || e.ctrlKey)) return;
+      if (isFocusModeActive) return;
       const key = e.key.toLowerCase();
       if (key === "k") {
+        if (!showTopbarStaffControls) return;
         e.preventDefault();
         setCommandHasOpened(true);
         setCommandOpen((open) => !open);
@@ -561,13 +564,14 @@ function AppShellInner({
         e.preventDefault();
         toggleAssistantOpen();
       } else if (key === "/" || key === "?") {
+        if (!showTopbarStaffControls) return;
         e.preventDefault();
         openHelpFeedback("guide");
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [openHelpFeedback, toggleAssistantOpen]);
+  }, [isFocusModeActive, openHelpFeedback, showTopbarStaffControls, toggleAssistantOpen]);
 
   // Global OPEN_AI_SETTINGS_EVENT listener (trieduos:open-ai-settings)
   useEffect(() => {
@@ -909,7 +913,7 @@ function AppShellInner({
                   onSelect={() => openHelpFeedback("guide")}
                 >
                   <HelpCircle className="size-4" />
-                  <span>帮助中心与快捷键</span>
+                  <span>{showTopbarStaffControls ? "帮助中心与快捷键" : "帮助中心"}</span>
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   data-testid="app-shell-account-feedback"
@@ -998,25 +1002,27 @@ function AppShellInner({
                   </Button>
                 ) : null}
 
-                {/* ⌘J Global Personal Assistant Trigger (All 3 Roles) */}
-                <AppShellAssistantTrigger />
+                {/* ⌘J Global Personal Assistant Trigger (Hidden in Student Focus Mode) */}
+                {!isFocusModeActive ? <AppShellAssistantTrigger /> : null}
 
-                {/* ⌘K Global Search & Command Trigger (All Roles) */}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
-                  data-testid="app-shell-command-trigger"
-                  onClick={() => {
-                    setCommandHasOpened(true);
-                    setCommandOpen(true);
-                  }}
-                  aria-label="打开全局搜索与快捷命令面板"
-                >
-                  <CommandIcon className="size-3.5" />
-                  <span className="hidden sm:inline">全局搜索</span>
-                </Button>
+                {/* ⌘K Global Search & Command Trigger (Teacher / Admin Only) */}
+                {showTopbarStaffControls && !isFocusModeActive ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
+                    data-testid="app-shell-command-trigger"
+                    onClick={() => {
+                      setCommandHasOpened(true);
+                      setCommandOpen(true);
+                    }}
+                    aria-label="打开全局搜索与快捷命令面板"
+                  >
+                    <CommandIcon className="size-3.5" />
+                    <span className="hidden sm:inline">全局搜索</span>
+                  </Button>
+                ) : null}
 
                 {/* Unified Notification Inbox Trigger (All Roles) */}
                 {!isFocusModeActive ? (
@@ -1058,25 +1064,27 @@ function AppShellInner({
                   </Tooltip>
                 ) : null}
 
-                {/* Unified Help & Feedback Drawer Trigger (All Roles) */}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
-                      data-testid="app-shell-help-trigger"
-                      aria-expanded={helpOpen}
-                      aria-label="打开帮助中心、快捷键速查与问题反馈"
-                      onClick={() => openHelpFeedback("guide")}
-                    >
-                      <HelpCircle className="size-4" />
-                      <span className="hidden md:inline">帮助</span>
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>帮助中心、快捷键与问题反馈（⌘/）</TooltipContent>
-                </Tooltip>
+                {/* Unified Help & Feedback Drawer Trigger (Teacher / Admin Only) */}
+                {showTopbarStaffControls && !isFocusModeActive ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-9 min-w-9 sm:min-h-0 sm:min-w-0"
+                        data-testid="app-shell-help-trigger"
+                        aria-expanded={helpOpen}
+                        aria-label="打开帮助中心、快捷键速查与问题反馈"
+                        onClick={() => openHelpFeedback("guide")}
+                      >
+                        <HelpCircle className="size-4" />
+                        <span className="hidden md:inline">帮助</span>
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>帮助中心、快捷键与问题反馈（⌘/）</TooltipContent>
+                  </Tooltip>
+                ) : null}
 
                 {onRefresh && !isFocusModeActive ? (
                   <Tooltip>

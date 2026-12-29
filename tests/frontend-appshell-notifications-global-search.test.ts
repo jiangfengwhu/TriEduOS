@@ -92,7 +92,7 @@ describe("AppShell 顶栏统一通知收件箱、免打扰设置与 Cmd+K 全局
       expect(formatUnreadBadgeCount(256)).toBe("99+");
     });
 
-    it("三端顶栏均渲染通知铃铛与 ⌘K 入口，且未读角标按 0 / 普通 / 99+ 正确显示", () => {
+    it("三端顶栏均渲染通知铃铛且未读角标按 0 / 普通 / 99+ 正确显示，⌘K 入口仅教职顶栏可见", () => {
       const teacher0 = renderShell("teacher", 0);
       expect(teacher0).toContain('data-testid="app-shell-notifications-trigger"');
       expect(teacher0).toContain('data-testid="app-shell-command-trigger"');
@@ -101,12 +101,12 @@ describe("AppShell 顶栏统一通知收件箱、免打扰设置与 Cmd+K 全局
       const student5 = renderShell("student", 5);
       expect(student5).toContain('data-testid="app-shell-notifications-badge"');
       expect(student5).toContain(">5<");
-      expect(student5).toContain('data-testid="app-shell-command-trigger"');
+      expect(student5).not.toContain('data-testid="app-shell-command-trigger"');
 
       const parent128 = renderShell("parent", 128);
       expect(parent128).toContain('data-testid="app-shell-notifications-badge"');
       expect(parent128).toContain(">99+<");
-      expect(parent128).toContain('data-testid="app-shell-command-trigger"');
+      expect(parent128).not.toContain('data-testid="app-shell-command-trigger"');
     });
 
     it("AppShell 通过 React.lazy 懒加载通知抽屉与统一偏好设置抽屉，并贯通通知偏好入口", () => {

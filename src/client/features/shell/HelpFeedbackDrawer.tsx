@@ -78,6 +78,24 @@ import {
 export type HelpFeedbackTab = "guide" | "shortcuts" | "feedback";
 export type HelpFeedbackSubView = "submit" | "mine";
 
+export function shouldShowHelpShortcutsTab(
+  role: WorkspaceRole,
+  userRole?: AuthUser["role"] | string | null,
+): boolean {
+  return role === "teacher" || userRole === "admin";
+}
+
+export function resolveHelpFeedbackTab(
+  requestedTab: HelpFeedbackTab,
+  role: WorkspaceRole,
+  userRole?: AuthUser["role"] | string | null,
+): HelpFeedbackTab {
+  if (requestedTab === "shortcuts" && !shouldShowHelpShortcutsTab(role, userRole)) {
+    return "guide";
+  }
+  return requestedTab;
+}
+
 export const FEEDBACK_MAX_ATTACHMENTS = 3;
 export const FEEDBACK_MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5 MiB
 export const FEEDBACK_MY_PAGE_SIZE = 20;
@@ -216,7 +234,11 @@ export function HelpFeedbackDrawer({
   offlineQueueCount,
 }: HelpFeedbackDrawerProps) {
   const { locale, t } = useI18n();
-  const [tab, setTab] = useState<HelpFeedbackTab>(initialTab);
+  const showShortcutsTab = shouldShowHelpShortcutsTab(role, user.role);
+  const [tab, setTab] = useState<HelpFeedbackTab>(() =>
+    resolveHelpFeedbackTab(initialTab, role, user.role),
+  );
+  const activeDrawerTab = resolveHelpFeedbackTab(tab, role, user.role);
   const [feedbackSubView, setFeedbackSubView] =
     useState<HelpFeedbackSubView>(initialFeedbackSubView);
   const [focusedTicketId, setFocusedTicketId] = useState<string | null>(highlightedFeedbackId);
@@ -263,12 +285,12 @@ export function HelpFeedbackDrawer({
 
   useEffect(() => {
     if (!open) return;
-    setTab(initialTab);
+    setTab(resolveHelpFeedbackTab(initialTab, role, user.role));
     if (initialTab === "feedback") {
       setFeedbackSubView(initialFeedbackSubView);
       setFocusedTicketId(highlightedFeedbackId ?? null);
     }
-  }, [open, initialTab, initialFeedbackSubView, highlightedFeedbackId, tabRequestId]);
+  }, [open, initialTab, initialFeedbackSubView, highlightedFeedbackId, tabRequestId, role, user.role]);
 
   useEffect(() => {
     if (role === "teacher") {
@@ -333,12 +355,12 @@ export function HelpFeedbackDrawer({
   );
 
   useEffect(() => {
-    if (!open || tab !== "feedback" || feedbackSubView !== "mine" || isSandbox) return;
+    if (!open || activeDrawerTab !== "feedback" || feedbackSubView !== "mine" || isSandbox) return;
     void loadMyFeedback({ append: false, offset: 0 });
     return () => {
       mineAbortRef.current?.abort();
     };
-  }, [open, tab, feedbackSubView, isSandbox, loadMyFeedback]);
+  }, [open, activeDrawerTab, feedbackSubView, isSandbox, loadMyFeedback]);
 
   const visual = ROLE_VISUAL_META[role];
 
@@ -633,20 +655,26 @@ export function HelpFeedbackDrawer({
           </DialogHeader>
 
           <Tabs
-            value={tab}
-            onValueChange={(v) => setTab(v as HelpFeedbackTab)}
+            value={activeDrawerTab}
+            onValueChange={(v) =>
+              setTab(resolveHelpFeedbackTab(v as HelpFeedbackTab, role, user.role))
+            }
             className="flex min-h-0 flex-1 flex-col"
           >
             <div className="border-b border-line-soft bg-paper px-5 py-2.5">
-              <TabsList className="grid w-full grid-cols-3">
+              <TabsList
+                className={`grid w-full ${showShortcutsTab ? "grid-cols-3" : "grid-cols-2"}`}
+              >
                 <TabsTrigger value="guide" data-testid="help-drawer-tab-guide">
                   <BookOpen className="mr-1.5 size-3.5" aria-hidden="true" />
                   <span>帮助指南</span>
                 </TabsTrigger>
-                <TabsTrigger value="shortcuts" data-testid="help-drawer-tab-shortcuts">
-                  <Keyboard className="mr-1.5 size-3.5" aria-hidden="true" />
-                  <span>快捷键速查</span>
-                </TabsTrigger>
+                {showShortcutsTab ? (
+                  <TabsTrigger value="shortcuts" data-testid="help-drawer-tab-shortcuts">
+                    <Keyboard className="mr-1.5 size-3.5" aria-hidden="true" />
+                    <span>快捷键速查</span>
+                  </TabsTrigger>
+                ) : null}
                 <TabsTrigger value="feedback" data-testid="help-drawer-tab-feedback">
                   <MessageSquarePlus className="mr-1.5 size-3.5" aria-hidden="true" />
                   <span>问题反馈</span>
@@ -834,42 +862,44 @@ export function HelpFeedbackDrawer({
               </ScrollArea>
             </TabsContent>
 
-            {/* 2. 快捷键速查 */}
-            <TabsContent
-              value="shortcuts"
-              className="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden"
-            >
-              <ScrollArea className="min-h-0 flex-1 px-5 py-4">
-                <div className="space-y-3 pb-6" data-testid="help-drawer-shortcuts-list">
-                  <p className="text-xs text-ink-muted">
-                    以下全局快捷键在三端桌面工作台通用（macOS 使用 ⌘ 键，Windows / Linux 使用 Ctrl 键）：
-                  </p>
-                  {KEYBOARD_SHORTCUTS.filter((sc) => sc.roles.includes(role)).map((sc) => (
-                    <Paper
-                      key={sc.id}
-                      stock="paper"
-                      seed={`shortcut-${sc.id}`}
-                      className="flex flex-wrap items-center justify-between gap-3 border border-line-soft p-3.5"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-ink">{sc.label}</p>
-                        <p className="mt-0.5 text-xs text-ink-muted">{sc.description}</p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {sc.keys.map((k, idx) => (
-                          <kbd
-                            key={idx}
-                            className="inline-flex min-w-7 items-center justify-center rounded border border-line bg-paper-shade px-2 py-1 font-mono text-xs font-bold text-ink shadow-xs"
-                          >
-                            {k}
-                          </kbd>
-                        ))}
-                      </div>
-                    </Paper>
-                  ))}
-                </div>
-              </ScrollArea>
-            </TabsContent>
+            {/* 2. 快捷键速查（仅教师与管理员展示） */}
+            {showShortcutsTab ? (
+              <TabsContent
+                value="shortcuts"
+                className="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden"
+              >
+                <ScrollArea className="min-h-0 flex-1 px-5 py-4">
+                  <div className="space-y-3 pb-6" data-testid="help-drawer-shortcuts-list">
+                    <p className="text-xs text-ink-muted">
+                      以下全局快捷键在三端桌面工作台通用（macOS 使用 ⌘ 键，Windows / Linux 使用 Ctrl 键）：
+                    </p>
+                    {KEYBOARD_SHORTCUTS.filter((sc) => sc.roles.includes(role)).map((sc) => (
+                      <Paper
+                        key={sc.id}
+                        stock="paper"
+                        seed={`shortcut-${sc.id}`}
+                        className="flex flex-wrap items-center justify-between gap-3 border border-line-soft p-3.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-ink">{sc.label}</p>
+                          <p className="mt-0.5 text-xs text-ink-muted">{sc.description}</p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {sc.keys.map((k, idx) => (
+                            <kbd
+                              key={idx}
+                              className="inline-flex min-w-7 items-center justify-center rounded border border-line bg-paper-shade px-2 py-1 font-mono text-xs font-bold text-ink shadow-xs"
+                            >
+                              {k}
+                            </kbd>
+                          ))}
+                        </div>
+                      </Paper>
+                    ))}
+                  </div>
+                </ScrollArea>
+              </TabsContent>
+            ) : null}
 
             {/* 3. 问题反馈（提交反馈 / 我的反馈 子视图闭环） */}
             <TabsContent
