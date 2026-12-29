@@ -4039,7 +4039,9 @@ export interface AgentRunsListResponse {
 export type AgentWorkflowTemplateType =
   | "teacher_daily_missing_homework"
   | "teacher_weekly_weakness_brief"
-  | "parent_weekly_growth_brief";
+  | "parent_weekly_growth_brief"
+  | "student_weekly_review_brief"
+  | "custom_prompt";
 
 export type AgentWorkflowRunStatus =
   | "queued"
@@ -4086,6 +4088,9 @@ export interface AgentWorkflowItem {
   lastRunId: string | null;
   lastSessionId: string | null;
   lastErrorMessage: string | null;
+  consecutiveFailures?: number;
+  disabledReason?: string | null;
+  disabledAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }

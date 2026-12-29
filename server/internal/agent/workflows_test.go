@@ -34,10 +34,18 @@ func TestWorkflowTemplates_RoleIsolation(t *testing.T) {
 		t.Fatalf("expected 1 parent template (%s), got %+v", TemplateParentWeeklyGrowthBrief, parentTemplates)
 	}
 
-	if _, err := rt.ListWorkflowTemplates(&auth.AuthUser{ID: "st1", SchoolID: "s1", Role: "student"}); err == nil {
-		t.Fatalf("expected student role to be rejected")
+	studentTemplates, err := rt.ListWorkflowTemplates(&auth.AuthUser{ID: "st1", SchoolID: "s1", Role: "student"})
+	if err != nil {
+		t.Fatalf("student ListWorkflowTemplates failed: %v", err)
+	}
+	if len(studentTemplates) != 1 || studentTemplates[0].TemplateType != TemplateStudentWeeklyReviewBrief {
+		t.Fatalf("expected 1 student template (%s), got %+v", TemplateStudentWeeklyReviewBrief, studentTemplates)
+	}
+
+	if _, err := rt.ListWorkflowTemplates(&auth.AuthUser{ID: "g1", SchoolID: "s1", Role: "guest"}); err == nil {
+		t.Fatalf("expected unknown role to be rejected")
 	} else if status, _, _ := ExtractErrorInfo(err); status != http.StatusForbidden {
-		t.Fatalf("expected 403 for student role, got %d", status)
+		t.Fatalf("expected 403 for unknown role, got %d", status)
 	}
 }
 
@@ -50,11 +58,68 @@ func TestCreateWorkflow_ValidationAndRoleGuards(t *testing.T) {
 	parent := &auth.AuthUser{ID: "p1", SchoolID: "s1", Role: "parent"}
 	student := &auth.AuthUser{ID: "st1", SchoolID: "s1", Role: "student"}
 
-	// Student rejected
+	// Student cannot create teacher template
 	if _, err := rt.CreateWorkflow(ctx, student, CreateWorkflowRequest{
 		TemplateType: TemplateTeacherDailyMissingHomework,
 	}); err == nil {
-		t.Fatalf("expected student to be forbidden")
+		t.Fatalf("expected student creating teacher template to be forbidden")
+	} else if status, _, _ := ExtractErrorInfo(err); status != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", status)
+	}
+
+	// Student cannot target another student or specify classId
+	otherStudentID := "st2"
+	if _, err := rt.CreateWorkflow(ctx, student, CreateWorkflowRequest{
+		TemplateType: TemplateStudentWeeklyReviewBrief,
+		StudentID:    &otherStudentID,
+	}); err == nil {
+		t.Fatalf("expected student targeting another student to be forbidden")
+	} else if status, _, _ := ExtractErrorInfo(err); status != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-student target, got %d", status)
+	}
+	clsID := "cls_mid_8a"
+	if _, err := rt.CreateWorkflow(ctx, student, CreateWorkflowRequest{
+		TemplateType: TemplateStudentWeeklyReviewBrief,
+		ClassID:      &clsID,
+	}); err == nil {
+		t.Fatalf("expected student specifying classId to fail validation")
+	} else if status, _, _ := ExtractErrorInfo(err); status != http.StatusBadRequest {
+		t.Fatalf("expected 400 for student classId, got %d", status)
+	}
+	if _, err := rt.ListWorkflows(ctx, student, &otherStudentID); err == nil {
+		t.Fatalf("expected student listing another student's workflows to be forbidden")
+	} else if status, _, _ := ExtractErrorInfo(err); status != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-student list, got %d", status)
+	}
+
+	// Custom prompt workflow requires non-empty name and non-empty customPrompt
+	if _, err := rt.CreateWorkflow(ctx, teacher, CreateWorkflowRequest{
+		TemplateType: TemplateCustomPrompt,
+		Name:         "   ",
+		CustomPrompt: "每周三筛查二次函数错题率超过 40% 的题目",
+	}); err == nil {
+		t.Fatalf("expected custom_prompt without name to fail validation")
+	} else if status, _, _ := ExtractErrorInfo(err); status != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty custom workflow name, got %d", status)
+	}
+	if _, err := rt.CreateWorkflow(ctx, teacher, CreateWorkflowRequest{
+		TemplateType: TemplateCustomPrompt,
+		Name:         "二次函数错题巡检",
+		CustomPrompt: "   ",
+	}); err == nil {
+		t.Fatalf("expected custom_prompt without customPrompt to fail validation")
+	} else if status, _, _ := ExtractErrorInfo(err); status != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty customPrompt, got %d", status)
+	}
+	if _, err := rt.CreateWorkflow(ctx, parent, CreateWorkflowRequest{
+		TemplateType: TemplateCustomPrompt,
+		Name:         "家长自定义计划",
+		CustomPrompt: "每周提醒我关注孩子的英语听写",
+		ClassID:      &clsID,
+	}); err == nil {
+		t.Fatalf("expected parent custom workflow with classId to fail validation")
+	} else if status, _, _ := ExtractErrorInfo(err); status != http.StatusBadRequest {
+		t.Fatalf("expected 400 for parent classId, got %d", status)
 	}
 
 	// Teacher cannot create parent template
@@ -129,6 +194,36 @@ func TestBuildWorkflowPrompt_IncludesScopeAndCustomPrompt(t *testing.T) {
 	})
 	if !strings.Contains(p2, "stu_01") || !strings.Contains(p2, "get_child_companion_overview") {
 		t.Fatalf("unexpected parent growth prompt: %s", p2)
+	}
+
+	p3 := BuildWorkflowPrompt(WorkflowItem{
+		TemplateType: TemplateStudentWeeklyReviewBrief,
+		Role:         "student",
+		StudentID:    &studentID,
+		CustomPrompt: "重点安排数学错题复习",
+	})
+	if !strings.Contains(p3, "只读") || !strings.Contains(p3, "list_due_mistakes") || !strings.Contains(p3, "重点安排数学错题复习") {
+		t.Fatalf("unexpected student review prompt: %s", p3)
+	}
+
+	p4 := BuildWorkflowPrompt(WorkflowItem{
+		TemplateType: TemplateCustomPrompt,
+		Role:         "teacher",
+		ClassID:      &classID,
+		CustomPrompt: "每周三晚筛查二次函数错题率超过 40% 的题目并生成讲评提纲",
+	})
+	if !strings.Contains(p4, "HITL") || !strings.Contains(p4, "cls_math_9a") || !strings.Contains(p4, "二次函数错题率超过 40%") {
+		t.Fatalf("unexpected teacher custom prompt: %s", p4)
+	}
+
+	p5 := BuildWorkflowPrompt(WorkflowItem{
+		TemplateType: TemplateCustomPrompt,
+		Role:         "student",
+		StudentID:    &studentID,
+		CustomPrompt: "每晚 19:30 提醒待交作业和今日错题微复习",
+	})
+	if !strings.Contains(p5, "只读") || !strings.Contains(p5, "严禁调用任何写操作工具") || !strings.Contains(p5, "19:30") {
+		t.Fatalf("unexpected student custom prompt: %s", p5)
 	}
 }
 
@@ -423,5 +518,179 @@ func TestWorkflowsPG_Governance_Fairness_Lifecycle_CircuitBreaker(t *testing.T) 
 	if rowAfterCB.Enabled || rowAfterCB.ConsecutiveFailures < 2 || rowAfterCB.DisabledReason == nil {
 		t.Fatalf("expected wf1 auto-disabled by circuit breaker, got enabled=%v failures=%d reason=%v",
 			rowAfterCB.Enabled, rowAfterCB.ConsecutiveFailures, rowAfterCB.DisabledReason)
+	}
+}
+
+func TestWorkflowsPG_CustomPrompt_StudentReadOnly_DeleteAndCancelSync(t *testing.T) {
+	pool := openAgentTestDB(t)
+	ctx := context.Background()
+
+	aiReg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	rt := NewRuntimeService(aiReg, NewDefaultToolRegistry(), &ServiceBundle{Pool: pool})
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = rt.Shutdown(shutCtx)
+	})
+
+	var teacher, student auth.AuthUser
+	if err := pool.QueryRow(ctx, `
+		SELECT id, school_id, role, email FROM users WHERE role = 'teacher' AND status = 'active' LIMIT 1`,
+	).Scan(&teacher.ID, &teacher.SchoolID, &teacher.Role, &teacher.Email); err != nil {
+		t.Fatalf("failed to load seeded teacher: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		SELECT id, school_id, role, email FROM users WHERE role = 'student' AND status = 'active' LIMIT 1`,
+	).Scan(&student.ID, &student.SchoolID, &student.Role, &student.Email); err != nil {
+		t.Fatalf("failed to load seeded student: %v", err)
+	}
+
+	// 1. Teacher creates custom_prompt workflow, cannot clear customPrompt, can delete it.
+	customWF, err := rt.CreateWorkflow(ctx, &teacher, CreateWorkflowRequest{
+		Name:         "二次函数错题巡检",
+		TemplateType: TemplateCustomPrompt,
+		CronExpr:     "0 20 * * 3",
+		Timezone:     "Asia/Shanghai",
+		CustomPrompt: "每周三筛查二次函数错题率超过 40% 的题目并生成讲评提纲",
+	})
+	if err != nil {
+		t.Fatalf("teacher CreateWorkflow(custom_prompt) failed: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.DeleteWorkflow(context.Background(), &teacher, customWF.ID) })
+
+	empty := "   "
+	if _, err := rt.UpdateWorkflow(ctx, &teacher, customWF.ID, UpdateWorkflowRequest{CustomPrompt: &empty}); err == nil {
+		t.Fatalf("expected clearing customPrompt on custom_prompt workflow to fail")
+	}
+	// Ownership check: student cannot delete teacher's workflow.
+	if err := rt.DeleteWorkflow(ctx, &student, customWF.ID); err == nil {
+		t.Fatalf("expected student deleting teacher workflow to be forbidden")
+	} else if status, _, _ := ExtractErrorInfo(err); status != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-owner delete, got %d", status)
+	}
+
+	// 2. Student creates preset + 2 custom workflows (reaches student cap of 3), 4th rejected.
+	stuWF1, err := rt.CreateWorkflow(ctx, &student, CreateWorkflowRequest{
+		TemplateType: TemplateStudentWeeklyReviewBrief,
+		CronExpr:     "0 19 * * 0",
+	})
+	if err != nil {
+		t.Fatalf("student CreateWorkflow(preset) failed: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.DeleteWorkflow(context.Background(), &student, stuWF1.ID) })
+	if stuWF1.StudentID == nil || *stuWF1.StudentID != student.ID || stuWF1.ClassID != nil {
+		t.Fatalf("expected student workflow auto-bound to self (%s) with nil classId, got studentId=%v classId=%v",
+			student.ID, stuWF1.StudentID, stuWF1.ClassID)
+	}
+
+	stuWF2, err := rt.CreateWorkflow(ctx, &student, CreateWorkflowRequest{
+		Name:         "晚自习待交作业提醒",
+		TemplateType: TemplateCustomPrompt,
+		CronExpr:     "30 19 * * 1-5",
+		CustomPrompt: "梳理我今晚需要提交的作业和高频错题",
+	})
+	if err != nil {
+		t.Fatalf("student CreateWorkflow(custom 2) failed: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.DeleteWorkflow(context.Background(), &student, stuWF2.ID) })
+
+	stuWF3, err := rt.CreateWorkflow(ctx, &student, CreateWorkflowRequest{
+		Name:         "周末英语微复习",
+		TemplateType: TemplateCustomPrompt,
+		CronExpr:     "0 10 * * 6",
+		CustomPrompt: "总结我本周英语错题中的高频语法点",
+	})
+	if err != nil {
+		t.Fatalf("student CreateWorkflow(custom 3) failed: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.DeleteWorkflow(context.Background(), &student, stuWF3.ID) })
+
+	if _, err := rt.CreateWorkflow(ctx, &student, CreateWorkflowRequest{
+		Name:         "超出学生上限测试",
+		TemplateType: TemplateCustomPrompt,
+		CronExpr:     "0 11 * * 6",
+		CustomPrompt: "测试学生最多 3 个活跃计划上限",
+	}); err == nil {
+		t.Fatalf("expected 4th active student workflow to exceed student quota")
+	} else if _, code, _ := ExtractErrorInfo(err); code != "WORKFLOW_USER_LIMIT_EXCEEDED" {
+		t.Fatalf("expected WORKFLOW_USER_LIMIT_EXCEEDED, got %s (%v)", code, err)
+	}
+
+	// 3. Exam AI lock blocks student manual trigger.
+	rt.examLockChecker = func(ctx context.Context, user *auth.AuthUser) error {
+		if user != nil && user.Role == "student" {
+			return apierror.Forbidden("EXAM_IN_PROGRESS_AI_LOCKED", "限时测验进行中，AI 功能已锁定。")
+		}
+		return nil
+	}
+	if _, err := rt.TriggerWorkflowNow(ctx, &student, stuWF1.ID, RunExecutionOptions{AllowFallback: true}, nil); err == nil {
+		t.Fatalf("expected TriggerWorkflowNow to be blocked by exam AI lock")
+	} else if _, code, _ := ExtractErrorInfo(err); code != "EXAM_IN_PROGRESS_AI_LOCKED" {
+		t.Fatalf("expected EXAM_IN_PROGRESS_AI_LOCKED, got %s (%v)", code, err)
+	}
+	rt.examLockChecker = nil
+
+	// 4. TriggerWorkflowNow for student passes ReadOnlyToolsOnly=true, and CancelRun syncs workflow run status to cancelled.
+	var mu sync.Mutex
+	var capturedReadOnly bool
+	blockCh := make(chan struct{})
+	startedCh := make(chan struct{}, 1)
+	rt.executeRunHook = func(runCtx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error) {
+		mu.Lock()
+		capturedReadOnly = opts.ReadOnlyToolsOnly
+		mu.Unlock()
+		select {
+		case startedCh <- struct{}{}:
+		default:
+		}
+		select {
+		case <-runCtx.Done():
+			return RunItem{ID: runID, Status: "cancelled"}, nil
+		case <-blockCh:
+			return RunItem{ID: runID, Status: "completed"}, nil
+		}
+	}
+	defer close(blockCh)
+
+	trigRes, err := rt.TriggerWorkflowNow(ctx, &student, stuWF1.ID, RunExecutionOptions{AllowFallback: true}, nil)
+	if err != nil {
+		t.Fatalf("student TriggerWorkflowNow failed: %v", err)
+	}
+	<-startedCh
+	mu.Lock()
+	gotReadOnly := capturedReadOnly
+	mu.Unlock()
+	if !gotReadOnly {
+		t.Fatalf("expected student workflow execution to enforce ReadOnlyToolsOnly=true")
+	}
+
+	cancelledRun, err := rt.CancelRun(ctx, &student, trigRes.Run.ID)
+	if err != nil {
+		t.Fatalf("CancelRun failed: %v", err)
+	}
+	if cancelledRun.Status != "cancelled" {
+		t.Fatalf("expected cancelled run status, got %s", cancelledRun.Status)
+	}
+
+	runs, err := rt.ListWorkflowRuns(ctx, &student, stuWF1.ID, 5)
+	if err != nil || len(runs) == 0 {
+		t.Fatalf("ListWorkflowRuns after cancel failed: runs=%+v err=%v", runs, err)
+	}
+	if runs[0].Status != "cancelled" {
+		t.Fatalf("expected workflow run status synced to cancelled, got %s", runs[0].Status)
+	}
+
+	// 5. Delete workflow removes it from list.
+	if err := rt.DeleteWorkflow(ctx, &student, stuWF3.ID); err != nil {
+		t.Fatalf("student DeleteWorkflow failed: %v", err)
+	}
+	listed, err := rt.ListWorkflows(ctx, &student, nil)
+	if err != nil {
+		t.Fatalf("student ListWorkflows failed: %v", err)
+	}
+	for _, item := range listed {
+		if item.ID == stuWF3.ID {
+			t.Fatalf("expected deleted workflow %s to be absent from list", stuWF3.ID)
+		}
 	}
 }

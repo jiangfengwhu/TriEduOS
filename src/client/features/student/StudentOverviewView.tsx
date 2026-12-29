@@ -90,6 +90,7 @@ export interface StudentOverviewViewProps {
   isExamLocked?: boolean;
   onEnterFocusMode?: () => void;
   onOpenJoinClass?: () => void;
+  onOpenWorkflows?: () => void;
   onNavigateTab: (tab: StudentTabId) => void;
   onOpenAssignment: (assignmentId: string) => void;
   onOpenMistakeReview: () => void;
@@ -105,6 +106,7 @@ export function StudentOverviewView({
   isExamLocked = false,
   onEnterFocusMode,
   onOpenJoinClass,
+  onOpenWorkflows,
   onNavigateTab,
   onOpenAssignment,
   onOpenMistakeReview,
@@ -213,6 +215,19 @@ export function StudentOverviewView({
                 >
                   <Plus className="size-3" />
                   <span>加入班级</span>
+                </Button>
+              ) : null}
+              {onOpenWorkflows ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  data-testid="student-overview-workflows-btn"
+                  className="h-6 gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
+                  onClick={onOpenWorkflows}
+                >
+                  <Bell className="size-3" />
+                  <span>定时学习提醒</span>
                 </Button>
               ) : null}
               {hub?.dailyActivity?.streakDays ? (
