@@ -14,9 +14,9 @@ const SelectDisabledContext = React.createContext(false)
 
 function Select({ ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
   return (
-    <SelectDisabledContext.Provider value={!!props.disabled}>
+    <SelectDisabledContext value={!!props.disabled}>
       <SelectPrimitive.Root data-slot="select" {...props} />
-    </SelectDisabledContext.Provider>
+    </SelectDisabledContext>
   )
 }
 

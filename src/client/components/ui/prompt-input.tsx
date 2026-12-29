@@ -220,7 +220,7 @@ function PromptInput({
   }
 
   return (
-    <PromptInputContext.Provider value={ctx}>
+    <PromptInputContext value={ctx}>
       <style href="ll-prompt-input" precedence="low">
         {KEYFRAMES}
       </style>
@@ -238,7 +238,7 @@ function PromptInput({
       >
         {children}
       </Paper>
-    </PromptInputContext.Provider>
+    </PromptInputContext>
   )
 }
 

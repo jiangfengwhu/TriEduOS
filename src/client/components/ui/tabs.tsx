@@ -16,7 +16,7 @@ function Tabs({ className, orientation = "horizontal", ...props }: React.Compone
   const ctx = React.useContext(TabsContext)
   const value = React.useMemo(() => ({ ...ctx, orientation }), [ctx, orientation])
   return (
-    <TabsContext.Provider value={value}>
+    <TabsContext value={value}>
       <TabsPrimitive.Root
         data-slot="tabs"
         data-orientation={orientation}
@@ -24,7 +24,7 @@ function Tabs({ className, orientation = "horizontal", ...props }: React.Compone
         className={cn("group/tabs flex gap-3 data-[orientation=horizontal]:flex-col", className)}
         {...props}
       />
-    </TabsContext.Provider>
+    </TabsContext>
   )
 }
 
@@ -52,9 +52,9 @@ function TabsList({ className, variant = "default", layout = "scroll", ...props 
   const ctx = React.useContext(TabsContext)
   const value = React.useMemo(() => ({ ...ctx, variant: variant ?? "default" }), [ctx, variant])
   return (
-    <TabsContext.Provider value={value}>
+    <TabsContext value={value}>
       <TabsPrimitive.List data-slot="tabs-list" data-variant={variant} data-layout={layout} className={cn(tabsListVariants({ variant, layout }), className)} {...props} />
-    </TabsContext.Provider>
+    </TabsContext>
   )
 }
 

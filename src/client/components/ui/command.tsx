@@ -200,7 +200,7 @@ function CommandList({ className, onScroll, ref, ...props }: React.ComponentProp
   }, [updateScrollCue])
 
   return (
-    <StatusSlotContext.Provider value={slot}>
+    <StatusSlotContext value={slot}>
       <div className="relative">
         <CommandPrimitive.List
           data-slot="command-list"
@@ -226,7 +226,7 @@ function CommandList({ className, onScroll, ref, ...props }: React.ComponentProp
         />
       </div>
       <div data-slot="command-status" ref={setSlot} />
-    </StatusSlotContext.Provider>
+    </StatusSlotContext>
   )
 }
 

@@ -51,7 +51,7 @@ function FlipCard({ className, children, ref, flipped: flippedProp, defaultFlipp
   const state: Side = flipped ? "back" : "front"
   const ctx: FlipCardContextValue = { flipped, toggle, axis, label }
   return (
-    <FlipCardContext.Provider value={ctx}>
+    <FlipCardContext value={ctx}>
       <style href="ll-flip-card" precedence="low">
         {CSS}
       </style>
@@ -74,7 +74,7 @@ function FlipCard({ className, children, ref, flipped: flippedProp, defaultFlipp
         </div>
         {trigger ? <FlipCardTrigger /> : null}
       </div>
-    </FlipCardContext.Provider>
+    </FlipCardContext>
   )
 }
 

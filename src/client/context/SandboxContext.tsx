@@ -27,7 +27,7 @@ export function SandboxProvider({
     () => ({ isSandbox, onUpgradeToAuth }),
     [isSandbox, onUpgradeToAuth],
   );
-  return <SandboxContext.Provider value={value}>{children}</SandboxContext.Provider>;
+  return <SandboxContext value={value}>{children}</SandboxContext>;
 }
 
 export function useSandbox(): SandboxContextValue {

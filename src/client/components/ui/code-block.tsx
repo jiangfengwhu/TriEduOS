@@ -152,7 +152,7 @@ function CodeBlock({
   const model = React.useMemo(() => buildModel(code, lang, isDiff, startLine), [code, lang, isDiff, startLine])
   const ctx = React.useMemo<Ctx>(() => ({ model, filename, lineNumbers, wrap, seed: s }), [model, filename, lineNumbers, wrap, s])
   return (
-    <CodeBlockContext.Provider value={ctx}>
+    <CodeBlockContext value={ctx}>
       <Paper
         as="figure"
         data-slot="code-block"
@@ -182,7 +182,7 @@ function CodeBlock({
           </>
         )}
       </Paper>
-    </CodeBlockContext.Provider>
+    </CodeBlockContext>
   )
 }
 

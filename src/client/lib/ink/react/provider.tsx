@@ -113,14 +113,14 @@ export function InkProvider({
   )
 
   return (
-    <InkContext.Provider value={value}>
-      <InkTextureScheduleContext.Provider value={scheduleValue}>
+    <InkContext value={value}>
+      <InkTextureScheduleContext value={scheduleValue}>
         <div ref={ref} data-ll-scope="" data-density={densityProp} data-motion={motion === "reduced" ? "reduced" : undefined} data-theme={theme} style={wrapperStyle}>
           {defs && texturesReady ? <InkDefs patterns={patterns} /> : null}
           {textures && texturesReady ? <InkTiles tiles={textures} owner /> : null}
           {children}
         </div>
-      </InkTextureScheduleContext.Provider>
-    </InkContext.Provider>
+      </InkTextureScheduleContext>
+    </InkContext>
   )
 }
