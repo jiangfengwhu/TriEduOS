@@ -289,6 +289,13 @@ describe("Wave 58F: 首屏纹理静态化空闲异步加载与 AppShell / 命令
       expect(resolveManualChunk("/app/node_modules/@radix-ui/react-dialog/dist/index.mjs")).toBe("vendor-radix");
       expect(resolveManualChunk("/app/src/client/i18n/dictionaries/zh-CN.ts")).toBe("i18n-zh");
     });
+
+    it("将 Vite 预加载辅助模块与 commonjsHelpers 固定至 react-vendor，且保持 pptxgenjs 独立按需分包", () => {
+      expect(resolveManualChunk("\0vite/preload-helper.js")).toBe("react-vendor");
+      expect(resolveManualChunk("vite/preload-helper.js")).toBe("react-vendor");
+      expect(resolveManualChunk("\0commonjsHelpers.js")).toBe("react-vendor");
+      expect(resolveManualChunk("/app/node_modules/pptxgenjs/dist/pptxgen.es.js")).toBe("vendor-pptxgenjs");
+    });
   });
 
   describe("5. 国际化词典零死键守卫与双语键集一致性（Wave 66D）", () => {
