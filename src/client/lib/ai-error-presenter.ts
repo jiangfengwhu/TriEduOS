@@ -4,6 +4,7 @@ import { isAIDailyQuotaExceededError } from "./errors";
 
 export type AIErrorScenario =
   | "lesson_plan"
+  | "grading_feedback"
   | "direct_message"
   | "announcement"
   | "batch_message"
@@ -33,6 +34,8 @@ function getPreservedContentClause(scenario: AIErrorScenario, isEn: boolean): st
     switch (scenario) {
       case "lesson_plan":
         return "Your existing lesson plan was not modified.";
+      case "grading_feedback":
+        return "Your current grading feedback draft has been preserved.";
       case "textbook_analysis":
         return "Your current textbook reading progress was not affected.";
       case "direct_message":
@@ -52,6 +55,8 @@ function getPreservedContentClause(scenario: AIErrorScenario, isEn: boolean): st
   switch (scenario) {
     case "lesson_plan":
       return "已有教案内容未受影响。";
+    case "grading_feedback":
+      return "当前批改评语草稿已保留。";
     case "textbook_analysis":
       return "当前教材阅读进度未受影响。";
     case "direct_message":

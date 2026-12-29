@@ -39,14 +39,12 @@ import {
   PinOff,
   Plus,
   Printer,
-  RefreshCw,
   RotateCcw,
   Search,
   Send,
   Share2,
   Sparkles,
   Trash2,
-  Undo2,
   Wrench,
   X,
 } from "lucide-react";
@@ -101,7 +99,6 @@ import {
   remindMissingSubmissions,
   requestAIGradeSuggestion,
   returnSubmissionForRevision,
-  streamAIInlinePolish,
   updateAssignment,
   updateCommentTemplateApi,
   uploadStorageFile,
@@ -113,6 +110,7 @@ import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
 import { buildQuestionAnalyticsRemediationContext } from "@/lib/remediation-context";
 import { listClassesByStatus, type ClassLifecycleSummary } from "@/lib/class-lifecycle-api";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
+import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import {
   AssignmentDeadlineCalendar,
   type CalendarAssignmentItem,
@@ -134,7 +132,6 @@ import {
 import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api";
 import {
   buildPreGradeDraft,
-  cleanPolishedComment,
   convertAssignmentQuestionsToDrafts,
   formatQuestionsToAssignmentDescription,
   parseExamQuestionsDraft,
@@ -810,8 +807,6 @@ interface GradingDraftSnapshot {
   recordedVoice: RecordedVoicePayload | null;
   clearSavedVoice: boolean;
   rubricScores: Record<string, number>;
-  polishedDraft: string | null;
-  feedbackUndoSnapshot: string | null;
 }
 
 interface AssignmentEditorSession {
@@ -1033,8 +1028,6 @@ function buildInitialGradingDraft(
     recordedVoice: null,
     clearSavedVoice: false,
     rubricScores: rubricMap,
-    polishedDraft: null,
-    feedbackUndoSnapshot: null,
   };
 }
 
@@ -1076,11 +1069,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   const [clearSavedVoice, setClearSavedVoice] = useState<boolean>(initial.clearSavedVoice);
   const [rubricScores, setRubricScores] = useState<Record<string, number>>(initial.rubricScores);
   const [savingGrade, setSavingGrade] = useState(false);
-  const [polishingComment, setPolishingComment] = useState(false);
-  const [polishedDraft, setPolishedDraft] = useState<string | null>(initial.polishedDraft);
-  const [feedbackUndoSnapshot, setFeedbackUndoSnapshot] = useState<string | null>(
-    initial.feedbackUndoSnapshot,
-  );
+  const feedbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [wrongQuestionIds, setWrongQuestionIds] = useState<string[]>([]);
   const [aiSuggestedWrongQuestionIds, setAiSuggestedWrongQuestionIds] = useState<string[]>([]);
   const [questionScoresMap, setQuestionScoresMap] = useState<Record<string, number>>(() =>
@@ -1257,8 +1246,6 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     setRecordedVoice(next.recordedVoice);
     setClearSavedVoice(next.clearSavedVoice);
     setRubricScores(next.rubricScores);
-    setPolishedDraft(next.polishedDraft);
-    setFeedbackUndoSnapshot(next.feedbackUndoSnapshot);
     setWrongQuestionIds([]);
     setAiSuggestedWrongQuestionIds([]);
     setQuestionScoresMap(
@@ -1278,8 +1265,6 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
       recordedVoice,
       clearSavedVoice,
       rubricScores,
-      polishedDraft,
-      feedbackUndoSnapshot,
     });
   }, [
     subId,
@@ -1288,8 +1273,6 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     recordedVoice,
     clearSavedVoice,
     rubricScores,
-    polishedDraft,
-    feedbackUndoSnapshot,
     gradingDraftCacheRef,
   ]);
 
@@ -1442,80 +1425,12 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
       setRubricScores(nextMap);
     }
     if (draft.feedback.trim()) {
-      setFeedbackUndoSnapshot(feedbackInput);
       setFeedbackInput(draft.feedback.trim());
     }
     if (draft.suggestedWrongQuestionIds && draft.suggestedWrongQuestionIds.length > 0) {
       setAiSuggestedWrongQuestionIds(draft.suggestedWrongQuestionIds);
     }
     toast.success(`已落位 AI 预批草稿：${boundedScore} 分与红笔评语`);
-  };
-
-  const handlePolishFeedback = async () => {
-    if (!activeSubmission || !gradingAssignment) return;
-    if (!guardWrite("AI 润色红笔评语")) return;
-    const baseText = feedbackInput.trim();
-    setPolishingComment(true);
-    try {
-      const aiConfig = getActiveProviderRequestConfig(loadClientAISettings(currentUserId));
-      const contextHint = `作业:《${gradingAssignment.titleZh}》 · 学生:${activeSubmission.studentName} · 得分:${scoreInput}/${maxScore}`.slice(
-        0,
-        190,
-      );
-      const sourceText = baseText
-        ? baseText
-        : `作业：《${gradingAssignment.titleZh}》，学生：${activeSubmission.studentName}，当前得分：${scoreInput}/${maxScore}，学生作答摘录：${(activeSubmission.content || "").slice(0, 200)}`;
-      let accumulated = "";
-      const res = await streamAIInlinePolish(
-        {
-          action: baseText ? "polish" : "draft",
-          scenario: "grading_feedback",
-          text: sourceText,
-          contextHint,
-          language: "zh",
-          locale: "zh-CN",
-          ...(aiConfig.provider ? { provider: aiConfig.provider } : {}),
-          ...(aiConfig.model ? { model: aiConfig.model } : {}),
-          ...(aiConfig.apiKey ? { apiKey: aiConfig.apiKey } : {}),
-          ...(aiConfig.baseUrl ? { baseUrl: aiConfig.baseUrl } : {}),
-        },
-        {
-          onDelta: (delta) => {
-            accumulated += delta;
-          },
-        },
-      );
-      const polished = cleanPolishedComment(accumulated || res.reply || "");
-      if (!polished) {
-        toast.error("未生成有效润色内容，请重试");
-        return;
-      }
-      setPolishedDraft(polished);
-      toast.success("已生成评语润色草稿，可采纳、重写或撤销");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "AI 润色评语失败，请稍后重试");
-    } finally {
-      setPolishingComment(false);
-    }
-  };
-
-  const handleAcceptPolishedFeedback = () => {
-    if (!polishedDraft) return;
-    setFeedbackUndoSnapshot(feedbackInput);
-    setFeedbackInput(polishedDraft);
-    setPolishedDraft(null);
-    toast.success("已采纳润色后的红笔评语");
-  };
-
-  const handleUndoFeedbackPolish = () => {
-    if (feedbackUndoSnapshot !== null) {
-      setFeedbackInput(feedbackUndoSnapshot);
-      setFeedbackUndoSnapshot(null);
-      setPolishedDraft(null);
-      toast.success("已撤销至润色前的评语");
-      return;
-    }
-    setPolishedDraft(null);
   };
 
   const scorePercent = Math.round((scoreInput / maxScore) * 100);
@@ -1718,36 +1633,13 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
             />
           </div>
 
-          {/* 红笔评语 + AI 润色（采纳 / 重写 / 撤销）+ 评语库 Popover */}
+          {/* 红笔评语 + 原位 AI 起草/选区改写/差异对比 + 评语库 Popover */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <Label htmlFor="redpen-feedback" className="text-xs font-bold text-ink">
                 红笔评语
               </Label>
               <div className="flex flex-wrap items-center gap-1">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={polishingComment || !activeSubmission}
-                  data-testid="grading-ai-polish-btn"
-                  onClick={() => void handlePolishFeedback()}
-                >
-                  <Sparkles className="size-3.5 text-marker" />
-                  <span>{polishingComment ? "润色中..." : "AI 润色"}</span>
-                </Button>
-                {feedbackUndoSnapshot !== null && !polishedDraft ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    data-testid="grading-polish-undo-btn"
-                    onClick={handleUndoFeedbackPolish}
-                  >
-                    <Undo2 className="size-3.5" />
-                    <span>撤销</span>
-                  </Button>
-                ) : null}
                 <Popover>
                   <PopoverTrigger asChild>
                     <Button
@@ -2049,7 +1941,24 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
                 </Popover>
               </div>
             </div>
+            <InlineTextAssistTrigger
+              key={`grading-feedback-assist-${activeSubmission?.id ?? "none"}`}
+              role="teacher"
+              scenario="grading_feedback"
+              value={feedbackInput}
+              onChange={setFeedbackInput}
+              targetRef={feedbackTextareaRef}
+              userId={currentUserId}
+              disabled={!activeSubmission}
+              contextHint={
+                activeSubmission
+                  ? `作业:《${gradingAssignment.titleZh}》 · 学生:${activeSubmission.studentName} · 得分:${scoreInput}/${maxScore}`
+                  : undefined
+              }
+              testIdPrefix="grading-feedback-assist"
+            />
             <Textarea
+              ref={feedbackTextareaRef}
               id="redpen-feedback"
               rows={4}
               value={feedbackInput}
@@ -2231,59 +2140,6 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
                 testIdPrefix="grading-voice-recorder"
               />
             </div>
-            {polishedDraft !== null ? (
-              <Paper
-                stock="slip"
-                edge="cut"
-                tilt={false}
-                seed="grading-polish-preview"
-                data-testid="grading-polish-preview"
-                className="space-y-2 p-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-hand text-xs font-bold text-ink">AI 评语润色草稿</span>
-                  <Badge variant="secondary" className="text-xs">可微调</Badge>
-                </div>
-                <Textarea
-                  rows={3}
-                  value={polishedDraft}
-                  onChange={(e) => setPolishedDraft(e.target.value)}
-                  className="text-xs"
-                />
-                <div className="flex flex-wrap items-center justify-end gap-1.5">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    data-testid="grading-polish-undo-btn"
-                    onClick={handleUndoFeedbackPolish}
-                  >
-                    <Undo2 className="size-3.5" />
-                    <span>撤销</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={polishingComment}
-                    data-testid="grading-polish-rewrite-btn"
-                    onClick={() => void handlePolishFeedback()}
-                  >
-                    <RefreshCw className="size-3.5" />
-                    <span>重写</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    data-testid="grading-polish-accept-btn"
-                    onClick={handleAcceptPolishedFeedback}
-                  >
-                    <CheckCircle2 className="size-3.5" />
-                    <span>采纳</span>
-                  </Button>
-                </div>
-              </Paper>
-            ) : null}
           </div>
         </StickyNoteContent>
 

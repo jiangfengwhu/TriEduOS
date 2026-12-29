@@ -250,10 +250,10 @@ describe("二期 B：业务表单与卡片的结构化数据原位生成", () =>
       expect(src).toContain('data-testid="assignment-ai-rubric-btn"');
       expect(src).toContain('testIdPrefix="assignment-rubric-draft"');
       expect(src).toContain('testIdPrefix="grading-pregrade-draft"');
-      expect(src).toContain('data-testid="grading-ai-polish-btn"');
-      expect(src).toContain('data-testid="grading-polish-accept-btn"');
-      expect(src).toContain('data-testid="grading-polish-rewrite-btn"');
-      expect(src).toContain('data-testid="grading-polish-undo-btn"');
+      expect(src).toContain("InlineTextAssistTrigger");
+      expect(src).toContain('scenario="grading_feedback"');
+      expect(src).toContain('testIdPrefix="grading-feedback-assist"');
+      expect(src).toContain('data-testid="grading-comment-bank-trigger"');
     });
 
     it("学生错题本接入原位错因诊断草稿、确认落库与考试锁自动禁用", () => {
@@ -317,8 +317,8 @@ describe("二期 B：业务表单与卡片的结构化数据原位生成", () =>
       const teacherAssignmentsSrc = readClient("features/teacher/TeacherAssignmentsView.tsx");
       expect(teacherAssignmentsSrc).toContain('scenario: "teacher_exam_split"');
       expect(teacherAssignmentsSrc).toContain('scenario: "teacher_rubric_draft"');
-      expect(teacherAssignmentsSrc).toContain("streamAIInlinePolish");
-      expect(teacherAssignmentsSrc).toContain('scenario: "grading_feedback"');
+      expect(teacherAssignmentsSrc).toContain("InlineTextAssistTrigger");
+      expect(teacherAssignmentsSrc).toContain('scenario="grading_feedback"');
       expect(teacherAssignmentsSrc).not.toContain("systemPrompt:");
 
       const parentReportSrc = readClient("features/parent/ParentWeeklyReportView.tsx");

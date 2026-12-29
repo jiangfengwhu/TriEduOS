@@ -508,4 +508,50 @@ func TestAIHandler_DedicatedInlinePolishEndpoint_WhitelistScenariosPlaceholdersA
 	if stripped := auditCapture.countCategory(string(service.SafetyCategorySystemStrip)); stripped != 0 {
 		t.Fatalf("expected 0 client_system_stripped audit alerts on /api/ai/inline-polish, got %d", stripped)
 	}
+
+	// 5. Controlled custom action: accepts bounded customInstruction, rejects empty/overlong, enforces teacher-only scenarios, and keeps client_system_stripped == 0
+	customEmptyRec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/inline-polish", map[string]any{
+		"action":            "custom",
+		"scenario":          "lesson_plan",
+		"text":              "理解勾股定理",
+		"customInstruction": "   ",
+	}, teacherToken)
+	if customEmptyRec.Code != http.StatusBadRequest || decodeAIErrorCode(t, customEmptyRec) != "INVALID_INLINE_POLISH_CUSTOM_INSTRUCTION" {
+		t.Fatalf("expected 400 INVALID_INLINE_POLISH_CUSTOM_INSTRUCTION, got %d body=%s", customEmptyRec.Code, customEmptyRec.Body.String())
+	}
+
+	customTooLongRec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/inline-polish", map[string]any{
+		"action":            "custom",
+		"scenario":          "grading_feedback",
+		"text":              "解题思路不错",
+		"customInstruction": strings.Repeat("评", service.MaxInlinePolishCustomInstructionRunes+1),
+	}, teacherToken)
+	if customTooLongRec.Code != http.StatusBadRequest || decodeAIErrorCode(t, customTooLongRec) != "INLINE_POLISH_CUSTOM_INSTRUCTION_TOO_LONG" {
+		t.Fatalf("expected 400 INLINE_POLISH_CUSTOM_INSTRUCTION_TOO_LONG, got %d body=%s", customTooLongRec.Code, customTooLongRec.Body.String())
+	}
+
+	stuCustomRec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/inline-polish", map[string]any{
+		"action":            "custom",
+		"scenario":          "lesson_plan",
+		"text":              "测试",
+		"customInstruction": "帮我扩写",
+	}, studentToken)
+	if stuCustomRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for student custom lesson_plan, got %d body=%s", stuCustomRec.Code, stuCustomRec.Body.String())
+	}
+
+	customOkRec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/inline-polish", map[string]any{
+		"provider":          "openai",
+		"action":            "custom",
+		"scenario":          "grading_feedback",
+		"language":          "zh",
+		"text":              "计算偏粗心，第2步符号写反。",
+		"customInstruction": "改为先肯定思路再给出具体订正步骤的温和评语",
+	}, teacherToken)
+	if customOkRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for teacher custom grading_feedback, got %d body=%s", customOkRec.Code, customOkRec.Body.String())
+	}
+	if stripped := auditCapture.countCategory(string(service.SafetyCategorySystemStrip)); stripped != 0 {
+		t.Fatalf("expected 0 client_system_stripped audit alerts after custom inline-polish, got %d", stripped)
+	}
 }
