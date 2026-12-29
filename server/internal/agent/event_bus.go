@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"sync"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
@@ -80,11 +81,63 @@ type pendingStreamEvent struct {
 	size int
 }
 
+// ReplayEventsResult describes the outcome of replaying buffered ephemeral events after a client cursor.
+type ReplayEventsResult struct {
+	Events          []RunDeltaStreamEvent
+	Missed          bool
+	EvictedMaxSeq   uint64
+	OversizeDropped bool
+	CurrentMaxSeq   uint64
+}
+
+func truncateUTF8Runes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
+}
+
+func degradeOversizeCardPreviewEvent(ev RunDeltaStreamEvent) (RunDeltaStreamEvent, bool) {
+	if ev.NormalizedEventType() != StreamEventTypeCardPreview || ev.CardPreview == nil {
+		return ev, false
+	}
+	cp := ev.CardPreview
+	degradedPreview := &CardPreviewEvent{
+		PreviewID:   cp.PreviewID,
+		ToolCallID:  cp.ToolCallID,
+		ToolName:    cp.ToolName,
+		CardType:    cp.CardType,
+		UIComponent: cp.UIComponent,
+		Title:       truncateUTF8Runes(cp.Title, 128),
+		Summary:     truncateUTF8Runes(cp.Summary, 256),
+		Status:      cp.Status,
+		Progress:    cp.Progress,
+	}
+	degraded := RunDeltaStreamEvent{
+		Seq:          ev.Seq,
+		RunID:        ev.RunID,
+		EventType:    StreamEventTypeCardPreview,
+		ToolCallID:   ev.ToolCallID,
+		ToolName:     ev.ToolName,
+		CardPreview:  degradedPreview,
+		RequiresSync: true,
+	}
+	return degraded, true
+}
+
 type runEventRing struct {
-	items      []pendingStreamEvent
-	totalBytes int
-	maxItems   int
-	maxBytes   int
+	items           []pendingStreamEvent
+	totalBytes      int
+	maxItems        int
+	maxBytes        int
+	maxSeq          uint64
+	evictedMaxSeq   uint64
+	oversizeDropped bool
+	oversizeMaxSeq  uint64
 }
 
 func newRunEventRing(maxItems, maxBytes int) *runEventRing {
@@ -101,24 +154,89 @@ func newRunEventRing(maxItems, maxBytes int) *runEventRing {
 	}
 }
 
-func (r *runEventRing) append(ev RunDeltaStreamEvent, size int) {
+func (r *runEventRing) append(ev RunDeltaStreamEvent, size int) (oversized bool) {
 	if size <= 0 {
 		size = 1
 	}
+	if ev.Seq > r.maxSeq {
+		r.maxSeq = ev.Seq
+	}
 	if size > r.maxBytes {
-		return
+		originalSize := size
+		r.oversizeDropped = true
+		if ev.Seq > r.oversizeMaxSeq {
+			r.oversizeMaxSeq = ev.Seq
+		}
+		degradedStored := false
+		if degraded, ok := degradeOversizeCardPreviewEvent(ev); ok {
+			degradedSize := estimateStreamEventBytes(degraded)
+			if degradedSize <= 0 {
+				degradedSize = 1
+			}
+			if degradedSize <= r.maxBytes {
+				ev = degraded
+				size = degradedSize
+				degradedStored = true
+			}
+		}
+		slog.Default().Warn(
+			"agent_event_ring_oversize",
+			slog.String("run_id", ev.RunID),
+			slog.Uint64("seq", ev.Seq),
+			slog.String("event_type", ev.NormalizedEventType()),
+			slog.Int("event_bytes", originalSize),
+			slog.Int("max_bytes", r.maxBytes),
+			slog.Bool("degraded_stored", degradedStored),
+		)
+		if !degradedStored {
+			if ev.Seq > r.evictedMaxSeq {
+				r.evictedMaxSeq = ev.Seq
+			}
+			return true
+		}
+		oversized = true
 	}
 	r.items = append(r.items, pendingStreamEvent{ev: ev, size: size})
 	r.totalBytes += size
 	for len(r.items) > r.maxItems || r.totalBytes > r.maxBytes {
-		r.totalBytes -= r.items[0].size
+		evicted := r.items[0]
+		if evicted.ev.Seq > r.evictedMaxSeq {
+			r.evictedMaxSeq = evicted.ev.Seq
+		}
+		r.totalBytes -= evicted.size
 		r.items = r.items[1:]
 	}
+	return oversized
 }
 
 func (r *runEventRing) replayAfter(afterSeq uint64) []RunDeltaStreamEvent {
-	if r == nil || len(r.items) == 0 {
-		return nil
+	return r.replayAfterWithStatus(afterSeq).Events
+}
+
+func (r *runEventRing) replayAfterWithStatus(afterSeq uint64) ReplayEventsResult {
+	if r == nil {
+		return ReplayEventsResult{
+			Missed: afterSeq > 0,
+		}
+	}
+	res := ReplayEventsResult{
+		EvictedMaxSeq: r.evictedMaxSeq,
+		CurrentMaxSeq: r.maxSeq,
+	}
+	oversizeAffected := r.oversizeDropped && r.oversizeMaxSeq > afterSeq
+	if oversizeAffected {
+		res.OversizeDropped = true
+	}
+	if afterSeq > 0 {
+		if afterSeq < r.evictedMaxSeq || afterSeq > r.maxSeq || oversizeAffected {
+			res.Missed = true
+		}
+	}
+	if len(r.items) == 0 {
+		if afterSeq < r.maxSeq {
+			res.Missed = true
+		}
+		return res
 	}
 	out := make([]RunDeltaStreamEvent, 0, len(r.items))
 	for _, item := range r.items {
@@ -126,7 +244,13 @@ func (r *runEventRing) replayAfter(afterSeq uint64) []RunDeltaStreamEvent {
 			out = append(out, item.ev)
 		}
 	}
-	return out
+	res.Events = out
+	if afterSeq > 0 && afterSeq < r.maxSeq {
+		if len(out) == 0 || out[0].Seq > afterSeq+1 {
+			res.Missed = true
+		}
+	}
+	return res
 }
 
 type deltaSub struct {
@@ -509,7 +633,9 @@ func (b *runEventBus) publishEvent(runID string, ev RunDeltaStreamEvent) uint64 
 		ring = newRunEventRing(b.deltaMaxItems, b.deltaMaxBytes)
 		b.eventRings[runID] = ring
 	}
-	ring.append(ev, estimateStreamEventBytes(ev))
+	if ring.append(ev, estimateStreamEventBytes(ev)) {
+		ev.RequiresSync = true
+	}
 
 	subs := make([]*deltaSub, 0, len(b.deltaSubs[runID]))
 	for sub := range b.deltaSubs[runID] {
@@ -517,7 +643,7 @@ func (b *runEventBus) publishEvent(runID string, ev RunDeltaStreamEvent) uint64 
 	}
 	b.mu.Unlock()
 
-	needNotify := false
+	needNotify := ev.RequiresSync
 	for _, sub := range subs {
 		if sub.enqueue(ev) {
 			needNotify = true
@@ -530,12 +656,18 @@ func (b *runEventBus) publishEvent(runID string, ev RunDeltaStreamEvent) uint64 
 }
 
 func (b *runEventBus) replayEventsAfter(runID string, afterSeq uint64) []RunDeltaStreamEvent {
+	return b.replayEventsAfterWithStatus(runID, afterSeq).Events
+}
+
+func (b *runEventBus) replayEventsAfterWithStatus(runID string, afterSeq uint64) ReplayEventsResult {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.eventRings == nil {
-		return nil
+		return ReplayEventsResult{
+			Missed: afterSeq > 0,
+		}
 	}
-	return b.eventRings[runID].replayAfter(afterSeq)
+	return b.eventRings[runID].replayAfterWithStatus(afterSeq)
 }
 
 func (b *runEventBus) clearRunSeq(runID string) {

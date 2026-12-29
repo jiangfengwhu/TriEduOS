@@ -47,6 +47,10 @@ type agentEventReplayRuntime interface {
 	ReplayRunStreamEvents(runID string, afterSeq uint64) []agent.RunDeltaStreamEvent
 }
 
+type agentEventReplayStatusRuntime interface {
+	ReplayRunStreamEventsWithStatus(runID string, afterSeq uint64) agent.ReplayEventsResult
+}
+
 type agentSSEWriter struct {
 	mu  sync.Mutex
 	sse *sseWriter
@@ -394,18 +398,24 @@ func resolveStreamResumeCursor(c *gin.Context) (afterSeq int, ephemeralAfterSeq 
 }
 
 func sendAgentStreamEvent(sse *agentSSEWriter, ev agent.RunDeltaStreamEvent) bool {
+	send := func(eventName string) bool {
+		if ev.Seq > 0 {
+			return sse.sendWithID("ephemeral:"+strconv.FormatUint(ev.Seq, 10), eventName, ev)
+		}
+		return sse.sendEphemeral(eventName, ev)
+	}
 	switch ev.NormalizedEventType() {
 	case agent.StreamEventTypeCardPreview:
 		if ev.CardPreview != nil {
-			return sse.sendEphemeral(agent.StreamEventTypeCardPreview, ev)
+			return send(agent.StreamEventTypeCardPreview)
 		}
 	case agent.StreamEventTypeCitationDelta:
 		if len(ev.Citations) > 0 {
-			return sse.sendEphemeral(agent.StreamEventTypeCitationDelta, ev)
+			return send(agent.StreamEventTypeCitationDelta)
 		}
 	default:
 		if ev.Delta != "" {
-			return sse.sendEphemeral(agent.StreamEventTypeDelta, ev)
+			return send(agent.StreamEventTypeDelta)
 		}
 	}
 	return true
@@ -475,8 +485,10 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 	var lastEphemeralSeq uint64
 	if ephemeralAfterSeq > 0 {
 		lastEphemeralSeq = ephemeralAfterSeq
-		if replayer, ok := sr.(agentEventReplayRuntime); ok {
-			for _, replayed := range replayer.ReplayRunStreamEvents(runID, ephemeralAfterSeq) {
+		needReplaySync := false
+		if statusReplayer, ok := sr.(agentEventReplayStatusRuntime); ok {
+			replayRes := statusReplayer.ReplayRunStreamEventsWithStatus(runID, ephemeralAfterSeq)
+			for _, replayed := range replayRes.Events {
 				if replayed.Seq <= lastEphemeralSeq {
 					continue
 				}
@@ -484,6 +496,36 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 					return
 				}
 				lastEphemeralSeq = replayed.Seq
+				if replayed.RequiresSync {
+					needReplaySync = true
+				}
+			}
+			if replayRes.Missed || replayRes.OversizeDropped {
+				needReplaySync = true
+			}
+		} else if replayer, ok := sr.(agentEventReplayRuntime); ok {
+			replayedEvents := replayer.ReplayRunStreamEvents(runID, ephemeralAfterSeq)
+			if len(replayedEvents) == 0 {
+				needReplaySync = true
+			}
+			for _, replayed := range replayedEvents {
+				if replayed.Seq <= lastEphemeralSeq {
+					continue
+				}
+				if !sendAgentStreamEvent(sse, replayed) {
+					return
+				}
+				lastEphemeralSeq = replayed.Seq
+				if replayed.RequiresSync {
+					needReplaySync = true
+				}
+			}
+		} else {
+			needReplaySync = true
+		}
+		if needReplaySync {
+			if !sse.sendWithID(strconv.Itoa(initial.LastSeq), "sync", initial) {
+				return
 			}
 		}
 	}

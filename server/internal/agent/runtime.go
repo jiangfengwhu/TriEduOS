@@ -491,6 +491,12 @@ func (s *RuntimeService) ReplayRunStreamEvents(runID string, afterSeq uint64) []
 	return s.getEventBus().replayEventsAfter(runID, afterSeq)
 }
 
+// ReplayRunStreamEventsWithStatus returns buffered ephemeral real-time events after afterSeq
+// along with eviction/oversize miss metadata so SSE handlers can emit a sync fallback when needed.
+func (s *RuntimeService) ReplayRunStreamEventsWithStatus(runID string, afterSeq uint64) ReplayEventsResult {
+	return s.getEventBus().replayEventsAfterWithStatus(runID, afterSeq)
+}
+
 // lockSessionCreate acquires a reference-counted in-memory mutex for a session so concurrent
 // CreateRun calls on the same session serialize cleanly before touching DB row locks.
 func (s *RuntimeService) lockSessionCreate(sessionID string) func() {

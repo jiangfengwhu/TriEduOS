@@ -745,10 +745,177 @@ func TestStreamRunEvents_TypedCardPreviewCitationDeltaAndEphemeralRingReplay(t *
 	if !(citIdx < previewIdx && previewIdx < stepIdx) {
 		t.Fatalf("expected order citation_delta < card_preview < step, got %d, %d, %d", citIdx, previewIdx, stepIdx)
 	}
-	// Ephemeral events must not carry numeric id: lines that overwrite Last-Event-ID.
+	// Ephemeral events must emit id: ephemeral:<seq> and never bare numeric id:.
+	for _, want := range []string{
+		"id: ephemeral:2\nevent: citation_delta\n",
+		"id: ephemeral:3\nevent: card_preview\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected SSE body to contain %q, got:\n%s", want, body)
+		}
+	}
 	if strings.Contains(body, "id: 3\nevent: card_preview\n") {
 		t.Fatalf("ephemeral card_preview must not emit numeric id:, got:\n%s", body)
 	}
+}
+
+type stubReplayStatusAgentStreamRuntime struct {
+	*stubAgentStreamRuntime
+	replayResult agent.ReplayEventsResult
+}
+
+func (s *stubReplayStatusAgentStreamRuntime) ReplayRunStreamEventsWithStatus(_ string, _ uint64) agent.ReplayEventsResult {
+	return s.replayResult
+}
+
+func TestStreamRunEvents_EphemeralIDsAndReplayMissSyncFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("实时 delta 输出 id: ephemeral:<seq> 且无新事件回放不触发多余 sync", func(t *testing.T) {
+		base := newStubAgentStreamRuntime()
+		base.lastSeq = 1
+		stub := &stubReplayStatusAgentStreamRuntime{
+			stubAgentStreamRuntime: base,
+			replayResult: agent.ReplayEventsResult{
+				Events:        nil,
+				Missed:        false,
+				CurrentMaxSeq: 5,
+			},
+		}
+		h := &AgentHandler{
+			streamRuntime:        stub,
+			sseKeepAliveInterval: 5 * time.Second,
+			sseReconcileInterval: 10 * time.Second,
+		}
+		router := gin.New()
+		router.GET("/api/agent/runs/:runId/events", h.streamRunEvents)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/agent/runs/agrun_up_to_date/events?afterSeq=1", nil).WithContext(t.Context())
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Last-Event-ID", "ephemeral:5")
+		rec := httptest.NewRecorder()
+
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			router.ServeHTTP(rec, req)
+		}()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for stub.detailCalls.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		stub.deltaCh <- agent.RunDeltaStreamEvent{
+			Seq:       6,
+			RunID:     "agrun_up_to_date",
+			EventType: agent.StreamEventTypeDelta,
+			Delta:     "续传后的增量文本",
+		}
+		time.Sleep(25 * time.Millisecond)
+		stub.pushStep(2, "status_change", "done", "completed")
+
+		select {
+		case <-doneCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for SSE stream")
+		}
+
+		body := rec.Body.String()
+		if !strings.Contains(body, "id: ephemeral:6\nevent: delta\n") {
+			t.Fatalf("expected delta to emit id: ephemeral:6, got:\n%s", body)
+		}
+		// Only the terminal sync should be emitted (not an early replay-miss sync).
+		if strings.Count(body, "event: sync\n") != 1 {
+			t.Fatalf("expected exactly 1 terminal sync when replay is up-to-date, got %d:\n%s", strings.Count(body, "event: sync\n"), body)
+		}
+	})
+
+	t.Run("游标已淘汰或超限截断时立即主动下发 sync 兜底", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			res  agent.ReplayEventsResult
+		}{
+			{
+				name: "evicted cursor",
+				res: agent.ReplayEventsResult{
+					Missed:        true,
+					EvictedMaxSeq: 4,
+					CurrentMaxSeq: 8,
+				},
+			},
+			{
+				name: "oversize truncated preview",
+				res: agent.ReplayEventsResult{
+					Missed:          true,
+					OversizeDropped: true,
+					Events: []agent.RunDeltaStreamEvent{
+						{
+							Seq:          5,
+							RunID:        "agrun_miss",
+							EventType:    agent.StreamEventTypeCardPreview,
+							RequiresSync: true,
+							CardPreview: &agent.CardPreviewEvent{
+								PreviewID: "preview_oversize",
+								Title:     "降级预览",
+								Status:    "streaming",
+							},
+						},
+					},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				base := newStubAgentStreamRuntime()
+				base.lastSeq = 2
+				stub := &stubReplayStatusAgentStreamRuntime{
+					stubAgentStreamRuntime: base,
+					replayResult:           tc.res,
+				}
+				h := &AgentHandler{
+					streamRuntime:        stub,
+					sseKeepAliveInterval: 5 * time.Second,
+					sseReconcileInterval: 10 * time.Second,
+				}
+				router := gin.New()
+				router.GET("/api/agent/runs/:runId/events", h.streamRunEvents)
+
+				req := httptest.NewRequest(http.MethodGet, "/api/agent/runs/agrun_miss/events?afterSeq=0", nil).WithContext(t.Context())
+				req.Header.Set("Accept", "text/event-stream")
+				req.Header.Set("Last-Event-ID", "ephemeral:1")
+				rec := httptest.NewRecorder()
+
+				doneCh := make(chan struct{})
+				go func() {
+					defer close(doneCh)
+					router.ServeHTTP(rec, req)
+				}()
+
+				deadline := time.Now().Add(2 * time.Second)
+				for stub.detailCalls.Load() == 0 && time.Now().Before(deadline) {
+					time.Sleep(5 * time.Millisecond)
+				}
+				time.Sleep(25 * time.Millisecond)
+				stub.pushStep(3, "status_change", "done", "completed")
+
+				select {
+				case <-doneCh:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for SSE stream")
+				}
+
+				body := rec.Body.String()
+				firstSyncIdx := strings.Index(body, "id: 2\nevent: sync\n")
+				step3Idx := strings.Index(body, "id: 3\nevent: step\n")
+				if firstSyncIdx < 0 || step3Idx < 0 || firstSyncIdx > step3Idx {
+					t.Fatalf("expected immediate replay-miss sync (id: 2) before subsequent step (id: 3), got:\n%s", body)
+				}
+				if strings.Count(body, "event: sync\n") < 2 {
+					t.Fatalf("expected both immediate fallback sync and terminal sync, got:\n%s", body)
+				}
+			})
+		}
+	})
 }
 
 type stubBusyRunCreator struct {
