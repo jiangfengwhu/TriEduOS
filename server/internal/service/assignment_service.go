@@ -3735,6 +3735,37 @@ func computeGradebookTargetedMatrixWithRules(
 	}
 }
 
+// gradebookSubmissionsQuery pushes has_rubric_scores and knowledge_gaps extraction into PostgreSQL 16
+// so GetClassGradebook never transfers raw rubric_scores_json or ai_feedback_json payloads over the wire
+// and performs zero json.Unmarshal calls in Go.
+const gradebookSubmissionsQuery = `SELECT id, assignment_id, student_user_id, status, score, feedback, grade_note,
+       COALESCE(is_offline_entry, FALSE),
+       (
+         rubric_scores_json IS NOT NULL
+         AND BTRIM(rubric_scores_json, E' \t\n\r\f\v') <> ''
+         AND BTRIM(rubric_scores_json, E' \t\n\r\f\v') <> '[]'
+       ) AS has_rubric_scores,
+       CASE
+         WHEN ai_feedback_json IS NULL OR NOT pg_input_is_valid(ai_feedback_json, 'jsonb')
+           THEN ARRAY[]::text[]
+         WHEN jsonb_typeof(ai_feedback_json::jsonb) = 'object'
+          AND jsonb_typeof((ai_feedback_json::jsonb)->'knowledgeGaps') = 'array'
+           THEN COALESCE(
+             ARRAY(
+               SELECT elem #>> '{}'
+               FROM jsonb_array_elements((ai_feedback_json::jsonb)->'knowledgeGaps') AS elem
+               WHERE jsonb_typeof(elem) = 'string'
+             ),
+             ARRAY[]::text[]
+           )
+         ELSE ARRAY[]::text[]
+       END AS knowledge_gaps,
+       COALESCE(grade_release_status, 'released'),
+       COALESCE(is_late, FALSE), COALESCE(late_penalty_applied, 0),
+       submitted_at, returned_at, COALESCE(revision_count, 0)
+FROM submissions
+WHERE assignment_id = ANY($1)`
+
 func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.AuthUser, classID string) (map[string]any, error) {
 	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
 	if err != nil || !owns {
@@ -3848,42 +3879,24 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 	// All submissions for these assignments
 	subMatrix := make(map[string]map[string]gradebookCellData) // studentId -> assignmentId -> cell
 	if len(asgIDs) > 0 {
-		sRows, err := s.repo.Pool().Query(
-			ctx,
-			`SELECT id, assignment_id, student_user_id, status, score, feedback, grade_note,
-			        COALESCE(is_offline_entry, FALSE), rubric_scores_json, ai_feedback_json,
-			        COALESCE(grade_release_status, 'released'),
-			        COALESCE(is_late, FALSE), COALESCE(late_penalty_applied, 0),
-			        submitted_at, returned_at, COALESCE(revision_count, 0)
-			 FROM submissions WHERE assignment_id = ANY($1)`,
-			asgIDs,
-		)
+		sRows, err := s.repo.Pool().Query(ctx, gradebookSubmissionsQuery, asgIDs)
 		if err == nil {
 			for sRows.Next() {
 				var sid, aid, uid, st, releaseSt string
 				var sc *float64
-				var fb, gradeNote, rubJSON, aiFBJSON *string
-				var isOffline, isLate bool
+				var fb, gradeNote *string
+				var isOffline, hasRub, isLate bool
+				var gaps []string
 				var latePenalty float64
 				var submittedAt, returnedAt *time.Time
 				var revisionCount int
 				if sRows.Scan(
 					&sid, &aid, &uid, &st, &sc, &fb, &gradeNote,
-					&isOffline, &rubJSON, &aiFBJSON, &releaseSt,
+					&isOffline, &hasRub, &gaps, &releaseSt,
 					&isLate, &latePenalty, &submittedAt, &returnedAt, &revisionCount,
 				) == nil {
 					if subMatrix[uid] == nil {
 						subMatrix[uid] = make(map[string]gradebookCellData)
-					}
-					hasRub := rubJSON != nil && strings.TrimSpace(*rubJSON) != "" && strings.TrimSpace(*rubJSON) != "[]"
-					var gaps []string
-					if aiFBJSON != nil && *aiFBJSON != "" {
-						var parsed struct {
-							KnowledgeGaps []string `json:"knowledgeGaps"`
-						}
-						if json.Unmarshal([]byte(*aiFBJSON), &parsed) == nil {
-							gaps = parsed.KnowledgeGaps
-						}
 					}
 					normRel := NormalizeGradeReleaseStatus(releaseSt)
 					isDraft := st == "graded" && !IsSubmissionGradeReleased(normRel)
