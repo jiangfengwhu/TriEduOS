@@ -156,7 +156,7 @@ function PeelCorner({
   const origin = left ? "left-0 origin-bottom-left" : "right-0 origin-bottom-right"
 
   return (
-    <PeelContext.Provider value={{ open, under }}>
+    <PeelContext value={{ open, under }}>
       <div
         data-slot="peel-corner"
         data-state={open ? "open" : "closed"}
@@ -200,7 +200,7 @@ function PeelCorner({
           {hit.node}
         </button>
       </div>
-    </PeelContext.Provider>
+    </PeelContext>
   )
 }
 

@@ -83,7 +83,7 @@ vi.mock("@/components/ui/tabs", async () => {
       children?: React.ReactNode;
     }) =>
       React.createElement(
-        TabsCtx.Provider,
+        TabsCtx,
         { value: { value, onValueChange } },
         React.createElement("div", { className, "data-tabs-value": value }, children),
       ),

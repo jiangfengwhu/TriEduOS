@@ -14,13 +14,13 @@ function RadioGroup({ className, ...props }: React.ComponentProps<typeof RadioGr
   const invalid = props["aria-invalid"] === true || props["aria-invalid"] === "true"
   const group = React.useMemo(() => ({ invalid, disabled: !!props.disabled }), [invalid, props.disabled])
   return (
-    <RadioGroupContext.Provider value={group}>
+    <RadioGroupContext value={group}>
       <RadioGroupPrimitive.Root
         data-slot="radio-group"
         className={cn("grid gap-3 data-[orientation=horizontal]:flex data-[orientation=horizontal]:flex-wrap data-[orientation=horizontal]:gap-x-6", className)}
         {...props}
       />
-    </RadioGroupContext.Provider>
+    </RadioGroupContext>
   )
 }
 

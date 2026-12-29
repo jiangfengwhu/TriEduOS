@@ -14,9 +14,9 @@ const ModalContext = React.createContext(true)
 
 function Dialog({ modal = true, ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
   return (
-    <ModalContext.Provider value={modal}>
+    <ModalContext value={modal}>
       <DialogPrimitive.Root data-slot="dialog" modal={modal} {...props} />
-    </ModalContext.Provider>
+    </ModalContext>
   )
 }
 

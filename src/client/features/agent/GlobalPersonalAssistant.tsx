@@ -1,5 +1,4 @@
 import {
-  forwardRef,
   lazy,
   memo,
   Suspense,
@@ -9,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type Ref,
 } from "react";
 import {
   AlertCircle,
@@ -607,33 +607,31 @@ export interface AssistantComposerProps {
   onOpenInstructionsManager?: () => void;
   socraticMode?: boolean;
   onRequestSocraticHint?: (draftText: string, attachments: ChatImageAttachment[]) => void;
+  ref?: Ref<AssistantComposerHandle>;
 }
 
-export const AssistantComposer = memo(
-  forwardRef<AssistantComposerHandle, AssistantComposerProps>(function AssistantComposer(
-    {
-      role,
-      locale,
-      sectionLabel: _sectionLabel,
-      status,
-      isExamLocked,
-      isSandbox,
-      customTemplates,
-      prioritySlashIntents,
-      studentId = null,
-      pageEntities,
-      manualEntities = [],
-      onAttachEntity,
-      onRemoveEntity,
-      onPreviewImage,
-      onSubmitPrompt,
-      onStop,
-      onOpenInstructionsManager,
-      socraticMode = false,
-      onRequestSocraticHint,
-    },
-    ref,
-  ) {
+export const AssistantComposer = memo(function AssistantComposer({
+  role,
+  locale,
+  sectionLabel: _sectionLabel,
+  status,
+  isExamLocked,
+  isSandbox,
+  customTemplates,
+  prioritySlashIntents,
+  studentId = null,
+  pageEntities,
+  manualEntities = [],
+  onAttachEntity,
+  onRemoveEntity,
+  onPreviewImage,
+  onSubmitPrompt,
+  onStop,
+  onOpenInstructionsManager,
+  socraticMode = false,
+  onRequestSocraticHint,
+  ref,
+}: AssistantComposerProps) {
     const [draft, setDraft] = useState("");
     const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
     const attachmentsRef = useRef<ChatImageAttachment[]>(attachments);
@@ -1636,8 +1634,7 @@ export const AssistantComposer = memo(
         </div>
       </div>
     );
-  }),
-);
+});
 
 export interface AssistantTurnItemProps {
   turn: ChatTurn;

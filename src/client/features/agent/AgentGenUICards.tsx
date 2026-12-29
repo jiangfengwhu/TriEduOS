@@ -185,7 +185,7 @@ export const AgentGenUICards = memo(function AgentGenUICards({
   if ((!cards || cards.length === 0) && resolvedCitationSources.length === 0) return null;
 
   return (
-    <CardActionStatesContext.Provider value={cardActionStates}>
+    <CardActionStatesContext value={cardActionStates}>
       <div className="flex flex-col gap-3" aria-live="polite" data-agent-genui-cards="true">
         {cards.map((card, index) => {
           const cardId = resolveNormalizedCardId(card, index, cardScopePrefix);
@@ -392,6 +392,6 @@ export const AgentGenUICards = memo(function AgentGenUICards({
         />
       ) : null}
       </div>
-    </CardActionStatesContext.Provider>
+    </CardActionStatesContext>
   );
 });

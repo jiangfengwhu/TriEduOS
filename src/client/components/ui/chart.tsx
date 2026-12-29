@@ -212,7 +212,7 @@ function ChartContainer({
   }, [config, keys])
 
   return (
-    <ChartContext.Provider value={value}>
+    <ChartContext value={value}>
       <div
         data-slot="chart"
         data-chart={chartId}
@@ -225,7 +225,7 @@ function ChartContainer({
           {children}
         </div>
       </div>
-    </ChartContext.Provider>
+    </ChartContext>
   )
 }
 

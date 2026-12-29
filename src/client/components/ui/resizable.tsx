@@ -18,7 +18,7 @@ const GroupContext = React.createContext<{ orientation: "horizontal" | "vertical
 function ResizablePanelGroup({ className, orientation = "horizontal", disabled, style, ...props }: ResizablePrimitive.GroupProps) {
   const context = React.useMemo(() => ({ orientation, disabled: !!disabled }), [orientation, disabled])
   return (
-    <GroupContext.Provider value={context}>
+    <GroupContext value={context}>
       <ResizablePrimitive.Group
         data-slot="resizable-panel-group"
         data-orientation={orientation}
@@ -29,7 +29,7 @@ function ResizablePanelGroup({ className, orientation = "horizontal", disabled, 
         className={cn("flex h-full w-full", className)}
         {...props}
       />
-    </GroupContext.Provider>
+    </GroupContext>
   )
 }
 

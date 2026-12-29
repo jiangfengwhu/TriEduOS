@@ -861,13 +861,13 @@ export function GlobalAssistantProvider({
   const isExamLocked = Boolean(context.isExamLocked);
 
   return (
-    <GlobalAssistantActionsContext.Provider value={actionsValue}>
-      <GlobalAssistantStateContext.Provider value={stateValue}>
-        <GlobalAssistantExamLockContext.Provider value={isExamLocked}>
+    <GlobalAssistantActionsContext value={actionsValue}>
+      <GlobalAssistantStateContext value={stateValue}>
+        <GlobalAssistantExamLockContext value={isExamLocked}>
           {children}
-        </GlobalAssistantExamLockContext.Provider>
-      </GlobalAssistantStateContext.Provider>
-    </GlobalAssistantActionsContext.Provider>
+        </GlobalAssistantExamLockContext>
+      </GlobalAssistantStateContext>
+    </GlobalAssistantActionsContext>
   );
 }
 

@@ -115,14 +115,14 @@ function Table({
       <style href="ll-table" precedence="low">
         {tableSheet()}
       </style>
-      <TableContext.Provider value={tableContext}>
+      <TableContext value={tableContext}>
         <table
           data-slot="table"
           data-sticky={sticky ? "" : undefined}
           className={cn("group/table w-full caption-bottom text-[15px]", className)}
           {...props}
         />
-      </TableContext.Provider>
+      </TableContext>
     </div>
   )
 }

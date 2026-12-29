@@ -500,7 +500,7 @@ function MessageScrollerProvider({
     c.scheduleVisibility()
     return () => c.dispose()
   }, [c])
-  return <ControllerContext.Provider value={c}>{children}</ControllerContext.Provider>
+  return <ControllerContext value={c}>{children}</ControllerContext>
 }
 
 function MessageScrollerRoot({ ref, ...props }: React.ComponentProps<"div">) {

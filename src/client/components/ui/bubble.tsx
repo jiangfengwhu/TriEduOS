@@ -66,7 +66,7 @@ function Bubble({
   const v = variant ?? "default"
   const state = React.useMemo<BubbleState>(() => ({ variant: v, align: a, shape, pen }), [v, a, shape, pen])
   return (
-    <BubbleContext.Provider value={state}>
+    <BubbleContext value={state}>
       <div
         data-slot="bubble"
         data-variant={v}
@@ -76,7 +76,7 @@ function Bubble({
         className={cn(bubbleVariants({ variant: v }), className)}
         {...props}
       />
-    </BubbleContext.Provider>
+    </BubbleContext>
   )
 }
 

@@ -71,7 +71,7 @@ function Notebook({
     enabled: binding !== "none" || pages > 0,
   })
   return (
-    <NotebookContext.Provider value={ctx}>
+    <NotebookContext value={ctx}>
       <Paper
         data-slot="notebook"
         data-binding={binding}
@@ -94,7 +94,7 @@ function Notebook({
         {o.decor}
         {children}
       </Paper>
-    </NotebookContext.Provider>
+    </NotebookContext>
   )
 }
 
