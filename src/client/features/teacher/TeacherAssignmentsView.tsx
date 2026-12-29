@@ -133,11 +133,17 @@ import type { PrintWorksheetItemSnapshot } from "@/lib/paper-scan-worksheet-api"
 import {
   buildPreGradeDraft,
   convertAssignmentQuestionsToDrafts,
+  convertDraftsToAssignmentQuestions,
+  convertSchoolQuestionsToAssignmentQuestions,
+  formatAssignmentQuestionTypeLabel,
   formatQuestionsToAssignmentDescription,
+  formatTextbookChapterOptionLabel,
+  mergeUniqueKnowledgePoints,
   parseExamQuestionsDraft,
   parseRubricDraft,
   QUESTION_TYPE_LABELS,
   requestStructuredAIDraft,
+  resolveFlatTextbookChapters,
   type PreGradeDraft,
   type StructuredQuestionDraft,
   type StructuredQuestionType,
@@ -4248,6 +4254,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   const [selectedTargetClassIds, setSelectedTargetClassIds] = useState<string[]>([]);
   const [structuredQuestions, setStructuredQuestions] = useState<AssignmentQuestion[]>([]);
   const [draftKnowledgePoints, setDraftKnowledgePoints] = useState<string[]>([]);
+  const [structuredQuestionsExpanded, setStructuredQuestionsExpanded] = useState(false);
   const [pendingOverwriteDraft, setPendingOverwriteDraft] =
     useState<LessonPlanToAssignmentDraft | null>(null);
 
@@ -4486,6 +4493,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       setDraftBaseline(baseline);
       setStructuredQuestions(draft.questions ?? []);
       setDraftKnowledgePoints(draft.knowledgePoints ?? []);
+      setStructuredQuestionsExpanded(Boolean(draft.questions && draft.questions.length > 0));
       setRubricExpanded(false);
       setAdvancedConfigExpanded(
         Boolean(
@@ -4527,6 +4535,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       setDraftBaseline(baseline);
       setStructuredQuestions(asg.questions ?? []);
       setDraftKnowledgePoints(asg.knowledgePoints ?? []);
+      setStructuredQuestionsExpanded(Boolean(asg.questions && asg.questions.length > 0));
       setRubricExpanded(Boolean(asg.rubric && asg.rubric.length > 0));
       setAdvancedConfigExpanded(
         baseline.gradeReleasePolicy !== "immediate" ||
@@ -4554,6 +4563,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
       setDraftBaseline(baseline);
       setStructuredQuestions([]);
       setDraftKnowledgePoints([]);
+      setStructuredQuestionsExpanded(false);
       setRubricExpanded(false);
       setAdvancedConfigExpanded(false);
       setSelectedBankIds([]);
@@ -4647,7 +4657,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     void fetchTextbookDetail(textbookId)
       .then((res) => {
         if (!cancelled) {
-          setTextbookChapters(res.chapters ?? []);
+          setTextbookChapters(resolveFlatTextbookChapters(res));
         }
       })
       .catch(() => {
@@ -4806,6 +4816,20 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     [formRubric],
   );
 
+  const structuredQuestionsTotalPoints = useMemo(
+    () => structuredQuestions.reduce((sum, item) => sum + (Number(item.points) || 0), 0),
+    [structuredQuestions],
+  );
+
+  const structuredQuestionTypeDistribution = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const q of structuredQuestions) {
+      const label = formatAssignmentQuestionTypeLabel(q.type);
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    return Array.from(counts.entries());
+  }, [structuredQuestions]);
+
   const handleSaveAssignment = async () => {
     if (!activeClass || !guardWrite(editingAsg ? "编辑作业" : "发布新作业")) return;
     if (!formTitle.trim()) {
@@ -4838,6 +4862,8 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
           status: formStatus,
           allowComments: formAllowComments,
           rubric: formRubric,
+          questions: structuredQuestions,
+          knowledgePoints: draftKnowledgePoints,
           ...advancedPayload,
         });
         toast.success("已更新作业详情");
@@ -4875,12 +4901,29 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
 
   const handleFillQuestionsFromBank = () => {
     if (selectedBankIds.length === 0) return;
-    const picked = bankQuestions
-      .filter((q) => selectedBankIds.includes(q.id))
+    const pickedItems = bankQuestions.filter((q) => selectedBankIds.includes(q.id));
+    if (pickedItems.length === 0) return;
+    const pickedText = pickedItems
       .map((q, i) => `${i + 1}. ${q.stem}（${q.defaultPoints}分）`)
       .join("\n");
-    setFormDesc((prev) => (prev ? `${prev}\n${picked}` : picked));
-    toast.success(`已将 ${selectedBankIds.length} 道题回填至当前作业说明`);
+    setFormDesc((prev) => (prev ? `${prev}\n${pickedText}` : pickedText));
+
+    const { questions: convertedQuestions, knowledgePoints: importedKps } =
+      convertSchoolQuestionsToAssignmentQuestions(
+        pickedItems,
+        structuredQuestions.map((q) => q.id),
+      );
+    if (convertedQuestions.length > 0) {
+      setStructuredQuestions((prev) => [...prev, ...convertedQuestions]);
+      setStructuredQuestionsExpanded(true);
+    }
+    if (importedKps.length > 0) {
+      setDraftKnowledgePoints((prev) => mergeUniqueKnowledgePoints(prev, importedKps));
+    }
+
+    toast.success(
+      `已将 ${pickedItems.length} 道结构化题目回填至作业${importedKps.length > 0 ? `（含 ${importedKps.length} 个知识点）` : ""}`,
+    );
     setSelectedBankIds([]);
   };
 
@@ -4966,11 +5009,24 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     if (!formTitle.trim() && examParsedTitleHint.trim()) {
       setFormTitle(examParsedTitleHint.trim());
     }
-    const totalPoints = valid.reduce((acc, q) => acc + (Number(q.points) || 0), 0);
+    const convertedQuestions = convertDraftsToAssignmentQuestions(
+      valid,
+      structuredQuestions.map((q) => q.id),
+    );
+    const mergedQuestions = [...structuredQuestions, ...convertedQuestions];
+    setStructuredQuestions(mergedQuestions);
+    setStructuredQuestionsExpanded(true);
+
+    const extractedKps = valid.flatMap((q) => q.knowledgePoints ?? []);
+    if (extractedKps.length > 0) {
+      setDraftKnowledgePoints((prev) => mergeUniqueKnowledgePoints(prev, extractedKps));
+    }
+
+    const totalPoints = mergedQuestions.reduce((acc, q) => acc + (Number(q.points) || 0), 0);
     if (totalPoints >= 10) {
       setFormMaxScore(String(totalPoints));
     }
-    toast.success(`已将 ${valid.length} 道结构化题目写入作业表单（共 ${totalPoints} 分）`);
+    toast.success(`已将 ${convertedQuestions.length} 道结构化题目写入作业表单（共 ${totalPoints} 分）`);
   };
 
   const handleGenerateRubricDraft = async ({
@@ -5360,6 +5416,168 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                     </div>
                   )}
                 />
+
+                {/* 轻量化结构化题目核对与快速微调面板 */}
+                {structuredQuestions.length > 0 || draftKnowledgePoints.length > 0 ? (
+                  <div
+                    data-testid="assignment-structured-questions-panel"
+                    className="mt-1 space-y-2.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        data-testid="assignment-structured-questions-toggle"
+                        onClick={() => setStructuredQuestionsExpanded((prev) => !prev)}
+                        className="h-auto flex-1 items-center justify-between gap-2 p-0 text-left font-normal whitespace-normal hover:bg-transparent"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-hand text-sm font-bold text-ink">
+                            已关联结构化题目
+                          </span>
+                          <Badge variant="outline" className="tabular-nums text-xs">
+                            {structuredQuestions.length} 题 · 共 {structuredQuestionsTotalPoints} 分
+                          </Badge>
+                          {structuredQuestionTypeDistribution.map(([label, count]) => (
+                            <Badge key={label} variant="secondary" className="tabular-nums text-xs">
+                              {label} {count}
+                            </Badge>
+                          ))}
+                        </div>
+                        <ChevronDown
+                          className={`size-4 shrink-0 text-ink-muted transition-transform ${structuredQuestionsExpanded ? "rotate-180" : ""}`}
+                        />
+                      </Button>
+                      {structuredQuestions.length > 0 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          data-testid="assignment-structured-questions-clear-btn"
+                          className="h-7 px-2 text-xs text-ink-muted hover:text-red"
+                          onClick={() => {
+                            setStructuredQuestions([]);
+                            toast.info("已清空已关联的结构化题目");
+                          }}
+                        >
+                          <Trash2 className="size-3.5" />
+                          <span>一键清空</span>
+                        </Button>
+                      ) : null}
+                    </div>
+
+                    <Collapsible
+                      open={structuredQuestionsExpanded}
+                      onOpenChange={setStructuredQuestionsExpanded}
+                    >
+                      <CollapsibleContent className="space-y-2.5 border-t border-line-soft pt-2.5">
+                        {draftKnowledgePoints.length > 0 ? (
+                          <div
+                            data-testid="assignment-structured-knowledge-points"
+                            className="flex flex-wrap items-center gap-1.5"
+                          >
+                            <span className="text-xs text-ink-muted">关联知识点：</span>
+                            {draftKnowledgePoints.map((kp) => (
+                              <Badge
+                                key={kp}
+                                variant="secondary"
+                                className="flex items-center gap-1 text-xs"
+                              >
+                                <span>{kp}</span>
+                                <button
+                                  type="button"
+                                  aria-label={`移除知识点 ${kp}`}
+                                  className="ml-0.5 text-ink-muted hover:text-red"
+                                  onClick={() =>
+                                    setDraftKnowledgePoints((prev) =>
+                                      prev.filter((item) => item !== kp),
+                                    )
+                                  }
+                                >
+                                  <X className="size-3" />
+                                </button>
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : null}
+
+                        {structuredQuestions.length > 0 ? (
+                          <ScrollCueContainer
+                            direction="vertical"
+                            viewportClassName="max-h-60 space-y-1.5 pr-1"
+                          >
+                            {structuredQuestions.map((q, idx) => (
+                              <div
+                                key={q.id || `sq-${idx}`}
+                                data-testid={`assignment-structured-question-item-${idx}`}
+                                className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper px-2.5 py-2"
+                              >
+                                <Badge variant="outline" className="shrink-0 tabular-nums text-xs">
+                                  #{idx + 1}
+                                </Badge>
+                                <Badge variant="secondary" className="shrink-0 text-xs">
+                                  {formatAssignmentQuestionTypeLabel(q.type)}
+                                </Badge>
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-xs font-medium text-ink">
+                                    {q.prompt}
+                                  </p>
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+                                    {Array.isArray(q.options) && q.options.length > 0 ? (
+                                      <span>{q.options.length} 个选项</span>
+                                    ) : null}
+                                    {q.answerKey ? (
+                                      <span className="truncate">答案：{q.answerKey}</span>
+                                    ) : null}
+                                  </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <Input
+                                    type="number"
+                                    min={1}
+                                    max={200}
+                                    value={q.points}
+                                    aria-label={`结构化第 ${idx + 1} 题分值`}
+                                    data-testid={`structured-question-points-${idx}`}
+                                    onChange={(e) => {
+                                      const nextPoints = Math.max(1, Number(e.target.value) || 1);
+                                      setStructuredQuestions((prev) =>
+                                        prev.map((item, i) =>
+                                          i === idx ? { ...item, points: nextPoints } : item,
+                                        ),
+                                      );
+                                    }}
+                                    className="h-7 w-16 text-right font-mono text-xs tabular-nums"
+                                  />
+                                  <span className="text-xs text-ink-muted">分</span>
+                                </div>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  aria-label={`移除第 ${idx + 1} 题`}
+                                  data-testid={`structured-question-remove-${idx}`}
+                                  className="h-7 shrink-0 px-1.5 text-ink-muted hover:text-red"
+                                  onClick={() =>
+                                    setStructuredQuestions((prev) =>
+                                      prev.filter((_, i) => i !== idx),
+                                    )
+                                  }
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              </div>
+                            ))}
+                          </ScrollCueContainer>
+                        ) : (
+                          <p className="text-xs text-ink-muted">
+                            当前暂无结构化题目，可通过「AI 结构化拆题」或「校本题库」导入。
+                          </p>
+                        )}
+                      </CollapsibleContent>
+                    </Collapsible>
+                  </div>
+                ) : null}
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -5917,7 +6135,7 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                             <SelectItem value="__none__">不关联具体章节</SelectItem>
                             {textbookChapters.map((ch) => (
                               <SelectItem key={ch.id} value={ch.id}>
-                                {ch.titleZh}
+                                {formatTextbookChapterOptionLabel(ch)}
                               </SelectItem>
                             ))}
                           </SelectContent>
