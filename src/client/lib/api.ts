@@ -3091,6 +3091,30 @@ export function createAgentSessionApi(payload?: {
   });
 }
 
+export function renameAgentSessionApi(
+  sessionId: string,
+  title: string,
+): Promise<{ session: AgentSessionItem }> {
+  return requestJson<{ session: AgentSessionItem }>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    },
+  );
+}
+
+export function archiveAgentSessionApi(
+  sessionId: string,
+): Promise<{ session: AgentSessionItem }> {
+  return requestJson<{ session: AgentSessionItem }>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
 export interface InvokeAgentCardToolRequest {
   toolName: string;
   args?: Record<string, unknown>;
@@ -3370,6 +3394,30 @@ export function cancelAgentRunApi(runId: string): Promise<{ run: AgentRunItem }>
   return requestJson<{ run: AgentRunItem }>(
     `/agent/runs/${encodeURIComponent(runId)}/cancel`,
     { method: "POST" },
+  );
+}
+
+export interface RetryAgentRunRequest extends AIRequestProviderConfig {
+  allowFallback?: boolean;
+  maxSteps?: number;
+  agentContext?: AgentContextPayload;
+}
+
+export function retryAgentRunApi(
+  runId: string,
+  payload: RetryAgentRunRequest = {},
+): Promise<CreateAgentRunResponse> {
+  const headers: Record<string, string> = {};
+  if (payload.apiKey && payload.apiKey.trim()) {
+    headers["X-AI-BYOK"] = "1";
+  }
+  return requestJson<CreateAgentRunResponse>(
+    `/agent/runs/${encodeURIComponent(runId)}/retry`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    },
   );
 }
 
