@@ -266,123 +266,40 @@ func (s *LocalStorage) Upload(ctx context.Context, input UploadInput) (*ObjectSu
 	return s.Put(ctx, key, input.Body, input.ContentType, SanitizeFilename(input.Filename))
 }
 
-// UploadStream streams input.Body directly to a temporary file while enforcing size limits
-// and sniffing only the first 512 bytes for Content-Type detection, then commits atomically.
-func (s *LocalStorage) UploadStream(_ context.Context, input UploadStreamInput) (*ObjectSummary, error) {
-	if input.Body == nil {
-		return nil, ErrEmptyFile
-	}
-	maxBytes := MaxUploadBytesForCategory(input.Category)
-	key := BuildStorageKey(input.SchoolID, input.Category, input.ScopeID, input.Filename, time.Now().UTC().UnixMilli())
-
-	cleanKey, targetPath, err := s.resolveSafePath(key)
-	if err != nil {
-		return nil, err
-	}
-	if strings.HasSuffix(cleanKey, metaFileSuffix) {
-		return nil, ErrInvalidKey
-	}
-
-	parentDir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(parentDir, 0o750); err != nil {
-		return nil, fmt.Errorf("create object parent directory: %w", err)
-	}
-	if err := s.verifyPathInsideBase(parentDir); err != nil {
-		return nil, err
-	}
-
-	tmpFile, err := os.CreateTemp(parentDir, ".upload-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp upload file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	limited := io.LimitReader(input.Body, maxBytes+1)
-	buf := make([]byte, 32*1024)
-	var (
-		sniffBuf     [512]byte
-		sniffLen     int
-		totalWritten int64
-	)
-
-	for {
-		n, readErr := limited.Read(buf)
-		if n > 0 {
-			if sniffLen < len(sniffBuf) {
-				copied := copy(sniffBuf[sniffLen:], buf[:n])
-				sniffLen += copied
-			}
-			totalWritten += int64(n)
-			if totalWritten > maxBytes {
-				_ = tmpFile.Close()
-				return nil, fmt.Errorf("%w: max %d bytes", ErrFileTooLarge, maxBytes)
-			}
-			if _, writeErr := tmpFile.Write(buf[:n]); writeErr != nil {
-				_ = tmpFile.Close()
-				return nil, fmt.Errorf("write object data: %w", writeErr)
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			_ = tmpFile.Close()
-			return nil, fmt.Errorf("read upload stream: %w", readErr)
-		}
-	}
-
-	if totalWritten == 0 {
-		_ = tmpFile.Close()
-		return nil, ErrEmptyFile
-	}
-	if err := tmpFile.Close(); err != nil {
-		return nil, fmt.Errorf("close temp upload file: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return nil, fmt.Errorf("commit object file: %w", err)
-	}
-	cleanupTmp = false
-
-	resolvedContentType := strings.TrimSpace(input.ContentType)
-	if resolvedContentType == "" {
-		if sniffLen > 0 {
-			resolvedContentType = http.DetectContentType(sniffBuf[:sniffLen])
-		} else {
-			resolvedContentType = "application/octet-stream"
-		}
-	}
-
-	resolvedFilename := strings.TrimSpace(SanitizeFilename(input.Filename))
-	if resolvedFilename == "" {
-		resolvedFilename = filepath.Base(cleanKey)
-	}
-
-	summary := &ObjectSummary{
-		Key:         cleanKey,
-		Category:    ParseCategoryFromKey(cleanKey),
-		Filename:    resolvedFilename,
-		Size:        totalWritten,
-		ContentType: resolvedContentType,
-		UploadedAt:  time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
-	}
-
-	metaBytes, err := json.Marshal(summary)
-	if err == nil {
-		_ = os.WriteFile(targetPath+metaFileSuffix, metaBytes, 0o640)
-	}
-	s.setIndexEntry(cleanKey, *summary)
-
-	return summary, nil
+type atomicWrite struct {
+	cleanKey   string
+	targetPath string
+	tmpFile    *os.File
+	tmpPath    string
+	closed     bool
+	committed  bool
 }
 
-// Put writes raw bytes at the validated relative object key and persists a metadata sidecar.
-func (s *LocalStorage) Put(_ context.Context, key string, data []byte, contentType string, filename string) (*ObjectSummary, error) {
+func (w *atomicWrite) abort() {
+	if w == nil || w.committed {
+		return
+	}
+	if !w.closed && w.tmpFile != nil {
+		_ = w.tmpFile.Close()
+		w.closed = true
+	}
+	if w.tmpPath != "" {
+		_ = os.Remove(w.tmpPath)
+		w.tmpPath = ""
+	}
+}
+
+type putStreamOptions struct {
+	key         string
+	reader      io.Reader
+	maxBytes    int64
+	contentType string
+	filename    string
+	prefixCheck func(sample []byte) error
+	readErrVerb string
+}
+
+func (s *LocalStorage) prepareAtomicWrite(key string) (*atomicWrite, error) {
 	cleanKey, targetPath, err := s.resolveSafePath(key)
 	if err != nil {
 		return nil, err
@@ -399,35 +316,39 @@ func (s *LocalStorage) Put(_ context.Context, key string, data []byte, contentTy
 		return nil, err
 	}
 
-	// Write atomically via a temporary file in the same directory.
 	tmpFile, err := os.CreateTemp(parentDir, ".upload-*")
 	if err != nil {
 		return nil, fmt.Errorf("create temp upload file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
 
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		return nil, fmt.Errorf("write object data: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
+	return &atomicWrite{
+		cleanKey:   cleanKey,
+		targetPath: targetPath,
+		tmpFile:    tmpFile,
+		tmpPath:    tmpFile.Name(),
+	}, nil
+}
+
+func (s *LocalStorage) commitAtomicWrite(
+	aw *atomicWrite,
+	size int64,
+	contentType string,
+	sniffSample []byte,
+	filename string,
+) (*ObjectSummary, error) {
+	aw.closed = true
+	if err := aw.tmpFile.Close(); err != nil {
 		return nil, fmt.Errorf("close temp upload file: %w", err)
 	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
+	if err := os.Rename(aw.tmpPath, aw.targetPath); err != nil {
 		return nil, fmt.Errorf("commit object file: %w", err)
 	}
-	cleanupTmp = false
+	aw.committed = true
 
 	resolvedContentType := strings.TrimSpace(contentType)
 	if resolvedContentType == "" {
-		if len(data) > 0 {
-			resolvedContentType = http.DetectContentType(data)
+		if len(sniffSample) > 0 {
+			resolvedContentType = http.DetectContentType(sniffSample)
 		} else {
 			resolvedContentType = "application/octet-stream"
 		}
@@ -435,73 +356,47 @@ func (s *LocalStorage) Put(_ context.Context, key string, data []byte, contentTy
 
 	resolvedFilename := strings.TrimSpace(filename)
 	if resolvedFilename == "" {
-		resolvedFilename = filepath.Base(cleanKey)
+		resolvedFilename = filepath.Base(aw.cleanKey)
 	}
 
 	summary := &ObjectSummary{
-		Key:         cleanKey,
-		Category:    ParseCategoryFromKey(cleanKey),
+		Key:         aw.cleanKey,
+		Category:    ParseCategoryFromKey(aw.cleanKey),
 		Filename:    resolvedFilename,
-		Size:        int64(len(data)),
+		Size:        size,
 		ContentType: resolvedContentType,
 		UploadedAt:  time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 	}
 
 	metaBytes, err := json.Marshal(summary)
 	if err == nil {
-		_ = os.WriteFile(targetPath+metaFileSuffix, metaBytes, 0o640)
+		_ = os.WriteFile(aw.targetPath+metaFileSuffix, metaBytes, 0o640)
 	}
-	s.setIndexEntry(cleanKey, *summary)
+	s.setIndexEntry(aw.cleanKey, *summary)
 
 	return summary, nil
 }
 
-// PutStream atomically streams r into the validated relative object key up to maxBytes,
-// optionally verifying leading magic bytes via prefixCheck before committing.
-func (s *LocalStorage) PutStream(
-	_ context.Context,
-	key string,
-	r io.Reader,
-	maxBytes int64,
-	contentType string,
-	filename string,
-	prefixCheck func(sample []byte) error,
-) (*ObjectSummary, error) {
-	if r == nil {
+func (s *LocalStorage) putStreamWithOptions(opts putStreamOptions) (*ObjectSummary, error) {
+	if opts.reader == nil {
 		return nil, ErrEmptyFile
 	}
-	cleanKey, targetPath, err := s.resolveSafePath(key)
+
+	aw, err := s.prepareAtomicWrite(opts.key)
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasSuffix(cleanKey, metaFileSuffix) {
-		return nil, ErrInvalidKey
+	defer aw.abort()
+
+	src := opts.reader
+	if opts.maxBytes > 0 {
+		src = io.LimitReader(opts.reader, opts.maxBytes+1)
+	}
+	readErrPrefix := opts.readErrVerb
+	if readErrPrefix == "" {
+		readErrPrefix = "read stream"
 	}
 
-	parentDir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(parentDir, 0o750); err != nil {
-		return nil, fmt.Errorf("create object parent directory: %w", err)
-	}
-	if err := s.verifyPathInsideBase(parentDir); err != nil {
-		return nil, err
-	}
-
-	tmpFile, err := os.CreateTemp(parentDir, ".upload-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp upload file: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	src := r
-	if maxBytes > 0 {
-		src = io.LimitReader(r, maxBytes+1)
-	}
 	buf := make([]byte, 32*1024)
 	var (
 		sniffBuf     [512]byte
@@ -517,20 +412,17 @@ func (s *LocalStorage) PutStream(
 				copied := copy(sniffBuf[sniffLen:], buf[:n])
 				sniffLen += copied
 			}
-			if !checked && prefixCheck != nil && sniffLen >= 5 {
+			if !checked && opts.prefixCheck != nil && sniffLen >= 5 {
 				checked = true
-				if checkErr := prefixCheck(sniffBuf[:sniffLen]); checkErr != nil {
-					_ = tmpFile.Close()
+				if checkErr := opts.prefixCheck(sniffBuf[:sniffLen]); checkErr != nil {
 					return nil, checkErr
 				}
 			}
 			totalWritten += int64(n)
-			if maxBytes > 0 && totalWritten > maxBytes {
-				_ = tmpFile.Close()
-				return nil, fmt.Errorf("%w: max %d bytes", ErrFileTooLarge, maxBytes)
+			if opts.maxBytes > 0 && totalWritten > opts.maxBytes {
+				return nil, fmt.Errorf("%w: max %d bytes", ErrFileTooLarge, opts.maxBytes)
 			}
-			if _, writeErr := tmpFile.Write(buf[:n]); writeErr != nil {
-				_ = tmpFile.Close()
+			if _, writeErr := aw.tmpFile.Write(buf[:n]); writeErr != nil {
 				return nil, fmt.Errorf("write object data: %w", writeErr)
 			}
 		}
@@ -538,57 +430,75 @@ func (s *LocalStorage) PutStream(
 			break
 		}
 		if readErr != nil {
-			_ = tmpFile.Close()
-			return nil, fmt.Errorf("read stream: %w", readErr)
+			return nil, fmt.Errorf("%s: %w", readErrPrefix, readErr)
 		}
 	}
 
 	if totalWritten == 0 {
-		_ = tmpFile.Close()
 		return nil, ErrEmptyFile
 	}
-	if !checked && prefixCheck != nil {
-		if checkErr := prefixCheck(sniffBuf[:sniffLen]); checkErr != nil {
-			_ = tmpFile.Close()
+	if !checked && opts.prefixCheck != nil {
+		if checkErr := opts.prefixCheck(sniffBuf[:sniffLen]); checkErr != nil {
 			return nil, checkErr
 		}
 	}
-	if err := tmpFile.Close(); err != nil {
-		return nil, fmt.Errorf("close temp upload file: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return nil, fmt.Errorf("commit object file: %w", err)
-	}
-	cleanupTmp = false
 
-	resolvedContentType := strings.TrimSpace(contentType)
-	if resolvedContentType == "" {
-		if sniffLen > 0 {
-			resolvedContentType = http.DetectContentType(sniffBuf[:sniffLen])
-		} else {
-			resolvedContentType = "application/octet-stream"
-		}
+	return s.commitAtomicWrite(aw, totalWritten, opts.contentType, sniffBuf[:sniffLen], opts.filename)
+}
+
+// UploadStream streams input.Body directly to a temporary file while enforcing size limits
+// and sniffing only the first 512 bytes for Content-Type detection, then commits atomically.
+func (s *LocalStorage) UploadStream(_ context.Context, input UploadStreamInput) (*ObjectSummary, error) {
+	if input.Body == nil {
+		return nil, ErrEmptyFile
 	}
-	resolvedFilename := strings.TrimSpace(filename)
-	if resolvedFilename == "" {
-		resolvedFilename = filepath.Base(cleanKey)
+	maxBytes := MaxUploadBytesForCategory(input.Category)
+	key := BuildStorageKey(input.SchoolID, input.Category, input.ScopeID, input.Filename, time.Now().UTC().UnixMilli())
+	return s.putStreamWithOptions(putStreamOptions{
+		key:         key,
+		reader:      input.Body,
+		maxBytes:    maxBytes,
+		contentType: input.ContentType,
+		filename:    SanitizeFilename(input.Filename),
+		readErrVerb: "read upload stream",
+	})
+}
+
+// Put writes raw bytes at the validated relative object key and persists a metadata sidecar.
+func (s *LocalStorage) Put(_ context.Context, key string, data []byte, contentType string, filename string) (*ObjectSummary, error) {
+	aw, err := s.prepareAtomicWrite(key)
+	if err != nil {
+		return nil, err
+	}
+	defer aw.abort()
+
+	if _, err := aw.tmpFile.Write(data); err != nil {
+		return nil, fmt.Errorf("write object data: %w", err)
 	}
 
-	summary := &ObjectSummary{
-		Key:         cleanKey,
-		Category:    ParseCategoryFromKey(cleanKey),
-		Filename:    resolvedFilename,
-		Size:        totalWritten,
-		ContentType: resolvedContentType,
-		UploadedAt:  time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
-	}
-	metaBytes, err := json.Marshal(summary)
-	if err == nil {
-		_ = os.WriteFile(targetPath+metaFileSuffix, metaBytes, 0o640)
-	}
-	s.setIndexEntry(cleanKey, *summary)
+	return s.commitAtomicWrite(aw, int64(len(data)), contentType, data, filename)
+}
 
-	return summary, nil
+// PutStream atomically streams r into the validated relative object key up to maxBytes,
+// optionally verifying leading magic bytes via prefixCheck before committing.
+func (s *LocalStorage) PutStream(
+	_ context.Context,
+	key string,
+	r io.Reader,
+	maxBytes int64,
+	contentType string,
+	filename string,
+	prefixCheck func(sample []byte) error,
+) (*ObjectSummary, error) {
+	return s.putStreamWithOptions(putStreamOptions{
+		key:         key,
+		reader:      r,
+		maxBytes:    maxBytes,
+		contentType: contentType,
+		filename:    filename,
+		prefixCheck: prefixCheck,
+		readErrVerb: "read stream",
+	})
 }
 
 // Head returns object metadata without opening the underlying file handle.
