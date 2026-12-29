@@ -20,8 +20,11 @@ const (
 	TemplateTeacherDailyMissingHomework WorkflowTemplateType = "teacher_daily_missing_homework"
 	TemplateTeacherWeeklyWeaknessBrief  WorkflowTemplateType = "teacher_weekly_weakness_brief"
 	TemplateParentWeeklyGrowthBrief     WorkflowTemplateType = "parent_weekly_growth_brief"
+	TemplateStudentWeeklyReviewBrief    WorkflowTemplateType = "student_weekly_review_brief"
+	TemplateCustomPrompt                WorkflowTemplateType = "custom_prompt"
 
 	DefaultMaxWorkflowsPerUser             = 10
+	DefaultMaxWorkflowsPerStudent          = 3
 	DefaultMaxWorkflowsPerSchool           = 200
 	DefaultWorkflowCircuitBreakerThreshold = 5
 
@@ -166,6 +169,31 @@ var builtinWorkflowTemplates = []WorkflowTemplateInfo{
 		RequiresStudentID:  true,
 		SupportsClassScope: false,
 	},
+	{
+		TemplateType:       TemplateStudentWeeklyReviewBrief,
+		AllowedRoles:       []string{"student"},
+		TitleZh:            "每周个人错题与作业复盘",
+		TitleEn:            "Weekly Personal Mistake & Homework Review",
+		DescriptionZh:      "仅基于本人待交作业与高频错题记录，定期生成只读学习提醒与微复习清单（不执行任何写库或外发操作）。",
+		DescriptionEn:      "Generates a read-only personal review brief of your pending homework and due mistakes.",
+		DefaultCronExpr:    "0 19 * * 0",
+		DefaultTimezone:    DefaultWorkflowTimezone,
+		ScheduleHintZh:     "每周日 19:00",
+		ScheduleHintEn:     "Sundays at 19:00",
+		RequiresStudentID:  false,
+		SupportsClassScope: false,
+	},
+}
+
+func defaultCustomWorkflowCronForRole(role string) string {
+	switch role {
+	case "student":
+		return "30 19 * * *"
+	case "parent":
+		return "0 19 * * 5"
+	default:
+		return "0 18 * * 1-5"
+	}
 }
 
 func lookupWorkflowTemplate(t WorkflowTemplateType) (WorkflowTemplateInfo, bool) {
@@ -186,7 +214,7 @@ func assertWorkflowRoleAllowed(user *auth.AuthUser) error {
 		return apierror.Unauthorized("UNAUTHORIZED", "请先登录。")
 	}
 	switch user.Role {
-	case "teacher", "parent", "admin":
+	case "teacher", "parent", "admin", "student":
 		return nil
 	default:
 		return apierror.Forbidden("FORBIDDEN", "当前角色暂不支持配置定时自动化工作流。")
@@ -238,6 +266,25 @@ func BuildWorkflowPrompt(wf WorkflowItem) string {
 			b.WriteString("1. 查询绑定孩子的本周伴学总览、课堂表扬闪光点与知识掌握薄弱点（调用 get_child_companion_overview、get_child_behavior_praise、query_student_knowledge_graph）。\n")
 		}
 		b.WriteString("2. 从作业完成度、薄弱知识点、出勤与课堂亮点三个维度输出温和、具体、可执行的家庭陪伴建议。")
+	case TemplateStudentWeeklyReviewBrief:
+		b.WriteString("【学生个人只读定时伴学计划：每周个人错题与作业复盘】请仅基于当前登录学生本人的学习数据生成只读复习简报：\n")
+		b.WriteString("1. 仅使用只读学习工具（如 get_student_learning_hub、list_due_mistakes、query_student_knowledge_graph）梳理本人待完成作业、近期截止提醒与高频错题薄弱知识点。\n")
+		b.WriteString("2. 按优先级输出清晰、温和、可执行的晚自习或周末微复习建议，严禁执行任何写库操作、跨学生查询或外部发送动作。")
+	case TemplateCustomPrompt:
+		switch wf.Role {
+		case "student":
+			b.WriteString("【学生个人只读自定义定时伴学计划】仅允许基于当前登录学生本人的学习数据进行只读分析与复习提醒，严禁调用任何写操作工具、跨学生查询或外部通知。")
+		case "parent":
+			b.WriteString("【家长自定义定时伴学计划】仅允许针对当前绑定孩子的数据执行分析汇总与家庭陪伴建议，严禁跨子女查询；若涉及任何写操作或外部发送，必须严格通过人工审批确认（HITL）草案流程。")
+			if wf.StudentID != nil && strings.TrimSpace(*wf.StudentID) != "" {
+				b.WriteString(fmt.Sprintf("\n限定数据范围：仅限绑定孩子学生 ID `%s`。", strings.TrimSpace(*wf.StudentID)))
+			}
+		default:
+			b.WriteString("【教师自定义定时工作流】请严格遵循角色数据权限范围执行周期教务巡检与分析汇总。若涉及任何数据写入或对外通知动作，必须严格通过待人工审批确认（HITL）草案流程，严禁绕过确认自动外发。")
+			if wf.ClassID != nil && strings.TrimSpace(*wf.ClassID) != "" {
+				b.WriteString(fmt.Sprintf("\n限定数据范围：仅限班级 ID `%s`。", strings.TrimSpace(*wf.ClassID)))
+			}
+		}
 	default:
 		b.WriteString("请执行定时教学巡检并输出简报。")
 	}
@@ -319,8 +366,11 @@ func (s *RuntimeService) getWorkflowCircuitBreakerThreshold() int {
 	return t
 }
 
-func (s *RuntimeService) checkActiveWorkflowQuota(ctx context.Context, repo *runtimeRepo, schoolID, userID, excludeWorkflowID string) error {
+func (s *RuntimeService) checkActiveWorkflowQuota(ctx context.Context, repo *runtimeRepo, schoolID, userID, role, excludeWorkflowID string) error {
 	maxPerUser, maxPerSchool, _ := s.getWorkflowLimits()
+	if role == "student" && maxPerUser > DefaultMaxWorkflowsPerStudent {
+		maxPerUser = DefaultMaxWorkflowsPerStudent
+	}
 	userCount, schoolCount, err := repo.countActiveWorkflows(ctx, schoolID, userID, excludeWorkflowID)
 	if err != nil {
 		return err
@@ -347,6 +397,9 @@ func (s *RuntimeService) verifyWorkflowClassAccess(ctx context.Context, user *au
 	trimmed := strings.TrimSpace(*classID)
 	if user.Role == "parent" {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "家长工作流不支持指定班级范围。")
+	}
+	if user.Role == "student" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "学生工作流不支持指定班级范围。")
 	}
 	repo, err := s.requireRepo()
 	if err != nil {
@@ -376,11 +429,21 @@ func (s *RuntimeService) ListWorkflows(ctx context.Context, user *auth.AuthUser,
 	if err := assertWorkflowRoleAllowed(user); err != nil {
 		return nil, err
 	}
-	repo, err := s.requireRepo()
-	if err != nil {
-		return nil, err
+	var verifiedStudentID *string
+	if user.Role == "student" {
+		if studentID != nil && strings.TrimSpace(*studentID) != "" && strings.TrimSpace(*studentID) != user.ID {
+			return nil, apierror.Forbidden("FORBIDDEN", "学生仅可查看本人的定时学习提醒。")
+		}
+		selfID := user.ID
+		verifiedStudentID = &selfID
+	} else {
+		var err error
+		verifiedStudentID, err = s.verifyParentChildAccess(ctx, user, studentID)
+		if err != nil {
+			return nil, err
+		}
 	}
-	verifiedStudentID, err := s.verifyParentChildAccess(ctx, user, studentID)
+	repo, err := s.requireRepo()
 	if err != nil {
 		return nil, err
 	}
@@ -395,24 +458,123 @@ func (s *RuntimeService) ListWorkflows(ctx context.Context, user *auth.AuthUser,
 	return out, nil
 }
 
+const ensureWorkflowSchemaConstraintsSQL = `
+DO $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('agent_workflows_constraints_v2'));
+
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'agent_workflows'::regclass
+      AND conname = 'agent_workflows_role_check'
+      AND pg_get_constraintdef(oid) NOT LIKE '%student%'
+  ) THEN
+    ALTER TABLE agent_workflows DROP CONSTRAINT IF EXISTS agent_workflows_role_check;
+    ALTER TABLE agent_workflows ADD CONSTRAINT agent_workflows_role_check
+      CHECK (role IN ('teacher', 'parent', 'admin', 'student'));
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'agent_workflows'::regclass
+      AND conname = 'agent_workflows_template_type_check'
+      AND (
+        pg_get_constraintdef(oid) NOT LIKE '%custom_prompt%'
+        OR pg_get_constraintdef(oid) NOT LIKE '%student_weekly_review_brief%'
+      )
+  ) THEN
+    ALTER TABLE agent_workflows DROP CONSTRAINT IF EXISTS agent_workflows_template_type_check;
+    ALTER TABLE agent_workflows ADD CONSTRAINT agent_workflows_template_type_check
+      CHECK (
+        template_type IN (
+          'teacher_daily_missing_homework',
+          'teacher_weekly_weakness_brief',
+          'parent_weekly_growth_brief',
+          'student_weekly_review_brief',
+          'custom_prompt'
+        )
+      );
+  END IF;
+END $$;
+`
+
+// ensureWorkflowSchemaConstraints lazily widens the legacy CHECK constraints on
+// agent_workflows(role, template_type) in an idempotent, advisory-locked transaction
+// so existing deployments accept student workflows and custom_prompt without adding a
+// new SQL migration file.
+func (s *RuntimeService) ensureWorkflowSchemaConstraints(ctx context.Context, repo *runtimeRepo) error {
+	if repo == nil || repo.pool == nil {
+		return nil
+	}
+	s.mu.Lock()
+	ready := s.workflowConstraintsReady
+	s.mu.Unlock()
+	if ready {
+		return nil
+	}
+	if _, err := repo.pool.Exec(ctx, ensureWorkflowSchemaConstraintsSQL); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.workflowConstraintsReady = true
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *RuntimeService) CreateWorkflow(ctx context.Context, user *auth.AuthUser, in CreateWorkflowRequest) (WorkflowItem, error) {
 	if err := assertWorkflowRoleAllowed(user); err != nil {
 		return WorkflowItem{}, err
 	}
-	tpl, ok := lookupWorkflowTemplate(in.TemplateType)
-	if !ok {
-		return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "不支持的定时工作流模板类型。")
+
+	isCustom := in.TemplateType == TemplateCustomPrompt
+	var (
+		tpl                WorkflowTemplateInfo
+		templateType       WorkflowTemplateType
+		defaultCronExpr    string
+		defaultName        string
+		requiresStudentID  bool
+		supportsClassScope bool
+	)
+	if isCustom {
+		templateType = TemplateCustomPrompt
+		defaultCronExpr = defaultCustomWorkflowCronForRole(user.Role)
+		requiresStudentID = user.Role == "parent"
+		supportsClassScope = user.Role == "teacher" || user.Role == "admin"
+	} else {
+		var ok bool
+		tpl, ok = lookupWorkflowTemplate(in.TemplateType)
+		if !ok {
+			return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "不支持的定时工作流模板类型。")
+		}
+		if !isRoleAllowedForTemplate(user.Role, tpl) {
+			return WorkflowItem{}, apierror.Forbidden("FORBIDDEN", "当前角色无权创建该模板类型的定时工作流。")
+		}
+		templateType = tpl.TemplateType
+		defaultCronExpr = tpl.DefaultCronExpr
+		defaultName = tpl.TitleZh
+		requiresStudentID = tpl.RequiresStudentID
+		supportsClassScope = tpl.SupportsClassScope
 	}
-	if !isRoleAllowedForTemplate(user.Role, tpl) {
-		return WorkflowItem{}, apierror.Forbidden("FORBIDDEN", "当前角色无权创建该模板类型的定时工作流。")
+
+	name := textutil.TruncateRunes(strings.TrimSpace(in.Name), 120)
+	customPrompt := textutil.TruncateRunes(strings.TrimSpace(in.CustomPrompt), 1000)
+	if isCustom {
+		if name == "" {
+			return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "自定义定时工作流必须填写计划名称。")
+		}
+		if customPrompt == "" {
+			return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "自定义定时工作流必须填写自然语言执行指令。")
+		}
+	} else if name == "" {
+		name = defaultName
 	}
 
 	cronExpr := strings.TrimSpace(in.CronExpr)
 	if cronExpr == "" {
-		if tpl.TemplateType == TemplateParentWeeklyGrowthBrief && in.StudentID != nil && strings.TrimSpace(*in.StudentID) != "" {
+		if templateType == TemplateParentWeeklyGrowthBrief && in.StudentID != nil && strings.TrimSpace(*in.StudentID) != "" {
 			cronExpr = repository.DefaultParentWeeklyReportCronForStudent(*in.StudentID)
 		} else {
-			cronExpr = tpl.DefaultCronExpr
+			cronExpr = defaultCronExpr
 		}
 	}
 	normCron, sched, err := NormalizeCronExpr(cronExpr)
@@ -436,7 +598,19 @@ func (s *RuntimeService) CreateWorkflow(ctx context.Context, user *auth.AuthUser
 	}
 
 	var verifiedStudentID *string
-	if tpl.RequiresStudentID || user.Role == "parent" {
+	if user.Role == "student" {
+		if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
+			return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "学生工作流不支持指定班级范围。")
+		}
+		if in.StudentID != nil && strings.TrimSpace(*in.StudentID) != "" && strings.TrimSpace(*in.StudentID) != user.ID {
+			return WorkflowItem{}, apierror.Forbidden("FORBIDDEN", "学生仅可为本人配置定时学习提醒。")
+		}
+		selfID := user.ID
+		verifiedStudentID = &selfID
+	} else if requiresStudentID || user.Role == "parent" {
+		if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
+			return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "家长工作流不支持指定班级范围。")
+		}
 		if in.StudentID == nil || strings.TrimSpace(*in.StudentID) == "" {
 			return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "家长定时工作流必须指定绑定的孩子。")
 		}
@@ -447,18 +621,15 @@ func (s *RuntimeService) CreateWorkflow(ctx context.Context, user *auth.AuthUser
 	}
 
 	var verifiedClassID *string
-	if tpl.SupportsClassScope && in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
+	if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
+		if !supportsClassScope {
+			return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "当前工作流不支持指定班级范围。")
+		}
 		verifiedClassID, err = s.verifyWorkflowClassAccess(ctx, user, in.ClassID)
 		if err != nil {
 			return WorkflowItem{}, err
 		}
 	}
-
-	name := textutil.TruncateRunes(strings.TrimSpace(in.Name), 120)
-	if name == "" {
-		name = tpl.TitleZh
-	}
-	customPrompt := textutil.TruncateRunes(strings.TrimSpace(in.CustomPrompt), 1000)
 
 	enabled := true
 	if in.Enabled != nil {
@@ -478,8 +649,11 @@ func (s *RuntimeService) CreateWorkflow(ctx context.Context, user *auth.AuthUser
 	if err != nil {
 		return WorkflowItem{}, err
 	}
+	if err := s.ensureWorkflowSchemaConstraints(ctx, repo); err != nil {
+		return WorkflowItem{}, err
+	}
 	if enabled {
-		if err := s.checkActiveWorkflowQuota(ctx, repo, user.SchoolID, user.ID, ""); err != nil {
+		if err := s.checkActiveWorkflowQuota(ctx, repo, user.SchoolID, user.ID, user.Role, ""); err != nil {
 			return WorkflowItem{}, err
 		}
 	}
@@ -493,7 +667,7 @@ func (s *RuntimeService) CreateWorkflow(ctx context.Context, user *auth.AuthUser
 		StudentID:    verifiedStudentID,
 		ClassID:      verifiedClassID,
 		Name:         name,
-		TemplateType: string(tpl.TemplateType),
+		TemplateType: string(templateType),
 		CronExpr:     normCron,
 		Timezone:     tzName,
 		CustomPrompt: customPrompt,
@@ -537,7 +711,12 @@ func (s *RuntimeService) UpdateWorkflow(ctx context.Context, user *auth.AuthUser
 
 	name := existing.Name
 	if in.Name != nil {
-		if trimmed := textutil.TruncateRunes(strings.TrimSpace(*in.Name), 120); trimmed != "" {
+		trimmed := textutil.TruncateRunes(strings.TrimSpace(*in.Name), 120)
+		if trimmed == "" {
+			if existing.TemplateType == string(TemplateCustomPrompt) {
+				return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "自定义定时工作流必须填写计划名称。")
+			}
+		} else {
 			name = trimmed
 		}
 	}
@@ -561,7 +740,13 @@ func (s *RuntimeService) UpdateWorkflow(ctx context.Context, user *auth.AuthUser
 	}
 
 	studentID := existing.StudentID
-	if in.StudentID != nil {
+	if user.Role == "student" {
+		if in.StudentID != nil && strings.TrimSpace(*in.StudentID) != "" && strings.TrimSpace(*in.StudentID) != user.ID {
+			return WorkflowItem{}, apierror.Forbidden("FORBIDDEN", "学生仅可为本人配置定时学习提醒。")
+		}
+		selfID := user.ID
+		studentID = &selfID
+	} else if in.StudentID != nil {
 		if user.Role == "parent" {
 			if strings.TrimSpace(*in.StudentID) == "" {
 				return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "家长定时工作流必须指定绑定的孩子。")
@@ -574,7 +759,12 @@ func (s *RuntimeService) UpdateWorkflow(ctx context.Context, user *auth.AuthUser
 	}
 
 	classID := existing.ClassID
-	if in.ClassID != nil {
+	if user.Role == "student" {
+		if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
+			return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "学生工作流不支持指定班级范围。")
+		}
+		classID = nil
+	} else if in.ClassID != nil {
 		if strings.TrimSpace(*in.ClassID) == "" {
 			classID = nil
 		} else {
@@ -587,7 +777,11 @@ func (s *RuntimeService) UpdateWorkflow(ctx context.Context, user *auth.AuthUser
 
 	customPrompt := existing.CustomPrompt
 	if in.CustomPrompt != nil {
-		customPrompt = textutil.TruncateRunes(strings.TrimSpace(*in.CustomPrompt), 1000)
+		trimmedPrompt := textutil.TruncateRunes(strings.TrimSpace(*in.CustomPrompt), 1000)
+		if existing.TemplateType == string(TemplateCustomPrompt) && trimmedPrompt == "" {
+			return WorkflowItem{}, apierror.BadRequest("VALIDATION_ERROR", "自定义定时工作流必须填写自然语言执行指令。")
+		}
+		customPrompt = trimmedPrompt
 	}
 
 	enabled := existing.Enabled
@@ -625,7 +819,7 @@ func (s *RuntimeService) UpdateWorkflow(ctx context.Context, user *auth.AuthUser
 	}
 	reEnabling := enabled && !existing.Enabled
 	if reEnabling {
-		if err := s.checkActiveWorkflowQuota(ctx, repo, user.SchoolID, user.ID, existing.ID); err != nil {
+		if err := s.checkActiveWorkflowQuota(ctx, repo, user.SchoolID, user.ID, user.Role, existing.ID); err != nil {
 			return WorkflowItem{}, err
 		}
 	}
@@ -695,6 +889,13 @@ func (s *RuntimeService) TriggerWorkflowNow(
 	if existing.Role == "parent" {
 		if _, err := s.verifyParentChildAccess(ctx, user, existing.StudentID); err != nil {
 			return TriggerWorkflowResponse{}, err
+		}
+	} else if existing.Role == "student" || user.Role == "student" {
+		if existing.ClassID != nil && strings.TrimSpace(*existing.ClassID) != "" {
+			return TriggerWorkflowResponse{}, apierror.BadRequest("VALIDATION_ERROR", "学生工作流不支持指定班级范围。")
+		}
+		if existing.StudentID != nil && strings.TrimSpace(*existing.StudentID) != "" && strings.TrimSpace(*existing.StudentID) != user.ID {
+			return TriggerWorkflowResponse{}, apierror.Forbidden("FORBIDDEN", "学生仅可触发本人的定时学习提醒。")
 		}
 	} else if existing.ClassID != nil && strings.TrimSpace(*existing.ClassID) != "" {
 		if _, err := s.verifyWorkflowClassAccess(ctx, user, existing.ClassID); err != nil {
@@ -799,6 +1000,9 @@ func (s *RuntimeService) TriggerWorkflowNow(
 
 	execOpts := opts
 	execOpts.AllowFallback = true
+	if user.Role == "student" || existing.Role == "student" {
+		execOpts.ReadOnlyToolsOnly = true
+	}
 	if strings.TrimSpace(execOpts.Endpoint) == "" {
 		execOpts.Endpoint = AgentRunEndpointWorkflowManual
 	}

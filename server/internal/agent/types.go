@@ -616,9 +616,10 @@ type RunExecutionOptions struct {
 	APIKey        string
 	BaseURL       string
 	AllowFallback bool
-	MaxSteps      int
-	DisableTools  bool
-	AgentContext  *ai.AgentContextPayload
+	MaxSteps          int
+	DisableTools      bool
+	ReadOnlyToolsOnly bool
+	AgentContext      *ai.AgentContextPayload
 	RequestID     string
 	RequireBYOK   bool
 	ForceMock     bool

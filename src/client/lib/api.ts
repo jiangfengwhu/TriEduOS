@@ -3472,6 +3472,13 @@ export function toggleAgentWorkflowApi(
   );
 }
 
+export function deleteAgentWorkflowApi(workflowId: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/agent/workflows/${encodeURIComponent(workflowId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export function listAgentWorkflowRunsApi(
   workflowId: string,
   limit = 20,

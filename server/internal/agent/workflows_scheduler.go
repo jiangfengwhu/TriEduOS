@@ -376,6 +376,28 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 		}
 	}
 
+	// Re-verify student self-only scope and exam AI lock before scheduled execution.
+	if wf.Role == "student" || owner.Role == "student" {
+		if (wf.ClassID != nil && strings.TrimSpace(*wf.ClassID) != "") ||
+			(wf.StudentID != nil && strings.TrimSpace(*wf.StudentID) != "" && strings.TrimSpace(*wf.StudentID) != owner.ID) {
+			code := "WORKFLOW_SCOPE_INVALID"
+			msg := "学生定时学习提醒仅限本人数据范围，该计划已自动停用。"
+			s.disableClaimedWorkflowRun(ctx, wf, wfRunID, code, msg, now, true)
+			return workflowProcessSkipped
+		}
+		if lockErr := s.CheckExamAILock(ctx, owner); lockErr != nil {
+			_, errCode, errMsg := ExtractErrorInfo(lockErr)
+			if errCode == "" {
+				errCode = service.ErrCodeExamInProgressAILocked
+			}
+			if errMsg == "" {
+				errMsg = "限时测验进行中，本次定时学习提醒已跳过。"
+			}
+			s.failClaimedWorkflowRun(ctx, wf, wfRunID, "failed", errCode, errMsg, now, false)
+			return workflowProcessSkipped
+		}
+	}
+
 	// Re-verify teacher/admin class permissions and archived status before every scheduled execution.
 	if wf.ClassID != nil && strings.TrimSpace(*wf.ClassID) != "" {
 		classID := strings.TrimSpace(*wf.ClassID)
@@ -464,10 +486,11 @@ func (s *RuntimeService) processSingleDueWorkflow(ctx context.Context, wf workfl
 	}
 
 	execOpts := RunExecutionOptions{
-		AllowFallback: true,
-		AgentContext:  buildWorkflowAgentContext(wfItem),
-		ForceMock:     forceMock,
-		Endpoint:      AgentRunEndpointWorkflowScheduled,
+		AllowFallback:     true,
+		ReadOnlyToolsOnly: wf.Role == "student" || owner.Role == "student",
+		AgentContext:      buildWorkflowAgentContext(wfItem),
+		ForceMock:         forceMock,
+		Endpoint:          AgentRunEndpointWorkflowScheduled,
 	}
 	createCtx := ctx
 	if forceMock {

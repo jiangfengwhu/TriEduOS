@@ -92,6 +92,7 @@ type RuntimeService struct {
 	workflowQuotaChecker            WorkflowQuotaChecker
 	workflowAdmissionController     WorkflowAdmissionController
 	workflowSchedulerRunning        bool
+	workflowConstraintsReady        bool
 	workflowSlotFreedCh             chan struct{}
 	workflowHasBacklog              atomic.Bool
 	workflowSlotWakeupDelay         time.Duration
@@ -2182,6 +2183,9 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	visibleTools := s.toolRegistry.ListToolsForUser(user)
 	aiTools := make([]ai.ToolDefinition, 0, len(visibleTools))
 	for _, vt := range visibleTools {
+		if opts.ReadOnlyToolsOnly && (vt.RiskLevel != RiskRead || vt.RequiresConfirmation) {
+			continue
+		}
 		aiTools = append(aiTools, ai.ToolDefinition{
 			Name:        vt.Name,
 			Description: vt.Description,
@@ -2436,6 +2440,13 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			errMsg := fmt.Sprintf(`工具 %q 未注册`, tc.Name)
 			recordValidationFailure(tc.Name, RiskRead, tc.Arguments, "工具未找到："+tc.Name, errCode, errMsg, false)
 			return ai.ToolExecutionOutcome{Output: `{"ok":false,"error":"TOOL_NOT_FOUND"}`, IsError: true}, nil
+		}
+		if opts.ReadOnlyToolsOnly && (toolDef.RiskLevel != RiskRead || toolDef.RequiresConfirmation) {
+			errCode := "TOOL_READ_ONLY_POLICY_BLOCKED"
+			errMsg := "只读定时工作流禁止调用写操作工具。"
+			recordValidationFailure(toolDef.Name, toolDef.RiskLevel, tc.Arguments, "只读策略已拦截："+toolDef.Name, errCode, errMsg, true)
+			outBytes, _ := json.Marshal(map[string]any{"ok": false, "error": errCode, "message": errMsg})
+			return ai.ToolExecutionOutcome{Output: string(outBytes), IsError: true}, nil
 		}
 
 		// 1. Enrich context-aware arguments BEFORE evaluating HITL policy so risk level matches actual scope.
@@ -3803,6 +3814,7 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 
 	s.cleanupEphemeralOpts(runID)
 	s.notifyRun(runID)
+	s.syncWorkflowRunStatus(ctx, runID, "cancelled", nil)
 
 	updated, err := repo.getRunByID(ctx, runID)
 	if err != nil {

@@ -36,6 +36,7 @@ import { toast } from "@/components/ui/sonner";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { StudentOverviewView } from "@/features/student/StudentOverviewView";
+import { StudentWorkflowsSheet } from "@/features/student/StudentWorkflowsSheet";
 import {
   collectActiveTimedQuizzes,
   deriveClockOffsetFromAssignments,
@@ -230,6 +231,7 @@ export function StudentWorkbench({
   const [viewExamLocked, setViewExamLocked] = useState(false);
   const [examLockTickMs, setExamLockTickMs] = useState<number>(() => Date.now());
   const [joinClassOpen, setJoinClassOpen] = useState(false);
+  const [workflowsSheetOpen, setWorkflowsSheetOpen] = useState(false);
   const [focusMode, setFocusMode] = useState<boolean>(() => readStudentFocusMode());
 
   const handleSetFocusMode = useCallback((next: boolean) => {
@@ -586,6 +588,15 @@ export function StudentWorkbench({
         shortcut: "教材",
         onSelect: () => onSelectTab("textbooks"),
       },
+      {
+        id: "student-open-workflows",
+        label: "管理定时学习提醒",
+        description: "设置个人错题复盘与只读定时学习提醒计划",
+        keywords: ["workflow", "reminder", "schedule", "定时", "提醒", "复盘", "伴学"],
+        icon: <Bell className="size-4" />,
+        shortcut: "提醒",
+        onSelect: () => setWorkflowsSheetOpen(true),
+      },
     ];
 
     if (!examLocked) {
@@ -805,6 +816,7 @@ export function StudentWorkbench({
               isExamLocked={examLocked}
               onEnterFocusMode={() => handleSetFocusMode(true)}
               onOpenJoinClass={() => setJoinClassOpen(true)}
+              onOpenWorkflows={() => setWorkflowsSheetOpen(true)}
               onNavigateTab={handleNavigateTab}
               onOpenAssignment={handleOpenAssignment}
               onOpenMistakeReview={handleOpenMistakeReview}
@@ -820,6 +832,13 @@ export function StudentWorkbench({
         open={joinClassOpen}
         onOpenChange={setJoinClassOpen}
         onJoined={handleRefreshAll}
+      />
+
+      {/* 学生端只读定时学习提醒抽屉 */}
+      <StudentWorkflowsSheet
+        open={workflowsSheetOpen}
+        onOpenChange={setWorkflowsSheetOpen}
+        isExamLocked={examLocked}
       />
     </div>
   );
