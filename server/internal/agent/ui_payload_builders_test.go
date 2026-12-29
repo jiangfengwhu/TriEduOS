@@ -1130,16 +1130,38 @@ func TestBuildClassAssignmentListPayload_RoleIsolationAndHITL(t *testing.T) {
 		}
 	}
 
-	// Student must NEVER receive teacher invoke_tool actions
+	// Student must NEVER receive teacher invoke_tool actions and must navigate to canonical "assignments" tab
 	stuArt := BuildClassAssignmentListPayload("cls_8a", asgs, "student", "list")
 	stuItems, _ := stuArt.UIPayload["assignments"].([]any)
 	stuItem0, _ := stuItems[0].(map[string]any)
 	stuActs, _ := stuItem0["actions"].([]any)
+	if len(stuActs) != 1 {
+		t.Fatalf("expected 1 student row action, got %+v", stuActs)
+	}
 	for _, rawAct := range stuActs {
 		am, _ := rawAct.(map[string]any)
 		if am["kind"] == "invoke_tool" {
 			t.Fatalf("student must not receive teacher invoke_tool action: %+v", am)
 		}
+		p, _ := am["payload"].(map[string]any)
+		if p["tab"] != "assignments" {
+			t.Fatalf("expected student row action tab=\"assignments\", got %+v", p["tab"])
+		}
+		if p["assignmentId"] != "asg_01" {
+			t.Fatalf("expected student row action assignmentId=\"asg_01\", got %+v", p["assignmentId"])
+		}
+	}
+	hasStudentAssignmentsPrimary := false
+	for _, a := range stuArt.Actions {
+		if a.Kind == "navigate" && a.ID == "open-student-homework" {
+			if a.Payload["tab"] != "assignments" {
+				t.Fatalf("expected student primary action tab=\"assignments\", got %+v", a.Payload["tab"])
+			}
+			hasStudentAssignmentsPrimary = true
+		}
+	}
+	if !hasStudentAssignmentsPrimary {
+		t.Fatalf("expected open-student-homework navigate action, got %+v", stuArt.Actions)
 	}
 }
 
@@ -1199,13 +1221,33 @@ func TestBuildStudentLearningHubPayload(t *testing.T) {
 		t.Fatalf("unexpected student learning hub payload: %+v", art.UIPayload)
 	}
 	hasDueTool := false
+	hasHubAssignmentsNav := false
 	for _, a := range art.Actions {
 		if a.Kind == "invoke_tool" && a.Payload["toolName"] == "list_due_mistakes" {
 			hasDueTool = true
 		}
+		if a.Kind == "navigate" && a.ID == "hub-open-homework" {
+			if a.Payload["tab"] != "assignments" {
+				t.Fatalf("expected hub primary action tab=\"assignments\", got %+v", a.Payload["tab"])
+			}
+			hasHubAssignmentsNav = true
+		}
 	}
 	if !hasDueTool {
 		t.Fatalf("expected list_due_mistakes action, got %+v", art.Actions)
+	}
+	if !hasHubAssignmentsNav {
+		t.Fatalf("expected hub-open-homework navigate action, got %+v", art.Actions)
+	}
+	pendingAsgs, _ := art.UIPayload["pendingAssignments"].([]any)
+	if len(pendingAsgs) != 1 {
+		t.Fatalf("expected 1 pending assignment in hub payload, got %+v", pendingAsgs)
+	}
+	asg0, _ := pendingAsgs[0].(map[string]any)
+	rowAct, _ := asg0["action"].(map[string]any)
+	rowPayload, _ := rowAct["payload"].(map[string]any)
+	if rowPayload["tab"] != "assignments" || rowPayload["assignmentId"] != "asg_1" {
+		t.Fatalf("expected hub row action tab=\"assignments\" and assignmentId=\"asg_1\", got %+v", rowPayload)
 	}
 }
 

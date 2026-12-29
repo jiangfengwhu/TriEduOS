@@ -847,12 +847,30 @@ function AppContent() {
         readStr(draftParams, "childStudentId") ??
         (role === "parent" ? studentId : undefined);
       const assignmentId = readStr(payload, "assignmentId") ?? readStr(draftParams, "assignmentId");
-      const textbookId = readStr(payload, "textbookId") ?? readStr(draftParams, "textbookId");
+      const mistakeId = readStr(payload, "mistakeId") ?? readStr(draftParams, "mistakeId");
+      const practiceId = readStr(payload, "practiceId") ?? readStr(draftParams, "practiceId");
+      const documentId = readStr(payload, "documentId") ?? readStr(draftParams, "documentId");
+      const sessionId = readStr(payload, "sessionId") ?? readStr(draftParams, "sessionId");
+      const rawTabLower = rawTab.toLowerCase();
+      const textbookId =
+        readStr(payload, "textbookId") ??
+        readStr(draftParams, "textbookId") ??
+        (documentId && (rawTabLower === "textbooks" || rawTabLower === "lesson-prep")
+          ? documentId
+          : undefined);
       const chapterId = readStr(payload, "chapterId") ?? readStr(draftParams, "chapterId");
       const pageNumber =
         readPositiveInt(payload, "pageNumber") ?? readPositiveInt(draftParams, "pageNumber");
-      const entityType = readStr(payload, "entityType");
-      const entityId = readStr(payload, "entityId");
+      const entityType =
+        readStr(payload, "entityType") ??
+        (mistakeId
+          ? "mistake"
+          : practiceId
+            ? "practice"
+            : documentId
+              ? "document"
+              : undefined);
+      const entityId = readStr(payload, "entityId") ?? mistakeId ?? practiceId ?? documentId;
       const entityLabel = readStr(payload, "entityLabel");
       const entityLabelSuffix = entityLabel ? `（${entityLabel}）` : "";
       const prefillDisplayLabel =
@@ -864,6 +882,9 @@ function AppContent() {
           studentId ||
           childStudentId ||
           assignmentId ||
+          mistakeId ||
+          practiceId ||
+          documentId ||
           textbookId ||
           chapterId ||
           pageNumber ||
@@ -895,6 +916,9 @@ function AppContent() {
             studentId,
             childStudentId,
             assignmentId,
+            mistakeId,
+            practiceId,
+            documentId,
             textbookId,
             chapterId,
             pageNumber,
@@ -998,23 +1022,38 @@ function AppContent() {
 
       const studentTabHint =
         formKey === "student_mistake" ? "mistakes" : rawTab;
+      const studentTabHintLower = studentTabHint.trim().toLowerCase();
       if (
         role === "student" &&
-        (studentTabHint === "tutor" || studentTabHint === "ai-tutor")
+        (studentTabHintLower === "tutor" || studentTabHintLower === "ai-tutor")
       ) {
         if (!navItems.some((item) => item.id === activeTab)) {
           setActiveTab("overview");
         }
-        openGlobalAssistant({ mode: "socratic" });
+        const prompt = readStr(payload, "prompt");
+        const subject = readStr(payload, "subject");
+        const knowledgePoint = readStr(payload, "knowledgePoint");
+        openGlobalAssistant({
+          mode: "socratic",
+          sessionId,
+          tutorContext:
+            subject || knowledgePoint
+              ? {
+                  subject,
+                  knowledgePoint,
+                  prompt,
+                }
+              : undefined,
+          prompt,
+          autoSend: false,
+        });
         toast.info("已为您原位展开右侧「苏格拉底导学」");
         return;
       }
       const normalizedTab =
-        role === "student" && studentTabHint === "timetable"
-          ? "schedule"
-          : role === "student" && studentTabHint === "knowledge-graph"
-            ? "mistakes"
-            : studentTabHint;
+        role === "student"
+          ? normalizeTabAliasForRole("student", studentTabHint)
+          : studentTabHint;
 
       const matched = navItems.find((item) => item.id === normalizedTab);
       if (matched) {

@@ -76,6 +76,7 @@ export interface AssistantPendingSubviewRequest {
 export interface AssistantPendingSocraticLaunch {
   id: number;
   mode: StudentAssistantMode;
+  sessionId?: string;
   tutorContext?: TutorLaunchContext;
   prompt?: string;
   autoSend: boolean;
@@ -459,6 +460,7 @@ export function GlobalAssistantProvider({
       setPendingSocraticLaunch({
         id: socraticLaunchSeqRef.current,
         mode: launch.mode,
+        sessionId: launch.sessionId?.trim() ? launch.sessionId.trim() : undefined,
         tutorContext: launch.tutorContext,
         prompt: launch.prompt?.trim() ? launch.prompt.trim() : undefined,
         autoSend: launch.autoSend,
@@ -534,6 +536,7 @@ export function GlobalAssistantProvider({
       if (detail?.mode === "socratic" || detail?.tutorContext) {
         openWithSocraticLaunch({
           mode: detail.mode ?? "socratic",
+          sessionId: detail.sessionId,
           tutorContext: detail.tutorContext,
           prompt: detail.prompt,
           autoSend: detail.autoSend ?? false,

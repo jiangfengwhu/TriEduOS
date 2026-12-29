@@ -548,6 +548,9 @@ export interface PendingEntityFocus {
   studentId?: string;
   childStudentId?: string;
   assignmentId?: string;
+  mistakeId?: string;
+  practiceId?: string;
+  documentId?: string;
   textbookId?: string;
   chapterId?: string;
   pageNumber?: number;
@@ -561,6 +564,10 @@ const CONTEXTUAL_NAV_PAYLOAD_KEYS = [
   "studentId",
   "classId",
   "assignmentId",
+  "mistakeId",
+  "practiceId",
+  "documentId",
+  "sessionId",
   "textbookId",
   "chapterId",
   "pageNumber",

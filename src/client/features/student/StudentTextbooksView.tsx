@@ -732,7 +732,7 @@ export function StudentTextbooksView({
     if (!pendingEntityFocus || pendingEntityFocus.tab !== "textbooks") return;
     if (lastConsumedFocusNonceRef.current === pendingEntityFocus.nonce) return;
 
-    const targetTextbookId = pendingEntityFocus.textbookId;
+    const targetTextbookId = pendingEntityFocus.textbookId || pendingEntityFocus.documentId;
     const targetChapterId = pendingEntityFocus.chapterId;
     const targetPage =
       typeof pendingEntityFocus.pageNumber === "number" && pendingEntityFocus.pageNumber > 0
