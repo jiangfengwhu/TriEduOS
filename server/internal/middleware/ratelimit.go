@@ -348,6 +348,29 @@ func JSONTokenDigestKey(c *gin.Context) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// SessionTokenDigestKey extracts the incoming session token (from Authorization: Bearer or
+// the session cookie) and returns a SHA-256 hex prefix so raw session tokens are never held in memory.
+func SessionTokenDigestKey(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	var tok string
+	authHeader := strings.TrimSpace(c.Request.Header.Get("Authorization"))
+	if len(authHeader) > 7 && strings.EqualFold(authHeader[:7], "Bearer ") {
+		tok = strings.TrimSpace(authHeader[7:])
+	}
+	if tok == "" {
+		if cookie, err := c.Request.Cookie(auth.DefaultSessionCookieName); err == nil {
+			tok = strings.TrimSpace(cookie.Value)
+		}
+	}
+	if tok == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(tok))
+	return hex.EncodeToString(sum[:16])
+}
+
 func peekJSONBody(c *gin.Context) ([]byte, bool) {
 	if c == nil || c.Request == nil || c.Request.Body == nil {
 		return nil, false
@@ -371,12 +394,13 @@ func peekJSONBody(c *gin.Context) ([]byte, bool) {
 // AuthRateLimiters groups preconfigured dual-dimension rate-limit middlewares
 // for authentication, password recovery, class invite redemption, and parent link redemption.
 type AuthRateLimiters struct {
-	Login          gin.HandlerFunc
-	Register       gin.HandlerFunc
-	ClaimAccount   gin.HandlerFunc
-	ForgotPassword gin.HandlerFunc
-	ResetPassword  gin.HandlerFunc
-	ChangePassword gin.HandlerFunc
+	Login           gin.HandlerFunc
+	RefreshSession  gin.HandlerFunc
+	Register        gin.HandlerFunc
+	ClaimAccount    gin.HandlerFunc
+	ForgotPassword  gin.HandlerFunc
+	ResetPassword   gin.HandlerFunc
+	ChangePassword  gin.HandlerFunc
 	JoinClass       gin.HandlerFunc
 	RedeemParent    gin.HandlerFunc
 	SchoolBootstrap gin.HandlerFunc
@@ -394,6 +418,13 @@ func NewDefaultAuthRateLimiters() *AuthRateLimiters {
 			TargetLimiter: NewBoundedRateLimiter(10, 15*time.Minute, DefaultMaxRateLimitEntries),
 			TargetKey:     JSONEmailKey,
 			Message:       "Too many login attempts. Please try again later.",
+		}),
+		RefreshSession: RateLimitMiddleware(RateLimitConfig{
+			Scope:         "auth-refresh",
+			IPLimiter:     NewBoundedRateLimiter(60, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetLimiter: NewBoundedRateLimiter(20, 15*time.Minute, DefaultMaxRateLimitEntries),
+			TargetKey:     SessionTokenDigestKey,
+			Message:       "Too many session refresh attempts. Please try again later.",
 		}),
 		Register: RateLimitMiddleware(RateLimitConfig{
 			Scope:         "auth-register",

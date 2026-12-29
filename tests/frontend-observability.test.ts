@@ -665,13 +665,13 @@ describe("前端可观测性与错误捕获底座 (Wave 50A)", () => {
         authenticated: false,
       });
 
-      // handleLogout / handleLogoutAll / setUnauthorizedHandler 均重置 activeTab
+      // handleLogout / handleLogoutAll 与未登录态协调器回退分支均重置 activeTab
       const logoutIdx = appSrc.indexOf("const handleLogout = useCallback");
       const logoutAllIdx = appSrc.indexOf("const handleLogoutAll = useCallback");
-      const unauthIdx = appSrc.indexOf("setUnauthorizedHandler(() => {");
+      const coordIdx = appSrc.indexOf("setSessionRecoveryCoordinator({");
       expect(appSrc.slice(logoutIdx, logoutAllIdx)).toContain('setActiveTab("overview")');
       expect(appSrc.slice(logoutAllIdx, logoutAllIdx + 600)).toContain('setActiveTab("overview")');
-      expect(appSrc.slice(unauthIdx, unauthIdx + 500)).toContain('setActiveTab("overview")');
+      expect(appSrc.slice(coordIdx, coordIdx + 1000)).toContain('setActiveTab("overview")');
     });
   });
 });

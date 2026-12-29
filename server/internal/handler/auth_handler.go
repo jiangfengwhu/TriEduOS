@@ -79,6 +79,7 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/auth/register-parent-phone", rl.Register, h.RegisterParentWithPhone)
 	api.POST("/auth/claim-student", rl.ClaimAccount, h.ClaimStudentAccount)
 	api.POST("/auth/login", rl.Login, h.Login)
+	api.POST("/auth/refresh", rl.RefreshSession, h.RefreshSession)
 	api.POST("/auth/demo", rl.Login, h.LoginDemo)
 	api.POST("/auth/sandbox-tour", rl.Login, h.StartSandboxTour)
 	api.POST("/auth/logout", h.Logout)
@@ -226,6 +227,28 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		auth.BuildAccountVaultCookie(nextVault, c.Request),
 	)
 	c.JSON(http.StatusOK, gin.H{"user": user, "token": token})
+}
+
+func (h *AuthHandler) RefreshSession(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	rawToken := h.authenticator.ExtractToken(c.Request)
+	if rawToken == "" {
+		h.writeError(c, apierror.Unauthorized("UNAUTHORIZED", "Authentication required"))
+		return
+	}
+	existingVault := auth.ReadAccountVault(c.Request)
+	res, err := h.authSvc.RefreshSession(c.Request.Context(), rawToken)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	nextVault := auth.UpsertVaultEntry(existingVault, res.User.ID, rawToken)
+	h.writeSessionAndVaultCookies(
+		c,
+		auth.BuildSessionCookieWithMaxAge(h.authenticator.CookieName(), rawToken, res.MaxAgeSeconds, c.Request),
+		auth.BuildAccountVaultCookie(nextVault, c.Request),
+	)
+	c.JSON(http.StatusOK, res)
 }
 
 func (h *AuthHandler) LoginDemo(c *gin.Context) {

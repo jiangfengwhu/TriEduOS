@@ -1194,6 +1194,75 @@ func (r *AuthRepository) ListActiveSessions(ctx context.Context, userID string, 
 	return result, rows.Err()
 }
 
+type SessionRefreshRecord struct {
+	SessionID  string
+	User       auth.AuthUser
+	UserStatus string
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+	RevokedAt  *time.Time
+}
+
+func (r *AuthRepository) FindSessionForRefresh(ctx context.Context, tokenHash string) (*SessionRefreshRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var rec SessionRefreshRecord
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT s.id, s.created_at, s.expires_at, s.revoked_at, `+userWithStatusColumns+`
+		 FROM user_sessions s
+		 JOIN users u ON u.id = s.user_id
+		 WHERE s.token_hash = $1
+		 LIMIT 1`,
+		tokenHash,
+	).Scan(
+		&rec.SessionID,
+		&rec.CreatedAt,
+		&rec.ExpiresAt,
+		&rec.RevokedAt,
+		&rec.User.ID,
+		&rec.User.SchoolID,
+		&rec.User.Email,
+		&rec.User.Phone,
+		&rec.User.AvatarKey,
+		&rec.User.DisplayName,
+		&rec.User.DisplayNameEn,
+		&rec.User.Role,
+		&rec.User.PreferredLocale,
+		&rec.UserStatus,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec.User.IsDemo = auth.IsDemoUserID(rec.User.ID)
+	return &rec, nil
+}
+
+func (r *AuthRepository) ExtendSessionExpiry(ctx context.Context, sessionID string, newExpiresAt, now time.Time) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	nowUTC := now.UTC()
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE user_sessions
+		 SET expires_at = GREATEST(expires_at, $1),
+		     last_active_at = $2
+		 WHERE id = $3
+		   AND revoked_at IS NULL
+		   AND expires_at > $2`,
+		newExpiresAt.UTC(), nowUTC, sessionID,
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 func (r *AuthRepository) ResolveVaultSessionsByHashes(ctx context.Context, tokenHashes []string) ([]VaultSessionRow, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err

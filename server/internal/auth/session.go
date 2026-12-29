@@ -15,6 +15,13 @@ import (
 const (
 	defaultSessionTouchWindow = 5 * time.Minute
 	maxTouchCacheEntries      = 4096
+	// DefaultSessionTTL is the standard sliding window TTL for stateful PostgreSQL sessions (7 days).
+	DefaultSessionTTL = 7 * 24 * time.Hour
+	// DefaultSessionAbsoluteMaxLifetime caps total session lifetime from created_at (30 days).
+	DefaultSessionAbsoluteMaxLifetime = 30 * 24 * time.Hour
+	// DefaultSessionSlidingThreshold triggers opportunistic sliding extension during active traffic
+	// when remaining session TTL falls below half of DefaultSessionTTL (3.5 days).
+	DefaultSessionSlidingThreshold = 84 * time.Hour
 )
 
 // ErrTokenInvalid is returned when a session token cannot be resolved to an active user.
@@ -150,15 +157,24 @@ LIMIT 1
 		if window <= 0 {
 			window = defaultSessionTouchWindow
 		}
-		// Best-effort throttled update; never fail authentication if touch fails.
+		// Best-effort throttled update of last_active_at and opportunistic sliding expiry
+		// strictly capped by created_at + 30 days for non-revoked, non-expired sessions.
+		slidingThreshold := now.Add(DefaultSessionSlidingThreshold)
+		slidingTarget := now.Add(DefaultSessionTTL)
 		_, _ = s.pool.Exec(
 			ctx,
 			`UPDATE user_sessions
-			 SET last_active_at = $1
+			 SET last_active_at = $1,
+			     expires_at = CASE
+			       WHEN expires_at < $4 AND created_at + INTERVAL '30 days' > $1
+			       THEN LEAST($5, created_at + INTERVAL '30 days')
+			       ELSE expires_at
+			     END
 			 WHERE token_hash = $2
 			   AND revoked_at IS NULL
+			   AND expires_at > $1
 			   AND (last_active_at IS NULL OR last_active_at < $3)`,
-			now, tokenHash, now.Add(-window),
+			now, tokenHash, now.Add(-window), slidingThreshold, slidingTarget,
 		)
 	}
 	return &user, nil

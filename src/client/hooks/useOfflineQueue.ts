@@ -8,6 +8,7 @@ export interface UseOfflineQueueResult extends OfflineQueueSnapshot {
   syncNow: () => Promise<void>;
   retryItem: (id: string) => Promise<void>;
   cancelItem: (id: string) => Promise<void>;
+  resumePausedAuth: () => Promise<number>;
 }
 
 export function useOfflineQueue(): UseOfflineQueueResult {
@@ -31,10 +32,15 @@ export function useOfflineQueue(): UseOfflineQueueResult {
     await offlineWriteQueue.cancelItem(id);
   }, []);
 
+  const resumePausedAuth = useCallback(async () => {
+    return offlineWriteQueue.resumePausedAuthAndReplay();
+  }, []);
+
   return {
     ...snapshot,
     syncNow,
     retryItem,
     cancelItem,
+    resumePausedAuth,
   };
 }

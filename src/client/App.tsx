@@ -30,10 +30,13 @@ import {
   fetchWorkspace,
   formatOAuthErrorMessage,
   getOAuthProviderDisplayName,
+  isBackgroundPollingPaused,
   logoutAccount,
   logoutAllAccounts,
+  offlineWriteQueue,
   removeSavedAccount,
-  setUnauthorizedHandler,
+  resolveSessionReauth,
+  setSessionRecoveryCoordinator,
   startSandboxTour,
   switchSavedAccount,
   type GlobalSearchItem,
@@ -81,6 +84,9 @@ const AppShell = lazy(() =>
 );
 const AuthScreen = lazy(() =>
   import("@/features/auth/AuthScreen").then((m) => ({ default: m.AuthScreen })),
+);
+const ReauthModal = lazy(() =>
+  import("@/features/auth/ReauthModal").then((m) => ({ default: m.ReauthModal })),
 );
 const TeacherWorkbench = lazy(() =>
   import("@/features/workspaces/TeacherWorkbench").then((m) => ({ default: m.TeacherWorkbench })),
@@ -298,9 +304,11 @@ function AppContent() {
   } | null>(null);
   const [pendingAgentPrefill, setPendingAgentPrefill] = useState<PendingAgentPrefill | null>(null);
   const [pendingEntityFocus, setPendingEntityFocus] = useState<PendingEntityFocus | null>(null);
+  const [reauthRequired, setReauthRequired] = useState(false);
   const agentBridgeNonceRef = useRef(0);
   const mountedRef = useRef(true);
   const activeUserIdRef = useRef<string | null>(null);
+  const reauthRequiredRef = useRef(false);
 
   const role: WorkspaceRole = user ? toWorkspaceRole(user.role) : "teacher";
   const isSandbox = Boolean(user?.isSandbox);
@@ -394,6 +402,9 @@ function AppContent() {
   }, []);
 
   const refreshBadgeCounts = useCallback(async () => {
+    if (reauthRequiredRef.current || isBackgroundPollingPaused()) {
+      return;
+    }
     try {
       const badges = await fetchBadgeSummary({ skipMessages: false });
       if (!mountedRef.current) return;
@@ -408,18 +419,32 @@ function AppContent() {
   // Bootstrap session on mount
   useEffect(() => {
     let active = true;
-    setUnauthorizedHandler(() => {
-      if (!active) return;
-      clearSensitiveClientStorage();
-      activeUserIdRef.current = null;
-      setUser(null);
-      setWorkspace(null);
-      setActiveTab("overview");
-      setUnreadMessages(0);
-      setUnreadNotifications(0);
-      setUnreadAnnouncements(0);
-      setActiveFeatureFlagUserId(null);
-      setAuthNotice("登录状态已过期，请重新登录。");
+    setSessionRecoveryCoordinator({
+      onSilentRefreshSuccess: (refreshedUser) => {
+        if (!active || !refreshedUser) return;
+        if (activeUserIdRef.current && refreshedUser.id === activeUserIdRef.current) {
+          setUser(refreshedUser);
+        }
+      },
+      onReauthRequired: () => {
+        if (!active) return;
+        if (activeUserIdRef.current) {
+          // Keep AppShell, active workbench DOM, activeTab, and unsaved drafts mounted in place.
+          reauthRequiredRef.current = true;
+          setReauthRequired(true);
+          return;
+        }
+        clearSensitiveClientStorage();
+        activeUserIdRef.current = null;
+        setUser(null);
+        setWorkspace(null);
+        setActiveTab("overview");
+        setUnreadMessages(0);
+        setUnreadNotifications(0);
+        setUnreadAnnouncements(0);
+        setActiveFeatureFlagUserId(null);
+        setAuthNotice("登录状态已过期，请重新登录。");
+      },
     });
 
     (async () => {
@@ -494,7 +519,8 @@ function AppContent() {
 
     return () => {
       active = false;
-      setUnauthorizedHandler(null);
+      setSessionRecoveryCoordinator(null);
+      resolveSessionReauth("aborted");
       unsubscribeSync();
     };
   }, [refreshSavedAccounts, refreshWorkspace]);
@@ -599,6 +625,9 @@ function AppContent() {
   );
 
   const handleLogout = useCallback(async () => {
+    reauthRequiredRef.current = false;
+    setReauthRequired(false);
+    resolveSessionReauth("aborted");
     try {
       await logoutAccount();
     } catch {
@@ -618,6 +647,9 @@ function AppContent() {
   }, []);
 
   const handleLogoutAll = useCallback(async () => {
+    reauthRequiredRef.current = false;
+    setReauthRequired(false);
+    resolveSessionReauth("aborted");
     try {
       await logoutAllAccounts();
     } catch {
@@ -637,6 +669,43 @@ function AppContent() {
     broadcastAccountSyncEvent({ type: "SIGNED_OUT", activeUserId: null });
     toast.success("已退出全部已保存账号");
   }, []);
+
+  const handleInPlaceReauthenticated = useCallback(
+    (nextUser: AuthUser) => {
+      const isSameAccount = Boolean(
+        activeUserIdRef.current && nextUser.id === activeUserIdRef.current,
+      );
+      reauthRequiredRef.current = false;
+      setReauthRequired(false);
+
+      if (isSameAccount) {
+        // Same user verified: preserve AppShell, activeTab, and unsaved form DOM,
+        // replay suspended interactive requests and paused_auth offline queue items.
+        setUser(nextUser);
+        setAuthNotice(null);
+        resolveSessionReauth("recovered");
+        void offlineWriteQueue.resumePausedAuthAndReplay();
+        void refreshSavedAccounts();
+        void refreshBadgeCounts();
+        toast.success("身份已重新验证，正在继续刚才的操作");
+        return;
+      }
+
+      // Different account signed in during re-auth: abort pending requests from the
+      // previous user, purge sensitive client storage, and reset to the new account's overview.
+      resolveSessionReauth("aborted");
+      clearSensitiveClientStorage();
+      handleAuthenticated(nextUser);
+    },
+    [handleAuthenticated, refreshBadgeCounts, refreshSavedAccounts],
+  );
+
+  const handleReauthSignOut = useCallback(() => {
+    reauthRequiredRef.current = false;
+    setReauthRequired(false);
+    resolveSessionReauth("aborted");
+    void handleLogout();
+  }, [handleLogout]);
 
   const handleSelectTab = useCallback(
     (nextTab: string) => {
@@ -982,11 +1051,11 @@ function AppContent() {
   useAgentWorkspaceRefresh(
     ["notifications", "announcements", "messages"],
     () => {
-      if (!user) return;
+      if (!user || reauthRequiredRef.current || isBackgroundPollingPaused()) return;
       void refreshBadgeCounts();
       setNotificationSyncNonce((n) => n + 1);
     },
-    { enabled: Boolean(user) },
+    { enabled: Boolean(user) && !reauthRequired },
   );
 
   const handleUpgradeToAuth = useCallback(() => {
@@ -1451,6 +1520,17 @@ function AppContent() {
                 </Reveal>
               </Suspense>
             </AppShell>
+            {reauthRequired ? (
+              <Suspense fallback={null}>
+                <ReauthModal
+                  open={reauthRequired}
+                  currentUser={user}
+                  savedAccounts={savedAccounts}
+                  onReauthenticated={handleInPlaceReauthenticated}
+                  onSignOut={handleReauthSignOut}
+                />
+              </Suspense>
+            ) : null}
           </Suspense>
         )}
         <Toaster position="bottom-right" />
