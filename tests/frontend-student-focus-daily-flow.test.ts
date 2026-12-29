@@ -248,7 +248,7 @@ describe("学生端日常学习动线精细化升级（专注模式、实时课�
       expect(sorted.map((a) => a.id)).toEqual(["r1", "r2", "p1", "p2"]);
     });
 
-    it("StudentOverviewView 存在打回作业时渲染置顶提醒横幅、作业便签打回标识与优先去订正按钮", () => {
+    it("StudentOverviewView 存在打回作业与普通待交作业时，仅置顶横幅展示打回作业与立即订正，下方作业便签聚焦普通待交无重复", () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date(2026, 11, 28, 9, 15, 0));
 
@@ -269,6 +269,7 @@ describe("学生端日常学习动线精细化升级（专注模式、实时课�
           hub,
           encouragements: null,
           onNavigateTab: () => {},
+          onNavigateScheduleSection: () => {},
           onOpenAssignment: () => {},
           onOpenMistakeReview: () => {},
           onLaunchTutor: () => {},
@@ -279,14 +280,49 @@ describe("学生端日常学习动线精细化升级（专注模式、实时课�
       expect(html).toContain("打回待订正");
       expect(html).toContain("数学 · 一元二次方程订正练习");
       expect(html).toContain("立即订正");
-      expect(html).toContain('data-testid="overview-note-returned-badge"');
-      expect(html).toContain("含 1 份打回");
-      expect(html).toContain("优先去订正");
+      // 同一退回作业标题仅在置顶横幅出现一次，不在下方便签卡重复
+      expect(html.split("数学 · 一元二次方程订正练习").length - 1).toBe(1);
+      expect(html).not.toContain('data-testid="overview-note-returned-badge"');
+      expect(html).not.toContain('data-testid="overview-note-returned-item"');
+      expect(html).not.toContain("优先去订正");
+      // 下方待交活页作业便签卡聚焦展示普通待交作业
+      expect(html).toContain("Unit 5 校园科技主题短文写作");
+      expect(html).toContain("去写作业");
       // 实时课表高亮
       expect(html).toContain('data-slot-status="ongoing"');
       expect(html).toContain("正在上课");
       expect(html).toContain('data-slot-status="next"');
       expect(html).toContain("下一节");
+    });
+
+    it("StudentOverviewView 仅有打回作业且普通待交清零时，便签卡展示简洁清零提示与查看作业本按钮", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 11, 28, 9, 15, 0));
+
+      const hub = makeHub({
+        assignments: [
+          makeAssignment({ id: "r1", titleZh: "数学 · 一元二次方程订正练习", submissionStatus: "returned" }),
+        ],
+      });
+
+      const html = renderToStaticMarkup(
+        createElement(StudentOverviewView, {
+          workspace: makeWorkspace(),
+          hub,
+          encouragements: null,
+          onNavigateTab: () => {},
+          onNavigateScheduleSection: () => {},
+          onOpenAssignment: () => {},
+          onOpenMistakeReview: () => {},
+          onLaunchTutor: () => {},
+        }),
+      );
+
+      expect(html).toContain('data-testid="overview-returned-homework-banner"');
+      expect(html).toContain('data-testid="overview-regular-pending-cleared"');
+      expect(html).toContain("普通待交作业已清零，完成上方退回订正即可全部完成");
+      expect(html).toContain("查看作业本");
+      expect(html).not.toContain("优先去订正");
     });
   });
 
@@ -395,10 +431,31 @@ describe("学生端日常学习动线精细化升级（专注模式、实时课�
       expect(html).toContain('data-slot-status="next"');
       expect(html).toContain('data-testid="sched-praise-tally-zero"');
       expect(html).toContain("本周 0 笔");
+      expect(html).toContain('data-testid="student-announcements-section"');
+      expect(html).toContain('data-testid="student-encouragement-wall"');
     });
   });
 
-  describe("4. 全局专注模式契约与零值钳制彻底清除回归", () => {
+  describe("4. 全局专注模式契约、公告/鼓励墙语义化锚点与零值钳制彻底清除回归", () => {
+    it("StudentWorkbench、StudentOverviewView 与 StudentScheduleNoticesView 完整接线 announcements 与 encouragements 语义化锚点", () => {
+      const sharedSrc = readClient("features/student/shared.tsx");
+      const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");
+      const overviewSrc = readClient("features/student/StudentOverviewView.tsx");
+      const scheduleSrc = readClient("features/student/StudentScheduleNoticesView.tsx");
+
+      expect(sharedSrc).toContain('export type StudentScheduleSection = "timetable" | "announcements" | "encouragements"');
+      expect(wbSrc).toContain("handleNavigateScheduleSection");
+      expect(wbSrc).toContain("pendingScheduleSection");
+      expect(wbSrc).toContain("onNavigateScheduleSection={handleNavigateScheduleSection}");
+      expect(wbSrc).toContain("sectionFocus={pendingScheduleSection}");
+
+      expect(overviewSrc).toContain('onNavigateScheduleSection("announcements")');
+      expect(overviewSrc).toContain('onNavigateScheduleSection("encouragements")');
+
+      expect(scheduleSrc).toContain("announcementsSectionRef");
+      expect(scheduleSrc).toContain('data-testid="student-announcements-section"');
+      expect(scheduleSrc).toContain("getScrollBehavior(node)");
+    });
     it("AppShell 与 StudentWorkbench 完整接线专注模式开关、持久化、退出按钮与通知条降噪", () => {
       const appShellSrc = readClient("features/shell/AppShell.tsx");
       const wbSrc = readClient("features/workspaces/StudentWorkbench.tsx");

@@ -49,6 +49,7 @@ import {
   useMinuteClock,
   type EncouragementFocusResolution,
   type StudentNotificationFocus,
+  type StudentScheduleSection,
   type StudentTabId,
   type TutorLaunchContext,
 } from "./shared";
@@ -92,6 +93,7 @@ export interface StudentOverviewViewProps {
   onOpenJoinClass?: () => void;
   onOpenWorkflows?: () => void;
   onNavigateTab: (tab: StudentTabId) => void;
+  onNavigateScheduleSection?: (section: StudentScheduleSection) => void;
   onOpenAssignment: (assignmentId: string) => void;
   onOpenMistakeReview: () => void;
   onOpenKnowledgeMastery?: () => void;
@@ -108,6 +110,7 @@ export function StudentOverviewView({
   onOpenJoinClass,
   onOpenWorkflows,
   onNavigateTab,
+  onNavigateScheduleSection,
   onOpenAssignment,
   onOpenMistakeReview,
   onOpenKnowledgeMastery,
@@ -429,53 +432,25 @@ export function StudentOverviewView({
                 <NotebookPen className="size-4 shrink-0 text-ink-you" />
                 <span>待交活页作业</span>
               </span>
-              {returnedAssignments.length > 0 ? (
-                <Badge
-                  variant="destructive"
-                  data-testid="overview-note-returned-badge"
-                  className="shrink-0 text-xs"
-                >
-                  含 {returnedAssignments.length} 份打回
-                </Badge>
-              ) : null}
             </StickyNoteTitle>
             <StickyNoteContent className="space-y-2 text-sm leading-relaxed">
-              {topReturnedAssignment ? (
-                <>
-                  <div
-                    data-testid="overview-note-returned-item"
-                    className="rounded-sm border-l-2 border-red bg-paper/85 px-2.5 py-1.5 text-xs font-bold text-red"
-                  >
-                    {topReturnedAssignment.subject ? `${topReturnedAssignment.subject} · ` : ""}
-                    {topReturnedAssignment.titleZh}
-                  </div>
-                  {regularPendingAssignments.length > 0 ? (
-                    <p className="text-xs text-ink-soft">
-                      另有{" "}
-                      <strong className="ll-num font-hand text-base tabular-nums text-ink">
-                        {regularPendingAssignments.length}
-                      </strong>{" "}
-                      份待完成作业，最近一份：{regularPendingAssignments[0]?.titleZh}
-                    </p>
-                  ) : (
-                    <p className="text-xs text-ink-soft">
-                      完成这份退回订正后，当前待交作业就全部清零啦！
-                    </p>
-                  )}
-                </>
-              ) : pendingAssignments.length > 0 ? (
+              {regularPendingAssignments.length > 0 ? (
                 <>
                   <p>
                     当前有{" "}
                     <strong className="ll-num font-hand text-lg tabular-nums text-ink">
-                      {pendingAssignments.length}
+                      {regularPendingAssignments.length}
                     </strong>{" "}
                     份待完成作业，最近一份：
                   </p>
                   <p className="line-clamp-2 font-bold text-ink">
-                    {pendingAssignments[0]?.titleZh}
+                    {regularPendingAssignments[0]?.titleZh}
                   </p>
                 </>
+              ) : topReturnedAssignment ? (
+                <p data-testid="overview-regular-pending-cleared" className="text-ink-soft">
+                  普通待交作业已清零，完成上方退回订正即可全部完成
+                </p>
               ) : (
                 <p data-testid="overview-pending-assignments-zero">
                   当前待交作业 <strong className="ll-num font-hand text-lg tabular-nums text-ink">0</strong>{" "}
@@ -491,21 +466,15 @@ export function StudentOverviewView({
                 data-testid="overview-note-assignments-btn"
                 onClick={() => {
                   maybeEnterFocusMode();
-                  const first = pendingAssignments[0];
-                  if (first) {
-                    onOpenAssignment(first.id);
+                  const firstRegular = regularPendingAssignments[0];
+                  if (firstRegular) {
+                    onOpenAssignment(firstRegular.id);
                   } else {
                     onNavigateTab("assignments");
                   }
                 }}
               >
-                <span>
-                  {topReturnedAssignment
-                    ? "优先去订正"
-                    : pendingAssignments.length > 0
-                      ? "去写作业"
-                      : "查看作业本"}
-                </span>
+                <span>{regularPendingAssignments.length > 0 ? "去写作业" : "查看作业本"}</span>
                 <ArrowRight className="size-3.5" />
               </Button>
             </StickyNoteFooter>
@@ -862,7 +831,13 @@ export function StudentOverviewView({
                 size="sm"
                 variant="outline"
                 data-testid="overview-goto-announcements-btn"
-                onClick={() => onNavigateTab("schedule")}
+                onClick={() => {
+                  if (onNavigateScheduleSection) {
+                    onNavigateScheduleSection("announcements");
+                  } else {
+                    onNavigateTab("schedule");
+                  }
+                }}
               >
                 <span>前往处理回执</span>
                 <ArrowRight className="size-3.5" />
@@ -903,7 +878,13 @@ export function StudentOverviewView({
                 size="sm"
                 variant="outline"
                 data-testid="overview-goto-encouragements-btn"
-                onClick={() => onNavigateTab("schedule")}
+                onClick={() => {
+                  if (onNavigateScheduleSection) {
+                    onNavigateScheduleSection("encouragements");
+                  } else {
+                    onNavigateTab("schedule");
+                  }
+                }}
               >
                 <span>查看鼓励墙</span>
                 <ArrowRight className="size-3.5" />

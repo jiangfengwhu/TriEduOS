@@ -49,6 +49,7 @@ import {
   useMinuteClock,
   type EncouragementFocusResolution,
   type StudentNotificationFocus,
+  type StudentScheduleSectionFocus,
 } from "./shared";
 
 export interface StudentScheduleNoticesViewProps {
@@ -58,6 +59,8 @@ export interface StudentScheduleNoticesViewProps {
   classId?: string | null;
   notificationFocus?: StudentNotificationFocus | null;
   onClearNotificationFocus?: () => void;
+  sectionFocus?: StudentScheduleSectionFocus | null;
+  onClearSectionFocus?: () => void;
   pendingEntityFocus?: PendingEntityFocus | null;
   onClearEntityFocus?: () => void;
   onRefreshHub?: () => void;
@@ -78,6 +81,8 @@ export function StudentScheduleNoticesView({
   classId,
   notificationFocus,
   onClearNotificationFocus,
+  sectionFocus,
+  onClearSectionFocus,
   pendingEntityFocus,
   onClearEntityFocus,
   onRefreshHub,
@@ -88,6 +93,8 @@ export function StudentScheduleNoticesView({
   const [highlightedTarget, setHighlightedTarget] = useState<EncouragementFocusResolution | null>(
     null,
   );
+  const [highlightedSection, setHighlightedSection] = useState<"announcements" | null>(null);
+  const announcementsSectionRef = useRef<HTMLDivElement | null>(null);
   const encouragementWallRef = useRef<HTMLDivElement | null>(null);
   const highlightItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const encouragementItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -144,8 +151,71 @@ export function StudentScheduleNoticesView({
   }, [notificationFocus, allHighlights, allRecentEncouragements, onClearNotificationFocus]);
 
   useEffect(() => {
+    if (!sectionFocus) return;
+    if (sectionFocus.section === "timetable") {
+      onClearSectionFocus?.();
+      return;
+    }
+
+    const isAnnouncements = sectionFocus.section === "announcements";
+    if (isAnnouncements) {
+      setHighlightedTarget(null);
+      setHighlightedSection("announcements");
+    } else {
+      setHighlightedSection(null);
+      setHighlightedTarget({ mode: "wall", itemId: null });
+    }
+
+    const scrollTarget = () => {
+      const node = isAnnouncements
+        ? announcementsSectionRef.current
+        : encouragementWallRef.current;
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
+      }
+    };
+
+    const rafId =
+      typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(scrollTarget)
+        : null;
+    if (rafId === null) {
+      scrollTarget();
+    }
+
+    const timer = setTimeout(() => {
+      if (isAnnouncements) {
+        setHighlightedSection(null);
+      } else {
+        setHighlightedTarget(null);
+      }
+      onClearSectionFocus?.();
+    }, ENCOURAGEMENT_HIGHLIGHT_DURATION_MS);
+
+    return () => {
+      if (rafId !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(rafId);
+      }
+      clearTimeout(timer);
+    };
+  }, [sectionFocus, onClearSectionFocus]);
+
+  useEffect(() => {
     if (!pendingEntityFocus || pendingEntityFocus.tab !== "schedule") return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     if (
+      pendingEntityFocus.entityType === "announcement" ||
+      pendingEntityFocus.subtab === "announcements"
+    ) {
+      setHighlightedSection("announcements");
+      const node = announcementsSectionRef.current;
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
+      }
+      timer = setTimeout(() => {
+        setHighlightedSection(null);
+      }, ENCOURAGEMENT_HIGHLIGHT_DURATION_MS);
+    } else if (
       pendingEntityFocus.entityType === "encouragement" ||
       pendingEntityFocus.subtab === "encouragements"
     ) {
@@ -159,8 +229,16 @@ export function StudentScheduleNoticesView({
       if (node && typeof node.scrollIntoView === "function") {
         node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
       }
+      timer = setTimeout(() => {
+        setHighlightedTarget(null);
+      }, ENCOURAGEMENT_HIGHLIGHT_DURATION_MS);
     }
     onClearEntityFocus?.();
+    return () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    };
   }, [pendingEntityFocus, allHighlights, allRecentEncouragements, onClearEntityFocus]);
 
   const periodLabels = useMemo(() => {
@@ -423,7 +501,14 @@ export function StudentScheduleNoticesView({
 
       {/* 班级公告 + 课堂闪光点与鼓励墙（全站唯一完整承载区） */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-7">
+        <div
+          ref={announcementsSectionRef}
+          data-testid="student-announcements-section"
+          data-highlighted={highlightedSection === "announcements" ? "true" : "false"}
+          className={`rounded-md transition-colors duration-300 lg:col-span-7 ${
+            highlightedSection === "announcements" ? "ring-2 ring-marker/70 bg-marker/5 p-1.5" : ""
+          }`}
+        >
           <Paper stock="paper" seed="student-all-announcements" className="space-y-4 p-5">
             <div className="flex items-center justify-between">
               <h2 className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
