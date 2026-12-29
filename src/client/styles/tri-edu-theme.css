@@ -24,6 +24,8 @@
 }
 
 /* Warm charcoal paper dark mode — WCAG 2.1 AA (>= 4.5:1) contrast verified */
+:root[data-theme="dark"],
+:root.dark,
 [data-theme="dark"],
 .dark,
 [data-theme="dark"] [data-ll-scope],
@@ -77,6 +79,16 @@
 
   --ll-shade: 0 0 0;
   --ll-blend: screen;
+  /* 暗黑炭纸显式置空浅色纤维/浮雕/牛皮/云纹/亚麻纹理，避免 .ll-tooth-* 透出浅色噪点，保留柔和炭纸光照渐变 */
+  --ll-tex-fibre: none;
+  --ll-tex-relief: none;
+  --ll-tex-slip: none;
+  --ll-tex-kraft: none;
+  --ll-tex-cloud: none;
+  --ll-tex-mottle: none;
+  --ll-tex-linen: none;
+  --ll-tex-paper: none;
+  --ll-tex-paper-size: 100% 100%;
   --ll-paper-light: linear-gradient(135deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0) 45%, rgb(0 0 0 / 0.14));
   --ll-sticky-sheen: linear-gradient(to bottom, rgb(255 250 230 / 0.06), transparent 35%, transparent 78%, rgb(0 0 0 / 0.18));
   --ll-overlay-dim: radial-gradient(ellipse 90% 80% at 50% 38%, rgb(0 0 0 / 0.6), rgb(0 0 0 / 0.7) 55%, rgb(0 0 0 / 0.8));
@@ -881,6 +893,18 @@
     padding: 0.625rem 0.75rem;
     gap: 0.5rem;
     min-height: 0;
+  }
+
+  /* 移动端（< 640px）横线纸自动隐藏左侧红色竖边线，保留水平横线并避免红线切穿中文正文 */
+  .ll-paper[data-rules="ruled"]:not([data-slot="notebook"]) > [data-slot="paper-rules"] {
+    --ll-ruled-margin-line: none;
+  }
+}
+
+/* 桌面端（>= 640px）非 calm 模式横线纸默认提供 3.5rem（56px）安全左内边距避让 x=44px 红色竖边线；兼容自带 ps-14 的 Notebook */
+@media (min-width: 640px) {
+  .ll-paper[data-rules="ruled"]:not([data-slot="notebook"]):not(:where([data-density="calm"], [data-density="calm"] *)) {
+    padding-inline-start: var(--ll-ruled-safe-ps, 3.5rem);
   }
 }
 

@@ -1,6 +1,11 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { Paper } from "../src/client/components/ui/paper";
+import { Notebook } from "../src/client/components/ui/notebook";
+import { rulesLayer } from "../src/client/lib/ink/paper/stocks";
 
 const ROOT = resolve(process.cwd());
 const CLIENT_DIR = resolve(ROOT, "src/client");
@@ -280,5 +285,91 @@ describe("Looseleaf 设计系统完整性与零红线静态门禁", () => {
       violations,
       `检测到暗黑模式不安全配色写法:\n${violations.join("\n")}`,
     ).toEqual([]);
+  });
+
+  it("暗黑模式显式置空纸张纤维纹理变量并保留柔和炭纸光照，浅色模式纹理不受影响", () => {
+    const themeCss = readFileSync(join(STYLES_DIR, "tri-edu-theme.css"), "utf8");
+    const lightBlockMatch = themeCss.match(/:root,\s*\[data-theme="light"\]\s*\{([\s\S]*?)\}/);
+    expect(lightBlockMatch).not.toBeNull();
+    expect(lightBlockMatch?.[1]).not.toContain("--ll-tex-");
+
+    const darkBlockMatch = themeCss.match(
+      /:root\[data-theme="dark"\],\s*:root\.dark,\s*\[data-theme="dark"\],\s*\.dark,\s*\[data-theme="dark"\]\s*\[data-ll-scope\],\s*\.dark\s*\[data-ll-scope\]\s*\{([\s\S]*?)\}/,
+    );
+    expect(darkBlockMatch).not.toBeNull();
+    const darkBlock = darkBlockMatch?.[1] ?? "";
+
+    for (const token of [
+      "--ll-tex-fibre: none;",
+      "--ll-tex-relief: none;",
+      "--ll-tex-slip: none;",
+      "--ll-tex-kraft: none;",
+      "--ll-tex-cloud: none;",
+      "--ll-tex-mottle: none;",
+      "--ll-tex-linen: none;",
+      "--ll-tex-paper: none;",
+      "--ll-tex-paper-size: 100% 100%;",
+      "--ll-paper-light:",
+    ]) {
+      expect(darkBlock, `暗黑主题缺少纹理抑制/光照令牌: ${token}`).toContain(token);
+    }
+  });
+
+  it("横线纸（rules=\"ruled\"）输出 data-rules、具备桌面端 56px 安全内边距与移动端红边线隐藏，且兼容 Notebook", () => {
+    const themeCss = readFileSync(join(STYLES_DIR, "tri-edu-theme.css"), "utf8");
+
+    const ruledLayer = rulesLayer("ruled");
+    expect(ruledLayer).not.toBeNull();
+    expect(ruledLayer?.geo.margin).toBe(44);
+    expect(ruledLayer?.style.backgroundImage).toContain("var(--ll-ruled-margin-line,");
+    expect(ruledLayer?.style.backgroundImage).toContain("var(--ll-rule-red)");
+    expect(ruledLayer?.style.backgroundImage).toContain("var(--ll-rule-blue)");
+
+    const calmRuledLayer = rulesLayer("ruled", { calm: true });
+    expect(calmRuledLayer).not.toBeNull();
+    expect(calmRuledLayer?.geo.margin).toBeUndefined();
+    expect(calmRuledLayer?.style.backgroundImage).not.toContain("--ll-ruled-margin-line");
+
+    const ruledHtml = renderToStaticMarkup(
+      React.createElement(Paper, { stock: "paper", rules: "ruled", className: "p-5" }, "横线纸正文"),
+    );
+    expect(ruledHtml).toContain('data-slot="paper"');
+    expect(ruledHtml).toContain('data-rules="ruled"');
+    expect(ruledHtml).toContain('data-slot="paper-rules"');
+
+    const plainHtml = renderToStaticMarkup(
+      React.createElement(Paper, { stock: "paper", className: "p-5" }, "普通纸正文"),
+    );
+    expect(plainHtml).toContain('data-rules="none"');
+
+    const notebookHtml = renderToStaticMarkup(
+      React.createElement(Notebook, { binding: "none", pages: 0 }, "笔记本正文"),
+    );
+    expect(notebookHtml).toContain('data-slot="notebook"');
+    expect(notebookHtml).toContain('data-rules="ruled"');
+    expect(notebookHtml).toContain("ps-14");
+
+    // 桌面端安全左内边距（3.5rem = 56px，排除 calm 与自带 ps-14 的 notebook）
+    expect(themeCss).toContain("@media (min-width: 640px)");
+    expect(themeCss).toContain(
+      '.ll-paper[data-rules="ruled"]:not([data-slot="notebook"]):not(:where([data-density="calm"], [data-density="calm"] *))',
+    );
+    expect(themeCss).toContain("padding-inline-start: var(--ll-ruled-safe-ps, 3.5rem);");
+
+    // 移动端（< 640px）隐藏非 notebook 横线纸红边线
+    expect(themeCss).toContain("@media (max-width: 639px)");
+    expect(themeCss).toContain(
+      '.ll-paper[data-rules="ruled"]:not([data-slot="notebook"]) > [data-slot="paper-rules"]',
+    );
+    expect(themeCss).toContain("--ll-ruled-margin-line: none;");
+  });
+
+  it("AnnouncementFormCard 已提交徽章使用双主题语义色 text-green 而非硬编码 text-emerald-700", () => {
+    const src = readFileSync(
+      resolve(CLIENT_DIR, "features/shared/AnnouncementFormCard.tsx"),
+      "utf8",
+    );
+    expect(src).not.toContain("text-emerald-700");
+    expect(src).toContain('<Badge variant="secondary" className="text-xs text-green">');
   });
 });

@@ -126,6 +126,7 @@ function Paper({
       <Comp
         data-slot="paper"
         data-stock={S.name}
+        data-rules={ruleName}
         data-edge={ready ? (curl && isCutEdge(requested) ? "curl" : edgeName(requested)) : "cut"}
         ref={merged}
         {...(ready ? hostProps : {})}
