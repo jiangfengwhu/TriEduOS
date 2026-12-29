@@ -66,6 +66,17 @@ import { toast } from "@/components/ui/sonner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { openGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
+import { formatLocalDateTime } from "@/lib/datetime";
+import {
+  buildWorkflowCronExpr,
+  buildWorkflowTimezoneOptions,
+  canCancelWorkflowRun,
+  detectBrowserTimezone,
+  formatWorkflowRunStatusMeta,
+  formatWorkflowScheduleLabel,
+  parseWorkflowSchedule,
+  STUDENT_WORKFLOW_SCHEDULE_RULE,
+} from "@/lib/workflow-schedule";
 
 const STUDENT_MAX_ACTIVE_WORKFLOWS = 3;
 
@@ -109,23 +120,6 @@ const STUDENT_CADENCE_OPTIONS = [
   { value: "0", label: "每周日" },
 ] as const;
 
-const STUDENT_TIMEZONE_OPTIONS = [
-  { value: "Asia/Shanghai", label: "北京时间（UTC+8）" },
-  { value: "Asia/Tokyo", label: "东京时间（UTC+9）" },
-  { value: "UTC", label: "协调世界时（UTC）" },
-] as const;
-
-const WEEKDAY_LABEL_MAP: Record<string, string> = {
-  "0": "每周日",
-  "1": "每周一",
-  "2": "每周二",
-  "3": "每周三",
-  "4": "每周四",
-  "5": "每周五",
-  "6": "每周六",
-  "7": "每周日",
-};
-
 interface StudentScheduleDraft {
   cadence: string;
   time: string;
@@ -136,113 +130,31 @@ export function parseStudentWorkflowSchedule(
   cronExpr: string,
   timezone?: string | null,
 ): StudentScheduleDraft {
-  const safeTimezone = timezone?.trim() || "Asia/Shanghai";
-  const parts = cronExpr.trim().split(/\s+/);
-  if (parts.length !== 5) {
-    return { cadence: "0", time: "19:00", timezone: safeTimezone };
-  }
-  const [minRaw, hourRaw, dom, month, dow] = parts;
-  if (dom !== "*" || month !== "*" || !/^\d{1,2}$/.test(minRaw) || !/^\d{1,2}$/.test(hourRaw)) {
-    return { cadence: "0", time: "19:00", timezone: safeTimezone };
-  }
-  const minute = Number(minRaw);
-  const hour = Number(hourRaw);
-  if (minute < 0 || minute > 59 || hour < 0 || hour > 23) {
-    return { cadence: "0", time: "19:00", timezone: safeTimezone };
-  }
-  const time = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-  if (dow === "*") {
-    return { cadence: "everyday", time, timezone: safeTimezone };
-  }
-  if (dow === "1-5") {
-    return { cadence: "weekdays", time, timezone: safeTimezone };
-  }
-  if (/^[0-7]$/.test(dow)) {
-    return { cadence: dow === "7" ? "0" : dow, time, timezone: safeTimezone };
-  }
-  return { cadence: "0", time, timezone: safeTimezone };
+  const { cadence, time, timezone: resolvedTimezone } = parseWorkflowSchedule(
+    STUDENT_WORKFLOW_SCHEDULE_RULE,
+    cronExpr,
+    timezone,
+  );
+  return { cadence, time, timezone: resolvedTimezone };
 }
 
 export function buildStudentWorkflowCronExpr(cadence: string, time: string): string {
-  const match = /^(\d{2}):(\d{2})$/.exec(time.trim());
-  const hour = match ? Math.min(23, Math.max(0, Number(match[1]))) : 19;
-  const minute = match ? Math.min(59, Math.max(0, Number(match[2]))) : 0;
-  if (cadence === "everyday") {
-    return `${minute} ${hour} * * *`;
-  }
-  if (cadence === "weekdays") {
-    return `${minute} ${hour} * * 1-5`;
-  }
-  const dow = /^[0-6]$/.test(cadence) ? cadence : "0";
-  return `${minute} ${hour} * * ${dow}`;
+  return buildWorkflowCronExpr(STUDENT_WORKFLOW_SCHEDULE_RULE, cadence, time);
 }
 
 export function formatStudentScheduleLabel(cronExpr: string, timezone?: string | null): string {
-  const parts = cronExpr.trim().split(/\s+/);
-  if (parts.length !== 5) return "按自定义学习节奏执行";
-  const [minRaw, hourRaw, dom, month, dow] = parts;
-  if (dom !== "*" || month !== "*" || !/^\d{1,2}$/.test(minRaw) || !/^\d{1,2}$/.test(hourRaw)) {
-    return "按自定义学习节奏执行";
-  }
-  const time = `${String(Number(hourRaw)).padStart(2, "0")}:${String(Number(minRaw)).padStart(2, "0")}`;
-  let base = `每周日 ${time}`;
-  if (dow === "*") {
-    base = `每天 ${time}`;
-  } else if (dow === "1-5") {
-    base = `每个工作日 ${time}`;
-  } else if (WEEKDAY_LABEL_MAP[dow]) {
-    base = `${WEEKDAY_LABEL_MAP[dow]} ${time}`;
-  } else {
-    return "按自定义学习节奏执行";
-  }
-  const safeTz = timezone?.trim() || "Asia/Shanghai";
-  if (safeTz !== "Asia/Shanghai") {
-    const matched = STUDENT_TIMEZONE_OPTIONS.find((item) => item.value === safeTz);
-    return `${base}（${matched?.label ?? safeTz}）`;
-  }
-  return base;
+  return formatWorkflowScheduleLabel({
+    role: "student",
+    rule: STUDENT_WORKFLOW_SCHEDULE_RULE,
+    cronExpr,
+    timezone,
+  });
 }
 
 export function canCancelStudentWorkflowRun(
   status: AgentWorkflowRunStatus | string | null | undefined,
 ): boolean {
-  return status === "queued" || status === "running";
-}
-
-function formatRunStatusLabel(status: AgentWorkflowRunStatus | string | null | undefined): {
-  label: string;
-  variant: "default" | "secondary" | "outline" | "destructive";
-} {
-  switch (status) {
-    case "completed":
-      return { label: "已完成", variant: "secondary" };
-    case "running":
-      return { label: "生成中", variant: "secondary" };
-    case "queued":
-      return { label: "排队中", variant: "outline" };
-    case "cancelled":
-      return { label: "已中止", variant: "outline" };
-    case "skipped_quota":
-      return { label: "已跳过（今日限额）", variant: "outline" };
-    case "failed":
-    case "timed_out":
-      return { label: "本次未完成", variant: "destructive" };
-    default:
-      return { label: "尚未运行", variant: "outline" };
-  }
-}
-
-function formatShortDateTime(iso: string | null | undefined): string {
-  if (!iso) return "待排期";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "待排期";
-  return d.toLocaleString("zh-CN", {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  return canCancelWorkflowRun(status);
 }
 
 export interface StudentWorkflowsContentProps {
@@ -271,34 +183,36 @@ export function StudentWorkflowsContent({
   const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AgentWorkflowItem | null>(null);
 
+  const defaultLocalTimezone = useMemo(() => detectBrowserTimezone(), []);
+
   // 预设复习提醒的调度与补充要求
   const [presetPromptOpen, setPresetPromptOpen] = useState(false);
   const [presetPromptText, setPresetPromptText] = useState("");
-  const [presetSchedule, setPresetSchedule] = useState<StudentScheduleDraft>({
+  const [presetSchedule, setPresetSchedule] = useState<StudentScheduleDraft>(() => ({
     cadence: "0",
     time: "19:00",
-    timezone: "Asia/Shanghai",
-  });
+    timezone: defaultLocalTimezone,
+  }));
 
   // 自定义学习提醒新建表单
   const [createFormOpen, setCreateFormOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newPrompt, setNewPrompt] = useState("");
-  const [newSchedule, setNewSchedule] = useState<StudentScheduleDraft>({
+  const [newSchedule, setNewSchedule] = useState<StudentScheduleDraft>(() => ({
     cadence: "everyday",
     time: "19:30",
-    timezone: "Asia/Shanghai",
-  });
+    timezone: defaultLocalTimezone,
+  }));
 
   // 自定义提醒行内编辑
   const [editingWorkflowId, setEditingWorkflowId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editPrompt, setEditPrompt] = useState("");
-  const [editSchedule, setEditSchedule] = useState<StudentScheduleDraft>({
+  const [editSchedule, setEditSchedule] = useState<StudentScheduleDraft>(() => ({
     cadence: "everyday",
     time: "19:30",
-    timezone: "Asia/Shanghai",
-  });
+    timezone: defaultLocalTimezone,
+  }));
 
   // 执行历史
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
@@ -613,7 +527,7 @@ export function StudentWorkflowsContent({
         ) : (
           <div className="space-y-2">
             {runs.map((run) => {
-              const statusMeta = formatRunStatusLabel(run.status);
+              const statusMeta = formatWorkflowRunStatusMeta(run.status, { tone: "student" });
               const cancellable = canCancelStudentWorkflowRun(run.status) && Boolean(run.runId);
               return (
                 <div
@@ -626,7 +540,10 @@ export function StudentWorkflowsContent({
                         {statusMeta.label}
                       </Badge>
                       <span className="ll-num text-ink-muted">
-                        {formatShortDateTime(run.updatedAt ?? run.createdAt ?? run.scheduledFor)}
+                        {formatLocalDateTime(
+                          run.updatedAt ?? run.createdAt ?? run.scheduledFor,
+                          "zh-CN",
+                        ) || "待排期"}
                       </span>
                     </div>
                     {run.errorMessage ? (
@@ -835,7 +752,7 @@ export function StudentWorkflowsContent({
                 <SelectValue placeholder="时区" />
               </SelectTrigger>
               <SelectContent>
-                {STUDENT_TIMEZONE_OPTIONS.map((tz) => (
+                {buildWorkflowTimezoneOptions(newSchedule.timezone).map((tz) => (
                   <SelectItem key={tz.value} value={tz.value} className="text-xs">
                     {tz.label}
                   </SelectItem>
@@ -892,10 +809,18 @@ export function StudentWorkflowsContent({
                   </Badge>
                   {presetWorkflow?.lastRunStatus ? (
                     <Badge
-                      variant={formatRunStatusLabel(presetWorkflow.lastRunStatus).variant}
+                      variant={
+                        formatWorkflowRunStatusMeta(presetWorkflow.lastRunStatus, {
+                          tone: "student",
+                        }).variant
+                      }
                       className="text-xs"
                     >
-                      {formatRunStatusLabel(presetWorkflow.lastRunStatus).label}
+                      {
+                        formatWorkflowRunStatusMeta(presetWorkflow.lastRunStatus, {
+                          tone: "student",
+                        }).label
+                      }
                     </Badge>
                   ) : null}
                 </div>
@@ -914,7 +839,9 @@ export function StudentWorkflowsContent({
                   {presetWorkflow?.nextRunAt && presetWorkflow.enabled ? (
                     <span className="ll-num inline-flex items-center gap-1">
                       <Clock3 className="size-3.5" />
-                      <span>下次：{formatShortDateTime(presetWorkflow.nextRunAt)}</span>
+                      <span>
+                        下次：{formatLocalDateTime(presetWorkflow.nextRunAt, "zh-CN") || "待排期"}
+                      </span>
                     </span>
                   ) : null}
                 </div>
@@ -1094,7 +1021,9 @@ export function StudentWorkflowsContent({
               </div>
 
               {customWorkflows.map((wf) => {
-                const statusMeta = formatRunStatusLabel(wf.lastRunStatus);
+                const statusMeta = formatWorkflowRunStatusMeta(wf.lastRunStatus, {
+                  tone: "student",
+                });
                 const isEditing = editingWorkflowId === wf.id;
                 const cancellable =
                   canCancelStudentWorkflowRun(wf.lastRunStatus) && Boolean(wf.lastRunId);
@@ -1158,7 +1087,7 @@ export function StudentWorkflowsContent({
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              {STUDENT_TIMEZONE_OPTIONS.map((tz) => (
+                              {buildWorkflowTimezoneOptions(editSchedule.timezone).map((tz) => (
                                 <SelectItem key={tz.value} value={tz.value} className="text-xs">
                                   {tz.label}
                                 </SelectItem>
@@ -1213,7 +1142,9 @@ export function StudentWorkflowsContent({
                               {wf.nextRunAt && wf.enabled ? (
                                 <span className="ll-num inline-flex items-center gap-1">
                                   <Clock3 className="size-3.5" />
-                                  <span>下次：{formatShortDateTime(wf.nextRunAt)}</span>
+                                  <span>
+                                    下次：{formatLocalDateTime(wf.nextRunAt, "zh-CN") || "待排期"}
+                                  </span>
                                 </span>
                               ) : null}
                             </div>
