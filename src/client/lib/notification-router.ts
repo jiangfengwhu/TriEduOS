@@ -115,29 +115,6 @@ export function isTabReachableForRole(
   return true;
 }
 
-export function getReachableTabsForRole(
-  role: NotificationWorkspaceRole,
-  options?: TabReachabilityOptions,
-): ReadonlySet<string> {
-  if (role === "teacher") {
-    if (options?.userRole && options.userRole !== "admin") {
-      const filtered = new Set(VALID_TABS_BY_ROLE.teacher);
-      filtered.delete("system");
-      return filtered;
-    }
-    return VALID_TABS_BY_ROLE.teacher;
-  }
-  if (role !== "parent") {
-    return VALID_TABS_BY_ROLE[role];
-  }
-  if (isTabReachableForRole("parent", "textbooks", options)) {
-    return VALID_TABS_BY_ROLE.parent;
-  }
-  const filtered = new Set(VALID_TABS_BY_ROLE.parent);
-  filtered.delete("textbooks");
-  return filtered;
-}
-
 export interface NotificationNavigationTarget {
   tab: string;
   classesSubtab?: "roster" | "attendance" | "timetable";

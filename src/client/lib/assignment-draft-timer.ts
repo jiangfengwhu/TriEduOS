@@ -24,25 +24,6 @@ export interface DraftHydrationResult {
   draftSavedAt: string | null;
 }
 
-export function buildCloudDraftPayload(params: {
-  answerText: string;
-  quizAnswers: Record<string, string>;
-  attachmentKey: string | null;
-  flaggedIds: Record<string, boolean>;
-}): {
-  answerText: string;
-  quizAnswers: Record<string, string>;
-  attachmentKey: string | null;
-  flaggedQuestionIds: string[];
-} {
-  return {
-    answerText: params.answerText,
-    quizAnswers: { ...params.quizAnswers },
-    attachmentKey: params.attachmentKey,
-    flaggedQuestionIds: Object.keys(params.flaggedIds).filter((k) => params.flaggedIds[k]),
-  };
-}
-
 export function buildServerQuizAnswerMap(
   asg: Pick<StudentAssignmentDetail, "quizAnswers">,
 ): Record<string, string> {
@@ -358,29 +339,4 @@ export function buildAutoSubmitPayload(params: {
     attachmentKey: payloadAttachmentKey,
     flaggedQuestionIds,
   };
-}
-
-export function isNonRetryableAutoSubmitError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const maybeCode =
-    "code" in err && typeof (err as { code?: unknown }).code === "string"
-      ? (err as { code: string }).code.toUpperCase()
-      : "";
-  if (
-    maybeCode === "ALREADY_GRADED" ||
-    maybeCode === "ALREADY_SUBMITTED" ||
-    maybeCode === "ASSIGNMENT_CLOSED" ||
-    maybeCode === "TIME_LIMIT_EXCEEDED"
-  ) {
-    return true;
-  }
-  const maybeMsg =
-    "message" in err && typeof (err as { message?: unknown }).message === "string"
-      ? (err as { message: string }).message.toLowerCase()
-      : "";
-  return (
-    maybeMsg.includes("already graded") ||
-    maybeMsg.includes("already submitted") ||
-    maybeMsg.includes("assignment is closed")
-  );
 }

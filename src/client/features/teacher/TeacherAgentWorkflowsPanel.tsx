@@ -66,7 +66,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Paper } from "@/components/ui/paper";
 import { Reveal } from "@/components/ui/reveal";
-import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -75,13 +74,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Switch } from "@/components/ui/switch";
@@ -2273,39 +2265,4 @@ export interface TeacherAgentWorkflowsSheetProps {
   selectedClassId: string;
   onSelectClassId?: (classId: string) => void;
   onRefreshWorkspace?: () => void;
-}
-
-export function TeacherAgentWorkflowsSheet({
-  open,
-  onOpenChange,
-  classes,
-  selectedClassId,
-  onSelectClassId,
-  onRefreshWorkspace,
-}: TeacherAgentWorkflowsSheetProps) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,1040px)] flex-col sm:max-w-[min(94vw,1040px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
-        data-testid="teacher-agent-workflows-sheet"
-        data-layout-mode="workspace"
-      >
-        <DialogHeader className="pb-2">
-          <DialogTitle className="font-hand text-xl">定时教务自动化工作流</DialogTitle>
-          <DialogDescription className="text-xs">
-            自定义每日作业催交与每周薄弱点简报的执行节奏，一键查看结果、前往审批或重试异常记录。
-          </DialogDescription>
-        </DialogHeader>
-        <ScrollCueContainer direction="vertical" className="flex-1 min-h-0" viewportClassName="h-full px-4 pb-6">
-          <TeacherAgentWorkflowsPanel
-            classes={classes}
-            selectedClassId={selectedClassId}
-            onSelectClassId={onSelectClassId}
-            onRefreshWorkspace={onRefreshWorkspace}
-            onCloseSheet={() => onOpenChange(false)}
-          />
-        </ScrollCueContainer>
-      </DialogContent>
-    </Dialog>
-  );
 }

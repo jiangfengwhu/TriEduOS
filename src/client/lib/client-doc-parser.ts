@@ -184,21 +184,6 @@ export async function preparsePptxInBrowser(file: File): Promise<BrowserPreparse
 }
 
 /**
- * Runs optional browser-side pre-parsing for .docx and .pptx files.
- * Returns null for PDFs (parsed on Workers edge via unpdf) or unsupported formats.
- */
-export async function maybePreparseFileInBrowser(file: File): Promise<BrowserPreparseResult | null> {
-  const lower = file.name.toLowerCase();
-  if (lower.endsWith(".docx")) {
-    return preparseDocxInBrowser(file);
-  }
-  if (lower.endsWith(".pptx")) {
-    return preparsePptxInBrowser(file);
-  }
-  return null;
-}
-
-/**
  * Lazily loads pdfjs-dist to render a scanned PDF page into a compressed JPEG
  * data URL in the browser, ready to send to the Vision LLM OCR endpoint.
  */

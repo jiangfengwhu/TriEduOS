@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { UserRole, WorkspaceRole } from "../../shared/types";
+import type { WorkspaceRole } from "../../shared/types";
 
 /**
  * 集中式按角色功能开关清单（仅保留实际生效的配置项）。
@@ -43,14 +43,6 @@ export const DEFAULT_FEATURE_FLAGS_BY_ROLE: Record<FeatureFlagRole, FeatureFlags
     enableParentTextbooksNav: false,
   },
 };
-
-export function resolveEffectiveFeatureRole(
-  workspaceRole: WorkspaceRole,
-  authUserRole?: UserRole | string | null,
-): FeatureFlagRole {
-  if (authUserRole === "admin") return "admin";
-  return workspaceRole;
-}
 
 let activeFeatureFlagUserId: string | null = null;
 let runtimeOverrides: FeatureFlagOverrides = {};
@@ -127,10 +119,6 @@ function readLocalStorageOverrides(userId?: string | null): FeatureFlagOverrides
   } catch {
     return {};
   }
-}
-
-export function getStoredFeatureFlagOverrides(userId?: string | null): FeatureFlagOverrides {
-  return readLocalStorageOverrides(userId);
 }
 
 function readUrlSearchOverrides(search?: string): FeatureFlagOverrides {

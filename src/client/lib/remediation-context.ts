@@ -3,7 +3,6 @@ import type {
   AssignmentQuestionAnalyticsResponse,
   ClassFrequentMistakeItem,
   ClassMistakesAnalyticsResponse,
-  LessonPlanToAssignmentDraft,
   Locale,
   QuestionAnalyticsItem,
   RemediationLessonContext,
@@ -186,83 +185,4 @@ export interface BuildClassMistakesAssignmentDraftOptions {
   audience: "class" | "unmastered";
   locale: Locale;
   titlePrefix?: string;
-}
-
-/**
- * 复用 LessonPlanToAssignmentDraft 契约，将全班高频错题一键转换为讲评卷/巩固作业草稿。
- * 支持保留多题型结构，并支持面向全班或未掌握学生分组发布。
- */
-export function buildClassMistakesAssignmentDraft({
-  analytics,
-  mistakes,
-  audience,
-  locale,
-  titlePrefix,
-}: BuildClassMistakesAssignmentDraftOptions): LessonPlanToAssignmentDraft {
-  const zh = locale === "zh-CN";
-  const selected = mistakes.slice(0, 8);
-  const ptsEach = selected.length > 0 ? Math.max(5, Math.floor(100 / selected.length)) : 20;
-
-  const questions: AssignmentQuestion[] = selected.map((m, idx) => {
-    const inferred = inferQuestionTypeFromMistake(m);
-    const kpPrefix = m.knowledgePoint ? `[${m.knowledgePoint}] ` : "";
-    const reasonSuffix =
-      m.errorReasons.length > 0
-        ? zh
-          ? `\n（讲评提示：注意避免「${m.errorReasons[0]}」）`
-          : `\n(Review hint: avoid "${m.errorReasons[0]}")`
-        : "";
-    return {
-      id: `q_cm_${idx + 1}_${m.id.slice(-4) || idx}`,
-      type: inferred.type,
-      prompt: `${kpPrefix}${m.questionText}${reasonSuffix}`,
-      points: ptsEach,
-      ...(inferred.options ? { options: inferred.options } : {}),
-      ...(m.correctAnswer ? { answerKey: m.correctAnswer } : {}),
-    };
-  });
-
-  const kpSet = new Set<string>();
-  let textbookId: string | null = null;
-  let chapterId: string | null = null;
-  const studentIdSet = new Set<string>();
-
-  for (const m of selected) {
-    if (m.knowledgePoint) kpSet.add(m.knowledgePoint);
-    if (!textbookId && m.textbookId) textbookId = m.textbookId;
-    if (!chapterId && m.chapterId) chapterId = m.chapterId;
-    for (const sid of m.studentIds ?? []) {
-      if (sid) studentIdSet.add(sid);
-    }
-  }
-
-  const classLabel = zh
-    ? analytics.className || analytics.classNameEn || "本班"
-    : analytics.classNameEn || analytics.className || "Class";
-  const baseTitleZh = titlePrefix
-    ? `${titlePrefix} · 错题讲评与巩固作业`
-    : `${classLabel} 高频错题讲评卷`;
-  const baseTitleEn = titlePrefix
-    ? `${titlePrefix} · Mistake Review & Practice`
-    : `${classLabel} High-Frequency Mistake Review`;
-
-  const descriptionZh =
-    audience === "unmastered"
-      ? `基于 ${classLabel} 近期高频错题自动生成（共 ${questions.length} 题，已定向筛选 ${studentIdSet.size} 名未掌握学生），请先回顾错因再完成巩固练习。`
-      : `基于 ${classLabel} 全班高频错题自动生成（共 ${questions.length} 题，面向全班发布），用于课堂讲评与共性易错点巩固。`;
-
-  return {
-    titleZh: baseTitleZh,
-    titleEn: baseTitleEn,
-    descriptionZh,
-    subject: analytics.classSubject || selected[0]?.subject || undefined,
-    textbookId,
-    chapterId,
-    knowledgePoints: Array.from(kpSet),
-    questions,
-    targetClassId: analytics.classId,
-    ...(audience === "unmastered" && studentIdSet.size > 0
-      ? { targetStudentIds: Array.from(studentIdSet) }
-      : {}),
-  };
 }

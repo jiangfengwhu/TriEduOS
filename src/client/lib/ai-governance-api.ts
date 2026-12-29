@@ -443,38 +443,6 @@ export type QuotaValidationErrorKey =
   | "validationRpmLimit"
   | "validationMaxConcurrent";
 
-/**
- * 提交前校验角色配额策略边界条件，与后端 AIMeteringService.UpsertQuotaPolicy 保持严格一致：
- * - role ∈ {"*", "teacher", "student", "parent", "admin"}
- * - dailyTokenLimit >= 0（整数，0 代表不限制）
- * - rpmLimit ∈ [1, 10000]（整数）
- * - maxConcurrent ∈ [1, 500]（整数）
- */
-export function validateQuotaPolicyInput(input: {
-  role: string;
-  dailyTokenLimit: number;
-  rpmLimit: number;
-  maxConcurrent: number;
-}): QuotaValidationErrorKey | null {
-  if (!(AI_QUOTA_ROLES as readonly string[]).includes(input.role)) {
-    return "validationInvalidRole";
-  }
-  if (!Number.isInteger(input.dailyTokenLimit) || input.dailyTokenLimit < 0) {
-    return "validationDailyTokenLimit";
-  }
-  if (!Number.isInteger(input.rpmLimit) || input.rpmLimit < 1 || input.rpmLimit > 10000) {
-    return "validationRpmLimit";
-  }
-  if (
-    !Number.isInteger(input.maxConcurrent) ||
-    input.maxConcurrent < 1 ||
-    input.maxConcurrent > 500
-  ) {
-    return "validationMaxConcurrent";
-  }
-  return null;
-}
-
 /** 查询当前登录用户所属学校与自身角色生效的聚合平台配额状态。 */
 export function fetchMyAIQuota(signal?: AbortSignal): Promise<MyAIQuotaResponse> {
   return requestJson<MyAIQuotaResponse>("/ai/quota/me", {
@@ -511,32 +479,6 @@ export function fetchAdminAIQuotas(signal?: AbortSignal): Promise<QuotaPoliciesR
   });
 }
 
-/** 管理员新增或更新角色配额策略（不传递 schoolId，严格依赖服务端同校隔离）。 */
-export function upsertAdminAIQuota(
-  input: UpsertQuotaPolicyInput,
-): Promise<{ policy: AIQuotaPolicy }> {
-  return requestJson<{ policy: AIQuotaPolicy }>("/admin/ai/quotas", {
-    method: "PUT",
-    body: JSON.stringify({
-      role: input.role,
-      dailyTokenLimit: input.dailyTokenLimit,
-      rpmLimit: input.rpmLimit,
-      maxConcurrent: input.maxConcurrent,
-      enabled: input.enabled,
-    }),
-  });
-}
-
-/** 管理员删除指定角色的配额策略并恢复默认。 */
-export function deleteAdminAIQuota(
-  role: AIQuotaRole,
-): Promise<{ deleted: boolean; role: string }> {
-  return requestJson<{ deleted: boolean; role: string }>(
-    `/admin/ai/quotas/${encodeURIComponent(role)}`,
-    { method: "DELETE" },
-  );
-}
-
 /** 校内成员一键提交 AI 配额扩容申请（同 UTC 自然日内自动幂等防重）。 */
 export function submitQuotaExpansionRequest(
   input: SubmitQuotaExpansionInput = {},
@@ -544,16 +486,6 @@ export function submitQuotaExpansionRequest(
   return requestJson<SubmitQuotaExpansionResponse>("/ai/quota/requests", {
     method: "POST",
     body: JSON.stringify(input),
-  });
-}
-
-/** 查询当前登录用户提交的扩容申请历史。 */
-export function fetchMyQuotaExpansionRequests(
-  signal?: AbortSignal,
-): Promise<{ requests: QuotaExpansionRequestItem[] }> {
-  return requestJson<{ requests: QuotaExpansionRequestItem[] }>("/ai/quota/requests/me", {
-    method: "GET",
-    signal,
   });
 }
 

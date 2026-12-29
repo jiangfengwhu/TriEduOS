@@ -1,10 +1,8 @@
-import type { StudentAssignmentDetail, StudentSubmitAssignmentRequest } from "../../shared/types";
+import type { StudentAssignmentDetail } from "../../shared/types";
 import {
-  buildAutoSubmitPayload,
   computeClockOffsetMs,
   computeDeadlineMs,
   computeRemainingSeconds,
-  resolveDraftHydration,
 } from "./assignment-draft-timer";
 
 export type TimedQuizAutoSubmitPhase = "idle" | "submitting" | "failed" | "submitted";
@@ -43,20 +41,6 @@ export function resolveTimedQuizAlertLevel(remainingSec: number): TimedQuizAlert
   if (remainingSec <= 60) return "warn1m";
   if (remainingSec <= 300) return "warn5m";
   return "normal";
-}
-
-/**
- * Formats remaining seconds as `MM:SS` (or `HH:MM:SS` when >= 1 hour).
- */
-export function formatCountdownClock(remainingSec: number): string {
-  const safe = Math.max(0, Math.floor(remainingSec));
-  const hours = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = safe % 60;
-  if (hours > 0) {
-    return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-  }
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 /**
@@ -123,65 +107,11 @@ export function deriveClockOffsetFromAssignments(
 }
 
 /**
- * Builds the auto-submit request payload from either an active in-memory live draft
- * (when the student is currently viewing the quiz) or the persisted localStorage draft
- * (when the student is on another tab or another assignment).
- */
-export function buildCrossTabAutoSubmitPayload(params: {
-  assignment: StudentAssignmentDetail;
-  userId: string;
-  liveDraft?: LiveDraftSnapshot | null;
-  readStorage?: (key: string) => string | null;
-}): StudentSubmitAssignmentRequest {
-  const { assignment, userId, liveDraft, readStorage } = params;
-  if (liveDraft) {
-    return buildAutoSubmitPayload({
-      assignment,
-      answerText: liveDraft.answerText,
-      quizAnswers: liveDraft.quizAnswers,
-      flaggedIds: liveDraft.flaggedIds,
-      attachmentKey: liveDraft.attachmentKey,
-      attachmentTouched: liveDraft.attachmentTouched,
-    });
-  }
-
-  let rawDraft: string | null = null;
-  const key = timedQuizDraftStorageKey(userId, assignment.id);
-  try {
-    if (readStorage) {
-      rawDraft = readStorage(key);
-    } else if (typeof window !== "undefined") {
-      rawDraft = window.localStorage.getItem(key);
-    }
-  } catch {
-    rawDraft = null;
-  }
-
-  const hydrated = resolveDraftHydration(assignment, rawDraft);
-  return buildAutoSubmitPayload({
-    assignment,
-    answerText: hydrated.answerText,
-    quizAnswers: hydrated.quizAnswers,
-    flaggedIds: hydrated.flaggedIds,
-    attachmentKey: hydrated.attachmentKey,
-    attachmentTouched: hydrated.attachmentTouched,
-  });
-}
-
-/**
  * Shared per-assignment re-entrancy lock preventing concurrent submissions from
  * StudentWorkspace's global timer and StudentAssignmentsPanel's manual submit button.
  */
 export class TimedQuizSubmissionLock {
   private readonly inFlight = new Set<string>();
-
-  tryAcquire(assignmentId: string): boolean {
-    if (this.inFlight.has(assignmentId)) {
-      return false;
-    }
-    this.inFlight.add(assignmentId);
-    return true;
-  }
 
   release(assignmentId: string): void {
     this.inFlight.delete(assignmentId);
@@ -190,29 +120,4 @@ export class TimedQuizSubmissionLock {
   isLocked(assignmentId: string): boolean {
     return this.inFlight.has(assignmentId);
   }
-}
-
-export interface WorkspaceTimedQuizGuardController {
-  startedAtMap: Record<string, string>;
-  deadlineAtMap: Record<string, string>;
-  clockOffsetMs: number;
-  activeQuizzes: ActiveTimedQuizEntry[];
-  autoSubmitPhaseMap: Record<string, TimedQuizAutoSubmitPhase>;
-  autoSubmitErrorMap: Record<string, string | null>;
-  submissionLock: TimedQuizSubmissionLock;
-  registerStartedAttempt: (params: {
-    assignmentId: string;
-    startedAt: string;
-    deadlineAt?: string | null;
-    serverNow?: string | null;
-  }) => void;
-  setAutoSubmitPhase: (assignmentId: string, phase: TimedQuizAutoSubmitPhase) => void;
-  clearAutoSubmitError: (assignmentId: string) => void;
-  triggerAutoSubmit: (
-    assignmentId: string,
-    options?: { manualRetry?: boolean },
-  ) => Promise<void>;
-  registerLiveDraftProvider: (
-    provider: ((assignmentId: string) => LiveDraftSnapshot | null) | null,
-  ) => void;
 }

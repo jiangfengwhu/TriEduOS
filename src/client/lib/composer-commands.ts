@@ -47,76 +47,6 @@ export interface SlashCommandItem {
   templateId?: string;
 }
 
-const MENTION_BOUNDARY_REGEX = /[\s,，。、;；:：!！?？(（[【{「『]/;
-
-/**
- * 识别全局输入框光标处是否处于 `@` 引用或 `/` 斜杠指令触发态。
- * 严格守卫：中文/日文等 IME 组合输入态（isComposing === true）绝不触发任何浮层。
- */
-export function detectComposerTrigger(
-  value: string,
-  caretIndex: number,
-  isComposing: boolean,
-): ComposerTriggerMatch | null {
-  if (isComposing) return null;
-  if (!value || caretIndex <= 0) return null;
-
-  const safeCaret = Math.min(Math.max(0, caretIndex), value.length);
-  const prefix = value.slice(0, safeCaret);
-
-  const mentionMatch = findMentionTrigger(prefix, safeCaret);
-  const slashMatch = findSlashTrigger(prefix, safeCaret);
-
-  if (mentionMatch && slashMatch) {
-    return mentionMatch.start > slashMatch.start ? mentionMatch : slashMatch;
-  }
-  return mentionMatch ?? slashMatch;
-}
-
-function findMentionTrigger(prefix: string, caret: number): ComposerTriggerMatch | null {
-  const atIdx = prefix.lastIndexOf("@");
-  if (atIdx === -1) return null;
-
-  // @ 必须位于文本开头或分隔符之后，避免邮箱地址（如 a@b.com）误触
-  if (atIdx > 0 && !MENTION_BOUNDARY_REGEX.test(prefix[atIdx - 1])) {
-    return null;
-  }
-
-  const query = prefix.slice(atIdx + 1);
-  if (/\s/.test(query) || query.length > 50) {
-    return null;
-  }
-
-  return {
-    kind: "mention",
-    query,
-    start: atIdx,
-    end: caret,
-  };
-}
-
-function findSlashTrigger(prefix: string, caret: number): ComposerTriggerMatch | null {
-  const slashIdx = prefix.lastIndexOf("/");
-  if (slashIdx === -1) return null;
-
-  // `/` 必须位于行首或空格/换行之后，避免 URL 或分数（如 1/2）误触
-  if (slashIdx > 0 && !/\s/.test(prefix[slashIdx - 1])) {
-    return null;
-  }
-
-  const query = prefix.slice(slashIdx + 1);
-  if (/\s/.test(query) || query.length > 32) {
-    return null;
-  }
-
-  return {
-    kind: "slash",
-    query,
-    start: slashIdx,
-    end: caret,
-  };
-}
-
 /**
  * 选中 `@` 候选实体后，清除输入框中的 `@query` 触发片段并返回新的文本与光标位置。
  */
@@ -135,24 +65,6 @@ export function applyMentionSelection(
 
   const nextValue = before + after;
   return { nextValue, nextCaret: before.length };
-}
-
-/**
- * 选中 `/` 斜杠指令后，将 `/query` 替换为对应的结构化指令模板并返回新的文本与光标位置。
- */
-export function applySlashSelection(
-  value: string,
-  trigger: ComposerTriggerMatch,
-  command: SlashCommandItem,
-  locale: Locale,
-): { nextValue: string; nextCaret: number } {
-  const template = locale === "en" ? command.templateEn : command.templateZh;
-  const before = value.slice(0, trigger.start);
-  const after = value.slice(trigger.end);
-  const spacerAfter = after.length > 0 && !after.startsWith(" ") ? " " : "";
-  const nextValue = `${before}${template}${spacerAfter}${after}`;
-  const nextCaret = before.length + template.length;
-  return { nextValue, nextCaret };
 }
 
 /**
@@ -231,13 +143,6 @@ export function mergeUniqueAgentEntities(
     },
   };
   return next;
-}
-
-/**
- * 判断实体是否为通过 `@` 或 `+` 手动跨页附加的实体。
- */
-export function isManuallyAttachedEntity(entity: AgentFocusedEntity): boolean {
-  return entity.metadata?.manualAttached === true;
 }
 
 /**

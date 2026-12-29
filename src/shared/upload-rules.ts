@@ -308,23 +308,3 @@ export function validateUploadFile(
         allowedExtensions: rule.extensions,
       };
 }
-
-export function formatUploadSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes >= 1024 * 1024) {
-    const mb = bytes / (1024 * 1024);
-    return Number.isInteger(mb) ? `${mb} MB` : `${mb.toFixed(1)} MB`;
-  }
-  if (bytes >= 1024) {
-    return `${Math.round(bytes / 1024)} KB`;
-  }
-  return `${bytes} B`;
-}
-
-export function formatAllowedExtensionsLabel(category: StorageCategory): string {
-  const rule = UPLOAD_RULES[category];
-  return rule.extensions
-    .filter((ext) => ext !== ".markdown" && ext !== ".jpeg")
-    .map((ext) => ext.replace(/^\./, "").toUpperCase())
-    .join(" / ");
-}

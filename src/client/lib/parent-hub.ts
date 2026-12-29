@@ -146,56 +146,10 @@ export function isAttendanceRecordForDate(
   return normalizeDateKey(record.recordDate) === normalizedTarget;
 }
 
-export function isTimelineEventToday(
-  ev: Pick<ParentTimelineEvent, "type" | "recordDate" | "timestamp">,
-  todayDateKey: string,
-): boolean {
-  const normalizedToday = normalizeDateKey(todayDateKey);
-  if (!normalizedToday) return false;
-  return resolveTimelineEventDateKey(ev) === normalizedToday;
-}
-
 export interface GroupedParentTimeline {
   today: ParentTimelineEvent[];
   thisWeek: ParentTimelineEvent[];
   earlier: ParentTimelineEvent[];
-}
-
-/**
- * Groups parent timeline events into today / thisWeek / earlier using the same canonical
- * `todayDateKey` and event date resolution logic as `buildTodayCompanionSummary`.
- */
-export function groupParentTimelineEvents(
-  events: readonly ParentTimelineEvent[],
-  todayDateKey: string,
-  now: Date = new Date(),
-): GroupedParentTimeline {
-  const resolvedToday = resolveParentTodayDateKey(todayDateKey, now);
-  const weekAgoMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
-
-  const today: ParentTimelineEvent[] = [];
-  const thisWeek: ParentTimelineEvent[] = [];
-  const earlier: ParentTimelineEvent[] = [];
-
-  for (const ev of events) {
-    const evDateKey = resolveTimelineEventDateKey(ev);
-    if (evDateKey && evDateKey === resolvedToday) {
-      today.push(ev);
-      continue;
-    }
-    const parsed = new Date(ev.timestamp);
-    if (Number.isNaN(parsed.getTime())) {
-      earlier.push(ev);
-      continue;
-    }
-    if (parsed.getTime() >= weekAgoMs) {
-      thisWeek.push(ev);
-    } else {
-      earlier.push(ev);
-    }
-  }
-
-  return { today, thisWeek, earlier };
 }
 
 /**

@@ -41,12 +41,6 @@ describe("Heavy workflows (>30s) must not be trapped in narrow sidebars", () => 
       forbidAnySheet: true,
     },
     {
-      name: "教师端 · 定时教务自动化工作流配置",
-      file: "src/client/features/teacher/TeacherAgentWorkflowsPanel.tsx",
-      testId: "teacher-agent-workflows-sheet",
-      forbidAnySheet: true,
-    },
-    {
       name: "学生端 · 学科互动教具画板",
       file: "src/client/features/student/StudentSubjectToolsDrawer.tsx",
       testId: "student-subject-tools-drawer",

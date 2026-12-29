@@ -17,18 +17,6 @@ export interface AIProviderCapabilities {
   structuredOutput?: boolean;
 }
 
-export interface AIProviderStatus {
-  id: AIProviderId;
-  name: string;
-  model: string;
-  configured: boolean;
-  healthy: boolean;
-  isDefault: boolean;
-  mode: "external-api" | "local-fallback";
-  capabilities: AIProviderCapabilities;
-  reason?: string;
-}
-
 export interface AIToolParameterSchema {
   type: "object";
   properties?: Record<string, Record<string, unknown>>;
@@ -1053,20 +1041,6 @@ export interface CloudSubmissionDraft {
   savedAt: string;
 }
 
-export interface RegradePreviewItem {
-  submissionId: string;
-  studentId: string;
-  studentName: string;
-  studentNameEn: string;
-  status: string;
-  oldScore: number | null;
-  newScore: number | null;
-  delta: number;
-  oldObjectiveScore: number | null;
-  newObjectiveScore: number | null;
-  changed: boolean;
-}
-
 export interface ClassStudyGroup {
   id: string;
   schoolId: string;
@@ -1784,18 +1758,6 @@ export interface TimetableConflict {
   message: string;
 }
 
-export interface TimetableRecommendedSlot {
-  dayOfWeek: DayOfWeek;
-  periodLabel: string;
-  startTime: string;
-  endTime: string;
-}
-
-export interface HardSoftScore {
-  hardScore: number;
-  softScore: number;
-}
-
 export interface TimetableBulkSaveRequest {
   slots: Array<{
     id?: string;
@@ -1815,13 +1777,6 @@ export interface TimetableBulkSaveRequest {
 export interface TimetableBulkSaveResponse {
   savedCount: number;
   slots: TimetableSlot[];
-}
-
-export interface TeacherQuotaAllocationRequirement {
-  classId: string;
-  subject: string;
-  weeklyPeriods: number;
-  eligibleTeacherIds: string[];
 }
 
 export interface BulkAttendanceEntry {
@@ -2587,14 +2542,6 @@ export interface TutorMessageItem {
 }
 
 export type TutorScaffoldStage = "understand" | "plan" | "derive" | "verify";
-
-export interface BKTUpdateResult {
-  nodeId: string;
-  nodeTitle: string;
-  previousMastery: number;
-  newMastery: number;
-  masteryDelta: number;
-}
 
 export interface TutorSessionDetail {
   session: TutorSessionItem;
@@ -3735,16 +3682,6 @@ export interface CreateDocumentAnnotationRequest {
   noteContent: string;
   color?: AnnotationColor;
   rect?: DocumentAnnotationRect | null;
-}
-
-export interface SymbolicGradeResult {
-  isEqual: boolean;
-  isSame: boolean;
-  matched: boolean;
-  mode: "isEqual" | "isSame";
-  normalizedStudent: string;
-  normalizedReference: string;
-  engine: "compute-engine";
 }
 
 // -------------------- Wave 2: Persistent Agent Runtime & HITL Guardrails --------------------
