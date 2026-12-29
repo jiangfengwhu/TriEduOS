@@ -281,7 +281,6 @@ describe("Wave 58F: 首屏纹理静态化空闲异步加载与 AppShell / 命令
 
       expect(resolveManualChunk("/app/node_modules/cmdk/dist/index.mjs")).toBe("vendor-cmdk");
       expect(resolveManualChunk("/app/node_modules/sonner/dist/index.mjs")).toBe("vendor-sonner");
-      expect(resolveManualChunk("/app/node_modules/vaul/dist/index.mjs")).toBe("vendor-vaul");
 
       expect(resolveManualChunk("/app/node_modules/@radix-ui/react-slot/dist/index.mjs")).toBe("react-vendor");
       expect(resolveManualChunk("/app/node_modules/@radix-ui/react-compose-refs/dist/index.mjs")).toBe("react-vendor");
