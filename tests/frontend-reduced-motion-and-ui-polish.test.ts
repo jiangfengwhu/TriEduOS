@@ -143,9 +143,7 @@ describe("统一减弱动效滚动工具与微交互/原语规范回归护栏", 
 
   it("6. 目标骨架屏文件均已接入 <Reveal>，目标空状态均已补齐 <EmptyMedia>", () => {
     const skeletonRevealFiles = [
-      "src/client/features/parent/shared.tsx",
-      "src/client/features/student/shared.tsx",
-      "src/client/features/teacher/shared.tsx",
+      "src/client/features/shared/workbench-primitives.tsx",
       "src/client/features/shell/NotificationInboxDrawer.tsx",
       "src/client/features/shell/NotificationPreferencesDialog.tsx",
       "src/client/features/student/TextbookInlineAnalysisCard.tsx",

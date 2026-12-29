@@ -25,10 +25,8 @@ import {
   toAttachmentPayloads,
   type ChatImageAttachment,
 } from "@/lib/chat-attachments";
-import {
-  useStudentSandboxWriteGuard,
-  type TutorLaunchContext,
-} from "@/features/student/shared";
+import type { TutorLaunchContext } from "@/features/student/shared";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import {
   normalizeTutorSubject,
   SUBJECT_OPTIONS,
@@ -52,7 +50,7 @@ export function useStudentSocraticTutor({
   onRestoreDraft,
   onClearComposer,
 }: UseStudentSocraticTutorOptions) {
-  const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
+  const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("学生");
   const [sessions, setSessions] = useState<TutorSessionItem[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [activeSession, setActiveSession] = useState<TutorSessionItem | null>(null);

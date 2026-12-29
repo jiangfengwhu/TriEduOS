@@ -207,13 +207,13 @@ vi.mock("@/components/ui/sonner", () => ({
   },
 }));
 
-vi.mock("@/features/student/shared", async () => {
-  const actual = await vi.importActual<typeof import("@/features/student/shared")>(
-    "@/features/student/shared",
+vi.mock("@/features/shared/workbench-primitives", async () => {
+  const actual = await vi.importActual<typeof import("@/features/shared/workbench-primitives")>(
+    "@/features/shared/workbench-primitives",
   );
   return {
     ...actual,
-    useStudentSandboxWriteGuard: () => mockUseStudentSandboxWriteGuard(),
+    useRoleSandboxWriteGuard: () => mockUseStudentSandboxWriteGuard(),
   };
 });
 

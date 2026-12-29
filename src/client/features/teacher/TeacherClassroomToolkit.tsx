@@ -55,7 +55,7 @@ import {
   StickyNoteFooter,
   StickyNoteTitle,
 } from "@/components/ui/sticky-note";
-import { useSandboxWriteGuard } from "./shared";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 export interface TeacherClassroomToolkitProps {
   classes: SchoolClassSummary[];
@@ -110,7 +110,7 @@ export function TeacherClassroomToolkit({
   selectedClassId,
   compact = false,
 }: TeacherClassroomToolkitProps) {
-  const { guardWrite } = useSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId],

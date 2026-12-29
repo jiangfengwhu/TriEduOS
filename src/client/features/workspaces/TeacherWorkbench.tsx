@@ -41,9 +41,9 @@ import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
 import {
   ClassContextBar,
   handleTeacherAgentCardAction,
-  shouldRefreshOnAgentActionUpdate,
   type TeacherTabId,
 } from "@/features/teacher/shared";
+import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
 import { parseHandoverEntityId } from "@/features/teacher/SubstituteHandoverPackSheet";
 import { SubstituteAccessGuardPanel } from "@/features/teacher/SubstituteAccessGuardPanel";
 

@@ -224,7 +224,7 @@ const TeacherAgentWorkflowsPanel = lazy(() =>
   })),
 );
 import { useStudentSocraticTutor } from "./useStudentSocraticTutor";
-import { formatShortDate } from "@/features/student/shared";
+import { formatShortMonthDayTime } from "@/lib/datetime";
 import {
   DEFAULT_SOCRATIC_HINT_PROMPT,
   SCAFFOLD_STAGES,
@@ -4840,7 +4840,7 @@ export function GlobalPersonalAssistant({
                           <span className="truncate">{sess.title}</span>
                         </span>
                         <span className="ll-num text-xs font-normal tabular-nums text-ink-muted">
-                          {sess.messageCount} 条对话 · {formatShortDate(sess.updatedAt)}
+                          {sess.messageCount} 条对话 · {formatShortMonthDayTime(sess.updatedAt, "灵活安排")}
                         </span>
                       </Button>
                       <Button

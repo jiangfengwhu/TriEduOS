@@ -42,7 +42,7 @@ import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Separator } from "@/components/ui/separator";
 import { Stamp } from "@/components/ui/stamp";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ParentSectionSkeleton } from "./shared";
+import { WorkbenchSectionSkeleton } from "@/features/shared/workbench-primitives";
 import type { PendingEntityFocus } from "@/lib/agent-store";
 
 export interface ParentTextbooksViewProps {
@@ -538,7 +538,7 @@ export function ParentTextbooksView({
         ) : null}
 
         {readerLoading ? (
-          <ParentSectionSkeleton rows={2} />
+          <WorkbenchSectionSkeleton rows={2} seed="parent-skeleton-sheet" />
         ) : (
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
             {/* 左侧：章节与课标要点大纲（只读） */}
@@ -728,7 +728,7 @@ export function ParentTextbooksView({
       ) : null}
 
       {loading ? (
-        <ParentSectionSkeleton rows={3} />
+        <WorkbenchSectionSkeleton rows={3} seed="parent-skeleton-sheet" />
       ) : shelfItems.length === 0 ? (
         <Paper stock="paper" seed={`parent-textbooks-empty-${activeChild.studentId}`} className="p-6">
           <Empty>

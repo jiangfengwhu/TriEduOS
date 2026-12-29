@@ -94,13 +94,13 @@ import {
 } from "@/components/ui/sticky-note";
 import { Tally } from "@/components/ui/tally";
 import { Textarea } from "@/components/ui/textarea";
+import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import {
-  formatParentDate,
   ParentNoticeAckCardList,
   ParentReadonlyTextbooksDrawer,
   relationshipLabel,
   useParentNoticeAck,
-  useParentSandboxWriteGuard,
   type ParentTabId,
 } from "./shared";
 
@@ -146,7 +146,7 @@ export function ParentOverviewView({
 }: ParentOverviewViewProps) {
   const { locale } = useI18n();
   const { setViewContext, openWithPrompt } = useGlobalAssistantActions();
-  const { guardWrite } = useParentSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("家长");
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [optimisticReactions, setOptimisticReactions] = useState<
     Record<string, { flower: number; clap: number; heart: number; note?: string }>
@@ -1152,7 +1152,7 @@ export function ParentOverviewView({
                                   {asg.titleZh || asg.titleEn}
                                 </p>
                                 <p className="ll-num text-xs tabular-nums text-ink-muted">
-                                  截止：{formatParentDate(asg.dueAt)}
+                                  截止：{formatShortMonthDayTime(asg.dueAt, "近期")}
                                 </p>
                               </div>
                               <div className="flex shrink-0 items-center gap-1.5 print:hidden">
@@ -1227,7 +1227,7 @@ export function ParentOverviewView({
                                 </p>
                               ) : null}
                               <p className="ll-num text-xs tabular-nums text-ink-muted">
-                                截止：{formatParentDate(asg.dueAt)}
+                                截止：{formatShortMonthDayTime(asg.dueAt, "近期")}
                               </p>
                             </div>
                             <Button
@@ -1388,7 +1388,7 @@ export function ParentOverviewView({
                   ) : null}
                 </StickyNoteContent>
                     <StickyNoteFooter className="text-xs text-ink-muted">
-                      {asg.courseNameZh} · {formatParentDate(asg.gradedAt)}
+                      {asg.courseNameZh} · {formatShortMonthDayTime(asg.gradedAt, "近期")}
                     </StickyNoteFooter>
                   </StickyNote>
                 </div>
@@ -1471,7 +1471,7 @@ export function ParentOverviewView({
                     <p>{item.comment || `${item.teacherName} 老师在课堂上表扬了 ${activeChild.displayName} 的出色表现。`}</p>
                     <p className="text-xs text-ink-muted">
                       {item.teacherName} 老师 · {item.subject || item.className} ·{" "}
-                      {formatParentDate(item.createdAt)}
+                      {formatShortMonthDayTime(item.createdAt, "近期")}
                     </p>
                     {myNote ? (
                       <p className="rounded-sm border border-line-soft bg-paper/70 px-2.5 py-1.5 font-hand text-xs text-ink-you">
@@ -1761,7 +1761,7 @@ export function ParentOverviewView({
                       <p className="text-sm text-ink-soft">{ev.detailZh}</p>
                     </div>
                     <span className="shrink-0 text-xs text-ink-muted">
-                      {formatParentDate(ev.timestamp)}
+                      {formatShortMonthDayTime(ev.timestamp, "近期")}
                     </span>
                   </Paper>
                 ))}

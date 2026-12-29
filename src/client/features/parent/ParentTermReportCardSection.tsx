@@ -30,7 +30,7 @@ import {
   TermReportCardPrintPortal,
   triggerReportCardA4Print,
 } from "@/features/shared/TermReportCardPrintPortal";
-import { useParentSandboxWriteGuard } from "./shared";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 export interface ParentTermReportCardSectionProps {
   studentId: string;
@@ -45,7 +45,7 @@ export function ParentTermReportCardSection({
   studentId,
   studentName,
 }: ParentTermReportCardSectionProps) {
-  const { guardWrite } = useParentSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("家长");
   const [cards, setCards] = useState<TermReportCardRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [activeCard, setActiveCard] = useState<TermReportCardRecord | null>(null);

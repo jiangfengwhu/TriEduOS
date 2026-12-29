@@ -138,11 +138,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { LessonInlineEditor } from "./LessonInlineEditor";
 import { TeacherLessonPacingPanel } from "./TeacherLessonPacingPanel";
-import {
-  formatShortDate,
-  useSandboxWriteGuard,
-  type TeacherTabId,
-} from "./shared";
+import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
+import type { TeacherTabId } from "./shared";
 import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
@@ -269,7 +267,7 @@ export function TeacherLessonPrepView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherLessonPrepViewProps) {
-  const { guardWrite } = useSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId],
@@ -2278,7 +2276,7 @@ export function TeacherLessonPrepView({
                             >
                               <p className="w-full truncate font-hand text-sm font-bold text-ink">{p.topic}</p>
                               <p className="mt-0.5 text-xs text-ink-muted">
-                                {p.subject} · {p.durationMinutes} 分钟 · 更新于 {formatShortDate(p.updatedAt)}
+                                {p.subject} · {p.durationMinutes} 分钟 · 更新于 {formatShortMonthDayTime(p.updatedAt)}
                               </p>
                             </Button>
                             {isOwn && libraryScope === "mine" ? (

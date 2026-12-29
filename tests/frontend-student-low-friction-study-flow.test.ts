@@ -19,12 +19,18 @@ vi.mock("sonner", () => ({
   },
 }));
 
-vi.mock("@/lib/use-student-sandbox", () => ({
-  useStudentSandboxWriteGuard: () => ({
-    isSandbox: false,
-    guardWrite: () => true,
-  }),
-}));
+vi.mock("@/features/shared/workbench-primitives", async () => {
+  const actual = await vi.importActual<typeof import("@/features/shared/workbench-primitives")>(
+    "@/features/shared/workbench-primitives",
+  );
+  return {
+    ...actual,
+    useRoleSandboxWriteGuard: () => ({
+      isSandbox: false,
+      guardWrite: () => true,
+    }),
+  };
+});
 
 import { StudentAssignmentsView } from "../src/client/features/student/StudentAssignmentsView";
 

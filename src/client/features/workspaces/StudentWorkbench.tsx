@@ -45,7 +45,6 @@ import {
   handleStudentAgentCardAction,
   JoinClassDialog,
   readStudentFocusMode,
-  shouldRefreshOnStudentActionUpdate,
   STUDENT_FOCUS_MODE_EVENT,
   STUDENT_FOCUS_MODE_STORAGE_KEY,
   writeStudentFocusMode,
@@ -53,6 +52,7 @@ import {
   type StudentTabId,
   type TutorLaunchContext,
 } from "@/features/student/shared";
+import { shouldRefreshOnAgentActionUpdate } from "@/features/shared/workbench-primitives";
 
 const StudentAssignmentsView = lazy(() =>
   import("@/features/student/StudentAssignmentsView").then((m) => ({
@@ -750,8 +750,8 @@ export function StudentWorkbench({
         card: Parameters<typeof handleStudentAgentCardAction>[0],
         action: Parameters<typeof handleStudentAgentCardAction>[1],
       ) => handleStudentAgentCardAction(card, action, handleNavigateTab, handleOpenAssignment),
-      onActionUpdated: (action: Parameters<typeof shouldRefreshOnStudentActionUpdate>[0]) => {
-        if (shouldRefreshOnStudentActionUpdate(action)) {
+      onActionUpdated: (action: Parameters<typeof shouldRefreshOnAgentActionUpdate>[0]) => {
+        if (shouldRefreshOnAgentActionUpdate(action)) {
           handleRefreshAll();
         }
       },

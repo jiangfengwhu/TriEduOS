@@ -107,7 +107,7 @@ describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空�
 
     expect(socraticHookSrc).toContain("EXAM_IN_PROGRESS_AI_LOCKED_CODE");
     expect(socraticHookSrc).toContain("isExamInProgressAILockedError");
-    expect(socraticHookSrc).toContain("useStudentSandboxWriteGuard");
+    expect(socraticHookSrc).toContain("useRoleSandboxWriteGuard");
 
     expect(assignmentsSrc).toContain("onExamLockChange");
     expect(assignmentsSrc).toContain('data-testid="assignment-launch-tutor-btn"');

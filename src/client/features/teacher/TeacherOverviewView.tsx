@@ -32,10 +32,8 @@ import {
 } from "@/components/ui/sticky-note";
 import { Tally } from "@/components/ui/tally";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import {
-  formatShortDate,
-  type TeacherTabId,
-} from "./shared";
+import { formatShortMonthDayTime } from "@/lib/datetime";
+import type { TeacherTabId } from "./shared";
 
 export interface TeacherOverviewViewProps {
   workspace: WorkspaceDashboardResponse | null;
@@ -544,7 +542,7 @@ export function TeacherOverviewView({
                             {idx + 1}. {asg.titleZh}
                           </p>
                           <p className="mt-0.5 text-xs text-ink-muted">
-                            截止：{formatShortDate(asg.dueAt)} · 满分 {asg.maxScore ?? 100}
+                            截止：{formatShortMonthDayTime(asg.dueAt)} · 满分 {asg.maxScore ?? 100}
                           </p>
                         </div>
                         <Button

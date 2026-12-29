@@ -74,7 +74,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/i18n/context";
-import { useSandboxWriteGuard } from "./shared";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 export interface TeacherConferencePanelProps {
   classes: SchoolClassSummary[];
@@ -96,7 +96,7 @@ export function TeacherConferencePanel({
   selectedClassId,
 }: TeacherConferencePanelProps) {
   const { t } = useI18n();
-  const { guardWrite } = useSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("教师");
 
   const [events, setEvents] = useState<ParentConferenceEvent[]>([]);
   const [loading, setLoading] = useState(false);

@@ -93,7 +93,8 @@ import {
   type WorkflowRunStatusMeta,
   type WorkflowScheduleOption,
 } from "@/lib/workflow-schedule";
-import { formatShortDate, useSandboxWriteGuard } from "./shared";
+import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 const ALL_CLASSES_SCOPE = "__all_classes__";
 export const DEFAULT_TEACHER_WORKFLOW_TIMEZONE = DEFAULT_WORKFLOW_TIMEZONE;
@@ -348,7 +349,7 @@ export function buildTeacherWorkflowSummaryText(
       : `已面向${scopeLabel}创建配置，当前处于暂停状态。`;
   }
   const statusMeta = formatWorkflowRunStatusMeta(workflow.lastRunStatus);
-  const timeText = formatShortDate(workflow.lastRunAt);
+  const timeText = formatShortMonthDayTime(workflow.lastRunAt);
   if (workflow.lastRunStatus === "failed" && workflow.lastErrorMessage) {
     return `最近执行于 ${timeText}（${statusMeta.label}）：${workflow.lastErrorMessage}`;
   }
@@ -398,7 +399,7 @@ export function TeacherAgentWorkflowsPanel({
   initialRunsByWorkflowId,
   initialExpandedTemplateType = null,
 }: TeacherAgentWorkflowsPanelProps) {
-  const { isSandbox, guardWrite } = useSandboxWriteGuard();
+  const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("教师");
   const { openWithFocusTarget } = useGlobalAssistantActions();
   const [workflows, setWorkflows] = useState<AgentWorkflowItem[]>(initialWorkflows ?? []);
   const [templates, setTemplates] = useState<AgentWorkflowTemplateInfo[]>(() =>
@@ -1686,7 +1687,7 @@ export function TeacherAgentWorkflowsPanel({
 
                   {workflow?.nextRunAt && isEnabled ? (
                     <p className="text-xs text-ink-muted">
-                      下次预计自动运行：{formatShortDate(workflow.nextRunAt)}
+                      下次预计自动运行：{formatShortMonthDayTime(workflow.nextRunAt)}
                     </p>
                   ) : null}
 
@@ -1752,7 +1753,7 @@ export function TeacherAgentWorkflowsPanel({
                                     {run.triggerType === "manual" ? "手动触发" : "定时触发"}
                                   </Badge>
                                   <span className="text-ink-soft">
-                                    {formatShortDate(run.createdAt || run.scheduledFor)}
+                                    {formatShortMonthDayTime(run.createdAt || run.scheduledFor)}
                                   </span>
                                   {run.errorMessage ? (
                                     <span className="text-ink-muted">{run.errorMessage}</span>
@@ -2118,7 +2119,7 @@ export function TeacherAgentWorkflowsPanel({
                                         {run.triggerType === "manual" ? "手动触发" : "定时触发"}
                                       </Badge>
                                       <span className="text-ink-soft">
-                                        {formatShortDate(run.createdAt || run.scheduledFor)}
+                                        {formatShortMonthDayTime(run.createdAt || run.scheduledFor)}
                                       </span>
                                       {run.errorMessage ? (
                                         <span className="text-ink-muted">{run.errorMessage}</span>

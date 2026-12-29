@@ -119,10 +119,10 @@ import { isAbortError, runWithConcurrency } from "@/lib/concurrency";
 import { normalizeRemediationContext } from "@/lib/remediation-context";
 import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
-  LooseleafSectionSkeleton,
-  useSandboxWriteGuard,
-  type TeacherTabId,
-} from "./shared";
+  useRoleSandboxWriteGuard,
+  WorkbenchSectionSkeleton,
+} from "@/features/shared/workbench-primitives";
+import type { TeacherTabId } from "./shared";
 import {
   useTeacherViewAssistantContext,
   type TeacherViewAssistantContextInput,
@@ -1446,7 +1446,7 @@ export function TeacherGradebookView({
   pendingAgentPrefill,
   onClearPendingPrefill,
 }: TeacherGradebookViewProps) {
-  const { guardWrite } = useSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId],
@@ -2435,7 +2435,7 @@ export function TeacherGradebookView({
         ) : null}
 
         {loading ? (
-          <LooseleafSectionSkeleton rows={3} />
+          <WorkbenchSectionSkeleton rows={3} seed="teacher-skeleton-sheet" />
         ) : !gradebook || gradebook.students.length === 0 ? (
           <Empty seed="gradebook-empty">
             <EmptyHeader>

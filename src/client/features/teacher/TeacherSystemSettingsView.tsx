@@ -70,7 +70,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatShortDate, useSandboxWriteGuard } from "./shared";
+import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import { SchoolPlanAndQuotaPanel } from "./SchoolPlanAndQuotaPanel";
 import { SchoolStaffManagementPanel } from "./SchoolStaffManagementPanel";
 
@@ -94,7 +95,7 @@ export function TeacherSystemSettingsView({
   userId,
   userRole,
 }: TeacherSystemSettingsViewProps) {
-  const { guardWrite } = useSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const isAdmin = userRole === "admin";
 
   // School AI settings (Admin)
@@ -400,7 +401,7 @@ export function TeacherSystemSettingsView({
                         </TableCell>
                         <TableCell className="font-hand font-bold text-ink">{item.titleZh}</TableCell>
                         <TableCell className="text-xs text-ink-muted">
-                          {formatShortDate(item.deletedAt)}
+                          {formatShortMonthDayTime(item.deletedAt)}
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex items-center justify-end gap-1.5">

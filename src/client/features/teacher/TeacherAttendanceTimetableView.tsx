@@ -100,9 +100,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { runWithConcurrency } from "@/lib/concurrency";
 import { exportClassAttendanceCsv, exportClassTimetableCsv } from "@/lib/wechat-share";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import {
   formatDateOnly,
-  useSandboxWriteGuard,
   type TeacherTabId,
 } from "./shared";
 import {
@@ -1038,7 +1038,7 @@ export function TeacherAttendanceTimetableView({
   pendingEntityFocus,
   onClearEntityFocus,
 }: TeacherAttendanceTimetableViewProps) {
-  const { guardWrite } = useSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("教师");
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId],

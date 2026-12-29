@@ -139,11 +139,11 @@ import {
   AssignmentDeadlineCalendar,
   type CalendarAssignmentItem,
 } from "@/features/shared/AssignmentDeadlineCalendar";
+import { formatShortMonthDayTime } from "@/lib/datetime";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import { StudentSubjectToolsDrawer } from "./StudentSubjectToolsDrawer";
 import {
   formatSecondsClock,
-  formatShortDate,
-  useStudentSandboxWriteGuard,
   type StudentTabId,
   type TutorLaunchContext,
 } from "./shared";
@@ -818,7 +818,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
   onExamLockChange,
 }: StudentAssignmentsViewProps) {
   const effectiveUserId = userId ?? studentId ?? "anon";
-  const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
+  const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("学生");
   const [filter, setFilter] = useState<StatusFilter>(() => {
     if (
       assignments.some(
@@ -2388,7 +2388,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                 <span>·</span>
                 <span className="flex items-center gap-1">
                   <Clock className="size-3.5" />
-                  截止 {formatShortDate(activeAssignment.dueAt)}
+                  截止 {formatShortMonthDayTime(activeAssignment.dueAt, "灵活安排")}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -2535,7 +2535,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                     {draftStatus === "saving"
                       ? "正在同步草稿..."
                       : draftSavedAt
-                        ? `草稿已保存 (${formatShortDate(draftSavedAt)})`
+                        ? `草稿已保存 (${formatShortMonthDayTime(draftSavedAt, "灵活安排")})`
                         : "支持云端与本地双保险草稿"}
                   </span>
                   <Button
@@ -2616,9 +2616,9 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                       </StickyNoteContent>
                       <StickyNoteFooter className="text-xs text-ink-muted">
                         {activeAssignment.gradedAt
-                          ? `批改时间：${formatShortDate(activeAssignment.gradedAt)}`
+                          ? `批改时间：${formatShortMonthDayTime(activeAssignment.gradedAt, "灵活安排")}`
                           : activeAssignment.returnedAt
-                            ? `退回时间：${formatShortDate(activeAssignment.returnedAt)}`
+                            ? `退回时间：${formatShortMonthDayTime(activeAssignment.returnedAt, "灵活安排")}`
                             : "教师批改反馈"}
                       </StickyNoteFooter>
                     </StickyNote>
@@ -3787,7 +3787,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
                       "请按要求完成本题单并在截止时间前提交。"}
                   </p>
                   <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
-                    <span className="tabular-nums">截止：{formatShortDate(asg.dueAt)}</span>
+                    <span className="tabular-nums">截止：{formatShortMonthDayTime(asg.dueAt, "灵活安排")}</span>
                     <span className="tabular-nums">满分：{asg.maxScore} 分</span>
                     <span className="tabular-nums">题目数：{asg.questions?.length ?? 0} 题</span>
                   </div>

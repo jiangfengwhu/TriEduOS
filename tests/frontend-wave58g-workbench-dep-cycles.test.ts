@@ -201,22 +201,30 @@ vi.mock("@/features/teacher/LessonInlineEditor", () => ({
   LessonInlineEditor: passthrough("div"),
 }));
 
+vi.mock("@/lib/datetime", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/datetime")>("@/lib/datetime");
+  return {
+    ...actual,
+    formatShortMonthDayTime: (v?: string | null) => v || "",
+  };
+});
+
+vi.mock("@/features/shared/workbench-primitives", async () => {
+  const actual = await vi.importActual<typeof import("@/features/shared/workbench-primitives")>(
+    "@/features/shared/workbench-primitives",
+  );
+  return {
+    ...actual,
+    useRoleSandboxWriteGuard: () => ({
+      isSandbox: false,
+      guardWrite: mockGuardWrite,
+    }),
+  };
+});
+
 vi.mock("@/features/teacher/shared", () => ({
   ClassContextBar: ({ children, extra }: { children?: ReactNode; extra?: ReactNode }) =>
     createElement("div", { "data-class-context-bar": "true" }, children, extra),
-  formatShortDate: (v: string) => v || "",
-  useSandboxWriteGuard: () => ({
-    isSandbox: false,
-    guardWrite: mockGuardWrite,
-  }),
-}));
-
-vi.mock("@/features/student/shared", () => ({
-  formatShortDate: (v: string) => v || "",
-  useStudentSandboxWriteGuard: () => ({
-    isSandbox: false,
-    guardWrite: mockGuardWrite,
-  }),
 }));
 
 vi.mock("@/components/ui/alert", () => ({

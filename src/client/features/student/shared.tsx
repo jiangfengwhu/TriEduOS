@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Lock, School, Ticket as TicketIcon } from "lucide-react";
 import type {
-  AgentPendingActionItem,
   AgentResultCard,
   AgentResultCardAction,
   ClassroomHighlightItem,
@@ -9,9 +8,9 @@ import type {
   StudentTimetableSlot,
 } from "@shared/types";
 import { joinClassByCode } from "@/api";
-import { useIsSandbox } from "@/core";
 import { hasWorkspaceActionContextPayload } from "@/lib/agent-store";
 import { openGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -23,9 +22,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Paper } from "@/components/ui/paper";
-import { Reveal } from "@/components/ui/reveal";
-import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 
 export type StudentTabId =
@@ -99,10 +95,6 @@ export function handleStudentAgentCardAction(
   return false;
 }
 
-export function shouldRefreshOnStudentActionUpdate(action: AgentPendingActionItem): boolean {
-  return action.status === "executed" || action.status === "confirmed";
-}
-
 export interface TutorLaunchContext {
   subject?: string;
   knowledgePoint?: string;
@@ -147,34 +139,6 @@ export function resolveEncouragementFocusTarget(
     return { mode: "encouragement", itemId: matchedEnc.id };
   }
   return { mode: "wall", itemId: null };
-}
-
-export function useStudentSandboxWriteGuard() {
-  const isSandbox = useIsSandbox();
-
-  const guardWrite = useCallback(
-    (actionLabel = "此操作"): boolean => {
-      if (!isSandbox) return true;
-      toast.warning(
-        `当前处于 30 秒只读体验模式，已拦截「${actionLabel}」。请登录正式学生账号后继续。`,
-      );
-      return false;
-    },
-    [isSandbox],
-  );
-
-  return { isSandbox, guardWrite };
-}
-
-export function formatShortDate(value?: string | null): string {
-  if (!value) return "灵活安排";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value.slice(0, 16);
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  const h = String(d.getHours()).padStart(2, "0");
-  const min = String(d.getMinutes()).padStart(2, "0");
-  return `${m}-${day} ${h}:${min}`;
 }
 
 export function formatSecondsClock(totalSeconds: number): string {
@@ -414,26 +378,6 @@ export function useMinuteClock(): Date {
   return now;
 }
 
-export function StudentSectionSkeleton({ rows = 3 }: { rows?: number }) {
-  return (
-    <Reveal effect="soak" threshold={0.01}>
-      <Paper stock="paper" seed="student-skeleton-sheet" className="space-y-4 p-6">
-        <Skeleton className="h-7 w-52" />
-        <Skeleton className="h-4 w-80 max-w-full" />
-        <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: rows }).map((_, i) => (
-            <div key={i} className="space-y-2.5 rounded-sm border border-line-soft p-4">
-              <Skeleton className="h-5 w-36" />
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-2/3" />
-            </div>
-          ))}
-        </div>
-      </Paper>
-    </Reveal>
-  );
-}
-
 export interface JoinClassDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -441,7 +385,7 @@ export interface JoinClassDialogProps {
 }
 
 export function JoinClassDialog({ open, onOpenChange, onJoined }: JoinClassDialogProps) {
-  const { isSandbox, guardWrite } = useStudentSandboxWriteGuard();
+  const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("学生");
   const [inviteCode, setInviteCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
 

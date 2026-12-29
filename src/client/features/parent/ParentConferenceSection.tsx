@@ -45,7 +45,7 @@ import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/i18n/context";
-import { useParentSandboxWriteGuard } from "./shared";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 
 export interface ParentConferenceSectionProps {
   studentId: string;
@@ -57,7 +57,7 @@ export function ParentConferenceSection({
   studentName,
 }: ParentConferenceSectionProps) {
   const { t } = useI18n();
-  const { guardWrite } = useParentSandboxWriteGuard();
+  const { guardWrite } = useRoleSandboxWriteGuard("家长");
 
   const [items, setItems] = useState<ParentConferenceEventView[]>([]);
   const [loading, setLoading] = useState(false);
