@@ -234,8 +234,8 @@ import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
 import { RubricItemsEditor } from "./RubricItemsEditor";
 import {
   RubricTemplateManagerSheet,
-  RubricTemplatePickerDialog,
-  SaveRubricTemplateDialog,
+  RubricTemplatePickerPopover,
+  SaveRubricTemplatePopover,
 } from "./RubricTemplateManagerSheet";
 import {
   cloneRubricItems,
@@ -1057,12 +1057,15 @@ const RETURN_REVISION_QUICK_CHIPS = [
 interface AssignmentCardProps {
   assignment: AssignmentItem;
   readOnly?: boolean;
+  defaultSubjectCode?: string;
+  defaultGradeLevel?: number | null;
+  guardWrite?: (actionLabel: string) => boolean;
+  onRubricTemplateSaved?: () => void;
   onViewReadOnly?: (asg: AssignmentItem) => void;
   onOpenGrading: (asg: AssignmentItem) => void;
   onRemindMissing: (asg: AssignmentItem) => void;
   onShareWeChat?: (asg: AssignmentItem) => void;
   onCollectToBank?: (asg: AssignmentItem) => void;
-  onCollectRubricToTemplate?: (asg: AssignmentItem) => void;
   onClone: (asg: AssignmentItem) => void;
   onEdit: (asg: AssignmentItem) => void;
   onDelete: (asg: AssignmentItem) => void;
@@ -1071,12 +1074,15 @@ interface AssignmentCardProps {
 const AssignmentCard = memo(function AssignmentCard({
   assignment: asg,
   readOnly = false,
+  defaultSubjectCode = "general",
+  defaultGradeLevel = null,
+  guardWrite,
+  onRubricTemplateSaved,
   onViewReadOnly,
   onOpenGrading,
   onRemindMissing,
   onShareWeChat,
   onCollectToBank,
-  onCollectRubricToTemplate,
   onClone,
   onEdit,
   onDelete,
@@ -1148,6 +1154,28 @@ const AssignmentCard = memo(function AssignmentCard({
                 <BellRing className="size-3.5" />
                 <span>一键催交</span>
               </Button>
+              {guardWrite && asg.rubric && asg.rubric.length > 0 ? (
+                <SaveRubricTemplatePopover
+                  mode="from-assignment"
+                  sourceAssignment={asg}
+                  defaultSubjectCode={defaultSubjectCode}
+                  defaultGradeLevel={defaultGradeLevel}
+                  guardWrite={guardWrite}
+                  onSaved={() => onRubricTemplateSaved?.()}
+                  trigger={
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid={`assignment-collect-rubric-btn-${asg.id}`}
+                      aria-label="收藏量规为模板"
+                      title="收藏量规为模板"
+                    >
+                      <BookmarkPlus className="size-3.5" />
+                    </Button>
+                  }
+                />
+              ) : null}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -1190,15 +1218,6 @@ const AssignmentCard = memo(function AssignmentCard({
                       <span>一键收录至校本题库</span>
                     </DropdownMenuItem>
                   ) : null}
-                  {onCollectRubricToTemplate && asg.rubric && asg.rubric.length > 0 ? (
-                    <DropdownMenuItem
-                      data-testid={`assignment-collect-rubric-btn-${asg.id}`}
-                      onClick={() => onCollectRubricToTemplate(asg)}
-                    >
-                      <BookmarkPlus className="size-3.5" />
-                      <span>收藏量规为模板</span>
-                    </DropdownMenuItem>
-                  ) : null}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     className="text-red focus:text-red"
@@ -1238,6 +1257,8 @@ interface RedPenGradingPanelProps {
     patch: Partial<SubmissionItem>,
   ) => void;
   onAllowCommentsChanged: (assignmentId: string, next: boolean) => void;
+  onOpenCommentLibrary?: () => void;
+  commentDraftSlot?: ReactNode;
 }
 
 function buildInitialGradingDraft(
@@ -1274,6 +1295,8 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
   onOpenReleaseDialog,
   onSubmissionGraded,
   onAllowCommentsChanged,
+  onOpenCommentLibrary,
+  commentDraftSlot,
 }: RedPenGradingPanelProps) {
   const [returnPopoverOpen, setReturnPopoverOpen] = useState(false);
   const [returnReasonDraft, setReturnReasonDraft] = useState("请补充关键推导步骤后重新提交。");
@@ -1914,6 +1937,18 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
                           <Plus className="size-3.5" />
                           <span>新建</span>
                         </Button>
+                        {onOpenCommentLibrary ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            data-testid="comment-bank-open-library-btn"
+                            onClick={onOpenCommentLibrary}
+                          >
+                            <Layers className="size-3" />
+                            <span>管理库</span>
+                          </Button>
+                        ) : null}
                       </div>
                     </div>
 
@@ -2170,6 +2205,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
                 </Popover>
               </div>
             </div>
+            {commentDraftSlot}
             <InlineTextAssistTrigger
               key={`grading-feedback-assist-${activeSubmission?.id ?? "none"}`}
               role="teacher"
@@ -2634,10 +2670,10 @@ export function TeacherAssignmentsView({
   const [loadingClassWorksheet, setLoadingClassWorksheet] = useState(false);
   const [bankRefreshNonce, setBankRefreshNonce] = useState(0);
   const [rubricManagerOpen, setRubricManagerOpen] = useState(false);
-  const [rubricTemplatesRefreshNonce, setRubricTemplatesRefreshNonce] = useState(0);
-  const [collectRubricAssignment, setCollectRubricAssignment] = useState<AssignmentItem | null>(
-    null,
+  const [rubricManagerDefaultTab, setRubricManagerDefaultTab] = useState<"rubrics" | "comments">(
+    "rubrics",
   );
+  const [rubricTemplatesRefreshNonce, setRubricTemplatesRefreshNonce] = useState(0);
   const [commentTemplateDraftOpen, setCommentTemplateDraftOpen] = useState(false);
   const [commentTemplateDraftTitle, setCommentTemplateDraftTitle] = useState("");
   const [commentTemplateDraftContent, setCommentTemplateDraftContent] = useState("");
@@ -3619,6 +3655,114 @@ export function TeacherAssignmentsView({
         onOpenReleaseDialog={handleOpenReleaseDialog}
         onSubmissionGraded={handleSubmissionGraded}
         onAllowCommentsChanged={handleAllowCommentsChanged}
+        onOpenCommentLibrary={() => {
+          setRubricManagerDefaultTab("comments");
+          setRubricManagerOpen(true);
+        }}
+        commentDraftSlot={
+          commentTemplateDraftOpen ? (
+            <div
+              data-testid="teacher-comment-template-inline-draft"
+              className="space-y-2 rounded-sm border border-line bg-paper-shade/50 p-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-hand text-xs font-bold text-ink">
+                  评语模板草稿（来自全局助手）
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={savingCommentDraft}
+                  aria-label="收起评语草稿"
+                  onClick={() => setCommentTemplateDraftOpen(false)}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <Input
+                  id="prefill-tpl-title"
+                  value={commentTemplateDraftTitle}
+                  onChange={(e) => setCommentTemplateDraftTitle(e.target.value)}
+                  placeholder="模板名称（选填）"
+                  className="h-8 text-xs"
+                />
+                <Input
+                  id="prefill-tpl-category"
+                  value={commentTemplateDraftCategory}
+                  onChange={(e) => setCommentTemplateDraftCategory(e.target.value)}
+                  placeholder="分类标签（如：鼓励肯定）"
+                  className="h-8 text-xs"
+                />
+              </div>
+              <Textarea
+                id="prefill-tpl-content"
+                rows={2}
+                value={commentTemplateDraftContent}
+                onChange={(e) => setCommentTemplateDraftContent(e.target.value)}
+                placeholder="输入可复用的红笔批改评语..."
+                className="text-xs"
+              />
+              <div className="flex items-center justify-end gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={savingCommentDraft}
+                  onClick={() => setCommentTemplateDraftOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={savingCommentDraft}
+                  data-testid="comment-template-draft-submit-btn"
+                  onClick={async () => {
+                    if (!guardWrite("保存评语模板")) return;
+                    const content = commentTemplateDraftContent.trim();
+                    if (!content) {
+                      toast.warning("请先填写评语正文");
+                      return;
+                    }
+                    const titlePrefix = commentTemplateDraftTitle.trim();
+                    const finalContent =
+                      titlePrefix && !content.startsWith(titlePrefix)
+                        ? `【${titlePrefix}】${content}`
+                        : content;
+                    setSavingCommentDraft(true);
+                    try {
+                      const res = await createCommentTemplateApi({
+                        category:
+                          commentTemplateDraftCategory.trim() || COMMENT_CATEGORY_PRESETS[0],
+                        content: finalContent,
+                        isPinned: false,
+                      });
+                      setCommentTemplates((prev) =>
+                        sortCommentTemplates([
+                          res.template,
+                          ...prev.filter((item) => item.id !== res.template.id),
+                        ]),
+                      );
+                      setCommentTemplateDraftOpen(false);
+                      toast.success("已保存至云端评语库");
+                    } catch (err) {
+                      toast.error(
+                        err instanceof Error ? err.message : "保存评语模板失败，请重试",
+                      );
+                    } finally {
+                      setSavingCommentDraft(false);
+                    }
+                  }}
+                >
+                  {savingCommentDraft ? <Loader2 className="size-3 animate-spin" /> : null}
+                  <span>{savingCommentDraft ? "保存中..." : "加入评语库"}</span>
+                </Button>
+              </div>
+            </div>
+          ) : null
+        }
       />
     );
 
@@ -3930,6 +4074,23 @@ export function TeacherAssignmentsView({
             </ScrollCueContainer>
           </DialogContent>
         </Dialog>
+
+        {!isSubstituteReadOnly ? (
+          <RubricTemplateManagerSheet
+            open={rubricManagerOpen}
+            onOpenChange={setRubricManagerOpen}
+            defaultTab={rubricManagerDefaultTab}
+            currentUserId={currentUserId}
+            currentUserRole={currentUserRole}
+            defaultSubjectCode={activeClass?.subject || "general"}
+            defaultGradeLevel={activeClass?.gradeLevel ?? null}
+            refreshNonce={rubricTemplatesRefreshNonce}
+            commentTemplates={commentTemplates}
+            onCommentTemplatesChange={setCommentTemplates}
+            guardWrite={guardWrite}
+            onTemplatesMutated={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
+          />
+        ) : null}
       </div>
     );
   }
@@ -3962,10 +4123,13 @@ export function TeacherAssignmentsView({
             variant="outline"
             className="min-h-9 sm:min-h-0"
             data-testid="open-rubric-template-manager-btn"
-            onClick={() => setRubricManagerOpen(true)}
+            onClick={() => {
+              setRubricManagerDefaultTab("rubrics");
+              setRubricManagerOpen(true);
+            }}
           >
             <Layers className="size-4" />
-            <span>量规模板库</span>
+            <span>量规与评语库</span>
           </Button>
           <Button
             type="button"
@@ -4010,6 +4174,129 @@ export function TeacherAssignmentsView({
           </DropdownMenu>
         </div>
       )}
+
+      {/* 高频评语模板预填草稿原位确认条（非批改态时展示在作业目录上方） */}
+      {commentTemplateDraftOpen ? (
+        <Paper
+          stock="slip"
+          edge="cut"
+          tilt={false}
+          seed="comment-template-inline-draft"
+          data-testid="teacher-comment-template-inline-draft"
+          className="space-y-3 px-4 py-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-hand text-base font-bold text-ink">评语模板草稿（原位确认）</h3>
+              <p className="text-xs text-ink-muted">
+                已从全局助手载入评语草稿，微调后即可直接存入云端红笔评语库。
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={savingCommentDraft}
+              aria-label="关闭评语草稿"
+              onClick={() => setCommentTemplateDraftOpen(false)}
+            >
+              <X className="size-4" />
+            </Button>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label htmlFor="prefill-tpl-title" className="text-xs">
+                模板名称
+              </Label>
+              <Input
+                id="prefill-tpl-title"
+                value={commentTemplateDraftTitle}
+                onChange={(e) => setCommentTemplateDraftTitle(e.target.value)}
+                placeholder="例如：解题步骤规范表扬"
+                className="h-8 text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="prefill-tpl-category" className="text-xs">
+                分类标签
+              </Label>
+              <Input
+                id="prefill-tpl-category"
+                value={commentTemplateDraftCategory}
+                onChange={(e) => setCommentTemplateDraftCategory(e.target.value)}
+                placeholder="例如：鼓励肯定 / 错因提醒"
+                className="h-8 text-xs"
+              />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="prefill-tpl-content" className="text-xs">
+              评语正文
+            </Label>
+            <Textarea
+              id="prefill-tpl-content"
+              rows={2}
+              value={commentTemplateDraftContent}
+              onChange={(e) => setCommentTemplateDraftContent(e.target.value)}
+              placeholder="输入可复用的红笔批改评语..."
+              className="text-xs"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={savingCommentDraft}
+              onClick={() => setCommentTemplateDraftOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={savingCommentDraft}
+              data-testid="comment-template-draft-submit-btn"
+              onClick={async () => {
+                if (!guardWrite("保存评语模板")) return;
+                const content = commentTemplateDraftContent.trim();
+                if (!content) {
+                  toast.warning("请先填写评语正文");
+                  return;
+                }
+                const titlePrefix = commentTemplateDraftTitle.trim();
+                const finalContent =
+                  titlePrefix && !content.startsWith(titlePrefix)
+                    ? `【${titlePrefix}】${content}`
+                    : content;
+                setSavingCommentDraft(true);
+                try {
+                  const res = await createCommentTemplateApi({
+                    category: commentTemplateDraftCategory.trim() || COMMENT_CATEGORY_PRESETS[0],
+                    content: finalContent,
+                    isPinned: false,
+                  });
+                  setCommentTemplates((prev) =>
+                    sortCommentTemplates([
+                      res.template,
+                      ...prev.filter((item) => item.id !== res.template.id),
+                    ]),
+                  );
+                  setCommentTemplateDraftOpen(false);
+                  toast.success("已保存至云端评语库");
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "保存评语模板失败，请重试");
+                } finally {
+                  setSavingCommentDraft(false);
+                }
+              }}
+            >
+              {savingCommentDraft ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              <span>{savingCommentDraft ? "保存中..." : "加入评语库"}</span>
+            </Button>
+          </div>
+        </Paper>
+      ) : null}
 
       <Paper stock="paper" rules="ruled" seed="assignments-dir-paper" className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -4140,7 +4427,10 @@ export function TeacherAssignmentsView({
                   })
                 }
                 onCollectToBank={handleCollectToSchoolBank}
-                onCollectRubricToTemplate={(item) => setCollectRubricAssignment(item)}
+                defaultSubjectCode={activeClass?.subject || "general"}
+                defaultGradeLevel={activeClass?.gradeLevel ?? null}
+                guardWrite={guardWrite}
+                onRubricTemplateSaved={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
                 onClone={openCloneDialogForCard}
                 onEdit={openEditEditor}
                 onDelete={handleRequestDeleteCard}
@@ -4236,127 +4526,23 @@ export function TeacherAssignmentsView({
         />
       ) : null}
 
-      {/* 个人与校本评分量规模板库管理抽屉 */}
+      {/* 统一二级资源库（评分量规 + 高频评语） */}
       {!isSubstituteReadOnly ? (
-        <>
-          <RubricTemplateManagerSheet
-            open={rubricManagerOpen}
-            onOpenChange={setRubricManagerOpen}
-            currentUserId={currentUserId}
-            currentUserRole={currentUserRole}
-            defaultSubjectCode={activeClass?.subject || "general"}
-            defaultGradeLevel={activeClass?.gradeLevel ?? null}
-            refreshNonce={rubricTemplatesRefreshNonce}
-            guardWrite={guardWrite}
-            onTemplatesMutated={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
-          />
-          <SaveRubricTemplateDialog
-            open={Boolean(collectRubricAssignment)}
-            onOpenChange={(nextOpen) => {
-              if (!nextOpen) setCollectRubricAssignment(null);
-            }}
-            mode="from-assignment"
-            sourceAssignment={collectRubricAssignment}
-            defaultSubjectCode={activeClass?.subject || "general"}
-            defaultGradeLevel={activeClass?.gradeLevel ?? null}
-            guardWrite={guardWrite}
-            onSaved={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
-          />
-        </>
+        <RubricTemplateManagerSheet
+          open={rubricManagerOpen}
+          onOpenChange={setRubricManagerOpen}
+          defaultTab={rubricManagerDefaultTab}
+          currentUserId={currentUserId}
+          currentUserRole={currentUserRole}
+          defaultSubjectCode={activeClass?.subject || "general"}
+          defaultGradeLevel={activeClass?.gradeLevel ?? null}
+          refreshNonce={rubricTemplatesRefreshNonce}
+          commentTemplates={commentTemplates}
+          onCommentTemplatesChange={setCommentTemplates}
+          guardWrite={guardWrite}
+          onTemplatesMutated={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
+        />
       ) : null}
-
-      {/* 高频评语模板预填草稿弹窗 */}
-      <Dialog open={commentTemplateDraftOpen} onOpenChange={setCommentTemplateDraftOpen}>
-        <DialogContent className="sm:max-w-lg" data-testid="teacher-comment-template-prefill-dialog">
-          <DialogHeader>
-            <DialogTitle className="font-hand text-xl">评语模板草稿</DialogTitle>
-            <DialogDescription>
-              已从全局助手载入评语草稿，可微调后加入本场红笔批改评语库或复制使用。
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 py-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="prefill-tpl-title">模板名称</Label>
-              <Input
-                id="prefill-tpl-title"
-                value={commentTemplateDraftTitle}
-                onChange={(e) => setCommentTemplateDraftTitle(e.target.value)}
-                placeholder="例如：解题步骤规范表扬"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="prefill-tpl-category">分类标签</Label>
-              <Input
-                id="prefill-tpl-category"
-                value={commentTemplateDraftCategory}
-                onChange={(e) => setCommentTemplateDraftCategory(e.target.value)}
-                placeholder="例如：鼓励肯定 / 错因提醒"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="prefill-tpl-content">评语正文</Label>
-              <Textarea
-                id="prefill-tpl-content"
-                rows={4}
-                value={commentTemplateDraftContent}
-                onChange={(e) => setCommentTemplateDraftContent(e.target.value)}
-                placeholder="输入可复用的红笔批改评语..."
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={savingCommentDraft}
-              onClick={() => setCommentTemplateDraftOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              disabled={savingCommentDraft}
-              data-testid="comment-template-draft-submit-btn"
-              onClick={async () => {
-                if (!guardWrite("保存评语模板")) return;
-                const content = commentTemplateDraftContent.trim();
-                if (!content) {
-                  toast.warning("请先填写评语正文");
-                  return;
-                }
-                const titlePrefix = commentTemplateDraftTitle.trim();
-                const finalContent =
-                  titlePrefix && !content.startsWith(titlePrefix)
-                    ? `【${titlePrefix}】${content}`
-                    : content;
-                setSavingCommentDraft(true);
-                try {
-                  const res = await createCommentTemplateApi({
-                    category: commentTemplateDraftCategory.trim() || COMMENT_CATEGORY_PRESETS[0],
-                    content: finalContent,
-                    isPinned: false,
-                  });
-                  setCommentTemplates((prev) =>
-                    sortCommentTemplates([
-                      res.template,
-                      ...prev.filter((item) => item.id !== res.template.id),
-                    ]),
-                  );
-                  setCommentTemplateDraftOpen(false);
-                  toast.success("已保存至云端评语库");
-                } catch (err) {
-                  toast.error(err instanceof Error ? err.message : "保存评语模板失败，请重试");
-                } finally {
-                  setSavingCommentDraft(false);
-                }
-              }}
-            >
-              {savingCommentDraft ? <Loader2 className="size-3.5 animate-spin" /> : null}
-              <span>{savingCommentDraft ? "保存中..." : "加入评语库"}</span>
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* 删除作业确认 AlertDialog */}
       <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
@@ -4523,8 +4709,6 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
   const [examParsedTitleHint, setExamParsedTitleHint] = useState("");
   const [questionDraftNonce, setQuestionDraftNonce] = useState(0);
   const [rubricDraftNonce, setRubricDraftNonce] = useState(0);
-  const [rubricPickerOpen, setRubricPickerOpen] = useState(false);
-  const [saveRubricDialogOpen, setSaveRubricDialogOpen] = useState(false);
   const [pendingApplyRubricTemplate, setPendingApplyRubricTemplate] =
     useState<RubricTemplateItem | null>(null);
   const [importedRubricNoticePoints, setImportedRubricNoticePoints] = useState<number | null>(null);
@@ -4533,7 +4717,6 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
     const cloned = cloneRubricItems(tpl.items);
     setFormRubric(cloned);
     setRubricExpanded(true);
-    setRubricPickerOpen(false);
     const tplTotal =
       tpl.totalPoints > 0
         ? tpl.totalPoints
@@ -5989,34 +6172,51 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                     />
                   </Button>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      data-testid="assignment-rubric-import-btn"
-                      onClick={() => setRubricPickerOpen(true)}
-                    >
-                      <FolderOpen className="size-3.5" />
-                      <span>从模板库导入</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      data-testid="assignment-rubric-save-template-btn"
-                      onClick={() => {
+                    <RubricTemplatePickerPopover
+                      defaultSubjectCode={activeClass?.subject || "general"}
+                      refreshNonce={rubricTemplatesRefreshNonce}
+                      onSelectTemplate={handleRequestSelectRubricTemplate}
+                      trigger={
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="assignment-rubric-import-btn"
+                        >
+                          <FolderOpen className="size-3.5" />
+                          <span>从模板库导入</span>
+                        </Button>
+                      }
+                    />
+                    <SaveRubricTemplatePopover
+                      mode="from-form"
+                      items={formRubric}
+                      defaultTitle={formTitle}
+                      defaultSubjectCode={activeClass?.subject || "general"}
+                      defaultGradeLevel={activeClass?.gradeLevel ?? null}
+                      guardWrite={guardWrite}
+                      onBeforeOpen={() => {
                         const validation = validateRubricItemsClient(formRubric);
                         if (!validation.ok) {
                           toast.error(validation.error);
                           setRubricExpanded(true);
-                          return;
+                          return false;
                         }
-                        setSaveRubricDialogOpen(true);
+                        return true;
                       }}
-                    >
-                      <BookmarkPlus className="size-3.5" />
-                      <span>存为模板</span>
-                    </Button>
+                      onSaved={() => onRubricTemplateSaved?.()}
+                      trigger={
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="assignment-rubric-save-template-btn"
+                        >
+                          <BookmarkPlus className="size-3.5" />
+                          <span>存为模板</span>
+                        </Button>
+                      }
+                    />
                     <Button
                       type="button"
                       size="sm"
@@ -6952,26 +7152,6 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
-      <RubricTemplatePickerDialog
-        open={rubricPickerOpen}
-        onOpenChange={setRubricPickerOpen}
-        defaultSubjectCode={activeClass?.subject || "general"}
-        refreshNonce={rubricTemplatesRefreshNonce}
-        onSelectTemplate={handleRequestSelectRubricTemplate}
-      />
-
-      <SaveRubricTemplateDialog
-        open={saveRubricDialogOpen}
-        onOpenChange={setSaveRubricDialogOpen}
-        mode="from-form"
-        items={formRubric}
-        defaultTitle={formTitle}
-        defaultSubjectCode={activeClass?.subject || "general"}
-        defaultGradeLevel={activeClass?.gradeLevel ?? null}
-        guardWrite={guardWrite}
-        onSaved={() => onRubricTemplateSaved?.()}
-      />
 
       <AlertDialog
         open={Boolean(pendingApplyRubricTemplate)}

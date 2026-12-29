@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Building2,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   FileSpreadsheet,
@@ -57,14 +58,7 @@ import { useI18n } from "@/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
@@ -199,6 +193,7 @@ export function SchoolStaffManagementPanel({
 
   // Single teacher provision dialog state
   const [provisionOpen, setProvisionOpen] = useState(false);
+  const [provOptionalOpen, setProvOptionalOpen] = useState(false);
   const [provName, setProvName] = useState("");
   const [provNameEn, setProvNameEn] = useState("");
   const [provEmail, setProvEmail] = useState("");
@@ -1638,11 +1633,12 @@ export function SchoolStaffManagementPanel({
             <Button
               type="button"
               size="sm"
+              variant={provisionOpen ? "secondary" : "default"}
               data-testid="staff-open-provision-btn"
-              onClick={() => setProvisionOpen(true)}
+              onClick={() => setProvisionOpen((prev) => !prev)}
             >
               <UserPlus className="size-4" />
-              <span>{t.staffOnboarding.provisionSingleBtn}</span>
+              <span>{provisionOpen ? "收起开通表单" : t.staffOnboarding.provisionSingleBtn}</span>
             </Button>
             <Button
               type="button"
@@ -1667,6 +1663,161 @@ export function SchoolStaffManagementPanel({
         </div>
 
         <Separator className="my-4" />
+
+        {/* Single Teacher Inline Provisioning Form */}
+        {provisionOpen ? (
+          <div
+            data-testid="staff-provision-inline-form"
+            className="mb-4 space-y-3 rounded-sm border border-line bg-paper-soft/70 p-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h4 className="flex items-center gap-1.5 font-hand text-base font-bold text-ink">
+                  <UserPlus className="size-4 text-ink-you" />
+                  <span>{t.staffOnboarding.provisionSingleBtn}</span>
+                </h4>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  创建待激活（unclaimed）教师档案并签发 72 小时一次性激活令牌；仅姓名与电子邮箱为必填项。
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-label="收起单人开通表单"
+                onClick={() => setProvisionOpen(false)}
+              >
+                <X className="size-3.5" />
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="prov-name" className="text-xs">
+                  教师姓名 *
+                </Label>
+                <Input
+                  id="prov-name"
+                  value={provName}
+                  onChange={(e) => setProvName(e.target.value)}
+                  placeholder="例如：张敏"
+                  data-testid="provision-teacher-name"
+                  className="h-9 text-xs"
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="prov-email" className="text-xs">
+                  电子邮箱 *
+                </Label>
+                <Input
+                  id="prov-email"
+                  type="email"
+                  value={provEmail}
+                  onChange={(e) => setProvEmail(e.target.value)}
+                  placeholder="teacher@school.edu.cn"
+                  data-testid="provision-teacher-email"
+                  className="h-9 text-xs"
+                />
+              </div>
+            </div>
+
+            <Collapsible open={provOptionalOpen} onOpenChange={setProvOptionalOpen}>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <CollapsibleTrigger asChild>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    data-testid="provision-optional-fields-toggle"
+                    className="gap-1 px-1 text-xs text-ink-muted hover:text-ink"
+                  >
+                    <ChevronDown
+                      className={`size-3.5 transition-transform ${provOptionalOpen ? "rotate-180" : ""}`}
+                    />
+                    <span>
+                      {provOptionalOpen
+                        ? "收起选填信息"
+                        : "展开选填信息（英文名、工号、手机号、任教学科）"}
+                    </span>
+                  </Button>
+                </CollapsibleTrigger>
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setProvisionOpen(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={provSubmitting}
+                    data-testid="provision-teacher-submit"
+                    onClick={() => void handleProvisionSubmit()}
+                  >
+                    {provSubmitting ? "开通中..." : "确认开通并生成激活链接"}
+                  </Button>
+                </div>
+              </div>
+
+              <CollapsibleContent className="mt-3 border-t border-line-soft pt-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="prov-name-en" className="text-xs">
+                      英文名（选填）
+                    </Label>
+                    <Input
+                      id="prov-name-en"
+                      value={provNameEn}
+                      onChange={(e) => setProvNameEn(e.target.value)}
+                      placeholder="Min Zhang"
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="prov-emp" className="text-xs">
+                      工号（选填）
+                    </Label>
+                    <Input
+                      id="prov-emp"
+                      value={provEmployeeNo}
+                      onChange={(e) => setProvEmployeeNo(e.target.value)}
+                      placeholder="T2026001"
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="prov-phone" className="text-xs">
+                      手机号（选填）
+                    </Label>
+                    <Input
+                      id="prov-phone"
+                      value={provPhone}
+                      onChange={(e) => setProvPhone(e.target.value)}
+                      placeholder="13800138000"
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="prov-subjects" className="text-xs">
+                      任教学科（逗号分隔，选填）
+                    </Label>
+                    <Input
+                      id="prov-subjects"
+                      value={provSubjects}
+                      onChange={(e) => setProvSubjects(e.target.value)}
+                      placeholder="数学, 物理"
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                </div>
+              </CollapsibleContent>
+            </Collapsible>
+          </div>
+        ) : null}
 
         {/* Search & Status Filter Bar */}
         <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -1841,99 +1992,6 @@ export function SchoolStaffManagementPanel({
           </ScrollCueContainer>
         )}
       </Paper>
-
-      {/* Single Teacher Provisioning Dialog */}
-      <Dialog open={provisionOpen} onOpenChange={setProvisionOpen}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 font-hand text-xl">
-              <UserPlus className="size-5 text-ink-you" />
-              <span>{t.staffOnboarding.provisionSingleBtn}</span>
-            </DialogTitle>
-            <DialogDescription>
-              创建待激活（unclaimed）教师档案并签发 72 小时一次性激活令牌。
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="grid gap-3 py-2">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="grid gap-1.5">
-                <Label htmlFor="prov-name">教师姓名 *</Label>
-                <Input
-                  id="prov-name"
-                  value={provName}
-                  onChange={(e) => setProvName(e.target.value)}
-                  placeholder="例如：张敏"
-                  data-testid="provision-teacher-name"
-                />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="prov-name-en">英文名（选填）</Label>
-                <Input
-                  id="prov-name-en"
-                  value={provNameEn}
-                  onChange={(e) => setProvNameEn(e.target.value)}
-                  placeholder="Min Zhang"
-                />
-              </div>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="prov-email">电子邮箱 *</Label>
-              <Input
-                id="prov-email"
-                type="email"
-                value={provEmail}
-                onChange={(e) => setProvEmail(e.target.value)}
-                placeholder="teacher@school.edu.cn"
-                data-testid="provision-teacher-email"
-              />
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="grid gap-1.5">
-                <Label htmlFor="prov-emp">工号（选填）</Label>
-                <Input
-                  id="prov-emp"
-                  value={provEmployeeNo}
-                  onChange={(e) => setProvEmployeeNo(e.target.value)}
-                  placeholder="T2026001"
-                />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="prov-phone">手机号（选填）</Label>
-                <Input
-                  id="prov-phone"
-                  value={provPhone}
-                  onChange={(e) => setProvPhone(e.target.value)}
-                  placeholder="13800138000"
-                />
-              </div>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="prov-subjects">任教学科（用逗号分隔，选填）</Label>
-              <Input
-                id="prov-subjects"
-                value={provSubjects}
-                onChange={(e) => setProvSubjects(e.target.value)}
-                placeholder="数学, 物理"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setProvisionOpen(false)}>
-              取消
-            </Button>
-            <Button
-              type="button"
-              disabled={provSubmitting}
-              data-testid="provision-teacher-submit"
-              onClick={() => void handleProvisionSubmit()}
-            >
-              {provSubmitting ? "开通中..." : "确认开通并生成激活链接"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
