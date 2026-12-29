@@ -66,7 +66,6 @@ type RuntimeService struct {
 	ephemeralOpts        map[string]RunExecutionOptions
 	runPIISanitizers     map[string]*service.PIISanitizer
 	subscribers          map[string]map[chan struct{}]struct{}
-	deltaSubscribers     map[string]map[chan RunDeltaEvent]struct{}
 	eventBus             *runEventBus
 	runSem               chan struct{}
 	maxGlobalRuns        int
@@ -127,7 +126,6 @@ func NewRuntimeService(
 		ephemeralOpts:                   make(map[string]RunExecutionOptions),
 		runPIISanitizers:                make(map[string]*service.PIISanitizer),
 		subscribers:                     make(map[string]map[chan struct{}]struct{}),
-		deltaSubscribers:                make(map[string]map[chan RunDeltaEvent]struct{}),
 		eventBus:                        newRunEventBus(),
 		runSem:                          make(chan struct{}, DefaultMaxConcurrentRuns),
 		maxGlobalRuns:                   DefaultMaxConcurrentRuns,
@@ -433,37 +431,6 @@ func (s *RuntimeService) SubscribeRun(runID string) (<-chan struct{}, func()) {
 
 func (s *RuntimeService) notifyRun(runID string) {
 	s.getEventBus().notifyRun(runID)
-}
-
-// SubscribeRunDeltas returns a buffered channel receiving real-time in-memory text deltas for an active run.
-// Always call the returned unsubscribe function when the SSE stream closes to prevent channel/memory leaks.
-func (s *RuntimeService) SubscribeRunDeltas(runID string) (<-chan RunDeltaEvent, func()) {
-	ch, busUnsub := s.getEventBus().subscribeDeltaLegacy(runID)
-	s.mu.Lock()
-	if s.deltaSubscribers == nil {
-		s.deltaSubscribers = make(map[string]map[chan RunDeltaEvent]struct{})
-	}
-	if s.deltaSubscribers[runID] == nil {
-		s.deltaSubscribers[runID] = make(map[chan RunDeltaEvent]struct{})
-	}
-	s.deltaSubscribers[runID][ch] = struct{}{}
-	s.mu.Unlock()
-
-	var once sync.Once
-	unsub := func() {
-		once.Do(func() {
-			busUnsub()
-			s.mu.Lock()
-			if m, ok := s.deltaSubscribers[runID]; ok {
-				delete(m, ch)
-				if len(m) == 0 {
-					delete(s.deltaSubscribers, runID)
-				}
-			}
-			s.mu.Unlock()
-		})
-	}
-	return ch, unsub
 }
 
 // SubscribeRunDeltaStream returns a sequenced, backpressure-aware delta channel for SSE streaming.
