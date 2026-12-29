@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -74,6 +76,7 @@ func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/submissions/:submissionId/versions", anyAuth, h.listSubmissionVersions)
 	api.POST("/submissions/:submissionId/return", teacherOrAdmin, h.returnSubmission)
 	api.GET("/classes/:classId/gradebook", teacherOrAdmin, h.getClassGradebook)
+	api.GET("/classes/:classId/gradebook/export", teacherOrAdmin, h.exportClassGradebookCSV)
 	api.PUT("/classes/:classId/assignments/:assignmentId/students/:studentId/grade", h.withIdempotency(teacherOrAdmin, h.upsertGradebookCell)...)
 	api.POST("/classes/:classId/assignments/:assignmentId/batch-grade", teacherOrAdmin, h.batchGradeAssignmentColumn)
 	api.POST("/classes/:classId/gradebook/import/preview", teacherOrAdmin, h.previewGradebookCSVImport)
@@ -343,6 +346,19 @@ func (h *AssignmentHandler) getClassGradebook(c *gin.Context) {
 	user := h.currentUser(c)
 	res, err := h.svc.GetClassGradebook(c.Request.Context(), user, c.Param("classId"))
 	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AssignmentHandler) exportClassGradebookCSV(c *gin.Context) {
+	user := h.currentUser(c)
+	filename, data, err := h.svc.ExportClassGradebookCSV(c.Request.Context(), user, c.Param("classId"))
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="class-gradebook.csv"; filename*=UTF-8''%s`, url.PathEscape(filename)))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, "text/csv; charset=utf-8", data)
 }
 
 func (h *AssignmentHandler) upsertGradebookCell(c *gin.Context) {

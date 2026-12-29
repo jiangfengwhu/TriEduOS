@@ -843,6 +843,97 @@ func (r *AuthRepository) ClaimUnclaimedStudentAccount(
 	return &claimed, nil
 }
 
+// ClaimUnclaimedStudentByEmail atomically activates an unclaimed student placeholder account matching
+// the given email when that student registers, preserving user.ID, class enrollments, and parent links.
+// Returns (nil, nil) if no student account exists with that email, or ErrStudentAlreadyClaimed if active.
+func (r *AuthRepository) ClaimUnclaimedStudentByEmail(
+	ctx context.Context,
+	lowerEmail, displayName, displayNameEn, preferredLocale string,
+	cred auth.PasswordHashResult,
+	now time.Time,
+) (*auth.AuthUser, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var claimed *auth.AuthUser
+	err := WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		var userID, status string
+		err := tx.QueryRow(
+			ctx,
+			`SELECT id, status FROM users WHERE LOWER(email) = $1 AND role = 'student' LIMIT 1 FOR UPDATE`,
+			strings.ToLower(strings.TrimSpace(lowerEmail)),
+		).Scan(&userID, &status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if status != "unclaimed" {
+			return ErrStudentAlreadyClaimed
+		}
+
+		nowUTC := now.UTC()
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE users
+			 SET status = 'active',
+			     display_name = CASE WHEN $2 <> '' THEN $2 ELSE display_name END,
+			     display_name_en = CASE WHEN $3 <> '' THEN $3 ELSE display_name_en END,
+			     preferred_locale = $4,
+			     claimed_at = $5,
+			     updated_at = $5
+			 WHERE id = $1`,
+			userID, strings.TrimSpace(displayName), strings.TrimSpace(displayNameEn), preferredLocale, nowUTC,
+		); err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations)
+			 VALUES ($1, $2, $3, $4)
+			 ON CONFLICT (user_id) DO UPDATE
+			   SET password_hash = EXCLUDED.password_hash,
+			       password_salt = EXCLUDED.password_salt,
+			       iterations = EXCLUDED.iterations,
+			       updated_at = NOW()`,
+			userID, cred.Hash, cred.Salt, cred.Iterations,
+		); err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE student_claim_codes
+			 SET status = 'claimed',
+			     code_ciphertext = NULL,
+			     claimed_at = $2,
+			     updated_at = $2
+			 WHERE student_user_id = $1 AND status = 'active'`,
+			userID, nowUTC,
+		); err != nil {
+			return err
+		}
+
+		u, err := scanAuthUser(tx.QueryRow(
+			ctx,
+			`SELECT `+userAuthColumns+`
+			 FROM users WHERE id = $1`,
+			userID,
+		))
+		if err != nil {
+			return err
+		}
+		claimed = &u
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimed, nil
+}
+
 func (r *AuthRepository) FindUserWithCredentialsByEmail(ctx context.Context, lowerEmail string) (*UserWithCredentials, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err

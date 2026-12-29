@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -356,5 +357,207 @@ func (s *CommunicationService) ExportAnnouncementReceiptsCSV(
 	}
 
 	filename := fmt.Sprintf("%s-公告回执.csv", sanitizeExportFilename(rec.TitleZh, annID))
+	return filename, data, nil
+}
+
+type GradebookExportAssignment struct {
+	ID      string
+	TitleZh string
+	TitleEn string
+}
+
+type GradebookExportCell struct {
+	Status             string
+	Score              *float64
+	IsLate             bool
+	LatePenaltyApplied float64
+	RevisionCount      int
+}
+
+type GradebookExportRow struct {
+	StudentNo   string
+	DisplayName string
+	Scores      map[string]GradebookExportCell
+}
+
+func formatGradebookExportCellValue(cell GradebookExportCell, ok bool) string {
+	if !ok || cell.Status == "not_assigned" {
+		return ""
+	}
+	if cell.Status == "excused" {
+		return "EX"
+	}
+	lateSuffix := ""
+	if cell.LatePenaltyApplied > 0 {
+		lateSuffix = fmt.Sprintf(" (迟交 -%s)", strconv.FormatFloat(cell.LatePenaltyApplied, 'f', -1, 64))
+	} else if cell.IsLate {
+		lateSuffix = " (迟交)"
+	}
+	if cell.Status == "returned" {
+		revSuffix := ""
+		if cell.RevisionCount > 0 {
+			revSuffix = fmt.Sprintf(" 第%d次", cell.RevisionCount)
+		}
+		if cell.Score != nil {
+			return fmt.Sprintf("%s (待订正%s)%s", strconv.FormatFloat(*cell.Score, 'f', -1, 64), revSuffix, lateSuffix)
+		}
+		return fmt.Sprintf("待订正%s%s", revSuffix, lateSuffix)
+	}
+	if cell.Score != nil {
+		return fmt.Sprintf("%s%s", strconv.FormatFloat(*cell.Score, 'f', -1, 64), lateSuffix)
+	}
+	return strings.TrimSpace(lateSuffix)
+}
+
+// BuildGradebookCSV renders a UTF-8 BOM CSV with formula-injection protection and studentNo column.
+func BuildGradebookCSV(assignments []GradebookExportAssignment, rows []GradebookExportRow) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	w := csv.NewWriter(&buf)
+	header := make([]string, 0, 2+len(assignments))
+	header = append(header, "学号", "学生姓名")
+	for _, asg := range assignments {
+		title := strings.TrimSpace(asg.TitleZh)
+		if title == "" {
+			title = strings.TrimSpace(asg.TitleEn)
+		}
+		header = append(header, SanitizeCSVCell(title))
+	}
+	if err := w.Write(header); err != nil {
+		return nil, err
+	}
+
+	for _, r := range rows {
+		record := make([]string, 0, 2+len(assignments))
+		record = append(record, SanitizeCSVCell(r.StudentNo), SanitizeCSVCell(r.DisplayName))
+		for _, asg := range assignments {
+			cell, ok := r.Scores[asg.ID]
+			record = append(record, SanitizeCSVCell(formatGradebookExportCellValue(cell, ok)))
+		}
+		if err := w.Write(record); err != nil {
+			return nil, err
+		}
+	}
+
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func extractGradebookExportData(gb map[string]any) (string, []GradebookExportAssignment, []GradebookExportRow) {
+	className, _ := gb["className"].(string)
+
+	var assignments []GradebookExportAssignment
+	if rawAsgs, ok := gb["assignments"].([]gradebookAssignmentCol); ok {
+		assignments = make([]GradebookExportAssignment, 0, len(rawAsgs))
+		for _, a := range rawAsgs {
+			assignments = append(assignments, GradebookExportAssignment{
+				ID:      a.ID,
+				TitleZh: a.TitleZh,
+				TitleEn: a.TitleEn,
+			})
+		}
+	}
+
+	var rows []GradebookExportRow
+	if rawStudents, ok := gb["students"].([]map[string]any); ok {
+		rows = make([]GradebookExportRow, 0, len(rawStudents))
+		for _, st := range rawStudents {
+			studentNo, _ := st["studentNo"].(string)
+			displayName, _ := st["displayName"].(string)
+			scores := make(map[string]GradebookExportCell)
+			if rawScores, ok := st["scores"].(map[string]any); ok {
+				for asgID, rawCell := range rawScores {
+					switch c := rawCell.(type) {
+					case gradebookCellData:
+						scores[asgID] = GradebookExportCell{
+							Status:             c.Status,
+							Score:              c.Score,
+							IsLate:             c.IsLate,
+							LatePenaltyApplied: c.LatePenaltyApplied,
+							RevisionCount:      c.RevisionCount,
+						}
+					case *gradebookCellData:
+						if c != nil {
+							scores[asgID] = GradebookExportCell{
+								Status:             c.Status,
+								Score:              c.Score,
+								IsLate:             c.IsLate,
+								LatePenaltyApplied: c.LatePenaltyApplied,
+								RevisionCount:      c.RevisionCount,
+							}
+						}
+					case map[string]any:
+						cell := GradebookExportCell{}
+						cell.Status, _ = c["status"].(string)
+						if sc, ok := c["score"].(*float64); ok {
+							cell.Score = sc
+						} else if sc, ok := c["score"].(float64); ok {
+							v := sc
+							cell.Score = &v
+						}
+						cell.IsLate, _ = c["isLate"].(bool)
+						cell.LatePenaltyApplied, _ = c["latePenaltyApplied"].(float64)
+						if rev, ok := c["revisionCount"].(int); ok {
+							cell.RevisionCount = rev
+						}
+						scores[asgID] = cell
+					}
+				}
+			}
+			rows = append(rows, GradebookExportRow{
+				StudentNo:   studentNo,
+				DisplayName: displayName,
+				Scores:      scores,
+			})
+		}
+	}
+
+	return className, assignments, rows
+}
+
+// ExportClassGradebookCSV exports the class gradebook as UTF-8 BOM CSV with formula-injection protection and audit logging.
+func (s *AssignmentService) ExportClassGradebookCSV(
+	ctx context.Context,
+	user *auth.AuthUser,
+	classID string,
+) (string, []byte, error) {
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") {
+		return "", nil, apierror.Forbidden("FORBIDDEN", "Only teachers and administrators can export gradebooks")
+	}
+	gb, err := s.GetClassGradebook(ctx, user, classID)
+	if err != nil {
+		return "", nil, err
+	}
+
+	className, assignments, rows := extractGradebookExportData(gb)
+	data, err := BuildGradebookCSV(assignments, rows)
+	if err != nil {
+		return "", nil, err
+	}
+
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "gradebook.exported",
+			ResourceType: "gradebook",
+			ResourceID:   classID,
+			AfterSnapshot: map[string]any{
+				"classId":         classID,
+				"studentCount":    len(rows),
+				"assignmentCount": len(assignments),
+				"format":          "csv",
+			},
+		}); err != nil {
+			return "", nil, err
+		}
+	}
+
+	filename := fmt.Sprintf("%s-教务成绩册.csv", sanitizeExportFilename(className, classID))
 	return filename, data, nil
 }

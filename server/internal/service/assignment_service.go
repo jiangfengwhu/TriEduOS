@@ -3704,6 +3704,7 @@ func computeGradebookTargetedMatrixWithRules(
 		trend := ComputeScoreTrendRegression(percents)
 		studentRows = append(studentRows, map[string]any{
 			"studentId":            st.StudentID,
+			"studentNo":            st.StudentNo,
 			"displayName":          st.DisplayName,
 			"displayNameEn":        st.DisplayNameEn,
 			"email":                st.Email,

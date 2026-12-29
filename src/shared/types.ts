@@ -1362,6 +1362,7 @@ export interface GradebookAssignmentSummary {
 
 export interface GradebookStudentRow {
   studentId: string;
+  studentNo?: string;
   displayName: string;
   displayNameEn: string;
   email?: string;

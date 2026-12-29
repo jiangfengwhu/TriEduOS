@@ -45,6 +45,7 @@ import {
   updateClassGradebookWeightsApi,
   upsertGradebookCellApi,
 } from "@/api";
+import { exportClassGradebookCsv } from "@/lib/wechat-share";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1535,6 +1536,7 @@ export function TeacherGradebookView({
   const [csvText, setCsvText] = useState("");
   const [csvPreviewCount, setCsvPreviewCount] = useState<number | null>(null);
   const [csvBusy, setCsvBusy] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   const loadGradebook = useCallback(async (classId: string, options?: LoadGradebookOptions) => {
     if (!classId) return;
@@ -2241,22 +2243,17 @@ export function TeacherGradebookView({
     }
   };
 
-  const handleExportCsv = () => {
-    if (!gradebook) return;
-    const headers = ["学生姓名", ...gradebook.assignments.map((a) => a.titleZh)];
-    const rows = gradebook.students.map((stu) => [
-      stu.displayName,
-      ...gradebook.assignments.map((a) => formatGradebookCellCsvValue(stu.scores[a.id])),
-    ]);
-    const csv = [headers, ...rows].map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")).join("\n");
-    const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${gradebook.className}-教务成绩册.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success("已导出教务成绩册 CSV");
+  const handleExportCsv = async () => {
+    if (!activeClass?.id || exportingCsv) return;
+    setExportingCsv(true);
+    try {
+      await exportClassGradebookCsv(activeClass.id);
+      toast.success("已导出教务成绩册 CSV");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "导出教务成绩册失败");
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   const handleCsvPreview = async () => {
@@ -2329,9 +2326,16 @@ export function TeacherGradebookView({
           <FileCheck2 className="size-4" />
           <span>学期报告单</span>
         </Button>
-        <Button type="button" size="sm" variant="outline" onClick={handleExportCsv}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="gradebook-export-csv-btn"
+          disabled={!activeClass?.id || exportingCsv}
+          onClick={() => void handleExportCsv()}
+        >
           <Download className="size-4" />
-          <span>导出成绩册</span>
+          <span>{exportingCsv ? "导出中..." : "导出成绩册"}</span>
         </Button>
         <Button type="button" size="sm" onClick={() => setReleaseDialogOpen(true)}>
           <Send className="size-4" />

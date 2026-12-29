@@ -385,3 +385,18 @@ export async function exportAnnouncementReceiptsCsv(
   triggerCsvDownload(blob, filename);
   return { blob, filename };
 }
+
+export async function exportClassGradebookCsv(
+  classId: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const { blob, contentDisposition } = await requestBlob(
+    `/classes/${encodeURIComponent(classId)}/gradebook/export`,
+    {
+      method: "GET",
+      fallbackErrorMessage: (status) => `导出教务成绩册失败 (${status})`,
+    },
+  );
+  const filename = parseFilenameFromContentDisposition(contentDisposition, "class-gradebook.csv");
+  triggerCsvDownload(blob, filename);
+  return { blob, filename };
+}
