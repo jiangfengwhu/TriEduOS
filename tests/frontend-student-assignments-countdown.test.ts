@@ -719,7 +719,7 @@ describe("StudentAssignmentsView 限时测验倒计时叶子隔离与防重入�
       resolve(process.cwd(), "src/client/features/student/StudentAssignmentsView.tsx"),
       "utf8",
     );
-    const parentStart = src.indexOf("export function StudentAssignmentsView(");
+    const parentStart = src.indexOf("export const StudentAssignmentsView = memo(");
     expect(parentStart).toBeGreaterThan(0);
 
     const leafSection = src.slice(0, parentStart);

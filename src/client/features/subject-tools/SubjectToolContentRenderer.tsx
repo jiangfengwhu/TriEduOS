@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo } from "react";
+import { lazy, memo, Suspense, useMemo } from "react";
 import { Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { RichMarkdownMath } from "@/components/ui/rich-markdown-math";
@@ -32,7 +32,7 @@ export interface SubjectToolContentRendererProps {
  * - 普通文本按段落原样展示；
  * - ```subject-tool``` 块自动解析为懒加载 SubjectToolHost，支持教师状态回写与学生权限边界控制。
  */
-export function SubjectToolContentRenderer({
+export const SubjectToolContentRenderer = memo(function SubjectToolContentRenderer({
   content,
   subject,
   mode = "interactive",
@@ -110,4 +110,4 @@ export function SubjectToolContentRenderer({
       })}
     </div>
   );
-}
+});
