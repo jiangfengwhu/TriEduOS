@@ -339,15 +339,26 @@ func NewID(prefix string, hexLen int) string {
 
 // BuildSessionCookie constructs the Set-Cookie header value matching src/worker/auth/middleware.ts.
 func BuildSessionCookie(cookieName, token string, r *http.Request) string {
+	return BuildSessionCookieWithMaxAge(cookieName, token, SessionMaxAgeSeconds, r)
+}
+
+// BuildSessionCookieWithMaxAge constructs the Set-Cookie header value with an explicit Max-Age in seconds.
+func BuildSessionCookieWithMaxAge(cookieName, token string, maxAgeSeconds int, r *http.Request) string {
 	if strings.TrimSpace(cookieName) == "" {
 		cookieName = DefaultSessionCookieName
+	}
+	if maxAgeSeconds <= 0 {
+		maxAgeSeconds = SessionMaxAgeSeconds
+	}
+	if maxAgeSeconds > SessionMaxAgeSeconds {
+		maxAgeSeconds = SessionMaxAgeSeconds
 	}
 	parts := []string{
 		fmt.Sprintf("%s=%s", cookieName, url.QueryEscape(token)),
 		"Path=/",
 		"HttpOnly",
 		"SameSite=Lax",
-		fmt.Sprintf("Max-Age=%d", SessionMaxAgeSeconds),
+		fmt.Sprintf("Max-Age=%d", maxAgeSeconds),
 	}
 	if isHTTPSRequest(r) {
 		parts = append(parts, "Secure")

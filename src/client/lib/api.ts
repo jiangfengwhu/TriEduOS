@@ -1,5 +1,6 @@
 import type {
   ActiveSessionsResponse,
+  AuthUser,
   OAuthProvidersResponse,
   UserIdentitiesResponse,
   AgentContextPayload,
@@ -200,7 +201,23 @@ import type {
 import type { StorageCategory } from "../../shared/upload-rules";
 import { readSSEStream } from "../core/sse";
 import { createAbortError, isAbortError } from "./abort";
-import { API_BASE, notifyUnauthorized, setUnauthorizedHandler } from "./api-config";
+import {
+  API_BASE,
+  handleUnauthorizedResponse,
+  hasSessionRecoveryCoordinator,
+  isAwaitingSessionReauth,
+  isBackgroundPollingPaused,
+  notifyUnauthorized,
+  requestInPlaceReauth,
+  resetSessionRecoveryState,
+  resolveSessionReauth,
+  setSessionRecoveryCoordinator,
+  setSessionRefreshExecutor,
+  setUnauthorizedHandler,
+  type SessionRecoveryCoordinator,
+  type SessionRecoveryOutcome,
+  type UnauthorizedContext,
+} from "./api-config";
 import { recordLastApiRequestId } from "./diagnostics-context";
 import { reportApiError } from "./errorReporter";
 import {
@@ -210,7 +227,27 @@ import {
   type OfflineQueueRequestOptions,
 } from "./offline-queue";
 
-export { API_BASE, setUnauthorizedHandler };
+export {
+  API_BASE,
+  isAwaitingSessionReauth,
+  isBackgroundPollingPaused,
+  requestInPlaceReauth,
+  resetSessionRecoveryState,
+  resolveSessionReauth,
+  setSessionRecoveryCoordinator,
+  setSessionRefreshExecutor,
+  setUnauthorizedHandler,
+  type SessionRecoveryCoordinator,
+  type SessionRecoveryOutcome,
+  type UnauthorizedContext,
+};
+
+export interface RefreshSessionResponse {
+  user: AuthUser;
+  expiresAt: string;
+  absoluteExpiresAt?: string;
+  extended?: boolean;
+}
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 export const DEFAULT_UPLOAD_TIMEOUT_MS = 120_000;
@@ -223,6 +260,8 @@ export interface RequestJsonInit extends RequestInit {
   maxRetries?: number;
   retryBaseDelayMs?: number;
   offlineQueue?: OfflineQueueRequestOptions;
+  /** Marks background polling requests (e.g. badge counts) so 401s pause polling instead of queuing retries. */
+  background?: boolean;
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
@@ -282,6 +321,7 @@ export function parseErrorPayload(
 
 const UNAUTHORIZED_EXCLUDED_PATHS = [
   "/auth/login",
+  "/auth/refresh",
   "/auth/register",
   "/auth/me",
   "/auth/session",
@@ -292,6 +332,15 @@ const UNAUTHORIZED_EXCLUDED_PATHS = [
   "/auth/accounts/switch",
   "/auth/accounts",
 ];
+
+function isUnauthorizedExcludedPath(
+  path: string,
+  excludedPaths: readonly string[] = UNAUTHORIZED_EXCLUDED_PATHS,
+): boolean {
+  return excludedPaths.some(
+    (excluded) => path === excluded || path.startsWith(`${excluded}?`),
+  );
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -332,6 +381,7 @@ function extractResponseRequestId(
 
 export interface RequestNonJsonInit extends Omit<RequestInit, "body"> {
   fallbackErrorMessage?: string | ((status: number) => string);
+  background?: boolean;
 }
 
 interface BuildHttpErrorOptions {
@@ -340,6 +390,7 @@ interface BuildHttpErrorOptions {
   startedAt: number;
   fallbackMessage?: string;
   unauthorizedExcludedPaths?: readonly string[];
+  skipUnauthorizedNotify?: boolean;
 }
 
 async function buildAndReportHttpError(
@@ -370,9 +421,8 @@ async function buildAndReportHttpError(
   const excludedPaths = options.unauthorizedExcludedPaths ?? UNAUTHORIZED_EXCLUDED_PATHS;
   if (
     response.status === 401 &&
-    !excludedPaths.some(
-      (excluded) => options.path === excluded || options.path.startsWith(`${excluded}?`),
-    )
+    !options.skipUnauthorizedNotify &&
+    !isUnauthorizedExcludedPath(options.path, excludedPaths)
   ) {
     notifyUnauthorized();
   }
@@ -396,42 +446,70 @@ export async function requestFormData<T>(
   init?: RequestNonJsonInit,
 ): Promise<T> {
   const startedAt = Date.now();
-  const { fallbackErrorMessage, ...fetchInit } = init ?? {};
+  const { fallbackErrorMessage, background, ...fetchInit } = init ?? {};
   const method = (fetchInit.method ?? "POST").toUpperCase();
   const fullPath = `${API_BASE}${path}`;
 
-  let response: Response;
-  try {
-    response = await fetch(fullPath, {
-      credentials: "include",
-      ...fetchInit,
-      method,
-      body: formData,
-    });
-  } catch (err) {
-    if (!isAbortError(err)) {
-      reportApiError({
-        path: fullPath,
+  for (let authAttempt = 0; authAttempt < 2; authAttempt++) {
+    let response: Response;
+    try {
+      response = await fetch(fullPath, {
+        credentials: "include",
+        ...fetchInit,
         method,
-        message: err instanceof Error ? err.message : "Network request failed",
-        durationMs: Date.now() - startedAt,
-        error: err,
+        body: formData,
+      });
+    } catch (err) {
+      if (!isAbortError(err)) {
+        reportApiError({
+          path: fullPath,
+          method,
+          message: err instanceof Error ? err.message : "Network request failed",
+          durationMs: Date.now() - startedAt,
+          error: err,
+        });
+      }
+      throw err;
+    }
+
+    if (!response.ok) {
+      if (
+        response.status === 401 &&
+        authAttempt === 0 &&
+        !isUnauthorizedExcludedPath(path) &&
+        hasSessionRecoveryCoordinator()
+      ) {
+        const outcome = await handleUnauthorizedResponse({
+          path,
+          method,
+          background: Boolean(background),
+          retryable: true,
+          signal: fetchInit.signal,
+        });
+        if (outcome === "recovered") {
+          continue;
+        }
+        throw await buildAndReportHttpError(response, {
+          path,
+          method,
+          startedAt,
+          fallbackMessage: resolveFallbackErrorMessage(fallbackErrorMessage, response.status),
+          skipUnauthorizedNotify: true,
+        });
+      }
+      throw await buildAndReportHttpError(response, {
+        path,
+        method,
+        startedAt,
+        fallbackMessage: resolveFallbackErrorMessage(fallbackErrorMessage, response.status),
       });
     }
-    throw err;
+
+    const text = await response.text();
+    return (text ? JSON.parse(text) : null) as T;
   }
 
-  if (!response.ok) {
-    throw await buildAndReportHttpError(response, {
-      path,
-      method,
-      startedAt,
-      fallbackMessage: resolveFallbackErrorMessage(fallbackErrorMessage, response.status),
-    });
-  }
-
-  const text = await response.text();
-  return (text ? JSON.parse(text) : null) as T;
+  throw new ApiError(401, "Authentication required", "UNAUTHORIZED");
 }
 
 export async function requestBlob(
@@ -439,45 +517,73 @@ export async function requestBlob(
   init?: RequestNonJsonInit,
 ): Promise<{ blob: Blob; response: Response; contentDisposition: string | null }> {
   const startedAt = Date.now();
-  const { fallbackErrorMessage, ...fetchInit } = init ?? {};
+  const { fallbackErrorMessage, background, ...fetchInit } = init ?? {};
   const method = (fetchInit.method ?? "GET").toUpperCase();
   const fullPath = `${API_BASE}${path}`;
 
-  let response: Response;
-  try {
-    response = await fetch(fullPath, {
-      credentials: "include",
-      ...fetchInit,
-      method,
-    });
-  } catch (err) {
-    if (!isAbortError(err)) {
-      reportApiError({
-        path: fullPath,
+  for (let authAttempt = 0; authAttempt < 2; authAttempt++) {
+    let response: Response;
+    try {
+      response = await fetch(fullPath, {
+        credentials: "include",
+        ...fetchInit,
         method,
-        message: err instanceof Error ? err.message : "Network request failed",
-        durationMs: Date.now() - startedAt,
-        error: err,
+      });
+    } catch (err) {
+      if (!isAbortError(err)) {
+        reportApiError({
+          path: fullPath,
+          method,
+          message: err instanceof Error ? err.message : "Network request failed",
+          durationMs: Date.now() - startedAt,
+          error: err,
+        });
+      }
+      throw err;
+    }
+
+    if (!response.ok) {
+      if (
+        response.status === 401 &&
+        authAttempt === 0 &&
+        !isUnauthorizedExcludedPath(path) &&
+        hasSessionRecoveryCoordinator()
+      ) {
+        const outcome = await handleUnauthorizedResponse({
+          path,
+          method,
+          background: Boolean(background),
+          retryable: true,
+          signal: fetchInit.signal,
+        });
+        if (outcome === "recovered") {
+          continue;
+        }
+        throw await buildAndReportHttpError(response, {
+          path,
+          method,
+          startedAt,
+          fallbackMessage: resolveFallbackErrorMessage(fallbackErrorMessage, response.status),
+          skipUnauthorizedNotify: true,
+        });
+      }
+      throw await buildAndReportHttpError(response, {
+        path,
+        method,
+        startedAt,
+        fallbackMessage: resolveFallbackErrorMessage(fallbackErrorMessage, response.status),
       });
     }
-    throw err;
+
+    const blob = await response.blob();
+    return {
+      blob,
+      response,
+      contentDisposition: response.headers.get("Content-Disposition"),
+    };
   }
 
-  if (!response.ok) {
-    throw await buildAndReportHttpError(response, {
-      path,
-      method,
-      startedAt,
-      fallbackMessage: resolveFallbackErrorMessage(fallbackErrorMessage, response.status),
-    });
-  }
-
-  const blob = await response.blob();
-  return {
-    blob,
-    response,
-    contentDisposition: response.headers.get("Content-Disposition"),
-  };
+  throw new ApiError(401, "Authentication required", "UNAUTHORIZED");
 }
 
 async function readSseResponseStream(
@@ -510,6 +616,7 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
     retryBaseDelayMs: _retryBaseDelayMs,
     signal: _externalSignal,
     offlineQueue,
+    background,
     ...fetchInit
   } = init ?? {};
 
@@ -539,6 +646,8 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
     });
     throw new OfflineQueuedError(entry);
   }
+
+  let hasReplayedAfter401 = false;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (externalSignal?.aborted) {
@@ -634,6 +743,32 @@ export async function requestJson<T>(path: string, init?: RequestJsonInit): Prom
     recordLastApiRequestId(extractResponseRequestId(response));
 
     if (!response.ok) {
+      if (
+        response.status === 401 &&
+        !hasReplayedAfter401 &&
+        !isUnauthorizedExcludedPath(path) &&
+        hasSessionRecoveryCoordinator()
+      ) {
+        const outcome = await handleUnauthorizedResponse({
+          path,
+          method,
+          background: Boolean(background),
+          retryable: true,
+          signal: externalSignal,
+        });
+        if (outcome === "recovered") {
+          hasReplayedAfter401 = true;
+          attempt -= 1;
+          continue;
+        }
+        throw await buildAndReportHttpError(response, {
+          path,
+          method,
+          startedAt,
+          skipUnauthorizedNotify: true,
+        });
+      }
+
       if (isIdempotentGet && RETRYABLE_GET_STATUSES.has(response.status) && attempt < maxRetries) {
         await sleepWithAbort(retryBaseDelayMs * 2 ** attempt, externalSignal);
         continue;
@@ -660,27 +795,54 @@ async function streamSSEPost<TDone>(
   } = {},
 ): Promise<TDone> {
   const startedAt = Date.now();
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE}${path}`, {
-      method: "POST",
-      credentials: "include",
-      signal: options.signal,
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
-      },
-      body: JSON.stringify(payload),
-    });
-  } catch (err) {
-    reportApiError({
-      path: `${API_BASE}${path}`,
-      method: "POST",
-      message: err instanceof Error ? err.message : "SSE network request failed",
-      durationMs: Date.now() - startedAt,
-      error: err,
-    });
-    throw err;
+  let response!: Response;
+  for (let authAttempt = 0; authAttempt < 2; authAttempt++) {
+    try {
+      response = await fetch(`${API_BASE}${path}`, {
+        method: "POST",
+        credentials: "include",
+        signal: options.signal,
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      reportApiError({
+        path: `${API_BASE}${path}`,
+        method: "POST",
+        message: err instanceof Error ? err.message : "SSE network request failed",
+        durationMs: Date.now() - startedAt,
+        error: err,
+      });
+      throw err;
+    }
+
+    if (
+      !response.ok &&
+      response.status === 401 &&
+      authAttempt === 0 &&
+      !isUnauthorizedExcludedPath(path) &&
+      hasSessionRecoveryCoordinator()
+    ) {
+      const outcome = await handleUnauthorizedResponse({
+        path,
+        method: "POST",
+        retryable: false,
+        signal: options.signal,
+      });
+      if (outcome === "recovered") {
+        continue;
+      }
+      throw await buildAndReportHttpError(response, {
+        path,
+        method: "POST",
+        startedAt,
+        skipUnauthorizedNotify: true,
+      });
+    }
+    break;
   }
 
   const responseRequestId = extractResponseRequestId(response);
@@ -808,6 +970,22 @@ export function loginAccount(payload: {
     body: JSON.stringify(payload),
   });
 }
+
+export function refreshAuthSession(): Promise<RefreshSessionResponse> {
+  return requestJson<RefreshSessionResponse>("/auth/refresh", {
+    method: "POST",
+    maxRetries: 0,
+  });
+}
+
+setSessionRefreshExecutor(async () => {
+  try {
+    const res = await refreshAuthSession();
+    return { ok: true, user: res.user };
+  } catch {
+    return { ok: false };
+  }
+});
 
 export function loginDemoAccount(role: WorkspaceRole): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/auth/demo", {
@@ -2572,7 +2750,10 @@ export function fetchBadgeSummary(
   signal?: AbortSignal,
 ): Promise<BadgeSummaryResponse> {
   const query = options?.skipMessages ? "?skipMessages=1" : "";
-  return requestJson<BadgeSummaryResponse>(`/badges/summary${query}`, { signal });
+  return requestJson<BadgeSummaryResponse>(`/badges/summary${query}`, {
+    signal,
+    background: true,
+  });
 }
 
 export function fetchParentUnreadSummary(

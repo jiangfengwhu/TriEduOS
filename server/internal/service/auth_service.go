@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	sessionTTL                  = 7 * 24 * time.Hour
+	sessionTTL                  = auth.DefaultSessionTTL
+	sessionAbsoluteMaxLifetime  = auth.DefaultSessionAbsoluteMaxLifetime
 	parentLinkTTL               = 7 * 24 * time.Hour
 	passwordResetTTL            = 30 * time.Minute
 	resetRateWindow             = 15 * time.Minute
@@ -89,6 +90,19 @@ type VaultSessionStore interface {
 type sessionMetadataStore interface {
 	CreateSessionWithMeta(ctx context.Context, id, userID, tokenHash string, expiresAt time.Time, meta auth.SessionMetadata, now time.Time) error
 	RevokeSessionByID(ctx context.Context, userID, sessionID string, now time.Time) (*repository.SessionRow, error)
+}
+
+type sessionRefreshStore interface {
+	FindSessionForRefresh(ctx context.Context, tokenHash string) (*repository.SessionRefreshRecord, error)
+	ExtendSessionExpiry(ctx context.Context, sessionID string, newExpiresAt, now time.Time) (bool, error)
+}
+
+type SessionRefreshResult struct {
+	User              auth.AuthUser `json:"user"`
+	ExpiresAt         string        `json:"expiresAt"`
+	AbsoluteExpiresAt string        `json:"absoluteExpiresAt"`
+	Extended          bool          `json:"extended"`
+	MaxAgeSeconds     int           `json:"-"`
 }
 
 type classRosterLookupStore interface {
@@ -425,6 +439,74 @@ func (s *AuthService) createSession(ctx context.Context, userID string) (string,
 // for an already-authenticated user (e.g., OIDC/OAuth2 callback).
 func (s *AuthService) IssueSessionForUser(ctx context.Context, userID string) (string, error) {
 	return s.createSession(ctx, userID)
+}
+
+// RefreshSession performs controlled sliding expiry extension on an active, non-revoked
+// PostgreSQL stateful session, strictly enforcing created_at + 30d absolute max lifetime.
+func (s *AuthService) RefreshSession(ctx context.Context, rawToken string) (*SessionRefreshResult, error) {
+	trimmed := strings.TrimSpace(rawToken)
+	if trimmed == "" {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	if strings.HasPrefix(trimmed, auth.SandboxTokenPrefix) {
+		return nil, apierror.Unauthorized("SANDBOX_SESSION_NON_REFRESHABLE", "Read-only sandbox sessions cannot be extended")
+	}
+	store, ok := s.authRepo.(sessionRefreshStore)
+	if !ok {
+		return nil, apierror.Internal("Session refresh store unavailable")
+	}
+
+	tokenHash := auth.HashSessionToken(trimmed)
+	rec, err := store.FindSessionForRefresh(ctx, tokenHash)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil || rec.RevokedAt != nil || rec.UserStatus != "active" {
+		return nil, apierror.Unauthorized("SESSION_REVOKED", "Session is invalid or has been revoked")
+	}
+
+	now := s.now().UTC()
+	if !rec.ExpiresAt.After(now) {
+		return nil, apierror.Unauthorized("SESSION_EXPIRED", "Session has expired. Please sign in again.")
+	}
+
+	absoluteExpiresAt := rec.CreatedAt.UTC().Add(sessionAbsoluteMaxLifetime)
+	if !absoluteExpiresAt.After(now) {
+		return nil, apierror.Unauthorized("SESSION_ABSOLUTE_EXPIRED", "Session has reached its maximum lifetime. Please sign in again.")
+	}
+
+	targetExpiresAt := now.Add(sessionTTL)
+	if targetExpiresAt.After(absoluteExpiresAt) {
+		targetExpiresAt = absoluteExpiresAt
+	}
+
+	effectiveExpiresAt := rec.ExpiresAt.UTC()
+	extended := false
+	if targetExpiresAt.After(effectiveExpiresAt) {
+		effectiveExpiresAt = targetExpiresAt
+		extended = true
+	}
+
+	updated, err := store.ExtendSessionExpiry(ctx, rec.SessionID, effectiveExpiresAt, now)
+	if err != nil {
+		return nil, err
+	}
+	if !updated {
+		return nil, apierror.Unauthorized("SESSION_REVOKED", "Session is invalid or has been revoked")
+	}
+
+	maxAge := max(int(effectiveExpiresAt.Sub(now).Seconds()), 1)
+	if maxAge > auth.SessionMaxAgeSeconds {
+		maxAge = auth.SessionMaxAgeSeconds
+	}
+
+	return &SessionRefreshResult{
+		User:              rec.User,
+		ExpiresAt:         repository.FormatISO(effectiveExpiresAt),
+		AbsoluteExpiresAt: repository.FormatISO(absoluteExpiresAt),
+		Extended:          extended,
+		MaxAgeSeconds:     maxAge,
+	}, nil
 }
 
 func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.AuthUser, string, error) {

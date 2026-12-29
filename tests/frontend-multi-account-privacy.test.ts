@@ -363,17 +363,28 @@ describe("多账号隐私清理、工作台状态重置与组件实例隔离（W
       expect(localStore.getItem("trieduos.locale")).toBe("zh-CN");
     });
 
-    it("App.tsx 的 setUnauthorizedHandler 与 subscribeAccountSync 未认证/SIGNED_OUT 分支均调用 clearSensitiveClientStorage() 并重置特性开关用户", () => {
-      const unauthStart = APP_SOURCE.indexOf("setUnauthorizedHandler(() => {");
-      const unauthEnd = APP_SOURCE.indexOf("});", unauthStart);
-      expect(unauthStart).toBeGreaterThan(-1);
-      expect(unauthEnd).toBeGreaterThan(unauthStart);
-      const unauthBlock = APP_SOURCE.slice(unauthStart, unauthEnd);
+    it("App.tsx 的会话恢复协调器在无活跃用户或异号/登出分支调用 clearSensitiveClientStorage() 并重置特性开关用户", () => {
+      const coordStart = APP_SOURCE.indexOf("setSessionRecoveryCoordinator({");
+      const coordEnd = APP_SOURCE.indexOf("});", coordStart);
+      expect(coordStart).toBeGreaterThan(-1);
+      expect(coordEnd).toBeGreaterThan(coordStart);
+      const coordBlock = APP_SOURCE.slice(coordStart, coordEnd);
 
-      expect(unauthBlock).toContain("clearSensitiveClientStorage()");
-      expect(unauthBlock).toContain("setActiveFeatureFlagUserId(null)");
-      expect(unauthBlock).toContain("setWorkspace(null)");
-      expect(unauthBlock).toContain("setUnreadMessages(0)");
+      expect(coordBlock).toContain("setReauthRequired(true)");
+      expect(coordBlock).toContain("clearSensitiveClientStorage()");
+      expect(coordBlock).toContain("setActiveFeatureFlagUserId(null)");
+      expect(coordBlock).toContain("setWorkspace(null)");
+      expect(coordBlock).toContain("setUnreadMessages(0)");
+
+      const reauthStart = APP_SOURCE.indexOf("const handleInPlaceReauthenticated = useCallback");
+      const reauthEnd = APP_SOURCE.indexOf("const handleReauthSignOut", reauthStart);
+      expect(reauthStart).toBeGreaterThan(-1);
+      expect(reauthEnd).toBeGreaterThan(reauthStart);
+      const reauthBlock = APP_SOURCE.slice(reauthStart, reauthEnd);
+      expect(reauthBlock).toContain("nextUser.id === activeUserIdRef.current");
+      expect(reauthBlock).toContain('resolveSessionReauth("recovered")');
+      expect(reauthBlock).toContain('resolveSessionReauth("aborted")');
+      expect(reauthBlock).toContain("clearSensitiveClientStorage()");
 
       const syncStart = APP_SOURCE.indexOf("const unsubscribeSync = subscribeAccountSync");
       const syncEnd = APP_SOURCE.indexOf("return () => {", syncStart);

@@ -63,6 +63,7 @@ export interface OfflineQueueSnapshot {
   pendingCount: number;
   failedCount: number;
   pausedCount: number;
+  pausedAuthCount: number;
   isSyncing: boolean;
   lastSyncedCount: number;
   lastSyncedAt: string | null;
@@ -304,10 +305,14 @@ export class OfflineWriteQueueManager {
     let pendingCount = 0;
     let failedCount = 0;
     let pausedCount = 0;
+    let pausedAuthCount = 0;
     for (const item of this.items) {
       if (item.status === "queued" || item.status === "syncing") pendingCount++;
       else if (item.status === "failed") failedCount++;
-      else if (item.status === "paused_auth" || item.status === "paused_conflict") pausedCount++;
+      else if (item.status === "paused_auth") {
+        pausedCount++;
+        pausedAuthCount++;
+      } else if (item.status === "paused_conflict") pausedCount++;
     }
     return {
       scope: this.scope ? { ...this.scope } : null,
@@ -315,6 +320,7 @@ export class OfflineWriteQueueManager {
       pendingCount,
       failedCount,
       pausedCount,
+      pausedAuthCount,
       isSyncing: this.isSyncing,
       lastSyncedCount: this.lastSyncedCount,
       lastSyncedAt: this.lastSyncedAt,
@@ -464,6 +470,32 @@ export class OfflineWriteQueueManager {
     await this.replayQueue();
   }
 
+  /**
+   * Resets all `paused_auth` items in the current user scope back to `queued`
+   * (preserving their original Idempotency-Key) and triggers replayQueue() if online.
+   */
+  async resumePausedAuthAndReplay(): Promise<number> {
+    if (!this.scope) return 0;
+    await this.reloadScopedItems();
+    const pausedAuthItems = this.items.filter((item) => item.status === "paused_auth");
+    if (pausedAuthItems.length === 0) return 0;
+
+    const nowIso = new Date(this.nowFn()).toISOString();
+    for (const item of pausedAuthItems) {
+      item.status = "queued";
+      item.retryCount = 0;
+      item.lastError = undefined;
+      item.lastStatus = undefined;
+      item.updatedAt = nowIso;
+      await this.storage.put(item);
+    }
+    await this.reloadScopedItems();
+    if (this.isBrowserOnline()) {
+      await this.replayQueue();
+    }
+    return pausedAuthItems.length;
+  }
+
   async clearAllQueues(): Promise<void> {
     this.clearRetryTimer();
     await this.storage.clearAll();
@@ -562,7 +594,7 @@ export class OfflineWriteQueueManager {
         if (response.status === 401) {
           // Pause item without dropping user input; user must re-authenticate and retry
           item.status = "paused_auth";
-          item.lastError = "登录态已失效（401），请重新登录后点击重试，已为您保留本地内容";
+          item.lastError = "登录态已失效（401），请原位重新登录后自动续传，已为您保留本地内容";
           await this.storage.put(item);
           await this.reloadScopedItems();
           continue;

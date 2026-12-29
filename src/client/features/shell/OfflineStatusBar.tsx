@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   CloudOff,
+  KeyRound,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -12,7 +13,12 @@ import {
   WifiOff,
 } from "lucide-react";
 import type { WorkspaceRole } from "@shared/types";
-import type { OfflineQueueCategory, OfflineQueueItem, OfflineQueueItemStatus } from "@/api";
+import {
+  requestInPlaceReauth,
+  type OfflineQueueCategory,
+  type OfflineQueueItem,
+  type OfflineQueueItemStatus,
+} from "@/api";
 import { useOfflineQueue } from "@/hooks/useOfflineQueue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,6 +37,7 @@ export interface OfflineStatusBarProps {
   role: WorkspaceRole;
   isOnline: boolean;
   justReconnected: boolean;
+  onRequestReauth?: () => void;
 }
 
 const CATEGORY_LABELS: Record<OfflineQueueCategory, string> = {
@@ -97,12 +104,14 @@ export function OfflineStatusBar({
   role,
   isOnline,
   justReconnected,
+  onRequestReauth,
 }: OfflineStatusBarProps) {
   const {
     items,
     pendingCount,
     failedCount,
     pausedCount,
+    pausedAuthCount,
     isSyncing,
     lastSyncedCount,
     syncNow,
@@ -137,7 +146,10 @@ export function OfflineStatusBar({
   } else if (attentionCount > 0) {
     barToneClass = "border-red/40 bg-red/10 text-ink";
     barIcon = <AlertTriangle className="size-4 shrink-0 text-red" aria-hidden="true" />;
-    barText = `离线队列有 ${attentionCount} 条记录需要您处理（未丢弃任何内容），请展开查看`;
+    barText =
+      pausedAuthCount > 0
+        ? `离线队列有 ${pausedAuthCount} 条记录因登录态失效暂停（已保留本地内容），请原位重新登录后自动续传`
+        : `离线队列有 ${attentionCount} 条记录需要您处理（未丢弃任何内容），请展开查看`;
   } else if (pendingCount > 0) {
     barToneClass = "border-ink-you/40 bg-ink-you/10 text-ink";
     barIcon = <Clock className="size-4 shrink-0 text-ink-you" aria-hidden="true" />;
@@ -173,6 +185,18 @@ export function OfflineStatusBar({
     toast.info(`已从本地待同步队列移除：${item.label}`);
   };
 
+  const handleRequestReauth = () => {
+    if (!isOnline) {
+      toast.info("当前处于离线状态，恢复联网后可原位重新登录并续传");
+      return;
+    }
+    if (onRequestReauth) {
+      onRequestReauth();
+      return;
+    }
+    requestInPlaceReauth({ path: "/offline-queue", method: "POST" });
+  };
+
   return (
     <>
       {shouldShowBar ? (
@@ -189,6 +213,19 @@ export function OfflineStatusBar({
             <span className="truncate font-medium">{barText}</span>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {isOnline && pausedAuthCount > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                className="h-7 px-2.5 text-xs"
+                data-testid="offline-status-reauth-btn"
+                onClick={handleRequestReauth}
+              >
+                <KeyRound className="mr-1 size-3" aria-hidden="true" />
+                <span>原位重新登录并续传</span>
+              </Button>
+            ) : null}
             {isOnline && pendingCount > 0 && !isSyncing ? (
               <Button
                 type="button"
@@ -310,17 +347,31 @@ export function OfflineStatusBar({
                     ) : null}
 
                     <div className="flex items-center justify-end gap-2 pt-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={!isOnline || item.status === "syncing"}
-                        data-testid={`offline-queue-retry-${item.id}`}
-                        onClick={() => void handleRetryOne(item)}
-                      >
-                        <RotateCcw className="mr-1 size-3.5" aria-hidden="true" />
-                        <span>重试</span>
-                      </Button>
+                      {item.status === "paused_auth" ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="default"
+                          disabled={!isOnline}
+                          data-testid={`offline-queue-reauth-${item.id}`}
+                          onClick={handleRequestReauth}
+                        >
+                          <KeyRound className="mr-1 size-3.5" aria-hidden="true" />
+                          <span>重新认证并续传</span>
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={!isOnline || item.status === "syncing"}
+                          data-testid={`offline-queue-retry-${item.id}`}
+                          onClick={() => void handleRetryOne(item)}
+                        >
+                          <RotateCcw className="mr-1 size-3.5" aria-hidden="true" />
+                          <span>重试</span>
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"
