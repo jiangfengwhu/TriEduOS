@@ -206,7 +206,11 @@ describe("自定义定时工作流、删除中止控制与学生端只读伴学�
 
     expect(html).toContain("仅基于本人学习数据生成只读复习提醒");
     expect(html).toContain("已启用 2 / 3");
-    expect(html).toContain("新建学习提醒");
+    expect(html).toContain('data-testid="student-rhythm-cards"');
+    expect(html).toContain("每晚 19:30");
+    expect(html).toContain("工作日 19:30");
+    expect(html).toContain("每周日 19:00");
+    expect(html).not.toContain("新建学习提醒");
     expect(html).toContain("每周个人错题与作业复盘");
     expect(html).toContain("每晚睡前错题速览");
     expect(html).toContain("每天 19:30");

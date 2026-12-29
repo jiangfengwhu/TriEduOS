@@ -33,6 +33,13 @@ import { toast } from "@/components/ui/sonner";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { classifyAIError } from "@/lib/ai-error-presenter";
 import { createKeyedDeltaBatcher, type KeyedDeltaBatcher } from "@/lib/rafBatcher";
+import {
+  BUILT_IN_INLINE_TEXT_ASSIST_PRESETS,
+  selectInlineAssistPresets,
+  usePromptRegistry,
+  type InlineTextAssistPreset,
+  type InlineTextAssistScenario,
+} from "@/lib/prompt-registry";
 import { useGlobalAssistantState } from "./GlobalAssistantContext";
 import {
   applySelectionReplacement,
@@ -48,232 +55,12 @@ import {
 
 const EMPTY_DIFF_SEGMENTS: readonly InlineDiffSegment[] = [];
 
-export interface InlineTextAssistPreset {
-  id: string;
-  label: string;
-  description: string;
-  instruction: string;
-  requiresExistingText?: boolean;
-}
-
-export type InlineTextAssistScenario =
-  | "direct_message"
-  | "announcement"
-  | "batch_message"
-  | "parent_message"
-  | "leave_reason"
-  | "lesson_plan"
-  | "grading_feedback";
+export type { InlineTextAssistPreset, InlineTextAssistScenario };
 
 export const INLINE_TEXT_ASSIST_PRESETS: Record<
   InlineTextAssistScenario,
   readonly InlineTextAssistPreset[]
-> = {
-  direct_message: [
-    {
-      id: "draft_warm",
-      label: "起草温暖家校沟通",
-      description: "基于当前上下文直接生成一封简短得体的家校私信",
-      instruction:
-        "请起草一段发送给学生家长的温暖、真诚、条理清晰的家校沟通短消息，重点表达关怀与协同建议，直接输出纯文本正文，不要添加标题、引号或多余解释。",
-    },
-    {
-      id: "warmer_tone",
-      label: "语气更温和",
-      description: "转为低焦虑、尊重鼓励的家校沟通口吻",
-      instruction:
-        "请将以下家校沟通内容改写为更温和、尊重、低焦虑且具鼓励性的语气，保留全部关键事实与配合事项，直接输出改写后的纯文本正文，不要添加额外说明。",
-      requiresExistingText: true,
-    },
-    {
-      id: "concise_points",
-      label: "精简要点",
-      description: "去除冗余表述，保留核心信息与行动项",
-      instruction:
-        "请将以下消息精简提炼为条理清晰、简明扼要的纯文本，保留关键信息与行动项，不要添加多余解释。",
-      requiresExistingText: true,
-    },
-    {
-      id: "add_time_place",
-      label: "补充时间地点提醒",
-      description: "补齐时间、地点与家长配合事项提示结构",
-      instruction:
-        "请在保留原意的基础上，为以下家校消息补充清晰的时间、地点及需要家长配合事项的提醒框架（未明确的细节用【待填】占位），直接输出纯文本正文，不要添加额外解释。",
-    },
-  ],
-  announcement: [
-    {
-      id: "draft_announcement",
-      label: "一键起草班级公告",
-      description: "按背景、时间地点、配合事项结构直接起草公告正文",
-      instruction:
-        "请起草一份面向学生家长的班级通知公告正文，结构清晰（通知事由、时间与地点、需家长配合事项与温馨提醒，未确定信息可用【待补充】占位），语气亲切规范，直接输出纯文本正文，不要添加额外解释。",
-    },
-    {
-      id: "add_time_place",
-      label: "补充时间地点与事项",
-      description: "补全时间、地点、物品准备与回执提醒",
-      instruction:
-        "请在以下班级公告基础上补充完整的时间、地点、需准备物品及回执确认提醒（未提供的具体字段用【待填】占位），条理清晰，直接输出改写后的纯文本正文。",
-    },
-    {
-      id: "warmer_tone",
-      label: "语气更温和亲切",
-      description: "优化措辞为尊重、低焦虑、鼓励式家校口吻",
-      instruction:
-        "请将以下班级公告改写为更温和、亲切、尊重家长的沟通语气，保留所有时间地点与事项要求，直接输出纯文本正文，不要添加多余解释。",
-      requiresExistingText: true,
-    },
-    {
-      id: "concise_points",
-      label: "精简要点",
-      description: "提炼分条要点，方便家长快速阅读",
-      instruction:
-        "请将以下班级公告精简为清晰易读的要点结构，保留全部时间、地点和配合要求，直接输出纯文本正文，不要添加额外说明。",
-      requiresExistingText: true,
-    },
-  ],
-  batch_message: [
-    {
-      id: "draft_batch",
-      label: "起草群发提醒",
-      description: "生成通用且礼貌的班级家长群发通知",
-      instruction:
-        "请起草一段适合一对一群发给全班家长的简短提醒消息，开头使用「各位家长好，」，内容条理清晰、温和实用，直接输出纯文本正文，不要添加额外解释。",
-    },
-    {
-      id: "add_time_place",
-      label: "补充时间地点",
-      description: "补全时间、地点与物品准备清单",
-      instruction:
-        "请完善以下群发通知，补充清晰的时间、地点与需要孩子或家长准备的事项（未具体给出的信息用【待填】占位），直接输出纯文本正文。",
-    },
-    {
-      id: "warmer_tone",
-      label: "语气更温和",
-      description: "改为亲切低焦虑的沟通口吻",
-      instruction:
-        "请将以下群发通知改写为更温和、亲切且低焦虑的家校沟通语气，保留核心提醒事项，直接输出纯文本正文。",
-      requiresExistingText: true,
-    },
-    {
-      id: "concise_points",
-      label: "精简要点",
-      description: "压缩字数，突出核心提醒",
-      instruction:
-        "请将以下群发通知精简为简明扼要的纯文本，保留全部关键信息与时间节点，不要添加额外说明。",
-      requiresExistingText: true,
-    },
-  ],
-  parent_message: [
-    {
-      id: "draft_parent_letter",
-      label: "起草礼貌沟通留言",
-      description: "生成礼貌、清晰、合作式的家长致教师留言",
-      instruction:
-        "请以学生家长的口吻起草一段发送给任课或班主任老师的礼貌沟通留言，表达感谢并清晰说明希望交流的孩子学习或作息情况，直接输出纯文本正文，不要添加标题或多余说明。",
-    },
-    {
-      id: "warmer_tone",
-      label: "语气更委婉礼貌",
-      description: "润色为尊重理解、合作共育的语气",
-      instruction:
-        "请将以下家长发给老师的留言改写为更委婉、礼貌、合作共育的语气，保留原意与核心诉求，直接输出纯文本正文，不要添加额外说明。",
-      requiresExistingText: true,
-    },
-    {
-      id: "concise_points",
-      label: "精简要点",
-      description: "条理清晰、直入主题，方便老师快速回复",
-      instruction:
-        "请将以下家长留言精简为条理清晰、简洁明了的纯文本，保留核心信息与期望配合事项，不要添加多余解释。",
-      requiresExistingText: true,
-    },
-  ],
-  leave_reason: [
-    {
-      id: "draft_leave",
-      label: "起草礼貌请假说明",
-      description: "结合日期与事由生成规范简短的请假说明",
-      instruction:
-        "请以学生家长口吻起草一段简短规范、礼貌得体的请假事由说明，表达对老师的理解与配合（如居家休息后及时补齐作业），直接输出纯文本正文，不要添加标题或多余解释。",
-    },
-    {
-      id: "concise_points",
-      label: "精简规范措辞",
-      description: "润色为简洁明了的书面请假说明",
-      instruction:
-        "请将以下请假事由润色为简洁、礼貌、规范的纯文本说明，保留原意与关键时间/原因，不要添加额外说明。",
-      requiresExistingText: true,
-    },
-  ],
-  lesson_plan: [
-    {
-      id: "draft_lesson_plan",
-      label: "起草教学目标 / 备课要点",
-      description: "结合课题与学情上下文直接生成条理清晰的目标或补救要点",
-      instruction:
-        "请结合当前课题与学情背景，起草清晰、可观测、适合 K12 课堂实施的教学目标或备课补救要点，每行一条，直接输出纯文本正文。",
-    },
-    {
-      id: "polish_observable",
-      label: "润色为可观测表述",
-      description: "使用清晰行为动词优化表达，提升可评估性与专业度",
-      instruction:
-        "请将以下备课内容润色为清晰、专业、可观测评估的教学表述，保留原有知识核心，直接输出纯文本正文。",
-      requiresExistingText: true,
-    },
-    {
-      id: "expand_layered",
-      label: "补充重难点与分层要求",
-      description: "适度扩写易错点、支架策略或基础/进阶分层达成要求",
-      instruction:
-        "请在保留原意的基础上适度扩写，补充课堂重难点拆解、常见易错点或分层学习达成要求，直接输出纯文本正文。",
-      requiresExistingText: true,
-    },
-    {
-      id: "concise_points",
-      label: "精简条理要点",
-      description: "去除冗余表述，提炼紧凑易读的备课条目",
-      instruction:
-        "请将以下备课内容精简为条理清晰、简明扼要的纯文本要点，保留所有核心知识点与教学要求。",
-      requiresExistingText: true,
-    },
-  ],
-  grading_feedback: [
-    {
-      id: "draft_grading_feedback",
-      label: "起草鼓励式红笔评语",
-      description: "结合得分与学生作答亮点，直接起草温暖具体的批改评语",
-      instruction:
-        "请结合当前作业与得分情况，起草一段先肯定学生亮点、再给出具体可执行订正建议的温暖红笔评语，字数精炼，直接输出纯文本正文。",
-    },
-    {
-      id: "warmer_tone",
-      label: "先扬后抑（温和鼓励）",
-      description: "转为尊重鼓励、低焦虑的语气，先肯定再温和指正",
-      instruction:
-        "请将以下批改评语改写为先肯定亮点、再温和指出问题的鼓励式红笔评语，避免生硬批评，直接输出纯文本正文。",
-      requiresExistingText: true,
-    },
-    {
-      id: "expand_correction",
-      label: "补充具体订正步骤",
-      description: "在原有评语基础上细化可落地的改错与自查建议",
-      instruction:
-        "请在保留原评语核心判断的基础上，补充 1-2 条具体、可操作的订正步骤或复查建议，篇幅适中，直接输出纯文本正文。",
-      requiresExistingText: true,
-    },
-    {
-      id: "concise_points",
-      label: "精炼评语措辞",
-      description: "压缩冗余句子，保留核心肯定与扣分改进点",
-      instruction:
-        "请将以下批改评语精简为简明扼要、重点突出的红笔评语，保留关键亮点与改进建议，直接输出纯文本正文。",
-      requiresExistingText: true,
-    },
-  ],
-};
+> = BUILT_IN_INLINE_TEXT_ASSIST_PRESETS;
 
 function resolveInlineAssistAction(presetId: string): AIInlinePolishExtendedActionId {
   switch (presetId) {
@@ -367,9 +154,21 @@ export function InlineTextAssistTrigger({
   const isSandbox = useIsSandbox();
   const { context: assistantContext } = useGlobalAssistantState();
   const effectiveUserId = userId ?? assistantContext.userId ?? null;
-  const effectivePresets = useMemo(
-    () => (presets && presets.length > 0 ? presets : INLINE_TEXT_ASSIST_PRESETS[scenario]),
-    [presets, scenario],
+  const { customTemplates, recordUse: recordPromptTemplateUse } = usePromptRegistry({
+    role,
+    isSandbox,
+    isExamLocked: examLocked,
+    enabled: !disabled,
+  });
+  const { builtInPresets: effectivePresets, customPresets } = useMemo(
+    () =>
+      selectInlineAssistPresets({
+        role,
+        scenario,
+        customTemplates,
+        overridePresets: presets,
+      }),
+    [customTemplates, presets, role, scenario],
   );
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -785,6 +584,46 @@ export function InlineTextAssistTrigger({
               </div>
 
               <Separator />
+
+              {/* 教师自定义 /command 模板列表（统一提示词注册层实时同步） */}
+              {customPresets.length > 0 ? (
+                <>
+                  <div className="space-y-1" data-testid={`${testIdPrefix}-custom-templates`}>
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-xs font-medium text-ink-muted">我的快捷模板</span>
+                      <span className="text-xs text-ink-muted">同步自指令中心</span>
+                    </div>
+                    {customPresets.map((tpl) => (
+                      <Button
+                        key={tpl.id}
+                        type="button"
+                        variant="ghost"
+                        data-testid={`${testIdPrefix}-custom-template-${tpl.templateId ?? tpl.id}`}
+                        onClick={() => {
+                          if (tpl.templateId) {
+                            recordPromptTemplateUse(tpl.templateId);
+                          }
+                          void runAssist({ kind: "custom", instruction: tpl.instruction });
+                        }}
+                        className="h-auto w-full flex-col items-start justify-start gap-0.5 rounded-sm px-2 py-1.5 text-left font-sans whitespace-normal hover:bg-paper-shade/70"
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="truncate text-xs font-medium text-ink">{tpl.label}</span>
+                          {tpl.command ? (
+                            <Badge variant="secondary" className="shrink-0 font-mono text-xs">
+                              /{tpl.command}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <span className="line-clamp-1 text-xs font-normal text-ink-muted">
+                          {tpl.description}
+                        </span>
+                      </Button>
+                    ))}
+                  </div>
+                  <Separator />
+                </>
+              ) : null}
 
               {/* 场景快捷预设列表 */}
               <div className="space-y-1">

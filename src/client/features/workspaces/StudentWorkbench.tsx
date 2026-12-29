@@ -31,6 +31,7 @@ import {
   openGlobalAssistant,
   useRegisterAssistantContext,
 } from "@/features/agent/GlobalAssistantContext";
+import { openAIAutomationHub } from "@/features/shell/ai-automation-hub-events";
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { toast } from "@/components/ui/sonner";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
@@ -935,7 +936,9 @@ export function StudentWorkbench({
               isExamLocked={examLocked}
               onEnterFocusMode={() => handleSetFocusMode(true)}
               onOpenJoinClass={() => setJoinClassOpen(true)}
-              onOpenWorkflows={() => setWorkflowsSheetOpen(true)}
+              onOpenWorkflows={() =>
+                openAIAutomationHub({ section: "student-rhythm", isExamLocked: examLocked })
+              }
               onNavigateTab={handleNavigateTab}
               onNavigateScheduleSection={handleNavigateScheduleSection}
               onOpenAssignment={handleOpenAssignment}

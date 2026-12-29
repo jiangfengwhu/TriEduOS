@@ -1,21 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  ArrowUpRight,
   BookOpenCheck,
   CalendarClock,
   CalendarHeart,
   CheckCircle2,
-  Loader2,
   Pencil,
-  Play,
   Plus,
   Printer,
   RefreshCw,
-  Save,
   Settings2,
   Share2,
   Sparkles,
-  Square,
   Trash2,
   TrendingUp,
 } from "lucide-react";
@@ -25,14 +22,11 @@ import type {
   UpdateParentWeeklyReportRequest,
 } from "@shared/types";
 import {
-  cancelAgentRunApi,
   createAgentWorkflowApi,
-  deleteAgentWorkflowApi,
   generateParentWeeklyReportApi,
   getBrowserTimezone,
   listAgentWorkflowsApi,
   toggleAgentWorkflowApi,
-  triggerAgentWorkflowApi,
   updateAgentWorkflowApi,
   updateParentWeeklyReportApi,
   updateParentWeeklyReportChecklist,
@@ -41,16 +35,6 @@ import {
 import { useI18n } from "@/core";
 import { normalizePercentage0To100 } from "@/lib/parent-hub";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -73,9 +57,12 @@ import { Seal } from "@/components/ui/seal";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
-import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  openAIAutomationHub,
+  PARENT_WORKFLOWS_UPDATED_EVENT,
+} from "@/features/shell/ai-automation-hub-events";
 import { InlineStructuredDraftShell } from "@/features/agent/InlineStructuredDraftShell";
 import {
   formatWeeklyReportDraftShareText,
@@ -133,6 +120,7 @@ export function formatWeeklyReportSubtitlePeriod(
 
 export type AutoWeeklyReportMode = "friday" | "sunday" | "off";
 export type AutoWorkflowLoadStatus = "loading" | "loaded" | "error";
+export type AutoWeeklyReportWorkflowStatus = AutoWorkflowLoadStatus;
 
 export const AUTO_WEEKLY_REPORT_CRON = {
   friday: "0 19 * * 5",
@@ -242,18 +230,6 @@ export function ParentWeeklyReportView({
   const [shareTarget, setShareTarget] = useState<ShareLinkDialogTarget | null>(null);
   const [checklistOverrides, setChecklistOverrides] = useState<Record<string, string[]>>({});
   const [autoWorkflow, setAutoWorkflow] = useState<AgentWorkflowItem | null>(null);
-  const [childCustomWorkflows, setChildCustomWorkflows] = useState<AgentWorkflowItem[]>([]);
-  const [autoPromptDraft, setAutoPromptDraft] = useState("");
-  const [savingAutoPrompt, setSavingAutoPrompt] = useState(false);
-  const [customFormOpen, setCustomFormOpen] = useState(false);
-  const [customWfName, setCustomWfName] = useState("");
-  const [customWfPrompt, setCustomWfPrompt] = useState("");
-  const [customWfCron, setCustomWfCron] = useState("0 19 * * 5");
-  const [creatingCustomWf, setCreatingCustomWf] = useState(false);
-  const [busyCustomWfId, setBusyCustomWfId] = useState<string | null>(null);
-  const [cancellingRunId, setCancellingRunId] = useState<string | null>(null);
-  const [deleteWorkflowTarget, setDeleteWorkflowTarget] = useState<AgentWorkflowItem | null>(null);
-  const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
   const [autoWorkflowStatus, setAutoWorkflowStatus] = useState<AutoWorkflowLoadStatus>("loading");
   const [autoWorkflowRetryNonce, setAutoWorkflowRetryNonce] = useState(0);
   const [savingAutoMode, setSavingAutoMode] = useState(false);
@@ -266,7 +242,6 @@ export function ParentWeeklyReportView({
     setSelectedReportId(null);
     setChecklistOverrides({});
     setWeeklyDraftNonce(0);
-    setCustomFormOpen(false);
     if (prevStudentIdRef.current !== activeChild.studentId) {
       prevStudentIdRef.current = activeChild.studentId;
       setAutoSettingsOpen(false);
@@ -274,16 +249,26 @@ export function ParentWeeklyReportView({
   }, [activeChild.studentId]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleUpdated = () => {
+      setAutoWorkflowRetryNonce((n) => n + 1);
+    };
+    window.addEventListener(PARENT_WORKFLOWS_UPDATED_EVENT, handleUpdated);
+    return () => {
+      window.removeEventListener(PARENT_WORKFLOWS_UPDATED_EVENT, handleUpdated);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!autoSettingsOpen || typeof document === "undefined") return;
     const handlePointerDown = (event: MouseEvent) => {
-      if (deleteWorkflowTarget) return;
       const target = event.target as Node | null;
       if (autoSettingsRef.current && target && !autoSettingsRef.current.contains(target)) {
         setAutoSettingsOpen(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !deleteWorkflowTarget) {
+      if (event.key === "Escape") {
         setAutoSettingsOpen(false);
       }
     };
@@ -293,14 +278,12 @@ export function ParentWeeklyReportView({
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [autoSettingsOpen, deleteWorkflowTarget]);
+  }, [autoSettingsOpen]);
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
     setAutoWorkflow(null);
-    setChildCustomWorkflows([]);
-    setAutoPromptDraft("");
     setAutoWorkflowStatus("loading");
 
     void listAgentWorkflowsApi({ studentId: activeChild.studentId }, controller.signal)
@@ -312,20 +295,11 @@ export function ParentWeeklyReportView({
           activeChild.studentId,
         );
         setAutoWorkflow(matched);
-        setAutoPromptDraft(matched?.customPrompt ?? "");
-        setChildCustomWorkflows(
-          allWorkflows.filter(
-            (wf) =>
-              wf.templateType === "custom_prompt" &&
-              wf.studentId === activeChild.studentId,
-          ),
-        );
         setAutoWorkflowStatus("loaded");
       })
       .catch(() => {
         if (!active || controller.signal.aborted) return;
         setAutoWorkflow(null);
-        setChildCustomWorkflows([]);
         setAutoWorkflowStatus("error");
       });
 
@@ -383,142 +357,13 @@ export function ParentWeeklyReportView({
     }
   };
 
-  const handleSaveAutoPrompt = async () => {
-    if (savingAutoPrompt || autoWorkflowStatus !== "loaded") return;
-    if (!guardWrite("保存自动周报补充关注点")) return;
-    const trimmedPrompt = autoPromptDraft.trim().slice(0, 1000);
-    setSavingAutoPrompt(true);
-    try {
-      if (autoWorkflow) {
-        const res = await updateAgentWorkflowApi(autoWorkflow.id, {
-          customPrompt: trimmedPrompt,
-        });
-        setAutoWorkflow(res.workflow);
-        setAutoPromptDraft(res.workflow.customPrompt);
-      } else {
-        const res = await createAgentWorkflowApi({
-          templateType: "parent_weekly_growth_brief",
-          studentId: activeChild.studentId,
-          cronExpr: AUTO_WEEKLY_REPORT_CRON.friday,
-          timezone: getBrowserTimezone(),
-          customPrompt: trimmedPrompt,
-          enabled: false,
-        });
-        setAutoWorkflow(res.workflow);
-        setAutoPromptDraft(res.workflow.customPrompt);
-      }
-      toast.success("已保存自动周报补充要求");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "保存补充要求失败");
-    } finally {
-      setSavingAutoPrompt(false);
-    }
-  };
-
-  const handleCreateChildCustomWorkflow = async () => {
-    if (creatingCustomWf) return;
-    if (!guardWrite("新建孩子自定义定时计划")) return;
-    const name = customWfName.trim();
-    const prompt = customWfPrompt.trim();
-    if (!name || !prompt) {
-      toast.error("请填写计划名称与自然语言执行指令");
-      return;
-    }
-    setCreatingCustomWf(true);
-    try {
-      const res = await createAgentWorkflowApi({
-        templateType: "custom_prompt",
-        studentId: activeChild.studentId,
-        name: name.slice(0, 120),
-        customPrompt: prompt.slice(0, 1000),
-        cronExpr: customWfCron,
-        timezone: getBrowserTimezone(),
-        enabled: true,
-      });
-      setChildCustomWorkflows((prev) => [res.workflow, ...prev]);
-      setCustomWfName("");
-      setCustomWfPrompt("");
-      setCustomFormOpen(false);
-      toast.success(`已创建定时计划「${res.workflow.name}」`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "创建自定义计划失败");
-    } finally {
-      setCreatingCustomWf(false);
-    }
-  };
-
-  const handleToggleChildCustomWorkflow = async (wf: AgentWorkflowItem, enabled: boolean) => {
-    if (!guardWrite(`${enabled ? "启用" : "停用"}定时计划「${wf.name}」`)) return;
-    setBusyCustomWfId(wf.id);
-    try {
-      const res = await toggleAgentWorkflowApi(wf.id, enabled);
-      setChildCustomWorkflows((prev) =>
-        prev.map((item) => (item.id === wf.id ? res.workflow : item)),
-      );
-      toast.success(enabled ? `已开启「${wf.name}」` : `已暂停「${wf.name}」`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "更新计划状态失败");
-    } finally {
-      setBusyCustomWfId(null);
-    }
-  };
-
-  const handleTriggerChildCustomWorkflow = async (wf: AgentWorkflowItem) => {
-    if (!guardWrite(`立即运行「${wf.name}」`)) return;
-    setBusyCustomWfId(wf.id);
-    try {
-      const res = await triggerAgentWorkflowApi(wf.id);
-      setChildCustomWorkflows((prev) =>
-        prev.map((item) => (item.id === wf.id ? res.workflow : item)),
-      );
-      toast.success(`已触发「${wf.name}」`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "立即运行失败");
-    } finally {
-      setBusyCustomWfId(null);
-    }
-  };
-
-  const handleCancelParentWorkflowRun = async (wf: AgentWorkflowItem, runId: string) => {
-    if (!guardWrite(`中止「${wf.name}」运行`)) return;
-    setCancellingRunId(runId);
-    try {
-      await cancelAgentRunApi(runId);
-      if (autoWorkflow?.id === wf.id) {
-        setAutoWorkflow((prev) => (prev ? { ...prev, lastRunStatus: "cancelled" } : prev));
-      }
-      setChildCustomWorkflows((prev) =>
-        prev.map((item) =>
-          item.id === wf.id ? { ...item, lastRunStatus: "cancelled" } : item,
-        ),
-      );
-      toast.success(`已中止「${wf.name}」当前运行`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "中止运行失败");
-    } finally {
-      setCancellingRunId(null);
-    }
-  };
-
-  const handleConfirmDeleteParentWorkflow = async () => {
-    if (!deleteWorkflowTarget) return;
-    if (!guardWrite(`删除定时计划「${deleteWorkflowTarget.name}」`)) return;
-    const target = deleteWorkflowTarget;
-    setDeletingWorkflowId(target.id);
-    try {
-      await deleteAgentWorkflowApi(target.id);
-      if (autoWorkflow?.id === target.id) {
-        setAutoWorkflow(null);
-        setAutoPromptDraft("");
-      }
-      setChildCustomWorkflows((prev) => prev.filter((item) => item.id !== target.id));
-      setDeleteWorkflowTarget(null);
-      toast.success(`已删除定时计划「${target.name}」`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "删除定时计划失败");
-    } finally {
-      setDeletingWorkflowId(null);
-    }
+  const handleOpenCompanionHub = () => {
+    setAutoSettingsOpen(false);
+    openAIAutomationHub({
+      section: "parent-companion",
+      studentId: activeChild.studentId,
+      studentName: activeChild.displayName,
+    });
   };
 
   const autoBadgeLabel =
@@ -666,267 +511,24 @@ export function ParentWeeklyReportView({
             </Button>
           </div>
 
-          {autoWorkflowStatus === "loaded" ? (
-            <div className="space-y-3 border-t border-line-soft pt-3">
-              {/* 周报补充要求（customPrompt） */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-ink">补充关注点（可选）</span>
-                  <span className="text-ink-muted">{autoPromptDraft.length}/1000</span>
-                </div>
-                <Textarea
-                  rows={2}
-                  maxLength={1000}
-                  data-testid="weekly-report-auto-prompt-input"
-                  value={autoPromptDraft}
-                  disabled={savingAutoPrompt}
-                  placeholder="例如：请重点汇总本周数学错题与英语阅读作业完成情况"
-                  onChange={(e) => setAutoPromptDraft(e.target.value)}
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    {autoWorkflow &&
-                    (autoWorkflow.lastRunStatus === "queued" ||
-                      autoWorkflow.lastRunStatus === "running") &&
-                    autoWorkflow.lastRunId ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        className="text-red hover:text-red"
-                        disabled={cancellingRunId === autoWorkflow.lastRunId}
-                        data-testid="weekly-report-auto-cancel-run-btn"
-                        onClick={() =>
-                          void handleCancelParentWorkflowRun(autoWorkflow, autoWorkflow.lastRunId!)
-                        }
-                      >
-                        <Square className="size-3" />
-                        <span>中止运行</span>
-                      </Button>
-                    ) : null}
-                    {autoWorkflow ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        className="text-red hover:text-red"
-                        disabled={deletingWorkflowId === autoWorkflow.id}
-                        data-testid="weekly-report-auto-delete-btn"
-                        onClick={() => setDeleteWorkflowTarget(autoWorkflow)}
-                      >
-                        <Trash2 className="size-3" />
-                        <span>删除计划</span>
-                      </Button>
-                    ) : null}
-                  </div>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={savingAutoPrompt}
-                    data-testid="weekly-report-auto-save-prompt"
-                    onClick={() => void handleSaveAutoPrompt()}
-                  >
-                    {savingAutoPrompt ? (
-                      <Loader2 className="size-3 animate-spin" />
-                    ) : (
-                      <Save className="size-3" />
-                    )}
-                    <span>保存补充要求</span>
-                  </Button>
-                </div>
-              </div>
-
-              {/* 家长自定义定时伴学计划 */}
-              <div className="space-y-2 border-t border-line-soft pt-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink">
-                    自定义伴学计划（{childCustomWorkflows.length}）
-                  </span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    data-testid="parent-custom-workflow-toggle-form"
-                    onClick={() => setCustomFormOpen((prev) => !prev)}
-                  >
-                    <Plus className="size-3" />
-                    <span>{customFormOpen ? "收起" : "新建计划"}</span>
-                  </Button>
-                </div>
-
-                {customFormOpen ? (
-                  <div
-                    className="space-y-2 rounded-sm border border-line-soft bg-paper-warm/25 p-2.5"
-                    data-testid="parent-custom-workflow-form"
-                  >
-                    <Input
-                      value={customWfName}
-                      maxLength={120}
-                      placeholder="计划名称，如：每晚作业提醒"
-                      data-testid="parent-custom-workflow-name-input"
-                      onChange={(e) => setCustomWfName(e.target.value)}
-                    />
-                    <Textarea
-                      rows={2}
-                      maxLength={1000}
-                      value={customWfPrompt}
-                      placeholder="自然语言指令，如：汇总孩子本周待巩固错题并给出家庭陪伴建议"
-                      data-testid="parent-custom-workflow-prompt-input"
-                      onChange={(e) => setCustomWfPrompt(e.target.value)}
-                    />
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {[
-                        { cron: "0 19 * * 5", label: "每周五 19:00" },
-                        { cron: "0 19 * * 0", label: "每周日 19:00" },
-                        { cron: "0 20 * * *", label: "每晚 20:00" },
-                      ].map((opt) => (
-                        <Button
-                          key={opt.cron}
-                          type="button"
-                          size="xs"
-                          variant={customWfCron === opt.cron ? "default" : "outline"}
-                          onClick={() => setCustomWfCron(opt.cron)}
-                        >
-                          {opt.label}
-                        </Button>
-                      ))}
-                    </div>
-                    <div className="flex justify-end gap-1.5">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={creatingCustomWf}
-                        onClick={() => setCustomFormOpen(false)}
-                      >
-                        取消
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        disabled={creatingCustomWf}
-                        data-testid="parent-custom-workflow-submit-btn"
-                        onClick={() => void handleCreateChildCustomWorkflow()}
-                      >
-                        {creatingCustomWf ? (
-                          <Loader2 className="size-3 animate-spin" />
-                        ) : (
-                          <Save className="size-3" />
-                        )}
-                        <span>保存计划</span>
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
-
-                {childCustomWorkflows.length > 0 ? (
-                  <ul className="space-y-1.5">
-                    {childCustomWorkflows.map((wf, idx) => {
-                      const isActiveRun =
-                        (wf.lastRunStatus === "queued" || wf.lastRunStatus === "running") &&
-                        Boolean(wf.lastRunId);
-                      return (
-                        <li
-                          key={wf.id}
-                          data-testid={`parent-custom-workflow-item-${idx}`}
-                          className="space-y-1.5 rounded-sm border border-line-soft bg-paper-warm/20 p-2 text-xs"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-medium text-ink">{wf.name}</span>
-                            <Switch
-                              checked={wf.enabled}
-                              disabled={busyCustomWfId === wf.id}
-                              aria-label={`切换${wf.name}`}
-                              onCheckedChange={(checked) =>
-                                void handleToggleChildCustomWorkflow(wf, checked)
-                              }
-                            />
-                          </div>
-                          <p className="line-clamp-2 text-xs text-ink-muted">{wf.customPrompt}</p>
-                          <div className="flex flex-wrap items-center justify-end gap-1.5">
-                            {isActiveRun && wf.lastRunId ? (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                className="text-red hover:text-red"
-                                disabled={cancellingRunId === wf.lastRunId}
-                                data-testid={`parent-custom-workflow-cancel-${idx}`}
-                                onClick={() =>
-                                  void handleCancelParentWorkflowRun(wf, wf.lastRunId!)
-                                }
-                              >
-                                <Square className="size-3" />
-                                <span>中止运行</span>
-                              </Button>
-                            ) : null}
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              disabled={busyCustomWfId === wf.id}
-                              onClick={() => void handleTriggerChildCustomWorkflow(wf)}
-                            >
-                              <Play className="size-3" />
-                              <span>立即运行</span>
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              className="text-red hover:text-red"
-                              disabled={deletingWorkflowId === wf.id}
-                              data-testid={`parent-custom-workflow-delete-${idx}`}
-                              onClick={() => setDeleteWorkflowTarget(wf)}
-                            >
-                              <Trash2 className="size-3" />
-                              <span>删除</span>
-                            </Button>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
+          <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2.5">
+            <span className="text-xs text-ink-muted">
+              补充关注点与自定义伴学计划已收口至宽屏工作区
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="shrink-0 gap-1"
+              data-testid="weekly-report-open-automation-hub"
+              onClick={handleOpenCompanionHub}
+            >
+              <span>打开完整伴学计划</span>
+              <ArrowUpRight className="size-3.5" />
+            </Button>
+          </div>
         </Paper>
       ) : null}
-
-      <AlertDialog
-        open={Boolean(deleteWorkflowTarget)}
-        onOpenChange={(open) => {
-          if (!open) setDeleteWorkflowTarget(null);
-        }}
-      >
-        <AlertDialogContent data-testid="parent-workflow-delete-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle>确认删除该定时计划？</AlertDialogTitle>
-            <AlertDialogDescription>
-              {deleteWorkflowTarget
-                ? `删除「${deleteWorkflowTarget.name}」后将停止后续自动触发。`
-                : "删除后将停止后续自动触发。"}
-              {deleteWorkflowTarget &&
-              (deleteWorkflowTarget.lastRunStatus === "queued" ||
-                deleteWorkflowTarget.lastRunStatus === "running")
-                ? " 当前计划有正在运行的任务，建议先中止或等待执行结束后再删除。"
-                : ""}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={Boolean(deletingWorkflowId)}>取消</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={Boolean(deletingWorkflowId)}
-              data-testid="parent-workflow-delete-confirm-btn"
-              onClick={() => void handleConfirmDeleteParentWorkflow()}
-            >
-              {deletingWorkflowId ? "删除中…" : "确认删除"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 

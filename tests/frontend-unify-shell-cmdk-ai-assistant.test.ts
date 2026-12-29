@@ -197,31 +197,35 @@ describe("统一壳层、三角色语义 ⌘K 与 AI 助手收口回归测试", 
       expect(parentWbSrc).toContain('id: "parent-switch-all-children"');
 
       expect(paletteSrc).toContain('data-testid="command-item-custom-ai-prompt"');
-      expect(paletteSrc).toContain("AI_CUSTOM_PROMPTS_UPDATED_EVENT");
-      expect(paletteSrc).toContain("fetchAIPromptTemplates");
-      expect(paletteSrc).toContain("recordAIPromptTemplateUse");
+      expect(paletteSrc).toContain("usePromptRegistry");
+      expect(paletteSrc).toContain("selectCommandPalettePrompts");
+      expect(paletteSrc).toContain("recordPromptTemplateUse");
     });
   });
 
-  describe("2. AI 指令模板与定时自动化工作流收口至 GlobalPersonalAssistant 子视图", () => {
-    it("GlobalPersonalAssistant 为教师/管理员提供三态子视图与「存为 / 模板」，对学生/家长保持纯净对话视图", () => {
+  describe("2. AI 指令模板与定时自动化工作流收口至宽屏「AI 自动化与指令中心」，窄侧栏回归纯净对话", () => {
+    it("GlobalPersonalAssistant 窄侧栏移除重型子视图，保留「存为 / 模板」与跳转至全宽自动化中心入口", () => {
       const assistantSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
-      expect(assistantSrc).toContain('data-testid="assistant-subview-bar"');
-      expect(assistantSrc).toContain('data-testid="assistant-subview-chat"');
-      expect(assistantSrc).toContain('data-testid="assistant-subview-instructions"');
-      expect(assistantSrc).toContain('data-testid="assistant-subview-automation"');
+      const hubSrc = readClient("features/shell/AIAutomationHubWorkspace.tsx");
+      expect(assistantSrc).not.toContain('data-testid="assistant-subview-bar"');
+      expect(assistantSrc).not.toContain("AIInstructionsAndPromptsTab");
+      expect(assistantSrc).not.toContain("TeacherAgentWorkflowsPanel");
       expect(assistantSrc).toContain('data-testid="assistant-save-as-template-btn"');
-      expect(assistantSrc).toContain("canUseStaffSubviews");
+      expect(assistantSrc).toContain('data-testid="global-assistant-open-automation-hub"');
+      expect(hubSrc).toContain('data-testid="ai-automation-hub-workspace"');
+      expect(hubSrc).toContain("AIInstructionsAndPromptsTab");
+      expect(hubSrc).toContain("TeacherAgentWorkflowsPanel");
     });
 
-    it("TeacherWorkbench 移除顶栏定时工作流按钮，AppShell 顶栏 AI 助手按钮展示待审批角标并重定向 instructions 事件", () => {
+    it("TeacherWorkbench 与 AppShell 将自动化与指令入口路由至全宽「AI 自动化与指令中心」", () => {
       const teacherWbSrc = readClient("features/workspaces/TeacherWorkbench.tsx");
       const shellSrc = readClient("features/shell/AppShell.tsx");
 
       expect(teacherWbSrc).not.toContain('data-testid="teacher-workflows-trigger"');
-      expect(teacherWbSrc).toContain('openGlobalAssistant({ subview: "automation" })');
+      expect(teacherWbSrc).toContain('openAIAutomationHub({ section: "automation" })');
       expect(shellSrc).toContain('data-testid="app-shell-assistant-pending-badge"');
-      expect(shellSrc).toContain('openWithSubview("instructions")');
+      expect(shellSrc).toContain("OPEN_AI_AUTOMATION_HUB_EVENT");
+      expect(shellSrc).toContain("AIAutomationHubWorkspace");
     });
 
     it("TeacherAgentWorkflowsPanel 提供 K12 自然语言快捷定时预设与折叠高级时间设置", () => {

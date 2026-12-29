@@ -27,9 +27,6 @@ import {
 } from "lucide-react";
 import type { AuthUser, WorkspaceRole } from "@shared/types";
 import {
-  AI_CUSTOM_PROMPTS_UPDATED_EVENT,
-  fetchAIPromptTemplates,
-  recordAIPromptTemplateUse,
   searchGlobalEntities,
   type AIPromptTemplateItem,
   type GlobalSearchEntityType,
@@ -42,6 +39,10 @@ import {
   recordRecentCommandItem,
   type RecentCommandEntry,
 } from "@/lib/command-recent";
+import {
+  selectCommandPalettePrompts,
+  usePromptRegistry,
+} from "@/lib/prompt-registry";
 import {
   CommandDialog,
   CommandEmpty,
@@ -226,54 +227,6 @@ function renderSearchEntityIcon(entityType: GlobalSearchEntityType) {
   }
 }
 
-const ROLE_COMMAND_AI_ACTIONS: Record<
-  WorkspaceRole,
-  Array<{ id: string; label: string; description: string; prompt: string }>
-> = {
-  teacher: [
-    {
-      id: "ai-teacher-lesson-goals",
-      label: "AI 梳理本节课教学目标与板书",
-      description: "唤起右侧全局个人助手，结合当前班级与页签生成教学提纲",
-      prompt: "请结合当前授课班级与活页上下文，帮我梳理本节课的 3 个核心教学目标与板书结构。",
-    },
-    {
-      id: "ai-teacher-homework-digest",
-      label: "AI 汇总近期作业提交与薄弱点",
-      description: "调用教务工具核查未交作业同学与共性错题",
-      prompt: "帮我查看当前班级最近的作业提交情况，汇总未交名单并提炼 3 个共性薄弱知识点。",
-    },
-  ],
-  student: [
-    {
-      id: "ai-student-study-plan",
-      label: "AI 规划今晚 45 分钟高效自习",
-      description: "结合当前待交作业与错题生成分时段复习清单",
-      prompt: "请结合我当前的作业与错题情况，帮我安排今晚 45 分钟的高效自习节奏。",
-    },
-    {
-      id: "ai-student-mistake-tips",
-      label: "AI 整理近期错题避坑便签",
-      description: "提炼 3 条考前易错点与苏格拉底自查问题",
-      prompt: "把我的近期错题整理成 3 条考前避坑便签，并用 2 个自查问题考考我。",
-    },
-  ],
-  parent: [
-    {
-      id: "ai-parent-weekly-highlights",
-      label: "AI 解读孩子本周学习亮点",
-      description: "以温暖低焦虑口吻生成居家鼓励建议",
-      prompt: "请用温暖鼓励的口吻解读孩子本周的学习亮点，并给出今晚可以聊的两个轻松话题。",
-    },
-    {
-      id: "ai-parent-leave-draft",
-      label: "AI 起草礼貌家校沟通/请假留言",
-      description: "快速生成简洁得体的班主任沟通便签",
-      prompt: "帮我起草一条给班主任的礼貌家校沟通留言，语言温和清晰。",
-    },
-  ],
-};
-
 export interface ShellCommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -325,7 +278,6 @@ export function ShellCommandPalette({
 }: ShellCommandPaletteProps) {
   const { locale, setLocale } = useI18n();
   const isSandbox = useIsSandbox();
-  const isStaff = role === "teacher" || userRole === "admin";
   const canConfigurePersonalModelKey = canRoleConfigurePersonalByok(userRole);
   const [searchQuery, setSearchQuery] = useState("");
   const [isComposing, setIsComposing] = useState(false);
@@ -334,32 +286,25 @@ export function ShellCommandPalette({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [queryTooLong, setQueryTooLong] = useState(false);
   const [recentItems, setRecentItems] = useState<RecentCommandEntry[]>([]);
-  const [customTemplates, setCustomTemplates] = useState<AIPromptTemplateItem[]>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  const refreshCustomTemplates = useCallback(() => {
-    if (isSandbox || !isStaff) {
-      setCustomTemplates([]);
-      return;
-    }
-    void fetchAIPromptTemplates()
-      .then((res) => {
-        const sorted = [...(res.items ?? [])].sort((a, b) => {
-          if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-          return (b.useCount ?? 0) - (a.useCount ?? 0);
-        });
-        setCustomTemplates(sorted);
-      })
-      .catch(() => {
-        // 拉取失败时保持静态兜底，不阻断 ⌘K
-      });
-  }, [isSandbox, isStaff]);
+  const {
+    customTemplates: rawCustomTemplates,
+    refresh: refreshCustomTemplates,
+    recordUse: recordPromptTemplateUse,
+  } = usePromptRegistry({
+    role,
+    userRole,
+    isSandbox,
+    isExamLocked,
+    enabled: open,
+  });
 
-  // 打开面板时刷新「最近访问」与教师/管理员自定义 / 模板；关闭时清理搜索输入
+  // 打开面板时刷新「最近访问」与统一提示词注册层；关闭时清理搜索输入
   useEffect(() => {
     if (open) {
       setRecentItems(loadRecentCommandItems(userId, role));
-      refreshCustomTemplates();
+      void refreshCustomTemplates();
       return;
     }
     abortControllerRef.current?.abort();
@@ -371,18 +316,6 @@ export function ShellCommandPalette({
     setSearchError(null);
     setQueryTooLong(false);
   }, [open, refreshCustomTemplates, role, userId]);
-
-  // 订阅自定义 / 模板变更事件，使助手「指令与模板」子视图的增删改即时同步至 ⌘K
-  useEffect(() => {
-    if (typeof window === "undefined" || isSandbox || !isStaff) return;
-    const handleTemplatesUpdated = () => {
-      refreshCustomTemplates();
-    };
-    window.addEventListener(AI_CUSTOM_PROMPTS_UPDATED_EVENT, handleTemplatesUpdated);
-    return () => {
-      window.removeEventListener(AI_CUSTOM_PROMPTS_UPDATED_EVENT, handleTemplatesUpdated);
-    };
-  }, [isSandbox, isStaff, refreshCustomTemplates]);
 
   // 250ms 防抖 + AbortController 取消旧请求 + IME 组合态守卫 + 沙盒只读降级
   useEffect(() => {
@@ -450,10 +383,19 @@ export function ShellCommandPalette({
   }, [open, searchQuery, isComposing, isSandbox]);
 
   const copy = getCommandPaletteCopy(role);
+  const isStaff = role === "teacher" || userRole === "admin";
   const trimmedQuery = searchQuery.trim();
   const isEmptySearch = trimmedQuery.length === 0;
   const hasRemoteResults = remoteGroups.length > 0;
-  const builtInAiActions = ROLE_COMMAND_AI_ACTIONS[role];
+  const { customTemplates, builtInAiActions } = useMemo(
+    () =>
+      selectCommandPalettePrompts({
+        role,
+        userRole,
+        customTemplates: rawCustomTemplates,
+      }),
+    [rawCustomTemplates, role, userRole],
+  );
 
   const compactPreferenceItems = useMemo(() => {
     const items: Array<{
@@ -844,7 +786,7 @@ export function ShellCommandPalette({
                   data-testid={`command-item-custom-template-${tpl.id}`}
                   onSelect={() => {
                     onOpenChange(false);
-                    void recordAIPromptTemplateUse(tpl.id).catch(() => {});
+                    recordPromptTemplateUse(tpl.id);
                     onOpenAssistantWithPrompt(tpl.content, { autoSend: false });
                   }}
                 >

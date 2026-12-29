@@ -148,6 +148,23 @@ describe("Heavy workflows (>30s) must not be trapped in narrow sidebars", () => 
     // 桌面轻量侧栏宽度收敛，避免在 1280px 视口过度挤压主内容区
     expect(src).toContain("w-[340px]");
     expect(src).toContain("xl:w-[380px]");
+    // 禁止在窄侧栏内直接挂载重型规则管理或工作流编排面板
+    expect(src).not.toContain("AIInstructionsAndPromptsTab");
+    expect(src).not.toContain("TeacherAgentWorkflowsPanel");
+  });
+
+  it("家长端自动周报窄浮层仅保留状态、三态开关与宽屏入口，禁止塞入千字表单与 CRUD", () => {
+    const src = readClientFile("src/client/features/parent/ParentWeeklyReportView.tsx");
+    expect(src).toContain('data-testid="weekly-report-open-automation-hub"');
+    expect(src).not.toContain('data-testid="weekly-report-auto-prompt-input"');
+    expect(src).not.toContain('data-testid="parent-custom-workflow-form"');
+  });
+
+  it("AI 自动化与指令中心挂载于全宽主工作区而非窄侧栏", () => {
+    const src = readClientFile("src/client/features/shell/AIAutomationHubWorkspace.tsx");
+    expect(src).toContain('data-testid="ai-automation-hub-workspace"');
+    expect(src).toContain('data-layout-mode="workspace"');
+    expect(src).not.toContain("<SheetContent");
   });
 
   it("AppShell 主内容区采用 max-w-7xl 以充分利用宽屏工作区空间", () => {
