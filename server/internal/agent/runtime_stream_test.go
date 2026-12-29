@@ -14,17 +14,15 @@ import (
 )
 
 func TestRuntimeDeltaPubSub_ConcurrentSafetyAndCleanup(t *testing.T) {
-	rt := &RuntimeService{
-		deltaSubscribers: make(map[string]map[chan RunDeltaEvent]struct{}),
-	}
+	rt := &RuntimeService{}
 
 	const runID = "arun_stream_test_1"
-	ch1, unsub1 := rt.SubscribeRunDeltas(runID)
-	ch2, unsub2 := rt.SubscribeRunDeltas(runID)
+	ch1, unsub1 := rt.SubscribeRunDeltaStream(runID)
+	ch2, unsub2 := rt.SubscribeRunDeltaStream(runID)
 
 	var wg sync.WaitGroup
-	received1 := make([]RunDeltaEvent, 0, 10)
-	received2 := make([]RunDeltaEvent, 0, 10)
+	received1 := make([]RunDeltaStreamEvent, 0, 10)
+	received2 := make([]RunDeltaStreamEvent, 0, 10)
 
 	wg.Add(2)
 	go func() {
@@ -76,9 +74,10 @@ func TestRuntimeDeltaPubSub_ConcurrentSafetyAndCleanup(t *testing.T) {
 	unsub1()
 	unsub2()
 
-	rt.mu.Lock()
-	remaining := len(rt.deltaSubscribers[runID])
-	rt.mu.Unlock()
+	bus := rt.getEventBus()
+	bus.mu.Lock()
+	remaining := len(bus.deltaSubs[runID])
+	bus.mu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("expected 0 remaining delta subscribers after unsubscribe, got %d", remaining)
 	}

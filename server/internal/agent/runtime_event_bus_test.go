@@ -244,8 +244,6 @@ func TestEventBus_TypedCardPreviewAndCitationDelta_BackpressureAndRingReplay(t *
 
 	streamCh, unsubStream := rt.SubscribeRunDeltaStream(runID)
 	defer unsubStream()
-	legacyCh, unsubLegacy := rt.SubscribeRunDeltas(runID)
-	defer unsubLegacy()
 
 	// Publish citation_delta, card_preview, and text delta in sequence.
 	citSeq := rt.publishRunCitationDelta(runID, "tc_1", "get_attendance", []CitationItem{
@@ -291,16 +289,6 @@ func TestEventBus_TypedCardPreviewAndCitationDelta_BackpressureAndRingReplay(t *
 	}
 	if got[2].NormalizedEventType() != StreamEventTypeDelta || got[2].Delta != "正在分析考勤数据" {
 		t.Fatalf("unexpected delta event: %+v", got[2])
-	}
-
-	// Legacy subscriber must ONLY receive the text delta and ignore structured events.
-	select {
-	case leg := <-legacyCh:
-		if leg.Delta != "正在分析考勤数据" {
-			t.Fatalf("expected legacy delta text, got %+v", leg)
-		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("timed out waiting for legacy delta")
 	}
 
 	// Ring buffer replay returns only events after seq=1 (preview + delta).

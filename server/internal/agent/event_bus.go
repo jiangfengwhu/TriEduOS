@@ -145,10 +145,9 @@ type deltaSub struct {
 	done         chan struct{}
 	exited       chan struct{}
 	streamOut    chan RunDeltaStreamEvent
-	legacyOut    chan RunDeltaEvent
 }
 
-func newDeltaSub(runID string, bufSize, maxBytes, maxItems int, legacy bool, recorder ...observability.ErrorRecorder) *deltaSub {
+func newDeltaSub(runID string, bufSize, maxBytes, maxItems int, recorder ...observability.ErrorRecorder) *deltaSub {
 	if bufSize <= 0 {
 		bufSize = defaultDeltaChannelBuffer
 	}
@@ -169,39 +168,19 @@ func newDeltaSub(runID string, bufSize, maxBytes, maxItems int, legacy bool, rec
 		})
 	}
 	s := &deltaSub{
-		runID:    runID,
-		maxBytes: maxBytes,
-		maxItems: maxItems,
-		notify:   make(chan struct{}, 1),
-		done:     make(chan struct{}),
-		exited:   make(chan struct{}),
-	}
-	if legacy {
-		s.legacyOut = make(chan RunDeltaEvent, bufSize)
-	} else {
-		s.streamOut = make(chan RunDeltaStreamEvent, bufSize)
+		runID:     runID,
+		maxBytes:  maxBytes,
+		maxItems:  maxItems,
+		notify:    make(chan struct{}, 1),
+		done:      make(chan struct{}),
+		exited:    make(chan struct{}),
+		streamOut: make(chan RunDeltaStreamEvent, bufSize),
 	}
 	observability.SafeGo(context.Background(), "agent_delta_pump", rec, s.pump)
 	return s
 }
 
 func (s *deltaSub) trySendFast(ev RunDeltaStreamEvent) bool {
-	if s.legacyOut != nil {
-		if ev.NormalizedEventType() != StreamEventTypeDelta || ev.Delta == "" {
-			return true
-		}
-		select {
-		case s.legacyOut <- RunDeltaEvent{
-			RunID:    ev.RunID,
-			Delta:    ev.Delta,
-			Provider: ev.Provider,
-			Model:    ev.Model,
-		}:
-			return true
-		default:
-			return false
-		}
-	}
 	select {
 	case s.streamOut <- ev:
 		return true
@@ -212,9 +191,6 @@ func (s *deltaSub) trySendFast(ev RunDeltaStreamEvent) bool {
 
 func (s *deltaSub) enqueue(ev RunDeltaStreamEvent) (triggeredSync bool) {
 	evType := ev.NormalizedEventType()
-	if s.legacyOut != nil && (evType != StreamEventTypeDelta || ev.Delta == "") {
-		return false
-	}
 	evSize := estimateStreamEventBytes(ev)
 
 	s.mu.Lock()
@@ -349,27 +325,10 @@ func (s *deltaSub) pump() {
 			}
 			s.mu.Unlock()
 
-			if s.legacyOut != nil {
-				// Legacy channel only carries non-empty text deltas.
-				if ev.NormalizedEventType() == StreamEventTypeDelta && ev.Delta != "" {
-					legacyEv := RunDeltaEvent{
-						RunID:    ev.RunID,
-						Delta:    ev.Delta,
-						Provider: ev.Provider,
-						Model:    ev.Model,
-					}
-					select {
-					case s.legacyOut <- legacyEv:
-					case <-s.done:
-						return
-					}
-				}
-			} else {
-				select {
-				case s.streamOut <- ev:
-				case <-s.done:
-					return
-				}
+			select {
+			case s.streamOut <- ev:
+			case <-s.done:
+				return
 			}
 
 			s.mu.Lock()
@@ -477,7 +436,7 @@ func (b *runEventBus) notifyRun(runID string) {
 
 func (b *runEventBus) subscribeDeltaStream(runID string) (<-chan RunDeltaStreamEvent, func()) {
 	b.mu.Lock()
-	sub := newDeltaSub(runID, b.deltaBufSize, b.deltaMaxBytes, b.deltaMaxItems, false, b.getErrorRecorderLocked())
+	sub := newDeltaSub(runID, b.deltaBufSize, b.deltaMaxBytes, b.deltaMaxItems, b.getErrorRecorderLocked())
 	if b.deltaSubs[runID] == nil {
 		b.deltaSubs[runID] = make(map[*deltaSub]struct{})
 	}
@@ -499,32 +458,6 @@ func (b *runEventBus) subscribeDeltaStream(runID string) (<-chan RunDeltaStreamE
 		})
 	}
 	return sub.streamOut, unsub
-}
-
-func (b *runEventBus) subscribeDeltaLegacy(runID string) (chan RunDeltaEvent, func()) {
-	b.mu.Lock()
-	sub := newDeltaSub(runID, b.deltaBufSize, b.deltaMaxBytes, b.deltaMaxItems, true, b.getErrorRecorderLocked())
-	if b.deltaSubs[runID] == nil {
-		b.deltaSubs[runID] = make(map[*deltaSub]struct{})
-	}
-	b.deltaSubs[runID][sub] = struct{}{}
-	b.mu.Unlock()
-
-	var once sync.Once
-	unsub := func() {
-		once.Do(func() {
-			b.mu.Lock()
-			if m, ok := b.deltaSubs[runID]; ok {
-				delete(m, sub)
-				if len(m) == 0 {
-					delete(b.deltaSubs, runID)
-				}
-			}
-			b.mu.Unlock()
-			sub.close()
-		})
-	}
-	return sub.legacyOut, unsub
 }
 
 func (b *runEventBus) publishDelta(runID string, ev RunDeltaEvent) uint64 {
