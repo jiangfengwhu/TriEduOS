@@ -52,6 +52,8 @@ export function useStudentSocraticTutor({
 }: UseStudentSocraticTutorOptions) {
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("学生");
   const [sessions, setSessions] = useState<TutorSessionItem[]>([]);
+  const sessionsRef = useRef<TutorSessionItem[]>(sessions);
+  sessionsRef.current = sessions;
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [activeSession, setActiveSession] = useState<TutorSessionItem | null>(null);
   const activeSessionRef = useRef<TutorSessionItem | null>(null);
@@ -59,6 +61,7 @@ export function useStudentSocraticTutor({
   const detailSeqRef = useRef(0);
   const hasLoadedOnceRef = useRef(false);
   const isolatedByLaunchContextRef = useRef(false);
+  const pendingResumeSessionIdRef = useRef<string | null>(null);
   const lastRequestHintRef = useRef(false);
   const lastDraftRef = useRef("");
   const lastAttachmentsRef = useRef<ChatImageAttachment[]>([]);
@@ -127,7 +130,12 @@ export function useStudentSocraticTutor({
       const list = res.sessions ?? [];
       setSessions(list);
       hasLoadedOnceRef.current = true;
-      if (list.length > 0 && !activeSessionRef.current && !isolatedByLaunchContextRef.current) {
+      if (
+        list.length > 0 &&
+        !activeSessionRef.current &&
+        !isolatedByLaunchContextRef.current &&
+        !pendingResumeSessionIdRef.current
+      ) {
         const preferred = list[0];
         setActiveSessionSync(preferred);
         setSubject(normalizeTutorSubject(preferred.subject));
@@ -167,6 +175,67 @@ export function useStudentSocraticTutor({
   const applyLaunchContext = useCallback(
     (launchContext: TutorLaunchContext | null | undefined) => {
       if (!launchContext) return;
+      const targetSessionId =
+        typeof launchContext.sessionId === "string" ? launchContext.sessionId.trim() : "";
+      if (targetSessionId) {
+        deltaBatcherRef.current?.cancel();
+        requestStopReadAloud();
+        isolatedByLaunchContextRef.current = false;
+        pendingResumeSessionIdRef.current = targetSessionId;
+        setLastStreamError(null);
+        setLastStreamErrorIsVision(false);
+
+        const matched = sessionsRef.current.find((item) => item.id === targetSessionId) ?? null;
+        if (matched) {
+          setActiveSessionSync(matched);
+          setSubject(normalizeTutorSubject(matched.subject));
+          setKnowledgePoint(matched.knowledgePoint || "");
+        } else {
+          if (launchContext.subject) {
+            setSubject(normalizeTutorSubject(launchContext.subject));
+          }
+          if (launchContext.knowledgePoint !== undefined) {
+            setKnowledgePoint(launchContext.knowledgePoint);
+          }
+        }
+        if (launchContext.sourceLabel !== undefined) {
+          setContextSourceLabel(launchContext.sourceLabel);
+        }
+        if (launchContext.excerpt !== undefined) {
+          setContextExcerpt(launchContext.excerpt);
+        }
+        if (launchContext.pageContext !== undefined) {
+          setContextPageSnippet(launchContext.pageContext);
+        }
+
+        const detailSeq = ++detailSeqRef.current;
+        void fetchTutorSessionDetail(targetSessionId)
+          .then((detail) => {
+            if (detailSeq !== detailSeqRef.current) return;
+            pendingResumeSessionIdRef.current = null;
+            const resolvedSession = detail.session ?? matched;
+            if (resolvedSession) {
+              setActiveSessionSync(resolvedSession);
+              setSubject(normalizeTutorSubject(resolvedSession.subject));
+              setKnowledgePoint(resolvedSession.knowledgePoint || "");
+              setSessions((prev) =>
+                prev.some((item) => item.id === resolvedSession.id)
+                  ? prev
+                  : [resolvedSession, ...prev],
+              );
+            }
+            setMessages(detail.messages ?? []);
+            if (detail.scaffoldStage) setScaffoldStage(detail.scaffoldStage);
+          })
+          .catch((err) => {
+            if (detailSeq !== detailSeqRef.current) return;
+            pendingResumeSessionIdRef.current = null;
+            toast.error(err instanceof Error ? err.message : "加载历史对话失败");
+          });
+        return;
+      }
+
+      pendingResumeSessionIdRef.current = null;
       const hasExplicitContext = Boolean(
         launchContext.subject ||
           launchContext.sourceLabel ||
@@ -212,6 +281,7 @@ export function useStudentSocraticTutor({
       deltaBatcherRef.current?.cancel();
       requestStopReadAloud();
       isolatedByLaunchContextRef.current = false;
+      pendingResumeSessionIdRef.current = null;
       setLastStreamError(null);
       setLastStreamErrorIsVision(false);
       setActiveSessionSync(session);
@@ -252,6 +322,7 @@ export function useStudentSocraticTutor({
       });
       deltaBatcherRef.current?.cancel();
       isolatedByLaunchContextRef.current = false;
+      pendingResumeSessionIdRef.current = null;
       setLastStreamError(null);
       setLastStreamErrorIsVision(false);
       detailSeqRef.current += 1;

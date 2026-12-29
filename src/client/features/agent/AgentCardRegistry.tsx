@@ -120,6 +120,11 @@ const READ_ONLY_CARD_TOOL_PREFIXES = [
   "inspect_",
 ];
 
+const REPEATABLE_LEARNING_CARD_TOOLS: ReadonlySet<string> = new Set([
+  "generate_weak_point_practice",
+  "start_or_resume_socratic_tutor",
+]);
+
 export function resolveNormalizedCardId(
   card: Pick<AgentResultCard, "cardId">,
   index: number,
@@ -139,9 +144,17 @@ export function shouldPersistCardActionLock(action: AgentResultCardAction): bool
   if (action.kind !== "invoke_tool") return false;
   const payload =
     action.payload && typeof action.payload === "object" ? action.payload : {};
+  const lockPolicy =
+    typeof payload.lockPolicy === "string" ? payload.lockPolicy.trim().toLowerCase() : "";
+  if (lockPolicy === "repeatable" || payload.repeatable === true) {
+    return false;
+  }
   const toolName =
     typeof payload.toolName === "string" ? payload.toolName.trim().toLowerCase() : "";
   if (!toolName) return true;
+  if (REPEATABLE_LEARNING_CARD_TOOLS.has(toolName)) {
+    return false;
+  }
   if (READ_ONLY_CARD_TOOL_PREFIXES.some((prefix) => toolName.startsWith(prefix))) {
     return false;
   }

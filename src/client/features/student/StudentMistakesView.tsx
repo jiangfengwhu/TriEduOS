@@ -1619,9 +1619,10 @@ export function StudentMistakesView({
     if (sub === "catalog" || sub === "review" || sub === "knowledge") {
       setMode(sub);
     }
-    if (pendingEntityFocus.entityId) {
+    const targetMistakeId = pendingEntityFocus.mistakeId || pendingEntityFocus.entityId;
+    if (targetMistakeId) {
       if (loading && mistakes.length === 0) return;
-      const matched = mistakes.find((item) => item.id === pendingEntityFocus.entityId);
+      const matched = mistakes.find((item) => item.id === targetMistakeId);
       if (matched) {
         if (!sub) setMode("catalog");
         setSearchQuery(matched.knowledgePoint || matched.questionText.slice(0, 24));

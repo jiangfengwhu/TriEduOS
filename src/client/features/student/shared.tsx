@@ -9,6 +9,7 @@ import type {
 } from "@shared/types";
 import { joinClassByCode } from "@/api";
 import { hasWorkspaceActionContextPayload } from "@/lib/agent-store";
+import { normalizeTabAliasForRole } from "@/lib/notification-router";
 import { openGlobalAssistant } from "@/features/agent/GlobalAssistantContext";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import { Button } from "@/components/ui/button";
@@ -59,24 +60,27 @@ export function handleStudentAgentCardAction(
   }
   const payload = action.payload as Record<string, unknown>;
   const rawTab = typeof payload.tab === "string" ? payload.tab.trim() : "";
-  const assignmentId =
-    typeof payload.assignmentId === "string" ? payload.assignmentId.trim() : "";
-  if (
-    rawTab === "assignments" &&
-    assignmentId &&
-    onOpenAssignment &&
-    !hasWorkspaceActionContextPayload(payload, ["assignmentId"])
-  ) {
-    onOpenAssignment(assignmentId);
-    return true;
-  }
-  if (rawTab === "tutor" || rawTab === "ai-tutor") {
-    const prompt = typeof payload.prompt === "string" ? payload.prompt.trim() : undefined;
-    const subject = typeof payload.subject === "string" ? payload.subject.trim() : undefined;
+  const rawTabLower = rawTab.toLowerCase();
+  if (rawTabLower === "tutor" || rawTabLower === "ai-tutor") {
+    const sessionId =
+      typeof payload.sessionId === "string" && payload.sessionId.trim()
+        ? payload.sessionId.trim()
+        : undefined;
+    const prompt =
+      typeof payload.prompt === "string" && payload.prompt.trim()
+        ? payload.prompt.trim()
+        : undefined;
+    const subject =
+      typeof payload.subject === "string" && payload.subject.trim()
+        ? payload.subject.trim()
+        : undefined;
     const knowledgePoint =
-      typeof payload.knowledgePoint === "string" ? payload.knowledgePoint.trim() : undefined;
+      typeof payload.knowledgePoint === "string" && payload.knowledgePoint.trim()
+        ? payload.knowledgePoint.trim()
+        : undefined;
     openGlobalAssistant({
       mode: "socratic",
+      sessionId,
       tutorContext:
         subject || knowledgePoint
           ? {
@@ -90,11 +94,22 @@ export function handleStudentAgentCardAction(
     });
     return true;
   }
+  const normalizedTab = normalizeTabAliasForRole("student", rawTab);
+  const assignmentId =
+    typeof payload.assignmentId === "string" ? payload.assignmentId.trim() : "";
+  if (
+    normalizedTab === "assignments" &&
+    assignmentId &&
+    onOpenAssignment &&
+    !hasWorkspaceActionContextPayload(payload, ["assignmentId"])
+  ) {
+    onOpenAssignment(assignmentId);
+    return true;
+  }
   // 携带实体/错题/教材页码/子页签或草稿上下文时放行至统一桥接层
   if (hasWorkspaceActionContextPayload(payload)) {
     return false;
   }
-  const normalizedTab = rawTab === "timetable" ? "schedule" : rawTab;
   if (onNavigateTab && VALID_STUDENT_TABS.has(normalizedTab)) {
     onNavigateTab(normalizedTab as StudentTabId);
     return true;
@@ -103,6 +118,7 @@ export function handleStudentAgentCardAction(
 }
 
 export interface TutorLaunchContext {
+  sessionId?: string;
   subject?: string;
   knowledgePoint?: string;
   mistakeId?: string | null;

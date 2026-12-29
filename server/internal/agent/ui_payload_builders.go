@@ -2757,7 +2757,7 @@ func BuildClassAssignmentListPayload(
 					Kind:    "navigate",
 					Variant: actionVariant,
 					Payload: map[string]any{
-						"tab":          "homework",
+						"tab":          "assignments",
 						"assignmentId": id,
 						"classId":      cid,
 					},
@@ -2792,7 +2792,7 @@ func BuildClassAssignmentListPayload(
 			Label:   "前往我的作业本",
 			Kind:    "navigate",
 			Variant: "primary",
-			Payload: map[string]any{"tab": "homework"},
+			Payload: map[string]any{"tab": "assignments"},
 		})
 		chips = []ResultCardFollowUpChip{
 			{ID: "asg-stu-plan", Label: "排定作业完成顺序", Prompt: "请按截止时间和难度帮我排定这些待完成作业的先后顺序。"},
@@ -3005,7 +3005,7 @@ func BuildStudentLearningHubPayload(
 				Label:   "去作答",
 				Kind:    "navigate",
 				Variant: "primary",
-				Payload: map[string]any{"tab": "homework", "assignmentId": id, "classId": cid},
+				Payload: map[string]any{"tab": "assignments", "assignmentId": id, "classId": cid},
 			}
 		}
 		payloadAsgs = append(payloadAsgs, entry)
@@ -3046,7 +3046,7 @@ func BuildStudentLearningHubPayload(
 			Label:   "去作答待办作业",
 			Kind:    "navigate",
 			Variant: "primary",
-			Payload: map[string]any{"tab": "homework"},
+			Payload: map[string]any{"tab": "assignments"},
 		},
 		{
 			ID:      "hub-review-due-mistakes",

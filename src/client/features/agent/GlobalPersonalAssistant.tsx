@@ -3136,7 +3136,13 @@ export function GlobalPersonalAssistant({
     if (role === "student") {
       setAssistantMode(pendingSocraticLaunch.mode);
       if (pendingSocraticLaunch.mode === "socratic") {
-        applySocraticLaunchContext(pendingSocraticLaunch.tutorContext);
+        const launchContext = pendingSocraticLaunch.sessionId
+          ? {
+              ...pendingSocraticLaunch.tutorContext,
+              sessionId: pendingSocraticLaunch.sessionId,
+            }
+          : pendingSocraticLaunch.tutorContext;
+        applySocraticLaunchContext(launchContext);
         if (pendingSocraticLaunch.prompt) {
           composerRef.current?.setDraft(pendingSocraticLaunch.prompt);
           if (pendingSocraticLaunch.autoSend) {
