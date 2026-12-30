@@ -23,7 +23,12 @@ const FORBIDDEN_INITIAL_CHUNK_PREFIXES = [
   "vendor-docx",
   "vendor-mammoth",
   "markdown-vendor",
+  "vendor-radix",
+  "icons-vendor",
 ];
+
+// Baseline before lazy WorkspaceDirtyLeaveDialog + Radix/Lucide split was 281.37 KB gzip.
+const MAX_INITIAL_JS_GZIP_BYTES = 240 * 1024;
 
 if (!fs.existsSync(INDEX_HTML_PATH) || !fs.existsSync(ASSETS_DIR)) {
   console.error(
@@ -169,8 +174,14 @@ for (const fileName of [...inspectedFiles].sort()) {
   );
 }
 
+if (totalGzipBytes > MAX_INITIAL_JS_GZIP_BYTES) {
+  violations.push(
+    `Initial JS total gzip size ${(totalGzipBytes / 1024).toFixed(2)} KB exceeds budget ${(MAX_INITIAL_JS_GZIP_BYTES / 1024).toFixed(2)} KB`,
+  );
+}
+
 if (violations.length > 0) {
-  console.error(`[check-initial-bundle-guard] FAIL: Detected forbidden heavy chunks in initial bundle:`);
+  console.error(`[check-initial-bundle-guard] FAIL: Initial bundle guard violations detected:`);
   for (const item of violations) {
     console.error(`  - ${item}`);
   }
@@ -183,6 +194,7 @@ if (violations.length > 0) {
 
 console.log(
   `[check-initial-bundle-guard] PASS: ${inspectedFiles.size} initial JS chunks verified clean ` +
-    `(total raw=${(totalRawBytes / 1024).toFixed(2)} KB, gzip=${(totalGzipBytes / 1024).toFixed(2)} KB; ` +
+    `(total raw=${(totalRawBytes / 1024).toFixed(2)} KB, gzip=${(totalGzipBytes / 1024).toFixed(2)} KB / ` +
+    `budget=${(MAX_INITIAL_JS_GZIP_BYTES / 1024).toFixed(2)} KB; ` +
     `forbidden: ${FORBIDDEN_INITIAL_CHUNK_PREFIXES.join(", ")}).`,
 );

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
@@ -275,7 +276,7 @@ describe("Wave 58F: 首屏纹理静态化空闲异步加载与 AppShell / 命令
   });
 
   describe("4. Vite 手动分包解耦校验", () => {
-    it("移除 ink-textures 分块规则，解耦 cmdk 与 sonner，并避免 react-slot 拉入整包 vendor-radix", () => {
+    it("移除 ink-textures 与全量 vendor-radix / icons-vendor 宽泛合包规则，仅保留基础 Radix 工具于 react-vendor", () => {
       expect(resolveManualChunk("/app/src/client/lib/ink/textures.generated.ts")).toBeUndefined();
       expect(resolveManualChunk("/app/src/client/lib/ink/textures-paper.generated.ts")).toBeUndefined();
 
@@ -285,7 +286,10 @@ describe("Wave 58F: 首屏纹理静态化空闲异步加载与 AppShell / 命令
       expect(resolveManualChunk("/app/node_modules/@radix-ui/react-slot/dist/index.mjs")).toBe("react-vendor");
       expect(resolveManualChunk("/app/node_modules/@radix-ui/react-compose-refs/dist/index.mjs")).toBe("react-vendor");
       expect(resolveManualChunk("/app/node_modules/@radix-ui/utils/dist/index.mjs")).toBe("react-vendor");
-      expect(resolveManualChunk("/app/node_modules/@radix-ui/react-dialog/dist/index.mjs")).toBe("vendor-radix");
+      expect(resolveManualChunk("/app/node_modules/@radix-ui/react-dialog/dist/index.mjs")).toBeUndefined();
+      expect(resolveManualChunk("/app/node_modules/@radix-ui/react-alert-dialog/dist/index.mjs")).toBeUndefined();
+      expect(resolveManualChunk("/app/node_modules/@floating-ui/react-dom/dist/floating-ui.react-dom.mjs")).toBeUndefined();
+      expect(resolveManualChunk("/app/node_modules/lucide-react/dist/esm/icons/book-open.js")).toBeUndefined();
       expect(resolveManualChunk("/app/src/client/i18n/dictionaries/zh-CN.ts")).toBe("i18n-zh");
     });
 
@@ -294,6 +298,55 @@ describe("Wave 58F: 首屏纹理静态化空闲异步加载与 AppShell / 命令
       expect(resolveManualChunk("vite/preload-helper.js")).toBe("react-vendor");
       expect(resolveManualChunk("\0commonjsHelpers.js")).toBe("react-vendor");
       expect(resolveManualChunk("/app/node_modules/pptxgenjs/dist/pptxgen.es.js")).toBe("vendor-pptxgenjs");
+    });
+
+    it("WorkspaceRouteContext 按需懒加载离开确认弹窗并切断首屏 @radix-ui/react-alert-dialog 静态导入边", () => {
+      const ctxSrc = readFileSync(resolve(CLIENT_DIR, "features/shell/WorkspaceRouteContext.tsx"), "utf8");
+      const dialogSrc = readFileSync(resolve(CLIENT_DIR, "features/shell/WorkspaceDirtyLeaveDialog.tsx"), "utf8");
+
+      expect(ctxSrc).not.toContain("@/components/ui/alert-dialog");
+      expect(ctxSrc).toMatch(/const\s+WorkspaceDirtyLeaveDialog\s*=\s*lazy\(/);
+      expect(ctxSrc).toContain('import("./WorkspaceDirtyLeaveDialog")');
+      expect(ctxSrc).toContain("<Suspense fallback={null}>");
+
+      expect(dialogSrc).toContain("@/components/ui/alert-dialog");
+      expect(dialogSrc).toContain('data-testid="workspace-dirty-leave-dialog"');
+      expect(dialogSrc).toContain('data-testid="workspace-dirty-leave-cancel"');
+      expect(dialogSrc).toContain('data-testid="workspace-dirty-leave-confirm"');
+    });
+
+    it("生产构建产物 dist/client/index.html 首屏预加载清单不含 vendor-radix/icons-vendor 且总 gzip 显著低于 281.37 KB 基线", () => {
+      const indexHtmlPath = resolve(ROOT, "dist/client/index.html");
+      const assetsDir = resolve(ROOT, "dist/client/assets");
+      if (!existsSync(indexHtmlPath) || !existsSync(assetsDir)) {
+        return;
+      }
+
+      const html = readFileSync(indexHtmlPath, "utf8");
+      const initialAssetRefs: string[] = [];
+      for (const match of html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+\.js)["'][^>]*>/gi)) {
+        if (match[1].includes("/assets/")) initialAssetRefs.push(match[1]);
+      }
+      for (const match of html.matchAll(/<link\b[^>]*\brel=["']modulepreload["'][^>]*\bhref=["']([^"']+\.js)["'][^>]*>/gi)) {
+        initialAssetRefs.push(match[1]);
+      }
+
+      expect(initialAssetRefs.length).toBeGreaterThan(0);
+      for (const ref of initialAssetRefs) {
+        const name = basename(ref);
+        expect(name, `首屏不应预加载全量 vendor-radix: ${ref}`).not.toMatch(/^vendor-radix(?:[.-]|$)/);
+        expect(name, `首屏不应预加载全量 icons-vendor: ${ref}`).not.toMatch(/^icons-vendor(?:[.-]|$)/);
+      }
+
+      const uniqueFiles = [...new Set(initialAssetRefs.map((ref) => basename(ref)))];
+      let totalGzipBytes = 0;
+      for (const fileName of uniqueFiles) {
+        const content = readFileSync(resolve(assetsDir, fileName));
+        totalGzipBytes += gzipSync(content).length;
+      }
+
+      // 基线为 281.37 KB gzip；改造后应显著低于 240 KB gzip
+      expect(totalGzipBytes / 1024).toBeLessThan(240);
     });
   });
 
