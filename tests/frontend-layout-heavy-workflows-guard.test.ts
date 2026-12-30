@@ -58,6 +58,28 @@ describe("Heavy workflows (>30s) layout guard: main workspace secondary views & 
       forbidNestedInterceptPatch: true,
     },
     {
+      name: "教师端 · 学生批量导入（Excel/CSV 列映射）",
+      file: "src/client/features/teacher/TeacherClassesView.tsx",
+      testId: "teacher-import-students-dialog",
+      forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
+    },
+    {
+      name: "教师端 · 二维矩阵课表批量导入",
+      file: "src/client/features/teacher/TeacherAttendanceTimetableView.tsx",
+      testId: "timetable-import-dialog",
+      forbidAnySheet: true,
+      // 该文件另含定向调代课居中宽弹窗的脏表单遮罩防误触拦截，因此仅校验 WorkspacePageView 容器本身
+      forbidNestedInterceptPatch: false,
+    },
+    {
+      name: "教师端 · 代课教学交接包",
+      file: "src/client/features/teacher/SubstituteHandoverPackSheet.tsx",
+      testId: "handover-pack-drawer",
+      forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
+    },
+    {
       name: "教师端 · 学期成绩评语报告单",
       file: "src/client/features/teacher/TermReportCardDrawer.tsx",
       testId: "term-report-card-drawer",
@@ -112,12 +134,6 @@ describe("Heavy workflows (>30s) layout guard: main workspace secondary views & 
     forbidAnySheet?: boolean;
   }> = [
     {
-      name: "教师端 · 代课教学交接包",
-      file: "src/client/features/teacher/SubstituteHandoverPackSheet.tsx",
-      testId: "handover-pack-drawer",
-      forbidAnySheet: true,
-    },
-    {
       name: "家长端 · 学期成绩评语报告单详情阅读",
       file: "src/client/features/parent/ParentTermReportCardSection.tsx",
       testId: "parent-term-report-card-detail-sheet",
@@ -127,12 +143,6 @@ describe("Heavy workflows (>30s) layout guard: main workspace secondary views & 
       name: "共享 · 公告收集表汇总统计与催办",
       file: "src/client/features/shared/AnnouncementFormCard.tsx",
       testId: "announcement-form-summary-sheet",
-      forbidAnySheet: true,
-    },
-    {
-      name: "教师端 · 历史教案库与关联教材阅读",
-      file: "src/client/features/teacher/TeacherLessonPrepView.tsx",
-      testId: "lesson-reference-drawer",
       forbidAnySheet: true,
     },
     {
@@ -253,6 +263,29 @@ describe("Heavy workflows (>30s) layout guard: main workspace secondary views & 
     expect(src).toContain('data-testid="ai-automation-hub-workspace"');
     expect(src).toContain('data-layout-mode="workspace"');
     expect(src).not.toContain("<SheetContent");
+  });
+
+  it("教师端备课参考栏已升级为主画布 7:5 非阻塞只读对照分栏，且严格零输入", () => {
+    const src = readClientFile("src/client/features/teacher/TeacherLessonPrepView.tsx");
+    const splitIdx = src.indexOf('data-testid="lesson-prep-split-canvas"');
+    const refIdx = src.indexOf('data-testid="lesson-reference-drawer"');
+    const worksheetIdx = src.indexOf("<PrintableWorksheetDialog", refIdx);
+    const bindingsDialogIdx = src.indexOf('data-testid="lesson-textbook-bindings-dialog"');
+    expect(splitIdx).toBeGreaterThan(-1);
+    expect(refIdx).toBeGreaterThan(splitIdx);
+    expect(worksheetIdx).toBeGreaterThan(refIdx);
+    expect(bindingsDialogIdx).toBeGreaterThan(worksheetIdx);
+
+    expect(src).toContain("lg:col-span-7");
+    expect(src).toContain("lg:col-span-5");
+    expect(src).not.toContain("<SheetContent");
+
+    const refPaneSlice = src.slice(refIdx, worksheetIdx);
+    expect(refPaneSlice).not.toContain("<DialogContent");
+    expect(refPaneSlice).not.toMatch(
+      /<(form|input|textarea|select|Input|Textarea|Select|PromptInputTextarea)\b/,
+    );
+    expect(refPaneSlice).not.toContain('data-testid="lesson-textbook-bindings-panel"');
   });
 
   it("AppShell 主内容区采用 max-w-7xl 以充分利用宽屏工作区空间", () => {

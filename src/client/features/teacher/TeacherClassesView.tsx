@@ -122,7 +122,6 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -842,6 +841,12 @@ export function TeacherClassesView({
       }
     }
   }, [openStudentProfile360, profile360Open, profile360Student?.studentId, students, urlSubView]);
+
+  useEffect(() => {
+    if (urlSubView?.subview === "roster-import" && !importOpen) {
+      setImportOpen(true);
+    }
+  }, [importOpen, urlSubView?.subview]);
 
   const handleInterveneAssignmentFrom360 = useCallback(() => {
     if (!profile360Student) return;
@@ -3031,29 +3036,28 @@ export function TeacherClassesView({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* 批量导入学生 Dialog（支持 Excel/CSV 上传、列映射、异常行导出与一键临时学号兜底） */}
-      <Dialog
+      {/* 批量导入学生主工作区二级视图（支持 Excel/CSV 上传、列映射、异常行导出与一键临时学号兜底） */}
+      <WorkspacePageView
         open={importOpen}
-        onOpenChange={(open) => {
-          setImportOpen(open);
-          if (!open) {
-            resetStudentImportState();
-          }
+        onClose={() => {
+          setImportOpen(false);
+          resetStudentImportState();
         }}
+        subviewId="roster-import"
+        data-testid="teacher-import-students-dialog"
+        breadcrumbLabel="批量导入学生"
+        title="添加或批量导入学生"
+        description="支持上传 Excel（.xlsx）或 CSV 文件（自动识别 UTF-8 / GB18030），也可直接粘贴「姓名,学号」「姓名,学号,家长手机号」或「姓名,邮箱」。免邮箱学生必须具备学号才能完成账号认领与二次登录。"
+        icon={<FileSpreadsheet className="size-5 text-ink-you" />}
+        isDirty={Boolean(importText.trim() || importFileName || importWorkbook)}
+        dirtyConfirmTitle="放弃尚未提交的花名册导入？"
+        dirtyConfirmDescription="当前已载入或填写的学生名单尚未导入，离开后将清空本次导入草稿。"
       >
-        <DialogContent
-          className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
-          data-testid="teacher-import-students-dialog"
+        <Paper
+          stock="paper"
+          seed="roster-import-surface"
+          className="flex min-h-[60vh] flex-1 flex-col gap-4 p-5"
         >
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <FileSpreadsheet className="size-4 text-ink-you" />
-              <span>添加或批量导入学生</span>
-            </DialogTitle>
-            <DialogDescription>
-              支持上传 Excel（.xlsx）或 CSV 文件（自动识别 UTF-8 / GB18030），也可直接粘贴「姓名,学号」「姓名,学号,家长手机号」或「姓名,邮箱」。免邮箱学生必须具备学号才能完成账号认领与二次登录。
-            </DialogDescription>
-          </DialogHeader>
           <div className="space-y-3">
             {/* 模板下载与文件上传栏 */}
             <div className="flex flex-wrap items-center gap-2">
@@ -3322,8 +3326,15 @@ export function TeacherClassesView({
               </Paper>
             ) : null}
           </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setImportOpen(false)}>
+          <div className="mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-line-soft pt-4">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setImportOpen(false);
+                resetStudentImportState();
+              }}
+            >
               取消
             </Button>
             <Button
@@ -3334,9 +3345,9 @@ export function TeacherClassesView({
             >
               {importingStudents ? "导入中..." : `确认导入 (${parsedImport.items.length})`}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </div>
+        </Paper>
+      </WorkspacePageView>
 
       {/* 移除学生 AlertDialog */}
       <AlertDialog

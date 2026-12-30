@@ -20,17 +20,11 @@ import type {
 import { buildStorageDownloadUrl, fetchTimetableHandoverPack } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
+import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import {
   Select,
   SelectContent,
@@ -265,22 +259,26 @@ export function SubstituteHandoverPackSheet({
   }, [open, overrideId]);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="flex h-[90vh] max-h-[90vh] w-full max-w-[min(96vw,1152px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1152px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
-        data-testid="handover-pack-drawer"
-        data-layout-mode="workspace"
+    <WorkspacePageView
+      open={open}
+      onClose={() => onOpenChange(false)}
+      subviewId="substitute-handover"
+      entityId={overrideId ?? undefined}
+      data-testid="handover-pack-drawer"
+      breadcrumbLabel={
+        pack
+          ? `${pack.override.className || "代课班级"} · ${pack.override.subject} 交接包`
+          : "代课教学交接包"
+      }
+      title="代课教学交接包"
+      description="汇总本节课关联教案、当日脱敏花名册与请假状态、近期作业及近 14 天班级高频错题。"
+      icon={<BookOpen className="size-5 text-ink" />}
+    >
+      <Paper
+        stock="paper"
+        seed="handover-pack-surface"
+        className="flex min-h-[60vh] flex-1 flex-col gap-4 p-5"
       >
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
-            <BookOpen className="size-5 text-ink" />
-            <span>代课教学交接包</span>
-          </DialogTitle>
-          <DialogDescription>
-            汇总本节课关联教案、当日脱敏花名册与请假状态、近期作业及近 14 天班级高频错题。
-          </DialogDescription>
-        </DialogHeader>
-
         <ScrollCueContainer
           direction="vertical"
           className="min-h-0 flex-1"
@@ -600,7 +598,7 @@ export function SubstituteHandoverPackSheet({
             </Reveal>
           )}
         </ScrollCueContainer>
-      </DialogContent>
-    </Dialog>
+      </Paper>
+    </WorkspacePageView>
   );
 }
