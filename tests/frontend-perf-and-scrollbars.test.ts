@@ -20,16 +20,29 @@ function collectFiles(dir: string, exts: string[]): string[] {
   return results;
 }
 
-describe("全局彻底隐藏视觉滚动条与 Looseleaf 前端性能回归守卫", () => {
-  it("全局 looseleaf.css 跨浏览器彻底隐藏所有滚动条且全站禁止回退为 thin/auto/gutter 或可见滚动条滑块", () => {
+describe("全局彻底隐藏视觉滚动条、慎用格子纸与 Looseleaf 前端性能回归守卫", () => {
+  it("全局 looseleaf.css 与 index.html 跨浏览器彻底隐藏所有滚动条且全站禁止回退为 thin/auto/gutter 或可见滚动条滑块", () => {
     const css = readFileSync(resolve(CLIENT_DIR, "styles/looseleaf.css"), "utf8");
+    const indexHtml = readFileSync(resolve(ROOT, "index.html"), "utf8");
+
+    // 首屏 CSS 加载前即在 index.html 隐藏根滚动条，避免初始渲染闪烁
+    expect(indexHtml).toContain("scrollbar-width:none");
+    expect(indexHtml).toContain("::-webkit-scrollbar{display:none;width:0;height:0}");
 
     // 跨浏览器全局强制隐藏视觉滚动条（无 @layer 降权风险，保留所有滚轮/触控板/触摸/键盘滚动能力）
-    expect(css).toMatch(/html,\s*body,\s*\*,\s*\*::before,\s*\*::after\s*\{[\s\S]*scrollbar-width:\s*none\s*!important;/);
-    expect(css).toMatch(/html,\s*body,\s*\*,\s*\*::before,\s*\*::after\s*\{[\s\S]*-ms-overflow-style:\s*none\s*!important;/);
-    expect(css).toMatch(/\*::-webkit-scrollbar\s*\{[\s\S]*display:\s*none\s*!important;/);
-    expect(css).toMatch(/\*::-webkit-scrollbar\s*\{[\s\S]*width:\s*0\s*!important;/);
-    expect(css).toMatch(/\*::-webkit-scrollbar\s*\{[\s\S]*height:\s*0\s*!important;/);
+    expect(css).toMatch(
+      /:root,\s*html,\s*body,\s*\*,\s*\*::before,\s*\*::after\s*\{[\s\S]*scrollbar-width:\s*none\s*!important;/,
+    );
+    expect(css).toMatch(
+      /:root,\s*html,\s*body,\s*\*,\s*\*::before,\s*\*::after\s*\{[\s\S]*-ms-overflow-style:\s*none\s*!important;/,
+    );
+    expect(css).toMatch(/\*::-webkit-scrollbar,\s*::-webkit-scrollbar\s*\{[\s\S]*display:\s*none\s*!important;/);
+    expect(css).toMatch(/\*::-webkit-scrollbar,\s*::-webkit-scrollbar\s*\{[\s\S]*width:\s*0\s*!important;/);
+    expect(css).toMatch(/\*::-webkit-scrollbar,\s*::-webkit-scrollbar\s*\{[\s\S]*height:\s*0\s*!important;/);
+    expect(css).toContain("*::-webkit-scrollbar-button");
+    expect(css).toContain("*::-webkit-scrollbar-track-piece");
+    expect(css).toMatch(/::picker\(select\)\s*\{[\s\S]*scrollbar-width:\s*none\s*!important;/);
+    expect(css).toMatch(/\[data-slot="scroll-area-scrollbar"\][\s\S]*display:\s*none\s*!important;/);
 
     // 显式自定义滚动提示视口同样隐藏原生滚动条
     expect(css).toMatch(/\.ll-scroll-cue-viewport\s*\{[\s\S]*scrollbar-width:\s*none;/);
@@ -38,8 +51,9 @@ describe("全局彻底隐藏视觉滚动条与 Looseleaf 前端性能回归守�
     // Radix ScrollArea 自定义滚动条保持隐藏，避免视觉滚动条重现
     const scrollAreaSrc = readFileSync(resolve(CLIENT_DIR, "components/ui/scroll-area.tsx"), "utf8");
     expect(scrollAreaSrc).toContain("hidden pointer-events-none select-none");
+    expect(scrollAreaSrc).toContain('display: "none"');
 
-    // 确认全站无任何 scrollbar-width: thin/auto、scrollbar-gutter 或可见 scrollbar-color 覆盖
+    // 确认全站无任何 scrollbar-width: thin/auto、scrollbar-gutter、可见 scrollbar-color 或强制 overflow-scroll
     const sourceFiles = collectFiles(CLIENT_DIR, [".ts", ".tsx", ".css"]);
     const violations: string[] = [];
     const forbidden = [
@@ -47,6 +61,7 @@ describe("全局彻底隐藏视觉滚动条与 Looseleaf 前端性能回归守�
       /\[scrollbar-width:(?:thin|auto)\]/i,
       /scrollbar-color:/i,
       /scrollbar-gutter:/i,
+      /\boverflow(?:-[xy])?-scroll\b/,
     ];
 
     for (const file of sourceFiles) {
@@ -58,6 +73,32 @@ describe("全局彻底隐藏视觉滚动条与 Looseleaf 前端性能回归守�
         }
       }
     }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("慎用格子纸静态回归守卫：禁止在普通文本/表格/卡片业务页面与 Bubble 默认样式中使用方格/点阵纸底纹", () => {
+    const featureFiles = collectFiles(resolve(CLIENT_DIR, "features"), [".ts", ".tsx"]);
+    const violations: string[] = [];
+    const forbiddenGridPaper = [
+      /\bstock\s*=\s*["'](?:graph|dot-grid)["']/,
+      /\brules\s*=\s*["'](?:graph|dots)["']/,
+      /\bll-stock-graph\b/,
+    ];
+
+    for (const file of featureFiles) {
+      const content = readFileSync(file, "utf8");
+      const rel = file.slice(ROOT.length + 1);
+      for (const regex of forbiddenGridPaper) {
+        if (regex.test(content)) {
+          violations.push(`${rel} 命中禁止的普通页面格子纸底纹: ${regex.source}`);
+        }
+      }
+    }
+
+    // Bubble 组件的 note 变体同样不得把方格纸作为默认底纹
+    const bubbleSrc = readFileSync(resolve(CLIENT_DIR, "components/ui/bubble.tsx"), "utf8");
+    expect(bubbleSrc).not.toMatch(/outline:\s*["']graph["']/);
 
     expect(violations).toEqual([]);
   });

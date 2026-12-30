@@ -221,7 +221,7 @@ export function StudentKnowledgeGraphView({
               </h2>
             ) : (
               <h2 className="font-hand text-2xl font-bold text-ink">
-                方格纸知识图谱与学习成长档案
+                知识图谱与学习成长档案
               </h2>
             )}
             <p className="text-sm text-ink-muted">
@@ -317,20 +317,20 @@ export function StudentKnowledgeGraphView({
         </div>
       </Paper>
 
-      {/* 方格纸知识图谱画布 */}
+      {/* 素纸知识图谱卡片区 */}
       {loading ? (
         <WorkbenchSectionSkeleton rows={3} seed="student-skeleton-sheet" />
       ) : (
         <Paper
-          stock="graph"
-          rules="graph"
+          stock="paper"
+          rules="none"
           seed="student-kg-canvas"
           className="space-y-6 p-5 sm:p-6"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <GitBranch className="size-4 text-ink-you" />
-              <h2 className="font-hand text-xl font-bold text-ink">学科知识点手绘方格地图</h2>
+              <h2 className="font-hand text-xl font-bold text-ink">学科知识点手绘地图</h2>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <Badge variant="destructive">待加强</Badge>

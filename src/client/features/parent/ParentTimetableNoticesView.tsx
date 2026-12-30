@@ -770,7 +770,7 @@ export function ParentTimetableNoticesView({
               <span>{activeChild.displayName} 的五日课表、考勤请假与班级通知</span>
             </h2>
             <p className="text-sm text-ink-muted">
-              方格纸课表自动标注临时调代课与停课印章；点击星期表头或课程格即可快速发起对应时段请假
+              周课表自动标注临时调代课与停课印章；点击星期表头或课程格即可快速发起对应时段请假
             </p>
           </div>
           <Button
@@ -834,16 +834,16 @@ export function ParentTimetableNoticesView({
         </TabsList>
 
         <TabsContent value="schedule" className="flex flex-col gap-6">
-          {/* 五日方格纸周课表（支持点击表头/课程单元格快速请假） */}
+          {/* 五日素纸周课表（支持点击表头/课程单元格快速请假） */}
           <Paper
-            stock="graph"
-            rules="graph"
+            stock="paper"
+            rules="none"
             seed={`parent-graph-timetable-${activeChild.studentId}`}
             className="space-y-4 p-5 sm:p-6"
           >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">
-            <h3 className="font-hand text-xl font-bold text-ink">周一至周五方格纸课表</h3>
+            <h3 className="font-hand text-xl font-bold text-ink">周一至周五周课表</h3>
             <p className="text-xs text-ink-muted print:hidden">
               轻点星期表头可申请当天全天请假，轻点上午/下午课程格可预填对应时段
             </p>
@@ -883,10 +883,10 @@ export function ParentTimetableNoticesView({
               </Button>
             ) : null}
             <Stamp
-              text="GRAPH WEEK"
+              text="WEEKLY"
               shape="rect"
               ink="ink-you"
-              w={96}
+              w={84}
               h={28}
               tilt={-2}
               seed="parent-tt-stamp"

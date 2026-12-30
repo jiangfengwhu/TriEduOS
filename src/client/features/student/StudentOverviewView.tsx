@@ -620,8 +620,8 @@ export function StudentOverviewView({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">
           <Paper
-            stock="graph"
-            rules="graph"
+            stock="paper"
+            rules="none"
             seed="student-today-schedule"
             data-testid="overview-today-schedule-card"
             className="h-full p-5"

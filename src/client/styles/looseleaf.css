@@ -1260,7 +1260,8 @@
       0 1px 0 rgb(58 44 30 / 0.06),
       0 16px 32px -12px rgb(58 44 30 / 0.4);
     max-block-size: min(22rem, 70vh);
-    scrollbar-width: none;
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
   }
 
   :is([data-slot="native-select"], [data-slot="calendar-dropdown"] select) option {
@@ -1288,9 +1289,10 @@
 
 /* ==========================================================================
  * Global Visual Scrollbar Hiding (Unlayered — outranks @layer base/components/utilities)
- * - Hides native scrollbars across Chrome/Edge/Safari/Firefox/legacy IE
+ * - Hides native & custom scrollbars across Chrome/Edge/Safari/Firefox/legacy IE
  * - Preserves full wheel, trackpad, touch, and keyboard scrolling capabilities
  * ========================================================================== */
+:root,
 html,
 body,
 *,
@@ -1300,25 +1302,51 @@ body,
   -ms-overflow-style: none !important;
 }
 
+:root::-webkit-scrollbar,
 html::-webkit-scrollbar,
 body::-webkit-scrollbar,
-*::-webkit-scrollbar {
+*::-webkit-scrollbar,
+::-webkit-scrollbar {
   display: none !important;
   width: 0 !important;
   height: 0 !important;
   background: transparent !important;
 }
 
+:root::-webkit-scrollbar-track,
 html::-webkit-scrollbar-track,
 body::-webkit-scrollbar-track,
 *::-webkit-scrollbar-track,
+:root::-webkit-scrollbar-track-piece,
+html::-webkit-scrollbar-track-piece,
+body::-webkit-scrollbar-track-piece,
+*::-webkit-scrollbar-track-piece,
+:root::-webkit-scrollbar-thumb,
 html::-webkit-scrollbar-thumb,
 body::-webkit-scrollbar-thumb,
 *::-webkit-scrollbar-thumb,
+:root::-webkit-scrollbar-button,
+html::-webkit-scrollbar-button,
+body::-webkit-scrollbar-button,
+*::-webkit-scrollbar-button,
+:root::-webkit-scrollbar-corner,
 html::-webkit-scrollbar-corner,
 body::-webkit-scrollbar-corner,
 *::-webkit-scrollbar-corner {
   display: none !important;
+  width: 0 !important;
+  height: 0 !important;
   background: transparent !important;
+}
+
+[data-slot="scroll-area-scrollbar"],
+[data-slot="scroll-area-thumb"],
+[data-slot="scroll-area-corner"],
+[data-radix-scroll-area-scrollbar] {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 
