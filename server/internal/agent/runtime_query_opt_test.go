@@ -2,15 +2,20 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 )
 
 func TestRunMetaSelectCols_ExcludesMessagesJSONAndEquivalence(t *testing.T) {
@@ -202,6 +207,98 @@ func TestRuntimeHotPaths_SQLRegressionGuard(t *testing.T) {
 	if strings.Contains(listRunsBody, "runSelectCols") || strings.Contains(listRunsBody, "messages_json") || strings.Contains(listRunsBody, "scanRun(") {
 		t.Fatalf("ListRuns must use runMetaSelectColsR/scanRunMeta and never select messages_json")
 	}
+	if strings.Contains(listRunsBody, "loadFallbackMetaByRunIDs") || strings.Contains(listRunsBody, "loadCitationsByRunIDs") {
+		t.Fatalf("ListRuns must not use dual-scan loadFallbackMetaByRunIDs or loadCitationsByRunIDs")
+	}
+	if !strings.Contains(listRunsBody, "loadRunStepMetaByRunIDs") {
+		t.Fatalf("ListRuns must use single-scan loadRunStepMetaByRunIDs")
+	}
+
+	detailBody := extractFuncBody("func (s *RuntimeService) getRunDetailInternal(")
+	if strings.Contains(detailBody, "loadFallbackMetaByRunIDs") || strings.Contains(detailBody, "loadCitationsByRunIDs") {
+		t.Fatalf("getRunDetailInternal must not use dual-scan loadFallbackMetaByRunIDs or loadCitationsByRunIDs")
+	}
+	if !strings.Contains(detailBody, "if alwaysLoadActions || isRunTerminalOrPaused(reconciledRun.Status)") {
+		t.Fatalf("getRunDetailInternal must gate loadRunStepMetaByRunIDs on alwaysLoadActions || isRunTerminalOrPaused(reconciledRun.Status)")
+	}
+	if !strings.Contains(detailBody, "loadRunStepMetaByRunIDs") {
+		t.Fatalf("getRunDetailInternal must call loadRunStepMetaByRunIDs when metadata is required")
+	}
+
+	repoBytes, err := os.ReadFile("runtime_repo.go")
+	if err != nil {
+		t.Fatalf("read runtime_repo.go: %v", err)
+	}
+	repoSrc := string(repoBytes)
+	if strings.Contains(repoSrc, "func (r *runtimeRepo) loadFallbackMetaByRunIDs(") || strings.Contains(repoSrc, "func (r *runtimeRepo) loadCitationsByRunIDs(") {
+		t.Fatalf("runtime_repo.go must remove legacy dual-scan loadFallbackMetaByRunIDs and loadCitationsByRunIDs")
+	}
+	if !strings.Contains(repoSrc, "run_id = ANY($1::text[])") || !strings.Contains(repoSrc, "step_type IN ('assistant_message', 'status_change', 'tool_result')") {
+		t.Fatalf("loadRunStepMetaByRunIDs must use single filtered query with run_id = ANY($1::text[]) and step_type IN ('assistant_message', 'status_change', 'tool_result')")
+	}
+}
+
+func TestMergeRunStepMetaPayload_PreFilterAndEquivalence(t *testing.T) {
+	fbMeta := make(map[string]runFallbackMeta)
+	groupedCitations := make(map[string][]CitationItem)
+
+	type stepInput struct {
+		runID       string
+		stepType    string
+		payloadJSON string
+		wantParsed  bool
+	}
+	inputs := []stepInput{
+		// Pure-text steps must skip safeJSONUnmarshal completely.
+		{runID: "run_1", stepType: "status_change", payloadJSON: `{"status":"running","message":"正在分析班级数据"}`, wantParsed: false},
+		{runID: "run_1", stepType: "tool_result", payloadJSON: `{"ok":true,"summary":"已查询到 32 名学生记录"}`, wantParsed: false},
+		{runID: "run_1", stepType: "assistant_message", payloadJSON: `{"content":"这是一段不含元数据的普通回复"}`, wantParsed: false},
+		// Cross-type keywords must also be skipped (status_change ignores citations; tool_result ignores fallback).
+		{runID: "run_1", stepType: "status_change", payloadJSON: `{"status":"running","note":"citation mentioned"}`, wantParsed: false},
+		{runID: "run_1", stepType: "tool_result", payloadJSON: `{"usedFallback":true,"fallbackReason":"ignored on tool_result"}`, wantParsed: false},
+		// Fallback reason without usedFallback sets initial fallbackReason.
+		{runID: "run_1", stepType: "status_change", payloadJSON: `{"status":"running","fallbackReason":"初始降级提示"}`, wantParsed: true},
+		// Duplicate + distinct citations on tool_result.
+		{runID: "run_1", stepType: "tool_result", payloadJSON: `{"citations":[{"citationId":"c1","entityType":"assignment","entityId":"asg_1","label":"作业1"},{"citationId":"c1","entityType":"assignment","entityId":"asg_1","label":"作业1"}]}`, wantParsed: true},
+		// assistant_message with both usedFallback override and additional citation.
+		{runID: "run_1", stepType: "assistant_message", payloadJSON: `{"content":"最终答复","usedFallback":true,"fallbackReason":"已切换本地演示回退","citations":[{"citationId":"c2","entityType":"student","entityId":"stu_1","label":"张同学"}]}`, wantParsed: true},
+		// Second run with only fallbackReason (UsedFallback remains false).
+		{runID: "run_2", stepType: "status_change", payloadJSON: `{"fallbackReason":"仅原因提示"}`, wantParsed: true},
+		{runID: "run_2", stepType: "status_change", payloadJSON: `{"fallbackReason":"不应覆盖首次原因"}`, wantParsed: true},
+	}
+
+	parsedCount := 0
+	for i, tc := range inputs {
+		parsed := mergeRunStepMetaPayload(tc.runID, tc.stepType, tc.payloadJSON, fbMeta, groupedCitations)
+		if parsed != tc.wantParsed {
+			t.Fatalf("case[%d] (%s) parsed=%v, want %v", i, tc.stepType, parsed, tc.wantParsed)
+		}
+		if parsed {
+			parsedCount++
+		}
+	}
+	if parsedCount != 5 {
+		t.Fatalf("expected exactly 5 rows parsed after pre-filtering, got %d", parsedCount)
+	}
+
+	if !fbMeta["run_1"].UsedFallback || fbMeta["run_1"].FallbackReason != "已切换本地演示回退" {
+		t.Fatalf("unexpected run_1 fallback meta: %+v", fbMeta["run_1"])
+	}
+	if fbMeta["run_2"].UsedFallback || fbMeta["run_2"].FallbackReason != "仅原因提示" {
+		t.Fatalf("unexpected run_2 fallback meta: %+v", fbMeta["run_2"])
+	}
+
+	cits1 := dedupeAndCapCitations(DefaultMaxRunCitations, groupedCitations["run_1"])
+	if len(cits1) != 2 || cits1[0].EntityID != "asg_1" || cits1[1].EntityID != "stu_1" {
+		t.Fatalf("unexpected deduped citations for run_1: %+v", cits1)
+	}
+
+	// Empty citations must remain non-nil empty slice when applied to RunItem.
+	item := RunItem{ID: "run_2"}
+	applyCitationsToRun(&item, map[string][]CitationItem{})
+	if item.Citations == nil || len(item.Citations) != 0 {
+		t.Fatalf("expected non-nil empty Citations slice, got %#v", item.Citations)
+	}
 }
 
 func TestListRunsAndGetSessionDetail_LargeMessagesAndSingleStepScan_PG(t *testing.T) {
@@ -302,4 +399,320 @@ func TestListRunsAndGetSessionDetail_LargeMessagesAndSingleStepScan_PG(t *testin
 	if listResp.Runs[0].SessionTitle == "" {
 		t.Fatalf("expected non-empty SessionTitle in ListRuns")
 	}
+}
+
+type sqlCountingTracer struct {
+	mu      sync.Mutex
+	queries []string
+}
+
+func (tr *sqlCountingTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	tr.mu.Lock()
+	tr.queries = append(tr.queries, data.SQL)
+	tr.mu.Unlock()
+	return ctx
+}
+
+func (tr *sqlCountingTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {}
+
+func (tr *sqlCountingTracer) reset() {
+	tr.mu.Lock()
+	tr.queries = nil
+	tr.mu.Unlock()
+}
+
+func (tr *sqlCountingTracer) countMatching(substr string) int {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	n := 0
+	for _, q := range tr.queries {
+		if strings.Contains(q, substr) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRunStepMeta_SingleScanAndNonTerminalSSESkip_PG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping PostgreSQL 16 SQL count regression test")
+	}
+	ctx := context.Background()
+
+	tracer := &sqlCountingTracer{}
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.ParseConfig: %v", err)
+	}
+	poolCfg.ConnConfig.Tracer = tracer
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		t.Fatalf("pgxpool.NewWithConfig: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if _, err := db.RunMigrations(ctx, pool, ""); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	aiReg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	rt := NewRuntimeService(aiReg, NewDefaultToolRegistry(), &ServiceBundle{Pool: pool})
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = rt.Shutdown(shutCtx)
+	})
+
+	var teacher auth.AuthUser
+	if err := pool.QueryRow(ctx, `
+		SELECT id, school_id, role, email FROM users WHERE role = 'teacher' LIMIT 1`,
+	).Scan(&teacher.ID, &teacher.SchoolID, &teacher.Role, &teacher.Email); err != nil {
+		t.Fatalf("load seeded teacher: %v", err)
+	}
+
+	created, err := rt.CreateRun(ctx, &teacher, CreateRunRequest{Message: "SQL计数回归校验 " + ai.RandomHex(3)})
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	runID := created.Run.ID
+	t.Cleanup(func() {
+		cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cCancel()
+		_, _ = pool.Exec(cCtx, `DELETE FROM agent_run_steps WHERE run_id = $1`, runID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM agent_runs WHERE id = $1`, runID)
+		_, _ = pool.Exec(cCtx, `DELETE FROM agent_sessions WHERE id = $1`, created.Session.ID)
+	})
+
+	// Put run into active 'running' status and commit steps containing fallback & citations.
+	if _, err := pool.Exec(ctx, `UPDATE agent_runs SET status = 'running' WHERE id = $1`, runID); err != nil {
+		t.Fatalf("set running: %v", err)
+	}
+	committed, err := rt.repo.commitStepsAndAudit(ctx, runID, nil, []batchStepSpec{
+		{StepType: "status_change", Title: "执行中", Payload: map[string]any{"status": "running"}},
+		{
+			StepType: "tool_result",
+			Title:    "工具结果",
+			Payload: map[string]any{
+				"citations": []map[string]any{
+					{"citationId": "cit_sql_1", "entityType": "assignment", "entityId": "asg_sql_1", "label": "数学测验"},
+				},
+			},
+		},
+		{
+			StepType: "assistant_message",
+			Title:    "助手回复",
+			Payload: map[string]any{
+				"content":        "分析完成",
+				"usedFallback":   true,
+				"fallbackReason": "SQL单扫描校验回退",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("commitStepsAndAudit: %v", err)
+	}
+	lastSeq := committed[len(committed)-1].Seq
+
+	// 1. Non-terminal idle SSE reconcile (afterSeq == lastSeq): 0 queries to agent_run_steps.
+	tracer.reset()
+	idleUpdate, err := rt.GetRunStreamUpdate(ctx, &teacher, runID, lastSeq)
+	if err != nil {
+		t.Fatalf("GetRunStreamUpdate(idle): %v", err)
+	}
+	if got := tracer.countMatching("FROM agent_run_steps"); got != 0 {
+		t.Fatalf("expected 0 agent_run_steps queries on non-terminal idle SSE update, got %d", got)
+	}
+	if idleUpdate.Run.Citations == nil {
+		t.Fatalf("expected non-nil empty Citations slice on non-terminal SSE update")
+	}
+
+	// 2. Non-terminal incremental SSE update (afterSeq < lastSeq): 1 incremental query, 0 metadata queries.
+	tracer.reset()
+	incUpdate, err := rt.GetRunStreamUpdate(ctx, &teacher, runID, lastSeq-1)
+	if err != nil {
+		t.Fatalf("GetRunStreamUpdate(incremental): %v", err)
+	}
+	if len(incUpdate.Steps) != 1 || incUpdate.Steps[0].Seq != lastSeq {
+		t.Fatalf("expected 1 incremental step (seq=%d), got %+v", lastSeq, incUpdate.Steps)
+	}
+	if got := tracer.countMatching("FROM agent_run_steps"); got != 1 {
+		t.Fatalf("expected exactly 1 incremental agent_run_steps query (0 metadata scans), got %d", got)
+	}
+	if got := tracer.countMatching("step_type IN"); got != 0 {
+		t.Fatalf("expected 0 metadata scan queries on non-terminal incremental SSE update, got %d", got)
+	}
+
+	// 3. GetRunDetail while running: exactly 1 metadata scan query and full hydration.
+	tracer.reset()
+	fullDetail, err := rt.GetRunDetail(ctx, &teacher, runID, lastSeq)
+	if err != nil {
+		t.Fatalf("GetRunDetail: %v", err)
+	}
+	if got := tracer.countMatching("step_type IN"); got != 1 {
+		t.Fatalf("expected exactly 1 single-scan metadata query in GetRunDetail, got %d", got)
+	}
+	if !fullDetail.Run.UsedFallback || fullDetail.Run.FallbackReason != "SQL单扫描校验回退" {
+		t.Fatalf("expected hydrated fallback meta in GetRunDetail, got %+v", fullDetail.Run)
+	}
+	if len(fullDetail.Run.Citations) != 1 || fullDetail.Run.Citations[0].EntityID != "asg_sql_1" {
+		t.Fatalf("expected hydrated citations in GetRunDetail, got %+v", fullDetail.Run.Citations)
+	}
+
+	// 4. Paused (awaiting_confirmation) and terminal (completed) GetRunStreamUpdate: 1 metadata scan & full hydration.
+	for _, st := range []string{"awaiting_confirmation", "completed"} {
+		if _, err := pool.Exec(ctx, `UPDATE agent_runs SET status = $1 WHERE id = $2`, st, runID); err != nil {
+			t.Fatalf("update status=%s: %v", st, err)
+		}
+		tracer.reset()
+		termUpdate, err := rt.GetRunStreamUpdate(ctx, &teacher, runID, lastSeq)
+		if err != nil {
+			t.Fatalf("GetRunStreamUpdate(%s): %v", st, err)
+		}
+		if got := tracer.countMatching("step_type IN"); got != 1 {
+			t.Fatalf("expected exactly 1 metadata query on %s GetRunStreamUpdate, got %d", st, got)
+		}
+		if !termUpdate.Run.UsedFallback || termUpdate.Run.FallbackReason != "SQL单扫描校验回退" {
+			t.Fatalf("expected hydrated fallback meta on %s GetRunStreamUpdate, got %+v", st, termUpdate.Run)
+		}
+		if len(termUpdate.Run.Citations) != 1 || termUpdate.Run.Citations[0].EntityID != "asg_sql_1" {
+			t.Fatalf("expected hydrated citations on %s GetRunStreamUpdate, got %+v", st, termUpdate.Run.Citations)
+		}
+	}
+
+	// 5. ListRuns: exactly 1 single-scan metadata query (not 2) and identical hydration.
+	tracer.reset()
+	listResp, err := rt.ListRuns(ctx, &teacher, "", created.Session.ID, nil, 20)
+	if err != nil {
+		t.Fatalf("ListRuns: %v", err)
+	}
+	if got := tracer.countMatching("step_type IN"); got != 1 {
+		t.Fatalf("expected exactly 1 single-scan metadata query in ListRuns, got %d", got)
+	}
+	if len(listResp.Runs) != 1 || !listResp.Runs[0].UsedFallback || listResp.Runs[0].FallbackReason != "SQL单扫描校验回退" || len(listResp.Runs[0].Citations) != 1 {
+		t.Fatalf("unexpected ListRuns hydrated metadata: %+v", listResp.Runs)
+	}
+}
+
+func BenchmarkRunStepMeta(b *testing.B) {
+	// Simulate K=50 steps in a single run (mostly plain-text steps + 2 citation steps + 1 fallback step)
+	// across M=10 SSE reconciles (9 non-terminal + 1 terminal).
+	type benchRow struct {
+		runID       string
+		stepType    string
+		payloadJSON string
+	}
+	const (
+		totalSteps = 50
+		reconciles = 10
+	)
+	rows := make([]benchRow, 0, totalSteps)
+	for i := 1; i <= totalSteps; i++ {
+		switch {
+		case i == 15 || i == 35:
+			rows = append(rows, benchRow{
+				runID:       "run_bench_1",
+				stepType:    "tool_result",
+				payloadJSON: fmt.Sprintf(`{"ok":true,"summary":"工具返回第 %d 步数据","citations":[{"citationId":"cit_%d","entityType":"assignment","entityId":"asg_%d","label":"数学作业%d"}]}`, i, i, i, i),
+			})
+		case i == totalSteps:
+			rows = append(rows, benchRow{
+				runID:       "run_bench_1",
+				stepType:    "assistant_message",
+				payloadJSON: `{"content":"综合分析已完成，请查看上述数据。","usedFallback":true,"fallbackReason":"主模型超时已回退"}`,
+			})
+		case i%3 == 0:
+			rows = append(rows, benchRow{
+				runID:       "run_bench_1",
+				stepType:    "tool_result",
+				payloadJSON: fmt.Sprintf(`{"ok":true,"summary":"普通工具返回文本第 %d 步，不含引用元数据，内容长度模拟真实教学数据摘要"}`, i),
+			})
+		case i%3 == 1:
+			rows = append(rows, benchRow{
+				runID:       "run_bench_1",
+				stepType:    "status_change",
+				payloadJSON: fmt.Sprintf(`{"status":"running","stage":"step_%d","message":"正在执行第 %d 步推理"}`, i, i),
+			})
+		default:
+			rows = append(rows, benchRow{
+				runID:       "run_bench_1",
+				stepType:    "assistant_message",
+				payloadJSON: fmt.Sprintf(`{"content":"第 %d 步中间说明文本，用于模拟多轮对话步骤内容"}`, i),
+			})
+		}
+	}
+
+	b.Run("Before_DualScanUnmarshal_K50_M10", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			for m := 0; m < reconciles; m++ {
+				fbOut := make(map[string]runFallbackMeta)
+				for _, r := range rows {
+					if r.stepType != "assistant_message" && r.stepType != "status_change" {
+						continue
+					}
+					payload := safeJSONUnmarshal(r.payloadJSON, map[string]any{})
+					if uf, ok := payload["usedFallback"].(bool); ok && uf {
+						cur := fbOut[r.runID]
+						cur.UsedFallback = true
+						if fr, ok := payload["fallbackReason"].(string); ok && strings.TrimSpace(fr) != "" {
+							cur.FallbackReason = strings.TrimSpace(fr)
+						}
+						fbOut[r.runID] = cur
+					}
+				}
+				grouped := make(map[string][]CitationItem)
+				for _, r := range rows {
+					if r.stepType != "tool_result" && r.stepType != "assistant_message" {
+						continue
+					}
+					payload := safeJSONUnmarshal(r.payloadJSON, map[string]any{})
+					if cits := extractCitationsFromStepPayload(payload); len(cits) > 0 {
+						grouped[r.runID] = append(grouped[r.runID], cits...)
+					}
+				}
+				for rid, list := range grouped {
+					_ = dedupeAndCapCitations(DefaultMaxRunCitations, list)
+					_ = rid
+				}
+			}
+		}
+	})
+
+	b.Run("After_SkipNonTerminalAndSinglePreFilteredScan_K50_M10", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			for m := 0; m < reconciles; m++ {
+				// First M-1 reconciles are non-terminal: skip metadata scan completely.
+				isTerminal := m == reconciles-1
+				if !isTerminal {
+					continue
+				}
+				fbOut := make(map[string]runFallbackMeta)
+				grouped := make(map[string][]CitationItem)
+				for _, r := range rows {
+					mergeRunStepMetaPayload(r.runID, r.stepType, r.payloadJSON, fbOut, grouped)
+				}
+				for rid, list := range grouped {
+					_ = dedupeAndCapCitations(DefaultMaxRunCitations, list)
+					_ = rid
+				}
+			}
+		}
+	})
+
+	b.Run("After_SinglePreFilteredScan_DetailOrList_K50", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			fbOut := make(map[string]runFallbackMeta)
+			grouped := make(map[string][]CitationItem)
+			for _, r := range rows {
+				mergeRunStepMetaPayload(r.runID, r.stepType, r.payloadJSON, fbOut, grouped)
+			}
+			for rid, list := range grouped {
+				_ = dedupeAndCapCitations(DefaultMaxRunCitations, list)
+				_ = rid
+			}
+		}
+	})
 }
