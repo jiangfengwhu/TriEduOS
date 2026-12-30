@@ -3,14 +3,19 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
@@ -754,6 +759,17 @@ func TestQuizPolicyRegradeDraftPostgresIntegration(t *testing.T) {
 	if !execRes.Executed || execRes.AffectedCount != 1 {
 		t.Fatalf("expected executed=true affected=1, got %+v", execRes)
 	}
+	var persistedScore, persistedObjScore *float64
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT score, auto_objective_score FROM submissions WHERE assignment_id = $1 AND student_user_id = $2`,
+		asgID, student.ID,
+	).Scan(&persistedScore, &persistedObjScore); err != nil {
+		t.Fatalf("query persisted regrade score failed: %v", err)
+	}
+	if persistedScore == nil || math.Abs(*persistedScore-15.0) > 1e-6 || persistedObjScore == nil || math.Abs(*persistedObjScore-15.0) > 1e-6 {
+		t.Fatalf("expected persisted score=15 and auto_objective_score=15, got score=%v obj=%v", persistedScore, persistedObjScore)
+	}
 
 	// 5. Teacher manually releases answers -> student now sees answerKey
 	if _, err := svc.ReleaseAssignmentAnswers(ctx, teacher, asgID); err != nil {
@@ -766,4 +782,597 @@ func TestQuizPolicyRegradeDraftPostgresIntegration(t *testing.T) {
 	if released, _ := detailAfterRelease["answersReleased"].(bool); !released {
 		t.Fatalf("expected answersReleased=true after teacher release")
 	}
+}
+
+type recordedRegradeExec struct {
+	sql  string
+	args []any
+}
+
+type recordingRegradeTx struct {
+	pgx.Tx
+	calls   []recordedRegradeExec
+	failAt  int
+	failErr error
+}
+
+func (f *recordingRegradeTx) Exec(_ context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	if f.failAt > 0 && len(f.calls)+1 == f.failAt {
+		return pgconn.CommandTag{}, f.failErr
+	}
+	argsCopy := make([]any, len(arguments))
+	copy(argsCopy, arguments)
+	f.calls = append(f.calls, recordedRegradeExec{sql: sql, args: argsCopy})
+	return pgconn.NewCommandTag("UPDATE"), nil
+}
+
+type noopRegradeTx struct {
+	pgx.Tx
+}
+
+func (n *noopRegradeTx) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
+	return pgconn.NewCommandTag("UPDATE"), nil
+}
+
+func TestExecRegradeSubmissionBatchUpdates(t *testing.T) {
+	t.Run("EmptyPlanSkipsExec", func(t *testing.T) {
+		tx := &recordingRegradeTx{}
+		if err := execRegradeSubmissionBatchUpdates(context.Background(), tx, nil); err != nil {
+			t.Fatalf("expected nil error for empty plan, got %v", err)
+		}
+		if len(tx.calls) != 0 {
+			t.Fatalf("expected 0 SQL executions for empty plan, got %d", len(tx.calls))
+		}
+	})
+
+	t.Run("SortsBySubmissionIDAndPreservesNilSemantics", func(t *testing.T) {
+		s15 := 15.0
+		s20 := 20.0
+		obj10 := 10.0
+		obj15 := 15.0
+		fb := "自动评分完成"
+		summaryJSON := `{"totalObjective":1}`
+		qScoresJSON := `[{"questionId":"q1","score":15}]`
+
+		plan := []computedRegradePlanItem{
+			{
+				Preview:            RegradePreviewItem{SubmissionID: "sub_03", Changed: true},
+				NextScore:          &s15,
+				NextFeedback:       &fb,
+				NextLatePenalty:    2.5,
+				NextAutoObjScore:   &obj15,
+				NextAutoSummary:    &summaryJSON,
+				NextQuestionScores: &qScoresJSON,
+			},
+			{
+				Preview:            RegradePreviewItem{SubmissionID: "sub_01", Changed: true},
+				NextScore:          nil,
+				NextFeedback:       nil,
+				NextLatePenalty:    5.0,
+				NextAutoObjScore:   &obj10,
+				NextAutoSummary:    &summaryJSON,
+				NextQuestionScores: nil,
+			},
+			{
+				Preview:            RegradePreviewItem{SubmissionID: "sub_02", Changed: false},
+				NextScore:          &s20,
+				NextFeedback:       nil,
+				NextLatePenalty:    0.0,
+				NextAutoObjScore:   nil,
+				NextAutoSummary:    nil,
+				NextQuestionScores: nil,
+			},
+		}
+
+		tx := &recordingRegradeTx{}
+		if err := execRegradeSubmissionBatchUpdates(context.Background(), tx, plan); err != nil {
+			t.Fatalf("execRegradeSubmissionBatchUpdates failed: %v", err)
+		}
+		if len(tx.calls) != 1 {
+			t.Fatalf("expected 1 batch UPDATE call, got %d", len(tx.calls))
+		}
+
+		// Verify caller's plan order was not mutated
+		if plan[0].Preview.SubmissionID != "sub_03" || plan[1].Preview.SubmissionID != "sub_01" || plan[2].Preview.SubmissionID != "sub_02" {
+			t.Fatalf("caller plan slice order was mutated: %v, %v, %v", plan[0].Preview.SubmissionID, plan[1].Preview.SubmissionID, plan[2].Preview.SubmissionID)
+		}
+
+		call := tx.calls[0]
+		for _, wantFragment := range []string{
+			"FROM UNNEST(",
+			"COALESCE(v.feedback, s.feedback)",
+			"COALESCE(v.question_scores_json, s.question_scores_json)",
+			"CASE WHEN v.score IS NOT NULL THEN v.late_penalty_applied ELSE s.late_penalty_applied END",
+		} {
+			if !strings.Contains(call.sql, wantFragment) {
+				t.Fatalf("expected SQL to contain %q, got:\n%s", wantFragment, call.sql)
+			}
+		}
+
+		if len(call.args) != 7 {
+			t.Fatalf("expected 7 UNNEST slice arguments, got %d", len(call.args))
+		}
+		ids := call.args[0].([]string)
+		scores := call.args[1].([]*float64)
+		feedbacks := call.args[2].([]*string)
+		autoObjScores := call.args[3].([]*float64)
+		autoSummaries := call.args[4].([]*string)
+		questionScores := call.args[5].([]*string)
+		latePenalties := call.args[6].([]float64)
+
+		if len(ids) != 3 || ids[0] != "sub_01" || ids[1] != "sub_02" || ids[2] != "sub_03" {
+			t.Fatalf("expected IDs sorted ascending [sub_01 sub_02 sub_03], got %v", ids)
+		}
+		if scores[0] != nil || scores[1] == nil || *scores[1] != 20.0 || scores[2] == nil || *scores[2] != 15.0 {
+			t.Fatalf("unexpected scores slice: %#v", scores)
+		}
+		if feedbacks[0] != nil || feedbacks[1] != nil || feedbacks[2] == nil || *feedbacks[2] != fb {
+			t.Fatalf("unexpected feedbacks slice: %#v", feedbacks)
+		}
+		if autoObjScores[0] == nil || *autoObjScores[0] != 10.0 || autoObjScores[1] != nil || autoObjScores[2] == nil || *autoObjScores[2] != 15.0 {
+			t.Fatalf("unexpected autoObjScores slice: %#v", autoObjScores)
+		}
+		if autoSummaries[0] == nil || *autoSummaries[0] != summaryJSON || autoSummaries[1] != nil || autoSummaries[2] == nil || *autoSummaries[2] != summaryJSON {
+			t.Fatalf("unexpected autoSummaries slice: %#v", autoSummaries)
+		}
+		if questionScores[0] != nil || questionScores[1] != nil || questionScores[2] == nil || *questionScores[2] != qScoresJSON {
+			t.Fatalf("unexpected questionScores slice: %#v", questionScores)
+		}
+		if latePenalties[0] != 5.0 || latePenalties[1] != 0.0 || latePenalties[2] != 2.5 {
+			t.Fatalf("unexpected latePenalties slice: %v", latePenalties)
+		}
+	})
+
+	t.Run("ChunkSplittingAboveBatchSize", func(t *testing.T) {
+		total := regradeBulkBatchSize + 1
+		plan := make([]computedRegradePlanItem, total)
+		for i := range total {
+			// Insert in reverse order to verify global sorting before chunking
+			seq := total - i
+			sc := float64(seq % 100)
+			plan[i] = computedRegradePlanItem{
+				Preview:   RegradePreviewItem{SubmissionID: fmt.Sprintf("sub_%04d", seq), Changed: true},
+				NextScore: &sc,
+			}
+		}
+
+		tx := &recordingRegradeTx{}
+		if err := execRegradeSubmissionBatchUpdates(context.Background(), tx, plan); err != nil {
+			t.Fatalf("execRegradeSubmissionBatchUpdates(1001) failed: %v", err)
+		}
+
+		wantChunks := (total + regradeBulkBatchSize - 1) / regradeBulkBatchSize
+		if len(tx.calls) != wantChunks {
+			t.Fatalf("expected %d chunked UPDATE calls for %d items, got %d", wantChunks, total, len(tx.calls))
+		}
+		firstIDs := tx.calls[0].args[0].([]string)
+		secondIDs := tx.calls[1].args[0].([]string)
+		if len(firstIDs) != regradeBulkBatchSize || len(secondIDs) != 1 {
+			t.Fatalf("expected chunk sizes [%d, 1], got [%d, %d]", regradeBulkBatchSize, len(firstIDs), len(secondIDs))
+		}
+		if firstIDs[0] != "sub_0001" || firstIDs[len(firstIDs)-1] != fmt.Sprintf("sub_%04d", regradeBulkBatchSize) || secondIDs[0] != fmt.Sprintf("sub_%04d", total) {
+			t.Fatalf("unexpected chunk boundary IDs: first=[%s..%s] second=[%s]", firstIDs[0], firstIDs[len(firstIDs)-1], secondIDs[0])
+		}
+	})
+
+	t.Run("PropagatesChunkError", func(t *testing.T) {
+		total := regradeBulkBatchSize + 1
+		plan := make([]computedRegradePlanItem, total)
+		for i := range total {
+			plan[i] = computedRegradePlanItem{
+				Preview: RegradePreviewItem{SubmissionID: fmt.Sprintf("sub_%04d", i+1)},
+			}
+		}
+		wantErr := errors.New("simulated chunk failure")
+		tx := &recordingRegradeTx{failAt: 2, failErr: wantErr}
+		err := execRegradeSubmissionBatchUpdates(context.Background(), tx, plan)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("expected error %v, got %v", wantErr, err)
+		}
+		if len(tx.calls) != 1 {
+			t.Fatalf("expected execution to stop after first chunk on second chunk error, got %d recorded calls", len(tx.calls))
+		}
+	})
+}
+
+func countSubmissionUpdateSQLs(sqls []string) int {
+	count := 0
+	for _, q := range sqls {
+		upper := strings.ToUpper(strings.TrimSpace(q))
+		if strings.HasPrefix(upper, "UPDATE SUBMISSIONS") {
+			count++
+		}
+	}
+	return count
+}
+
+func TestExecuteRegradeAssignment_BatchUNNEST_PGIntegration(t *testing.T) {
+	pool, tracer, ctx := setupTracedGradebookTestPool(t)
+	cls := seedIsolatedGradebookClass(t, ctx, pool, 300)
+
+	asgRepo := repository.NewAssignmentRepository(pool)
+	classRepo := repository.NewClassRepository(pool)
+	commRepo := repository.NewCommunicationRepository(pool)
+	auditSvc := NewAuditService(repository.NewAuditRepository(pool))
+	svc := NewAssignmentService(asgRepo, classRepo, commRepo, nil)
+	svc.SetAuditService(auditSvc)
+
+	dueFuture := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+
+	// 1. Empty plan (0 submissions): skips UPDATE submissions, still writes assignment.regrade audit log.
+	createdEmpty, _, err := svc.CreateClassAssignment(ctx, cls.teacher, cls.classID, CreateAssignmentInput{
+		TitleZh:            "空提交重判测试",
+		AssignmentType:     "quiz",
+		DueAt:              dueFuture,
+		MaxScore:           20,
+		Status:             "published",
+		MultiSelectScoring: MultiSelectScoringAllOrNothing,
+		Questions: []AssignmentQuestion{
+			{ID: "q1", Prompt: "1+1=?", Points: 20, Type: "multiple-choice", Options: []string{"A. 1", "B. 2"}, AnswerKey: "B"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateClassAssignment(empty) failed: %v", err)
+	}
+	emptyAsgID := createdEmpty["id"].(string)
+
+	tracer.Reset()
+	emptyRes, err := svc.ExecuteRegradeAssignment(ctx, cls.teacher, emptyAsgID)
+	if err != nil {
+		t.Fatalf("ExecuteRegradeAssignment(empty) failed: %v", err)
+	}
+	if !emptyRes.Executed || emptyRes.TotalSubmissions != 0 || emptyRes.AffectedCount != 0 {
+		t.Fatalf("unexpected empty regrade result: %+v", emptyRes)
+	}
+	if gotUpdates := countSubmissionUpdateSQLs(tracer.TxCoreSQLs()); gotUpdates != 0 {
+		t.Fatalf("expected 0 UPDATE submissions SQL statements for empty plan, got %d", gotUpdates)
+	}
+	var auditCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM security_audit_logs WHERE action = 'assignment.regrade' AND resource_id = $1`, emptyAsgID).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("expected 1 assignment.regrade audit log for empty plan, got count=%d err=%v", auditCount, err)
+	}
+
+	// 2. Null preservation (COALESCE & CASE WHEN v.score IS NOT NULL) against real PostgreSQL 16.
+	subKeepID := auth.NewID("sub", 10)
+	subUpdateID := auth.NewID("sub", 10)
+	existingFeedback := "教师原有评语"
+	existingQScores := `[{"questionId":"q_subj","score":8,"maxPoints":10,"autoGraded":false,"comment":"保留评语"}]`
+	if _, err := pool.Exec(
+		ctx,
+		`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, feedback, question_scores_json, late_penalty_applied)
+		 VALUES
+		   ($1, $2, $3, '', 'submitted', NULL, $4, $5, 3.5),
+		   ($6, $2, $7, '', 'graded', 10, '旧自动评语', $5, 0)`,
+		subKeepID, emptyAsgID, cls.studentIDs[0], existingFeedback, existingQScores,
+		subUpdateID, cls.studentIDs[1],
+	); err != nil {
+		t.Fatalf("seed null-preservation submissions failed: %v", err)
+	}
+
+	newScore := 18.0
+	newObjScore := 10.0
+	newSummary := `{"totalObjective":1,"correctCount":1}`
+	if err := repository.WithTxInternal(ctx, pool, "begin", "commit", func(tx pgx.Tx) error {
+		return execRegradeSubmissionBatchUpdates(ctx, tx, []computedRegradePlanItem{
+			{
+				Preview:            RegradePreviewItem{SubmissionID: subKeepID},
+				NextScore:          nil,
+				NextFeedback:       nil,
+				NextLatePenalty:    9.0,
+				NextAutoObjScore:   &newObjScore,
+				NextAutoSummary:    &newSummary,
+				NextQuestionScores: nil,
+			},
+			{
+				Preview:            RegradePreviewItem{SubmissionID: subUpdateID},
+				NextScore:          &newScore,
+				NextFeedback:       nil,
+				NextLatePenalty:    2.0,
+				NextAutoObjScore:   &newObjScore,
+				NextAutoSummary:    &newSummary,
+				NextQuestionScores: nil,
+			},
+		})
+	}); err != nil {
+		t.Fatalf("execRegradeSubmissionBatchUpdates(null-preservation) failed: %v", err)
+	}
+
+	var keepScore *float64
+	var keepFeedback, keepQScores *string
+	var keepPenalty float64
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT score, feedback, question_scores_json, late_penalty_applied FROM submissions WHERE id = $1`,
+		subKeepID,
+	).Scan(&keepScore, &keepFeedback, &keepQScores, &keepPenalty); err != nil {
+		t.Fatalf("query subKeepID failed: %v", err)
+	}
+	if keepScore != nil || keepFeedback == nil || *keepFeedback != existingFeedback || keepQScores == nil || *keepQScores != existingQScores || math.Abs(keepPenalty-3.5) > 1e-6 {
+		t.Fatalf("COALESCE / CASE semantics broken for nil score row: score=%v feedback=%v qScores=%v penalty=%v", keepScore, keepFeedback, keepQScores, keepPenalty)
+	}
+
+	var updScore *float64
+	var updFeedback *string
+	var updPenalty float64
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT score, feedback, late_penalty_applied FROM submissions WHERE id = $1`,
+		subUpdateID,
+	).Scan(&updScore, &updFeedback, &updPenalty); err != nil {
+		t.Fatalf("query subUpdateID failed: %v", err)
+	}
+	if updScore == nil || math.Abs(*updScore-18.0) > 1e-6 || updFeedback == nil || *updFeedback != "旧自动评语" || math.Abs(updPenalty-2.0) > 1e-6 {
+		t.Fatalf("unexpected updated row state: score=%v feedback=%v penalty=%v", updScore, updFeedback, updPenalty)
+	}
+
+	// 3. Regression tests for 100 and 300 submissions: verify exact SQL count = ceil(N / regradeBulkBatchSize)
+	for _, n := range []int{100, 300} {
+		t.Run(fmt.Sprintf("Submissions_%d", n), func(t *testing.T) {
+			created, _, err := svc.CreateClassAssignment(ctx, cls.teacher, cls.classID, CreateAssignmentInput{
+				TitleZh:            fmt.Sprintf("批量重判压测_%d", n),
+				AssignmentType:     "quiz",
+				DueAt:              dueFuture,
+				MaxScore:           20,
+				Status:             "published",
+				LatePolicy:         "allow",
+				MultiSelectScoring: MultiSelectScoringAllOrNothing,
+				Questions: []AssignmentQuestion{
+					{ID: "q1", Prompt: "2+2=?", Points: 10, Type: "multiple-choice", Options: []string{"A. 3", "B. 4", "C. 5"}, AnswerKey: "A"},
+					{ID: "q2", Prompt: "Primes", Points: 10, Type: "multiple-choice", Options: []string{"A. 2", "B. 3", "C. 4"}, AllowMultiple: true, AnswerKey: "A,B"},
+				},
+			})
+			if err != nil {
+				t.Fatalf("CreateClassAssignment(%d) failed: %v", n, err)
+			}
+			asgID := created["id"].(string)
+
+			subIDs := make([]string, n)
+			stuIDs := make([]string, n)
+			for i := range n {
+				// Reverse submission ID lexicographical order relative to student display_name
+				// so we also verify summary.Items keeps display_name ASC order.
+				subIDs[i] = fmt.Sprintf("sub_regrade_%d_%04d", n, n-i)
+				stuIDs[i] = cls.studentIDs[i]
+			}
+			if _, err := pool.Exec(
+				ctx,
+				`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, auto_objective_score, answers_json)
+				 SELECT id, $1::text, stu_id, '', 'graded', 0, 0, '[{"questionId":"q1","answer":"B"},{"questionId":"q2","answer":"A"}]'
+				 FROM UNNEST($2::text[], $3::text[]) AS t(id, stu_id)`,
+				asgID, subIDs, stuIDs,
+			); err != nil {
+				t.Fatalf("seed %d submissions failed: %v", n, err)
+			}
+
+			if _, err := svc.UpdateAssignment(ctx, cls.teacher, asgID, CreateAssignmentInput{
+				MultiSelectScoring: MultiSelectScoringHalfForPartial,
+				Questions: []AssignmentQuestion{
+					{ID: "q1", Prompt: "2+2=?", Points: 10, Type: "multiple-choice", Options: []string{"A. 3", "B. 4", "C. 5"}, AnswerKey: "B"},
+					{ID: "q2", Prompt: "Primes", Points: 10, Type: "multiple-choice", Options: []string{"A. 2", "B. 3", "C. 4"}, AllowMultiple: true, AnswerKey: "A,B"},
+				},
+			}); err != nil {
+				t.Fatalf("UpdateAssignment(%d) failed: %v", n, err)
+			}
+
+			tracer.Reset()
+			started := time.Now()
+			res, err := svc.ExecuteRegradeAssignment(ctx, cls.teacher, asgID)
+			elapsed := time.Since(started)
+			if err != nil {
+				t.Fatalf("ExecuteRegradeAssignment(%d) failed: %v", n, err)
+			}
+
+			wantBatches := (n + regradeBulkBatchSize - 1) / regradeBulkBatchSize
+			gotUpdates := countSubmissionUpdateSQLs(tracer.TxCoreSQLs())
+			t.Logf("ExecuteRegradeAssignment(%d): updateSQLs=%d (want=%d), totalTxCoreSQLs=%d, elapsed=%v",
+				n, gotUpdates, wantBatches, tracer.TxCoreCount(), elapsed)
+			if gotUpdates != wantBatches {
+				t.Fatalf("expected exactly %d batch UPDATE submissions statements for %d submissions, got %d (regression to per-row updates?)", wantBatches, n, gotUpdates)
+			}
+			if !res.Executed || res.TotalSubmissions != n || res.AffectedCount != n || len(res.Items) != n {
+				t.Fatalf("unexpected regrade summary for %d submissions: executed=%v total=%d affected=%d items=%d",
+					n, res.Executed, res.TotalSubmissions, res.AffectedCount, len(res.Items))
+			}
+			// Verify summary.Items retains ORDER BY u.display_name ASC order (student 0 first, not sorted by reversed submission ID).
+			if res.Items[0].StudentID != cls.studentIDs[0] || res.Items[n-1].StudentID != cls.studentIDs[n-1] {
+				t.Fatalf("summary.Items order altered: first=%s want=%s, last=%s want=%s",
+					res.Items[0].StudentID, cls.studentIDs[0], res.Items[n-1].StudentID, cls.studentIDs[n-1])
+			}
+
+			var updatedCount int
+			if err := pool.QueryRow(
+				ctx,
+				`SELECT COUNT(*) FROM submissions WHERE assignment_id = $1 AND score = 15 AND auto_objective_score = 15`,
+				asgID,
+			).Scan(&updatedCount); err != nil || updatedCount != n {
+				t.Fatalf("expected %d rows updated to score=15, got %d (err=%v)", n, updatedCount, err)
+			}
+		})
+	}
+}
+
+func BenchmarkExecuteRegradeAssignment(b *testing.B) {
+	for _, n := range []int{100, 300, 1001} {
+		b.Run(fmt.Sprintf("BatchHelper/%d", n), func(b *testing.B) {
+			score := 15.0
+			objScore := 15.0
+			fb := "自动评分完成"
+			summaryJSON := `{"totalObjective":2,"correctCount":2}`
+			qScoresJSON := `[{"questionId":"q1","score":10},{"questionId":"q2","score":5}]`
+
+			plan := make([]computedRegradePlanItem, n)
+			for i := range n {
+				plan[i] = computedRegradePlanItem{
+					Preview: RegradePreviewItem{
+						SubmissionID: fmt.Sprintf("sub_bench_%04d", n-i),
+						Changed:      true,
+					},
+					NextScore:          &score,
+					NextFeedback:       &fb,
+					NextLatePenalty:    0,
+					NextAutoObjScore:   &objScore,
+					NextAutoSummary:    &summaryJSON,
+					NextQuestionScores: &qScoresJSON,
+				}
+			}
+
+			tx := &noopRegradeTx{}
+			ctx := context.Background()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				if err := execRegradeSubmissionBatchUpdates(ctx, tx, plan); err != nil {
+					b.Fatalf("execRegradeSubmissionBatchUpdates failed: %v", err)
+				}
+			}
+		})
+	}
+
+	b.Run("Postgres", func(b *testing.B) {
+		testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+		if testDSN == "" {
+			b.Skip("TEST_DATABASE_URL is not set; skipping PostgreSQL 16 regrade benchmark")
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+
+		adminPool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: testDSN, MaxConns: 2, MinConns: 1})
+		if err != nil {
+			b.Fatalf("OpenPostgres(admin): %v", err)
+		}
+		defer adminPool.Close()
+
+		schemaName := fmt.Sprintf("bench_regrade_%d", time.Now().UTC().UnixNano())
+		if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+			b.Fatalf("create schema: %v", err)
+		}
+		defer func() {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cleanCancel()
+			_, _ = adminPool.Exec(cleanCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+		}()
+
+		poolCfg, err := pgxpool.ParseConfig(testDSN)
+		if err != nil {
+			b.Fatalf("ParseConfig: %v", err)
+		}
+		poolCfg.MaxConns = 8
+		poolCfg.MinConns = 2
+		if poolCfg.ConnConfig.RuntimeParams == nil {
+			poolCfg.ConnConfig.RuntimeParams = make(map[string]string)
+		}
+		poolCfg.ConnConfig.RuntimeParams["search_path"] = fmt.Sprintf(`"%s", public`, schemaName)
+
+		pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+		if err != nil {
+			b.Fatalf("pgxpool.NewWithConfig: %v", err)
+		}
+		defer pool.Close()
+
+		if _, err := db.RunMigrations(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+			b.Fatalf("RunMigrations: %v", err)
+		}
+
+		var schoolID, teacherID string
+		if err := pool.QueryRow(ctx, `SELECT school_id, homeroom_teacher_id FROM grades_classes WHERE id = 'cls_mid_8a' LIMIT 1`).Scan(&schoolID, &teacherID); err != nil {
+			b.Fatalf("load seeded school/teacher: %v", err)
+		}
+		classID := auth.NewID("cls", 10)
+		courseID := auth.NewID("crs", 10)
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, academic_year, homeroom_teacher_id)
+			 VALUES ($1, $2, 'middle', 8, '重判基准班', 'Regrade Bench Class', '2026-2027', $3)`,
+			classID, schoolID, teacherID,
+		); err != nil {
+			b.Fatalf("insert bench class: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage)
+			 VALUES ($1, $2, $3, $4, 'MATH-RG', '数学', 'Math', 'middle')`,
+			courseID, schoolID, classID, teacherID,
+		); err != nil {
+			b.Fatalf("insert bench course: %v", err)
+		}
+
+		const maxStudents = 300
+		stuIDs := make([]string, maxStudents)
+		emails := make([]string, maxStudents)
+		namesZh := make([]string, maxStudents)
+		namesEn := make([]string, maxStudents)
+		enrollIDs := make([]string, maxStudents)
+		for i := range maxStudents {
+			stuIDs[i] = fmt.Sprintf("usr_rg_%s_%03d", classID, i)
+			emails[i] = fmt.Sprintf("%s@test.edu", stuIDs[i])
+			namesZh[i] = fmt.Sprintf("基准学生%03d", i+1)
+			namesEn[i] = fmt.Sprintf("Bench Student %03d", i+1)
+			enrollIDs[i] = fmt.Sprintf("ce_%s", stuIDs[i])
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO users (id, school_id, email, display_name, display_name_en, role, status)
+			 SELECT id, $1::text, email, name_zh, name_en, 'student', 'active'
+			 FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[]) AS t(id, email, name_zh, name_en)`,
+			schoolID, stuIDs, emails, namesZh, namesEn,
+		); err != nil {
+			b.Fatalf("seed bench students: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO class_enrollments (id, class_id, student_user_id)
+			 SELECT ce_id, $1::text, uid FROM UNNEST($2::text[], $3::text[]) AS t(ce_id, uid)`,
+			classID, enrollIDs, stuIDs,
+		); err != nil {
+			b.Fatalf("seed bench enrollments: %v", err)
+		}
+
+		asgRepo := repository.NewAssignmentRepository(pool)
+		classRepo := repository.NewClassRepository(pool)
+		commRepo := repository.NewCommunicationRepository(pool)
+		auditSvc := NewAuditService(repository.NewAuditRepository(pool))
+		svc := NewAssignmentService(asgRepo, classRepo, commRepo, nil)
+		svc.SetAuditService(auditSvc)
+		teacher := &auth.AuthUser{ID: teacherID, SchoolID: schoolID, Role: "teacher"}
+		dueFuture := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+
+		for _, n := range []int{100, 300} {
+			b.Run(fmt.Sprintf("%d", n), func(b *testing.B) {
+				created, _, err := svc.CreateClassAssignment(ctx, teacher, classID, CreateAssignmentInput{
+					TitleZh:            fmt.Sprintf("重判基准_%d", n),
+					AssignmentType:     "quiz",
+					DueAt:              dueFuture,
+					MaxScore:           20,
+					Status:             "published",
+					MultiSelectScoring: MultiSelectScoringHalfForPartial,
+					Questions: []AssignmentQuestion{
+						{ID: "q1", Prompt: "2+2=?", Points: 10, Type: "multiple-choice", Options: []string{"A. 3", "B. 4", "C. 5"}, AnswerKey: "B"},
+						{ID: "q2", Prompt: "Primes", Points: 10, Type: "multiple-choice", Options: []string{"A. 2", "B. 3", "C. 4"}, AllowMultiple: true, AnswerKey: "A,B"},
+					},
+				})
+				if err != nil {
+					b.Fatalf("CreateClassAssignment(%d): %v", n, err)
+				}
+				asgID := created["id"].(string)
+
+				subIDs := make([]string, n)
+				for i := range n {
+					subIDs[i] = fmt.Sprintf("sub_b_%d_%04d", n, i)
+				}
+				if _, err := pool.Exec(ctx,
+					`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, auto_objective_score, answers_json)
+					 SELECT id, $1::text, stu_id, '', 'graded', 0, 0, '[{"questionId":"q1","answer":"B"},{"questionId":"q2","answer":"A"}]'
+					 FROM UNNEST($2::text[], $3::text[]) AS t(id, stu_id)`,
+					asgID, subIDs, stuIDs[:n],
+				); err != nil {
+					b.Fatalf("seed bench submissions(%d): %v", n, err)
+				}
+
+				b.ReportAllocs()
+				b.ResetTimer()
+				for b.Loop() {
+					if _, err := svc.ExecuteRegradeAssignment(ctx, teacher, asgID); err != nil {
+						b.Fatalf("ExecuteRegradeAssignment(%d): %v", n, err)
+					}
+				}
+			})
+		}
+	})
 }
