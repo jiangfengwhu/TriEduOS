@@ -235,15 +235,13 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
     expect(unreadHtml).toContain('data-testid="parent-overview-unread-count"');
     expect(unreadHtml).toContain("4 条未读");
     expect(unreadHtml).toContain('data-testid="parent-overview-go-notices-btn"');
-    expect(unreadHtml).toContain("前往处理通知回执");
-    expect(unreadHtml).not.toContain('data-testid="parent-overview-ack-all-btn"');
-    expect(unreadHtml).not.toContain('data-testid="parent-overview-ack-ann_1"');
+    expect(unreadHtml).toContain("查看全部通知与讨论");
+    expect(unreadHtml).toContain('data-testid="parent-overview-ack-all-btn"');
+    expect(unreadHtml).toContain('data-testid="parent-overview-ack-ann_1"');
     expect(unreadHtml).toContain("期末家长会安排通知");
     expect(unreadHtml).toContain("冬季校服征订回执");
     expect(unreadHtml).toContain("元旦假期安全提示");
-    // 仅展示前 3 条摘要标题，剩余提示另有条数
-    expect(unreadHtml).not.toContain("第四条待回执通知");
-    expect(unreadHtml).toContain("另有 1 条待回执通知");
+    expect(unreadHtml).toContain("第四条待回执通知");
 
     const allClearHub = createMockHub("stu_a", "林小满", {
       announcements: [createMockAnnouncement("ann_5", "已确认的历史通知", true)],
@@ -262,10 +260,10 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
       }),
     );
 
-    expect(allClearHtml).toContain('data-testid="parent-overview-notices-all-clear"');
-    expect(allClearHtml).toContain("暂无待回执通知");
-    expect(allClearHtml).toContain("翻开本周成长周报");
-    expect(allClearHtml).toContain("给班主任写信");
+    expect(allClearHtml).not.toContain('data-testid="parent-overview-notices-card"');
+    expect(allClearHtml).not.toContain("ALL CLEAR");
+    expect(allClearHtml).not.toContain("翻开本周成长周报");
+    expect(allClearHtml).not.toContain("给班主任写信");
     expect(allClearHtml).not.toContain('data-testid="parent-overview-go-notices-btn"');
   });
 
@@ -279,7 +277,7 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
     expect(overviewSrc).toContain("maxLength={200}");
     expect(overviewSrc).toContain("贴到书桌");
     expect(overviewSrc).toContain("setEditingNoteId(null)");
-    expect(overviewSrc).not.toContain("ParentNoticeAckCardList");
+    expect(overviewSrc).toContain("ParentNoticeAckCardList");
     expect(sharedSrc).toContain("setLocalAckedIds({})");
     expect(sharedSrc).toContain('guardWrite("确认班级通知已读回执")');
     expect(sharedSrc).toContain('guardWrite("一键确认全部通知已读回执")');
@@ -372,22 +370,24 @@ describe("Wave 56E：家长端单子女界面瘦身与高频动作低摩擦重�
     expect(html).toContain('data-testid="timetable-slot-leave-Wed-slot_pm"');
     expect(html).toContain('data-leave-slot="afternoon"');
 
-    // 顶部三段任务视图与实时未读通知角标
-    expect(html).toContain('data-testid="parent-timetable-section-tabs"');
-    expect(html).toContain('data-testid="parent-timetable-tab-schedule"');
-    expect(html).toContain('data-testid="parent-timetable-tab-conference"');
-    expect(html).toContain('data-testid="parent-timetable-tab-notices"');
-    expect(html).toContain('data-testid="parent-timetable-badge-unread-notices"');
+    // 课表页纯净聚焦周课表与请假（无冗余三段 Tabs）；通知与家长会已归位至家校沟通中心
+    expect(html).not.toContain('data-testid="parent-timetable-section-tabs"');
+    expect(html).not.toContain('data-testid="parent-timetable-tab-conference"');
+    expect(html).not.toContain('data-testid="parent-timetable-tab-notices"');
 
-    // 源码结构校验：分段胶囊用于请假类型/时段、多班时提供班级 Select、快捷事由芯片、通知回执分段内一键全部已读、沙盒写保护、无本地 new Date(
+    // 源码结构校验：内联可折叠请假表单、单日默认+跨天开关、分段胶囊、多班 Select、快捷事由芯片、沙盒写保护、无本地 new Date(
     const timetableSrc = readClient("features/parent/ParentTimetableNoticesView.tsx");
-    expect(timetableSrc).toContain('data-testid="timetable-ack-all-notices-btn"');
+    const messagesSrc = readClient("features/parent/ParentMessagesView.tsx");
+    expect(timetableSrc).toContain('data-testid="parent-inline-leave-form"');
+    expect(timetableSrc).toContain('data-testid="leave-multiday-toggle"');
     expect(timetableSrc).toContain('data-testid="leave-class-select"');
     expect(timetableSrc).toContain('data-testid="leave-type-segmented"');
     expect(timetableSrc).toContain('data-testid="leave-slot-segmented"');
     expect(timetableSrc).toContain('data-testid="leave-reason-chips"');
-    expect(timetableSrc).toContain("useParentNoticeAck");
     expect(timetableSrc).toContain('guardWrite("提交请假申请")');
     expect(timetableSrc).not.toContain("new Date(");
+    expect(messagesSrc).toContain("useParentNoticeAck");
+    expect(messagesSrc).toContain('data-testid="parent-messages-section-tabs"');
+    expect(messagesSrc).toContain('data-testid="messages-ack-all-notices-btn"');
   });
 });

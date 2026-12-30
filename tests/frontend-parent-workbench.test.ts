@@ -737,7 +737,8 @@ describe("Wave 50C：周报趋势空态引导、同日结束日期去重与跨�
     );
 
     expect(html).toContain('data-testid="weekly-report-trend-empty"');
-    expect(html).toContain("生成本周周报");
+    expect(html).toContain('data-testid="weekly-report-auto-settings-trigger"');
+    expect(html).toContain("周报设置");
     expect(html).not.toContain("点击上方「上周」");
     expect(html).toContain("2026-12-17 ~ 2026-12-23");
     expect(html).not.toContain("2026-12-23 · 2026-12-23");
@@ -779,8 +780,8 @@ describe("Wave 50C：周报趋势空态引导、同日结束日期去重与跨�
     );
 
     expect(emptyHtml).toContain('data-testid="weekly-report-auto-settings-trigger"');
-    expect(emptyHtml).toContain("自动周报：");
-    expect(emptyHtml).toContain('data-testid="weekly-report-generate-btn"');
+    expect(emptyHtml).toContain("周报设置");
+    expect(emptyHtml).toContain('data-testid="weekly-report-empty-generate-btn"');
     expect(emptyHtml).toContain("生成本周周报");
   });
 });
@@ -1279,7 +1280,7 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
     expect(getRequiredSlicesForParentTab("overview")).toEqual(["hub", "unreadSummary"]);
     expect(getRequiredSlicesForParentTab("weekly-report")).toEqual(["reports"]);
     expect(getRequiredSlicesForParentTab("timetable")).toEqual(["hub", "leaveRequests"]);
-    expect(getRequiredSlicesForParentTab("messages")).toEqual(["threads", "unreadSummary"]);
+    expect(getRequiredSlicesForParentTab("messages")).toEqual(["threads", "hub", "unreadSummary"]);
   });
 
   it("首屏默认 overview 仅发 2 次请求，跨页签按需加载且切回已加载页签不重复拉取", async () => {
@@ -1439,16 +1440,22 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
     expect(onRefreshWorkspace).toHaveBeenCalledTimes(0);
     expect(container.textContent).toContain("小红花 (3)");
 
-    // 2. 总览页不再内嵌完整回执操作，改为展示未读摘要与「前往处理通知回执」直达入口
+    // 2. 总览页支持原地单条通知签收：点击「确认已阅」仅局部刷新 hub，不触发 onRefreshWorkspace
     const goNoticesBtn = container.findByAttr("data-testid", "parent-overview-go-notices-btn");
     expect(goNoticesBtn).toBeTruthy();
-    expect(container.findByAttr("data-testid", "parent-overview-ack-ann_01")).toBeNull();
-    expect(mockFetchParentChildHub).toHaveBeenCalledTimes(1);
+    const ackBtn = container.findByAttr("data-testid", "parent-overview-ack-ann_01");
+    expect(ackBtn).toBeTruthy();
+    await act(async () => {
+      await getMiniReactProps(ackBtn).onClick?.();
+    });
+    expect(mockAcknowledgeAnnouncement).toHaveBeenCalledTimes(1);
+    expect(mockFetchParentChildHub).toHaveBeenCalledTimes(2);
     expect(mockFetchParentUnreadSummary).toHaveBeenCalledTimes(1);
     expect(mockListParentWeeklyReports).toHaveBeenCalledTimes(0);
     expect(mockFetchParentLeaveRequests).toHaveBeenCalledTimes(0);
     expect(mockFetchParentThreads).toHaveBeenCalledTimes(0);
     expect(onRefreshWorkspace).toHaveBeenCalledTimes(0);
+    expect(container.findByAttr("data-testid", "parent-overview-notices-card")).toBeNull();
   });
 
   it("ParentMessagesView 发送消息仅局部刷新 threads 与 unreadSummary，不触发 onRefreshWorkspace 且不重复拉取会话历史", async () => {
@@ -1536,7 +1543,7 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
 
     expect(mockFetchParentThreads).toHaveBeenCalledTimes(1);
     expect(mockFetchParentUnreadSummary).toHaveBeenCalledTimes(1);
-    expect(mockFetchParentChildHub).toHaveBeenCalledTimes(0);
+    expect(mockFetchParentChildHub).toHaveBeenCalledTimes(1);
     expect(mockFetchParentThreadMessages).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("林小满今天课堂表现很积极！");
 
@@ -1560,11 +1567,11 @@ describe("Wave 58H：家长工作台按页签按需加载、细粒度局部刷�
       await Promise.resolve();
     });
 
-    // 发送消息仅触发 1 次写请求 + 局部刷新 threads 与 unreadSummary，不触发 hub/reports/leaveRequests 或 onRefreshWorkspace
+    // 发送消息仅触发 1 次写请求 + 局部刷新 threads 与 unreadSummary，不重新触发 hub（仅挂载 1 次）/reports/leaveRequests 或 onRefreshWorkspace
     expect(mockSendParentThreadMessageApi).toHaveBeenCalledTimes(1);
     expect(mockFetchParentThreads).toHaveBeenCalledTimes(2);
     expect(mockFetchParentUnreadSummary).toHaveBeenCalledTimes(2);
-    expect(mockFetchParentChildHub).toHaveBeenCalledTimes(0);
+    expect(mockFetchParentChildHub).toHaveBeenCalledTimes(1);
     expect(mockListParentWeeklyReports).toHaveBeenCalledTimes(0);
     expect(mockFetchParentLeaveRequests).toHaveBeenCalledTimes(0);
     expect(onRefreshWorkspace).toHaveBeenCalledTimes(0);

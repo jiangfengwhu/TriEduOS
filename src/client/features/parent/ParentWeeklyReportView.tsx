@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowUpRight,
+  Award,
   BookOpenCheck,
   CalendarClock,
   CalendarHeart,
@@ -26,6 +27,7 @@ import {
   generateParentWeeklyReportApi,
   getBrowserTimezone,
   listAgentWorkflowsApi,
+  listParentChildTermReportCardsApi,
   toggleAgentWorkflowApi,
   updateAgentWorkflowApi,
   updateParentWeeklyReportApi,
@@ -57,7 +59,7 @@ import { Seal } from "@/components/ui/seal";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   openAIAutomationHub,
@@ -226,6 +228,8 @@ export function ParentWeeklyReportView({
   const autoCopy = locale === "en" ? AUTO_REPORT_COPY.en : AUTO_REPORT_COPY["zh-CN"];
   const { guardWrite } = useRoleSandboxWriteGuard("家长");
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+  const [activeSubtab, setActiveSubtab] = useState<"weekly" | "term-cards">("weekly");
+  const [unackedTermCardCount, setUnackedTermCardCount] = useState(0);
   const [generating, setGenerating] = useState(false);
   const [shareTarget, setShareTarget] = useState<ShareLinkDialogTarget | null>(null);
   const [checklistOverrides, setChecklistOverrides] = useState<Record<string, string[]>>({});
@@ -240,12 +244,32 @@ export function ParentWeeklyReportView({
 
   useEffect(() => {
     setSelectedReportId(null);
+    setActiveSubtab("weekly");
+    setUnackedTermCardCount(0);
     setChecklistOverrides({});
     setWeeklyDraftNonce(0);
     if (prevStudentIdRef.current !== activeChild.studentId) {
       prevStudentIdRef.current = activeChild.studentId;
       setAutoSettingsOpen(false);
     }
+  }, [activeChild.studentId]);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    void listParentChildTermReportCardsApi(activeChild.studentId, controller.signal)
+      .then((res) => {
+        if (!active) return;
+        const unacked = (res.reportCards ?? []).filter((c) => !c.parentAcknowledgedAt).length;
+        setUnackedTermCardCount(unacked);
+      })
+      .catch(() => {
+        // ignore transient error; archive tab will load its own state
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [activeChild.studentId]);
 
   useEffect(() => {
@@ -421,7 +445,8 @@ export function ParentWeeklyReportView({
           }`}
         />
         <Settings2 className="size-3.5 text-ink-muted" />
-        <span className="whitespace-nowrap">自动周报：{autoShortStatus}</span>
+        <span className="whitespace-nowrap">周报设置</span>
+        <span className="hidden text-xs text-ink-muted sm:inline">· {autoShortStatus}</span>
       </Button>
 
       {autoSettingsOpen ? (
@@ -429,7 +454,7 @@ export function ParentWeeklyReportView({
           stock="slip"
           seed={`weekly-report-auto-bar-${activeChild.studentId}`}
           role="dialog"
-          aria-label={autoCopy.title}
+          aria-label="周报设置"
           className="absolute right-0 top-full z-30 mt-2 w-80 space-y-3 border border-line bg-paper p-4 shadow-md sm:w-96"
           data-testid="weekly-report-auto-schedule-bar"
           data-auto-workflow-status={autoWorkflowStatus}
@@ -511,21 +536,40 @@ export function ParentWeeklyReportView({
             </Button>
           </div>
 
-          <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2.5">
-            <span className="text-xs text-ink-muted">
-              补充关注点与自定义伴学计划已收口至宽屏工作区
-            </span>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              className="shrink-0 gap-1"
-              data-testid="weekly-report-open-automation-hub"
-              onClick={handleOpenCompanionHub}
-            >
-              <span>打开完整伴学计划</span>
-              <ArrowUpRight className="size-3.5" />
-            </Button>
+          <div className="space-y-2 border-t border-line-soft pt-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-ink-muted">立即刷新本周最新数据并重新印制</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={generating}
+                data-testid="weekly-report-generate-btn"
+                onClick={() => {
+                  setAutoSettingsOpen(false);
+                  void handleGenerateReport();
+                }}
+              >
+                <Sparkles className="size-3.5 text-marker" />
+                <span>{generating ? "印制中..." : "重新生成本周周报"}</span>
+              </Button>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-ink-muted">
+                补充关注点与自定义伴学计划
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="shrink-0 gap-1"
+                data-testid="weekly-report-open-automation-hub"
+                onClick={handleOpenCompanionHub}
+              >
+                <span>打开完整伴学计划</span>
+                <ArrowUpRight className="size-3.5" />
+              </Button>
+            </div>
           </div>
         </Paper>
       ) : null}
@@ -1015,159 +1059,175 @@ export function ParentWeeklyReportView({
     </Alert>
   ) : null;
 
-  if (!activeReport) {
-    return (
-      <div className="flex flex-col gap-4 sm:gap-6" data-parent-view="weekly-report">
-        {reportsErrorBanner}
-        <ParentTermReportCardSection
-          studentId={activeChild.studentId}
-          studentName={activeChild.displayName}
-        />
-        <div className="flex flex-wrap items-center justify-end gap-2 print:hidden">
-          {autoSchedulePopover}
-        </div>
-        {weeklyReportDraftShell}
-        {!reportsError ? (
-          <Paper stock="paper" rules="ruled" seed="parent-report-empty-sheet" className="p-6 sm:p-8">
-            <Empty>
-              <EmptyMedia doodle="sprout" size={78} seed="parent-report-empty-doodle" />
-              <EmptyHeader>
-                <EmptyTitle>{activeChild.displayName} 尚未生成成长周报</EmptyTitle>
-                <EmptyDescription>
-                  点击下方按钮，AI 助教将结合本周出勤、作业与课堂闪光点，为您印制一封温暖的活页成长周报。
-                </EmptyDescription>
-              </EmptyHeader>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <Button
-                  type="button"
-                  disabled={generating}
-                  data-testid="weekly-report-generate-btn"
-                  onClick={() => void handleGenerateReport()}
-                >
-                  <Sparkles className="size-4" />
-                  <span>{generating ? "正在印制周报..." : "生成本周周报"}</span>
-                </Button>
-              </div>
-            </Empty>
-          </Paper>
-        ) : null}
-      </div>
-    );
-  }
-
-  const m = activeReport.metricsSnapshot;
-  const attendancePct = normalizePercentage0To100(m.attendanceRate, 0) ?? 0;
+  const m = activeReport?.metricsSnapshot;
+  const attendancePct = m ? (normalizePercentage0To100(m.attendanceRate, 0) ?? 0) : 0;
   const completionPct =
-    m.totalAssignments > 0 ? Math.round((m.completedAssignments / m.totalAssignments) * 100) : 100;
+    m && m.totalAssignments > 0 ? Math.round((m.completedAssignments / m.totalAssignments) * 100) : 100;
   const mistakePct =
-    m.totalMistakes > 0 ? Math.round((m.masteredMistakes / m.totalMistakes) * 100) : 100;
-  const prevPeriod = m.previousPeriod;
+    m && m.totalMistakes > 0 ? Math.round((m.masteredMistakes / m.totalMistakes) * 100) : 100;
+  const prevPeriod = m?.previousPeriod;
   const mistakeWowDelta =
-    m.totalMistakes > 0 && prevPeriod && prevPeriod.totalMistakes > 0
+    m && m.totalMistakes > 0 && prevPeriod && prevPeriod.totalMistakes > 0
       ? mistakePct - Math.round((prevPeriod.masteredMistakes / prevPeriod.totalMistakes) * 100)
       : null;
 
   return (
     <div className="flex flex-col gap-4 sm:gap-6" data-parent-view="weekly-report">
-      {reportsErrorBanner}
-      {/* 历史周报切换与极简操作栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 print:hidden">
-        {reports.length > 1 ? (
-          <ScrollCueContainer
-            direction="horizontal"
-            showHorizontalHint
-            hintLabel="左右滑动切换周次"
-            className="max-w-full"
-          >
-            <Tabs
-              value={activeReport.id}
-              onValueChange={(val) => setSelectedReportId(val)}
-              className="w-max"
-            >
-              <TabsList>
-                {reports.slice(0, 5).map((rep) => (
-                  <TabsTrigger
-                    key={rep.id}
-                    value={rep.id}
-                    className="ll-num whitespace-nowrap text-xs tabular-nums"
-                  >
-                    {formatShortDay(rep.weekStart).slice(5)} ~ {formatShortDay(rep.weekEnd).slice(5)}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-          </ScrollCueContainer>
-        ) : (
-          <Badge variant="outline" className="font-hand text-xs whitespace-nowrap">
-            <span className="hidden sm:inline">当前期次：</span>
-            <span className="ll-num whitespace-nowrap tabular-nums">
-              {formatShortDay(activeReport.weekStart)} ~ {formatShortDay(activeReport.weekEnd)}
-            </span>
-          </Badge>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2">
-          {autoSchedulePopover}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="weekly-report-wechat-share-btn"
-            onClick={() =>
-              setShareTarget({
-                resourceType: "weekly_report",
-                resourceId: activeReport.id,
-                title: activeReport.title || `${activeChild.displayName}的成长周报`,
-                body: activeReport.summary,
-                studentName: activeChild.displayName,
-                periodLabel: `${formatShortDay(activeReport.weekStart)} ~ ${formatShortDay(activeReport.weekEnd)}`,
-              })
-            }
-          >
-            <Share2 className="size-4" />
-            <span>转发微信群</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="hidden sm:inline-flex"
-            onClick={handlePrint}
-          >
-            <Printer className="size-4" />
-            <span>打印留念</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            className="min-h-9 sm:min-h-0"
-            disabled={generating}
-            data-testid="weekly-report-generate-btn"
-            onClick={() => void handleGenerateReport()}
-          >
-            <Sparkles className="size-4" />
-            <span>{generating ? "印制中..." : "生成本周周报"}</span>
-          </Button>
-        </div>
-      </div>
-
-      {/* 正式学期成绩评语报告单归档 */}
-      <ParentTermReportCardSection
-        studentId={activeChild.studentId}
-        studentName={activeChild.displayName}
-      />
-
-      {/* 原位 AI 结构化周报草稿区（无聊天气泡） */}
-      {weeklyReportDraftShell}
-
-      {/* 活页信纸质感周报正文（左侧装订孔安全留白） */}
-      <Paper
-        stock="paper"
-        rules="ruled"
-        seed={`weekly-report-letter-${activeReport.id}`}
-        data-testid="weekly-report-paper"
-        className="space-y-5 py-5 pr-4 pl-7 sm:space-y-6 sm:py-8 sm:pr-8 sm:pl-12 print:shadow-none"
+      <Tabs
+        value={activeSubtab}
+        onValueChange={(val) => setActiveSubtab(val as "weekly" | "term-cards")}
+        className="w-full space-y-4 sm:space-y-5"
       >
+        <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
+          <TabsList layout="scroll" data-testid="parent-weekly-report-subtabs">
+            <TabsTrigger
+              value="weekly"
+              data-testid="parent-weekly-tab-weekly"
+              className="gap-1.5 whitespace-nowrap"
+            >
+              <BookOpenCheck className="size-4 text-green" />
+              <span>成长周报</span>
+            </TabsTrigger>
+            <TabsTrigger
+              value="term-cards"
+              data-testid="parent-weekly-tab-term-cards"
+              className="gap-1.5 whitespace-nowrap"
+            >
+              <Award className="size-4 text-marker" />
+              <span>学期报告单归档</span>
+              {unackedTermCardCount > 0 ? (
+                <Badge
+                  variant="secondary"
+                  className="ll-num px-1.5 py-0 text-xs tabular-nums"
+                  data-testid="parent-weekly-tab-term-cards-badge"
+                >
+                  {unackedTermCardCount}
+                </Badge>
+              ) : null}
+            </TabsTrigger>
+          </TabsList>
+
+          {activeSubtab === "weekly" ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {activeReport ? (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="weekly-report-wechat-share-btn"
+                    onClick={() =>
+                      setShareTarget({
+                        resourceType: "weekly_report",
+                        resourceId: activeReport.id,
+                        title: activeReport.title || `${activeChild.displayName}的成长周报`,
+                        body: activeReport.summary,
+                        studentName: activeChild.displayName,
+                        periodLabel: `${formatShortDay(activeReport.weekStart)} ~ ${formatShortDay(activeReport.weekEnd)}`,
+                      })
+                    }
+                  >
+                    <Share2 className="size-4" />
+                    <span>转发微信群</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="hidden sm:inline-flex"
+                    onClick={handlePrint}
+                  >
+                    <Printer className="size-4" />
+                    <span>打印留念</span>
+                  </Button>
+                </>
+              ) : null}
+              {autoSchedulePopover}
+            </div>
+          ) : null}
+        </div>
+
+        <TabsContent value="weekly" className="mt-0 space-y-4 sm:space-y-6">
+          {reportsErrorBanner}
+
+          {!activeReport ? (
+            <>
+              {weeklyReportDraftShell}
+              {!reportsError ? (
+                <Paper stock="paper" rules="ruled" seed="parent-report-empty-sheet" className="p-6 sm:p-8">
+                  <Empty>
+                    <EmptyMedia doodle="sprout" size={78} seed="parent-report-empty-doodle" />
+                    <EmptyHeader>
+                      <EmptyTitle>{activeChild.displayName} 尚未生成成长周报</EmptyTitle>
+                      <EmptyDescription>
+                        系统将按自动周报计划定期汇总本周出勤、作业与课堂闪光点；您也可立即手动印制第一封成长周报。
+                      </EmptyDescription>
+                    </EmptyHeader>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button
+                        type="button"
+                        disabled={generating}
+                        data-testid="weekly-report-empty-generate-btn"
+                        onClick={() => void handleGenerateReport()}
+                      >
+                        <Sparkles className="size-4" />
+                        <span>{generating ? "正在印制周报..." : "生成本周周报"}</span>
+                      </Button>
+                    </div>
+                  </Empty>
+                </Paper>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {/* 历史周报期次切换条（自动优先零点击直读最新一期） */}
+              <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 print:hidden">
+                {reports.length > 1 ? (
+                  <ScrollCueContainer
+                    direction="horizontal"
+                    showHorizontalHint
+                    hintLabel="左右滑动切换周次"
+                    className="max-w-full"
+                  >
+                    <Tabs
+                      value={activeReport.id}
+                      onValueChange={(val) => setSelectedReportId(val)}
+                      className="w-max"
+                    >
+                      <TabsList>
+                        {reports.slice(0, 5).map((rep) => (
+                          <TabsTrigger
+                            key={rep.id}
+                            value={rep.id}
+                            className="ll-num whitespace-nowrap text-xs tabular-nums"
+                          >
+                            {formatShortDay(rep.weekStart).slice(5)} ~ {formatShortDay(rep.weekEnd).slice(5)}
+                          </TabsTrigger>
+                        ))}
+                      </TabsList>
+                    </Tabs>
+                  </ScrollCueContainer>
+                ) : (
+                  <Badge variant="outline" className="font-hand text-xs whitespace-nowrap">
+                    <span className="hidden sm:inline">当前期次：</span>
+                    <span className="ll-num whitespace-nowrap tabular-nums">
+                      {formatShortDay(activeReport.weekStart)} ~ {formatShortDay(activeReport.weekEnd)}
+                    </span>
+                  </Badge>
+                )}
+              </div>
+
+              {/* 原位 AI 结构化周报草稿区（无聊天气泡） */}
+              {weeklyReportDraftShell}
+
+              {/* 活页信纸质感周报正文（左侧装订孔安全留白） */}
+              <Paper
+                stock="paper"
+                rules="ruled"
+                seed={`weekly-report-letter-${activeReport.id}`}
+                data-testid="weekly-report-paper"
+                className="space-y-5 py-5 pr-4 pl-7 sm:space-y-6 sm:py-8 sm:pr-8 sm:pl-12 print:shadow-none"
+              >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 space-y-1.5">
             <p className="text-xs leading-relaxed text-ink-muted" data-testid="weekly-report-subtitle">
@@ -1234,7 +1294,7 @@ export function ParentWeeklyReportView({
               {attendancePct}%
             </IndexCardContent>
             <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
-              准时 {m.presentCount} · 请假 {m.excusedCount}
+              准时 {m?.presentCount ?? 0} · 请假 {m?.excusedCount ?? 0}
             </IndexCardFooter>
           </IndexCard>
 
@@ -1249,7 +1309,7 @@ export function ParentWeeklyReportView({
               {completionPct}%
             </IndexCardContent>
             <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
-              已完成 {m.completedAssignments}/{m.totalAssignments} 份
+              已完成 {m?.completedAssignments ?? 0}/{m?.totalAssignments ?? 0} 份
             </IndexCardFooter>
           </IndexCard>
 
@@ -1285,7 +1345,7 @@ export function ParentWeeklyReportView({
               ) : null}
             </IndexCardContent>
             <IndexCardFooter className="ll-num text-xs tabular-nums text-ink-muted">
-              已掌握 {m.masteredMistakes} · 复习中 {m.reviewingMistakes}
+              已掌握 {m?.masteredMistakes ?? 0} · 复习中 {m?.reviewingMistakes ?? 0}
             </IndexCardFooter>
           </IndexCard>
 
@@ -1433,7 +1493,7 @@ export function ParentWeeklyReportView({
               </Callout>
             </div>
 
-            {m.parentActionItems && m.parentActionItems.length > 0 ? (
+            {m?.parentActionItems && m.parentActionItems.length > 0 ? (
               <div className="space-y-3">
                 <div className="space-y-2.5">
                   {m.parentActionItems.map((action) => {
@@ -1502,7 +1562,19 @@ export function ParentWeeklyReportView({
             )}
           </div>
         </div>
-      </Paper>
+              </Paper>
+            </>
+          )}
+        </TabsContent>
+
+        <TabsContent value="term-cards" className="mt-0">
+          <ParentTermReportCardSection
+            studentId={activeChild.studentId}
+            studentName={activeChild.displayName}
+            onUnreadCountChange={setUnackedTermCardCount}
+          />
+        </TabsContent>
+      </Tabs>
 
       <ShareLinkDialog
         open={Boolean(shareTarget)}

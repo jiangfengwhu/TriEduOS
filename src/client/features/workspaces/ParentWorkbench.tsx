@@ -7,7 +7,6 @@ import {
   CalendarHeart,
   FileSpreadsheet,
   RefreshCw,
-  Settings2,
   UserPlus,
   Users,
 } from "lucide-react";
@@ -15,6 +14,7 @@ import type {
   HomeSchoolContactTeacher,
   LeaveRequest,
   LinkedChildSummary,
+  ParentChildAssignmentItem,
   ParentChildHubResponse,
   WorkspaceDashboardResponse,
 } from "@shared/types";
@@ -50,8 +50,8 @@ import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { ParentOverviewView } from "@/features/parent/ParentOverviewView";
 import {
   handleParentAgentCardAction,
-  LinkChildDialog,
-  ManageChildRelationshipDialog,
+  InlineLinkChildForm,
+  ManageChildRelationshipPopover,
   normalizeParentTab,
   PARENT_COLD_START_QUICK_PROMPTS,
   ParentReadonlyTextbooksDrawer,
@@ -59,6 +59,10 @@ import {
   relationshipLabel,
   type ParentTabId,
 } from "@/features/parent/shared";
+import type {
+  ParentMessagesSection,
+  ParentMessagesSectionRequest,
+} from "@/features/parent/ParentMessagesView";
 import type {
   ParentTimetableSection,
   ParentTimetableSectionRequest,
@@ -140,7 +144,7 @@ export function getRequiredSlicesForParentTab(tab: ParentTabId): readonly Parent
     case "timetable":
       return ["hub", "leaveRequests"];
     case "messages":
-      return ["threads", "unreadSummary"];
+      return ["threads", "hub", "unreadSummary"];
     case "overview":
     default:
       return ["hub", "unreadSummary"];
@@ -208,8 +212,7 @@ export function ParentWorkbench({
   const [selectedChildId, setSelectedChildId] = useState<string>(
     childrenList[0]?.studentId ?? "",
   );
-  const [linkDialogOpen, setLinkDialogOpen] = useState(false);
-  const [manageChildTarget, setManageChildTarget] = useState<LinkedChildSummary | null>(null);
+  const [inlineLinkChildOpen, setInlineLinkChildOpen] = useState(false);
   const [ackedNoticeIdsByChild, setAckedNoticeIdsByChild] = useState<
     Record<string, Record<string, boolean>>
   >({});
@@ -265,26 +268,52 @@ export function ParentWorkbench({
 
   const [pendingTimetableSection, setPendingTimetableSection] =
     useState<ParentTimetableSectionRequest | null>(null);
+  const [pendingMessagesSection, setPendingMessagesSection] =
+    useState<ParentMessagesSectionRequest | null>(null);
   const [textbooksDrawerOpen, setTextbooksDrawerOpen] = useState(false);
   const [textbooksSubjectHint, setTextbooksSubjectHint] = useState<string | null>(null);
   const sectionNonceRef = useRef(0);
 
-  // 多子女切换时同步重置课表分段跳转请求与只读教材弹窗状态
+  // 多子女切换时同步重置分段跳转请求、内联关联表单与只读教材弹窗状态
   useEffect(() => {
     setPendingTimetableSection(null);
+    setPendingMessagesSection(null);
+    setInlineLinkChildOpen(false);
     setTextbooksDrawerOpen(false);
     setTextbooksSubjectHint(null);
   }, [activeStudentId]);
 
-  // 识别教材类 notificationFocus 或 pendingEntityFocus 时自动拉起宽幅只读教材弹窗
+  // 识别教材/通知/家长会类 notificationFocus 自动路由或拉起宽幅只读教材弹窗
   useEffect(() => {
-    if (!activeChild) return;
-    const category = (notificationFocus?.category ?? "").trim().toLowerCase();
+    if (!activeChild || !notificationFocus) return;
+    const category = (notificationFocus.category ?? "").trim().toLowerCase();
     if (category === "textbook" || category === "chapter" || category === "courseware") {
       setTextbooksSubjectHint(null);
       setTextbooksDrawerOpen(true);
+      return;
     }
-  }, [activeChild, notificationFocus]);
+    if (category === "announcement" || category === "notice") {
+      sectionNonceRef.current += 1;
+      setPendingMessagesSection({
+        section: "notices",
+        nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
+      });
+      if (safeTab !== "messages") {
+        onSelectTab("messages");
+      }
+      return;
+    }
+    if (category === "conference" || category === "parent_conference") {
+      sectionNonceRef.current += 1;
+      setPendingMessagesSection({
+        section: "conference",
+        nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
+      });
+      if (safeTab !== "messages") {
+        onSelectTab("messages");
+      }
+    }
+  }, [activeChild, notificationFocus, onSelectTab, safeTab]);
 
   useEffect(() => {
     if (!activeChild || !pendingEntityFocus) return;
@@ -303,8 +332,44 @@ export function ParentWorkbench({
     ) {
       setTextbooksSubjectHint(null);
       setTextbooksDrawerOpen(true);
+      return;
     }
-  }, [activeChild, pendingEntityFocus]);
+    if (entityType === "announcement" || entityType === "notice") {
+      sectionNonceRef.current += 1;
+      setPendingMessagesSection({
+        section: "notices",
+        nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
+      });
+      if (safeTab !== "messages") {
+        onSelectTab("messages");
+      }
+      return;
+    }
+    if (entityType === "conference" || entityType === "parent_conference") {
+      sectionNonceRef.current += 1;
+      setPendingMessagesSection({
+        section: "conference",
+        nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
+      });
+      if (safeTab !== "messages") {
+        onSelectTab("messages");
+      }
+    }
+  }, [activeChild, onSelectTab, pendingEntityFocus, safeTab]);
+
+  useEffect(() => {
+    if (!activeChild || !pendingAgentPrefill) return;
+    if (pendingAgentPrefill.formKey === "announcement_ack") {
+      sectionNonceRef.current += 1;
+      setPendingMessagesSection({
+        section: "notices",
+        nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
+      });
+      if (safeTab !== "messages") {
+        onSelectTab("messages");
+      }
+    }
+  }, [activeChild, onSelectTab, pendingAgentPrefill, safeTab]);
 
   const isStaleChildRequest = useCallback(
     (seq: number, studentId: string): boolean =>
@@ -754,7 +819,6 @@ export function ParentWorkbench({
     (unlinkedStudentId: string) => {
       const remaining = childrenList.filter((c) => c.studentId !== unlinkedStudentId);
       setSelectedChildId(remaining[0]?.studentId ?? "");
-      setManageChildTarget(null);
       loadedSlicesRef.current.clear();
       onRefreshWorkspace?.();
     },
@@ -805,6 +869,41 @@ export function ParentWorkbench({
     setPendingTimetableSection(null);
   }, []);
 
+  const handleNavigateMessagesSection = useCallback(
+    (section: ParentMessagesSection) => {
+      sectionNonceRef.current += 1;
+      setPendingMessagesSection({
+        section,
+        nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
+      });
+      onSelectTab("messages");
+    },
+    [onSelectTab],
+  );
+
+  const handleClearPendingMessagesSection = useCallback(() => {
+    setPendingMessagesSection(null);
+  }, []);
+
+  const handleAskTeacherAboutHomework = useCallback(
+    (assignment: ParentChildAssignmentItem) => {
+      if (!activeChild) return;
+      sectionNonceRef.current += 1;
+      const subjectName = assignment.courseNameZh || assignment.className || "本学科";
+      const title = assignment.titleZh || assignment.titleEn || "这份作业";
+      const draft = `老师您好，我是${activeChild.displayName}的家长，想向您咨询一下${subjectName}作业《${title}》的完成要求，感谢您！`;
+      setPendingMessagesSection({
+        section: "letters",
+        nonce: Date.now() * 1000 + (sectionNonceRef.current % 1000),
+        subjectHint: subjectName,
+        classId: assignment.classId ?? null,
+        draftText: draft,
+      });
+      onSelectTab("messages");
+    },
+    [activeChild, onSelectTab],
+  );
+
   const parentCommandGroups = useMemo<ShellCommandGroup[]>(() => {
     if (childrenList.length === 0) {
       return [
@@ -815,11 +914,18 @@ export function ParentWorkbench({
             {
               id: "parent-link-child",
               label: "关联孩子账号",
-              description: "输入学生绑定码或学籍信息，开启伴学手账与成长周报",
+              description: "在主工作区直接输入学生绑定码或学籍信息，开启伴学手账与成长周报",
               keywords: ["link", "child", "绑定", "关联", "孩子"],
               icon: <UserPlus className="size-4 text-green" />,
               shortcut: "绑定",
-              onSelect: () => setLinkDialogOpen(true),
+              onSelect: () => {
+                if (typeof document !== "undefined") {
+                  const input = document.getElementById("parent-unlinked-inline-link-form-invite-code");
+                  if (input instanceof HTMLElement) {
+                    input.focus();
+                  }
+                }
+              },
             },
           ],
         },
@@ -836,20 +942,20 @@ export function ParentWorkbench({
             totalUnreadAllChildren > 0
               ? `查看 / 签收未读通知（${totalUnreadAllChildren} 条）`
               : "查看班级通知与回执",
-          description: "直达课表与通知页，阅读最新班级公告并完成签收确认",
+          description: "直达家校沟通中心，阅读最新班级公告并完成签收确认",
           keywords: ["notice", "announcement", "ack", "通知", "公告", "签收", "未读"],
           icon: <BellRing className="size-4 text-marker" />,
           shortcut: "通知",
-          onSelect: () => onSelectTab("timetable"),
+          onSelect: () => handleNavigateMessagesSection("notices"),
         },
         {
           id: "parent-request-leave",
           label: "发起孩子请假申请",
-          description: "前往课表与通知页填写请假事由与时段并提交班主任审批",
+          description: "前往课表与请假页展开内联请假表单并提交班主任审批",
           keywords: ["leave", "absence", "请假", "病假", "事假", "申请"],
           icon: <CalendarHeart className="size-4 text-ink-you" />,
           shortcut: "请假",
-          onSelect: () => onSelectTab("timetable"),
+          onSelect: () => handleNavigateTimetableSection("schedule", { openLeaveDialog: true }),
         },
         {
           id: "parent-weekly-report",
@@ -898,7 +1004,15 @@ export function ParentWorkbench({
     }
 
     return groups;
-  }, [activeChild?.studentId, childrenList, isAllChildrenView, onSelectTab, totalUnreadAllChildren]);
+  }, [
+    activeChild?.studentId,
+    childrenList,
+    handleNavigateMessagesSection,
+    handleNavigateTimetableSection,
+    isAllChildrenView,
+    onSelectTab,
+    totalUnreadAllChildren,
+  ]);
 
   useEffect(() => {
     onCommandGroupsChange?.(parentCommandGroups);
@@ -979,7 +1093,7 @@ export function ParentWorkbench({
       data-active-tab={safeTab}
       data-parent-workbench="looseleaf-m4"
     >
-      {/* 未关联孩子时的温暖手账引导页（内置嵌入式上下文 AI 伴学向导） */}
+      {/* 未关联孩子时的温暖手账引导页（主工作区直嵌绑定表单 + 嵌入式上下文 AI 伴学向导） */}
       {childrenList.length === 0 ? (
         <ParentUnlinkedGuide
           parentName={workspace?.currentUser.displayName ?? "家长"}
@@ -988,7 +1102,6 @@ export function ParentWorkbench({
           userId={workspace?.currentUser?.id ?? null}
           onNavigateTab={handleNavigateTab}
           onRefreshWorkspace={handleRefreshAll}
-          onOpenLinkDialog={() => setLinkDialogOpen(true)}
         />
       ) : (
         <>
@@ -1065,25 +1178,20 @@ export function ParentWorkbench({
 
               <div className="flex shrink-0 items-center gap-1.5">
                 {activeChild ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="min-h-9 shrink-0 whitespace-nowrap text-ink-muted hover:text-ink sm:min-h-0"
-                    data-testid="parent-manage-child-button"
-                    onClick={() => setManageChildTarget(activeChild)}
-                  >
-                    <Settings2 className="size-3.5" />
-                    <span>管理关系</span>
-                  </Button>
+                  <ManageChildRelationshipPopover
+                    child={activeChild}
+                    onUpdated={handleRefreshAll}
+                    onUnlinked={handleChildUnlinked}
+                  />
                 ) : null}
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
+                  variant={inlineLinkChildOpen ? "secondary" : "outline"}
+                  aria-expanded={inlineLinkChildOpen}
                   className="min-h-9 shrink-0 whitespace-nowrap sm:min-h-0"
                   data-testid="parent-link-child-button"
-                  onClick={() => setLinkDialogOpen(true)}
+                  onClick={() => setInlineLinkChildOpen((prev) => !prev)}
                 >
                   <UserPlus className="size-4" />
                   <span>关联孩子</span>
@@ -1118,30 +1226,51 @@ export function ParentWorkbench({
               </div>
 
               <div className="flex items-center gap-1">
+                <ManageChildRelationshipPopover
+                  child={activeChild}
+                  triggerClassName="min-h-9 px-2.5 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-7 sm:px-2"
+                  onUpdated={handleRefreshAll}
+                  onUnlinked={handleChildUnlinked}
+                />
                 <Button
                   type="button"
                   size="sm"
-                  variant="ghost"
-                  className="min-h-9 px-2.5 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-7 sm:px-2"
-                  data-testid="parent-manage-child-button"
-                  onClick={() => setManageChildTarget(activeChild)}
-                >
-                  <Settings2 className="size-3.5" />
-                  <span>管理关系</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
+                  variant={inlineLinkChildOpen ? "secondary" : "ghost"}
+                  aria-expanded={inlineLinkChildOpen}
                   className="min-h-9 px-2.5 text-xs text-ink-muted hover:text-ink sm:min-h-0 sm:h-7 sm:px-2"
                   data-testid="parent-link-child-button"
-                  onClick={() => setLinkDialogOpen(true)}
+                  onClick={() => setInlineLinkChildOpen((prev) => !prev)}
                 >
                   <UserPlus className="size-3.5" />
                   <span>关联孩子</span>
                 </Button>
               </div>
             </div>
+          ) : null}
+
+          {/* 已关联家长的内联新增孩子绑定卡片（位于主工作区，不弹阻塞模态框） */}
+          {inlineLinkChildOpen ? (
+            <Paper
+              stock="paper"
+              seed="parent-inline-link-child-card"
+              data-testid="parent-inline-link-child-card"
+              className="space-y-3 border border-line bg-paper p-4 sm:p-5 print:hidden"
+            >
+              <div className="space-y-0.5">
+                <h3 className="font-hand text-lg font-bold text-ink">关联另一位孩子</h3>
+                <p className="text-xs text-ink-muted">
+                  输入班主任提供的学生绑定码或学籍信息，即可在同一伴学手账中切换查看多位孩子。
+                </p>
+              </div>
+              <InlineLinkChildForm
+                testId="parent-inline-link-form"
+                onLinked={() => {
+                  setInlineLinkChildOpen(false);
+                  handleRefreshAll();
+                }}
+                onCancel={() => setInlineLinkChildOpen(false)}
+              />
+            </Paper>
           ) : null}
 
           {/* 多子女「全部孩子」聚合对比总览 */}
@@ -1370,7 +1499,15 @@ export function ParentWorkbench({
                         activeChild={activeChild}
                         currentUserId={workspace?.currentUser.id ?? ""}
                         teachers={scopedTeachers}
+                        hub={scopedHub}
                         onRefreshThreads={handleRefreshThreads}
+                        onRefreshChildHub={handleRefreshHub}
+                        sharedAckedNoticeIds={activeSharedAckedNoticeIds}
+                        onMarkAckedNoticeIds={handleMarkAckedNoticeIds}
+                        requestedSection={pendingMessagesSection}
+                        onClearRequestedSection={handleClearPendingMessagesSection}
+                        notificationFocus={notificationFocus}
+                        onClearNotificationFocus={onClearNotificationFocus}
                         pendingAgentPrefill={pendingAgentPrefill}
                         onClearPendingPrefill={onClearPendingPrefill}
                         pendingEntityFocus={pendingEntityFocus}
@@ -1387,6 +1524,8 @@ export function ParentWorkbench({
                       onRetryHub={handleRetryHub}
                       onNavigateTab={handleNavigateTab}
                       onNavigateTimetableSection={handleNavigateTimetableSection}
+                      onNavigateMessagesSection={handleNavigateMessagesSection}
+                      onAskTeacherAboutHomework={handleAskTeacherAboutHomework}
                       onRefreshChildHub={handleRefreshHub}
                       sharedAckedNoticeIds={activeSharedAckedNoticeIds}
                       onMarkAckedNoticeIds={handleMarkAckedNoticeIds}
@@ -1414,24 +1553,6 @@ export function ParentWorkbench({
           onClearEntityFocus={onClearEntityFocus}
         />
       ) : null}
-
-      {/* 关联孩子邀请码弹窗 */}
-      <LinkChildDialog
-        open={linkDialogOpen}
-        onOpenChange={setLinkDialogOpen}
-        onLinked={handleRefreshAll}
-      />
-
-      {/* 管理亲子关系与解绑弹窗 */}
-      <ManageChildRelationshipDialog
-        open={Boolean(manageChildTarget)}
-        onOpenChange={(open) => {
-          if (!open) setManageChildTarget(null);
-        }}
-        child={manageChildTarget}
-        onUpdated={handleRefreshAll}
-        onUnlinked={handleChildUnlinked}
-      />
     </div>
   );
 }

@@ -14,17 +14,11 @@ import {
 } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
+import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import {
   formatReportCardCategoryLabel,
   formatReportCardPeriod,
@@ -36,6 +30,7 @@ import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives
 export interface ParentTermReportCardSectionProps {
   studentId: string;
   studentName: string;
+  onUnreadCountChange?: (count: number) => void;
 }
 
 /**
@@ -45,6 +40,7 @@ export interface ParentTermReportCardSectionProps {
 export function ParentTermReportCardSection({
   studentId,
   studentName,
+  onUnreadCountChange,
 }: ParentTermReportCardSectionProps) {
   const { guardWrite } = useRoleSandboxWriteGuard("家长");
   const [cards, setCards] = useState<TermReportCardRecord[]>([]);
@@ -77,11 +73,14 @@ export function ParentTermReportCardSection({
     void listParentChildTermReportCardsApi(studentId, controller.signal)
       .then((res) => {
         if (!active) return;
-        setCards(res.reportCards ?? []);
+        const nextCards = res.reportCards ?? [];
+        setCards(nextCards);
+        onUnreadCountChange?.(nextCards.filter((c) => !c.parentAcknowledgedAt).length);
       })
       .catch(() => {
         if (!active || controller.signal.aborted) return;
         setCards([]);
+        onUnreadCountChange?.(0);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -91,14 +90,18 @@ export function ParentTermReportCardSection({
       active = false;
       controller.abort();
     };
-  }, [studentId]);
+  }, [onUnreadCountChange, studentId]);
 
   const handleAcknowledge = async (card: TermReportCardRecord) => {
     if (!guardWrite("确认已阅学期评语报告单")) return;
     setAckingId(card.id);
     try {
       const res = await acknowledgeParentTermReportCardApi(studentId, card.id);
-      setCards((prev) => prev.map((c) => (c.id === res.reportCard.id ? res.reportCard : c)));
+      setCards((prev) => {
+        const next = prev.map((c) => (c.id === res.reportCard.id ? res.reportCard : c));
+        onUnreadCountChange?.(next.filter((c) => !c.parentAcknowledgedAt).length);
+        return next;
+      });
       setActiveCard((prev) => (prev?.id === res.reportCard.id ? res.reportCard : prev));
       toast.success("已向老师同步「已阅回执」，感谢您的陪伴与关注");
     } catch (err) {
@@ -250,136 +253,138 @@ export function ParentTermReportCardSection({
         )}
       </Paper>
 
-      {/* 家长端学期报告单详情宽工作区弹窗 */}
-      <Dialog open={Boolean(activeCard)} onOpenChange={(open) => !open && setActiveCard(null)}>
-        <DialogContent
-          className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(96vw,1024px)] flex-col gap-4 overflow-hidden sm:max-w-[min(96vw,1024px)] max-sm:h-[94dvh] max-sm:max-h-[94dvh]"
-          data-testid="parent-term-report-card-detail-sheet"
-          data-layout-mode="workspace"
-        >
-          {activeCard ? (
-            <>
-              <DialogHeader>
-                <DialogTitle className="font-hand text-xl font-bold text-ink">
-                  {activeCard.termName}
-                </DialogTitle>
-                <DialogDescription>
-                  {activeCard.studentName} · {activeCard.className}（
-                  {formatReportCardPeriod(activeCard.periodStart, activeCard.periodEnd)}）
-                </DialogDescription>
-              </DialogHeader>
+      {/* 家长端学期报告单详情主工作区页面（WorkspacePageView，支持面包屑返回） */}
+      <WorkspacePageView
+        open={Boolean(activeCard)}
+        onClose={() => setActiveCard(null)}
+        subviewId="parent-term-report-card"
+        entityId={activeCard?.id}
+        testId="parent-term-report-card-detail-sheet"
+        breadcrumbLabel="学期报告单详情"
+        title={activeCard?.termName ?? "正式学期成绩评语报告单"}
+        description={
+          activeCard
+            ? `${activeCard.studentName} · ${activeCard.className}（${formatReportCardPeriod(activeCard.periodStart, activeCard.periodEnd)}）`
+            : undefined
+        }
+        icon={<Award className="size-5 text-marker" />}
+      >
+        {activeCard ? (
+          <Paper
+            stock="paper"
+            seed={`p-trc-detail-${activeCard.id}`}
+            className="flex flex-col gap-4 p-5 sm:p-6"
+          >
+            <ScrollCueContainer
+              direction="vertical"
+              className="min-h-0 flex-1"
+              viewportClassName="space-y-4 pr-1"
+            >
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <Paper stock="slip" seed="p-trc-m1" className="p-2.5 text-xs">
+                  <div className="text-ink-muted">综合成长评估</div>
+                  <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
+                    {activeCard.snapshot?.averagePercent != null
+                      ? `${activeCard.snapshot.averagePercent.toFixed(1)}%`
+                      : "--"}
+                  </div>
+                </Paper>
+                <Paper stock="slip" seed="p-trc-m2" className="p-2.5 text-xs">
+                  <div className="text-ink-muted">作业完成率</div>
+                  <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
+                    {Math.round(activeCard.snapshot?.completionRate ?? 0)}%
+                  </div>
+                </Paper>
+                <Paper stock="slip" seed="p-trc-m3" className="p-2.5 text-xs">
+                  <div className="text-ink-muted">阶段出勤率</div>
+                  <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
+                    {Math.round(activeCard.snapshot?.attendanceSummary?.rate ?? 100)}%
+                  </div>
+                </Paper>
+                <Paper stock="slip" seed="p-trc-m4" className="p-2.5 text-xs">
+                  <div className="text-ink-muted">课堂表扬</div>
+                  <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
+                    {activeCard.snapshot?.behaviorSummary?.positiveCount ?? 0} 次
+                  </div>
+                </Paper>
+              </div>
 
-              <ScrollCueContainer
-                direction="vertical"
-                className="min-h-0 flex-1"
-                viewportClassName="h-full space-y-4 pr-1"
-              >
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  <Paper stock="slip" seed="p-trc-m1" className="p-2.5 text-xs">
-                    <div className="text-ink-muted">综合成长评估</div>
-                    <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
-                      {activeCard.snapshot?.averagePercent != null
-                        ? `${activeCard.snapshot.averagePercent.toFixed(1)}%`
-                        : "--"}
-                    </div>
-                  </Paper>
-                  <Paper stock="slip" seed="p-trc-m2" className="p-2.5 text-xs">
-                    <div className="text-ink-muted">作业完成率</div>
-                    <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
-                      {Math.round(activeCard.snapshot?.completionRate ?? 0)}%
-                    </div>
-                  </Paper>
-                  <Paper stock="slip" seed="p-trc-m3" className="p-2.5 text-xs">
-                    <div className="text-ink-muted">阶段出勤率</div>
-                    <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
-                      {Math.round(activeCard.snapshot?.attendanceSummary?.rate ?? 100)}%
-                    </div>
-                  </Paper>
-                  <Paper stock="slip" seed="p-trc-m4" className="p-2.5 text-xs">
-                    <div className="text-ink-muted">课堂表扬</div>
-                    <div className="mt-1 font-mono text-base font-bold tabular-nums text-ink">
-                      {activeCard.snapshot?.behaviorSummary?.positiveCount ?? 0} 次
-                    </div>
-                  </Paper>
+              {Object.keys(activeCard.snapshot?.categoryAverages ?? {}).length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {Object.entries(activeCard.snapshot.categoryAverages).map(([cat, val]) => (
+                    <Badge key={cat} variant="outline" className="tabular-nums text-xs">
+                      {formatReportCardCategoryLabel(cat)}：{val.toFixed(1)}%
+                    </Badge>
+                  ))}
                 </div>
+              ) : null}
 
-                {Object.keys(activeCard.snapshot?.categoryAverages ?? {}).length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    {Object.entries(activeCard.snapshot.categoryAverages).map(([cat, val]) => (
-                      <Badge key={cat} variant="outline" className="tabular-nums text-xs">
-                        {formatReportCardCategoryLabel(cat)}：{val.toFixed(1)}%
-                      </Badge>
-                    ))}
+              <Separator />
+
+              <Paper stock="paper" seed={`p-trc-note-${activeCard.id}`} className="space-y-3 p-4">
+                <h4 className="font-hand text-base font-bold text-ink">老师的温暖寄语</h4>
+                {activeCard.strengthsZh ? (
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold text-green">成长亮点</p>
+                    <p className="text-xs leading-relaxed text-ink">{activeCard.strengthsZh}</p>
                   </div>
                 ) : null}
-
-                <Separator />
-
-                <Paper stock="paper" seed={`p-trc-note-${activeCard.id}`} className="space-y-3 p-4">
-                  <h4 className="font-hand text-base font-bold text-ink">老师的温暖寄语</h4>
-                  {activeCard.strengthsZh ? (
-                    <div className="space-y-1">
-                      <p className="text-xs font-bold text-green">成长亮点</p>
-                      <p className="text-xs leading-relaxed text-ink">{activeCard.strengthsZh}</p>
-                    </div>
-                  ) : null}
-                  {activeCard.growthSuggestionsZh ? (
-                    <div className="space-y-1">
-                      <p className="text-xs font-bold text-ink-you">下阶段陪伴建议</p>
-                      <p className="text-xs leading-relaxed text-ink">
-                        {activeCard.growthSuggestionsZh}
-                      </p>
-                    </div>
-                  ) : null}
+                {activeCard.growthSuggestionsZh ? (
                   <div className="space-y-1">
-                    <p className="text-xs font-bold text-ink">教师总评</p>
+                    <p className="text-xs font-bold text-ink-you">下阶段陪伴建议</p>
                     <p className="text-xs leading-relaxed text-ink">
-                      {activeCard.teacherCommentZh || "孩子本学期稳步成长，期待继续保持好习惯！"}
+                      {activeCard.growthSuggestionsZh}
                     </p>
                   </div>
-                  {activeCard.teacherCommentEn ? (
-                    <p className="border-t border-line-soft pt-2 text-xs leading-relaxed text-ink-muted">
-                      {activeCard.teacherCommentEn}
-                    </p>
-                  ) : null}
-                </Paper>
-              </ScrollCueContainer>
+                ) : null}
+                <div className="space-y-1">
+                  <p className="text-xs font-bold text-ink">教师总评</p>
+                  <p className="text-xs leading-relaxed text-ink">
+                    {activeCard.teacherCommentZh || "孩子本学期稳步成长，期待继续保持好习惯！"}
+                  </p>
+                </div>
+                {activeCard.teacherCommentEn ? (
+                  <p className="border-t border-line-soft pt-2 text-xs leading-relaxed text-ink-muted">
+                    {activeCard.teacherCommentEn}
+                  </p>
+                ) : null}
+              </Paper>
+            </ScrollCueContainer>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => handlePrint(activeCard)}
+              >
+                <Printer className="size-3.5" />
+                <span>A4 打印 / 保存 PDF</span>
+              </Button>
+              {activeCard.parentAcknowledgedAt ? (
+                <Badge variant="secondary" className="gap-1 text-xs">
+                  <CheckCircle2 className="size-3.5 text-green" />
+                  <span>已于 {activeCard.parentAcknowledgedAt.slice(0, 10)} 确认已阅</span>
+                </Badge>
+              ) : (
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
-                  onClick={() => handlePrint(activeCard)}
+                  disabled={ackingId === activeCard.id}
+                  onClick={() => void handleAcknowledge(activeCard)}
                 >
-                  <Printer className="size-3.5" />
-                  <span>A4 打印 / 保存 PDF</span>
+                  {ackingId === activeCard.id ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="size-3.5" />
+                  )}
+                  <span>确认已阅并回执老师</span>
                 </Button>
-                {activeCard.parentAcknowledgedAt ? (
-                  <Badge variant="secondary" className="gap-1 text-xs">
-                    <CheckCircle2 className="size-3.5 text-green" />
-                    <span>已于 {activeCard.parentAcknowledgedAt.slice(0, 10)} 确认已阅</span>
-                  </Badge>
-                ) : (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={ackingId === activeCard.id}
-                    onClick={() => void handleAcknowledge(activeCard)}
-                  >
-                    {ackingId === activeCard.id ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="size-3.5" />
-                    )}
-                    <span>确认已阅并回执老师</span>
-                  </Button>
-                )}
-              </div>
-            </>
-          ) : null}
-        </DialogContent>
-      </Dialog>
+              )}
+            </div>
+          </Paper>
+        ) : null}
+      </WorkspacePageView>
 
       <TermReportCardPrintPortal cards={printCards} />
     </>

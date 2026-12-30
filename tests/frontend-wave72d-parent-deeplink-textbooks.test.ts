@@ -213,9 +213,11 @@ describe("Wave 72D：家长端统一深链聚焦、课表未读公告角标与�
       expect(wbSrc).toContain("onRefreshBadges");
 
       const ttSrc = readClient("features/parent/ParentTimetableNoticesView.tsx");
-      expect(ttSrc).toContain("highlightedNoticeId");
       expect(ttSrc).toContain("highlightedLeaveId");
-      expect(ttSrc).toContain('setNoticeFilter("all")');
+
+      const msgSrc = readClient("features/parent/ParentMessagesView.tsx");
+      expect(msgSrc).toContain("highlightedNoticeId");
+      expect(msgSrc).toContain('setNoticeFilter("all")');
 
       const ovSrc = readClient("features/parent/ParentOverviewView.tsx");
       expect(ovSrc).toContain("highlightedAssignmentId");

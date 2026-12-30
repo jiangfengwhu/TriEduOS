@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   BookOpen,
+  Check,
   CheckCircle2,
   HeartHandshake,
   Link2,
@@ -10,6 +11,7 @@ import {
   Sparkles,
   Unlink2,
   UserPlus,
+  X,
 } from "lucide-react";
 import type {
   AgentResultCard,
@@ -33,16 +35,6 @@ import {
   normalizeTabAliasForRole,
   type TabReachabilityOptions,
 } from "@/lib/notification-router";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -50,7 +42,6 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -64,14 +55,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Seal } from "@/components/ui/seal";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { AnnouncementFormCard } from "@/features/shared/AnnouncementFormCard";
@@ -152,13 +137,35 @@ export function relationshipLabel(rel?: string | null): string {
   return "监护人";
 }
 
-export interface LinkChildDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+export const PARENT_RELATIONSHIP_OPTIONS: ReadonlyArray<{
+  value: "mother" | "father" | "guardian";
+  label: string;
+}> = [
+  { value: "mother", label: "妈妈" },
+  { value: "father", label: "爸爸" },
+  { value: "guardian", label: "监护人" },
+];
+
+export interface InlineLinkChildFormProps {
   onLinked?: () => void;
+  onCancel?: () => void;
+  compact?: boolean;
+  inputIdPrefix?: string;
+  testId?: string;
 }
 
-export function LinkChildDialog({ open, onOpenChange, onLinked }: LinkChildDialogProps) {
+/**
+ * 主工作区原位「亲子关联码绑定」表单：
+ * - 未绑定家长在引导页主工作区零弹窗直填提交；
+ * - 已绑定家长添加二孩时在主工作区顶部原位展开卡片完成输入。
+ */
+export function InlineLinkChildForm({
+  onLinked,
+  onCancel,
+  compact = false,
+  inputIdPrefix = "parent-link",
+  testId = "parent-inline-link-form",
+}: InlineLinkChildFormProps) {
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("家长");
   const [code, setCode] = useState("");
   const [relationship, setRelationship] = useState<"mother" | "father" | "guardian">("mother");
@@ -178,7 +185,6 @@ export function LinkChildDialog({ open, onOpenChange, onLinked }: LinkChildDialo
       const res = await redeemParentLinkCode({ code: cleaned, relationship });
       toast.success(`已成功关联「${res.child.displayName}」的伴学手账`);
       setCode("");
-      onOpenChange(false);
       onLinked?.();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "关联失败，请核对邀请码是否有效");
@@ -188,75 +194,98 @@ export function LinkChildDialog({ open, onOpenChange, onLinked }: LinkChildDialo
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 font-hand text-xl">
-            <Link2 className="size-5 text-green" />
-            <span>输入亲子关联码，开启温暖伴学</span>
-          </DialogTitle>
-          <DialogDescription>
-            向班主任或孩子获取 6~8 位亲子关联码，即可同步查看课堂闪光点、成长周报、课表请假与家校信笺。
-          </DialogDescription>
-        </DialogHeader>
+    <form
+      onSubmit={(e) => void handleSubmit(e)}
+      data-testid={testId}
+      className={compact ? "space-y-3" : "space-y-4"}
+    >
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
+        <div className="space-y-1.5 sm:col-span-5">
+          <Label htmlFor={`${inputIdPrefix}-code-input`}>亲子关联码</Label>
+          <Input
+            id={`${inputIdPrefix}-code-input`}
+            data-testid={`${testId}-code-input`}
+            value={code}
+            onChange={(e) => setCode(e.target.value.toUpperCase())}
+            placeholder="输入 6~8 位关联码，例如：FAM8K2P"
+            maxLength={24}
+            autoComplete="off"
+            disabled={submitting}
+          />
+        </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="parent-link-code-input">亲子关联码</Label>
-            <Input
-              id="parent-link-code-input"
-              value={code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
-              placeholder="例如：FAM8K2P"
-              maxLength={24}
-              autoComplete="off"
+        <div className="space-y-1.5 sm:col-span-4">
+          <Label id={`${inputIdPrefix}-rel-label`}>您与孩子的称谓</Label>
+          <div
+            role="radiogroup"
+            aria-labelledby={`${inputIdPrefix}-rel-label`}
+            data-testid={`${testId}-relationship`}
+            className="inline-flex w-full rounded-full border border-line-soft bg-paper-shade/60 p-0.5"
+          >
+            {PARENT_RELATIONSHIP_OPTIONS.map((opt) => {
+              const selected = relationship === opt.value;
+              return (
+                <Button
+                  key={opt.value}
+                  type="button"
+                  variant="ghost"
+                  role="radio"
+                  aria-checked={selected}
+                  data-testid={`${testId}-rel-${opt.value}`}
+                  disabled={submitting}
+                  onClick={() => setRelationship(opt.value)}
+                  className={`h-auto flex-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    selected
+                      ? "bg-ink text-paper shadow-xs"
+                      : "text-ink-soft hover:text-ink"
+                  }`}
+                >
+                  {opt.label}
+                </Button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 sm:col-span-3">
+          {onCancel ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
               disabled={submitting}
-            />
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="parent-relationship-select">您与孩子的关系</Label>
-            <Select
-              value={relationship}
-              onValueChange={(v) => setRelationship(v as "mother" | "father" | "guardian")}
+              onClick={onCancel}
             >
-              <SelectTrigger id="parent-relationship-select">
-                <SelectValue placeholder="选择亲子关系" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="mother">妈妈</SelectItem>
-                <SelectItem value="father">爸爸</SelectItem>
-                <SelectItem value="guardian">监护人</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          {isSandbox ? (
-            <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-muted">
-              <Lock className="size-3.5 shrink-0" />
-              <span>当前处于只读沙盒模式，绑定写操作将在提交时被安全拦截。</span>
-            </div>
-          ) : null}
-
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               取消
             </Button>
-            <Button type="submit" disabled={submitting}>
-              <UserPlus className="size-4" />
-              <span>{submitting ? "正在关联..." : "确认关联孩子"}</span>
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+          ) : null}
+          <Button
+            type="submit"
+            size="sm"
+            disabled={submitting}
+            data-testid={`${testId}-submit`}
+            className="min-h-9 flex-1 sm:min-h-0 sm:flex-initial"
+          >
+            <UserPlus className="size-4" />
+            <span>{submitting ? "正在关联..." : "确认关联孩子"}</span>
+          </Button>
+        </div>
+      </div>
+
+      {isSandbox ? (
+        <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-muted">
+          <Lock className="size-3.5 shrink-0" />
+          <span>当前处于只读沙盒模式，绑定写操作将在提交时被安全拦截。</span>
+        </div>
+      ) : null}
+    </form>
   );
 }
 
 export interface ParentUnlinkedGuideProps {
   parentName: string;
   schoolName: string;
-  onOpenLinkDialog: () => void;
+  onOpenLinkDialog?: () => void;
   activeTab?: ParentTabId;
   userId?: string | null;
   onNavigateTab?: (tab: ParentTabId) => void;
@@ -272,8 +301,8 @@ export const PARENT_COLD_START_QUICK_PROMPTS = [
 export function ParentUnlinkedGuide({
   parentName,
   schoolName,
-  onOpenLinkDialog,
   activeTab = "overview",
+  onRefreshWorkspace,
 }: ParentUnlinkedGuideProps) {
   return (
     <div
@@ -289,7 +318,7 @@ export function ParentUnlinkedGuide({
               欢迎来到伴学书桌，{parentName}
             </h2>
             <p className="max-w-2xl text-sm leading-relaxed text-ink-soft">
-              秉承低焦虑陪伴原则，我们不展示冷冰冰的班级排名。关联孩子账号后即可在这里看到课堂闪光点、温暖成长周报、五日周课表，并随时与班主任书信沟通。
+              秉承低焦虑陪伴原则，我们不展示冷冰冰的班级排名。在下方输入班主任或孩子提供的关联码即可开启课堂闪光点、成长周报、五日周课表与家校沟通。
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -313,14 +342,22 @@ export function ParentUnlinkedGuide({
           </div>
         </div>
 
-        <div className="mt-6 flex flex-wrap items-center gap-4">
-          <Button type="button" data-testid="parent-unlinked-open-link-btn" onClick={onOpenLinkDialog}>
-            <UserPlus className="size-4" />
-            <span>输入关联码绑定孩子</span>
-          </Button>
-          <Callout direction="left" tone="green" seed="parent-unlinked-callout">
-            3 步开启低焦虑温暖陪伴
-          </Callout>
+        {/* 主工作区原位嵌入亲子关联码与称谓表单（零弹窗直填提交） */}
+        <div className="mt-6 rounded-sm border border-line-soft bg-paper-shade/35 p-4 sm:p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Link2 className="size-4 text-green" />
+              <span className="font-hand text-base font-bold text-ink">输入关联码绑定孩子</span>
+            </div>
+            <Callout direction="left" tone="green" seed="parent-unlinked-callout">
+              零弹窗一步开启温暖陪伴
+            </Callout>
+          </div>
+          <InlineLinkChildForm
+            onLinked={onRefreshWorkspace}
+            inputIdPrefix="parent-unlinked-link"
+            testId="parent-unlinked-inline-link-form"
+          />
         </div>
       </Paper>
 
@@ -642,49 +679,48 @@ export function ParentNoticeAckCardList({
   );
 }
 
-// -------------------- 亲子关系编辑与解绑弹窗 --------------------
+// -------------------- 亲子关系轻量 Popover（零文本输入、一键称谓切换、内联二次解绑） --------------------
 
-export interface ManageChildRelationshipDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  child: LinkedChildSummary | null;
+export interface ManageChildRelationshipPopoverProps {
+  child: LinkedChildSummary;
   onUpdated?: (studentId: string, relationship: "mother" | "father" | "guardian") => void;
   onUnlinked?: (studentId: string) => void;
+  triggerClassName?: string;
 }
 
-export function ManageChildRelationshipDialog({
-  open,
-  onOpenChange,
+export function ManageChildRelationshipPopover({
   child,
   onUpdated,
   onUnlinked,
-}: ManageChildRelationshipDialogProps) {
+  triggerClassName,
+}: ManageChildRelationshipPopoverProps) {
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("家长");
-  const [relationship, setRelationship] = useState<"mother" | "father" | "guardian">("guardian");
+  const normalizedInitial: "mother" | "father" | "guardian" =
+    child.relationship === "mother" || child.relationship === "father"
+      ? child.relationship
+      : "guardian";
+  const [open, setOpen] = useState(false);
+  const [relationship, setRelationship] = useState<"mother" | "father" | "guardian">(
+    normalizedInitial,
+  );
   const [saving, setSaving] = useState(false);
-  const [unlinkConfirmOpen, setUnlinkConfirmOpen] = useState(false);
+  const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
 
   useEffect(() => {
-    if (!child) return;
-    const normalized =
-      child.relationship === "mother" || child.relationship === "father"
-        ? child.relationship
-        : "guardian";
-    setRelationship(normalized);
-  }, [child, open]);
+    setRelationship(normalizedInitial);
+    setConfirmUnlink(false);
+  }, [child.studentId, normalizedInitial, open]);
 
-  if (!child) return null;
-
-  const handleSave = async (e: React.SyntheticEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const handleSelectRelationship = async (nextRel: "mother" | "father" | "guardian") => {
+    if (nextRel === relationship || saving || unlinking) return;
     if (!guardWrite("修改亲子关系")) return;
     setSaving(true);
     try {
-      await updateParentChildRelationship(child.studentId, relationship);
-      toast.success(`已将与「${child.displayName}」的亲子关系更新为「${relationshipLabel(relationship)}」`);
-      onOpenChange(false);
-      onUpdated?.(child.studentId, relationship);
+      await updateParentChildRelationship(child.studentId, nextRel);
+      setRelationship(nextRel);
+      toast.success(`已将与「${child.displayName}」的亲子称谓更新为「${relationshipLabel(nextRel)}」`);
+      onUpdated?.(child.studentId, nextRel);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "修改亲子关系失败，请稍后重试");
     } finally {
@@ -694,15 +730,15 @@ export function ManageChildRelationshipDialog({
 
   const handleConfirmUnlink = async () => {
     if (!guardWrite("解绑子女账号")) {
-      setUnlinkConfirmOpen(false);
+      setConfirmUnlink(false);
       return;
     }
     setUnlinking(true);
     try {
       await unlinkParentChild(child.studentId);
       toast.success(`已解除与「${child.displayName}」的账号绑定`);
-      setUnlinkConfirmOpen(false);
-      onOpenChange(false);
+      setConfirmUnlink(false);
+      setOpen(false);
       onUnlinked?.(child.studentId);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "解绑失败，请稍后重试");
@@ -712,118 +748,135 @@ export function ManageChildRelationshipDialog({
   };
 
   return (
-    <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="sm:max-w-md"
-          data-testid="parent-manage-child-dialog"
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className={
+            triggerClassName ??
+            "min-h-9 shrink-0 whitespace-nowrap text-ink-muted hover:text-ink sm:min-h-0"
+          }
+          data-testid="parent-manage-child-button"
         >
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 font-hand text-xl">
-              <Settings2 className="size-5 text-ink-you" />
-              <span>管理亲子关系 · {child.displayName}</span>
-            </DialogTitle>
-            <DialogDescription>
-              可更新您与 {child.displayName}（{child.className || "已关联学生"}）的称谓关系，或在误绑/毕业后安全解除关联。
-            </DialogDescription>
-          </DialogHeader>
+          <Settings2 className="size-3.5" />
+          <span>管理关系</span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        seed={`manage-child-rel-${child.studentId}`}
+        data-testid="parent-manage-child-popover"
+        className="w-72 space-y-3 p-3.5"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="truncate font-hand text-sm font-bold text-ink">
+              管理亲子称谓 · {child.displayName}
+            </p>
+            <p className="truncate text-xs text-ink-muted">
+              {child.className || "已关联学生"} · 点击即保存
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            aria-label="关闭管理关系菜单"
+            className="h-6 w-6 p-0 text-ink-muted"
+            onClick={() => setOpen(false)}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </div>
 
-          <form onSubmit={(e) => void handleSave(e)} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="manage-child-relationship-select">您与孩子的关系</Label>
-              <Select
-                value={relationship}
-                onValueChange={(v) => setRelationship(v as "mother" | "father" | "guardian")}
+        <div
+          role="radiogroup"
+          aria-label={`选择与 ${child.displayName} 的亲子称谓`}
+          data-testid="manage-child-relationship-options"
+          className="grid grid-cols-3 gap-1.5"
+        >
+          {PARENT_RELATIONSHIP_OPTIONS.map((opt) => {
+            const selected = relationship === opt.value;
+            return (
+              <Button
+                key={opt.value}
+                type="button"
+                size="sm"
+                variant={selected ? "default" : "outline"}
+                role="radio"
+                aria-checked={selected}
+                disabled={saving || unlinking}
+                data-testid={`manage-child-rel-option-${opt.value}`}
+                onClick={() => void handleSelectRelationship(opt.value)}
+                className="h-8 gap-1 px-2 text-xs"
               >
-                <SelectTrigger
-                  id="manage-child-relationship-select"
-                  data-testid="manage-child-relationship-select"
-                >
-                  <SelectValue placeholder="选择亲子关系" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="mother">妈妈</SelectItem>
-                  <SelectItem value="father">爸爸</SelectItem>
-                  <SelectItem value="guardian">监护人</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+                {selected ? <Check className="size-3" /> : null}
+                <span>{opt.label}</span>
+              </Button>
+            );
+          })}
+        </div>
 
-            {isSandbox ? (
-              <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-muted">
-                <Lock className="size-3.5 shrink-0" />
-                <span>当前处于只读沙盒模式，修改关系与解绑写操作将被安全拦截。</span>
-              </div>
-            ) : null}
+        {isSandbox ? (
+          <div className="flex items-center gap-1.5 rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 text-xs text-ink-muted">
+            <Lock className="size-3 shrink-0" />
+            <span>只读沙盒模式下修改与解绑将被安全拦截。</span>
+          </div>
+        ) : null}
 
-            <div className="rounded-sm border border-line-soft bg-paper-shade/30 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <p className="text-xs font-bold text-ink">解除亲子绑定</p>
-                  <p className="text-xs text-ink-muted">
-                    解绑后将不再显示该子女的伴学记录，可随时凭新关联码重新绑定。
-                  </p>
-                </div>
+        <div className="border-t border-line-soft pt-2.5">
+          {confirmUnlink ? (
+            <div
+              className="space-y-2 rounded-sm border border-red/30 bg-paper-shade/40 p-2.5"
+              data-testid="parent-unlink-inline-confirm"
+            >
+              <p className="text-xs leading-relaxed text-ink">
+                确认解除与「{child.displayName}」的绑定？孩子学习数据不受影响，可凭新关联码重新绑定。
+              </p>
+              <div className="flex items-center justify-end gap-1.5">
                 <Button
                   type="button"
-                  size="sm"
+                  size="xs"
                   variant="outline"
-                  className="border-red/40 text-red hover:bg-red/10"
-                  data-testid="manage-child-unlink-trigger"
-                  disabled={saving || unlinking}
-                  onClick={() => {
-                    if (!guardWrite("解绑子女账号")) return;
-                    setUnlinkConfirmOpen(true);
-                  }}
+                  disabled={unlinking}
+                  onClick={() => setConfirmUnlink(false)}
                 >
-                  <Unlink2 className="size-3.5" />
-                  <span>解绑子女</span>
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="destructive"
+                  disabled={unlinking}
+                  data-testid="parent-unlink-confirm-btn"
+                  onClick={() => void handleConfirmUnlink()}
+                >
+                  {unlinking ? "解绑中..." : "确认解绑"}
                 </Button>
               </div>
             </div>
-
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                取消
-              </Button>
-              <Button
-                type="submit"
-                disabled={saving || unlinking}
-                data-testid="manage-child-save-btn"
-              >
-                <span>{saving ? "保存中..." : "保存关系"}</span>
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      <AlertDialog open={unlinkConfirmOpen} onOpenChange={setUnlinkConfirmOpen}>
-        <AlertDialogContent data-testid="parent-unlink-confirm-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="font-hand text-xl">
-              确认解除与「{child.displayName}」的绑定？
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              解绑后您将无法继续查看 {child.displayName} 的课表、周报与家校消息；孩子的学校学习数据不受任何影响，日后可通过新关联码重新关联。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={unlinking}>取消</AlertDialogCancel>
-            <AlertDialogAction
-              data-testid="parent-unlink-confirm-btn"
-              disabled={unlinking}
-              onClick={(e) => {
-                e.preventDefault();
-                void handleConfirmUnlink();
+          ) : (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="w-full justify-start text-xs text-red hover:bg-red/10 hover:text-red"
+              data-testid="manage-child-unlink-trigger"
+              disabled={saving || unlinking}
+              onClick={() => {
+                if (!guardWrite("解绑子女账号")) return;
+                setConfirmUnlink(true);
               }}
             >
-              {unlinking ? "正在解绑..." : "确认解绑"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+              <Unlink2 className="size-3.5" />
+              <span>解除与 {child.displayName} 的绑定</span>
+            </Button>
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 

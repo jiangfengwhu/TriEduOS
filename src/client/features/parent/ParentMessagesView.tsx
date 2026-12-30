@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   ArrowLeft,
+  Bell,
+  CalendarClock,
+  CheckCheck,
   Clock,
   FileText,
   Mail,
@@ -12,14 +15,17 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AnnouncementItem,
   HomeSchoolContactTeacher,
   HomeSchoolThreadMessage,
   LinkedChildSummary,
+  ParentChildHubResponse,
 } from "@shared/types";
 import {
   cancelScheduledParentMessageApi,
   fetchParentThreadMessages,
   isOfflineQueuedError,
+  listParentConferencesForChildApi,
   sendParentThreadMessageApi,
   sendScheduledParentMessageNowApi,
   translateMessageApi,
@@ -33,6 +39,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Paper } from "@/components/ui/paper";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import {
   formatAttachmentSize,
@@ -43,6 +50,7 @@ import {
 } from "@/features/messaging/MessageTimelineBubbleList";
 import { useHomeSchoolMessageActions } from "@/features/messaging/useHomeSchoolMessageActions";
 import { VoiceComposeBar } from "@/features/messaging/VoiceComposeBar";
+import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import {
   MESSAGE_ATTACHMENT_ACCEPT,
   resolveDefaultTranslationTargetLocale,
@@ -51,8 +59,15 @@ import {
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { formatShortMonthDayTime } from "@/lib/datetime";
+import { scopeParentHubForChild } from "@/lib/parent-hub";
+import { getScrollBehavior } from "@/lib/scroll-behavior";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
-import { relationshipLabel } from "./shared";
+import { ParentConferenceSection } from "./ParentConferenceSection";
+import {
+  ParentNoticeAckCardList,
+  relationshipLabel,
+  useParentNoticeAck,
+} from "./shared";
 import {
   useParentViewAssistantContext,
   type ParentViewAssistantContextInput,
@@ -141,11 +156,94 @@ const PARENT_QUICK_TEMPLATES: ReadonlyArray<{
   },
 ];
 
+export type ParentMessagesSection = "letters" | "notices" | "conference";
+
+export interface ParentMessagesSectionRequest {
+  section: ParentMessagesSection;
+  teacherId?: string | null;
+  subjectHint?: string | null;
+  classId?: string | null;
+  draftText?: string | null;
+  nonce: number;
+}
+
+/**
+ * 按作业学科与班级上下文匹配对应任课老师，找不到时回退至班主任或首位联系人。
+ */
+export function resolveTeacherForHomework(
+  teachers: readonly HomeSchoolContactTeacher[],
+  options: {
+    teacherId?: string | null;
+    subjectHint?: string | null;
+    classId?: string | null;
+  },
+): HomeSchoolContactTeacher | null {
+  if (teachers.length === 0) return null;
+  const targetTeacherId = options.teacherId?.trim();
+  if (targetTeacherId) {
+    const exact = teachers.find((t) => t.teacherId === targetTeacherId);
+    if (exact) return exact;
+  }
+
+  const normalizedSubject = (options.subjectHint ?? "").trim().toLowerCase();
+  const targetClassId = options.classId?.trim() || "";
+
+  if (normalizedSubject) {
+    const bySubjectAndClass = teachers.find(
+      (t) =>
+        (!targetClassId || t.classId === targetClassId) &&
+        t.subjects.some((s) => {
+          const lower = s.trim().toLowerCase();
+          return lower.includes(normalizedSubject) || normalizedSubject.includes(lower);
+        }),
+    );
+    if (bySubjectAndClass) return bySubjectAndClass;
+
+    const bySubjectOnly = teachers.find((t) =>
+      t.subjects.some((s) => {
+        const lower = s.trim().toLowerCase();
+        return lower.includes(normalizedSubject) || normalizedSubject.includes(lower);
+      }),
+    );
+    if (bySubjectOnly) return bySubjectOnly;
+  }
+
+  const homeroom =
+    teachers.find(
+      (t) =>
+        (!targetClassId || t.classId === targetClassId) &&
+        (t.subjects.length === 0 || t.subjects.some((s) => s.includes("班主任"))),
+    ) ??
+    teachers.find((t) => t.subjects.length === 0 || t.subjects.some((s) => s.includes("班主任")));
+  if (homeroom) return homeroom;
+
+  if (targetClassId) {
+    const sameClass = teachers.find((t) => t.classId === targetClassId);
+    if (sameClass) return sameClass;
+  }
+
+  return teachers[0] ?? null;
+}
+
+const FOCUS_HIGHLIGHT_DURATION_MS = 4500;
+
 export interface ParentMessagesViewProps {
   activeChild: LinkedChildSummary;
   currentUserId: string;
   teachers: HomeSchoolContactTeacher[];
+  hub?: ParentChildHubResponse | null;
   onRefreshThreads?: () => void;
+  onRefreshChildHub?: () => void;
+  sharedAckedNoticeIds?: Record<string, boolean>;
+  onMarkAckedNoticeIds?: (ids: string[]) => void;
+  requestedSection?: ParentMessagesSectionRequest | null;
+  onClearRequestedSection?: () => void;
+  notificationFocus?: {
+    targetEntityId: string | null;
+    category?: string | null;
+    nonce: number;
+  } | null;
+  onClearNotificationFocus?: () => void;
   pendingAgentPrefill?: PendingAgentPrefill | null;
   onClearPendingPrefill?: () => void;
   pendingEntityFocus?: PendingEntityFocus | null;
@@ -156,7 +254,15 @@ export function ParentMessagesView({
   activeChild,
   currentUserId,
   teachers,
+  hub = null,
   onRefreshThreads,
+  onRefreshChildHub,
+  sharedAckedNoticeIds,
+  onMarkAckedNoticeIds,
+  requestedSection,
+  onClearRequestedSection,
+  notificationFocus,
+  onClearNotificationFocus,
   pendingAgentPrefill,
   onClearPendingPrefill,
   pendingEntityFocus,
@@ -164,6 +270,23 @@ export function ParentMessagesView({
 }: ParentMessagesViewProps) {
   const { locale } = useI18n();
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("家长");
+  const scopedHub = useMemo(
+    () => scopeParentHubForChild(hub, activeChild.studentId),
+    [activeChild.studentId, hub],
+  );
+  const announcements: AnnouncementItem[] = useMemo(
+    () => scopedHub?.announcements ?? [],
+    [scopedHub?.announcements],
+  );
+
+  const [activeSection, setActiveSection] = useState<ParentMessagesSection>("letters");
+  const [noticeFilter, setNoticeFilter] = useState<"all" | "unread" | "pinned">("all");
+  const [highlightedNoticeId, setHighlightedNoticeId] = useState<string | null>(null);
+  const [openConferenceCount, setOpenConferenceCount] = useState<number>(0);
+  const [highlightedConferenceId, setHighlightedConferenceId] = useState<string | null>(null);
+  const noticeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const lastConsumedSectionNonceRef = useRef<number | null>(null);
+
   const [selectedTeacherId, setSelectedTeacherId] = useState<string | null>(
     teachers[0]?.teacherId ?? null,
   );
@@ -209,10 +332,15 @@ export function ParentMessagesView({
     };
   }, [pendingAttachment]);
 
-  // 切换子女时清空当前选中的教师会话与未发送草稿，确保发信对象始终归属当前子女
+  // 切换子女时清空当前选中的教师会话、子页签状态、高亮与未发送草稿，确保发信对象始终归属当前子女
   useEffect(() => {
     threadReqSeqRef.current += 1;
     activeStudentIdRef.current = activeChild.studentId;
+    setActiveSection("letters");
+    setNoticeFilter("all");
+    setHighlightedNoticeId(null);
+    setOpenConferenceCount(0);
+    setHighlightedConferenceId(null);
     setSelectedTeacherId(null);
     setMobileShowDetail(false);
     setMessages([]);
@@ -225,6 +353,49 @@ export function ParentMessagesView({
     setTranslationsByMessageId({});
     clearPendingAttachment();
   }, [activeChild.studentId, clearPendingAttachment]);
+
+  // 预拉取当前子女可预约家长会场次数，用于顶部「家长会预约」子页签实时角标
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeChild.studentId) return;
+    listParentConferencesForChildApi(activeChild.studentId)
+      .then((res) => {
+        if (cancelled) return;
+        const count = (res.conferences ?? []).filter((item) => item.event.status === "open").length;
+        setOpenConferenceCount(count);
+      })
+      .catch(() => {
+        if (!cancelled) setOpenConferenceCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChild.studentId]);
+
+  const {
+    ackingNoticeId,
+    batchAckingNotices: batchAcking,
+    unreadAnnouncements,
+    isAnnouncementAcked,
+    handleAckSingleNotice: handleAckAnnouncement,
+    handleAckAllNotices: handleAckAllAnnouncements,
+  } = useParentNoticeAck({
+    studentId: activeChild.studentId,
+    announcements,
+    guardWrite,
+    onRefreshChildHub,
+    sharedAckedIds: sharedAckedNoticeIds,
+    onMarkAckedIds: onMarkAckedNoticeIds,
+  });
+
+  const filteredAnnouncements = useMemo(() => {
+    return announcements.filter((ann) => {
+      const isAcked = isAnnouncementAcked(ann);
+      if (noticeFilter === "unread") return !isAcked;
+      if (noticeFilter === "pinned") return Boolean(ann.isPinned);
+      return true;
+    });
+  }, [announcements, isAnnouncementAcked, noticeFilter]);
 
   const selectedTeacher =
     teachers.find((t) => t.teacherId === selectedTeacherId) ?? teachers[0] ?? null;
@@ -418,10 +589,47 @@ export function ParentMessagesView({
     }
   });
 
-  // 消费来自 Agent 的「家校留言」预填草稿（严格校验子女 ID，防止跨子女错发）
+  // 消费来自工作台/总览页的直达子页签与作业问询草稿（例如总览页「问任课老师」）
+  useEffect(() => {
+    if (!requestedSection) return;
+    if (lastConsumedSectionNonceRef.current === requestedSection.nonce) return;
+    // 若携带任课老师定位参数且教师列表尚未就绪，等 teachers 到达后再精准落位
+    if (
+      requestedSection.section === "letters" &&
+      (requestedSection.subjectHint || requestedSection.teacherId) &&
+      teachers.length === 0
+    ) {
+      return;
+    }
+    lastConsumedSectionNonceRef.current = requestedSection.nonce;
+    setActiveSection(requestedSection.section);
+    if (requestedSection.section === "letters") {
+      const matched = resolveTeacherForHomework(teachers, {
+        teacherId: requestedSection.teacherId,
+        subjectHint: requestedSection.subjectHint,
+        classId: requestedSection.classId,
+      });
+      if (matched) {
+        setSelectedTeacherId(matched.teacherId);
+        setMobileShowDetail(true);
+      }
+      if (requestedSection.draftText?.trim()) {
+        setDraft(requestedSection.draftText.trim());
+      }
+    }
+    onClearRequestedSection?.();
+  }, [onClearRequestedSection, requestedSection, teachers]);
+
+  // 消费来自 Agent 的「家校留言」与「公告回执」预填草稿（严格校验子女 ID，防止跨子女错发）
   const lastConsumedPrefillNonceRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!pendingAgentPrefill || pendingAgentPrefill.formKey !== "home_school_message") return;
+    if (
+      !pendingAgentPrefill ||
+      (pendingAgentPrefill.formKey !== "home_school_message" &&
+        pendingAgentPrefill.formKey !== "announcement_ack")
+    ) {
+      return;
+    }
     const params = pendingAgentPrefill.draftParams ?? {};
     const targetStudentId = (
       pendingAgentPrefill.studentId ||
@@ -438,6 +646,21 @@ export function ParentMessagesView({
       const val = params[key];
       return typeof val === "string" ? val.trim() : "";
     };
+
+    if (pendingAgentPrefill.formKey === "announcement_ack") {
+      setActiveSection("notices");
+      const targetAnnouncementId = readStr("announcementId") || readStr("entityId");
+      if (targetAnnouncementId) {
+        setNoticeFilter("all");
+        setHighlightedNoticeId(targetAnnouncementId);
+      } else {
+        setNoticeFilter("unread");
+      }
+      onClearPendingPrefill?.();
+      return;
+    }
+
+    setActiveSection("letters");
     const nextDraft =
       readStr("body") || readStr("content") || readStr("message") || readStr("draft");
     const targetTeacherId = readStr("teacherId") || readStr("recipientUserId");
@@ -465,10 +688,16 @@ export function ParentMessagesView({
     onClearPendingPrefill?.();
   }, [activeChild.studentId, onClearPendingPrefill, pendingAgentPrefill, teachers]);
 
-  // 消费来自 Agent 卡片的会话实体聚焦
+  // 消费来自 Agent 卡片的会话/公告/家长会实体聚焦
   const lastConsumedFocusNonceRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!pendingEntityFocus || pendingEntityFocus.tab !== "messages") return;
+    if (!pendingEntityFocus) return;
+    const entityType = (pendingEntityFocus.entityType ?? "").trim().toLowerCase();
+    const isRelevant =
+      pendingEntityFocus.tab === "messages" ||
+      entityType === "announcement" ||
+      entityType === "conference";
+    if (!isRelevant) return;
     const targetStudentId = (
       pendingEntityFocus.childStudentId ||
       pendingEntityFocus.studentId ||
@@ -480,16 +709,92 @@ export function ParentMessagesView({
     if (lastConsumedFocusNonceRef.current === pendingEntityFocus.nonce) return;
     lastConsumedFocusNonceRef.current = pendingEntityFocus.nonce;
 
-    const targetTeacherId = pendingEntityFocus.entityId?.trim();
-    if (targetTeacherId) {
-      const matched = teachers.find((t) => t.teacherId === targetTeacherId);
-      if (matched) {
-        setSelectedTeacherId(matched.teacherId);
-        setMobileShowDetail(true);
+    const targetId = pendingEntityFocus.entityId?.trim();
+    if (entityType === "conference") {
+      setActiveSection("conference");
+      setHighlightedConferenceId(targetId || null);
+      setHighlightedNoticeId(null);
+    } else if (entityType === "announcement") {
+      setActiveSection("notices");
+      if (targetId) {
+        setNoticeFilter("all");
+        setHighlightedNoticeId(targetId);
+      }
+      setHighlightedConferenceId(null);
+    } else {
+      setActiveSection("letters");
+      if (targetId) {
+        const matched = teachers.find((t) => t.teacherId === targetId);
+        if (matched) {
+          setSelectedTeacherId(matched.teacherId);
+          setMobileShowDetail(true);
+        }
       }
     }
     onClearEntityFocus?.();
   }, [activeChild.studentId, onClearEntityFocus, pendingEntityFocus, teachers]);
+
+  // 消费来自顶部通知收件箱的公告与家长会深链聚焦
+  useEffect(() => {
+    if (!notificationFocus) return;
+    const targetId = notificationFocus.targetEntityId?.trim();
+    const category = (notificationFocus.category ?? "").trim().toLowerCase();
+
+    if (category === "conference") {
+      setActiveSection("conference");
+      setHighlightedConferenceId(targetId || null);
+      setHighlightedNoticeId(null);
+      const timer = setTimeout(() => {
+        setHighlightedConferenceId(null);
+        onClearNotificationFocus?.();
+      }, FOCUS_HIGHLIGHT_DURATION_MS);
+      return () => clearTimeout(timer);
+    }
+
+    const matchedNotice =
+      targetId && scopedHub ? announcements.find((ann) => ann.id === targetId) : undefined;
+    if (category === "announcement" || matchedNotice) {
+      setActiveSection("notices");
+      if (!targetId) {
+        onClearNotificationFocus?.();
+        return undefined;
+      }
+      const isVisible = filteredAnnouncements.some((ann) => ann.id === targetId);
+      if (matchedNotice && !isVisible && noticeFilter !== "all") {
+        setNoticeFilter("all");
+        return undefined;
+      }
+      setHighlightedNoticeId(targetId);
+      setHighlightedConferenceId(null);
+      const timer = setTimeout(() => {
+        setHighlightedNoticeId(null);
+        onClearNotificationFocus?.();
+      }, FOCUS_HIGHLIGHT_DURATION_MS);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [
+    announcements,
+    filteredAnnouncements,
+    noticeFilter,
+    notificationFocus,
+    onClearNotificationFocus,
+    scopedHub,
+  ]);
+
+  // 切换至「班级通知回执」子页签并高亮目标公告后，平滑滚动至可视区域中央
+  useEffect(() => {
+    if (activeSection !== "notices" || !highlightedNoticeId || typeof window === "undefined") {
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      const node = noticeRefs.current[highlightedNoticeId];
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeSection, filteredAnnouncements, highlightedNoticeId]);
 
   const handleSelectTeacher = (teacher: HomeSchoolContactTeacher) => {
     setSelectedTeacherId(teacher.teacherId);
@@ -712,10 +1017,10 @@ export function ParentMessagesView({
           <div className="space-y-1">
             <h2 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
               <Mail className="size-5 text-ink-you" />
-              <span>家校纸质信笺沟通 · {activeChild.displayName}</span>
+              <span>家校消息大厅 · {activeChild.displayName}</span>
             </h2>
             <p className="text-sm text-ink-muted">
-              与班主任及任课老师一对一安心通信，支持随时沟通作业、作息与课堂情况
+              集中处理家校一对一书信、班级通知回执与家长会时段预约，家校协同不迷路
             </p>
           </div>
           <Stamp
@@ -730,6 +1035,60 @@ export function ParentMessagesView({
         </div>
       </Paper>
 
+      {/* 与教师端对称的三合一沟通子页签：家校书信 / 班级通知回执 / 家长会预约 */}
+      <Tabs
+        value={activeSection}
+        onValueChange={(value) => setActiveSection(value as ParentMessagesSection)}
+        data-testid="parent-messages-section-tabs"
+        className="flex flex-col gap-5"
+      >
+        <TabsList layout="scroll" className="w-full max-w-full sm:w-fit print:hidden">
+          <TabsTrigger value="letters" data-testid="parent-messages-tab-letters" className="gap-1.5">
+            <Mail className="size-4" />
+            <span>家校书信</span>
+            {totalUnreadMessages > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-messages-badge-unread-letters"
+              >
+                {totalUnreadMessages}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+          <TabsTrigger value="notices" data-testid="parent-messages-tab-notices" className="gap-1.5">
+            <Bell className="size-4" />
+            <span>班级通知回执</span>
+            {unreadAnnouncements.length > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-messages-badge-unread-notices"
+              >
+                {unreadAnnouncements.length}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+          <TabsTrigger
+            value="conference"
+            data-testid="parent-messages-tab-conference"
+            className="gap-1.5"
+          >
+            <CalendarClock className="size-4" />
+            <span>家长会预约</span>
+            {openConferenceCount > 0 ? (
+              <Badge
+                variant="secondary"
+                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
+                data-testid="parent-messages-badge-open-conferences"
+              >
+                {openConferenceCount}
+              </Badge>
+            ) : null}
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="letters" className="mt-0 flex flex-col gap-5">
       {teachers.length === 0 ? (
         <Paper stock="paper" seed="parent-messages-empty" className="p-8">
           <Empty>
@@ -1086,6 +1445,99 @@ export function ParentMessagesView({
           </Paper>
         </div>
       )}
+        </TabsContent>
+
+        <TabsContent value="notices" className="mt-0 flex flex-col gap-5">
+          {/* 学校与班级通知列表（Tabs 筛选 + 一键全部确认已读回执 + 公告追问） */}
+          <Paper stock="paper" seed="parent-notices-sheet" className="space-y-4 p-5 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3 className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
+                <Bell className="size-5 text-marker" />
+                <span>学校与班级通知回执</span>
+              </h3>
+
+              <div className="flex flex-wrap items-center gap-2 print:hidden">
+                {unreadAnnouncements.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="messages-ack-all-notices-btn"
+                    disabled={batchAcking}
+                    onClick={() => void handleAckAllAnnouncements()}
+                  >
+                    <CheckCheck className="size-3.5" />
+                    <span>
+                      {batchAcking
+                        ? "确认中..."
+                        : `一键全部确认已读 (${unreadAnnouncements.length})`}
+                    </span>
+                  </Button>
+                ) : null}
+
+                <Tabs
+                  value={noticeFilter}
+                  onValueChange={(v) => setNoticeFilter(v as "all" | "unread" | "pinned")}
+                >
+                  <TabsList>
+                    <TabsTrigger value="all">全部 ({announcements.length})</TabsTrigger>
+                    <TabsTrigger value="unread">待回执 ({unreadAnnouncements.length})</TabsTrigger>
+                    <TabsTrigger value="pinned">
+                      置顶 ({announcements.filter((a) => a.isPinned).length})
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+            </div>
+
+            {filteredAnnouncements.length === 0 ? (
+              <p className="py-4 text-center text-sm text-ink-muted">
+                当前筛选条件下暂无班级通知，一切井然有序。
+              </p>
+            ) : (
+              <ParentNoticeAckCardList
+                items={filteredAnnouncements}
+                variant="full"
+                isAcked={isAnnouncementAcked}
+                ackingNoticeId={ackingNoticeId}
+                batchAckingNotices={batchAcking}
+                onAckSingle={handleAckAnnouncement}
+                ackTestIdPrefix="messages-ack-notice"
+                highlightedNoticeId={highlightedNoticeId}
+                studentUserId={activeChild.studentId}
+                onFormSubmitted={onRefreshChildHub}
+                onItemRef={(id, el) => {
+                  noticeRefs.current[id] = el;
+                }}
+                renderExtraFooter={(ann) => (
+                  <div className="pt-2 print:hidden">
+                    <ClassCommentThread
+                      targetType="announcement"
+                      targetId={ann.id}
+                      variant="parent"
+                      title="公告追问与老师回复"
+                      defaultExpanded={false}
+                      initialAllowComments={ann.allowComments ?? true}
+                      guardWrite={guardWrite}
+                      emptyHint="对通知时间或准备物品有疑问？可在这里温和追问老师。"
+                      testIdPrefix={`parent-ann-comments-${ann.id}`}
+                    />
+                  </div>
+                )}
+              />
+            )}
+          </Paper>
+        </TabsContent>
+
+        <TabsContent value="conference" className="mt-0 flex flex-col gap-5">
+          {/* 家长会与教师答疑预约（卡片列表、实时余量、原位选档与截止前原子改约） */}
+          <ParentConferenceSection
+            studentId={activeChild.studentId}
+            studentName={activeChild.displayName}
+            highlightedEventId={highlightedConferenceId}
+            onOpenConferenceCountChange={setOpenConferenceCount}
+          />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

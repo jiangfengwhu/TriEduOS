@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Bell,
-  CalendarClock,
   CalendarDays,
-  CheckCheck,
+  ChevronUp,
   ClipboardPlus,
   Download,
   Lock,
+  X,
   XCircle,
 } from "lucide-react";
 import type {
-  AnnouncementItem,
   LeaveDurationSlot,
   LeaveRequest,
   LeaveType,
@@ -21,7 +19,6 @@ import type {
 import {
   cancelParentLeaveRequestApi,
   createParentLeaveRequestApi,
-  listParentConferencesForChildApi,
 } from "@/api";
 import { getScrollBehavior } from "@/lib/scroll-behavior";
 import {
@@ -44,14 +41,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -74,19 +64,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
-import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
 import { downloadIcsFile, generateTimetableIcs } from "@/lib/ics-export";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
-import {
-  ParentNoticeAckCardList,
-  relationshipLabel,
-  useParentNoticeAck,
-} from "./shared";
-import { ParentConferenceSection } from "./ParentConferenceSection";
+import { relationshipLabel } from "./shared";
 import {
   useParentViewAssistantContext,
   type ParentViewAssistantContextInput,
@@ -103,12 +86,17 @@ export const LEAVE_DURATION_OPTIONS: Array<{ value: LeaveDurationSlot; label: st
   { value: "afternoon", label: "下午" },
 ];
 
-export const LEAVE_REASON_QUICK_CHIPS: readonly string[] = [
-  "发烧/感冒就医",
-  "复诊检查",
-  "身体不适居家休息",
-  "家中急事",
-  "提前离校",
+export interface LeaveReasonQuickChip {
+  label: string;
+  leaveType: LeaveType;
+}
+
+export const LEAVE_REASON_QUICK_CHIPS: readonly LeaveReasonQuickChip[] = [
+  { label: "发烧/感冒就医", leaveType: "sick" },
+  { label: "复诊检查", leaveType: "sick" },
+  { label: "身体不适居家休息", leaveType: "sick" },
+  { label: "家中急事", leaveType: "personal" },
+  { label: "提前离校", leaveType: "personal" },
 ];
 
 /**
@@ -191,8 +179,6 @@ export function ParentTimetableNoticesView({
   leaveRequestsLoading = false,
   onLeaveRequestsChanged,
   onRefreshChildHub,
-  sharedAckedNoticeIds,
-  onMarkAckedNoticeIds,
   requestedSection,
   onClearRequestedSection,
   notificationFocus,
@@ -218,11 +204,8 @@ export function ParentTimetableNoticesView({
   const todayDay = useMemo(() => getDayOfWeekFromDateKey(todayDateKey), [todayDateKey]);
   const weekDateKeys = useMemo(() => getWeekDateKeys(todayDateKey), [todayDateKey]);
 
-  const [activeSection, setActiveSection] = useState<ParentTimetableSection>("schedule");
-  const [openConferenceCount, setOpenConferenceCount] = useState<number>(0);
-  const [highlightedConferenceId, setHighlightedConferenceId] = useState<string | null>(null);
-  const [noticeFilter, setNoticeFilter] = useState<"all" | "unread" | "pinned">("all");
-  const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
+  const [leaveFormOpen, setLeaveFormOpen] = useState(false);
+  const [isMultiDay, setIsMultiDay] = useState(false);
   const [selectedClassId, setSelectedClassId] = useState<string>(
     () => enrolledClasses[0]?.id ?? "",
   );
@@ -235,10 +218,9 @@ export function ParentTimetableNoticesView({
   const [reason, setReason] = useState("");
   const [submittingLeave, setSubmittingLeave] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<LeaveRequest | null>(null);
-  const [highlightedNoticeId, setHighlightedNoticeId] = useState<string | null>(null);
   const [highlightedLeaveId, setHighlightedLeaveId] = useState<string | null>(null);
-  const noticeRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const leaveRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const leaveFormRef = useRef<HTMLDivElement | null>(null);
   const lastConsumedSectionNonceRef = useRef<number | null>(null);
 
   const pendingLeaveCount = useMemo(
@@ -246,13 +228,10 @@ export function ParentTimetableNoticesView({
     [leaveRequests],
   );
 
-  // 切换子女时清空分段、未提交请假弹窗、筛选与高亮状态，防止跨子女串台
+  // 切换子女时清空未提交请假草稿与高亮状态，防止跨子女串台
   useEffect(() => {
-    setActiveSection("schedule");
-    setOpenConferenceCount(0);
-    setHighlightedConferenceId(null);
-    setNoticeFilter("all");
-    setLeaveDialogOpen(false);
+    setLeaveFormOpen(false);
+    setIsMultiDay(false);
     setSelectedClassId("");
     setLeaveType("sick");
     setDurationSlot("full_day");
@@ -260,26 +239,7 @@ export function ParentTimetableNoticesView({
     setEndDateDirty(false);
     setReason("");
     setCancelTarget(null);
-    setHighlightedNoticeId(null);
     setHighlightedLeaveId(null);
-  }, [activeChild.studentId]);
-
-  // 预拉取当前子女可预约家长会场次数，用于顶部「家长会预约」分段实时角标
-  useEffect(() => {
-    let cancelled = false;
-    if (!activeChild.studentId) return;
-    listParentConferencesForChildApi(activeChild.studentId)
-      .then((res) => {
-        if (cancelled) return;
-        const count = (res.conferences ?? []).filter((item) => item.event.status === "open").length;
-        setOpenConferenceCount(count);
-      })
-      .catch(() => {
-        if (!cancelled) setOpenConferenceCount(0);
-      });
-    return () => {
-      cancelled = true;
-    };
   }, [activeChild.studentId]);
 
   useEffect(() => {
@@ -305,10 +265,6 @@ export function ParentTimetableNoticesView({
   const timetable: StudentTimetableSlot[] = useMemo(
     () => scopedHub?.timetable ?? [],
     [scopedHub?.timetable],
-  );
-  const announcements: AnnouncementItem[] = useMemo(
-    () => scopedHub?.announcements ?? [],
-    [scopedHub?.announcements],
   );
 
   const effectiveSlotsByDay = useMemo(() => {
@@ -352,47 +308,9 @@ export function ParentTimetableNoticesView({
     return map;
   }, [effectiveSlotsByDay]);
 
-  const {
-    ackingNoticeId,
-    batchAckingNotices: batchAcking,
-    unreadAnnouncements,
-    isAnnouncementAcked,
-    handleAckSingleNotice: handleAckAnnouncement,
-    handleAckAllNotices: handleAckAllAnnouncements,
-  } = useParentNoticeAck({
-    studentId: activeChild.studentId,
-    announcements,
-    guardWrite,
-    onRefreshChildHub,
-    sharedAckedIds: sharedAckedNoticeIds,
-    onMarkAckedIds: onMarkAckedNoticeIds,
-  });
-
-  const filteredAnnouncements = useMemo(() => {
-    return announcements.filter((ann) => {
-      const isAcked = isAnnouncementAcked(ann);
-      if (noticeFilter === "unread") return !isAcked;
-      if (noticeFilter === "pinned") return Boolean(ann.isPinned);
-      return true;
-    });
-  }, [announcements, isAnnouncementAcked, noticeFilter]);
-
   const timetableAssistantInput = useMemo<ParentViewAssistantContextInput>(() => {
     const resolvedClass =
       enrolledClasses.find((cls) => cls.id === selectedClassId) ?? enrolledClasses[0] ?? null;
-    const focusedNotice =
-      (highlightedNoticeId ? announcements.find((a) => a.id === highlightedNoticeId) : null) ??
-      unreadAnnouncements[0] ??
-      filteredAnnouncements[0] ??
-      null;
-    const additionalNotices = filteredAnnouncements
-      .filter((a) => a.id !== focusedNotice?.id)
-      .slice(0, 2)
-      .map((a) => ({
-        id: a.id,
-        title: a.titleZh || a.titleEn || "班级通知",
-        acknowledged: isAnnouncementAcked(a),
-      }));
     const approvedCount = leaveRequests.filter((r) => r.status === "approved").length;
     const rejectedCount = leaveRequests.filter((r) => r.status === "rejected").length;
     const focusedLeave =
@@ -408,21 +326,14 @@ export function ParentTimetableNoticesView({
         className: activeChild.className,
         relationshipLabel: relationshipLabel(activeChild.relationship),
       },
-      activeSection,
+      activeSection: "schedule",
       classId: resolvedClass?.id ?? (selectedClassId || null),
       classNameLabel: resolvedClass?.className || activeChild.className || null,
       timetableSlotCount: timetable.length,
-      unreadNoticeCount: unreadAnnouncements.length,
-      totalNoticeCount: announcements.length,
-      focusedNotice: focusedNotice
-        ? {
-            id: focusedNotice.id,
-            title: focusedNotice.titleZh || focusedNotice.titleEn || "班级通知",
-            isPinned: focusedNotice.isPinned,
-            acknowledged: isAnnouncementAcked(focusedNotice),
-          }
-        : null,
-      additionalNotices,
+      unreadNoticeCount: 0,
+      totalNoticeCount: 0,
+      focusedNotice: null,
+      additionalNotices: [],
       leaveSummary: {
         total: leaveRequests.length,
         pending: pendingLeaveCount,
@@ -436,34 +347,22 @@ export function ParentTimetableNoticesView({
     activeChild.displayName,
     activeChild.relationship,
     activeChild.studentId,
-    activeSection,
-    announcements,
     enrolledClasses,
-    filteredAnnouncements,
     highlightedLeaveId,
-    highlightedNoticeId,
-    isAnnouncementAcked,
     leaveRequests,
     pendingLeaveCount,
     selectedClassId,
     timetable.length,
-    unreadAnnouncements,
   ]);
   useParentViewAssistantContext(timetableAssistantInput);
 
-  // 深链与通知聚焦：等待当前子女切片数据就绪后精准滚动并短暂高亮目标公告或请假记录
+  // 深链与通知聚焦：等待当前子女切片数据就绪后精准滚动并短暂高亮目标请假记录
   const lastConsumedPrefillNonceRef = useRef<number | null>(null);
   const lastConsumedFocusNonceRef = useRef<number | null>(null);
 
-  // 消费来自 Agent 的「请假申请」与「公告回执」预填草稿（严格校验目标子女 ID 防止跨子女串台）
+  // 消费来自 Agent 的「请假申请」预填草稿（严格校验目标子女 ID 防止跨子女串台）
   useEffect(() => {
-    if (!pendingAgentPrefill) return;
-    if (
-      pendingAgentPrefill.formKey !== "leave_request" &&
-      pendingAgentPrefill.formKey !== "announcement_ack"
-    ) {
-      return;
-    }
+    if (!pendingAgentPrefill || pendingAgentPrefill.formKey !== "leave_request") return;
     const params = pendingAgentPrefill.draftParams ?? {};
     const targetStudentId = (
       pendingAgentPrefill.studentId ||
@@ -481,54 +380,42 @@ export function ParentTimetableNoticesView({
       return typeof val === "string" ? val.trim() : "";
     };
 
-    if (pendingAgentPrefill.formKey === "leave_request") {
-      const rawType = readStr("leaveType") || readStr("type");
-      const nextLeaveType: LeaveType = rawType === "personal" ? "personal" : "sick";
-      const rawDuration = readStr("durationSlot") || readStr("duration");
-      const nextDuration: LeaveDurationSlot =
-        rawDuration === "morning" || rawDuration === "afternoon" || rawDuration === "full_day"
-          ? rawDuration
-          : "full_day";
-      const nextStartDate = readStr("startDate") || readStr("date");
-      const nextEndDate = readStr("endDate") || nextStartDate;
-      const nextReason = readStr("reason") || readStr("note") || readStr("body");
-      const targetClassId = (pendingAgentPrefill.classId || readStr("classId")).trim();
+    const rawType = readStr("leaveType") || readStr("type");
+    const nextLeaveType: LeaveType = rawType === "personal" ? "personal" : "sick";
+    const rawDuration = readStr("durationSlot") || readStr("duration");
+    const nextDuration: LeaveDurationSlot =
+      rawDuration === "morning" || rawDuration === "afternoon" || rawDuration === "full_day"
+        ? rawDuration
+        : "full_day";
+    const nextStartDate = readStr("startDate") || readStr("date");
+    const nextEndDate = readStr("endDate") || nextStartDate;
+    const nextReason = readStr("reason") || readStr("note") || readStr("body");
+    const targetClassId = (pendingAgentPrefill.classId || readStr("classId")).trim();
 
-      setActiveSection("schedule");
-      setLeaveType(nextLeaveType);
-      setDurationSlot(nextDuration);
-      if (/^\d{4}-\d{2}-\d{2}$/.test(nextStartDate)) {
-        setStartDate(nextStartDate);
-        setStartDateDirty(true);
-      }
-      if (/^\d{4}-\d{2}-\d{2}$/.test(nextEndDate)) {
-        setEndDate(nextEndDate);
-        setEndDateDirty(true);
-      }
-      if (nextReason) {
-        setReason(nextReason);
-      }
-      if (targetClassId && enrolledClasses.some((cls) => cls.id === targetClassId)) {
-        setSelectedClassId(targetClassId);
-      }
-      setLeaveDialogOpen(true);
-      onClearPendingPrefill?.();
-      return;
+    setLeaveType(nextLeaveType);
+    setDurationSlot(nextDuration);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(nextStartDate)) {
+      setStartDate(nextStartDate);
+      setStartDateDirty(true);
     }
-
-    // announcement_ack: 自动切换至「通知回执」分段并高亮目标公告
-    setActiveSection("notices");
-    const targetAnnouncementId = readStr("announcementId") || readStr("entityId");
-    if (targetAnnouncementId) {
-      setNoticeFilter("all");
-      setHighlightedNoticeId(targetAnnouncementId);
-    } else {
-      setNoticeFilter("unread");
+    if (/^\d{4}-\d{2}-\d{2}$/.test(nextEndDate)) {
+      setEndDate(nextEndDate);
+      setEndDateDirty(true);
+      if (nextStartDate && nextEndDate !== nextStartDate) {
+        setIsMultiDay(true);
+      }
     }
+    if (nextReason) {
+      setReason(nextReason);
+    }
+    if (targetClassId && enrolledClasses.some((cls) => cls.id === targetClassId)) {
+      setSelectedClassId(targetClassId);
+    }
+    setLeaveFormOpen(true);
     onClearPendingPrefill?.();
   }, [activeChild.studentId, enrolledClasses, onClearPendingPrefill, pendingAgentPrefill]);
 
-  // 消费来自 Agent 卡片/引用的实体聚焦（公告、请假记录或家长会场次）
+  // 消费来自 Agent 卡片/引用的请假记录实体聚焦
   useEffect(() => {
     if (!pendingEntityFocus || pendingEntityFocus.tab !== "timetable") return;
     const targetStudentId = (
@@ -544,28 +431,14 @@ export function ParentTimetableNoticesView({
 
     const targetId = pendingEntityFocus.entityId?.trim();
     const entityType = (pendingEntityFocus.entityType ?? "").trim().toLowerCase();
-    if (entityType === "conference") {
-      setActiveSection("conference");
-      setHighlightedConferenceId(targetId || null);
-      setHighlightedLeaveId(null);
-      setHighlightedNoticeId(null);
-    } else if (
+    if (
       entityType === "leave" ||
       entityType === "leave_request" ||
       (targetId && leaveRequests.some((item) => item.id === targetId))
     ) {
-      setActiveSection("schedule");
       if (targetId) {
         setHighlightedLeaveId(targetId);
       }
-      setHighlightedNoticeId(null);
-      setHighlightedConferenceId(null);
-    } else if (targetId) {
-      setActiveSection("notices");
-      setNoticeFilter("all");
-      setHighlightedNoticeId(targetId);
-      setHighlightedLeaveId(null);
-      setHighlightedConferenceId(null);
     }
     onClearEntityFocus?.();
   }, [activeChild.studentId, leaveRequests, onClearEntityFocus, pendingEntityFocus]);
@@ -575,57 +448,18 @@ export function ParentTimetableNoticesView({
     const targetId = notificationFocus.targetEntityId?.trim();
     const category = (notificationFocus.category ?? "").trim().toLowerCase();
 
-    if (category === "conference") {
-      setActiveSection("conference");
-      setHighlightedConferenceId(targetId || null);
-      setHighlightedNoticeId(null);
-      setHighlightedLeaveId(null);
-      const timer = setTimeout(() => {
-        setHighlightedConferenceId(null);
-        onClearNotificationFocus?.();
-      }, FOCUS_HIGHLIGHT_DURATION_MS);
-      return () => clearTimeout(timer);
-    }
-
     if (!targetId) {
-      if (category === "announcement") {
-        setActiveSection("notices");
-        onClearNotificationFocus?.();
-      } else if (category === "attendance" || category === "leave") {
-        setActiveSection("schedule");
+      if (category === "attendance" || category === "leave") {
         onClearNotificationFocus?.();
       }
       return undefined;
-    }
-
-    const matchedNotice = scopedHub ? announcements.find((ann) => ann.id === targetId) : undefined;
-    if (matchedNotice || category === "announcement") {
-      setActiveSection("notices");
-      const isVisible = filteredAnnouncements.some((ann) => ann.id === targetId);
-      if (matchedNotice && !isVisible && noticeFilter !== "all") {
-        setNoticeFilter("all");
-        return;
-      }
-      setHighlightedNoticeId(targetId);
-      setHighlightedLeaveId(null);
-      setHighlightedConferenceId(null);
-
-      const timer = setTimeout(() => {
-        setHighlightedNoticeId(null);
-        onClearNotificationFocus?.();
-      }, FOCUS_HIGHLIGHT_DURATION_MS);
-
-      return () => clearTimeout(timer);
     }
 
     const matchedLeave = !leaveRequestsLoading
       ? leaveRequests.find((req) => req.id === targetId)
       : undefined;
     if (matchedLeave || category === "attendance" || category === "leave") {
-      setActiveSection("schedule");
       setHighlightedLeaveId(targetId);
-      setHighlightedNoticeId(null);
-      setHighlightedConferenceId(null);
 
       const timer = setTimeout(() => {
         setHighlightedLeaveId(null);
@@ -635,33 +469,10 @@ export function ParentTimetableNoticesView({
       return () => clearTimeout(timer);
     }
     return undefined;
-  }, [
-    announcements,
-    filteredAnnouncements,
-    leaveRequests,
-    leaveRequestsLoading,
-    noticeFilter,
-    notificationFocus,
-    onClearNotificationFocus,
-    scopedHub,
-  ]);
-
-  // 切换至目标分段并渲染后，自动将高亮的公告或请假卡片滚动到可视区域中央
-  useEffect(() => {
-    if (activeSection !== "notices" || !highlightedNoticeId || typeof window === "undefined") {
-      return;
-    }
-    const rafId = window.requestAnimationFrame(() => {
-      const node = noticeRefs.current[highlightedNoticeId];
-      if (node && typeof node.scrollIntoView === "function") {
-        node.scrollIntoView({ behavior: getScrollBehavior(node), block: "center" });
-      }
-    });
-    return () => window.cancelAnimationFrame(rafId);
-  }, [activeSection, filteredAnnouncements, highlightedNoticeId]);
+  }, [leaveRequests, leaveRequestsLoading, notificationFocus, onClearNotificationFocus]);
 
   useEffect(() => {
-    if (activeSection !== "schedule" || !highlightedLeaveId || typeof window === "undefined") {
+    if (!highlightedLeaveId || typeof window === "undefined") {
       return;
     }
     const rafId = window.requestAnimationFrame(() => {
@@ -671,12 +482,13 @@ export function ParentTimetableNoticesView({
       }
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [activeSection, highlightedLeaveId, leaveRequests]);
+  }, [highlightedLeaveId, leaveRequests]);
 
-  const openLeaveDialogForDate = useCallback(
+  const openLeaveFormForDate = useCallback(
     (dateKey: string, slot: LeaveDurationSlot, targetClassId?: string | null) => {
       setStartDate(dateKey);
       setEndDate(dateKey);
+      setIsMultiDay(false);
       setStartDateDirty(true);
       setEndDateDirty(true);
       setDurationSlot(slot);
@@ -685,22 +497,29 @@ export function ParentTimetableNoticesView({
       } else if (!selectedClassId && enrolledClasses[0]?.id) {
         setSelectedClassId(enrolledClasses[0].id);
       }
-      setLeaveDialogOpen(true);
+      setLeaveFormOpen(true);
+      if (typeof window !== "undefined") {
+        window.requestAnimationFrame(() => {
+          const node = leaveFormRef.current;
+          if (node && typeof node.scrollIntoView === "function") {
+            node.scrollIntoView({ behavior: getScrollBehavior(node), block: "nearest" });
+          }
+        });
+      }
     },
     [enrolledClasses, selectedClassId],
   );
 
-  // 消费来自伴学手账总览的直达分段请求（例如点击「前往处理通知回执」或「补办请假」）
+  // 消费来自伴学手账总览或命令面板的直达请求（例如点击「补办请假」）
   useEffect(() => {
     if (!requestedSection) return;
     if (lastConsumedSectionNonceRef.current === requestedSection.nonce) return;
     lastConsumedSectionNonceRef.current = requestedSection.nonce;
-    setActiveSection(requestedSection.section);
     if (requestedSection.openLeaveDialog) {
-      openLeaveDialogForDate(todayDateKey, "full_day");
+      openLeaveFormForDate(todayDateKey, "full_day");
     }
     onClearRequestedSection?.();
-  }, [onClearRequestedSection, openLeaveDialogForDate, requestedSection, todayDateKey]);
+  }, [onClearRequestedSection, openLeaveFormForDate, requestedSection, todayDateKey]);
 
   const handleCreateLeave = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -712,21 +531,23 @@ export function ParentTimetableNoticesView({
     setSubmittingLeave(true);
     try {
       const targetClassId = selectedClassId || enrolledClasses[0]?.id;
+      const effectiveEndDate = isMultiDay && endDate >= startDate ? endDate : startDate;
       const res = await createParentLeaveRequestApi(activeChild.studentId, {
         classId: targetClassId,
         leaveType,
         durationSlot,
         startDate,
-        endDate: endDate < startDate ? startDate : endDate,
+        endDate: effectiveEndDate,
         reason: reason.trim(),
       });
       onLeaveRequestsChanged?.([res.leaveRequest, ...leaveRequests]);
       setReason("");
       setStartDate(todayDateKey);
       setEndDate(todayDateKey);
+      setIsMultiDay(false);
       setStartDateDirty(false);
       setEndDateDirty(false);
-      setLeaveDialogOpen(false);
+      setLeaveFormOpen(false);
       toast.success("请假条已递交班主任，等待审批");
       onRefreshChildHub?.();
     } catch (err) {
@@ -761,86 +582,291 @@ export function ParentTimetableNoticesView({
       data-parent-view="timetable"
       data-today-date-key={todayDateKey}
     >
-      {/* 顶部纸眉与发起请假入口 */}
+      {/* 顶部纸眉与原位发起请假入口 */}
       <Paper stock="paper" rules="ruled" seed="parent-timetable-header" className="p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <h2 className="flex items-center gap-2 font-hand text-2xl font-bold text-ink">
               <CalendarDays className="size-5 text-ink-you" />
-              <span>{activeChild.displayName} 的五日课表、考勤请假与班级通知</span>
+              <span>{activeChild.displayName} 的五日周课表与请假</span>
             </h2>
             <p className="text-sm text-ink-muted">
-              周课表自动标注临时调代课与停课印章；点击星期表头或课程格即可快速发起对应时段请假
+              周课表自动标注临时调代课与停课印章；点击星期表头或课程格即可在下方原位展开请假条，对照课表填写不遮挡
             </p>
           </div>
           <Button
             type="button"
+            variant={leaveFormOpen ? "outline" : "default"}
             className="print:hidden"
-            onClick={() => openLeaveDialogForDate(todayDateKey, "full_day")}
+            data-testid="parent-toggle-inline-leave-btn"
+            aria-expanded={leaveFormOpen}
+            onClick={() => {
+              if (leaveFormOpen) {
+                setLeaveFormOpen(false);
+              } else {
+                openLeaveFormForDate(todayDateKey, "full_day");
+              }
+            }}
           >
-            <ClipboardPlus className="size-4" />
-            <span>发起请假申请</span>
+            {leaveFormOpen ? (
+              <>
+                <ChevronUp className="size-4" />
+                <span>收起请假条</span>
+              </>
+            ) : (
+              <>
+                <ClipboardPlus className="size-4" />
+                <span>发起请假申请</span>
+              </>
+            )}
           </Button>
         </div>
       </Paper>
 
-      {/* 顶部三段任务切换：课表与请假 / 家长会预约 / 通知回执 */}
-      <Tabs
-        value={activeSection}
-        onValueChange={(value) => setActiveSection(value as ParentTimetableSection)}
-        data-testid="parent-timetable-section-tabs"
-        className="flex flex-col gap-5"
-      >
-        <TabsList className="print:hidden">
-          <TabsTrigger value="schedule" data-testid="parent-timetable-tab-schedule">
-            <CalendarDays className="size-4" />
-            <span>课表与请假</span>
-            {pendingLeaveCount > 0 ? (
-              <Badge
-                variant="secondary"
-                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
-                data-testid="parent-timetable-badge-pending-leaves"
-              >
-                {pendingLeaveCount}
-              </Badge>
-            ) : null}
-          </TabsTrigger>
-          <TabsTrigger value="conference" data-testid="parent-timetable-tab-conference">
-            <CalendarClock className="size-4" />
-            <span>家长会预约</span>
-            {openConferenceCount > 0 ? (
-              <Badge
-                variant="secondary"
-                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
-                data-testid="parent-timetable-badge-open-conferences"
-              >
-                {openConferenceCount}
-              </Badge>
-            ) : null}
-          </TabsTrigger>
-          <TabsTrigger value="notices" data-testid="parent-timetable-tab-notices">
-            <Bell className="size-4" />
-            <span>通知回执</span>
-            {unreadAnnouncements.length > 0 ? (
-              <Badge
-                variant="secondary"
-                className="ll-num ml-0.5 px-1.5 py-0 text-xs tabular-nums"
-                data-testid="parent-timetable-badge-unread-notices"
-              >
-                {unreadAnnouncements.length}
-              </Badge>
-            ) : null}
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="schedule" className="flex flex-col gap-6">
-          {/* 五日素纸周课表（支持点击表头/课程单元格快速请假） */}
+      {/* 主工作区原位可折叠请假表单（不遮挡下方五日周课表） */}
+      {leaveFormOpen ? (
+        <div ref={leaveFormRef} className="print:hidden">
           <Paper
-            stock="paper"
-            rules="none"
-            seed={`parent-graph-timetable-${activeChild.studentId}`}
+            stock="index-card"
+            seed={`parent-inline-leave-form-${activeChild.studentId}`}
+            data-testid="parent-inline-leave-form"
             className="space-y-4 p-5 sm:p-6"
           >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <h3 className="font-hand text-lg font-bold text-ink">
+                  为 {activeChild.displayName} 填写请假条
+                </h3>
+                <p className="text-xs text-ink-muted">
+                  递交后班主任将在教师端收到提醒，审批结果实时同步至您的伴学手账
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-label="收起请假条"
+                onClick={() => setLeaveFormOpen(false)}
+              >
+                <X className="size-4" />
+              </Button>
+            </div>
+
+            <form onSubmit={(e) => void handleCreateLeave(e)} className="space-y-4">
+              {enrolledClasses.length > 1 ? (
+                <div className="space-y-1.5 sm:max-w-xs">
+                  <Label htmlFor="leave-class-select">请假班级</Label>
+                  <Select value={selectedClassId} onValueChange={setSelectedClassId}>
+                    <SelectTrigger id="leave-class-select" data-testid="leave-class-select">
+                      <SelectValue placeholder="选择目标请假班级" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {enrolledClasses.map((cls) => (
+                        <SelectItem key={cls.id} value={cls.id}>
+                          {cls.className}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                <div className="space-y-1.5 md:col-span-4">
+                  <Label id="leave-type-label">请假类型</Label>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="leave-type-label"
+                    data-testid="leave-type-segmented"
+                    className="inline-flex w-full rounded-full border border-line-soft bg-paper-shade/60 p-0.5"
+                  >
+                    {LEAVE_TYPE_OPTIONS.map((opt) => {
+                      const selected = leaveType === opt.value;
+                      return (
+                        <Button
+                          key={opt.value}
+                          type="button"
+                          variant="ghost"
+                          role="radio"
+                          aria-checked={selected}
+                          data-testid={`leave-type-option-${opt.value}`}
+                          onClick={() => setLeaveType(opt.value)}
+                          className={`h-auto flex-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                            selected
+                              ? "bg-ink text-paper shadow-xs"
+                              : "text-ink-soft hover:text-ink"
+                          }`}
+                        >
+                          {opt.label}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 md:col-span-4">
+                  <Label id="leave-slot-label">请假时段</Label>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="leave-slot-label"
+                    data-testid="leave-slot-segmented"
+                    className="inline-flex w-full rounded-full border border-line-soft bg-paper-shade/60 p-0.5"
+                  >
+                    {LEAVE_DURATION_OPTIONS.map((opt) => {
+                      const selected = durationSlot === opt.value;
+                      return (
+                        <Button
+                          key={opt.value}
+                          type="button"
+                          variant="ghost"
+                          role="radio"
+                          aria-checked={selected}
+                          data-testid={`leave-slot-option-${opt.value}`}
+                          onClick={() => setDurationSlot(opt.value)}
+                          className={`h-auto flex-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                            selected
+                              ? "bg-ink text-paper shadow-xs"
+                              : "text-ink-soft hover:text-ink"
+                          }`}
+                        >
+                          {opt.label}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 md:col-span-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="leave-start-date">
+                      {isMultiDay ? "开始日期" : "请假日期"}
+                    </Label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-soft">
+                      <Checkbox
+                        checked={isMultiDay}
+                        data-testid="leave-multiday-toggle"
+                        onCheckedChange={(checked) => {
+                          const next = Boolean(checked);
+                          setIsMultiDay(next);
+                          if (!next) {
+                            setEndDate(startDate);
+                          }
+                        }}
+                      />
+                      <span>跨天请假</span>
+                    </label>
+                  </div>
+                  <div className={isMultiDay ? "grid grid-cols-2 gap-2" : undefined}>
+                    <Input
+                      id="leave-start-date"
+                      type="date"
+                      value={startDate}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setStartDate(nextVal);
+                        setStartDateDirty(true);
+                        if (!isMultiDay || endDate < nextVal) {
+                          setEndDate(nextVal);
+                        }
+                      }}
+                      required
+                    />
+                    {isMultiDay ? (
+                      <Input
+                        id="leave-end-date"
+                        data-testid="leave-end-date-input"
+                        aria-label="结束日期"
+                        type="date"
+                        min={startDate}
+                        value={endDate}
+                        onChange={(e) => {
+                          setEndDate(e.target.value);
+                          setEndDateDirty(true);
+                        }}
+                        required
+                      />
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label htmlFor="leave-reason-input">请假事由</Label>
+                  <InlineTextAssistTrigger
+                    role="parent"
+                    scenario="leave_reason"
+                    value={reason}
+                    onChange={setReason}
+                    contextHint={`为 ${activeChild.displayName} 申请${leaveType === "sick" ? "病假" : "事假"}（${startDate}${isMultiDay && endDate !== startDate ? ` 至 ${endDate}` : ""}）`}
+                    testIdPrefix="parent-leave-reason-assist"
+                  />
+                </div>
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-testid="leave-reason-chips"
+                  aria-label="常用请假事由快捷选项"
+                >
+                  {LEAVE_REASON_QUICK_CHIPS.map((chip, idx) => (
+                    <Button
+                      key={chip.label}
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      data-testid={`leave-reason-chip-${idx}`}
+                      data-chip-leave-type={chip.leaveType}
+                      onClick={() => {
+                        setLeaveType(chip.leaveType);
+                        setReason((prev) => applyLeaveReasonChip(prev, chip.label));
+                      }}
+                      className="h-auto rounded-full border border-line-soft bg-paper-shade/60 px-2.5 py-1 text-xs font-normal text-ink-soft transition-colors hover:border-ink-you/60 hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {chip.label}
+                    </Button>
+                  ))}
+                </div>
+                <Textarea
+                  id="leave-reason-input"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="点击上方常用事由将自动联动病假/事假并填入，也可补充具体说明。"
+                  rows={2}
+                  required
+                />
+              </div>
+
+              {isSandbox ? (
+                <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-muted">
+                  <Lock className="size-3.5 shrink-0" />
+                  <span>只读沙盒模式下提交请假申请将被安全拦截。</span>
+                </div>
+              ) : null}
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setLeaveFormOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button type="submit" size="sm" disabled={submittingLeave} data-testid="leave-submit-btn">
+                  <span>{submittingLeave ? "递交中..." : "递交请假条"}</span>
+                </Button>
+              </div>
+            </form>
+          </Paper>
+        </div>
+      ) : null}
+
+      {/* 五日素纸周课表（支持点击表头/课程单元格原位展开请假条） */}
+      <Paper
+        stock="paper"
+        rules="none"
+        seed={`parent-graph-timetable-${activeChild.studentId}`}
+        className="space-y-4 p-5 sm:p-6"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">
             <h3 className="font-hand text-xl font-bold text-ink">周一至周五周课表</h3>
@@ -920,7 +946,7 @@ export function ParentTimetableNoticesView({
                         data-leave-slot="full_day"
                         aria-label={`为 ${day.label}（${dateKey}）发起全天请假`}
                         title={`点击为 ${day.label}（${dateKey}）发起全天请假`}
-                        onClick={() => openLeaveDialogForDate(dateKey, "full_day")}
+                        onClick={() => openLeaveFormForDate(dateKey, "full_day")}
                         className="flex h-auto w-full justify-start gap-1.5 rounded-sm px-1 py-0.5 text-left font-normal text-ink transition-colors hover:bg-paper-shade/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
                       >
                         <span>{day.label}</span>
@@ -965,7 +991,7 @@ export function ParentTimetableNoticesView({
                           aria-label={`针对 ${day.label} ${slot.subject}（${durationLabel}）发起请假`}
                           title={`点击针对 ${day.label} ${durationLabel}（${slot.subject}）发起请假`}
                           onClick={() =>
-                            openLeaveDialogForDate(dateKey, inferredDuration, slot.classId)
+                            openLeaveFormForDate(dateKey, inferredDuration, slot.classId)
                           }
                           className="block h-auto w-full rounded-sm p-0 text-left font-normal whitespace-normal transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring print:pointer-events-none"
                         >
@@ -1118,286 +1144,7 @@ export function ParentTimetableNoticesView({
             })}
           </div>
         )}
-          </Paper>
-        </TabsContent>
-
-        <TabsContent value="conference" className="flex flex-col gap-6">
-          {/* 家长会与教师答疑预约（卡片列表、实时余量、原位选档与截止前原子改约） */}
-          <ParentConferenceSection
-            studentId={activeChild.studentId}
-            studentName={activeChild.displayName}
-            highlightedEventId={highlightedConferenceId}
-            onOpenConferenceCountChange={setOpenConferenceCount}
-          />
-        </TabsContent>
-
-        <TabsContent value="notices" className="flex flex-col gap-6">
-          {/* 学校与班级通知列表（Tabs 筛选 + 一键全部确认已读回执） */}
-          <Paper stock="paper" seed="parent-notices-sheet" className="space-y-4 p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
-            <Bell className="size-5 text-marker" />
-            <span>学校与班级通知回执</span>
-          </h3>
-
-          <div className="flex flex-wrap items-center gap-2 print:hidden">
-            {unreadAnnouncements.length > 0 ? (
-              <Button
-                type="button"
-                size="sm"
-                data-testid="timetable-ack-all-notices-btn"
-                disabled={batchAcking}
-                onClick={() => void handleAckAllAnnouncements()}
-              >
-                <CheckCheck className="size-3.5" />
-                <span>
-                  {batchAcking
-                    ? "确认中..."
-                    : `一键全部确认已读 (${unreadAnnouncements.length})`}
-                </span>
-              </Button>
-            ) : null}
-
-            <Tabs
-              value={noticeFilter}
-              onValueChange={(v) => setNoticeFilter(v as "all" | "unread" | "pinned")}
-            >
-              <TabsList>
-                <TabsTrigger value="all">全部 ({announcements.length})</TabsTrigger>
-                <TabsTrigger value="unread">待回执 ({unreadAnnouncements.length})</TabsTrigger>
-                <TabsTrigger value="pinned">
-                  置顶 ({announcements.filter((a) => a.isPinned).length})
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
-          </div>
-        </div>
-
-        {filteredAnnouncements.length === 0 ? (
-          <p className="py-4 text-center text-sm text-ink-muted">
-            当前筛选条件下暂无班级通知，一切井然有序。
-          </p>
-        ) : (
-          <ParentNoticeAckCardList
-            items={filteredAnnouncements}
-            variant="full"
-            isAcked={isAnnouncementAcked}
-            ackingNoticeId={ackingNoticeId}
-            batchAckingNotices={batchAcking}
-            onAckSingle={handleAckAnnouncement}
-            ackTestIdPrefix="timetable-ack-notice"
-            highlightedNoticeId={highlightedNoticeId}
-            studentUserId={activeChild.studentId}
-            onFormSubmitted={onRefreshChildHub}
-            onItemRef={(id, el) => {
-              noticeRefs.current[id] = el;
-            }}
-            renderExtraFooter={(ann) => (
-              <div className="pt-2 print:hidden">
-                <ClassCommentThread
-                  targetType="announcement"
-                  targetId={ann.id}
-                  variant="parent"
-                  title="公告追问与老师回复"
-                  defaultExpanded={false}
-                  initialAllowComments={ann.allowComments ?? true}
-                  guardWrite={guardWrite}
-                  emptyHint="对通知时间或准备物品有疑问？可在这里温和追问老师。"
-                  testIdPrefix={`parent-ann-comments-${ann.id}`}
-                />
-              </div>
-            )}
-          />
-        )}
-          </Paper>
-        </TabsContent>
-      </Tabs>
-
-      {/* 发起请假申请 Dialog */}
-      <Dialog open={leaveDialogOpen} onOpenChange={setLeaveDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="font-hand text-xl">
-              为 {activeChild.displayName} 填写请假条
-            </DialogTitle>
-            <DialogDescription>
-              递交后班主任将在教师端收到提醒，审批结果实时同步至您的伴学手账。
-            </DialogDescription>
-          </DialogHeader>
-
-          <form onSubmit={(e) => void handleCreateLeave(e)} className="space-y-4">
-            {enrolledClasses.length > 1 ? (
-              <div className="space-y-1.5">
-                <Label htmlFor="leave-class-select">请假班级</Label>
-                <Select value={selectedClassId} onValueChange={setSelectedClassId}>
-                  <SelectTrigger id="leave-class-select" data-testid="leave-class-select">
-                    <SelectValue placeholder="选择目标请假班级" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {enrolledClasses.map((cls) => (
-                      <SelectItem key={cls.id} value={cls.id}>
-                        {cls.className}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            ) : null}
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label id="leave-type-label">请假类型</Label>
-                <div
-                  role="radiogroup"
-                  aria-labelledby="leave-type-label"
-                  data-testid="leave-type-segmented"
-                  className="inline-flex w-full rounded-full border border-line-soft bg-paper-shade/60 p-0.5"
-                >
-                  {LEAVE_TYPE_OPTIONS.map((opt) => {
-                    const selected = leaveType === opt.value;
-                    return (
-                      <Button
-                        key={opt.value}
-                        type="button"
-                        variant="ghost"
-                        role="radio"
-                        aria-checked={selected}
-                        data-testid={`leave-type-option-${opt.value}`}
-                        onClick={() => setLeaveType(opt.value)}
-                        className={`h-auto flex-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                          selected
-                            ? "bg-ink text-paper shadow-xs"
-                            : "text-ink-soft hover:text-ink"
-                        }`}
-                      >
-                        {opt.label}
-                      </Button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label id="leave-slot-label">请假时段</Label>
-                <div
-                  role="radiogroup"
-                  aria-labelledby="leave-slot-label"
-                  data-testid="leave-slot-segmented"
-                  className="inline-flex w-full rounded-full border border-line-soft bg-paper-shade/60 p-0.5"
-                >
-                  {LEAVE_DURATION_OPTIONS.map((opt) => {
-                    const selected = durationSlot === opt.value;
-                    return (
-                      <Button
-                        key={opt.value}
-                        type="button"
-                        variant="ghost"
-                        role="radio"
-                        aria-checked={selected}
-                        data-testid={`leave-slot-option-${opt.value}`}
-                        onClick={() => setDurationSlot(opt.value)}
-                        className={`h-auto flex-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                          selected
-                            ? "bg-ink text-paper shadow-xs"
-                            : "text-ink-soft hover:text-ink"
-                        }`}
-                      >
-                        {opt.label}
-                      </Button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="leave-start-date">开始日期</Label>
-                <Input
-                  id="leave-start-date"
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => {
-                    setStartDate(e.target.value);
-                    setStartDateDirty(true);
-                  }}
-                  required
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="leave-end-date">结束日期</Label>
-                <Input
-                  id="leave-end-date"
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => {
-                    setEndDate(e.target.value);
-                    setEndDateDirty(true);
-                  }}
-                  required
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label htmlFor="leave-reason-input">请假事由</Label>
-                <InlineTextAssistTrigger
-                  role="parent"
-                  scenario="leave_reason"
-                  value={reason}
-                  onChange={setReason}
-                  contextHint={`为 ${activeChild.displayName} 申请${leaveType === "sick" ? "病假" : "事假"}（${startDate} 至 ${endDate}）`}
-                  testIdPrefix="parent-leave-reason-assist"
-                />
-              </div>
-              <div
-                className="flex flex-wrap items-center gap-1.5"
-                data-testid="leave-reason-chips"
-                aria-label="常用请假事由快捷选项"
-              >
-                {LEAVE_REASON_QUICK_CHIPS.map((chip, idx) => (
-                  <Button
-                    key={chip}
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    data-testid={`leave-reason-chip-${idx}`}
-                    onClick={() => setReason((prev) => applyLeaveReasonChip(prev, chip))}
-                    className="h-auto rounded-full border border-line-soft bg-paper-shade/60 px-2.5 py-1 text-xs font-normal text-ink-soft transition-colors hover:border-ink-you/60 hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {chip}
-                  </Button>
-                ))}
-              </div>
-              <Textarea
-                id="leave-reason-input"
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="可点击上方常用事由一键填入，或补充具体说明。"
-                rows={3}
-                required
-              />
-            </div>
-
-            {isSandbox ? (
-              <div className="flex items-center gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-muted">
-                <Lock className="size-3.5 shrink-0" />
-                <span>只读沙盒模式下提交请假申请将被安全拦截。</span>
-              </div>
-            ) : null}
-
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setLeaveDialogOpen(false)}>
-                取消
-              </Button>
-              <Button type="submit" disabled={submittingLeave}>
-                <span>{submittingLeave ? "递交中..." : "递交请假条"}</span>
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      </Paper>
 
       {/* 撤回请假二次确认 */}
       <AlertDialog
