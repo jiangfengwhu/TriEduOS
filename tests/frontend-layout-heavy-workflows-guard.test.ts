@@ -65,6 +65,13 @@ describe("Heavy workflows (>30s) layout guard: main workspace secondary views & 
       forbidNestedInterceptPatch: true,
     },
     {
+      name: "家长端 · 学期成绩评语报告单详情阅读",
+      file: "src/client/features/parent/ParentTermReportCardSection.tsx",
+      testId: "parent-term-report-card-detail-sheet",
+      forbidAnySheet: true,
+      forbidNestedInterceptPatch: true,
+    },
+    {
       name: "教师端 · 家长会三标签预约花名册管理",
       file: "src/client/features/teacher/TeacherConferencePanel.tsx",
       testId: "teacher-conference-detail-workspace",
@@ -115,12 +122,6 @@ describe("Heavy workflows (>30s) layout guard: main workspace secondary views & 
       name: "教师端 · 代课教学交接包",
       file: "src/client/features/teacher/SubstituteHandoverPackSheet.tsx",
       testId: "handover-pack-drawer",
-      forbidAnySheet: true,
-    },
-    {
-      name: "家长端 · 学期成绩评语报告单详情阅读",
-      file: "src/client/features/parent/ParentTermReportCardSection.tsx",
-      testId: "parent-term-report-card-detail-sheet",
       forbidAnySheet: true,
     },
     {

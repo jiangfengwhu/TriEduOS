@@ -8,6 +8,7 @@ import {
   BookOpenCheck,
   CalendarClock,
   CalendarDays,
+  CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -18,6 +19,7 @@ import {
   Heart,
   List,
   MessageCircleHeart,
+  MessageSquare,
   Printer,
   RefreshCw,
   RotateCcw,
@@ -31,7 +33,6 @@ import type {
   LinkedChildSummary,
   ParentChildAssignmentItem,
   ParentChildHubResponse,
-  ParentTimelineEvent,
   WorkspaceDashboardResponse,
 } from "@shared/types";
 import {
@@ -92,10 +93,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import {
+  ParentNoticeAckCardList,
   ParentReadonlyTextbooksDrawer,
   relationshipLabel,
+  useParentNoticeAck,
   type ParentTabId,
 } from "./shared";
+import type { ParentMessagesSection } from "./ParentMessagesView";
 import type { ParentTimetableSection } from "./ParentTimetableNoticesView";
 import {
   useParentViewAssistantContext,
@@ -113,6 +117,8 @@ export interface ParentOverviewViewProps {
     section: ParentTimetableSection,
     options?: { openLeaveDialog?: boolean },
   ) => void;
+  onNavigateMessagesSection?: (section: ParentMessagesSection) => void;
+  onAskTeacherAboutHomework?: (assignment: ParentChildAssignmentItem) => void;
   onRefreshChildHub?: () => void;
   sharedAckedNoticeIds?: Record<string, boolean>;
   onMarkAckedNoticeIds?: (ids: string[]) => void;
@@ -141,7 +147,11 @@ export function ParentOverviewView({
   onRetryHub,
   onNavigateTab,
   onNavigateTimetableSection,
+  onNavigateMessagesSection,
+  onAskTeacherAboutHomework,
+  onRefreshChildHub,
   sharedAckedNoticeIds,
+  onMarkAckedNoticeIds,
   notificationFocus,
   onClearNotificationFocus,
 }: ParentOverviewViewProps) {
@@ -305,10 +315,21 @@ export function ParentOverviewView({
     return scopedHub?.announcements ?? [];
   }, [scopedHub?.announcements]);
 
-  const unreadAnnouncements = useMemo(
-    () => announcements.filter((ann) => !ann.acknowledgedByMe && !sharedAckedNoticeIds?.[ann.id]),
-    [announcements, sharedAckedNoticeIds],
-  );
+  const {
+    ackingNoticeId,
+    batchAckingNotices,
+    unreadAnnouncements,
+    isAnnouncementAcked,
+    handleAckSingleNotice,
+    handleAckAllNotices,
+  } = useParentNoticeAck({
+    studentId: activeChild.studentId,
+    announcements,
+    guardWrite,
+    onRefreshChildHub,
+    sharedAckedIds: sharedAckedNoticeIds,
+    onMarkAckedIds: onMarkAckedNoticeIds,
+  });
 
   const overviewAssistantInput = useMemo<ParentViewAssistantContextInput>(
     () => ({
@@ -375,24 +396,6 @@ export function ParentOverviewView({
     [onNavigateTab, onNavigateTimetableSection],
   );
 
-  const gradedFeedbackAssignments = useMemo(() => {
-    const allGraded = (scopedHub?.assignments ?? []).filter(
-      (asg) =>
-        asg.submissionStatus === "graded" &&
-        !asg.gradePendingRelease &&
-        (Boolean(asg.feedback?.trim()) || Boolean(asg.voiceFeedbackKey)),
-    );
-    const sliced = allGraded.slice(0, 4);
-    const targetId = notificationFocus?.targetEntityId?.trim();
-    if (targetId && !sliced.some((asg) => asg.id === targetId)) {
-      const focused = allGraded.find((asg) => asg.id === targetId);
-      if (focused) {
-        return [focused, ...sliced];
-      }
-    }
-    return sliced;
-  }, [notificationFocus?.targetEntityId, scopedHub?.assignments]);
-
   const visibleHighlights = useMemo(() => {
     const sliced = highlights.slice(0, 6);
     const targetId = notificationFocus?.targetEntityId?.trim();
@@ -405,44 +408,20 @@ export function ParentOverviewView({
     return sliced;
   }, [highlights, notificationFocus?.targetEntityId]);
 
-  // 近期伴学时间轴去重：过滤已在上方作业评语、表扬便签墙或待回执通知中呈现过的同源事件
-  const timeline: ParentTimelineEvent[] = useMemo(() => {
-    const shownIds = new Set<string>();
-    const shownTitles = new Set<string>();
-    const shownDetails = new Set<string>();
-    for (const asg of gradedFeedbackAssignments) {
-      shownIds.add(asg.id);
-      if (asg.titleZh) shownTitles.add(asg.titleZh.trim());
-    }
-    for (const h of visibleHighlights) {
-      shownIds.add(h.id);
-      if (h.labelZh) shownTitles.add(h.labelZh.trim());
-      if (h.comment) shownDetails.add(h.comment.trim());
-    }
-    for (const ann of unreadAnnouncements.slice(0, 3)) {
-      shownIds.add(ann.id);
-      if (ann.titleZh) shownTitles.add(ann.titleZh.trim());
-    }
-    const rawTimeline = scopedHub?.timeline ?? [];
-    const deduped = rawTimeline.filter((ev) => {
-      if (shownIds.has(ev.id)) return false;
-      for (const id of shownIds) {
-        if (ev.id.endsWith(`-${id}`) || ev.id.endsWith(`:${id}`)) return false;
-      }
-      if (ev.titleZh && shownTitles.has(ev.titleZh.trim())) return false;
-      if (ev.detailZh && shownDetails.has(ev.detailZh.trim())) return false;
-      return true;
-    });
-    return deduped.slice(0, 6);
-  }, [gradedFeedbackAssignments, scopedHub?.timeline, unreadAnnouncements, visibleHighlights]);
-
   // 深链与通知聚焦：等待新子女 scopedHub 加载完成后精准滚动并短暂高亮目标作业或课堂表扬
   useEffect(() => {
     const targetId = notificationFocus?.targetEntityId?.trim();
     if (!targetId || !scopedHub) return;
 
-    const matchedAssignment = gradedFeedbackAssignments.find((asg) => asg.id === targetId);
+    const matchedAssignment = (scopedHub.assignments ?? []).find((asg) => asg.id === targetId);
     if (matchedAssignment) {
+      setSelectedSubject("all");
+      if (
+        matchedAssignment.submissionStatus === "submitted" ||
+        matchedAssignment.submissionStatus === "graded"
+      ) {
+        setShowCompletedAssignments(true);
+      }
       setHighlightedAssignmentId(targetId);
       setHighlightedHighlightId(null);
 
@@ -502,7 +481,6 @@ export function ParentOverviewView({
     }
     return undefined;
   }, [
-    gradedFeedbackAssignments,
     notificationFocus,
     onClearNotificationFocus,
     scopedHub,
@@ -1013,66 +991,93 @@ export function ParentOverviewView({
                       <div className="space-y-2">
                         {groupedAssignments.pendingAndOverdue.map((asg) => {
                           const overdue = isAssignmentOverdue(asg);
+                          const isHighlighted = highlightedAssignmentId === asg.id;
                           return (
-                            <Paper
+                            <div
                               key={asg.id}
-                              stock="slip"
-                              seed={`p-asg-pending-${asg.id}`}
-                              data-testid={`parent-homework-card-${asg.id}`}
-                              className="flex flex-wrap items-start justify-between gap-3 p-3.5"
+                              ref={(el) => {
+                                assignmentRefs.current[asg.id] = el;
+                              }}
+                              data-assignment-id={asg.id}
+                              data-highlighted={isHighlighted ? "true" : undefined}
+                              className={
+                                isHighlighted
+                                  ? "rounded-sm ring-2 ring-marker ring-offset-2 ring-offset-paper"
+                                  : undefined
+                              }
                             >
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <Badge variant="outline" className="text-xs">
-                                    {asg.courseNameZh || asg.className}
-                                  </Badge>
-                                  {overdue ? (
-                                    <Badge
-                                      variant="outline"
-                                      className="border-marker text-xs text-marker"
-                                    >
-                                      已逾期 · 建议优先完成
+                              <Paper
+                                stock="slip"
+                                seed={`p-asg-pending-${asg.id}`}
+                                data-testid={`parent-homework-card-${asg.id}`}
+                                className="flex flex-wrap items-start justify-between gap-3 p-3.5"
+                              >
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Badge variant="outline" className="text-xs">
+                                      {asg.courseNameZh || asg.className}
                                     </Badge>
-                                  ) : (
-                                    <Badge variant="secondary" className="text-xs">
-                                      待提交
-                                    </Badge>
-                                  )}
+                                    {overdue ? (
+                                      <Badge
+                                        variant="outline"
+                                        className="border-marker text-xs text-marker"
+                                      >
+                                        已逾期 · 建议优先完成
+                                      </Badge>
+                                    ) : (
+                                      <Badge variant="secondary" className="text-xs">
+                                        待提交
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  <p className="font-hand text-sm font-bold text-ink">
+                                    {asg.titleZh || asg.titleEn}
+                                  </p>
+                                  <p className="ll-num text-xs tabular-nums text-ink-muted">
+                                    截止：{formatShortMonthDayTime(asg.dueAt, "近期")}
+                                  </p>
                                 </div>
-                                <p className="font-hand text-sm font-bold text-ink">
-                                  {asg.titleZh || asg.titleEn}
-                                </p>
-                                <p className="ll-num text-xs tabular-nums text-ink-muted">
-                                  截止：{formatShortMonthDayTime(asg.dueAt, "近期")}
-                                </p>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1.5 print:hidden">
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="ghost"
-                                  data-testid={`parent-homework-textbook-${asg.id}`}
-                                  className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
-                                  onClick={() =>
-                                    handleOpenTextbooksDrawer(asg.courseNameZh || asg.className)
-                                  }
-                                >
-                                  <BookOpen className="size-3.5 text-ink-you" />
-                                  <span>课本</span>
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="outline"
-                                  data-testid={`parent-homework-ai-tutor-${asg.id}`}
-                                  className="shrink-0 whitespace-nowrap"
-                                  onClick={() => handleOpenHomeworkTutoring(asg)}
-                                >
-                                  <Sparkles className="size-3.5 text-marker" />
-                                  <span>AI 伴学辅导</span>
-                                </Button>
-                              </div>
-                            </Paper>
+                                <div className="flex shrink-0 flex-wrap items-center gap-1.5 print:hidden">
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    data-testid={`parent-homework-textbook-${asg.id}`}
+                                    className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
+                                    onClick={() =>
+                                      handleOpenTextbooksDrawer(asg.courseNameZh || asg.className)
+                                    }
+                                  >
+                                    <BookOpen className="size-3.5 text-ink-you" />
+                                    <span>课本</span>
+                                  </Button>
+                                  {onAskTeacherAboutHomework ? (
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="ghost"
+                                      data-testid={`parent-homework-ask-teacher-${asg.id}`}
+                                      className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
+                                      onClick={() => onAskTeacherAboutHomework(asg)}
+                                    >
+                                      <MessageSquare className="size-3.5 text-green" />
+                                      <span>问任课老师</span>
+                                    </Button>
+                                  ) : null}
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="outline"
+                                    data-testid={`parent-homework-ai-tutor-${asg.id}`}
+                                    className="shrink-0 whitespace-nowrap"
+                                    onClick={() => handleOpenHomeworkTutoring(asg)}
+                                  >
+                                    <Sparkles className="size-3.5 text-marker" />
+                                    <span>AI 伴学辅导</span>
+                                  </Button>
+                                </div>
+                              </Paper>
+                            </div>
                           );
                         })}
                       </div>
@@ -1089,56 +1094,119 @@ export function ParentOverviewView({
                         </span>
                       </div>
                       <div className="space-y-2">
-                        {groupedAssignments.returned.map((asg) => (
-                          <Paper
-                            key={asg.id}
-                            stock="slip"
-                            seed={`p-asg-returned-${asg.id}`}
-                            data-testid={`parent-homework-card-${asg.id}`}
-                            className="flex flex-wrap items-start justify-between gap-3 p-3.5"
-                          >
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <Badge variant="outline" className="text-xs">
-                                  {asg.courseNameZh || asg.className}
-                                </Badge>
-                                <Badge
-                                  variant="outline"
-                                  className="border-marker text-xs text-marker"
-                                >
-                                  待订正
-                                </Badge>
-                              </div>
-                              <p className="font-hand text-sm font-bold text-ink">
-                                {asg.titleZh || asg.titleEn}
-                              </p>
-                              {asg.feedback?.trim() ? (
-                                <p className="line-clamp-2 text-xs text-ink-soft">
-                                  老师评语：{asg.feedback}
-                                </p>
-                              ) : null}
-                              <p className="ll-num text-xs tabular-nums text-ink-muted">
-                                截止：{formatShortMonthDayTime(asg.dueAt, "近期")}
-                              </p>
-                            </div>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              data-testid={`parent-homework-ai-tutor-${asg.id}`}
-                              className="shrink-0 whitespace-nowrap print:hidden"
-                              onClick={() => handleOpenHomeworkTutoring(asg)}
+                        {groupedAssignments.returned.map((asg) => {
+                          const isHighlighted = highlightedAssignmentId === asg.id;
+                          return (
+                            <div
+                              key={asg.id}
+                              ref={(el) => {
+                                assignmentRefs.current[asg.id] = el;
+                              }}
+                              data-assignment-id={asg.id}
+                              data-highlighted={isHighlighted ? "true" : undefined}
+                              className={
+                                isHighlighted
+                                  ? "rounded-sm ring-2 ring-marker ring-offset-2 ring-offset-paper"
+                                  : undefined
+                              }
                             >
-                              <Sparkles className="size-3.5 text-marker" />
-                              <span>AI 伴学辅导</span>
-                            </Button>
-                          </Paper>
-                        ))}
+                              <Paper
+                                stock="slip"
+                                seed={`p-asg-returned-${asg.id}`}
+                                data-testid={`parent-homework-card-${asg.id}`}
+                                className="space-y-2.5 p-3.5"
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                  <div className="min-w-0 flex-1 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Badge variant="outline" className="text-xs">
+                                        {asg.courseNameZh || asg.className}
+                                      </Badge>
+                                      <Badge
+                                        variant="outline"
+                                        className="border-marker text-xs text-marker"
+                                      >
+                                        待订正
+                                      </Badge>
+                                      {asg.score !== null && !asg.gradePendingRelease ? (
+                                        <Badge variant="outline" className="ll-num text-xs tabular-nums">
+                                          {asg.score}/{asg.maxScore}
+                                        </Badge>
+                                      ) : null}
+                                    </div>
+                                    <p className="font-hand text-sm font-bold text-ink">
+                                      {asg.titleZh || asg.titleEn}
+                                    </p>
+                                    <p className="ll-num text-xs tabular-nums text-ink-muted">
+                                      截止：{formatShortMonthDayTime(asg.dueAt, "近期")}
+                                    </p>
+                                  </div>
+                                  <div className="flex shrink-0 flex-wrap items-center gap-1.5 print:hidden">
+                                    {onAskTeacherAboutHomework ? (
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="ghost"
+                                        data-testid={`parent-homework-ask-teacher-${asg.id}`}
+                                        className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
+                                        onClick={() => onAskTeacherAboutHomework(asg)}
+                                      >
+                                        <MessageSquare className="size-3.5 text-green" />
+                                        <span>问任课老师</span>
+                                      </Button>
+                                    ) : null}
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="outline"
+                                      data-testid={`parent-homework-ai-tutor-${asg.id}`}
+                                      className="shrink-0 whitespace-nowrap"
+                                      onClick={() => handleOpenHomeworkTutoring(asg)}
+                                    >
+                                      <Sparkles className="size-3.5 text-marker" />
+                                      <span>AI 伴学辅导</span>
+                                    </Button>
+                                  </div>
+                                </div>
+
+                                {!asg.gradePendingRelease && (asg.feedback?.trim() || asg.voiceFeedbackKey) ? (
+                                  <div
+                                    className="space-y-2 rounded-sm border border-line-soft bg-paper/75 px-3 py-2 text-xs text-ink-soft"
+                                    data-testid={`parent-homework-feedback-${asg.id}`}
+                                  >
+                                    {asg.feedback?.trim() ? (
+                                      <div className="flex flex-wrap items-start justify-between gap-2">
+                                        <p className="min-w-0 flex-1 leading-relaxed text-ink-soft">
+                                          <span className="font-bold text-ink">老师评语：</span>
+                                          {asg.feedback}
+                                        </p>
+                                        <ReadAloudButton
+                                          text={asg.feedback}
+                                          label="朗读"
+                                          testId={`parent-asg-feedback-tts-${asg.id}`}
+                                        />
+                                      </div>
+                                    ) : null}
+                                    {asg.voiceFeedbackKey ? (
+                                      <VoiceAudioBubble
+                                        src={buildStorageDownloadUrl(asg.voiceFeedbackKey, "inline")}
+                                        durationSec={asg.voiceFeedbackDurationSec}
+                                        label="老师语音评语"
+                                        compact
+                                        testId={`parent-asg-voice-feedback-${asg.id}`}
+                                      />
+                                    ) : null}
+                                  </div>
+                                ) : null}
+                              </Paper>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   ) : null}
 
-                  {/* 3. 已完成（默认折叠以保护移动端首屏节奏） */}
+                  {/* 3. 已完成（默认折叠以保护移动端首屏节奏；整合分数、文字评语、朗读与语音气泡） */}
                   {groupedAssignments.completed.length > 0 ? (
                     <div className="space-y-2" data-testid="parent-homework-group-completed">
                       <button
@@ -1161,45 +1229,116 @@ export function ParentOverviewView({
 
                       {showCompletedAssignments ? (
                         <div className="space-y-2">
-                          {groupedAssignments.completed.map((asg) => (
-                            <Paper
-                              key={asg.id}
-                              stock="slip"
-                              seed={`p-asg-done-${asg.id}`}
-                              data-testid={`parent-homework-card-${asg.id}`}
-                              className="flex flex-wrap items-start justify-between gap-3 p-3"
-                            >
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <Badge variant="outline" className="text-xs">
-                                    {asg.courseNameZh || asg.className}
-                                  </Badge>
-                                  <Badge variant="secondary" className="text-xs text-green">
-                                    {asg.submissionStatus === "graded" ? "已批改" : "已提交"}
-                                  </Badge>
-                                  {asg.score !== null && !asg.gradePendingRelease ? (
-                                    <Badge variant="outline" className="ll-num text-xs tabular-nums">
-                                      {asg.score}/{asg.maxScore}
-                                    </Badge>
-                                  ) : null}
-                                </div>
-                                <p className="font-hand text-sm font-bold text-ink">
-                                  {asg.titleZh || asg.titleEn}
-                                </p>
-                              </div>
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                data-testid={`parent-homework-ai-tutor-${asg.id}`}
-                                className="shrink-0 whitespace-nowrap print:hidden"
-                                onClick={() => handleOpenHomeworkTutoring(asg)}
+                          {groupedAssignments.completed.map((asg) => {
+                            const isHighlighted = highlightedAssignmentId === asg.id;
+                            const hasTeacherFeedback =
+                              !asg.gradePendingRelease &&
+                              (Boolean(asg.feedback?.trim()) || Boolean(asg.voiceFeedbackKey));
+                            return (
+                              <div
+                                key={asg.id}
+                                ref={(el) => {
+                                  assignmentRefs.current[asg.id] = el;
+                                }}
+                                data-assignment-id={asg.id}
+                                data-highlighted={isHighlighted ? "true" : undefined}
+                                className={
+                                  isHighlighted
+                                    ? "rounded-sm ring-2 ring-marker ring-offset-2 ring-offset-paper"
+                                    : undefined
+                                }
                               >
-                                <Sparkles className="size-3.5 text-marker" />
-                                <span>AI 伴学辅导</span>
-                              </Button>
-                            </Paper>
-                          ))}
+                                <Paper
+                                  stock="slip"
+                                  seed={`p-asg-done-${asg.id}`}
+                                  data-testid={`parent-homework-card-${asg.id}`}
+                                  className="space-y-2.5 p-3"
+                                >
+                                  <div className="flex flex-wrap items-start justify-between gap-3">
+                                    <div className="min-w-0 flex-1 space-y-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <Badge variant="outline" className="text-xs">
+                                          {asg.courseNameZh || asg.className}
+                                        </Badge>
+                                        <Badge variant="secondary" className="text-xs text-green">
+                                          {asg.submissionStatus === "graded" ? "已批改" : "已提交"}
+                                        </Badge>
+                                        {asg.score !== null && !asg.gradePendingRelease ? (
+                                          <Badge variant="outline" className="ll-num text-xs tabular-nums">
+                                            {asg.score}/{asg.maxScore}
+                                          </Badge>
+                                        ) : null}
+                                      </div>
+                                      <p className="font-hand text-sm font-bold text-ink">
+                                        {asg.titleZh || asg.titleEn}
+                                      </p>
+                                      {asg.gradedAt ? (
+                                        <p className="ll-num text-xs tabular-nums text-ink-muted">
+                                          批改于 {formatShortMonthDayTime(asg.gradedAt, "近期")}
+                                        </p>
+                                      ) : null}
+                                    </div>
+                                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 print:hidden">
+                                      {onAskTeacherAboutHomework ? (
+                                        <Button
+                                          type="button"
+                                          size="xs"
+                                          variant="ghost"
+                                          data-testid={`parent-homework-ask-teacher-${asg.id}`}
+                                          className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
+                                          onClick={() => onAskTeacherAboutHomework(asg)}
+                                        >
+                                          <MessageSquare className="size-3.5 text-green" />
+                                          <span>问任课老师</span>
+                                        </Button>
+                                      ) : null}
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="ghost"
+                                        data-testid={`parent-homework-ai-tutor-${asg.id}`}
+                                        className="shrink-0 whitespace-nowrap"
+                                        onClick={() => handleOpenHomeworkTutoring(asg)}
+                                      >
+                                        <Sparkles className="size-3.5 text-marker" />
+                                        <span>AI 伴学辅导</span>
+                                      </Button>
+                                    </div>
+                                  </div>
+
+                                  {hasTeacherFeedback ? (
+                                    <div
+                                      className="space-y-2 rounded-sm border border-line-soft bg-paper/75 px-3 py-2 text-xs text-ink-soft"
+                                      data-testid={`parent-homework-feedback-${asg.id}`}
+                                    >
+                                      {asg.feedback?.trim() ? (
+                                        <div className="flex flex-wrap items-start justify-between gap-2">
+                                          <p className="min-w-0 flex-1 leading-relaxed text-ink-soft">
+                                            <span className="font-bold text-ink">老师评语：</span>
+                                            {asg.feedback}
+                                          </p>
+                                          <ReadAloudButton
+                                            text={asg.feedback}
+                                            label="朗读"
+                                            testId={`parent-asg-feedback-tts-${asg.id}`}
+                                          />
+                                        </div>
+                                      ) : null}
+                                      {asg.voiceFeedbackKey ? (
+                                        <VoiceAudioBubble
+                                          src={buildStorageDownloadUrl(asg.voiceFeedbackKey, "inline")}
+                                          durationSec={asg.voiceFeedbackDurationSec}
+                                          label="老师语音评语"
+                                          compact
+                                          testId={`parent-asg-voice-feedback-${asg.id}`}
+                                        />
+                                      ) : null}
+                                    </div>
+                                  ) : null}
+                                </Paper>
+                              </div>
+                            );
+                          })}
                         </div>
                       ) : null}
                     </div>
@@ -1207,84 +1346,6 @@ export function ParentOverviewView({
                 </div>
               )}
             </div>
-          </div>
-        </Paper>
-      ) : null}
-
-      {/* 近期作业批改与老师语音/文字评语（低焦虑家长卡片） */}
-      {gradedFeedbackAssignments.length > 0 ? (
-        <Paper
-          stock="paper"
-          seed={`parent-graded-feedback-${activeChild.studentId}`}
-          data-testid="parent-graded-feedback-section"
-          className="space-y-4 p-5 sm:p-6"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="flex items-center gap-2 font-hand text-xl font-bold text-ink">
-              <BookOpenCheck className="size-5 text-ink-you" />
-              <span>近期作业评语与语音反馈</span>
-            </h3>
-            <Badge variant="outline">{gradedFeedbackAssignments.length} 份已批改</Badge>
-          </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {gradedFeedbackAssignments.map((asg) => {
-              const isHighlighted = highlightedAssignmentId === asg.id;
-              return (
-                <div
-                  key={asg.id}
-                  ref={(el) => {
-                    assignmentRefs.current[asg.id] = el;
-                  }}
-                  data-assignment-id={asg.id}
-                  data-highlighted={isHighlighted ? "true" : undefined}
-                  className={
-                    isHighlighted
-                      ? "rounded-sm ring-2 ring-marker ring-offset-2 ring-offset-paper"
-                      : undefined
-                  }
-                >
-                  <StickyNote
-                    color="yellow"
-                    seed={`parent-asg-fb-${asg.id}`}
-                    tilt={false}
-                    className="w-full max-w-none"
-                  >
-                <StickyNoteTitle className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold">
-                  <span className="truncate">{asg.titleZh}</span>
-                  <div className="flex items-center gap-1.5">
-                    {asg.score !== null ? (
-                      <Badge variant="secondary" className="ll-num tabular-nums">
-                        {asg.score}/{asg.maxScore}
-                      </Badge>
-                    ) : null}
-                    {asg.feedback?.trim() ? (
-                      <ReadAloudButton
-                        text={asg.feedback}
-                        label="朗读"
-                        testId={`parent-asg-feedback-tts-${asg.id}`}
-                      />
-                    ) : null}
-                  </div>
-                </StickyNoteTitle>
-                <StickyNoteContent className="space-y-2.5 text-sm leading-relaxed">
-                  {asg.feedback?.trim() ? <p>{asg.feedback}</p> : null}
-                  {asg.voiceFeedbackKey ? (
-                    <VoiceAudioBubble
-                      src={buildStorageDownloadUrl(asg.voiceFeedbackKey, "inline")}
-                      durationSec={asg.voiceFeedbackDurationSec}
-                      label="老师语音评语"
-                      compact
-                      testId={`parent-asg-voice-feedback-${asg.id}`}
-                    />
-                  ) : null}
-                </StickyNoteContent>
-                    <StickyNoteFooter className="text-xs text-ink-muted">
-                      {asg.courseNameZh} · {formatShortMonthDayTime(asg.gradedAt, "近期")}
-                    </StickyNoteFooter>
-                  </StickyNote>
-                </div>
-              );
-            })}
           </div>
         </Paper>
       ) : null}
@@ -1484,173 +1545,70 @@ export function ParentOverviewView({
         )}
       </Paper>
 
-      {/* 待回执通知与快捷直达卡 + 近期伴学时间轴 */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-5">
-          <IndexCard
-            seed="parent-notices-entry-card"
-            hole
-            className="flex h-full flex-col justify-between"
-            data-testid="parent-overview-notices-card"
-          >
-            {unreadAnnouncements.length > 0 ? (
-              <>
-                <IndexCardHeader>
-                  <IndexCardTitle className="flex flex-wrap items-center justify-between gap-2 font-hand text-xl font-bold text-ink">
-                    <span className="flex items-center gap-2">
-                      <Bell className="size-5 text-marker" />
-                      <span>待回执通知</span>
-                      <Badge variant="secondary" data-testid="parent-overview-unread-count">
-                        {unreadAnnouncements.length} 条未读
-                      </Badge>
-                    </span>
-                  </IndexCardTitle>
-                </IndexCardHeader>
-                <IndexCardContent className="space-y-3">
-                  <div className="rounded-sm border border-marker/40 bg-paper-shade/40 p-3 text-sm text-ink-soft">
-                    <p className="font-medium text-ink">
-                      当前有 {unreadAnnouncements.length} 条学校或班级通知待确认回执
-                    </p>
-                    <ul className="mt-2 space-y-1 text-xs text-ink-muted">
-                      {unreadAnnouncements.slice(0, 3).map((ann) => (
-                        <li key={ann.id} className="truncate">
-                          · {ann.titleZh || ann.titleEn || "班级通知"}
-                        </li>
-                      ))}
-                    </ul>
-                    {unreadAnnouncements.length > 3 ? (
-                      <p className="mt-1.5 text-xs text-ink-muted">
-                        另有 {unreadAnnouncements.length - 3} 条待回执通知…
-                      </p>
-                    ) : null}
-                  </div>
+      {/* 待回执班级通知原位签收卡（有未读时呈现，全签收后自动隐藏不占屏） */}
+      {unreadAnnouncements.length > 0 ? (
+        <IndexCard
+          seed={`parent-notices-entry-card-${activeChild.studentId}`}
+          hole
+          className="space-y-3"
+          data-testid="parent-overview-notices-card"
+        >
+          <IndexCardHeader>
+            <IndexCardTitle className="flex flex-wrap items-center justify-between gap-2 font-hand text-xl font-bold text-ink">
+              <span className="flex items-center gap-2">
+                <Bell className="size-5 text-marker" />
+                <span>待回执班级通知</span>
+                <Badge variant="secondary" data-testid="parent-overview-unread-count">
+                  {unreadAnnouncements.length} 条未读
+                </Badge>
+              </span>
+              <div className="flex flex-wrap items-center gap-2 print:hidden">
+                {unreadAnnouncements.length > 1 ? (
                   <Button
                     type="button"
                     size="sm"
-                    className="w-full print:hidden"
-                    data-testid="parent-overview-go-notices-btn"
-                    onClick={() => navigateToTimetableSection("notices")}
-                  >
-                    <span>前往处理通知回执</span>
-                    <ArrowRight className="size-4" />
-                  </Button>
-                </IndexCardContent>
-                <IndexCardFooter className="flex flex-wrap items-center justify-end gap-2 print:hidden">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 px-2.5 text-xs"
-                      onClick={() => onNavigateTab("weekly-report")}
-                    >
-                      成长周报
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 px-2.5 text-xs"
-                      onClick={() => onNavigateTab("messages")}
-                    >
-                      联系班主任
-                    </Button>
-                  </div>
-                </IndexCardFooter>
-              </>
-            ) : (
-              <>
-                <IndexCardHeader>
-                  <IndexCardTitle className="flex items-center justify-between gap-2 font-hand text-xl font-bold text-ink">
-                    <span className="flex items-center gap-2">
-                      <CheckCircle2 className="size-5 text-green" />
-                      <span>家校通知与伴学直达</span>
-                    </span>
-                    <Stamp
-                      text="ALL CLEAR"
-                      shape="rect"
-                      ink="green"
-                      w={86}
-                      h={26}
-                      tilt={-2}
-                      seed="notices-all-clear-stamp"
-                    />
-                  </IndexCardTitle>
-                </IndexCardHeader>
-                <IndexCardContent
-                  className="space-y-3 text-sm leading-relaxed text-ink-soft"
-                  data-testid="parent-overview-notices-all-clear"
-                >
-                  <div className="rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-                    <p className="font-hand text-base font-bold text-ink">暂无待回执通知</p>
-                    <p className="mt-1 text-xs text-ink-muted">
-                      学校与班级通知已全部确认，家校同步平稳安心。
-                    </p>
-                  </div>
-                  <p className="text-xs text-ink-muted">
-                    随时可翻阅{" "}
-                    <span className="font-bold text-ink">{activeChild.displayName}</span>{" "}
-                    的本周成长周报与家庭对话开场白，或直接给班主任留言沟通。
-                  </p>
-                </IndexCardContent>
-                <IndexCardFooter className="flex flex-wrap items-center justify-between gap-2 print:hidden">
-                  <Button type="button" size="sm" onClick={() => onNavigateTab("weekly-report")}>
-                    <span>翻开本周成长周报</span>
-                    <ArrowRight className="size-4" />
-                  </Button>
-                  <Button
-                    type="button"
                     variant="outline"
-                    size="sm"
-                    onClick={() => onNavigateTab("messages")}
+                    disabled={batchAckingNotices}
+                    data-testid="parent-overview-ack-all-btn"
+                    onClick={() => void handleAckAllNotices()}
                   >
-                    给班主任写信
+                    <CheckCheck className="size-3.5 text-green" />
+                    <span>{batchAckingNotices ? "签收中..." : "全部确认已阅"}</span>
                   </Button>
-                </IndexCardFooter>
-              </>
-            )}
-          </IndexCard>
-        </div>
-
-        <div className="lg:col-span-7">
-          <Paper stock="paper" seed="parent-timeline-sheet" className="h-full space-y-4 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-hand text-xl font-bold text-ink">近期伴学时间轴</h3>
-              <Badge variant="outline">{timeline.length} 条动态</Badge>
-            </div>
-
-            {timeline.length === 0 ? (
-              <p className="text-sm text-ink-muted">
-                近期家校动态平稳有序，新的作业反馈、课堂表扬与班级公告将按时间汇聚于此。
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {timeline.map((ev) => (
-                  <Paper
-                    key={ev.id}
-                    stock="slip"
-                    seed={`p-tl-${ev.id}`}
-                    className="flex flex-wrap items-start justify-between gap-2 p-3.5"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-hand text-base font-bold text-ink">
-                          {ev.titleZh}
-                        </span>
-                        {ev.badgeZh ? <Badge variant="secondary">{ev.badgeZh}</Badge> : null}
-                      </div>
-                      <p className="text-sm text-ink-soft">{ev.detailZh}</p>
-                    </div>
-                    <span className="shrink-0 text-xs text-ink-muted">
-                      {formatShortMonthDayTime(ev.timestamp, "近期")}
-                    </span>
-                  </Paper>
-                ))}
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="text-xs text-ink-muted hover:text-ink"
+                  data-testid="parent-overview-go-notices-btn"
+                  onClick={() =>
+                    onNavigateMessagesSection
+                      ? onNavigateMessagesSection("notices")
+                      : onNavigateTab("messages")
+                  }
+                >
+                  <span>查看全部通知与讨论</span>
+                  <ArrowRight className="size-3.5" />
+                </Button>
               </div>
-            )}
-          </Paper>
-        </div>
-      </div>
+            </IndexCardTitle>
+          </IndexCardHeader>
+          <IndexCardContent>
+            <ParentNoticeAckCardList
+              items={unreadAnnouncements}
+              variant="compact"
+              isAcked={isAnnouncementAcked}
+              ackingNoticeId={ackingNoticeId}
+              batchAckingNotices={batchAckingNotices}
+              onAckSingle={handleAckSingleNotice}
+              ackTestIdPrefix="parent-overview-ack"
+              studentUserId={activeChild.studentId}
+              onFormSubmitted={onRefreshChildHub}
+            />
+          </IndexCardContent>
+        </IndexCard>
+      ) : null}
       {/* 按需只读教材参考抽屉 */}
       <ParentReadonlyTextbooksDrawer
         open={textbooksDrawerOpen}

@@ -296,11 +296,11 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
         }),
       );
 
-      // 跨页同步已读：ann_1 在 externalAckedNoticeIds 中为 true 时直接进入清空态
-      expect(html).toContain('data-testid="parent-overview-notices-all-clear"');
-      // 唯一时间线事件保留
-      expect(html).toContain("晨读准时到校");
-      // 课堂表扬仅出现 1 次（在表扬区，不在时间线重复）
+      // 跨页同步已读：ann_1 在 externalAckedNoticeIds 中为 true 时直接隐藏待回执卡片，不渲染 ALL CLEAR 占位与重复底部时间轴
+      expect(html).not.toContain('data-testid="parent-overview-notices-card"');
+      expect(html).not.toContain("ALL CLEAR");
+      expect(html).not.toContain("近期伴学时间轴");
+      // 课堂表扬仅出现 1 次
       const praiseMatches = html.match(/课堂主动分享解题思路/g) ?? [];
       expect(praiseMatches.length).toBe(1);
     });
@@ -346,9 +346,10 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
         }),
       );
 
+      expect(html).toContain('data-testid="parent-weekly-tab-weekly"');
+      expect(html).toContain('data-testid="parent-weekly-tab-term-cards"');
       expect(html).toContain('data-testid="weekly-report-auto-settings-trigger"');
-      expect(html).toContain('data-testid="weekly-report-generate-btn"');
-      expect(html).toContain("生成本周周报");
+      expect(html).toContain("周报设置");
       expect(html).toContain('data-testid="parent-ai-weekly-draft-btn"');
       expect(html).toContain("微调编辑");
       expect(html).not.toContain('data-testid="parent-mistake-worksheet-card"');
@@ -369,10 +370,10 @@ describe("家长端导航重构、移动端底部栏与家校沟通升级", () =
       expect(unlinkIdx).toBeGreaterThan(updateIdx);
       expect(unlinkIdx - redeemIdx).toBeLessThan(2000);
 
-      expect(sharedSrc).toContain("ManageChildRelationshipDialog");
-      expect(sharedSrc).toContain("AlertDialog");
-      expect(wbSrc).toContain('data-testid="parent-manage-child-button"');
-      expect(wbSrc).toContain("ManageChildRelationshipDialog");
+      expect(sharedSrc).toContain("ManageChildRelationshipPopover");
+      expect(sharedSrc).not.toContain("ManageChildRelationshipDialog");
+      expect(sharedSrc).toContain('data-testid="parent-manage-child-button"');
+      expect(wbSrc).toContain("ManageChildRelationshipPopover");
     });
   });
 
