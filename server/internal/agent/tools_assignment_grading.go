@@ -242,18 +242,8 @@ func createClassAssignmentTool() *ToolDefinition {
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
-			seen := map[string]bool{}
 			cids := append([]string{strArg(args, "classId")}, strSliceArg(args, "targetClassIds")...)
-			for _, cid := range cids {
-				if cid == "" || seen[cid] {
-					continue
-				}
-				seen[cid] = true
-				if err := AssertTeacherOwnsClass(ctx, execCtx, cid); err != nil {
-					return err
-				}
-			}
-			return nil
+			return AssertTeacherOwnsClasses(ctx, execCtx, cids)
 		},
 		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
 			title := fallbackText(strArg(args, "titleZh"), fallbackText(strArg(args, "titleEn"), "未命名作业"))

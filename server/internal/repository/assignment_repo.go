@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -585,27 +587,21 @@ type AssignmentRecord struct {
 	CreatedAt               time.Time
 }
 
-func (r *AssignmentRepository) GetAssignmentByID(ctx context.Context, id string) (*AssignmentRecord, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
+const assignmentSelectColumns = `id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
+	attachment_key, due_at, publish_at, max_score, status, assignment_type,
+	questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json,
+	time_limit_minutes,
+	target_student_ids_json, target_group_ids_json, late_policy,
+	late_window_minutes, late_deduct_percent, auto_remind_before_minutes, auto_reminded_at,
+	answer_release_policy, answers_released_at, shuffle_questions, shuffle_options,
+	time_limit_grace_seconds, multi_select_scoring,
+	COALESCE(grade_release_policy, 'immediate'), grades_released_at,
+	COALESCE(allow_comments, TRUE),
+	created_at`
+
+func scanAssignmentRecord(row pgx.Row) (AssignmentRecord, error) {
 	var a AssignmentRecord
-	err := r.pool.QueryRow(
-		ctx,
-		`SELECT id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
-		        attachment_key, due_at, publish_at, max_score, status, assignment_type,
-		        questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json,
-		        time_limit_minutes,
-		        target_student_ids_json, target_group_ids_json, late_policy,
-		        late_window_minutes, late_deduct_percent, auto_remind_before_minutes, auto_reminded_at,
-		        answer_release_policy, answers_released_at, shuffle_questions, shuffle_options,
-		        time_limit_grace_seconds, multi_select_scoring,
-		        COALESCE(grade_release_policy, 'immediate'), grades_released_at,
-		        COALESCE(allow_comments, TRUE),
-		        created_at
-		 FROM assignments WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
-		id,
-	).Scan(
+	err := row.Scan(
 		&a.ID, &a.CourseID, &a.ClassID, &a.TeacherUserID, &a.TitleZh, &a.TitleEn,
 		&a.DescriptionZh, &a.DescriptionEn, &a.AttachmentKey, &a.DueAt, &a.PublishAt,
 		&a.MaxScore, &a.Status, &a.AssignmentType, &a.QuestionsJSON, &a.RubricJSON,
@@ -618,6 +614,19 @@ func (r *AssignmentRepository) GetAssignmentByID(ctx context.Context, id string)
 		&a.AllowComments,
 		&a.CreatedAt,
 	)
+	return a, err
+}
+
+func (r *AssignmentRepository) GetAssignmentByID(ctx context.Context, id string) (*AssignmentRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	a, err := scanAssignmentRecord(r.pool.QueryRow(
+		ctx,
+		`SELECT `+assignmentSelectColumns+`
+		 FROM assignments WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+		id,
+	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apierror.NotFound("NOT_FOUND", "Assignment not found")
@@ -625,6 +634,127 @@ func (r *AssignmentRepository) GetAssignmentByID(ctx context.Context, id string)
 		return nil, apierror.Internal("Failed to load assignment")
 	}
 	return &a, nil
+}
+
+// CreateAssignmentRow holds the column values for a single row in a batch assignment insert.
+type CreateAssignmentRow struct {
+	ID                      string
+	CourseID                string
+	ClassID                 string
+	TeacherUserID           string
+	TitleZh                 string
+	TitleEn                 string
+	DescriptionZh           string
+	DescriptionEn           string
+	AttachmentKey           *string
+	DueAt                   time.Time
+	PublishAt               *time.Time
+	MaxScore                int
+	Status                  string
+	AssignmentType          string
+	QuestionsJSON           string
+	RubricJSON              string
+	TextbookID              *string
+	ChapterID               *string
+	KnowledgePtsJSON        string
+	TimeLimitMinutes        *int
+	TargetStudentIDsJSON    string
+	TargetGroupIDsJSON      string
+	LatePolicy              string
+	LateWindowMinutes       int
+	LateDeductPercent       int
+	AutoRemindBeforeMinutes *int
+	AnswerReleasePolicy     string
+	ShuffleQuestions        bool
+	ShuffleOptions          bool
+	TimeLimitGraceSeconds   int
+	MultiSelectScoring      string
+	GradeReleasePolicy      string
+	AllowComments           bool
+	CreatedAt               time.Time
+}
+
+// BatchInsertAssignmentsTx inserts all rows within a single multi-row INSERT ... RETURNING
+// statement on tx and returns the created AssignmentRecord slice in the exact input order.
+func (r *AssignmentRepository) BatchInsertAssignmentsTx(ctx context.Context, tx pgx.Tx, rows []CreateAssignmentRow) ([]AssignmentRecord, error) {
+	if len(rows) == 0 {
+		return []AssignmentRecord{}, nil
+	}
+	if tx == nil {
+		return nil, apierror.Internal("Failed to create assignment")
+	}
+
+	const colsPerRow = 34
+	var sb strings.Builder
+	sb.WriteString(`INSERT INTO assignments (
+		id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
+		attachment_key, due_at, publish_at, max_score, status, assignment_type,
+		questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json,
+		time_limit_minutes,
+		target_student_ids_json, target_group_ids_json, late_policy,
+		late_window_minutes, late_deduct_percent, auto_remind_before_minutes,
+		answer_release_policy, shuffle_questions, shuffle_options,
+		time_limit_grace_seconds, multi_select_scoring, grade_release_policy,
+		allow_comments, created_at
+	) VALUES `)
+
+	args := make([]any, 0, len(rows)*colsPerRow)
+	for i, row := range rows {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		base := i * colsPerRow
+		sb.WriteByte('(')
+		for j := 1; j <= colsPerRow; j++ {
+			if j > 1 {
+				sb.WriteString(", ")
+			}
+			sb.WriteByte('$')
+			sb.WriteString(strconv.Itoa(base + j))
+		}
+		sb.WriteByte(')')
+		args = append(args,
+			row.ID, row.CourseID, row.ClassID, row.TeacherUserID, row.TitleZh, row.TitleEn, row.DescriptionZh, row.DescriptionEn,
+			row.AttachmentKey, row.DueAt, row.PublishAt, row.MaxScore, row.Status, row.AssignmentType,
+			row.QuestionsJSON, row.RubricJSON, row.TextbookID, row.ChapterID, row.KnowledgePtsJSON,
+			row.TimeLimitMinutes,
+			row.TargetStudentIDsJSON, row.TargetGroupIDsJSON, row.LatePolicy,
+			row.LateWindowMinutes, row.LateDeductPercent, row.AutoRemindBeforeMinutes,
+			row.AnswerReleasePolicy, row.ShuffleQuestions, row.ShuffleOptions,
+			row.TimeLimitGraceSeconds, row.MultiSelectScoring, row.GradeReleasePolicy,
+			row.AllowComments, row.CreatedAt,
+		)
+	}
+	sb.WriteString(" RETURNING ")
+	sb.WriteString(assignmentSelectColumns)
+
+	pgRows, err := tx.Query(ctx, sb.String(), args...)
+	if err != nil {
+		return nil, apierror.Internal("Failed to create assignment")
+	}
+	defer pgRows.Close()
+
+	recByID := make(map[string]AssignmentRecord, len(rows))
+	for pgRows.Next() {
+		rec, scanErr := scanAssignmentRecord(pgRows)
+		if scanErr != nil {
+			return nil, apierror.Internal("Failed to create assignment")
+		}
+		recByID[rec.ID] = rec
+	}
+	if err := pgRows.Err(); err != nil {
+		return nil, apierror.Internal("Failed to create assignment")
+	}
+
+	result := make([]AssignmentRecord, 0, len(rows))
+	for _, row := range rows {
+		rec, ok := recByID[row.ID]
+		if !ok {
+			return nil, apierror.Internal("Failed to create assignment")
+		}
+		result = append(result, rec)
+	}
+	return result, nil
 }
 
 func (r *AssignmentRepository) EnsureCourseForClass(ctx context.Context, classID, teacherID, schoolID string) (string, error) {
@@ -656,6 +786,135 @@ func (r *AssignmentRepository) EnsureCourseForClass(ctx context.Context, classID
 		return "", apierror.Internal("Failed to ensure default course for class")
 	}
 	return courseID, nil
+}
+
+// EnsureCoursesForClasses batch-fetches existing courses for all given classIDs and
+// batch-inserts default courses only for classes that do not yet have one.
+// When tx is non-nil all queries run inside tx; otherwise they run on r.pool.
+func (r *AssignmentRepository) EnsureCoursesForClasses(ctx context.Context, tx pgx.Tx, classIDs []string, teacherID, schoolID string) (map[string]string, error) {
+	uniqueIDs := make([]string, 0, len(classIDs))
+	seen := make(map[string]struct{}, len(classIDs))
+	for _, cid := range classIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" {
+			continue
+		}
+		if _, ok := seen[cid]; !ok {
+			seen[cid] = struct{}{}
+			uniqueIDs = append(uniqueIDs, cid)
+		}
+	}
+	courseByClass := make(map[string]string, len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		return courseByClass, nil
+	}
+
+	type queryExecer interface {
+		Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+		Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	}
+	var db queryExecer
+	if tx != nil {
+		db = tx
+	} else {
+		if err := RequirePool(r.pool); err != nil {
+			return nil, err
+		}
+		db = r.pool
+	}
+
+	rows, err := db.Query(
+		ctx,
+		`SELECT DISTINCT ON (class_id) class_id, id
+		 FROM subjects_courses
+		 WHERE class_id = ANY($1::text[])
+		 ORDER BY class_id, created_at ASC`,
+		uniqueIDs,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to ensure default course for class")
+	}
+	for rows.Next() {
+		var cid, courseID string
+		if scanErr := rows.Scan(&cid, &courseID); scanErr != nil {
+			rows.Close()
+			return nil, apierror.Internal("Failed to ensure default course for class")
+		}
+		if courseID != "" {
+			courseByClass[cid] = courseID
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, apierror.Internal("Failed to ensure default course for class")
+	}
+	rows.Close()
+
+	missingIDs := make([]string, 0)
+	for _, cid := range uniqueIDs {
+		if courseByClass[cid] == "" {
+			missingIDs = append(missingIDs, cid)
+		}
+	}
+	if len(missingIDs) == 0 {
+		return courseByClass, nil
+	}
+
+	subjByClass := make(map[string]string, len(missingIDs))
+	stageByClass := make(map[string]string, len(missingIDs))
+	clsRows, err := db.Query(
+		ctx,
+		`SELECT id, COALESCE(subject, ''), COALESCE(stage, '')
+		 FROM grades_classes
+		 WHERE id = ANY($1::text[])`,
+		missingIDs,
+	)
+	if err == nil {
+		for clsRows.Next() {
+			var cid, subj, stage string
+			if clsRows.Scan(&cid, &subj, &stage) == nil {
+				subjByClass[cid] = subj
+				stageByClass[cid] = stage
+			}
+		}
+		clsRows.Close()
+	}
+
+	ids := make([]string, 0, len(missingIDs))
+	classIDArr := make([]string, 0, len(missingIDs))
+	codes := make([]string, 0, len(missingIDs))
+	names := make([]string, 0, len(missingIDs))
+	stages := make([]string, 0, len(missingIDs))
+	for _, cid := range missingIDs {
+		subj := subjByClass[cid]
+		if subj == "" {
+			subj = "综合课程"
+		}
+		stage := stageByClass[cid]
+		if stage != "elementary" && stage != "middle" && stage != "high" {
+			stage = "middle"
+		}
+		courseID := auth.NewID("crs", 10)
+		courseByClass[cid] = courseID
+		ids = append(ids, courseID)
+		classIDArr = append(classIDArr, cid)
+		codes = append(codes, "AUTO-"+courseID[4:8])
+		names = append(names, subj)
+		stages = append(stages, stage)
+	}
+
+	_, err = db.Exec(
+		ctx,
+		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage, created_at)
+		 SELECT t.id, $1, t.class_id, $2, t.code, t.name, t.name, t.stage, NOW()
+		 FROM UNNEST($3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
+		      AS t(id, class_id, code, name, stage)`,
+		schoolID, teacherID, ids, classIDArr, codes, names, stages,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to ensure default course for class")
+	}
+	return courseByClass, nil
 }
 
 // ==================== Auto-Remind Transactional Batch Operations ====================
