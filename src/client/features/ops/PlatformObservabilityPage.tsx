@@ -13,7 +13,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Stamp } from "@/components/ui/stamp";
 import { toast } from "@/components/ui/sonner";
 import {
-  useWorkspaceRouteOptional,
+  useWorkspaceHasActiveSubView,
+  useWorkspaceRouteActionsOptional,
   WorkspaceRouteProvider,
 } from "@/features/shell/WorkspaceRouteContext";
 import { AdminObservabilityWorkbench } from "./AdminObservabilityWorkbench";
@@ -25,13 +26,13 @@ function PlatformOpsSubViewCanvas({
   guardWrite: (actionLabel: string) => boolean;
   onOpenErrorsTotalChange: (total: number) => void;
 }) {
-  const routeCtx = useWorkspaceRouteOptional();
-  const hasActiveSubView = routeCtx?.hasActiveSubView ?? false;
+  const hasActiveSubView = useWorkspaceHasActiveSubView();
+  const routeActions = useWorkspaceRouteActionsOptional();
 
   return (
     <>
       <div
-        ref={routeCtx?.setSubViewHostEl ?? undefined}
+        ref={routeActions?.setSubViewHostEl ?? undefined}
         data-testid="platform-ops-subview-host"
         className={hasActiveSubView ? "flex w-full min-w-0 flex-col gap-5" : "hidden"}
       />

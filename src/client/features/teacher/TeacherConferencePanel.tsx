@@ -57,7 +57,7 @@ import {
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
-  useWorkspaceRouteOptional,
+  useWorkspaceUrlSubView,
   WorkspacePageView,
 } from "@/features/shell/WorkspaceRouteContext";
 import {
@@ -153,8 +153,7 @@ export function TeacherConferencePanel({
     void loadEvents();
   }, [loadEvents]);
 
-  const workspaceRoute = useWorkspaceRouteOptional();
-  const urlSubView = workspaceRoute?.urlSubView ?? null;
+  const urlSubView = useWorkspaceUrlSubView();
 
   const openDetail = useCallback(async (eventId: string) => {
     setDetailOpen(true);

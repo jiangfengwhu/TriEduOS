@@ -96,7 +96,11 @@ import {
   type AIAutomationHubSection,
   type OpenAIAutomationHubOptions,
 } from "./ai-automation-hub-events";
-import { useWorkspaceRouteOptional } from "./WorkspaceRouteContext";
+import {
+  useWorkspaceHasActiveSubView,
+  useWorkspaceRouteActionsOptional,
+  useWorkspaceUrlSubView,
+} from "./WorkspaceRouteContext";
 
 export type { ShellCommandGroup, ShellCommandItem, ShellNavItem };
 
@@ -725,12 +729,12 @@ function AppShellInner({
     return () => window.removeEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
   }, [canUseParentFamilyPack, openPreferencesCenter]);
 
-  const workspaceRoute = useWorkspaceRouteOptional();
-  const hasActiveSubView = workspaceRoute?.hasActiveSubView ?? false;
-  const setSubViewHostEl = workspaceRoute?.setSubViewHostEl;
+  const routeActions = useWorkspaceRouteActionsOptional();
+  const hasActiveSubView = useWorkspaceHasActiveSubView();
+  const setSubViewHostEl = routeActions?.setSubViewHostEl;
 
   // 页面刷新或浏览器前进/后退时，自动恢复 AppShell 级二级工作区（帮助中心 / 偏好设置 / AI 自动化中心）
-  const urlSubView = workspaceRoute?.urlSubView ?? null;
+  const urlSubView = useWorkspaceUrlSubView();
   useEffect(() => {
     if (!urlSubView) return;
     if (urlSubView.subview === "help-feedback") {
@@ -786,13 +790,13 @@ function AppShellInner({
           setOpenMobile(false);
         }
       };
-      if (workspaceRoute?.hasActiveSubView) {
-        workspaceRoute.requestLeaveAllSubViews(commitSwitch);
+      if (routeActions) {
+        routeActions.requestLeaveAllSubViews(commitSwitch);
         return;
       }
       commitSwitch();
     },
-    [isMobile, onSelectTab, setOpenMobile, workspaceRoute],
+    [isMobile, onSelectTab, routeActions, setOpenMobile],
   );
 
   // 同步学生端全局专注模式状态（跨组件自定义事件与 localStorage）
@@ -1347,8 +1351,8 @@ function AppShellInner({
                       onSelectSection={setAutomationHubSection}
                       onBack={() => {
                         setAutomationHubOpen(false);
-                        if (workspaceRoute?.urlSubView?.subview === "ai-automation-hub") {
-                          workspaceRoute.syncSubViewUrl(null);
+                        if (urlSubView?.subview === "ai-automation-hub") {
+                          routeActions?.syncSubViewUrl(null);
                         }
                       }}
                       prefillTemplateContent={automationHubPrefill}
