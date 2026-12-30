@@ -1860,7 +1860,7 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
     >
       {turn.role === "assistant" && effectiveSteps && effectiveSteps.length > 0 ? (
         <div className="mb-2" data-testid="assistant-turn-execution-trace">
-          <AgentExecutionTrace steps={[...effectiveSteps]} isRunning={isStreaming} />
+          <AgentExecutionTrace steps={effectiveSteps} isRunning={isStreaming} />
         </div>
       ) : null}
       <BubbleGroup>
@@ -1909,7 +1909,7 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
               </div>
             ) : null}
             {turn.role === "assistant" && turn.content.trim().length > 0 ? (
-              <RichMarkdownMath content={turn.content} />
+              <RichMarkdownMath content={turn.content} isStreaming={isStreaming} />
             ) : (
               <div className="whitespace-pre-wrap">
                 {turn.content || "正在结合当前活页上下文思考..."}
@@ -1948,7 +1948,7 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                 data-testid="assistant-turn-result-cards"
               >
                 <AgentGenUICards
-                  cards={[...latestResultCards]}
+                  cards={latestResultCards}
                   cardScopePrefix={turn.runId ?? turn.id}
                   invokingActionId={invokingActionId}
                   cardActionStates={cardActionStates}
@@ -2102,7 +2102,7 @@ export const SocraticMessageItem = memo(function SocraticMessageItem({
               </div>
             ) : null}
             {msg.role === "assistant" && cleanedAssistantText.trim().length > 0 ? (
-              <RichMarkdownMath content={cleanedAssistantText} />
+              <RichMarkdownMath content={cleanedAssistantText} isStreaming={isStreaming} />
             ) : (
               <p className="whitespace-pre-wrap">
                 {msg.content || "正在整理启发问题，请稍候..."}
