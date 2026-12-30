@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -37,11 +38,12 @@ type studentHomeSchoolLoopbackProvider interface {
 }
 
 type TeacherWorkflowService struct {
-	repo         *repository.TeacherWorkflowRepository
-	asgRepo      *repository.AssignmentRepository
-	classRepo    *repository.ClassRepository
-	textbookSvc  *TextbookService
-	behaviorRepo studentClassBehaviorProvider
+	repo             *repository.TeacherWorkflowRepository
+	asgRepo          *repository.AssignmentRepository
+	classRepo        *repository.ClassRepository
+	textbookSvc      *TextbookService
+	behaviorRepo     studentClassBehaviorProvider
+	profile360Source studentProfile360DataSource
 }
 
 func NewTeacherWorkflowService(
@@ -66,6 +68,15 @@ func (s *TeacherWorkflowService) SetBehaviorRepository(behaviorRepo *repository.
 	s.behaviorRepo = behaviorRepo
 }
 
+func emptyStudentProfile360Behavior() map[string]any {
+	return map[string]any{
+		"totalPoints":    0,
+		"positiveCount":  0,
+		"needsWorkCount": 0,
+		"recentLogs":     make([]map[string]any, 0),
+	}
+}
+
 // AggregateStudentProfile360Behavior aggregates classroom behavior points & recent logs
 // for a student within a class, degrading gracefully to an empty summary on query error.
 func AggregateStudentProfile360Behavior(
@@ -73,12 +84,7 @@ func AggregateStudentProfile360Behavior(
 	provider studentClassBehaviorProvider,
 	classID, studentID string,
 ) map[string]any {
-	empty := map[string]any{
-		"totalPoints":    0,
-		"positiveCount":  0,
-		"needsWorkCount": 0,
-		"recentLogs":     make([]map[string]any, 0),
-	}
+	empty := emptyStudentProfile360Behavior()
 	if provider == nil {
 		return empty
 	}
@@ -143,6 +149,29 @@ func AggregateStudentProfile360Behavior(
 	}
 }
 
+func emptyStudentHomeSchoolLoopback(hasLinkedParent bool) map[string]any {
+	return map[string]any{
+		"hasLinkedParent": hasLinkedParent,
+		"weeklyChecklist": map[string]any{
+			"hasWeeklyReport": false,
+			"weekStart":       "",
+			"weekEnd":         "",
+			"completedCount":  0,
+			"totalCount":      0,
+			"completionRate":  0.0,
+		},
+		"recentEncouragements": map[string]any{
+			"windowDays":        30,
+			"totalCount":        0,
+			"flowerCount":       0,
+			"heartCount":        0,
+			"clapCount":         0,
+			"notedCount":        0,
+			"activeParentCount": 0,
+		},
+	}
+}
+
 // AggregateStudentHomeSchoolLoopback aggregates desensitized weekly companion checklist progress
 // and 30-day parent encouragement resonance for a student's 360 profile, degrading gracefully on error.
 // Privacy guardrail: never returns raw parent-to-child private notes.
@@ -153,29 +182,11 @@ func AggregateStudentHomeSchoolLoopback(
 	hasLinkedParent bool,
 	now time.Time,
 ) map[string]any {
-	weeklyChecklist := map[string]any{
-		"hasWeeklyReport": false,
-		"weekStart":       "",
-		"weekEnd":         "",
-		"completedCount":  0,
-		"totalCount":      0,
-		"completionRate":  0.0,
-	}
-	recentEncouragements := map[string]any{
-		"windowDays":        30,
-		"totalCount":        0,
-		"flowerCount":       0,
-		"heartCount":        0,
-		"clapCount":         0,
-		"notedCount":        0,
-		"activeParentCount": 0,
-	}
+	base := emptyStudentHomeSchoolLoopback(hasLinkedParent)
+	weeklyChecklist := base["weeklyChecklist"].(map[string]any)
+	recentEncouragements := base["recentEncouragements"].(map[string]any)
 	if provider == nil {
-		return map[string]any{
-			"hasLinkedParent":      hasLinkedParent,
-			"weeklyChecklist":      weeklyChecklist,
-			"recentEncouragements": recentEncouragements,
-		}
+		return base
 	}
 
 	if row, err := provider.GetLatestStudentWeeklyChecklist(ctx, schoolID, studentID); err != nil {
@@ -995,98 +1006,152 @@ func (s *TeacherWorkflowService) GetAssignmentQuestionAnalytics(ctx context.Cont
 
 // ==================== Student 360 Profile (Teacher/Admin Only) ====================
 
-func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user *auth.AuthUser, classID, studentID string) (map[string]any, error) {
-	if user == nil || (user.Role != "teacher" && user.Role != "admin") {
-		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and admins can view student 360 profiles")
-	}
-	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
-	if err != nil || !owns {
-		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
-	}
-	enrolled, err := s.repo.IsStudentEnrolledInClass(ctx, classID, studentID)
-	if err != nil {
-		return nil, apierror.Internal("Failed to verify student enrollment")
-	}
-	if !enrolled {
-		return nil, apierror.Forbidden("FORBIDDEN", "Student is not enrolled in this class")
-	}
+const (
+	studentProfile360FanoutLimit = 5
 
-	pool := s.repo.Pool()
+	studentProfile360RecentScoresQuery = `WITH recent_assignments AS (
+		SELECT a.id, a.title_zh, a.title_en, a.assignment_type, a.max_score, a.due_at
+		FROM assignments a
+		WHERE a.class_id = $1 AND a.deleted_at IS NULL AND a.status != 'draft'
+		  AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $2)
+		ORDER BY a.due_at DESC
+		LIMIT 10
+	),
+	class_avg_scores AS (
+		SELECT s2.assignment_id, AVG(s2.score) AS class_avg
+		FROM submissions s2
+		WHERE s2.assignment_id IN (SELECT id FROM recent_assignments)
+		  AND s2.score IS NOT NULL
+		  AND COALESCE(s2.grade_release_status, 'released') = 'released'
+		GROUP BY s2.assignment_id
+	)
+	SELECT ra.id, ra.title_zh, ra.title_en, ra.assignment_type, ra.max_score, ra.due_at,
+	       s.score, s.status, cas.class_avg
+	FROM recent_assignments ra
+	LEFT JOIN submissions s ON s.assignment_id = ra.id AND s.student_user_id = $2
+	LEFT JOIN class_avg_scores cas ON cas.assignment_id = ra.id
+	ORDER BY ra.due_at DESC`
+)
 
-	// 1. Student basic info + class info
-	var stuName, stuNameEn, stuEmail string
-	if err := pool.QueryRow(
+type studentProfile360BasicInfo struct {
+	DisplayName   string
+	DisplayNameEn string
+	Email         string
+}
+
+type studentProfile360ClassInfo struct {
+	ClassName    string
+	ClassNameEn  string
+	ClassSubject string
+}
+
+type studentProfile360RecentScoreRow struct {
+	AssignmentID   string
+	TitleZh        string
+	TitleEn        string
+	AssignmentType string
+	MaxScore       int
+	DueAt          time.Time
+	StudentScore   *float64
+	Status         *string
+	ClassAvg       *float64
+}
+
+type studentProfile360AttendanceRow struct {
+	RecordDate string
+	Status     string
+	NoteZh     string
+	NoteEn     string
+}
+
+type studentProfile360MistakeRow struct {
+	ID             string
+	Subject        string
+	KnowledgePoint string
+	QuestionText   string
+	ErrorReason    string
+	MasteryStatus  string
+	ReviewCount    int
+	CreatedAt      time.Time
+}
+
+type studentProfile360ParentRow struct {
+	ParentID      string
+	DisplayName   string
+	DisplayNameEn string
+	Email         string
+	Relationship  string
+}
+
+type studentProfile360DataSource interface {
+	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+	IsStudentEnrolledInClass(ctx context.Context, classID, studentID string) (bool, error)
+	GetStudentBasicInfo(ctx context.Context, studentID string) (*studentProfile360BasicInfo, error)
+	GetClassInfo(ctx context.Context, classID string) (*studentProfile360ClassInfo, error)
+	ListRecentScores(ctx context.Context, classID, studentID string) ([]studentProfile360RecentScoreRow, error)
+	ListRecentAttendance(ctx context.Context, classID, studentID string) ([]studentProfile360AttendanceRow, error)
+	ListActiveMistakes(ctx context.Context, studentID string) ([]studentProfile360MistakeRow, error)
+	GetKnowledgeGraph(ctx context.Context, studentID string) (map[string]any, error)
+	GetBehaviorSummary(ctx context.Context, classID, studentID string) map[string]any
+	ListLinkedParents(ctx context.Context, studentID string) ([]studentProfile360ParentRow, error)
+	GetHomeSchoolLoopback(ctx context.Context, schoolID, studentID string, hasLinkedParent bool, now time.Time) map[string]any
+}
+
+type defaultStudentProfile360DataSource struct {
+	svc *TeacherWorkflowService
+}
+
+func (d *defaultStudentProfile360DataSource) IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error) {
+	return d.svc.classRepo.IsTeacherOfClass(ctx, user, classID)
+}
+
+func (d *defaultStudentProfile360DataSource) IsStudentEnrolledInClass(ctx context.Context, classID, studentID string) (bool, error) {
+	return d.svc.repo.IsStudentEnrolledInClass(ctx, classID, studentID)
+}
+
+func (d *defaultStudentProfile360DataSource) GetStudentBasicInfo(ctx context.Context, studentID string) (*studentProfile360BasicInfo, error) {
+	var info studentProfile360BasicInfo
+	if err := d.svc.repo.Pool().QueryRow(
 		ctx,
 		`SELECT display_name, display_name_en, email FROM users WHERE id = $1 LIMIT 1`,
 		studentID,
-	).Scan(&stuName, &stuNameEn, &stuEmail); err != nil {
-		return nil, apierror.NotFound("NOT_FOUND", "Student not found")
+	).Scan(&info.DisplayName, &info.DisplayNameEn, &info.Email); err != nil {
+		return nil, err
 	}
-	var className, classNameEn, classSubject string
-	_ = pool.QueryRow(
+	return &info, nil
+}
+
+func (d *defaultStudentProfile360DataSource) GetClassInfo(ctx context.Context, classID string) (*studentProfile360ClassInfo, error) {
+	var info studentProfile360ClassInfo
+	if err := d.svc.repo.Pool().QueryRow(
 		ctx,
 		`SELECT class_name, class_name_en, COALESCE(subject, '') FROM grades_classes WHERE id = $1 LIMIT 1`,
 		classID,
-	).Scan(&className, &classNameEn, &classSubject)
-
-	// 2. Recent scores vs class average (last 10 published assignments in this class)
-	recentScores := make([]map[string]any, 0)
-	sRows, err := pool.Query(
-		ctx,
-		`SELECT a.id, a.title_zh, a.title_en, a.assignment_type, a.max_score, a.due_at,
-		        s.score, s.status,
-		        (SELECT AVG(s2.score) FROM submissions s2 WHERE s2.assignment_id = a.id AND s2.score IS NOT NULL AND COALESCE(s2.grade_release_status, 'released') = 'released') AS class_avg
-		 FROM assignments a
-		 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $2
-		 WHERE a.class_id = $1 AND a.deleted_at IS NULL AND a.status != 'draft'
-		   AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $2)
-		 ORDER BY a.due_at DESC
-		 LIMIT 10`,
-		classID, studentID,
-	)
-	if err == nil {
-		for sRows.Next() {
-			var aid, tZh, tEn, aType string
-			var maxSc int
-			var due time.Time
-			var stuSc, clsAvg *float64
-			var st *string
-			if sRows.Scan(&aid, &tZh, &tEn, &aType, &maxSc, &due, &stuSc, &st, &clsAvg) == nil {
-				statusStr := "pending"
-				if st != nil && *st != "" {
-					statusStr = *st
-				}
-				var stuPct, clsPct *float64
-				if stuSc != nil && maxSc > 0 {
-					v := round2((*stuSc / float64(maxSc)) * 100.0)
-					stuPct = &v
-				}
-				if clsAvg != nil && maxSc > 0 {
-					v := round2((*clsAvg / float64(maxSc)) * 100.0)
-					clsPct = &v
-				}
-				recentScores = append(recentScores, map[string]any{
-					"assignmentId":    aid,
-					"titleZh":         tZh,
-					"titleEn":         tEn,
-					"assignmentType":  aType,
-					"maxScore":        maxSc,
-					"dueAt":           repository.FormatISO(due),
-					"status":          statusStr,
-					"studentScore":    stuSc,
-					"studentPercent":  stuPct,
-					"classAvgScore":   clsAvg,
-					"classAvgPercent": clsPct,
-				})
-			}
-		}
-		sRows.Close()
+	).Scan(&info.ClassName, &info.ClassNameEn, &info.ClassSubject); err != nil {
+		return nil, err
 	}
+	return &info, nil
+}
 
-	// 3. Recent attendance summary (last 30 records in this class)
-	attSummary := map[string]int{"present": 0, "late": 0, "absent": 0, "excused": 0, "total": 0}
-	attRecent := make([]map[string]any, 0)
-	attRows, err := pool.Query(
+func (d *defaultStudentProfile360DataSource) ListRecentScores(ctx context.Context, classID, studentID string) ([]studentProfile360RecentScoreRow, error) {
+	sRows, err := d.svc.repo.Pool().Query(ctx, studentProfile360RecentScoresQuery, classID, studentID)
+	if err != nil {
+		return nil, err
+	}
+	defer sRows.Close()
+
+	rows := make([]studentProfile360RecentScoreRow, 0, 10)
+	for sRows.Next() {
+		var r studentProfile360RecentScoreRow
+		if sRows.Scan(&r.AssignmentID, &r.TitleZh, &r.TitleEn, &r.AssignmentType, &r.MaxScore, &r.DueAt, &r.StudentScore, &r.Status, &r.ClassAvg) == nil {
+			rows = append(rows, r)
+		}
+	}
+	return rows, nil
+}
+
+func (d *defaultStudentProfile360DataSource) ListRecentAttendance(ctx context.Context, classID, studentID string) ([]studentProfile360AttendanceRow, error) {
+	attRows, err := d.svc.repo.Pool().Query(
 		ctx,
 		`SELECT record_date, status, note_zh, note_en
 		 FROM attendance_records
@@ -1095,28 +1160,23 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 		 LIMIT 30`,
 		classID, studentID,
 	)
-	if err == nil {
-		for attRows.Next() {
-			var dt, st, nZh, nEn string
-			if attRows.Scan(&dt, &st, &nZh, &nEn) == nil {
-				attSummary[st]++
-				attSummary["total"]++
-				if len(attRecent) < 8 {
-					attRecent = append(attRecent, map[string]any{
-						"recordDate": dt,
-						"status":     st,
-						"noteZh":     nZh,
-						"noteEn":     nEn,
-					})
-				}
-			}
-		}
-		attRows.Close()
+	if err != nil {
+		return nil, err
 	}
+	defer attRows.Close()
 
-	// 4. Unmastered / reviewing mistakes
-	mistakes := make([]map[string]any, 0)
-	mRows, err := pool.Query(
+	rows := make([]studentProfile360AttendanceRow, 0, 30)
+	for attRows.Next() {
+		var r studentProfile360AttendanceRow
+		if attRows.Scan(&r.RecordDate, &r.Status, &r.NoteZh, &r.NoteEn) == nil {
+			rows = append(rows, r)
+		}
+	}
+	return rows, nil
+}
+
+func (d *defaultStudentProfile360DataSource) ListActiveMistakes(ctx context.Context, studentID string) ([]studentProfile360MistakeRow, error) {
+	mRows, err := d.svc.repo.Pool().Query(
 		ctx,
 		`SELECT id, subject, knowledge_point, question_text, error_reason, mastery_status, review_count, created_at
 		 FROM student_mistakes
@@ -1125,63 +1185,34 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 		 LIMIT 10`,
 		studentID,
 	)
-	if err == nil {
-		for mRows.Next() {
-			var mid, subj, kp, qText, errReason, mStatus string
-			var revCnt int
-			var ca time.Time
-			if mRows.Scan(&mid, &subj, &kp, &qText, &errReason, &mStatus, &revCnt, &ca) == nil {
-				mistakes = append(mistakes, map[string]any{
-					"id":             mid,
-					"subject":        subj,
-					"knowledgePoint": kp,
-					"questionText":   qText,
-					"errorReason":    errReason,
-					"masteryStatus":  mStatus,
-					"reviewCount":    revCnt,
-					"createdAt":      repository.FormatISO(ca),
-				})
-			}
-		}
-		mRows.Close()
+	if err != nil {
+		return nil, err
 	}
+	defer mRows.Close()
 
-	// 5. BKT Knowledge Graph weak nodes (reusing TextbookService)
-	weakNodes := make([]map[string]any, 0)
-	var kgSummary any
-	if s.textbookSvc != nil {
-		if kg, err := s.textbookSvc.GetStudentKnowledgeGraphForStudent(ctx, studentID, ""); err == nil && kg != nil {
-			kgSummary = kg["summary"]
-			if nodes, ok := kg["nodes"].([]repository.KnowledgeNodeRow); ok {
-				weakPrereqs, _ := kg["weakPrerequisites"].(map[string][]string)
-				for _, n := range nodes {
-					if n.MasteryBand == "weak" || n.MasteryBand == "developing" {
-						weakNodes = append(weakNodes, map[string]any{
-							"id":                n.ID,
-							"titleZh":           n.NameZh,
-							"titleEn":           n.NameEn,
-							"nameZh":            n.NameZh,
-							"nameEn":            n.NameEn,
-							"subjectCode":       n.SubjectCode,
-							"pKnow":             round2(n.PKnow * 100.0),
-							"masteryBand":       n.MasteryBand,
-							"weakPrerequisites": weakPrereqs[n.ID],
-						})
-					}
-				}
-				slices.SortFunc(weakNodes, func(a, b map[string]any) int {
-					return cmp.Compare(a["pKnow"].(float64), b["pKnow"].(float64))
-				})
-				if len(weakNodes) > 8 {
-					weakNodes = weakNodes[:8]
-				}
-			}
+	rows := make([]studentProfile360MistakeRow, 0, 10)
+	for mRows.Next() {
+		var r studentProfile360MistakeRow
+		if mRows.Scan(&r.ID, &r.Subject, &r.KnowledgePoint, &r.QuestionText, &r.ErrorReason, &r.MasteryStatus, &r.ReviewCount, &r.CreatedAt) == nil {
+			rows = append(rows, r)
 		}
 	}
+	return rows, nil
+}
 
-	// 6. Linked parents & messaging reachability
-	linkedParents := make([]map[string]any, 0)
-	pRows, err := pool.Query(
+func (d *defaultStudentProfile360DataSource) GetKnowledgeGraph(ctx context.Context, studentID string) (map[string]any, error) {
+	if d.svc.textbookSvc == nil {
+		return nil, nil
+	}
+	return d.svc.textbookSvc.GetStudentKnowledgeGraphForStudent(ctx, studentID, "")
+}
+
+func (d *defaultStudentProfile360DataSource) GetBehaviorSummary(ctx context.Context, classID, studentID string) map[string]any {
+	return AggregateStudentProfile360Behavior(ctx, d.svc.behaviorRepo, classID, studentID)
+}
+
+func (d *defaultStudentProfile360DataSource) ListLinkedParents(ctx context.Context, studentID string) ([]studentProfile360ParentRow, error) {
+	pRows, err := d.svc.repo.Pool().Query(
 		ctx,
 		`SELECT u.id, u.display_name, u.display_name_en, u.email, COALESCE(psl.relationship, 'guardian')
 		 FROM parent_student_links psl
@@ -1189,35 +1220,266 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 		 WHERE psl.student_user_id = $1`,
 		studentID,
 	)
-	if err == nil {
-		for pRows.Next() {
-			var pid, pname, pnameEn, pemail, rel string
-			if pRows.Scan(&pid, &pname, &pnameEn, &pemail, &rel) == nil {
-				linkedParents = append(linkedParents, map[string]any{
-					"parentId":      pid,
-					"displayName":   pname,
-					"displayNameEn": pnameEn,
-					"email":         pemail,
-					"relationship":  rel,
+	if err != nil {
+		return nil, err
+	}
+	defer pRows.Close()
+
+	rows := make([]studentProfile360ParentRow, 0)
+	for pRows.Next() {
+		var r studentProfile360ParentRow
+		if pRows.Scan(&r.ParentID, &r.DisplayName, &r.DisplayNameEn, &r.Email, &r.Relationship) == nil {
+			rows = append(rows, r)
+		}
+	}
+	return rows, nil
+}
+
+func (d *defaultStudentProfile360DataSource) GetHomeSchoolLoopback(
+	ctx context.Context,
+	schoolID, studentID string,
+	hasLinkedParent bool,
+	now time.Time,
+) map[string]any {
+	return AggregateStudentHomeSchoolLoopback(
+		ctx,
+		&teacherWorkflowLoopbackAdapter{svc: d.svc},
+		schoolID,
+		studentID,
+		hasLinkedParent,
+		now,
+	)
+}
+
+func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user *auth.AuthUser, classID, studentID string) (map[string]any, error) {
+	// Pre-guards run synchronously in strict order to preserve 403/500/404 semantics.
+	if user == nil || (user.Role != "teacher" && user.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and admins can view student 360 profiles")
+	}
+	src := s.profile360Source
+	if src == nil {
+		src = &defaultStudentProfile360DataSource{svc: s}
+	}
+	owns, err := src.IsTeacherOfClass(ctx, user, classID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	enrolled, err := src.IsStudentEnrolledInClass(ctx, classID, studentID)
+	if err != nil {
+		return nil, apierror.Internal("Failed to verify student enrollment")
+	}
+	if !enrolled {
+		return nil, apierror.Forbidden("FORBIDDEN", "Student is not enrolled in this class")
+	}
+
+	stuInfo, err := src.GetStudentBasicInfo(ctx, studentID)
+	if err != nil || stuInfo == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Student not found")
+	}
+
+	// Pre-initialize each branch's output with its degraded default so partial failures,
+	// context cancellation, or recovered panics never alter the response schema.
+	var (
+		className, classNameEn, classSubject string
+		recentScores                         = make([]map[string]any, 0)
+		attSummary                           = map[string]int{"present": 0, "late": 0, "absent": 0, "excused": 0, "total": 0}
+		attRecent                            = make([]map[string]any, 0)
+		mistakes                             = make([]map[string]any, 0)
+		weakNodes                            = make([]map[string]any, 0)
+		kgSummary                            any
+		behaviorSummary                      = emptyStudentProfile360Behavior()
+		linkedParents                        = make([]map[string]any, 0)
+		homeSchoolLoopback                   = emptyStudentHomeSchoolLoopback(false)
+	)
+
+	// Bounded concurrent fan-out of 7 independent aggregation branches using stdlib primitives only.
+	sem := make(chan struct{}, studentProfile360FanoutLimit)
+	var wg sync.WaitGroup
+	runBranch := func(name string, fn func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ctx.Err() != nil {
+				return
+			}
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Default().LogAttrs(ctx, slog.LevelWarn, "student_profile360_branch_panic",
+						slog.String("branch", name),
+						slog.String("class_id", classID),
+						slog.String("student_id", studentID),
+						slog.Any("panic", r),
+					)
+				}
+			}()
+			fn()
+		}()
+	}
+
+	// Branch 1: Class basic info
+	runBranch("class_info", func() {
+		if info, err := src.GetClassInfo(ctx, classID); err == nil && info != nil {
+			className = info.ClassName
+			classNameEn = info.ClassNameEn
+			classSubject = info.ClassSubject
+		}
+	})
+
+	// Branch 2: Recent scores vs class average (last 10 published assignments via CTE + LEFT JOIN)
+	runBranch("recent_scores", func() {
+		rows, err := src.ListRecentScores(ctx, classID, studentID)
+		if err != nil {
+			return
+		}
+		localScores := make([]map[string]any, 0, len(rows))
+		for _, r := range rows {
+			statusStr := "pending"
+			if r.Status != nil && *r.Status != "" {
+				statusStr = *r.Status
+			}
+			var stuPct, clsPct *float64
+			if r.StudentScore != nil && r.MaxScore > 0 {
+				v := round2((*r.StudentScore / float64(r.MaxScore)) * 100.0)
+				stuPct = &v
+			}
+			if r.ClassAvg != nil && r.MaxScore > 0 {
+				v := round2((*r.ClassAvg / float64(r.MaxScore)) * 100.0)
+				clsPct = &v
+			}
+			localScores = append(localScores, map[string]any{
+				"assignmentId":    r.AssignmentID,
+				"titleZh":         r.TitleZh,
+				"titleEn":         r.TitleEn,
+				"assignmentType":  r.AssignmentType,
+				"maxScore":        r.MaxScore,
+				"dueAt":           repository.FormatISO(r.DueAt),
+				"status":          statusStr,
+				"studentScore":    r.StudentScore,
+				"studentPercent":  stuPct,
+				"classAvgScore":   r.ClassAvg,
+				"classAvgPercent": clsPct,
+			})
+		}
+		recentScores = localScores
+	})
+
+	// Branch 3: Recent attendance summary (last 30 records in this class, top 8 in recent)
+	runBranch("attendance", func() {
+		rows, err := src.ListRecentAttendance(ctx, classID, studentID)
+		if err != nil {
+			return
+		}
+		localSummary := map[string]int{"present": 0, "late": 0, "absent": 0, "excused": 0, "total": 0}
+		localRecent := make([]map[string]any, 0, min(len(rows), 8))
+		for _, r := range rows {
+			localSummary[r.Status]++
+			localSummary["total"]++
+			if len(localRecent) < 8 {
+				localRecent = append(localRecent, map[string]any{
+					"recordDate": r.RecordDate,
+					"status":     r.Status,
+					"noteZh":     r.NoteZh,
+					"noteEn":     r.NoteEn,
+				})
+			}
+		}
+		attSummary = localSummary
+		attRecent = localRecent
+	})
+
+	// Branch 4: Unmastered / reviewing mistakes
+	runBranch("mistakes", func() {
+		rows, err := src.ListActiveMistakes(ctx, studentID)
+		if err != nil {
+			return
+		}
+		localMistakes := make([]map[string]any, 0, len(rows))
+		for _, r := range rows {
+			localMistakes = append(localMistakes, map[string]any{
+				"id":             r.ID,
+				"subject":        r.Subject,
+				"knowledgePoint": r.KnowledgePoint,
+				"questionText":   r.QuestionText,
+				"errorReason":    r.ErrorReason,
+				"masteryStatus":  r.MasteryStatus,
+				"reviewCount":    r.ReviewCount,
+				"createdAt":      repository.FormatISO(r.CreatedAt),
+			})
+		}
+		mistakes = localMistakes
+	})
+
+	// Branch 5: BKT Knowledge Graph weak nodes (reusing TextbookService)
+	runBranch("knowledge_graph", func() {
+		kg, err := src.GetKnowledgeGraph(ctx, studentID)
+		if err != nil || kg == nil {
+			return
+		}
+		localSummary := kg["summary"]
+		localWeakNodes := make([]map[string]any, 0)
+		if nodes, ok := kg["nodes"].([]repository.KnowledgeNodeRow); ok {
+			weakPrereqs, _ := kg["weakPrerequisites"].(map[string][]string)
+			for _, n := range nodes {
+				if n.MasteryBand == "weak" || n.MasteryBand == "developing" {
+					localWeakNodes = append(localWeakNodes, map[string]any{
+						"id":                n.ID,
+						"titleZh":           n.NameZh,
+						"titleEn":           n.NameEn,
+						"nameZh":            n.NameZh,
+						"nameEn":            n.NameEn,
+						"subjectCode":       n.SubjectCode,
+						"pKnow":             round2(n.PKnow * 100.0),
+						"masteryBand":       n.MasteryBand,
+						"weakPrerequisites": weakPrereqs[n.ID],
+					})
+				}
+			}
+			slices.SortFunc(localWeakNodes, func(a, b map[string]any) int {
+				return cmp.Compare(a["pKnow"].(float64), b["pKnow"].(float64))
+			})
+			if len(localWeakNodes) > 8 {
+				localWeakNodes = localWeakNodes[:8]
+			}
+		}
+		kgSummary = localSummary
+		weakNodes = localWeakNodes
+	})
+
+	// Branch 6: Classroom behavior points summary & recent 10 logs (graceful local degradation)
+	runBranch("behavior", func() {
+		if res := src.GetBehaviorSummary(ctx, classID, studentID); res != nil {
+			behaviorSummary = res
+		}
+	})
+
+	// Branch 7: Linked parents + desensitized home-school loopback (dependent on len(linkedParents) > 0)
+	runBranch("parents_and_loopback", func() {
+		localParents := make([]map[string]any, 0)
+		if rows, err := src.ListLinkedParents(ctx, studentID); err == nil {
+			for _, r := range rows {
+				localParents = append(localParents, map[string]any{
+					"parentId":      r.ParentID,
+					"displayName":   r.DisplayName,
+					"displayNameEn": r.DisplayNameEn,
+					"email":         r.Email,
+					"relationship":  r.Relationship,
 					"canMessage":    true,
 				})
 			}
 		}
-		pRows.Close()
-	}
+		linkedParents = localParents
+		if res := src.GetHomeSchoolLoopback(ctx, user.SchoolID, studentID, len(localParents) > 0, time.Now().UTC()); res != nil {
+			homeSchoolLoopback = res
+		}
+	})
 
-	// 7. Classroom behavior points summary & recent 10 logs (graceful local degradation on error)
-	behaviorSummary := AggregateStudentProfile360Behavior(ctx, s.behaviorRepo, classID, studentID)
-
-	// 8. Desensitized home-school loopback (latest weekly checklist + 30-day encouragement resonance)
-	homeSchoolLoopback := AggregateStudentHomeSchoolLoopback(
-		ctx,
-		&teacherWorkflowLoopbackAdapter{svc: s},
-		user.SchoolID,
-		studentID,
-		len(linkedParents) > 0,
-		time.Now().UTC(),
-	)
+	wg.Wait()
 
 	return map[string]any{
 		"classId":      classID,
@@ -1226,9 +1488,9 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 		"classSubject": classSubject,
 		"student": map[string]any{
 			"studentId":     studentID,
-			"displayName":   stuName,
-			"displayNameEn": stuNameEn,
-			"email":         stuEmail,
+			"displayName":   stuInfo.DisplayName,
+			"displayNameEn": stuInfo.DisplayNameEn,
+			"email":         stuInfo.Email,
 		},
 		"recentScores": recentScores,
 		"attendance": map[string]any{
