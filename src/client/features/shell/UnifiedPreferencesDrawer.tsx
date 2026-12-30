@@ -139,7 +139,7 @@ export function UnifiedPreferencesDrawer({
       return {
         ...sec,
         label: "AI 配额与模型",
-        description: "查看所属学校套餐与今日教学 AI 配额；教学人设与自定义 / 模板已收编至右侧全局助手内管理。",
+        description: "查看所属学校套餐与今日教学 AI 配额；教学人设与自定义 / 模板已收编至全局个人助手与 AI 自动化中心管理。",
       };
     });
   }, [canUseByok, isStudentOrParent, showFamilyAIPackSection]);

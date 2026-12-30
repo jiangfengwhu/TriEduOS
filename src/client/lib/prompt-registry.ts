@@ -333,7 +333,7 @@ export const BUILT_IN_COMMAND_AI_ACTIONS: Record<WorkspaceRole, readonly Command
       {
         id: "ai-teacher-lesson-goals",
         label: "AI 梳理本节课教学目标与板书",
-        description: "唤起右侧全局个人助手，结合当前班级与页签生成教学提纲",
+        description: "唤起全局个人助手，结合当前班级与页签生成教学提纲",
         prompt: "请结合当前授课班级与活页上下文，帮我梳理本节课的 3 个核心教学目标与板书结构。",
         source: "builtin",
         isPinned: false,
