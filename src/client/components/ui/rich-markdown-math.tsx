@@ -16,6 +16,7 @@ export const RichMarkdownMath = memo(function RichMarkdownMath({
   content,
   compact = false,
   className,
+  isStreaming = false,
 }: RichMarkdownMathProps) {
   if (!content) return null;
 
@@ -34,7 +35,12 @@ export const RichMarkdownMath = memo(function RichMarkdownMath({
         </div>
       }
     >
-      <LazyRichMarkdownMathCore content={content} compact={compact} className={className} />
+      <LazyRichMarkdownMathCore
+        content={content}
+        compact={compact}
+        className={className}
+        isStreaming={isStreaming}
+      />
     </Suspense>
   );
 });

@@ -43,7 +43,7 @@ import {
 import { AgentSourcesBar } from "./AgentSourcesBar";
 
 export interface AgentGenUICardsProps {
-  cards: AgentResultCard[];
+  cards: readonly AgentResultCard[];
   cardScopePrefix?: string;
   invokingActionId?: string | null;
   cardActionStates?: CardActionStatesMap;

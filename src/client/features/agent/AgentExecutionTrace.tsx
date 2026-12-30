@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronRight, Cpu, Wrench } from "lucide-react";
 import type { AgentRunStepItem } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
@@ -7,7 +7,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Progress } from "@/components/ui/progress";
 
 export interface AgentExecutionTraceProps {
-  steps: AgentRunStepItem[];
+  steps: readonly AgentRunStepItem[];
   isRunning?: boolean;
   defaultOpen?: boolean;
 }
@@ -26,7 +26,7 @@ const STEP_TYPE_LABEL: Record<AgentRunStepItem["stepType"], string> = {
   error: "异常提示",
 };
 
-export function AgentExecutionTrace({
+export const AgentExecutionTrace = memo(function AgentExecutionTrace({
   steps,
   isRunning = false,
   defaultOpen = false,
@@ -105,4 +105,4 @@ export function AgentExecutionTrace({
       </Collapsible>
     </div>
   );
-}
+});

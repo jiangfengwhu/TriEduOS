@@ -1,5 +1,5 @@
 import "katex/dist/katex.min.css";
-import { memo, useEffect, useRef, type ComponentProps, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, type ComponentProps, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -15,6 +15,115 @@ export interface RichMarkdownMathCoreProps {
   content: string;
   compact?: boolean;
   className?: string;
+  isStreaming?: boolean;
+}
+
+function countUnescapedDoubleDollars(line: string, inMathBlock: boolean): number {
+  let count = 0;
+  let inInlineCode = false;
+  let inlineTickLen = 0;
+  let i = 0;
+
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === "\\" && !inInlineCode) {
+      i += 2;
+      continue;
+    }
+    if (!inMathBlock && ch === "`") {
+      let tickLen = 1;
+      while (i + tickLen < line.length && line[i + tickLen] === "`") {
+        tickLen += 1;
+      }
+      if (!inInlineCode) {
+        inInlineCode = true;
+        inlineTickLen = tickLen;
+      } else if (tickLen === inlineTickLen) {
+        inInlineCode = false;
+        inlineTickLen = 0;
+      }
+      i += tickLen;
+      continue;
+    }
+    if (!inInlineCode && ch === "$" && line[i + 1] === "$") {
+      count += 1;
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+
+  return count;
+}
+
+/**
+ * 安全段落块拆分器：
+ * - 流式输出期间按空行边界切分文档，同时追踪未闭合的围栏代码块（``` / ~~~）与 $$ 块级公式，
+ *   避免在代码块或公式内部错误断块；
+ * - 连续空行自动合并，未闭合的围栏或公式完整保留在最后一个活跃尾部块中。
+ */
+export function splitMarkdownIntoSafeBlocks(content: string): string[] {
+  if (!content) return [];
+  const lines = content.split("\n");
+  const blocks: string[] = [];
+  let currentLines: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let inMathBlock = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+
+    if (inFence) {
+      currentLines.push(line);
+      const closeMatch = /^(`{3,}|~{3,})$/.exec(trimmed);
+      if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+        inFence = false;
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    if (!inMathBlock) {
+      const openMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+      if (openMatch) {
+        const marker = openMatch[1]!;
+        const info = openMatch[2] ?? "";
+        const char = marker[0]!;
+        if (!(char === "`" && info.includes("`"))) {
+          inFence = true;
+          fenceChar = char;
+          fenceLen = marker.length;
+          currentLines.push(line);
+          continue;
+        }
+      }
+    }
+
+    if (!inMathBlock && trimmed === "") {
+      if (currentLines.length > 0) {
+        blocks.push(currentLines.join("\n"));
+        currentLines = [];
+      }
+      continue;
+    }
+
+    currentLines.push(line);
+
+    const doubleDollarCount = countUnescapedDoubleDollars(line, inMathBlock);
+    if (doubleDollarCount % 2 === 1) {
+      inMathBlock = !inMathBlock;
+    }
+  }
+
+  if (currentLines.length > 0) {
+    blocks.push(currentLines.join("\n"));
+  }
+
+  return blocks;
 }
 
 /**
@@ -196,31 +305,89 @@ function buildMarkdownComponents(compact: boolean): Components {
 const DEFAULT_COMPONENTS = buildMarkdownComponents(false);
 const COMPACT_COMPONENTS = buildMarkdownComponents(true);
 
+interface MemoizedMarkdownBlockProps {
+  content: string;
+  compact: boolean;
+}
+
+const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
+  content,
+  compact,
+}: MemoizedMarkdownBlockProps) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      components={compact ? COMPACT_COMPONENTS : DEFAULT_COMPONENTS}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+});
+
 export const RichMarkdownMathCore = memo(function RichMarkdownMathCore({
   content,
   compact = false,
   className,
+  isStreaming = false,
 }: RichMarkdownMathCoreProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const attachedScrollCuesRef = useRef<Map<HTMLElement, () => void>>(new Map());
+
+  const streamingBlocks = useMemo(
+    () => (isStreaming ? splitMarkdownIntoSafeBlocks(content) : null),
+    [content, isStreaming],
+  );
 
   useEffect(() => {
-    if (!content) return;
-    const root = rootRef.current;
-    if (!root || typeof root.querySelectorAll !== "function") return;
-    const cleanups: Array<() => void> = [];
-    const nodes = root.querySelectorAll(".katex-display");
-    for (let i = 0; i < nodes.length; i += 1) {
-      const node = nodes[i];
-      if (node) {
-        cleanups.push(attachScrollCueToElement(node as HTMLElement, "horizontal"));
-      }
-    }
-    return () => {
-      for (const cleanup of cleanups) {
+    const attached = attachedScrollCuesRef.current;
+
+    if (!content) {
+      for (const cleanup of attached.values()) {
         cleanup();
       }
+      attached.clear();
+      return;
+    }
+
+    // 流式输出期间跳过 .katex-display 观察器全量重绑，待流式结束后一次性完成绑定
+    if (isStreaming) return;
+
+    const root = rootRef.current;
+    if (!root || typeof root.querySelectorAll !== "function") return;
+
+    const currentNodes = new Set<HTMLElement>();
+    const nodes = root.querySelectorAll(".katex-display");
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i] as HTMLElement | undefined;
+      if (node) {
+        currentNodes.add(node);
+      }
+    }
+
+    for (const [el, cleanup] of attached.entries()) {
+      if (!currentNodes.has(el)) {
+        cleanup();
+        attached.delete(el);
+      }
+    }
+
+    for (const node of currentNodes) {
+      if (!attached.has(node)) {
+        attached.set(node, attachScrollCueToElement(node, "horizontal"));
+      }
+    }
+  }, [content, compact, isStreaming]);
+
+  useEffect(() => {
+    const attached = attachedScrollCuesRef.current;
+    return () => {
+      for (const cleanup of attached.values()) {
+        cleanup();
+      }
+      attached.clear();
     };
-  }, [content, compact]);
+  }, []);
 
   if (!content) return null;
 
@@ -235,13 +402,19 @@ export const RichMarkdownMathCore = memo(function RichMarkdownMathCore({
         className,
       )}
     >
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
-        components={compact ? COMPACT_COMPONENTS : DEFAULT_COMPONENTS}
-      >
-        {content}
-      </ReactMarkdown>
+      {streamingBlocks ? (
+        streamingBlocks.map((block, index) => (
+          <MemoizedMarkdownBlock key={index} content={block} compact={compact} />
+        ))
+      ) : (
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={REHYPE_PLUGINS}
+          components={compact ? COMPACT_COMPONENTS : DEFAULT_COMPONENTS}
+        >
+          {content}
+        </ReactMarkdown>
+      )}
     </div>
   );
 });
