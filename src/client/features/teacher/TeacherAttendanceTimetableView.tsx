@@ -7,6 +7,8 @@ import {
   CalendarDays,
   Check,
   CheckCheck,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Download,
@@ -113,6 +115,10 @@ import {
   AvailableTeacherSelector,
   SubstituteHandoverPackSheet,
 } from "./SubstituteHandoverPackSheet";
+import {
+  WorkspacePageView,
+  useWorkspaceUrlSubView,
+} from "@/features/shell/WorkspaceRouteContext";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
@@ -553,13 +559,15 @@ type ActiveTimetablePopover =
       end: string;
     };
 
+type SlotPopoverTarget = Extract<ActiveTimetablePopover, { kind: "slot" }>;
+
 interface TimetableCellPopoverFormProps {
   target: ActiveTimetablePopover;
   defaultSubject: string;
-  schoolTeachers: SchoolTeacherOption[];
-  lessonPlans: LessonPlanItem[];
   existingOverride?: TimetableDateOverride;
   onOpenHandoverPack?: (overrideId: string) => void;
+  onOpenEditDialog: (target: SlotPopoverTarget) => void;
+  onOpenOverrideDialog: (target: SlotPopoverTarget) => void;
   onSaveQuickSlot: (params: {
     dayOfWeek: DayOfWeek;
     periodLabel: string;
@@ -567,346 +575,106 @@ interface TimetableCellPopoverFormProps {
     room: string;
     note: string;
   }) => Promise<boolean>;
-  onUpdateSlot: (
-    slot: TimetableSlot,
-    payload: { subject: string; room: string; note: string },
-  ) => Promise<boolean>;
-  onDeleteSlot: (slotId: string) => Promise<void>;
-  onCreateOverride: (
-    slotId: string,
-    payload: {
-      overrideDate: string;
-      overrideType: TimetableOverrideType;
-      subject: string;
-      room: string;
-      reason: string;
-      teacherUserId?: string;
-      lessonPlanId?: string;
-      handoverNote?: string;
-    },
-  ) => Promise<boolean>;
   onClose: () => void;
 }
 
 const TimetableCellPopoverForm = memo(function TimetableCellPopoverForm({
   target,
   defaultSubject,
-  schoolTeachers,
-  lessonPlans,
   existingOverride,
   onOpenHandoverPack,
+  onOpenEditDialog,
+  onOpenOverrideDialog,
   onSaveQuickSlot,
-  onUpdateSlot,
-  onDeleteSlot,
-  onCreateOverride,
   onClose,
 }: TimetableCellPopoverFormProps) {
-  const [slotPopoverMode, setSlotPopoverMode] = useState<"edit" | "override">("edit");
-  const [editSlotSubject, setEditSlotSubject] = useState(
-    target.kind === "slot" ? target.slot.subject : defaultSubject,
-  );
-  const [editSlotRoom, setEditSlotRoom] = useState(
-    target.kind === "slot" ? target.slot.room || "本班教室" : "本班教室",
-  );
-  const [editSlotNote, setEditSlotNote] = useState(
-    target.kind === "slot" ? target.slot.note || "" : "",
-  );
-
-  const [overrideDate, setOverrideDate] = useState(() => formatDateOnly());
-  const [overrideType, setOverrideType] = useState<TimetableOverrideType>("substitute");
-  const [overrideSubject, setOverrideSubject] = useState(
-    target.kind === "slot" ? target.slot.subject : "",
-  );
-  const [overrideRoom, setOverrideRoom] = useState(
-    target.kind === "slot" ? target.slot.room || "本班教室" : "本班教室",
-  );
-  const [overrideReason, setOverrideReason] = useState("");
-  const [overrideTeacherUserId, setOverrideTeacherUserId] = useState("");
-  const [overrideLessonPlanId, setOverrideLessonPlanId] = useState("");
-  const [overrideHandoverNote, setOverrideHandoverNote] = useState("");
-  const [availableTeachers, setAvailableTeachers] = useState<AvailableTeacherItem[]>([]);
-  const [loadingAvailableTeachers, setLoadingAvailableTeachers] = useState(false);
-
   const [quickSubject, setQuickSubject] = useState(defaultSubject);
   const [quickRoom, setQuickRoom] = useState("本班教室");
   const [quickNote, setQuickNote] = useState("");
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (
-      target.kind !== "slot" ||
-      slotPopoverMode !== "override" ||
-      overrideType !== "substitute" ||
-      !overrideDate
-    ) {
-      return;
-    }
-    let cancelled = false;
-    setLoadingAvailableTeachers(true);
-    void fetchAvailableTeachers({
-      date: overrideDate,
-      startTime: target.slot.startTime,
-      endTime: target.slot.endTime,
-      subject: overrideSubject || target.slot.subject,
-      baseSlotId: target.slot.id,
-      classId: target.slot.classId,
-    })
-      .then((res) => {
-        if (!cancelled) {
-          setAvailableTeachers(res.teachers ?? []);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setAvailableTeachers([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoadingAvailableTeachers(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [target, slotPopoverMode, overrideType, overrideDate, overrideSubject]);
-
   if (target.kind === "slot") {
     const { slot } = target;
     return (
-      <div className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-hand text-sm font-bold text-ink">
-            {target.dayLabel} {target.periodLabel}
-          </span>
-          <div className="flex items-center gap-1">
-            <Button
-              type="button"
-              size="sm"
-              variant={slotPopoverMode === "edit" ? "default" : "ghost"}
-              className="h-7 px-2 text-xs"
-              onClick={() => setSlotPopoverMode("edit")}
-            >
-              编辑
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={slotPopoverMode === "override" ? "default" : "ghost"}
-              className="h-7 px-2 text-xs"
-              data-testid={`slot-mode-override-${slot.id}`}
-              onClick={() => {
-                setSlotPopoverMode("override");
-                setOverrideSubject(slot.subject);
-                setOverrideRoom(slot.room || "本班教室");
-              }}
-            >
-              <Repeat2 className="size-3" />
-              <span>调代课</span>
-            </Button>
+      <div className="space-y-3" data-testid={`timetable-slot-summary-${slot.id}`}>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="font-hand text-sm font-bold text-ink">
+              {target.dayLabel} {target.periodLabel} · {slot.subject}
+            </p>
+            <p className="mt-0.5 text-xs text-ink-muted tabular-nums">
+              {slot.startTime}-{slot.endTime} · {slot.room || "本班教室"}
+            </p>
           </div>
+          {existingOverride ? (
+            <Badge variant="secondary" className="shrink-0 text-xs">
+              {existingOverride.overrideType === "cancelled"
+                ? "已停课"
+                : existingOverride.overrideType === "substitute"
+                  ? "已代课"
+                  : "已调课"}
+            </Badge>
+          ) : null}
         </div>
 
-        {slotPopoverMode === "edit" ? (
-          <div className="space-y-2.5">
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <Label className="text-xs">学科</Label>
-                <Input
-                  value={editSlotSubject}
-                  onChange={(e) => setEditSlotSubject(e.target.value)}
-                  className="mt-1 h-8 text-xs"
-                />
-              </div>
-              <div>
-                <Label className="text-xs">教室</Label>
-                <Input
-                  value={editSlotRoom}
-                  onChange={(e) => setEditSlotRoom(e.target.value)}
-                  className="mt-1 h-8 text-xs"
-                />
-              </div>
-            </div>
-            <Input
-              value={editSlotNote}
-              onChange={(e) => setEditSlotNote(e.target.value)}
-              placeholder="备注（如：实验课 / 公开课）"
-              className="h-8 text-xs"
-            />
-            {existingOverride?.overrideType === "substitute" && onOpenHandoverPack ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-8 w-full text-xs"
-                onClick={() => {
-                  onOpenHandoverPack(existingOverride.id);
-                  onClose();
-                }}
-              >
-                <BookOpen className="size-3.5" />
-                <span>查看本次代课教学交接包</span>
-              </Button>
-            ) : null}
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 px-2 text-xs text-red"
-                aria-label="删除节次"
-                onClick={() => void onDeleteSlot(slot.id)}
-              >
-                <Trash2 className="size-3.5" />
-                <span>删除</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                className="h-7 px-3 text-xs"
-                disabled={saving}
-                onClick={async () => {
-                  setSaving(true);
-                  try {
-                    const ok = await onUpdateSlot(slot, {
-                      subject: editSlotSubject,
-                      room: editSlotRoom,
-                      note: editSlotNote,
-                    });
-                    if (ok) onClose();
-                  } finally {
-                    setSaving(false);
-                  }
-                }}
-              >
-                {saving ? "保存中..." : "保存修改"}
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-2.5">
-            <div className="rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-1.5 text-xs text-ink-soft">
-              绑定节次：{target.dayLabel} {slot.periodLabel} · {slot.subject}（{slot.room || "本班教室"}）
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <Label className="text-xs">日期</Label>
-                <Input
-                  type="date"
-                  value={overrideDate}
-                  onChange={(e) => setOverrideDate(e.target.value)}
-                  className="mt-1 h-8 text-xs"
-                />
-              </div>
-              <div>
-                <Label className="text-xs">类型</Label>
-                <Select
-                  value={overrideType}
-                  onValueChange={(v) => setOverrideType(v as TimetableOverrideType)}
-                >
-                  <SelectTrigger className="mt-1 h-8 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="substitute">代课</SelectItem>
-                    <SelectItem value="reschedule">调课</SelectItem>
-                    <SelectItem value="cancelled">停课</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <Label className="text-xs">调整学科</Label>
-                <Input
-                  value={overrideSubject}
-                  onChange={(e) => setOverrideSubject(e.target.value)}
-                  className="mt-1 h-8 text-xs"
-                />
-              </div>
-              <div>
-                <Label className="text-xs">调整教室</Label>
-                <Input
-                  value={overrideRoom}
-                  onChange={(e) => setOverrideRoom(e.target.value)}
-                  className="mt-1 h-8 text-xs"
-                />
-              </div>
-            </div>
-            {overrideType === "substitute" ? (
-              <div className="space-y-2">
-                <AvailableTeacherSelector
-                  compact
-                  value={overrideTeacherUserId}
-                  onChange={setOverrideTeacherUserId}
-                  availableTeachers={availableTeachers}
-                  fallbackTeachers={schoolTeachers}
-                  loading={loadingAvailableTeachers}
-                  subjectLabel={overrideSubject || slot.subject}
-                  testId={`popover-substitute-teacher-select-${slot.id}`}
-                />
-                <div>
-                  <Label className="text-xs">关联教案（选填）</Label>
-                  <Select
-                    value={overrideLessonPlanId || "__auto__"}
-                    onValueChange={(v) => setOverrideLessonPlanId(v === "__auto__" ? "" : v)}
-                  >
-                    <SelectTrigger className="mt-1 h-8 text-xs">
-                      <SelectValue placeholder="不指定则自动匹配最新教案" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__auto__">不指定（自动匹配本班最新教案）</SelectItem>
-                      {lessonPlans.map((lp) => (
-                        <SelectItem key={lp.id} value={lp.id}>
-                          {lp.topic}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <Input
-                  value={overrideHandoverNote}
-                  onChange={(e) => setOverrideHandoverNote(e.target.value)}
-                  placeholder="交接叮嘱（如：本节重点讲解例题 3-5）"
-                  className="h-8 text-xs"
-                />
-              </div>
-            ) : null}
-            <Input
-              value={overrideReason}
-              onChange={(e) => setOverrideReason(e.target.value)}
-              placeholder="原因说明（如：全区教研会）"
-              className="h-8 text-xs"
-            />
+        {slot.note ? (
+          <p className="rounded-sm border border-line-soft bg-paper-shade/40 px-2.5 py-1.5 text-xs text-ink-soft">
+            备注：{slot.note}
+          </p>
+        ) : null}
+
+        {existingOverride ? (
+          <p className="rounded-sm border border-line-soft bg-paper-shade/30 px-2.5 py-1.5 text-xs text-ink-soft">
+            近期调代：{existingOverride.overrideDate} {existingOverride.subject}
+            {existingOverride.teacherName ? `（代课：${existingOverride.teacherName}）` : ""}
+          </p>
+        ) : null}
+
+        <div className="flex flex-col gap-1.5 pt-0.5">
+          {existingOverride?.overrideType === "substitute" && onOpenHandoverPack ? (
             <Button
               type="button"
               size="sm"
-              className="h-8 w-full text-xs"
-              disabled={saving}
-              data-testid={`confirm-targeted-override-${slot.id}`}
-              onClick={async () => {
-                setSaving(true);
-                try {
-                  const ok = await onCreateOverride(slot.id, {
-                    overrideDate,
-                    overrideType,
-                    subject: overrideSubject,
-                    room: overrideRoom,
-                    reason: overrideReason,
-                    teacherUserId: overrideType === "substitute" ? overrideTeacherUserId : undefined,
-                    lessonPlanId: overrideType === "substitute" ? overrideLessonPlanId : undefined,
-                    handoverNote: overrideType === "substitute" ? overrideHandoverNote : undefined,
-                  });
-                  if (ok) onClose();
-                } finally {
-                  setSaving(false);
-                }
+              variant="secondary"
+              className="h-8 w-full justify-start text-xs"
+              data-testid={`slot-open-handover-${slot.id}`}
+              onClick={() => {
+                onOpenHandoverPack(existingOverride.id);
+                onClose();
               }}
             >
-              {saving ? "登记中..." : "登记定向调代课"}
+              <BookOpen className="size-3.5" />
+              <span>查看代课教学交接包</span>
             </Button>
-          </div>
-        )}
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            className="h-8 w-full justify-start text-xs"
+            data-testid={`slot-mode-override-${slot.id}`}
+            onClick={() => {
+              onOpenOverrideDialog(target);
+              onClose();
+            }}
+          >
+            <Repeat2 className="size-3.5" />
+            <span>发起定向调代课</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-8 w-full justify-start text-xs"
+            data-testid={`slot-mode-edit-${slot.id}`}
+            onClick={() => {
+              onOpenEditDialog(target);
+              onClose();
+            }}
+          >
+            <Pencil className="size-3.5" />
+            <span>编辑基础课节</span>
+          </Button>
+        </div>
       </div>
     );
   }
@@ -971,6 +739,500 @@ const TimetableCellPopoverForm = memo(function TimetableCellPopoverForm({
     </div>
   );
 });
+
+interface TimetableEditSlotDialogProps {
+  target: SlotPopoverTarget | null;
+  onClose: () => void;
+  onUpdateSlot: (
+    slot: TimetableSlot,
+    payload: { subject: string; room: string; note: string },
+  ) => Promise<boolean>;
+  onDeleteSlot: (slotId: string) => Promise<void>;
+}
+
+function TimetableEditSlotDialog({
+  target,
+  onClose,
+  onUpdateSlot,
+  onDeleteSlot,
+}: TimetableEditSlotDialogProps) {
+  const [subject, setSubject] = useState(target?.slot.subject ?? "");
+  const [room, setRoom] = useState(target?.slot.room || "本班教室");
+  const [note, setNote] = useState(target?.slot.note || "");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!target) return;
+    setSubject(target.slot.subject);
+    setRoom(target.slot.room || "本班教室");
+    setNote(target.slot.note || "");
+  }, [target]);
+
+  if (!target) return null;
+  const { slot } = target;
+
+  return (
+    <Dialog open={Boolean(target)} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-md" data-testid="timetable-edit-slot-dialog">
+        <DialogHeader>
+          <DialogTitle className="font-hand text-lg">
+            编辑基础课节 · {target.dayLabel} {target.periodLabel}
+          </DialogTitle>
+          <DialogDescription>
+            修改该节次的默认学科、上课教室或备注信息（{slot.startTime}-{slot.endTime}）。
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3 py-1">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label className="text-xs">学科</Label>
+              <Input
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                data-testid="timetable-edit-slot-subject"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-xs">教室</Label>
+              <Input
+                value={room}
+                onChange={(e) => setRoom(e.target.value)}
+                data-testid="timetable-edit-slot-room"
+              />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs">备注（选填）</Label>
+            <Input
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="例如：实验课 / 公开课"
+              data-testid="timetable-edit-slot-note"
+            />
+          </div>
+        </div>
+        <DialogFooter className="flex flex-wrap items-center justify-between gap-2 sm:justify-between">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="text-red"
+            aria-label="删除节次"
+            onClick={async () => {
+              await onDeleteSlot(slot.id);
+              onClose();
+            }}
+          >
+            <Trash2 className="size-3.5" />
+            <span>删除该节</span>
+          </Button>
+          <div className="flex items-center gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={onClose}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={saving}
+              data-testid="timetable-edit-slot-save-btn"
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  const ok = await onUpdateSlot(slot, { subject, room, note });
+                  if (ok) onClose();
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              {saving ? "保存中..." : "保存修改"}
+            </Button>
+          </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+interface TimetableOverrideDialogProps {
+  target: SlotPopoverTarget | null;
+  schoolTeachers: SchoolTeacherOption[];
+  lessonPlans: LessonPlanItem[];
+  onClose: () => void;
+  onCreateOverride: (
+    slotId: string,
+    payload: {
+      overrideDate: string;
+      overrideType: TimetableOverrideType;
+      subject: string;
+      room: string;
+      reason: string;
+      teacherUserId?: string;
+      lessonPlanId?: string;
+      handoverNote?: string;
+    },
+  ) => Promise<boolean>;
+}
+
+function TimetableOverrideDialog({
+  target,
+  schoolTeachers,
+  lessonPlans,
+  onClose,
+  onCreateOverride,
+}: TimetableOverrideDialogProps) {
+  const initialDateRef = useRef(formatDateOnly());
+  const [overrideDate, setOverrideDate] = useState(() => initialDateRef.current);
+  const [overrideType, setOverrideType] = useState<TimetableOverrideType>("substitute");
+  const [overrideSubject, setOverrideSubject] = useState("");
+  const [overrideRoom, setOverrideRoom] = useState("本班教室");
+  const [overrideReason, setOverrideReason] = useState("");
+  const [overrideTeacherUserId, setOverrideTeacherUserId] = useState("");
+  const [overrideLessonPlanId, setOverrideLessonPlanId] = useState("");
+  const [overrideHandoverNote, setOverrideHandoverNote] = useState("");
+  const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
+  const [dirtyCloseConfirm, setDirtyCloseConfirm] = useState(false);
+  const [availableTeachers, setAvailableTeachers] = useState<AvailableTeacherItem[]>([]);
+  const [loadingAvailableTeachers, setLoadingAvailableTeachers] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!target) return;
+    const today = formatDateOnly();
+    initialDateRef.current = today;
+    setOverrideDate(today);
+    setOverrideType("substitute");
+    setOverrideSubject(target.slot.subject);
+    setOverrideRoom(target.slot.room || "本班教室");
+    setOverrideReason("");
+    setOverrideTeacherUserId("");
+    setOverrideLessonPlanId("");
+    setOverrideHandoverNote("");
+    setMoreOptionsOpen(false);
+    setDirtyCloseConfirm(false);
+  }, [target]);
+
+  useEffect(() => {
+    if (!target || overrideType !== "substitute" || !overrideDate) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingAvailableTeachers(true);
+    void fetchAvailableTeachers({
+      date: overrideDate,
+      startTime: target.slot.startTime,
+      endTime: target.slot.endTime,
+      subject: overrideSubject || target.slot.subject,
+      baseSlotId: target.slot.id,
+      classId: target.slot.classId,
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setAvailableTeachers(res.teachers ?? []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAvailableTeachers([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingAvailableTeachers(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [target, overrideType, overrideDate, overrideSubject]);
+
+  if (!target) return null;
+  const { slot } = target;
+
+  const isDirty =
+    overrideDate !== initialDateRef.current ||
+    overrideType !== "substitute" ||
+    overrideSubject.trim() !== slot.subject.trim() ||
+    overrideRoom.trim() !== (slot.room || "本班教室").trim() ||
+    overrideTeacherUserId.trim().length > 0 ||
+    overrideLessonPlanId.trim().length > 0 ||
+    overrideHandoverNote.trim().length > 0 ||
+    overrideReason.trim().length > 0;
+
+  const handleRequestClose = () => {
+    if (isDirty && !dirtyCloseConfirm) {
+      setDirtyCloseConfirm(true);
+      return;
+    }
+    setDirtyCloseConfirm(false);
+    onClose();
+  };
+
+  return (
+    <Dialog
+      open={Boolean(target)}
+      onOpenChange={(open) => {
+        if (!open) {
+          handleRequestClose();
+        }
+      }}
+    >
+      <DialogContent
+        className="max-h-[88vh] overflow-y-auto sm:max-w-2xl"
+        data-testid="timetable-override-dialog"
+        onInteractOutside={(e) => {
+          if (isDirty) {
+            e.preventDefault();
+            setDirtyCloseConfirm(true);
+          }
+        }}
+        onEscapeKeyDown={(e) => {
+          if (isDirty) {
+            e.preventDefault();
+            setDirtyCloseConfirm(true);
+          }
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 font-hand text-xl">
+            <Repeat2 className="size-5 text-ink-you" />
+            <span>发起定向调代课</span>
+          </DialogTitle>
+          <DialogDescription>
+            绑定节次：{target.dayLabel} {slot.periodLabel}（{slot.startTime}-{slot.endTime}）·{" "}
+            {slot.subject} · {slot.room || "本班教室"}
+          </DialogDescription>
+        </DialogHeader>
+
+        {dirtyCloseConfirm ? (
+          <Paper
+            stock="slip"
+            edge="cut"
+            tilt={false}
+            seed="override-dirty-guard"
+            data-testid="timetable-override-dirty-guard"
+            className="flex flex-wrap items-center justify-between gap-2 border-red/40 bg-paper-shade/60 p-3 text-xs"
+          >
+            <div className="flex items-center gap-2 text-ink">
+              <AlertTriangle className="size-4 shrink-0 text-red" />
+              <span>当前调代课草稿尚未提交，关闭后将丢失已填写的内容。</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                data-testid="timetable-override-keep-editing-btn"
+                onClick={() => setDirtyCloseConfirm(false)}
+              >
+                继续编辑
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                className="h-7 text-xs"
+                data-testid="timetable-override-discard-close-btn"
+                onClick={() => {
+                  setDirtyCloseConfirm(false);
+                  onClose();
+                }}
+              >
+                放弃草稿并关闭
+              </Button>
+            </div>
+          </Paper>
+        ) : null}
+
+        <div className="space-y-4 py-1">
+          {/* 核心 3 字段：日期、调代类型、空闲代课教师 */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="override-date-input" className="text-xs font-medium">
+                日期
+              </Label>
+              <Input
+                id="override-date-input"
+                type="date"
+                value={overrideDate}
+                data-testid="timetable-override-date-input"
+                onChange={(e) => setOverrideDate(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-medium">调代类型</Label>
+              <Select
+                value={overrideType}
+                onValueChange={(v) => setOverrideType(v as TimetableOverrideType)}
+              >
+                <SelectTrigger data-testid="timetable-override-type-select">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="substitute">代课</SelectItem>
+                  <SelectItem value="reschedule">调课</SelectItem>
+                  <SelectItem value="cancelled">停课</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          {overrideType === "substitute" ? (
+            <div className="space-y-2.5">
+              <AvailableTeacherSelector
+                value={overrideTeacherUserId}
+                onChange={setOverrideTeacherUserId}
+                availableTeachers={availableTeachers}
+                fallbackTeachers={schoolTeachers}
+                loading={loadingAvailableTeachers}
+                subjectLabel={overrideSubject || slot.subject}
+                testId={`popover-substitute-teacher-select-${slot.id}`}
+              />
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2 text-xs text-ink-soft"
+                data-testid="timetable-override-auto-lesson-hint"
+              >
+                <span>
+                  关联教案：
+                  {overrideLessonPlanId
+                    ? `已手动指定《${lessonPlans.find((lp) => lp.id === overrideLessonPlanId)?.topic ?? "教案"}》`
+                    : "自动匹配本班最新教案（__auto__）"}
+                </span>
+                <Badge variant="outline" className="text-xs">
+                  {overrideLessonPlanId ? "手动指定" : "自动关联"}
+                </Badge>
+              </div>
+            </div>
+          ) : null}
+
+          {/* 渐进披露：低频 5 字段收起至「更多选项」 */}
+          <div className="rounded-sm border border-line-soft bg-paper/70">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="flex h-9 w-full items-center justify-between px-3 text-xs font-medium text-ink"
+              data-testid="timetable-override-more-options-toggle"
+              onClick={() => setMoreOptionsOpen((prev) => !prev)}
+            >
+              <span>更多选项（调整学科/教室、手动切换教案、交接叮嘱、原因说明）</span>
+              {moreOptionsOpen ? (
+                <ChevronUp className="size-4 text-ink-muted" />
+              ) : (
+                <ChevronDown className="size-4 text-ink-muted" />
+              )}
+            </Button>
+
+            {moreOptionsOpen ? (
+              <div
+                className="space-y-3 border-t border-line-soft p-3"
+                data-testid="timetable-override-more-options-panel"
+              >
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label className="text-xs">调整学科</Label>
+                    <Input
+                      value={overrideSubject}
+                      data-testid="timetable-override-subject-input"
+                      onChange={(e) => setOverrideSubject(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">调整教室</Label>
+                    <Input
+                      value={overrideRoom}
+                      data-testid="timetable-override-room-input"
+                      onChange={(e) => setOverrideRoom(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                {overrideType === "substitute" ? (
+                  <>
+                    <div className="space-y-1">
+                      <Label className="text-xs">手动切换关联教案（默认自动匹配最新教案）</Label>
+                      <Select
+                        value={overrideLessonPlanId || "__auto__"}
+                        onValueChange={(v) => setOverrideLessonPlanId(v === "__auto__" ? "" : v)}
+                      >
+                        <SelectTrigger data-testid="timetable-override-lesson-plan-select">
+                          <SelectValue placeholder="不指定则自动匹配最新教案" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__auto__">不指定（自动匹配本班最新教案）</SelectItem>
+                          {lessonPlans.map((lp) => (
+                            <SelectItem key={lp.id} value={lp.id}>
+                              {lp.topic}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">交接叮嘱（选填）</Label>
+                      <Textarea
+                        rows={2}
+                        value={overrideHandoverNote}
+                        data-testid="timetable-override-handover-note-input"
+                        onChange={(e) => setOverrideHandoverNote(e.target.value)}
+                        placeholder="例如：本节重点讲解例题 3-5，课后布置分层练习第 2 题"
+                      />
+                    </div>
+                  </>
+                ) : null}
+
+                <div className="space-y-1">
+                  <Label className="text-xs">原因说明（选填）</Label>
+                  <Input
+                    value={overrideReason}
+                    data-testid="timetable-override-reason-input"
+                    onChange={(e) => setOverrideReason(e.target.value)}
+                    placeholder="例如：全区教研会 / 临时公出"
+                  />
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        <DialogFooter className="gap-2">
+          <Button type="button" variant="outline" onClick={handleRequestClose}>
+            取消
+          </Button>
+          <Button
+            type="button"
+            disabled={saving}
+            data-testid={`confirm-targeted-override-${slot.id}`}
+            onClick={async () => {
+              setSaving(true);
+              try {
+                const ok = await onCreateOverride(slot.id, {
+                  overrideDate,
+                  overrideType,
+                  subject: overrideSubject,
+                  room: overrideRoom,
+                  reason: overrideReason,
+                  teacherUserId: overrideType === "substitute" ? overrideTeacherUserId : undefined,
+                  lessonPlanId: overrideType === "substitute" ? overrideLessonPlanId : undefined,
+                  handoverNote: overrideType === "substitute" ? overrideHandoverNote : undefined,
+                });
+                if (ok) {
+                  setDirtyCloseConfirm(false);
+                  onClose();
+                }
+              } finally {
+                setSaving(false);
+              }
+            }}
+          >
+            {saving ? "登记中..." : "登记定向调代课"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 interface AttendanceStudentCardProps {
   studentId: string;
@@ -1057,13 +1319,16 @@ export function TeacherAttendanceTimetableView({
   const [savingAttendance, setSavingAttendance] = useState(false);
   const [lessonPlans, setLessonPlans] = useState<LessonPlanItem[]>([]);
 
-  // Substitute Handover Pack Sheet
+  // Substitute Handover Pack Secondary View
   const [handoverOverrideId, setHandoverOverrideId] = useState<string | null>(null);
   const [handoverSheetOpen, setHandoverSheetOpen] = useState(false);
 
   // Singleton controlled Popover state + virtual anchor ref for timetable cells
   const [activePopover, setActivePopover] = useState<ActiveTimetablePopover | null>(null);
+  const [overrideDialogTarget, setOverrideDialogTarget] = useState<SlotPopoverTarget | null>(null);
+  const [editSlotDialogTarget, setEditSlotDialogTarget] = useState<SlotPopoverTarget | null>(null);
   const popoverAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const urlSubView = useWorkspaceUrlSubView();
 
   // Leave approval batch selection & delayed-commit undo queue
   const [selectedLeaveIds, setSelectedLeaveIds] = useState<string[]>([]);
@@ -1397,6 +1662,22 @@ export function TeacherAttendanceTimetableView({
     }
     setPendingAutoOpenTodayHandover(false);
   }, [overrides, pendingAutoOpenTodayHandover]);
+
+  // 同步 URL 二级子视图（课表批量导入 / 代课教学交接包）
+  useEffect(() => {
+    if (urlSubView?.subview === "timetable-import" && !importDialogOpen) {
+      setActiveSubTab("timetable");
+      setImportDialogOpen(true);
+    } else if (
+      urlSubView?.subview === "substitute-handover" &&
+      urlSubView.entityId &&
+      (!handoverSheetOpen || handoverOverrideId !== urlSubView.entityId)
+    ) {
+      setActiveSubTab("timetable");
+      setHandoverOverrideId(urlSubView.entityId);
+      setHandoverSheetOpen(true);
+    }
+  }, [handoverOverrideId, handoverSheetOpen, importDialogOpen, urlSubView]);
 
   // Handle notification deep-link directly opening a substitute handover pack drawer
   useEffect(() => {
@@ -2348,23 +2629,35 @@ export function TeacherAttendanceTimetableView({
                     }
                     target={activePopover}
                     defaultSubject={activeClass?.subject || "数学"}
-                    schoolTeachers={schoolTeachers}
-                    lessonPlans={lessonPlans}
                     existingOverride={
                       activePopover.kind === "slot"
                         ? overrideBySlotId.get(activePopover.slot.id)
                         : undefined
                     }
                     onOpenHandoverPack={handleOpenHandoverPack}
+                    onOpenEditDialog={setEditSlotDialogTarget}
+                    onOpenOverrideDialog={setOverrideDialogTarget}
                     onSaveQuickSlot={handleSaveSlot}
-                    onUpdateSlot={handleUpdateSlot}
-                    onDeleteSlot={handleDeleteSlot}
-                    onCreateOverride={handleCreateOverride}
                     onClose={handleClosePopover}
                   />
                 </PopoverContent>
               ) : null}
             </Popover>
+
+            <TimetableEditSlotDialog
+              target={editSlotDialogTarget}
+              onClose={() => setEditSlotDialogTarget(null)}
+              onUpdateSlot={handleUpdateSlot}
+              onDeleteSlot={handleDeleteSlot}
+            />
+
+            <TimetableOverrideDialog
+              target={overrideDialogTarget}
+              schoolTeachers={schoolTeachers}
+              lessonPlans={lessonPlans}
+              onClose={() => setOverrideDialogTarget(null)}
+              onCreateOverride={handleCreateOverride}
+            />
 
             {overrides.length > 0 ? (
               <div className="mt-4 space-y-2 border-t border-line-soft pt-3">
@@ -2646,22 +2939,25 @@ export function TeacherAttendanceTimetableView({
         </TabsContent>
       </Tabs>
 
-      {/* 二维矩阵 / 长表批量导入课表弹窗（强制显式选班 + 超 10 节外推核对 + 学科任课教师映射） */}
-      <Dialog open={importDialogOpen} onOpenChange={setImportDialogOpen}>
-        <DialogContent
-          className="max-h-[85vh] overflow-y-auto sm:max-w-3xl"
-          data-testid="timetable-import-dialog"
+      {/* 二维矩阵 / 长表批量导入课表主工作区二级视图（强制显式选班 + 超 10 节外推核对 + 学科任课教师映射） */}
+      <WorkspacePageView
+        open={importDialogOpen}
+        onClose={() => setImportDialogOpen(false)}
+        subviewId="timetable-import"
+        data-testid="timetable-import-dialog"
+        breadcrumbLabel="批量导入班级课表"
+        title="批量导入班级课表（二维矩阵 / 长表）"
+        description="支持上传 .xlsx / .csv 或粘贴二维矩阵课表；第 11 节及以后若未填时间段将自动按上一节结束时间顺延推算，导入前可按学科核对任课教师。"
+        icon={<FileSpreadsheet className="size-5 text-ink" />}
+        isDirty={Boolean(importPasteText.trim() || importFileName)}
+        dirtyConfirmTitle="放弃尚未提交的课表导入？"
+        dirtyConfirmDescription="当前已解析或粘贴的课表草稿尚未导入，离开后将不会保存。"
+      >
+        <Paper
+          stock="paper"
+          seed="timetable-import-surface"
+          className="flex min-h-[60vh] flex-1 flex-col gap-4 p-5"
         >
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <FileSpreadsheet className="size-5 text-ink" />
-              <span>批量导入班级课表（二维矩阵 / 长表）</span>
-            </DialogTitle>
-            <DialogDescription>
-              支持上传 .xlsx / .csv 或粘贴二维矩阵课表；第 11 节及以后若未填时间段将自动按上一节结束时间顺延推算，导入前可按学科核对任课教师。
-            </DialogDescription>
-          </DialogHeader>
-
           <div className="space-y-4">
             {/* 强制显式选择目标班级（禁止静默兜底 classes[0]） */}
             <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
@@ -2903,7 +3199,7 @@ export function TeacherAttendanceTimetableView({
             ) : null}
           </div>
 
-          <DialogFooter className="gap-2">
+          <div className="mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-line-soft pt-4">
             <Button type="button" variant="outline" onClick={() => setImportDialogOpen(false)}>
               取消
             </Button>
@@ -2923,9 +3219,9 @@ export function TeacherAttendanceTimetableView({
                 ? "导入中..."
                 : `确认导入 (${importPreview?.slots.length ?? 0} 节)`}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </div>
+        </Paper>
+      </WorkspacePageView>
 
       {/* 复制当天课表弹窗 */}
       <Dialog open={copyDayDialogOpen} onOpenChange={setCopyDayDialogOpen}>

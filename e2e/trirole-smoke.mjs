@@ -99,7 +99,7 @@ export const DARK_DIALOG_PROBES_BY_ENTRY = {
     {
       id: "teacher-import-students",
       openSteps: ['[data-testid="teacher-import-students-btn"]'],
-      waitSelector: '[role="dialog"]',
+      waitSelector: '[data-testid="teacher-import-students-dialog"]',
     },
   ],
   "teacher/lesson-prep": [

@@ -1092,28 +1092,35 @@ describe("Wave 73C：错题本拍照裁剪识题、卡内变式巩固与 FSRS �
         await Promise.resolve();
       });
 
-      // 点击单卡菜单「编辑详情」
+      // 点击单卡菜单「编辑详情」：应在当前卡片内部展开 8 字段表单，不打开顶部草稿卡
       const editDetailBtn = container.findByAttr("data-testid", "mistake-edit-detail-btn-m-edit-1");
       expect(editDetailBtn).not.toBeNull();
       await act(async () => {
         getReactProps(editDetailBtn).onClick?.({});
       });
 
-      expect(container.findByAttr("data-testid", "inline-mistake-draft-card")).not.toBeNull();
-      expect(container.findByAttr("data-testid", "inline-draft-advanced-panel")).not.toBeNull();
-      expect(container.findByAttr("data-testid", "inline-draft-kp-input")?.value).toBe("牛顿第二定律");
+      expect(container.findByAttr("data-testid", "inline-mistake-draft-card")).toBeNull();
+      const cardEditForm = container.findByAttr("data-testid", "mistake-card-full-edit-form-m-edit-1");
+      expect(cardEditForm).not.toBeNull();
       expect(
-        getReactProps(container.findByAttr("data-testid", "inline-draft-student-answer-input")).value,
+        getReactProps(container.findByAttr("data-testid", "mistake-card-edit-kp-m-edit-1")).value,
+      ).toBe("牛顿第二定律");
+      expect(
+        getReactProps(
+          container.findByAttr("data-testid", "mistake-card-edit-student-answer-m-edit-1"),
+        ).value,
       ).toBe("a = 12 m/s²");
 
-      // 修改错因并保存，应调用 updateStudentMistake
-      const reasonInput = container.findByAttr("data-testid", "inline-draft-error-reason-input");
+      // 修改错因并在卡内提交保存，应调用 updateStudentMistake
+      const reasonInput = container.findByAttr(
+        "data-testid",
+        "mistake-card-edit-error-reason-m-edit-1",
+      );
       await act(async () => {
         getReactProps(reasonInput).onChange?.({ target: { value: "混淆乘除关系" } });
       });
-      const saveBtn = container.findByAttr("data-testid", "inline-draft-save-btn");
       await act(async () => {
-        getReactProps(saveBtn).onClick?.({});
+        getReactProps(cardEditForm).onSubmit?.({ preventDefault: () => {} });
         await Promise.resolve();
       });
 

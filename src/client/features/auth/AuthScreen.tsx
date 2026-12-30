@@ -1090,7 +1090,7 @@ export function AuthScreen({
                         <Sparkles className="size-4 text-marker" />
                         全局个人 AI 助手（⌘J）：
                       </span>{" "}
-                      随时在当前活页右侧展开，自动感知上下文，提供备课灵感、苏格拉底追问与成长解读。
+                      随时在当前活页展开全局个人助手，自动感知上下文，提供备课灵感、苏格拉底追问与成长解读。
                     </BubbleContent>
                   </Bubble>
 

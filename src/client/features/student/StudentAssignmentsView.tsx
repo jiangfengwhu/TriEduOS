@@ -2346,7 +2346,7 @@ export const StudentAssignmentsView = memo(function StudentAssignmentsView({
           >
             <div className="space-y-0.5">
               <p className="text-xs font-medium text-ink">
-                遇到卡壳题？可随时唤起右侧「苏格拉底助教」获取循序渐进的思路点拨
+                遇到卡壳题？可随时唤起「苏格拉底导学工作区」获取循序渐进的思路点拨
               </p>
               <p className="text-xs text-ink-muted">
                 当前上下文：{activeAssignment.className} · {activeAssignment.titleZh}（{statusStamp.labelZh}）

@@ -131,10 +131,10 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
     id: "teacher-faq-ai-assistant",
     role: "teacher",
     kind: "faq",
-    title: "如何使用右侧全局 AI 助手与自定义斜杠指令？",
+    title: "如何使用全局个人助手与自定义斜杠指令？",
     summary: "按下 ⌘J / Ctrl+J 随时唤起全局个人助手，支持感知当前班级与作业上下文。",
     steps: [
-      "点击顶栏「AI 助手」按钮或按下快捷键 ⌘J / Ctrl+J 展开右侧助手。",
+      "点击顶栏「AI 助手」按钮或按下快捷键 ⌘J / Ctrl+J 展开全局个人助手。",
       "在输入框键入 / 可快速调用内置与自定义教学模板（如梳理板书、汇总未交作业）。",
       "涉及修改教务数据的动作均需教师人工审批确认，确保安全可控。",
     ],
@@ -283,7 +283,7 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutItem[] = [
   {
     id: "sc-global-assistant",
     keys: ["⌘", "J"],
-    label: "展开或收起右侧全局 AI 助手",
+    label: "展开或收起全局个人助手",
     description: "Windows / Linux 请按 Ctrl + J，跨活页连续对话不中断",
     roles: ["teacher", "student", "parent"],
   },

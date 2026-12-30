@@ -697,11 +697,11 @@ describe("TeacherLessonPrepView：无 PDF 教材前置拦截，杜绝 404 请求
     expect(container.findByTestId("lesson-textbook-no-pdf-hint")).not.toBeNull();
 
     // 2. 切换到含 PDF 教材，应正常调用阅读器与正文分块接口
-    const selectRoot = container.findByTestId("mock-select-root");
-    expect(selectRoot).not.toBeNull();
+    const pdfTextbookBtn = container.findByTestId("lesson-textbook-option-tb_with_pdf");
+    expect(pdfTextbookBtn).not.toBeNull();
 
     await act(async () => {
-      getReactProps(selectRoot).onClick?.("tb_with_pdf");
+      getReactProps(pdfTextbookBtn).onClick?.({});
       await flushMicrotasks();
     });
 
@@ -717,8 +717,11 @@ describe("TeacherLessonPrepView：无 PDF 教材前置拦截，杜绝 404 请求
     expect(container.findByTestId("lesson-textbook-no-pdf-hint")).toBeNull();
 
     // 3. 切回无 PDF 教材，应清空旧正文且不再发起任何阅读器请求
+    const catalogOnlyBtn = container.findByTestId("lesson-textbook-option-tb_catalog_only");
+    expect(catalogOnlyBtn).not.toBeNull();
+
     await act(async () => {
-      getReactProps(selectRoot).onClick?.("tb_catalog_only");
+      getReactProps(catalogOnlyBtn).onClick?.({});
       await flushMicrotasks();
     });
 

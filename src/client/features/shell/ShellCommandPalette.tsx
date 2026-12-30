@@ -769,7 +769,7 @@ export function ShellCommandPalette({
                   <Sparkles className="size-4 text-marker" />
                   <div className="min-w-0 flex-1">
                     <span className="block truncate">
-                      {assistantOpen ? "收起右侧全局个人助手" : "唤起右侧全局个人助手"}
+                      {assistantOpen ? "收起全局个人助手" : "唤起全局个人助手"}
                     </span>
                     <span className="block truncate text-xs text-ink-muted">
                       自动感知当前页签与选中对象，跨页切换不中断对话

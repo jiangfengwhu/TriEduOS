@@ -93,21 +93,24 @@ describe("Sidebar & narrow drawer zero-input architecture guard", () => {
     expect(src).toContain("max-w-5xl");
   });
 
-  it("学生端电子教材阅读器右侧批注栏保持零输入，新增批注表单迁至居中工作台弹窗", () => {
+  it("学生端电子教材阅读器右侧批注栏保持零输入，便签编辑区位于主画布下方非遮挡区且已退役遮挡弹窗", () => {
     const src = readClientFile("src/client/features/student/StudentTextbooksView.tsx");
+    const composerIdx = src.indexOf('data-testid="textbook-inline-note-composer"');
     const sidebarIdx = src.indexOf('data-testid="textbook-notes-sidebar"');
-    const dialogIdx = src.indexOf('data-testid="textbook-note-composer-dialog"');
-    expect(sidebarIdx).toBeGreaterThan(-1);
-    expect(dialogIdx).toBeGreaterThan(sidebarIdx);
+    const tocIdx = src.indexOf("<Sheet open={tocOpen}");
+    expect(composerIdx).toBeGreaterThan(-1);
+    expect(sidebarIdx).toBeGreaterThan(composerIdx);
+    expect(tocIdx).toBeGreaterThan(sidebarIdx);
+    expect(src).not.toContain('data-testid="textbook-note-composer-dialog"');
 
-    const sidebarSection = src.slice(sidebarIdx, dialogIdx);
+    const composerSection = src.slice(composerIdx, sidebarIdx);
+    expect(composerSection).toContain("<form");
+    expect(composerSection).toContain("<Textarea");
+    expect(composerSection).toContain("<Select");
+
+    const sidebarSection = src.slice(sidebarIdx, tocIdx);
     expect(sidebarSection).not.toMatch(FORBIDDEN_INPUT_PATTERN);
     expect(sidebarSection).toContain('data-testid="open-textbook-note-dialog-btn"');
-
-    const dialogSection = src.slice(dialogIdx, dialogIdx + 3200);
-    expect(dialogSection).toContain("<form");
-    expect(dialogSection).toContain("<Textarea");
-    expect(dialogSection).toContain("<Select");
   });
 
   it("教师端协管教师管理与课堂工具箱均已从右侧 Sheet 升级为居中宽屏 Dialog", () => {

@@ -327,7 +327,8 @@ export interface MistakeCatalogCardProps {
   onToggleMenu: (itemId: string) => void;
   onCloseMenu: () => void;
   onTriggerDiagnose: (itemId: string) => void;
-  onEditDetail: (item: MistakeNotebookItem) => void;
+  onEditDetail?: (item: MistakeNotebookItem) => void;
+  onAfterFullEdit?: () => void;
   onLaunchTutor: (ctx: TutorLaunchContext) => void;
   onDeleteRequest: (item: MistakeNotebookItem) => void;
   onRequestDiagnosisDraft: (
@@ -367,7 +368,7 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
   onToggleMenu,
   onCloseMenu,
   onTriggerDiagnose,
-  onEditDetail,
+  onAfterFullEdit,
   onLaunchTutor,
   onDeleteRequest,
   onRequestDiagnosisDraft,
@@ -391,6 +392,85 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
   const [savingInlineNote, setSavingInlineNote] = useState(false);
   const cancelInlineNoteRef = useRef(false);
   const savingInlineNoteRef = useRef(false);
+
+  // 原位完整编辑态（8 字段）：点击菜单「编辑详情」在当前卡片内直接展开，不滚回顶部
+  const [fullEditOpen, setFullEditOpen] = useState(false);
+  const [savingFullEdit, setSavingFullEdit] = useState(false);
+  const [fullEditDraft, setFullEditDraft] = useState<{
+    subject: string;
+    difficulty: MistakeDifficulty;
+    knowledgePoint: string;
+    questionText: string;
+    studentAnswer: string;
+    correctAnswer: string;
+    errorReason: string;
+    notes: string;
+  }>({
+    subject: item.subject,
+    difficulty: item.difficulty,
+    knowledgePoint: item.knowledgePoint,
+    questionText: item.questionText,
+    studentAnswer: item.studentAnswer,
+    correctAnswer: item.correctAnswer,
+    errorReason: item.errorReason,
+    notes: item.notes,
+  });
+
+  const startFullEdit = () => {
+    setInlineKpEditing(false);
+    setInlineErrorReasonEditing(false);
+    setInlineNoteEditing(false);
+    setFullEditDraft({
+      subject: item.subject || "数学",
+      difficulty: item.difficulty || "medium",
+      knowledgePoint: item.knowledgePoint || "",
+      questionText: item.questionText || "",
+      studentAnswer: item.studentAnswer || "",
+      correctAnswer: item.correctAnswer || "",
+      errorReason: item.errorReason || "",
+      notes: item.notes || "",
+    });
+    setFullEditOpen(true);
+  };
+
+  const cancelFullEdit = () => {
+    setFullEditOpen(false);
+  };
+
+  const commitFullEdit = async (e: React.SyntheticEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (savingFullEdit) return;
+    const questionText = fullEditDraft.questionText.trim();
+    if (!questionText) {
+      toast.error("请填写错题题干内容");
+      return;
+    }
+    if (!guardWrite("编辑错题笔记")) return;
+
+    const subject = fullEditDraft.subject.trim() || "数学";
+    const knowledgePoint = fullEditDraft.knowledgePoint.trim() || `${subject}易错点`;
+    setSavingFullEdit(true);
+    try {
+      const res = await updateStudentMistake(item.id, {
+        subject,
+        difficulty: fullEditDraft.difficulty,
+        knowledgePoint,
+        questionText,
+        studentAnswer: fullEditDraft.studentAnswer.trim(),
+        correctAnswer: fullEditDraft.correctAnswer.trim(),
+        errorReason: fullEditDraft.errorReason.trim(),
+        notes: fullEditDraft.notes.trim(),
+      });
+      onItemUpdated(res.mistake);
+      onAfterFullEdit?.();
+      setFullEditOpen(false);
+      toast.success("已更新错题详情");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "保存错题详情失败");
+    } finally {
+      setSavingFullEdit(false);
+    }
+  };
 
   const startInlineKpEdit = () => {
     cancelInlineKpRef.current = false;
@@ -606,7 +686,211 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
         </IndexCardHeader>
 
         <IndexCardContent className="space-y-2 pt-2 text-sm">
-          <p className="line-clamp-3 font-medium text-ink">{item.questionText}</p>
+          {fullEditOpen ? (
+            <form
+              data-testid={`mistake-card-full-edit-form-${item.id}`}
+              onSubmit={(e) => void commitFullEdit(e)}
+              className="space-y-3 rounded-sm border border-line bg-paper-shade/35 p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-hand text-sm font-bold text-ink">原位编辑错题详情</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-xs text-ink-muted"
+                  onClick={cancelFullEdit}
+                >
+                  收起
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor={`card-edit-subject-${item.id}`} className="text-xs text-ink-muted">
+                    学科
+                  </Label>
+                  <Input
+                    id={`card-edit-subject-${item.id}`}
+                    data-testid={`mistake-card-edit-subject-${item.id}`}
+                    value={fullEditDraft.subject}
+                    disabled={savingFullEdit}
+                    onChange={(e) =>
+                      setFullEditDraft((prev) => ({ ...prev, subject: e.target.value }))
+                    }
+                    className="h-8 text-xs"
+                    placeholder="如：数学 / 物理 / 英语"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor={`card-edit-difficulty-${item.id}`} className="text-xs text-ink-muted">
+                    难度
+                  </Label>
+                  <Select
+                    value={fullEditDraft.difficulty}
+                    disabled={savingFullEdit}
+                    onValueChange={(v) =>
+                      setFullEditDraft((prev) => ({
+                        ...prev,
+                        difficulty: v as MistakeDifficulty,
+                      }))
+                    }
+                  >
+                    <SelectTrigger
+                      id={`card-edit-difficulty-${item.id}`}
+                      data-testid={`mistake-card-edit-difficulty-${item.id}`}
+                      className="h-8 text-xs"
+                      aria-label="错题难度"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="easy">基础</SelectItem>
+                      <SelectItem value="medium">中等</SelectItem>
+                      <SelectItem value="hard">进阶</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor={`card-edit-kp-${item.id}`} className="text-xs text-ink-muted">
+                  知识点
+                </Label>
+                <Input
+                  id={`card-edit-kp-${item.id}`}
+                  data-testid={`mistake-card-edit-kp-${item.id}`}
+                  value={fullEditDraft.knowledgePoint}
+                  disabled={savingFullEdit}
+                  onChange={(e) =>
+                    setFullEditDraft((prev) => ({ ...prev, knowledgePoint: e.target.value }))
+                  }
+                  className="h-8 text-xs"
+                  placeholder="填写对应知识点..."
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor={`card-edit-question-${item.id}`} className="text-xs text-ink-muted">
+                  题干内容
+                </Label>
+                <Textarea
+                  id={`card-edit-question-${item.id}`}
+                  data-testid={`mistake-card-edit-question-${item.id}`}
+                  rows={3}
+                  value={fullEditDraft.questionText}
+                  disabled={savingFullEdit}
+                  onChange={(e) =>
+                    setFullEditDraft((prev) => ({ ...prev, questionText: e.target.value }))
+                  }
+                  className="text-xs"
+                  placeholder="输入或修正错题题干..."
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label
+                    htmlFor={`card-edit-student-answer-${item.id}`}
+                    className="text-xs text-ink-muted"
+                  >
+                    我的作答
+                  </Label>
+                  <Input
+                    id={`card-edit-student-answer-${item.id}`}
+                    data-testid={`mistake-card-edit-student-answer-${item.id}`}
+                    value={fullEditDraft.studentAnswer}
+                    disabled={savingFullEdit}
+                    onChange={(e) =>
+                      setFullEditDraft((prev) => ({ ...prev, studentAnswer: e.target.value }))
+                    }
+                    className="h-8 text-xs"
+                    placeholder="当时的作答..."
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label
+                    htmlFor={`card-edit-correct-answer-${item.id}`}
+                    className="text-xs text-ink-muted"
+                  >
+                    参考答案
+                  </Label>
+                  <Input
+                    id={`card-edit-correct-answer-${item.id}`}
+                    data-testid={`mistake-card-edit-correct-answer-${item.id}`}
+                    value={fullEditDraft.correctAnswer}
+                    disabled={savingFullEdit}
+                    onChange={(e) =>
+                      setFullEditDraft((prev) => ({ ...prev, correctAnswer: e.target.value }))
+                    }
+                    className="h-8 text-xs"
+                    placeholder="正确解答或答案..."
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label
+                  htmlFor={`card-edit-error-reason-${item.id}`}
+                  className="text-xs text-ink-muted"
+                >
+                  错因归类
+                </Label>
+                <Input
+                  id={`card-edit-error-reason-${item.id}`}
+                  data-testid={`mistake-card-edit-error-reason-${item.id}`}
+                  value={fullEditDraft.errorReason}
+                  disabled={savingFullEdit}
+                  onChange={(e) =>
+                    setFullEditDraft((prev) => ({ ...prev, errorReason: e.target.value }))
+                  }
+                  className="h-8 text-xs"
+                  placeholder="分析出错原因..."
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor={`card-edit-notes-${item.id}`} className="text-xs text-ink-muted">
+                  个人反思
+                </Label>
+                <Textarea
+                  id={`card-edit-notes-${item.id}`}
+                  data-testid={`mistake-card-edit-notes-${item.id}`}
+                  rows={2}
+                  value={fullEditDraft.notes}
+                  disabled={savingFullEdit}
+                  onChange={(e) =>
+                    setFullEditDraft((prev) => ({ ...prev, notes: e.target.value }))
+                  }
+                  className="text-xs"
+                  placeholder="写下避坑提醒与复习反思..."
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={savingFullEdit}
+                  data-testid={`mistake-card-edit-cancel-${item.id}`}
+                  onClick={cancelFullEdit}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={savingFullEdit}
+                  data-testid={`mistake-card-edit-save-${item.id}`}
+                >
+                  {savingFullEdit ? "保存中..." : "保存修改"}
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <p className="line-clamp-3 font-medium text-ink">{item.questionText}</p>
+          )}
           {inlineErrorReasonEditing ? (
             <div className="space-y-1">
               <Label
@@ -1085,7 +1369,7 @@ export const MistakeCatalogCard = memo(function MistakeCatalogCard({
                 className="flex w-full items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs text-ink transition-[background-color,transform] hover:bg-paper-shade active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
                 onClick={() => {
                   onCloseMenu();
-                  onEditDetail(item);
+                  startFullEdit();
                 }}
               >
                 <Edit3 className="size-3.5" />
@@ -1792,31 +2076,6 @@ export function StudentMistakesView({
     });
     setInlineDraftScrollNonce((n) => n + 1);
   };
-
-  const openEditInlineDraft = useCallback((item: MistakeNotebookItem) => {
-    photoAbortRef.current?.abort();
-    photoAbortRef.current = null;
-    setRecognizingPhoto(false);
-    setPhotoStatusNote(null);
-    setPhotoGuardNotice(null);
-    setMode("catalog");
-    setInlineDraft({
-      editingId: item.id,
-      subject: item.subject,
-      knowledgePoint: item.knowledgePoint,
-      questionText: item.questionText,
-      studentAnswer: item.studentAnswer,
-      correctAnswer: item.correctAnswer,
-      errorReason: item.errorReason,
-      difficulty: item.difficulty,
-      notes: item.notes,
-      autoDetectedHint: null,
-      showPhotoCropper: false,
-      showAdvancedFields: true,
-      subjectTouched: true,
-    });
-    setInlineDraftScrollNonce((n) => n + 1);
-  }, []);
 
   const handleSaveInlineDraft = async () => {
     if (!inlineDraft || savingInlineDraft) return;
@@ -3098,7 +3357,7 @@ export function StudentMistakesView({
                       onToggleMenu={handleToggleCardMenu}
                       onCloseMenu={handleCloseCardMenu}
                       onTriggerDiagnose={handleTriggerCardDiagnose}
-                      onEditDetail={openEditInlineDraft}
+                      onAfterFullEdit={onRefreshHub}
                       onLaunchTutor={stableOnLaunchTutor}
                       onDeleteRequest={handleRequestDeleteCard}
                       onRequestDiagnosisDraft={requestMistakeDiagnosisDraft}

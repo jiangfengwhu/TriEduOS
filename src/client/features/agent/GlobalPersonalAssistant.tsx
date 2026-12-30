@@ -205,6 +205,7 @@ import {
   type StudentAssistantMode,
 } from "./GlobalAssistantContext";
 import { openAIAutomationHub } from "@/features/shell/ai-automation-hub-events";
+import { requestOpenFamilyAIPackDialog } from "./family-ai-pack-events";
 import {
   BUILT_IN_ROLE_QUICK_PROMPTS,
   selectSidebarQuickPrompts,
@@ -220,12 +221,6 @@ import {
 } from "@/features/student/socraticTutorUtils";
 
 export { AGENT_WORKSPACE_ACTION_EVENT, type AgentWorkspaceActionEventDetail };
-
-const LazyFamilyAIPackDialog = lazy(() =>
-  import("./FamilyAIPackDialog").then((m) => ({
-    default: m.FamilyAIPackDialog,
-  })),
-);
 
 const LazyAgentGenUICards = lazy(() =>
   import("./AgentGenUICards").then((m) => ({
@@ -2291,7 +2286,6 @@ export function GlobalPersonalAssistant({
   const [errorState, setErrorState] = useState<InlineAIErrorState | null>(initialErrorState);
   const [expansionSubmitting, setExpansionSubmitting] = useState(false);
   const [expansionSubmittedMsg, setExpansionSubmittedMsg] = useState<string | null>(null);
-  const [familyPackDialogOpen, setFamilyPackDialogOpen] = useState(false);
   const [notifyingParent, setNotifyingParent] = useState(false);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [sessionTitle, setSessionTitle] = useState<string | null>(null);
@@ -2587,12 +2581,14 @@ export function GlobalPersonalAssistant({
   }, []);
 
   const openByokRecovery = useCallback(() => {
+    onClose();
     openAISettingsModal("personal");
-  }, []);
+  }, [onClose]);
 
   const openAutomationHubCenter = useCallback(
     (section?: "instructions" | "automation" | "parent-companion" | "student-rhythm", prefill?: string) => {
       setMoreMenuOpen(false);
+      onClose();
       const targetSection =
         section ??
         (canUseStaffHub
@@ -2607,16 +2603,17 @@ export function GlobalPersonalAssistant({
         isExamLocked,
       });
     },
-    [canUseStaffHub, isExamLocked, role, studentId],
+    [canUseStaffHub, isExamLocked, onClose, role, studentId],
   );
 
   const openInstructionsManager = useCallback(() => {
     if (canUseStaffHub) {
       openAutomationHubCenter("instructions");
     } else {
+      onClose();
       openAISettingsModal("personal");
     }
-  }, [canUseStaffHub, openAutomationHubCenter]);
+  }, [canUseStaffHub, onClose, openAutomationHubCenter]);
 
   const handleSaveMessageAsTemplate = useCallback(
     (content: string) => {
@@ -2654,8 +2651,9 @@ export function GlobalPersonalAssistant({
 
   const handleOpenFamilyPackDialog = useCallback(() => {
     if (role !== "parent") return;
-    setFamilyPackDialogOpen(true);
-  }, [role]);
+    onClose();
+    requestOpenFamilyAIPackDialog({ studentId });
+  }, [onClose, role, studentId]);
 
   const handleNotifyParentForFamilyPack = useCallback(async () => {
     if (role !== "student") return;
@@ -3821,7 +3819,7 @@ export function GlobalPersonalAssistant({
 
       const handleWorkspaceFocusTrap = (event: KeyboardEvent) => {
         if (event.key !== "Tab" || event.defaultPrevented) return;
-        if (previewImage !== null || familyPackDialogOpen) return;
+        if (previewImage !== null) return;
         const hasOpenPopup = ASSISTANT_ESCAPE_POPUP_SELECTORS.some(
           (selector) => document.querySelector(selector) !== null,
         );
@@ -3855,7 +3853,7 @@ export function GlobalPersonalAssistant({
       restoreTarget?.focus?.();
       workspaceTriggerFocusRef.current = null;
     }
-  }, [familyPackDialogOpen, isMobileViewport, open, previewImage]);
+  }, [isMobileViewport, open, previewImage]);
 
   // 响应后台完成/审批提醒 Toast 点击：一键定位至目标会话、运行记录或 HITL 审批卡片
   useEffect(() => {
@@ -6048,30 +6046,6 @@ export function GlobalPersonalAssistant({
           ) : null}
         </DialogContent>
       </Dialog>
-
-      {familyPackDialogOpen ? (
-        <ErrorBoundary
-          scope="assistant-family-ai-pack-dialog"
-          variant="section"
-          title="家庭 AI 额度包加载失败"
-          description="请关闭后重试打开。"
-          resetKeys={[familyPackDialogOpen, studentId]}
-        >
-          <Suspense fallback={null}>
-            <LazyFamilyAIPackDialog
-              open={familyPackDialogOpen}
-              onOpenChange={setFamilyPackDialogOpen}
-              role={role}
-              studentId={studentId}
-              isSandbox={isSandbox}
-              onPurchased={() => {
-                setErrorState(null);
-                setStatus("ready");
-              }}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      ) : null}
     </>
   );
 

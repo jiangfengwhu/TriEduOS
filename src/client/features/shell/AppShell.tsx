@@ -85,7 +85,7 @@ import {
 import {
   OPEN_FAMILY_AI_PACK_EVENT,
   type OpenFamilyAIPackEventDetail,
-} from "@/features/agent/FamilyAIPackDialog";
+} from "@/features/agent/family-ai-pack-events";
 
 import type { ShellCommandGroup, ShellCommandItem, ShellNavItem } from "./types";
 import type { HelpFeedbackSubView, HelpFeedbackTab } from "./HelpFeedbackDrawer";
@@ -405,6 +405,7 @@ function AppShellCommandPaletteSlot({
 }
 
 function AppShellAutomationHubSlot({
+  open,
   role,
   userRole,
   isSandbox,
@@ -417,6 +418,7 @@ function AppShellAutomationHubSlot({
   overrideStudentName,
   overrideExamLocked,
 }: {
+  open: boolean;
   role: WorkspaceRole;
   userRole: AuthUser["role"];
   isSandbox: boolean;
@@ -448,12 +450,13 @@ function AppShellAutomationHubSlot({
     <ErrorBoundary
       scope="ai-automation-hub"
       variant="section"
-      resetKeys={[role, activeSection]}
+      resetKeys={[open, role, activeSection]}
       homeLabel="返回工作台"
       onGoHome={onBack}
     >
       <Suspense fallback={null}>
         <AIAutomationHubWorkspace
+          open={open}
           role={role}
           userRole={userRole}
           isSandbox={isSandbox}
@@ -504,9 +507,11 @@ function AppShellInner({
   const { onUpgradeToAuth } = useSandbox();
   const { isMobile, setOpenMobile } = useSidebar();
   const { open: sidebarOpen, setOpen: setSidebarOpen } = useSidebar();
-  const { toggleOpen: toggleAssistantOpen } = useGlobalAssistantActions();
+  const { setOpen: setAssistantOpen, toggleOpen: toggleAssistantOpen } =
+    useGlobalAssistantActions();
   const isAssistantWorkspaceExpanded = useGlobalAssistantWorkspaceExpanded();
   const [automationHubOpen, setAutomationHubOpen] = useState(false);
+  const [automationHubHasOpened, setAutomationHubHasOpened] = useState(false);
   const [automationHubSection, setAutomationHubSection] =
     useState<AIAutomationHubSection>("instructions");
   const [automationHubPrefill, setAutomationHubPrefill] = useState<string | null>(null);
@@ -546,6 +551,9 @@ function AppShellInner({
       subView: HelpFeedbackSubView = "submit",
       highlightedId: string | null = null,
     ) => {
+      setAssistantOpen(false);
+      setPreferencesOpen(false);
+      setAutomationHubOpen(false);
       setHelpTab(initialTab);
       setHelpFeedbackSubView(subView);
       setHelpHighlightedFeedbackId(highlightedId);
@@ -553,7 +561,7 @@ function AppShellInner({
       setHelpHasOpened(true);
       setHelpOpen(true);
     },
-    [],
+    [setAssistantOpen],
   );
 
   const handleSelectShellNotification = useCallback(
@@ -600,6 +608,9 @@ function AppShellInner({
       section: PreferenceCenterSection = "appearance",
       options?: { studentId?: string | null },
     ) => {
+      setAssistantOpen(false);
+      setHelpOpen(false);
+      setAutomationHubOpen(false);
       if (section === "family-ai") {
         setFamilyPackStudentId(options?.studentId ?? null);
       } else {
@@ -609,7 +620,7 @@ function AppShellInner({
       setPreferencesRequestId((prev) => prev + 1);
       setPreferencesOpen(true);
     },
-    [],
+    [setAssistantOpen],
   );
 
   // Sync top utility bar height to CSS variable for desktop GlobalPersonalAssistant sticky offset
@@ -660,6 +671,9 @@ function AppShellInner({
 
   const openAutomationHub = useCallback(
     (options?: OpenAIAutomationHubOptions) => {
+      setAssistantOpen(false);
+      setPreferencesOpen(false);
+      setHelpOpen(false);
       const defaultSection: AIAutomationHubSection =
         role === "parent"
           ? "parent-companion"
@@ -677,9 +691,10 @@ function AppShellInner({
       setAutomationHubExamLocked(
         typeof options?.isExamLocked === "boolean" ? options.isExamLocked : null,
       );
+      setAutomationHubHasOpened(true);
       setAutomationHubOpen(true);
     },
-    [role],
+    [role, setAssistantOpen],
   );
 
   // 角色或账号切换时关闭 AI 自动化与指令中心，防止跨角色状态串用
@@ -693,19 +708,21 @@ function AppShellInner({
     if (typeof window === "undefined") return;
     function handleOpenAutomationHub(event: Event) {
       const detail = (event as CustomEvent<OpenAIAutomationHubOptions>).detail;
+      setAssistantOpen(false);
       openAutomationHub(detail);
     }
     window.addEventListener(OPEN_AI_AUTOMATION_HUB_EVENT, handleOpenAutomationHub);
     return () => {
       window.removeEventListener(OPEN_AI_AUTOMATION_HUB_EVENT, handleOpenAutomationHub);
     };
-  }, [openAutomationHub]);
+  }, [openAutomationHub, setAssistantOpen]);
 
   // Global OPEN_AI_SETTINGS_EVENT listener (trieduos:open-ai-settings)
   useEffect(() => {
     function handleOpenAISettings(event: Event) {
       const customEvent = event as CustomEvent<{ tab?: AISettingsModalTab }>;
       const tab = customEvent.detail?.tab ?? "personal";
+      setAssistantOpen(false);
       if (tab === "instructions" && (role === "teacher" || user.role === "admin")) {
         openAutomationHub({ section: "instructions" });
         return;
@@ -716,18 +733,19 @@ function AppShellInner({
     }
     window.addEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
     return () => window.removeEventListener(OPEN_AI_SETTINGS_EVENT, handleOpenAISettings);
-  }, [openAutomationHub, openPreferencesCenter, role, user.role]);
+  }, [openAutomationHub, openPreferencesCenter, role, setAssistantOpen, user.role]);
 
   // Global OPEN_FAMILY_AI_PACK_EVENT listener (parent role only)
   useEffect(() => {
     if (!canUseParentFamilyPack) return;
     function handleOpenFamilyPack(event: Event) {
       const detail = (event as CustomEvent<OpenFamilyAIPackEventDetail>).detail;
+      setAssistantOpen(false);
       openPreferencesCenter("family-ai", { studentId: detail?.studentId ?? null });
     }
     window.addEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
     return () => window.removeEventListener(OPEN_FAMILY_AI_PACK_EVENT, handleOpenFamilyPack);
-  }, [canUseParentFamilyPack, openPreferencesCenter]);
+  }, [canUseParentFamilyPack, openPreferencesCenter, setAssistantOpen]);
 
   const routeActions = useWorkspaceRouteActionsOptional();
   const hasActiveSubView = useWorkspaceHasActiveSubView();
@@ -742,10 +760,12 @@ function AppShellInner({
         urlSubView.subtab === "feedback" || urlSubView.subtab === "shortcuts"
           ? urlSubView.subtab
           : "guide";
+      setAssistantOpen(false);
+      setPreferencesOpen(false);
+      setAutomationHubOpen(false);
       setHelpTab(nextTab);
       setHelpHasOpened(true);
       setHelpOpen(true);
-      setAutomationHubOpen(false);
     } else if (urlSubView.subview === "preferences") {
       const allowedSections: PreferenceCenterSection[] = [
         "appearance",
@@ -757,9 +777,11 @@ function AppShellInner({
       const nextSection = allowedSections.includes(urlSubView.subtab as PreferenceCenterSection)
         ? (urlSubView.subtab as PreferenceCenterSection)
         : "appearance";
+      setAssistantOpen(false);
+      setHelpOpen(false);
+      setAutomationHubOpen(false);
       setPreferencesSection(nextSection);
       setPreferencesOpen(true);
-      setAutomationHubOpen(false);
     } else if (urlSubView.subview === "ai-automation-hub") {
       const defaultSection: AIAutomationHubSection =
         role === "parent"
@@ -774,14 +796,19 @@ function AppShellInner({
         urlSubView.subtab === "student-rhythm"
           ? urlSubView.subtab
           : defaultSection;
+      setAssistantOpen(false);
+      setPreferencesOpen(false);
+      setHelpOpen(false);
       setAutomationHubSection(nextSection);
+      setAutomationHubHasOpened(true);
       setAutomationHubOpen(true);
     }
-  }, [role, urlSubView]);
+  }, [role, setAssistantOpen, urlSubView]);
 
   const handleSelectNavTab = useCallback(
     (tabId: string) => {
       const commitSwitch = () => {
+        setAssistantOpen(false);
         setAutomationHubOpen(false);
         setHelpOpen(false);
         setPreferencesOpen(false);
@@ -796,7 +823,7 @@ function AppShellInner({
       }
       commitSwitch();
     },
-    [isMobile, onSelectTab, routeActions, setOpenMobile],
+    [isMobile, onSelectTab, routeActions, setAssistantOpen, setOpenMobile],
   );
 
   // 同步学生端全局专注模式状态（跨组件自定义事件与 localStorage）
@@ -1334,37 +1361,14 @@ function AppShellInner({
                   </Alert>
                 ) : null}
 
-                {/* 主工作区二级视图统一 Portal 宿主容器（保留右侧 AI 助手独立停靠） */}
+                {/* 主工作区二级视图统一 Portal 宿主容器 */}
                 <div
                   ref={setSubViewHostEl ?? undefined}
                   data-testid="app-shell-subview-host"
                   className={hasActiveSubView ? "flex w-full min-w-0 flex-col gap-5" : "hidden"}
                 />
 
-                <div className={hasActiveSubView ? "hidden" : "contents"}>
-                  {automationHubOpen ? (
-                    <AppShellAutomationHubSlot
-                      role={role}
-                      userRole={user.role}
-                      isSandbox={isSandbox}
-                      activeSection={automationHubSection}
-                      onSelectSection={setAutomationHubSection}
-                      onBack={() => {
-                        setAutomationHubOpen(false);
-                        if (urlSubView?.subview === "ai-automation-hub") {
-                          routeActions?.syncSubViewUrl(null);
-                        }
-                      }}
-                      prefillTemplateContent={automationHubPrefill}
-                      onConsumePrefillTemplate={() => setAutomationHubPrefill(null)}
-                      overrideStudentId={automationHubStudentId}
-                      overrideStudentName={automationHubStudentName}
-                      overrideExamLocked={automationHubExamLocked}
-                    />
-                  ) : (
-                    children
-                  )}
-                </div>
+                <div className={hasActiveSubView ? "hidden" : "contents"}>{children}</div>
               </main>
 
               <AppShellAssistantDrawer role={role} userRole={user.role} userId={user.id} />
@@ -1468,6 +1472,24 @@ function AppShellInner({
               />
             </Suspense>
           </ErrorBoundary>
+        ) : null}
+
+        {/* Unified AI Automation & Instructions Hub (WorkspacePageView Portal, lazy-loaded on first open) */}
+        {automationHubHasOpened || automationHubOpen ? (
+          <AppShellAutomationHubSlot
+            open={automationHubOpen}
+            role={role}
+            userRole={user.role}
+            isSandbox={isSandbox}
+            activeSection={automationHubSection}
+            onSelectSection={setAutomationHubSection}
+            onBack={() => setAutomationHubOpen(false)}
+            prefillTemplateContent={automationHubPrefill}
+            onConsumePrefillTemplate={() => setAutomationHubPrefill(null)}
+            overrideStudentId={automationHubStudentId}
+            overrideStudentName={automationHubStudentName}
+            overrideExamLocked={automationHubExamLocked}
+          />
         ) : null}
 
         {/* Unified Preferences Center Drawer (Appearance, Notifications, Security, AI Quota & Parent Family Pack) */}

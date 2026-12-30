@@ -71,9 +71,9 @@ describe("Wave 57B：学生端导航收口（保留专项苏格拉底导学空�
     const overviewSrc = readClient("features/student/StudentOverviewView.tsx");
     const scheduleSrc = readClient("features/student/StudentScheduleNoticesView.tsx");
 
-    // Overview 不再承载完整鼓励墙与重复 AI 配置按钮，班级信息旁保留紧凑加入班级入口
+    // Overview 不再承载完整鼓励墙与重复 AI 配置按钮，支持无表单普通公告原位已读回执，班级信息旁保留紧凑加入班级入口
     expect(overviewSrc).not.toContain('data-testid="student-encouragement-wall"');
-    expect(overviewSrc).not.toContain("acknowledgeAnnouncement");
+    expect(overviewSrc).toContain('data-testid="overview-ack-announcement-btn"');
     expect(overviewSrc).toContain("onOpenJoinClass");
     expect(overviewSrc).toContain('data-testid="student-overview-join-class-btn"');
     expect(overviewSrc).not.toContain("onOpenAISettings");

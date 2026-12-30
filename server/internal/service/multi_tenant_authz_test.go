@@ -388,8 +388,27 @@ func TestMultiTenantAndRoleAuthzGuards(t *testing.T) {
 		if _, err := tbSvc.GetDocumentDetail(ctx, studentA1, docA1.ID); err != nil {
 			t.Fatalf("studentA1 GetDocumentDetail(classA1 doc) unexpected err: %v", err)
 		}
-		if _, err := tbSvc.CreateAnnotation(ctx, studentA1, docA1.ID, CreateAnnotationInput{PageNumber: 1, NoteContent: "good"}); err != nil {
+		createdAnn, err := tbSvc.CreateAnnotation(ctx, studentA1, docA1.ID, CreateAnnotationInput{PageNumber: 1, NoteContent: "good"})
+		if err != nil {
 			t.Fatalf("studentA1 CreateAnnotation(classA1 doc) unexpected err: %v", err)
+		}
+
+		// UpdateAnnotation authorization: other student & other school admin forbidden; owner allowed
+		updatedText := "updated note"
+		updatedColor := "green"
+		_, err = tbSvc.UpdateAnnotation(ctx, studentA2, docA1.ID, createdAnn.ID, UpdateAnnotationInput{NoteContent: &updatedText})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "studentA2 UpdateAnnotation(studentA1 ann)")
+		_, err = tbSvc.UpdateAnnotation(ctx, adminB, docA1.ID, createdAnn.ID, UpdateAnnotationInput{NoteContent: &updatedText})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminB UpdateAnnotation(studentA1 ann)")
+		editedAnn, err := tbSvc.UpdateAnnotation(ctx, studentA1, docA1.ID, createdAnn.ID, UpdateAnnotationInput{
+			NoteContent: &updatedText,
+			Color:       &updatedColor,
+		})
+		if err != nil {
+			t.Fatalf("studentA1 UpdateAnnotation unexpected err: %v", err)
+		}
+		if editedAnn.NoteContent != updatedText || editedAnn.Color != updatedColor {
+			t.Fatalf("expected updated note=%q color=%q, got %+v", updatedText, updatedColor, editedAnn)
 		}
 
 		// ListBindings authorization
