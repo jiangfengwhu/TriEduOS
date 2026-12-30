@@ -69,7 +69,7 @@ import {
 import { Paper } from "@/components/ui/paper";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
-  useWorkspaceRouteOptional,
+  useWorkspaceUrlSubView,
   WorkspacePageView,
 } from "@/features/shell/WorkspaceRouteContext";
 import {
@@ -332,8 +332,7 @@ export function AdminObservabilityWorkbench({
   const openTotalSyncRef = useRef(onOpenErrorsTotalChange);
   openTotalSyncRef.current = onOpenErrorsTotalChange;
 
-  const workspaceRoute = useWorkspaceRouteOptional();
-  const urlSubView = workspaceRoute?.urlSubView ?? null;
+  const urlSubView = useWorkspaceUrlSubView();
 
   useEffect(() => {
     if (!urlSubView) return;

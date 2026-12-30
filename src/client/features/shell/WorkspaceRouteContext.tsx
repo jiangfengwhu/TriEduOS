@@ -55,7 +55,23 @@ interface RegisteredSubViewEntry {
   onRequestClose: () => void;
 }
 
-export interface WorkspaceRouteContextValue {
+export interface WorkspaceRouteActionsValue {
+  setSubViewHostEl: (el: HTMLElement | null) => void;
+  /** 同步或推入二级视图状态到 URL Hash */
+  syncSubViewUrl: (
+    next: WorkspaceSubViewState | null,
+    options?: { replace?: boolean },
+  ) => void;
+  /** 尝试关闭所有激活的二级视图（若存在未保存草稿会弹出确认窗），成功后执行 onCleared */
+  requestLeaveAllSubViews: (onCleared: () => void) => void;
+  /** 尝试关闭指定实例的二级视图（带未保存草稿确认） */
+  requestCloseSubView: (instanceId: string) => void;
+  /** 内部使用：注册/更新/注销 WorkspacePageView 实例 */
+  registerSubView: (entry: RegisteredSubViewEntry) => void;
+  unregisterSubView: (instanceId: string) => void;
+}
+
+export interface WorkspaceRouteContextValue extends WorkspaceRouteActionsValue {
   /** 当前工作区模式：app-shell 为业务主工作台，standalone 为 /ops/observability 等独立运维页 */
   mode: "app-shell" | "standalone";
   role: WorkspaceRole;
@@ -76,22 +92,24 @@ export interface WorkspaceRouteContextValue {
   hasActiveSubView: boolean;
   /** 主内容区 Portal 宿主 DOM 节点 */
   subViewHostEl: HTMLElement | null;
-  setSubViewHostEl: (el: HTMLElement | null) => void;
-  /** 同步或推入二级视图状态到 URL Hash */
-  syncSubViewUrl: (
-    next: WorkspaceSubViewState | null,
-    options?: { replace?: boolean },
-  ) => void;
-  /** 尝试关闭所有激活的二级视图（若存在未保存草稿会弹出确认窗），成功后执行 onCleared */
-  requestLeaveAllSubViews: (onCleared: () => void) => void;
-  /** 尝试关闭指定实例的二级视图（带未保存草稿确认） */
-  requestCloseSubView: (instanceId: string) => void;
-  /** 内部使用：注册/更新/注销 WorkspacePageView 实例 */
-  registerSubView: (entry: RegisteredSubViewEntry) => void;
-  unregisterSubView: (instanceId: string) => void;
+}
+
+interface WorkspaceRoutePageStateValue {
+  activeTabLabel: string;
+  mountedStack: WorkspaceRouteContextValue["mountedStack"];
+  subViewHostEl: HTMLElement | null;
+}
+
+interface WorkspaceRouteRefsValue {
+  urlSubViewRef: { current: WorkspaceSubViewState | null };
 }
 
 const WorkspaceRouteContext = createContext<WorkspaceRouteContextValue | null>(null);
+const WorkspaceRouteActionsContext = createContext<WorkspaceRouteActionsValue | null>(null);
+const WorkspaceUrlSubViewContext = createContext<WorkspaceSubViewState | null>(null);
+const WorkspaceHasActiveSubViewContext = createContext<boolean>(false);
+const WorkspaceRoutePageStateContext = createContext<WorkspaceRoutePageStateValue | null>(null);
+const WorkspaceRouteRefsContext = createContext<WorkspaceRouteRefsValue | null>(null);
 
 export function useWorkspaceRoute(): WorkspaceRouteContextValue {
   const ctx = useContext(WorkspaceRouteContext);
@@ -103,6 +121,21 @@ export function useWorkspaceRoute(): WorkspaceRouteContextValue {
 
 export function useWorkspaceRouteOptional(): WorkspaceRouteContextValue | null {
   return useContext(WorkspaceRouteContext);
+}
+
+/** 订阅稳定的路由操作集合（引用恒定，不随栈状态更新触发重渲染） */
+export function useWorkspaceRouteActionsOptional(): WorkspaceRouteActionsValue | null {
+  return useContext(WorkspaceRouteActionsContext);
+}
+
+/** 仅订阅 URL 恢复用二级子视图状态，隔离栈元信息变更引起的扇出重渲染 */
+export function useWorkspaceUrlSubView(): WorkspaceSubViewState | null {
+  return useContext(WorkspaceUrlSubViewContext);
+}
+
+/** 仅订阅是否存在激活的二级工作区（布尔值，栈内更新不触发壳层重渲染） */
+export function useWorkspaceHasActiveSubView(): boolean {
+  return useContext(WorkspaceHasActiveSubViewContext);
 }
 
 export interface WorkspaceRouteProviderProps {
@@ -188,7 +221,8 @@ export function WorkspaceRouteProvider({
     return initial.subView;
   });
   const urlSubViewRef = useRef<WorkspaceSubViewState | null>(urlSubView);
-  urlSubViewRef.current = urlSubView;
+  const routeConfigRef = useRef({ activeTab, mode, role });
+  routeConfigRef.current = { activeTab, mode, role };
 
   const [pendingLeaveConfirm, setPendingLeaveConfirm] = useState<{
     title: string;
@@ -223,6 +257,7 @@ export function WorkspaceRouteProvider({
     if (lastRoleRef.current === role && lastUserRoleRef.current === userRole) return;
     lastRoleRef.current = role;
     lastUserRoleRef.current = userRole;
+    urlSubViewRef.current = null;
     setUrlSubView(null);
     setEntries([]);
     setPendingLeaveConfirm(null);
@@ -230,11 +265,30 @@ export function WorkspaceRouteProvider({
 
   const syncSubViewUrl = useCallback(
     (next: WorkspaceSubViewState | null, options?: { replace?: boolean }) => {
-      setUrlSubView((prev) => (subViewEquals(prev, next) ? prev : next));
+      urlSubViewRef.current = next;
+      setUrlSubView((prev) => {
+        if (next === null) {
+          return prev === null ? prev : null;
+        }
+        // UI 主动打开或更新同一子视图的 subtab/title/isDirty 时，不触发仅用于 URL 恢复的 urlSubView 订阅者重渲染
+        if (prev === null) {
+          return prev;
+        }
+        if (
+          prev.subview === next.subview &&
+          (prev.entityId ?? "") === (next.entityId ?? "")
+        ) {
+          return prev;
+        }
+        return subViewEquals(prev, next) ? prev : next;
+      });
       if (typeof window === "undefined") return;
 
+      const { activeTab: currentTab, mode: currentMode, role: currentRole } =
+        routeConfigRef.current;
+
       let nextUrl: string;
-      if (mode === "standalone") {
+      if (currentMode === "standalone") {
         nextUrl = buildStandaloneHashSubView(
           next ? { subview: next.subview, entityId: next.entityId, subtab: next.subtab } : null,
           window.location.pathname,
@@ -243,8 +297,8 @@ export function WorkspaceRouteProvider({
       } else {
         nextUrl = buildWorkspaceHashUrl(
           {
-            role,
-            tab: activeTab,
+            role: currentRole,
+            tab: currentTab,
             subview: next?.subview,
             entityId: next?.entityId,
             subtab: next?.subtab,
@@ -268,7 +322,7 @@ export function WorkspaceRouteProvider({
         // 忽略受限环境（如 about:blank）下的 history API 异常
       }
     },
-    [activeTab, mode, role],
+    [],
   );
 
   // 监听浏览器前进/后退（popstate / hashchange）
@@ -281,6 +335,7 @@ export function WorkspaceRouteProvider({
         const nextSubView: WorkspaceSubViewState | null = parsed?.subview
           ? { subview: parsed.subview, entityId: parsed.entityId, subtab: parsed.subtab }
           : null;
+        urlSubViewRef.current = nextSubView;
         setUrlSubView((prev) => (subViewEquals(prev, nextSubView) ? prev : nextSubView));
 
         // 通知已挂载但不再匹配新 URL 的栈顶二级视图关闭
@@ -332,6 +387,7 @@ export function WorkspaceRouteProvider({
         }
       }
 
+      urlSubViewRef.current = nextSubView;
       setUrlSubView((prev) => (subViewEquals(prev, nextSubView) ? prev : nextSubView));
 
       // 若浏览器后退导致当前栈顶二级视图已不在新 URL 中，通知其关闭
@@ -450,6 +506,42 @@ export function WorkspaceRouteProvider({
     [entries],
   );
 
+  const hasActiveSubView = entries.length > 0;
+
+  const actionsValue = useMemo<WorkspaceRouteActionsValue>(
+    () => ({
+      setSubViewHostEl,
+      syncSubViewUrl,
+      requestLeaveAllSubViews,
+      requestCloseSubView,
+      registerSubView,
+      unregisterSubView,
+    }),
+    [
+      registerSubView,
+      requestCloseSubView,
+      requestLeaveAllSubViews,
+      syncSubViewUrl,
+      unregisterSubView,
+    ],
+  );
+
+  const refsValue = useMemo<WorkspaceRouteRefsValue>(
+    () => ({
+      urlSubViewRef,
+    }),
+    [],
+  );
+
+  const pageStateValue = useMemo<WorkspaceRoutePageStateValue>(
+    () => ({
+      activeTabLabel,
+      mountedStack,
+      subViewHostEl,
+    }),
+    [activeTabLabel, mountedStack, subViewHostEl],
+  );
+
   const value = useMemo<WorkspaceRouteContextValue>(
     () => ({
       mode,
@@ -459,7 +551,7 @@ export function WorkspaceRouteProvider({
       activeTabLabel,
       urlSubView,
       mountedStack,
-      hasActiveSubView: entries.length > 0,
+      hasActiveSubView,
       subViewHostEl,
       setSubViewHostEl,
       syncSubViewUrl,
@@ -471,7 +563,7 @@ export function WorkspaceRouteProvider({
     [
       activeTab,
       activeTabLabel,
-      entries.length,
+      hasActiveSubView,
       mode,
       mountedStack,
       registerSubView,
@@ -487,32 +579,42 @@ export function WorkspaceRouteProvider({
   );
 
   return (
-    <WorkspaceRouteContext.Provider value={value}>
-      {children}
-      {/* 统一未保存草稿离开确认单层 AlertDialog */}
-      <AlertDialog
-        open={Boolean(pendingLeaveConfirm)}
-        onOpenChange={(open) => {
-          if (!open) setPendingLeaveConfirm(null);
-        }}
-      >
-        <AlertDialogContent data-testid="workspace-dirty-leave-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle>{pendingLeaveConfirm?.title}</AlertDialogTitle>
-            <AlertDialogDescription>{pendingLeaveConfirm?.description}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="workspace-dirty-leave-cancel">继续编辑</AlertDialogCancel>
-            <AlertDialogAction
-              data-testid="workspace-dirty-leave-confirm"
-              onClick={() => pendingLeaveConfirm?.onConfirm()}
-            >
-              确认离开
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </WorkspaceRouteContext.Provider>
+    <WorkspaceRouteActionsContext.Provider value={actionsValue}>
+      <WorkspaceRouteRefsContext.Provider value={refsValue}>
+        <WorkspaceUrlSubViewContext.Provider value={urlSubView}>
+          <WorkspaceHasActiveSubViewContext.Provider value={hasActiveSubView}>
+            <WorkspaceRoutePageStateContext.Provider value={pageStateValue}>
+              <WorkspaceRouteContext.Provider value={value}>
+                {children}
+                {/* 统一未保存草稿离开确认单层 AlertDialog */}
+                <AlertDialog
+                  open={Boolean(pendingLeaveConfirm)}
+                  onOpenChange={(open) => {
+                    if (!open) setPendingLeaveConfirm(null);
+                  }}
+                >
+                  <AlertDialogContent data-testid="workspace-dirty-leave-dialog">
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>{pendingLeaveConfirm?.title}</AlertDialogTitle>
+                      <AlertDialogDescription>{pendingLeaveConfirm?.description}</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel data-testid="workspace-dirty-leave-cancel">继续编辑</AlertDialogCancel>
+                      <AlertDialogAction
+                        data-testid="workspace-dirty-leave-confirm"
+                        onClick={() => pendingLeaveConfirm?.onConfirm()}
+                      >
+                        确认离开
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </WorkspaceRouteContext.Provider>
+            </WorkspaceRoutePageStateContext.Provider>
+          </WorkspaceHasActiveSubViewContext.Provider>
+        </WorkspaceUrlSubViewContext.Provider>
+      </WorkspaceRouteRefsContext.Provider>
+    </WorkspaceRouteActionsContext.Provider>
   );
 }
 
@@ -588,7 +690,13 @@ export function WorkspacePageView({
   children,
 }: WorkspacePageViewProps) {
   const resolvedTestId = dataTestId ?? testId;
-  const routeCtx = useWorkspaceRouteOptional();
+  const routeActions = useWorkspaceRouteActionsOptional();
+  const routeState = useContext(WorkspaceRoutePageStateContext);
+  const routeRefs = useContext(WorkspaceRouteRefsContext);
+  const hasProvider = Boolean(routeActions && routeState);
+  const registerSubView = routeActions?.registerSubView;
+  const unregisterSubView = routeActions?.unregisterSubView;
+  const syncSubViewUrl = routeActions?.syncSubViewUrl;
   const instanceIdRef = useRef<string | null>(null);
   if (!instanceIdRef.current) {
     workspacePageInstanceCounter += 1;
@@ -605,14 +713,14 @@ export function WorkspacePageView({
 
   const [localDirtyConfirmOpen, setLocalDirtyConfirmOpen] = useState(false);
 
-  // 注册 / 注销栈条目
+  // 注册 / 注销栈条目（仅依赖稳定操作引用与必要视图属性，切断 entries 变更循环）
   useEffect(() => {
-    if (!routeCtx) return;
+    if (!registerSubView || !unregisterSubView) return;
     if (!open) {
-      routeCtx.unregisterSubView(instanceId);
+      unregisterSubView(instanceId);
       return;
     }
-    routeCtx.registerSubView({
+    registerSubView({
       instanceId,
       subview: subviewId,
       title: breadcrumbLabel,
@@ -631,41 +739,44 @@ export function WorkspacePageView({
     instanceId,
     isDirty,
     open,
-    routeCtx,
+    registerSubView,
     stableRequestClose,
     subtab,
     subviewId,
+    unregisterSubView,
   ]);
 
-  // 组件卸载时注销
+  // 组件卸载时注销（仅依赖稳定的 unregisterSubView 与 instanceId）
   useEffect(() => {
-    if (!routeCtx) return;
+    if (!unregisterSubView) return;
     return () => {
-      routeCtx.unregisterSubView(instanceId);
+      unregisterSubView(instanceId);
     };
-  }, [instanceId, routeCtx]);
+  }, [instanceId, unregisterSubView]);
 
   // 判断当前实例是否位于栈顶
-  const stackIndex = routeCtx
-    ? routeCtx.mountedStack.findIndex((item) => item.instanceId === instanceId)
+  const mountedStack = routeState?.mountedStack;
+  const stackIndex = mountedStack
+    ? mountedStack.findIndex((item) => item.instanceId === instanceId)
     : -1;
   const isTopmost =
-    !routeCtx ||
+    !mountedStack ||
     stackIndex === -1 ||
-    stackIndex === routeCtx.mountedStack.length - 1;
+    stackIndex === mountedStack.length - 1;
 
   // 栈顶视图与 URL Hash 同步
   const prevOpenRef = useRef(false);
   useEffect(() => {
-    if (!routeCtx) return;
+    if (!syncSubViewUrl || !mountedStack) return;
+    const currentUrlSubView = routeRefs?.urlSubViewRef.current ?? null;
     if (open && isTopmost) {
       const parentEntry =
-        stackIndex > 0 ? routeCtx.mountedStack[stackIndex - 1] : undefined;
+        stackIndex > 0 ? mountedStack[stackIndex - 1] : undefined;
       const shouldReplace =
         prevOpenRef.current ||
-        (routeCtx.urlSubView?.subview === subviewId &&
-          (routeCtx.urlSubView?.entityId ?? "") === (entityId ?? ""));
-      routeCtx.syncSubViewUrl(
+        (currentUrlSubView?.subview === subviewId &&
+          (currentUrlSubView?.entityId ?? "") === (entityId ?? ""));
+      syncSubViewUrl(
         {
           subview: subviewId,
           entityId,
@@ -678,13 +789,13 @@ export function WorkspacePageView({
     } else if (!open && prevOpenRef.current) {
       prevOpenRef.current = false;
       // 若关闭后栈中已无其他二级视图且 URL 仍指向当前子视图，则回写主标签 URL
-      const remaining = routeCtx.mountedStack.filter((item) => item.instanceId !== instanceId);
-      if (remaining.length === 0 && routeCtx.urlSubView?.subview === subviewId) {
-        routeCtx.syncSubViewUrl(null, { replace: false });
-      } else if (remaining.length > 0 && routeCtx.urlSubView?.subview === subviewId) {
+      const remaining = mountedStack.filter((item) => item.instanceId !== instanceId);
+      if (remaining.length === 0 && currentUrlSubView?.subview === subviewId) {
+        syncSubViewUrl(null, { replace: false });
+      } else if (remaining.length > 0 && currentUrlSubView?.subview === subviewId) {
         const nextTop = remaining[remaining.length - 1];
         const nextParent = remaining.length > 1 ? remaining[remaining.length - 2] : undefined;
-        routeCtx.syncSubViewUrl(
+        syncSubViewUrl(
           {
             subview: nextTop.subview,
             entityId: nextTop.entityId,
@@ -695,13 +806,24 @@ export function WorkspacePageView({
         );
       }
     }
-  }, [entityId, instanceId, isTopmost, open, routeCtx, stackIndex, subtab, subviewId]);
+  }, [
+    entityId,
+    instanceId,
+    isTopmost,
+    mountedStack,
+    open,
+    routeRefs,
+    stackIndex,
+    subtab,
+    subviewId,
+    syncSubViewUrl,
+  ]);
 
   if (!open) return null;
 
   const handleBackClick = () => {
-    if (routeCtx) {
-      routeCtx.requestCloseSubView(instanceId);
+    if (routeActions) {
+      routeActions.requestCloseSubView(instanceId);
       return;
     }
     if (isDirty) {
@@ -713,18 +835,18 @@ export function WorkspacePageView({
 
   // 构建多级面包屑
   const breadcrumbs: WorkspaceBreadcrumbItem[] = [];
-  if (routeCtx) {
+  if (routeActions && routeState) {
     breadcrumbs.push({
-      label: routeCtx.activeTabLabel,
+      label: routeState.activeTabLabel,
       onClick: () => {
-        routeCtx.requestLeaveAllSubViews(() => {
-          routeCtx.syncSubViewUrl(null, { replace: false });
+        routeActions.requestLeaveAllSubViews(() => {
+          routeActions.syncSubViewUrl(null, { replace: false });
         });
       },
     });
     if (stackIndex > 0) {
       for (let i = 0; i < stackIndex; i += 1) {
-        const ancestor = routeCtx.mountedStack[i];
+        const ancestor = routeState.mountedStack[i];
         breadcrumbs.push({
           label: ancestor.title,
           onClick: handleBackClick,
@@ -814,7 +936,7 @@ export function WorkspacePageView({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">{children}</div>
 
       {/* 独立渲染模式（无 Provider）下的未保存草稿离开确认 */}
-      {!routeCtx ? (
+      {!hasProvider ? (
         <AlertDialog open={localDirtyConfirmOpen} onOpenChange={setLocalDirtyConfirmOpen}>
           <AlertDialogContent data-testid="workspace-dirty-leave-dialog">
             <AlertDialogHeader>
@@ -844,8 +966,8 @@ export function WorkspacePageView({
     </section>
   );
 
-  if (routeCtx?.subViewHostEl) {
-    return createPortal(content, routeCtx.subViewHostEl);
+  if (routeState?.subViewHostEl) {
+    return createPortal(content, routeState.subViewHostEl);
   }
 
   return content;

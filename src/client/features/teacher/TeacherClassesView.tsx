@@ -167,7 +167,7 @@ import {
 } from "./StudentProfile360LoopbackCard";
 import { TermReportCardDrawer } from "./TermReportCardDrawer";
 import {
-  useWorkspaceRouteOptional,
+  useWorkspaceUrlSubView,
   WorkspacePageView,
 } from "@/features/shell/WorkspaceRouteContext";
 
@@ -404,8 +404,7 @@ export function TeacherClassesView({
     [selectedClassId],
   );
 
-  const workspaceRoute = useWorkspaceRouteOptional();
-  const urlSubView = workspaceRoute?.urlSubView ?? null;
+  const urlSubView = useWorkspaceUrlSubView();
 
   useEffect(() => {
     if (
