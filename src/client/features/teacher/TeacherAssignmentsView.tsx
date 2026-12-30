@@ -1,6 +1,8 @@
 import {
   Component,
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -118,14 +120,13 @@ import {
   type CalendarAssignmentItem,
 } from "@/features/shared/AssignmentDeadlineCalendar";
 import { ClassCommentThread } from "@/features/shared/ClassCommentThread";
-import { PrintableWorksheetDialog } from "@/features/shared/PrintableWorksheetDialog";
-import { ShareLinkDialog, type ShareLinkDialogTarget } from "@/features/share/ShareLinkDialog";
+import type { ShareLinkDialogTarget } from "@/features/share/ShareLinkDialog";
 import { VoiceAudioBubble } from "@/features/shared/VoiceAudioBubble";
 import {
   VoiceRecorderBar,
   type RecordedVoicePayload,
 } from "@/features/shared/VoiceRecorderBar";
-import { PaperScanArchiveDialog } from "./PaperScanArchiveDialog";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import {
   PhotoAnnotationCanvas,
@@ -232,13 +233,7 @@ import {
   useTeacherViewAssistantContext,
   type TeacherViewAssistantContextInput,
 } from "./useTeacherViewAssistantContext";
-import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
 import { RubricItemsEditor } from "./RubricItemsEditor";
-import {
-  RubricTemplateManagerSheet,
-  RubricTemplatePickerPopover,
-  SaveRubricTemplatePopover,
-} from "./RubricTemplateManagerSheet";
 import {
   cloneRubricItems,
   COMMENT_CATEGORY_PRESETS,
@@ -251,6 +246,62 @@ import {
 } from "./rubricTemplateHelpers";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
+
+const LazyPrintableWorksheetDialog = lazy(() =>
+  import("@/features/shared/PrintableWorksheetDialog").then((m) => ({
+    default: m.PrintableWorksheetDialog,
+  })),
+);
+
+const LazyPaperScanArchiveDialog = lazy(() =>
+  import("./PaperScanArchiveDialog").then((m) => ({
+    default: m.PaperScanArchiveDialog,
+  })),
+);
+
+const LazyTeacherRecycleBinSheet = lazy(() =>
+  import("./TeacherRecycleBinSheet").then((m) => ({
+    default: m.TeacherRecycleBinSheet,
+  })),
+);
+
+const LazyShareLinkDialog = lazy(() =>
+  import("@/features/share/ShareLinkDialog").then((m) => ({
+    default: m.ShareLinkDialog,
+  })),
+);
+
+const LazyRubricTemplateManagerSheet = lazy(() =>
+  import("./RubricTemplateManagerSheet").then((m) => ({
+    default: m.RubricTemplateManagerSheet,
+  })),
+);
+
+const LazyRubricTemplatePickerPopover = lazy(() =>
+  import("./RubricTemplateManagerSheet").then((m) => ({
+    default: m.RubricTemplatePickerPopover,
+  })),
+);
+
+const LazySaveRubricTemplatePopover = lazy(() =>
+  import("./RubricTemplateManagerSheet").then((m) => ({
+    default: m.SaveRubricTemplatePopover,
+  })),
+);
+
+function AssignmentLazyOverlayFallback({ label }: { label: string }) {
+  return (
+    <div
+      className="flex min-h-20 items-center justify-center gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-4 py-3 text-xs text-ink-muted"
+      data-assignment-overlay-loading="true"
+      role="status"
+      aria-live="polite"
+    >
+      <Loader2 className="size-4 shrink-0 animate-spin text-ink-you motion-reduce:animate-none" />
+      <span>{label}</span>
+    </div>
+  );
+}
 
 export interface TeacherAssignmentsViewProps {
   classes: SchoolClassSummary[];
@@ -1157,26 +1208,28 @@ const AssignmentCard = memo(function AssignmentCard({
                 <span>一键催交</span>
               </Button>
               {guardWrite && asg.rubric && asg.rubric.length > 0 ? (
-                <SaveRubricTemplatePopover
-                  mode="from-assignment"
-                  sourceAssignment={asg}
-                  defaultSubjectCode={defaultSubjectCode}
-                  defaultGradeLevel={defaultGradeLevel}
-                  guardWrite={guardWrite}
-                  onSaved={() => onRubricTemplateSaved?.()}
-                  trigger={
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      data-testid={`assignment-collect-rubric-btn-${asg.id}`}
-                      aria-label="收藏量规为模板"
-                      title="收藏量规为模板"
-                    >
-                      <BookmarkPlus className="size-3.5" />
-                    </Button>
-                  }
-                />
+                <Suspense fallback={null}>
+                  <LazySaveRubricTemplatePopover
+                    mode="from-assignment"
+                    sourceAssignment={asg}
+                    defaultSubjectCode={defaultSubjectCode}
+                    defaultGradeLevel={defaultGradeLevel}
+                    guardWrite={guardWrite}
+                    onSaved={() => onRubricTemplateSaved?.()}
+                    trigger={
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid={`assignment-collect-rubric-btn-${asg.id}`}
+                        aria-label="收藏量规为模板"
+                        title="收藏量规为模板"
+                      >
+                        <BookmarkPlus className="size-3.5" />
+                      </Button>
+                    }
+                  />
+                </Suspense>
               ) : null}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -4188,21 +4241,35 @@ export function TeacherAssignmentsView({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-          <PaperScanArchiveDialog
-            open={paperScanOpen}
-            onOpenChange={setPaperScanOpen}
-            assignmentId={gradingAssignment.id}
-            assignmentTitle={gradingAssignment.titleZh}
-            onArchived={(_count, runBatchAiAfter) => {
-              void listAssignmentSubmissions(gradingAssignment.id).then((res) => {
-                const refreshed = res.submissions ?? [];
-                setSubmissions(refreshed);
-                if (runBatchAiAfter) {
-                  void handleBatchAiPreGrade(refreshed);
-                }
-              });
-            }}
-          />
+          {paperScanOpen ? (
+            <ErrorBoundary
+              scope="teacher-assignments-paper-scan"
+              variant="section"
+              title="纸质扫描归档弹窗加载失败"
+              description="请关闭后重试打开。"
+              resetKeys={[paperScanOpen, gradingAssignment.id]}
+            >
+              <Suspense
+                fallback={<AssignmentLazyOverlayFallback label="正在按需加载纸质扫描归档工具..." />}
+              >
+                <LazyPaperScanArchiveDialog
+                  open={paperScanOpen}
+                  onOpenChange={setPaperScanOpen}
+                  assignmentId={gradingAssignment.id}
+                  assignmentTitle={gradingAssignment.titleZh}
+                  onArchived={(_count, runBatchAiAfter) => {
+                    void listAssignmentSubmissions(gradingAssignment.id).then((res) => {
+                      const refreshed = res.submissions ?? [];
+                      setSubmissions(refreshed);
+                      if (runBatchAiAfter) {
+                        void handleBatchAiPreGrade(refreshed);
+                      }
+                    });
+                  }}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          ) : null}
 
         {/* 单次作业逐题得分率分析与一键错题讲评主工作区二级视图 */}
         <WorkspacePageView
@@ -4377,21 +4444,33 @@ export function TeacherAssignmentsView({
           </Paper>
         </WorkspacePageView>
 
-        {!isSubstituteReadOnly ? (
-          <RubricTemplateManagerSheet
-            open={rubricManagerOpen}
-            onOpenChange={setRubricManagerOpen}
-            defaultTab={rubricManagerDefaultTab}
-            currentUserId={currentUserId}
-            currentUserRole={currentUserRole}
-            defaultSubjectCode={activeClass?.subject || "general"}
-            defaultGradeLevel={activeClass?.gradeLevel ?? null}
-            refreshNonce={rubricTemplatesRefreshNonce}
-            commentTemplates={commentTemplates}
-            onCommentTemplatesChange={setCommentTemplates}
-            guardWrite={guardWrite}
-            onTemplatesMutated={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
-          />
+        {!isSubstituteReadOnly && rubricManagerOpen ? (
+          <ErrorBoundary
+            scope="teacher-assignments-rubric-manager-grading"
+            variant="section"
+            title="量规与评语库加载失败"
+            description="请关闭后重试打开。"
+            resetKeys={[rubricManagerOpen, rubricManagerDefaultTab]}
+          >
+            <Suspense
+              fallback={<AssignmentLazyOverlayFallback label="正在按需加载量规与评语库..." />}
+            >
+              <LazyRubricTemplateManagerSheet
+                open={rubricManagerOpen}
+                onOpenChange={setRubricManagerOpen}
+                defaultTab={rubricManagerDefaultTab}
+                currentUserId={currentUserId}
+                currentUserRole={currentUserRole}
+                defaultSubjectCode={activeClass?.subject || "general"}
+                defaultGradeLevel={activeClass?.gradeLevel ?? null}
+                refreshNonce={rubricTemplatesRefreshNonce}
+                commentTemplates={commentTemplates}
+                onCommentTemplatesChange={setCommentTemplates}
+                guardWrite={guardWrite}
+                onTemplatesMutated={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
       </div>
     );
@@ -4829,21 +4908,33 @@ export function TeacherAssignmentsView({
       ) : null}
 
       {/* 统一二级资源库（评分量规 + 高频评语） */}
-      {!isSubstituteReadOnly ? (
-        <RubricTemplateManagerSheet
-          open={rubricManagerOpen}
-          onOpenChange={setRubricManagerOpen}
-          defaultTab={rubricManagerDefaultTab}
-          currentUserId={currentUserId}
-          currentUserRole={currentUserRole}
-          defaultSubjectCode={activeClass?.subject || "general"}
-          defaultGradeLevel={activeClass?.gradeLevel ?? null}
-          refreshNonce={rubricTemplatesRefreshNonce}
-          commentTemplates={commentTemplates}
-          onCommentTemplatesChange={setCommentTemplates}
-          guardWrite={guardWrite}
-          onTemplatesMutated={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
-        />
+      {!isSubstituteReadOnly && rubricManagerOpen ? (
+        <ErrorBoundary
+          scope="teacher-assignments-rubric-manager"
+          variant="section"
+          title="量规与评语库加载失败"
+          description="请关闭后重试打开。"
+          resetKeys={[rubricManagerOpen, rubricManagerDefaultTab]}
+        >
+          <Suspense
+            fallback={<AssignmentLazyOverlayFallback label="正在按需加载量规与评语库..." />}
+          >
+            <LazyRubricTemplateManagerSheet
+              open={rubricManagerOpen}
+              onOpenChange={setRubricManagerOpen}
+              defaultTab={rubricManagerDefaultTab}
+              currentUserId={currentUserId}
+              currentUserRole={currentUserRole}
+              defaultSubjectCode={activeClass?.subject || "general"}
+              defaultGradeLevel={activeClass?.gradeLevel ?? null}
+              refreshNonce={rubricTemplatesRefreshNonce}
+              commentTemplates={commentTemplates}
+              onCommentTemplatesChange={setCommentTemplates}
+              guardWrite={guardWrite}
+              onTemplatesMutated={() => setRubricTemplatesRefreshNonce((n) => n + 1)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
 
       {/* 删除作业确认 AlertDialog */}
@@ -4863,40 +4954,82 @@ export function TeacherAssignmentsView({
       </AlertDialog>
 
       {/* 作业模块内回收站抽屉 */}
-      <TeacherRecycleBinSheet
-        open={recycleBinOpen}
-        onOpenChange={setRecycleBinOpen}
-        defaultEntityType="assignment"
-        title="作业回收站"
-        description="恢复误删的作业活页，恢复后将立即重新出现在当前班级作业目录中。"
-        onRestored={() => {
-          if (activeClass?.id) {
-            void loadAssignments(activeClass.id);
-          }
-        }}
-      />
+      {recycleBinOpen ? (
+        <ErrorBoundary
+          scope="teacher-assignments-recycle-bin"
+          variant="section"
+          title="作业回收站加载失败"
+          description="请关闭后重试打开。"
+          resetKeys={[recycleBinOpen]}
+        >
+          <Suspense
+            fallback={<AssignmentLazyOverlayFallback label="正在按需加载作业回收站..." />}
+          >
+            <LazyTeacherRecycleBinSheet
+              open={recycleBinOpen}
+              onOpenChange={setRecycleBinOpen}
+              defaultEntityType="assignment"
+              title="作业回收站"
+              description="恢复误删的作业活页，恢复后将立即重新出现在当前班级作业目录中。"
+              onRestored={() => {
+                if (activeClass?.id) {
+                  void loadAssignments(activeClass.id);
+                }
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
 
       {/* 全班高频错题 A4 讲评卷打印弹窗 */}
-      <PrintableWorksheetDialog
-        open={classWorksheetOpen}
-        onOpenChange={setClassWorksheetOpen}
-        role="teacher"
-        scopeType="class_mistakes"
-        defaultTitle={`${activeClass?.className || "班级"} · 高频错题讲评卷`}
-        subtitle="基于班级未掌握高频错题自动生成 A4 学生作答卷与独立分页的教师参考答案/错因汇总页。"
-        classId={activeClass?.id}
-        className={activeClass?.className}
-        items={classWorksheetItems}
-      />
+      {classWorksheetOpen ? (
+        <ErrorBoundary
+          scope="teacher-assignments-printable-worksheet"
+          variant="section"
+          title="讲评卷打印弹窗加载失败"
+          description="请关闭后重试打开。"
+          resetKeys={[classWorksheetOpen, activeClass?.id]}
+        >
+          <Suspense
+            fallback={<AssignmentLazyOverlayFallback label="正在按需加载 A4 讲评卷打印工具..." />}
+          >
+            <LazyPrintableWorksheetDialog
+              open={classWorksheetOpen}
+              onOpenChange={setClassWorksheetOpen}
+              role="teacher"
+              scopeType="class_mistakes"
+              defaultTitle={`${activeClass?.className || "班级"} · 高频错题讲评卷`}
+              subtitle="基于班级未掌握高频错题自动生成 A4 学生作答卷与独立分页的教师参考答案/错因汇总页。"
+              classId={activeClass?.id}
+              className={activeClass?.className}
+              items={classWorksheetItems}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
 
       {/* 微信群免登录作业卡分享弹窗 */}
-      <ShareLinkDialog
-        open={Boolean(shareTarget)}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) setShareTarget(null);
-        }}
-        target={shareTarget}
-      />
+      {shareTarget ? (
+        <ErrorBoundary
+          scope="teacher-assignments-share-link"
+          variant="section"
+          title="分享弹窗加载失败"
+          description="请关闭后重试打开。"
+          resetKeys={[Boolean(shareTarget)]}
+        >
+          <Suspense
+            fallback={<AssignmentLazyOverlayFallback label="正在按需加载分享链接弹窗..." />}
+          >
+            <LazyShareLinkDialog
+              open={Boolean(shareTarget)}
+              onOpenChange={(nextOpen) => {
+                if (!nextOpen) setShareTarget(null);
+              }}
+              target={shareTarget}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
     </div>
   );
 }
@@ -6480,51 +6613,55 @@ const AssignmentEditorDrawer = memo(function AssignmentEditorDrawer({
                     />
                   </Button>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <RubricTemplatePickerPopover
-                      defaultSubjectCode={activeClass?.subject || "general"}
-                      refreshNonce={rubricTemplatesRefreshNonce}
-                      onSelectTemplate={handleRequestSelectRubricTemplate}
-                      trigger={
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          data-testid="assignment-rubric-import-btn"
-                        >
-                          <FolderOpen className="size-3.5" />
-                          <span>从模板库导入</span>
-                        </Button>
-                      }
-                    />
-                    <SaveRubricTemplatePopover
-                      mode="from-form"
-                      items={formRubric}
-                      defaultTitle={formTitle}
-                      defaultSubjectCode={activeClass?.subject || "general"}
-                      defaultGradeLevel={activeClass?.gradeLevel ?? null}
-                      guardWrite={guardWrite}
-                      onBeforeOpen={() => {
-                        const validation = validateRubricItemsClient(formRubric);
-                        if (!validation.ok) {
-                          toast.error(validation.error);
-                          setRubricExpanded(true);
-                          return false;
+                    <Suspense fallback={null}>
+                      <LazyRubricTemplatePickerPopover
+                        defaultSubjectCode={activeClass?.subject || "general"}
+                        refreshNonce={rubricTemplatesRefreshNonce}
+                        onSelectTemplate={handleRequestSelectRubricTemplate}
+                        trigger={
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="assignment-rubric-import-btn"
+                          >
+                            <FolderOpen className="size-3.5" />
+                            <span>从模板库导入</span>
+                          </Button>
                         }
-                        return true;
-                      }}
-                      onSaved={() => onRubricTemplateSaved?.()}
-                      trigger={
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          data-testid="assignment-rubric-save-template-btn"
-                        >
-                          <BookmarkPlus className="size-3.5" />
-                          <span>存为模板</span>
-                        </Button>
-                      }
-                    />
+                      />
+                    </Suspense>
+                    <Suspense fallback={null}>
+                      <LazySaveRubricTemplatePopover
+                        mode="from-form"
+                        items={formRubric}
+                        defaultTitle={formTitle}
+                        defaultSubjectCode={activeClass?.subject || "general"}
+                        defaultGradeLevel={activeClass?.gradeLevel ?? null}
+                        guardWrite={guardWrite}
+                        onBeforeOpen={() => {
+                          const validation = validateRubricItemsClient(formRubric);
+                          if (!validation.ok) {
+                            toast.error(validation.error);
+                            setRubricExpanded(true);
+                            return false;
+                          }
+                          return true;
+                        }}
+                        onSaved={() => onRubricTemplateSaved?.()}
+                        trigger={
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="assignment-rubric-save-template-btn"
+                          >
+                            <BookmarkPlus className="size-3.5" />
+                            <span>存为模板</span>
+                          </Button>
+                        }
+                      />
+                    </Suspense>
                     <Button
                       type="button"
                       size="sm"

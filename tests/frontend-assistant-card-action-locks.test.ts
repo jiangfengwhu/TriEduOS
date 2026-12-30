@@ -1,5 +1,5 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { createElement, type ReactElement } from "react";
+import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentResultCard, AgentResultCardAction } from "../src/shared/types";
 import {
@@ -16,6 +16,12 @@ import {
   type ChatTurn,
 } from "../src/client/features/agent/GlobalPersonalAssistant";
 import { MessageScrollerProvider } from "../src/client/components/ui/message-scroller";
+
+async function renderToHtmlAsync(element: ReactElement): Promise<string> {
+  const stream = await renderToReadableStream(element);
+  await stream.allReady;
+  return (await new Response(stream).text()).replace(/<!-- -->/g, "");
+}
 
 describe("生成式卡片规范化键名、轮次绑定、状态锁与中文审批徽章", () => {
   it("resolveNormalizedCardId 对有/无 cardId 卡片均生成一致稳定键名", () => {
@@ -127,7 +133,7 @@ describe("生成式卡片规范化键名、轮次绑定、状态锁与中文审�
     expect(htmlAwaiting).toContain('data-card-action-state="awaiting_confirmation"');
   });
 
-  it("ApprovalAndReminderListCard 将英文请假状态映射为中文徽章，并随动作完成态同步更新", () => {
+  it("ApprovalAndReminderListCard 将英文请假状态映射为中文徽章，并随动作完成态同步更新", async () => {
     expect(resolveLeaveStatusDisplay("pending").label).toBe("待审批");
     expect(resolveLeaveStatusDisplay("approved").label).toBe("已批准");
     expect(resolveLeaveStatusDisplay("rejected").label).toBe("已驳回");
@@ -163,7 +169,7 @@ describe("生成式卡片规范化键名、轮次绑定、状态锁与中文审�
       },
     };
 
-    const htmlPending = renderToStaticMarkup(
+    const htmlPending = await renderToHtmlAsync(
       createElement(AgentGenUICards, {
         cards: [cardWithoutId],
         cardScopePrefix: "turn-1",
@@ -174,7 +180,7 @@ describe("生成式卡片规范化键名、轮次绑定、状态锁与中文审�
     expect(htmlPending).toContain('data-card-action-key="turn-1-genui-card-0::approve-lv_1"');
 
     // After approval completes, status badge updates to 已批准 and button locks to 已执行
-    const htmlApproved = renderToStaticMarkup(
+    const htmlApproved = await renderToHtmlAsync(
       createElement(AgentGenUICards, {
         cards: [cardWithoutId],
         cardScopePrefix: "turn-1",
@@ -187,7 +193,7 @@ describe("生成式卡片规范化键名、轮次绑定、状态锁与中文审�
     expect(htmlApproved).toContain("已执行");
   });
 
-  it("AssistantTurnItem 在最新轮次与历史轮次均渲染轮次绑定的卡片与执行轨迹，并透传状态锁", () => {
+  it("AssistantTurnItem 在最新轮次与历史轮次均渲染轮次绑定的卡片与执行轨迹，并透传状态锁", async () => {
     const turn: ChatTurn = {
       id: "a-turn-1",
       runId: "run-1",
@@ -220,7 +226,7 @@ describe("生成式卡片规范化键名、轮次绑定、状态锁与中文审�
     };
 
     const key = buildCardActionKey("run-1-genui-card-0", "approve-1");
-    const htmlLatest = renderToStaticMarkup(
+    const htmlLatest = await renderToHtmlAsync(
       createElement(MessageScrollerProvider, {
         children: createElement(AssistantTurnItem, {
           turn,

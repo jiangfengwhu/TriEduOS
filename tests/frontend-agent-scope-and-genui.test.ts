@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { createElement, type ReactElement } from "react";
+import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentResultCard } from "../src/shared/types";
 import {
@@ -18,6 +18,12 @@ import {
 import { SandboxProvider } from "../src/client/context/SandboxContext";
 
 const ROOT = resolve(process.cwd());
+
+async function renderToHtmlAsync(element: ReactElement): Promise<string> {
+  const stream = await renderToReadableStream(element);
+  await stream.allReady;
+  return (await new Response(stream).text()).replace(/<!-- -->/g, "");
+}
 
 function readClient(relPath: string): string {
   return readFileSync(resolve(ROOT, "src/client", relPath), "utf8");
@@ -64,7 +70,7 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
       expect(fallbackHtml).toContain('data-genui-card-kind="generic"');
     });
 
-    it("全部 12 类卡片均显式消费 uiPayload 结构化字段并输出专属 Looseleaf 视图", () => {
+    it("全部 12 类卡片均显式消费 uiPayload 结构化字段并输出专属 Looseleaf 视图", async () => {
       const cards: Array<{ card: AgentResultCard; expectedSnippets: string[] }> = [
         {
           card: {
@@ -625,7 +631,7 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
       ];
 
       for (const item of cards) {
-        const html = renderToStaticMarkup(
+        const html = await renderToHtmlAsync(
           createElement(AgentGenUICards, { cards: [item.card] }),
         );
         const plainText = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
@@ -659,7 +665,7 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
       expect(html).toContain("审计记录 #aud_prai");
     });
 
-    it("KnowledgeGraphMiniCard 渲染先修依赖拓扑与节点下钻抽屉，并严格执行角色隔离", () => {
+    it("KnowledgeGraphMiniCard 渲染先修依赖拓扑与节点下钻抽屉，并严格执行角色隔离", async () => {
       const baseCard: AgentResultCard = {
         cardId: "kg-interactive-1",
         uiComponent: "knowledge_graph_mini",
@@ -684,7 +690,7 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
       };
 
       // 学生视角：可见一键练题与苏格拉底辅导下钻按钮，以及前置薄弱依赖溯源
-      const stuHtml = renderToStaticMarkup(
+      const stuHtml = await renderToHtmlAsync(
         createElement(AgentGenUICards, { cards: [baseCard], role: "student" }),
       );
       expect(stuHtml).toContain('data-kg-dependency-chain="true"');
@@ -698,7 +704,7 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
 
       // 教师与家长视角：严格隐藏学生专属写操作工具按钮，仅可见只读补弱建议追问
       for (const role of ["teacher", "parent"] as const) {
-        const html = renderToStaticMarkup(
+        const html = await renderToHtmlAsync(
           createElement(AgentGenUICards, { cards: [baseCard], role }),
         );
         expect(html).toContain('data-kg-dependency-chain="true"');
@@ -725,7 +731,7 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
       expect(src).toContain("studentName: activeChild?.displayName");
     });
 
-    it("GlobalPersonalAssistant 具备 studentId 生命周期监听、清空会话清除 sessionId、409 禁降级与内置 onCardAction 闭环", () => {
+    it("GlobalPersonalAssistant 具备 studentId 生命周期监听、清空会话清除 sessionId、409 禁降级与内置 onCardAction 闭环", async () => {
       const assistantSrc = readClient("features/agent/GlobalPersonalAssistant.tsx");
       const contextSrc = readClient("features/agent/GlobalAssistantContext.tsx");
       const appSrc = readClient("App.tsx");
@@ -747,7 +753,7 @@ describe("Wave 52A：12 类生成式 UI 声明式卡片注册表与多子女作�
       expect(appSrc).toContain("AGENT_WORKSPACE_ACTION_EVENT");
 
       // 渲染带初始卡片的全局个人助手，验证不传入外部 onCardAction 时也能正常渲染动作按钮
-      const html = renderToStaticMarkup(
+      const html = await renderToHtmlAsync(
         createElement(SandboxProvider, {
           isSandbox: false,
           onUpgradeToAuth: () => {},
