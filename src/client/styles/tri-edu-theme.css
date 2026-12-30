@@ -252,110 +252,146 @@
   background: linear-gradient(to bottom, transparent, var(--ll-paper));
 }
 
-/* Native mask-image edge fade cues for ScrollCueContainer (zero native scrollbars, preserves sticky & focus) */
+/* Lightweight theme-aware edge gradient overlays for ScrollCueContainer & standalone viewports
+ * (avoids large-area Alpha mask compositing overhead while preserving sticky & focus behavior) */
+.ll-scroll-cue-stage,
 .ll-scroll-cue-viewport {
+  --ll-scroll-cue-bg: var(--ll-stock, var(--ll-paper, #f8f5ee));
+  --ll-scroll-cue-edge: color-mix(in srgb, var(--ll-ink, #231f1b) 10%, transparent);
   --ll-mask-left: 0px;
   --ll-mask-right: 0px;
   --ll-mask-top: 0px;
   --ll-mask-bottom: 0px;
 }
 
+.ll-scroll-cue-stage[data-can-scroll-left="true"],
 .ll-scroll-cue-viewport[data-can-scroll-left="true"] {
   --ll-mask-left: var(--ll-scroll-fade, 24px);
 }
 
+.ll-scroll-cue-stage[data-can-scroll-right="true"],
 .ll-scroll-cue-viewport[data-can-scroll-right="true"] {
   --ll-mask-right: var(--ll-scroll-fade, 24px);
 }
 
+.ll-scroll-cue-stage[data-can-scroll-top="true"],
 .ll-scroll-cue-viewport[data-can-scroll-top="true"] {
   --ll-mask-top: var(--ll-scroll-fade, 24px);
 }
 
+.ll-scroll-cue-stage[data-can-scroll-bottom="true"],
 .ll-scroll-cue-viewport[data-can-scroll-bottom="true"] {
   --ll-mask-bottom: var(--ll-scroll-fade, 24px);
 }
 
-.ll-scroll-cue-viewport[data-has-x-mask="true"][data-has-y-mask="false"] {
-  -webkit-mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 var(--ll-mask-left),
-    #000 calc(100% - var(--ll-mask-right)),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    #000 var(--ll-mask-left),
-    #000 calc(100% - var(--ll-mask-right)),
-    transparent 100%
-  );
+/* Non-scrolling stage pseudo-element overlays stay pinned to viewport edges without Alpha masks */
+.ll-scroll-cue-stage::before,
+.ll-scroll-cue-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: inherit;
+  background-repeat: no-repeat;
+  opacity: 0;
+  transition: opacity 160ms ease-out;
 }
 
-.ll-scroll-cue-viewport[data-has-x-mask="false"][data-has-y-mask="true"] {
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    #000 var(--ll-mask-top),
-    #000 calc(100% - var(--ll-mask-bottom)),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    #000 var(--ll-mask-top),
-    #000 calc(100% - var(--ll-mask-bottom)),
-    transparent 100%
-  );
+.ll-scroll-cue-stage::before {
+  background-image:
+    linear-gradient(to right, var(--ll-scroll-cue-bg), transparent),
+    linear-gradient(to left, var(--ll-scroll-cue-bg), transparent);
+  background-position: left top, right top;
+  background-size: var(--ll-mask-left) 100%, var(--ll-mask-right) 100%;
 }
 
-.ll-scroll-cue-viewport[data-has-x-mask="true"][data-has-y-mask="true"] {
-  -webkit-mask-image:
-    linear-gradient(
-      to right,
-      transparent 0,
-      #000 var(--ll-mask-left),
-      #000 calc(100% - var(--ll-mask-right)),
-      transparent 100%
-    ),
-    linear-gradient(
-      to bottom,
-      transparent 0,
-      #000 var(--ll-mask-top),
-      #000 calc(100% - var(--ll-mask-bottom)),
-      transparent 100%
-    );
-  -webkit-mask-composite: source-in;
-  mask-image:
-    linear-gradient(
-      to right,
-      transparent 0,
-      #000 var(--ll-mask-left),
-      #000 calc(100% - var(--ll-mask-right)),
-      transparent 100%
-    ),
-    linear-gradient(
-      to bottom,
-      transparent 0,
-      #000 var(--ll-mask-top),
-      #000 calc(100% - var(--ll-mask-bottom)),
-      transparent 100%
-    );
-  mask-composite: intersect;
+.ll-scroll-cue-stage[data-has-x-mask="true"]::before {
+  opacity: 1;
+}
+
+.ll-scroll-cue-stage::after {
+  background-image:
+    linear-gradient(to bottom, var(--ll-scroll-cue-bg), transparent),
+    linear-gradient(to top, var(--ll-scroll-cue-bg), transparent);
+  background-position: left top, left bottom;
+  background-size: 100% var(--ll-mask-top), 100% var(--ll-mask-bottom);
+}
+
+.ll-scroll-cue-stage[data-has-y-mask="true"]::after {
+  opacity: 1;
+}
+
+/* Standalone useScrollCue / attachScrollCueToElement viewports (Table, TabsList, CodeBlock, KaTeX) */
+.ll-scroll-cue-viewport:not([data-slot="scroll-cue-viewport"])[data-has-x-mask="true"][data-has-y-mask="false"] {
+  background-image:
+    linear-gradient(to right, var(--ll-scroll-cue-edge), transparent),
+    linear-gradient(to left, var(--ll-scroll-cue-edge), transparent);
+  background-position: left top, right top;
+  background-size: var(--ll-mask-left) 100%, var(--ll-mask-right) 100%;
+  background-repeat: no-repeat;
+  background-attachment: scroll;
+}
+
+.ll-scroll-cue-viewport:not([data-slot="scroll-cue-viewport"])[data-has-x-mask="false"][data-has-y-mask="true"] {
+  background-image:
+    linear-gradient(to bottom, var(--ll-scroll-cue-edge), transparent),
+    linear-gradient(to top, var(--ll-scroll-cue-edge), transparent);
+  background-position: left top, left bottom;
+  background-size: 100% var(--ll-mask-top), 100% var(--ll-mask-bottom);
+  background-repeat: no-repeat;
+  background-attachment: scroll;
+}
+
+.ll-scroll-cue-viewport:not([data-slot="scroll-cue-viewport"])[data-has-x-mask="true"][data-has-y-mask="true"] {
+  background-image:
+    linear-gradient(to right, var(--ll-scroll-cue-edge), transparent),
+    linear-gradient(to left, var(--ll-scroll-cue-edge), transparent),
+    linear-gradient(to bottom, var(--ll-scroll-cue-edge), transparent),
+    linear-gradient(to top, var(--ll-scroll-cue-edge), transparent);
+  background-position: left top, right top, left top, left bottom;
+  background-size:
+    var(--ll-mask-left) 100%,
+    var(--ll-mask-right) 100%,
+    100% var(--ll-mask-top),
+    100% var(--ll-mask-bottom);
+  background-repeat: no-repeat;
+  background-attachment: scroll;
 }
 
 .ll-scroll-cue-hint {
   transition: opacity 180ms ease-out;
 }
 
-[data-motion="reduced"] .ll-scroll-cue-hint {
+[data-motion="reduced"] .ll-scroll-cue-hint,
+[data-motion="reduced"] .ll-scroll-cue-stage::before,
+[data-motion="reduced"] .ll-scroll-cue-stage::after {
   transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ll-scroll-cue-hint {
+  .ll-scroll-cue-hint,
+  .ll-scroll-cue-stage::before,
+  .ll-scroll-cue-stage::after {
     transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .ll-scroll-cue-stage::before,
+  .ll-scroll-cue-stage::after {
+    display: none;
+  }
+
+  .ll-scroll-cue-viewport:not([data-slot="scroll-cue-viewport"]) {
+    background-image: none;
+  }
+}
+
+@media print {
+  .ll-scroll-cue-stage::before,
+  .ll-scroll-cue-stage::after {
+    display: none;
   }
 }
 

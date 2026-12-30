@@ -40,24 +40,44 @@ const EMPTY_STATE: ScrollCueState = {
   bottom: false,
 };
 
-function getElementChildren(parent: HTMLElement): Element[] {
-  const result: Element[] = [];
+function getSingleContentChild(parent: HTMLElement): Element | null {
+  let single: Element | null = null;
   if (parent.children && typeof parent.children.length === "number") {
     for (let i = 0; i < parent.children.length; i += 1) {
       const child = parent.children[i];
-      if (child) result.push(child);
+      if (!child || child.tagName === "STYLE") continue;
+      if (single) return null;
+      single = child;
     }
-    return result;
+    return single;
   }
   if (parent.childNodes) {
     for (let i = 0; i < parent.childNodes.length; i += 1) {
       const node = parent.childNodes[i];
+      if (!node || node.nodeType !== 1) continue;
+      const el = node as unknown as Element;
+      if (el.tagName === "STYLE") continue;
+      if (single) return null;
+      single = el;
+    }
+  }
+  return single;
+}
+
+function getElementChildCount(parent: HTMLElement): number {
+  if (parent.children && typeof parent.children.length === "number") {
+    return parent.children.length;
+  }
+  let count = 0;
+  if (parent.childNodes) {
+    for (let i = 0; i < parent.childNodes.length; i += 1) {
+      const node = parent.childNodes[i];
       if (node && node.nodeType === 1) {
-        result.push(node as unknown as Element);
+        count += 1;
       }
     }
   }
-  return result;
+  return count;
 }
 
 function computeScrollCueState(
@@ -151,6 +171,171 @@ function cancelScrollCueTask(task: ScrollCueSyncTask): void {
   }
 }
 
+// Module-level shared ResizeObserver + window.resize scheduling pool.
+// All ScrollCueContainer, useScrollCue, and attachScrollCueToElement instances
+// share at most 1 ResizeObserver and 1 window.resize listener, and release both
+// completely when active instance count drops to 0.
+let sharedResizeObserver: ResizeObserver | null = null;
+let sharedResizeObserverCtor: typeof ResizeObserver | null = null;
+const resizeTargetTasks = new WeakMap<Element, Set<ScrollCueSyncTask>>();
+const activeResizeTasks = new Set<ScrollCueSyncTask>();
+let observedElementCount = 0;
+
+function ensureSharedResizeObserver(): ResizeObserver | null {
+  if (typeof ResizeObserver !== "function") return null;
+  if (sharedResizeObserver && sharedResizeObserverCtor !== ResizeObserver) {
+    sharedResizeObserver.disconnect();
+    sharedResizeObserver = null;
+    sharedResizeObserverCtor = null;
+    observedElementCount = 0;
+  }
+  if (!sharedResizeObserver) {
+    sharedResizeObserverCtor = ResizeObserver;
+    sharedResizeObserver = new ResizeObserver((entries) => {
+      if (Array.isArray(entries) && entries.length > 0) {
+        for (const entry of entries) {
+          const tasks = resizeTargetTasks.get(entry.target);
+          if (!tasks) continue;
+          for (const task of tasks) {
+            scheduleScrollCueTask(task);
+          }
+        }
+        return;
+      }
+      // Fallback for synthetic/mock ResizeObserver invocations without entries
+      for (const task of activeResizeTasks) {
+        scheduleScrollCueTask(task);
+      }
+    });
+  }
+  return sharedResizeObserver;
+}
+
+function observeSharedResizeTarget(
+  target: Element,
+  task: ScrollCueSyncTask,
+): boolean {
+  const ro = ensureSharedResizeObserver();
+  if (!ro) return false;
+  let tasks = resizeTargetTasks.get(target);
+  if (!tasks) {
+    tasks = new Set<ScrollCueSyncTask>();
+    resizeTargetTasks.set(target, tasks);
+    ro.observe(target);
+    observedElementCount += 1;
+  }
+  tasks.add(task);
+  activeResizeTasks.add(task);
+  return true;
+}
+
+function unobserveSharedResizeTarget(
+  target: Element,
+  task: ScrollCueSyncTask,
+): void {
+  const tasks = resizeTargetTasks.get(target);
+  if (!tasks) return;
+  if (tasks.delete(task) && tasks.size === 0) {
+    resizeTargetTasks.delete(target);
+    sharedResizeObserver?.unobserve(target);
+    observedElementCount = Math.max(0, observedElementCount - 1);
+    if (observedElementCount === 0 && sharedResizeObserver) {
+      sharedResizeObserver.disconnect();
+      sharedResizeObserver = null;
+      sharedResizeObserverCtor = null;
+    }
+  }
+}
+
+const activeWindowResizeTasks = new Set<ScrollCueSyncTask>();
+let boundResizeWindow: Window | null = null;
+
+function handleSharedWindowResize(): void {
+  for (const task of activeWindowResizeTasks) {
+    scheduleScrollCueTask(task);
+  }
+}
+
+function registerSharedWindowResize(task: ScrollCueSyncTask): void {
+  activeWindowResizeTasks.add(task);
+  if (
+    typeof window !== "undefined" &&
+    typeof window.addEventListener === "function"
+  ) {
+    if (boundResizeWindow && boundResizeWindow !== window) {
+      if (typeof boundResizeWindow.removeEventListener === "function") {
+        boundResizeWindow.removeEventListener("resize", handleSharedWindowResize);
+      }
+      boundResizeWindow = null;
+    }
+    if (!boundResizeWindow) {
+      window.addEventListener("resize", handleSharedWindowResize);
+      boundResizeWindow = window;
+    }
+  }
+}
+
+function unregisterSharedWindowResize(task: ScrollCueSyncTask): void {
+  activeWindowResizeTasks.delete(task);
+  activeResizeTasks.delete(task);
+  if (activeWindowResizeTasks.size === 0 && boundResizeWindow) {
+    if (typeof boundResizeWindow.removeEventListener === "function") {
+      boundResizeWindow.removeEventListener("resize", handleSharedWindowResize);
+    }
+    boundResizeWindow = null;
+  }
+}
+
+interface SharedPoolBinding {
+  syncSingleContentChild: () => void;
+  cleanup: () => void;
+}
+
+function bindScrollCueToSharedPool(
+  el: HTMLElement,
+  syncTask: ScrollCueSyncTask,
+): SharedPoolBinding {
+  registerSharedWindowResize(syncTask);
+
+  let observedSelf = observeSharedResizeTarget(el, syncTask);
+  let observedSingleChild: Element | null = null;
+
+  const syncSingleContentChild = () => {
+    if (!observedSelf) {
+      observedSelf = observeSharedResizeTarget(el, syncTask);
+    }
+    if (!observedSelf) return;
+    const nextSingle = getSingleContentChild(el);
+    if (nextSingle === observedSingleChild) return;
+    if (observedSingleChild) {
+      unobserveSharedResizeTarget(observedSingleChild, syncTask);
+      observedSingleChild = null;
+    }
+    if (nextSingle) {
+      if (observeSharedResizeTarget(nextSingle, syncTask)) {
+        observedSingleChild = nextSingle;
+      }
+    }
+  };
+
+  syncSingleContentChild();
+
+  return {
+    syncSingleContentChild,
+    cleanup: () => {
+      if (observedSingleChild) {
+        unobserveSharedResizeTarget(observedSingleChild, syncTask);
+        observedSingleChild = null;
+      }
+      if (observedSelf) {
+        unobserveSharedResizeTarget(el, syncTask);
+        observedSelf = false;
+      }
+      unregisterSharedWindowResize(syncTask);
+    },
+  };
+}
+
 export interface UseScrollCueOptions {
   enabled?: boolean;
   fadeSize?: number;
@@ -234,58 +419,12 @@ function attachScrollCueToElement(
   scheduleSync();
 
   el.addEventListener("scroll", scheduleSync, { passive: true });
-  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-    window.addEventListener("resize", scheduleSync);
-  }
-
-  let ro: ResizeObserver | null = null;
-  const observedChildren = new Set<Element>();
-
-  const syncObservedChildren = () => {
-    if (!ro) return;
-    const currentChildren = new Set<Element>(getElementChildren(el));
-    for (const child of observedChildren) {
-      if (!currentChildren.has(child)) {
-        ro.unobserve(child);
-        observedChildren.delete(child);
-      }
-    }
-    for (const child of currentChildren) {
-      if (!observedChildren.has(child)) {
-        ro.observe(child);
-        observedChildren.add(child);
-      }
-    }
-  };
-
-  if (typeof ResizeObserver === "function") {
-    ro = new ResizeObserver(scheduleSync);
-    ro.observe(el);
-    syncObservedChildren();
-  }
-
-  let mo: MutationObserver | null = null;
-  if (typeof MutationObserver === "function") {
-    mo = new MutationObserver(() => {
-      syncObservedChildren();
-      scheduleSync();
-    });
-    mo.observe(el, { childList: true, subtree: false });
-  }
+  const poolBinding = bindScrollCueToSharedPool(el, syncTask);
 
   return () => {
     disposed = true;
     el.removeEventListener("scroll", scheduleSync);
-    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
-      window.removeEventListener("resize", scheduleSync);
-    }
-    if (mo) {
-      mo.disconnect();
-    }
-    if (ro) {
-      ro.disconnect();
-    }
-    observedChildren.clear();
+    poolBinding.cleanup();
     cancelScrollCueTask(syncTask);
   };
 }
@@ -312,10 +451,14 @@ function useScrollCue<T extends HTMLElement = HTMLDivElement>(
   const onChangeRef = React.useRef(onScrollStateChange);
   onChangeRef.current = onScrollStateChange;
   const scheduleSyncRef = React.useRef<(() => void) | null>(null);
+  const syncSingleChildRef = React.useRef<(() => void) | null>(null);
+  const lastChildCountRef = React.useRef<number | null>(null);
 
   React.useEffect(() => {
     if (!enabled) {
       scheduleSyncRef.current = null;
+      syncSingleChildRef.current = null;
+      lastChildCountRef.current = null;
       if (!sameScrollState(stateRef.current, EMPTY_STATE)) {
         stateRef.current = EMPTY_STATE;
         setCueState(EMPTY_STATE);
@@ -356,81 +499,50 @@ function useScrollCue<T extends HTMLElement = HTMLDivElement>(
     };
 
     scheduleSyncRef.current = scheduleSync;
+    lastChildCountRef.current = getElementChildCount(el);
     if (!deferInitialSync) {
       scheduleSync();
     }
 
     el.addEventListener("scroll", scheduleSync, { passive: true });
-    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-      window.addEventListener("resize", scheduleSync);
-    }
-
-    let ro: ResizeObserver | null = null;
-    const observedChildren = new Set<Element>();
-
-    const syncObservedChildren = () => {
-      if (!ro) return;
-      const currentChildren = new Set<Element>(getElementChildren(el));
-      for (const child of observedChildren) {
-        if (!currentChildren.has(child)) {
-          ro.unobserve(child);
-          observedChildren.delete(child);
-        }
-      }
-      for (const child of currentChildren) {
-        if (!observedChildren.has(child)) {
-          ro.observe(child);
-          observedChildren.add(child);
-        }
-      }
-    };
-
-    if (typeof ResizeObserver === "function") {
-      ro = new ResizeObserver(scheduleSync);
-      ro.observe(el);
-      syncObservedChildren();
-    }
-
-    let mo: MutationObserver | null = null;
-    if (typeof MutationObserver === "function") {
-      mo = new MutationObserver(() => {
-        syncObservedChildren();
-        scheduleSync();
-      });
-      mo.observe(el, { childList: true, subtree: false });
-    }
+    const poolBinding = bindScrollCueToSharedPool(el, syncTask);
+    syncSingleChildRef.current = poolBinding.syncSingleContentChild;
 
     return () => {
       disposed = true;
       if (scheduleSyncRef.current === scheduleSync) {
         scheduleSyncRef.current = null;
       }
+      if (syncSingleChildRef.current === poolBinding.syncSingleContentChild) {
+        syncSingleChildRef.current = null;
+      }
+      lastChildCountRef.current = null;
       el.removeEventListener("scroll", scheduleSync);
-      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
-        window.removeEventListener("resize", scheduleSync);
-      }
-      if (mo) {
-        mo.disconnect();
-      }
-      if (ro) {
-        ro.disconnect();
-      }
-      observedChildren.clear();
+      poolBinding.cleanup();
       cancelScrollCueTask(syncTask);
     };
   }, [direction, enabled, deferInitialSync]);
 
-  // Fallback for environments lacking ResizeObserver or MutationObserver:
-  // still routes through RAF batching instead of synchronous layout reads.
+  // Keep content overflow cues fresh when direct child count changes (without
+  // per-instance MutationObserver) and provide RAF fallback when ResizeObserver
+  // is unavailable. Pure child-count checks perform zero layout reads.
   React.useEffect(() => {
     if (!enabled || deferInitialSync) return;
-    if (
-      typeof ResizeObserver === "function" &&
-      typeof MutationObserver === "function"
-    ) {
+    if (typeof ResizeObserver !== "function") {
+      scheduleSyncRef.current?.();
       return;
     }
-    scheduleSyncRef.current?.();
+    const el = ref.current;
+    if (!el) return;
+    const nextChildCount = getElementChildCount(el);
+    if (
+      lastChildCountRef.current !== null &&
+      nextChildCount !== lastChildCountRef.current
+    ) {
+      lastChildCountRef.current = nextChildCount;
+      syncSingleChildRef.current?.();
+      scheduleSyncRef.current?.();
+    }
   }, [enabled, deferInitialSync, fallbackDependency]);
 
   const scheduleSync = React.useCallback(() => {
@@ -639,19 +751,34 @@ function ScrollCueContainer({
         ) : null}
 
         <div
-          ref={mergedViewportRef}
-          data-slot="scroll-cue-viewport"
-          {...scrollCueProps}
+          data-slot="scroll-cue-stage"
+          data-can-scroll-left={scrollCueProps["data-can-scroll-left"]}
+          data-can-scroll-right={scrollCueProps["data-can-scroll-right"]}
+          data-can-scroll-top={scrollCueProps["data-can-scroll-top"]}
+          data-can-scroll-bottom={scrollCueProps["data-can-scroll-bottom"]}
+          data-has-x-mask={scrollCueProps["data-has-x-mask"]}
+          data-has-y-mask={scrollCueProps["data-has-y-mask"]}
           className={cn(
-            scrollCueProps.className,
-            "min-w-0",
-            isVerticalOnly && "min-h-0 flex-1",
+            "ll-scroll-cue-stage relative min-w-0",
+            isVerticalOnly && "flex min-h-0 flex-1 flex-col",
+            isExternalControls && "flex min-h-0 flex-1 flex-col",
             !isExternalControls && isHorizontalTrack && showScrollButtons && "flex-1 self-stretch",
-            overflowClass,
-            viewportClassName,
           )}
         >
-          {children}
+          <div
+            ref={mergedViewportRef}
+            data-slot="scroll-cue-viewport"
+            {...scrollCueProps}
+            className={cn(
+              scrollCueProps.className,
+              "min-w-0",
+              (isVerticalOnly || isExternalControls) && "min-h-0 flex-1",
+              overflowClass,
+              viewportClassName,
+            )}
+          >
+            {children}
+          </div>
         </div>
 
         {showInlineNextButton ? (
