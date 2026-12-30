@@ -160,8 +160,14 @@ describe("Heavy workflows (>30s) layout guard: main workspace secondary views & 
     expect(ctxSrc).toContain('data-layout-mode="workspace-page"');
     expect(ctxSrc).toContain('data-testid="workspace-page-breadcrumb"');
     expect(ctxSrc).toContain('data-testid="workspace-page-back-btn"');
-    expect(ctxSrc).toContain('data-testid="workspace-dirty-leave-dialog"');
+    expect(ctxSrc).toContain("WorkspaceDirtyLeaveDialog");
+    expect(ctxSrc).not.toContain("@/components/ui/alert-dialog");
     expect(ctxSrc).not.toContain("<SheetContent");
+
+    const dialogSrc = readClientFile("src/client/features/shell/WorkspaceDirtyLeaveDialog.tsx");
+    expect(dialogSrc).toContain('data-testid="workspace-dirty-leave-dialog"');
+    expect(dialogSrc).toContain('data-testid="workspace-dirty-leave-cancel"');
+    expect(dialogSrc).toContain('data-testid="workspace-dirty-leave-confirm"');
 
     const shellSrc = readClientFile("src/client/features/shell/AppShell.tsx");
     expect(shellSrc).toContain('data-testid="app-shell-subview-host"');

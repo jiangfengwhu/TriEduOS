@@ -1,5 +1,7 @@
 import {
   createContext,
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -11,16 +13,6 @@ import {
 import { createPortal } from "react-dom";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import type { AuthUser, WorkspaceRole } from "@shared/types";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Paper } from "@/components/ui/paper";
 import {
@@ -30,6 +22,24 @@ import {
   parseStandaloneHashSubView,
   parseWorkspaceUrl,
 } from "@/lib/url-routing";
+
+let dirtyLeaveDialogPreloadStarted = false;
+
+function loadWorkspaceDirtyLeaveDialog() {
+  return import("./WorkspaceDirtyLeaveDialog").then((m) => ({
+    default: m.WorkspaceDirtyLeaveDialog,
+  }));
+}
+
+function prefetchWorkspaceDirtyLeaveDialog() {
+  if (dirtyLeaveDialogPreloadStarted) return;
+  dirtyLeaveDialogPreloadStarted = true;
+  void import("./WorkspaceDirtyLeaveDialog").catch(() => {
+    dirtyLeaveDialogPreloadStarted = false;
+  });
+}
+
+const WorkspaceDirtyLeaveDialog = lazy(loadWorkspaceDirtyLeaveDialog);
 
 export interface WorkspaceSubViewState {
   subview: string;
@@ -445,16 +455,27 @@ export function WorkspaceRouteProvider({
     });
   }, []);
 
+  const hasDirtySubView = entries.some((item) => item.isDirty);
+  useEffect(() => {
+    if (hasDirtySubView) {
+      prefetchWorkspaceDirtyLeaveDialog();
+    }
+  }, [hasDirtySubView]);
+
   const requestCloseSubView = useCallback((instanceId: string) => {
     const target = entriesRef.current.find((item) => item.instanceId === instanceId);
     if (!target) return;
     if (target.isDirty) {
+      prefetchWorkspaceDirtyLeaveDialog();
+      let confirmed = false;
       setPendingLeaveConfirm({
         title: target.dirtyConfirmTitle ?? "有未保存的更改，确认离开当前工作区？",
         description:
           target.dirtyConfirmDescription ??
           "当前表单或编辑内容尚未保存，离开后未保存的修改可能会丢失。",
         onConfirm: () => {
+          if (confirmed) return;
+          confirmed = true;
           setPendingLeaveConfirm(null);
           target.onRequestClose();
         },
@@ -479,12 +500,16 @@ export function WorkspaceRouteProvider({
       onCleared();
     };
     if (dirtyEntry) {
+      prefetchWorkspaceDirtyLeaveDialog();
+      let confirmed = false;
       setPendingLeaveConfirm({
         title: dirtyEntry.dirtyConfirmTitle ?? "有未保存的更改，确认切换页面？",
         description:
           dirtyEntry.dirtyConfirmDescription ??
           "当前工作区存在尚未提交的内容，切换后将收起当前二级视图。",
         onConfirm: () => {
+          if (confirmed) return;
+          confirmed = true;
           setPendingLeaveConfirm(null);
           closeAllAndProceed();
         },
@@ -586,29 +611,18 @@ export function WorkspaceRouteProvider({
             <WorkspaceRoutePageStateContext.Provider value={pageStateValue}>
               <WorkspaceRouteContext.Provider value={value}>
                 {children}
-                {/* 统一未保存草稿离开确认单层 AlertDialog */}
-                <AlertDialog
-                  open={Boolean(pendingLeaveConfirm)}
-                  onOpenChange={(open) => {
-                    if (!open) setPendingLeaveConfirm(null);
-                  }}
-                >
-                  <AlertDialogContent data-testid="workspace-dirty-leave-dialog">
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>{pendingLeaveConfirm?.title}</AlertDialogTitle>
-                      <AlertDialogDescription>{pendingLeaveConfirm?.description}</AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel data-testid="workspace-dirty-leave-cancel">继续编辑</AlertDialogCancel>
-                      <AlertDialogAction
-                        data-testid="workspace-dirty-leave-confirm"
-                        onClick={() => pendingLeaveConfirm?.onConfirm()}
-                      >
-                        确认离开
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
+                {/* 统一未保存草稿离开确认单层 AlertDialog（按需懒加载，仅在触发确认时挂载） */}
+                {pendingLeaveConfirm ? (
+                  <Suspense fallback={null}>
+                    <WorkspaceDirtyLeaveDialog
+                      open
+                      title={pendingLeaveConfirm.title}
+                      description={pendingLeaveConfirm.description}
+                      onCancel={() => setPendingLeaveConfirm(null)}
+                      onConfirm={pendingLeaveConfirm.onConfirm}
+                    />
+                  </Suspense>
+                ) : null}
               </WorkspaceRouteContext.Provider>
             </WorkspaceRoutePageStateContext.Provider>
           </WorkspaceHasActiveSubViewContext.Provider>
@@ -712,6 +726,20 @@ export function WorkspacePageView({
   }, []);
 
   const [localDirtyConfirmOpen, setLocalDirtyConfirmOpen] = useState(false);
+  const localDirtyConfirmHandledRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasProvider && open && isDirty) {
+      prefetchWorkspaceDirtyLeaveDialog();
+    }
+  }, [hasProvider, isDirty, open]);
+
+  const handleConfirmLocalDirtyLeave = useCallback(() => {
+    if (localDirtyConfirmHandledRef.current) return;
+    localDirtyConfirmHandledRef.current = true;
+    setLocalDirtyConfirmOpen(false);
+    onCloseRef.current();
+  }, []);
 
   // 注册 / 注销栈条目（仅依赖稳定操作引用与必要视图属性，切断 entries 变更循环）
   useEffect(() => {
@@ -827,6 +855,8 @@ export function WorkspacePageView({
       return;
     }
     if (isDirty) {
+      prefetchWorkspaceDirtyLeaveDialog();
+      localDirtyConfirmHandledRef.current = false;
       setLocalDirtyConfirmOpen(true);
       return;
     }
@@ -935,33 +965,22 @@ export function WorkspacePageView({
       {/* 二级工作区主体内容 */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">{children}</div>
 
-      {/* 独立渲染模式（无 Provider）下的未保存草稿离开确认 */}
-      {!hasProvider ? (
-        <AlertDialog open={localDirtyConfirmOpen} onOpenChange={setLocalDirtyConfirmOpen}>
-          <AlertDialogContent data-testid="workspace-dirty-leave-dialog">
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {dirtyConfirmTitle ?? "有未保存的更改，确认离开当前工作区？"}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                {dirtyConfirmDescription ??
-                  "当前表单或编辑内容尚未保存，离开后未保存的修改可能会丢失。"}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel data-testid="workspace-dirty-leave-cancel">继续编辑</AlertDialogCancel>
-              <AlertDialogAction
-                data-testid="workspace-dirty-leave-confirm"
-                onClick={() => {
-                  setLocalDirtyConfirmOpen(false);
-                  onClose();
-                }}
-              >
-                确认离开
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+      {/* 独立渲染模式（无 Provider）下的未保存草稿离开确认（按需懒加载） */}
+      {!hasProvider && localDirtyConfirmOpen ? (
+        <Suspense fallback={null}>
+          <WorkspaceDirtyLeaveDialog
+            open
+            title={dirtyConfirmTitle ?? "有未保存的更改，确认离开当前工作区？"}
+            description={
+              dirtyConfirmDescription ??
+              "当前表单或编辑内容尚未保存，离开后未保存的修改可能会丢失。"
+            }
+            onCancel={() => {
+              setLocalDirtyConfirmOpen(false);
+            }}
+            onConfirm={handleConfirmLocalDirtyLeave}
+          />
+        </Suspense>
       ) : null}
     </section>
   );

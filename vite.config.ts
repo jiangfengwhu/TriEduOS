@@ -86,20 +86,11 @@ export function resolveManualChunk(id: string): string | undefined {
   ) {
     return "react-vendor";
   }
-  if (
-    id.includes("node_modules/@radix-ui/") ||
-    id.includes("node_modules/@floating-ui/")
-  ) {
-    return "vendor-radix";
-  }
   if (id.includes("node_modules/cmdk/")) {
     return "vendor-cmdk";
   }
   if (id.includes("node_modules/sonner/")) {
     return "vendor-sonner";
-  }
-  if (id.includes("node_modules/lucide-react/")) {
-    return "icons-vendor";
   }
   if (
     id.includes("node_modules/katex/") ||
