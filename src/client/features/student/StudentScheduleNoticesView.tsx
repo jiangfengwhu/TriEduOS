@@ -375,8 +375,8 @@ export function StudentScheduleNoticesView({
         </div>
       </Paper>
 
-      {/* 五日方格纸周课表 */}
-      <Paper stock="graph" rules="graph" seed="student-weekly-timetable" className="space-y-4 p-5 sm:p-6">
+      {/* 五日素纸周课表 */}
+      <Paper stock="paper" rules="none" seed="student-weekly-timetable" className="space-y-4 p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="font-hand text-xl font-bold text-ink">周一至周五课程表</h2>

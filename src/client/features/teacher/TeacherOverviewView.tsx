@@ -239,7 +239,7 @@ export function TeacherOverviewView({
               {stats?.tertiaryValue ?? "--"}
             </IndexCardContent>
             <IndexCardFooter className="text-xs text-ink-muted">
-              {stats?.tertiaryValue ? "方格纸课表与进班点名联动" : "暂无本周出勤统计 · 点击进班点名"}
+              {stats?.tertiaryValue ? "周课表与进班点名联动" : "暂无本周出勤统计 · 点击进班点名"}
             </IndexCardFooter>
           </IndexCard>
 
@@ -362,7 +362,7 @@ export function TeacherOverviewView({
                 <Stamp text="CLASS" shape="rect" ink="green" w={58} h={24} tilt={-2} seed="note-class" />
               </StickyNoteTitle>
               <StickyNoteContent className="mt-2 space-y-1.5 text-sm leading-relaxed">
-                <p>查看五日方格纸周课表、一键全勤点名、审批家长请假条，或打开课堂工具箱抽签发印章。</p>
+                <p>查看五日周课表、一键全勤点名、审批家长请假条，或打开课堂工具箱抽签发印章。</p>
               </StickyNoteContent>
             </div>
             <StickyNoteFooter className="mt-3 flex flex-wrap items-center gap-2">

@@ -289,7 +289,7 @@ export function ParentUnlinkedGuide({
               欢迎来到伴学书桌，{parentName}
             </h2>
             <p className="max-w-2xl text-sm leading-relaxed text-ink-soft">
-              秉承低焦虑陪伴原则，我们不展示冷冰冰的班级排名。关联孩子账号后即可在这里看到课堂闪光点、温暖成长周报、五日方格纸课表，并随时与班主任书信沟通。
+              秉承低焦虑陪伴原则，我们不展示冷冰冰的班级排名。关联孩子账号后即可在这里看到课堂闪光点、温暖成长周报、五日周课表，并随时与班主任书信沟通。
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -364,7 +364,7 @@ export function ParentUnlinkedGuide({
             </IndexCardTitle>
           </IndexCardHeader>
           <IndexCardContent className="text-sm leading-relaxed text-ink-soft">
-            查看五日方格纸周课表与临时调代课印章，一键提交请假条并跟踪审批状态，直接与班主任安心通信。
+            查看五日周课表与临时调代课印章，一键提交请假条并跟踪审批状态，直接与班主任安心通信。
           </IndexCardContent>
           <IndexCardFooter>
             <Badge variant="secondary">多子女一键切换</Badge>

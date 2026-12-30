@@ -2005,7 +2005,7 @@ export function TeacherAttendanceTimetableView({
         <TabsList layout="wrap" className="w-full sm:w-auto">
           <TabsTrigger value="timetable" className="gap-1.5" data-testid="timetable-tab-grid">
             <CalendarDays className="size-4" />
-            <span>五日周课表方格纸</span>
+            <span>五日周课表</span>
           </TabsTrigger>
           <TabsTrigger value="attendance" className="gap-1.5" data-testid="timetable-tab-attendance">
             <CalendarCheck className="size-4" />
@@ -2017,13 +2017,13 @@ export function TeacherAttendanceTimetableView({
           </TabsTrigger>
         </TabsList>
 
-        {/* 五日周课表方格纸 */}
+        {/* 五日素纸周课表 */}
         <TabsContent value="timetable" className="mt-4 space-y-4">
-          <Paper stock="graph" rules="graph" seed="timetable-graph-paper" className="p-5">
+          <Paper stock="paper" rules="none" seed="timetable-graph-paper" className="p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-hand text-2xl font-bold text-ink">
-                  {activeClass?.className ?? "班级"} · 五日周课表方格纸
+                  {activeClass?.className ?? "班级"} · 五日周课表
                 </h2>
                 <p className="text-xs text-ink-muted">
                   点击空白格原位快排，点击已有节次可直接编辑或发起定向调代课

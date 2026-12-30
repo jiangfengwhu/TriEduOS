@@ -103,7 +103,7 @@ const NOTE_STOCK: Record<BubbleVariant, NonNullable<PaperProps["stock"]>> = {
   secondary: "index-card",
   muted: "paper",
   tinted: "card",
-  outline: "graph",
+  outline: "paper",
   ghost: "slip",
   destructive: "slip",
 }

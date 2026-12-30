@@ -31,7 +31,7 @@ function ScrollArea({
       </ScrollAreaPrimitive.Viewport>
       {orientation !== "horizontal" ? <ScrollBar /> : null}
       {orientation !== "vertical" ? <ScrollBar orientation="horizontal" /> : null}
-      <ScrollAreaPrimitive.Corner />
+      <ScrollAreaPrimitive.Corner data-slot="scroll-area-corner" className="hidden pointer-events-none" />
     </ScrollAreaPrimitive.Root>
   )
 }
@@ -41,6 +41,7 @@ function ScrollBar({
   orientation = "vertical",
   seed,
   ref,
+  style,
   ...props
 }: React.ComponentProps<typeof ScrollAreaPrimitive.ScrollAreaScrollbar> & {
   seed?: string | number
@@ -50,9 +51,11 @@ function ScrollBar({
   return (
     <ScrollAreaPrimitive.ScrollAreaScrollbar
       data-slot="scroll-area-scrollbar"
+      aria-hidden="true"
       orientation={orientation}
       ref={useMergedRef<HTMLDivElement>(track.hostRef, ref)}
       {...(track.node ? track.hostProps : {})}
+      style={{ ...style, display: "none" }}
       className={cn(
         "hidden pointer-events-none select-none",
         className
