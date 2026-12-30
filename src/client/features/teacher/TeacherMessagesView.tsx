@@ -43,6 +43,7 @@ import {
   listAnnouncements,
   loadClientAISettings,
   remindAnnouncementUnread,
+  restoreRecycleBinItem,
   sendTeacherBatchMessagesApi,
   sendTeacherThreadMessageApi,
   toggleAnnouncementPin,
@@ -93,7 +94,7 @@ import {
   useTeacherViewAssistantContext,
   type TeacherViewAssistantContextInput,
 } from "./useTeacherViewAssistantContext";
-import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
+import type { RecycleBinFilterType } from "./TeacherRecycleBinPanel";
 import { TeacherConferencePanel } from "./TeacherConferencePanel";
 import { ShareLinkDialog, type ShareLinkDialogTarget } from "@/features/share/ShareLinkDialog";
 import { exportAnnouncementReceiptsCsv } from "@/lib/wechat-share";
@@ -109,6 +110,7 @@ export interface TeacherMessagesViewProps {
   onSelectClassId: (classId: string) => void;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
+  onOpenRecycleBin?: (defaultEntityType?: RecycleBinFilterType) => void;
   initialStudentId?: string | null;
   initialParentId?: string | null;
   onClearInitialStudentId?: () => void;
@@ -123,6 +125,8 @@ export function TeacherMessagesView({
   initialAnnouncements,
   currentUserId,
   selectedClassId,
+  onRefreshWorkspace,
+  onOpenRecycleBin,
   initialStudentId,
   initialParentId,
   onClearInitialStudentId,
@@ -211,11 +215,10 @@ export function TeacherMessagesView({
     recallSuccessMessage: "已撤回消息",
   });
 
-  // Active sub-tab & unified inline compose card + Module Recycle Bin
+  // Active sub-tab & unified inline compose card
   const [activeSubTab, setActiveSubTab] = useState<"letters" | "announcements" | "class-qa" | "conferences">("letters");
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeMode, setComposeMode] = useState<"announcement" | "batch_dm">("announcement");
-  const [recycleBinOpen, setRecycleBinOpen] = useState(false);
   const [sendingBatch, setSendingBatch] = useState(false);
 
   // Announcements State
@@ -1104,7 +1107,7 @@ export function TeacherMessagesView({
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem
                       data-testid="messages-recycle-bin-btn"
-                      onSelect={() => setRecycleBinOpen(true)}
+                      onSelect={() => onOpenRecycleBin?.("announcement")}
                     >
                       <Trash2 className="size-4" />
                       <span>公告回收站</span>
@@ -1565,10 +1568,39 @@ export function TeacherMessagesView({
                           className="text-red"
                           onClick={() => {
                             if (!guardWrite("删除公告")) return;
-                            void deleteAnnouncement(ann.id).then(() => {
-                              toast.success("已移入回收站");
-                              void loadData();
-                            });
+                            const deletedId = ann.id;
+                            const deletedTitle = ann.titleZh;
+                            void deleteAnnouncement(deletedId)
+                              .then(() => {
+                                void loadData();
+                                toast.success(
+                                  deletedTitle
+                                    ? `已将公告「${deletedTitle}」移入回收站`
+                                    : "已移入回收站",
+                                  {
+                                    duration: 5000,
+                                    action: {
+                                      label: "撤销",
+                                      onClick: () => {
+                                        void restoreRecycleBinItem("announcement", deletedId)
+                                          .then(async () => {
+                                            toast.success("已撤销删除并恢复公告");
+                                            await loadData();
+                                            onRefreshWorkspace?.();
+                                          })
+                                          .catch((err) => {
+                                            toast.error(
+                                              err instanceof Error ? err.message : "撤销恢复失败",
+                                            );
+                                          });
+                                      },
+                                    },
+                                  },
+                                );
+                              })
+                              .catch((err) => {
+                                toast.error(err instanceof Error ? err.message : "删除公告失败");
+                              });
                           }}
                         >
                           <Trash2 className="size-3.5" />
@@ -1636,18 +1668,6 @@ export function TeacherMessagesView({
           />
         </TabsContent>
       </Tabs>
-
-      {/* 公告模块内回收站抽屉 */}
-      <TeacherRecycleBinSheet
-        open={recycleBinOpen}
-        onOpenChange={setRecycleBinOpen}
-        defaultEntityType="announcement"
-        title="公告与书信回收站"
-        description="恢复误删的班级公告，恢复后可继续查看家长已读回执。"
-        onRestored={() => {
-          void loadData();
-        }}
-      />
 
       {/* 微信群免登录分享与接龙文案弹窗 */}
       <ShareLinkDialog

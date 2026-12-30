@@ -280,7 +280,7 @@ describe("教师端导航架构重构与核心教学流联动", () => {
         "App.tsx",
         "features/shell/AppShell.tsx",
         "features/workspaces/TeacherWorkbench.tsx",
-        "features/teacher/TeacherRecycleBinSheet.tsx",
+        "features/teacher/TeacherRecycleBinPanel.tsx",
         "features/teacher/TeacherSystemSettingsView.tsx",
         "features/teacher/TeacherClassroomToolkit.tsx",
         "features/teacher/TeacherOverviewView.tsx",

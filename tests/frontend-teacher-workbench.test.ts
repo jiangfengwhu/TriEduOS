@@ -38,7 +38,7 @@ describe("教师端工作台（TeacherWorkbench）核心场景与导航收口", 
     expect(wbSrc).toContain("TeacherClassroomToolkitSheet");
     expect(wbSrc).toContain("TeacherMessagesView");
     expect(wbSrc).toContain("TeacherSystemSettingsView");
-    expect(wbSrc).toContain("TeacherRecycleBinSheet");
+    expect(wbSrc).toContain("TeacherRecycleBinPanel");
   });
 
   it("教师端 7 大子视图均已移除页底 InlineContextualAgentBar，统一由工作台向全局个人助手注入实时上下文", () => {

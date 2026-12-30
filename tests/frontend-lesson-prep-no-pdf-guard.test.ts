@@ -119,10 +119,6 @@ vi.mock("@/features/agent/InlineTextAssistTrigger", () => ({
   InlineTextAssistTrigger: () => null,
 }));
 
-vi.mock("@/features/teacher/TeacherRecycleBinSheet", () => ({
-  TeacherRecycleBinSheet: () => null,
-}));
-
 vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenu: passthrough("div"),
   DropdownMenuTrigger: passthrough("div"),

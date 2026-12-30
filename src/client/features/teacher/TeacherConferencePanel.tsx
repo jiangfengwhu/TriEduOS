@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BellRing,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Lock,
   MapPin,
@@ -80,6 +82,20 @@ export interface TeacherConferencePanelProps {
 
 const DURATION_OPTIONS: Array<10 | 15 | 20 | 30> = [10, 15, 20, 30];
 
+const TIME_PRESETS = [
+  { id: "morning", label: "上午 09:00–11:00", startTime: "09:00", endTime: "11:00" },
+  { id: "afternoon", label: "下午 14:00–16:00", startTime: "14:00", endTime: "16:00" },
+  { id: "after-school", label: "放学后 16:30–18:00", startTime: "16:30", endTime: "18:00" },
+  { id: "evening", label: "晚间 19:00–20:30", startTime: "19:00", endTime: "20:30" },
+] as const;
+
+const REMIND_BEFORE_LABELS: Record<number, string> = {
+  30: "提前 30 分钟",
+  60: "提前 1 小时",
+  120: "提前 2 小时",
+  1440: "提前 1 天",
+};
+
 function resolveDefaultEventDate(): string {
   const d = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
   const y = d.getFullYear();
@@ -112,8 +128,12 @@ export function TeacherConferencePanel({
   const [formMeetingLink, setFormMeetingLink] = useState("");
   const [formDescription, setFormDescription] = useState("");
   const [formRemindBefore, setFormRemindBefore] = useState(120);
+  const [editingClass, setEditingClass] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewData, setPreviewData] = useState<ConferenceSlotPreviewResponse | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewSeqRef = useRef(0);
   const [creating, setCreating] = useState(false);
 
   // 活动详情抽屉状态
@@ -189,41 +209,81 @@ export function TeacherConferencePanel({
     }
   };
 
-  const handlePreviewSlots = async () => {
-    const targetClassId = formClassId || classes[0]?.id || "";
-    if (!targetClassId) {
-      toast.error("请先选择目标班级");
+  const effectiveFormClassId = formClassId || classes[0]?.id || "";
+  const effectiveFormClass = useMemo(
+    () => classes.find((c) => c.id === effectiveFormClassId) ?? null,
+    [classes, effectiveFormClassId],
+  );
+
+  const previewValidationError = useMemo(() => {
+    if (!effectiveFormClassId) return "请先选择目标班级";
+    if (!formDate || !formStartTime || !formEndTime) return "请完善日期与起止时间";
+    if (formEndTime <= formStartTime) return "结束时间需晚于开始时间";
+    return null;
+  }, [effectiveFormClassId, formDate, formEndTime, formStartTime]);
+
+  useEffect(() => {
+    if (!createOpen) return;
+    if (previewValidationError) {
+      setPreviewLoading(false);
+      setPreviewError(null);
       return;
     }
+
+    const seq = ++previewSeqRef.current;
+    const controller = new AbortController();
     setPreviewLoading(true);
-    try {
-      const res = await previewTeacherConferenceSlotsApi({
-        classId: targetClassId,
-        eventDate: formDate,
-        startTime: formStartTime,
-        endTime: formEndTime,
-        slotDurationMinutes: formDuration,
-        slotCapacity: formCapacity,
-      });
-      setPreviewData(res);
-      if (res.conflicts.length > 0) {
-        toast.warning(`${t.conference.conflictWarning}（${res.conflicts.length} 节）`);
-      } else {
-        toast.success(`已拆分 ${res.slots.length} 个连续时段，与课表无冲突`);
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "拆档预览失败");
-    } finally {
-      setPreviewLoading(false);
-    }
-  };
+    setPreviewError(null);
+
+    const timer = setTimeout(() => {
+      void previewTeacherConferenceSlotsApi(
+        {
+          classId: effectiveFormClassId,
+          eventDate: formDate,
+          startTime: formStartTime,
+          endTime: formEndTime,
+          slotDurationMinutes: formDuration,
+          slotCapacity: formCapacity,
+        },
+        controller.signal,
+      )
+        .then((res) => {
+          if (seq !== previewSeqRef.current || controller.signal.aborted) return;
+          setPreviewData(res);
+          setPreviewError(null);
+        })
+        .catch((err) => {
+          if (seq !== previewSeqRef.current || controller.signal.aborted) return;
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          setPreviewError(err instanceof Error ? err.message : "拆档预览失败");
+        })
+        .finally(() => {
+          if (seq === previewSeqRef.current && !controller.signal.aborted) {
+            setPreviewLoading(false);
+          }
+        });
+    }, 300);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    createOpen,
+    effectiveFormClassId,
+    formCapacity,
+    formDate,
+    formDuration,
+    formEndTime,
+    formStartTime,
+    previewValidationError,
+  ]);
 
   const handleCreateEvent = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!guardWrite("发布家长会预约时段")) return;
-    const targetClassId = formClassId || classes[0]?.id || "";
-    if (!targetClassId) {
-      toast.error("请先选择目标班级");
+    if (previewValidationError) {
+      toast.error(previewValidationError);
       return;
     }
     if (!formTitle.trim()) {
@@ -233,7 +293,7 @@ export function TeacherConferencePanel({
     setCreating(true);
     try {
       const res = await createTeacherConferenceEventApi({
-        classId: targetClassId,
+        classId: effectiveFormClassId,
         title: formTitle.trim(),
         description: formDescription.trim(),
         eventType: formType,
@@ -254,7 +314,8 @@ export function TeacherConferencePanel({
       setCreateOpen(false);
       setFormTitle("");
       setFormDescription("");
-      setPreviewData(null);
+      setAdvancedOpen(false);
+      setEditingClass(false);
       await loadEvents();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "发布预约活动失败");
@@ -358,7 +419,12 @@ export function TeacherConferencePanel({
               size="sm"
               data-testid="teacher-conference-create-btn"
               onClick={() => {
-                setPreviewData(null);
+                if (selectedClassId) {
+                  setFormClassId(selectedClassId);
+                }
+                setEditingClass(false);
+                setAdvancedOpen(false);
+                setPreviewError(null);
                 setCreateOpen(true);
               }}
             >
@@ -458,32 +524,84 @@ export function TeacherConferencePanel({
         </div>
       )}
 
-      {/* 发布活动与一键拆档预览 Dialog */}
+      {/* 渐进式发布活动与 300ms 自动防抖冲突预览 Dialog */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent
+          data-testid="teacher-conference-create-dialog"
+          data-layout-mode="workspace"
+          className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+        >
           <DialogHeader>
             <DialogTitle className="font-hand text-xl">发布家长会 / 教师答疑时段</DialogTitle>
             <DialogDescription>
-              设置日期、起止时间与单档时长后，可先预览分档并自动核查您的课表授课时间冲突。
+              填写核心主题与日期时段，系统将自动拆分连续面谈档期并实时核查课表授课冲突。
             </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={(e) => void handleCreateEvent(e)} className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="conf-class">目标班级</Label>
-                <Select value={formClassId} onValueChange={setFormClassId}>
-                  <SelectTrigger id="conf-class">
-                    <SelectValue placeholder="选择班级" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {classes.map((cls) => (
-                      <SelectItem key={cls.id} value={cls.id}>
-                        {cls.className}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+            {/* 班级上下文轻量继承标签（未选班级或按需切换时展开下拉） */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/40 px-3 py-2">
+              {effectiveFormClass && !editingClass ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
+                    <span>目标班级</span>
+                    <Badge variant="secondary" data-testid="conference-inherited-class-badge">
+                      {effectiveFormClass.className}
+                    </Badge>
+                  </div>
+                  {classes.length > 1 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      data-testid="conference-switch-class-btn"
+                      onClick={() => setEditingClass(true)}
+                    >
+                      切换班级
+                    </Button>
+                  ) : null}
+                </>
+              ) : (
+                <div className="flex w-full flex-wrap items-center gap-2">
+                  <Label htmlFor="conf-class" className="shrink-0 text-xs">
+                    目标班级
+                  </Label>
+                  <div className="min-w-0 flex-1">
+                    <Select
+                      value={effectiveFormClassId}
+                      onValueChange={(v) => {
+                        setFormClassId(v);
+                        setEditingClass(false);
+                      }}
+                    >
+                      <SelectTrigger id="conf-class" data-testid="conference-class-select">
+                        <SelectValue placeholder="选择班级" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {classes.map((cls) => (
+                          <SelectItem key={cls.id} value={cls.id}>
+                            {cls.className}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 核心输入 1 & 2：活动主题 + 活动类型 */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="conf-title">活动主题</Label>
+                <Input
+                  id="conf-title"
+                  value={formTitle}
+                  onChange={(e) => setFormTitle(e.target.value)}
+                  placeholder="例如：期中阶段家长一对一面谈"
+                  required
+                />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="conf-type">活动类型</Label>
@@ -502,159 +620,112 @@ export function TeacherConferencePanel({
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="conf-title">活动主题</Label>
-              <Input
-                id="conf-title"
-                value={formTitle}
-                onChange={(e) => setFormTitle(e.target.value)}
-                placeholder="例如：期中阶段家长一对一面谈"
-                required
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="conf-date">日期</Label>
-                <Input
-                  id="conf-date"
-                  type="date"
-                  value={formDate}
-                  onChange={(e) => {
-                    setFormDate(e.target.value);
-                    setPreviewData(null);
-                  }}
-                  required
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="conf-start">开始时间</Label>
-                <Input
-                  id="conf-start"
-                  type="time"
-                  value={formStartTime}
-                  onChange={(e) => {
-                    setFormStartTime(e.target.value);
-                    setPreviewData(null);
-                  }}
-                  required
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="conf-end">结束时间</Label>
-                <Input
-                  id="conf-end"
-                  type="time"
-                  value={formEndTime}
-                  onChange={(e) => {
-                    setFormEndTime(e.target.value);
-                    setPreviewData(null);
-                  }}
-                  required
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="conf-duration">单档时长</Label>
-                <Select
-                  value={String(formDuration)}
-                  onValueChange={(v) => {
-                    setFormDuration(Number(v) as 10 | 15 | 20 | 30);
-                    setPreviewData(null);
-                  }}
-                >
-                  <SelectTrigger id="conf-duration">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {DURATION_OPTIONS.map((d) => (
-                      <SelectItem key={d} value={String(d)}>
-                        {d} 分钟 / 档
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="conf-cap">每档容量（户）</Label>
-                <Input
-                  id="conf-cap"
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={formCapacity}
-                  onChange={(e) => setFormCapacity(Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="conf-remind">会前自动提醒</Label>
-                <Select
-                  value={String(formRemindBefore)}
-                  onValueChange={(v) => setFormRemindBefore(Number(v))}
-                >
-                  <SelectTrigger id="conf-remind">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="30">提前 30 分钟</SelectItem>
-                    <SelectItem value="60">提前 1 小时</SelectItem>
-                    <SelectItem value="120">提前 2 小时</SelectItem>
-                    <SelectItem value="1440">提前 1 天</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="conf-location">面谈地点（选填）</Label>
-                <Input
-                  id="conf-location"
-                  value={formLocation}
-                  onChange={(e) => setFormLocation(e.target.value)}
-                  placeholder="例如：教学楼 301 办公室 / 线上腾讯会议"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="conf-link">线上会议链接（选填）</Label>
-                <Input
-                  id="conf-link"
-                  value={formMeetingLink}
-                  onChange={(e) => setFormMeetingLink(e.target.value)}
-                  placeholder="https://..."
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="conf-desc">面谈说明（选填）</Label>
-              <Textarea
-                id="conf-desc"
-                rows={2}
-                value={formDescription}
-                onChange={(e) => setFormDescription(e.target.value)}
-                placeholder="例如：请家长提前准备孩子近期作业与关注问题，每人 15 分钟。"
-              />
-            </div>
-
-            {/* 一键拆档预览与课表冲突预警区 */}
-            <div className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/50 p-3">
+            {/* 核心输入 3：日期与时段预设（含常见时段快捷按钮与单档时长） */}
+            <div className="space-y-3 rounded-sm border border-line-soft p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink">时段拆分预览与课表冲突核查</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void handlePreviewSlots()}
-                  disabled={previewLoading}
-                >
-                  {previewLoading ? "正在核查..." : t.conference.previewBtn}
-                </Button>
+                <span className="text-xs font-medium text-ink">日期与时段设置</span>
+                <div className="flex flex-wrap items-center gap-1.5" data-testid="conference-time-presets">
+                  {TIME_PRESETS.map((preset) => {
+                    const isActive =
+                      formStartTime === preset.startTime && formEndTime === preset.endTime;
+                    return (
+                      <Button
+                        key={preset.id}
+                        type="button"
+                        size="sm"
+                        variant={isActive ? "default" : "outline"}
+                        className="h-7 px-2 text-xs"
+                        data-testid={`conference-preset-${preset.id}`}
+                        onClick={() => {
+                          setFormStartTime(preset.startTime);
+                          setFormEndTime(preset.endTime);
+                        }}
+                      >
+                        {preset.label}
+                      </Button>
+                    );
+                  })}
+                </div>
               </div>
 
-              {previewData ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="conf-date">日期</Label>
+                  <Input
+                    id="conf-date"
+                    type="date"
+                    value={formDate}
+                    onChange={(e) => setFormDate(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="conf-duration">单档时长</Label>
+                  <Select
+                    value={String(formDuration)}
+                    onValueChange={(v) => setFormDuration(Number(v) as 10 | 15 | 20 | 30)}
+                  >
+                    <SelectTrigger id="conf-duration">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {DURATION_OPTIONS.map((d) => (
+                        <SelectItem key={d} value={String(d)}>
+                          {d} 分钟 / 档
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="conf-start">开始时间</Label>
+                  <Input
+                    id="conf-start"
+                    type="time"
+                    value={formStartTime}
+                    onChange={(e) => setFormStartTime(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="conf-end">结束时间</Label>
+                  <Input
+                    id="conf-end"
+                    type="time"
+                    value={formEndTime}
+                    onChange={(e) => setFormEndTime(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 实时自动防抖拆档预览与课表冲突核查区 */}
+            <div
+              data-testid="conference-auto-preview-box"
+              className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/50 p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink">分档预览与课表冲突自动核查</span>
+                {previewLoading ? (
+                  <span className="inline-flex items-center gap-1 text-xs text-ink-muted">
+                    <RefreshCw className="size-3 animate-spin" />
+                    <span>正在实时核查...</span>
+                  </span>
+                ) : null}
+              </div>
+
+              {previewValidationError ? (
+                <p
+                  data-testid="conference-preview-validation-error"
+                  className="flex items-center gap-1.5 text-xs text-red"
+                >
+                  <AlertTriangle className="size-3.5 shrink-0" />
+                  <span>{previewValidationError}</span>
+                </p>
+              ) : previewError ? (
+                <p className="text-xs text-red">{previewError}</p>
+              ) : previewData ? (
                 <div className="space-y-2.5 pt-1">
                   {previewData.conflicts.length > 0 ? (
                     <div
@@ -700,16 +771,118 @@ export function TeacherConferencePanel({
                 </div>
               ) : (
                 <p className="text-xs text-ink-muted">
-                  点击「{t.conference.previewBtn}」即可预览拆出的所有时段并检查授课冲突。
+                  调整日期、起止时间或单档时长后将自动预览分档并核查授课冲突。
                 </p>
               )}
+            </div>
+
+            {/* 可折叠「更多高级选项」：容量、会前提醒、地点、线上链接、面谈说明 */}
+            <div className="rounded-sm border border-line-soft">
+              <button
+                type="button"
+                data-testid="conference-advanced-toggle"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-ink hover:bg-paper-shade/40"
+              >
+                <span className="flex flex-wrap items-center gap-2">
+                  <span>更多高级选项</span>
+                  {!advancedOpen ? (
+                    <span className="font-normal text-ink-muted">
+                      每档 {formCapacity} 户 · {REMIND_BEFORE_LABELS[formRemindBefore] ?? `提前 ${formRemindBefore} 分钟`}提醒
+                      {formLocation.trim() ? ` · ${formLocation.trim()}` : ""}
+                    </span>
+                  ) : null}
+                </span>
+                {advancedOpen ? (
+                  <ChevronUp className="size-4 shrink-0 text-ink-muted" />
+                ) : (
+                  <ChevronDown className="size-4 shrink-0 text-ink-muted" />
+                )}
+              </button>
+
+              {advancedOpen ? (
+                <div
+                  data-testid="conference-advanced-fields"
+                  className="space-y-3 border-t border-line-soft p-3.5"
+                >
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="conf-cap">每档容量（户）</Label>
+                      <Input
+                        id="conf-cap"
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={formCapacity}
+                        onChange={(e) =>
+                          setFormCapacity(Math.max(1, Math.min(20, Number(e.target.value) || 1)))
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="conf-remind">会前自动提醒</Label>
+                      <Select
+                        value={String(formRemindBefore)}
+                        onValueChange={(v) => setFormRemindBefore(Number(v))}
+                      >
+                        <SelectTrigger id="conf-remind">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="30">提前 30 分钟</SelectItem>
+                          <SelectItem value="60">提前 1 小时</SelectItem>
+                          <SelectItem value="120">提前 2 小时</SelectItem>
+                          <SelectItem value="1440">提前 1 天</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="conf-location">面谈地点（选填）</Label>
+                      <Input
+                        id="conf-location"
+                        value={formLocation}
+                        onChange={(e) => setFormLocation(e.target.value)}
+                        placeholder="例如：教学楼 301 办公室 / 线上腾讯会议"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="conf-link">线上会议链接（选填）</Label>
+                      <Input
+                        id="conf-link"
+                        value={formMeetingLink}
+                        onChange={(e) => setFormMeetingLink(e.target.value)}
+                        placeholder="https://..."
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="conf-desc">面谈说明（选填）</Label>
+                    <Textarea
+                      id="conf-desc"
+                      rows={2}
+                      value={formDescription}
+                      onChange={(e) => setFormDescription(e.target.value)}
+                      placeholder="例如：请家长提前准备孩子近期作业与关注问题，每人 15 分钟。"
+                    />
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             <DialogFooter>
               <Button type="button" variant="ghost" onClick={() => setCreateOpen(false)}>
                 取消
               </Button>
-              <Button type="submit" disabled={creating} data-testid="teacher-conference-submit-btn">
+              <Button
+                type="submit"
+                disabled={creating || Boolean(previewValidationError)}
+                data-testid="teacher-conference-submit-btn"
+              >
                 {creating ? "发布中..." : t.conference.publishBtn}
               </Button>
             </DialogFooter>

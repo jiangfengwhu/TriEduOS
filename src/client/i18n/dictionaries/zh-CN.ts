@@ -267,7 +267,6 @@ export const zhCN: TranslationDictionary = {
   conference: {
     tabTitle: "家长会与答疑",
     createBtn: "发布预约时段",
-    previewBtn: "预览分档与冲突",
     publishBtn: "确认发布",
     remindUnbookedBtn: "一键催约未约家长",
     printRosterBtn: "打印面谈清单",

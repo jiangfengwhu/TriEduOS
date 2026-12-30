@@ -102,6 +102,7 @@ import {
   releaseAssignmentGrades,
   remindMissingSubmissions,
   requestAIGradeSuggestion,
+  restoreRecycleBinItem,
   returnSubmissionForRevision,
   updateAssignment,
   updateCommentTemplateApi,
@@ -253,15 +254,11 @@ const LazyPrintableWorksheetDialog = lazy(() =>
   })),
 );
 
+import type { RecycleBinFilterType } from "./TeacherRecycleBinPanel";
+
 const LazyPaperScanArchiveDialog = lazy(() =>
   import("./PaperScanArchiveDialog").then((m) => ({
     default: m.PaperScanArchiveDialog,
-  })),
-);
-
-const LazyTeacherRecycleBinSheet = lazy(() =>
-  import("./TeacherRecycleBinSheet").then((m) => ({
-    default: m.TeacherRecycleBinSheet,
   })),
 );
 
@@ -313,6 +310,7 @@ export interface TeacherAssignmentsViewProps {
   schoolId?: string;
   onNavigateTab?: (tab: TeacherTabId) => void;
   onRefreshWorkspace?: () => void;
+  onOpenRecycleBin?: (defaultEntityType?: RecycleBinFilterType) => void;
   initialGradingAssignmentId?: string | null;
   initialGradingStudentId?: string | null;
   gradingReturnTab?: TeacherTabId | null;
@@ -2924,6 +2922,8 @@ export function TeacherAssignmentsView({
   currentUserId,
   currentUserRole,
   schoolId,
+  onRefreshWorkspace,
+  onOpenRecycleBin,
   initialGradingAssignmentId,
   initialGradingStudentId,
   gradingReturnTab,
@@ -2999,9 +2999,8 @@ export function TeacherAssignmentsView({
     initialSlot: "none",
   });
 
-  // Delete Assignment AlertDialog & Module Recycle Bin Sheet
+  // Delete Assignment AlertDialog
   const [deleteTarget, setDeleteTarget] = useState<AssignmentItem | null>(null);
-  const [recycleBinOpen, setRecycleBinOpen] = useState(false);
 
   // Split-Screen Red-Pen Grading State (high-frequency inputs isolated in RedPenGradingPanel)
   const [gradingAssignment, setGradingAssignment] = useState<AssignmentItem | null>(null);
@@ -3070,7 +3069,6 @@ export function TeacherAssignmentsView({
     setGradingAssignment(null);
     setEditorOpen(false);
     setDeleteTarget(null);
-    setRecycleBinOpen(false);
     if (statusFilter === "draft") {
       setStatusFilter("all");
     }
@@ -3574,11 +3572,33 @@ export function TeacherAssignmentsView({
 
   const handleDeleteAssignment = async () => {
     if (!deleteTarget || !activeClass || !guardWrite("删除作业")) return;
+    const deletedId = deleteTarget.id;
+    const deletedTitle = deleteTarget.titleZh;
+    const targetClassId = activeClass.id;
     try {
-      await deleteAssignment(deleteTarget.id);
-      toast.success("已将作业移入回收站");
+      await deleteAssignment(deletedId);
       setDeleteTarget(null);
-      await loadAssignments(activeClass.id);
+      await loadAssignments(targetClassId);
+      toast.success(
+        deletedTitle ? `已将作业「${deletedTitle}」移入回收站` : "已将作业移入回收站",
+        {
+          duration: 5000,
+          action: {
+            label: "撤销",
+            onClick: () => {
+              void restoreRecycleBinItem("assignment", deletedId)
+                .then(async () => {
+                  toast.success("已撤销删除并恢复作业");
+                  await loadAssignments(targetClassId);
+                  onRefreshWorkspace?.();
+                })
+                .catch((err) => {
+                  toast.error(err instanceof Error ? err.message : "撤销恢复失败");
+                });
+            },
+          },
+        },
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "删除失败");
     }
@@ -4546,7 +4566,7 @@ export function TeacherAssignmentsView({
               </DropdownMenuItem>
               <DropdownMenuItem
                 data-testid="assignments-recycle-bin-btn"
-                onClick={() => setRecycleBinOpen(true)}
+                onClick={() => onOpenRecycleBin?.("assignment")}
               >
                 <Trash2 className="size-4" />
                 <span>作业回收站</span>
@@ -4952,34 +4972,6 @@ export function TeacherAssignmentsView({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
-      {/* 作业模块内回收站抽屉 */}
-      {recycleBinOpen ? (
-        <ErrorBoundary
-          scope="teacher-assignments-recycle-bin"
-          variant="section"
-          title="作业回收站加载失败"
-          description="请关闭后重试打开。"
-          resetKeys={[recycleBinOpen]}
-        >
-          <Suspense
-            fallback={<AssignmentLazyOverlayFallback label="正在按需加载作业回收站..." />}
-          >
-            <LazyTeacherRecycleBinSheet
-              open={recycleBinOpen}
-              onOpenChange={setRecycleBinOpen}
-              defaultEntityType="assignment"
-              title="作业回收站"
-              description="恢复误删的作业活页，恢复后将立即重新出现在当前班级作业目录中。"
-              onRestored={() => {
-                if (activeClass?.id) {
-                  void loadAssignments(activeClass.id);
-                }
-              }}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      ) : null}
 
       {/* 全班高频错题 A4 讲评卷打印弹窗 */}
       {classWorksheetOpen ? (

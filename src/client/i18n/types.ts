@@ -140,7 +140,6 @@ export interface TranslationDictionary {
   conference: {
     tabTitle: string;
     createBtn: string;
-    previewBtn: string;
     publishBtn: string;
     remindUnbookedBtn: string;
     printRosterBtn: string;

@@ -10,6 +10,7 @@ import {
   Plus,
   School,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import type {
   LessonPlanToAssignmentDraft,
@@ -35,9 +36,11 @@ import {
   type AgentWorkspaceActionEventDetail,
 } from "@/features/agent/GlobalAssistantContext";
 import { openAIAutomationHub } from "@/features/shell/ai-automation-hub-events";
+import { WorkspacePageView } from "@/features/shell/WorkspaceRouteContext";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import type { ShellCommandGroup } from "@/features/shell/AppShell";
 import { TeacherOverviewView } from "@/features/teacher/TeacherOverviewView";
+import type { RecycleBinFilterType } from "@/features/teacher/TeacherRecycleBinPanel";
 import {
   ClassContextBar,
   handleTeacherAgentCardAction,
@@ -67,9 +70,9 @@ const TeacherClassroomToolkitSheet = lazy(() =>
     default: m.TeacherClassroomToolkitSheet,
   })),
 );
-const TeacherRecycleBinSheet = lazy(() =>
-  import("@/features/teacher/TeacherRecycleBinSheet").then((m) => ({
-    default: m.TeacherRecycleBinSheet,
+const TeacherRecycleBinPanel = lazy(() =>
+  import("@/features/teacher/TeacherRecycleBinPanel").then((m) => ({
+    default: m.TeacherRecycleBinPanel,
   })),
 );
 const TeacherGradebookView = lazy(() =>
@@ -346,7 +349,13 @@ export function TeacherWorkbench({
   const [pendingClassesAction, setPendingClassesAction] = useState<"create-study-group" | null>(null);
   const [pendingStudentSearch, setPendingStudentSearch] = useState<string | null>(null);
   const [toolkitSheetOpen, setToolkitSheetOpen] = useState(false);
-  const [recycleBinSheetOpen, setRecycleBinSheetOpen] = useState(false);
+  const [recycleBinOpen, setRecycleBinOpen] = useState(false);
+  const [recycleBinFilter, setRecycleBinFilter] = useState<RecycleBinFilterType>("all");
+
+  const handleOpenRecycleBin = useCallback((defaultFilter: RecycleBinFilterType = "all") => {
+    setRecycleBinFilter(defaultFilter);
+    setRecycleBinOpen(true);
+  }, []);
 
   // Open toolkit drawer when triggered via legacy deep-link / bookmark fallback
   useEffect(() => {
@@ -542,8 +551,8 @@ export function TeacherWorkbench({
       if (resolved.handoverOverrideId) {
         setPendingHandoverOverrideId(resolved.handoverOverrideId);
       }
-      if (resolved.formKey === "recycle_bin" && !isAdmin) {
-        setRecycleBinSheetOpen(true);
+      if (resolved.formKey === "recycle_bin") {
+        handleOpenRecycleBin("all");
         return;
       }
       if (resolved.tab === "toolkit") {
@@ -557,7 +566,7 @@ export function TeacherWorkbench({
     return () => {
       window.removeEventListener(AGENT_WORKSPACE_ACTION_EVENT, handleTeacherWorkspaceEvent);
     };
-  }, [isAdmin, onSelectTab]);
+  }, [handleOpenRecycleBin, onSelectTab]);
 
   const commandGroups = useMemo<ShellCommandGroup[]>(() => {
     const rawQuickActionItems: ShellCommandGroup["items"] = [
@@ -643,6 +652,17 @@ export function TeacherWorkbench({
           openAIAutomationHub({ section: "automation" });
         },
       },
+      {
+        id: "action-recycle-bin",
+        label: "打开教务回收站",
+        description: "在主工作区二级视图中按分类筛查并一键恢复误删的教案、作业与班级公告",
+        keywords: ["recycle", "trash", "restore", "回收站", "恢复", "误删"],
+        icon: <Trash2 className="size-4" />,
+        shortcut: "回收站",
+        onSelect: () => {
+          handleOpenRecycleBin("all");
+        },
+      },
     ];
 
     const filteredQuickActions = rawQuickActionItems.filter((item) =>
@@ -715,6 +735,7 @@ export function TeacherWorkbench({
     activeClassRole,
     classes,
     effectiveClassId,
+    handleOpenRecycleBin,
     handleOpenSubstituteAttendance,
     handleOpenSubstituteHandover,
     isSubstituteClass,
@@ -882,6 +903,7 @@ export function TeacherWorkbench({
             currentUserId={currentUserId}
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
+            onOpenRecycleBin={handleOpenRecycleBin}
             initialLibraryTab={pendingLessonPrepAction === "open-textbooks" ? "textbook" : null}
             onClearInitialLibraryTab={() => setPendingLessonPrepAction(null)}
             onCreateAssignmentFromPlan={handleDeliverAssignmentDraft}
@@ -910,6 +932,7 @@ export function TeacherWorkbench({
             schoolId={workspace?.school?.id}
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
+            onOpenRecycleBin={handleOpenRecycleBin}
             initialGradingAssignmentId={pendingGradingAssignmentId}
             initialGradingStudentId={pendingGradingStudentId}
             gradingReturnTab={gradingReturnTab}
@@ -993,6 +1016,7 @@ export function TeacherWorkbench({
             onSelectClassId={setSelectedClassId}
             onNavigateTab={handleNavigateTab}
             onRefreshWorkspace={onRefreshWorkspace}
+            onOpenRecycleBin={handleOpenRecycleBin}
             initialStudentId={pendingMessageStudentId}
             initialParentId={pendingMessageParentId}
             onClearInitialStudentId={() => {
@@ -1044,16 +1068,25 @@ export function TeacherWorkbench({
         </Suspense>
       ) : null}
 
-      {/* 全局回收站兜底抽屉（供 HITL / 快捷入口唤起） */}
-      {recycleBinSheetOpen ? (
-        <Suspense fallback={null}>
-          <TeacherRecycleBinSheet
-            open={recycleBinSheetOpen}
-            onOpenChange={setRecycleBinSheetOpen}
+      {/* 全局唯一教务回收站主工作区二级视图（普通教师与管理员共用） */}
+      <WorkspacePageView
+        open={recycleBinOpen}
+        onClose={() => setRecycleBinOpen(false)}
+        subviewId="recycle-bin"
+        testId="teacher-recycle-bin-workspace"
+        breadcrumbLabel="教务回收站"
+        title="教务回收站"
+        description="误删的教案、作业、班级公告与班级均可在此按分类筛查、一键恢复或清理过期项。"
+        icon={<Trash2 className="size-5 text-ink-you" />}
+      >
+        <Suspense fallback={<TeacherViewFallback />}>
+          <TeacherRecycleBinPanel
+            defaultEntityType={recycleBinFilter}
+            active={recycleBinOpen}
             onRestored={onRefreshWorkspace}
           />
         </Suspense>
-      ) : null}
+      </WorkspacePageView>
     </div>
   );
 }

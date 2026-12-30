@@ -49,6 +49,7 @@ import type {
   LessonPlanToAssignmentDraft,
   ResetClassStudentPasswordResponse,
   SchoolClassSummary,
+  SchoolTeacherOption,
   StudentProfile360Response,
 } from "@shared/types";
 import {
@@ -67,6 +68,7 @@ import {
   listClassStudents,
   listClassStudyGroups,
   listClassTeachers,
+  listSchoolTeachers,
   removeClassStudent,
   removeClassTeacher,
   resetClassStudentPassword,
@@ -715,6 +717,7 @@ export function TeacherClassesView({
   initialClasses,
   selectedClassId,
   onSelectClassId,
+  currentUserId,
   onNavigateTab,
   onCreateTargetedAssignment,
   onMessageStudent,
@@ -903,7 +906,10 @@ export function TeacherClassesView({
     }
   }, [onMessageStudent, onNavigateTab, profile360Student, selectedClassId]);
   const [loadingTeachers, setLoadingTeachers] = useState(false);
-  const [newTeacherEmail, setNewTeacherEmail] = useState("");
+  const [schoolTeachers, setSchoolTeachers] = useState<SchoolTeacherOption[]>([]);
+  const [loadingSchoolTeachers, setLoadingSchoolTeachers] = useState(false);
+  const [teacherSearchQuery, setTeacherSearchQuery] = useState("");
+  const [selectedSchoolTeacherId, setSelectedSchoolTeacherId] = useState("");
   const [newTeacherRole, setNewTeacherRole] = useState<ClassTeacherRole>("subject_teacher");
   const [newTeacherSubject, setNewTeacherSubject] = useState("");
 
@@ -1726,34 +1732,67 @@ export function TeacherClassesView({
     }
   };
 
+  const availableSchoolTeachers = useMemo(() => {
+    const existingIds = new Set(coTeachers.map((ct) => ct.teacherUserId));
+    if (currentUserId) {
+      existingIds.add(currentUserId);
+    }
+    const q = teacherSearchQuery.trim().toLowerCase();
+    return schoolTeachers.filter((teacher) => {
+      if (existingIds.has(teacher.id)) return false;
+      if (!q) return true;
+      return (
+        teacher.displayName.toLowerCase().includes(q) ||
+        teacher.displayNameEn.toLowerCase().includes(q) ||
+        teacher.email.toLowerCase().includes(q)
+      );
+    });
+  }, [coTeachers, currentUserId, schoolTeachers, teacherSearchQuery]);
+
+  const selectedSchoolTeacher = useMemo(
+    () => schoolTeachers.find((t) => t.id === selectedSchoolTeacherId) ?? null,
+    [schoolTeachers, selectedSchoolTeacherId],
+  );
+
   const openTeachersSheet = async () => {
     if (!activeClass) return;
     setTeachersSheetOpen(true);
     setLoadingTeachers(true);
+    setLoadingSchoolTeachers(true);
+    setTeacherSearchQuery("");
+    setSelectedSchoolTeacherId("");
     try {
-      const res = await listClassTeachers(activeClass.id);
-      setCoTeachers(res.teachers ?? []);
-    } catch {
-      setCoTeachers([]);
+      const [coRes, schoolRes] = await Promise.allSettled([
+        listClassTeachers(activeClass.id),
+        listSchoolTeachers(),
+      ]);
+      setCoTeachers(coRes.status === "fulfilled" ? (coRes.value.teachers ?? []) : []);
+      setSchoolTeachers(schoolRes.status === "fulfilled" ? (schoolRes.value.teachers ?? []) : []);
     } finally {
       setLoadingTeachers(false);
+      setLoadingSchoolTeachers(false);
     }
   };
 
   const handleAddCoTeacher = async () => {
     if (!activeClass || !guardWrite("添加协管教师")) return;
-    if (!newTeacherEmail.trim()) {
-      toast.error("请输入协管教师邮箱");
+    if (!selectedSchoolTeacherId) {
+      toast.error("请先从校内教师名录中选择一位同事");
       return;
     }
     try {
       await addClassTeacher(activeClass.id, {
-        email: newTeacherEmail.trim(),
+        teacherUserId: selectedSchoolTeacherId,
         role: newTeacherRole === "homeroom" ? "subject_teacher" : newTeacherRole,
         subjectLabel: newTeacherSubject.trim() || undefined,
       });
-      toast.success("已添加协管教师");
-      setNewTeacherEmail("");
+      toast.success(
+        selectedSchoolTeacher
+          ? `已添加「${selectedSchoolTeacher.displayName}」为协管教师`
+          : "已添加协管教师",
+      );
+      setSelectedSchoolTeacherId("");
+      setTeacherSearchQuery("");
       setNewTeacherSubject("");
       const res = await listClassTeachers(activeClass.id);
       setCoTeachers(res.teachers ?? []);
@@ -3386,12 +3425,73 @@ export function TeacherClassesView({
 
           <ScrollCueContainer direction="vertical" className="mt-4 flex-1 min-h-0" viewportClassName="h-full space-y-4 pr-1">
             <Paper stock="slip" seed="add-coteacher-form" className="space-y-3 p-4">
-              <p className="font-hand text-sm font-bold text-ink">添加协管教师</p>
-              <Input
-                value={newTeacherEmail}
-                onChange={(e) => setNewTeacherEmail(e.target.value)}
-                placeholder="教师邮箱（例如 li@school.edu.cn）"
-              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-hand text-sm font-bold text-ink">从校内教师名录添加协管</p>
+                {selectedSchoolTeacher ? (
+                  <Badge variant="secondary" data-testid="co-teacher-selected-badge">
+                    已选：{selectedSchoolTeacher.displayName}（{selectedSchoolTeacher.email}）
+                  </Badge>
+                ) : null}
+              </div>
+
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-muted" />
+                  <Input
+                    data-testid="co-teacher-search-input"
+                    className="pl-9"
+                    value={teacherSearchQuery}
+                    onChange={(e) => setTeacherSearchQuery(e.target.value)}
+                    placeholder="按教师姓名或邮箱搜索校内同事..."
+                  />
+                </div>
+
+                <div
+                  data-testid="co-teacher-directory-list"
+                  className="max-h-44 space-y-1 overflow-y-auto rounded-sm border border-line-soft bg-paper p-1.5"
+                >
+                  {loadingSchoolTeachers ? (
+                    <p className="px-2 py-3 text-center text-xs text-ink-muted">
+                      正在加载校内教师名录...
+                    </p>
+                  ) : availableSchoolTeachers.length === 0 ? (
+                    <p className="px-2 py-3 text-center text-xs text-ink-muted">
+                      {teacherSearchQuery.trim()
+                        ? "未找到匹配的校内教师，请尝试更换姓名或邮箱关键词。"
+                        : "暂无可添加的其他校内教师（均已在协管名单中）。"}
+                    </p>
+                  ) : (
+                    availableSchoolTeachers.map((teacher) => {
+                      const isSelected = teacher.id === selectedSchoolTeacherId;
+                      return (
+                        <button
+                          key={teacher.id}
+                          type="button"
+                          data-testid={`co-teacher-option-${teacher.id}`}
+                          aria-pressed={isSelected}
+                          onClick={() => setSelectedSchoolTeacherId(teacher.id)}
+                          className={`flex w-full items-center justify-between gap-2 rounded-sm px-2.5 py-2 text-left text-xs transition-colors ${
+                            isSelected
+                              ? "border border-ink-you bg-paper-shade font-medium text-ink"
+                              : "border border-transparent text-ink-soft hover:bg-paper-shade/60 hover:text-ink"
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium text-ink">{teacher.displayName}</p>
+                            <p className="truncate text-xs text-ink-muted">{teacher.email}</p>
+                          </div>
+                          {isSelected ? (
+                            <Badge variant="default" className="shrink-0 text-xs">
+                              已选中
+                            </Badge>
+                          ) : null}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <Select
                   value={newTeacherRole}
@@ -3412,7 +3512,14 @@ export function TeacherClassesView({
                   placeholder="学科（选填）"
                 />
               </div>
-              <Button type="button" size="sm" className="w-full sm:w-auto" onClick={() => void handleAddCoTeacher()}>
+              <Button
+                type="button"
+                size="sm"
+                className="w-full sm:w-auto"
+                data-testid="co-teacher-add-submit-btn"
+                disabled={!selectedSchoolTeacherId}
+                onClick={() => void handleAddCoTeacher()}
+              >
                 添加协作者
               </Button>
             </Paper>

@@ -436,7 +436,7 @@ describe("Agent 预填聚焦与域级刷新桥接契约", () => {
       readClient("features/teacher/TeacherMessagesView.tsx"),
       readClient("features/teacher/TeacherClassesView.tsx"),
       readClient("features/teacher/TeacherClassroomToolkit.tsx"),
-      readClient("features/teacher/TeacherRecycleBinSheet.tsx"),
+      readClient("features/teacher/TeacherRecycleBinPanel.tsx"),
       readClient("features/teacher/TeacherSystemSettingsView.tsx"),
       readClient("features/student/StudentAssignmentsView.tsx"),
       readClient("features/student/StudentMistakesView.tsx"),
@@ -499,14 +499,13 @@ describe("Agent 预填聚焦与域级刷新桥接契约", () => {
     expect(gradebookSrc).toContain('pendingEntityFocus.entityType === "student"');
     expect(gradebookSrc).toContain("data-focused-student");
 
-    const recycleSheetSrc = readClient("features/teacher/TeacherRecycleBinSheet.tsx");
-    expect(recycleSheetSrc).toContain('useAgentWorkspaceRefresh');
-    expect(recycleSheetSrc).toContain('"recycle_bin"');
-    expect(recycleSheetSrc).toContain("enabled: open");
+    const recyclePanelSrc = readClient("features/teacher/TeacherRecycleBinPanel.tsx");
+    expect(recyclePanelSrc).toContain("useAgentWorkspaceRefresh");
+    expect(recyclePanelSrc).toContain('"recycle_bin"');
+    expect(recyclePanelSrc).toContain("enabled: active");
 
     const systemSettingsSrc = readClient("features/teacher/TeacherSystemSettingsView.tsx");
-    expect(systemSettingsSrc).toContain('useAgentWorkspaceRefresh');
-    expect(systemSettingsSrc).toContain('"recycle_bin"');
+    expect(systemSettingsSrc).toContain("TeacherRecycleBinPanel");
 
     // 校验家长端跨子女隔离守卫
     expect(readClient("features/parent/ParentTimetableNoticesView.tsx")).toContain(
