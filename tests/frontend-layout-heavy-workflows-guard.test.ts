@@ -225,17 +225,18 @@ describe("Heavy workflows (>30s) layout guard: main workspace secondary views & 
     });
   }
 
-  it("全局 AI 个人助手支持默认轻量侧栏 + 一键无缝展开宽屏专注工作区", () => {
+  it("全局 AI 个人助手采用居中宽屏专注工作区，严禁回退至窄侧边栏或窄抽屉", () => {
     const src = readClientFile("src/client/features/agent/GlobalPersonalAssistant.tsx");
-    expect(src).toContain('data-testid="global-assistant-expand-toggle"');
-    expect(src).toContain('data-layout-mode={workspaceExpanded ? "workspace" : "sidebar"}');
+    expect(src).toContain('data-layout-mode="workspace"');
+    expect(src).not.toContain('data-layout-mode="sidebar"');
+    expect(src).not.toContain("<aside");
+    expect(src).not.toContain("<SheetContent");
     expect(src).toContain("max-w-5xl");
     expect(src).not.toContain("fixed inset-0");
     expect(src).not.toContain("backdrop-blur");
-    // 桌面轻量侧栏宽度收敛，避免在 1280px 视口过度挤压主内容区
-    expect(src).toContain("w-[340px]");
-    expect(src).toContain("xl:w-[380px]");
-    // 禁止在窄侧栏内直接挂载重型规则管理或工作流编排面板
+    expect(src).not.toContain("w-[340px]");
+    expect(src).not.toContain("xl:w-[380px]");
+    // 禁止在助手对话内直接挂载重型规则管理或工作流编排面板
     expect(src).not.toContain("AIInstructionsAndPromptsTab");
     expect(src).not.toContain("TeacherAgentWorkflowsPanel");
   });

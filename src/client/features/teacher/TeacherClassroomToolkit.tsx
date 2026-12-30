@@ -41,12 +41,12 @@ import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { Seal } from "@/components/ui/seal";
 import { Separator } from "@/components/ui/separator";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import {
@@ -523,25 +523,28 @@ export function TeacherClassroomToolkitSheet({
   onOpenChange: (open: boolean) => void;
 }) {
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="flex w-full max-w-full flex-col overflow-x-hidden sm:max-w-xl">
-        <SheetHeader className="min-w-0">
-          <SheetTitle>课堂工具箱</SheetTitle>
-          <SheetDescription>随机翻牌点名、讨论倒计时、即席分组、小红花表扬印章与外部专业学科工具导航。</SheetDescription>
-        </SheetHeader>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        data-testid="teacher-classroom-toolkit-dialog"
+        data-layout-mode="workspace"
+        className="flex h-[88vh] max-h-[88vh] w-full max-w-[min(94vw,960px)] flex-col overflow-x-hidden sm:max-w-[min(94vw,960px)]"
+      >
+        <DialogHeader className="min-w-0">
+          <DialogTitle className="font-hand text-xl">课堂工具箱</DialogTitle>
+          <DialogDescription>随机翻牌点名、讨论倒计时、即席分组、小红花表扬印章与外部专业学科工具导航。</DialogDescription>
+        </DialogHeader>
         <ScrollCueContainer
           direction="vertical"
-          className="mt-4 min-h-0 min-w-0 flex-1"
-          viewportClassName="h-full min-w-0 overflow-x-hidden px-1"
+          className="mt-3 min-h-0 min-w-0 flex-1"
+          viewportClassName="h-full min-w-0 overflow-x-hidden px-1 pb-2"
         >
           <TeacherClassroomToolkit
             classes={classes}
             selectedClassId={selectedClassId}
             onSelectClassId={onSelectClassId}
-            compact
           />
         </ScrollCueContainer>
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
   );
 }

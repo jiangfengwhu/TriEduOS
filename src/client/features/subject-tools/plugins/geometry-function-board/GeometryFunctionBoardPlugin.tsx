@@ -447,9 +447,9 @@ export function GeometryFunctionBoardPlugin({
         </div>
       </div>
 
-      {/* 主体：左侧 SVG 坐标系画布 + 右侧参数/函数/图元控制区 */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-8">
+      {/* 主体：上方全宽 SVG 坐标系画布 + 下方宽屏双栏参数/函数/图元控制区（零侧栏输入） */}
+      <div className="flex flex-col gap-4">
+        <div>
           <div
             tabIndex={0}
             role="application"
@@ -690,8 +690,11 @@ export function GeometryFunctionBoardPlugin({
           </p>
         </div>
 
-        {/* 右侧控制面板 */}
-        <div className="space-y-3 lg:col-span-4">
+        {/* 下方主工作区宽屏双栏控制面板 */}
+        <div
+          className="grid grid-cols-1 gap-3 md:grid-cols-2"
+          data-testid="geo-controls-panel"
+        >
           {/* 参数滑块区 */}
           {state.parameters.length > 0 ? (
             <Paper stock="index-card" seed="geo-params-card" className="space-y-2.5 p-3">

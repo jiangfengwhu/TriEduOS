@@ -208,12 +208,13 @@ describe("AI 助手体验与状态护栏回归测试", () => {
       expect(errorsSrc).not.toContain("consumePendingAISettingsTab");
     });
 
-    it("GlobalPersonalAssistant 采用单层 MessageScroller、桌面动态偏移、移动端 Sheet 与管理员配额分支", () => {
+    it("GlobalPersonalAssistant 采用单层 MessageScroller、桌面动态偏移、移动端居中 Dialog 与管理员配额分支", () => {
       const src = readClient("features/agent/GlobalPersonalAssistant.tsx");
       expect(src).toContain("MessageScroller");
       expect(src).toContain("AssistantStreamAutoScroll");
       expect(src).toContain("var(--app-shell-header-height,53px)");
-      expect(src).toContain('from "@/components/ui/sheet"');
+      expect(src).not.toContain('from "@/components/ui/sheet"');
+      expect(src).toContain('data-layout-mode="workspace"');
       expect(src).toContain("inline-ai-admin-quota-btn");
       expect(src).toContain("showAdminManageCta");
 

@@ -28,12 +28,9 @@ import {
   KeyRound,
   Lightbulb,
   Lock,
-  Maximize2,
   Mic,
   MicOff,
-  Minimize2,
   MoreHorizontal,
-  PanelRightClose,
   Pencil,
   Pin,
   Plus,
@@ -162,12 +159,6 @@ import {
 } from "@/components/ui/prompt-input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { ReadAloudButton } from "@/features/shared/ReadAloudButton";
@@ -276,6 +267,7 @@ export interface GlobalPersonalAssistantProps {
   isExamLocked?: boolean;
   usePersistentAgent?: boolean;
   initialMode?: StudentAssistantMode;
+  /** 助手已全面升级为居中宽屏专注工作区，保留该属性仅作向后兼容 */
   initialWorkspaceExpanded?: boolean;
   pendingPrompt?: AssistantPendingPrompt | null;
   onConsumePendingPrompt?: (id: number) => void;
@@ -2257,7 +2249,7 @@ export function GlobalPersonalAssistant({
   isExamLocked = false,
   usePersistentAgent = true,
   initialMode = "general",
-  initialWorkspaceExpanded = false,
+  initialWorkspaceExpanded: _initialWorkspaceExpanded = true,
   pendingPrompt = null,
   onConsumePendingPrompt,
   initialResultCards = [],
@@ -2407,23 +2399,15 @@ export function GlobalPersonalAssistant({
     }
   }, [assistantMode, role]);
   const desktopAsideRef = useRef<HTMLElement | null>(null);
-  const expandToggleButtonRef = useRef<HTMLButtonElement | null>(null);
   const workspaceTriggerFocusRef = useRef<HTMLElement | null>(null);
   const wasWorkspaceExpandedRef = useRef<boolean>(false);
   const generalModeTabRef = useRef<HTMLButtonElement | null>(null);
   const socraticModeTabRef = useRef<HTMLButtonElement | null>(null);
-  const [workspaceExpanded, setWorkspaceExpanded] = useState(initialWorkspaceExpanded);
 
   useEffect(() => {
-    if ((!open || isMobileViewport) && workspaceExpanded) {
-      setWorkspaceExpanded(false);
-    }
-  }, [isMobileViewport, open, workspaceExpanded]);
-
-  useEffect(() => {
-    const activeDesktopModal = open && workspaceExpanded && !isMobileViewport;
+    const activeDesktopModal = open && !isMobileViewport;
     setContextWorkspaceExpanded(activeDesktopModal);
-  }, [isMobileViewport, open, setContextWorkspaceExpanded, workspaceExpanded]);
+  }, [isMobileViewport, open, setContextWorkspaceExpanded]);
 
   useEffect(() => {
     return () => {
@@ -3813,23 +3797,19 @@ export function GlobalPersonalAssistant({
         })
       ) {
         event.preventDefault();
-        if (workspaceExpanded) {
-          setWorkspaceExpanded(false);
-        } else {
-          onClose();
-        }
+        onClose();
       }
     };
 
     window.addEventListener("keydown", handleDesktopEscape);
     return () => window.removeEventListener("keydown", handleDesktopEscape);
-  }, [isMobileViewport, onClose, open, previewImage, workspaceExpanded]);
+  }, [isMobileViewport, onClose, open, previewImage]);
 
-  // 桌面宽屏专注模式焦点陷阱与收起时焦点归还（Tab / Shift+Tab 限制在工作区容器内）
+  // 桌面宽屏专注工作区焦点陷阱与关闭时焦点归还（Tab / Shift+Tab 限制在工作区容器内）
   useEffect(() => {
     if (typeof document === "undefined" || isMobileViewport) return;
 
-    const isDesktopModalActive = open && workspaceExpanded;
+    const isDesktopModalActive = open;
     if (isDesktopModalActive) {
       if (!wasWorkspaceExpandedRef.current) {
         const activeEl = document.activeElement as HTMLElement | null;
@@ -3869,18 +3849,13 @@ export function GlobalPersonalAssistant({
 
     if (wasWorkspaceExpandedRef.current) {
       wasWorkspaceExpandedRef.current = false;
-      if (open) {
-        const restoreTarget =
-          (workspaceTriggerFocusRef.current?.isConnected
-            ? workspaceTriggerFocusRef.current
-            : null) ??
-          (expandToggleButtonRef.current?.isConnected ? expandToggleButtonRef.current : null) ??
-          desktopAsideRef.current;
-        restoreTarget?.focus?.();
-      }
+      const restoreTarget = workspaceTriggerFocusRef.current?.isConnected
+        ? workspaceTriggerFocusRef.current
+        : null;
+      restoreTarget?.focus?.();
       workspaceTriggerFocusRef.current = null;
     }
-  }, [familyPackDialogOpen, isMobileViewport, open, previewImage, workspaceExpanded]);
+  }, [familyPackDialogOpen, isMobileViewport, open, previewImage]);
 
   // 响应后台完成/审批提醒 Toast 点击：一键定位至目标会话、运行记录或 HITL 审批卡片
   useEffect(() => {
@@ -4923,32 +4898,6 @@ export function GlobalPersonalAssistant({
             ) : null}
           </Popover>
 
-          {!isMobileViewport ? (
-            <Button
-              ref={expandToggleButtonRef}
-              type="button"
-              variant={workspaceExpanded ? "secondary" : "ghost"}
-              size="sm"
-              data-testid="global-assistant-expand-toggle"
-              aria-pressed={workspaceExpanded}
-              onClick={() => setWorkspaceExpanded((prev) => !prev)}
-              aria-label={workspaceExpanded ? "收起为右侧轻量侧栏" : "展开宽屏专注工作区（长对话与深度生成）"}
-              title={workspaceExpanded ? "收起为右侧轻量侧栏" : "展开宽屏专注工作区（长对话与深度生成）"}
-            >
-              {workspaceExpanded ? (
-                <>
-                  <Minimize2 className="size-3.5" />
-                  <span className="text-xs">收起侧栏</span>
-                </>
-              ) : (
-                <>
-                  <Maximize2 className="size-3.5" />
-                  <span className="hidden 2xl:inline text-xs">宽屏工作区</span>
-                </>
-              )}
-            </Button>
-          ) : null}
-
           <Button
             ref={closeButtonRef}
             type="button"
@@ -4956,10 +4905,11 @@ export function GlobalPersonalAssistant({
             size="sm"
             data-testid="global-assistant-close"
             onClick={onClose}
-            aria-label="收起全局个人助手"
-            title="收起助手"
+            aria-label="关闭全局个人助手工作区"
+            title="关闭工作区 (Esc)"
           >
-            <PanelRightClose className="size-4" />
+            <X className="size-4" />
+            <span className="hidden sm:inline text-xs">关闭</span>
           </Button>
         </div>
       </div>
@@ -6127,66 +6077,61 @@ export function GlobalPersonalAssistant({
 
   if (isMobileViewport) {
     return (
-      <Sheet
+      <Dialog
         open={open}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) onClose();
         }}
       >
-        <SheetContent
-          side="right"
+        <DialogContent
           showCloseButton={false}
-          binding="none"
-          aria-label="全局个人 AI 助手"
+          aria-label="全局个人 AI 助手宽屏专注工作区"
           data-testid="global-personal-assistant"
           data-state={open ? "open" : "closed"}
+          data-layout-mode="workspace"
           data-role={role}
           data-active-tab={activeTab ?? sectionLabel}
-          className="flex h-svh w-full max-w-[380px] flex-col gap-0 border-l border-line bg-paper p-0 text-ink sm:max-w-[380px] print:hidden"
+          className="flex h-[94dvh] max-h-[94dvh] w-[calc(100vw-1rem)] max-w-2xl flex-col gap-0 p-0 text-ink sm:max-w-2xl print:hidden"
         >
-          <SheetTitle className="sr-only">全局个人助手</SheetTitle>
-          <SheetDescription className="sr-only">
-            跨页连续对话与待审批操作面板
-          </SheetDescription>
+          <DialogTitle className="sr-only">全局个人助手</DialogTitle>
+          <DialogDescription className="sr-only">
+            跨页连续对话与待审批操作工作区
+          </DialogDescription>
           {panelBody}
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
     );
   }
 
-  const isDesktopWorkspaceModal = open && workspaceExpanded;
-
   return (
-    <aside
+    <section
       ref={desktopAsideRef}
       tabIndex={-1}
       inert={!open}
-      role={isDesktopWorkspaceModal ? "dialog" : undefined}
-      aria-modal={isDesktopWorkspaceModal ? true : undefined}
-      aria-label={isDesktopWorkspaceModal ? "全局个人 AI 助手宽屏专注工作区" : "全局个人 AI 助手"}
+      role={open ? "dialog" : undefined}
+      aria-modal={open ? true : undefined}
+      aria-label="全局个人 AI 助手宽屏专注工作区"
       aria-hidden={!open}
       data-testid="global-personal-assistant"
       data-state={open ? "open" : "closed"}
-      data-layout-mode={workspaceExpanded ? "workspace" : "sidebar"}
+      data-layout-mode="workspace"
       data-role={role}
       data-active-tab={activeTab ?? sectionLabel}
       className={
         open
-          ? workspaceExpanded
-            ? "absolute inset-x-0 top-0 bottom-0 z-30 flex min-h-[calc(100svh-var(--app-shell-top-offset,var(--app-shell-header-height,53px)))] flex-col bg-paper-shade text-ink opacity-100 outline-none transition-[opacity] duration-200 motion-reduce:transition-none print:hidden"
-            : "sticky top-[var(--app-shell-top-offset,var(--app-shell-header-height,53px))] z-10 flex h-[calc(100svh-var(--app-shell-top-offset,var(--app-shell-header-height,53px)))] w-[340px] max-w-[340px] shrink-0 flex-col border-l border-line-soft bg-paper text-ink opacity-100 outline-none transition-[width,opacity] duration-200 motion-reduce:transition-none xl:w-[380px] xl:max-w-[380px] 2xl:w-[400px] 2xl:max-w-[400px] print:hidden"
+          ? "absolute inset-x-0 top-0 bottom-0 z-30 flex min-h-[calc(100svh-var(--app-shell-top-offset,var(--app-shell-header-height,53px)))] flex-col bg-paper-shade text-ink opacity-100 outline-none transition-[opacity] duration-200 motion-reduce:transition-none print:hidden"
           : "sticky top-[var(--app-shell-top-offset,var(--app-shell-header-height,53px))] z-10 flex h-[calc(100svh-var(--app-shell-top-offset,var(--app-shell-header-height,53px)))] w-0 max-w-0 shrink-0 flex-col overflow-hidden border-l-0 bg-paper text-ink opacity-0 pointer-events-none outline-none transition-[width,opacity] duration-200 motion-reduce:transition-none print:hidden"
       }
     >
       <div
         className={
-          open && workspaceExpanded
+          open
             ? "sticky top-[var(--app-shell-top-offset,var(--app-shell-header-height,53px))] mx-auto flex h-[calc(100svh-var(--app-shell-top-offset,var(--app-shell-header-height,53px)))] w-full max-w-5xl min-h-0 flex-col border-x border-line-soft bg-paper shadow-sm"
             : "flex h-full w-full min-h-0 flex-1 flex-col"
         }
       >
         {panelBody}
       </div>
-    </aside>
+    </section>
   );
 }

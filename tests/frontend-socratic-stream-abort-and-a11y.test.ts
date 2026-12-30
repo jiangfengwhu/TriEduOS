@@ -622,7 +622,7 @@ describe("苏格拉底流式中止校验、显式上下文透传与宽屏无障�
   });
 
   describe("3. 桌面宽屏专注模式 dialog 语义、app-shell-main inert 隔离与焦点陷阱", () => {
-    it("宽屏专注态输出 role='dialog'、aria-modal='true'，窄侧栏态保持非模态 aside", () => {
+    it("打开态统一输出居中宽屏专注工作区 role='dialog'、aria-modal='true'，收起态关闭模态语义", () => {
       const expandedHtml = renderToStaticMarkup(
         createElement(ThemeProvider, {
           children: createElement(SandboxProvider, {
@@ -630,7 +630,6 @@ describe("苏格拉底流式中止校验、显式上下文透传与宽屏无障�
             onUpgradeToAuth: () => {},
             children: createElement(GlobalPersonalAssistant, {
               open: true,
-              initialWorkspaceExpanded: true,
               onClose: () => {},
               role: "student",
               sectionLabel: "今日学习",
@@ -642,15 +641,15 @@ describe("苏格拉底流式中止校验、显式上下文透传与宽屏无障�
       expect(expandedHtml).toContain('role="dialog"');
       expect(expandedHtml).toContain('aria-modal="true"');
       expect(expandedHtml).toContain('aria-label="全局个人 AI 助手宽屏专注工作区"');
+      expect(expandedHtml).not.toContain("<aside");
 
-      const sidebarHtml = renderToStaticMarkup(
+      const closedHtml = renderToStaticMarkup(
         createElement(ThemeProvider, {
           children: createElement(SandboxProvider, {
             isSandbox: true,
             onUpgradeToAuth: () => {},
             children: createElement(GlobalPersonalAssistant, {
-              open: true,
-              initialWorkspaceExpanded: false,
+              open: false,
               onClose: () => {},
               role: "student",
               sectionLabel: "今日学习",
@@ -658,9 +657,10 @@ describe("苏格拉底流式中止校验、显式上下文透传与宽屏无障�
           }),
         }),
       );
-      expect(sidebarHtml).toContain('data-layout-mode="sidebar"');
-      expect(sidebarHtml).not.toContain('role="dialog"');
-      expect(sidebarHtml).not.toContain('aria-modal="true"');
+      expect(closedHtml).toContain('data-layout-mode="workspace"');
+      expect(closedHtml).toContain('data-state="closed"');
+      expect(closedHtml).not.toContain('role="dialog"');
+      expect(closedHtml).not.toContain('aria-modal="true"');
     });
 
     it("GlobalAssistantContext 同步 workspaceExpanded 状态，AppShell 为 app-shell-main 绑定 inert 与 aria-hidden", async () => {

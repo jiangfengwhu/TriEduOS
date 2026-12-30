@@ -354,6 +354,7 @@ export function StudentTextbooksView({
   const [zoom, setZoom] = useState(100);
   const [tocOpen, setTocOpen] = useState(false);
   const [notesTab, setNotesTab] = useState<"page" | "all">("page");
+  const [noteDialogOpen, setNoteDialogOpen] = useState(false);
   const [selectedExcerpt, setSelectedExcerpt] = useState("");
   const [selectionPopover, setSelectionPopover] = useState<{
     text: string;
@@ -910,12 +911,15 @@ export function StudentTextbooksView({
 
   const handleCreateAnnotation = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
-    await submitAnnotation({
+    const ok = await submitAnnotation({
       highlightText: selectedExcerpt,
       noteContent,
       color: noteColor,
       clearSidebarDraft: true,
     });
+    if (ok) {
+      setNoteDialogOpen(false);
+    }
   };
 
   const handleQuickHighlightFromSelection = async (color: AnnotationColor) => {
@@ -1511,8 +1515,9 @@ export function StudentTextbooksView({
 
               {notesTab === "page" ? (
                 <>
+                  {/* 侧边栏零输入原则：仅保留批注概览与零输入快捷入口，实际编写迁至居中工作台弹窗 */}
                   <Paper stock="index-card" seed="pdf-margin-form" className="space-y-3 p-4">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <h3 className="flex items-center gap-1.5 font-hand text-base font-bold text-ink">
                         <MessageSquarePlus className="size-4 text-marker" />
                         <span>第 {currentPage} 页便签批注</span>
@@ -1520,44 +1525,29 @@ export function StudentTextbooksView({
                       <Badge variant="outline">{pageAnnotations.length} 条</Badge>
                     </div>
 
-                    <form onSubmit={(e) => void handleCreateAnnotation(e)} className="space-y-2.5">
-                      {selectedExcerpt ? (
-                        <div
-                          className="flex flex-col gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-2 text-xs text-ink-soft"
-                          data-testid="selected-excerpt-preview"
-                        >
-                          <p>摘录：「{selectedExcerpt.slice(0, 70)}」</p>
-                        </div>
-                      ) : null}
-
-                      <Textarea
-                        rows={3}
-                        value={noteContent}
-                        onChange={(e) => setNoteContent(e.target.value)}
-                        placeholder="划选正文自动摘录，在此记下你的重点理解、推导步骤或疑问..."
-                      />
-
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Select
-                          value={noteColor}
-                          onValueChange={(v) => setNoteColor(v as AnnotationColor)}
-                        >
-                          <SelectTrigger className="h-8 w-28 text-xs" aria-label="便签颜色">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="yellow">暖黄便签</SelectItem>
-                            <SelectItem value="blue">天蓝便签</SelectItem>
-                            <SelectItem value="green">青绿便签</SelectItem>
-                            <SelectItem value="pink">浅粉便签</SelectItem>
-                          </SelectContent>
-                        </Select>
-
-                        <Button type="submit" size="sm" disabled={savingNote}>
-                          {savingNote ? "保存中..." : "贴上便签"}
-                        </Button>
+                    {selectedExcerpt ? (
+                      <div
+                        className="flex flex-col gap-1.5 rounded-sm border border-line-soft bg-paper-shade/50 px-2.5 py-2 text-xs text-ink-soft"
+                        data-testid="selected-excerpt-preview"
+                      >
+                        <p>已摘录：「{selectedExcerpt.slice(0, 70)}」</p>
                       </div>
-                    </form>
+                    ) : (
+                      <p className="text-xs leading-relaxed text-ink-muted">
+                        划选左侧正文可自动带入摘录，点击下方按钮在居中工作台舒展记录重点理解、推导步骤或疑问。
+                      </p>
+                    )}
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="w-full"
+                      data-testid="open-textbook-note-dialog-btn"
+                      onClick={() => setNoteDialogOpen(true)}
+                    >
+                      <MessageSquarePlus className="size-4" />
+                      <span>{selectedExcerpt ? "基于摘录写便签" : `写第 ${currentPage} 页便签`}</span>
+                    </Button>
                   </Paper>
 
                   <div className="space-y-3">
@@ -1665,6 +1655,92 @@ export function StudentTextbooksView({
             </div>
           </div>
         )}
+
+        {/* 居中宽屏工作台弹窗：新增教材页边便签批注 */}
+        <Dialog open={noteDialogOpen} onOpenChange={setNoteDialogOpen}>
+          <DialogContent
+            data-testid="textbook-note-composer-dialog"
+            data-layout-mode="workspace"
+            className="sm:max-w-xl"
+          >
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2 font-hand text-xl">
+                <MessageSquarePlus className="size-5 text-marker" />
+                <span>写第 {currentPage} 页教材便签批注</span>
+              </DialogTitle>
+              <DialogDescription>
+                {activeBook.titleZh} · 记录重点理解、推导过程或课堂疑问，保存后自动归档至右侧便签概览与全书笔记。
+              </DialogDescription>
+            </DialogHeader>
+
+            <form onSubmit={(e) => void handleCreateAnnotation(e)} className="space-y-4">
+              {selectedExcerpt ? (
+                <div className="flex items-start justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-soft">
+                  <p className="leading-relaxed">摘录：「{selectedExcerpt}」</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 shrink-0 px-2 text-xs text-ink-muted"
+                    onClick={() => setSelectedExcerpt("")}
+                  >
+                    清除摘录
+                  </Button>
+                </div>
+              ) : null}
+
+              <div className="space-y-1.5">
+                <Label htmlFor="textbook-note-textarea" className="text-xs font-medium text-ink">
+                  便签内容
+                </Label>
+                <Textarea
+                  id="textbook-note-textarea"
+                  data-testid="textbook-note-composer-textarea"
+                  rows={5}
+                  value={noteContent}
+                  onChange={(e) => setNoteContent(e.target.value)}
+                  placeholder="在此记下你的重点理解、推导步骤或疑问..."
+                />
+              </div>
+
+              <DialogFooter className="flex flex-wrap items-center justify-between gap-3 sm:justify-between">
+                <Select
+                  value={noteColor}
+                  onValueChange={(v) => setNoteColor(v as AnnotationColor)}
+                >
+                  <SelectTrigger className="h-9 w-32 text-xs" aria-label="便签颜色">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="yellow">暖黄便签</SelectItem>
+                    <SelectItem value="blue">天蓝便签</SelectItem>
+                    <SelectItem value="green">青绿便签</SelectItem>
+                    <SelectItem value="pink">浅粉便签</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setNoteDialogOpen(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={savingNote}
+                    data-testid="textbook-note-composer-submit"
+                  >
+                    {savingNote ? "保存中..." : "贴上便签"}
+                  </Button>
+                </div>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
 
         {/* 章节目录抽屉 Sheet */}
         <Sheet open={tocOpen} onOpenChange={setTocOpen}>
