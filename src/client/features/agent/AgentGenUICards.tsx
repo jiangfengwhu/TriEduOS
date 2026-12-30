@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo } from "react";
+import { memo, Suspense, useCallback, useMemo } from "react";
 import {
   Award,
   CheckCircle2,
@@ -26,7 +26,9 @@ import {
   StickyNoteFooter,
   StickyNoteTitle,
 } from "@/components/ui/sticky-note";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import {
+  AgentCardLoadingFallback,
   CardActionsAndFollowUps,
   CardActionStatesContext,
   CardMetricsGrid,
@@ -200,22 +202,36 @@ export const AgentGenUICards = memo(function AgentGenUICards({
           const RegisteredCard = resolveRegisteredCardComponent(card.uiComponent);
           if (RegisteredCard) {
             return (
-              <RegisteredCard
+              <ErrorBoundary
                 key={cardId}
-                card={card}
-                cardId={cardId}
-                title={title}
-                summary={summary}
-                metrics={metrics}
-                sources={sources}
-                actions={actions}
-                followUps={followUps}
-                invokingActionId={invokingActionId}
-                cardActionStates={cardActionStates}
-                role={role}
-                onFollowUp={onFollowUp}
-                onCardAction={onCardAction}
-              />
+                scope={`agent-card:${card.uiComponent ?? "registered"}`}
+                variant="section"
+                title="结构化卡片加载失败"
+                description="卡片模块加载异常，请点击重试。"
+                resetKeys={[cardId, card.uiComponent]}
+              >
+                <Suspense
+                  fallback={
+                    <AgentCardLoadingFallback title={title} uiComponent={card.uiComponent} />
+                  }
+                >
+                  <RegisteredCard
+                    card={card}
+                    cardId={cardId}
+                    title={title}
+                    summary={summary}
+                    metrics={metrics}
+                    sources={sources}
+                    actions={actions}
+                    followUps={followUps}
+                    invokingActionId={invokingActionId}
+                    cardActionStates={cardActionStates}
+                    role={role}
+                    onFollowUp={onFollowUp}
+                    onCardAction={onCardAction}
+                  />
+                </Suspense>
+              </ErrorBoundary>
             );
           }
 

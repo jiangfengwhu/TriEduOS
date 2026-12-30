@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { createElement, type ReactElement } from "react";
+import { renderToReadableStream } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentRunApi } from "../src/client/lib/api";
 import {
@@ -21,6 +21,12 @@ import type {
 } from "../src/shared/types";
 
 const ROOT = resolve(process.cwd());
+
+async function renderToHtmlAsync(element: ReactElement): Promise<string> {
+  const stream = await renderToReadableStream(element);
+  await stream.allReady;
+  return (await new Response(stream).text()).replace(/<!-- -->/g, "");
+}
 
 function readClient(relPath: string): string {
   return readFileSync(resolve(ROOT, "src/client", relPath), "utf8");
@@ -240,8 +246,8 @@ describe("Wave 53A：默认启用持久化 Agent 运行时、三端上下文与 
       ).toBe(false);
     });
 
-    it("未显式传入 usePersistentAgent 时仍可完整渲染执行轨迹、生成式卡片与人工审批卡片", () => {
-      const html = renderToStaticMarkup(
+    it("未显式传入 usePersistentAgent 时仍可完整渲染执行轨迹、生成式卡片与人工审批卡片", async () => {
+      const html = await renderToHtmlAsync(
         createElement(SandboxProvider, {
           isSandbox: false,
           onUpgradeToAuth: () => {},

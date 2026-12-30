@@ -1,5 +1,7 @@
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -88,7 +90,7 @@ import {
   submitQuotaExpansionRequest,
   type AIPromptTemplateItem,
 } from "@/api";
-import { FamilyAIPackDialog } from "./FamilyAIPackDialog";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { StreamAIChatError, streamContextualAIChat, useIsSandbox } from "@/core";
 import {
   buildRoundsFromAgentRuns,
@@ -190,8 +192,7 @@ import {
   resolveNormalizedCardId,
   shouldPersistCardActionLock,
   type CardActionStatesMap,
-} from "./AgentCardRegistry";
-import { AgentGenUICards } from "./AgentGenUICards";
+} from "./agentCardHelpers";
 import { AgentHitlActionCard, type AgentHitlActionOutcome } from "./AgentHitlActionCard";
 import { AgentSourcesBar } from "./AgentSourcesBar";
 import {
@@ -228,6 +229,32 @@ import {
 } from "@/features/student/socraticTutorUtils";
 
 export { AGENT_WORKSPACE_ACTION_EVENT, type AgentWorkspaceActionEventDetail };
+
+const LazyFamilyAIPackDialog = lazy(() =>
+  import("./FamilyAIPackDialog").then((m) => ({
+    default: m.FamilyAIPackDialog,
+  })),
+);
+
+const LazyAgentGenUICards = lazy(() =>
+  import("./AgentGenUICards").then((m) => ({
+    default: m.AgentGenUICards,
+  })),
+);
+
+function AssistantCardsLoadingFallback() {
+  return (
+    <div
+      className="flex min-h-24 items-center gap-2 rounded-sm border border-dashed border-line-soft bg-paper-shade/40 px-3.5 py-3 text-xs text-ink-muted"
+      data-assistant-cards-loading="true"
+      role="status"
+      aria-live="polite"
+    >
+      <Sparkles className="size-3.5 shrink-0 text-ink-you" />
+      <span>正在按需加载结构化卡片...</span>
+    </div>
+  );
+}
 
 export interface GlobalPersonalAssistantProps {
   open: boolean;
@@ -1929,15 +1956,25 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                     : "assistant-turn-history-cards"
                 }
               >
-                <AgentGenUICards
-                  cards={turn.resultCards}
-                  cardScopePrefix={turn.runId ?? turn.id}
-                  invokingActionId={invokingActionId}
-                  cardActionStates={cardActionStates}
-                  role={role}
-                  onFollowUp={onFollowUp}
-                  onCardAction={onCardAction}
-                />
+                <ErrorBoundary
+                  scope="assistant-turn-genui-cards"
+                  variant="section"
+                  title="结构化卡片加载失败"
+                  description="卡片模块加载异常，请点击重试。"
+                  resetKeys={[turn.runId ?? turn.id, turn.resultCards.length]}
+                >
+                  <Suspense fallback={<AssistantCardsLoadingFallback />}>
+                    <LazyAgentGenUICards
+                      cards={turn.resultCards}
+                      cardScopePrefix={turn.runId ?? turn.id}
+                      invokingActionId={invokingActionId}
+                      cardActionStates={cardActionStates}
+                      role={role}
+                      onFollowUp={onFollowUp}
+                      onCardAction={onCardAction}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
               </div>
             ) : turn.role === "assistant" &&
               isLatestAssistant &&
@@ -1947,15 +1984,25 @@ export const AssistantTurnItem = memo(function AssistantTurnItem({
                 className="mt-2.5"
                 data-testid="assistant-turn-result-cards"
               >
-                <AgentGenUICards
-                  cards={latestResultCards}
-                  cardScopePrefix={turn.runId ?? turn.id}
-                  invokingActionId={invokingActionId}
-                  cardActionStates={cardActionStates}
-                  role={role}
-                  onFollowUp={onFollowUp}
-                  onCardAction={onCardAction}
-                />
+                <ErrorBoundary
+                  scope="assistant-latest-genui-cards"
+                  variant="section"
+                  title="结构化卡片加载失败"
+                  description="卡片模块加载异常，请点击重试。"
+                  resetKeys={[turn.runId ?? turn.id, latestResultCards.length]}
+                >
+                  <Suspense fallback={<AssistantCardsLoadingFallback />}>
+                    <LazyAgentGenUICards
+                      cards={latestResultCards}
+                      cardScopePrefix={turn.runId ?? turn.id}
+                      invokingActionId={invokingActionId}
+                      cardActionStates={cardActionStates}
+                      role={role}
+                      onFollowUp={onFollowUp}
+                      onCardAction={onCardAction}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
               </div>
             ) : null}
             {showReplyActions ? (
@@ -2110,11 +2157,21 @@ export const SocraticMessageItem = memo(function SocraticMessageItem({
             )}
             {msg.role === "assistant" && msg.resultCards && msg.resultCards.length > 0 ? (
               <div className="pt-1" data-testid="student-tutor-genui-cards">
-                <AgentGenUICards
-                  cards={msg.resultCards}
-                  role="student"
-                  onFollowUp={onFollowUp}
-                />
+                <ErrorBoundary
+                  scope="student-tutor-genui-cards"
+                  variant="section"
+                  title="结构化卡片加载失败"
+                  description="卡片模块加载异常，请点击重试。"
+                  resetKeys={[msg.id, msg.resultCards.length]}
+                >
+                  <Suspense fallback={<AssistantCardsLoadingFallback />}>
+                    <LazyAgentGenUICards
+                      cards={msg.resultCards}
+                      role="student"
+                      onFollowUp={onFollowUp}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
               </div>
             ) : null}
             {msg.role === "assistant" && cleanedAssistantText.trim().length > 0 ? (
@@ -5683,13 +5740,23 @@ export function GlobalPersonalAssistant({
               ) : null}
 
               {turns.length === 0 && resultCards.length > 0 ? (
-                <AgentGenUICards
-                  cards={resultCards}
-                  invokingActionId={invokingActionId}
-                  cardActionStates={cardActionStates}
-                  onFollowUp={handleFollowUp}
-                  onCardAction={handleGenUICardAction}
-                />
+                <ErrorBoundary
+                  scope="assistant-standalone-genui-cards"
+                  variant="section"
+                  title="结构化卡片加载失败"
+                  description="卡片模块加载异常，请点击重试。"
+                  resetKeys={[resultCards.length]}
+                >
+                  <Suspense fallback={<AssistantCardsLoadingFallback />}>
+                    <LazyAgentGenUICards
+                      cards={resultCards}
+                      invokingActionId={invokingActionId}
+                      cardActionStates={cardActionStates}
+                      onFollowUp={handleFollowUp}
+                      onCardAction={handleGenUICardAction}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
               ) : null}
 
               {pendingActions.length > 0 ? (
@@ -6032,17 +6099,29 @@ export function GlobalPersonalAssistant({
         </DialogContent>
       </Dialog>
 
-      <FamilyAIPackDialog
-        open={familyPackDialogOpen}
-        onOpenChange={setFamilyPackDialogOpen}
-        role={role}
-        studentId={studentId}
-        isSandbox={isSandbox}
-        onPurchased={() => {
-          setErrorState(null);
-          setStatus("ready");
-        }}
-      />
+      {familyPackDialogOpen ? (
+        <ErrorBoundary
+          scope="assistant-family-ai-pack-dialog"
+          variant="section"
+          title="家庭 AI 额度包加载失败"
+          description="请关闭后重试打开。"
+          resetKeys={[familyPackDialogOpen, studentId]}
+        >
+          <Suspense fallback={null}>
+            <LazyFamilyAIPackDialog
+              open={familyPackDialogOpen}
+              onOpenChange={setFamilyPackDialogOpen}
+              role={role}
+              studentId={studentId}
+              isSandbox={isSandbox}
+              onPurchased={() => {
+                setErrorState(null);
+                setStatus("ready");
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
     </>
   );
 
