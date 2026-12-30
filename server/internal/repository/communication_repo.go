@@ -3,6 +3,7 @@ package repository
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1236,11 +1237,70 @@ const (
 	MessageDeliveryStatusCancelled = "cancelled"
 )
 
+const (
+	DefaultThreadMessagesLimit = 50
+	MaxThreadMessagesLimit     = 100
+)
+
+type ThreadMessagesCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+type ThreadMessagesQueryOptions struct {
+	Limit  int
+	Before *ThreadMessagesCursor
+}
+
+func EncodeThreadMessageCursor(createdAt time.Time, id string) string {
+	payload := createdAt.UTC().Format(time.RFC3339Nano) + "|" + id
+	return base64.RawURLEncoding.EncodeToString([]byte(payload))
+}
+
+func ParseThreadMessageCursor(raw string) (*ThreadMessagesCursor, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(trimmed)
+	if err != nil {
+		return nil, apierror.BadRequest("INVALID_CURSOR", "Invalid beforeCursor format")
+	}
+	parts := strings.SplitN(string(decoded), "|", 2)
+	if len(parts) != 2 {
+		return nil, apierror.BadRequest("INVALID_CURSOR", "Invalid beforeCursor payload")
+	}
+	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(parts[0]))
+	if err != nil {
+		return nil, apierror.BadRequest("INVALID_CURSOR", "Invalid beforeCursor timestamp")
+	}
+	id := strings.TrimSpace(parts[1])
+	if id == "" {
+		return nil, apierror.BadRequest("INVALID_CURSOR", "Invalid beforeCursor message id")
+	}
+	return &ThreadMessagesCursor{
+		CreatedAt: ts.UTC(),
+		ID:        id,
+	}, nil
+}
+
+func normalizeThreadMessagesLimit(limit int) int {
+	if limit <= 0 {
+		return DefaultThreadMessagesLimit
+	}
+	if limit > MaxThreadMessagesLimit {
+		return MaxThreadMessagesLimit
+	}
+	return limit
+}
+
 type ThreadMessagesResponse struct {
 	StudentID       string                    `json:"studentId"`
 	CounterpartID   string                    `json:"counterpartId"`
 	Messages        []HomeSchoolThreadMessage `json:"messages"`
 	MarkedReadCount int64                     `json:"markedReadCount"`
+	HasMore         bool                      `json:"hasMore"`
+	NextCursor      *string                   `json:"nextCursor,omitempty"`
 }
 
 type ParentUnreadSummaryResponse struct {
@@ -1811,28 +1871,16 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 	return TeacherThreadsResponse{Contacts: contacts, TotalUnread: totalUnread}, nil
 }
 
-func (r *CommunicationRepository) FetchAndMarkThreadMessages(ctx context.Context, viewerID, counterpartID, studentID string) (ThreadMessagesResponse, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return ThreadMessagesResponse{}, err
-	}
-	tag, err := r.pool.Exec(
-		ctx,
-		`UPDATE home_school_messages
-		 SET read_at = NOW()
-		 WHERE student_user_id = $1
-		   AND sender_user_id = $2
-		   AND recipient_user_id = $3
-		   AND read_at IS NULL
-		   AND delivery_status = 'sent'`,
-		studentID, counterpartID, viewerID,
-	)
-	if err != nil {
-		return ThreadMessagesResponse{}, apierror.Internal("Failed to mark thread messages read")
-	}
+type threadMessageRows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+}
 
-	rows, err := r.pool.Query(
-		ctx,
-		`SELECT m.id, m.class_id, m.student_user_id, m.sender_user_id, m.recipient_user_id,
+func buildThreadMessagesQuery(studentID, viewerID, counterpartID string, limit int, before *ThreadMessagesCursor) (string, []any) {
+	fetchLimit := limit + 1
+	if before != nil {
+		return `SELECT m.id, m.class_id, m.student_user_id, m.sender_user_id, m.recipient_user_id,
 		        m.subject, m.body, m.read_at, m.created_at,
 		        m.attachment_key, m.attachment_name, m.attachment_mime, m.attachment_size,
 		        m.recalled_at, m.recalled_by, m.translations_json,
@@ -1846,16 +1894,45 @@ func (r *CommunicationRepository) FetchAndMarkThreadMessages(ctx context.Context
 		   AND ((m.sender_user_id = $2 AND m.recipient_user_id = $3)
 		     OR (m.sender_user_id = $3 AND m.recipient_user_id = $2))
 		   AND (m.delivery_status = 'sent' OR (m.sender_user_id = $2 AND m.delivery_status = 'scheduled'))
-		 ORDER BY m.created_at ASC, m.id ASC`,
-		studentID, viewerID, counterpartID,
-	)
-	if err != nil {
-		return ThreadMessagesResponse{}, apierror.Internal("Failed to load thread messages")
+		   AND (m.created_at, m.id) < ($4, $5)
+		 ORDER BY m.created_at DESC, m.id DESC
+		 LIMIT $6`,
+			[]any{studentID, viewerID, counterpartID, before.CreatedAt.UTC(), before.ID, fetchLimit}
 	}
-	defer rows.Close()
+	return `SELECT m.id, m.class_id, m.student_user_id, m.sender_user_id, m.recipient_user_id,
+		        m.subject, m.body, m.read_at, m.created_at,
+		        m.attachment_key, m.attachment_name, m.attachment_mime, m.attachment_size,
+		        m.recalled_at, m.recalled_by, m.translations_json,
+		        m.scheduled_at, m.delivery_status, m.delivered_at, m.cancelled_at,
+		        su.display_name, su.display_name_en, su.role,
+		        ru.display_name, ru.display_name_en
+		 FROM home_school_messages m
+		 JOIN users su ON su.id = m.sender_user_id
+		 JOIN users ru ON ru.id = m.recipient_user_id
+		 WHERE m.student_user_id = $1
+		   AND ((m.sender_user_id = $2 AND m.recipient_user_id = $3)
+		     OR (m.sender_user_id = $3 AND m.recipient_user_id = $2))
+		   AND (m.delivery_status = 'sent' OR (m.sender_user_id = $2 AND m.delivery_status = 'scheduled'))
+		 ORDER BY m.created_at DESC, m.id DESC
+		 LIMIT $4`,
+		[]any{studentID, viewerID, counterpartID, fetchLimit}
+}
 
-	msgs := make([]HomeSchoolThreadMessage, 0)
+func scanThreadMessagesPage(rows threadMessageRows, limit int, unmarshalTranslations func([]byte, any) error) ([]HomeSchoolThreadMessage, bool, *string, error) {
+	if unmarshalTranslations == nil {
+		unmarshalTranslations = json.Unmarshal
+	}
+	msgs := make([]HomeSchoolThreadMessage, 0, min(limit, DefaultThreadMessagesLimit))
+	var (
+		hasMore         bool
+		oldestCreatedAt time.Time
+		oldestID        string
+	)
 	for rows.Next() {
+		if len(msgs) >= limit {
+			hasMore = true
+			break
+		}
 		var (
 			m           HomeSchoolThreadMessage
 			readAt      *time.Time
@@ -1875,7 +1952,7 @@ func (r *CommunicationRepository) FetchAndMarkThreadMessages(ctx context.Context
 			&m.SenderName, &m.SenderNameEn, &m.SenderRole,
 			&m.RecipientName, &m.RecipientNameEn,
 		); err != nil {
-			return ThreadMessagesResponse{}, apierror.Internal("Failed to scan thread message")
+			return nil, false, nil, apierror.Internal("Failed to scan thread message")
 		}
 		m.ReadAt = FormatISOPtr(readAt)
 		m.CreatedAt = FormatISO(createdAt)
@@ -1896,18 +1973,82 @@ func (r *CommunicationRepository) FetchAndMarkThreadMessages(ctx context.Context
 			m.AttachmentSize = nil
 		} else if transJSON != nil && *transJSON != "" {
 			var tr map[string]string
-			if json.Unmarshal([]byte(*transJSON), &tr) == nil {
+			if unmarshalTranslations([]byte(*transJSON), &tr) == nil {
 				m.Translations = tr
 			}
 		}
+		oldestCreatedAt = createdAt
+		oldestID = m.ID
 		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, nil, apierror.Internal("Failed to iterate thread messages")
+	}
+
+	// Reverse in-place from DESC query order to chronological ASC order for API response compatibility.
+	slices.Reverse(msgs)
+
+	var nextCursor *string
+	if hasMore && len(msgs) > 0 {
+		cursor := EncodeThreadMessageCursor(oldestCreatedAt, oldestID)
+		nextCursor = &cursor
+	}
+	return msgs, hasMore, nextCursor, nil
+}
+
+func (r *CommunicationRepository) FetchAndMarkThreadMessages(
+	ctx context.Context,
+	viewerID, counterpartID, studentID string,
+	opts ...ThreadMessagesQueryOptions,
+) (ThreadMessagesResponse, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return ThreadMessagesResponse{}, err
+	}
+
+	var opt ThreadMessagesQueryOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	limit := normalizeThreadMessagesLimit(opt.Limit)
+
+	var markedReadCount int64
+	if opt.Before == nil {
+		tag, err := r.pool.Exec(
+			ctx,
+			`UPDATE home_school_messages
+			 SET read_at = NOW()
+			 WHERE student_user_id = $1
+			   AND sender_user_id = $2
+			   AND recipient_user_id = $3
+			   AND read_at IS NULL
+			   AND delivery_status = 'sent'`,
+			studentID, counterpartID, viewerID,
+		)
+		if err != nil {
+			return ThreadMessagesResponse{}, apierror.Internal("Failed to mark thread messages read")
+		}
+		markedReadCount = tag.RowsAffected()
+	}
+
+	query, args := buildThreadMessagesQuery(studentID, viewerID, counterpartID, limit, opt.Before)
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return ThreadMessagesResponse{}, apierror.Internal("Failed to load thread messages")
+	}
+	defer rows.Close()
+
+	msgs, hasMore, nextCursor, err := scanThreadMessagesPage(rows, limit, json.Unmarshal)
+	if err != nil {
+		return ThreadMessagesResponse{}, err
 	}
 
 	return ThreadMessagesResponse{
 		StudentID:       studentID,
 		CounterpartID:   counterpartID,
 		Messages:        msgs,
-		MarkedReadCount: tag.RowsAffected(),
+		MarkedReadCount: markedReadCount,
+		HasMore:         hasMore,
+		NextCursor:      nextCursor,
 	}, nil
 }
 

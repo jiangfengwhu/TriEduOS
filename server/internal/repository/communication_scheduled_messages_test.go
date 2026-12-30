@@ -114,7 +114,12 @@ func TestScheduledMessages_VisibilityIsolationCancelSendNowAndIdempotentClaim(t 
 		t.Fatalf("expected quiet hours %s-%s, got %v-%v", qs, qe, foundTeacher.QuietHoursStart, foundTeacher.QuietHoursEnd)
 	}
 
-	// Capture baseline teacher unread counts before creating scheduled messages.
+	// Capture baseline teacher thread messages first (marks existing unread sent messages read),
+	// then capture baseline unread counts before creating scheduled messages.
+	baseTeacherThreadMsgs, err := repo.FetchAndMarkThreadMessages(ctx, teacher.ID, parent.ID, studentID)
+	if err != nil {
+		t.Fatalf("baseline teacher FetchAndMarkThreadMessages: %v", err)
+	}
 	baseBadge, err := repo.GetBadgeSummary(ctx, teacher, false)
 	if err != nil {
 		t.Fatalf("baseline GetBadgeSummary: %v", err)
@@ -122,10 +127,6 @@ func TestScheduledMessages_VisibilityIsolationCancelSendNowAndIdempotentClaim(t 
 	baseTeacherThreads, err := repo.ListTeacherThreads(ctx, teacher, "")
 	if err != nil {
 		t.Fatalf("baseline ListTeacherThreads: %v", err)
-	}
-	baseTeacherThreadMsgs, err := repo.FetchAndMarkThreadMessages(ctx, teacher.ID, parent.ID, studentID)
-	if err != nil {
-		t.Fatalf("baseline teacher FetchAndMarkThreadMessages: %v", err)
 	}
 
 	// 2. Insert a scheduled message due in 1 hour.

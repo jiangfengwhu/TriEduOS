@@ -2,10 +2,14 @@ package repository
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -731,5 +735,513 @@ func TestScanAnnouncementItem(t *testing.T) {
 		}
 	})
 }
+
+type fakeThreadMessageRecord struct {
+	id             string
+	classID        *string
+	studentID      *string
+	senderID       string
+	recipientID    string
+	subject        string
+	body           string
+	readAt         *time.Time
+	createdAt      time.Time
+	attachmentKey  *string
+	attachmentName *string
+	attachmentMime *string
+	attachmentSize *int64
+	recalledAt     *time.Time
+	recalledBy     *string
+	transJSON      *string
+	scheduledAt    *time.Time
+	deliveryStatus string
+	deliveredAt    *time.Time
+	cancelledAt    *time.Time
+	senderName     string
+	senderNameEn   string
+	senderRole     string
+	recipientName  string
+	recipientNameE string
+}
+
+type sliceThreadMessageRows struct {
+	records []fakeThreadMessageRecord
+	idx     int
+	err     error
+}
+
+func (s *sliceThreadMessageRows) Next() bool {
+	if s.idx >= len(s.records) {
+		return false
+	}
+	s.idx++
+	return true
+}
+
+func (s *sliceThreadMessageRows) Scan(dest ...any) error {
+	rec := s.records[s.idx-1]
+	vals := []any{
+		rec.id, rec.classID, rec.studentID, rec.senderID, rec.recipientID,
+		rec.subject, rec.body, rec.readAt, rec.createdAt,
+		rec.attachmentKey, rec.attachmentName, rec.attachmentMime, rec.attachmentSize,
+		rec.recalledAt, rec.recalledBy, rec.transJSON,
+		rec.scheduledAt, rec.deliveryStatus, rec.deliveredAt, rec.cancelledAt,
+		rec.senderName, rec.senderNameEn, rec.senderRole,
+		rec.recipientName, rec.recipientNameE,
+	}
+	return fakeRowScanner{values: vals}.Scan(dest...)
+}
+
+func (s *sliceThreadMessageRows) Err() error {
+	return s.err
+}
+
+func buildSyntheticThreadRecords(total int, baseTime time.Time) []fakeThreadMessageRecord {
+	classID := "cls_mid_8a"
+	studentID := "usr_student_01"
+	recalledBy := "usr_parent_01"
+	records := make([]fakeThreadMessageRecord, 0, total)
+	for i := 0; i < total; i++ {
+		// Create intentional same-millisecond timestamp clusters every 5 messages.
+		ts := baseTime.Add(time.Duration(i/3) * time.Millisecond)
+		id := fmt.Sprintf("msg_%04d", i)
+		trans := fmt.Sprintf(`{"en":"Translated message #%04d for home-school thread","zh":"家校会话翻译消息 #%04d"}`, i, i)
+		rec := fakeThreadMessageRecord{
+			id:             id,
+			classID:        &classID,
+			studentID:      &studentID,
+			senderID:       "usr_parent_01",
+			recipientID:    "usr_teacher_01",
+			subject:        "",
+			body:           fmt.Sprintf("Message body #%04d", i),
+			createdAt:      ts,
+			transJSON:      &trans,
+			deliveryStatus: MessageDeliveryStatusSent,
+			senderName:     "家长测试",
+			senderNameEn:   "Parent Test",
+			senderRole:     "parent",
+			recipientName:  "教师测试",
+			recipientNameE: "Teacher Test",
+		}
+		if i%2 == 1 {
+			rec.senderID = "usr_teacher_01"
+			rec.recipientID = "usr_parent_01"
+			rec.senderName = "教师测试"
+			rec.senderNameEn = "Teacher Test"
+			rec.senderRole = "teacher"
+			rec.recipientName = "家长测试"
+			rec.recipientNameE = "Parent Test"
+		}
+		if i%17 == 0 {
+			rt := ts.Add(10 * time.Second)
+			rec.recalledAt = &rt
+			rec.recalledBy = &recalledBy
+		}
+		if i == total-2 {
+			rec.senderID = "usr_parent_01"
+			rec.recipientID = "usr_teacher_01"
+			rec.senderRole = "parent"
+			rec.deliveryStatus = MessageDeliveryStatusScheduled
+			sched := ts.Add(time.Hour)
+			rec.scheduledAt = &sched
+		}
+		records = append(records, rec)
+	}
+	return records
+}
+
+func TestThreadMessageCursorCodec(t *testing.T) {
+	ts := time.Date(2026, 12, 29, 10, 11, 12, 123456000, time.UTC)
+	encoded := EncodeThreadMessageCursor(ts, "msg_0042")
+	parsed, err := ParseThreadMessageCursor(encoded)
+	if err != nil {
+		t.Fatalf("ParseThreadMessageCursor unexpected error: %v", err)
+	}
+	if parsed == nil || !parsed.CreatedAt.Equal(ts) || parsed.ID != "msg_0042" {
+		t.Fatalf("unexpected decoded cursor: %+v", parsed)
+	}
+
+	if empty, err := ParseThreadMessageCursor("   "); err != nil || empty != nil {
+		t.Fatalf("expected nil cursor for blank input, got (%+v, %v)", empty, err)
+	}
+
+	invalidCases := []string{
+		"!!!not-base64!!!",
+		base64.RawURLEncoding.EncodeToString([]byte("missing-separator")),
+		base64.RawURLEncoding.EncodeToString([]byte("not-a-timestamp|msg_1")),
+		base64.RawURLEncoding.EncodeToString([]byte("2026-12-29T10:00:00Z|   ")),
+	}
+	for _, tc := range invalidCases {
+		_, err := ParseThreadMessageCursor(tc)
+		if err == nil {
+			t.Fatalf("expected error for invalid cursor %q", tc)
+		}
+		var apiErr *apierror.AppError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request AppError for %q, got %v", tc, err)
+		}
+	}
+}
+
+func TestBuildThreadMessagesQuery_KeysetDescendingLimit(t *testing.T) {
+	q1, args1 := buildThreadMessagesQuery("stu_1", "parent_1", "teacher_1", 50, nil)
+	if !strings.Contains(q1, "ORDER BY m.created_at DESC, m.id DESC") {
+		t.Fatalf("expected DESC keyset ordering in query:\n%s", q1)
+	}
+	if !strings.Contains(q1, "LIMIT $4") {
+		t.Fatalf("expected LIMIT $4 in first-page query:\n%s", q1)
+	}
+	if strings.Contains(strings.ToUpper(q1), "OFFSET") {
+		t.Fatalf("OFFSET pagination is forbidden:\n%s", q1)
+	}
+	if len(args1) != 4 || args1[3] != 51 {
+		t.Fatalf("expected 4 args with fetchLimit=51, got %#v", args1)
+	}
+
+	cursor := &ThreadMessagesCursor{
+		CreatedAt: time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC),
+		ID:        "msg_0050",
+	}
+	q2, args2 := buildThreadMessagesQuery("stu_1", "parent_1", "teacher_1", 25, cursor)
+	if !strings.Contains(q2, "(m.created_at, m.id) < ($4, $5)") {
+		t.Fatalf("expected tuple keyset predicate in cursor query:\n%s", q2)
+	}
+	if !strings.Contains(q2, "LIMIT $6") {
+		t.Fatalf("expected LIMIT $6 in cursor query:\n%s", q2)
+	}
+	if strings.Contains(strings.ToUpper(q2), "OFFSET") {
+		t.Fatalf("OFFSET pagination is forbidden:\n%s", q2)
+	}
+	if len(args2) != 6 || args2[5] != 26 {
+		t.Fatalf("expected 6 args with fetchLimit=26, got %#v", args2)
+	}
+}
+
+func TestFetchAndMarkThreadMessages_ScanPagePaginationEquivalence(t *testing.T) {
+	baseTime := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	allAsc := buildSyntheticThreadRecords(150, baseTime)
+	// Sort descending like PostgreSQL ORDER BY m.created_at DESC, m.id DESC.
+	allDesc := slices.Clone(allAsc)
+	slices.SortFunc(allDesc, func(a, b fakeThreadMessageRecord) int {
+		if b.createdAt.Before(a.createdAt) {
+			return -1
+		}
+		if a.createdAt.Before(b.createdAt) {
+			return 1
+		}
+		return strings.Compare(b.id, a.id)
+	})
+
+	const pageSize = 35
+	var (
+		before   *ThreadMessagesCursor
+		pages    [][]HomeSchoolThreadMessage
+		pageNum  int
+		seenIDs  = make(map[string]struct{}, len(allAsc))
+	)
+
+	for {
+		pageNum++
+		filtered := make([]fakeThreadMessageRecord, 0, pageSize+1)
+		for _, rec := range allDesc {
+			if before != nil {
+				if rec.createdAt.After(before.CreatedAt) {
+					continue
+				}
+				if rec.createdAt.Equal(before.CreatedAt) && rec.id >= before.ID {
+					continue
+				}
+			}
+			filtered = append(filtered, rec)
+			if len(filtered) == pageSize+1 {
+				break
+			}
+		}
+
+		var unmarshalCalls int
+		countingUnmarshal := func(data []byte, v any) error {
+			unmarshalCalls++
+			return json.Unmarshal(data, v)
+		}
+
+		pageMsgs, hasMore, nextCursor, err := scanThreadMessagesPage(
+			&sliceThreadMessageRows{records: filtered},
+			pageSize,
+			countingUnmarshal,
+		)
+		if err != nil {
+			t.Fatalf("page %d scanThreadMessagesPage error: %v", pageNum, err)
+		}
+		if len(pageMsgs) > pageSize {
+			t.Fatalf("page %d returned %d rows, exceeds limit %d", pageNum, len(pageMsgs), pageSize)
+		}
+		if unmarshalCalls > len(pageMsgs) {
+			t.Fatalf("page %d called json.Unmarshal %d times for %d messages", pageNum, unmarshalCalls, len(pageMsgs))
+		}
+		for _, msg := range pageMsgs {
+			if _, dup := seenIDs[msg.ID]; dup {
+				t.Fatalf("duplicate message %s across pages", msg.ID)
+			}
+			seenIDs[msg.ID] = struct{}{}
+			if msg.IsRecalled && (msg.Body != "" || len(msg.Translations) > 0) {
+				t.Fatalf("recalled message %s was not sanitized: %+v", msg.ID, msg)
+			}
+		}
+
+		pages = append(pages, pageMsgs)
+		if !hasMore {
+			if nextCursor != nil {
+				t.Fatalf("expected nil nextCursor when hasMore=false, got %q", *nextCursor)
+			}
+			break
+		}
+		if nextCursor == nil || *nextCursor == "" {
+			t.Fatalf("expected non-empty nextCursor when hasMore=true on page %d", pageNum)
+		}
+		before, err = ParseThreadMessageCursor(*nextCursor)
+		if err != nil {
+			t.Fatalf("ParseThreadMessageCursor failed on page %d: %v", pageNum, err)
+		}
+		if pageNum > 10 {
+			t.Fatalf("pagination did not terminate")
+		}
+	}
+
+	// Reconstruct full chronological ASC order from pages (oldest page first).
+	reconstructed := make([]HomeSchoolThreadMessage, 0, len(allAsc))
+	for i := len(pages) - 1; i >= 0; i-- {
+		reconstructed = append(reconstructed, pages[i]...)
+	}
+	if len(reconstructed) != len(allAsc) {
+		t.Fatalf("reconstructed %d messages, expected %d", len(reconstructed), len(allAsc))
+	}
+	for i, want := range allAsc {
+		got := reconstructed[i]
+		if got.ID != want.id {
+			t.Fatalf("mismatch at index %d: got %s, want %s", i, got.ID, want.id)
+		}
+		if want.recalledAt == nil && got.Translations["en"] == "" {
+			t.Fatalf("expected translation populated for non-recalled message %s", got.ID)
+		}
+		if want.deliveryStatus == MessageDeliveryStatusScheduled && got.DeliveryStatus != MessageDeliveryStatusScheduled {
+			t.Fatalf("expected scheduled deliveryStatus for %s, got %s", got.ID, got.DeliveryStatus)
+		}
+	}
+}
+
+func TestFetchAndMarkThreadMessages_KeysetCursorPagination(t *testing.T) {
+	pool, tracer := openTracedTestPool(t)
+	ctx := context.Background()
+	repo := NewCommunicationRepository(pool)
+
+	parentID := "usr_parent_01"
+	teacherID := "usr_teacher_01"
+	studentID := "usr_student_01"
+	classID := "cls_mid_8a"
+	schoolID := "sch_triedu_01"
+
+	// Isolate thread messages for this student so assertions are deterministic.
+	if _, err := pool.Exec(ctx, `DELETE FROM home_school_messages WHERE student_user_id = $1`, studentID); err != nil {
+		t.Fatalf("clean home_school_messages: %v", err)
+	}
+
+	baseTime := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	const totalInserted = 150
+	for i := 0; i < totalInserted; i++ {
+		// Create intentional same-millisecond timestamps every 3 messages.
+		createdAt := baseTime.Add(time.Duration(i/3) * time.Millisecond)
+		id := fmt.Sprintf("msg_pg_cursor_%04d", i)
+		senderID, recipientID := teacherID, parentID
+		if i%2 == 0 {
+			senderID, recipientID = parentID, teacherID
+		}
+		transJSON := fmt.Sprintf(`{"en":"English translation #%04d","zh":"中文译文 #%04d"}`, i, i)
+		var (
+			recalledAt     *time.Time
+			recalledBy     *string
+			scheduledAt    *time.Time
+			deliveryStatus = MessageDeliveryStatusSent
+		)
+		if i%19 == 0 {
+			rt := createdAt.Add(30 * time.Second)
+			recalledAt = &rt
+			recalledBy = &senderID
+		}
+		// Include one parent-visible scheduled message and one teacher-only scheduled message.
+		if i == totalInserted-3 {
+			senderID, recipientID = parentID, teacherID
+			deliveryStatus = MessageDeliveryStatusScheduled
+			st := time.Now().UTC().Add(2 * time.Hour)
+			scheduledAt = &st
+		}
+		if i == totalInserted-2 {
+			senderID, recipientID = teacherID, parentID
+			deliveryStatus = MessageDeliveryStatusScheduled
+			st := time.Now().UTC().Add(2 * time.Hour)
+			scheduledAt = &st
+		}
+
+		_, err := pool.Exec(
+			ctx,
+			`INSERT INTO home_school_messages (
+				id, school_id, class_id, student_user_id, sender_user_id, recipient_user_id,
+				subject, body, created_at, recalled_at, recalled_by, translations_json,
+				scheduled_at, delivery_status
+			) VALUES ($1, $2, $3, $4, $5, $6, '', $7, $8, $9, $10, $11, $12, $13)`,
+			id, schoolID, classID, studentID, senderID, recipientID,
+			fmt.Sprintf("History message #%04d", i), createdAt, recalledAt, recalledBy, transJSON,
+			scheduledAt, deliveryStatus,
+		)
+		if err != nil {
+			t.Fatalf("insert message %d: %v", i, err)
+		}
+	}
+
+	// Build ground-truth full chronological ASC ID list visible to parent.
+	gtRows, err := pool.Query(
+		ctx,
+		`SELECT m.id
+		 FROM home_school_messages m
+		 WHERE m.student_user_id = $1
+		   AND ((m.sender_user_id = $2 AND m.recipient_user_id = $3)
+		     OR (m.sender_user_id = $3 AND m.recipient_user_id = $2))
+		   AND (m.delivery_status = 'sent' OR (m.sender_user_id = $2 AND m.delivery_status = 'scheduled'))
+		 ORDER BY m.created_at ASC, m.id ASC`,
+		studentID, parentID, teacherID,
+	)
+	if err != nil {
+		t.Fatalf("query ground truth IDs: %v", err)
+	}
+	var wantIDs []string
+	for gtRows.Next() {
+		var id string
+		if err := gtRows.Scan(&id); err != nil {
+			t.Fatalf("scan ground truth ID: %v", err)
+		}
+		wantIDs = append(wantIDs, id)
+	}
+	gtRows.Close()
+	if len(wantIDs) != totalInserted-1 {
+		t.Fatalf("expected %d parent-visible messages (excluding teacher's scheduled msg), got %d", totalInserted-1, len(wantIDs))
+	}
+
+	const pageLimit = 40
+	var (
+		before *ThreadMessagesCursor
+		pages  [][]HomeSchoolThreadMessage
+	)
+
+	for page := 1; ; page++ {
+		tracer.Reset()
+		res, err := repo.FetchAndMarkThreadMessages(ctx, parentID, teacherID, studentID, ThreadMessagesQueryOptions{
+			Limit:  pageLimit,
+			Before: before,
+		})
+		if err != nil {
+			t.Fatalf("page %d FetchAndMarkThreadMessages failed: %v", page, err)
+		}
+		if len(res.Messages) > pageLimit {
+			t.Fatalf("page %d returned %d messages, exceeding limit %d", page, len(res.Messages), pageLimit)
+		}
+
+		if page == 1 {
+			if res.MarkedReadCount == 0 {
+				t.Fatalf("expected first page to mark unread teacher messages as read")
+			}
+			if tracer.Count() != 2 {
+				t.Fatalf("expected first page to execute 2 queries (UPDATE + SELECT), got %d", tracer.Count())
+			}
+		} else {
+			if res.MarkedReadCount != 0 {
+				t.Fatalf("expected cursor page %d to skip read update (markedReadCount=0), got %d", page, res.MarkedReadCount)
+			}
+			if tracer.Count() != 1 {
+				t.Fatalf("expected cursor page %d to execute only 1 query (SELECT), got %d", page, tracer.Count())
+			}
+		}
+
+		pages = append(pages, res.Messages)
+		if !res.HasMore {
+			if res.NextCursor != nil {
+				t.Fatalf("expected nil nextCursor on final page %d", page)
+			}
+			break
+		}
+		if res.NextCursor == nil {
+			t.Fatalf("expected non-nil nextCursor when hasMore=true on page %d", page)
+		}
+		before, err = ParseThreadMessageCursor(*res.NextCursor)
+		if err != nil {
+			t.Fatalf("ParseThreadMessageCursor page %d: %v", page, err)
+		}
+	}
+
+	var gotIDs []string
+	for i := len(pages) - 1; i >= 0; i-- {
+		for _, msg := range pages[i] {
+			gotIDs = append(gotIDs, msg.ID)
+			if msg.IsRecalled && (msg.Body != "" || len(msg.Translations) > 0) {
+				t.Fatalf("recalled message %s was not sanitized", msg.ID)
+			}
+			if !msg.IsRecalled && msg.Translations["en"] == "" {
+				t.Fatalf("expected translation populated for %s", msg.ID)
+			}
+		}
+	}
+
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("paginated sequence mismatch: got %d IDs, want %d IDs", len(gotIDs), len(wantIDs))
+	}
+}
+
+func BenchmarkFetchAndMarkThreadMessages(b *testing.B) {
+	baseTime := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	recordsDesc := buildSyntheticThreadRecords(500, baseTime)
+	slices.Reverse(recordsDesc)
+
+	b.Run("FullScan500", func(b *testing.B) {
+		var totalUnmarshals atomic.Int64
+		countingUnmarshal := func(data []byte, v any) error {
+			totalUnmarshals.Add(1)
+			return json.Unmarshal(data, v)
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			msgs, _, _, err := scanThreadMessagesPage(
+				&sliceThreadMessageRows{records: recordsDesc},
+				len(recordsDesc),
+				countingUnmarshal,
+			)
+			if err != nil || len(msgs) != 500 {
+				b.Fatalf("unexpected result: len=%d err=%v", len(msgs), err)
+			}
+		}
+		b.ReportMetric(float64(totalUnmarshals.Load())/float64(b.N), "unmarshals/op")
+	})
+
+	b.Run("KeysetLimit50", func(b *testing.B) {
+		var totalUnmarshals atomic.Int64
+		countingUnmarshal := func(data []byte, v any) error {
+			totalUnmarshals.Add(1)
+			return json.Unmarshal(data, v)
+		}
+		pageSlice := recordsDesc[:DefaultThreadMessagesLimit+1]
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			msgs, hasMore, nextCursor, err := scanThreadMessagesPage(
+				&sliceThreadMessageRows{records: pageSlice},
+				DefaultThreadMessagesLimit,
+				countingUnmarshal,
+			)
+			if err != nil || len(msgs) != DefaultThreadMessagesLimit || !hasMore || nextCursor == nil {
+				b.Fatalf("unexpected result: len=%d hasMore=%v cursor=%v err=%v", len(msgs), hasMore, nextCursor, err)
+			}
+		}
+		b.ReportMetric(float64(totalUnmarshals.Load())/float64(b.N), "unmarshals/op")
+	})
+}
+
 
 

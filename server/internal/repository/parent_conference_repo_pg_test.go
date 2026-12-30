@@ -55,22 +55,22 @@ func TestParentConferenceBooking_ConcurrencyRescheduleAndPrivacy_PG(t *testing.T
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO schools (id, name, code) VALUES ($1, '测试学校A', $2)`, []any{schoolA, "CODEA_" + suffix}},
-		{`INSERT INTO schools (id, name, code) VALUES ($1, '测试学校B', $2)`, []any{schoolB, "CODEB_" + suffix}},
-		{`INSERT INTO users (id, school_id, email, password_hash, role, display_name, status) VALUES ($1, $2, $3, 'hash', 'teacher', '王老师', 'active')`, []any{teacherA, schoolA, teacherA + "@test.local"}},
-		{`INSERT INTO users (id, school_id, email, password_hash, role, display_name, status) VALUES ($1, $2, $3, 'hash', 'parent', '张家长', 'active')`, []any{parent1, schoolA, parent1 + "@test.local"}},
-		{`INSERT INTO users (id, school_id, email, password_hash, role, display_name, status) VALUES ($1, $2, $3, 'hash', 'parent', '李家长', 'active')`, []any{parent2, schoolA, parent2 + "@test.local"}},
-		{`INSERT INTO users (id, school_id, email, password_hash, role, display_name, status) VALUES ($1, $2, $3, 'hash', 'parent', '赵家长', 'active')`, []any{parent3, schoolA, parent3 + "@test.local"}},
-		{`INSERT INTO users (id, school_id, email, password_hash, role, display_name, status) VALUES ($1, $2, $3, 'hash', 'student', '张小明', 'active')`, []any{student1, schoolA, student1 + "@test.local"}},
-		{`INSERT INTO users (id, school_id, email, password_hash, role, display_name, status) VALUES ($1, $2, $3, 'hash', 'student', '李小红', 'active')`, []any{student2, schoolA, student2 + "@test.local"}},
-		{`INSERT INTO users (id, school_id, email, password_hash, role, display_name, status) VALUES ($1, $2, $3, 'hash', 'student', '赵小刚', 'active')`, []any{student3, schoolA, student3 + "@test.local"}},
-		{`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, homeroom_teacher_id) VALUES ($1, $2, 'middle', 9, '九年级一班', $3)`, []any{classA, schoolA, teacherA}},
+		{`INSERT INTO schools (id, name, name_en, code) VALUES ($1, '测试学校A', 'Test School A', $2)`, []any{schoolA, "CODEA_" + suffix}},
+		{`INSERT INTO schools (id, name, name_en, code) VALUES ($1, '测试学校B', 'Test School B', $2)`, []any{schoolB, "CODEB_" + suffix}},
+		{`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status) VALUES ($1, $2, $3, 'teacher', '王老师', 'Teacher Wang', 'active')`, []any{teacherA, schoolA, teacherA + "@test.local"}},
+		{`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status) VALUES ($1, $2, $3, 'parent', '张家长', 'Parent Zhang', 'active')`, []any{parent1, schoolA, parent1 + "@test.local"}},
+		{`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status) VALUES ($1, $2, $3, 'parent', '李家长', 'Parent Li', 'active')`, []any{parent2, schoolA, parent2 + "@test.local"}},
+		{`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status) VALUES ($1, $2, $3, 'parent', '赵家长', 'Parent Zhao', 'active')`, []any{parent3, schoolA, parent3 + "@test.local"}},
+		{`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status) VALUES ($1, $2, $3, 'student', '张小明', 'Student Zhang', 'active')`, []any{student1, schoolA, student1 + "@test.local"}},
+		{`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status) VALUES ($1, $2, $3, 'student', '李小红', 'Student Li', 'active')`, []any{student2, schoolA, student2 + "@test.local"}},
+		{`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status) VALUES ($1, $2, $3, 'student', '赵小刚', 'Student Zhao', 'active')`, []any{student3, schoolA, student3 + "@test.local"}},
+		{`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, academic_year, homeroom_teacher_id) VALUES ($1, $2, 'middle', 9, '九年级一班', 'Grade 9 Class 1', '2026-2027', $3)`, []any{classA, schoolA, teacherA}},
 		{`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES ($1, $2, $3)`, []any{"ce1_" + suffix, classA, student1}},
 		{`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES ($1, $2, $3)`, []any{"ce2_" + suffix, classA, student2}},
 		{`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES ($1, $2, $3)`, []any{"ce3_" + suffix, classA, student3}},
-		{`INSERT INTO parent_student_links (id, school_id, parent_user_id, student_user_id) VALUES ($1, $2, $3, $4)`, []any{"psl1_" + suffix, schoolA, parent1, student1}},
-		{`INSERT INTO parent_student_links (id, school_id, parent_user_id, student_user_id) VALUES ($1, $2, $3, $4)`, []any{"psl2_" + suffix, schoolA, parent2, student2}},
-		{`INSERT INTO parent_student_links (id, school_id, parent_user_id, student_user_id) VALUES ($1, $2, $3, $4)`, []any{"psl3_" + suffix, schoolA, parent3, student3}},
+		{`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship) VALUES ($1, $2, $3, 'guardian')`, []any{"psl1_" + suffix, parent1, student1}},
+		{`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship) VALUES ($1, $2, $3, 'guardian')`, []any{"psl2_" + suffix, parent2, student2}},
+		{`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship) VALUES ($1, $2, $3, 'guardian')`, []any{"psl3_" + suffix, parent3, student3}},
 	} {
 		if _, err := pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
 			t.Fatalf("seed failed (%s): %v", stmt.sql, err)
