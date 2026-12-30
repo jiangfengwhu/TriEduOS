@@ -141,13 +141,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
 import { Switch } from "@/components/ui/switch";
@@ -3364,15 +3357,23 @@ export function TeacherClassesView({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* 协管教师管理 Sheet */}
-      <Sheet open={teachersSheetOpen} onOpenChange={setTeachersSheetOpen}>
-        <SheetContent side="right" className="flex w-full flex-col sm:max-w-md">
-          <SheetHeader>
-            <SheetTitle>协管教师管理 · {activeClass?.className}</SheetTitle>
-            <SheetDescription>邀请同年级任课教师或助教协同查看花名册、课表与作业批改。</SheetDescription>
-          </SheetHeader>
+      {/* 协管教师管理居中工作台弹窗 */}
+      <Dialog open={teachersSheetOpen} onOpenChange={setTeachersSheetOpen}>
+        <DialogContent
+          data-testid="co-teachers-dialog"
+          data-layout-mode="workspace"
+          className="flex max-h-[85vh] w-full flex-col sm:max-w-2xl"
+        >
+          <DialogHeader>
+            <DialogTitle className="font-hand text-xl">
+              协管教师管理 · {activeClass?.className}
+            </DialogTitle>
+            <DialogDescription>
+              邀请同年级任课教师或助教协同查看花名册、课表与作业批改。
+            </DialogDescription>
+          </DialogHeader>
 
-          <ScrollCueContainer direction="vertical" className="mt-5 flex-1 min-h-0" viewportClassName="h-full space-y-4">
+          <ScrollCueContainer direction="vertical" className="mt-4 flex-1 min-h-0" viewportClassName="h-full space-y-4 pr-1">
             <Paper stock="slip" seed="add-coteacher-form" className="space-y-3 p-4">
               <p className="font-hand text-sm font-bold text-ink">添加协管教师</p>
               <Input
@@ -3380,7 +3381,7 @@ export function TeacherClassesView({
                 onChange={(e) => setNewTeacherEmail(e.target.value)}
                 placeholder="教师邮箱（例如 li@school.edu.cn）"
               />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <Select
                   value={newTeacherRole}
                   onValueChange={(v) => setNewTeacherRole(v as ClassTeacherRole)}
@@ -3400,7 +3401,7 @@ export function TeacherClassesView({
                   placeholder="学科（选填）"
                 />
               </div>
-              <Button type="button" size="sm" className="w-full" onClick={() => void handleAddCoTeacher()}>
+              <Button type="button" size="sm" className="w-full sm:w-auto" onClick={() => void handleAddCoTeacher()}>
                 添加协作者
               </Button>
             </Paper>
@@ -3443,8 +3444,8 @@ export function TeacherClassesView({
               )}
             </div>
           </ScrollCueContainer>
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
 
       {/* 学生 360° 学情画像与一键干预主工作区二级视图 */}
       <WorkspacePageView

@@ -189,8 +189,8 @@ describe("AI 自动化与指令中心 + 跨端统一提示词注册层回归测�
     });
   });
 
-  describe("2. 全局助手窄侧栏精简与顶部 4 控件收口", () => {
-    it("移除三态子视图与重型管理面板，顶部收口为聚合状态标识 + 历史/更多/宽屏/关闭", () => {
+  describe("2. 全局助手居中宽屏工作区精简与顶部控件收口", () => {
+    it("移除三态子视图、窄侧栏与重型管理面板，顶部收口为聚合状态标识 + 历史/更多/关闭", () => {
       const src = readClient("features/agent/GlobalPersonalAssistant.tsx");
       expect(src).not.toContain("AIInstructionsAndPromptsTab");
       expect(src).not.toContain("TeacherAgentWorkflowsPanel");
@@ -198,7 +198,9 @@ describe("AI 自动化与指令中心 + 跨端统一提示词注册层回归测�
       expect(src).toContain('data-testid="global-assistant-status-summary"');
       expect(src).toContain('data-testid="global-assistant-more-menu-trigger"');
       expect(src).toContain('data-testid="global-assistant-open-automation-hub"');
-      expect(src).toContain('data-testid="global-assistant-expand-toggle"');
+      expect(src).toContain('data-testid="global-assistant-close"');
+      expect(src).toContain('data-layout-mode="workspace"');
+      expect(src).not.toContain('data-layout-mode="sidebar"');
       // 保留「存为 / 模板」并将 prefillTemplateContent 传入全宽自动化中心
       expect(src).toContain("prefillTemplateContent");
       expect(src).toContain("openAIAutomationHub");

@@ -849,19 +849,54 @@ export function TeacherMessagesView({
         </TabsList>
 
         {/* 家校书信 Master-Detail */}
-        <TabsContent value="letters" className="mt-4">
+        <TabsContent value="letters" className="mt-4 space-y-4">
+          {/* 顶部全宽联系人检索工具栏（确保左侧联系人目录纯导航零输入） */}
+          <Paper
+            stock="slip"
+            seed="msg-contacts-toolbar"
+            data-testid="teacher-messages-contact-toolbar"
+            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+          >
+            <div className="relative min-w-[220px] flex-1 max-w-md">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted" />
+              <Input
+                value={searchContact}
+                onChange={(e) => setSearchContact(e.target.value)}
+                placeholder="搜索家长或学生姓名..."
+                aria-label="搜索家长或学生姓名"
+                data-testid="teacher-messages-contact-search"
+                className="pl-9"
+              />
+            </div>
+            <div className="flex items-center gap-2 text-xs text-ink-muted">
+              <Badge variant="outline" className="tabular-nums">
+                匹配 {filteredContacts.length} / {contacts.length} 位家长
+              </Badge>
+              {searchContact.trim() ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setSearchContact("")}
+                >
+                  清空搜索
+                </Button>
+              ) : null}
+            </div>
+          </Paper>
+
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            {/* 左栏联系人活页目录 */}
-            <div className={`${mobileShowDetail ? "hidden lg:block" : "block"} lg:col-span-4`}>
+            {/* 左栏联系人活页目录（纯导航零输入） */}
+            <div
+              className={`${mobileShowDetail ? "hidden lg:block" : "block"} lg:col-span-4`}
+              data-testid="teacher-messages-contacts-sidebar"
+            >
               <Paper stock="index-card" seed="msg-contacts-dir" className="flex h-[560px] flex-col p-4">
-                <div className="relative mb-3">
-                  <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted" />
-                  <Input
-                    value={searchContact}
-                    onChange={(e) => setSearchContact(e.target.value)}
-                    placeholder="搜索家长或学生姓名..."
-                    className="pl-9"
-                  />
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="font-hand text-base font-bold text-ink">
+                    家校通讯录 ({filteredContacts.length})
+                  </span>
                 </div>
                 <ScrollArea className="flex-1 pr-1">
                   {filteredContacts.length === 0 ? (

@@ -407,6 +407,7 @@ export function GlobalAssistantProvider({
     if (next) {
       setHasOpened(true);
       setUnreadCompletionCount(0);
+      setWorkspaceExpandedState(true);
     } else {
       setWorkspaceExpandedState(false);
     }
@@ -418,6 +419,7 @@ export function GlobalAssistantProvider({
       if (next) {
         setHasOpened(true);
         setUnreadCompletionCount(0);
+        setWorkspaceExpandedState(true);
       } else {
         setWorkspaceExpandedState(false);
       }
