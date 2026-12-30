@@ -34,6 +34,21 @@ const badgeVariants = cva(
   }
 )
 
+const disableInkBase =
+  "rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:ring-offset-1"
+
+const disableInkVariantClasses: Record<
+  "default" | "secondary" | "destructive" | "outline" | "ghost" | "link",
+  string
+> = {
+  default: `${disableInkBase} border border-ink/25 bg-marker/90`,
+  secondary: `${disableInkBase} bg-hi/85`,
+  destructive: `${disableInkBase} border border-red/80 bg-red`,
+  outline: `${disableInkBase} border border-line bg-paper/70`,
+  ghost: disableInkBase,
+  link: `${disableInkBase} underline-offset-4 hover:underline`,
+}
+
 const BADGE_H = { sm: 20, default: 24, lg: 28 } as const
 const ICON_PX = { sm: 12, default: 14, lg: 16 } as const
 const TALLY_MAX = 20
@@ -47,6 +62,7 @@ function Badge({
   max = 99,
   tally = false,
   asChild = false,
+  disableInk = false,
   seed,
   children,
   ref,
@@ -54,6 +70,7 @@ function Badge({
 }: React.ComponentProps<"span"> &
   VariantProps<typeof badgeVariants> & {
     asChild?: boolean
+    disableInk?: boolean
     tone?: BadgeTone
     count?: number
     max?: number
@@ -71,13 +88,15 @@ function Badge({
     kind: "chip",
     seed,
     layers: forced ? "all" : undefined,
+    enabled: !disableInk,
   })
   const mergedRef = useMergedRef<HTMLElement>(hostRef, ref as React.Ref<HTMLElement> | undefined)
+  const inkNode = disableInk ? null : node
   const shared = {
     "data-variant": v,
     "data-size": s,
-    ref: mergedRef,
-    ...hostProps,
+    ref: disableInk ? (ref as React.Ref<HTMLElement> | undefined) : mergedRef,
+    ...(disableInk ? { "data-ink-disabled": "true" } : hostProps),
     ...props,
   }
 
@@ -85,9 +104,17 @@ function Badge({
   if (asChild) {
     return (
       <IconSizeContext value={iconPx}>
-        <Slot.Root data-slot="badge" {...shared} className={cn(badgeVariants({ variant: v, size: s }), className)}>
+        <Slot.Root
+          data-slot="badge"
+          {...shared}
+          className={cn(
+            badgeVariants({ variant: v, size: s }),
+            disableInk && disableInkVariantClasses[v],
+            className
+          )}
+        >
           <Slot.Slottable>{children}</Slot.Slottable>
-          {node}
+          {inkNode}
         </Slot.Root>
       </IconSizeContext>
     )
@@ -96,8 +123,17 @@ function Badge({
   const shown = children ?? (count === undefined ? undefined : count > max ? `${max}+` : String(count))
   return (
     <IconSizeContext value={iconPx}>
-      <span data-slot="badge" {...shared} className={cn(badgeVariants({ variant: v, size: s }), count !== undefined && "ll-num min-w-6 px-1.5", className)}>
-        {node}
+      <span
+        data-slot="badge"
+        {...shared}
+        className={cn(
+          badgeVariants({ variant: v, size: s }),
+          disableInk && disableInkVariantClasses[v],
+          count !== undefined && "ll-num min-w-6 px-1.5",
+          className
+        )}
+      >
+        {inkNode}
         {tallied ? (
           <>
             <span className="sr-only">{shown}</span>

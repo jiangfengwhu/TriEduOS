@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from "react";
 import {
   AlertTriangle,
   Archive,
@@ -287,6 +296,428 @@ const TEACHER_ROLE_LABELS: Record<ClassTeacherRole, string> = {
   subject_teacher: "任课教师",
   assistant: "助教",
 };
+
+const EMPTY_ROSTER_GROUPS: readonly string[] = [];
+
+function formatParentRelationshipLabel(rel?: string): string {
+  return rel === "mother" ? "妈妈" : rel === "father" ? "爸爸" : "监护人";
+}
+
+export function filterRosterStudents(
+  students: readonly ClassStudentSummary[],
+  query: string,
+): ClassStudentSummary[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return students as ClassStudentSummary[];
+  return students.filter(
+    (s) =>
+      s.displayName.toLowerCase().includes(q) ||
+      (s.email && s.email.toLowerCase().includes(q)) ||
+      (s.studentNo && s.studentNo.toLowerCase().includes(q)),
+  );
+}
+
+export function toggleFilteredStudentSelectionIds(
+  prevSelectedIds: readonly string[],
+  filteredStudents: readonly ClassStudentSummary[],
+  checked: boolean,
+): string[] {
+  const filteredIds = filteredStudents.map((s) => s.studentId);
+  if (checked) {
+    return Array.from(new Set([...prevSelectedIds, ...filteredIds]));
+  }
+  const removeSet = new Set(filteredIds);
+  return prevSelectedIds.filter((id) => !removeSet.has(id));
+}
+
+export interface RosterResetPopoverState {
+  activeClassInviteCode: string;
+  directResetResult: ResetClassStudentPasswordResponse | null;
+  resetTokenInfo: { token: string; expiresAt: string } | null;
+  issuingReset: boolean;
+  customResetPassword: string;
+  resetAdvancedOpen: boolean;
+  onDirectResetPassword: () => void;
+  onIssuePasswordReset: (student: ClassStudentSummary) => void;
+  onCustomResetPasswordChange: (value: string) => void;
+  onResetAdvancedOpenChange: (open: boolean) => void;
+}
+
+export interface RosterStudentRowProps {
+  stu: ClassStudentSummary;
+  rowIndex: number;
+  groups: readonly string[];
+  isSelected: boolean;
+  canMessageStudent: boolean;
+  isResetOpen: boolean;
+  resetPopoverState: RosterResetPopoverState | null;
+  onToggleSelect: (studentId: string, checked: boolean) => void;
+  onOpenProfile360: (student: ClassStudentSummary) => void;
+  onMessageParent: (studentId: string, parentId: string) => void;
+  onOpenResetPassword: (student: ClassStudentSummary) => void;
+  onCloseResetPassword: (studentId: string) => void;
+  onRequestRemoveStudent: (student: ClassStudentSummary) => void;
+}
+
+export const RosterStudentRow = memo(function RosterStudentRow({
+  stu,
+  rowIndex,
+  groups,
+  isSelected,
+  canMessageStudent,
+  isResetOpen,
+  resetPopoverState,
+  onToggleSelect,
+  onOpenProfile360,
+  onMessageParent,
+  onOpenResetPassword,
+  onCloseResetPassword,
+  onRequestRemoveStudent,
+}: RosterStudentRowProps) {
+  const linkedParents = stu.linkedParents ?? [];
+  const isParentBound = Boolean(stu.parentBound && linkedParents.length > 0);
+
+  return (
+    <TableRow data-state={isSelected ? "selected" : undefined}>
+      <TableCell className="w-10">
+        <Checkbox
+          disableInk
+          checked={isSelected}
+          aria-label={`勾选学生 ${stu.displayName}`}
+          data-testid={`roster-select-${stu.studentId}`}
+          onCheckedChange={(checked) => onToggleSelect(stu.studentId, checked === true)}
+        />
+      </TableCell>
+      <TableCell className="font-mono text-xs tabular-nums text-ink-muted">
+        {stu.studentNo || String(rowIndex + 1).padStart(2, "0")}
+      </TableCell>
+      <TableCell className="font-hand font-bold text-ink">
+        <button
+          type="button"
+          data-testid={`roster-student-profile360-name-${stu.studentId}`}
+          onClick={() => void onOpenProfile360(stu)}
+          className="rounded-sm text-left underline-offset-4 transition-[color,transform] hover:text-ink-you hover:underline active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
+        >
+          {stu.displayName}
+        </button>
+      </TableCell>
+      <TableCell className="text-xs text-ink-muted">{stu.email || "预邀未认领"}</TableCell>
+      <TableCell data-testid={`roster-parent-status-${stu.studentId}`}>
+        {isParentBound ? (
+          <div className="flex flex-wrap items-center gap-1">
+            <Badge
+              disableInk
+              variant="outline"
+              className="border-emerald-700/40 bg-emerald-50 text-xs text-emerald-900 dark:border-green/45 dark:bg-emerald-950/75 dark:text-emerald-200"
+            >
+              已绑定家长（
+              {linkedParents
+                .map((p) => `${p.displayName}·${formatParentRelationshipLabel(p.relationship)}`)
+                .join("、")}
+              ）
+            </Badge>
+          </div>
+        ) : (
+          <Badge disableInk variant="outline" className="text-xs text-ink-muted">
+            未绑定
+          </Badge>
+        )}
+      </TableCell>
+      <TableCell>
+        {groups.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {groups.map((g) => (
+              <Stamp
+                key={g}
+                text={g.slice(0, 6)}
+                shape="rect"
+                ink="ink-you"
+                w={64}
+                h={22}
+                tilt={-1}
+                seed={`grp-${g}`}
+              />
+            ))}
+          </div>
+        ) : (
+          <Badge disableInk variant="outline">
+            标准组
+          </Badge>
+        )}
+      </TableCell>
+      <TableCell className="text-right">
+        <div className="flex items-center justify-end gap-1">
+          {isParentBound && canMessageStudent ? (
+            linkedParents.length === 1 ? (
+              <Button
+                disableInk
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid={`roster-contact-parent-${stu.studentId}`}
+                onClick={() => onMessageParent(stu.studentId, linkedParents[0].parentId)}
+              >
+                <MessageSquare className="size-3.5 text-ink-you" />
+                <span className="hidden sm:inline">联系家长</span>
+              </Button>
+            ) : (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    disableInk
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid={`roster-contact-parent-${stu.studentId}`}
+                  >
+                    <MessageSquare className="size-3.5 text-ink-you" />
+                    <span className="hidden sm:inline">联系家长</span>
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-56 space-y-1.5 p-2.5 text-left">
+                  <p className="text-xs font-medium text-ink-muted">
+                    选择要私信的家长（{stu.displayName}）
+                  </p>
+                  {linkedParents.map((p) => (
+                    <Button
+                      disableInk
+                      key={p.parentId}
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="w-full justify-start text-xs"
+                      data-testid={`roster-contact-parent-option-${stu.studentId}-${p.parentId}`}
+                      onClick={() => onMessageParent(stu.studentId, p.parentId)}
+                    >
+                      <MessageSquare className="size-3.5 text-ink-you" />
+                      <span>
+                        {p.displayName}（{formatParentRelationshipLabel(p.relationship)}）
+                      </span>
+                    </Button>
+                  ))}
+                </PopoverContent>
+              </Popover>
+            )
+          ) : null}
+          <Button
+            disableInk
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid={`roster-profile360-${stu.studentId}`}
+            onClick={() => void onOpenProfile360(stu)}
+          >
+            <UserSearch className="size-3.5" />
+            <span className="hidden sm:inline">360° 画像</span>
+          </Button>
+          <Popover
+            open={isResetOpen}
+            onOpenChange={(open) => {
+              if (open) {
+                onOpenResetPassword(stu);
+              } else if (isResetOpen) {
+                onCloseResetPassword(stu.studentId);
+              }
+            }}
+          >
+            <PopoverTrigger asChild>
+              <Button
+                disableInk
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid={`roster-reset-password-${stu.studentId}`}
+                aria-label={`重置 ${stu.displayName} 登录密码`}
+              >
+                <KeyRound className="size-3.5" />
+                <span className="hidden sm:inline">重置密码</span>
+              </Button>
+            </PopoverTrigger>
+            {isResetOpen && resetPopoverState ? (
+              <PopoverContent
+                align="end"
+                className="w-80 space-y-3 p-3.5 text-left"
+                data-testid="student-password-reset-popover"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-hand text-sm font-bold text-ink">
+                      重置登录密码 · {stu.displayName}
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      学号：{stu.studentNo || "未分配"} · 班级码：
+                      {resetPopoverState.activeClassInviteCode || "见凭证中心"}
+                    </p>
+                  </div>
+                  <Button
+                    disableInk
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 w-6 p-0"
+                    aria-label="关闭重置密码浮层"
+                    onClick={() => onCloseResetPassword(stu.studentId)}
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
+
+                {!resetPopoverState.directResetResult && !resetPopoverState.resetTokenInfo ? (
+                  <div className="space-y-2.5">
+                    <Button
+                      disableInk
+                      type="button"
+                      size="sm"
+                      className="w-full"
+                      data-testid="confirm-direct-reset-password-btn"
+                      disabled={resetPopoverState.issuingReset}
+                      onClick={resetPopoverState.onDirectResetPassword}
+                    >
+                      <KeyRound className="size-3.5" />
+                      <span>
+                        {resetPopoverState.issuingReset
+                          ? "签发中..."
+                          : resetPopoverState.customResetPassword.trim()
+                            ? "使用自定义密码重置"
+                            : "一键生成 8 位临时密码"}
+                      </span>
+                    </Button>
+
+                    <Collapsible
+                      open={resetPopoverState.resetAdvancedOpen}
+                      onOpenChange={resetPopoverState.onResetAdvancedOpenChange}
+                    >
+                      <CollapsibleTrigger asChild>
+                        <Button
+                          disableInk
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 w-full justify-between px-2 text-xs text-ink-muted"
+                          data-testid="student-reset-advanced-toggle"
+                        >
+                          <span>高级选项（自定义密码 / 重置令牌）</span>
+                          <ChevronDown
+                            className={`size-3.5 transition-transform ${resetPopoverState.resetAdvancedOpen ? "rotate-180" : ""}`}
+                          />
+                        </Button>
+                      </CollapsibleTrigger>
+                      <CollapsibleContent className="mt-2 space-y-2 border-t border-line-soft pt-2">
+                        <div className="grid gap-1">
+                          <Label htmlFor={`teacher-reset-pw-${stu.studentId}`} className="text-xs">
+                            自定义新密码（至少 8 位）
+                          </Label>
+                          <Input
+                            id={`teacher-reset-pw-${stu.studentId}`}
+                            data-testid="teacher-reset-custom-password-input"
+                            type="text"
+                            value={resetPopoverState.customResetPassword}
+                            onChange={(e) =>
+                              resetPopoverState.onCustomResetPasswordChange(e.target.value)
+                            }
+                            placeholder="留空则自动生成 8 位易读密码"
+                            disabled={resetPopoverState.issuingReset}
+                            className="h-8 text-xs"
+                          />
+                        </div>
+                        <Button
+                          disableInk
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="w-full"
+                          disabled={resetPopoverState.issuingReset}
+                          onClick={() => resetPopoverState.onIssuePasswordReset(stu)}
+                        >
+                          签发一次性重置令牌
+                        </Button>
+                      </CollapsibleContent>
+                    </Collapsible>
+                  </div>
+                ) : null}
+
+                {resetPopoverState.directResetResult ? (
+                  <Paper
+                    stock="slip"
+                    edge="cut"
+                    tilt={false}
+                    seed="direct-reset-slip"
+                    className="space-y-2 p-3"
+                    data-testid="direct-reset-result-card"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-ink-muted">一次性临时密码</span>
+                      {resetPopoverState.directResetResult.accountActivated ? (
+                        <Badge disableInk variant="secondary" className="text-xs">
+                          已激活
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-mono text-xl font-bold tracking-wider text-ink">
+                        {resetPopoverState.directResetResult.temporaryPassword}
+                      </p>
+                      <Button
+                        disableInk
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const res = resetPopoverState.directResetResult;
+                          if (!res) return;
+                          const summary = `学生：${res.displayName}\n学号：${res.studentNo || "见花名册"}\n班级码：${resetPopoverState.activeClassInviteCode || ""}\n临时密码：${res.temporaryPassword}`;
+                          if (navigator.clipboard) {
+                            void navigator.clipboard.writeText(summary);
+                            toast.success("已复制学生登录凭据");
+                          }
+                        }}
+                      >
+                        <Copy className="size-3.5" />
+                        <span>复制凭据</span>
+                      </Button>
+                    </div>
+                    <p className="text-xs leading-relaxed text-ink-muted">
+                      学生使用「学号 + 班级码 + 临时密码」即可直接登录。
+                    </p>
+                  </Paper>
+                ) : null}
+
+                {resetPopoverState.resetTokenInfo ? (
+                  <Paper
+                    stock="slip"
+                    edge="cut"
+                    tilt={false}
+                    seed="reset-token-slip"
+                    className="space-y-1.5 p-3"
+                  >
+                    <p className="text-xs text-ink-muted">一次性重置令牌</p>
+                    <p className="break-all font-mono text-sm font-bold text-ink">
+                      {resetPopoverState.resetTokenInfo.token}
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      有效期至：{resetPopoverState.resetTokenInfo.expiresAt}
+                    </p>
+                  </Paper>
+                ) : null}
+              </PopoverContent>
+            ) : null}
+          </Popover>
+          <Button
+            disableInk
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="text-red-800 hover:text-red-900 dark:text-red"
+            onClick={() => onRequestRemoveStudent(stu)}
+          >
+            <Trash2 className="size-3.5" />
+            <span className="hidden sm:inline">移除</span>
+          </Button>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+});
 
 export function TeacherClassesView({
   initialClasses,
@@ -658,16 +1089,12 @@ export function TeacherClassesView({
     onClearInitialAction?.();
   }, [initialAction, initialSearchQuery, onClearInitialAction, selectedStudentIds]);
 
-  const filteredStudents = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return students;
-    return students.filter(
-      (s) =>
-        s.displayName.toLowerCase().includes(q) ||
-        (s.email && s.email.toLowerCase().includes(q)) ||
-        (s.studentNo && s.studentNo.toLowerCase().includes(q)),
-    );
-  }, [students, searchQuery]);
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  const filteredStudents = useMemo(
+    () => filterRosterStudents(students, deferredSearchQuery),
+    [students, deferredSearchQuery],
+  );
 
   const filteredGroupCandidates = useMemo(() => {
     const q = groupMemberSearch.trim().toLowerCase();
@@ -679,25 +1106,48 @@ export function TeacherClassesView({
     );
   }, [students, groupMemberSearch]);
 
-  const allFilteredSelected =
-    filteredStudents.length > 0 &&
-    filteredStudents.every((s) => selectedStudentIds.includes(s.studentId));
+  const selectedStudentIdSet = useMemo(() => new Set(selectedStudentIds), [selectedStudentIds]);
 
-  const toggleSelectAllFiltered = (checked: boolean) => {
-    const filteredIds = filteredStudents.map((s) => s.studentId);
-    if (checked) {
-      setSelectedStudentIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
-    } else {
-      const removeSet = new Set(filteredIds);
-      setSelectedStudentIds((prev) => prev.filter((id) => !removeSet.has(id)));
-    }
-  };
+  const allFilteredSelected = useMemo(
+    () =>
+      filteredStudents.length > 0 &&
+      filteredStudents.every((s) => selectedStudentIdSet.has(s.studentId)),
+    [filteredStudents, selectedStudentIdSet],
+  );
 
-  const toggleRowStudentSelection = (studentId: string, checked: boolean) => {
+  const toggleSelectAllFiltered = useCallback(
+    (checked: boolean) => {
+      setSelectedStudentIds((prev) =>
+        toggleFilteredStudentSelectionIds(prev, filteredStudents, checked),
+      );
+    },
+    [filteredStudents],
+  );
+
+  const toggleRowStudentSelection = useCallback((studentId: string, checked: boolean) => {
     setSelectedStudentIds((prev) =>
-      checked ? (prev.includes(studentId) ? prev : [...prev, studentId]) : prev.filter((id) => id !== studentId),
+      checked
+        ? prev.includes(studentId)
+          ? prev
+          : [...prev, studentId]
+        : prev.filter((id) => id !== studentId),
     );
-  };
+  }, []);
+
+  const handleMessageStudentParent = useCallback(
+    (studentId: string, parentId: string) => {
+      onMessageStudent?.(studentId, selectedClassId, parentId);
+    },
+    [onMessageStudent, selectedClassId],
+  );
+
+  const handleRequestRemoveStudent = useCallback((student: ClassStudentSummary) => {
+    setRemoveStudentTarget(student);
+  }, []);
+
+  const closeResetPasswordDialog = useCallback((studentId: string) => {
+    setResetTarget((prev) => (prev?.studentId === studentId ? null : prev));
+  }, []);
 
   const toggleGroupMemberSelection = (studentId: string, checked: boolean) => {
     setGroupMemberIds((prev) =>
@@ -1129,13 +1579,13 @@ export function TeacherClassesView({
     }
   };
 
-  const openResetPasswordDialog = (student: ClassStudentSummary) => {
+  const openResetPasswordDialog = useCallback((student: ClassStudentSummary) => {
     setResetTarget(student);
     setCustomResetPassword("");
     setResetAdvancedOpen(false);
     setDirectResetResult(null);
     setResetTokenInfo(null);
-  };
+  }, []);
 
   const handleDirectResetStudentPassword = async () => {
     if (!activeClass || !resetTarget || !guardWrite("重置学生登录密码")) return;
@@ -2460,359 +2910,69 @@ export function TeacherClassesView({
                 </EmptyHeader>
               </Empty>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-10">
-                      <Checkbox
-                        checked={allFilteredSelected}
-                        aria-label="全选当前花名册学生"
-                        data-testid="roster-select-all-checkbox"
-                        onCheckedChange={(checked) => toggleSelectAllFiltered(checked === true)}
-                      />
-                    </TableHead>
-                    <TableHead>学号</TableHead>
-                    <TableHead>学生姓名</TableHead>
-                    <TableHead>账号邮箱</TableHead>
-                    <TableHead>家长绑定</TableHead>
-                    <TableHead>分层分组</TableHead>
-                    <TableHead className="text-right">教务操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filteredStudents.map((stu, idx) => {
-                    const groups = studentGroupMap.get(stu.studentId) ?? [];
-                    const isRowSelected = selectedStudentIds.includes(stu.studentId);
-                    const linkedParents = stu.linkedParents ?? [];
-                    const isParentBound = Boolean(stu.parentBound && linkedParents.length > 0);
-                    const relLabel = (rel?: string) =>
-                      rel === "mother" ? "妈妈" : rel === "father" ? "爸爸" : "监护人";
-                    return (
-                      <TableRow
-                        key={stu.studentId}
-                        data-state={isRowSelected ? "selected" : undefined}
-                      >
-                        <TableCell className="w-10">
-                          <Checkbox
-                            checked={isRowSelected}
-                            aria-label={`勾选学生 ${stu.displayName}`}
-                            data-testid={`roster-select-${stu.studentId}`}
-                            onCheckedChange={(checked) =>
-                              toggleRowStudentSelection(stu.studentId, checked === true)
-                            }
-                          />
-                        </TableCell>
-                        <TableCell className="font-mono text-xs tabular-nums text-ink-muted">
-                          {stu.studentNo || String(idx + 1).padStart(2, "0")}
-                        </TableCell>
-                        <TableCell className="font-hand font-bold text-ink">
-                          <button
-                            type="button"
-                            data-testid={`roster-student-profile360-name-${stu.studentId}`}
-                            onClick={() => void openStudentProfile360(stu)}
-                            className="rounded-sm text-left underline-offset-4 transition-[color,transform] hover:text-ink-you hover:underline active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pencil-mark focus-visible:ring-offset-1"
-                          >
-                            {stu.displayName}
-                          </button>
-                        </TableCell>
-                        <TableCell className="text-xs text-ink-muted">{stu.email || "预邀未认领"}</TableCell>
-                        <TableCell data-testid={`roster-parent-status-${stu.studentId}`}>
-                          {isParentBound ? (
-                            <div className="flex flex-wrap items-center gap-1">
-                              <Badge
-                                variant="outline"
-                                className="border-emerald-700/40 bg-emerald-50 text-xs text-emerald-900 dark:border-green/45 dark:bg-emerald-950/75 dark:text-emerald-200"
-                              >
-                                已绑定家长（
-                                {linkedParents
-                                  .map((p) => `${p.displayName}·${relLabel(p.relationship)}`)
-                                  .join("、")}
-                                ）
-                              </Badge>
-                            </div>
-                          ) : (
-                            <Badge variant="outline" className="text-xs text-ink-muted">
-                              未绑定
-                            </Badge>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          {groups.length > 0 ? (
-                            <div className="flex flex-wrap gap-1.5">
-                              {groups.map((g) => (
-                                <Stamp
-                                  key={g}
-                                  text={g.slice(0, 6)}
-                                  shape="rect"
-                                  ink="ink-you"
-                                  w={64}
-                                  h={22}
-                                  tilt={-1}
-                                  seed={`grp-${stu.studentId}-${g}`}
-                                />
-                              ))}
-                            </div>
-                          ) : (
-                            <Badge variant="outline">标准组</Badge>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1">
-                            {isParentBound && onMessageStudent ? (
-                              linkedParents.length === 1 ? (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  data-testid={`roster-contact-parent-${stu.studentId}`}
-                                  onClick={() =>
-                                    onMessageStudent(
-                                      stu.studentId,
-                                      selectedClassId,
-                                      linkedParents[0].parentId,
-                                    )
-                                  }
-                                >
-                                  <MessageSquare className="size-3.5 text-ink-you" />
-                                  <span className="hidden sm:inline">联系家长</span>
-                                </Button>
-                              ) : (
-                                <Popover>
-                                  <PopoverTrigger asChild>
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="outline"
-                                      data-testid={`roster-contact-parent-${stu.studentId}`}
-                                    >
-                                      <MessageSquare className="size-3.5 text-ink-you" />
-                                      <span className="hidden sm:inline">联系家长</span>
-                                    </Button>
-                                  </PopoverTrigger>
-                                  <PopoverContent align="end" className="w-56 space-y-1.5 p-2.5 text-left">
-                                    <p className="text-xs font-medium text-ink-muted">
-                                      选择要私信的家长（{stu.displayName}）
-                                    </p>
-                                    {linkedParents.map((p) => (
-                                      <Button
-                                        key={p.parentId}
-                                        type="button"
-                                        size="sm"
-                                        variant="ghost"
-                                        className="w-full justify-start text-xs"
-                                        data-testid={`roster-contact-parent-option-${stu.studentId}-${p.parentId}`}
-                                        onClick={() =>
-                                          onMessageStudent(stu.studentId, selectedClassId, p.parentId)
-                                        }
-                                      >
-                                        <MessageSquare className="size-3.5 text-ink-you" />
-                                        <span>
-                                          {p.displayName}（{relLabel(p.relationship)}）
-                                        </span>
-                                      </Button>
-                                    ))}
-                                  </PopoverContent>
-                                </Popover>
-                              )
-                            ) : null}
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              data-testid={`roster-profile360-${stu.studentId}`}
-                              onClick={() => void openStudentProfile360(stu)}
-                            >
-                              <UserSearch className="size-3.5" />
-                              <span className="hidden sm:inline">360° 画像</span>
-                            </Button>
-                            <Popover
-                              open={resetTarget?.studentId === stu.studentId}
-                              onOpenChange={(open) => {
-                                if (open) {
-                                  openResetPasswordDialog(stu);
-                                } else if (resetTarget?.studentId === stu.studentId) {
-                                  setResetTarget(null);
+              <div data-density="calm">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="w-10">
+                        <Checkbox
+                          disableInk
+                          checked={allFilteredSelected}
+                          aria-label="全选当前花名册学生"
+                          data-testid="roster-select-all-checkbox"
+                          onCheckedChange={(checked) => toggleSelectAllFiltered(checked === true)}
+                        />
+                      </TableHead>
+                      <TableHead>学号</TableHead>
+                      <TableHead>学生姓名</TableHead>
+                      <TableHead>账号邮箱</TableHead>
+                      <TableHead>家长绑定</TableHead>
+                      <TableHead>分层分组</TableHead>
+                      <TableHead className="text-right">教务操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredStudents.map((stu, idx) => {
+                      const isResetOpen = resetTarget?.studentId === stu.studentId;
+                      return (
+                        <RosterStudentRow
+                          key={stu.studentId}
+                          stu={stu}
+                          rowIndex={idx}
+                          groups={studentGroupMap.get(stu.studentId) ?? EMPTY_ROSTER_GROUPS}
+                          isSelected={selectedStudentIdSet.has(stu.studentId)}
+                          canMessageStudent={Boolean(onMessageStudent)}
+                          isResetOpen={isResetOpen}
+                          resetPopoverState={
+                            isResetOpen
+                              ? {
+                                  activeClassInviteCode: activeClass?.inviteCode || "",
+                                  directResetResult,
+                                  resetTokenInfo,
+                                  issuingReset,
+                                  customResetPassword,
+                                  resetAdvancedOpen,
+                                  onDirectResetPassword: () =>
+                                    void handleDirectResetStudentPassword(),
+                                  onIssuePasswordReset: (target) =>
+                                    void handleIssuePasswordReset(target),
+                                  onCustomResetPasswordChange: setCustomResetPassword,
+                                  onResetAdvancedOpenChange: setResetAdvancedOpen,
                                 }
-                              }}
-                            >
-                              <PopoverTrigger asChild>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  data-testid={`roster-reset-password-${stu.studentId}`}
-                                  aria-label={`重置 ${stu.displayName} 登录密码`}
-                                >
-                                  <KeyRound className="size-3.5" />
-                                  <span className="hidden sm:inline">重置密码</span>
-                                </Button>
-                              </PopoverTrigger>
-                              <PopoverContent
-                                align="end"
-                                className="w-80 space-y-3 p-3.5 text-left"
-                                data-testid="student-password-reset-popover"
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <div>
-                                    <p className="font-hand text-sm font-bold text-ink">
-                                      重置登录密码 · {stu.displayName}
-                                    </p>
-                                    <p className="text-xs text-ink-muted">
-                                      学号：{stu.studentNo || "未分配"} · 班级码：{activeClass?.inviteCode || "见凭证中心"}
-                                    </p>
-                                  </div>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-6 w-6 p-0"
-                                    aria-label="关闭重置密码浮层"
-                                    onClick={() => setResetTarget(null)}
-                                  >
-                                    <X className="size-3.5" />
-                                  </Button>
-                                </div>
-
-                                {!directResetResult && !resetTokenInfo ? (
-                                  <div className="space-y-2.5">
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      className="w-full"
-                                      data-testid="confirm-direct-reset-password-btn"
-                                      disabled={issuingReset}
-                                      onClick={() => void handleDirectResetStudentPassword()}
-                                    >
-                                      <KeyRound className="size-3.5" />
-                                      <span>
-                                        {issuingReset
-                                          ? "签发中..."
-                                          : customResetPassword.trim()
-                                            ? "使用自定义密码重置"
-                                            : "一键生成 8 位临时密码"}
-                                      </span>
-                                    </Button>
-
-                                    <Collapsible
-                                      open={resetAdvancedOpen}
-                                      onOpenChange={setResetAdvancedOpen}
-                                    >
-                                      <CollapsibleTrigger asChild>
-                                        <Button
-                                          type="button"
-                                          size="sm"
-                                          variant="ghost"
-                                          className="h-7 w-full justify-between px-2 text-xs text-ink-muted"
-                                          data-testid="student-reset-advanced-toggle"
-                                        >
-                                          <span>高级选项（自定义密码 / 重置令牌）</span>
-                                          <ChevronDown
-                                            className={`size-3.5 transition-transform ${resetAdvancedOpen ? "rotate-180" : ""}`}
-                                          />
-                                        </Button>
-                                      </CollapsibleTrigger>
-                                      <CollapsibleContent className="mt-2 space-y-2 border-t border-line-soft pt-2">
-                                        <div className="grid gap-1">
-                                          <Label htmlFor={`teacher-reset-pw-${stu.studentId}`} className="text-xs">
-                                            自定义新密码（至少 8 位）
-                                          </Label>
-                                          <Input
-                                            id={`teacher-reset-pw-${stu.studentId}`}
-                                            data-testid="teacher-reset-custom-password-input"
-                                            type="text"
-                                            value={customResetPassword}
-                                            onChange={(e) => setCustomResetPassword(e.target.value)}
-                                            placeholder="留空则自动生成 8 位易读密码"
-                                            disabled={issuingReset}
-                                            className="h-8 text-xs"
-                                          />
-                                        </div>
-                                        <Button
-                                          type="button"
-                                          variant="outline"
-                                          size="sm"
-                                          className="w-full"
-                                          disabled={issuingReset}
-                                          onClick={() => void handleIssuePasswordReset(stu)}
-                                        >
-                                          签发一次性重置令牌
-                                        </Button>
-                                      </CollapsibleContent>
-                                    </Collapsible>
-                                  </div>
-                                ) : null}
-
-                                {directResetResult ? (
-                                  <Paper
-                                    stock="slip"
-                                    edge="cut"
-                                    tilt={false}
-                                    seed="direct-reset-slip"
-                                    className="space-y-2 p-3"
-                                    data-testid="direct-reset-result-card"
-                                  >
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="text-xs font-medium text-ink-muted">一次性临时密码</span>
-                                      {directResetResult.accountActivated ? (
-                                        <Badge variant="secondary" className="text-xs">
-                                          已激活
-                                        </Badge>
-                                      ) : null}
-                                    </div>
-                                    <div className="flex items-center justify-between gap-2">
-                                      <p className="font-mono text-xl font-bold tracking-wider text-ink">
-                                        {directResetResult.temporaryPassword}
-                                      </p>
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() => {
-                                          const summary = `学生：${directResetResult.displayName}\n学号：${directResetResult.studentNo || "见花名册"}\n班级码：${activeClass?.inviteCode || ""}\n临时密码：${directResetResult.temporaryPassword}`;
-                                          if (navigator.clipboard) {
-                                            void navigator.clipboard.writeText(summary);
-                                            toast.success("已复制学生登录凭据");
-                                          }
-                                        }}
-                                      >
-                                        <Copy className="size-3.5" />
-                                        <span>复制凭据</span>
-                                      </Button>
-                                    </div>
-                                    <p className="text-xs leading-relaxed text-ink-muted">
-                                      学生使用「学号 + 班级码 + 临时密码」即可直接登录。
-                                    </p>
-                                  </Paper>
-                                ) : null}
-
-                                {resetTokenInfo ? (
-                                  <Paper stock="slip" edge="cut" tilt={false} seed="reset-token-slip" className="space-y-1.5 p-3">
-                                    <p className="text-xs text-ink-muted">一次性重置令牌</p>
-                                    <p className="break-all font-mono text-sm font-bold text-ink">
-                                      {resetTokenInfo.token}
-                                    </p>
-                                    <p className="text-xs text-ink-muted">有效期至：{resetTokenInfo.expiresAt}</p>
-                                  </Paper>
-                                ) : null}
-                              </PopoverContent>
-                            </Popover>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="text-red-800 hover:text-red-900 dark:text-red"
-                              onClick={() => setRemoveStudentTarget(stu)}
-                            >
-                              <Trash2 className="size-3.5" />
-                              <span className="hidden sm:inline">移除</span>
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+                              : null
+                          }
+                          onToggleSelect={toggleRowStudentSelection}
+                          onOpenProfile360={openStudentProfile360}
+                          onMessageParent={handleMessageStudentParent}
+                          onOpenResetPassword={openResetPasswordDialog}
+                          onCloseResetPassword={closeResetPasswordDialog}
+                          onRequestRemoveStudent={handleRequestRemoveStudent}
+                        />
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
             )}
           </ScrollCueContainer>
 
