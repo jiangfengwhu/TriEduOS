@@ -747,6 +747,14 @@ async function auditInlineContextualAI(page) {
 }
 
 async function auditGlobalAssistantContinuity(page, roleSpec, timeoutMs, settleMs) {
+  // 若上一入口以弹窗/抽屉形态打开（例如家长端只读教材抽屉），先按 Escape 关闭以免遮挡侧边栏导航点击
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const openOverlay = page.locator('[data-slot="dialog-overlay"][data-state="open"]').first();
+    if (!(await openOverlay.isVisible().catch(() => false))) break;
+    await page.keyboard.press("Escape").catch(() => {});
+    await page.waitForTimeout(200);
+  }
+
   const trigger = page.locator(GLOBAL_ASSISTANT_TRIGGER_SELECTOR).first();
   await trigger.waitFor({ state: "visible", timeout: timeoutMs });
 
@@ -1430,6 +1438,14 @@ async function runDarkDialogContrastProbes({ page, role, tabId, settleMs }) {
           .catch(() => false);
         if (stillOpen) {
           await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(200);
+        }
+        const assistantStillOpen = await page
+          .locator(`${GLOBAL_ASSISTANT_PANEL_SELECTOR}[data-state='open']`)
+          .count()
+          .catch(() => 0);
+        if (assistantStillOpen > 0) {
+          await page.keyboard.press("Control+j").catch(() => {});
           await page.waitForTimeout(200);
         }
       }

@@ -385,6 +385,7 @@ func setupContractSmokeEnv(t *testing.T) *contractSmokeEnv {
 	textbookHandler := NewTextbookHandler(textbookSvc, authenticator, false)
 	asgHandler := NewAssignmentHandler(asgSvc, authenticator, false)
 	obsHandler := NewObservabilityHandler(obsSvc, authenticator, false)
+	obsHandler.SetSystemScopeAccess(false, []string{"admin-contract@school.edu"}, []string{"usr_admin_contract_01"})
 	obsHandler.SetAuditService(auditSvc)
 
 	engine := gin.New()
