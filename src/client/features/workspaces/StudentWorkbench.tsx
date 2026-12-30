@@ -908,6 +908,7 @@ export function StudentWorkbench({
           ) : normalizedTab === "textbooks" ? (
             <StudentTextbooksView
               isExamLocked={examLocked}
+              studentGradeLevel={hub?.enrolledClasses?.[0]?.gradeLevel ?? null}
               onLaunchTutor={handleLaunchTutor}
               pendingEntityFocus={pendingEntityFocus}
               onClearEntityFocus={onClearEntityFocus}
@@ -945,6 +946,7 @@ export function StudentWorkbench({
               onOpenMistakeReview={handleOpenMistakeReview}
               onOpenKnowledgeMastery={handleOpenKnowledgeMastery}
               onLaunchTutor={handleLaunchTutor}
+              onRefreshHub={handleRefreshAll}
             />
           )}
         </Reveal>

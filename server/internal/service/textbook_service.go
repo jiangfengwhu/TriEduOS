@@ -1723,6 +1723,108 @@ func (s *TextbookService) CreateAnnotation(ctx context.Context, user *auth.AuthU
 	}, nil
 }
 
+type UpdateAnnotationInput struct {
+	HighlightText *string        `json:"highlightText"`
+	NoteContent   *string        `json:"noteContent"`
+	Color         *string        `json:"color"`
+	Rect          map[string]any `json:"rect"`
+}
+
+func (s *TextbookService) UpdateAnnotation(ctx context.Context, user *auth.AuthUser, docID, annotationID string, in UpdateAnnotationInput) (repository.DocumentAnnotationItem, error) {
+	if user == nil {
+		return repository.DocumentAnnotationItem{}, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	docID = strings.TrimSpace(docID)
+	annotationID = strings.TrimSpace(annotationID)
+	if docID == "" || annotationID == "" {
+		return repository.DocumentAnnotationItem{}, apierror.BadRequest("VALIDATION_ERROR", "Document ID and annotation ID are required")
+	}
+	if in.HighlightText == nil && in.NoteContent == nil && in.Color == nil && in.Rect == nil {
+		return repository.DocumentAnnotationItem{}, apierror.BadRequest("VALIDATION_ERROR", "At least one field must be provided to update annotation")
+	}
+	if in.Color != nil {
+		c := strings.TrimSpace(*in.Color)
+		if c != "yellow" && c != "green" && c != "blue" && c != "pink" {
+			return repository.DocumentAnnotationItem{}, apierror.BadRequest("VALIDATION_ERROR", "Invalid annotation color")
+		}
+	}
+	if s.repo == nil || s.repo.Pool() == nil {
+		return repository.DocumentAnnotationItem{}, apierror.Internal("Textbook repository is not initialized")
+	}
+
+	var (
+		item      repository.DocumentAnnotationItem
+		uname     *string
+		rectJSON  *string
+		createdAt time.Time
+		updatedAt time.Time
+	)
+	err := s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT a.id, a.document_id, a.school_id, a.user_id, u.display_name, a.page_number,
+		        a.highlight_text, a.note_content, a.color, a.rect_json, a.created_at, a.updated_at
+		 FROM textbook_annotations a
+		 LEFT JOIN users u ON u.id = a.user_id
+		 WHERE a.id = $1 AND a.document_id = $2
+		 LIMIT 1`,
+		annotationID, docID,
+	).Scan(
+		&item.ID, &item.DocumentID, &item.SchoolID, &item.UserID, &uname, &item.PageNumber,
+		&item.HighlightText, &item.NoteContent, &item.Color, &rectJSON, &createdAt, &updatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return repository.DocumentAnnotationItem{}, apierror.NotFound("NOT_FOUND", "Annotation not found")
+		}
+		return repository.DocumentAnnotationItem{}, apierror.Internal("Failed to load annotation")
+	}
+	if item.SchoolID != user.SchoolID || (user.Role != "admin" && item.UserID != user.ID) {
+		return repository.DocumentAnnotationItem{}, apierror.Forbidden("FORBIDDEN", "You can only edit your own annotations")
+	}
+
+	if uname != nil {
+		item.UserName = *uname
+	}
+	if rectJSON != nil && *rectJSON != "" {
+		_ = json.Unmarshal([]byte(*rectJSON), &item.Rect)
+	}
+
+	if in.HighlightText != nil {
+		item.HighlightText = strings.TrimSpace(*in.HighlightText)
+	}
+	if in.NoteContent != nil {
+		item.NoteContent = strings.TrimSpace(*in.NoteContent)
+	}
+	if in.Color != nil {
+		item.Color = strings.TrimSpace(*in.Color)
+	}
+	if in.Rect != nil {
+		item.Rect = in.Rect
+		b, _ := json.Marshal(in.Rect)
+		str := string(b)
+		rectJSON = &str
+	}
+
+	if item.HighlightText == "" && item.NoteContent == "" {
+		return repository.DocumentAnnotationItem{}, apierror.BadRequest("VALIDATION_ERROR", "Annotation highlight text or note content cannot both be empty")
+	}
+
+	now := time.Now().UTC()
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`UPDATE textbook_annotations
+		 SET highlight_text = $1, note_content = $2, color = $3, rect_json = $4, updated_at = $5
+		 WHERE id = $6 AND document_id = $7 AND school_id = $8`,
+		item.HighlightText, item.NoteContent, item.Color, rectJSON, now, annotationID, docID, item.SchoolID,
+	)
+	if err != nil {
+		return repository.DocumentAnnotationItem{}, apierror.Internal("Failed to update annotation")
+	}
+	item.CreatedAt = repository.FormatISO(createdAt)
+	item.UpdatedAt = repository.FormatISO(now)
+	return item, nil
+}
+
 func (s *TextbookService) DeleteAnnotation(ctx context.Context, user *auth.AuthUser, docID, annotationID string) error {
 	var ownerID, schoolID string
 	err := s.repo.Pool().QueryRow(

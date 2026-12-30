@@ -9,9 +9,11 @@ import {
   Lock,
   Sparkles,
   Square,
+  StickyNote,
   Target,
   X,
 } from "lucide-react";
+import type { AnnotationColor } from "@shared/types";
 import {
   createStudentMistake,
   getActiveProviderRequestConfig,
@@ -155,6 +157,12 @@ export function parseTextbookAnalysisPayload(
   };
 }
 
+export interface TextbookInlineExternalAction {
+  type: "concept" | "exam" | "collect-mistake";
+  nonce: number;
+  excerpt?: string;
+}
+
 export interface TextbookInlineAnalysisCardProps {
   textbookId: string;
   textbookTitle: string;
@@ -166,6 +174,12 @@ export interface TextbookInlineAnalysisCardProps {
   pageContent: string;
   userId?: string | null;
   onClearExcerpt?: () => void;
+  externalAction?: TextbookInlineExternalAction | null;
+  onSaveAnalysisAsNote?: (params: {
+    highlightText: string;
+    noteContent: string;
+    color: AnnotationColor;
+  }) => Promise<boolean>;
 }
 
 /**
@@ -186,6 +200,8 @@ export function TextbookInlineAnalysisCard({
   pageContent,
   userId,
   onClearExcerpt,
+  externalAction,
+  onSaveAnalysisAsNote,
 }: TextbookInlineAnalysisCardProps) {
   const { isSandbox, guardWrite } = useRoleSandboxWriteGuard("学生");
   const { context: assistantContext } = useGlobalAssistantState();
@@ -196,23 +212,38 @@ export function TextbookInlineAnalysisCard({
   const [analysis, setAnalysis] = useState<TextbookStructuredAnalysis | null>(null);
   const [savingMistake, setSavingMistake] = useState(false);
   const [mistakeSaved, setMistakeSaved] = useState(false);
+  const [savingNote, setSavingNote] = useState(false);
+  const [noteSaved, setNoteSaved] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const analysisCacheRef = useRef<Record<string, TextbookStructuredAnalysis>>({});
+  const prevTextbookIdRef = useRef<string>(textbookId);
+  const lastHandledActionNonceRef = useRef<number>(0);
 
   useEffect(() => {
+    const cache = analysisCacheRef.current;
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
+      for (const k of Object.keys(cache)) {
+        delete cache[k];
+      }
     };
   }, []);
 
-  // 翻页或更换教材时重置旧页解析卡片
+  // 按 textbookId:pageNumber 维护会话级内存缓存：切换教材时清空，翻页返回时自动恢复
   useEffect(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    if (prevTextbookIdRef.current !== textbookId) {
+      analysisCacheRef.current = {};
+      prevTextbookIdRef.current = textbookId;
+    }
+    const cacheKey = `${textbookId}:${currentPage}`;
     setAnalyzingMode(null);
     setStreamCharCount(0);
-    setAnalysis(null);
+    setAnalysis(analysisCacheRef.current[cacheKey] ?? null);
     setMistakeSaved(false);
+    setNoteSaved(false);
   }, [textbookId, currentPage]);
 
   const handleStopAnalysis = useCallback(() => {
@@ -235,7 +266,7 @@ export function TextbookInlineAnalysisCard({
     : `第 ${currentPage} 页正文`;
 
   const runAnalysis = useCallback(
-    async (mode: TextbookAnalysisMode) => {
+    async (mode: TextbookAnalysisMode, overrideExcerpt?: string) => {
       if (isExamLocked) {
         toast.info("当前处于限时测验锁定状态，已暂禁教材 AI 原位精讲");
         return;
@@ -248,15 +279,19 @@ export function TextbookInlineAnalysisCard({
       const controller = new AbortController();
       abortRef.current = controller;
 
+      const effectiveSnippet = overrideExcerpt?.trim() || targetSnippet;
+      const cacheKey = `${textbookId}:${currentPage}`;
+
       setAnalyzingMode(mode);
       setStreamCharCount(0);
       setAnalysis(null);
+      setNoteSaved(false);
 
       const structuredInput = [
         `教材：《${textbookTitle}》（${subject}）`,
         chapterTitle ? `章节：${chapterTitle}` : "",
         `页码：第 ${currentPage} 页`,
-        `待解析内容：\n${targetSnippet.slice(0, 1200)}`,
+        `待解析内容：\n${effectiveSnippet.slice(0, 1200)}`,
       ]
         .filter(Boolean)
         .join("\n");
@@ -306,6 +341,7 @@ export function TextbookInlineAnalysisCard({
           mode,
           chapterTitle || `${textbookTitle} 第 ${currentPage} 页`,
         );
+        analysisCacheRef.current[cacheKey] = parsed;
         setAnalysis(parsed);
       } catch (err) {
         if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
@@ -333,45 +369,97 @@ export function TextbookInlineAnalysisCard({
       isSandbox,
       subject,
       targetSnippet,
+      textbookId,
       textbookTitle,
     ],
   );
 
-  const handleSaveToMistakes = async () => {
-    if (!guardWrite("一键收录教材错题")) return;
-    setSavingMistake(true);
-    try {
-      const questionText =
-        selectedExcerpt.trim() ||
-        analysis?.exampleHint ||
-        analysis?.coreDefinition ||
-        `《${textbookTitle}》第 ${currentPage} 页重点摘录：${pageContent.slice(0, 180)}`;
-      const errorReason =
-        analysis?.pitfalls?.[0] || "教材划词/选页重点易错概念，待结合例题巩固";
-      const notesParts = [
-        `来源：《${textbookTitle}》第 ${currentPage} 页${chapterTitle ? ` · ${chapterTitle}` : ""}`,
-        analysis?.coreDefinition ? `核心定义：${analysis.coreDefinition}` : "",
-        analysis?.examTags?.length ? `考点标签：${analysis.examTags.join(" / ")}` : "",
-      ].filter(Boolean);
+  const handleSaveToMistakes = useCallback(
+    async (overrideExcerpt?: string) => {
+      if (!guardWrite("一键收录教材错题")) return;
+      setSavingMistake(true);
+      try {
+        const excerptText = (overrideExcerpt ?? selectedExcerpt).trim();
+        const questionText =
+          excerptText ||
+          analysis?.exampleHint ||
+          analysis?.coreDefinition ||
+          `《${textbookTitle}》第 ${currentPage} 页重点摘录：${pageContent.slice(0, 180)}`;
+        const errorReason =
+          analysis?.pitfalls?.[0] || "教材划词/选页重点易错概念，待结合例题巩固";
+        const notesParts = [
+          `来源：《${textbookTitle}》第 ${currentPage} 页${chapterTitle ? ` · ${chapterTitle}` : ""}`,
+          analysis?.coreDefinition ? `核心定义：${analysis.coreDefinition}` : "",
+          analysis?.examTags?.length ? `考点标签：${analysis.examTags.join(" / ")}` : "",
+        ].filter(Boolean);
 
-      await createStudentMistake({
-        textbookId,
-        chapterId: chapterId ?? null,
-        sourcePage: currentPage,
-        subject: subject || "综合",
-        knowledgePoint: chapterTitle || analysis?.title || textbookTitle,
-        questionText,
-        errorReason,
-        difficulty: "medium",
-        masteryStatus: "unmastered",
-        notes: notesParts.join("\n"),
+        await createStudentMistake({
+          textbookId,
+          chapterId: chapterId ?? null,
+          sourcePage: currentPage,
+          subject: subject || "综合",
+          knowledgePoint: chapterTitle || analysis?.title || textbookTitle,
+          questionText,
+          errorReason,
+          difficulty: "medium",
+          masteryStatus: "unmastered",
+          notes: notesParts.join("\n"),
+        });
+        setMistakeSaved(true);
+        toast.success("已一键收录至错题本，可前往「错题与学情」巩固复习");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "收录错题失败");
+      } finally {
+        setSavingMistake(false);
+      }
+    },
+    [
+      analysis,
+      chapterId,
+      chapterTitle,
+      currentPage,
+      guardWrite,
+      pageContent,
+      selectedExcerpt,
+      subject,
+      textbookId,
+      textbookTitle,
+    ],
+  );
+
+  // 响应正文选区浮标直接触发的概念拆解 / 考点提炼 / 一键收错题动作
+  useEffect(() => {
+    if (!externalAction || externalAction.nonce <= 0) return;
+    if (externalAction.nonce === lastHandledActionNonceRef.current) return;
+    lastHandledActionNonceRef.current = externalAction.nonce;
+    if (externalAction.type === "concept" || externalAction.type === "exam") {
+      void runAnalysis(externalAction.type, externalAction.excerpt);
+    } else if (externalAction.type === "collect-mistake") {
+      void handleSaveToMistakes(externalAction.excerpt);
+    }
+  }, [externalAction, handleSaveToMistakes, runAnalysis]);
+
+  const handleSaveAnalysisAsNote = async () => {
+    if (!analysis || !onSaveAnalysisAsNote || savingNote) return;
+    if (!guardWrite("将 AI 解析贴为本页便签")) return;
+    setSavingNote(true);
+    try {
+      const modeLabel = analysis.mode === "concept" ? "概念拆解" : "考点提炼";
+      const noteParts = [
+        `【${modeLabel}】${analysis.title}`,
+        `核心定义：${analysis.coreDefinition}`,
+        analysis.pitfalls.length > 0 ? `易错点：${analysis.pitfalls.join("；")}` : "",
+      ].filter(Boolean);
+      const ok = await onSaveAnalysisAsNote({
+        highlightText: selectedExcerpt.trim() || analysis.title || `第 ${currentPage} 页重点`,
+        noteContent: noteParts.join("\n"),
+        color: "yellow",
       });
-      setMistakeSaved(true);
-      toast.success("已一键收录至错题本，可前往「错题与学情」巩固复习");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "收录错题失败");
+      if (ok) {
+        setNoteSaved(true);
+      }
     } finally {
-      setSavingMistake(false);
+      setSavingNote(false);
     }
   };
 
@@ -565,6 +653,26 @@ export function TextbookInlineAnalysisCard({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="font-hand text-base font-bold text-ink">{analysis.title}</h4>
             <div className="flex flex-wrap items-center gap-1.5">
+              {onSaveAnalysisAsNote ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={noteSaved ? "secondary" : "outline"}
+                  disabled={savingNote}
+                  data-testid="textbook-analysis-save-note-btn"
+                  onClick={() => void handleSaveAnalysisAsNote()}
+                  className="h-7 gap-1 px-2 text-xs"
+                >
+                  {savingNote ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : noteSaved ? (
+                    <CheckCircle2 className="size-3.5 text-green" />
+                  ) : (
+                    <StickyNote className="size-3.5 text-marker" />
+                  )}
+                  <span>{savingNote ? "保存中..." : noteSaved ? "已贴为便签" : "贴为本页便签"}</span>
+                </Button>
+              ) : null}
               <ReadAloudButton
                 text={[
                   analysis.title,

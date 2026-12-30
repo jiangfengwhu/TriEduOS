@@ -1,11 +1,14 @@
 package handler
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 func TestParseDocumentDetailOptions(t *testing.T) {
@@ -60,3 +63,43 @@ func TestParseDocumentDetailOptions(t *testing.T) {
 		}
 	})
 }
+
+func TestTextbookHandlerUpdateAnnotationValidation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := NewTextbookHandler(&service.TextbookService{}, nil, false)
+
+	t.Run("rejects malformed JSON body", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Params = gin.Params{
+			{Key: "id", Value: "doc_1"},
+			{Key: "annotationId", Value: "ann_1"},
+		}
+		c.Set("auth_user", &auth.AuthUser{ID: "stu_1", SchoolID: "sch_1", Role: "student"})
+		c.Request = httptest.NewRequest(http.MethodPatch, "/api/documents/doc_1/annotations/ann_1", bytes.NewBufferString("{bad"))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		h.updateAnnotation(c)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for malformed json, got %d (%s)", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("rejects invalid color in PATCH body", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Params = gin.Params{
+			{Key: "id", Value: "doc_1"},
+			{Key: "annotationId", Value: "ann_1"},
+		}
+		c.Set("auth_user", &auth.AuthUser{ID: "stu_1", SchoolID: "sch_1", Role: "student"})
+		c.Request = httptest.NewRequest(http.MethodPatch, "/api/documents/doc_1/annotations/ann_1", bytes.NewBufferString(`{"color":"neon"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		h.updateAnnotation(c)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid color, got %d (%s)", w.Code, w.Body.String())
+		}
+	})
+}
+

@@ -3,16 +3,20 @@ import {
   ArrowLeft,
   Bookmark,
   BookmarkCheck,
+  BookMarked,
   BookOpen,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Edit3,
   FileUp,
+  Lightbulb,
   ListTree,
   Loader2,
   MessageSquarePlus,
   Plus,
   ScanText,
-  Sparkles,
+  Target,
   Trash2,
   X,
   ZoomIn,
@@ -40,6 +44,7 @@ import {
   fetchWorkbenchTextbooks,
   registerAndParseDocumentApi,
   removeWorkbenchTextbook,
+  updateDocumentAnnotationApi,
   updateStudentChapterProgress,
   uploadStorageFile,
 } from "@/api";
@@ -110,7 +115,10 @@ import {
   WorkbenchSectionSkeleton,
 } from "@/features/shared/workbench-primitives";
 import type { TutorLaunchContext } from "./shared";
-import { TextbookInlineAnalysisCard } from "./TextbookInlineAnalysisCard";
+import {
+  TextbookInlineAnalysisCard,
+  type TextbookInlineExternalAction,
+} from "./TextbookInlineAnalysisCard";
 import {
   buildHighlightedTextSegments,
   buildTextbookAssistantContext,
@@ -121,9 +129,19 @@ import {
 export interface StudentTextbooksViewProps {
   userRole?: UserRole;
   isExamLocked?: boolean;
+  studentGradeLevel?: number | null;
   onLaunchTutor?: (ctx?: TutorLaunchContext) => void;
   pendingEntityFocus?: PendingEntityFocus | null;
   onClearEntityFocus?: () => void;
+}
+
+export function resolveStageFromGradeLevel(gradeLevel?: number | null): K12Stage | "all" {
+  if (typeof gradeLevel !== "number" || !Number.isFinite(gradeLevel) || gradeLevel < 1 || gradeLevel > 12) {
+    return "all";
+  }
+  if (gradeLevel <= 6) return "elementary";
+  if (gradeLevel <= 9) return "middle";
+  return "high";
 }
 
 const ANNOTATION_COLOR_MAP: Record<AnnotationColor, "yellow" | "green" | "blue" | "pink"> = {
@@ -266,7 +284,7 @@ function flattenChapters(nodes: TextbookChapterNode[]): TextbookChapterNode[] {
 
 export function StudentTextbooksView({
   isExamLocked = false,
-  onLaunchTutor,
+  studentGradeLevel = null,
   pendingEntityFocus,
   onClearEntityFocus,
 }: StudentTextbooksViewProps) {
@@ -288,7 +306,9 @@ export function StudentTextbooksView({
   const [catalogStage, setCatalogStage] = useState<string>("all");
   const [catalogGrade, setCatalogGrade] = useState<string>("all");
   const [catalogSemester, setCatalogSemester] = useState<string>("all");
+  const [catalogVisibleCount, setCatalogVisibleCount] = useState(20);
   const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [pdfDropActive, setPdfDropActive] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   // Active PDF Reader state
@@ -354,18 +374,22 @@ export function StudentTextbooksView({
   const [zoom, setZoom] = useState(100);
   const [tocOpen, setTocOpen] = useState(false);
   const [notesTab, setNotesTab] = useState<"page" | "all">("page");
-  const [noteDialogOpen, setNoteDialogOpen] = useState(false);
+  const [noteComposerOpen, setNoteComposerOpen] = useState(false);
+  const [editingAnnotation, setEditingAnnotation] = useState<TextbookAnnotationItem | null>(null);
+  const [pendingAnalysisAction, setPendingAnalysisAction] =
+    useState<TextbookInlineExternalAction | null>(null);
   const [selectedExcerpt, setSelectedExcerpt] = useState("");
   const [selectionPopover, setSelectionPopover] = useState<{
     text: string;
     top: number;
     left: number;
   } | null>(null);
-  const [popoverNoteOpen, setPopoverNoteOpen] = useState(false);
-  const [popoverNoteDraft, setPopoverNoteDraft] = useState("");
   const pdfCanvasContainerRef = useRef<HTMLDivElement | null>(null);
+  const noteComposerRef = useRef<HTMLDivElement | null>(null);
+  const noteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const analysisCardRef = useRef<HTMLDivElement | null>(null);
 
-  // Add annotation form
+  // Add / edit annotation form (rendered non-blocking inside main canvas)
   const [noteContent, setNoteContent] = useState("");
   const [noteColor, setNoteColor] = useState<AnnotationColor>("yellow");
   const [savingNote, setSavingNote] = useState(false);
@@ -426,8 +450,18 @@ export function StudentTextbooksView({
   );
 
   const openAddDialog = async () => {
+    const defaultStage = resolveStageFromGradeLevel(studentGradeLevel);
+    const defaultGrade =
+      typeof studentGradeLevel === "number" && studentGradeLevel >= 1 && studentGradeLevel <= 12
+        ? String(studentGradeLevel)
+        : "all";
+    setCatalogStage(defaultStage);
+    setCatalogGrade(defaultGrade);
+    setCatalogSemester("all");
+    setCatalogQuery("");
+    setCatalogVisibleCount(20);
     setAddDialogOpen(true);
-    await loadCatalogBooks();
+    await loadCatalogBooks({ stage: defaultStage, grade: defaultGrade, semester: "all" });
   };
 
   const handleAddToShelf = async (textbookId: string) => {
@@ -452,9 +486,13 @@ export function StudentTextbooksView({
     }
   };
 
-  const handleUploadCustomPdf = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const uploadCustomPdfFile = async (file: File) => {
+    const isPdf =
+      file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+    if (!isPdf) {
+      toast.error("仅支持上传 PDF 格式的教材或复习讲义");
+      return;
+    }
     if (!guardWrite("上传个人 PDF 教材")) return;
     setUploadingPdf(true);
     try {
@@ -481,6 +519,21 @@ export function StudentTextbooksView({
     }
   };
 
+  const handleUploadCustomPdf = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await uploadCustomPdfFile(file);
+  };
+
+  const handleDropCustomPdf = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setPdfDropActive(false);
+    if (uploadingPdf) return;
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    void uploadCustomPdfFile(file);
+  };
+
   const handleOpenReader = async (
     book: TextbookSummary,
     options?: { initialPage?: number },
@@ -505,8 +558,9 @@ export function StudentTextbooksView({
     setNotesTab("page");
     setSelectedExcerpt("");
     setSelectionPopover(null);
-    setPopoverNoteOpen(false);
-    setPopoverNoteDraft("");
+    setNoteComposerOpen(false);
+    setEditingAnnotation(null);
+    setPendingAnalysisAction(null);
     setFocusedAnnotationId(null);
     setDocDetail(null);
     setAnnotations([]);
@@ -659,7 +713,6 @@ export function StudentTextbooksView({
     abortPendingOcrFetch();
     setFocusedAnnotationId(null);
     setSelectionPopover(null);
-    setPopoverNoteOpen(false);
   }, [currentPage, abortPendingOcrFetch]);
 
   const handleRunPageOcr = useCallback(async () => {
@@ -893,8 +946,6 @@ export function StudentTextbooksView({
       }
       setSelectedExcerpt("");
       setSelectionPopover(null);
-      setPopoverNoteOpen(false);
-      setPopoverNoteDraft("");
       toast.success(
         trimmedNote
           ? `已在第 ${currentPage} 页贴上批注便签`
@@ -909,8 +960,90 @@ export function StudentTextbooksView({
     }
   };
 
-  const handleCreateAnnotation = async (e: React.SyntheticEvent<HTMLFormElement>) => {
+  const focusInlineNoteComposer = () => {
+    const focusNow = () => {
+      const card = noteComposerRef.current;
+      if (card && typeof card.scrollIntoView === "function") {
+        card.scrollIntoView({ behavior: getScrollBehavior(card), block: "nearest" });
+      }
+      noteTextareaRef.current?.focus();
+    };
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(focusNow);
+    } else {
+      focusNow();
+    }
+  };
+
+  const openNewNoteComposer = (excerptOverride?: string) => {
+    if (typeof excerptOverride === "string" && excerptOverride.trim()) {
+      setSelectedExcerpt(excerptOverride.trim());
+    }
+    setEditingAnnotation(null);
+    setNoteContent("");
+    setNoteComposerOpen(true);
+    setSelectionPopover(null);
+    focusInlineNoteComposer();
+  };
+
+  const openEditNoteComposer = (ann: TextbookAnnotationItem) => {
+    if (ann.pageNumber !== currentPage) {
+      goToPage(ann.pageNumber);
+    }
+    setEditingAnnotation(ann);
+    setNoteContent(ann.noteContent ?? "");
+    setNoteColor(ann.color ?? "yellow");
+    setNoteComposerOpen(true);
+    setSelectionPopover(null);
+    focusInlineNoteComposer();
+  };
+
+  const closeNoteComposer = () => {
+    setNoteComposerOpen(false);
+    setEditingAnnotation(null);
+    setNoteContent("");
+  };
+
+  const handleSubmitNoteComposer = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (editingAnnotation) {
+      const trimmedNote = noteContent.trim();
+      if (!trimmedNote && !editingAnnotation.highlightText.trim()) {
+        toast.error("便签内容与高亮摘录不能同时为空");
+        return;
+      }
+      if (!guardWrite("编辑教材批注便签")) return;
+      setSavingNote(true);
+      try {
+        const docId = docDetail?.document?.id;
+        if (docId && !editingAnnotation.id.startsWith("local-ann-")) {
+          const res = await updateDocumentAnnotationApi(docId, editingAnnotation.id, {
+            noteContent: trimmedNote,
+            color: noteColor,
+          });
+          setAnnotations((prev) =>
+            prev.map((item) => (item.id === editingAnnotation.id ? res.annotation : item)),
+          );
+        } else {
+          const now = new Date().toISOString();
+          setAnnotations((prev) =>
+            prev.map((item) =>
+              item.id === editingAnnotation.id
+                ? { ...item, noteContent: trimmedNote, color: noteColor, updatedAt: now }
+                : item,
+            ),
+          );
+        }
+        closeNoteComposer();
+        toast.success("已更新批注便签");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "更新批注失败");
+      } finally {
+        setSavingNote(false);
+      }
+      return;
+    }
+
     const ok = await submitAnnotation({
       highlightText: selectedExcerpt,
       noteContent,
@@ -918,7 +1051,7 @@ export function StudentTextbooksView({
       clearSidebarDraft: true,
     });
     if (ok) {
-      setNoteDialogOpen(false);
+      setNoteComposerOpen(false);
     }
   };
 
@@ -933,13 +1066,21 @@ export function StudentTextbooksView({
     });
   };
 
-  const handleSavePopoverNote = async () => {
-    const targetText = selectionPopover?.text || selectedExcerpt;
-    await submitAnnotation({
-      highlightText: targetText,
-      noteContent: popoverNoteDraft,
-      color: noteColor,
+  const handleSelectionAnalysisAction = (type: TextbookInlineExternalAction["type"]) => {
+    const targetText = (selectionPopover?.text || selectedExcerpt).trim();
+    if (targetText) {
+      setSelectedExcerpt(targetText);
+    }
+    setSelectionPopover(null);
+    setPendingAnalysisAction({
+      type,
+      nonce: Date.now(),
+      excerpt: targetText || undefined,
     });
+    const node = analysisCardRef.current;
+    if (node && typeof node.scrollIntoView === "function") {
+      node.scrollIntoView({ behavior: getScrollBehavior(node), block: "nearest" });
+    }
   };
 
   const handleCaptureTextSelection = () => {
@@ -948,7 +1089,6 @@ export function StudentTextbooksView({
     const sel = selection?.toString().trim() ?? "";
     if (!sel) {
       setSelectionPopover(null);
-      setPopoverNoteOpen(false);
       return;
     }
     setSelectedExcerpt(sel);
@@ -1033,6 +1173,19 @@ export function StudentTextbooksView({
     return shelfItems.filter((item) => item.textbook.subjectZh === subjectTab);
   }, [shelfItems, subjectTab]);
 
+  const shelfBookIds = useMemo(
+    () => new Set(shelfItems.map((item) => item.textbook.id)),
+    [shelfItems],
+  );
+
+  const filteredCatalogBooks = useMemo(() => {
+    const q = catalogQuery.trim().toLowerCase();
+    if (!q) return catalogBooks;
+    return catalogBooks.filter((b) =>
+      `${b.titleZh} ${b.subjectZh} ${b.publisher}`.toLowerCase().includes(q),
+    );
+  }, [catalogBooks, catalogQuery]);
+
   // 向全局个人助手注册教材阅读器 / 书架上下文（scope="view"）
   const textbookAssistantContext = useMemo(
     () =>
@@ -1116,6 +1269,9 @@ export function StudentTextbooksView({
               variant="ghost"
               onClick={() => {
                 abortAllReaderRequests();
+                setNoteComposerOpen(false);
+                setEditingAnnotation(null);
+                setPendingAnalysisAction(null);
                 setActiveBook(null);
               }}
             >
@@ -1218,32 +1374,6 @@ export function StudentTextbooksView({
                 <span>{isOcrRunning ? "正在 OCR 补识..." : "OCR 补识本页"}</span>
               </Button>
             ) : null}
-
-            {onLaunchTutor ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={isExamLocked}
-                data-testid="textbook-launch-tutor-btn"
-                onClick={() =>
-                  onLaunchTutor({
-                    subject: activeBook.subjectZh || undefined,
-                    knowledgePoint: activeChapter?.titleZh || activeBook.titleZh,
-                    sourceTab: "textbooks",
-                    sourceLabel: `${activeBook.titleZh} · 第 ${currentPage} 页`,
-                    excerpt: selectedExcerpt || undefined,
-                    pageContext: pageTextForCompanion,
-                    prompt: selectedExcerpt
-                      ? `我在读《${activeBook.titleZh}》第 ${currentPage} 页时划选了这段内容，请用启发式提问帮我理解它。`
-                      : `请用通俗的例子和启发式提问帮我理解《${activeBook.titleZh}》第 ${currentPage} 页的核心概念。`,
-                  })
-                }
-              >
-                <Sparkles className="size-4 text-marker" />
-                <span>{selectedExcerpt ? "携选段问助教" : "苏格拉底伴学"}</span>
-              </Button>
-            ) : null}
           </div>
         </Paper>
 
@@ -1261,104 +1391,78 @@ export function StudentTextbooksView({
                     aria-label="正文选区快捷操作浮标"
                     data-testid="textbook-selection-popover"
                     style={{ top: `${selectionPopover.top}px`, left: `${selectionPopover.left}px` }}
-                    className="absolute z-20 flex max-w-[92%] flex-col gap-2 rounded-sm border border-line bg-paper p-2 text-xs text-ink shadow-md"
+                    className="absolute z-20 flex max-w-[96%] flex-wrap items-center gap-1.5 rounded-sm border border-line bg-paper p-2 text-xs text-ink shadow-md"
                   >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="px-1 text-ink-muted">高亮</span>
-                      {HIGHLIGHT_SWATCH_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.color}
-                          type="button"
-                          disabled={savingNote}
-                          aria-label={opt.label}
-                          title={opt.label}
-                          data-testid={`selection-highlight-${opt.color}`}
-                          onClick={() => void handleQuickHighlightFromSelection(opt.color)}
-                          className={`size-5 rounded-full border transition-transform hover:scale-110 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none ${opt.swatchClass}`}
-                        />
-                      ))}
-                      <Separator orientation="vertical" className="mx-0.5 h-4" />
-                      <Button
+                    <span className="px-1 text-ink-muted">高亮</span>
+                    {HIGHLIGHT_SWATCH_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.color}
                         type="button"
-                        size="sm"
-                        variant={popoverNoteOpen ? "secondary" : "ghost"}
-                        className="h-7 px-2 text-xs"
-                        data-testid="selection-add-note-btn"
-                        onClick={() => setPopoverNoteOpen((v) => !v)}
-                      >
-                        <MessageSquarePlus className="size-3.5 text-ink-you" />
-                        <span>写批注</span>
-                      </Button>
-                      {onLaunchTutor ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          disabled={isExamLocked}
-                          className="h-7 px-2 text-xs"
-                          data-testid="selection-ask-tutor-btn"
-                          onClick={() => {
-                            onLaunchTutor({
-                              subject: activeBook.subjectZh || undefined,
-                              knowledgePoint: activeChapter?.titleZh || activeBook.titleZh,
-                              sourceTab: "textbooks",
-                              sourceLabel: `${activeBook.titleZh} · 第 ${currentPage} 页`,
-                              excerpt: selectionPopover.text,
-                              pageContext: pageTextForCompanion,
-                              prompt: `我在读《${activeBook.titleZh}》第 ${currentPage} 页时划选了这段内容，请用启发式提问帮我理解它。`,
-                            });
-                            setSelectionPopover(null);
-                          }}
-                        >
-                          <Sparkles className="size-3.5 text-marker" />
-                          <span>问助教</span>
-                        </Button>
-                      ) : null}
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        className="size-6 text-ink-muted"
-                        aria-label="关闭选区浮标"
-                        onClick={() => {
-                          setSelectionPopover(null);
-                          setPopoverNoteOpen(false);
-                        }}
-                      >
-                        <X className="size-3.5" />
-                      </Button>
-                    </div>
-
-                    {popoverNoteOpen ? (
-                      <div
-                        className="flex items-center gap-1.5 border-t border-line-soft pt-2"
-                        data-testid="selection-popover-note-row"
-                      >
-                        <Input
-                          value={popoverNoteDraft}
-                          onChange={(e) => setPopoverNoteDraft(e.target.value)}
-                          placeholder="写一句简短批注（可留空仅高亮）..."
-                          className="h-7 min-w-[180px] flex-1 text-xs"
-                          data-testid="selection-popover-note-input"
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && !e.nativeEvent?.isComposing) {
-                              e.preventDefault();
-                              void handleSavePopoverNote();
-                            }
-                          }}
-                        />
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={savingNote}
-                          className="h-7 px-2.5 text-xs"
-                          data-testid="selection-popover-note-save-btn"
-                          onClick={() => void handleSavePopoverNote()}
-                        >
-                          {savingNote ? "保存中..." : "保存"}
-                        </Button>
-                      </div>
-                    ) : null}
+                        disabled={savingNote}
+                        aria-label={opt.label}
+                        title={opt.label}
+                        data-testid={`selection-highlight-${opt.color}`}
+                        onClick={() => void handleQuickHighlightFromSelection(opt.color)}
+                        className={`size-5 rounded-full border transition-transform hover:scale-110 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ink-you focus-visible:outline-none ${opt.swatchClass}`}
+                      />
+                    ))}
+                    <Separator orientation="vertical" className="mx-0.5 h-4" />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={isExamLocked}
+                      className="h-7 gap-1 px-2 text-xs"
+                      data-testid="selection-action-concept"
+                      onClick={() => handleSelectionAnalysisAction("concept")}
+                    >
+                      <Lightbulb className="size-3.5 text-marker" />
+                      <span>概念拆解</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={isExamLocked}
+                      className="h-7 gap-1 px-2 text-xs"
+                      data-testid="selection-action-exam"
+                      onClick={() => handleSelectionAnalysisAction("exam")}
+                    >
+                      <Target className="size-3.5 text-ink-you" />
+                      <span>考点提炼</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 gap-1 px-2 text-xs"
+                      data-testid="selection-action-collect-mistake"
+                      onClick={() => handleSelectionAnalysisAction("collect-mistake")}
+                    >
+                      <BookMarked className="size-3.5 text-green" />
+                      <span>一键收错题</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 gap-1 px-2 text-xs"
+                      data-testid="selection-add-note-btn"
+                      onClick={() => openNewNoteComposer(selectionPopover.text)}
+                    >
+                      <MessageSquarePlus className="size-3.5 text-ink-you" />
+                      <span>写批注</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className="size-6 text-ink-muted"
+                      aria-label="关闭选区浮标"
+                      onClick={() => setSelectionPopover(null)}
+                    >
+                      <X className="size-3.5" />
+                    </Button>
                   </div>
                 ) : null}
 
@@ -1482,21 +1586,144 @@ export function StudentTextbooksView({
                 </ScrollCueContainer>
               </div>
 
-              {/* 划词 / 选页原位解析浮卡：概念拆解 / 考点提炼 / 一键收错题 / 转至全局助手 */}
-              <TextbookInlineAnalysisCard
-                textbookId={activeBook.id}
-                textbookTitle={activeBook.titleZh}
-                subject={activeBook.subjectZh || "综合"}
-                chapterId={activeChapter?.id ?? null}
-                chapterTitle={activeChapter?.titleZh}
-                currentPage={currentPage}
-                selectedExcerpt={selectedExcerpt}
-                pageContent={pageTextForCompanion}
-                onClearExcerpt={() => setSelectedExcerpt("")}
-              />
+              {/* 主画布下方非遮挡可折叠便签编辑卡（支持新建与编辑已有批注，不遮挡 PDF 正文） */}
+              {noteComposerOpen ? (
+                <div ref={noteComposerRef} data-testid="textbook-inline-note-composer">
+                  <Paper
+                    stock="index-card"
+                    edge="cut"
+                    tilt={false}
+                    seed={`textbook-note-composer-${activeBook.id}-${currentPage}`}
+                    className="space-y-3 p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <MessageSquarePlus className="size-4 text-marker" />
+                        <h3 className="font-hand text-base font-bold text-ink">
+                          {editingAnnotation
+                            ? `编辑第 ${editingAnnotation.pageNumber} 页便签批注`
+                            : `写第 ${currentPage} 页教材便签批注`}
+                        </h3>
+                      </div>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="size-7 text-ink-muted"
+                        aria-label="收起便签编辑区"
+                        onClick={closeNoteComposer}
+                      >
+                        <X className="size-4" />
+                      </Button>
+                    </div>
+
+                    <form onSubmit={(e) => void handleSubmitNoteComposer(e)} className="space-y-3">
+                      {editingAnnotation ? (
+                        editingAnnotation.highlightText ? (
+                          <div className="rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-soft">
+                            摘录：「{editingAnnotation.highlightText}」
+                          </div>
+                        ) : null
+                      ) : selectedExcerpt ? (
+                        <div className="flex items-start justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-soft">
+                          <p className="leading-relaxed">摘录：「{selectedExcerpt}」</p>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 shrink-0 px-2 text-xs text-ink-muted"
+                            onClick={() => setSelectedExcerpt("")}
+                          >
+                            清除摘录
+                          </Button>
+                        </div>
+                      ) : null}
+
+                      <div className="space-y-1.5">
+                        <Label
+                          htmlFor="textbook-note-textarea"
+                          className="text-xs font-medium text-ink"
+                        >
+                          便签内容（对照上方正文随时补充）
+                        </Label>
+                        <Textarea
+                          ref={noteTextareaRef}
+                          id="textbook-note-textarea"
+                          data-testid="textbook-note-composer-textarea"
+                          rows={4}
+                          value={noteContent}
+                          onChange={(e) => setNoteContent(e.target.value)}
+                          placeholder="在此记下你的重点理解、推导步骤或疑问..."
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <Select
+                          value={noteColor}
+                          onValueChange={(v) => setNoteColor(v as AnnotationColor)}
+                        >
+                          <SelectTrigger
+                            className="h-9 w-32 text-xs"
+                            aria-label="便签颜色"
+                            data-testid="textbook-note-color-select"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="yellow">暖黄便签</SelectItem>
+                            <SelectItem value="blue">天蓝便签</SelectItem>
+                            <SelectItem value="green">青绿便签</SelectItem>
+                            <SelectItem value="pink">浅粉便签</SelectItem>
+                          </SelectContent>
+                        </Select>
+
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={closeNoteComposer}
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={savingNote}
+                            data-testid="textbook-note-composer-submit"
+                          >
+                            {savingNote
+                              ? "保存中..."
+                              : editingAnnotation
+                                ? "保存修改"
+                                : "贴上便签"}
+                          </Button>
+                        </div>
+                      </div>
+                    </form>
+                  </Paper>
+                </div>
+              ) : null}
+
+              {/* 划词 / 选页原位解析浮卡：概念拆解 / 考点提炼 / 一键收错题 / 贴为本页便签 / 转至全局助手 */}
+              <div ref={analysisCardRef}>
+                <TextbookInlineAnalysisCard
+                  textbookId={activeBook.id}
+                  textbookTitle={activeBook.titleZh}
+                  subject={activeBook.subjectZh || "综合"}
+                  chapterId={activeChapter?.id ?? null}
+                  chapterTitle={activeChapter?.titleZh}
+                  currentPage={currentPage}
+                  selectedExcerpt={selectedExcerpt}
+                  pageContent={pageTextForCompanion}
+                  onClearExcerpt={() => setSelectedExcerpt("")}
+                  externalAction={pendingAnalysisAction}
+                  onSaveAnalysisAsNote={(params) => submitAnnotation(params)}
+                />
+              </div>
             </div>
 
-            {/* 右侧单栏统一批注区：支持「本页批注 / 全书笔记」切换 */}
+            {/* 右侧单栏统一批注区：严格保持零输入，仅提供跳转、编辑触发与删除按钮 */}
             <div className="flex flex-col gap-4 lg:col-span-4" data-testid="textbook-notes-sidebar">
               <Tabs
                 value={notesTab}
@@ -1515,7 +1742,7 @@ export function StudentTextbooksView({
 
               {notesTab === "page" ? (
                 <>
-                  {/* 侧边栏零输入原则：仅保留批注概览与零输入快捷入口，实际编写迁至居中工作台弹窗 */}
+                  {/* 侧边栏零输入原则：仅保留批注概览与触发按钮，实际编写在 PDF 主画布下方非遮挡区展开 */}
                   <Paper stock="index-card" seed="pdf-margin-form" className="space-y-3 p-4">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="flex items-center gap-1.5 font-hand text-base font-bold text-ink">
@@ -1534,7 +1761,7 @@ export function StudentTextbooksView({
                       </div>
                     ) : (
                       <p className="text-xs leading-relaxed text-ink-muted">
-                        划选左侧正文可自动带入摘录，点击下方按钮在居中工作台舒展记录重点理解、推导步骤或疑问。
+                        划选左侧正文可自动带入摘录，点击下方按钮在主画布下方展开无遮挡便签区边看正文边记录。
                       </p>
                     )}
 
@@ -1543,7 +1770,7 @@ export function StudentTextbooksView({
                       size="sm"
                       className="w-full"
                       data-testid="open-textbook-note-dialog-btn"
-                      onClick={() => setNoteDialogOpen(true)}
+                      onClick={() => openNewNoteComposer()}
                     >
                       <MessageSquarePlus className="size-4" />
                       <span>{selectedExcerpt ? "基于摘录写便签" : `写第 ${currentPage} 页便签`}</span>
@@ -1575,18 +1802,31 @@ export function StudentTextbooksView({
                             seed={`pdf-ann-${ann.id}`}
                             tilt={false}
                           >
-                            <StickyNoteTitle className="flex items-center justify-between text-xs font-bold">
+                            <StickyNoteTitle className="flex items-center justify-between gap-1 text-xs font-bold">
                               <span className="truncate">{ann.highlightText || `P.${ann.pageNumber}`}</span>
-                              <Button
-                                type="button"
-                                size="icon"
-                                variant="ghost"
-                                className="size-6"
-                                aria-label="删除批注"
-                                onClick={() => void handleDeleteAnnotation(ann)}
-                              >
-                                <Trash2 className="size-3.5 text-red" />
-                              </Button>
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="ghost"
+                                  className="size-6"
+                                  aria-label="编辑批注"
+                                  data-testid={`annotation-edit-btn-${ann.id}`}
+                                  onClick={() => openEditNoteComposer(ann)}
+                                >
+                                  <Edit3 className="size-3.5 text-ink-you" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="ghost"
+                                  className="size-6"
+                                  aria-label="删除批注"
+                                  onClick={() => void handleDeleteAnnotation(ann)}
+                                >
+                                  <Trash2 className="size-3.5 text-red" />
+                                </Button>
+                              </div>
                             </StickyNoteTitle>
                             <StickyNoteContent className="text-sm leading-relaxed">
                               {ann.noteContent || (
@@ -1627,16 +1867,29 @@ export function StudentTextbooksView({
                           >
                             跳转第 {ann.pageNumber} 页
                           </Button>
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            className="size-7"
-                            aria-label="删除批注"
-                            onClick={() => void handleDeleteAnnotation(ann)}
-                          >
-                            <Trash2 className="size-3.5 text-red" />
-                          </Button>
+                          <div className="flex items-center gap-0.5">
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="size-7"
+                              aria-label="编辑批注"
+                              data-testid={`all-note-edit-btn-${ann.id}`}
+                              onClick={() => openEditNoteComposer(ann)}
+                            >
+                              <Edit3 className="size-3.5 text-ink-you" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="size-7"
+                              aria-label="删除批注"
+                              onClick={() => void handleDeleteAnnotation(ann)}
+                            >
+                              <Trash2 className="size-3.5 text-red" />
+                            </Button>
+                          </div>
                         </div>
                         <Button
                           type="button"
@@ -1655,92 +1908,6 @@ export function StudentTextbooksView({
             </div>
           </div>
         )}
-
-        {/* 居中宽屏工作台弹窗：新增教材页边便签批注 */}
-        <Dialog open={noteDialogOpen} onOpenChange={setNoteDialogOpen}>
-          <DialogContent
-            data-testid="textbook-note-composer-dialog"
-            data-layout-mode="workspace"
-            className="sm:max-w-xl"
-          >
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2 font-hand text-xl">
-                <MessageSquarePlus className="size-5 text-marker" />
-                <span>写第 {currentPage} 页教材便签批注</span>
-              </DialogTitle>
-              <DialogDescription>
-                {activeBook.titleZh} · 记录重点理解、推导过程或课堂疑问，保存后自动归档至右侧便签概览与全书笔记。
-              </DialogDescription>
-            </DialogHeader>
-
-            <form onSubmit={(e) => void handleCreateAnnotation(e)} className="space-y-4">
-              {selectedExcerpt ? (
-                <div className="flex items-start justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/50 px-3 py-2 text-xs text-ink-soft">
-                  <p className="leading-relaxed">摘录：「{selectedExcerpt}」</p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 shrink-0 px-2 text-xs text-ink-muted"
-                    onClick={() => setSelectedExcerpt("")}
-                  >
-                    清除摘录
-                  </Button>
-                </div>
-              ) : null}
-
-              <div className="space-y-1.5">
-                <Label htmlFor="textbook-note-textarea" className="text-xs font-medium text-ink">
-                  便签内容
-                </Label>
-                <Textarea
-                  id="textbook-note-textarea"
-                  data-testid="textbook-note-composer-textarea"
-                  rows={5}
-                  value={noteContent}
-                  onChange={(e) => setNoteContent(e.target.value)}
-                  placeholder="在此记下你的重点理解、推导步骤或疑问..."
-                />
-              </div>
-
-              <DialogFooter className="flex flex-wrap items-center justify-between gap-3 sm:justify-between">
-                <Select
-                  value={noteColor}
-                  onValueChange={(v) => setNoteColor(v as AnnotationColor)}
-                >
-                  <SelectTrigger className="h-9 w-32 text-xs" aria-label="便签颜色">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="yellow">暖黄便签</SelectItem>
-                    <SelectItem value="blue">天蓝便签</SelectItem>
-                    <SelectItem value="green">青绿便签</SelectItem>
-                    <SelectItem value="pink">浅粉便签</SelectItem>
-                  </SelectContent>
-                </Select>
-
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setNoteDialogOpen(false)}
-                  >
-                    取消
-                  </Button>
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={savingNote}
-                    data-testid="textbook-note-composer-submit"
-                  >
-                    {savingNote ? "保存中..." : "贴上便签"}
-                  </Button>
-                </div>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
 
         {/* 章节目录抽屉 Sheet */}
         <Sheet open={tocOpen} onOpenChange={setTocOpen}>
@@ -1823,6 +1990,25 @@ export function StudentTextbooksView({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={uploadInputRef}
+              type="file"
+              accept="application/pdf"
+              className="hidden"
+              data-testid="bookshelf-upload-pdf-input"
+              onChange={(e) => void handleUploadCustomPdf(e)}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={uploadingPdf}
+              data-testid="bookshelf-upload-pdf-btn"
+              onClick={() => uploadInputRef.current?.click()}
+            >
+              <FileUp className="size-4" />
+              <span>{uploadingPdf ? "解析中..." : "上传个人 PDF"}</span>
+            </Button>
             <Button
               type="button"
               size="sm"
@@ -1833,6 +2019,43 @@ export function StudentTextbooksView({
               <span>添加教材</span>
             </Button>
           </div>
+        </div>
+
+        <div
+          data-testid="bookshelf-pdf-dropzone"
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!pdfDropActive) setPdfDropActive(true);
+          }}
+          onDragLeave={(e) => {
+            e.preventDefault();
+            setPdfDropActive(false);
+          }}
+          onDrop={handleDropCustomPdf}
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-sm border border-dashed px-3.5 py-2.5 text-xs transition-colors ${
+            pdfDropActive
+              ? "border-ink-you bg-paper-shade/70 text-ink"
+              : "border-line-soft bg-paper-shade/30 text-ink-soft"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <FileUp className="size-4 shrink-0 text-ink-you" />
+            <span>
+              {uploadingPdf
+                ? "正在上传并解析个人 PDF 教材..."
+                : "拖拽个人 PDF 教材 / 复习讲义到此处即可直接解析上架，或点击右侧按钮选取文件"}
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={uploadingPdf}
+            className="h-7 px-2 text-xs text-ink-you"
+            onClick={() => uploadInputRef.current?.click()}
+          >
+            选择 PDF 文件
+          </Button>
         </div>
 
         <Tabs value={subjectTab} onValueChange={setSubjectTab}>
@@ -1963,38 +2186,25 @@ export function StudentTextbooksView({
           </DialogHeader>
 
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper-shade/40 p-3">
-              <div className="text-xs text-ink-soft">
-                <p className="font-bold text-ink">上传个人 PDF 教材 / 复习讲义</p>
-                <p className="text-ink-muted">上传后自动解析页码并支持页边便签批注</p>
-              </div>
-              <input
-                ref={uploadInputRef}
-                type="file"
-                accept="application/pdf"
-                className="hidden"
-                onChange={(e) => void handleUploadCustomPdf(e)}
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={uploadingPdf}
-                onClick={() => uploadInputRef.current?.click()}
-              >
-                <FileUp className="size-4" />
-                <span>{uploadingPdf ? "解析中..." : "上传 PDF"}</span>
-              </Button>
-            </div>
-
             <div className="space-y-2">
-              <Label htmlFor="catalog-search">筛选全学段教材库（小学 1-6 / 初中 7-9 / 高中 10-12）</Label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor="catalog-search">
+                  筛选全学段教材库（小学 1-6 / 初中 7-9 / 高中 10-12）
+                </Label>
+                <span
+                  data-testid="catalog-match-count"
+                  className="text-xs text-ink-muted"
+                >
+                  共匹配 {filteredCatalogBooks.length} 本教材
+                </span>
+              </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <Select
                   value={catalogStage}
                   onValueChange={(v) => {
                     setCatalogStage(v);
                     setCatalogGrade("all");
+                    setCatalogVisibleCount(20);
                     void loadCatalogBooks({ stage: v, grade: "all" });
                   }}
                 >
@@ -2013,6 +2223,7 @@ export function StudentTextbooksView({
                   value={catalogGrade}
                   onValueChange={(v) => {
                     setCatalogGrade(v);
+                    setCatalogVisibleCount(20);
                     void loadCatalogBooks({ grade: v });
                   }}
                 >
@@ -2033,6 +2244,7 @@ export function StudentTextbooksView({
                   value={catalogSemester}
                   onValueChange={(v) => {
                     setCatalogSemester(v);
+                    setCatalogVisibleCount(20);
                     void loadCatalogBooks({ semester: v });
                   }}
                 >
@@ -2054,45 +2266,79 @@ export function StudentTextbooksView({
               <Input
                 id="catalog-search"
                 value={catalogQuery}
-                onChange={(e) => setCatalogQuery(e.target.value)}
+                onChange={(e) => {
+                  setCatalogQuery(e.target.value);
+                  setCatalogVisibleCount(20);
+                }}
                 placeholder="搜索书名、学科或出版社..."
               />
             </div>
 
             <ScrollCueContainer direction="vertical" viewportClassName="max-h-64 space-y-2 pr-1">
-              {catalogBooks
-                .filter((b) => {
-                  const q = catalogQuery.trim().toLowerCase();
-                  if (!q) return true;
-                  return `${b.titleZh} ${b.subjectZh} ${b.publisher}`.toLowerCase().includes(q);
-                })
-                .slice(0, 20)
-                .map((b) => (
-                  <Paper
-                    key={b.id}
-                    stock="slip"
-                    seed={`cat-${b.id}`}
-                    className="flex items-center justify-between gap-2 p-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <p className="truncate font-hand text-sm font-bold text-ink">{b.titleZh}</p>
-                        {b.isCustom ? <Badge variant="secondary">校本</Badge> : null}
-                      </div>
-                      <p className="text-xs text-ink-muted">
-                        {b.subjectZh} · {b.gradeLevel}年级 · {b.semester} · {b.publisher}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleAddToShelf(b.id)}
+              {filteredCatalogBooks.length === 0 ? (
+                <p className="py-6 text-center text-xs text-ink-muted">
+                  当前筛选条件下暂无匹配教材，可切换学段/年级或清空关键词查看全部。
+                </p>
+              ) : (
+                filteredCatalogBooks.slice(0, catalogVisibleCount).map((b) => {
+                  const isOnShelf = shelfBookIds.has(b.id);
+                  return (
+                    <Paper
+                      key={b.id}
+                      stock="slip"
+                      seed={`cat-${b.id}`}
+                      className="flex items-center justify-between gap-2 p-3"
                     >
-                      加入书架
-                    </Button>
-                  </Paper>
-                ))}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate font-hand text-sm font-bold text-ink">{b.titleZh}</p>
+                          {b.isCustom ? <Badge variant="secondary">校本</Badge> : null}
+                        </div>
+                        <p className="text-xs text-ink-muted">
+                          {b.subjectZh} · {b.gradeLevel}年级 · {b.semester} · {b.publisher}
+                        </p>
+                      </div>
+                      {isOnShelf ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled
+                          data-testid={`catalog-on-shelf-${b.id}`}
+                          className="shrink-0 gap-1"
+                        >
+                          <CheckCircle2 className="size-3.5 text-green" />
+                          <span>已在书架</span>
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid={`catalog-add-book-${b.id}`}
+                          className="shrink-0"
+                          onClick={() => void handleAddToShelf(b.id)}
+                        >
+                          加入书架
+                        </Button>
+                      )}
+                    </Paper>
+                  );
+                })
+              )}
+              {filteredCatalogBooks.length > catalogVisibleCount ? (
+                <div className="flex justify-center pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="catalog-load-more-btn"
+                    onClick={() => setCatalogVisibleCount((c) => c + 20)}
+                  >
+                    加载更多（剩余 {filteredCatalogBooks.length - catalogVisibleCount} 本）
+                  </Button>
+                </div>
+              ) : null}
             </ScrollCueContainer>
           </div>
 

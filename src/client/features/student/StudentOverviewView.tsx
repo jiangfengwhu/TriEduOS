@@ -5,13 +5,16 @@ import {
   Bell,
   BookMarked,
   CalendarDays,
+  CheckCircle2,
   Focus,
   Heart,
+  Loader2,
   NotebookPen,
   Plus,
   Sparkles,
   Target,
 } from "lucide-react";
+import { acknowledgeAnnouncement } from "@/api";
 import type {
   AssignmentItem,
   StudentAssignmentDetail,
@@ -41,6 +44,8 @@ import {
   StickyNoteTitle,
 } from "@/components/ui/sticky-note";
 import { Tally } from "@/components/ui/tally";
+import { toast } from "@/components/ui/sonner";
+import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import {
   ENCOURAGEMENT_HIGHLIGHT_DURATION_MS,
   evaluateTimetableSchedule,
@@ -98,6 +103,7 @@ export interface StudentOverviewViewProps {
   onOpenMistakeReview: () => void;
   onOpenKnowledgeMastery?: () => void;
   onLaunchTutor: (ctx?: TutorLaunchContext) => void;
+  onRefreshHub?: () => void;
 }
 
 export function StudentOverviewView({
@@ -115,9 +121,13 @@ export function StudentOverviewView({
   onOpenMistakeReview,
   onOpenKnowledgeMastery,
   onLaunchTutor,
+  onRefreshHub,
 }: StudentOverviewViewProps) {
+  const { guardWrite } = useRoleSandboxWriteGuard("学生");
   const [autoFocusOnNoteOpen, setAutoFocusOnNoteOpen] = useState(true);
   const [showMondayPreview, setShowMondayPreview] = useState(false);
+  const [ackedAnnouncementIds, setAckedAnnouncementIds] = useState<Record<string, boolean>>({});
+  const [ackingAnnouncementId, setAckingAnnouncementId] = useState<string | null>(null);
   const now = useMinuteClock();
 
   const studentName = workspace?.currentUser.displayName ?? "同学";
@@ -173,11 +183,31 @@ export function StudentOverviewView({
     () => (hub?.announcements?.length ? hub.announcements : workspace?.announcements ?? []),
     [hub?.announcements, workspace?.announcements],
   );
-  const unreadAnnouncementsCount = useMemo(
-    () => allAnnouncements.filter((a) => !a.acknowledgedByMe).length,
-    [allAnnouncements],
+  const unreadAnnouncements = useMemo(
+    () => allAnnouncements.filter((a) => !a.acknowledgedByMe && !ackedAnnouncementIds[a.id]),
+    [ackedAnnouncementIds, allAnnouncements],
   );
-  const latestAnnouncement = allAnnouncements[0] ?? null;
+  const unreadAnnouncementsCount = unreadAnnouncements.length;
+  const latestUnreadAnnouncement = unreadAnnouncements[0] ?? null;
+  const latestAnnouncement = latestUnreadAnnouncement ?? allAnnouncements[0] ?? null;
+  const canInlineAckLatest = Boolean(latestUnreadAnnouncement && !latestUnreadAnnouncement.form);
+
+  const handleInlineAckAnnouncement = async () => {
+    if (!latestUnreadAnnouncement || latestUnreadAnnouncement.form || ackingAnnouncementId) return;
+    if (!guardWrite("确认公告已读回执")) return;
+    const targetId = latestUnreadAnnouncement.id;
+    setAckingAnnouncementId(targetId);
+    try {
+      await acknowledgeAnnouncement(targetId);
+      setAckedAnnouncementIds((prev) => ({ ...prev, [targetId]: true }));
+      toast.success("已提交公告已读回执");
+      onRefreshHub?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "提交回执失败");
+    } finally {
+      setAckingAnnouncementId(null);
+    }
+  };
 
   const totalHighlightsCount = encouragements?.highlights?.length ?? 0;
   const totalEncouragementsCount =
@@ -825,7 +855,27 @@ export function StudentOverviewView({
               </p>
             ) : null}
 
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {canInlineAckLatest ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={ackingAnnouncementId === latestUnreadAnnouncement?.id}
+                  data-testid="overview-ack-announcement-btn"
+                  onClick={() => void handleInlineAckAnnouncement()}
+                >
+                  {ackingAnnouncementId === latestUnreadAnnouncement?.id ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="size-3.5" />
+                  )}
+                  <span>
+                    {ackingAnnouncementId === latestUnreadAnnouncement?.id
+                      ? "提交中..."
+                      : "我已阅读回执"}
+                  </span>
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 size="sm"
@@ -839,7 +889,13 @@ export function StudentOverviewView({
                   }
                 }}
               >
-                <span>前往处理回执</span>
+                <span>
+                  {latestUnreadAnnouncement?.form
+                    ? "前往填写回执"
+                    : canInlineAckLatest
+                      ? "查看全部公告"
+                      : "前往处理回执"}
+                </span>
                 <ArrowRight className="size-3.5" />
               </Button>
             </div>

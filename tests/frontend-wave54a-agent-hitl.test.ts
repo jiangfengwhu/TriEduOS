@@ -278,13 +278,14 @@ describe("Wave 54A：前后端流式生命周期加固与 HITL 审批卡片原�
   });
 
   describe("3. StudentTextbooksView 统一伴学入口与 useStudentSocraticTutor 卸载中止清理契约", () => {
-    it("StudentTextbooksView 移除独立 InlineReadingCompanionOverlay 及冗余批注表单导学按钮，改由统一 onLaunchTutor 唤起苏格拉底助教", () => {
+    it("StudentTextbooksView 移除独立 InlineReadingCompanionOverlay 及顶部重复伴学按钮，收敛至选区浮标与原位解析浮卡", () => {
       const src = readClient("features/student/StudentTextbooksView.tsx");
       expect(src).not.toContain("InlineReadingCompanionOverlay");
       expect(src).not.toContain("streamContextualAIChat");
-      expect(src).toContain('data-testid="textbook-launch-tutor-btn"');
+      expect(src).not.toContain('data-testid="textbook-launch-tutor-btn"');
       expect(src).not.toContain('data-testid="textbook-excerpt-launch-tutor-btn"');
-      expect(src).toContain("onLaunchTutor");
+      expect(src).toContain('data-testid="selection-action-concept"');
+      expect(src).toContain("TextbookInlineAnalysisCard");
     });
 
     it("useStudentSocraticTutor 在组件卸载时中止 abortRef", () => {
