@@ -267,7 +267,6 @@ export const en: TranslationDictionary = {
   conference: {
     tabTitle: "Conferences",
     createBtn: "Publish Slots",
-    previewBtn: "Preview Slots & Conflicts",
     publishBtn: "Publish Event",
     remindUnbookedBtn: "Remind Unbooked Parents",
     printRosterBtn: "Print Schedule",

@@ -66,6 +66,7 @@ import {
   fetchWorkbenchTextbooks,
   generateLessonPlanAI,
   listLessonPlans,
+  restoreRecycleBinItem,
   updateLessonPlan,
 } from "@/api";
 import {
@@ -141,7 +142,7 @@ import { TeacherLessonPacingPanel } from "./TeacherLessonPacingPanel";
 import { formatShortMonthDayTime } from "@/lib/datetime";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import type { TeacherTabId } from "./shared";
-import { TeacherRecycleBinSheet } from "./TeacherRecycleBinSheet";
+import type { RecycleBinFilterType } from "./TeacherRecycleBinPanel";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 
@@ -155,6 +156,7 @@ export interface TeacherLessonPrepViewProps {
   pendingRemediationContext?: RemediationLessonContext | null;
   onClearPendingRemediationContext?: () => void;
   onRefreshWorkspace?: () => void;
+  onOpenRecycleBin?: (defaultEntityType?: RecycleBinFilterType) => void;
   initialLibraryTab?: "plans" | "textbook" | null;
   onClearInitialLibraryTab?: () => void;
   pendingAgentPrefill?: PendingAgentPrefill | null;
@@ -258,6 +260,8 @@ export function TeacherLessonPrepView({
   currentUserId,
   onNavigateTab,
   onCreateAssignmentFromPlan,
+  onRefreshWorkspace,
+  onOpenRecycleBin,
   pendingRemediationContext,
   onClearPendingRemediationContext,
   initialLibraryTab,
@@ -339,7 +343,6 @@ export function TeacherLessonPrepView({
   const [metaOpen, setMetaOpen] = useState(true);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryTab, setLibraryTab] = useState<"plans" | "textbook">("plans");
-  const [recycleBinOpen, setRecycleBinOpen] = useState(false);
   const [customWizardOpen, setCustomWizardOpen] = useState(false);
   const [textbookBindings, setTextbookBindings] = useState<ClassTextbookBindingItem[]>([]);
   const [loadingBindings, setLoadingBindings] = useState(false);
@@ -1054,11 +1057,31 @@ export function TeacherLessonPrepView({
 
   const handleDeletePlan = async (planId: string) => {
     if (!guardWrite("删除历史教案")) return;
+    const targetPlan = plans.find((p) => p.id === planId);
     try {
       await deleteLessonPlan(planId);
       setPlans((prev) => prev.filter((p) => p.id !== planId));
       if (activePlanId === planId) setActivePlanIdSync(null);
-      toast.success("已移入回收站");
+      toast.success(
+        targetPlan?.topic ? `已将教案「${targetPlan.topic}」移入回收站` : "已移入回收站",
+        {
+          duration: 5000,
+          action: {
+            label: "撤销",
+            onClick: () => {
+              void restoreRecycleBinItem("lesson_plan", planId)
+                .then(async () => {
+                  toast.success("已撤销删除并恢复教案");
+                  await loadData();
+                  onRefreshWorkspace?.();
+                })
+                .catch((err) => {
+                  toast.error(err instanceof Error ? err.message : "撤销恢复失败");
+                });
+            },
+          },
+        },
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "删除失败");
     }
@@ -1648,7 +1671,7 @@ export function TeacherLessonPrepView({
             </DropdownMenuItem>
             <DropdownMenuItem
               data-testid="lesson-prep-recycle-bin-btn"
-              onClick={() => setRecycleBinOpen(true)}
+              onClick={() => onOpenRecycleBin?.("lesson_plan")}
             >
               <Trash2 className="size-4" />
               <span>教案回收站</span>
@@ -2855,18 +2878,6 @@ export function TeacherLessonPrepView({
           )}
         </DialogContent>
       </Dialog>
-
-      {/* 教案模块内回收站抽屉 */}
-      <TeacherRecycleBinSheet
-        open={recycleBinOpen}
-        onOpenChange={setRecycleBinOpen}
-        defaultEntityType="lesson_plan"
-        title="活页教案回收站"
-        description="恢复误删的历史教案，恢复后将立即同步回历史教案库。"
-        onRestored={() => {
-          void loadData();
-        }}
-      />
 
       {/* 校本 PDF 建书与多班绑定向导 */}
       <CustomTextbookWizardDialog

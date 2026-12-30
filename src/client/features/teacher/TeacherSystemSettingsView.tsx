@@ -4,7 +4,6 @@ import {
   CreditCard,
   KeyRound,
   ListChecks,
-  RotateCcw,
   ShieldAlert,
   Trash2,
   Users,
@@ -15,32 +14,16 @@ import {
   fetchAdminAIUsageSummary,
   fetchMyAIQuota,
   fetchSchoolAISettings,
-  listRecycleBin,
   openAISettingsModal,
-  permanentDeleteRecycleBinItem,
-  purgeExpiredRecycleBin,
-  restoreRecycleBinItem,
   saveSchoolAISettings,
   testSchoolAISettings,
   type AIQuotaPolicy,
   type AIUsageReport,
   type MyAIQuotaResponse,
-  type RecycleBinItem,
   type SchoolAISettingsView,
 } from "@/api";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
   IndexCard,
   IndexCardContent,
@@ -50,7 +33,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Paper } from "@/components/ui/paper";
-import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import {
   Select,
   SelectContent,
@@ -58,23 +40,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { toast } from "@/components/ui/sonner";
 import { Stamp } from "@/components/ui/stamp";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatShortMonthDayTime } from "@/lib/datetime";
-import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { useRoleSandboxWriteGuard } from "@/features/shared/workbench-primitives";
 import { SchoolPlanAndQuotaPanel } from "./SchoolPlanAndQuotaPanel";
 import { SchoolStaffManagementPanel } from "./SchoolStaffManagementPanel";
+import { TeacherRecycleBinPanel } from "./TeacherRecycleBinPanel";
 
 export type GovernanceSubView = "plans" | "expansions";
 
@@ -107,10 +79,6 @@ export function TeacherSystemSettingsView({
   const [schoolBaseUrl, setSchoolBaseUrl] = useState("");
   const [savingSchoolAI, setSavingSchoolAI] = useState(false);
 
-  // Recycle Bin
-  const [recycleItems, setRecycleItems] = useState<RecycleBinItem[]>([]);
-  const [deleteTarget, setDeleteTarget] = useState<RecycleBinItem | null>(null);
-
   // AI Quota & School Plan Management
   const [myQuota, setMyQuota] = useState<MyAIQuotaResponse | null>(null);
   const [usageReport, setUsageReport] = useState<AIUsageReport | null>(null);
@@ -118,11 +86,7 @@ export function TeacherSystemSettingsView({
   const [governanceSubTab, setGovernanceSubTab] = useState<GovernanceSubView>("plans");
 
   const loadSystemData = useCallback(async () => {
-    const [binRes, quotaRes] = await Promise.allSettled([
-      listRecycleBin("all"),
-      fetchMyAIQuota(),
-    ]);
-    if (binRes.status === "fulfilled") setRecycleItems(binRes.value.items ?? []);
+    const [quotaRes] = await Promise.allSettled([fetchMyAIQuota()]);
     if (quotaRes.status === "fulfilled") setMyQuota(quotaRes.value);
 
     if (isAdmin) {
@@ -152,19 +116,6 @@ export function TeacherSystemSettingsView({
   useEffect(() => {
     void loadSystemData();
   }, [loadSystemData]);
-
-  const refreshRecycleBin = useCallback(async () => {
-    try {
-      const binRes = await listRecycleBin("all");
-      setRecycleItems(binRes.items ?? []);
-    } catch {
-      // 静默忽略后台刷新失败，保留当前列表状态
-    }
-  }, []);
-
-  useAgentWorkspaceRefresh(["recycle_bin"], () => {
-    void refreshRecycleBin();
-  });
 
   const handleSaveSchoolAI = async () => {
     if (!isAdmin || !guardWrite("保存学校级 AI 配置")) return;
@@ -200,42 +151,6 @@ export function TeacherSystemSettingsView({
       else toast.error(res.error || "连通性检测失败");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "检测失败");
-    }
-  };
-
-  const handleRestoreRecycle = async (item: RecycleBinItem) => {
-    if (!guardWrite("从回收站恢复项目")) return;
-    try {
-      await restoreRecycleBinItem(item.entityType, item.id);
-      setRecycleItems((prev) => prev.filter((i) => !(i.id === item.id && i.entityType === item.entityType)));
-      toast.success(`已恢复「${item.titleZh}」`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "恢复失败");
-    }
-  };
-
-  const handlePermanentDelete = async () => {
-    if (!deleteTarget || !guardWrite("彻底删除回收站项目")) return;
-    try {
-      await permanentDeleteRecycleBinItem(deleteTarget.entityType, deleteTarget.id);
-      setRecycleItems((prev) =>
-        prev.filter((i) => !(i.id === deleteTarget.id && i.entityType === deleteTarget.entityType)),
-      );
-      toast.success("已彻底删除该项目");
-      setDeleteTarget(null);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "删除失败");
-    }
-  };
-
-  const handlePurgeExpired = async () => {
-    if (!guardWrite("清理回收站过期项目")) return;
-    try {
-      const res = await purgeExpiredRecycleBin();
-      toast.success(`已清理 ${res.total ?? 0} 条过期记录`);
-      await loadSystemData();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "清理失败");
     }
   };
 
@@ -287,7 +202,7 @@ export function TeacherSystemSettingsView({
           </TabsTrigger>
           <TabsTrigger value="recycle-bin" className="gap-1.5" data-testid="system-tab-recycle-bin">
             <Trash2 className="size-4" />
-            <span>回收站 ({recycleItems.length})</span>
+            <span>回收站</span>
           </TabsTrigger>
           <TabsTrigger value="governance" className="gap-1.5" data-testid="system-tab-governance">
             <Activity className="size-4" />
@@ -374,79 +289,9 @@ export function TeacherSystemSettingsView({
           </div>
         </TabsContent>
 
-        {/* 回收站 Table + AlertDialog */}
+        {/* 回收站：直接复用共享 TeacherRecycleBinPanel */}
         <TabsContent value="recycle-bin" className="mt-4">
-          <Paper stock="ledger" rules="ledger" seed="recycle-bin-paper" className="p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="font-hand text-xl font-bold text-ink">教务回收站</h3>
-                <p className="text-xs text-ink-muted">误删的教案、作业、公告与附件均可一键恢复</p>
-              </div>
-              <Button type="button" size="sm" variant="outline" onClick={() => void handlePurgeExpired()}>
-                清理过期项
-              </Button>
-            </div>
-            <Separator className="my-4" />
-
-            {recycleItems.length === 0 ? (
-              <Empty seed="recycle-empty">
-                <EmptyHeader>
-                  <EmptyMedia doodle="leaf" size={56} />
-                  <EmptyTitle>回收站空空如也</EmptyTitle>
-                  <EmptyDescription>目前没有待恢复或待清理的删除项。</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <ScrollCueContainer direction="horizontal">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>类型</TableHead>
-                      <TableHead>名称</TableHead>
-                      <TableHead>删除时间</TableHead>
-                      <TableHead className="text-right">操作</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {recycleItems.map((item) => (
-                      <TableRow key={`${item.entityType}-${item.id}`}>
-                        <TableCell>
-                          <Badge variant="outline">{item.entityType}</Badge>
-                        </TableCell>
-                        <TableCell className="font-hand font-bold text-ink">{item.titleZh}</TableCell>
-                        <TableCell className="text-xs text-ink-muted">
-                          {formatShortMonthDayTime(item.deletedAt)}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => void handleRestoreRecycle(item)}
-                            >
-                              <RotateCcw className="size-3.5" />
-                              <span>恢复</span>
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="text-red"
-                              onClick={() => setDeleteTarget(item)}
-                            >
-                              <Trash2 className="size-3.5" />
-                              <span>彻底删除</span>
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </ScrollCueContainer>
-            )}
-          </Paper>
+          <TeacherRecycleBinPanel showHeader />
         </TabsContent>
 
         {/* AI 配额与套餐管理（移除研发监控台，收敛二级切换为轻量胶囊） */}
@@ -536,24 +381,6 @@ export function TeacherSystemSettingsView({
           ) : null}
         </TabsContent>
       </Tabs>
-
-      {/* 彻底删除确认 AlertDialog */}
-      <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>确认彻底删除该项目？</AlertDialogTitle>
-            <AlertDialogDescription>
-              彻底删除「{deleteTarget?.titleZh}」后将无法恢复，请谨慎确认。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void handlePermanentDelete()}>
-              确认彻底删除
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }

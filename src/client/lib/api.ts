@@ -4407,10 +4407,12 @@ export function fetchObservabilityErrorEventsApi(
 
 export function previewTeacherConferenceSlotsApi(
   payload: ConferenceSlotPreviewRequest,
+  signal?: AbortSignal,
 ): Promise<ConferenceSlotPreviewResponse> {
   return requestJson<ConferenceSlotPreviewResponse>("/teacher/conferences/preview", {
     method: "POST",
     body: JSON.stringify(payload),
+    signal,
   });
 }
 

@@ -186,10 +186,6 @@ vi.mock("@/features/shared/workbench-primitives", async () => {
   };
 });
 
-vi.mock("@/features/teacher/TeacherRecycleBinSheet", () => ({
-  TeacherRecycleBinSheet: () => null,
-}));
-
 vi.mock("@/features/shared/PrintableWorksheetDialog", () => ({
   PrintableWorksheetDialog: () => null,
 }));

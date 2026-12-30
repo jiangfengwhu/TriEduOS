@@ -96,25 +96,23 @@ describe("助手与作业主分包拆分及按需懒加载回归测试", () => {
     expect(registrySrc).toContain("LazySubjectToolHost");
   });
 
-  it("3. TeacherAssignmentsView 对 5 类低频重型弹窗/抽屉实行条件 React.lazy 懒加载且包裹错误边界与 Suspense", () => {
+  it("3. TeacherAssignmentsView 对 4 类低频重型弹窗/抽屉实行条件 React.lazy 懒加载且包裹错误边界与 Suspense", () => {
     const asgSrc = readClient("features/teacher/TeacherAssignmentsView.tsx");
 
-    // 不再静态值导入 5 类低频重型弹窗与抽屉
+    // 不再静态值导入低频重型弹窗与抽屉，且回收站已收口至工作台全局二级视图
     expect(asgSrc).not.toMatch(/import\s+\{[^}]*PrintableWorksheetDialog[^}]*\}\s+from/);
     expect(asgSrc).not.toMatch(/import\s+\{[^}]*PaperScanArchiveDialog[^}]*\}\s+from/);
-    expect(asgSrc).not.toMatch(/import\s+\{[^}]*TeacherRecycleBinSheet[^}]*\}\s+from/);
+    expect(asgSrc).not.toContain("TeacherRecycleBinSheet");
     expect(asgSrc).not.toMatch(/import\s+\{\s*ShareLinkDialog\b/);
     expect(asgSrc).not.toMatch(/import\s+\{[^}]*RubricTemplateManagerSheet[^}]*\}\s+from/);
 
     // 均通过 React.lazy 动态导入并在打开条件为真时挂载
     expect(asgSrc).toContain('import("@/features/shared/PrintableWorksheetDialog")');
     expect(asgSrc).toContain('import("./PaperScanArchiveDialog")');
-    expect(asgSrc).toContain('import("./TeacherRecycleBinSheet")');
     expect(asgSrc).toContain('import("@/features/share/ShareLinkDialog")');
     expect(asgSrc).toContain('import("./RubricTemplateManagerSheet")');
 
     expect(asgSrc).toContain("{paperScanOpen ? (");
-    expect(asgSrc).toContain("{recycleBinOpen ? (");
     expect(asgSrc).toContain("{classWorksheetOpen ? (");
     expect(asgSrc).toContain("{shareTarget ? (");
     expect(asgSrc).toContain("{!isSubstituteReadOnly && rubricManagerOpen ? (");
@@ -136,9 +134,9 @@ describe("助手与作业主分包拆分及按需懒加载回归测试", () => {
         default: m.PaperScanArchiveDialog,
       })),
     );
-    const LazyTeacherRecycleBinSheet = lazy(() =>
-      import("../src/client/features/teacher/TeacherRecycleBinSheet").then((m) => ({
-        default: m.TeacherRecycleBinSheet,
+    const LazyTeacherRecycleBinPanel = lazy(() =>
+      import("../src/client/features/teacher/TeacherRecycleBinPanel").then((m) => ({
+        default: m.TeacherRecycleBinPanel,
       })),
     );
     const LazyShareLinkDialog = lazy(() =>
@@ -205,10 +203,10 @@ describe("助手与作业主分包拆分及按需懒加载回归测试", () => {
       createElement(
         Suspense,
         { fallback: null },
-        createElement(LazyTeacherRecycleBinSheet, {
-          open: true,
-          onOpenChange: () => {},
+        createElement(LazyTeacherRecycleBinPanel, {
           defaultEntityType: "assignment",
+          active: false,
+          showHeader: true,
           title: "作业回收站",
           description: "恢复误删作业",
         }),
