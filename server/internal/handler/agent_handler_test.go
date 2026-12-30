@@ -977,3 +977,108 @@ func TestCreateSessionRun_BusySessionReturns409AndReleasesSlot(t *testing.T) {
 	}
 }
 
+type metaAwareStreamRuntime struct {
+	*stubAgentStreamRuntime
+	usedFallback   bool
+	fallbackReason string
+	citations      []agent.CitationItem
+}
+
+func (m *metaAwareStreamRuntime) snapshotWithMeta(runID string, afterSeq int, includeMeta bool) agent.RunDetailResponse {
+	resp := m.stubAgentStreamRuntime.snapshotLocked(runID, afterSeq)
+	resp.Run.Citations = []agent.CitationItem{}
+	if includeMeta {
+		resp.Run.UsedFallback = m.usedFallback
+		resp.Run.FallbackReason = m.fallbackReason
+		resp.Run.Citations = append([]agent.CitationItem{}, m.citations...)
+	}
+	return resp
+}
+
+func (m *metaAwareStreamRuntime) GetRunDetail(_ context.Context, _ *auth.AuthUser, runID string, afterSeq int) (agent.RunDetailResponse, error) {
+	m.detailCalls.Add(1)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.snapshotWithMeta(runID, afterSeq, true), nil
+}
+
+func (m *metaAwareStreamRuntime) GetRunStreamUpdate(_ context.Context, _ *auth.AuthUser, runID string, afterSeq int) (agent.RunDetailResponse, error) {
+	m.updateCalls.Add(1)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.snapshotWithMeta(runID, afterSeq, isAgentRunTerminalOrPaused(m.status)), nil
+}
+
+func TestStreamRunEvents_NonTerminalSkipsMetaAndTerminalSyncIncludesFullMeta(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, terminalStatus := range []string{"completed", "awaiting_confirmation"} {
+		t.Run(terminalStatus, func(t *testing.T) {
+			stub := &metaAwareStreamRuntime{
+				stubAgentStreamRuntime: newStubAgentStreamRuntime(),
+				usedFallback:           true,
+				fallbackReason:         "已切换本地回退模型",
+				citations: []agent.CitationItem{
+					{CitationID: "cit_sse_1", EntityType: "assignment", EntityID: "asg_sse_1", Label: "物理周测"},
+				},
+			}
+			h := &AgentHandler{
+				streamRuntime:        stub,
+				sseKeepAliveInterval: 5 * time.Second,
+				sseReconcileInterval: 30 * time.Millisecond,
+			}
+
+			router := gin.New()
+			router.GET("/api/agent/runs/:runId/events", h.streamRunEvents)
+
+			req := httptest.NewRequest(http.MethodGet, "/api/agent/runs/agrun_sse_meta/events?afterSeq=0", nil).WithContext(t.Context())
+			req.Header.Set("Accept", "text/event-stream")
+			rec := httptest.NewRecorder()
+
+			doneCh := make(chan struct{})
+			go func() {
+				defer close(doneCh)
+				router.ServeHTTP(rec, req)
+			}()
+
+			// Trigger a non-terminal step update and allow at least one reconcile tick.
+			time.Sleep(20 * time.Millisecond)
+			stub.pushStep(2, "tool_result", "工具执行完成", "")
+			time.Sleep(50 * time.Millisecond)
+
+			// Transition to terminal/paused state so SSE emits sync + done.
+			stub.pushStep(3, "status_change", "状态收敛", terminalStatus)
+
+			select {
+			case <-doneCh:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for SSE stream (%s) to finish", terminalStatus)
+			}
+
+			body := rec.Body.String()
+			if stub.updateCalls.Load() < 2 {
+				t.Fatalf("expected >=2 GetRunStreamUpdate calls (non-terminal + terminal), got %d", stub.updateCalls.Load())
+			}
+			if stub.detailCalls.Load() != 1 {
+				t.Fatalf("expected only 1 initial GetRunDetail call, got %d", stub.detailCalls.Load())
+			}
+			if strings.Count(body, "event: sync\n") != 1 {
+				t.Fatalf("expected exactly 1 sync event (on terminal/paused state only), got body:\n%s", body)
+			}
+			for _, want := range []string{
+				"event: step",
+				"event: sync",
+				`"usedFallback":true`,
+				`"fallbackReason":"已切换本地回退模型"`,
+				`"entityId":"asg_sse_1"`,
+				"event: done",
+				`"status":"` + terminalStatus + `"`,
+			} {
+				if !strings.Contains(body, want) {
+					t.Fatalf("expected SSE body to contain %q, got:\n%s", want, body)
+				}
+			}
+		})
+	}
+}
+

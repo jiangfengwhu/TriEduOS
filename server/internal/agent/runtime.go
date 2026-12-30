@@ -2979,7 +2979,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	item := mapRunRow(*finalRow)
 	item.UsedFallback = chatResp.UsedFallback
 	item.FallbackReason = strings.TrimSpace(chatResp.FallbackReason)
-	persistedCitations := repo.loadCitationsByRunIDs(readCtx, []string{runID})
+	_, persistedCitations := repo.loadRunStepMetaByRunIDs(readCtx, []string{runID})
 	item.Citations = dedupeAndCapCitations(DefaultMaxRunCitations, persistedCitations[runID], finalCitations)
 	return item, nil
 }
@@ -3327,13 +3327,22 @@ func (s *RuntimeService) ExpireStaleActionsForUser(ctx context.Context, userID, 
 
 // -------------------- Run Query, Cursor Recovery & Cancel --------------------
 
+func isRunTerminalOrPaused(status string) bool {
+	switch status {
+	case "awaiting_confirmation", "completed", "failed", "cancelled", "timed_out":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *RuntimeService) GetRunDetail(ctx context.Context, user *auth.AuthUser, runID string, afterSeq int) (RunDetailResponse, error) {
 	return s.getRunDetailInternal(ctx, user, runID, afterSeq, true)
 }
 
 // GetRunStreamUpdate is a lightweight incremental query path for SSE streams.
-// It reuses the ownership run lookup, skips querying agent_pending_actions during active running steps,
-// and skips querying agent_run_steps when last_seq <= afterSeq.
+// It reuses the ownership run lookup, skips querying agent_pending_actions and historical step metadata
+// (fallback/citations) during active running steps, and skips querying agent_run_steps when last_seq <= afterSeq.
 func (s *RuntimeService) GetRunStreamUpdate(ctx context.Context, user *auth.AuthUser, runID string, afterSeq int) (RunDetailResponse, error) {
 	return s.getRunDetailInternal(ctx, user, runID, afterSeq, false)
 }
@@ -3349,8 +3358,7 @@ func (s *RuntimeService) getRunDetailInternal(ctx context.Context, user *auth.Au
 	}
 
 	reconciledActions := make([]PendingActionItem, 0)
-	needActions := alwaysLoadActions || rRow.Status == "awaiting_confirmation" ||
-		rRow.Status == "completed" || rRow.Status == "failed" || rRow.Status == "cancelled" || rRow.Status == "timed_out"
+	needActions := alwaysLoadActions || isRunTerminalOrPaused(rRow.Status)
 
 	if needActions {
 		aRows, err := repo.pool.Query(ctx, `
@@ -3418,10 +3426,11 @@ func (s *RuntimeService) getRunDetailInternal(ctx context.Context, user *auth.Au
 	}
 
 	runItem := mapRunRow(reconciledRun)
-	fbMeta := repo.loadFallbackMetaByRunIDs(ctx, []string{runItem.ID})
-	applyFallbackMetaToRun(&runItem, fbMeta)
-	citationsMap := repo.loadCitationsByRunIDs(ctx, []string{runItem.ID})
-	applyCitationsToRun(&runItem, citationsMap)
+	if alwaysLoadActions || isRunTerminalOrPaused(reconciledRun.Status) {
+		fbMeta, citationsMap := repo.loadRunStepMetaByRunIDs(ctx, []string{runItem.ID})
+		applyFallbackMetaToRun(&runItem, fbMeta)
+		applyCitationsToRun(&runItem, citationsMap)
+	}
 	lastSeq := max(afterSeq, runItem.LastSeq)
 	if len(steps) > 0 {
 		lastSeq = steps[len(steps)-1].Seq
@@ -3544,8 +3553,7 @@ func (s *RuntimeService) ListRuns(
 	}
 
 	if len(runIDs) > 0 {
-		fbMeta := repo.loadFallbackMetaByRunIDs(ctx, runIDs)
-		citationsMap := repo.loadCitationsByRunIDs(ctx, runIDs)
+		fbMeta, citationsMap := repo.loadRunStepMetaByRunIDs(ctx, runIDs)
 		for i := range runs {
 			applyFallbackMetaToRun(&runs[i], fbMeta)
 			applyCitationsToRun(&runs[i], citationsMap)

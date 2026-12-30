@@ -283,3 +283,25 @@ func TestToolRegistry_GuardFailureBlocksProgressiveStreaming(t *testing.T) {
 		t.Fatal("OnCardPreview must never be called when tool.Guard rejects execution")
 	}
 }
+
+func TestIsRunTerminalOrPaused(t *testing.T) {
+	terminalOrPaused := []string{
+		"awaiting_confirmation",
+		"completed",
+		"failed",
+		"cancelled",
+		"timed_out",
+	}
+	for _, st := range terminalOrPaused {
+		if !isRunTerminalOrPaused(st) {
+			t.Fatalf("expected status %q to be terminal or paused", st)
+		}
+	}
+
+	activeStatuses := []string{"", "queued", "running", "unknown"}
+	for _, st := range activeStatuses {
+		if isRunTerminalOrPaused(st) {
+			t.Fatalf("expected status %q to be non-terminal", st)
+		}
+	}
+}

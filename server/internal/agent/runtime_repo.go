@@ -498,51 +498,94 @@ type runFallbackMeta struct {
 	FallbackReason string
 }
 
-// loadFallbackMetaByRunIDs reads persisted usedFallback / fallbackReason metadata
-// from agent_run_steps (assistant_message / status_change) with zero schema migrations.
-func (r *runtimeRepo) loadFallbackMetaByRunIDs(ctx context.Context, runIDs []string) map[string]runFallbackMeta {
-	out := make(map[string]runFallbackMeta)
-	if r == nil || r.pool == nil || len(runIDs) == 0 {
-		return out
+// shouldParseStepMetaPayload 在 JSON 反序列化前对 payload_json 做轻量关键字预过滤，
+// 按 step_type 判断是否可能包含 fallback 或 citation 元数据，跳过大量纯文本步骤的解析开销。
+func shouldParseStepMetaPayload(stepType, payloadJSON string) (wantFallback bool, wantCitations bool) {
+	if payloadJSON == "" {
+		return false, false
 	}
-	args := make([]any, len(runIDs))
-	placeholders := make([]string, len(runIDs))
-	for i, id := range runIDs {
-		args[i] = id
-		placeholders[i] = fmt.Sprintf("$%d", i+1)
+	switch stepType {
+	case "status_change":
+		return strings.Contains(payloadJSON, "usedFallback") || strings.Contains(payloadJSON, "fallbackReason"), false
+	case "tool_result":
+		return false, strings.Contains(payloadJSON, "citation")
+	case "assistant_message":
+		return strings.Contains(payloadJSON, "usedFallback") || strings.Contains(payloadJSON, "fallbackReason"),
+			strings.Contains(payloadJSON, "citation")
+	default:
+		return false, false
 	}
-	query := fmt.Sprintf(`
-		SELECT run_id, payload_json
-		FROM agent_run_steps
-		WHERE run_id IN (%s) AND step_type IN ('assistant_message', 'status_change')
-		ORDER BY seq ASC`, strings.Join(placeholders, ","))
-	rows, err := r.pool.Query(ctx, query, args...)
-	if err != nil {
-		return out
+}
+
+// mergeRunStepMetaPayload 按 step_type 从单条步骤的 payload_json 中提取 fallback 与 citations 元数据。
+// 返回值表示本次是否实际执行了 JSON 反序列化。
+func mergeRunStepMetaPayload(
+	runID, stepType, payloadJSON string,
+	fbMeta map[string]runFallbackMeta,
+	groupedCitations map[string][]CitationItem,
+) bool {
+	wantFallback, wantCitations := shouldParseStepMetaPayload(stepType, payloadJSON)
+	if !wantFallback && !wantCitations {
+		return false
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var rid, payloadJSON string
-		if sErr := rows.Scan(&rid, &payloadJSON); sErr != nil {
-			continue
-		}
-		payload := safeJSONUnmarshal(payloadJSON, map[string]any{})
+	payload := safeJSONUnmarshal(payloadJSON, map[string]any{})
+	if wantFallback {
 		if uf, ok := payload["usedFallback"].(bool); ok && uf {
-			cur := out[rid]
+			cur := fbMeta[runID]
 			cur.UsedFallback = true
 			if fr, ok := payload["fallbackReason"].(string); ok && strings.TrimSpace(fr) != "" {
 				cur.FallbackReason = strings.TrimSpace(fr)
 			}
-			out[rid] = cur
+			fbMeta[runID] = cur
 		} else if fr, ok := payload["fallbackReason"].(string); ok && strings.TrimSpace(fr) != "" {
-			cur := out[rid]
+			cur := fbMeta[runID]
 			if cur.FallbackReason == "" {
 				cur.FallbackReason = strings.TrimSpace(fr)
-				out[rid] = cur
+				fbMeta[runID] = cur
 			}
 		}
 	}
-	return out
+	if wantCitations {
+		if cits := extractCitationsFromStepPayload(payload); len(cits) > 0 {
+			groupedCitations[runID] = append(groupedCitations[runID], cits...)
+		}
+	}
+	return true
+}
+
+// loadRunStepMetaByRunIDs 在单次查询中从 agent_run_steps 读取指定运行的
+// usedFallback / fallbackReason 与结构化 citations 元数据（零 Schema 迁移）。
+func (r *runtimeRepo) loadRunStepMetaByRunIDs(ctx context.Context, runIDs []string) (map[string]runFallbackMeta, map[string][]CitationItem) {
+	fbOut := make(map[string]runFallbackMeta)
+	citOut := make(map[string][]CitationItem)
+	if r == nil || r.pool == nil || len(runIDs) == 0 {
+		return fbOut, citOut
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT run_id, step_type, payload_json
+		FROM agent_run_steps
+		WHERE run_id = ANY($1::text[])
+		  AND step_type IN ('assistant_message', 'status_change', 'tool_result')
+		ORDER BY run_id ASC, seq ASC`,
+		runIDs,
+	)
+	if err != nil {
+		return fbOut, citOut
+	}
+	defer rows.Close()
+
+	grouped := make(map[string][]CitationItem)
+	for rows.Next() {
+		var rid, stepType, payloadJSON string
+		if sErr := rows.Scan(&rid, &stepType, &payloadJSON); sErr != nil {
+			continue
+		}
+		mergeRunStepMetaPayload(rid, stepType, payloadJSON, fbOut, grouped)
+	}
+	for rid, list := range grouped {
+		citOut[rid] = dedupeAndCapCitations(DefaultMaxRunCitations, list)
+	}
+	return fbOut, citOut
 }
 
 func applyFallbackMetaToRun(item *RunItem, metaMap map[string]runFallbackMeta) {
@@ -553,47 +596,6 @@ func applyFallbackMetaToRun(item *RunItem, metaMap map[string]runFallbackMeta) {
 		item.UsedFallback = meta.UsedFallback
 		item.FallbackReason = meta.FallbackReason
 	}
-}
-
-// loadCitationsByRunIDs reads persisted structured citations from agent_run_steps
-// (tool_result / assistant_message) with zero schema migrations.
-func (r *runtimeRepo) loadCitationsByRunIDs(ctx context.Context, runIDs []string) map[string][]CitationItem {
-	out := make(map[string][]CitationItem)
-	if r == nil || r.pool == nil || len(runIDs) == 0 {
-		return out
-	}
-	args := make([]any, len(runIDs))
-	placeholders := make([]string, len(runIDs))
-	for i, id := range runIDs {
-		args[i] = id
-		placeholders[i] = fmt.Sprintf("$%d", i+1)
-	}
-	query := fmt.Sprintf(`
-		SELECT run_id, payload_json
-		FROM agent_run_steps
-		WHERE run_id IN (%s) AND step_type IN ('tool_result', 'assistant_message')
-		ORDER BY seq ASC`, strings.Join(placeholders, ","))
-	rows, err := r.pool.Query(ctx, query, args...)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-
-	grouped := make(map[string][]CitationItem)
-	for rows.Next() {
-		var rid, payloadJSON string
-		if sErr := rows.Scan(&rid, &payloadJSON); sErr != nil {
-			continue
-		}
-		payload := safeJSONUnmarshal(payloadJSON, map[string]any{})
-		if cits := extractCitationsFromStepPayload(payload); len(cits) > 0 {
-			grouped[rid] = append(grouped[rid], cits...)
-		}
-	}
-	for rid, list := range grouped {
-		out[rid] = dedupeAndCapCitations(DefaultMaxRunCitations, list)
-	}
-	return out
 }
 
 func applyCitationsToRun(item *RunItem, citationsMap map[string][]CitationItem) {
