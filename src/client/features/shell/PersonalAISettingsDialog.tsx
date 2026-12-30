@@ -384,7 +384,7 @@ export function PersonalAISettingsPanel({
         </div>
       ) : null}
 
-      {/* 教师与管理员快捷跳转入口：前往右侧全局助手内管理指令与 / 模板 */}
+      {/* 教师与管理员快捷跳转入口：前往 AI 自动化中心管理指令与 / 模板 */}
       {canManageAssistantInstructions ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-soft bg-paper px-3.5 py-2.5 text-xs">
           <div className="min-w-0 flex-1 space-y-0.5">
@@ -393,7 +393,7 @@ export function PersonalAISettingsPanel({
               <span>教学指令、班级人设与自定义 / 模板</span>
             </p>
             <p className="text-ink-muted">
-              已收编至右侧全局个人助手「指令与模板」子视图，支持对话中一键沉淀并同步至 ⌘K。
+              已收编至全局个人助手与 AI 自动化中心「指令与模板」，支持对话中一键沉淀并同步至 ⌘K。
             </p>
           </div>
           <Button
@@ -596,7 +596,7 @@ export function PersonalAISettingsDialog({
               ? "查看今日校园 AI 辅导是否可用；若额度紧张，可一键向学校申请支持。"
               : canUseByok
                 ? "查看所属学校套餐与今日配额，并可按需配置校级管理员个人模型密钥。"
-                : "查看所属学校套餐与今日教学 AI 配额；教学人设与自定义 / 模板已收编至右侧全局助手内管理。"}
+                : "查看所属学校套餐与今日教学 AI 配额；教学人设与自定义 / 模板已收编至全局个人助手与 AI 自动化中心管理。"}
           </DialogDescription>
         </DialogHeader>
 

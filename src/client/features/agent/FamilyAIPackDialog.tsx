@@ -24,20 +24,11 @@ import {
 import { ScrollCueContainer } from "@/components/ui/scroll-cue-container";
 import { toast } from "@/components/ui/sonner";
 
-export const OPEN_FAMILY_AI_PACK_EVENT = "trieduos:open-family-ai-pack";
-
-export interface OpenFamilyAIPackEventDetail {
-  studentId?: string | null;
-}
-
-export function requestOpenFamilyAIPackDialog(detail?: OpenFamilyAIPackEventDetail): void {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent<OpenFamilyAIPackEventDetail>(OPEN_FAMILY_AI_PACK_EVENT, {
-      detail: detail ?? {},
-    }),
-  );
-}
+export {
+  OPEN_FAMILY_AI_PACK_EVENT,
+  requestOpenFamilyAIPackDialog,
+  type OpenFamilyAIPackEventDetail,
+} from "./family-ai-pack-events";
 
 export interface FamilyAIPackPanelProps {
   active: boolean;

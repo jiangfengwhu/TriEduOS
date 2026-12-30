@@ -37,7 +37,6 @@ import { toast } from "@/components/ui/sonner";
 import type { PendingAgentPrefill, PendingEntityFocus } from "@/lib/agent-store";
 import { useAgentWorkspaceRefresh } from "@/lib/use-agent-workspace-refresh";
 import { StudentOverviewView } from "@/features/student/StudentOverviewView";
-import { StudentWorkflowsSheet } from "@/features/student/StudentWorkflowsSheet";
 import {
   collectActiveTimedQuizzes,
   deriveClockOffsetFromAssignments,
@@ -319,7 +318,6 @@ export function StudentWorkbench({
   const [viewExamLocked, setViewExamLocked] = useState(false);
   const [expiredDeadlineMs, setExpiredDeadlineMs] = useState<number | null>(null);
   const [joinClassOpen, setJoinClassOpen] = useState(false);
-  const [workflowsSheetOpen, setWorkflowsSheetOpen] = useState(false);
   const [focusMode, setFocusMode] = useState<boolean>(() => readStudentFocusMode());
 
   const handleSetFocusMode = useCallback((next: boolean) => {
@@ -489,7 +487,7 @@ export function StudentWorkbench({
   const activeTabLabel = TAB_LABELS[normalizedTab] ?? "学习书桌";
   const examLocked = hasActiveTimedQuiz || (normalizedTab === "assignments" && viewExamLocked);
 
-  // 兼容路由回退：历史状态传入 tutor / ai-tutor 自动落回学习书桌并原位展开右侧苏格拉底导学模式
+  // 兼容路由回退：历史状态传入 tutor / ai-tutor 自动落回学习书桌并打开苏格拉底导学工作区
   useEffect(() => {
     if (activeTab === "tutor" || activeTab === "ai-tutor") {
       onSelectTab("overview");
@@ -704,7 +702,7 @@ export function StudentWorkbench({
         keywords: ["workflow", "reminder", "schedule", "定时", "提醒", "复盘", "伴学"],
         icon: <Bell className="size-4" />,
         shortcut: "提醒",
-        onSelect: () => setWorkflowsSheetOpen(true),
+        onSelect: () => openAIAutomationHub({ section: "student-rhythm", isExamLocked: examLocked }),
       },
     ];
 
@@ -712,7 +710,7 @@ export function StudentWorkbench({
       items.push({
         id: "student-socratic-tutor",
         label: "打开苏格拉底导学 / 拍题解题",
-        description: "原位展开右侧 AI 导学助手，启发式讲题或拍照识题",
+        description: "打开苏格拉底导学工作区，启发式讲题或拍照识题",
         keywords: ["tutor", "socratic", "ai", "photo", "苏格拉底", "导学", "拍题", "解题"],
         icon: <Sparkles className="size-4 text-marker" />,
         shortcut: "导学",
@@ -824,7 +822,7 @@ export function StudentWorkbench({
                 </Badge>
               </div>
               <p className="text-xs text-ink-muted">
-                交卷或测验倒计时结束后将自动恢复右侧苏格拉底导学与拍题功能，请专心作答。
+                交卷或测验倒计时结束后将自动恢复苏格拉底导学工作区与拍题功能，请专心作答。
               </p>
             </div>
           </div>
@@ -955,13 +953,6 @@ export function StudentWorkbench({
         open={joinClassOpen}
         onOpenChange={setJoinClassOpen}
         onJoined={handleRefreshAll}
-      />
-
-      {/* 学生端只读定时学习提醒抽屉 */}
-      <StudentWorkflowsSheet
-        open={workflowsSheetOpen}
-        onOpenChange={setWorkflowsSheetOpen}
-        isExamLocked={examLocked}
       />
     </div>
   );

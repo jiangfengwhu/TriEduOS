@@ -1186,7 +1186,7 @@ function AppContent() {
           prompt,
           autoSend: false,
         });
-        toast.info("已为您原位展开右侧「苏格拉底导学」");
+        toast.info("已为您打开「苏格拉底导学工作区」");
         return;
       }
       const normalizedTab =
@@ -1513,7 +1513,7 @@ function AppContent() {
               }
             : undefined,
         });
-        toast.info(`已为您原位展开右侧「苏格拉底导学」（${item.title}）`);
+        toast.info(`已为您打开「苏格拉底导学工作区」（${item.title}）`);
         return;
       }
       const normalizedTab =

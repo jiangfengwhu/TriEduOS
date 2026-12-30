@@ -79,14 +79,14 @@ describe("助手与作业主分包拆分及按需懒加载回归测试", () => {
       }),
     ).toBe(true);
 
-    // GlobalPersonalAssistant 从 agentCardHelpers 导入，不再静态导入 AgentCardRegistry / AgentGenUICards / FamilyAIPackDialog
+    // GlobalPersonalAssistant 从 agentCardHelpers 导入，不再静态导入 AgentCardRegistry / AgentGenUICards / FamilyAIPackDialog，也不再挂载重复的家庭 AI 弹窗容器
     expect(assistantSrc).toContain('from "./agentCardHelpers"');
     expect(assistantSrc).not.toMatch(/import\s+\{[^}]*\}\s+from\s+"\.\/AgentCardRegistry"/);
     expect(assistantSrc).not.toMatch(/import\s+\{[^}]*\}\s+from\s+"\.\/AgentGenUICards"/);
     expect(assistantSrc).not.toMatch(/import\s+\{[^}]*\}\s+from\s+"\.\/FamilyAIPackDialog"/);
-    expect(assistantSrc).toContain('import("./FamilyAIPackDialog")');
+    expect(assistantSrc).not.toContain("LazyFamilyAIPackDialog");
+    expect(assistantSrc).toContain("requestOpenFamilyAIPackDialog");
     expect(assistantSrc).toContain('import("./AgentGenUICards")');
-    expect(assistantSrc).toContain("{familyPackDialogOpen ? (");
 
     // AgentCardRegistry 按 4 个业务域懒加载拆分且保留 SubjectToolHost 懒加载
     expect(registrySrc).toContain('import("./cards/TeacherTeachingAgentCards")');
