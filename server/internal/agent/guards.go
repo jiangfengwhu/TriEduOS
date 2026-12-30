@@ -138,6 +138,84 @@ func AssertTeacherOwnsClass(ctx context.Context, execCtx *ToolExecutionContext, 
 	return nil
 }
 
+// AssertTeacherOwnsClasses 批量校验教师或管理员对一组班级的归属管理权限（O(1) 数据库查询）。
+// 严格遵循 fail-closed 原则：校验班级存在性、同校隔离，且临时当日代课教师（ClassRoleSubstitute）不得放行。
+func AssertTeacherOwnsClasses(ctx context.Context, execCtx *ToolExecutionContext, classIDs []string) error {
+	if execCtx == nil {
+		return NewGuardError(http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required to invoke agent tools")
+	}
+	if _, err := AssertToolRole(execCtx.User, []string{"teacher", "admin"}); err != nil {
+		return err
+	}
+	if execCtx.Services == nil || execCtx.Services.Pool == nil {
+		return NewGuardError(http.StatusServiceUnavailable, "DB_UNAVAILABLE", "Database pool is not available")
+	}
+
+	uniqueIDs := make([]string, 0, len(classIDs))
+	seen := make(map[string]struct{}, len(classIDs))
+	for _, cid := range classIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" {
+			continue
+		}
+		if _, ok := seen[cid]; !ok {
+			seen[cid] = struct{}{}
+			uniqueIDs = append(uniqueIDs, cid)
+		}
+	}
+	if len(uniqueIDs) == 0 {
+		return nil
+	}
+
+	rows, err := execCtx.Services.Pool.Query(
+		ctx,
+		`SELECT id, school_id FROM grades_classes WHERE id = ANY($1::text[])`,
+		uniqueIDs,
+	)
+	if err != nil {
+		return err
+	}
+	schoolByClassID := make(map[string]string, len(uniqueIDs))
+	for rows.Next() {
+		var cid, schoolID string
+		if scanErr := rows.Scan(&cid, &schoolID); scanErr != nil {
+			rows.Close()
+			return scanErr
+		}
+		schoolByClassID[cid] = schoolID
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, cid := range uniqueIDs {
+		schoolID, ok := schoolByClassID[cid]
+		if !ok {
+			return NewGuardError(http.StatusNotFound, "CLASS_NOT_FOUND", fmt.Sprintf(`Class %q was not found`, cid))
+		}
+		if err := AssertSameSchool(execCtx.User, schoolID, fmt.Sprintf(`class %q`, cid)); err != nil {
+			return err
+		}
+	}
+	if execCtx.User.Role == "admin" {
+		return nil
+	}
+
+	roles, err := repository.NewClassAccessScope(execCtx.Services.Pool).ListTeacherClassRoles(ctx, execCtx.User, uniqueIDs)
+	if err != nil {
+		return err
+	}
+	for _, cid := range uniqueIDs {
+		role := roles[cid]
+		if role == "" || role == repository.ClassRoleSubstitute {
+			return NewGuardError(http.StatusForbidden, "FORBIDDEN", "You do not manage this class", map[string]any{"classId": cid})
+		}
+	}
+	return nil
+}
+
 // AssertTeacherClassAction 按领域层 ClassAccessScope 与 CanClassRolePerform 权限矩阵
 // 校验教师或管理员是否具备目标班级的指定操作能力（如当日代课教师的考勤/课堂行为记分权限）。
 // 遵循 fail-closed 原则：数据库查询异常显式返回错误，未知角色或动作一律拒绝。

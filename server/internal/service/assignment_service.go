@@ -1231,9 +1231,13 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 		}
 	}
 
+	classRoles, err := s.classRepo.ListTeacherClassRoles(ctx, user, targetIDs)
+	if err != nil {
+		return nil, nil, apierror.Forbidden("FORBIDDEN", "You do not manage class "+targetIDs[0])
+	}
 	for _, cid := range targetIDs {
-		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, cid)
-		if err != nil || !owns {
+		role := classRoles[cid]
+		if role == "" || role == repository.ClassRoleSubstitute {
 			return nil, nil, apierror.Forbidden("FORBIDDEN", "You do not manage class "+cid)
 		}
 	}
@@ -1273,105 +1277,172 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 		validatedAttachmentKey = &key
 	}
 
-	createdList := make([]map[string]any, 0, len(targetIDs))
-	for i, cid := range targetIDs {
-		courseID := strings.TrimSpace(in.CourseID)
-		if courseID == "" || i > 0 {
-			var err error
-			courseID, err = s.repo.EnsureCourseForClass(ctx, cid, user.ID, user.SchoolID)
-			if err != nil {
-				return nil, nil, err
-			}
-		}
-		var classTargetStudents, classTargetGroups []string
-		if i == 0 {
-			classTargetStudents = primaryTargetStudents
-			classTargetGroups = primaryTargetGroups
-		} else {
-			classTargetStudents = []string{}
-			classTargetGroups = []string{}
-		}
-		tStuJSON, _ := json.Marshal(classTargetStudents)
-		if string(tStuJSON) == "null" {
-			tStuJSON = []byte("[]")
-		}
-		tGrpJSON, _ := json.Marshal(classTargetGroups)
-		if string(tGrpJSON) == "null" {
-			tGrpJSON = []byte("[]")
-		}
+	if err := repository.RequirePool(s.repo.Pool()); err != nil {
+		return nil, nil, err
+	}
 
-		allowComments := true
-		if in.AllowComments != nil {
-			allowComments = *in.AllowComments
-		}
-		id := auth.NewID("asg", 10)
-		now := time.Now().UTC()
-		_, err := s.repo.Pool().Exec(
-			ctx,
-			`INSERT INTO assignments (
-			   id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
-			   attachment_key, due_at, publish_at, max_score, status, assignment_type,
-			   questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json,
-			   time_limit_minutes,
-			   target_student_ids_json, target_group_ids_json, late_policy,
-			   late_window_minutes, late_deduct_percent, auto_remind_before_minutes,
-			   answer_release_policy, shuffle_questions, shuffle_options,
-			   time_limit_grace_seconds, multi_select_scoring, grade_release_policy,
-			   allow_comments, created_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)`,
-			id, courseID, cid, user.ID, titleZh, titleEn, descZh, descEn,
-			validatedAttachmentKey, dueAt, publishAt, maxScore, status, asgType,
-			string(qsJSON), string(rubJSON), in.TextbookID, in.ChapterID, string(kpJSON),
-			in.TimeLimitMinutes,
-			string(tStuJSON), string(tGrpJSON), latePolicy,
-			lateWindowMin, lateDeductPct, autoRemindMin,
-			answerReleasePolicy, shuffleQuestions, shuffleOptions,
-			graceSec, multiSelectScoring, gradeReleasePolicy,
-			allowComments, now,
-		)
-		if err != nil {
-			return nil, nil, apierror.Internal("Failed to create assignment")
-		}
-		rec, err := s.repo.GetAssignmentByID(ctx, id)
+	tx, err := s.repo.Pool().Begin(ctx)
+	if err != nil {
+		return nil, nil, apierror.Internal("Failed to create assignment")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	explicitCourseID := strings.TrimSpace(in.CourseID)
+	var classesNeedingCourse []string
+	if explicitCourseID == "" {
+		classesNeedingCourse = targetIDs
+	} else if len(targetIDs) > 1 {
+		classesNeedingCourse = targetIDs[1:]
+	}
+
+	var ensuredCourses map[string]string
+	if len(classesNeedingCourse) > 0 {
+		ensuredCourses, err = s.repo.EnsureCoursesForClasses(ctx, tx, classesNeedingCourse, user.ID, user.SchoolID)
 		if err != nil {
 			return nil, nil, err
 		}
-		createdList = append(createdList, s.formatAssignmentForUser(*rec, user, ""))
+	}
 
-		// Notify target students (or whole class if untargeted) when published immediately
-		if status == "published" && (publishAt == nil || !publishAt.After(now)) {
-			s.notifyClassNewAssignment(ctx, user, cid, id, titleZh, classTargetStudents)
+	primaryStuJSON, _ := json.Marshal(primaryTargetStudents)
+	if string(primaryStuJSON) == "null" {
+		primaryStuJSON = []byte("[]")
+	}
+	primaryGrpJSON, _ := json.Marshal(primaryTargetGroups)
+	if string(primaryGrpJSON) == "null" {
+		primaryGrpJSON = []byte("[]")
+	}
+
+	allowComments := true
+	if in.AllowComments != nil {
+		allowComments = *in.AllowComments
+	}
+	now := time.Now().UTC()
+
+	insertRows := make([]repository.CreateAssignmentRow, 0, len(targetIDs))
+	for i, cid := range targetIDs {
+		courseID := explicitCourseID
+		if courseID == "" || i > 0 {
+			courseID = ensuredCourses[cid]
 		}
+		tStuJSON := "[]"
+		tGrpJSON := "[]"
+		if i == 0 {
+			tStuJSON = string(primaryStuJSON)
+			tGrpJSON = string(primaryGrpJSON)
+		}
+		insertRows = append(insertRows, repository.CreateAssignmentRow{
+			ID:                      auth.NewID("asg", 10),
+			CourseID:                courseID,
+			ClassID:                 cid,
+			TeacherUserID:           user.ID,
+			TitleZh:                 titleZh,
+			TitleEn:                 titleEn,
+			DescriptionZh:           descZh,
+			DescriptionEn:           descEn,
+			AttachmentKey:           validatedAttachmentKey,
+			DueAt:                   dueAt,
+			PublishAt:               publishAt,
+			MaxScore:                maxScore,
+			Status:                  status,
+			AssignmentType:          asgType,
+			QuestionsJSON:           string(qsJSON),
+			RubricJSON:              string(rubJSON),
+			TextbookID:              in.TextbookID,
+			ChapterID:               in.ChapterID,
+			KnowledgePtsJSON:        string(kpJSON),
+			TimeLimitMinutes:        in.TimeLimitMinutes,
+			TargetStudentIDsJSON:    tStuJSON,
+			TargetGroupIDsJSON:      tGrpJSON,
+			LatePolicy:              latePolicy,
+			LateWindowMinutes:       lateWindowMin,
+			LateDeductPercent:       lateDeductPct,
+			AutoRemindBeforeMinutes: autoRemindMin,
+			AnswerReleasePolicy:     answerReleasePolicy,
+			ShuffleQuestions:        shuffleQuestions,
+			ShuffleOptions:          shuffleOptions,
+			TimeLimitGraceSeconds:   graceSec,
+			MultiSelectScoring:      multiSelectScoring,
+			GradeReleasePolicy:      gradeReleasePolicy,
+			AllowComments:           allowComments,
+			CreatedAt:               now,
+		})
+	}
+
+	insertedRecs, err := s.repo.BatchInsertAssignmentsTx(ctx, tx, insertRows)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, apierror.Internal("Failed to create assignment")
+	}
+
+	createdList := make([]map[string]any, 0, len(insertedRecs))
+	for _, rec := range insertedRecs {
+		createdList = append(createdList, s.formatAssignmentForUser(rec, user, ""))
+	}
+
+	// Notify target students (or whole class if untargeted) after commit when published immediately.
+	if status == "published" && (publishAt == nil || !publishAt.After(now)) {
+		s.notifyClassesNewAssignments(ctx, user, titleZh, insertedRecs, primaryTargetStudents)
 	}
 
 	return createdList[0], createdList, nil
 }
 
-func (s *AssignmentService) notifyClassNewAssignment(ctx context.Context, teacher *auth.AuthUser, classID, assignmentID, titleZh string, targetStudentIDs []string) {
-	recipientIDs := targetStudentIDs
-	if len(recipientIDs) == 0 {
-		rows, err := s.repo.Pool().Query(ctx, `SELECT student_user_id FROM class_enrollments WHERE class_id = $1`, classID)
-		if err != nil {
-			return
+func (s *AssignmentService) notifyClassesNewAssignments(
+	ctx context.Context,
+	teacher *auth.AuthUser,
+	titleZh string,
+	records []repository.AssignmentRecord,
+	primaryTargetStudents []string,
+) {
+	if len(records) == 0 {
+		return
+	}
+	untargetedClassIDs := make([]string, 0, len(records))
+	for i, rec := range records {
+		if i == 0 && len(primaryTargetStudents) > 0 {
+			continue
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var sid string
-			if rows.Scan(&sid) == nil {
-				recipientIDs = append(recipientIDs, sid)
+		untargetedClassIDs = append(untargetedClassIDs, rec.ClassID)
+	}
+
+	enrolledByClass := make(map[string][]string, len(untargetedClassIDs))
+	if len(untargetedClassIDs) > 0 {
+		rows, err := s.repo.Pool().Query(
+			ctx,
+			`SELECT class_id, student_user_id FROM class_enrollments WHERE class_id = ANY($1::text[])`,
+			untargetedClassIDs,
+		)
+		if err == nil {
+			for rows.Next() {
+				var cid, sid string
+				if rows.Scan(&cid, &sid) == nil {
+					enrolledByClass[cid] = append(enrolledByClass[cid], sid)
+				}
 			}
+			rows.Close()
 		}
 	}
-	notifs := make([]repository.NotificationInput, 0, len(recipientIDs))
-	for _, sid := range recipientIDs {
-		aid := assignmentID
-		notifs = append(notifs, repository.NotificationInput{
-			SchoolID: teacher.SchoolID, UserID: sid, Role: "student",
-			Category: "assignment", Severity: "info",
-			Title: "新作业发布：" + titleZh, TitleEn: "New Assignment: " + titleZh,
-			Body: "请及时查看并按时提交作业。", BodyEn: "Please review and submit your assignment on time.",
-			TargetView: "assignments", TargetEntityID: &aid,
-		})
+
+	notifs := make([]repository.NotificationInput, 0)
+	for i, rec := range records {
+		var recipientIDs []string
+		if i == 0 && len(primaryTargetStudents) > 0 {
+			recipientIDs = primaryTargetStudents
+		} else {
+			recipientIDs = enrolledByClass[rec.ClassID]
+		}
+		for _, sid := range recipientIDs {
+			aid := rec.ID
+			notifs = append(notifs, repository.NotificationInput{
+				SchoolID: teacher.SchoolID, UserID: sid, Role: "student",
+				Category: "assignment", Severity: "info",
+				Title: "新作业发布：" + titleZh, TitleEn: "New Assignment: " + titleZh,
+				Body: "请及时查看并按时提交作业。", BodyEn: "Please review and submit your assignment on time.",
+				TargetView: "assignments", TargetEntityID: &aid,
+			})
+		}
 	}
 	repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
 }
