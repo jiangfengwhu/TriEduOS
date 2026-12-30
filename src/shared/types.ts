@@ -3686,6 +3686,13 @@ export interface CreateDocumentAnnotationRequest {
   rect?: DocumentAnnotationRect | null;
 }
 
+export interface UpdateDocumentAnnotationRequest {
+  highlightText?: string;
+  noteContent?: string;
+  color?: AnnotationColor;
+  rect?: DocumentAnnotationRect | null;
+}
+
 // -------------------- Wave 2: Persistent Agent Runtime & HITL Guardrails --------------------
 
 export type AgentSessionStatus = "active" | "archived";

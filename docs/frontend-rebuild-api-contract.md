@@ -122,7 +122,7 @@
 ### 5.5 教材、PDF 阅读器、文档解析、知识图谱与错题本（`textbook_handler.go`, `mistake_handler.go`, `teacher_workflow_handler.go`）
 - **教材与工作台**：`GET /api/textbooks/{regions,workbench,bindings}`、`POST/DELETE /api/textbooks/workbench*`、`POST/DELETE /api/textbooks/bindings*`、`GET /api/textbooks`、`GET /api/textbooks/:id`、`GET /api/textbooks/:id/pdf`、`POST /api/textbooks/:id/open-reader`。
 - **学生阅读进度与图谱**：`GET /api/student/textbooks/:id/progress`、`PUT /api/student/textbooks/:textbookId/chapters/:chapterId/progress`、`GET /api/student/knowledge-graph`、`GET /api/oer/{sources,questions}`、`POST /api/oer/questions/:id/attempt`。
-- **文档与批注**：`GET /api/documents`、`POST /api/documents/{parse,reparse}`、`GET/DELETE /api/documents/:id`、`POST/DELETE /api/documents/:id/annotations*`。
+- **文档与批注**：`GET /api/documents`、`POST /api/documents/{parse,reparse}`、`GET/DELETE /api/documents/:id`、`POST/PATCH/DELETE /api/documents/:id/annotations*`。
 - **错题本与练习**：`GET /api/student/mistakes{,/due,/review-stats}`、`POST /api/student/mistakes{,/import-from-submission,/:id/review,/:id/review/undo}`、`PUT/DELETE /api/student/mistakes/:id`、`GET /api/student/practice`、`POST /api/student/practice/:sessionId/submit`。
 - **教师工作流**：校本题库 `/api/teacher/question-bank*`、评语模板 `/api/teacher/comment-templates*`、评分量规 `/api/teacher/rubric-templates*`、成绩权重 `/api/classes/:classId/gradebook/weights`、题目分析 `/api/assignments/:assignmentId/question-analytics`、学生 360 档案 `/api/classes/:classId/students/:studentId/profile360`、班级错题分析 `/api/classes/:classId/mistakes/analytics`。
 

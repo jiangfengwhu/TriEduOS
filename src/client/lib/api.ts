@@ -96,6 +96,7 @@ import type {
   CreateCustomTextbookRequest,
   CreateCustomTextbookResponse,
   CreateDocumentAnnotationRequest,
+  UpdateDocumentAnnotationRequest,
   UpdateTextbookChaptersRequest,
   UpdateTextbookChaptersResponse,
   CreateLeaveRequestInput,
@@ -3278,6 +3279,20 @@ export function createDocumentAnnotationApi(
     `/documents/${encodeURIComponent(documentId)}/annotations`,
     {
       method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateDocumentAnnotationApi(
+  documentId: string,
+  annotationId: string,
+  payload: UpdateDocumentAnnotationRequest,
+): Promise<{ annotation: TextbookAnnotationItem }> {
+  return requestJson<{ annotation: TextbookAnnotationItem }>(
+    `/documents/${encodeURIComponent(documentId)}/annotations/${encodeURIComponent(annotationId)}`,
+    {
+      method: "PATCH",
       body: JSON.stringify(payload),
     },
   );

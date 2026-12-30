@@ -67,6 +67,7 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/documents/:id/chunks", anyAuth, h.listDocumentChunks)
 	api.DELETE("/documents/:id", teacherOrAdmin, h.deleteDocument)
 	api.POST("/documents/:id/annotations", anyAuth, h.createAnnotation)
+	api.PATCH("/documents/:id/annotations/:annotationId", anyAuth, h.updateAnnotation)
 	api.DELETE("/documents/:id/annotations/:annotationId", anyAuth, h.deleteAnnotation)
 }
 
@@ -484,6 +485,16 @@ func (h *TextbookHandler) createAnnotation(c *gin.Context) {
 	}
 	ann, err := h.svc.CreateAnnotation(c.Request.Context(), user, c.Param("id"), in)
 	h.writeJSON(c, http.StatusCreated, gin.H{"annotation": ann}, err)
+}
+
+func (h *TextbookHandler) updateAnnotation(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.UpdateAnnotationInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	ann, err := h.svc.UpdateAnnotation(c.Request.Context(), user, c.Param("id"), c.Param("annotationId"), in)
+	h.writeJSON(c, http.StatusOK, gin.H{"annotation": ann}, err)
 }
 
 func (h *TextbookHandler) deleteAnnotation(c *gin.Context) {

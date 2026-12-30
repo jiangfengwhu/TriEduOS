@@ -211,10 +211,12 @@ describe("裁撤独立助教一级导航并在右侧全局助手内收编苏格�
   });
 
   describe("4. 原位收敛、考试锁透传与 Looseleaf 视觉零红线静态守卫", () => {
-    it("教材页已移除批注表单内冗余的二次导学按钮，TextbookInlineAnalysisCard 升级为 mode: 'socratic'", () => {
+    it("教材页已移除顶部重复伴学按钮并收敛至选区浮标与原位解析浮卡，TextbookInlineAnalysisCard 升级为 mode: 'socratic'", () => {
       const textbooksSrc = readClient("features/student/StudentTextbooksView.tsx");
-      expect(textbooksSrc).toContain('data-testid="textbook-launch-tutor-btn"');
+      expect(textbooksSrc).not.toContain('data-testid="textbook-launch-tutor-btn"');
       expect(textbooksSrc).not.toContain('data-testid="textbook-excerpt-launch-tutor-btn"');
+      expect(textbooksSrc).toContain('data-testid="selection-action-concept"');
+      expect(textbooksSrc).toContain('data-testid="selection-action-exam"');
       expect(textbooksSrc).toContain("isExamLocked");
 
       const inlineCardSrc = readClient("features/student/TextbookInlineAnalysisCard.tsx");
