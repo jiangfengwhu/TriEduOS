@@ -2757,13 +2757,41 @@ export function fetchParentThreads(
   );
 }
 
+export interface ThreadMessagesPaginationParams {
+  limit?: number;
+  beforeCursor?: string | null;
+}
+
+function buildThreadMessagesQuery(params?: ThreadMessagesPaginationParams): string {
+  if (!params) return "";
+  const query = new URLSearchParams();
+  if (typeof params.limit === "number" && Number.isFinite(params.limit) && params.limit > 0) {
+    query.set("limit", String(Math.floor(params.limit)));
+  }
+  if (typeof params.beforeCursor === "string" && params.beforeCursor.trim().length > 0) {
+    query.set("beforeCursor", params.beforeCursor.trim());
+  }
+  const serialized = query.toString();
+  return serialized ? `?${serialized}` : "";
+}
+
 export function fetchParentThreadMessages(
   studentId: string,
   teacherId: string,
-  signal?: AbortSignal,
+  options?: AbortSignal | (ThreadMessagesPaginationParams & { signal?: AbortSignal }),
 ): Promise<ThreadMessagesResponse> {
+  const isAbortSignal =
+    typeof options === "object" &&
+    options !== null &&
+    "aborted" in options &&
+    !("limit" in options) &&
+    !("beforeCursor" in options) &&
+    !("signal" in options);
+  const signal = isAbortSignal ? (options as AbortSignal) : (options as { signal?: AbortSignal } | undefined)?.signal;
+  const pagination = isAbortSignal ? undefined : (options as ThreadMessagesPaginationParams | undefined);
+  const qs = buildThreadMessagesQuery(pagination);
   return requestJson<ThreadMessagesResponse>(
-    `/parent/children/${encodeURIComponent(studentId)}/threads/${encodeURIComponent(teacherId)}/messages`,
+    `/parent/children/${encodeURIComponent(studentId)}/threads/${encodeURIComponent(teacherId)}/messages${qs}`,
     { signal },
   );
 }
@@ -2821,9 +2849,12 @@ export function fetchTeacherMessageThreads(
 export function fetchTeacherThreadMessages(
   studentId: string,
   parentId: string,
+  options?: ThreadMessagesPaginationParams & { signal?: AbortSignal },
 ): Promise<ThreadMessagesResponse> {
+  const qs = buildThreadMessagesQuery(options);
   return requestJson<ThreadMessagesResponse>(
-    `/teacher/messages/threads/${encodeURIComponent(studentId)}/${encodeURIComponent(parentId)}`,
+    `/teacher/messages/threads/${encodeURIComponent(studentId)}/${encodeURIComponent(parentId)}${qs}`,
+    options?.signal ? { signal: options.signal } : undefined,
   );
 }
 

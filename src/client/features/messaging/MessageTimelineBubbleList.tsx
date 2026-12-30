@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from "react";
-import { Clock, Download, FileText, Languages, Loader2, Send, X } from "lucide-react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
+import { Clock, Download, FileText, History, Languages, Loader2, Send, X } from "lucide-react";
 import type { HomeSchoolThreadMessage, Locale } from "@shared/types";
 import { buildStorageDownloadUrl } from "@/api";
 import { Bubble, BubbleContent, BubbleGroup } from "@/components/ui/bubble";
@@ -48,6 +48,25 @@ export function formatAttachmentSize(bytes?: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export function mergeOlderThreadMessages(
+  older: HomeSchoolThreadMessage[],
+  current: HomeSchoolThreadMessage[],
+): HomeSchoolThreadMessage[] {
+  if (older.length === 0) return current;
+  if (current.length === 0) return older;
+  const currentIds = new Set(current.map((msg) => msg.id));
+  const seenOlderIds = new Set<string>();
+  const uniqueOlder: HomeSchoolThreadMessage[] = [];
+  for (const msg of older) {
+    if (currentIds.has(msg.id) || seenOlderIds.has(msg.id)) {
+      continue;
+    }
+    seenOlderIds.add(msg.id);
+    uniqueOlder.push(msg);
+  }
+  return uniqueOlder.length === 0 ? current : [...uniqueOlder, ...current];
+}
+
 export interface MessageTranslationViewState {
   translatedText: string;
   targetLocale: Locale;
@@ -73,6 +92,12 @@ export interface MessageTimelineBubbleListProps {
   recallButtonClassName: string;
   loading?: boolean;
   loadingText?: string;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void | Promise<void>;
+  loadMoreText?: string;
+  loadingMoreText?: string;
+  loadMoreTestId?: string;
   emptyText: string;
   wrapperClassName?: string;
   scrollerClassName: string;
@@ -98,6 +123,12 @@ export function MessageTimelineBubbleList({
   recallButtonClassName,
   loading = false,
   loadingText = "正在加载...",
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
+  loadMoreText = "加载更早消息",
+  loadingMoreText = "正在加载更早消息...",
+  loadMoreTestId = "thread-load-more-btn",
   emptyText,
   wrapperClassName,
   scrollerClassName,
@@ -105,19 +136,99 @@ export function MessageTimelineBubbleList({
   bodyClassName = "whitespace-pre-wrap text-sm",
 }: MessageTimelineBubbleListProps) {
   const [previewImage, setPreviewImage] = useState<{ src: string; name: string } | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const lastScrollTopRef = useRef<number>(0);
+  const pendingPrependScrollRef = useRef<{
+    scrollHeight: number;
+    scrollTop: number;
+    firstMessageId: string | null;
+  } | null>(null);
+
+  const triggerLoadMore = useCallback(() => {
+    if (!hasMore || loadingMore || loading || !onLoadMore) return;
+    const viewport = viewportRef.current;
+    if (viewport) {
+      pendingPrependScrollRef.current = {
+        scrollHeight: viewport.scrollHeight,
+        scrollTop: viewport.scrollTop,
+        firstMessageId: messages[0]?.id ?? null,
+      };
+    }
+    void onLoadMore();
+  }, [hasMore, loading, loadingMore, messages, onLoadMore]);
+
+  const handleViewportScroll = useCallback(
+    (event: UIEvent<HTMLDivElement>) => {
+      const el = event.currentTarget;
+      const prevTop = lastScrollTopRef.current;
+      const currentTop = el.scrollTop;
+      lastScrollTopRef.current = currentTop;
+
+      if (
+        hasMore &&
+        !loadingMore &&
+        !loading &&
+        onLoadMore &&
+        el.scrollHeight > el.clientHeight &&
+        currentTop <= 48 &&
+        currentTop < prevTop
+      ) {
+        triggerLoadMore();
+      }
+    },
+    [hasMore, loading, loadingMore, onLoadMore, triggerLoadMore],
+  );
+
+  useLayoutEffect(() => {
+    const pending = pendingPrependScrollRef.current;
+    const viewport = viewportRef.current;
+    if (!pending || !viewport) return;
+    const currentFirstId = messages[0]?.id ?? null;
+    if (currentFirstId !== pending.firstMessageId) {
+      const delta = viewport.scrollHeight - pending.scrollHeight;
+      if (delta > 0) {
+        viewport.scrollTop = pending.scrollTop + delta;
+        lastScrollTopRef.current = viewport.scrollTop;
+      }
+      pendingPrependScrollRef.current = null;
+    } else if (!loadingMore) {
+      pendingPrependScrollRef.current = null;
+    }
+  }, [messages, loadingMore]);
 
   const scroller = (
     <>
       <MessageScrollerProvider>
         <MessageScroller className={scrollerClassName}>
-          <MessageScrollerViewport>
+          <MessageScrollerViewport ref={viewportRef} onScroll={handleViewportScroll}>
             <MessageScrollerContent className={contentClassName}>
               {loading ? (
                 <p className="py-8 text-center text-sm text-ink-muted">{loadingText}</p>
               ) : messages.length === 0 ? (
                 <p className="py-8 text-center text-sm text-ink-muted">{emptyText}</p>
               ) : (
-                messages.map((msg) => {
+                <>
+                  {hasMore && onLoadMore ? (
+                    <div className="flex justify-center pb-1">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={loadingMore}
+                        data-testid={loadMoreTestId}
+                        onClick={triggerLoadMore}
+                        className="h-7 gap-1.5 rounded-full border border-line-soft bg-paper/85 px-3 text-xs font-normal text-ink-muted hover:bg-paper hover:text-ink"
+                      >
+                        {loadingMore ? (
+                          <Loader2 className="size-3 animate-spin" />
+                        ) : (
+                          <History className="size-3" />
+                        )}
+                        <span>{loadingMore ? loadingMoreText : loadMoreText}</span>
+                      </Button>
+                    </div>
+                  ) : null}
+                  {messages.map((msg) => {
                   const mine = isMine(msg);
                   const isScheduled =
                     mine && !msg.isRecalled && msg.deliveryStatus === "scheduled";
@@ -396,7 +507,8 @@ export function MessageTimelineBubbleList({
                       </BubbleGroup>
                     </MessageScrollerItem>
                   );
-                })
+                })}
+                </>
               )}
             </MessageScrollerContent>
           </MessageScrollerViewport>

@@ -37,6 +37,7 @@ import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigge
 import {
   formatAttachmentSize,
   isImageAttachmentMime,
+  mergeOlderThreadMessages,
   MessageTimelineBubbleList,
   type MessageTranslationViewState,
 } from "@/features/messaging/MessageTimelineBubbleList";
@@ -169,6 +170,9 @@ export function ParentMessagesView({
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
   const [messages, setMessages] = useState<HomeSchoolThreadMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [deliveryMode, setDeliveryMode] = useState<"scheduled" | "immediate">("immediate");
@@ -213,6 +217,9 @@ export function ParentMessagesView({
     setMobileShowDetail(false);
     setMessages([]);
     setLoadingMessages(false);
+    setHasMoreMessages(false);
+    setNextCursor(null);
+    setLoadingMoreMessages(false);
     setDraft("");
     setSending(false);
     setTranslationsByMessageId({});
@@ -338,12 +345,17 @@ export function ParentMessagesView({
     async (studentId: string, teacherId: string) => {
       const seq = ++threadReqSeqRef.current;
       setLoadingMessages(true);
+      setHasMoreMessages(false);
+      setNextCursor(null);
+      setLoadingMoreMessages(false);
       try {
         const res = await fetchParentThreadMessages(studentId, teacherId);
         if (seq !== threadReqSeqRef.current || activeStudentIdRef.current !== studentId) {
           return;
         }
         setMessages(res.messages ?? []);
+        setHasMoreMessages(Boolean(res.hasMore && res.nextCursor));
+        setNextCursor(res.nextCursor ?? null);
       } catch {
         // keep current list on offline/mock fallback
       } finally {
@@ -357,6 +369,33 @@ export function ParentMessagesView({
 
   const activeTeacherId = selectedTeacher?.teacherId ?? null;
 
+  const handleLoadOlderMessages = useCallback(async () => {
+    if (!activeTeacherId || !hasMoreMessages || !nextCursor || loadingMoreMessages) {
+      return;
+    }
+    const targetStudentId = activeChild.studentId;
+    const seq = threadReqSeqRef.current;
+    setLoadingMoreMessages(true);
+    try {
+      const res = await fetchParentThreadMessages(targetStudentId, activeTeacherId, {
+        limit: 50,
+        beforeCursor: nextCursor,
+      });
+      if (seq !== threadReqSeqRef.current || activeStudentIdRef.current !== targetStudentId) {
+        return;
+      }
+      setMessages((prev) => mergeOlderThreadMessages(res.messages ?? [], prev));
+      setHasMoreMessages(Boolean(res.hasMore && res.nextCursor));
+      setNextCursor(res.nextCursor ?? null);
+    } catch {
+      toast.error("加载更早消息失败，请稍后重试");
+    } finally {
+      if (seq === threadReqSeqRef.current && activeStudentIdRef.current === targetStudentId) {
+        setLoadingMoreMessages(false);
+      }
+    }
+  }, [activeChild.studentId, activeTeacherId, hasMoreMessages, loadingMoreMessages, nextCursor]);
+
   useEffect(() => {
     setTranslationsByMessageId({});
     clearPendingAttachment();
@@ -364,6 +403,9 @@ export function ParentMessagesView({
       threadReqSeqRef.current += 1;
       setMessages([]);
       setLoadingMessages(false);
+      setHasMoreMessages(false);
+      setNextCursor(null);
+      setLoadingMoreMessages(false);
       return;
     }
     void loadMessages(activeChild.studentId, activeTeacherId);
@@ -848,6 +890,10 @@ export function ParentMessagesView({
                   recallButtonClassName="h-6 px-1.5 text-xs text-ink-soft dark:text-ink"
                   loading={loadingMessages}
                   loadingText="正在翻阅往来信笺..."
+                  hasMore={hasMoreMessages}
+                  loadingMore={loadingMoreMessages}
+                  onLoadMore={handleLoadOlderMessages}
+                  loadMoreTestId="parent-messages-load-more"
                   emptyText="还没有往来留言，写下第一封温暖的家校信笺吧。"
                   scrollerClassName="relative min-h-64 max-h-96 rounded-sm border border-line-soft bg-paper/60 p-3"
                   contentClassName="flex flex-col gap-3"

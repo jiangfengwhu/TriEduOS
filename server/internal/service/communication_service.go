@@ -825,7 +825,7 @@ func (s *CommunicationService) ListParentThreads(ctx context.Context, parent *au
 	return s.repo.ListParentThreads(ctx, parent.ID, studentID)
 }
 
-func (s *CommunicationService) GetParentThreadMessages(ctx context.Context, parent *auth.AuthUser, studentID, teacherID string) (repository.ThreadMessagesResponse, error) {
+func (s *CommunicationService) GetParentThreadMessages(ctx context.Context, parent *auth.AuthUser, studentID, teacherID string, opts ...repository.ThreadMessagesQueryOptions) (repository.ThreadMessagesResponse, error) {
 	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
 		return repository.ThreadMessagesResponse{}, err
 	}
@@ -843,7 +843,7 @@ func (s *CommunicationService) GetParentThreadMessages(ctx context.Context, pare
 	if !found {
 		return repository.ThreadMessagesResponse{}, apierror.Forbidden("FORBIDDEN", "You can only message teachers of classes your bound child is enrolled in")
 	}
-	return s.repo.FetchAndMarkThreadMessages(ctx, parent.ID, teacherID, studentID)
+	return s.repo.FetchAndMarkThreadMessages(ctx, parent.ID, teacherID, studentID, opts...)
 }
 
 type SendThreadMessageInput struct {
@@ -1154,11 +1154,11 @@ func (s *CommunicationService) ensureTeacherCanMessageParent(ctx context.Context
 	return cid, nil
 }
 
-func (s *CommunicationService) GetTeacherThreadMessages(ctx context.Context, teacher *auth.AuthUser, studentID, parentID string) (repository.ThreadMessagesResponse, error) {
+func (s *CommunicationService) GetTeacherThreadMessages(ctx context.Context, teacher *auth.AuthUser, studentID, parentID string, opts ...repository.ThreadMessagesQueryOptions) (repository.ThreadMessagesResponse, error) {
 	if _, err := s.ensureTeacherCanMessageParent(ctx, teacher, studentID, parentID); err != nil {
 		return repository.ThreadMessagesResponse{}, err
 	}
-	return s.repo.FetchAndMarkThreadMessages(ctx, teacher.ID, parentID, studentID)
+	return s.repo.FetchAndMarkThreadMessages(ctx, teacher.ID, parentID, studentID, opts...)
 }
 
 func (s *CommunicationService) SendTeacherThreadMessage(

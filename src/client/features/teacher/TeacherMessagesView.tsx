@@ -77,6 +77,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { InlineTextAssistTrigger } from "@/features/agent/InlineTextAssistTrigger";
 import {
+  mergeOlderThreadMessages,
   MessageTimelineBubbleList,
   type MessageTranslationViewState,
 } from "@/features/messaging/MessageTimelineBubbleList";
@@ -151,6 +152,9 @@ export function TeacherMessagesView({
     setActiveContact(next);
   }, []);
   const [threadMessages, setThreadMessages] = useState<HomeSchoolThreadMessage[]>([]);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
   const [messageDraft, setMessageDraft] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
   const [translationsByMessageId, setTranslationsByMessageId] = useState<
@@ -298,6 +302,9 @@ export function TeacherMessagesView({
       threadSeqRef.current += 1;
       setActiveContactSync(null);
       setThreadMessages([]);
+      setHasMoreMessages(false);
+      setNextCursor(null);
+      setLoadingMoreMessages(false);
     }
     void loadData();
   }, [activeClass?.id, loadData, setActiveContactSync]);
@@ -311,15 +318,47 @@ export function TeacherMessagesView({
 
   const loadThread = useCallback(async (contact: HomeSchoolContactParent) => {
     const seq = ++threadSeqRef.current;
+    setHasMoreMessages(false);
+    setNextCursor(null);
+    setLoadingMoreMessages(false);
     try {
       const res = await fetchTeacherThreadMessages(contact.studentId, contact.parentId);
       if (seq !== threadSeqRef.current) return;
       setThreadMessages(res.messages ?? []);
+      setHasMoreMessages(Boolean(res.hasMore && res.nextCursor));
+      setNextCursor(res.nextCursor ?? null);
     } catch {
       if (seq !== threadSeqRef.current) return;
       setThreadMessages([]);
+      setHasMoreMessages(false);
+      setNextCursor(null);
     }
   }, []);
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    const contact = activeContactRef.current;
+    if (!contact || !hasMoreMessages || !nextCursor || loadingMoreMessages) {
+      return;
+    }
+    const seq = threadSeqRef.current;
+    setLoadingMoreMessages(true);
+    try {
+      const res = await fetchTeacherThreadMessages(contact.studentId, contact.parentId, {
+        limit: 50,
+        beforeCursor: nextCursor,
+      });
+      if (seq !== threadSeqRef.current) return;
+      setThreadMessages((prev) => mergeOlderThreadMessages(res.messages ?? [], prev));
+      setHasMoreMessages(Boolean(res.hasMore && res.nextCursor));
+      setNextCursor(res.nextCursor ?? null);
+    } catch {
+      toast.error("加载更早消息失败，请稍后重试");
+    } finally {
+      if (seq === threadSeqRef.current) {
+        setLoadingMoreMessages(false);
+      }
+    }
+  }, [hasMoreMessages, loadingMoreMessages, nextCursor]);
 
   useEffect(() => {
     if (activeContact) {
@@ -938,6 +977,10 @@ export function TeacherMessagesView({
                       recalledText="（已撤回一条消息）"
                       recallIcon={<Undo2 className="size-3" />}
                       recallButtonClassName="h-auto gap-0.5 px-1 py-0 font-sans text-xs font-normal text-ink-soft hover:bg-transparent hover:text-red dark:text-ink"
+                      hasMore={hasMoreMessages}
+                      loadingMore={loadingMoreMessages}
+                      onLoadMore={handleLoadOlderMessages}
+                      loadMoreTestId="teacher-messages-load-more"
                       emptyText="暂无书信往来，写下第一句温暖问候吧。"
                       wrapperClassName="my-3 min-h-0 flex-1"
                       scrollerClassName="relative h-full pr-1"

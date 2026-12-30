@@ -3145,6 +3145,8 @@ export interface ThreadMessagesResponse {
   counterpartId: string;
   messages: HomeSchoolThreadMessage[];
   markedReadCount: number;
+  hasMore?: boolean;
+  nextCursor?: string | null;
 }
 
 export interface SendHomeSchoolThreadMessageRequest {

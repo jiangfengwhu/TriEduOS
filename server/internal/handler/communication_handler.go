@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -384,9 +386,64 @@ func (h *CommunicationHandler) listParentThreads(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
+func parseThreadMessagesQueryOptions(c *gin.Context) (repository.ThreadMessagesQueryOptions, error) {
+	opts := repository.ThreadMessagesQueryOptions{
+		Limit: repository.DefaultThreadMessagesLimit,
+	}
+	if rawLimit := strings.TrimSpace(c.Query("limit")); rawLimit != "" {
+		v, err := strconv.Atoi(rawLimit)
+		if err != nil || v < 1 || v > repository.MaxThreadMessagesLimit {
+			return repository.ThreadMessagesQueryOptions{}, apierror.BadRequest(
+				"INVALID_LIMIT",
+				fmt.Sprintf("limit must be an integer between 1 and %d", repository.MaxThreadMessagesLimit),
+			)
+		}
+		opts.Limit = v
+	}
+
+	rawCursor := strings.TrimSpace(c.Query("beforeCursor"))
+	if rawCursor != "" {
+		cursor, err := repository.ParseThreadMessageCursor(rawCursor)
+		if err != nil {
+			return repository.ThreadMessagesQueryOptions{}, err
+		}
+		opts.Before = cursor
+		return opts, nil
+	}
+
+	rawBeforeCreatedAt := strings.TrimSpace(c.Query("beforeCreatedAt"))
+	rawBeforeID := strings.TrimSpace(c.Query("beforeId"))
+	if rawBeforeCreatedAt != "" || rawBeforeID != "" {
+		if rawBeforeCreatedAt == "" || rawBeforeID == "" {
+			return repository.ThreadMessagesQueryOptions{}, apierror.BadRequest(
+				"INVALID_CURSOR",
+				"beforeCreatedAt and beforeId must both be provided",
+			)
+		}
+		ts, err := time.Parse(time.RFC3339Nano, rawBeforeCreatedAt)
+		if err != nil {
+			return repository.ThreadMessagesQueryOptions{}, apierror.BadRequest(
+				"INVALID_CURSOR",
+				"Invalid beforeCreatedAt timestamp",
+			)
+		}
+		opts.Before = &repository.ThreadMessagesCursor{
+			CreatedAt: ts.UTC(),
+			ID:        rawBeforeID,
+		}
+	}
+
+	return opts, nil
+}
+
 func (h *CommunicationHandler) getParentThreadMessages(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.svc.GetParentThreadMessages(c.Request.Context(), user, c.Param("studentId"), c.Param("teacherId"))
+	opts, err := parseThreadMessagesQueryOptions(c)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	res, err := h.svc.GetParentThreadMessages(c.Request.Context(), user, c.Param("studentId"), c.Param("teacherId"), opts)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
@@ -432,7 +489,12 @@ func (h *CommunicationHandler) listTeacherThreads(c *gin.Context) {
 
 func (h *CommunicationHandler) getTeacherThreadMessages(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.svc.GetTeacherThreadMessages(c.Request.Context(), user, c.Param("studentId"), c.Param("parentId"))
+	opts, err := parseThreadMessagesQueryOptions(c)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	res, err := h.svc.GetTeacherThreadMessages(c.Request.Context(), user, c.Param("studentId"), c.Param("parentId"), opts)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
