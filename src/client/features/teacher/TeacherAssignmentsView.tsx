@@ -2,6 +2,7 @@ import {
   Component,
   memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -1282,57 +1283,200 @@ function buildInitialGradingDraft(
   };
 }
 
-const RedPenGradingPanel = memo(function RedPenGradingPanel({
-  gradingAssignment,
-  activeSubmission,
-  activeClassId: _activeClassId,
-  currentUserId,
+interface RedPenRubricSectionProps {
+  rubric: AssignmentRubricItem[];
+  rubricScores: Record<string, number>;
+  onRubricScoreChange: (criterion: string, nextVal: number) => void;
+}
+
+const RedPenRubricSection = memo(function RedPenRubricSection({
+  rubric,
+  rubricScores,
+  onRubricScoreChange,
+}: RedPenRubricSectionProps) {
+  return (
+    <div className="space-y-2 rounded-sm border border-line-soft/70 bg-paper/50 p-3">
+      <p className="font-hand text-xs font-bold text-ink">评分量规（Rubric）</p>
+      {rubric.map((r) => {
+        const val = rubricScores[r.criterion] ?? Math.round(r.maxPoints * 0.85);
+        return (
+          <div key={r.criterion} className="flex items-center justify-between gap-2 text-xs">
+            <span className="truncate text-ink">{r.criterion}</span>
+            <div className="flex items-center gap-1">
+              <Input
+                type="number"
+                min={0}
+                max={r.maxPoints}
+                value={val}
+                onChange={(e) => {
+                  const nextVal = Math.max(0, Math.min(r.maxPoints, Number(e.target.value) || 0));
+                  onRubricScoreChange(r.criterion, nextVal);
+                }}
+                className="h-7 w-16 text-right font-mono text-xs tabular-nums"
+              />
+              <span className="text-ink-muted">/ {r.maxPoints}</span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+
+interface RedPenPreGradeSectionProps {
+  activeSubmissionId: string | null;
+  onGenerate: () => Promise<PreGradeDraft>;
+  onConfirm: (draft: PreGradeDraft) => void;
+}
+
+const RedPenPreGradeSection = memo(function RedPenPreGradeSection({
+  activeSubmissionId,
+  onGenerate,
+  onConfirm,
+}: RedPenPreGradeSectionProps) {
+  const renderPreGradeDraft = useCallback(
+    (
+      draft: PreGradeDraft,
+      updateDraft: (updater: (prev: PreGradeDraft) => PreGradeDraft) => void,
+    ) => (
+      <div className="space-y-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Label htmlFor="pregrade-draft-score" className="text-xs font-bold text-ink">
+              建议得分（满分 {draft.maxScore}）
+            </Label>
+            {(draft.analyzedImageCount ?? 0) > 0 ? (
+              <Badge variant="outline" className="text-xs">
+                视觉识图 {draft.analyzedImageCount} 页
+              </Badge>
+            ) : null}
+          </div>
+          <Input
+            id="pregrade-draft-score"
+            type="number"
+            min={0}
+            max={draft.maxScore}
+            value={draft.suggestedScore}
+            data-testid="grading-pregrade-score-input"
+            onChange={(e) =>
+              updateDraft((prev) => ({
+                ...prev,
+                suggestedScore: Math.max(
+                  0,
+                  Math.min(prev.maxScore, Number(e.target.value) || 0),
+                ),
+              }))
+            }
+            className="h-8 w-24 text-right font-mono tabular-nums"
+          />
+        </div>
+
+        {draft.strengths.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-ink-muted">答卷亮点：</span>
+            {draft.strengths.slice(0, 3).map((s, idx) => (
+              <Badge key={idx} variant="secondary" className="text-xs">
+                {s}
+              </Badge>
+            ))}
+          </div>
+        ) : null}
+
+        {draft.rubricScores.length > 0 ? (
+          <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/70 p-2">
+            <p className="font-hand text-xs font-bold text-ink">量规分项建议</p>
+            {draft.rubricScores.map((item, idx) => (
+              <div key={`${item.criterion}-${idx}`} className="flex items-center justify-between gap-2">
+                <span className="truncate text-ink-soft">{item.criterion}</span>
+                <div className="flex items-center gap-1">
+                  <Input
+                    type="number"
+                    min={0}
+                    max={item.maxPoints}
+                    value={item.score}
+                    onChange={(e) => {
+                      const nextVal = Math.max(
+                        0,
+                        Math.min(item.maxPoints, Number(e.target.value) || 0),
+                      );
+                      updateDraft((prev) => {
+                        const nextRubric = prev.rubricScores.map((r, i) =>
+                          i === idx ? { ...r, score: nextVal } : r,
+                        );
+                        const sum = nextRubric.reduce((acc, r) => acc + r.score, 0);
+                        return {
+                          ...prev,
+                          rubricScores: nextRubric,
+                          suggestedScore: Math.min(prev.maxScore, sum),
+                        };
+                      });
+                    }}
+                    className="h-7 w-16 text-right font-mono text-xs tabular-nums"
+                  />
+                  <span className="text-ink-muted">/ {item.maxPoints}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="space-y-1">
+          <Label htmlFor="pregrade-draft-feedback" className="text-xs font-bold text-ink">
+            建议评语草稿
+          </Label>
+          <Textarea
+            id="pregrade-draft-feedback"
+            rows={3}
+            value={draft.feedback}
+            data-testid="grading-pregrade-feedback-input"
+            onChange={(e) => updateDraft((prev) => ({ ...prev, feedback: e.target.value }))}
+            className="text-xs"
+          />
+        </div>
+      </div>
+    ),
+    [],
+  );
+
+  return (
+    <div className="space-y-2">
+      <InlineStructuredDraftShell<PreGradeDraft>
+        key={`pregrade-${activeSubmissionId ?? "none"}`}
+        title="AI 智能预批草稿"
+        description="可直接在下方微调建议得分、分项分值与评语，点击「确认落位」写入红笔批改框"
+        triggerLabel="AI 智能预批"
+        confirmLabel="确认落位到评分框"
+        loadingLabel="正在结合答卷与量规生成预批草稿..."
+        disabled={!activeSubmissionId}
+        seed={`pregrade-draft-${activeSubmissionId ?? "none"}`}
+        testIdPrefix="grading-pregrade-draft"
+        onGenerate={onGenerate}
+        onConfirm={onConfirm}
+        renderDraft={renderPreGradeDraft}
+      />
+    </div>
+  );
+});
+
+interface RedPenCommentBankPopoverProps {
+  commentTemplates: TeacherCommentTemplate[];
+  onCommentTemplatesChange: RedPenGradingPanelProps["onCommentTemplatesChange"];
+  guardWrite: (actionLabel: string) => boolean;
+  hasFeedback: boolean;
+  getCurrentFeedback: () => string;
+  onInsertComment: (text: string) => void;
+  onOpenCommentLibrary?: () => void;
+}
+
+const RedPenCommentBankPopover = memo(function RedPenCommentBankPopover({
   commentTemplates,
   onCommentTemplatesChange,
   guardWrite,
-  gradingDraftCacheRef,
-  saveGradeActionRef,
-  onReturnForRevision,
-  onOpenReleaseDialog,
-  onSubmissionGraded,
-  onAllowCommentsChanged,
+  hasFeedback,
+  getCurrentFeedback,
+  onInsertComment,
   onOpenCommentLibrary,
-  commentDraftSlot,
-}: RedPenGradingPanelProps) {
-  const [returnPopoverOpen, setReturnPopoverOpen] = useState(false);
-  const [returnReasonDraft, setReturnReasonDraft] = useState("请补充关键推导步骤后重新提交。");
-  const [returningSubmission, setReturningSubmission] = useState(false);
-  const maxScore = gradingAssignment.maxScore || 100;
-  const subId = activeSubmission?.id ?? null;
-
-  const getInitialSnapshot = (): GradingDraftSnapshot => {
-    if (subId) {
-      const cached = gradingDraftCacheRef.current.get(subId);
-      if (cached) return cached;
-    }
-    return buildInitialGradingDraft(activeSubmission, maxScore);
-  };
-
-  const initial = getInitialSnapshot();
-  const [scoreInput, setScoreInput] = useState<number>(initial.scoreInput);
-  const [feedbackInput, setFeedbackInput] = useState<string>(initial.feedbackInput);
-  const [recordedVoice, setRecordedVoice] = useState<RecordedVoicePayload | null>(
-    initial.recordedVoice,
-  );
-  const [clearSavedVoice, setClearSavedVoice] = useState<boolean>(initial.clearSavedVoice);
-  const [rubricScores, setRubricScores] = useState<Record<string, number>>(initial.rubricScores);
-  const [savingGrade, setSavingGrade] = useState(false);
-  const feedbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const [wrongQuestionIds, setWrongQuestionIds] = useState<string[]>([]);
-  const [aiSuggestedWrongQuestionIds, setAiSuggestedWrongQuestionIds] = useState<string[]>([]);
-  const [questionScoresMap, setQuestionScoresMap] = useState<Record<string, number>>(() =>
-    buildInitialQuestionScoresMap(gradingAssignment.questions, activeSubmission),
-  );
-  const [questionScoresTouched, setQuestionScoresTouched] = useState(
-    Boolean(activeSubmission?.questionScores && activeSubmission.questionScores.length > 0),
-  );
-
-  // Red-Pen Comment Bank Popover CRUD state
+}: RedPenCommentBankPopoverProps) {
   const [commentSearch, setCommentSearch] = useState("");
   const [commentCategoryFilter, setCommentCategoryFilter] = useState("all");
   const [creatingCommentOpen, setCreatingCommentOpen] = useState(false);
@@ -1366,7 +1510,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
 
   const handleCollectCurrentFeedback = async () => {
     if (!guardWrite("收藏当前红笔评语")) return;
-    const content = feedbackInput.trim();
+    const content = getCurrentFeedback().trim();
     if (!content) {
       toast.warning("请先在下方输入红笔评语后再收藏");
       return;
@@ -1486,6 +1630,704 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     }
   };
 
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          data-testid="grading-comment-bank-trigger"
+        >
+          <MessageSquareQuote className="size-3.5" />
+          <span>评语库</span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        data-testid="grading-comment-bank-popover"
+        className="w-96 max-w-[calc(100vw-2rem)] space-y-2.5 p-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="font-hand text-sm font-bold text-ink">常用红笔评语库</p>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={collectingCurrentComment || !hasFeedback}
+              data-testid="comment-bank-collect-current-btn"
+              onClick={() => void handleCollectCurrentFeedback()}
+            >
+              {collectingCurrentComment ? (
+                <Loader2 className="size-3 animate-spin" />
+              ) : (
+                <BookmarkPlus className="size-3" />
+              )}
+              <span>收藏当前评语</span>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant={creatingCommentOpen ? "secondary" : "ghost"}
+              data-testid="comment-bank-toggle-create-btn"
+              onClick={() => setCreatingCommentOpen((prev) => !prev)}
+            >
+              <Plus className="size-3.5" />
+              <span>新建</span>
+            </Button>
+            {onOpenCommentLibrary ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                data-testid="comment-bank-open-library-btn"
+                onClick={onOpenCommentLibrary}
+              >
+                <Layers className="size-3" />
+                <span>管理库</span>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {creatingCommentOpen ? (
+          <div
+            data-testid="comment-bank-inline-create-form"
+            className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-2.5"
+          >
+            <div className="flex items-center gap-2">
+              <Input
+                value={newCommentCategory}
+                onChange={(e) => setNewCommentCategory(e.target.value)}
+                placeholder="分类（如：鼓励肯定）"
+                aria-label="新建评语分类"
+                data-testid="comment-bank-create-category"
+                className="h-8 flex-1 text-xs"
+              />
+              <Button
+                type="button"
+                size="xs"
+                variant={newCommentPinned ? "default" : "outline"}
+                onClick={() => setNewCommentPinned((prev) => !prev)}
+              >
+                <Pin className="size-3" />
+                <span>{newCommentPinned ? "已置顶" : "置顶"}</span>
+              </Button>
+            </div>
+            <Textarea
+              rows={2}
+              value={newCommentContent}
+              onChange={(e) => setNewCommentContent(e.target.value)}
+              placeholder="输入可复用的红笔评语正文..."
+              aria-label="新建评语正文"
+              data-testid="comment-bank-create-content"
+              className="text-xs"
+            />
+            <div className="flex items-center justify-end gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={savingNewComment}
+                onClick={() => setCreatingCommentOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                disabled={savingNewComment}
+                data-testid="comment-bank-create-submit"
+                onClick={() => void handleCreateInlineComment()}
+              >
+                {savingNewComment ? (
+                  <Loader2 className="size-3 animate-spin" />
+                ) : (
+                  <Check className="size-3" />
+                )}
+                <span>{savingNewComment ? "保存中..." : "保存至云端"}</span>
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {commentTemplates.length > 0 ? (
+          <div className="space-y-1.5">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
+              <Input
+                value={commentSearch}
+                onChange={(e) => setCommentSearch(e.target.value)}
+                placeholder="搜索评语关键词或分类..."
+                data-testid="comment-bank-search-input"
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <Button
+                type="button"
+                size="xs"
+                variant={commentCategoryFilter === "all" ? "default" : "ghost"}
+                data-testid="comment-bank-cat-all"
+                onClick={() => setCommentCategoryFilter("all")}
+              >
+                全部 ({commentTemplates.length})
+              </Button>
+              {commentCategoryOptions.map((cat) => (
+                <Button
+                  key={cat}
+                  type="button"
+                  size="xs"
+                  variant={commentCategoryFilter === cat ? "default" : "ghost"}
+                  onClick={() => setCommentCategoryFilter(cat)}
+                >
+                  {formatCommentCategoryLabel(cat)}
+                </Button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        <ScrollArea className="max-h-64 pr-1">
+          {commentTemplates.length === 0 ? (
+            <div className="space-y-1.5" data-testid="comment-bank-fallback-list">
+              <p className="text-xs text-ink-muted">
+                暂无云端评语，以下为快捷示例（点击插入，新建或收藏后将自动同步至云端）：
+              </p>
+              {DEFAULT_FALLBACK_COMMENTS.map((text, i) => (
+                <Button
+                  key={i}
+                  type="button"
+                  variant="ghost"
+                  onClick={() => onInsertComment(text)}
+                  className="h-auto w-full justify-start rounded-sm px-2 py-1.5 text-left font-sans text-xs font-normal whitespace-normal text-ink hover:bg-paper-shade"
+                >
+                  {text}
+                </Button>
+              ))}
+            </div>
+          ) : sortedFilteredComments.length === 0 ? (
+            <p className="py-6 text-center text-xs text-ink-muted">
+              当前筛选条件下暂无匹配评语
+            </p>
+          ) : (
+            <div className="space-y-1.5" data-testid="comment-bank-cloud-list">
+              {sortedFilteredComments.map((tpl) => {
+                const isEditing = editingCommentId === tpl.id;
+                const isBusy = mutatingCommentId === tpl.id;
+                if (isEditing) {
+                  return (
+                    <div
+                      key={tpl.id}
+                      data-testid={`comment-bank-edit-row-${tpl.id}`}
+                      className="space-y-1.5 rounded-sm border border-line bg-paper-shade/40 p-2"
+                    >
+                      <Input
+                        value={editingCommentCategory}
+                        onChange={(e) => setEditingCommentCategory(e.target.value)}
+                        placeholder="分类标签"
+                        className="h-7 text-xs"
+                      />
+                      <Textarea
+                        rows={2}
+                        value={editingCommentContent}
+                        onChange={(e) => setEditingCommentContent(e.target.value)}
+                        className="text-xs"
+                      />
+                      <div className="flex items-center justify-end gap-1">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={isBusy}
+                          onClick={() => setEditingCommentId(null)}
+                        >
+                          <X className="size-3" />
+                          <span>取消</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={isBusy}
+                          data-testid={`comment-bank-save-edit-${tpl.id}`}
+                          onClick={() => void handleSaveEditComment(tpl)}
+                        >
+                          {isBusy ? (
+                            <Loader2 className="size-3 animate-spin" />
+                          ) : (
+                            <Check className="size-3" />
+                          )}
+                          <span>保存</span>
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    key={tpl.id}
+                    data-testid={`comment-bank-item-${tpl.id}`}
+                    className="group flex items-start gap-1 rounded-sm border border-line-soft/60 bg-paper/60 p-1.5 hover:bg-paper-shade/50"
+                  >
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => onInsertComment(tpl.content)}
+                      className="h-auto min-w-0 flex-1 flex-col items-start justify-start gap-1 rounded-sm px-1.5 py-1 text-left font-sans text-xs font-normal whitespace-normal text-ink hover:bg-transparent"
+                    >
+                      <span className="leading-relaxed">{tpl.content}</span>
+                      <span className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
+                        {tpl.isPinned ? (
+                          <Badge variant="secondary" className="px-1.5 py-0 text-xs">
+                            置顶
+                          </Badge>
+                        ) : null}
+                        <span>{formatCommentCategoryLabel(tpl.category)}</span>
+                      </span>
+                    </Button>
+                    <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={isBusy}
+                        aria-label={tpl.isPinned ? "取消置顶" : "置顶评语"}
+                        data-testid={`comment-bank-pin-${tpl.id}`}
+                        className="h-7 w-7 p-0 text-ink-muted hover:text-ink"
+                        onClick={() => void handleTogglePinComment(tpl)}
+                      >
+                        {tpl.isPinned ? (
+                          <PinOff className="size-3.5 text-ink-you" />
+                        ) : (
+                          <Pin className="size-3.5" />
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={isBusy}
+                        aria-label="编辑评语"
+                        data-testid={`comment-bank-edit-${tpl.id}`}
+                        className="h-7 w-7 p-0 text-ink-muted hover:text-ink"
+                        onClick={() => handleStartEditComment(tpl)}
+                      >
+                        <Pencil className="size-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={isBusy}
+                        aria-label="删除评语"
+                        data-testid={`comment-bank-delete-${tpl.id}`}
+                        className="h-7 w-7 p-0 text-ink-muted hover:text-red"
+                        onClick={() => void handleDeleteComment(tpl)}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </ScrollArea>
+      </PopoverContent>
+    </Popover>
+  );
+});
+
+interface RedPenFeedbackSectionProps {
+  activeSubmissionId: string | null;
+  activeSubmissionStudentName: string | null;
+  assignmentTitleZh: string;
+  currentUserId?: string;
+  maxScore: number;
+  stampScore: number;
+  feedbackInput: string;
+  onFeedbackChange: (next: string) => void;
+  commentTemplates: TeacherCommentTemplate[];
+  onCommentTemplatesChange: RedPenGradingPanelProps["onCommentTemplatesChange"];
+  guardWrite: (actionLabel: string) => boolean;
+  getCurrentFeedback: () => string;
+  onInsertComment: (text: string) => void;
+  onOpenCommentLibrary?: () => void;
+  commentDraftSlot?: ReactNode;
+}
+
+const RedPenFeedbackSection = memo(function RedPenFeedbackSection({
+  activeSubmissionId,
+  activeSubmissionStudentName,
+  assignmentTitleZh,
+  currentUserId,
+  maxScore,
+  stampScore,
+  feedbackInput,
+  onFeedbackChange,
+  commentTemplates,
+  onCommentTemplatesChange,
+  guardWrite,
+  getCurrentFeedback,
+  onInsertComment,
+  onOpenCommentLibrary,
+  commentDraftSlot,
+}: RedPenFeedbackSectionProps) {
+  const feedbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <Label htmlFor="redpen-feedback" className="text-xs font-bold text-ink">
+          红笔评语
+        </Label>
+        <div className="flex flex-wrap items-center gap-1">
+          <RedPenCommentBankPopover
+            commentTemplates={commentTemplates}
+            onCommentTemplatesChange={onCommentTemplatesChange}
+            guardWrite={guardWrite}
+            hasFeedback={Boolean(feedbackInput.trim())}
+            getCurrentFeedback={getCurrentFeedback}
+            onInsertComment={onInsertComment}
+            onOpenCommentLibrary={onOpenCommentLibrary}
+          />
+        </div>
+      </div>
+      {commentDraftSlot}
+      <InlineTextAssistTrigger
+        key={`grading-feedback-assist-${activeSubmissionId ?? "none"}`}
+        role="teacher"
+        scenario="grading_feedback"
+        value={feedbackInput}
+        onChange={onFeedbackChange}
+        targetRef={feedbackTextareaRef}
+        userId={currentUserId}
+        disabled={!activeSubmissionId}
+        contextHint={
+          activeSubmissionId
+            ? `作业:《${assignmentTitleZh}》 · 学生:${activeSubmissionStudentName ?? ""} · 得分:${stampScore}/${maxScore}`
+            : undefined
+        }
+        testIdPrefix="grading-feedback-assist"
+      />
+      <Textarea
+        ref={feedbackTextareaRef}
+        id="redpen-feedback"
+        rows={4}
+        value={feedbackInput}
+        onChange={(e) => onFeedbackChange(e.target.value)}
+        placeholder="写下鼓励与订正要点（⌘/Ctrl+Enter 快速保存，J/K 切换下一份答卷）..."
+      />
+    </>
+  );
+});
+
+interface RedPenQuestionScoresSectionProps {
+  questions: AssignmentQuestion[];
+  questionScoresMap: Record<string, number>;
+  maxScore: number;
+  onQuestionScoreChange: (questionId: string, nextVal: number) => void;
+  onSyncQuestionScores: () => void;
+}
+
+const RedPenQuestionScoresSection = memo(function RedPenQuestionScoresSection({
+  questions,
+  questionScoresMap,
+  maxScore,
+  onQuestionScoreChange,
+  onSyncQuestionScores,
+}: RedPenQuestionScoresSectionProps) {
+  return (
+    <div
+      className="space-y-2 rounded-sm border border-line-soft bg-paper/70 p-2.5"
+      data-testid="grading-question-scores-section"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-bold text-ink">
+          逐题打分（已汇总 {computeQuestionScoresTotal(questions, questionScoresMap)} / {maxScore}{" "}
+          分）
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="h-6 px-2 text-xs text-ink-you"
+          data-testid="grading-question-scores-sync-btn"
+          onClick={onSyncQuestionScores}
+        >
+          汇总至总分
+        </Button>
+      </div>
+      <div className="space-y-1.5">
+        {questions.map((q, qIdx) => {
+          const qMax = Number(q.points) > 0 ? Number(q.points) : 10;
+          const qVal = questionScoresMap[q.id] ?? 0;
+          return (
+            <div key={q.id} className="flex items-center justify-between gap-2 text-xs">
+              <span className="min-w-0 flex-1 truncate text-ink-soft" title={q.prompt}>
+                第 {qIdx + 1} 题 · {q.prompt}
+              </span>
+              <div className="flex shrink-0 items-center gap-1">
+                <Input
+                  type="number"
+                  min={0}
+                  max={qMax}
+                  step={0.5}
+                  data-testid={`grading-q-score-${q.id}`}
+                  value={qVal}
+                  onChange={(e) => {
+                    const nextVal = Math.max(0, Math.min(qMax, Number(e.target.value) || 0));
+                    onQuestionScoreChange(q.id, nextVal);
+                  }}
+                  className="h-7 w-16 text-right font-mono text-xs tabular-nums"
+                />
+                <span className="w-10 text-right text-ink-muted tabular-nums">/ {qMax}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
+interface RedPenWrongQuestionsSectionProps {
+  questions: AssignmentQuestion[];
+  wrongQuestionIds: string[];
+  aiSuggestedWrongQuestionIds: string[];
+  onAdoptAiSuggested: () => void;
+  onToggleWrongQuestion: (questionId: string) => void;
+}
+
+const RedPenWrongQuestionsSection = memo(function RedPenWrongQuestionsSection({
+  questions,
+  wrongQuestionIds,
+  aiSuggestedWrongQuestionIds,
+  onAdoptAiSuggested,
+  onToggleWrongQuestion,
+}: RedPenWrongQuestionsSectionProps) {
+  return (
+    <div
+      className="space-y-2 rounded-sm border border-line-soft bg-paper/70 p-2.5"
+      data-testid="grading-wrong-questions-section"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <span className="text-xs font-bold text-ink">
+          标记错题入库（已选 {wrongQuestionIds.length} 题）
+        </span>
+        {aiSuggestedWrongQuestionIds.length > 0 ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-6 px-2 text-xs text-ink-you"
+            data-testid="grading-adopt-ai-wrong-questions-btn"
+            onClick={onAdoptAiSuggested}
+          >
+            <Sparkles className="size-3" />
+            <span>采纳 AI 建议错题 ({aiSuggestedWrongQuestionIds.length})</span>
+          </Button>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {questions.map((q, qIdx) => {
+          const selected = wrongQuestionIds.includes(q.id);
+          const aiSuggested = aiSuggestedWrongQuestionIds.includes(q.id);
+          return (
+            <Button
+              key={q.id}
+              type="button"
+              size="sm"
+              variant={selected ? "destructive" : "outline"}
+              className="h-7 gap-1 px-2 text-xs"
+              data-testid={`grading-wrong-question-chip-${q.id}`}
+              onClick={() => onToggleWrongQuestion(q.id)}
+            >
+              <span>第 {qIdx + 1} 题</span>
+              {aiSuggested && !selected ? (
+                <span className="text-xs opacity-75">AI建议</span>
+              ) : null}
+            </Button>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
+interface RedPenVoiceFeedbackSectionProps {
+  hasActiveSubmission: boolean;
+  savedVoiceFeedbackKey: string | null;
+  savedVoiceFeedbackDurationSec: number | null;
+  recordedVoice: RecordedVoicePayload | null;
+  clearSavedVoice: boolean;
+  savingGrade: boolean;
+  onClearSavedVoice: () => void;
+  onRecordedVoiceChange: (next: RecordedVoicePayload | null) => void;
+}
+
+const RedPenVoiceFeedbackSection = memo(function RedPenVoiceFeedbackSection({
+  hasActiveSubmission,
+  savedVoiceFeedbackKey,
+  savedVoiceFeedbackDurationSec,
+  recordedVoice,
+  clearSavedVoice,
+  savingGrade,
+  onClearSavedVoice,
+  onRecordedVoiceChange,
+}: RedPenVoiceFeedbackSectionProps) {
+  return (
+    <div
+      className="space-y-1.5 rounded-sm border border-line-soft bg-paper/70 p-2.5"
+      data-testid="grading-voice-feedback-section"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-bold text-ink">口述语音评语（可选）</span>
+        {savedVoiceFeedbackKey && !clearSavedVoice && !recordedVoice ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-red"
+            data-testid="grading-voice-clear-saved-btn"
+            onClick={onClearSavedVoice}
+          >
+            <Trash2 className="size-3" />
+            <span>移除已保存语音</span>
+          </Button>
+        ) : null}
+      </div>
+      {savedVoiceFeedbackKey && !clearSavedVoice && !recordedVoice ? (
+        <VoiceAudioBubble
+          src={buildStorageDownloadUrl(savedVoiceFeedbackKey, "inline")}
+          durationSec={savedVoiceFeedbackDurationSec}
+          compact
+          testId="grading-saved-voice-player"
+        />
+      ) : null}
+      <VoiceRecorderBar
+        value={recordedVoice}
+        onChange={onRecordedVoiceChange}
+        disabled={savingGrade || !hasActiveSubmission}
+        filenamePrefix="voice-feedback"
+        compact
+        testIdPrefix="grading-voice-recorder"
+      />
+    </div>
+  );
+});
+
+interface RedPenCommentThreadsSectionProps {
+  assignmentId: string;
+  allowComments: boolean;
+  submissionId: string | null;
+  submissionStudentName: string | null;
+  guardWrite: (actionLabel: string) => boolean;
+  onAssignmentAllowCommentsChanged: (next: boolean) => void;
+}
+
+const RedPenCommentThreadsSection = memo(function RedPenCommentThreadsSection({
+  assignmentId,
+  allowComments,
+  submissionId,
+  submissionStudentName,
+  guardWrite,
+  onAssignmentAllowCommentsChanged,
+}: RedPenCommentThreadsSectionProps) {
+  return (
+    <>
+      {/* 学生提交私密评论流（仅任课教师与提交学生可见） */}
+      {submissionId ? (
+        <ClassCommentThread
+          key={`sub-cmt-${submissionId}`}
+          targetType="submission"
+          targetId={submissionId}
+          variant="teacher"
+          title={`师生私密评论 · ${submissionStudentName ?? ""}`}
+          subtitle="一对一复核评分与过程反馈，回复后将自动推送站内提醒给该生。"
+          defaultExpanded
+          guardWrite={guardWrite}
+          testIdPrefix="teacher-sub-private-comments"
+        />
+      ) : null}
+
+      {/* 作业公开答疑评论流（含快捷开关与置顶/已解答管理） */}
+      <ClassCommentThread
+        key={`asg-cmt-${assignmentId}`}
+        targetType="assignment"
+        targetId={assignmentId}
+        variant="teacher"
+        title="作业公开答疑"
+        subtitle="全班学生均可查看的题干答疑区，可随时开关评论、置顶精华解答或软删除不当留言。"
+        defaultExpanded={false}
+        allowToggleComments
+        initialAllowComments={allowComments}
+        onAllowCommentsChanged={onAssignmentAllowCommentsChanged}
+        guardWrite={guardWrite}
+        testIdPrefix="teacher-asg-public-comments"
+      />
+    </>
+  );
+});
+
+const RedPenGradingPanel = memo(function RedPenGradingPanel({
+  gradingAssignment,
+  activeSubmission,
+  activeClassId: _activeClassId,
+  currentUserId,
+  commentTemplates,
+  onCommentTemplatesChange,
+  guardWrite,
+  gradingDraftCacheRef,
+  saveGradeActionRef,
+  onReturnForRevision,
+  onOpenReleaseDialog,
+  onSubmissionGraded,
+  onAllowCommentsChanged,
+  onOpenCommentLibrary,
+  commentDraftSlot,
+}: RedPenGradingPanelProps) {
+  const [returnPopoverOpen, setReturnPopoverOpen] = useState(false);
+  const [returnReasonDraft, setReturnReasonDraft] = useState("请补充关键推导步骤后重新提交。");
+  const [returningSubmission, setReturningSubmission] = useState(false);
+  const maxScore = gradingAssignment.maxScore || 100;
+  const subId = activeSubmission?.id ?? null;
+
+  const getInitialSnapshot = (): GradingDraftSnapshot => {
+    if (subId) {
+      const cached = gradingDraftCacheRef.current.get(subId);
+      if (cached) return cached;
+    }
+    return buildInitialGradingDraft(activeSubmission, maxScore);
+  };
+
+  const initial = getInitialSnapshot();
+  const [syncedSubId, setSyncedSubId] = useState<string | null>(subId);
+  const [scoreInput, setScoreInput] = useState<number>(initial.scoreInput);
+  const [feedbackInput, setFeedbackInput] = useState<string>(initial.feedbackInput);
+  const [recordedVoice, setRecordedVoice] = useState<RecordedVoicePayload | null>(
+    initial.recordedVoice,
+  );
+  const [clearSavedVoice, setClearSavedVoice] = useState<boolean>(initial.clearSavedVoice);
+  const [rubricScores, setRubricScores] = useState<Record<string, number>>(initial.rubricScores);
+  const [savingGrade, setSavingGrade] = useState(false);
+  const [wrongQuestionIds, setWrongQuestionIds] = useState<string[]>([]);
+  const [aiSuggestedWrongQuestionIds, setAiSuggestedWrongQuestionIds] = useState<string[]>([]);
+  const [questionScoresMap, setQuestionScoresMap] = useState<Record<string, number>>(() =>
+    buildInitialQuestionScoresMap(gradingAssignment.questions, activeSubmission),
+  );
+  const [questionScoresTouched, setQuestionScoresTouched] = useState(
+    Boolean(activeSubmission?.questionScores && activeSubmission.questionScores.length > 0),
+  );
+
+  const feedbackInputRef = useRef(feedbackInput);
+  feedbackInputRef.current = feedbackInput;
+  const rubricScoresRef = useRef(rubricScores);
+  rubricScoresRef.current = rubricScores;
+  const questionScoresMapRef = useRef(questionScoresMap);
+  questionScoresMapRef.current = questionScoresMap;
+
   // Sync local grading form when switching between submissions
   const prevSubIdRef = useRef<string | null>(subId);
   useEffect(() => {
@@ -1494,6 +2336,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     const next =
       (subId ? gradingDraftCacheRef.current.get(subId) : undefined) ??
       buildInitialGradingDraft(activeSubmission, maxScore);
+    setSyncedSubId(subId);
     setScoreInput(next.scoreInput);
     setFeedbackInput(next.feedbackInput);
     setRecordedVoice(next.recordedVoice);
@@ -1652,7 +2495,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
     };
   }, [handleSaveGrade, saveGradeActionRef]);
 
-  const handleGeneratePreGradeDraft = async (): Promise<PreGradeDraft> => {
+  const handleGeneratePreGradeDraft = useCallback(async (): Promise<PreGradeDraft> => {
     if (!activeSubmission || !gradingAssignment) {
       throw new Error("请先选择一份学生答卷");
     }
@@ -1665,29 +2508,107 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
       throw new Error("未获取到 AI 预批建议，请重试");
     }
     return buildPreGradeDraft(res.suggestion, gradingAssignment.maxScore || 100);
-  };
+  }, [activeSubmission, currentUserId, gradingAssignment, guardWrite]);
 
-  const handleConfirmPreGradeDraft = (draft: PreGradeDraft) => {
-    const boundedScore = Math.max(0, Math.min(maxScore, Math.round(draft.suggestedScore)));
-    setScoreInput(boundedScore);
-    if (draft.rubricScores.length > 0) {
-      const nextMap: Record<string, number> = { ...rubricScores };
-      for (const item of draft.rubricScores) {
-        nextMap[item.criterion] = Math.max(0, Math.min(item.maxPoints, Math.round(item.score)));
+  const handleConfirmPreGradeDraft = useCallback(
+    (draft: PreGradeDraft) => {
+      const boundedScore = Math.max(0, Math.min(maxScore, Math.round(draft.suggestedScore)));
+      setScoreInput(boundedScore);
+      if (draft.rubricScores.length > 0) {
+        const nextMap: Record<string, number> = { ...rubricScoresRef.current };
+        for (const item of draft.rubricScores) {
+          nextMap[item.criterion] = Math.max(0, Math.min(item.maxPoints, Math.round(item.score)));
+        }
+        rubricScoresRef.current = nextMap;
+        setRubricScores(nextMap);
       }
-      setRubricScores(nextMap);
-    }
-    if (draft.feedback.trim()) {
-      setFeedbackInput(draft.feedback.trim());
-    }
-    if (draft.suggestedWrongQuestionIds && draft.suggestedWrongQuestionIds.length > 0) {
-      setAiSuggestedWrongQuestionIds(draft.suggestedWrongQuestionIds);
-    }
-    toast.success(`已落位 AI 预批草稿：${boundedScore} 分与红笔评语`);
-  };
+      if (draft.feedback.trim()) {
+        setFeedbackInput(draft.feedback.trim());
+      }
+      if (draft.suggestedWrongQuestionIds && draft.suggestedWrongQuestionIds.length > 0) {
+        setAiSuggestedWrongQuestionIds(draft.suggestedWrongQuestionIds);
+      }
+      toast.success(`已落位 AI 预批草稿：${boundedScore} 分与红笔评语`);
+    },
+    [maxScore],
+  );
 
+  const handleRubricScoreChange = useCallback(
+    (criterion: string, nextVal: number) => {
+      const nextMap = { ...rubricScoresRef.current, [criterion]: nextVal };
+      rubricScoresRef.current = nextMap;
+      setRubricScores(nextMap);
+      const sum = (gradingAssignment.rubric ?? []).reduce(
+        (acc, item) => acc + (nextMap[item.criterion] ?? Math.round(item.maxPoints * 0.85)),
+        0,
+      );
+      setScoreInput(Math.min(maxScore, sum));
+    },
+    [gradingAssignment.rubric, maxScore],
+  );
+
+  const getCurrentFeedback = useCallback(() => feedbackInputRef.current, []);
+
+  const handleInsertComment = useCallback((text: string) => {
+    setFeedbackInput((prev) => (prev ? `${prev}\n${text}` : text));
+  }, []);
+
+  const handleQuestionScoreChange = useCallback(
+    (questionId: string, nextVal: number) => {
+      setQuestionScoresTouched(true);
+      const updated = { ...questionScoresMapRef.current, [questionId]: nextVal };
+      questionScoresMapRef.current = updated;
+      setQuestionScoresMap(updated);
+      const summed = Math.min(
+        maxScore,
+        computeQuestionScoresTotal(gradingAssignment.questions, updated),
+      );
+      setScoreInput(summed);
+    },
+    [gradingAssignment.questions, maxScore],
+  );
+
+  const handleSyncQuestionScores = useCallback(() => {
+    const total = Math.min(
+      maxScore,
+      computeQuestionScoresTotal(gradingAssignment.questions, questionScoresMapRef.current),
+    );
+    setQuestionScoresTouched(true);
+    setScoreInput(total);
+  }, [gradingAssignment.questions, maxScore]);
+
+  const handleAdoptAiWrongQuestions = useCallback(() => {
+    setWrongQuestionIds(aiSuggestedWrongQuestionIds);
+  }, [aiSuggestedWrongQuestionIds]);
+
+  const handleToggleWrongQuestion = useCallback((questionId: string) => {
+    setWrongQuestionIds((prev) =>
+      prev.includes(questionId) ? prev.filter((id) => id !== questionId) : [...prev, questionId],
+    );
+  }, []);
+
+  const handleClearSavedVoice = useCallback(() => {
+    setClearSavedVoice(true);
+  }, []);
+
+  const handleRecordedVoiceChange = useCallback((next: RecordedVoicePayload | null) => {
+    setRecordedVoice(next);
+    if (next) setClearSavedVoice(false);
+  }, []);
+
+  const handlePublicAllowCommentsChanged = useCallback(
+    (next: boolean) => {
+      onAllowCommentsChanged(gradingAssignment.id, next);
+    },
+    [gradingAssignment.id, onAllowCommentsChanged],
+  );
+
+  const deferredScoreInput = useDeferredValue(scoreInput);
+  const deferredSyncedSubId = useDeferredValue(syncedSubId);
+  const stampScore = deferredSyncedSubId === syncedSubId ? deferredScoreInput : scoreInput;
+  const stampSeed = `score-stamp-${activeSubmission?.id ?? gradingAssignment.id}`;
   const scorePercent = Math.round((scoreInput / maxScore) * 100);
-  const stampText = `${scoreInput}/${maxScore}`;
+  const stampText = `${stampScore}/${maxScore}`;
 
   return (
     <div className="flex h-full flex-col gap-4 pl-1">
@@ -1700,7 +2621,7 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
             ink="red"
             size={64}
             tilt={-8}
-            seed={`score-stamp-${scoreInput}`}
+            seed={stampSeed}
           />
         </StickyNoteTitle>
 
@@ -1737,675 +2658,73 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
 
           {/* 量规分项打分 */}
           {gradingAssignment.rubric && gradingAssignment.rubric.length > 0 ? (
-            <div className="space-y-2 rounded-sm border border-line-soft/70 bg-paper/50 p-3">
-              <p className="font-hand text-xs font-bold text-ink">评分量规（Rubric）</p>
-              {gradingAssignment.rubric.map((r) => {
-                const val = rubricScores[r.criterion] ?? Math.round(r.maxPoints * 0.85);
-                return (
-                  <div key={r.criterion} className="flex items-center justify-between gap-2 text-xs">
-                    <span className="truncate text-ink">{r.criterion}</span>
-                    <div className="flex items-center gap-1">
-                      <Input
-                        type="number"
-                        min={0}
-                        max={r.maxPoints}
-                        value={val}
-                        onChange={(e) => {
-                          const nextVal = Math.max(0, Math.min(r.maxPoints, Number(e.target.value) || 0));
-                          const nextMap = { ...rubricScores, [r.criterion]: nextVal };
-                          setRubricScores(nextMap);
-                          const sum = (gradingAssignment.rubric ?? []).reduce(
-                            (acc, item) => acc + (nextMap[item.criterion] ?? Math.round(item.maxPoints * 0.85)),
-                            0,
-                          );
-                          setScoreInput(Math.min(maxScore, sum));
-                        }}
-                        className="h-7 w-16 text-right font-mono text-xs tabular-nums"
-                      />
-                      <span className="text-ink-muted">/ {r.maxPoints}</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            <RedPenRubricSection
+              rubric={gradingAssignment.rubric}
+              rubricScores={rubricScores}
+              onRubricScoreChange={handleRubricScoreChange}
+            />
           ) : null}
 
           {/* AI 智能预批原位结构化草稿 */}
-          <div className="space-y-2">
-            <InlineStructuredDraftShell<PreGradeDraft>
-              key={`pregrade-${activeSubmission?.id ?? "none"}`}
-              title="AI 智能预批草稿"
-              description="可直接在下方微调建议得分、分项分值与评语，点击「确认落位」写入红笔批改框"
-              triggerLabel="AI 智能预批"
-              confirmLabel="确认落位到评分框"
-              loadingLabel="正在结合答卷与量规生成预批草稿..."
-              disabled={!activeSubmission}
-              seed={`pregrade-draft-${activeSubmission?.id ?? "none"}`}
-              testIdPrefix="grading-pregrade-draft"
-              onGenerate={handleGeneratePreGradeDraft}
-              onConfirm={handleConfirmPreGradeDraft}
-              renderDraft={(draft, updateDraft) => (
-                <div className="space-y-2.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Label htmlFor="pregrade-draft-score" className="text-xs font-bold text-ink">
-                        建议得分（满分 {draft.maxScore}）
-                      </Label>
-                      {(draft.analyzedImageCount ?? 0) > 0 ? (
-                        <Badge variant="outline" className="text-xs">
-                          视觉识图 {draft.analyzedImageCount} 页
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <Input
-                      id="pregrade-draft-score"
-                      type="number"
-                      min={0}
-                      max={draft.maxScore}
-                      value={draft.suggestedScore}
-                      data-testid="grading-pregrade-score-input"
-                      onChange={(e) =>
-                        updateDraft((prev) => ({
-                          ...prev,
-                          suggestedScore: Math.max(
-                            0,
-                            Math.min(prev.maxScore, Number(e.target.value) || 0),
-                          ),
-                        }))
-                      }
-                      className="h-8 w-24 text-right font-mono tabular-nums"
-                    />
-                  </div>
+          <RedPenPreGradeSection
+            activeSubmissionId={subId}
+            onGenerate={handleGeneratePreGradeDraft}
+            onConfirm={handleConfirmPreGradeDraft}
+          />
 
-                  {draft.strengths.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-ink-muted">答卷亮点：</span>
-                      {draft.strengths.slice(0, 3).map((s, idx) => (
-                        <Badge key={idx} variant="secondary" className="text-xs">
-                          {s}
-                        </Badge>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  {draft.rubricScores.length > 0 ? (
-                    <div className="space-y-1.5 rounded-sm border border-line-soft bg-paper/70 p-2">
-                      <p className="font-hand text-xs font-bold text-ink">量规分项建议</p>
-                      {draft.rubricScores.map((item, idx) => (
-                        <div key={`${item.criterion}-${idx}`} className="flex items-center justify-between gap-2">
-                          <span className="truncate text-ink-soft">{item.criterion}</span>
-                          <div className="flex items-center gap-1">
-                            <Input
-                              type="number"
-                              min={0}
-                              max={item.maxPoints}
-                              value={item.score}
-                              onChange={(e) => {
-                                const nextVal = Math.max(
-                                  0,
-                                  Math.min(item.maxPoints, Number(e.target.value) || 0),
-                                );
-                                updateDraft((prev) => {
-                                  const nextRubric = prev.rubricScores.map((r, i) =>
-                                    i === idx ? { ...r, score: nextVal } : r,
-                                  );
-                                  const sum = nextRubric.reduce((acc, r) => acc + r.score, 0);
-                                  return {
-                                    ...prev,
-                                    rubricScores: nextRubric,
-                                    suggestedScore: Math.min(prev.maxScore, sum),
-                                  };
-                                });
-                              }}
-                              className="h-7 w-16 text-right font-mono text-xs tabular-nums"
-                            />
-                            <span className="text-ink-muted">/ {item.maxPoints}</span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  <div className="space-y-1">
-                    <Label htmlFor="pregrade-draft-feedback" className="text-xs font-bold text-ink">
-                      建议评语草稿
-                    </Label>
-                    <Textarea
-                      id="pregrade-draft-feedback"
-                      rows={3}
-                      value={draft.feedback}
-                      data-testid="grading-pregrade-feedback-input"
-                      onChange={(e) =>
-                        updateDraft((prev) => ({ ...prev, feedback: e.target.value }))
-                      }
-                      className="text-xs"
-                    />
-                  </div>
-                </div>
-              )}
-            />
-          </div>
-
-          {/* 红笔评语 + 原位 AI 起草/选区改写/差异对比 + 评语库 Popover */}
+          {/* 红笔评语 + 原位 AI 起草/选区改写/差异对比 + 评语库 Popover + 逐题/错题/语音子区 */}
           <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <Label htmlFor="redpen-feedback" className="text-xs font-bold text-ink">
-                红笔评语
-              </Label>
-              <div className="flex flex-wrap items-center gap-1">
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      data-testid="grading-comment-bank-trigger"
-                    >
-                      <MessageSquareQuote className="size-3.5" />
-                      <span>评语库</span>
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent
-                    align="end"
-                    data-testid="grading-comment-bank-popover"
-                    className="w-96 max-w-[calc(100vw-2rem)] space-y-2.5 p-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-hand text-sm font-bold text-ink">常用红笔评语库</p>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          disabled={collectingCurrentComment || !feedbackInput.trim()}
-                          data-testid="comment-bank-collect-current-btn"
-                          onClick={() => void handleCollectCurrentFeedback()}
-                        >
-                          {collectingCurrentComment ? (
-                            <Loader2 className="size-3 animate-spin" />
-                          ) : (
-                            <BookmarkPlus className="size-3" />
-                          )}
-                          <span>收藏当前评语</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant={creatingCommentOpen ? "secondary" : "ghost"}
-                          data-testid="comment-bank-toggle-create-btn"
-                          onClick={() => setCreatingCommentOpen((prev) => !prev)}
-                        >
-                          <Plus className="size-3.5" />
-                          <span>新建</span>
-                        </Button>
-                        {onOpenCommentLibrary ? (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            data-testid="comment-bank-open-library-btn"
-                            onClick={onOpenCommentLibrary}
-                          >
-                            <Layers className="size-3" />
-                            <span>管理库</span>
-                          </Button>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    {creatingCommentOpen ? (
-                      <div
-                        data-testid="comment-bank-inline-create-form"
-                        className="space-y-2 rounded-sm border border-line-soft bg-paper-shade/40 p-2.5"
-                      >
-                        <div className="flex items-center gap-2">
-                          <Input
-                            value={newCommentCategory}
-                            onChange={(e) => setNewCommentCategory(e.target.value)}
-                            placeholder="分类（如：鼓励肯定）"
-                            aria-label="新建评语分类"
-                            data-testid="comment-bank-create-category"
-                            className="h-8 flex-1 text-xs"
-                          />
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant={newCommentPinned ? "default" : "outline"}
-                            onClick={() => setNewCommentPinned((prev) => !prev)}
-                          >
-                            <Pin className="size-3" />
-                            <span>{newCommentPinned ? "已置顶" : "置顶"}</span>
-                          </Button>
-                        </div>
-                        <Textarea
-                          rows={2}
-                          value={newCommentContent}
-                          onChange={(e) => setNewCommentContent(e.target.value)}
-                          placeholder="输入可复用的红笔评语正文..."
-                          aria-label="新建评语正文"
-                          data-testid="comment-bank-create-content"
-                          className="text-xs"
-                        />
-                        <div className="flex items-center justify-end gap-1.5">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            disabled={savingNewComment}
-                            onClick={() => setCreatingCommentOpen(false)}
-                          >
-                            取消
-                          </Button>
-                          <Button
-                            type="button"
-                            size="xs"
-                            disabled={savingNewComment}
-                            data-testid="comment-bank-create-submit"
-                            onClick={() => void handleCreateInlineComment()}
-                          >
-                            {savingNewComment ? (
-                              <Loader2 className="size-3 animate-spin" />
-                            ) : (
-                              <Check className="size-3" />
-                            )}
-                            <span>{savingNewComment ? "保存中..." : "保存至云端"}</span>
-                          </Button>
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {commentTemplates.length > 0 ? (
-                      <div className="space-y-1.5">
-                        <div className="relative">
-                          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
-                          <Input
-                            value={commentSearch}
-                            onChange={(e) => setCommentSearch(e.target.value)}
-                            placeholder="搜索评语关键词或分类..."
-                            data-testid="comment-bank-search-input"
-                            className="h-8 pl-8 text-xs"
-                          />
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant={commentCategoryFilter === "all" ? "default" : "ghost"}
-                            data-testid="comment-bank-cat-all"
-                            onClick={() => setCommentCategoryFilter("all")}
-                          >
-                            全部 ({commentTemplates.length})
-                          </Button>
-                          {commentCategoryOptions.map((cat) => (
-                            <Button
-                              key={cat}
-                              type="button"
-                              size="xs"
-                              variant={commentCategoryFilter === cat ? "default" : "ghost"}
-                              onClick={() => setCommentCategoryFilter(cat)}
-                            >
-                              {formatCommentCategoryLabel(cat)}
-                            </Button>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-
-                    <ScrollArea className="max-h-64 pr-1">
-                      {commentTemplates.length === 0 ? (
-                        <div className="space-y-1.5" data-testid="comment-bank-fallback-list">
-                          <p className="text-xs text-ink-muted">
-                            暂无云端评语，以下为快捷示例（点击插入，新建或收藏后将自动同步至云端）：
-                          </p>
-                          {DEFAULT_FALLBACK_COMMENTS.map((text, i) => (
-                            <Button
-                              key={i}
-                              type="button"
-                              variant="ghost"
-                              onClick={() =>
-                                setFeedbackInput((prev) => (prev ? `${prev}\n${text}` : text))
-                              }
-                              className="h-auto w-full justify-start rounded-sm px-2 py-1.5 text-left font-sans text-xs font-normal whitespace-normal text-ink hover:bg-paper-shade"
-                            >
-                              {text}
-                            </Button>
-                          ))}
-                        </div>
-                      ) : sortedFilteredComments.length === 0 ? (
-                        <p className="py-6 text-center text-xs text-ink-muted">
-                          当前筛选条件下暂无匹配评语
-                        </p>
-                      ) : (
-                        <div className="space-y-1.5" data-testid="comment-bank-cloud-list">
-                          {sortedFilteredComments.map((tpl) => {
-                            const isEditing = editingCommentId === tpl.id;
-                            const isBusy = mutatingCommentId === tpl.id;
-                            if (isEditing) {
-                              return (
-                                <div
-                                  key={tpl.id}
-                                  data-testid={`comment-bank-edit-row-${tpl.id}`}
-                                  className="space-y-1.5 rounded-sm border border-line bg-paper-shade/40 p-2"
-                                >
-                                  <Input
-                                    value={editingCommentCategory}
-                                    onChange={(e) => setEditingCommentCategory(e.target.value)}
-                                    placeholder="分类标签"
-                                    className="h-7 text-xs"
-                                  />
-                                  <Textarea
-                                    rows={2}
-                                    value={editingCommentContent}
-                                    onChange={(e) => setEditingCommentContent(e.target.value)}
-                                    className="text-xs"
-                                  />
-                                  <div className="flex items-center justify-end gap-1">
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="ghost"
-                                      disabled={isBusy}
-                                      onClick={() => setEditingCommentId(null)}
-                                    >
-                                      <X className="size-3" />
-                                      <span>取消</span>
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      disabled={isBusy}
-                                      data-testid={`comment-bank-save-edit-${tpl.id}`}
-                                      onClick={() => void handleSaveEditComment(tpl)}
-                                    >
-                                      {isBusy ? (
-                                        <Loader2 className="size-3 animate-spin" />
-                                      ) : (
-                                        <Check className="size-3" />
-                                      )}
-                                      <span>保存</span>
-                                    </Button>
-                                  </div>
-                                </div>
-                              );
-                            }
-                            return (
-                              <div
-                                key={tpl.id}
-                                data-testid={`comment-bank-item-${tpl.id}`}
-                                className="group flex items-start gap-1 rounded-sm border border-line-soft/60 bg-paper/60 p-1.5 hover:bg-paper-shade/50"
-                              >
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  onClick={() =>
-                                    setFeedbackInput((prev) =>
-                                      prev ? `${prev}\n${tpl.content}` : tpl.content,
-                                    )
-                                  }
-                                  className="h-auto min-w-0 flex-1 flex-col items-start justify-start gap-1 rounded-sm px-1.5 py-1 text-left font-sans text-xs font-normal whitespace-normal text-ink hover:bg-transparent"
-                                >
-                                  <span className="leading-relaxed">{tpl.content}</span>
-                                  <span className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
-                                    {tpl.isPinned ? (
-                                      <Badge variant="secondary" className="px-1.5 py-0 text-xs">
-                                        置顶
-                                      </Badge>
-                                    ) : null}
-                                    <span>{formatCommentCategoryLabel(tpl.category)}</span>
-                                  </span>
-                                </Button>
-                                <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="ghost"
-                                    disabled={isBusy}
-                                    aria-label={tpl.isPinned ? "取消置顶" : "置顶评语"}
-                                    data-testid={`comment-bank-pin-${tpl.id}`}
-                                    className="h-7 w-7 p-0 text-ink-muted hover:text-ink"
-                                    onClick={() => void handleTogglePinComment(tpl)}
-                                  >
-                                    {tpl.isPinned ? (
-                                      <PinOff className="size-3.5 text-ink-you" />
-                                    ) : (
-                                      <Pin className="size-3.5" />
-                                    )}
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="ghost"
-                                    disabled={isBusy}
-                                    aria-label="编辑评语"
-                                    data-testid={`comment-bank-edit-${tpl.id}`}
-                                    className="h-7 w-7 p-0 text-ink-muted hover:text-ink"
-                                    onClick={() => handleStartEditComment(tpl)}
-                                  >
-                                    <Pencil className="size-3.5" />
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="ghost"
-                                    disabled={isBusy}
-                                    aria-label="删除评语"
-                                    data-testid={`comment-bank-delete-${tpl.id}`}
-                                    className="h-7 w-7 p-0 text-ink-muted hover:text-red"
-                                    onClick={() => void handleDeleteComment(tpl)}
-                                  >
-                                    <Trash2 className="size-3.5" />
-                                  </Button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </ScrollArea>
-                  </PopoverContent>
-                </Popover>
-              </div>
-            </div>
-            {commentDraftSlot}
-            <InlineTextAssistTrigger
-              key={`grading-feedback-assist-${activeSubmission?.id ?? "none"}`}
-              role="teacher"
-              scenario="grading_feedback"
-              value={feedbackInput}
-              onChange={setFeedbackInput}
-              targetRef={feedbackTextareaRef}
-              userId={currentUserId}
-              disabled={!activeSubmission}
-              contextHint={
-                activeSubmission
-                  ? `作业:《${gradingAssignment.titleZh}》 · 学生:${activeSubmission.studentName} · 得分:${scoreInput}/${maxScore}`
-                  : undefined
-              }
-              testIdPrefix="grading-feedback-assist"
+            <RedPenFeedbackSection
+              activeSubmissionId={subId}
+              activeSubmissionStudentName={activeSubmission?.studentName ?? null}
+              assignmentTitleZh={gradingAssignment.titleZh}
+              currentUserId={currentUserId}
+              maxScore={maxScore}
+              stampScore={stampScore}
+              feedbackInput={feedbackInput}
+              onFeedbackChange={setFeedbackInput}
+              commentTemplates={commentTemplates}
+              onCommentTemplatesChange={onCommentTemplatesChange}
+              guardWrite={guardWrite}
+              getCurrentFeedback={getCurrentFeedback}
+              onInsertComment={handleInsertComment}
+              onOpenCommentLibrary={onOpenCommentLibrary}
+              commentDraftSlot={commentDraftSlot}
             />
-            <Textarea
-              ref={feedbackTextareaRef}
-              id="redpen-feedback"
-              rows={4}
-              value={feedbackInput}
-              onChange={(e) => setFeedbackInput(e.target.value)}
-              placeholder="写下鼓励与订正要点（⌘/Ctrl+Enter 快速保存，J/K 切换下一份答卷）..."
-            />
+
             {/* 逐题打分与总分自动汇总（支持混合卷客观题保留 + 主观题逐题赋分） */}
             {gradingAssignment.questions && gradingAssignment.questions.length > 0 ? (
-              <div
-                className="space-y-2 rounded-sm border border-line-soft bg-paper/70 p-2.5"
-                data-testid="grading-question-scores-section"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-ink">
-                    逐题打分（已汇总{" "}
-                    {computeQuestionScoresTotal(gradingAssignment.questions, questionScoresMap)} /{" "}
-                    {maxScore} 分）
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-2 text-xs text-ink-you"
-                    data-testid="grading-question-scores-sync-btn"
-                    onClick={() => {
-                      const total = Math.min(
-                        maxScore,
-                        computeQuestionScoresTotal(gradingAssignment.questions, questionScoresMap),
-                      );
-                      setQuestionScoresTouched(true);
-                      setScoreInput(total);
-                    }}
-                  >
-                    汇总至总分
-                  </Button>
-                </div>
-                <div className="space-y-1.5">
-                  {gradingAssignment.questions.map((q, qIdx) => {
-                    const qMax = Number(q.points) > 0 ? Number(q.points) : 10;
-                    const qVal = questionScoresMap[q.id] ?? 0;
-                    return (
-                      <div
-                        key={q.id}
-                        className="flex items-center justify-between gap-2 text-xs"
-                      >
-                        <span className="min-w-0 flex-1 truncate text-ink-soft" title={q.prompt}>
-                          第 {qIdx + 1} 题 · {q.prompt}
-                        </span>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <Input
-                            type="number"
-                            min={0}
-                            max={qMax}
-                            step={0.5}
-                            data-testid={`grading-q-score-${q.id}`}
-                            value={qVal}
-                            onChange={(e) => {
-                              const nextVal = Math.max(
-                                0,
-                                Math.min(qMax, Number(e.target.value) || 0),
-                              );
-                              setQuestionScoresTouched(true);
-                              setQuestionScoresMap((prev) => {
-                                const updated = { ...prev, [q.id]: nextVal };
-                                const summed = Math.min(
-                                  maxScore,
-                                  computeQuestionScoresTotal(gradingAssignment.questions, updated),
-                                );
-                                setScoreInput(summed);
-                                return updated;
-                              });
-                            }}
-                            className="h-7 w-16 text-right font-mono text-xs tabular-nums"
-                          />
-                          <span className="w-10 text-right text-ink-muted tabular-nums">
-                            / {qMax}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+              <RedPenQuestionScoresSection
+                questions={gradingAssignment.questions}
+                questionScoresMap={questionScoresMap}
+                maxScore={maxScore}
+                onQuestionScoreChange={handleQuestionScoreChange}
+                onSyncQuestionScores={handleSyncQuestionScores}
+              />
             ) : null}
 
             {/* 标记错题入库（结构化题单时可用，供扫卷与主观题精准收录错题本） */}
             {gradingAssignment.questions && gradingAssignment.questions.length > 0 ? (
-              <div
-                className="space-y-2 rounded-sm border border-line-soft bg-paper/70 p-2.5"
-                data-testid="grading-wrong-questions-section"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="text-xs font-bold text-ink">
-                    标记错题入库（已选 {wrongQuestionIds.length} 题）
-                  </span>
-                  {aiSuggestedWrongQuestionIds.length > 0 ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 px-2 text-xs text-ink-you"
-                      data-testid="grading-adopt-ai-wrong-questions-btn"
-                      onClick={() => setWrongQuestionIds(aiSuggestedWrongQuestionIds)}
-                    >
-                      <Sparkles className="size-3" />
-                      <span>采纳 AI 建议错题 ({aiSuggestedWrongQuestionIds.length})</span>
-                    </Button>
-                  ) : null}
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {gradingAssignment.questions.map((q, qIdx) => {
-                    const selected = wrongQuestionIds.includes(q.id);
-                    const aiSuggested = aiSuggestedWrongQuestionIds.includes(q.id);
-                    return (
-                      <Button
-                        key={q.id}
-                        type="button"
-                        size="sm"
-                        variant={selected ? "destructive" : "outline"}
-                        className="h-7 gap-1 px-2 text-xs"
-                        data-testid={`grading-wrong-question-chip-${q.id}`}
-                        onClick={() =>
-                          setWrongQuestionIds((prev) =>
-                            prev.includes(q.id)
-                              ? prev.filter((id) => id !== q.id)
-                              : [...prev, q.id],
-                          )
-                        }
-                      >
-                        <span>第 {qIdx + 1} 题</span>
-                        {aiSuggested && !selected ? (
-                          <span className="text-xs opacity-75">AI建议</span>
-                        ) : null}
-                      </Button>
-                    );
-                  })}
-                </div>
-              </div>
+              <RedPenWrongQuestionsSection
+                questions={gradingAssignment.questions}
+                wrongQuestionIds={wrongQuestionIds}
+                aiSuggestedWrongQuestionIds={aiSuggestedWrongQuestionIds}
+                onAdoptAiSuggested={handleAdoptAiWrongQuestions}
+                onToggleWrongQuestion={handleToggleWrongQuestion}
+              />
             ) : null}
 
             {/* 语音批改评语录制与试听 */}
-            <div
-              className="space-y-1.5 rounded-sm border border-line-soft bg-paper/70 p-2.5"
-              data-testid="grading-voice-feedback-section"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-ink">口述语音评语（可选）</span>
-                {activeSubmission?.voiceFeedbackKey && !clearSavedVoice && !recordedVoice ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 gap-1 px-1.5 text-xs text-ink-muted hover:text-red"
-                    data-testid="grading-voice-clear-saved-btn"
-                    onClick={() => setClearSavedVoice(true)}
-                  >
-                    <Trash2 className="size-3" />
-                    <span>移除已保存语音</span>
-                  </Button>
-                ) : null}
-              </div>
-              {activeSubmission?.voiceFeedbackKey && !clearSavedVoice && !recordedVoice ? (
-                <VoiceAudioBubble
-                  src={buildStorageDownloadUrl(activeSubmission.voiceFeedbackKey, "inline")}
-                  durationSec={activeSubmission.voiceFeedbackDurationSec}
-                  compact
-                  testId="grading-saved-voice-player"
-                />
-              ) : null}
-              <VoiceRecorderBar
-                value={recordedVoice}
-                onChange={(next) => {
-                  setRecordedVoice(next);
-                  if (next) setClearSavedVoice(false);
-                }}
-                disabled={savingGrade || !activeSubmission}
-                filenamePrefix="voice-feedback"
-                compact
-                testIdPrefix="grading-voice-recorder"
-              />
-            </div>
+            <RedPenVoiceFeedbackSection
+              hasActiveSubmission={Boolean(activeSubmission)}
+              savedVoiceFeedbackKey={activeSubmission?.voiceFeedbackKey ?? null}
+              savedVoiceFeedbackDurationSec={activeSubmission?.voiceFeedbackDurationSec ?? null}
+              recordedVoice={recordedVoice}
+              clearSavedVoice={clearSavedVoice}
+              savingGrade={savingGrade}
+              onClearSavedVoice={handleClearSavedVoice}
+              onRecordedVoiceChange={handleRecordedVoiceChange}
+            />
           </div>
         </StickyNoteContent>
 
@@ -2531,39 +2850,19 @@ const RedPenGradingPanel = memo(function RedPenGradingPanel({
         </StickyNoteFooter>
       </StickyNote>
 
-      {/* 学生提交私密评论流（仅任课教师与提交学生可见） */}
-      {activeSubmission?.id ? (
-        <ClassCommentThread
-          key={`sub-cmt-${activeSubmission.id}`}
-          targetType="submission"
-          targetId={activeSubmission.id}
-          variant="teacher"
-          title={`师生私密评论 · ${activeSubmission.studentName}`}
-          subtitle="一对一复核评分与过程反馈，回复后将自动推送站内提醒给该生。"
-          defaultExpanded
-          guardWrite={guardWrite}
-          testIdPrefix="teacher-sub-private-comments"
-        />
-      ) : null}
-
-      {/* 作业公开答疑评论流（含快捷开关与置顶/已解答管理） */}
-      <ClassCommentThread
-        key={`asg-cmt-${gradingAssignment.id}`}
-        targetType="assignment"
-        targetId={gradingAssignment.id}
-        variant="teacher"
-        title="作业公开答疑"
-        subtitle="全班学生均可查看的题干答疑区，可随时开关评论、置顶精华解答或软删除不当留言。"
-        defaultExpanded={false}
-        allowToggleComments
-        initialAllowComments={gradingAssignment.allowComments ?? true}
-        onAllowCommentsChanged={(next) => onAllowCommentsChanged(gradingAssignment.id, next)}
+      <RedPenCommentThreadsSection
+        assignmentId={gradingAssignment.id}
+        allowComments={gradingAssignment.allowComments ?? true}
+        submissionId={activeSubmission?.id ?? null}
+        submissionStudentName={activeSubmission?.studentName ?? null}
         guardWrite={guardWrite}
-        testIdPrefix="teacher-asg-public-comments"
+        onAssignmentAllowCommentsChanged={handlePublicAllowCommentsChanged}
       />
     </div>
   );
 });
+
+export { RedPenGradingPanel };
 
 export function TeacherAssignmentsView({
   classes,
@@ -2889,6 +3188,11 @@ export function TeacherAssignmentsView({
 
   const handleOpenReleaseDialog = useCallback(() => {
     setReleaseDialogOpen(true);
+  }, []);
+
+  const handleOpenCommentLibrary = useCallback(() => {
+    setRubricManagerDefaultTab("comments");
+    setRubricManagerOpen(true);
   }, []);
 
   // Keyboard shortcuts: J / K switch submissions, Cmd/Ctrl+Enter save grade
@@ -3656,10 +3960,7 @@ export function TeacherAssignmentsView({
         onOpenReleaseDialog={handleOpenReleaseDialog}
         onSubmissionGraded={handleSubmissionGraded}
         onAllowCommentsChanged={handleAllowCommentsChanged}
-        onOpenCommentLibrary={() => {
-          setRubricManagerDefaultTab("comments");
-          setRubricManagerOpen(true);
-        }}
+        onOpenCommentLibrary={handleOpenCommentLibrary}
         commentDraftSlot={
           commentTemplateDraftOpen ? (
             <div

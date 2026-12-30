@@ -8,7 +8,7 @@ import { stampPresets } from "@/lib/ink/art/stickers/stamp-presets"
 import { memo, stamp } from "@/lib/ink/art-draw"
 import type { StampGen, StickerDef } from "@/lib/ink/art/types"
 
-function Stamp({
+const Stamp = React.memo(function Stamp({
   name,
   text,
   shape,
@@ -48,23 +48,54 @@ function Stamp({
   const preset = name ? ((stampPresets as Record<string, StickerDef>)[name] as StampGen | undefined) : undefined
   const p = preset && "gen" in preset && preset.gen === "stamp" ? preset : undefined
   const t = text ?? p?.text
-  if (!t) return null
   const sh = shape ?? p?.shape ?? "rect"
-  const opts = {
-    ink: ink ?? p?.ink,
-    sub: sub ?? p?.sub,
-    ring: ring ?? p?.ring,
-    w: size ?? w ?? p?.w,
-    h: size ?? h ?? p?.h,
-    tilt: tilt ?? p?.tilt,
-    ghost: ghost ?? p?.ghost,
-    dashed: dashed ?? p?.dashed,
+  const resolvedInk = ink ?? p?.ink
+  const resolvedSub = sub ?? p?.sub
+  const resolvedRing = ring ?? p?.ring
+  const resolvedW = size ?? w ?? p?.w
+  const resolvedH = size ?? h ?? p?.h
+  const resolvedTilt = tilt ?? p?.tilt
+  const resolvedGhost = ghost ?? p?.ghost
+  const resolvedDashed = dashed ?? p?.dashed
+  const resolvedStars = p?.stars
+  const resolvedWear = p?.wear
+  const resolvedSeed = seed ?? name ?? t
+
+  const res = React.useMemo(() => {
+    if (!t) return null
+    const opts = {
+      ink: resolvedInk,
+      sub: resolvedSub,
+      ring: resolvedRing,
+      w: resolvedW,
+      h: resolvedH,
+      tilt: resolvedTilt,
+      ghost: resolvedGhost,
+      dashed: resolvedDashed,
+      grain,
+      stars: resolvedStars,
+      wear: resolvedWear,
+      seed: resolvedSeed,
+    }
+    return memo(`stamp|${t}|${sh}|${JSON.stringify(opts)}`, () => stamp(t, sh, opts))
+  }, [
+    t,
+    sh,
+    resolvedInk,
+    resolvedSub,
+    resolvedRing,
+    resolvedW,
+    resolvedH,
+    resolvedTilt,
+    resolvedGhost,
+    resolvedDashed,
     grain,
-    stars: p?.stars,
-    wear: p?.wear,
-    seed: seed ?? name ?? t,
-  }
-  const res = memo(`stamp|${t}|${sh}|${JSON.stringify(opts)}`, () => stamp(t, sh, opts))
+    resolvedStars,
+    resolvedWear,
+    resolvedSeed,
+  ])
+
+  if (!t || !res) return null
   return (
     <svg
       data-slot="stamp"
@@ -82,6 +113,6 @@ function Stamp({
       {...props}
     />
   )
-}
+})
 
 export { Stamp }
