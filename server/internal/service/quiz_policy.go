@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"time"
 
@@ -607,6 +609,89 @@ func (s *AssignmentService) PreviewRegradeAssignment(ctx context.Context, teache
 	return &summary, nil
 }
 
+const regradeBulkBatchSize = 1000
+
+func execRegradeSubmissionBatchUpdates(
+	ctx context.Context,
+	tx pgx.Tx,
+	plan []computedRegradePlanItem,
+) error {
+	if len(plan) == 0 {
+		return nil
+	}
+
+	// Sort a local copy by SubmissionID ascending to reduce concurrent row-lock deadlock risk
+	// without altering the caller's plan or summary.Items order.
+	ordered := make([]computedRegradePlanItem, len(plan))
+	copy(ordered, plan)
+	slices.SortFunc(ordered, func(a, b computedRegradePlanItem) int {
+		return cmp.Compare(a.Preview.SubmissionID, b.Preview.SubmissionID)
+	})
+
+	for start := 0; start < len(ordered); start += regradeBulkBatchSize {
+		end := min(start+regradeBulkBatchSize, len(ordered))
+		chunk := ordered[start:end]
+
+		ids := make([]string, len(chunk))
+		scores := make([]*float64, len(chunk))
+		feedbacks := make([]*string, len(chunk))
+		autoObjScores := make([]*float64, len(chunk))
+		autoSummaries := make([]*string, len(chunk))
+		questionScores := make([]*string, len(chunk))
+		latePenalties := make([]float64, len(chunk))
+
+		for i, item := range chunk {
+			ids[i] = item.Preview.SubmissionID
+			scores[i] = item.NextScore
+			feedbacks[i] = item.NextFeedback
+			autoObjScores[i] = item.NextAutoObjScore
+			autoSummaries[i] = item.NextAutoSummary
+			questionScores[i] = item.NextQuestionScores
+			latePenalties[i] = item.NextLatePenalty
+		}
+
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE submissions AS s
+			 SET score = v.score,
+			     feedback = COALESCE(v.feedback, s.feedback),
+			     auto_objective_score = v.auto_objective_score,
+			     auto_objective_summary_json = v.auto_objective_summary_json,
+			     question_scores_json = COALESCE(v.question_scores_json, s.question_scores_json),
+			     late_penalty_applied = CASE WHEN v.score IS NOT NULL THEN v.late_penalty_applied ELSE s.late_penalty_applied END
+			 FROM UNNEST(
+			     $1::text[],
+			     $2::double precision[],
+			     $3::text[],
+			     $4::double precision[],
+			     $5::text[],
+			     $6::text[],
+			     $7::double precision[]
+			 ) AS v(
+			     id,
+			     score,
+			     feedback,
+			     auto_objective_score,
+			     auto_objective_summary_json,
+			     question_scores_json,
+			     late_penalty_applied
+			 )
+			 WHERE s.id = v.id`,
+			ids,
+			scores,
+			feedbacks,
+			autoObjScores,
+			autoSummaries,
+			questionScores,
+			latePenalties,
+		); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 func (s *AssignmentService) ExecuteRegradeAssignment(ctx context.Context, teacher *auth.AuthUser, assignmentID string) (*RegradeSummaryResult, error) {
 	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
 	if err != nil {
@@ -633,27 +718,8 @@ func (s *AssignmentService) ExecuteRegradeAssignment(ctx context.Context, teache
 		"Failed to start transaction for bulk regrade",
 		"Failed to commit bulk regrade",
 		func(tx pgx.Tx) error {
-			for _, item := range plan {
-				if _, err := tx.Exec(
-					ctx,
-					`UPDATE submissions
-					 SET score = $1,
-					     feedback = COALESCE($2, feedback),
-					     auto_objective_score = $3,
-					     auto_objective_summary_json = $4,
-					     question_scores_json = COALESCE($5, question_scores_json),
-					     late_penalty_applied = CASE WHEN $1::double precision IS NOT NULL THEN $6 ELSE late_penalty_applied END
-					 WHERE id = $7`,
-					item.NextScore,
-					item.NextFeedback,
-					item.NextAutoObjScore,
-					item.NextAutoSummary,
-					item.NextQuestionScores,
-					item.NextLatePenalty,
-					item.Preview.SubmissionID,
-				); err != nil {
-					return apierror.Internal("Failed to update submission during regrade")
-				}
+			if err := execRegradeSubmissionBatchUpdates(ctx, tx, plan); err != nil {
+				return apierror.Internal("Failed to update submission during regrade")
 			}
 
 			if s.auditSvc != nil {
