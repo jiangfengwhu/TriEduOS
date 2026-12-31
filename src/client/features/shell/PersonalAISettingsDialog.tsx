@@ -22,6 +22,7 @@ import {
 } from "@/api";
 import { useIsSandbox } from "@/core";
 import { openAIAutomationHub } from "@/features/shell/ai-automation-hub-events";
+import { canRoleConfigurePersonalByok } from "./personal-byok-access";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -69,12 +70,7 @@ export function getDefaultModelForProvider(provider: ExternalBYOKProvider): stri
   return BYOK_PROVIDERS.find((p) => p.id === provider)?.defaultModel ?? "gpt-4o-mini";
 }
 
-/**
- * 默认仅向校级管理员开放个人 BYOK 模型密钥配置，减轻一线教师与学生/家长的心智负担。
- */
-export function canRoleConfigurePersonalByok(role?: UserRole | string): boolean {
-  return role === "admin";
-}
+export { canRoleConfigurePersonalByok };
 
 function formatQuotaResetTime(resetAt?: string): string {
   if (!resetAt) return "明日 00:00";

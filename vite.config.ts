@@ -82,7 +82,9 @@ export function resolveManualChunk(id: string): string | undefined {
     id.includes("node_modules/class-variance-authority/") ||
     id.includes("node_modules/@radix-ui/react-slot/") ||
     id.includes("node_modules/@radix-ui/react-compose-refs/") ||
-    id.includes("node_modules/@radix-ui/utils/")
+    id.includes("node_modules/@radix-ui/utils/") ||
+    id.includes("node_modules/@radix-ui/react-primitive/") ||
+    id.includes("node_modules/@radix-ui/react-separator/")
   ) {
     return "react-vendor";
   }

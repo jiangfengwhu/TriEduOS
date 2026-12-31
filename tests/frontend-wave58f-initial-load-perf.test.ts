@@ -214,8 +214,9 @@ describe("Wave 58F: 首屏纹理静态化空闲异步加载与 AppShell / 命令
       expect(appSrc).not.toMatch(/import\s+\{[^}]*\bAppShell\b[^}]*\}\s+from\s+["']@\/features\/shell\/AppShell["']/);
       expect(appSrc).toMatch(/const\s+AppShell\s*=\s*lazy\(/);
       expect(appSrc).toContain("<Suspense fallback={<ShellFallback />}>");
-      expect(appSrc).toContain("deferTextures");
-      expect(appSrc).toContain("suspendTextures={booting}");
+      // 纹理与 SVG 蒙版在初始化阶段静态提前注入，不再在 booting 结束后延迟批量插入引发样式重算尖峰
+      expect(appSrc).not.toContain("deferTextures");
+      expect(appSrc).not.toContain("suspendTextures={booting}");
     });
 
     it("AppShell 初始未打开命令面板时不加载 ShellCommandPalette / command.tsx，同时保留 ⌘K 快捷键监听", () => {
@@ -286,6 +287,8 @@ describe("Wave 58F: 首屏纹理静态化空闲异步加载与 AppShell / 命令
       expect(resolveManualChunk("/app/node_modules/@radix-ui/react-slot/dist/index.mjs")).toBe("react-vendor");
       expect(resolveManualChunk("/app/node_modules/@radix-ui/react-compose-refs/dist/index.mjs")).toBe("react-vendor");
       expect(resolveManualChunk("/app/node_modules/@radix-ui/utils/dist/index.mjs")).toBe("react-vendor");
+      expect(resolveManualChunk("/app/node_modules/@radix-ui/react-primitive/dist/index.mjs")).toBe("react-vendor");
+      expect(resolveManualChunk("/app/node_modules/@radix-ui/react-separator/dist/index.mjs")).toBe("react-vendor");
       expect(resolveManualChunk("/app/node_modules/@radix-ui/react-dialog/dist/index.mjs")).toBeUndefined();
       expect(resolveManualChunk("/app/node_modules/@radix-ui/react-alert-dialog/dist/index.mjs")).toBeUndefined();
       expect(resolveManualChunk("/app/node_modules/@floating-ui/react-dom/dist/floating-ui.react-dom.mjs")).toBeUndefined();

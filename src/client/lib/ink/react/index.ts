@@ -5,6 +5,7 @@ export { InkProvider, type InkProviderProps } from "@/lib/ink/react/provider"
 export { Ink, type InkProps } from "@/lib/ink/react/ink-layer"
 export { InkSvg } from "@/lib/ink/react/svg"
 export {
+  INK_FLUSH_FRAME_BUDGET_MS, INK_FLUSH_MAX_ITEMS_PER_FRAME,
   InkContext, DEFAULT_INK_CONTEXT, mergeRefs, useDensity, useInk, useInkBox, useInkContext, useInkCore, useInkKnobs, useInkScope, useInkSeed, useInkTier, useMergedRef,
   type InkContextValue, type InkHostProps, type InkScopeProps, type UseInkCore, type UseInkOptions, type UseInkResult,
 } from "@/lib/ink/react/hooks"

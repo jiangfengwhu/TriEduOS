@@ -61,14 +61,25 @@ vi.mock("@/components/ui/sonner", () => ({
   },
 }));
 
-vi.mock("@/lib/ink/art-draw", async () => {
-  const actual = await vi.importActual<typeof import("@/lib/ink/art-draw")>("@/lib/ink/art-draw");
+vi.mock("@/lib/ink/art-skeleton", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/ink/art-skeleton")>(
+    "@/lib/ink/art-skeleton",
+  );
   return {
     ...actual,
     memo: <T,>(key: string, fn: () => T): T => {
       mockArtDrawMemoSpy(key);
       return actual.memo(key, fn);
     },
+  };
+});
+
+vi.mock("@/lib/ink/art/rubber-stamp", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/ink/art/rubber-stamp")>(
+    "@/lib/ink/art/rubber-stamp",
+  );
+  return {
+    ...actual,
     stamp: (...args: Parameters<typeof actual.stamp>) => {
       mockArtDrawStampSpy(...args);
       return actual.stamp(...args);
@@ -203,7 +214,7 @@ vi.mock("@/features/shared/ClassCommentThread", () => ({
 }));
 
 import { Stamp } from "@/components/ui/stamp";
-import { RedPenGradingPanel } from "@/features/teacher/TeacherAssignmentsView";
+import { RedPenGradingPanel } from "@/features/teacher/TeacherRedPenGradingPanel";
 
 // =================== 轻量级内存 DOM 垫片（供 React 19 createRoot 在 Node 环境运行） ===================
 
@@ -695,7 +706,7 @@ describe("红笔批改面板：Stamp 种子稳定化与子区域/评论流重渲
     expect(stampSrc).toContain("React.useMemo(");
 
     const viewSrc = readFileSync(
-      resolve(process.cwd(), "src/client/features/teacher/TeacherAssignmentsView.tsx"),
+      resolve(process.cwd(), "src/client/features/teacher/TeacherRedPenGradingPanel.tsx"),
       "utf8",
     );
     expect(viewSrc).not.toContain("seed={`score-stamp-${scoreInput}`}");

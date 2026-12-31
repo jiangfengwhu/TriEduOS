@@ -676,6 +676,7 @@ export function ParentOverviewView({
               {todaySummary.schoolEndTime ? (
                 <Badge
                   variant="secondary"
+                  disableInk
                   data-testid="parent-today-school-end-time"
                   className="ll-num gap-1 whitespace-nowrap tabular-nums"
                 >
@@ -687,6 +688,7 @@ export function ParentOverviewView({
                 type="button"
                 size="sm"
                 variant="outline"
+                disableInk
                 className="h-7 px-2.5 text-xs print:hidden"
                 data-testid="parent-today-full-timetable-btn"
                 onClick={() => navigateToTimetableSection("schedule")}
@@ -717,6 +719,7 @@ export function ParentOverviewView({
                             ? "outline"
                             : "secondary"
                         }
+                        disableInk
                         data-testid="parent-today-attendance-badge"
                         className={
                           todaySummary.todayAttendance.status === "absent" ||
@@ -736,6 +739,7 @@ export function ParentOverviewView({
                     ) : (
                       <Badge
                         variant="outline"
+                        disableInk
                         data-testid="parent-today-attendance-badge"
                         className="text-xs text-ink-muted"
                       >
@@ -775,25 +779,27 @@ export function ParentOverviewView({
                   >
                     <Badge
                       variant={todaySummary.overdueCount > 0 ? "secondary" : "outline"}
+                      disableInk
                       className="ll-num text-xs tabular-nums"
                     >
                       已逾期 {todaySummary.overdueCount}
                     </Badge>
-                    <Badge variant="outline" className="ll-num text-xs tabular-nums">
+                    <Badge variant="outline" disableInk className="ll-num text-xs tabular-nums">
                       今日截止 {todaySummary.dueTodayCount}
                     </Badge>
                     <Badge
                       variant={todaySummary.returnedCount > 0 ? "secondary" : "outline"}
+                      disableInk
                       className="ll-num text-xs tabular-nums"
                     >
                       待订正 {todaySummary.returnedCount}
                     </Badge>
-                    <Badge variant="outline" className="ll-num text-xs tabular-nums">
+                    <Badge variant="outline" disableInk className="ll-num text-xs tabular-nums">
                       待提交 {todaySummary.pendingCount}
                     </Badge>
                   </div>
 
-                  <Separator />
+                  <Separator disableInk />
 
                   {/* 今日课表列表 */}
                   {todaySummary.todaySlots.length === 0 ? (
@@ -824,12 +830,13 @@ export function ParentOverviewView({
                                 {slot.subject}
                               </span>
                               {slot.isCancelled ? (
-                                <Badge variant="outline" className="px-1.5 py-0 text-xs">
+                                <Badge variant="outline" disableInk className="px-1.5 py-0 text-xs">
                                   停课
                                 </Badge>
                               ) : slot.overrideType ? (
                                 <Badge
                                   variant="secondary"
+                                  disableInk
                                   className="px-1.5 py-0 text-xs text-marker"
                                 >
                                   {slot.overrideType === "substitute" ? "代课" : "调课"}
@@ -890,6 +897,7 @@ export function ParentOverviewView({
                     type="button"
                     size="xs"
                     variant="ghost"
+                    disableInk
                     data-testid="parent-homework-open-textbook-drawer"
                     className="h-6 px-2 text-xs text-ink-muted hover:text-ink print:hidden"
                     onClick={() => handleOpenTextbooksDrawer(null)}
@@ -901,6 +909,7 @@ export function ParentOverviewView({
                     <Button
                       type="button"
                       size="xs"
+                      disableInk
                       variant={homeworkViewMode === "list" ? "default" : "ghost"}
                       data-testid="parent-homework-mode-list"
                       onClick={() => setHomeworkViewMode("list")}
@@ -911,6 +920,7 @@ export function ParentOverviewView({
                     <Button
                       type="button"
                       size="xs"
+                      disableInk
                       variant={homeworkViewMode === "calendar" ? "default" : "ghost"}
                       data-testid="parent-homework-mode-calendar"
                       onClick={() => setHomeworkViewMode("calendar")}
@@ -934,6 +944,7 @@ export function ParentOverviewView({
                     <Button
                       type="button"
                       size="xs"
+                      disableInk
                       variant={selectedSubject === "all" ? "default" : "outline"}
                       data-testid="parent-homework-filter-all"
                       aria-pressed={selectedSubject === "all"}
@@ -947,6 +958,7 @@ export function ParentOverviewView({
                         key={sub.key}
                         type="button"
                         size="xs"
+                        disableInk
                         variant={selectedSubject === sub.key ? "default" : "outline"}
                         data-testid={`parent-homework-filter-${sub.key}`}
                         aria-pressed={selectedSubject === sub.key}
@@ -1014,18 +1026,19 @@ export function ParentOverviewView({
                               >
                                 <div className="min-w-0 flex-1 space-y-1">
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <Badge variant="outline" className="text-xs">
+                                    <Badge variant="outline" disableInk className="text-xs">
                                       {asg.courseNameZh || asg.className}
                                     </Badge>
                                     {overdue ? (
                                       <Badge
                                         variant="outline"
+                                        disableInk
                                         className="border-marker text-xs text-marker"
                                       >
                                         已逾期 · 建议优先完成
                                       </Badge>
                                     ) : (
-                                      <Badge variant="secondary" className="text-xs">
+                                      <Badge variant="secondary" disableInk className="text-xs">
                                         待提交
                                       </Badge>
                                     )}
@@ -1042,6 +1055,7 @@ export function ParentOverviewView({
                                     type="button"
                                     size="xs"
                                     variant="ghost"
+                                    disableInk
                                     data-testid={`parent-homework-textbook-${asg.id}`}
                                     className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
                                     onClick={() =>
@@ -1056,6 +1070,7 @@ export function ParentOverviewView({
                                       type="button"
                                       size="xs"
                                       variant="ghost"
+                                      disableInk
                                       data-testid={`parent-homework-ask-teacher-${asg.id}`}
                                       className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
                                       onClick={() => onAskTeacherAboutHomework(asg)}
@@ -1068,6 +1083,7 @@ export function ParentOverviewView({
                                     type="button"
                                     size="xs"
                                     variant="outline"
+                                    disableInk
                                     data-testid={`parent-homework-ai-tutor-${asg.id}`}
                                     className="shrink-0 whitespace-nowrap"
                                     onClick={() => handleOpenHomeworkTutoring(asg)}
@@ -1119,17 +1135,18 @@ export function ParentOverviewView({
                                 <div className="flex flex-wrap items-start justify-between gap-3">
                                   <div className="min-w-0 flex-1 space-y-1">
                                     <div className="flex flex-wrap items-center gap-1.5">
-                                      <Badge variant="outline" className="text-xs">
+                                      <Badge variant="outline" disableInk className="text-xs">
                                         {asg.courseNameZh || asg.className}
                                       </Badge>
                                       <Badge
                                         variant="outline"
+                                        disableInk
                                         className="border-marker text-xs text-marker"
                                       >
                                         待订正
                                       </Badge>
                                       {asg.score !== null && !asg.gradePendingRelease ? (
-                                        <Badge variant="outline" className="ll-num text-xs tabular-nums">
+                                        <Badge variant="outline" disableInk className="ll-num text-xs tabular-nums">
                                           {asg.score}/{asg.maxScore}
                                         </Badge>
                                       ) : null}
@@ -1147,6 +1164,7 @@ export function ParentOverviewView({
                                         type="button"
                                         size="xs"
                                         variant="ghost"
+                                        disableInk
                                         data-testid={`parent-homework-ask-teacher-${asg.id}`}
                                         className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
                                         onClick={() => onAskTeacherAboutHomework(asg)}
@@ -1159,6 +1177,7 @@ export function ParentOverviewView({
                                       type="button"
                                       size="xs"
                                       variant="outline"
+                                      disableInk
                                       data-testid={`parent-homework-ai-tutor-${asg.id}`}
                                       className="shrink-0 whitespace-nowrap"
                                       onClick={() => handleOpenHomeworkTutoring(asg)}
@@ -1257,14 +1276,14 @@ export function ParentOverviewView({
                                   <div className="flex flex-wrap items-start justify-between gap-3">
                                     <div className="min-w-0 flex-1 space-y-1">
                                       <div className="flex flex-wrap items-center gap-1.5">
-                                        <Badge variant="outline" className="text-xs">
+                                        <Badge variant="outline" disableInk className="text-xs">
                                           {asg.courseNameZh || asg.className}
                                         </Badge>
-                                        <Badge variant="secondary" className="text-xs text-green">
+                                        <Badge variant="secondary" disableInk className="text-xs text-green">
                                           {asg.submissionStatus === "graded" ? "已批改" : "已提交"}
                                         </Badge>
                                         {asg.score !== null && !asg.gradePendingRelease ? (
-                                          <Badge variant="outline" className="ll-num text-xs tabular-nums">
+                                          <Badge variant="outline" disableInk className="ll-num text-xs tabular-nums">
                                             {asg.score}/{asg.maxScore}
                                           </Badge>
                                         ) : null}
@@ -1284,6 +1303,7 @@ export function ParentOverviewView({
                                           type="button"
                                           size="xs"
                                           variant="ghost"
+                                          disableInk
                                           data-testid={`parent-homework-ask-teacher-${asg.id}`}
                                           className="shrink-0 whitespace-nowrap text-ink-muted hover:text-ink"
                                           onClick={() => onAskTeacherAboutHomework(asg)}
@@ -1296,6 +1316,7 @@ export function ParentOverviewView({
                                         type="button"
                                         size="xs"
                                         variant="ghost"
+                                        disableInk
                                         data-testid={`parent-homework-ai-tutor-${asg.id}`}
                                         className="shrink-0 whitespace-nowrap"
                                         onClick={() => handleOpenHomeworkTutoring(asg)}
@@ -1417,7 +1438,7 @@ export function ParentOverviewView({
                   >
                   <StickyNoteTitle className="flex items-center justify-between gap-2 text-base font-bold">
                     <span>{item.labelZh}</span>
-                    <Badge variant="secondary">+{Math.abs(item.delta || 1)}</Badge>
+                    <Badge variant="secondary" disableInk>+{Math.abs(item.delta || 1)}</Badge>
                   </StickyNoteTitle>
                   <StickyNoteContent className="space-y-2 text-sm leading-relaxed">
                     <p>{item.comment || `${item.teacherName} 老师在课堂上表扬了 ${activeChild.displayName} 的出色表现。`}</p>
@@ -1437,6 +1458,7 @@ export function ParentOverviewView({
                         type="button"
                         size="sm"
                         variant="outline"
+                        disableInk
                         className="h-7 px-2 text-xs"
                         disabled={sendingId === `${item.id}-flower`}
                         onClick={() => void handleQuickReaction(item, "flower")}
@@ -1448,6 +1470,7 @@ export function ParentOverviewView({
                         type="button"
                         size="sm"
                         variant="outline"
+                        disableInk
                         className="h-7 px-2 text-xs"
                         disabled={sendingId === `${item.id}-clap`}
                         onClick={() => void handleQuickReaction(item, "clap")}
@@ -1458,6 +1481,7 @@ export function ParentOverviewView({
                       <Button
                         type="button"
                         size="sm"
+                        disableInk
                         variant={editingNoteId === item.id ? "secondary" : "ghost"}
                         className="h-7 px-2 text-xs"
                         data-testid={`praise-write-note-${item.id}`}
@@ -1558,7 +1582,7 @@ export function ParentOverviewView({
               <span className="flex items-center gap-2">
                 <Bell className="size-5 text-marker" />
                 <span>待回执班级通知</span>
-                <Badge variant="secondary" data-testid="parent-overview-unread-count">
+                <Badge variant="secondary" disableInk data-testid="parent-overview-unread-count">
                   {unreadAnnouncements.length} 条未读
                 </Badge>
               </span>
@@ -1568,6 +1592,7 @@ export function ParentOverviewView({
                     type="button"
                     size="sm"
                     variant="outline"
+                    disableInk
                     disabled={batchAckingNotices}
                     data-testid="parent-overview-ack-all-btn"
                     onClick={() => void handleAckAllNotices()}
@@ -1580,6 +1605,7 @@ export function ParentOverviewView({
                   type="button"
                   size="sm"
                   variant="ghost"
+                  disableInk
                   className="text-xs text-ink-muted hover:text-ink"
                   data-testid="parent-overview-go-notices-btn"
                   onClick={() =>

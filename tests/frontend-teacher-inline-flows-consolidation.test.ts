@@ -11,7 +11,10 @@ function readClientFile(relPath: string): string {
 describe("教师端写入流全面原位化与二级库/回执视图收口回归测试", () => {
   it("1. 评分量规导入/保存已原位化为 Popover，并消除 TeacherAssignmentsView 重复弹窗挂载", () => {
     const rubricSrc = readClientFile("src/client/features/teacher/RubricTemplateManagerSheet.tsx");
-    const asgSrc = readClientFile("src/client/features/teacher/TeacherAssignmentsView.tsx");
+    const asgSrc = [
+      readClientFile("src/client/features/teacher/TeacherAssignmentsView.tsx"),
+      readClientFile("src/client/features/teacher/TeacherAssignmentEditorDrawer.tsx"),
+    ].join("\n");
 
     expect(rubricSrc).toContain("export function SaveRubricTemplatePopover");
     expect(rubricSrc).toContain("export function RubricTemplatePickerPopover");
@@ -32,7 +35,10 @@ describe("教师端写入流全面原位化与二级库/回执视图收口回归
 
   it("2. 量规模板库与评语库收口为统一双 Tab 二级资源库，且移除独立评语草稿弹窗", () => {
     const rubricSrc = readClientFile("src/client/features/teacher/RubricTemplateManagerSheet.tsx");
-    const asgSrc = readClientFile("src/client/features/teacher/TeacherAssignmentsView.tsx");
+    const asgSrc = [
+      readClientFile("src/client/features/teacher/TeacherAssignmentsView.tsx"),
+      readClientFile("src/client/features/teacher/TeacherRedPenGradingPanel.tsx"),
+    ].join("\n");
 
     expect(rubricSrc).toContain("data-testid=\"resource-library-tab-rubrics\"");
     expect(rubricSrc).toContain("data-testid=\"resource-library-tab-comments\"");
@@ -116,6 +122,8 @@ describe("教师端写入流全面原位化与二级库/回执视图收口回归
     const touchedFiles = [
       "src/client/features/teacher/RubricTemplateManagerSheet.tsx",
       "src/client/features/teacher/TeacherAssignmentsView.tsx",
+      "src/client/features/teacher/TeacherRedPenGradingPanel.tsx",
+      "src/client/features/teacher/TeacherAssignmentEditorDrawer.tsx",
       "src/client/features/teacher/TeacherGradebookView.tsx",
       "src/client/features/teacher/TeacherMessagesView.tsx",
       "src/client/features/shared/AnnouncementFormCard.tsx",

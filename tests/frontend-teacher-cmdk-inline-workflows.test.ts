@@ -151,7 +151,10 @@ describe("Wave 54B: 教师高频教务原位直编与动作型 ⌘K 命令中心
     });
 
     it("将作业表单、校本题库与 AI 试卷解析整合为单一 Sheet 抽屉并折叠高级量规", () => {
-      const src = readClient("features/teacher/TeacherAssignmentsView.tsx");
+      const src = [
+        readClient("features/teacher/TeacherAssignmentsView.tsx"),
+        readClient("features/teacher/TeacherAssignmentEditorDrawer.tsx"),
+      ].join("\n");
 
       expect(src).toContain('data-testid="teacher-assignment-unified-drawer"');
       expect(src).toContain('data-testid="assignment-slot-tab-bank"');

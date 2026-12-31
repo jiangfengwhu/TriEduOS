@@ -187,7 +187,7 @@ export function TeacherOverviewView({
           </div>
         </div>
 
-        <Separator className="my-5" />
+        <Separator disableInk className="my-5" />
 
         {/* 关键指标索引卡（容器查询：助手停靠压缩宽度时自动由 4 列降为 2 列） */}
         <div className="@container" data-testid="teacher-overview-kpi-container">
@@ -266,7 +266,7 @@ export function TeacherOverviewView({
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <h3 className="font-hand text-lg font-bold text-ink">今日书桌待办便签</h3>
-            <Badge variant="secondary">3 项核心节奏</Badge>
+            <Badge variant="secondary" disableInk>3 项核心节奏</Badge>
           </div>
           <span className="text-xs text-ink-muted">点击任意便签直达对应教务台账</span>
         </div>
@@ -379,6 +379,7 @@ export function TeacherOverviewView({
                 type="button"
                 size="sm"
                 variant="ghost"
+                disableInk
                 onClick={() => onNavigateTab("gradebook")}
               >
                 <FileSpreadsheet className="size-3.5" />
@@ -507,7 +508,7 @@ export function TeacherOverviewView({
                 <h3 className="font-hand text-lg font-bold text-ink">最近作业进度活页</h3>
                 <p className="text-xs text-ink-muted">点击任意作业直接进入分屏红笔批改</p>
               </div>
-              <Button type="button" variant="ghost" size="sm" onClick={() => onNavigateTab("assignments")}>
+              <Button type="button" variant="ghost" size="sm" disableInk onClick={() => onNavigateTab("assignments")}>
                 全部作业
               </Button>
             </div>
@@ -549,6 +550,7 @@ export function TeacherOverviewView({
                           type="button"
                           size="sm"
                           variant="outline"
+                          disableInk
                           onClick={() => onOpenGradingForAssignment(asg.id, asg.classId)}
                         >
                           红笔批改
@@ -556,7 +558,7 @@ export function TeacherOverviewView({
                       </div>
                       <div className="mt-2.5 space-y-1">
                         <div className="flex items-center gap-2">
-                          <Progress value={progress.percent} className="h-2 flex-1" />
+                          <Progress value={progress.percent} disableInk className="h-2 flex-1" />
                           <span className="text-xs tabular-nums text-ink-muted">
                             {progress.percent}%
                           </span>

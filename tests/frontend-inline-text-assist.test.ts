@@ -588,7 +588,7 @@ describe("InlineTextAssistTrigger 选区改写、自定义指令、差异对比�
       expect(lessonPrepSrc).toContain("targetRef={remediationNotesRef}");
       expect(lessonPrepSrc).toContain("targetRef={objectivesTextareaRef}");
 
-      const assignmentsSrc = readClient("features/teacher/TeacherAssignmentsView.tsx");
+      const assignmentsSrc = readClient("features/teacher/TeacherRedPenGradingPanel.tsx");
       expect(assignmentsSrc).toContain("InlineTextAssistTrigger");
       expect(assignmentsSrc).toContain('testIdPrefix="grading-feedback-assist"');
       expect(assignmentsSrc).toContain('scenario="grading_feedback"');

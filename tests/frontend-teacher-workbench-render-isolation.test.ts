@@ -15,7 +15,11 @@ describe("Teacher workbench render isolation & concurrency contracts", () => {
   });
 
   it("TeacherAssignmentsView single-mounts grading workbench via useMediaQuery and isolates memoized subtrees", () => {
-    const src = readClientFile("src/client/features/teacher/TeacherAssignmentsView.tsx");
+    const src = [
+      readClientFile("src/client/features/teacher/TeacherAssignmentsView.tsx"),
+      readClientFile("src/client/features/teacher/TeacherRedPenGradingPanel.tsx"),
+      readClientFile("src/client/features/teacher/TeacherAssignmentEditorDrawer.tsx"),
+    ].join("\n");
 
     // Conditional single-mount desktop vs mobile layout
     expect(src).toContain('useMediaQuery("(min-width: 1024px)")');

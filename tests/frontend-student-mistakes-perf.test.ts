@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, createElement, Profiler, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,7 +22,10 @@ const {
 } = vi.hoisted(() => {
   const counts: Record<string, number> = {};
   const headerCounter = { count: 0 };
-  const worksheetState: { latestItems: unknown[] } = { latestItems: [] };
+  const worksheetState: { latestItems: unknown[]; mountCount: number } = {
+    latestItems: [],
+    mountCount: 0,
+  };
   const inkCounters = {
     inCardDepth: 0,
     badgeInCard: 0,
@@ -177,6 +182,7 @@ vi.mock("@/features/agent/InlineStructuredDraftShell", () => ({
 
 vi.mock("@/features/shared/PrintableWorksheetDialog", () => ({
   PrintableWorksheetDialog: ({ items }: { items?: unknown[] }) => {
+    capturedWorksheetItems.mountCount += 1;
     capturedWorksheetItems.latestItems = Array.isArray(items) ? items : [];
     return null;
   },
@@ -257,11 +263,12 @@ vi.mock("@/components/ui/index-card", () => {
       children?: ReactNode;
       [key: string]: unknown;
     }) => {
-      const key = String(seed ?? "unknown");
-      cardRenderCounts[key] = (cardRenderCounts[key] ?? 0) + 1;
+      const cardId = String(rest["data-mistake-id"] ?? seed ?? "unknown");
+      const seedKey = String(seed ?? "unknown");
+      cardRenderCounts[cardId] = (cardRenderCounts[cardId] ?? 0) + 1;
       return createElement(
         BaseCard,
-        { ...rest, "data-ink": "index-card", "data-card-seed": key },
+        { ...rest, "data-ink": "index-card", "data-card-seed": seedKey },
         children,
       );
     },
@@ -528,6 +535,7 @@ describe("StudentMistakesView 渲染性能优化（React.memo 卡片、编辑态
     for (const k of Object.keys(cardRenderCounts)) delete cardRenderCounts[k];
     headerRenderCounter.count = 0;
     capturedWorksheetItems.latestItems = [];
+    capturedWorksheetItems.mountCount = 0;
 
     miniDoc = new MiniDocument();
     container = miniDoc.createElement("div");
@@ -600,7 +608,18 @@ describe("StudentMistakesView 渲染性能优化（React.memo 卡片、编辑态
     expect(pagination).not.toBeNull();
     expect(pagination?.textContent).toContain("已显示 24 / 共 200 题");
 
-    // 3. 工作表导出数据（studentWorksheetItems）不受 24 张切片截断影响，覆盖全部匹配错题
+    // 3. 弹窗关闭态不挂载 PrintableWorksheetDialog 且不计算打印快照；打开打印弹窗后覆盖全部匹配错题（不受 24 张切片截断）
+    expect(capturedWorksheetItems.mountCount).toBe(0);
+    expect(capturedWorksheetItems.latestItems).toHaveLength(0);
+
+    const printBtn = container.findByAttr("data-testid", "student-print-worksheet-btn");
+    expect(printBtn).not.toBeNull();
+    await act(async () => {
+      getReactProps(printBtn).onClick?.({});
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(capturedWorksheetItems.mountCount).toBeGreaterThan(0);
     expect(capturedWorksheetItems.latestItems.length).toBeGreaterThan(24);
     expect(capturedWorksheetItems.latestItems.length).toBe(
       items.filter((m) => m.masteryStatus !== "mastered").length,
@@ -718,17 +737,13 @@ describe("StudentMistakesView 渲染性能优化（React.memo 卡片、编辑态
     // 核心断言：输入期间顶层 StudentMistakesView 重渲染次数为 0，且 m-2..m-24 重渲染次数为 0
     expect(parentRenders).toBeGreaterThan(0);
     expect(headerRenderCounter.count).toBe(topLevelBeforeTyping);
-    expect(cardRenderCounts["mistake-card-m-1"]).toBeGreaterThan(
-      baselineCardCounts["mistake-card-m-1"],
-    );
+    expect(cardRenderCounts["m-1"]).toBeGreaterThan(baselineCardCounts["m-1"]);
     for (let i = 2; i <= 24; i += 1) {
-      expect(cardRenderCounts[`mistake-card-m-${i}`]).toBe(
-        baselineCardCounts[`mistake-card-m-${i}`],
-      );
+      expect(cardRenderCounts[`m-${i}`]).toBe(baselineCardCounts[`m-${i}`]);
     }
 
     // 按 Enter 保存个人反思后，仅更新目标卡片 m-1，其余 23 张卡片仍保持 0 次额外重渲染
-    const card1BeforeSave = cardRenderCounts["mistake-card-m-1"];
+    const card1BeforeSave = cardRenderCounts["m-1"];
     await act(async () => {
       getReactProps(noteInput).onKeyDown?.({
         key: "Enter",
@@ -738,11 +753,9 @@ describe("StudentMistakesView 渲染性能优化（React.memo 卡片、编辑态
       await Promise.resolve();
     });
     expect(mockUpdateStudentMistake).toHaveBeenCalledWith("m-1", { notes: "检查负号" });
-    expect(cardRenderCounts["mistake-card-m-1"]).toBeGreaterThan(card1BeforeSave);
+    expect(cardRenderCounts["m-1"]).toBeGreaterThan(card1BeforeSave);
     for (let i = 2; i <= 24; i += 1) {
-      expect(cardRenderCounts[`mistake-card-m-${i}`]).toBe(
-        baselineCardCounts[`mistake-card-m-${i}`],
-      );
+      expect(cardRenderCounts[`m-${i}`]).toBe(baselineCardCounts[`m-${i}`]);
     }
   });
 
@@ -764,5 +777,104 @@ describe("StudentMistakesView 渲染性能优化（React.memo 卡片、编辑态
     expect(inkNodes).toHaveLength(2);
     expect(card1?.findAll((el) => el.getAttribute("data-ink-badge") === "true")).toHaveLength(0);
     expect(card1?.findAll((el) => el.getAttribute("data-ink-button") === "true")).toHaveLength(0);
+  });
+
+  it("首屏 24 张错题卡片实施有界手绘种子池化：Stamp 仅复用 <= 3 个掌握状态种子，IndexCard 仅复用 <= 8 个槽位池种子", async () => {
+    const items = makeMistakeFixtures(24);
+    mockListStudentMistakes.mockResolvedValue({ mistakes: items });
+    mockListDueStudentMistakes.mockResolvedValue({ items: [] });
+
+    await act(async () => {
+      root?.render(createElement(StudentMistakesView, {}));
+      await Promise.resolve();
+    });
+
+    const stamps = container.findAll((el) => el.getAttribute("data-ink") === "stamp");
+    expect(stamps).toHaveLength(24);
+    const stampSeeds = new Set(stamps.map((el) => el.getAttribute("data-seed")));
+    expect(stampSeeds.size).toBeLessThanOrEqual(3);
+    expect(stampSeeds).toEqual(new Set(["m-stamp-unmastered", "m-stamp-reviewing", "m-stamp-mastered"]));
+
+    const cards = container.findAll((el) => el.getAttribute("data-ink") === "index-card");
+    expect(cards).toHaveLength(24);
+    const cardSeeds = new Set(cards.map((el) => el.getAttribute("data-card-seed")));
+    expect(cardSeeds.size).toBeLessThanOrEqual(8);
+    for (const s of cardSeeds) {
+      expect(s).toMatch(/^mistake-card-pool-[0-7]$/);
+    }
+  });
+
+  it("顶部快捷粘贴栏 QuickPasteStemBar 状态隔离：逐键输入不触发根组件与 24 张卡片重渲染，保留粘贴 >= 6 自动建卡与提交建卡", async () => {
+    const items = makeMistakeFixtures(24);
+    mockListStudentMistakes.mockResolvedValue({ mistakes: items });
+    mockListDueStudentMistakes.mockResolvedValue({ items: [] });
+
+    await act(async () => {
+      root?.render(createElement(StudentMistakesView, {}));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const headerBefore = headerRenderCounter.count;
+    const baselineCardCounts = { ...cardRenderCounts };
+
+    const quickInput = container.findByAttr("data-testid", "quick-paste-stem-input");
+    expect(quickInput).not.toBeNull();
+
+    // 连续逐键输入
+    for (const val of ["已", "已知", "已知抛物", "已知抛物线 y=x^2-4x+3"]) {
+      await act(async () => {
+        getReactProps(quickInput).onChange?.({ target: { value: val } });
+      });
+    }
+
+    // 根组件与 24 张目录卡片零重渲染
+    expect(headerRenderCounter.count).toBe(headerBefore);
+    for (let i = 1; i <= 24; i += 1) {
+      expect(cardRenderCounts[`m-${i}`]).toBe(baselineCardCounts[`m-${i}`]);
+    }
+
+    // 提交按钮建卡
+    const submitBtn = container.findByAttr("data-testid", "quick-paste-stem-submit");
+    expect(submitBtn).not.toBeNull();
+    expect(submitBtn?.disabled).toBe(false);
+    const formEl = submitBtn?.parentNode as MiniElement | null;
+    await act(async () => {
+      getReactProps(formEl).onSubmit?.({ preventDefault: vi.fn() });
+    });
+    expect(container.findByAttr("data-testid", "inline-mistake-draft-card")).not.toBeNull();
+
+    // 取消草稿后，粘贴长度 >= 6 自动触发建卡
+    const cancelBtn = container.findByAttr("data-testid", "inline-draft-cancel-btn");
+    await act(async () => {
+      getReactProps(cancelBtn).onClick?.({});
+    });
+    expect(container.findByAttr("data-testid", "inline-mistake-draft-card")).toBeNull();
+
+    const preventDefault = vi.fn();
+    await act(async () => {
+      getReactProps(quickInput).onPaste?.({
+        clipboardData: { getData: () => "求二次函数 y = x^2 - 4x + 3 的顶点坐标" },
+        preventDefault,
+      });
+    });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(container.findByAttr("data-testid", "inline-mistake-draft-card")).not.toBeNull();
+  });
+
+  it("重型裁剪与打印回填弹窗改为 React.lazy 动态导入、条件挂载并守卫关闭态 studentWorksheetItems 计算", () => {
+    const src = readFileSync(
+      resolve(process.cwd(), "src/client/features/student/StudentMistakesView.tsx"),
+      "utf8",
+    );
+    expect(src).not.toMatch(/import\s+\{[^}]*MistakePhotoCropper[^}]*\}\s+from/);
+    expect(src).not.toMatch(/import\s+\{[^}]*PrintableWorksheetDialog[^}]*\}\s+from/);
+    expect(src).not.toMatch(/import\s+\{[^}]*WorksheetBackfillDialog[^}]*\}\s+from/);
+    expect(src).toContain('import("./MistakePhotoCropper")');
+    expect(src).toContain('import("@/features/shared/PrintableWorksheetDialog")');
+    expect(src).toContain('import("@/features/shared/WorksheetBackfillDialog")');
+    expect(src).toContain("if (!worksheetDialogOpen) return [];");
+    expect(src).toContain("{worksheetDialogOpen ? (");
+    expect(src).toContain("{backfillDialogOpen ? (");
   });
 });

@@ -1397,7 +1397,7 @@ export function ParentWorkbench({
               {isActiveTabLoading ? (
                 <ParentViewFallback />
               ) : (
-                <Reveal key={`${activeChild.studentId}-${safeTab}`} effect="soak" threshold={0.01}>
+                <Reveal key={`${activeChild.studentId}-${safeTab}`} effect="soak" threshold={0.01} immediate>
                   {safeTab === "weekly-report" ? (
                     <ParentWeeklyReportView
                       key={activeChild.studentId}

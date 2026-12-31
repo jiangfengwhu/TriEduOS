@@ -170,11 +170,67 @@ const TimedQuizLockMonitor = memo(function TimedQuizLockMonitor({
 
 function StudentViewFallback() {
   return (
-    <Paper stock="paper" seed="student-tab-loading" className="w-full space-y-4 p-6">
+    <div
+      data-testid="student-view-fallback"
+      className="w-full space-y-4 rounded-lg border border-line-soft bg-paper p-6"
+    >
       <Skeleton className="h-6 w-40" />
       <Skeleton className="h-4 w-full" />
       <Skeleton className="h-4 w-2/3" />
-    </Paper>
+    </div>
+  );
+}
+
+function StudentOverviewSkeleton() {
+  return (
+    <div
+      data-testid="student-overview-skeleton"
+      aria-busy="true"
+      aria-label="正在加载学习书桌"
+      className="flex flex-col gap-6"
+    >
+      <div className="space-y-4 rounded-lg border border-line-soft bg-paper p-6 sm:p-7">
+        <div className="space-y-2">
+          <Skeleton className="h-4 w-44" />
+          <Skeleton className="h-8 w-72 max-w-full" />
+          <Skeleton className="h-4 w-80 max-w-full" />
+        </div>
+        <div className="flex flex-wrap gap-2 pt-2">
+          <Skeleton className="h-8 w-28" />
+          <Skeleton className="h-8 w-28" />
+          <Skeleton className="h-8 w-24" />
+        </div>
+      </div>
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="space-y-3 rounded-lg border border-line-soft bg-paper p-5">
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-7 w-16" />
+          <Skeleton className="h-3.5 w-3/4" />
+        </div>
+        <div className="space-y-3 rounded-lg border border-line-soft bg-paper p-5">
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-7 w-16" />
+          <Skeleton className="h-3.5 w-3/4" />
+        </div>
+        <div className="space-y-3 rounded-lg border border-line-soft bg-paper p-5">
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-7 w-16" />
+          <Skeleton className="h-3.5 w-3/4" />
+        </div>
+      </div>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <div className="space-y-3 rounded-lg border border-line-soft bg-paper p-5">
+          <Skeleton className="h-5 w-36" />
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-14 w-full" />
+        </div>
+        <div className="space-y-3 rounded-lg border border-line-soft bg-paper p-5">
+          <Skeleton className="h-5 w-36" />
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-14 w-full" />
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -305,6 +361,7 @@ export function StudentWorkbench({
   onClearEntityFocus,
 }: StudentWorkbenchProps) {
   const [hub, setHub] = useState<StudentHubResponse | null>(null);
+  const [hubLoaded, setHubLoaded] = useState(false);
   const [encouragements, setEncouragements] = useState<StudentEncouragementsResponse | null>(null);
   const [unreadNotifications, setUnreadNotifications] = useState<NotificationItem[]>([]);
   const [localNotificationFocus, setLocalNotificationFocus] =
@@ -390,6 +447,7 @@ export function StudentWorkbench({
     if (notifRes.status === "fulfilled") {
       setUnreadNotifications(notifRes.value.notifications ?? []);
     }
+    setHubLoaded(true);
   }, []);
 
   useEffect(() => {
@@ -870,7 +928,7 @@ export function StudentWorkbench({
       ) : null}
 
       <Suspense fallback={<StudentViewFallback />}>
-        <Reveal key={normalizedTab} effect="soak" threshold={0.01}>
+        <Reveal key={normalizedTab} effect="soak" threshold={0.01} immediate>
           {normalizedTab === "assignments" ? (
             <StudentAssignmentsView
               assignments={effectiveAssignments}
@@ -926,6 +984,8 @@ export function StudentWorkbench({
               onClearEntityFocus={onClearEntityFocus}
               onRefreshHub={handleRefreshAll}
             />
+          ) : !hubLoaded && !hub ? (
+            <StudentOverviewSkeleton />
           ) : (
             <StudentOverviewView
               workspace={workspace}

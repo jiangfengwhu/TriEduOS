@@ -16,6 +16,8 @@
 /* Light warm-paper WCAG 2.1 AA (>= 4.5:1) subtle ink contrast refinement */
 :root,
 [data-theme="light"] {
+  --app-shell-header-height: 53px;
+  --app-shell-top-offset: 53px;
   --ll-ink-muted: #463f38;
   --ll-pencil: #5b564f;
   --ll-pencil-text: #4f4a43;

@@ -242,6 +242,7 @@ export function StudentOverviewView({
                   type="button"
                   size="xs"
                   variant="ghost"
+                  disableInk
                   data-testid="student-overview-join-class-btn"
                   className="h-6 gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
                   onClick={onOpenJoinClass}
@@ -255,6 +256,7 @@ export function StudentOverviewView({
                   type="button"
                   size="xs"
                   variant="ghost"
+                  disableInk
                   data-testid="student-overview-workflows-btn"
                   className="h-6 gap-1 px-2 text-xs text-ink-you hover:bg-paper-shade"
                   onClick={onOpenWorkflows}
@@ -264,7 +266,7 @@ export function StudentOverviewView({
                 </Button>
               ) : null}
               {hub?.dailyActivity?.streakDays ? (
-                <Badge variant="secondary" className="ll-num tabular-nums">
+                <Badge variant="secondary" disableInk className="ll-num tabular-nums">
                   连续自习 {hub.dailyActivity.streakDays} 天
                 </Badge>
               ) : null}
@@ -298,7 +300,7 @@ export function StudentOverviewView({
 
         {dailyGoal ? (
           <>
-            <Separator className="my-5" />
+            <Separator disableInk className="my-5" />
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-ink-muted">
@@ -307,7 +309,7 @@ export function StudentOverviewView({
                     已完成 {dailyGoal.completed} / {dailyGoal.total} 项（{dailyGoalPercent}%）
                   </span>
                 </div>
-                <Progress value={dailyGoalPercent} />
+                <Progress value={dailyGoalPercent} disableInk />
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
                 <span>今日正字打卡</span>
@@ -348,7 +350,7 @@ export function StudentOverviewView({
           className="flex flex-wrap items-center justify-between gap-3 border-red/45 bg-red/5 px-4 py-3"
         >
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <Badge variant="destructive" className="shrink-0 gap-1">
+            <Badge variant="destructive" disableInk className="shrink-0 gap-1">
               <AlertCircle className="size-3" />
               <span>打回待订正</span>
             </Badge>
@@ -554,6 +556,7 @@ export function StudentOverviewView({
             type="button"
             variant="ghost"
             size="sm"
+            disableInk
             data-testid="overview-open-knowledge-mastery-btn"
             onClick={() => {
               if (onOpenKnowledgeMastery) {
@@ -588,12 +591,12 @@ export function StudentOverviewView({
                 <IndexCard key={node.nodeId} seed={`weak-node-${node.nodeId}`} hole>
                   <IndexCardHeader className="h-auto min-h-[49px] flex-row items-start justify-between gap-2 pt-2 pb-2.5">
                     <div className="min-w-0 space-y-1">
-                      <Badge variant="outline">{node.subjectZh}</Badge>
+                      <Badge variant="outline" disableInk>{node.subjectZh}</Badge>
                       <IndexCardTitle className="font-hand text-base leading-snug font-bold text-ink">
                         {index + 1}. {node.nameZh}
                       </IndexCardTitle>
                     </div>
-                    <Badge variant={node.masteryBand === "weak" ? "destructive" : "secondary"}>
+                    <Badge variant={node.masteryBand === "weak" ? "destructive" : "secondary"} disableInk>
                       {masteryBandLabel(node.masteryBand)}
                     </Badge>
                   </IndexCardHeader>
@@ -603,7 +606,7 @@ export function StudentOverviewView({
                         <span>当前掌握进度</span>
                         <span className="ll-num font-bold tabular-nums text-ink">{percent}%</span>
                       </div>
-                      <Progress value={percent} />
+                      <Progress value={percent} disableInk />
                     </div>
                   </IndexCardContent>
                   <IndexCardFooter className="flex flex-wrap gap-2">
@@ -611,6 +614,7 @@ export function StudentOverviewView({
                       type="button"
                       size="sm"
                       variant="outline"
+                      disableInk
                       disabled={isExamLocked}
                       onClick={() =>
                         onLaunchTutor({
@@ -628,6 +632,7 @@ export function StudentOverviewView({
                       type="button"
                       size="sm"
                       variant="ghost"
+                      disableInk
                       onClick={() => {
                         if (onOpenKnowledgeMastery) {
                           onOpenKnowledgeMastery();
@@ -663,11 +668,11 @@ export function StudentOverviewView({
                   今日课表摘要（{schedule.todayLabel}）
                 </h2>
                 {schedule.ongoingSlot ? (
-                  <Badge variant="secondary" className="border-green/40 bg-green/15 text-green">
+                  <Badge variant="secondary" disableInk className="border-green/40 bg-green/15 text-green">
                     正在上课：{schedule.ongoingSlot.subject}
                   </Badge>
                 ) : schedule.nextSlot ? (
-                  <Badge variant="outline">
+                  <Badge variant="outline" disableInk>
                     下一节：{schedule.nextSlot.subject}
                   </Badge>
                 ) : null}
@@ -676,6 +681,7 @@ export function StudentOverviewView({
                 type="button"
                 size="sm"
                 variant="ghost"
+                disableInk
                 onClick={() => onNavigateTab("schedule")}
               >
                 <span>完整周课表</span>
@@ -732,7 +738,7 @@ export function StudentOverviewView({
                               周一 {slot.startTime}-{slot.endTime} · {slot.room || "本班教室"}
                             </p>
                           </div>
-                          <Badge variant="outline" className="shrink-0 text-xs">
+                          <Badge variant="outline" disableInk className="shrink-0 text-xs">
                             周一预览
                           </Badge>
                         </Paper>
@@ -787,12 +793,13 @@ export function StudentOverviewView({
                         ) : isOngoing ? (
                           <Badge
                             variant="secondary"
+                            disableInk
                             className="shrink-0 border-green/40 bg-green/20 text-green"
                           >
                             正在上课
                           </Badge>
                         ) : isNext ? (
-                          <Badge variant="outline" className="shrink-0 text-ink-you">
+                          <Badge variant="outline" disableInk className="shrink-0 text-ink-you">
                             下一节
                           </Badge>
                         ) : isFinished ? (
@@ -844,7 +851,7 @@ export function StudentOverviewView({
                       : "近期暂无新公告"}
                 </p>
               </div>
-              <Badge variant={unreadAnnouncementsCount > 0 ? "destructive" : "outline"}>
+              <Badge variant={unreadAnnouncementsCount > 0 ? "destructive" : "outline"} disableInk>
                 未读 {unreadAnnouncementsCount}
               </Badge>
             </div>
